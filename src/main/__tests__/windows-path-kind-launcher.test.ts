@@ -19,6 +19,7 @@ vi.mock("../../shared/tool-timeout-policy.js", async original => {
   const actual = await original<typeof import("../../shared/tool-timeout-policy.js")>();
   return { ...actual, TOOL_TIMEOUT_POLICY: { ...actual.TOOL_TIMEOUT_POLICY, windowsPathKindQueryMs: 300 } };
 });
+import * as queryService from "../windows-paths/query-core.js";
 import * as locked from "../../../scripts/lib/windows-locked-executable.mjs";
 import { _releaseWindowsHelperPinsForTest, withWindowsPathKindHelper, withWindowsPathKindHelperAsync, isWindowsPathKindHelperUnavailable, queryDosDevice, queryWindowsDocumentsDirectory, queryWindowsSystemDirectory, resolveWindowsPathKindHelper, windowsSystemDirectorySpawnOptions } from "../windows-paths/path-kind-launcher.js";
 import { sleepingHelper } from "../../__tests__/support/sleeping-helper.js";
@@ -68,6 +69,36 @@ describe("Windows folder classifier launcher", () => {
     mocks.accessSync.mockReset();
     mocks.lockWindowsExecutableAsync.mockReset().mockImplementation(async (path: string) => ({ path, bytes: mocks.readFileSync(path), close: vi.fn() }));
     vi.stubGlobal("process", { ...process, platform: "win32", arch: "x64" });
+  });
+
+  it("does not allow a runtime flag or pin to switch a packaged host to the trial", () => {
+    vi.stubGlobal("__AVE_WINDOWS_QUERY_CORE__", { relativePath: "unused.exe", sha256: "0".repeat(64) });
+    vi.stubGlobal("process", { ...process, env: { ...process.env, AVE_NATIVE_WINDOWS_QUERIES: "1" } });
+    const home = vi.fn(() => "C:\\test");
+    queryService.configureWindowsQueryCore(home);
+    expect(home).not.toHaveBeenCalled();
+    expect(queryService.windowsQueryCore()).toBeUndefined();
+  });
+
+  it("asks the selected owner for each mapping, validates its paths and never retries a refusal", async () => {
+    const owner = new queryService.WindowsQueryCore("unused", "");
+    const selected = vi.spyOn(queryService, "windowsQueryCore").mockReturnValue(owner);
+    const query = vi.spyOn(owner, "query").mockResolvedValueOnce("\\Device\\Volume")
+      .mockResolvedValueOnce(null).mockRejectedValueOnce(new Error("denied"))
+      .mockResolvedValueOnce("C:\\Windows\\System32").mockResolvedValueOnce("C:\\Bad\\..\\System32");
+    try {
+      await expect(queryDosDevice("X:/")).rejects.toThrow("not a drive letter");
+      await expect(queryDosDevice("X:")).resolves.toBe("\\Device\\Volume");
+      await expect(queryDosDevice("X:")).resolves.toBeNull();
+      await expect(queryDosDevice("X:")).rejects.toThrow("denied");
+      await expect(queryWindowsSystemDirectory()).resolves.toBe("C:\\Windows\\System32");
+      await expect(queryWindowsSystemDirectory()).rejects.toThrow("invalid path");
+      await expect(queryWindowsSystemDirectory(1, performance.now() - 100)).rejects.toMatchObject({ name: "TimeoutError" });
+      expect(query.mock.calls.map(([op]) => op)).toEqual(["dosDevice", "dosDevice", "dosDevice", "systemDirectory", "systemDirectory"]);
+      expect(mocks.execFile).not.toHaveBeenCalled();
+    } finally {
+      selected.mockRestore();
+    }
   });
 
   it("resolves the packaged asset under the host resources", () => {

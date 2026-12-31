@@ -1,4 +1,5 @@
 mod admission;
+pub(crate) mod append;
 pub(crate) mod boot;
 mod boundary;
 pub(crate) mod configuration;
@@ -6,11 +7,16 @@ mod descriptor;
 mod handles;
 mod identity;
 mod inheritance;
+pub(crate) mod journal;
 mod managed;
 pub(crate) mod offpath;
+#[cfg(test)]
+mod owned_tests;
+#[allow(dead_code)]
+pub(crate) mod profile;
 pub(crate) mod protocol;
 mod recovery;
-mod replace;
+pub(crate) mod replace;
 mod root;
 #[cfg(test)]
 mod tests;

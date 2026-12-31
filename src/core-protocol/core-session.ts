@@ -2,12 +2,80 @@ import { CoreProtocolError } from "./errors.js";
 import { coreNotification, coreRequest, type CoreOutboundFrame, type DecodedCoreFrame } from "./framing.js";
 import { acceptInitializeReply } from "./handshake.js";
 import type { JsonObject, JsonValue } from "./json.js";
-import type { InitializeParams } from "./messages.js";
+import type { CoreWindowsConfigurationParams, CoreWindowsConfigurationResult, CoreWindowsQueryParams, InitializeParams } from "./messages.js";
 import { CoreFrameChannel, type CoreCloseReason, type CoreTransport } from "./transport.js";
 import { CORE_PROTOCOL_VERSION } from "./version.js";
 
 function record(value: JsonValue | undefined): value is JsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+type WindowsOperation = CoreWindowsQueryParams["operation"];
+
+function windowsParams(operation: WindowsOperation, drive: string | undefined, deadlineMs: number): CoreWindowsQueryParams {
+  if (operation === "dosDevice" && typeof drive === "string" && /^[A-Za-z]:$/u.test(drive)) {
+    return { operation, drive, deadlineMs };
+  }
+  if ((operation === "systemDirectory" || operation === "oemCodePage") && drive === undefined) {
+    return { operation, deadlineMs };
+  }
+  throw new CoreProtocolError("frame-malformed", "Invalid Windows query");
+}
+
+function validWindowsValue(operation: WindowsOperation, value: JsonValue): value is string | null {
+  if (value === null) return operation === "dosDevice";
+  if (typeof value !== "string" || !value || /[\0\r\n]/u.test(value)) return false;
+  switch (operation) {
+    case "dosDevice": return value.length <= 1 << 20;
+    case "systemDirectory": return value.length <= 32767 && /^[A-Za-z]:\\/u.test(value);
+    case "oemCodePage": return /^[1-9][0-9]{0,4}$/u.test(value) && Number(value) <= 65535;
+  }
+}
+
+/** Snapshot the operation before sending. Never correlate a reply using a caller's mutable object. */
+function configurationParams(params: CoreWindowsConfigurationParams): CoreWindowsConfigurationParams {
+  const { operation, transaction, deadlineMs } = params;
+  if (typeof transaction === "string" && /^[0-9a-f]{32}$/u.test(transaction)) {
+    const fields = Object.keys(params).length;
+    if (fields === 3 && (operation === "grant" || operation === "cancel" || operation === "sealTranscript")) {
+      return { operation, transaction, deadlineMs };
+    }
+    if (fields === 4 && (operation === "prepare" || operation === "migrate" || operation === "recover" ||
+      operation === "prepareUpload" || operation === "transcriptPart" || operation === "settleJournal")) {
+      const { message } = params;
+      if (typeof message === "string") return { operation, transaction, deadlineMs, message };
+    }
+  }
+  throw new CoreProtocolError("frame-malformed", "Invalid Windows configuration request");
+}
+
+function configurationResult(
+  reply: DecodedCoreFrame,
+  operation: CoreWindowsConfigurationParams["operation"],
+  transaction: string,
+): CoreWindowsConfigurationResult {
+  const body = reply.kind === "result" ? reply.frame.result : undefined;
+  if (record(body) && body.transaction === transaction) {
+    const { status, output } = body;
+    const fields = Object.keys(body).length;
+    if (fields === 3 && typeof output === "string" &&
+      ((operation === "migrate" && status === "migrated") || (operation === "recover" && status === "recovered"))) {
+      return { transaction, status, output };
+    }
+    if (fields === 3 && operation === "grant" && status === "C" && typeof output === "string" &&
+      output.length <= 256 && /^[^\r\n]+\n[0-9]{1,20}\n[01]$/u.test(output)) return { transaction, status, output };
+    if (fields === 2) {
+      if (status === "refused" || ((operation === "prepare" || operation === "sealTranscript") && status === "ready") ||
+        ((operation === "prepare" || operation === "prepareUpload" || operation === "transcriptPart") && status === "uploading") ||
+        (operation === "settleJournal" && (status === "retained" || status === "retired")) ||
+        (operation === "cancel" && status === "cancelled")) return { transaction, status };
+      if ((operation === "prepare" || operation === "grant") &&
+        (status === "C" || status === "B" || status === "A" || status === "F" || status === "X")) {
+        return { transaction, status };
+      }
+    }
+  }
+  throw new CoreProtocolError("frame-malformed", "Unexpected Windows configuration result");
 }
 
 interface Pending {
@@ -22,6 +90,9 @@ export class CoreSession {
   #state: "new" | "starting" | "ready" | "stopping" | "closed" = "new";
   #nextId = 1;
   #waitingReady?: number;
+  #windowsQuery = false;
+  #windowsConfiguration = false;
+  #windowsProfile = false;
 
   constructor(transport: CoreTransport, onClosed?: (reason: CoreCloseReason) => void) {
     this.#channel = new CoreFrameChannel(transport, "main");
@@ -86,6 +157,11 @@ export class CoreSession {
     if (this.#state !== "new" || params.host.singleInstanceLock || params.latchedBootVerdict !== null) {
       throw new CoreProtocolError("core-internal", "Control session cannot take ownership");
     }
+    const root = params.windowsConfigurationRoot;
+    if (root !== undefined && (typeof root !== "string" || !root || root.length > 32767 * 4 || root.length % 4 !== 0 ||
+      !/^[0-9a-f]+$/u.test(root))) {
+      throw new CoreProtocolError("frame-malformed", "Invalid Windows configuration root");
+    }
     this.#state = "starting";
     try {
       const { deadlineMs, epoch } = params;
@@ -97,12 +173,20 @@ export class CoreSession {
           result.instanceLock !== "refused:not-requested" || typeof result.coreVersion !== "string" || !result.coreVersion) {
           throw new CoreProtocolError("frame-malformed", "Unexpected core capabilities");
         }
+        const configuration = result.capabilities.windowsConfiguration;
+        if (configuration !== undefined && typeof configuration !== "boolean" || (configuration === true) !== (root !== undefined)) {
+          throw new CoreProtocolError("frame-malformed", "Unexpected Windows configuration capability");
+        }
+        this.#windowsQuery = result.capabilities.windowsQuery === true;
+        this.#windowsConfiguration = configuration === true;
+        this.#windowsProfile = this.#windowsConfiguration && result.capabilities.windowsProfile === true;
         return result.coreVersion;
       });
+      const lifecycleOnly = !this.#windowsQuery && !this.#windowsConfiguration;
       this.#waitingReady = this.#nextId++;
       await this.#exchange(this.#waitingReady, coreNotification("main", "initialized", { epoch }), deadlineMs, reply => {
         if (reply.kind !== "notification" || reply.frame.method !== "core/ready" || reply.frame.params.services !== "ready" ||
-          !record(reply.frame.params.bootStatus) || reply.frame.params.bootStatus.lifecycleOnly !== true) {
+          !record(reply.frame.params.bootStatus) || reply.frame.params.bootStatus.lifecycleOnly !== lifecycleOnly) {
           throw new CoreProtocolError("frame-malformed", "Expected core readiness");
         }
         this.#waitingReady = undefined;
@@ -121,6 +205,69 @@ export class CoreSession {
     await this.#exchange(id, coreRequest("main", id, "core/ping", { deadlineMs }), deadlineMs, reply => {
       if (reply.kind !== "result" || reply.frame.result !== null) throw new CoreProtocolError("frame-malformed", "Invalid pong");
     });
+  }
+
+  async windowsQuery(operation: WindowsOperation, drive: string | undefined, deadlineMs: number): Promise<string | null> {
+    if (this.#state !== "ready") throw new CoreProtocolError("channel-closed", "Core is not ready");
+    if (!this.#windowsQuery) throw new CoreProtocolError("method-unknown", "Core does not provide Windows queries");
+    const params = windowsParams(operation, drive, deadlineMs);
+    const id = this.#nextId++;
+    const result = await this.#exchange(id, coreRequest("main", id, "core/windowsQuery", params), deadlineMs, reply => {
+      const body = reply.kind === "result" ? reply.frame.result : undefined;
+      if (record(body) && Object.keys(body).length === 2) {
+        if (body.ok === false && body.value === null) return undefined;
+        if (body.ok === true && validWindowsValue(operation, body.value)) return body.value;
+      }
+      throw new CoreProtocolError("frame-malformed", "Invalid Windows query result");
+    });
+    // An OS error belongs to this request. Only a malformed reply poisons the channel.
+    if (result === undefined) throw new CoreProtocolError("core-internal", "Windows query failed");
+    return result;
+  }
+
+  async windowsProfile(operation: "reserve" | "confirm", deadlineMs: number): Promise<void> {
+    if (!this.#windowsProfile || this.#state !== "ready") throw new CoreProtocolError("channel-closed", "Profile owner unavailable");
+    const id = this.#nextId++;
+    const status = await this.#exchange(id, coreRequest("main", id, "core/windowsProfile", { operation, deadlineMs }), deadlineMs, reply => {
+      const result = reply.kind === "result" ? reply.frame.result : undefined;
+      if (record(result) && Object.keys(result).length === 1 &&
+        (result.status === "refused" || result.status === (operation === "reserve" ? "reserved" : "held"))) return result.status;
+      throw new CoreProtocolError("frame-malformed", "Invalid profile lock reply");
+    });
+    if (status === "refused") throw new CoreProtocolError("core-internal", "Profile lock refused");
+  }
+
+  async windowsPolicy(evidence: string, deadlineMs: number): Promise<string> {
+    if (!this.#windowsProfile || this.#state !== "ready") throw new CoreProtocolError("channel-closed", "Policy owner unavailable");
+    if (typeof evidence !== "string" || !evidence || evidence.length > 2048 || new TextEncoder().encode(evidence).length > 2048) {
+      throw new CoreProtocolError("frame-malformed", "Invalid policy evidence");
+    }
+    let facts: JsonValue;
+    try { facts = JSON.parse(evidence); } catch { throw new CoreProtocolError("frame-malformed", "Invalid policy request"); }
+    if (!record(facts) || ("projections" in facts && typeof facts.projections !== "boolean")) {
+      throw new CoreProtocolError("frame-malformed", "Invalid policy projections");
+    }
+    const expected = facts.projections ? 5 : 1;
+    const id = this.#nextId++;
+    return this.#exchange(id, coreRequest("main", id, "core/windowsPolicy", { evidence, deadlineMs }), deadlineMs, reply => {
+      const result = reply.kind === "result" ? reply.frame.result : undefined;
+      if (record(result) && Object.keys(result).length === 1 && typeof result.decision === "string" && result.decision.length <= 324) {
+        const codes = result.decision.split(",");
+        if (codes.length === expected && codes.every(code => /^[a-z][a-z0-9-]{0,63}$/u.test(code))) return result.decision;
+      }
+      throw new CoreProtocolError("frame-malformed", "Invalid policy result");
+    });
+  }
+
+  async windowsConfiguration(request: CoreWindowsConfigurationParams): Promise<CoreWindowsConfigurationResult> {
+    if (this.#state !== "ready") throw new CoreProtocolError("channel-closed", "Core is not ready");
+    if (!this.#windowsConfiguration) throw new CoreProtocolError("method-unknown", "Core does not own Windows configuration");
+    const params = configurationParams(request);
+    const { operation, transaction, deadlineMs } = params;
+    const id = this.#nextId++;
+    const frame = coreRequest("main", id, "core/windowsConfiguration", params);
+    // The grant must reach the transport before the caller can release its authorization scope.
+    return this.#exchange(id, frame, deadlineMs, reply => configurationResult(reply, operation, transaction));
   }
 
   async shutdown(deadlineMs: number): Promise<void> {

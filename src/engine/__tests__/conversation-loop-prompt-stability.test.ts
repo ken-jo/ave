@@ -6,7 +6,13 @@ import type { GenericMessage, LLMProvider, StreamEvent, StreamTurnParams } from 
 import { ToolRegistry } from "../../tools/registry.js";
 import { SystemPromptBuilder } from "../../prompts/system-prompt-builder.js";
 import { makePromptMemorySource } from "../../prompts/__tests__/test-helpers.js";
-import { makeBasicConversationLoopDeps } from "./support/conversation-loop-fixtures.js";
+import { createCallTool } from "../../tools/call-tool.js";
+import { createToolSearchTool } from "../../tools/tool-search.js";
+import { BashTool } from "../../tools/shell-tools.js";
+import { ApplyPatchTool, createFileTools, EditFileTool, ReadFileTool } from "../../tools/file-tools.js";
+import { createReadToolResultChunkTool } from "../../tools/tool-result-chunk.js";
+import { prepareMarkedToolResultsForWire } from "../wire-serialize.js";
+import { makeBasicConversationLoopDeps, said, ScriptedTurnProvider, toolRound } from "./support/conversation-loop-fixtures.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 
 import { randomUUID } from "node:crypto";
@@ -25,6 +31,7 @@ import { t } from "../../i18n/index.js";
 import { runExecTurn } from "../../main/exec-mode.js";
 import { MemoryManager } from "../../memory/memory-manager.js";
 import { ApprovalGate } from "../../permissions/approval-gate.js";
+import { issueUnattendedTurnAuthority } from "../../shared/authorization-required.js";
 import { RoutineEngine } from "../../routines/routine-engine.js";
 import { compactBuiltinHelp } from "../../tools/compact-builtin-help.js";
 import { createDynamicTool } from "../../tools/base.js";
@@ -198,18 +205,18 @@ describe("system prompt stability across turns", () => {
 });
 
 describe("session tool help", () => {
-  it("pins the description before the first transcript and restores it independently of the new-chat default", async () => {
+  it.each(["compact-file-batches", "compact-reference-catalog"] as const)("pins %s before the first transcript and restores its original prefix after restart", async (toolHelp) => {
     const root = await mkdtemp(join(tmpdir(), "ave-chat-help-"));
     const provider = new RecordingProvider();
     const { hasProviderSpy, refreshProviderSpy } = patchLoopProvider(provider);
     const toolRegistry = new ToolRegistry();
-    toolRegistry.register(createDynamicTool({
-      name: "grep_files", description: "Original help.", category: "read", source: "builtin",
-      isReadOnly: () => true, jsonSchema: { type: "object", properties: {} },
-      execute: async () => ({ output: "", isError: false }),
-    }));
+    for (const tool of [...createFileTools(), createReadToolResultChunkTool(), createToolSearchTool(), createCallTool()]) {
+      toolRegistry.register(tool);
+    }
     const open = (compactNewMainSessions: boolean) => {
       const memoryManager = new MemoryManager({ aveDir: root });
+      memoryManager.load();
+      expect(memoryManager.getPromptMemoryIndex()).toContain("## Urgent Memory");
       const loop = new ConversationLoop(makeBasicConversationLoopDeps({
         memoryManager, toolRegistry, compactNewMainSessions, networkFetch: offlineFetch,
         systemPromptBuilder: new SystemPromptBuilder({ memoryManager, toolRegistry }),
@@ -219,6 +226,9 @@ describe("session tool help", () => {
     };
     let loop = open(true);
     try {
+      const fileBatches = toolHelp === "compact-file-batches";
+      // Simulate a conversation created before the grouped file tools became the default.
+      if (!fileBatches) loop.sessionToolHelp = toolHelp;
       const id = loop.getSessionId();
       const { sessions } = loop.deps.memoryManager;
       const metadata = vi.spyOn(sessions, "saveSessionMetadata");
@@ -227,21 +237,39 @@ describe("session tool help", () => {
       const [firstSave] = transcript.mock.invocationCallOrder;
       if (firstSave === undefined) throw new Error("Missing transcript write");
       expect(metadata.mock.invocationCallOrder[0]).toBeLessThan(firstSave);
-      expect(sessions.loadSessionMetadata(id)?.toolHelp).toBe("compact");
+      expect(sessions.loadSessionMetadata(id)?.toolHelp).toBe(toolHelp);
+      expect(loop.resolveToolScope("")).toMatchObject({ compactTools: true, resultRead: true, referenceCatalog: true });
+      expect(loop.resolveToolScope("").fileBatches === true).toBe(fileBatches);
       await loop.runTurn("second", undefined, undefined, userKeyboardTurn());
       await loop.cleanupSession();
       sessions.closeSearchIndex();
 
-      loop = open(false);
-      expect(loop.resolveToolScope("").compactTools).toBeUndefined();
+      loop = open(!fileBatches);
+      expect(loop.resolveToolScope("").fileBatches === true).toBe(!fileBatches);
       expect(await loop.loadSession(id)).toBe(true);
-      expect(loop.resolveToolScope("", undefined, randomUUID()).compactTools).toBeUndefined();
+      expect(loop.resolveToolScope("")).toMatchObject({ compactTools: true, resultRead: true, referenceCatalog: true });
+      expect(loop.resolveToolScope("").fileBatches === true).toBe(fileBatches);
+      const unrelated = loop.resolveToolScope("", undefined, randomUUID());
+      expect(unrelated.compactTools).toBeUndefined();
+      expect(unrelated.resultRead).toBeUndefined();
+      expect(unrelated.referenceCatalog).toBeUndefined();
+      expect(unrelated.fileBatches).toBeUndefined();
       await loop.runTurn("third", undefined, undefined, userKeyboardTurn());
       expect(provider.requests).toHaveLength(3);
       const [first] = provider.requests;
-      const help = compactBuiltinHelp("grep_files");
-      if (!first || !help) throw new Error("Missing first request or tool help");
-      expect(first.tools?.find(tool => tool.name === "grep_files")?.description).toBe(help.description);
+      if (!first) throw new Error("Missing first request");
+      const names = first.tools?.map(tool => tool.name).sort();
+      if (fileBatches) {
+        expect(names).toEqual(["call_tool", "copy", "delete", "edit", "move", "open", "read", "tool_search", "write"]);
+      } else {
+        expect(names).toContain("apply_patch");
+        expect(names).not.toContain("read");
+        const help = compactBuiltinHelp("grep_files");
+        if (!help) throw new Error("Missing original tool help");
+        expect(first.tools?.find(tool => tool.name === "grep_files")?.description).toBe(help.description);
+      }
+      expect(JSON.stringify(first.messages)).not.toContain("<ave-memory-index>");
+      expect(JSON.stringify(first.messages)).toContain("<ave-user-preferences>");
       for (const request of provider.requests.slice(1)) {
         expect(JSON.stringify(request.tools)).toBe(JSON.stringify(first.tools));
         expect(request.systemPrompt).toBe(first.systemPrompt);
@@ -250,13 +278,84 @@ describe("session tool help", () => {
       const outgoing = vi.spyOn(loop.deps.memoryManager.sessions, "saveSession");
       await loop.newConversation();
       await Promise.all(outgoing.mock.results.map(({ value }) => value));
-      expect(loop.resolveToolScope("").compactTools).toBeUndefined();
+      const fresh = loop.resolveToolScope("");
+      for (const flag of ["compactTools", "resultRead", "referenceCatalog", "fileBatches"] as const) {
+        expect(fresh[flag]).toBe(fileBatches ? undefined : true);
+      }
     } finally {
       hasProviderSpy.mockRestore();
       refreshProviderSpy.mockRestore();
       await loop.cleanupSession();
       loop.deps.memoryManager.sessions.closeSearchIndex();
       await cleanupTmpDir(root);
+    }
+  });
+
+  it("keeps a choice already saved with session preferences without a duplicate journal write", async () => {
+    const root = await mkdtemp(join(tmpdir(), "ave-pinned-help-"));
+    const memoryManager = new MemoryManager({ aveDir: root });
+    const { sessions } = memoryManager;
+    const provider = new RecordingProvider();
+    const { hasProviderSpy, refreshProviderSpy } = patchLoopProvider(provider);
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({
+      memoryManager, compactNewMainSessions: true, networkFetch: offlineFetch,
+    }));
+    try {
+      loop.initializeConversation();
+      const id = loop.getSessionId();
+      await loop.pickSubAgentModels(false);
+      const saved = { sessionKind: "main", toolHelp: "compact-file-batches", subAgentsOnHard: true };
+      expect(sessions.loadSessionMetadata(id)).toMatchObject(saved);
+      const writes = vi.spyOn(sessions, "saveSessionMetadata");
+      await loop.runTurn("first", undefined, undefined, userKeyboardTurn());
+      expect(provider.requests).toHaveLength(1);
+      expect(writes.mock.calls.some(([, , hint]) => hint === "before-journal")).toBe(false);
+      expect(sessions.loadSessionMetadata(id)).toMatchObject(saved);
+    } finally {
+      hasProviderSpy.mockRestore();
+      refreshProviderSpy.mockRestore();
+      await loop.cleanupSession();
+      sessions.closeSearchIndex();
+      await cleanupTmpDir(root);
+    }
+  });
+
+  it("keeps the explicit command option scoped to compact descriptions", async () => {
+    const { loop } = makeLoop(new RecordingProvider());
+    await loop.runTurn("first", {}, undefined, {
+      inputOrigin: "user-keyboard", unattendedAuthority: issueUnattendedTurnAuthority(), compactTools: true,
+    });
+    expect(loop.resolveToolScope("").compactTools).toBe(true);
+    expect(loop.resolveToolScope("").resultRead).toBeUndefined();
+    expect(loop.resolveToolScope("").referenceCatalog).toBeUndefined();
+    expect(loop.resolveToolScope("").fileBatches).toBeUndefined();
+    expect(loop.sessionToolHelp).toBeUndefined();
+  });
+
+  it("retains the original command-line tools when opening a grouped desktop conversation", () => {
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({ disableSessionPersistence: true }));
+    loop.sessionToolHelp = "compact-file-batches";
+    const previous = process.argv;
+    try {
+      process.argv = [...previous, "--exec"];
+      expect(loop.resolveToolScope("").fileBatches).toBeUndefined();
+    } finally { process.argv = previous; }
+    expect(loop.resolveToolScope("").fileBatches).toBe(true);
+  });
+
+  it("keeps canonical file tools for fixed lists and headless callers", () => {
+    for (const overrides of [{ forcedActiveToolNames: new Set(["read_file"]) }, { headless: true }]) {
+      const toolRegistry = new ToolRegistry();
+      for (const tool of [...createFileTools(), createToolSearchTool(), createCallTool()]) toolRegistry.register(tool);
+      const loop = new ConversationLoop(makeBasicConversationLoopDeps({
+        toolRegistry, compactNewMainSessions: true, disableSessionPersistence: true, ...overrides,
+      }));
+      loop.initializeConversation();
+      const scope = loop.resolveToolScope("");
+      expect(scope.fileBatches).toBeUndefined();
+      const names = loop.rebuildToolSchemas(scope).map(tool => tool.name);
+      expect(names).toContain("read_file");
+      expect(names).not.toContain("read");
     }
   });
 
@@ -270,16 +369,168 @@ describe("session tool help", () => {
       await memoryManager.sessions.saveSession(id, []);
       expect(await loop.loadSession(id)).toBe(true);
       expect(loop.resolveToolScope("").compactTools).toBeUndefined();
+      expect(loop.resolveToolScope("").resultRead).toBeUndefined();
+      expect(loop.resolveToolScope("").referenceCatalog).toBeUndefined();
+      expect(loop.resolveToolScope("").fileBatches).toBeUndefined();
       expect(memoryManager.sessions.loadSessionMetadata(id)?.toolHelp).toBeUndefined();
       for (const kind of ["routine", "subagent", "main"] as const) {
         await loop.newConversation(kind);
         expect(loop.resolveToolScope("").compactTools === true).toBe(kind === "main");
+        expect(loop.resolveToolScope("").resultRead === true).toBe(kind === "main");
+        expect(loop.resolveToolScope("").referenceCatalog === true).toBe(kind === "main");
+        expect(loop.resolveToolScope("").fileBatches === true).toBe(kind === "main");
       }
     } finally {
       await loop.cleanupSession();
       memoryManager.sessions.closeSearchIndex();
       await cleanupTmpDir(root);
     }
+  });
+});
+
+function openReaderSession(readers: "both" | "file" | "result" = "both") {
+  const toolRegistry = new ToolRegistry();
+  const file = new ReadFileTool();
+  if (readers !== "result") toolRegistry.register(file);
+  if (readers !== "file") toolRegistry.register(createReadToolResultChunkTool());
+  toolRegistry.register(createCallTool());
+  const loop = new ConversationLoop(makeBasicConversationLoopDeps({
+    toolRegistry, compactNewMainSessions: true, disableSessionPersistence: true,
+  }));
+  loop.initializeConversation();
+  // Earlier saved conversations retain the original paired reader and wire names.
+  loop.sessionToolHelp = "compact-reference-catalog";
+  return { loop, toolRegistry, file };
+}
+
+describe("session result reads", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each(["file", "result"] as const)("preserves a scope with just the %s reader", (kind) => {
+    const { loop } = openReaderSession(kind);
+    const scope = loop.resolveToolScope("");
+    expect(scope.resultRead).toBe(true);
+    expect(loop.rebuildToolSchemas(scope)).toEqual(loop.rebuildToolSchemas({ ...scope, resultRead: undefined, referenceCatalog: undefined }));
+  });
+
+  it.each(["read_file", "read_tool_result_chunk"])("does not combine a denied reader (%s)", pattern => {
+    const { loop, toolRegistry } = openReaderSession();
+    toolRegistry.setDenyRules([{ pattern }]);
+    const scope = loop.resolveToolScope("");
+    const tools = loop.rebuildToolSchemas(scope);
+    expect(tools.map(tool => tool.name)).not.toContain(pattern);
+    expect(tools).toEqual(loop.rebuildToolSchemas({ ...scope, resultRead: undefined, referenceCatalog: undefined }));
+  });
+
+  it("adds match guidance only to new main sessions without altering edit schemas", () => {
+    const { loop, toolRegistry } = openReaderSession();
+    for (const tool of [new EditFileTool(), new ApplyPatchTool()]) toolRegistry.register(tool);
+    const scope = loop.resolveToolScope("");
+    const compact = loop.rebuildToolSchemas({ ...scope, resultRead: undefined, referenceCatalog: undefined });
+    const current = loop.rebuildToolSchemas(scope);
+    for (const [name, hint] of [["edit_file", "one match"], ["apply_patch", "unique context"]] as const) {
+      const before = compact.find(schema => schema.name === name);
+      const after = current.find(schema => schema.name === name);
+      if (!before || !after) throw new Error("Missing edit tool");
+      expect(before.description).not.toContain(hint);
+      expect(after.description).toContain(before.description);
+      expect(after.description).toContain(hint);
+      expect(after.inputSchema).toEqual(before.inputSchema);
+    }
+  });
+
+  it("shortens only shell annotations while retaining live host guidance and authority fields", () => {
+    const { loop, toolRegistry } = openReaderSession();
+    const shell = new BashTool();
+    const original = shell.description;
+    let suffix = "";
+    vi.spyOn(shell, "description", "get").mockImplementation(() => original + suffix);
+    toolRegistry.register(shell);
+    const scope = loop.resolveToolScope("");
+    const compact = { ...scope, resultRead: undefined, referenceCatalog: undefined };
+    const before = loop.rebuildToolSchemas(compact).find(s => s.name === "bash");
+    const wire = loop.rebuildToolSchemas(scope).find(s => s.name === "bash");
+    const plain = loop.rebuildToolSchemas({ ...compact, compactTools: undefined }).find(s => s.name === "bash");
+    if (!before || !wire || !plain) throw new Error("Missing shell tool");
+    expect(before).toEqual(plain);
+    expect(before.description).toBe(original);
+    expect(wire.description).toContain("result.toolUseId");
+    expect(wire.description).toContain("path and permission checks");
+    expect(wire.description).toContain(original.slice(original.indexOf("Recursive copying")));
+    const shape = (value: unknown) => JSON.stringify(value, (key, item) => key === "description" ? undefined : item);
+    expect(shape(wire)).toBe(shape(before));
+    for (const key of ["command", "executionMode", "justification"]) {
+      expect(wire.inputSchema.properties[key]).toEqual(before.inputSchema.properties[key]);
+    }
+    for (const key of ["cwd", "timeoutSeconds", "run_in_background"]) {
+      expect(JSON.stringify(wire.inputSchema.properties[key]).length).toBeLessThan(JSON.stringify(before.inputSchema.properties[key]).length);
+    }
+    expect(JSON.stringify(wire)).toBe(JSON.stringify(loop.rebuildToolSchemas(scope).find(s => s.name === "bash")));
+    suffix = " Host commands require approval.";
+    expect(wire.description.endsWith(suffix)).toBe(true);
+    expect(before.description).toBe(original + suffix);
+    toolRegistry.setDenyRules([{ pattern: "read_tool_result_chunk" }]);
+    expect(loop.rebuildToolSchemas(scope).find(s => s.name === "bash")).toEqual(before);
+  });
+
+  it("does not change the registry or the older compact definition", () => {
+    const { loop, toolRegistry } = openReaderSession();
+    const scope = loop.resolveToolScope("");
+    const registry = JSON.stringify(toolRegistry.getToolSchemasForScope(scope));
+    const legacy = { ...scope, resultRead: undefined, referenceCatalog: undefined };
+    const before = JSON.stringify(loop.rebuildToolSchemas(legacy));
+    const after = JSON.stringify(loop.rebuildToolSchemas(scope));
+    expect(after).toContain("toolUseId");
+    expect(after).not.toContain("read_tool_result_chunk");
+    expect(after.length).toBeLessThan(before.length);
+    expect(JSON.stringify(loop.rebuildToolSchemas(legacy))).toBe(before);
+    expect(JSON.stringify(toolRegistry.getToolSchemasForScope(scope))).toBe(registry);
+  });
+
+  it.each([false, true])("routes large reads through the original authority and replays the written call (indirect %s)", async (indirect) => {
+    const { loop, toolRegistry, file } = openReaderSession();
+    const fileRead = vi.spyOn(file, "execute");
+    const content = JSON.stringify({ prefix: "가".repeat(50000), value: "SENTINEL", suffix: "😀".repeat(25000) });
+    toolRegistry.register(createDynamicTool({
+      name: "long_output", source: "builtin", category: "read", description: "Large output",
+      jsonSchema: { type: "object", properties: {} }, isReadOnly: () => true,
+      execute: async () => ({ output: content, isError: false }),
+    }));
+    const args = { result: { toolUseId: "large", query: "SENTINEL", maxChars: 500 } };
+    const name = indirect ? "call_tool" : "read_file";
+    const input = indirect ? { name: "read_file", arguments: args } : args;
+    const provider = new ScriptedTurnProvider([
+      toolRound("large", "long_output"),
+      toolRound("find", name, input),
+      toolRound("mixed", "read_file", { ...args, path: "private" }),
+      toolRound("missing", "read_file", { result: { toolUseId: "another-session" } }),
+      said("done"),
+    ]);
+    const requests = vi.spyOn(provider, "streamTurn");
+    patchLoopProvider(provider);
+    await loop.runTurn("find the marker", undefined, undefined, userKeyboardTurn());
+    const sent = requests.mock.calls as unknown as [StreamTurnParams][];
+    expect(sent).toHaveLength(5);
+    const last = sent.at(-1)?.[0];
+    if (!last) throw new Error("Missing final request");
+    for (const [request] of sent) {
+      expect(JSON.stringify(request.tools)).toBe(JSON.stringify(last.tools));
+      expect(JSON.stringify(request.tools)).not.toContain("read_tool_result_chunk");
+    }
+    const rows = last.messages;
+    expect(rows.find(m => m.role === "tool_result" && m.toolUseId === "large")?.content).toContain('Call read_file with {"result":{"toolUseId":');
+    expect(rows).toContainEqual(expect.objectContaining({ role: "assistant", toolCalls: [expect.objectContaining({ id: "find", name, input })] }));
+    const found = rows.find(m => m.role === "tool_result" && m.toolUseId === "find");
+    expect(found).toMatchObject({ toolName: name });
+    if (found?.role !== "tool_result") throw new Error("Missing result");
+    expect(JSON.parse(found.content)).toMatchObject({ matchOffset: content.indexOf(args.result.query), found: true });
+    for (const id of ["mixed", "missing"]) {
+      expect(rows.find(m => m.role === "tool_result" && m.toolUseId === id)).toMatchObject({ isError: true });
+    }
+    expect(fileRead).not.toHaveBeenCalled();
+    const history = loop.getHistory().getMessages();
+    expect(history).toContainEqual(expect.objectContaining({ role: "tool_result", toolName: "read_tool_result_chunk", toolUseId: "find" }));
+    expect(prepareMarkedToolResultsForWire(history, true)).toContainEqual(found);
   });
 });
 

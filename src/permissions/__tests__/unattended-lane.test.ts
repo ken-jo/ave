@@ -8,6 +8,7 @@ import { requiredValue } from "../../__tests__/support/required-value.js";
 import { reviewerJudgeOutcomeForTest } from "../../__tests__/support/reviewer-judge.js";
 import { decidePermission, type PermissionDecisionRequest } from "../decision-pipeline.js";
 import { PermissionManager, type ReviewerDispatchResult } from "../permission-manager.js";
+import * as queryService from "../../main/windows-paths/query-core.js";
 import { endRunSession, registerRunSession } from "../run-grants.js";
 import type { ToolEffectEvidence } from "../tool-effect-evidence.js";
 import { endUnattendedStage, onUnattendedDenied, registerUnattendedStage, type UnattendedStageEntry } from "../unattended-lane-registry.js";
@@ -209,6 +210,44 @@ describe("unattended permission decisions", () => {
         ...(bits & 128 ? { reviewer: { status: "success", level: "low" } as const } : {}),
       };
       expect(["allow", "sandbox-auto", "deny"]).toContain(decidePermission(request).outcome);
+    }
+  });
+
+  it.each(["current", "effect", "ended", "lost"])("validates live stage evidence after a single core call (%s)", async (scenario) => {
+    const manager = new PermissionManager();
+    const owner = new queryService.WindowsQueryCore("unused", "");
+    vi.spyOn(owner, "ownsProfile", "get").mockReturnValue(true);
+    const selected = vi.spyOn(queryService, "windowsQueryCore").mockReturnValue(owner);
+    const decide = vi.spyOn(owner, "decidePolicy").mockImplementation(async () => {
+      if (scenario === "lost") throw new Error("lost");
+      return "unattended-envelope,unattended-envelope,forbidden-unattended,unattended-envelope,unattended-envelope";
+    });
+    const sessionId = "private-stage";
+    let effect: ToolEffectEvidence = "safe";
+    manager.setUnattendedToolEffectResolver({ effectOf: () => effect });
+    registerRunSession(entry.runKey, sessionId, { stageId: entry.stageId, stageName: "Stage", lane: "attended" });
+    registerUnattendedStage(sessionId, entry);
+    try {
+      const initial = manager.checkDetailed("read_file", "builtin", "read", undefined, {
+        sessionId, unattendedCallInput: { password: "private-value" },
+      }, {});
+      if (!("pending" in initial)) throw new Error("The core did not receive the initial request");
+      if (scenario === "effect") effect = "unknown";
+      if (scenario === "ended") endUnattendedStage(sessionId);
+      const resolved = await initial.pending;
+      expect(decide).toHaveBeenCalledTimes(1);
+      const evidence = decide.mock.calls[0]?.[0];
+      if (!evidence) throw new Error("Expected policy evidence");
+      expect(evidence).not.toContain("private-");
+      expect(JSON.parse(evidence)).toMatchObject({ unattended: true, insideEnvelope: true, isolation: true });
+      expect(resolved.decision).toBe(scenario === "current" ? "allow" : "deny");
+      effect = "unknown";
+      expect(manager.recheckPermission(resolved).decision).toBe("deny");
+      expect(decide).toHaveBeenCalledTimes(1);
+    } finally {
+      selected.mockRestore();
+      endUnattendedStage(sessionId);
+      endRunSession(sessionId);
     }
   });
 

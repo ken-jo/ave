@@ -64,7 +64,8 @@ retains ownership of request projection and attachment limits.
 ## Process Boundaries
 
 [Core ownership and process cutover](core-ownership.md) describes the private
-Rust control channel and the conditions for transferring live services.
+Rust control channel, the Windows configuration and command roles, and
+the conditions for transferring live services.
 
 Local document previews use a bounded and killable child. Admission covers reading
 and parsing; separate startup and parse deadlines cover the child lifecycle.
@@ -1090,8 +1091,36 @@ Important rules:
   Session metadata pins the choice before the first transcript write. Resume
   and both kinds of fork retain it. Missing or unknown values keep the original
   standard descriptions, including for empty conversations. A command's explicit
-  concise option applies only to that live command session. The description
-  choice changes neither tool order and constraints nor permission checks.
+  concise option applies only to that live command session. The original
+  compact choice retains its separate result reader. Sessions pinned to
+  `compact-result-read` combine the two readers only when both builtins are
+  offered. In that scope the shell uses concise command and field guidance
+  with the same approval, archive and platform restrictions.
+- Sessions pinned to `compact-reference-catalog` keep
+  the combined reader and offer `memory_write` and `skill_read` through the
+  catalog when both lookup and forwarding are available. The full definitions
+  enter history on demand without changing the stable tool list. Fixed lists
+  and unattended runs keep their original offer. If a provider rejects a
+  lookup or forwarding schema, that turn rebuilds the direct offer under the
+  same permissions and continues excluding every rejected schema. Stored
+  choices and earlier transcripts are never rewritten.
+- New interactive desktop main chats pin `compact-file-batches` before the
+  first request. They keep reference discovery and project the available
+  file operations as `read`, `write`, `edit`, `open`, `move`, `delete` and `copy`.
+  Each takes 1–32 items. Read modes distinguish text, documents, images,
+  directory entries, name patterns, content search and prior results.
+  The patch tool is absent. A move waits for a later response after an edit.
+  A separate `shell` call takes one command and requires an explicit
+  interpreter only when both are offered. A refused choice never changes
+  interpreters. Existing conversations and their forks retain the stored
+  profile. Fixed lists, child runs and command-line runs keep their own tools.
+- A malformed or over-budget group has no effects. Each admitted item passes
+  through the original tool's authorization and scheduling, records its own
+  outcome and retains its own provenance. A refusal does not grant access to
+  a sibling. The journal retains canonical calls. The provider sees its
+  original call id and argument order followed by one ordered set of results.
+  The stored mapping contains keys and indices only, never a second copy of
+  file contents. An imported session discards that mapping.
 - Explicit project metadata must be attached before a project-scoped new
   session is persisted; a general conversation remains unscoped.
 - Tool calls must not execute until the permission manager has resolved the
@@ -1405,6 +1434,15 @@ changing `maxChars` never changes the requested position. Returned boundaries do
 not split Unicode surrogate pairs. Search misses return `found: false` and no
 next offset; after a match, `nextOffset` continues after the returned context.
 
+In conversations with combined reads, the model calls `read_file` with
+a single `result` object in place of `path`. It contains `toolUseId`, a UTF-16
+`offset`, a `maxChars` budget and an optional literal `query`. The loop resolves
+the call to the original result reader before authorization. Mixed arguments
+are rejected. It never records a file read for editing. Producer trust,
+artifact availability and audit follow the result reader. Provider replay
+restores the model’s original call and projects only the host recovery
+instructions. Stored results retain their original text.
+
 `web_fetch` retains at most 2 MiB of response body bytes in a fixed buffer and
 cancels body reads when the tool caller aborts. It extracts readable text only
 from declared HTML; other response text keeps its whitespace and markup.
@@ -1599,6 +1637,9 @@ the role preset, the staged-origin warning, the skills catalog, MCP server
 guidance, MCP app context, the browser pane note, the deferred tool catalog,
 the requestable plugin catalog, user preferences, the memory index and
 overview, indexed knowledge, ranked memory notes and the host-shell note.
+New main chats using the combined reader omit the memory index only if its
+visible text matches the unmodified starter template. User preferences and
+selected notes remain independent.
 Untrusted sections keep their own fences and labels inside the block, and no
 item text can close the block. A compaction inside the turn can summarize the
 row that carried an item; the items the remaining rows no longer hold are then
@@ -3785,6 +3826,19 @@ unchanged, because a parent DACL change does not change file timestamps.
 Untrusted or malformed policy locks editing and requires approval. Settings
 shows the path and cause, and the audit logger records the failure without policy
 contents. Other platforms retain their existing read behavior.
+
+### File replacement and movement
+
+Local text replacement on macOS and Linux stages bytes with restricted
+access in the target directory. A writer rechecks authority after waiting,
+before effects and at commit. It verifies content, ownership, ordinary mode
+bits, access ACLs and supported extended attributes before replacing an
+existing file. Special mode bits and file capabilities are never restored.
+A staging file with inherited access rules or unverifiable metadata blocks
+the replacement. Exclusive regular-file moves use verified directory handles
+and same-volume rename, preserving the file identity. A cross-volume move
+fails without copying or deleting the source. Copy keeps its separate
+restricted destination policy.
 
 ### Structured File Transfers
 

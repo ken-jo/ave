@@ -9,5 +9,5 @@ mod token;
 mod win32;
 
 fn main() {
-    launcher::main()
+    launcher::main::<false>()
 }

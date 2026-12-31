@@ -6,6 +6,14 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicI32, Ordering};
 
 #[cfg(test)]
+pub fn link_fixture_entry(
+    source: &std::path::Path,
+    target: &std::path::Path,
+) -> std::io::Result<()> {
+    std::fs::hard_link(source, target)
+}
+
+#[cfg(test)]
 pub fn move_fixture_entry(
     source: &std::path::Path,
     target: &std::path::Path,

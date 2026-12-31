@@ -63,7 +63,7 @@ import { inspectLargeTranscript, readLargeUsage, regularTranscript } from "./lar
 import { archiveAndPublish, recoverArchiveTransfer } from "./session-archive-transfer.js";
 import { parseArchivedHistory, pendingArchiveLink } from "./session-archive-recovery.js";
 import {
-  appendJsonlRecords, appendObservers,
+  appendJsonlRecords, appendObservers, type AppendOptions, type AppendedTranscriptState,
   orderToolResultRows,
   parseTurnInflightRecord,
   recoverInterruptedTurn,
@@ -135,7 +135,7 @@ function fileVersion(path: string): string | undefined {
   if (file) return versionOf(file);
 }
 
-function versionOf(file: BigIntStats): string {
+export function versionOf(file: BigIntStats): string {
   return `${file.size}:${file.mtimeNs}:${file.ctimeNs}:${file.dev}:${file.ino}`;
 }
 
@@ -373,7 +373,12 @@ export interface Checkpoint {
   compactNum?: number;
 }
 
-export type SessionToolHelp = "standard" | "compact";
+export type SessionToolHelp = "standard" | "compact" | "compact-result-read" | "compact-reference-catalog" | "compact-file-batches";
+
+function isSessionToolHelp(value: unknown): value is SessionToolHelp {
+  return value === "standard" || value === "compact" || value === "compact-result-read"
+    || value === "compact-reference-catalog" || value === "compact-file-batches";
+}
 
 // Metadata may be partial; missing kind normalizes without inferring chronological continuity.
 export interface SessionMetadata {
@@ -864,7 +869,7 @@ export function normalizeSessionMetadata(raw: Record<string, unknown>): SessionM
     : undefined;
   return {
     sessionKind: normalizeSessionKind(raw.sessionKind),
-    ...(raw.sessionKind === "main" && (raw.toolHelp === "compact" || raw.toolHelp === "standard")
+    ...(raw.sessionKind === "main" && isSessionToolHelp(raw.toolHelp)
       ? { toolHelp: raw.toolHelp } : {}),
     routineId,
     routineTitle: typeof raw.routineTitle === "string" ? raw.routineTitle : undefined,
@@ -951,6 +956,11 @@ interface SessionFile {
 type MetadataReader = (id: string) => SessionMetadata | null;
 
 const SEARCH_REPAIR_INTENT = ".search-repair.json";
+
+export interface TranscriptReplacement {
+  replace(lines: string): Promise<void>;
+  verifyUnchanged?(): void;
+}
 
 export class SessionRepository {
   private readonly sessionNamespace: ReturnType<typeof openFeatureNamespace>;
@@ -1156,17 +1166,28 @@ export class SessionRepository {
     await withFileLock(targetPath, () => this.saveSessionLocked(sessionId, targetPath, messages.slice(), undefined, hint), { createTarget: false });
   }
 
-  protected async saveSessionLocked(sessionId: string, targetPath: string, messages: unknown[], schedules?: ScheduleRunRecord[], _hint?: "before-journal"): Promise<void> {
-    await this.commitSessionLocked(sessionId, targetPath, messages, schedules);
+  protected async saveSessionLocked(sessionId: string, targetPath: string, messages: unknown[], schedules?: ScheduleRunRecord[], _hint?: "before-journal", archiveNumber?: number): Promise<void> {
+    await this.commitSessionLocked(sessionId, targetPath, messages, schedules, archiveNumber);
     this.indexSessionForSearch(sessionId, messages);
   }
 
-  protected async commitSessionLocked(sessionId: string, targetPath: string, messages: unknown[], schedules?: ScheduleRunRecord[]): Promise<void> {
-    await this.writeSessionTranscriptLocked(sessionId, targetPath, messages, schedules);
-    // Whole-history save supersedes orphan recovery state only after directory sync.
-    if (!this.isTurnJournalLive(sessionId)) {
-      removeTurnInflightRecord(turnInflightPath(this.sessionsDir, sessionId));
-    }
+  protected async commitSessionLocked(sessionId: string, targetPath: string, messages: unknown[], schedules?: ScheduleRunRecord[], archiveNumber?: number): Promise<void> {
+    const retire = this.prepareJournalRetirement(sessionId);
+    await this.writeSessionTranscriptLocked(sessionId, targetPath, messages, schedules, archiveNumber);
+    // A whole-history save may absorb only a journal that preceded it.
+    if (retire && !this.isTurnJournalLive(sessionId)) await retire();
+  }
+
+  protected prepareJournalRetirement(sessionId: string): (() => void | Promise<void>) | undefined {
+    if (this.isTurnJournalLive(sessionId)) return;
+    const path = turnInflightPath(this.sessionsDir, sessionId);
+    const before = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    if (!before) return;
+    return () => {
+      const current = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+      if (current && current.dev === before.dev && current.ino === before.ino && current.birthtimeNs === before.birthtimeNs
+        && current.ctimeNs === before.ctimeNs && current.size === before.size) removeTurnInflightRecord(path);
+    };
   }
 
   // The lock serializes app writers. A delayed rename must not overwrite an
@@ -1213,11 +1234,17 @@ export class SessionRepository {
   }
 
   // Rewrite through temp, fsync, and rename so crashes retain a complete prior transcript.
-  protected async writeSessionTranscriptLocked(sessionId: string, targetPath: string, messages: unknown[], schedules?: ScheduleRunRecord[]): Promise<void> {
+  protected bindTranscriptReplacement(_sessionId: string, targetPath: string, _archiveNumber?: number): TranscriptReplacement {
+    // Replacement holds the transcript lock, so retain its one-second contention budget.
+    return { replace: lines => writeUtf8FileAtomic(targetPath, lines, undefined, SYNC_UI_BLOCKING_ATTEMPTS) };
+  }
+
+  protected async writeSessionTranscriptLocked(sessionId: string, targetPath: string, messages: unknown[], schedules?: ScheduleRunRecord[], archiveNumber?: number): Promise<void> {
     this.assertSessionWritable(sessionId);
     if (!schedules && this.isLargeSession(sessionId) && !this.continuesLargeTranscript(targetPath, messages)) {
       throw new Error("Large session resume required before saving");
     }
+    const publication = this.bindTranscriptReplacement(sessionId, targetPath, archiveNumber);
     const prepared = this.prepareSessionMessagesForDisk(sessionId, messages);
     let bytes: Buffer | undefined;
     try {
@@ -1227,16 +1254,18 @@ export class SessionRepository {
     }
     const records = schedules ?? (bytes ? schedulesInBuffer(bytes) : []);
     const lines = `${mergeScheduleRunRecords(prepared.messages, records, (record) => record).map((m) => JSON.stringify(m)).join("\n")}\n`;
-    // Replacement still holds the transcript lock, so retain its one-second contention budget.
-    const replace = () => writeUtf8FileAtomic(targetPath, lines, undefined, SYNC_UI_BLOCKING_ATTEMPTS);
+    let synced = false;
     if (bytes?.equals(Buffer.from(lines, "utf8"))) {
+      publication.verifyUnchanged?.();
       try {
         await syncExistingFile(targetPath);
+        synced = true;
       } catch {
-        // Retry through the atomic writer when in-place durability cannot be confirmed.
-        await replace();
+        // Only a failed sync may use the atomic writer, never a lost owner or changed source.
       }
-    } else await replace();
+    }
+    if (synced) publication.verifyUnchanged?.();
+    else await publication.replace(lines);
     const version = fileVersion(targetPath);
     if (version) this.rememberReferences(targetPath, version, {
       captureIds: prepared.keepCaptureIds, resultKeys: prepared.keepArtifactKeys,
@@ -1294,11 +1323,10 @@ export class SessionRepository {
           this.validationMs.set(targetPath, performance.now() - started);
         }
         try {
-          await this.appendSessionProgressLocked(sessionId, targetPath, ids, rows);
+          return await this.appendSessionProgressLocked(sessionId, targetPath, ids, rows, messages);
         } finally {
           if (observe) this.validationMs?.delete(targetPath);
         }
-        return "appended";
       }
       await this.rewriteSessionProgressLocked(sessionId, targetPath, messages);
       return "rewritten";
@@ -1307,27 +1335,44 @@ export class SessionRepository {
 
   declare private validationMs?: Map<string, number>;
 
+  protected appendTranscriptRows(
+    _sessionId: string, path: string, records: unknown[], _expectedVersion: string | undefined, options: AppendOptions,
+  ): Promise<AppendedTranscriptState | undefined> {
+    return appendJsonlRecords(path, records, options);
+  }
+
   protected async appendSessionProgressLocked(
     sessionId: string,
     targetPath: string,
     ids: string[],
     rows: unknown[],
-  ): Promise<void> {
+    messages: unknown[],
+  ): Promise<"appended" | "rewritten"> {
     const prepared = this.prepareSessionMessagesForDisk(sessionId, rows);
     const cached = this.artifactReferences.get(targetPath);
     const extend = cached && cached.version === fileVersion(targetPath);
     const observe = this.validationMs?.has(targetPath) ? appendObservers().get(targetPath) : undefined;
-    const after = await appendJsonlRecords(targetPath, prepared.messages, observe
-      ? { existingOnly: false, observe, idValidationMs: this.validationMs?.get(targetPath) } : undefined);
-    const version = fileVersion(targetPath);
+    const expected = transcriptWriteStates.get(targetPath)?.version;
+    const after = await this.appendTranscriptRows(sessionId, targetPath, prepared.messages, expected,
+      { existingOnly: false, observe, idValidationMs: this.validationMs?.get(targetPath) });
+    if (!after) {
+      // No command was sent. Never split a large progress group into separate
+      // grants, or read a large original into memory for a replacement.
+      if (!expected || expected !== fileVersion(targetPath) || this.isLargeSession(sessionId)) {
+        throw new Error("Cannot replace an oversized session append");
+      }
+      await this.writeSessionTranscriptLocked(sessionId, targetPath, messages);
+      return "rewritten";
+    }
+    const version = after.version ?? fileVersion(targetPath);
     transcriptWriteStates.set(targetPath, { ids, ...after, writer: this.writer, version });
     // Progress can land between every pair of tool calls. Extend only a known, durably appended prefix.
-    if (extend) {
-      if (!version) return;
+    if (extend && version) {
       for (const id of prepared.keepCaptureIds) cached.captureIds.add(id);
       for (const key of prepared.keepArtifactKeys) cached.resultKeys.add(key);
       cached.version = version;
     }
+    return "appended";
   }
 
   protected rewriteSessionProgressLocked(sessionId: string, targetPath: string, messages: unknown[]): Promise<void> {
@@ -1635,6 +1680,7 @@ export class SessionRepository {
     if (!isValidStoredRun(run, run.routineId)) throw new Error("Invalid schedule run transcript record");
     const path = join(this.sessionsDir, `${sessionId}.jsonl`);
     return withFileLock(path, async () => {
+      const expected = fileVersion(path);
       const records = this.readScheduleRunRecords(path);
       if (!records) return false;
       const id = scheduleRunKey(run.routineId, run.firedAt);
@@ -1644,12 +1690,13 @@ export class SessionRepository {
       // this exact append, even when the schedule itself crosses the threshold.
       const state = transcriptWriteStates.get(path);
       let version: string | undefined;
-      const after = await appendJsonlRecords(path, [record], {
+      const after = await this.appendTranscriptRows(sessionId, path, [record], expected, {
         existingOnly: true,
         observe: state?.version ? ({ before, after }) => {
           if (state.version === versionOf(before)) version = versionOf(after);
         } : undefined,
       });
+      if (!after) throw new Error("Schedule append exceeds the row limit");
       if (state && transcriptWriteStates.get(path) === state) {
         if (version && version === fileVersion(path)) transcriptWriteStates.set(path, { ...state, ...after, version });
         else transcriptWriteStates.delete(path);
@@ -1836,7 +1883,7 @@ export class SessionRepository {
             home: this.aveDir, root: this.checkpointsDir, id: sessionId, path, version, digest,
             number: boundary.compactNum, end, first: rows[0], schedules,
             validate: linked => { validate(linked); signal.throwIfAborted(); },
-            publish: () => this.saveSessionLocked(sessionId, path, rows, schedules, "before-journal"),
+            publish: archiveNumber => this.saveSessionLocked(sessionId, path, rows, schedules, "before-journal", archiveNumber),
             onRollback: restored => { version = restored; },
             warn: error => {
               deferred = true;
@@ -1999,7 +2046,10 @@ export class SessionRepository {
     });
     // Pin before finish publishes or releases its reservation; waiting first permits pruning in the microtask gap.
     let pending = this.unpublishedOutputCaptures.get(sessionId);
-    if (!pending) this.unpublishedOutputCaptures.set(sessionId, pending = new Set());
+    if (!pending) {
+      pending = new Set();
+      this.unpublishedOutputCaptures.set(sessionId, pending);
+    }
     pending.add(capture.captureId);
     return {
       captureId: capture.captureId,
@@ -2126,7 +2176,9 @@ export class SessionRepository {
         MAX_SUMMARY_PREAMBLE_CHARS,
       ),
     };
-    if (safe.sessionKind !== "main" || (safe.toolHelp !== "compact" && safe.toolHelp !== "standard")) delete safe.toolHelp;
+    // Older description choices accepted an implicit main kind. Result reads require an explicit main session.
+    const helpKind = safe.toolHelp === "standard" || safe.toolHelp === "compact" ? safe.sessionKind : metadata.sessionKind;
+    if (helpKind !== "main" || !isSessionToolHelp(safe.toolHelp)) delete safe.toolHelp;
     const hasA2AWireHandlerId = safe.a2aWireHandlerId !== undefined;
     const hasA2AWireInternalOrigin = safe.a2aWireInternalOrigin !== undefined;
     const detachedTerminalState = asTerminalA2ATaskState(safe.subAgentTaskState);

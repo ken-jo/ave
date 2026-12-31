@@ -29,9 +29,11 @@ async function dispatchReview(args: ReviewArguments, headless: boolean): Promise
     context, evaluationContext, sandboxAttestation, callbacks, meta, approvalPurpose, hostShellExecutionPlan,
     abortSignal, auditInput, sessionId, permissionDecision] = args;
   if (!manager) throw new JudgeContractError("Permission review requires the permission manager");
-  const initial = permissionDecision as PermissionCheckResult | undefined ?? manager.checkDetailed(toolName, source, category, undefined, {
+  const first = permissionDecision as PermissionCheckResult | undefined ?? manager.checkDetailed(toolName, source, category, undefined, {
     ...context, sessionId, projectRulesCwd: evaluationContext.executionCwd,
-  });
+  }, { signal: abortSignal });
+  const initial = "pending" in first ? await first.pending : first;
+  abortSignal?.throwIfAborted();
   if (!initial.reviewer) return initial;
   emitPermissionReview(callbacks, { status: "reviewing", toolName, toolCategory: category, source, ...meta,
     ...(approvalPurpose ? { approvalPurpose } : {}) });
@@ -53,16 +55,17 @@ async function dispatchReview(args: ReviewArguments, headless: boolean): Promise
     additionalDirectories: context.additionalDirectories ?? [] }, { lane: headless ? "headless" : "foreground-auto", abortSignal });
   if (abortSignal?.aborted) {
     if (initial.pipelineRequest?.unattended) {
-      manager.resolveReviewedPermission(initial, {
+      await manager.resolveReviewedPermission(initial, {
         verdict: { level: "high", reason: "Permission review cancelled." },
         outcome: "error", cacheReason: "miss-not-found", judge: { judged: false, skip: "rule-decided" },
-      });
+      }, { signal: abortSignal });
     }
     emitPermissionReview(callbacks, { status: "failed", toolName, toolCategory: category, source, ...meta,
       reason: "Permission review cancelled.", ...(approvalPurpose ? { approvalPurpose } : {}) });
     abortSignal.throwIfAborted();
   }
-  const decision = manager.resolveReviewedPermission(initial, review);
+  const decision = await manager.resolveReviewedPermission(initial, review, { signal: abortSignal });
+  abortSignal?.throwIfAborted();
   emitPermissionReview(callbacks, { status: decision.decision === "allow" ? "auto_approved" : initial.pipelineRequest?.unattended ? "failed" : "needs_approval",
     toolName, toolCategory: category, source, ...meta, verdictLevel: review.verdict.level, reason: decision.reason,
     ...(approvalPurpose ? { approvalPurpose } : {}) });

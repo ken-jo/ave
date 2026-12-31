@@ -63,7 +63,7 @@ export function createShellNetworkPermissionEvaluator(manager?: PermissionManage
       ...snapshot(evaluated, request.rememberedGrant),
       recheck: (rememberedGrant, approvalSurface) => snapshot(manager.checkLoadedNetworkPermission(destination, {
         ...context, approvalSurface, headless: request.context.headless === true || approvalSurface === "unavailable",
-      }), rememberedGrant),
+      }, evaluated.permission), rememberedGrant),
     };
   };
 }
@@ -77,7 +77,7 @@ export function createApprovalGateEgressRequester(
     const requestId = randomUUID();
     const { host, port } = request.destination;
     const { toolName } = request;
-    let reviewerVerdict;
+    let reviewerVerdict: Awaited<ReturnType<PermissionManager["dispatchReviewer"]>>["verdict"] | undefined;
     let recheckedRule: NetworkPermissionEvaluation["rule"];
     if (!permissionManager) throw new Error("Shell egress requires a permission manager");
     const cwd = request.workspaceRoot ?? process.cwd();
@@ -100,7 +100,8 @@ export function createApprovalGateEgressRequester(
         trustOrigin: "llm-tool-arg",
         ...(request.sessionId === undefined ? {} : { sessionId: request.sessionId }),
       }, undefined, { lane: permission.reviewer.route, ...(request.abortSignal ? { abortSignal: request.abortSignal } : {}) });
-      permission = permissionManager.resolveReviewedPermission(permission, review);
+      permission = await permissionManager.resolveReviewedPermission(permission, review, { signal: request.abortSignal });
+      request.abortSignal?.throwIfAborted();
       reviewerVerdict = review.verdict;
     }
     if (permission.decision === "allow" && request.scopes.includes("once")) return { allow: true, scope: "once", oneConnection: true };

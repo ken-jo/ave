@@ -14,6 +14,8 @@ serde_json = { version = "=1.0.150", features = ["raw_value"] }
 libc = "=0.2.177"
 
 [target.'cfg(windows)'.dependencies]
+ave-windows-effects = { path = "../windows-path-kind/effects" }
+ave-job = { path = "../windows-job/core" }
 windows-sys = { version = "=0.61.2", features = ["Win32_Storage_FileSystem"] }
 
 [profile.release]

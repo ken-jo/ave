@@ -1,10 +1,13 @@
+import { createHash } from "node:crypto";
+import { isValidSessionId } from "./session-id.js";
 import { check, runChecksAsync, runChecksSync, type Checks } from "./sync-async-checks.js";
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { WindowsConfigurationRename } from "./ave-home-configuration-rename.js";
+import { windowsQueryCore } from "../main/windows-paths/query-core.js";
+import { commitWindowsCoreReplacement, fitsNativePermissionsWrite, type WindowsConfigurationReplacement } from "./ave-home-configuration-rename.js";
 import { getWindowsPathFactsWorkerEntry, readWindowsInspectionConfiguration, renameWindowsConfiguration, withWindowsDesktopPathFacts, withWindowsPathInspection } from "./windows-boot-path-facts.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
 import { acquireWindowsHomeRoot, acquireWindowsPinnedDirectory, strictHomeDacl } from "./windows-home-effect.js";
-import { closeSync, constants, fstatSync, lstatSync, openSync } from "node:fs";
+import { type BigIntStats, closeSync, constants, fstatSync, lstatSync, openSync } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { readConfigurationDescriptor } from "./windows-paths/configuration-read.js";
@@ -14,9 +17,9 @@ import {
   assertAveHomeRootWritable, aveHome, aveHomeConfigurationDirectory, aveHomeRefusalReason, AVE_HOME_CONFIGURATION_DIRECTORY, AVE_HOME_CONFIGURATION_MARKER, AVE_HOME_TRUST_MANIFEST,
   AveHomeConfigurationRefusedWriteError, AveHomeConfigurationUntrustedError, configurationHomeForFile,
   getWindowsConfigurationWriteSeal, isAveHomeConfigurationAuthorityAbsent, isAveHomeConfigurationRefused,
-  resolveRefusedConfigurationForWrite, revokeWindowsConfigurationRenames, trackWindowsConfigurationRename, verifyAveHomeConfiguration,
+  resolveRefusedConfigurationForWrite, revokeWindowsConfigurationRenames, runAveHomeAuthorityEffect, trackWindowsConfigurationRename, verifyAveHomeConfiguration,
 } from "./ave-home.js";
-import { assertBoundAtomicWrite, guardAtomicWritePhase, isCommittedAtomicWriteError, replaceUtf8FileAtomicIf, withBoundAtomicWrite, writeUtf8FileAtomicSync, writeUtf8FileAtomicWithOwnedRename } from "../lib/atomic-file.js";
+import { assertBoundAtomicWrite, guardAtomicWriteAsync, guardAtomicWritePhase, isCommittedAtomicWriteError, replaceUtf8FileAtomicIf, withBoundAtomicWrite, writeUtf8FileAtomicSync, writeUtf8FileAtomicWithOwnedRename } from "../lib/atomic-file.js";
 import { isTransientFsLockError, retryOnFileLock, SYNC_UI_BLOCKING_ATTEMPTS } from "../lib/transient-fs-lock-retry.js";
 import { bindAveHomeAuthority } from "./ave-home-authority.js";
 import { isWindowsHomeRootSafe } from "./windows-home-boundary.js";
@@ -174,6 +177,9 @@ export async function writeOwnerConfigurationFile(path: string, content: string,
     const delegated = writeSealedConfiguration(path, content, mode, entry);
     if (delegated) return delegated;
   }
+  if (windowsQueryCore() && configurationHomeForFile(path) && ["settings.json", "policy.json"].includes(basename(path).toLowerCase())) {
+    throw new AveHomeConfigurationUntrustedError(path, "Configuration replacement requires a verified boundary");
+  }
   await replaceOwnerConfigurationFileIf(path, content, () => true, mode);
 }
 
@@ -186,27 +192,224 @@ function regularIdentity(path: string): string | null {
   return `${file.volumeSerial}:${file.fileId}:${file.changeTime}`;
 }
 
+function bindSessionOwner(home: string, sessionId: string, assertWritable: () => void) {
+  const core = windowsQueryCore();
+  if (!core) return;
+  const seal = getWindowsConfigurationWriteSeal();
+  const primary = aveHome();
+  if (home.toLowerCase() !== primary.toLowerCase() && home.toLowerCase() !== seal?.home.toLowerCase()) return;
+  if (!core.ownsProfile || seal?.kind !== "sealed" || seal.home !== home || home !== primary || !isValidSessionId(sessionId)
+    || sessionId.length + ".jsonl".length > 255) throw new Error("Unverified session destination");
+  const owner = bindOwner();
+  const current = () => {
+    owner();
+    const live = getWindowsConfigurationWriteSeal();
+    if (core !== windowsQueryCore() || !core.ownsProfile || aveHome() !== home || live?.kind !== "sealed" || live.home !== home
+      || live.rootIdentity !== seal.rootIdentity || live.sid !== seal.sid) throw new Error("Session owner changed");
+    assertWritable();
+  };
+  owner();
+  // One fresh no-follow chain per attempt, held through the live grant.
+  const publish = (target: string, body: string, packet: (retry: boolean) => string, stream = false, receipt?: (text: string) => void) => {
+    let retry = false;
+    const attempt = (claim: Int32Array) => runAveHomeAuthorityEffect(home, target, () => guardAtomicWritePhase(target, () => {
+      const timeout = TOOL_TIMEOUT_POLICY.windowsAclRequestMs;
+      const message = packet(retry);
+      retry = true;
+      return commitWindowsCoreReplacement(core, message, claim, performance.now() + timeout, current, AbortSignal.timeout(timeout), stream ? body : undefined, receipt);
+    }));
+    const run = () => withRenameClaim(home, "Session", attempt);
+    // An append is not a whole-file replacement. Its authenticated receipt
+    // validates the old prefix and the exact extent of newly durable bytes.
+    return withBoundAtomicWrite(target, owner, () => receipt ? run() : guardAtomicWriteAsync(target, body, run));
+  };
+  return { core, seal, current, publish };
+}
+
+function appendSnapshot(path: string) {
+  const file = windowsHandleMetadata(path, true);
+  const stat = lstatSync(path, { bigint: true });
+  // Match libuv's BigIntStats to the exact NTFS observation, including its
+  // change clock. A same-size rewrite with restored mtime is not a prefix.
+  if (!file?.changeTime || (file.attributes & 0x410) || file.nlink !== 1n
+    || !stat.isFile() || stat.nlink !== 1n || stat.ino !== file.ino || stat.dev !== file.dev
+    || stat.size !== file.size || stat.ctimeNs !== (BigInt(file.changeTime) - 116444736000000000n) * 100n) {
+    throw new Error("Unverified session append source");
+  }
+  return { stat, identity: `${windowsObjectKey(file)}:${file.changeTime}` };
+}
+
+export function bindWindowsSessionAppend(home: string, sessionId: string, target: string, writable: () => void) {
+  const scope = bindSessionOwner(home, sessionId, writable);
+  if (!scope) return;
+  const { seal, current, publish } = scope;
+  if (target !== join(home, "sessions", `${sessionId}.jsonl`)) throw new Error("Invalid session append destination");
+  return async (body: string, accepts: (before: BigIntStats) => boolean) => {
+    current();
+    const parent = journalDirectory(dirname(target));
+    const before = appendSnapshot(target);
+    if (!parent || !accepts(before.stat)) throw new Error("Session source changed before append");
+    const bytes = Buffer.byteLength(body);
+    if (!bytes || bytes > 32 * 1024 * 1024 || !body.endsWith("\n")) throw new Error("Invalid append framing");
+    const stream = bytes > 1024 * 1024;
+    const hash = createHash("sha256").update(body).digest("base64");
+    const header = [stream ? "append-stream-v1" : "append-v1", seal.sid, seal.rootIdentity, parent, sessionId,
+      before.identity, String(before.stat.size), String(bytes), hash].join("\n");
+    let receipt: { before: BigIntStats; after: BigIntStats; hash: string } | undefined;
+    await publish(target, body, () => stream ? header : `${header}\n${body}`, stream, text => {
+      const after = appendSnapshot(target);
+      const lf = text.endsWith("\n1");
+      const size = before.stat.size + BigInt(bytes + Number(lf));
+      if (receipt || after.stat.dev !== before.stat.dev || after.stat.ino !== before.stat.ino || after.stat.size !== size
+        || text !== `${after.identity}\n${size}\n${Number(lf)}`) throw new Error("Invalid session append receipt");
+      receipt = { before: before.stat, after: after.stat, hash: lf
+        ? createHash("sha256").update("\n").update(body).digest("hex")
+        : Buffer.from(hash, "base64").toString("hex") };
+    });
+    if (!receipt) throw new Error("Missing append evidence");
+    return receipt;
+  };
+}
+
+function journalDirectory(path: string): string {
+  const item = windowsHandleMetadata(path);
+  if (!item && !lstatSync(path, { throwIfNoEntry: false })) return "";
+  if (!item || (item.attributes & 0x410) !== 0x10) throw new Error("Unverified journal directory");
+  return windowsObjectKey(item);
+}
+
+/** Capture the exact sidecar before saving. A new turn cannot inherit an
+ * earlier turn's permission to retire, even if both use the same session ID. */
+export function bindWindowsJournal(home: string, id: string, writable: () => void) {
+  const scope = bindSessionOwner(home, id, writable);
+  if (!scope) return;
+  const { core, seal, current, publish } = scope;
+  current();
+  const sessions = join(home, "sessions");
+  const directory = join(sessions, id);
+  const path = join(directory, "turn-inflight.json");
+  const parent = journalDirectory(sessions);
+  let folder = journalDirectory(directory);
+  const file = folder ? regularIdentity(path) ?? "" : "";
+  if (!parent) throw new Error("Missing journal root");
+  const fields = () => [seal.sid, seal.rootIdentity, parent, id, folder, file];
+  return {
+    write(body: string, createOnly: boolean) {
+      if (createOnly && file) throw new Error("An earlier journal still needs recovery");
+      const size = Buffer.byteLength(body);
+      const stream = size > 1024 * 1024;
+      if (size > 32 * 1024 * 1024) throw new Error("Journal exceeds recovery limit");
+      const hash = createHash("sha256").update(body).digest("base64");
+      return publish(path, body, retry => {
+        // A declined initial creation can leave a new empty private folder.
+        // Never adopt a new file identity on retry.
+        if (retry && !folder) folder = journalDirectory(directory);
+        const header = [stream ? "journal-stream-v1" : "journal-v1", ...fields(), String(size), hash].join("\n");
+        return stream ? header : `${header}\n${body}`;
+      }, stream);
+    },
+    async retire() {
+      if (!file) return false;
+      current();
+      const transcript = regularIdentity(join(sessions, `${id}.jsonl`));
+      if (!transcript) return false;
+      const message = ["journal-retire-v1", ...fields(), transcript].join("\n");
+      const status = await runAveHomeAuthorityEffect(home, path, () =>
+        core.settleJournal(message, current, TOOL_TIMEOUT_POLICY.windowsAclRequestMs));
+      return status === "retired";
+    },
+  };
+}
+
+/** Capture identities under the transcript lock before reading schedules or
+ * preparing artifacts. A different document must never inherit this grant. */
+export function bindWindowsSessionWrite(home: string, sessionId: string, targetPath: string,
+  assertWritable: () => void, archiveNumber?: number) {
+  const scope = bindSessionOwner(home, sessionId, assertWritable);
+  if (!scope) return;
+  const { seal, current, publish } = scope;
+  if (targetPath !== join(home, "sessions", `${sessionId}.jsonl`)) throw new Error("Unverified session destination");
+  const stamp = () => {
+    const directory = windowsHandleMetadata(dirname(targetPath));
+    if (!directory || (directory.attributes & 0x410) !== 0x10) throw new Error("Unverified sessions directory");
+    const file = windowsHandleMetadata(targetPath, true);
+    if (file ? !file.changeTime || file.nlink !== (archiveNumber === undefined ? 1n : 2n) || (file.attributes & 0x410) !== 0
+      : archiveNumber !== undefined || lstatSync(targetPath, { throwIfNoEntry: false })) throw new Error("Unverified session transcript");
+    let target = file ? `${windowsObjectKey(file)}:${file.changeTime}` : "";
+    // Only archiveAndPublish can bind a verified two-name transcript. Never
+    // infer this exception from link count or a checkpoint found on disk.
+    if (archiveNumber !== undefined) {
+      if (!file || !Number.isSafeInteger(archiveNumber) || archiveNumber < 1) throw new Error("Invalid checkpoint number");
+      const root = join(dirname(targetPath), ".checkpoints");
+      const folder = join(root, sessionId);
+      for (const path of [root, folder]) {
+        const dir = windowsHandleMetadata(path);
+        if (!dir || (dir.attributes & 0x410) !== 0x10) throw new Error("Unverified checkpoint directory");
+      }
+      const copy = windowsHandleMetadata(join(folder, `${archiveNumber}.jsonl`), true);
+      if (copy?.nlink !== 2n || (copy.attributes & 0x410) !== 0 || windowsObjectKey(copy) !== windowsObjectKey(file)
+        || copy.changeTime !== file.changeTime || copy.size !== file.size) throw new Error("Unverified archive pair");
+      target += `@${archiveNumber}`;
+    }
+    return { directory: windowsObjectKey(directory), target };
+  };
+  const expected = stamp();
+  const verifyUnchanged = () => {
+    current();
+    const actual = stamp();
+    if (actual.directory !== expected.directory || actual.target !== expected.target) throw new Error("Session source changed during sync");
+  };
+  const replace = (lines: string) => {
+    const bytes = Buffer.byteLength(lines);
+    const stream = bytes > 1024 * 1024;
+    if (stream) verifyUnchanged();
+    else current();
+    if (!bytes || !lines.endsWith("\n")) throw new Error("Invalid transcript framing");
+    const header = [stream ? "session-stream-v1" : "session-v1", seal.sid, seal.rootIdentity, expected.directory, sessionId, expected.target,
+      String(bytes), createHash("sha256").update(lines).digest("base64")].join("\n");
+    const message = stream ? header : `${header}\n${lines}`;
+    return publish(targetPath, lines, () => message, stream);
+  };
+  return { verifyUnchanged, replace };
+}
+
 /** Capture the exact permissions document under its store lock before reading
  * it. The owner must still be current after mutation, staging and native preparation. */
 export function bindWindowsPermissionsWrite(target: string) {
   const entry = getWindowsPathFactsWorkerEntry();
   const seal = getWindowsConfigurationWriteSeal();
-  if (!entry || seal?.kind !== "sealed") return;
+  const core = windowsQueryCore();
+  if (!entry || seal?.kind !== "sealed") {
+    if (core) throw new AveHomeConfigurationUntrustedError(target, "Permissions replacement requires a verified root");
+    return;
+  }
   const { home, rootIdentity: homeIdentity, sid } = seal;
   if (target !== join(home, "permissions.json")) throw new AveHomeConfigurationUntrustedError(target, "Invalid permissions destination");
   const owner = bindOwner();
   owner();
   const targetIdentity = regularIdentity(target);
   return (content: string, approval: () => void) => {
-    const current = () => { owner(); approval(); };
+    const current = () => {
+      owner();
+      approval();
+      if (core !== windowsQueryCore()) throw new AveHomeConfigurationNotOwnerError();
+    };
     current();
-    return withBoundAtomicWrite(target, bindAveHomeAuthority(target, home, owner), () =>
-      writeUtf8FileAtomicWithOwnedRename(target, content, 0o600, (stagePath, expected) =>
-        commitSealedRename({ home, homeIdentity, sid, target, targetIdentity, content, stagePath, expected }, "sealed", entry, current)));
+    const document = { home, homeIdentity, sid, target, targetIdentity, content };
+    return withBoundAtomicWrite(target, bindAveHomeAuthority(target, home, owner), () => {
+      if (core && fitsNativePermissionsWrite(content)) {
+        // Persist intent before the core creates its private stage. Each
+        // retry gets a fresh admission check and a separate one-shot claim.
+        return guardAtomicWriteAsync(target, content, () =>
+          commitSealedRename({ ...document, nativePermissions: true }, "sealed", entry, current));
+      }
+      return writeUtf8FileAtomicWithOwnedRename(target, content, 0o600, (stagePath, expected) =>
+        commitSealedRename({ ...document, stagePath, expected }, "sealed", entry, current));
+    });
   };
 }
 
-function commitSealedRename(input: Omit<WindowsConfigurationRename, "claim" | "deadline">,
+function commitSealedRename(input: WindowsConfigurationReplacement,
   kind: "sealed" | "committed", entry: string, owner: () => void): Promise<void> {
   const { home, homeIdentity, target, sid } = input;
   const assertCurrent = () => {
@@ -215,25 +418,30 @@ function commitSealedRename(input: Omit<WindowsConfigurationRename, "claim" | "d
     if (current?.home !== home || current.kind !== kind
       || (current.kind === "sealed" && (current.rootIdentity !== homeIdentity || current.sid !== sid))) throw new AveHomeConfigurationNotOwnerError();
   };
+  return withRenameClaim(home, "Configuration", claim =>
+    withWindowsPathInspection(async () => {
+      const request = guardAtomicWritePhase(target, () =>
+        renameWindowsConfiguration({ ...input, claim, deadline: performance.now() + TOOL_TIMEOUT_POLICY.windowsAclRequestMs }));
+      if (!request) throw new Error("Configuration actor unavailable");
+      await request;
+      if (Atomics.load(claim, 0) !== 3) throw new Error("Missing configuration commit");
+    }, { assertCurrent, entry }));
+}
+
+function withRenameClaim(home: string, kind: "Configuration" | "Session", attempt: (claim: Int32Array) => Promise<void>): Promise<void> {
   return retryOnFileLock(async () => {
     const claim = new Int32Array(new SharedArrayBuffer(4));
     const release = trackWindowsConfigurationRename(home, claim);
     try {
-      await withWindowsPathInspection(async () => {
-        const request = guardAtomicWritePhase(target, () =>
-          renameWindowsConfiguration({ ...input, claim, deadline: performance.now() + TOOL_TIMEOUT_POLICY.windowsAclRequestMs }));
-        if (!request) throw new Error("Configuration actor unavailable");
-        await request;
-        if (Atomics.load(claim, 0) !== 3) throw new Error("Missing configuration commit");
-      }, { assertCurrent, entry });
+      await attempt(claim);
     } catch (cause) {
       const state = Atomics.compareExchange(claim, 0, 0, 2);
       if (state === 3) return;
-      if (state === 1) throw Object.assign(new Error("Configuration commit unconfirmed", { cause }), { code: "AVE_RENAME_UNCONFIRMED" });
+      if (state === 1) throw Object.assign(new Error(`${kind} commit unconfirmed`, { cause }), { code: "AVE_RENAME_UNCONFIRMED" });
       // Only a failed rename itself may request a lock retry. Preserve authority
       // errors, which callers distinguish from an interrupted transport.
       if (state === 4 || !isTransientFsLockError(cause)) throw cause;
-      throw new Error("Configuration commit was not admitted", { cause });
+      throw new Error(`${kind} commit was not admitted`, { cause });
     } finally { release(); }
   }, SYNC_UI_BLOCKING_ATTEMPTS);
 }

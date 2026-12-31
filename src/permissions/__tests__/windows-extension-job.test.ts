@@ -8,7 +8,10 @@ import { WindowsExtensionTrust } from "../windows-extension-trust.js";
 
 const spawnManaged = vi.hoisted(() => vi.fn());
 vi.mock("../../main/managed-child-processes.js", () => ({ spawnManaged }));
-vi.mock("../../main/windows-job-launcher.js", () => ({ resolveWindowsJobLauncher: () => "ave-job.exe" }));
+vi.mock("../../main/windows-job-launcher.js", async original => ({
+  ...await original<typeof import("../../main/windows-job-launcher.js")>(),
+  resolveWindowsJobLauncher: () => "ave-job.exe",
+}));
 
 function report(kind: number, pid: number, code: number): Buffer {
   const bytes = Buffer.alloc(16);

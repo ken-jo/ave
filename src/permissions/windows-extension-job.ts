@@ -2,7 +2,7 @@ import { once } from "node:events";
 import { win32 } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { retainUnterminatedChildProcess, spawnManaged } from "../main/managed-child-processes.js";
-import { resolveWindowsJobLauncher } from "../main/windows-job-launcher.js";
+import { resolveWindowsJobLauncher, withWindowsJobImage } from "../main/windows-job-launcher.js";
 import { raceWithTimeout } from "../shared/abortable-deadline.js";
 import { commitUnderAdmission } from "../shared/admission-commit.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
@@ -89,10 +89,10 @@ export async function startWindowsExtensionJob(input: WindowsExtensionJobStart):
   if (process.platform !== "win32" || !win32.isAbsolute(input.image) || !win32.isAbsolute(input.cwd)) throw refused();
   input.signal.throwIfAborted();
   input.lifetimeSignal?.throwIfAborted();
-  const launcher = resolveWindowsJobLauncher();
-  const child = spawnManaged(launcher, ["--extension-stdio-v2", input.image, ...input.args], {
+  const target = { executable: resolveWindowsJobLauncher(), args: ["--extension-stdio-v2", input.image, ...input.args] };
+  const child = withWindowsJobImage(target, true, command => spawnManaged(command.executable, command.args, {
     cwd: input.cwd, env: input.environment, stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"],
-  }, { label: LABEL });
+  }, { label: LABEL }));
   const streams: readonly unknown[] = child.stdio;
   const [owner, stdout, stderr, stdin, report] = streams as [Writable, Readable, Readable, Writable, Readable];
   const closed = once(child, "exit").then(([code]) => code as number | null, () => null);

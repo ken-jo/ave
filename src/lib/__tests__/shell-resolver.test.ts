@@ -51,24 +51,27 @@ describe("shell-resolver", () => {
       vi.spyOn(process, "platform", "get").mockReturnValue("win32");
       const controller = new AbortController();
       let current = true;
-      vi.mocked(runBoundedProbe).mockResolvedValueOnce("__ave_shell_ok__").mockImplementationOnce(async () => {
+      vi.mocked(runBoundedProbe).mockImplementationOnce(async () => {
         expect(getCachedBashInterpreter()).toBeUndefined();
         if (event === "reset") __resetShellResolverCache();
         if (event === "route lost") current = false;
         if (event === "aborted") controller.abort();
         if (event === "replaced") boot.inode++;
-        return event === "no facts" ? "truncated" : "parent\0AB가😀\0";
+        return event === "no facts" ? "__ave_shell_ok__\0truncated" : "__ave_shell_ok__\0parent\0AB가😀\0";
       });
       await prepareWindowsBashAtBoot(controller.signal, () => current);
       expect(execFileSync).not.toHaveBeenCalled();
-      expect(runBoundedProbe).toHaveBeenCalledTimes(2);
+      expect(runBoundedProbe).toHaveBeenCalledOnce();
       const shell = getCachedBashInterpreter();
       if (event !== "success" && event !== "no facts") {
         expect(shell).toBeUndefined();
         return;
       }
       expect(shell?.windowsFlavor).toBe("msys");
-      const [command, args, options] = vi.mocked(runBoundedProbe).mock.calls[1];
+      const [command, args, options] = vi.mocked(runBoundedProbe).mock.calls[0];
+      expect(command).toBe("C:\\Program Files\\Git\\bin\\bash.exe");
+      expect(args[1]).toContain('test -n "$BASH_VERSION"');
+      expect(args[1]).toContain("|| exit 1; AVE_PROBE_VALUE=parent");
       expect(args[0]).toBe("-c");
       expect(options).toMatchObject({ maxBytes: 4096, timeout: 20_000, windowsHide: true });
       expect(options.env?.PWD).toBeUndefined();
@@ -78,6 +81,36 @@ describe("shell-resolver", () => {
       expect(getBootBashCapabilities(command, shell?.fileStamp, { ...env, LANG: "other-locale" })).toBeUndefined();
     },
   );
+  it("does not start a boot probe when startup is already cancelled", async () => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    await prepareWindowsBashAtBoot(AbortSignal.abort());
+    expect(runBoundedProbe).not.toHaveBeenCalled();
+    expect(getCachedBashInterpreter()).toBeUndefined();
+  });
+
+  it("does not prequalify a PATH Bash or accept facts without the exact qualification marker", async () => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    const executable = "C:\\alt\\bin\\bash.exe";
+    onPath({ bash: executable });
+    vi.mocked(runBoundedProbe)
+      .mockResolvedValueOnce("__ave_shell_ok__wrong\0parent\0AB가😀\0")
+      .mockRejectedValueOnce(new Error("not installed"))
+      .mockResolvedValueOnce("__ave_shell_ok__")
+      .mockResolvedValueOnce("MSYS_NT")
+      .mockResolvedValueOnce("child\0AB가😀\0");
+    await prepareWindowsBashAtBoot();
+    const calls = vi.mocked(runBoundedProbe).mock.calls;
+    expect(calls).toHaveLength(5);
+    expect(calls[2][0]).toBe(executable);
+    expect(calls[2][1][1]).not.toContain("AVE_PROBE_RHS");
+    expect(calls[3][1]).toEqual(["-c", "uname -s"]);
+    expect(calls[4][1][1]).toContain("AVE_PROBE_RHS");
+    const shell = getCachedBashInterpreter();
+    expect(shell?.cmd).toBe(executable);
+    expect(getBootBashCapabilities(executable, shell?.fileStamp, calls[4][2].env as Record<string, string>))
+      .toEqual({ unicodeEscapes: true, prefixAssignmentRhs: "sequential" });
+  });
+
   it("looks up sh and bash on PATH only, never through a command-line lookup or a bare name", () => {
     vi.spyOn(process, "platform", "get").mockReturnValue("win32");
     onPath({});

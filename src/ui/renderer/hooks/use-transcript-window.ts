@@ -54,9 +54,9 @@ function* measureRows(root: HTMLElement, shift = 0, skip?: (turn: number) => boo
 }
 
 // How far the mounted rows are from their place in the list while they stick to the view.
-function stuck(root: HTMLElement) {
+function stuck(root: HTMLElement, rowsTop?: number) {
   const start = root.querySelector("[data-window-start]")?.getBoundingClientRect().bottom ?? 0;
-  return (root.querySelector("[data-window-rows]")?.getBoundingClientRect().top ?? start) - start;
+  return (rowsTop ?? root.querySelector("[data-window-rows]")?.getBoundingClientRect().top ?? start) - start;
 }
 
 // Device pixels that the browser paints ahead around the view.
@@ -69,7 +69,7 @@ function stick(root: HTMLElement, ahead: number) {
   if (!rows) return;
   const view = root.getBoundingClientRect();
   const { top, bottom, height } = rows.getBoundingClientRect();
-  const shift = stuck(root);
+  const shift = stuck(root, top);
   const inset = (gap: number) => `${Math.min(0, Math.max(view.height - height, gap - ahead))}px`;
   rows.style.top = inset(top - shift - view.top);
   rows.style.bottom = inset(view.bottom - bottom + shift);
@@ -114,7 +114,7 @@ function windowState() {
     anchor: undefined as Anchor | undefined, target: undefined as number | undefined,
     frame: 0, restoring: true, locked: false,
     span: undefined as { first: number; last: number } | undefined, // Turns that stay mounted for a selection.
-    shown: undefined as TranscriptTurn[] | undefined, live: false,
+    shown: false, live: false,
   };
 }
 
@@ -167,8 +167,11 @@ export function useTranscriptWindow(
   }, [viewport, element]);
   if (state) {
     const previousTop = state.anchor && state.heights.top(state.anchor.index);
-    state.snapshot.update(turns, records, i => state.heights.forget(i));
-    state.heights.resize(turns.length);
+    // Schedule records can cross turn boundaries when the clock range moves.
+    const moving = state.page && turns !== state.turns && !records?.length;
+    if (moving) state.heights.movePage(state.turns, turns);
+    state.snapshot.update(turns, records, i => { if (!moving) state.heights.forget(i); });
+    if (!moving) state.heights.resize(turns.length);
     if (state.anchor && turns[state.anchor.index]?.entries[0] !== state.anchor.entry) {
       const prior = state.turns[state.anchor.index];
       // Turn reconciliation already matches surviving rows across prepends.
@@ -197,6 +200,9 @@ export function useTranscriptWindow(
       }
       state.page = undefined;
     }
+    // A hidden view skips layout. Track pending announcements without keeping
+    // a second timeline alive after its pages have been released.
+    if (state.turns !== turns) state.shown = false;
     state.turns = turns;
     state.selection.paged = !!options?.paged;
     state.copy = copy;
@@ -326,7 +332,7 @@ export function useTranscriptWindow(
     observer?.observe(root);
     const column = root.querySelector('[role="log"]');
     if (column) observer?.observe(column);
-    state.shown = state.turns;
+    state.shown = true;
     state.live = false;
     const drag = (event: Event) => {
       if (event.type === "pointerdown" && !(event.target as Element)?.closest('[data-radix-scroll-area-thumb],[data-orientation="vertical"]')) return;
@@ -460,8 +466,8 @@ export function useTranscriptWindow(
       : capture(root, turns, 0, rows, root.scrollTop - top, !state.pinned) ?? (held && { ...held, top: root.scrollTop });
     if (range.first > 0 || range.end < turns.length) stick(root, state.ahead);
     // Rows that a scroll mounts are not news. Rows that arrive while the end is in view are.
-    state.live = state.pinned && ((state.live && !grown) || turns !== state.shown);
-    state.shown = turns;
+    state.live = state.pinned && ((state.live && !grown) || !state.shown);
+    state.shown = true;
     column.setAttribute("aria-live", state.live || (!state.span && range.first === 0 && range.end === turns.length) ? "polite" : "off");
     const updated = rangeOf(state, turns.length);
     if (!state.locked && (updated.first !== range.first || updated.end !== range.end

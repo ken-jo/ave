@@ -3,6 +3,10 @@ const { pathToFileURL } = require("node:url");
 module.exports = async function beforePack(context) {
   const { projectDir: projectRoot } = context.packager;
   const platform = context.electronPlatformName;
+  if (process.env.AVE_BUILD_MACOS_CORE !== undefined) {
+    const { prepareMacosAveCoreBundle } = await import("./lib/macos-ave-core-bundle.mjs");
+    prepareMacosAveCoreBundle(context);
+  }
   const windowsArch = platform === "win32" ? { 1: "x64", 3: "arm64" }[context.arch] : undefined;
   const gitArchPackage = windowsArch ? await import("./lib/windows-git-arch-package.mjs") : undefined;
   const gitArch = Boolean(windowsArch && context.targets.some(({ name }) => name === "nsis"));

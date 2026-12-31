@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { withWindowsPathKindHelper, withWindowsPathKindHelperAsync } from "../main/windows-paths/path-kind-launcher.js";
+import { windowsQueryCore } from "../main/windows-paths/query-core.js";
 import { check, runChecksAsync, runChecksSync, type Checks } from "./sync-async-checks.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
 import { assertWindowsNativeHost, decodeWindowsNativeReply } from "./windows-native-host.js";
@@ -51,19 +52,24 @@ function* homeBootChecks<const Code extends string>(
         throw new Error("Windows home helper did not complete");
       }
       return result.stdout;
-    }), () => withWindowsPathKindHelperAsync(helper => new Promise<Buffer>((resolve, reject) => {
-      // Only the migration owner can request asynchronous marker recovery.
-      // The helper verifies and removes the *same* invalid marker by handle.
+    }), () => {
+      // Only the asynchronous, post-lock migration may request marker recovery.
+      // The native owner verifies and removes the same invalid marker by handle.
       if (!current || operation !== "recover-configuration-marker") throw new Error("Unowned marker recovery");
+      const owner = windowsQueryCore();
       current();
-      let inputError: Error | undefined;
-      const child = execFile(helper, ["--home-boot-v1"], { windowsHide: true, timeout, encoding: "buffer" }, (error, stdout) => {
-        if (error || inputError) reject(error ?? inputError);
-        else resolve(stdout);
-      });
-      child.stdin?.on("error", (error: Error) => { inputError = error; });
-      child.stdin?.end(input);
-    }), AbortSignal.timeout(timeout)));
+      if (owner) return owner.recoverConfigurationMarker(input, current, timeout);
+      return withWindowsPathKindHelperAsync(helper => new Promise<Buffer>((resolve, reject) => {
+        current();
+        let inputError: Error | undefined;
+        const child = execFile(helper, ["--home-boot-v1"], { windowsHide: true, timeout, encoding: "buffer" }, (error, stdout) => {
+          if (error || inputError) reject(error ?? inputError);
+          else resolve(stdout);
+        });
+        child.stdin?.on("error", (error: Error) => { inputError = error; });
+        child.stdin?.end(input);
+      }), AbortSignal.timeout(timeout));
+    });
     current?.();
     response = decodeWindowsNativeReply(output);
     const codes = [...expected, ...Object.keys(REFUSALS)];

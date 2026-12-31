@@ -127,7 +127,14 @@ async function requestInspectorQuit(url, signal) {
         id: 1,
         method: "Runtime.evaluate",
         params: {
-          expression: "((app) => { setImmediate(() => app.quit()); })(require('electron').app)",
+          awaitPromise: true,
+          expression: process.env.AVE_NATIVE_WINDOWS_QUERIES === "1"
+            ? `(async (app) => {
+              const drive = await globalThis[Symbol.for("ave.e2e.windowsQuery")](true);
+              if (!drive) throw new Error("Missing system drive mapping");
+              setImmediate(() => app.quit());
+            })(require("electron").app)`
+            : "((app) => { setImmediate(() => app.quit()); })(require('electron').app)",
           includeCommandLineAPI: true,
         },
       })), { once: true });

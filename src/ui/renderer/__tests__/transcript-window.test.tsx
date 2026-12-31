@@ -185,6 +185,24 @@ describe("transcript window", () => {
     expect(locateTurn(turns, 4)).toBe(1);
   });
 
+  it("keeps measured heights through a page shift only between the same surviving rows", () => {
+    const rows = Array.from({ length: 48 }, (_, i) => makeTurn(i, [{ kind: "user", text: String(i) }]));
+    const heights = new TranscriptHeights();
+    heights.resize(rows.length);
+    for (let i = 0; i < rows.length; i++) heights.measure(i, 100 + i);
+    const shifted = [...rows.slice(16), ...rows.slice(0, 16)].map((turn, start) => ({ ...turn, start }));
+    shifted[1] = { ...shifted[1], entries: shifted[1].entries.slice() };
+    shifted[3] = { ...shifted[3], identity: "different" };
+    shifted[4] = { ...shifted[4], followsAnswer: true };
+    heights.movePage(rows, shifted);
+    for (const i of [0, 1, 3, 4, 31, 47]) expect(heights.has(i)).toBe(false);
+    expect(heights.top(3) - heights.top(2)).toBe(118);
+    expect(heights.top(33) - heights.top(32)).toBe(100);
+    heights.movePage(shifted, rows);
+    expect(heights.top(19) - heights.top(18)).toBe(118);
+    expect(heights.top(1)).toBe(100);
+  });
+
   it("reports a height as stale only where another turn takes the place", () => {
     const row = (id: string): ChatEntry => ({ kind: "user", text: id, messageId: id });
     const turn = (index: number, id: string, key = id) => ({ ...makeTurn(index, [row(id)]), identity: id, messageKey: key });
@@ -640,6 +658,58 @@ describe("transcript window", () => {
       expect(selectedText(turns, selection.rows, selection.anchor, selection.focus)).toBeUndefined();
     } finally {
       release?.();
+      host.remove();
+    }
+  });
+
+  it("preserves the mounted work rows and focus when a page shifts the turn", () => {
+    const tool: ChatEntry = { kind: "tool_group", groupId: "g", groupIds: ["g"], status: "done",
+      tools: [{ toolUseId: "t", displayOrder: 0, status: "done", name: "read_file", result: "ok" }] };
+    const turn: ChatEntry[] = [{ kind: "user", text: "current", messageId: "m" }, tool, { kind: "assistant", text: "done" }];
+    const host = document.createElement("div");
+    document.body.append(host);
+    const windowing = { viewport: { current: host }, hidden: false, paged: true };
+    const draw = (entries: ChatEntry[]) => <TooltipProvider><TranscriptRenderer currentSessionId="s"
+      entries={entries} streaming={false} windowing={windowing} workGroupsForceOpen /></TooltipProvider>;
+    const mounted = render(draw(turn), { container: host });
+    const group = mounted.getByTestId("work-group");
+    const button = group.querySelector("button");
+    const step = group.querySelector("[data-chat-entry-index]");
+    if (!button || !step) throw new Error("Missing transcript controls");
+    expect(step.getAttribute("data-chat-entry-index")).toBe("1");
+    button.focus();
+    for (let n = 1; n <= 48; n++) {
+      const earlier: ChatEntry[] = n % 2 ? [{ kind: "user", text: "older", messageId: "old" }] : [];
+      mounted.rerender(draw([...earlier, ...turn]));
+      expect(mounted.getByTestId("work-group") === group).toBe(true);
+      expect(document.activeElement === button).toBe(true);
+      expect(group.querySelector("[data-chat-entry-index]") === step).toBe(true);
+      expect(step.getAttribute("data-chat-entry-index")).toBe(String(1 + earlier.length));
+    }
+    mounted.unmount();
+    host.remove();
+  });
+
+  it("does not index every offscreen call for a timeline without reviews or refusals", () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const windowing = { viewport: { current: host }, hidden: false };
+    let reads = 0;
+    const old: ChatEntry = { kind: "tool_group", groupId: "g", groupIds: ["g"], status: "done",
+      tools: Array.from({ length: 256 }, (_, i) => ({
+        get toolUseId() { reads++; return String(i); },
+        displayOrder: i, status: "done" as const, name: "read_file", result: "ok",
+      })) };
+    const entries: ChatEntry[] = [
+      { kind: "user", text: "archive", createdAt: 1 }, old,
+      ...Array.from({ length: 100 }, (_, i) => ({ kind: "user" as const, text: String(i) })),
+    ];
+    const mounted = render(<TooltipProvider><TranscriptRenderer currentSessionId="s"
+      entries={entries} streaming={false} windowing={windowing} /></TooltipProvider>, { container: host });
+    try {
+      expect(reads).toBe(0);
+    } finally {
+      mounted.unmount();
       host.remove();
     }
   });

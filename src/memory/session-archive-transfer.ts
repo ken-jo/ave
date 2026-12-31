@@ -44,7 +44,7 @@ type ArchiveInput = {
   home: string; root: string; id: string; path: string; version: BigIntStats; digest: string;
   number: number | undefined; end: number | undefined; first: unknown; schedules: ScheduleRunRecord[];
   validate: (linked?: BigIntStats) => void;
-  publish: () => Promise<void>;
+  publish: (archiveNumber?: number) => Promise<void>;
   onRollback?: (version: BigIntStats) => void;
   warn?: (error: unknown) => void;
 };
@@ -78,7 +78,7 @@ export async function archiveAndPublish(input: ArchiveInput) {
         await disk.syncExistingFile(snapshot);
         checkVersion(pair, checkPair(path, snapshot, version));
         validate(pair);
-        await publish();
+        await publish(number);
         const saved = regularTranscript(snapshot);
         if (identity(saved) !== identity(version)) throw new Error("Archived transcript changed");
         const archive = { source, copy: historyRevision(id, saved), end };

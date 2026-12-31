@@ -3,7 +3,7 @@ import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, mkdtempSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getUsageRange, getUsageSummary } from "../../engine/usage-stats.js";
-import { SessionRepository } from "../session-repository.js";
+import { normalizeSessionMetadata, SessionRepository } from "../session-repository.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { syncExistingFile, type syncExistingFileSync, writeUtf8FileAtomic, writeUtf8FileAtomicSync } from "../../lib/atomic-file.js";
 import { turnInflightPath, writeTurnInflightRecord } from "../session-turn-journal.js";
@@ -99,6 +99,38 @@ describe("SessionRepository", () => {
     vi.mocked(writeUtf8FileAtomic).mockImplementation(actual.writeUtf8FileAtomic);
     repository.closeSearchIndex();
     await cleanupTmpDir(dir);
+  });
+
+  it.each(["routine", "subagent", undefined] as const)("excludes result reads from %s metadata", async (sessionKind) => {
+    const id = "aaaaaaaa-1111-2222-3333-444444444444";
+    for (const toolHelp of ["compact-result-read", "compact-reference-catalog", "compact-file-batches"] as const) {
+      const metadata = { sessionKind, toolHelp };
+      expect(normalizeSessionMetadata(metadata).toolHelp).toBeUndefined();
+      await repository.saveSessionMetadata(id, metadata);
+      const saved = JSON.parse(readFileSync(join(dir, "sessions", `${id}.meta.json`), "utf8"));
+      expect(saved).not.toHaveProperty("toolHelp");
+    }
+  });
+
+  it("validates the final tool choice and session kind when metadata keys repeat", () => {
+    const id = "aaaaaaaa-1111-2222-3333-444444444444";
+    const file = join(dir, "sessions", `${id}.meta.json`);
+    const prefix = '{"sessionKind":"main","toolHelp":"compact-reference-catalog",';
+    writeFileSync(file, `${prefix}"toolHelp":"compact-result-read"}`);
+    expect(repository.loadSessionMetadata(id)?.toolHelp).toBe("compact-result-read");
+    writeFileSync(file, `${prefix}"sessionKind":"routine"}`);
+    expect(repository.loadSessionMetadata(id)).toMatchObject({ sessionKind: "routine" });
+    expect(repository.loadSessionMetadata(id)).not.toHaveProperty("toolHelp");
+  });
+
+  it("discards unrecognized tool help when loading a main conversation", () => {
+    expect(normalizeSessionMetadata({ sessionKind: "main", toolHelp: "unknown" }).toolHelp).toBeUndefined();
+  });
+
+  it.each(["compact", "standard"] as const)("keeps the implicit main kind when saving %s help", async (toolHelp) => {
+    const id = "aaaaaaaa-1111-2222-3333-444444444444";
+    await repository.saveSessionMetadata(id, { toolHelp });
+    expect(repository.loadSessionMetadata(id)).toMatchObject({ sessionKind: "main", toolHelp });
   });
 
   it("verifies read access before resolving metadata for a ranked candidate", () => {

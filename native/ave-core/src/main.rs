@@ -1,9 +1,18 @@
-//! Private lifecycle channel only. No profile access, permission decisions,
-//! tool dispatch, listeners or one-shot helper fallback.
+//! Private core services and a separate per-command Windows job role.
 mod owner;
 mod protocol;
 #[cfg(test)]
 mod tests;
+#[cfg(windows)]
+mod journal;
+#[cfg(windows)]
+mod windows_configuration;
+#[cfg(windows)]
+mod windows_queries;
+#[cfg(windows)]
+mod windows_profile;
+#[cfg(windows)]
+mod policy;
 
 use std::io::{self, Read};
 use std::process::ExitCode;
@@ -14,6 +23,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 static STOPPED: AtomicBool = AtomicBool::new(false);
 
 fn run() -> io::Result<()> {
+    #[cfg(windows)]
+    if !ave_job::has_host_token() {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
     let mut owner = owner::open()?;
     let mut key = [0; 32];
     owner.read_exact(&mut key)?;
@@ -32,6 +45,10 @@ fn run() -> io::Result<()> {
 }
 
 fn main() -> ExitCode {
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--windows-job")) {
+        ave_job::run_windows_job()
+    }
     if std::env::args_os().skip(1).eq(["--stdio"]) && run().is_ok() {
         ExitCode::SUCCESS
     } else {

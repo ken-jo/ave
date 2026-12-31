@@ -20,7 +20,7 @@ test("a denied write to a protected project path is not asked again in the same 
   (settings.llm as { vendors: Record<string, { baseUrl?: string }> }).vendors["openai-compatible"].baseUrl = model.baseUrl;
   let ctx: Awaited<ReturnType<typeof launchSeededElectron>> | undefined;
   try {
-    ctx = await launchSeededElectron({ sessionTitle: "Denied write retry", settings, historyRows: [] });
+    ctx = await launchSeededElectron({ sessionTitle: "Denied write retry", settings, historyRows: [], toolHelp: "compact-file-batches" });
     writePermissionSettingsFixture(ctx.aveHome, JSON.stringify({ permissions: { reviewer: { interactive: { autoApprove: "off" } } } }));
     const project = join(ctx.aveHome, "workspace");
     mkdirSync(project, { recursive: true });
@@ -65,6 +65,11 @@ test("a denied write to a protected project path is not asked again in the same 
       await expect.poll(shownId, { timeout: 30_000 }).not.toBe(id);
     }
     expect(asked).toEqual(["write_file", shell.tool]);
+    const tools = JSON.parse(model.toolLists()[0]) as Array<{ function: { name: string } }>;
+    const names = tools.map(tool => tool.function.name);
+    expect(names).toEqual(expect.arrayContaining(["read", "write", "edit", "shell"]));
+    expect(names).not.toContain("apply_patch");
+    expect(names).not.toContain("write_file");
     expect(existsSync(target)).toBe(false);
 
     // The first result is the user's denial; the two repeats are refused without a card, as already denied.

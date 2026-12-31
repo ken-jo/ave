@@ -1,6 +1,7 @@
 // Deny rules hide blocked tools; all model listings also exclude app-only tools.
 // Keep app-only tools registered so card execution still traverses risk, approval, and audit.
 import { isModelExposedTool, type Tool } from "./base.js";
+import { onDemandBuiltins } from "./on-demand-builtins.js";
 import type { DenyRule } from "./types.js";
 import { compareSemver } from "../shared/semver-compare.js";
 import { createLogger } from "../lib/logger.js";
@@ -101,19 +102,36 @@ export interface ToolOfferScope {
   deferral?: boolean;
   /** Builtins with {@link Tool.onDemand} are held back. */
   holdBuiltins?: boolean;
+  /** The session was created with extra catalog entries for memory updates and skill resources. */
+  referenceCatalog?: true;
+  fileBatches?: true;
 }
 
-function isHeldBack(tool: Tool, scope: ToolOfferScope): boolean {
+function referenceCatalogLine(tool: Tool) {
+  if (tool.source === "builtin" && (tool.name === "memory_write" || tool.name === "skill_read")) return onDemandBuiltins[tool.name];
+  return undefined;
+}
+
+function isHeldBack(tool: Tool, scope: ToolOfferScope, offered: readonly Tool[]): boolean {
   if (scope.loadedToolNames?.has(tool.name)) return false;
-  return tool.source === "builtin" ? scope.holdBuiltins === true && tool.onDemand !== undefined : scope.deferral !== false;
+  if (tool.source !== "builtin") return scope.deferral !== false;
+  if (scope.holdBuiltins !== true) return false;
+  if (scope.fileBatches && ["multi_edit", "open_document", "powershell"].includes(tool.name)) return false;
+  if (tool.onDemand) return true;
+  // Recheck the live offer: a fixed list or a deny rule may remove either half of the lookup path.
+  return scope.referenceCatalog === true && scope.sessionId !== undefined && scope.loadedToolNames === undefined
+    && referenceCatalogLine(tool) !== undefined
+    && [TOOL_SEARCH_TOOL_NAME, CALL_TOOL_NAME].every((name) =>
+      offered.some((entry) => entry.source === "builtin" && entry.name === name && !entry.onDemand));
 }
 
 function catalogEntryForTool(tool: Tool): ToolCatalogEntry {
+  const onDemand = tool.onDemand ?? referenceCatalogLine(tool)?.();
   return {
     name: tool.name,
     ...(tool.mcpRuleIdentity ? { plainName: tool.mcpRuleIdentity.tool } : {}),
-    description: tool.onDemand?.when ?? trimCatalogDescription(tool.description),
-    ...(tool.onDemand ? { searchWords: tool.onDemand.searchWords } : {}),
+    description: onDemand?.when ?? trimCatalogDescription(tool.description),
+    ...(onDemand ? { searchWords: onDemand.searchWords } : {}),
     source: tool.source,
     ...(tool.pluginId ? { pluginId: tool.pluginId } : {}),
     ...(tool.workerId ? { workerId: tool.workerId } : {}),
@@ -501,7 +519,7 @@ export class ToolRegistry {
     return this.getModelVisibleTools(scope.workspace).filter((tool) => {
       if (!offeredInSession(tool, scope.sessionId)) return false;
       if (tool.source === "builtin") {
-        if (!scope.includeBuiltins) return false;
+        if (!scope.includeBuiltins || (scope.fileBatches && tool.name === "apply_patch")) return false;
         // Server-data builtins must honor includeMcp so builtin identity cannot bypass headless restrictions.
         if (tool.requiresMcpScope && !scope.includeMcp) return false;
         // Withhold egress schemas at registry scope to resist tool requests from injected content.
@@ -523,7 +541,7 @@ export class ToolRegistry {
 
   /** The tool list of a request. It depends on the run alone, never on what the conversation looked up. */
   getToolSchemasForScope(scope: ToolOfferScope, converted?: ReadonlyMap<Tool, unknown>): ToolSchemaEntry[] {
-    const entries = this.offeredInScope(scope).filter((tool) => !isHeldBack(tool, scope))
+    const entries = this.offeredInScope(scope).filter((tool, _, offered) => !isHeldBack(tool, scope, offered))
       .map((tool) => schemaEntryOrNull(tool, converted))
       .filter((entry): entry is ToolSchemaEntry => entry !== null);
     if (!scope.holdBuiltins || scope.loadedToolNames || scope.deferral !== false) return entries;
@@ -538,12 +556,12 @@ export class ToolRegistry {
 
   /** The offered tools that are not in the list: the model sees a line each, looks one up and calls it through call_tool. */
   getToolCatalogForScope(scope: ToolOfferScope): ToolCatalogEntry[] {
-    return this.offeredInScope(scope).filter((tool) => isHeldBack(tool, scope)).map((tool) => catalogEntryForTool(tool));
+    return this.offeredInScope(scope).filter((tool, _, offered) => isHeldBack(tool, scope, offered)).map(catalogEntryForTool);
   }
 
   /** The full definition of a tool that is offered but held back; undefined for every other name. */
   getHeldBackDefinition(name: string, scope: ToolOfferScope): ToolSchemaEntry | undefined {
-    const tool = this.offeredInScope(scope).find((each) => each.name === name && isHeldBack(each, scope));
+    const tool = this.offeredInScope(scope).find((each, _, offered) => each.name === name && isHeldBack(each, scope, offered));
     return tool === undefined ? undefined : schemaEntryOrNull(tool) ?? undefined;
   }
 
@@ -551,7 +569,7 @@ export class ToolRegistry {
   getShownDefinitions(scope: ToolOfferScope): ToolSchemaEntry[] {
     const { sessionId } = scope;
     if (sessionId === undefined) return [];
-    return this.offeredInScope(scope).filter((tool) => isHeldBack(tool, scope) && tool.onDemand?.shownInSession?.(sessionId) === true)
+    return this.offeredInScope(scope).filter((tool, _, offered) => isHeldBack(tool, scope, offered) && tool.onDemand?.shownInSession?.(sessionId) === true)
       .map((tool) => schemaEntryOrNull(tool)).filter((entry): entry is ToolSchemaEntry => entry !== null);
   }
 
@@ -667,7 +685,7 @@ export class ToolRegistry {
     }
   }
 
-  private isDenied(name: string): boolean {
+  isDenied(name: string): boolean {
     return this.denyRules.some((rule) =>
       this.matchPattern(rule.pattern, name),
     );

@@ -1,4 +1,4 @@
-//! The lifecycle subset of src/core-protocol. Each line is one UTF-8
+//! The lifecycle and Windows query subset of src/core-protocol. Each line is one UTF-8
 //! JSON-RPC object. Bound the read even if a peer never supplies the LF.
 use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
@@ -6,7 +6,7 @@ use std::io::{self, BufRead, ErrorKind::InvalidData, Read, Write};
 
 // Serde structs also accept positional arrays. Every envelope and parameter group
 // in the core protocol must be an object, including nested launch facts.
-fn object<'de, T: Deserialize<'de>>(text: &'de str) -> io::Result<T> {
+pub(crate) fn object<'de, T: Deserialize<'de>>(text: &'de str) -> io::Result<T> {
     if !text.trim_start().starts_with('{') {
         return Err(InvalidData.into());
     }
@@ -58,6 +58,7 @@ struct Initialize {
     #[serde(deserialize_with = "nested_object")]
     capabilities: Capabilities,
     latched_boot_verdict: Value,
+    windows_configuration_root: Option<String>,
 }
 
 // Validate the host contract even though this process owns no app services yet.
@@ -110,8 +111,47 @@ struct Deadline {
     deadline_ms: u64,
 }
 
+#[cfg(windows)]
+#[derive(Deserialize)]
+#[serde(
+    tag = "operation",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+enum WindowsQuery {
+    DosDevice { drive: String, deadline_ms: u64 },
+    SystemDirectory { deadline_ms: u64 },
+    OemCodePage { deadline_ms: u64 },
+}
+
+#[cfg(windows)]
+fn windows_query(text: &str) -> io::Result<Value> {
+    let query: WindowsQuery = object(text)?;
+    let (name, drive, deadline) = match &query {
+        WindowsQuery::DosDevice { drive, deadline_ms } => {
+            if !matches!(drive.as_bytes(), [b'a'..=b'z' | b'A'..=b'Z', b':']) {
+                return Err(InvalidData.into());
+            }
+            ("dosDevice", Some(drive.as_str()), *deadline_ms)
+        }
+        WindowsQuery::SystemDirectory { deadline_ms } => ("systemDirectory", None, *deadline_ms),
+        WindowsQuery::OemCodePage { deadline_ms } => ("oemCodePage", None, *deadline_ms),
+    };
+    if !(1..=MAX_SAFE_INTEGER).contains(&deadline) {
+        return Err(InvalidData.into());
+    }
+    // Each answer is a new observation under the owning desktop token. Never retain a mapping.
+    let result = crate::windows_queries::query(name, drive);
+    Ok(json!({"ok": result.is_ok(), "value": result.ok().flatten()}))
+}
+
 fn read(input: &mut impl BufRead, buf: &mut Vec<u8>) -> io::Result<()> {
     buf.clear();
+    // A large migration frame must not set the idle footprint of a whole session.
+    if buf.capacity() > 64 * 1024 {
+        *buf = Vec::new();
+    }
     input.take((LIMIT + 1) as u64).read_until(b'\n', buf)?;
     if buf.pop() != Some(b'\n') || buf.is_empty() {
         return Err(InvalidData.into());
@@ -152,7 +192,7 @@ fn send(out: &mut impl Write, value: Value) -> io::Result<()> {
     out.flush()
 }
 
-fn initialize(frame: Frame<'_>, key: [u8; 32], out: &mut impl Write) -> io::Result<u64> {
+fn initialize(frame: Frame<'_>, key: [u8; 32], out: &mut impl Write) -> io::Result<Initialize> {
     if frame.method != "initialize" {
         return Err(InvalidData.into());
     }
@@ -173,6 +213,18 @@ fn initialize(frame: Frame<'_>, key: [u8; 32], out: &mut impl Write) -> io::Resu
         )?;
         return Err(InvalidData.into());
     }
+    #[cfg(windows)]
+    if params
+        .windows_configuration_root
+        .as_ref()
+        .is_some_and(|root| !crate::windows_configuration::valid_root(root))
+    {
+        return Err(InvalidData.into());
+    }
+    #[cfg(not(windows))]
+    if params.windows_configuration_root.is_some() {
+        return Err(InvalidData.into());
+    }
     if !(1..=MAX_SAFE_INTEGER).contains(&params.epoch)
         || !(1..=MAX_SAFE_INTEGER).contains(&params.deadline_ms)
         || params.host.single_instance_lock
@@ -182,23 +234,72 @@ fn initialize(frame: Frame<'_>, key: [u8; 32], out: &mut impl Write) -> io::Resu
     {
         return Err(InvalidData.into());
     }
+    let mut capabilities = json!({"lifecycle": true, "windowsQuery": cfg!(windows)});
+    if params.windows_configuration_root.is_some() {
+        capabilities["windowsConfiguration"] = json!(true);
+        capabilities["windowsProfile"] = json!(true);
+    }
     send(
         out,
         json!({
             "jsonrpc":"2.0", "id":frame.id,
             "result":{
                 "protocolVersion":VERSION, "coreVersion":env!("CARGO_PKG_VERSION"),
-                "capabilities":{"lifecycle":true}, "instanceLock":"refused:not-requested"
+                "capabilities":capabilities, "instanceLock":"refused:not-requested"
             }
         }),
     )?;
-    Ok(params.epoch)
+    Ok(params)
+}
+
+#[cfg(windows)]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProfileRequest {
+    operation: ProfileOperation,
+    deadline_ms: u64,
+}
+
+#[cfg(windows)]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum ProfileOperation {
+    Reserve,
+    Confirm,
+}
+
+#[cfg(windows)]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PolicyRequest {
+    evidence: String,
+    deadline_ms: u64,
 }
 
 pub fn serve(mut input: impl BufRead, mut out: impl Write, key: [u8; 32]) -> io::Result<()> {
     let mut buf = Vec::new();
     read(&mut input, &mut buf)?;
-    let epoch = initialize(parse(&buf)?, key, &mut out)?;
+    let init = initialize(parse(&buf)?, key, &mut out)?;
+    let epoch = init.epoch;
+    #[cfg(windows)]
+    let mut config = crate::windows_configuration::Configuration::default();
+    #[cfg(windows)]
+    let units = init
+        .windows_configuration_root
+        .as_deref()
+        .unwrap_or_default()
+        .as_bytes()
+        .chunks_exact(4)
+        .map(|b| {
+            u16::from_str_radix(std::str::from_utf8(b).map_err(|_| InvalidData)?, 16)
+                .map(u16::swap_bytes)
+                .map_err(|_| InvalidData)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    #[cfg(windows)]
+    let mut profile: Option<crate::windows_profile::Owner<'_>> = None;
+    #[cfg(windows)]
+    let mut attached = false;
     buf.fill(0);
     read(&mut input, &mut buf)?;
     let frame = parse(&buf)?;
@@ -212,13 +313,97 @@ pub fn serve(mut input: impl BufRead, mut out: impl Write, key: [u8; 32]) -> io:
         &mut out,
         json!({
             "jsonrpc":"2.0", "method":"core/ready",
-            "params":{"services":"ready","bootStatus":{"lifecycleOnly":true}}
+            "params":{"services":"ready","bootStatus":{"lifecycleOnly":!cfg!(windows)}}
         }),
     )?;
 
     loop {
+        // The only non-JSON input is an ordered upload part on the confirmed
+        // owner's private pipe. It cannot grant or publish. The next control
+        // frame (including the explicit seal) checks live admission again.
+        #[cfg(windows)]
+        if attached && input.fill_buf()?.first() == Some(&0) {
+            input.consume(1);
+            config.receive_part(&mut input)?;
+            continue;
+        }
         read(&mut input, &mut buf)?;
         let frame = parse(&buf)?;
+        #[cfg(windows)]
+        if frame.method == "core/windowsQuery" {
+            let result = windows_query(frame.params.get())?;
+            send(
+                &mut out,
+                json!({"jsonrpc":"2.0","id":frame.id,"result":result}),
+            )?;
+            continue;
+        }
+        #[cfg(windows)]
+        if frame.method == "core/windowsProfile" {
+            let request: ProfileRequest = object(frame.params.get())?;
+            let root = init
+                .windows_configuration_root
+                .as_deref()
+                .ok_or(InvalidData)?;
+            if !(1..=0x7fff_ffff).contains(&request.deadline_ms) {
+                return Err(InvalidData.into());
+            }
+            let status = match request.operation {
+                ProfileOperation::Reserve if profile.is_none() => {
+                    profile = crate::windows_profile::Owner::acquire(root, &units);
+                    if profile.is_some() {
+                        "reserved"
+                    } else {
+                        "refused"
+                    }
+                }
+                ProfileOperation::Confirm
+                    if !attached && profile.as_ref().is_some_and(|p| p.valid()) =>
+                {
+                    attached = true;
+                    "held"
+                }
+                _ => "refused",
+            };
+            send(
+                &mut out,
+                json!({"jsonrpc":"2.0","id":frame.id,"result":{"status":status}}),
+            )?;
+            continue;
+        }
+        #[cfg(windows)]
+        if frame.method == "core/windowsPolicy" {
+            let request: PolicyRequest = object(frame.params.get())?;
+            if !(1..=0x7fff_ffff).contains(&request.deadline_ms)
+                || !attached
+                || request.evidence.len() > 2048
+            {
+                return Err(InvalidData.into());
+            }
+            let decision = crate::policy::decide(&request.evidence).ok_or(InvalidData)?;
+            send(
+                &mut out,
+                json!({"jsonrpc":"2.0","id":frame.id,"result":{"decision":decision}}),
+            )?;
+            continue;
+        }
+        #[cfg(windows)]
+        if frame.method == "core/windowsConfiguration" {
+            let root = init
+                .windows_configuration_root
+                .as_deref()
+                .ok_or(InvalidData)?;
+            let result = config.admitted_request(
+                root,
+                frame.params.get(),
+                attached && profile.as_ref().is_some_and(|p| p.valid()),
+            )?;
+            send(
+                &mut out,
+                json!({"jsonrpc":"2.0","id":frame.id,"result":result}),
+            )?;
+            continue;
+        }
         let deadline = object::<Deadline>(frame.params.get())?;
         if !(1..=MAX_SAFE_INTEGER).contains(&deadline.deadline_ms) {
             return Err(InvalidData.into());
@@ -231,6 +416,8 @@ pub fn serve(mut input: impl BufRead, mut out: impl Write, key: [u8; 32]) -> io:
                 }),
             )?,
             "core/shutdown" => {
+                #[cfg(windows)]
+                config.cancel()?;
                 return send(
                     &mut out,
                     json!({

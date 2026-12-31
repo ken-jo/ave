@@ -4,8 +4,10 @@ import { PassThrough } from "node:stream";
 import { setImmediate } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 import { CoreProcess } from "../core-process.js";
+import { WindowsQueryCore } from "../windows-paths/query-core.js";
+import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 
-function fixture() {
+function fixture(windowsQuery = false, profile = false, policyReply = "reviewer-allow") {
   const children: {
     owner: PassThrough;
     stdout: PassThrough;
@@ -33,22 +35,133 @@ function fixture() {
         peer.nonce = params.nonce;
         send({ id, result: {
           protocolVersion: params.protocolVersion, coreVersion: "test",
-          capabilities: { lifecycle: true }, instanceLock: "refused:not-requested",
+          capabilities: { lifecycle: true, windowsQuery: windowsQuery && children.length === 1, windowsConfiguration: profile, windowsProfile: profile }, instanceLock: "refused:not-requested",
         } });
       } else if (method === "initialized") {
-        send({ method: "core/ready", params: { services: "ready", bootStatus: { lifecycleOnly: true } } });
+        send({ method: "core/ready", params: { services: "ready", bootStatus: { lifecycleOnly: !windowsQuery || children.length > 1 } } });
+      } else if (method === "core/windowsProfile") {
+        send({ id, result: { status: params.operation === "reserve" ? "reserved" : "held" } });
+      } else if (method === "core/windowsPolicy") {
+        send({ id, result: { decision: policyReply } });
       } else if (method === "core/shutdown") {
         send({ id, result: { receipt: { stopped: true } } });
         queueMicrotask(() => exit(0));
       }
-      // Leave pings pending to verify that the next process never receives them.
+      // Leave pings and queries pending to verify that the next process never receives them.
     });
     return Object.assign(child, { stdin, stdout, stdio: [stdin, stdout, null, owner], kill }) as unknown as ChildProcess;
-  });
+  }, profile ? "43003a005c006100" : undefined);
   return { core, children };
 }
 
 describe("private core lifetime", () => {
+  it("never re-elects a dead profile owner or forwards a decision into the next epoch", async () => {
+    const { core, children } = fixture(true, true);
+    await core.start();
+    await expect(core.windowsPolicy(1, "{}")).rejects.toThrow("Policy owner changed");
+    await core.windowsProfile(1, "reserve");
+    await core.windowsProfile(1, "confirm");
+    await expect(core.windowsPolicy(1, "{}")).resolves.toBe("reviewer-allow");
+    await expect(core.windowsPolicy(1, "{}".padEnd(2048))).resolves.toBe("reviewer-allow");
+    await expect(core.windowsPolicy(1, "{")).rejects.toThrow("Invalid policy request");
+    await expect(core.windowsPolicy(1, '{"projections":1}')).rejects.toThrow("Invalid policy projections");
+    await expect(core.windowsPolicy(1, "a".repeat(2049))).rejects.toThrow("Invalid policy evidence");
+    await expect(core.windowsPolicy(1, "한".repeat(683))).rejects.toThrow("Invalid policy evidence");
+    children[0].exit(1);
+    await setImmediate();
+    expect(core.state).toBe("failed");
+    expect(children).toHaveLength(1);
+    await expect(core.windowsPolicy(1, "{}")).rejects.toThrow("Policy owner changed");
+    await core.shutdown();
+  });
+
+  it.each([
+    [false, "allow,allow,allow,allow,allow", false],
+    [true, "allow", false],
+    [true, "allow,allow,allow,allow,allow,allow", false],
+    [true, "allow,allow,allow,,allow", false],
+    [true, `allow,allow,allow,allow,${"a".repeat(65)}`, false],
+    [true, "review-required,remembered-approval,manual-rerun,network-approval,review-required", true],
+  ] as const)("checks projection count and grammar (%s, %s)", async (projections, reply, accepted) => {
+    const { core } = fixture(true, true, reply);
+    await core.start();
+    await core.windowsProfile(1, "reserve");
+    await core.windowsProfile(1, "confirm");
+    const decision = core.windowsPolicy(1, JSON.stringify({ projections }));
+    if (accepted) await expect(decision).resolves.toBe(reply);
+    else await expect(decision).rejects.toThrow();
+    await core.shutdown();
+  });
+
+  it("refuses the per-job image once the owner is retired", async () => {
+    const owner = new WindowsQueryCore(process.execPath, "digest", "C:\\test");
+    expect(owner.jobImage()).toEqual({ binary: process.execPath, digest: "digest" });
+    await owner.shutdown();
+    expect(() => owner.jobImage()).toThrow("execution owner stopped");
+  });
+
+  it("drops a prepared write on shutdown before consuming its approval", async () => {
+    const owner = new WindowsQueryCore(process.execPath, "", "C:\\test");
+    const grant = vi.fn();
+    const start = vi.spyOn(CoreProcess.prototype, "start").mockResolvedValue();
+    const state = vi.spyOn(CoreProcess.prototype, "state", "get").mockReturnValue("ready");
+    const epoch = vi.spyOn(CoreProcess.prototype, "epoch", "get").mockReturnValue(1);
+    const stop = vi.spyOn(CoreProcess.prototype, "shutdown").mockResolvedValue();
+    const send = vi.spyOn(CoreProcess.prototype, "windowsConfiguration").mockImplementation(async (_, { transaction, operation }) => {
+      if (operation === "cancel") return { transaction, status: "cancelled" };
+      await owner.shutdown();
+      return { transaction, status: "ready" };
+    });
+    try {
+      await expect(owner.replaceConfiguration("message", grant, new AbortController().signal, performance.now() + 5000)).rejects.toThrow("owner changed");
+      expect(grant).not.toHaveBeenCalled();
+      const transaction = send.mock.calls[0]?.[1].transaction;
+      expect(transaction).toEqual(expect.any(String));
+      expect(send.mock.calls.map(([epoch, request]) => [epoch, request.operation, request.transaction]))
+        .toEqual([[1, "prepare", transaction], [1, "cancel", transaction]]);
+    } finally {
+      for (const spy of [send, stop, state, epoch, start]) spy.mockRestore();
+    }
+  });
+
+  it("serializes configuration grants, cancels on revocation and never moves a queued write to a fresh epoch", async () => {
+    const owner = new WindowsQueryCore(process.execPath, "", "C:\\test");
+    const grant = vi.fn();
+    const start = vi.spyOn(CoreProcess.prototype, "start").mockResolvedValue();
+    const state = vi.spyOn(CoreProcess.prototype, "state", "get").mockReturnValue("ready");
+    const epoch = vi.spyOn(CoreProcess.prototype, "epoch", "get").mockReturnValue(1);
+    const send = vi.spyOn(CoreProcess.prototype, "windowsConfiguration").mockImplementation(async (_, { transaction, operation }) => {
+      if (operation === "cancel") {
+        epoch.mockReturnValue(2);
+        throw new Error("lost during cancellation");
+      }
+      return { transaction, status: operation === "prepare" ? "ready" : "C" };
+    });
+    try {
+      const replace = (authorize: () => void) => owner.replaceConfiguration("message", authorize, new AbortController().signal, performance.now() + 5000);
+      const controller = new AbortController();
+      let current = true;
+      const queued = owner.replaceConfiguration("private", grant, controller.signal, performance.now() + 5000, () => {
+        if (!current) throw new Error("revoked while waiting");
+      });
+      current = false;
+      await expect(queued).rejects.toThrow("revoked while waiting");
+      expect(send).not.toHaveBeenCalled();
+      expect(grant).not.toHaveBeenCalled();
+      const attempts = await Promise.allSettled([replace(() => { throw new Error("permission revoked"); }), replace(grant)]);
+      expect(attempts).toMatchObject([{ status: "rejected", reason: { message: "permission revoked" } },
+        { status: "rejected", reason: { message: "Windows configuration owner changed" } }]);
+      expect(grant).not.toHaveBeenCalled();
+      await expect(replace(grant)).resolves.toBe("C");
+      expect(grant).toHaveBeenCalledOnce();
+      const calls = send.mock.calls.map(([number, request]) => [number, request.operation, request.transaction]);
+      expect(calls).toEqual([[1, "prepare", calls[0][2]], [1, "cancel", calls[0][2]], [2, "prepare", calls[2][2]], [2, "grant", calls[2][2]]]);
+      expect(calls[0][2]).not.toBe(calls[2][2]);
+    } finally {
+      for (const spy of [send, state, epoch, start]) spy.mockRestore();
+    }
+  });
+
   it("waits for close and replaces every pipe and key without replaying a pending call", async () => {
     const { core, children } = fixture();
     await core.start();
@@ -73,6 +186,69 @@ describe("private core lifetime", () => {
     await core.shutdown();
     expect(core.state).toBe("stopped");
     await expect(core.start()).rejects.toThrow();
+  });
+
+  it("never replays a read or transfers a capability to a replacement", async () => {
+    const { core, children } = fixture(true);
+    await expect(core.windowsQuery("dosDevice", "D:", 500)).rejects.toMatchObject({ code: "channel-closed" });
+    await core.start();
+    const pending = expect(core.windowsQuery("dosDevice", "D:", 500)).rejects.toMatchObject({ code: "peer-lost" });
+    expect(children[0].methods).toEqual(["initialize", "initialized", "core/windowsQuery"]);
+    children[0].exit(1);
+    await pending;
+    await setImmediate();
+    expect(core.state).toBe("ready");
+    await expect(core.windowsQuery("dosDevice", "D:", 500)).rejects.toMatchObject({ code: "method-unknown" });
+    expect(children[1].methods).toEqual(["initialize", "initialized"]);
+    await core.shutdown();
+  });
+
+  it("isolates a short caller budget from siblings and consumes the late read", async () => {
+    const start = vi.spyOn(CoreProcess.prototype, "start").mockResolvedValue();
+    let answer!: (value: string) => void;
+    const delayed = new Promise<string>(resolve => { answer = resolve; });
+    const query = vi.spyOn(CoreProcess.prototype, "windowsQuery").mockResolvedValue("fresh");
+    const owner = new WindowsQueryCore(process.execPath, "");
+    const expired = () => new Error("expired");
+    try {
+      // Resolve the dynamic import before starting the simulated clock.
+      await owner.query("dosDevice", "C:", 5000, expired);
+      query.mockReturnValueOnce(delayed);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      const short = expect(owner.query("dosDevice", "D:", 5, expired)).rejects.toThrow("expired");
+      const sibling = owner.query("dosDevice", "X:", 1000, expired);
+      await vi.advanceTimersByTimeAsync(5);
+      await short;
+      await expect(sibling).resolves.toBe("fresh");
+      answer("stale");
+      await expect(owner.query("dosDevice", "D:", 1000, expired)).resolves.toBe("fresh");
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(query).toHaveBeenCalledTimes(4);
+      expect(query.mock.calls[1]).toEqual(["dosDevice", "D:", TOOL_TIMEOUT_POLICY.windowsPathKindQueryMs]);
+    } finally {
+      vi.useRealTimers();
+      start.mockRestore();
+      query.mockRestore();
+      await owner.shutdown();
+    }
+  });
+
+  it("replaces a timed out read channel once without a second watchdog or replay", async () => {
+    const { core, children } = fixture(true);
+    await core.start();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const pending = expect(core.windowsQuery("dosDevice", "X:", 500)).rejects.toMatchObject({ code: "timeout" });
+      await vi.advanceTimersByTimeAsync(500);
+      await pending;
+      await setImmediate();
+      expect(children[0].kill).toHaveBeenCalledTimes(1);
+      expect(core.state).toBe("ready");
+      expect(children[1].methods).toEqual(["initialize", "initialized"]);
+      await core.shutdown();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("allows three replacements per rolling five minutes and stops on a fourth loss", async () => {

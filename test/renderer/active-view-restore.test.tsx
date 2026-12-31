@@ -1,7 +1,7 @@
 // Verify restored navigation persists across launches without overwriting invalid or pending locations.
 import "./setup.js";
 import { describe, it, expect, afterEach, vi } from "vitest";
-import { act, waitFor } from "@testing-library/react";
+import { act, fireEvent, waitFor } from "@testing-library/react";
 import { atHome, renderApp } from "./render-app.js";
 import {
   activeSettingsTab,
@@ -14,6 +14,7 @@ import {
   sidebarNavRowActive,
   type SidebarNavGroup,
 } from "./helpers.js";
+import { TEST_IDS, testIdSelector } from "../../src/shared/test-ids.js";
 import { sidebarViewTestId } from "../../src/ui/renderer/components/Sidebar.js";
 
 afterEach(() => vi.restoreAllMocks());
@@ -98,6 +99,39 @@ describe("restoring activeView on launch", () => {
 
     const second = await renderApp({ hasApiKey: true, settings: persisted });
     await waitForActive(second.container, "toolbar-work-board");
+  });
+
+  it.each(["settings", "memory"])("opens on the chat after a new chat was started from %s", async (view) => {
+    const first = await renderApp({ hasApiKey: true, settings: settingsWithActiveView(view) });
+    await waitFor(() => expect(atHome(first.container)).toBe(false));
+
+    const newChat = first.container.querySelector('[data-testid="sidebar-new-chat"]') as HTMLButtonElement;
+    await waitFor(() => expect(newChat.disabled).toBe(false));
+    first.api.chatGetHistory.mockResolvedValueOnce({ sessionId: "sess-new", messages: [] });
+    await act(async () => { fireEvent.click(newChat); });
+    await waitFor(() => expect(atHome(first.container)).toBe(true));
+    const persisted = await first.api.getSettings();
+    first.unmount();
+
+    const second = await renderApp({ hasApiKey: true, settings: persisted });
+    await settle();
+    expect(atHome(second.container)).toBe(true);
+  });
+
+  it("saves the chat a new chat opened beside Settings and leaves Settings in its pane", async () => {
+    const { container, api, emitViewActivate } = await renderApp({ hasApiKey: true, shellWidth: 1600, canvasWidth: 1600 });
+    const views = () => [...container.querySelectorAll("[data-view]")].map((pane) => pane.getAttribute("data-view"));
+    fireEvent.change(container.querySelector(testIdSelector(TEST_IDS.composerTextarea)) as HTMLTextAreaElement, { target: { value: "unsent" } });
+    await act(async () => { emitViewActivate("settings"); });
+    await waitFor(() => expect(views()).toEqual(["settings"]));
+    api.updateSettings.mockClear();
+
+    await act(async () => { fireEvent.click(container.querySelector('[data-testid="sidebar-new-chat"]') as HTMLButtonElement); });
+    await waitFor(() => expect(atHome(container)).toBe(true));
+    await settle();
+    expect(views()).toEqual(["settings"]);
+    expect(api.updateSettings.mock.calls.filter(([patch]) => (patch as { system?: { activeView?: string } }).system?.activeView !== undefined))
+      .toEqual([[{ system: { activeView: "home" } }]]);
   });
 
   it("opens on a restored plugin view once its plugin is loaded", async () => {

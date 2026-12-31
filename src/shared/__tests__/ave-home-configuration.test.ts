@@ -1,3 +1,4 @@
+import * as service from "../../main/windows-paths/query-core.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { useConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
 
@@ -66,6 +67,38 @@ it.runIf(process.platform === "win32")("finishes the native Windows commit and s
   await migrateAveHomeConfigurationAtBoot(privacy);
   expect(isAveHomeConfigurationRefused(dir)).toBe(false);
   expect(statSync(settings, { bigint: true }).ino).toBe(identity);
+});
+
+it.runIf(process.platform === "win32").each(["commit", "cleanup"])("keeps a failed %s on the selected core without replay", async phase => {
+  const dir = fixture();
+  const privacy = ensureAveHomePrivate(dir);
+  if (phase === "cleanup") migrateAveHomeConfiguration(dir, privacy);
+  const owner = new service.WindowsQueryCore("unused", "");
+  const migrateConfiguration = vi.fn(async (_message: string, current: () => void, _timeout: number) => {
+    current();
+    return Buffer.from("malformed");
+  });
+  vi.spyOn(service, "windowsQueryCore").mockReturnValue(Object.assign(owner, { migrateConfiguration }));
+  vi.mocked(execFile).mockClear();
+  await migrateAveHomeConfigurationAtBoot(privacy);
+  expect(migrateConfiguration).toHaveBeenCalledOnce();
+  const call = migrateConfiguration.mock.calls[0];
+  if (!call) throw new Error("Missing migration request");
+  const [message, , timeout] = call;
+  const request = JSON.parse(message);
+  expect(request.home).toBe(Buffer.from(dir, "utf16le").toString("hex"));
+  expect(Object.hasOwn(request, "documents")).toBe(phase === "commit");
+  expect(timeout).toBe(TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs + TOOL_TIMEOUT_POLICY.windowsAclRequestMs);
+  expect(isAveHomeConfigurationRefused(dir)).toBe(true);
+  expect(vi.mocked(execFile).mock.calls.some(([, args]) => Array.isArray(args) && args[0] === "--commit-home-config-v1")).toBe(false);
+});
+
+it.runIf(process.platform === "win32")("refuses synchronous migration while the private core owns configuration", () => {
+  const dir = fixture();
+  const privacy = ensureAveHomePrivate(dir);
+  vi.spyOn(service, "windowsQueryCore").mockReturnValue(new service.WindowsQueryCore("unused", ""));
+  expect(() => migrateAveHomeConfiguration(dir, privacy)).toThrow();
+  expect(existsSync(join(dir, "config", "settings.json"))).toBe(false);
 });
 
 describe.runIf(process.platform === "win32").each(["commit", "cleanup"])("Windows configuration %s at boot", phase => {

@@ -3,8 +3,9 @@ import { mkdtemp, readFile, realpath, rm, writeFile, type FileHandle } from "nod
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { configureHostResources } from "../../main/host-resources.js";
+import * as evidence from "../../main/terminal/changed-file-evidence.js";
 import { sealTargets, TargetIdentityChangedError } from "../../permissions/target-seal.js";
 import { resolvePhysicalFilesystemPath } from "../../shared/shell-filesystem-path.js";
 import { setWindowsDriveQueryForTest } from "../../shared/windows-drive-locality.js";
@@ -184,18 +185,18 @@ describe("checkpoint mutation locality", () => {
     expect(read.isError, read.output).toBe(false);
     const unavailable = Object.assign(new Error("Attribution path lookup failed"), { code: "EIO" });
     const failAttribution = vi.fn(() => { throw unavailable; });
-    copy.afterOpen = (path, handle) => {
-      if (typeof path !== "string" || !path.startsWith(`${first}.ave-tmp-`)) return;
-      const close = handle.close.bind(handle);
-      handle.close = async () => {
-        await close();
-        probe.mockImplementation((operand) => {
-          if (operand !== first) return;
-          probe.mockReset();
-          failAttribution();
-        });
-      };
-    };
+    // The POSIX writer keeps its descriptor through rename. Limit the fault to the
+    // writer's actual attribution lookup, never a later checkpoint or cleanup probe.
+    const noteOwnedWrite = evidence.noteOwnedWrite;
+    const attribution = vi.spyOn(evidence, "noteOwnedWrite").mockImplementation((path, identity) => {
+      if (path !== first) return noteOwnedWrite(path, identity);
+      probe.mockImplementation((operand) => {
+        if (operand === first) failAttribution();
+      });
+      try { return noteOwnedWrite(path, identity); }
+      finally { probe.mockReset(); }
+    });
+    onTestFinished(() => { attribution.mockRestore(); });
 
     await withCodeCheckpoint({ sessionId, messageId: "mutation" }, async () => {
       await checkpointFileMutation([{ path: second, content: "prior edit" }], () => writeFile(second, "prior edit"));

@@ -1,3 +1,7 @@
+#[path = "os_queries.rs"]
+mod os_queries;
+pub(crate) use os_queries::*;
+
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr::{null, null_mut};
@@ -106,14 +110,10 @@ struct IoStatus(usize, usize);
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
-    pub fn GetOEMCP() -> u32;
-    pub fn GetLastError() -> u32;
     pub fn GetStdHandle(index: u32) -> Raw;
-    pub(crate) fn QueryDosDeviceW(name: *const u16, text: *mut u16, len: u32) -> u32;
     fn FindFirstVolumeW(name: *mut u16, len: u32) -> Raw;
     fn FindNextVolumeW(search: Raw, name: *mut u16, len: u32) -> i32;
     fn FindVolumeClose(search: Raw) -> i32;
-    pub fn GetSystemDirectoryW(text: *mut u16, len: u32) -> u32;
     pub fn GetFullPathNameW(path: *const u16, len: u32, out: *mut u16, part: *mut *mut u16) -> u32;
     pub fn GetFinalPathNameByHandleW(handle: Raw, out: *mut u16, len: u32, flags: u32) -> u32;
     pub fn GetVolumeInformationByHandleW(
@@ -275,20 +275,6 @@ pub fn ascii(text: &str) -> Vec<u16> {
     text.encode_utf16().collect()
 }
 
-pub fn c_wide(text: &[u16]) -> Vec<u16> {
-    let mut out = Vec::with_capacity(text.len() + 1);
-    out.extend_from_slice(text);
-    out.push(0);
-    out
-}
-
-pub fn before_nul(text: &[u16]) -> &[u16] {
-    &text[..text
-        .iter()
-        .position(|&unit| unit == 0)
-        .unwrap_or(text.len())]
-}
-
 /// The pointer must refer to a live NUL-terminated wide string.
 pub unsafe fn wide_z(text: *const u16) -> Vec<u16> {
     let mut length = 0;
@@ -300,9 +286,6 @@ pub unsafe fn wide_z(text: *const u16) -> Vec<u16> {
     }
 }
 
-pub fn last_error() -> u32 {
-    unsafe { GetLastError() }
-}
 pub fn check(ok: i32) -> Result<(), u32> {
     if ok == 0 { Err(last_error()) } else { Ok(()) }
 }
@@ -459,22 +442,6 @@ pub fn legacy(handle: Raw) -> Result<Legacy, u32> {
     Ok(value)
 }
 
-pub fn dos_device_mapping(name: &[u16]) -> Result<Vec<u16>, u32> {
-    let name = c_wide(name);
-    let mut buffer = vec![0; 1024];
-    loop {
-        if unsafe { QueryDosDeviceW(name.as_ptr(), buffer.as_mut_ptr(), buffer.len() as u32) } != 0 {
-            buffer.truncate(before_nul(&buffer).len());
-            return Ok(buffer);
-        }
-        let error = last_error();
-        if error != 122 || buffer.len() >= 1 << 20 {
-            return Err(error);
-        }
-        buffer.resize(buffer.len() * 4, 0);
-    }
-}
-
 pub fn volume_guid(device: &[u16]) -> Option<Vec<u16>> {
     // Resolve the proved device through the volume list without consulting the drive letter.
     let mut buffer = [0; 50];
@@ -563,6 +530,7 @@ impl HomeOpen {
         parent: &Handle,
         leaf: &[u16],
         security: *const u32,
+        write_through: bool,
     ) -> Result<Option<Handle>, i32> {
         const INVALID_NAME: i32 = 0xc0000033_u32 as i32;
         if leaf.is_empty()
@@ -583,7 +551,7 @@ impl HomeOpen {
             capacity,
             text: text.as_ptr(),
         };
-        self.open(parent, &name, security.cast_mut().cast())
+        self.open(parent, &name, security.cast_mut().cast(), write_through)
     }
 
     // A directory walker can acquire listing access without reopening it by path.
@@ -601,11 +569,22 @@ impl HomeOpen {
             directory: true,
             no_reparse: false,
         }
-        .open(directory, &name, null_mut())?
+        .open(directory, &name, null_mut(), false)?
         .ok_or(0xc0000034_u32 as i32)
     }
 
-    fn open(&self, parent: &Handle, name: &Unicode, security: Raw) -> Result<Option<Handle>, i32> {
+    fn open(
+        &self,
+        parent: &Handle,
+        name: &Unicode,
+        security: Raw,
+        write_through: bool,
+    ) -> Result<Option<Handle>, i32> {
+        const FILE_WRITE_THROUGH: u32 = 0x00000002;
+        let mut options = OPEN_REPARSE | BACKUP | 0x20 | u32::from(self.directory);
+        if write_through {
+            options |= FILE_WRITE_THROUGH;
+        }
         let attributes = Attributes {
             len: size_of::<Attributes>() as u32,
             root: parent.raw(),
@@ -625,7 +604,7 @@ impl HomeOpen {
                 if self.directory { DIRECTORY } else { 0 },
                 self.share,
                 self.disposition,
-                OPEN_REPARSE | BACKUP | 0x20 | u32::from(self.directory),
+                options,
                 null_mut(),
                 0,
             )

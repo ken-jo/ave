@@ -1,5 +1,5 @@
 import { t } from "../i18n/index.js";
-import { decidePermission, isProjectFileEdit, NO_APPROVER_MESSAGE, permissionFloorCode, type PermissionDecisionRequest } from "../permissions/decision-pipeline.js";
+import { attendedExplanation, isProjectFileEdit, NO_APPROVER_MESSAGE, permissionFloorCode, type PermissionDecisionRequest } from "../permissions/decision-pipeline.js";
 import type { HostShellExecutionPlanAuditProjection } from "../permissions/host-shell-execution-plan.js";
 import { isNativeShellRequest } from "../permissions/headless-decisions.js";
 import { shellExecutionEnvironmentNotices } from "../shared/shell-execution-environment.js";
@@ -20,7 +20,7 @@ function unansweredQuestion(refused: Refused | undefined): { code: string; reaso
     && !request.exfiltration && !request.secretRead && isNativeShellRequest(request.tool)) {
     return { code: "unproven-shell", reason: "The host cannot verify the effects of this command before execution." };
   }
-  const attended = decidePermission({ ...request, headless: false });
+  const attended = attendedExplanation(request);
   return attended.outcome === "allow" || attended.outcome === "sandbox-auto" || attended.reason === NO_APPROVER_MESSAGE ? undefined : { code: attended.reasonCode, reason: attended.reason };
 }
 

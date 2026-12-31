@@ -2579,6 +2579,288 @@
             "type": "object"
           }
         },
+        "core/windowsConfiguration": {
+          "description": "Prepares, authorizes, cancels or migrates configuration on a core advertising windowsConfiguration.",
+          "params": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "deadlineMs": {
+                    "type": "number"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "operation": {
+                    "enum": [
+                      "prepare",
+                      "prepareUpload",
+                      "migrate",
+                      "recover",
+                      "transcriptPart",
+                      "settleJournal"
+                    ],
+                    "type": "string"
+                  },
+                  "transaction": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "deadlineMs",
+                  "message",
+                  "operation",
+                  "transaction"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "deadlineMs": {
+                    "type": "number"
+                  },
+                  "operation": {
+                    "enum": [
+                      "grant",
+                      "cancel",
+                      "sealTranscript"
+                    ],
+                    "type": "string"
+                  },
+                  "transaction": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "deadlineMs",
+                  "operation",
+                  "transaction"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "result": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "status": {
+                    "enum": [
+                      "uploading",
+                      "retained",
+                      "retired",
+                      "ready",
+                      "cancelled",
+                      "refused",
+                      "C",
+                      "B",
+                      "A",
+                      "F",
+                      "X"
+                    ],
+                    "type": "string"
+                  },
+                  "transaction": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "transaction",
+                  "status"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "output": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "enum": [
+                      "migrated",
+                      "recovered",
+                      "C"
+                    ],
+                    "type": "string"
+                  },
+                  "transaction": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "transaction",
+                  "status",
+                  "output"
+                ],
+                "type": "object"
+              }
+            ]
+          }
+        },
+        "core/windowsPolicy": {
+          "description": "Resolves a reviewed request using the current profile owner.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "evidence": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "evidence"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "decision": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "decision"
+            ],
+            "type": "object"
+          }
+        },
+        "core/windowsProfile": {
+          "description": "Reserves the profile writer and confirms the host's lifetime read guard.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "operation": {
+                "enum": [
+                  "reserve",
+                  "confirm"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "operation"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "status": {
+                "enum": [
+                  "reserved",
+                  "held",
+                  "refused"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "status"
+            ],
+            "type": "object"
+          }
+        },
+        "core/windowsQuery": {
+          "description": "Reads one Windows OS fact after the core advertises windowsQuery for this epoch.",
+          "params": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "deadlineMs": {
+                    "type": "number"
+                  },
+                  "drive": {
+                    "type": "string"
+                  },
+                  "operation": {
+                    "const": "dosDevice",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "deadlineMs",
+                  "drive",
+                  "operation"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "deadlineMs": {
+                    "type": "number"
+                  },
+                  "operation": {
+                    "enum": [
+                      "systemDirectory",
+                      "oemCodePage"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "deadlineMs",
+                  "operation"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "result": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "ok": {
+                    "const": true,
+                    "type": "boolean"
+                  },
+                  "value": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "ok",
+                  "value"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "ok": {
+                    "const": false,
+                    "type": "boolean"
+                  },
+                  "value": {
+                    "type": "null"
+                  }
+                },
+                "required": [
+                  "ok",
+                  "value"
+                ],
+                "type": "object"
+              }
+            ]
+          }
+        },
         "effect/check": {
           "description": "Rechecks the core authority of a pending private presentation.",
           "params": {
@@ -2648,6 +2930,9 @@
                 "type": "string"
               },
               "protocolVersion": {
+                "type": "string"
+              },
+              "windowsConfigurationRoot": {
                 "type": "string"
               }
             },

@@ -4,7 +4,7 @@ import { areProjectWriteTargetsInside } from "./project-write-scope.js";
 import type { ToolSource, ToolTrustOrigin } from "./types.js";
 
 // Rule "Tainted project read" in docs/architecture/permission-decision-tree.md.
-const TAINTED_PROJECT_READ_TOOLS = new Set(["read_file", "grep_files", "list_files"]);
+const TAINTED_PROJECT_READ_TOOLS = new Set(["read_file", "grep_files", "list_files", "glob_files"]);
 
 const fold = (path: string): string => caseFoldForMatch(foldCanonicalPathSeparators(path)).replace(/\/+$/u, "");
 

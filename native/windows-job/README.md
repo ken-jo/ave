@@ -12,6 +12,14 @@ background mode unless discovery positively identifies a native interpreter.
 WSL-backed and unknown interpreters are refused before starting the command;
 distribution-wide termination would also affect unrelated work.
 
+With the development core selected, the host starts the pinned `ave-core.exe`
+image once per job with `--windows-job`. That role uses this crate's launcher
+via `core/Cargo.toml`. It accepts plain host jobs, `--hold`, `--hold-policy-v1`
+and `--extension-stdio-v2` only. Each process has its own owner pipe and job.
+The long-lived query process receives no command or inherited job handles.
+Failure to verify or start the selected image ends the attempt. The standalone
+launcher still owns receipt, token and container holder modes.
+
 CI test steps use `--receipt <absolute path>` through
 `.github/scripts/run-in-job.mjs`, which first registers the step's manifest id
 and job-root identity in that receipt. The launcher opens the existing receipt

@@ -48,8 +48,11 @@ import type {
   ToolResult,
   ToolUseBlock,
 } from "../../tools/executor.js";
-import { TOOL_SEARCH_TOOL_NAME } from "../../tools/registry.js";
+import { CALL_TOOL_NAME, TOOL_SEARCH_TOOL_NAME } from "../../tools/registry.js";
 import { MAX_TOOL_SEARCH_PER_TURN } from "../../shared/tool-exposure-policy.js";
+import { EDIT_TEXT_SCOPE } from "./file-batch-tools.js";
+import { batchSearchWords, isFileBatchSchema, resolveBatchCalls } from "./file-batch-offer.js";
+import { offersResultRead, resolveResultReads } from "./result-read.js";
 import { forwardCalls, handleToolSearch, looksUpExtension, type OfferedTools } from "./on-demand-tools.js";
 import { admitApprovalAnswer, approvalFailureKind, type ApprovalFailureKind, type ApprovalRequestInput } from "../../permissions/approval-gate.js";
 import { approvalFailureOutcome } from "../../tools/pipeline/approval-outcome.js";
@@ -296,7 +299,7 @@ export async function queryLoop(
       toolSchemas = next;
     };
     const pluginActivationMessage = (content: string): string => {
-      const loadedCount = toolSchemas.filter((tool) => self.deps.toolRegistry.findByName(tool.name)?.source !== "builtin").length;
+      const loadedCount = toolSchemas.filter((tool) => !isFileBatchSchema(tool) && self.deps.toolRegistry.findByName(tool.name)?.source !== "builtin").length;
       if (!scope.deferral) return t("be_conversationLoop.pluginToolsEager", { content, loadedCount });
       const catalogCount = self.deps.toolRegistry.getToolCatalogForScope(scope).filter((entry) => entry.source !== "builtin").length;
       return t("be_conversationLoop.pluginToolsDeferred", { content, catalogCount, loadedCount });
@@ -475,7 +478,16 @@ export async function queryLoop(
     let pluginExpansions = 0;
     const lookedUpToolNamesForTurn: string[] = [];
     const offeredTools = (): OfferedTools => ({
-      loaded: toolSchemas.map(({ name, description }) => ({ name, description, plainName: self.deps.toolRegistry.findByName(name)?.mcpRuleIdentity?.tool })),
+      loaded: toolSchemas.map(schema => {
+        const { name, description } = schema;
+        if (isFileBatchSchema(schema)) return {
+          name, description, searchWords: batchSearchWords(schema),
+          ...(name === "edit" ? { loadedReminder: `edit is already loaded. ${EDIT_TEXT_SCOPE}` } : {}),
+        };
+        return name === "read_file" && offersResultRead(toolSchemas)
+          ? { name, description, plainName: "read_tool_result_chunk", searchWords: "result chunk oversized" }
+          : { name, description, plainName: self.deps.toolRegistry.findByName(name)?.mcpRuleIdentity?.tool };
+      }),
       heldBack: toolsWithheld ? [] : self.deps.toolRegistry.getToolCatalogForScope(scope),
       // Skill discovery reads the local catalog. Ordinary tool rounds never need it.
       get skills() {
@@ -484,12 +496,6 @@ export async function queryLoop(
       },
       definition: (name) => toolsWithheld ? undefined : self.deps.toolRegistry.getHeldBackDefinition(name, scope),
     });
-    const searchTools = (uses: ToolUseBlock[]) => {
-      const outcome = handleToolSearch(uses, offeredTools(), toolSearches);
-      toolSearches = outcome.nextTurnSearches;
-      lookedUpToolNamesForTurn.push(...outcome.lookedUpToolNames);
-      return outcome;
-    };
     let roundIndex = 0;
     // Every round assembled for send rebuilds the same memory selection; record its injected ids once for the turn.
     const turnMemoryUse: TurnMemoryUse = {
@@ -662,7 +668,8 @@ export async function queryLoop(
       const messages = self.buildProviderMessages(rows, effectiveSessionId);
       // Prefill is wire-only and must follow every transcript row, including a late schedule result.
       if (assistantPrefill !== undefined) messages.push({ role: "assistant", content: assistantPrefill });
-      return { messages, handbacks, carrier, patch };
+      // Retain the source rows for lookups: projecting host parts merges them with ordinary user text.
+      return { messages, rows, handbacks, carrier, patch };
     };
     const commitRequestHandbacks = ({ handbacks, carrier, patch }: ReturnType<typeof assembleProviderRequest>): void => {
       if (handbacks.length === 0 || abortSignal?.aborted) return;
@@ -1366,7 +1373,7 @@ export async function queryLoop(
           `queryLoop: EARLY-EXIT(stream-error) — round=${roundIndex} userMessage="${stream.userMessage.slice(0, 100)}"`,
         );
         self.tracer.step("LLM_STREAM_ERROR", streamErrorMeta);
-        // Drop only the rejected tool still present in schemas; each retry shrinks the finite set.
+        // Each retry excludes another rejected name for this turn, including across scope rebuilds.
         const rejectedTool = rejectedToolNameFromError(
           stream.providerError,
           toolSchemas.map((s) => s.name),
@@ -1391,7 +1398,16 @@ export async function queryLoop(
           droppedToolSchemaNames.size < MAX_TOOL_SCHEMA_DROPS_PER_TURN
         ) {
           droppedToolSchemaNames.add(rejectedTool);
-          toolSchemas = toolSchemas.filter((s) => s.name !== rejectedTool);
+          if (scope.referenceCatalog && scope.holdBuiltins && !scope.loadedToolNames &&
+            (rejectedTool === CALL_TOOL_NAME || rejectedTool === TOOL_SEARCH_TOOL_NAME)) {
+            // The lookup path is gone for this turn. Rebuild from the live offer so a denial
+            // can never be undone by restoring a cached copy of either reference tool.
+            delete scope.referenceCatalog;
+            toolSchemas = rebuildTurnToolSchemas();
+            systemPrompt = self.buildSystemPromptForScope(scope, effectiveSessionId);
+          } else {
+            toolSchemas = toolSchemas.filter((s) => s.name !== rejectedTool);
+          }
           log.warn(
             {
               sessionId: self.sessionId,
@@ -1518,11 +1534,23 @@ export async function queryLoop(
       // Keep cache reads and writes separate for their distinct prices.
       if (stream.usage) recordProviderUsage(stream.usage, true);
 
-      const { text: streamText, thought: thoughtContent, thinkingBlocks: roundThinkingBlocks, thoughtVendor, toolCalls: writtenToolCalls, stopReason } = stream;
-      // From here on every reader sees the tool that was meant, never the one that passes the call on.
-      const { calls: pendingToolCalls, refusals: callRefusals, misfits } = forwardCalls(writtenToolCalls, () => ({
+      const { text: streamText, thought: thoughtContent, thinkingBlocks: roundThinkingBlocks, thoughtVendor, toolCalls: writtenToolCalls } = stream;
+      // A terminal frame can accompany malformed arguments. Never execute it or leave an
+      // unanswered call in the journal. Let the model correct it within the same round budget.
+      const conflictingStop = scope.fileBatches && stream.stopReason === "end_turn" && writtenToolCalls.length > 0;
+      const stopReason = conflictingStop ? "tool_use" : stream.stopReason;
+      const forwarded = conflictingStop ? {
+        calls: writtenToolCalls,
+        refusals: new Map(writtenToolCalls.filter(call => !call.invalidInput).map(call =>
+          [call.id, t("be_conversationLoop.toolCallTerminalFrame")] as const)),
+        misfits: new Map<string, string>(),
+      } : forwardCalls(writtenToolCalls, () => ({
         offered: offeredTools(), messages: self.history.getMessages(),
       }));
+      const roundBudget = { usage: subscriptionRuntime ? undefined : stream.usage, preflight: runtimeContextBudget.preflight };
+      const { calls: pendingToolCalls, refusals: callRefusals, misfits } = scope.fileBatches
+        ? resolveBatchCalls(forwarded, toolSchemas, self.deps.toolRegistry, scope, roundBudget)
+        : offersResultRead(toolSchemas) ? resolveResultReads(forwarded) : forwarded;
       recordSubscriptionRoundTelemetry(
         self, subscriptionUsage, subscriptionRuntime, stream, stopReason === "end_turn",
       );
@@ -1595,10 +1623,7 @@ export async function queryLoop(
       }
 
       // Cap before persistence so every stored call receives a matching executed result.
-      const callLimit = toolRoundLimit(pendingToolCalls, {
-        usage: subscriptionRuntime ? undefined : stream.usage,
-        preflight: runtimeContextBudget.preflight,
-      });
+      const callLimit = toolRoundLimit(pendingToolCalls, roundBudget);
       let pendingToolCallsCapped = pendingToolCalls;
       const wasCapped = pendingToolCalls.length > callLimit;
       if (wasCapped) {
@@ -1972,6 +1997,13 @@ export async function queryLoop(
       }
 
       // Lookups are answered before the remaining calls execute.
+      const shownThisRound = new Set<string>();
+      const searchTools = (uses: ToolUseBlock[]) => {
+        const outcome = handleToolSearch(uses, offeredTools(), toolSearches, requestForRound.rows, shownThisRound);
+        toolSearches = outcome.nextTurnSearches;
+        lookedUpToolNamesForTurn.push(...outcome.lookedUpToolNames);
+        return outcome;
+      };
       let toolUsesForExecutor: ToolUseBlock[];
       const toolSearchesBefore = toolSearches;
       const requestedToolSearches = pluginOutcome.remaining

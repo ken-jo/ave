@@ -87,6 +87,10 @@ describe("packaged launcher inventory", () => {
           format: "module", shortCircuit: true,
           source: 'export const assertSignedMacosHolderSweep = (...args) => globalThis.recordCall("holder-sweep", ...args);',
         };
+        if (url.endsWith("/scripts/lib/macos-ave-core-bundle.mjs")) return {
+          format: "module", shortCircuit: true,
+          source: 'export const verifyMacosAveCoreBundle = ctx => globalThis.recordCall("core", ctx.appOutDir, ctx.packager.appInfo.productFilename);',
+        };
         return nextLoad(url, context);
       }});
       try {
@@ -108,6 +112,7 @@ describe("packaged launcher inventory", () => {
     expect(run()).toEqual({ calls: [
       ["dir-ops", appOutDir, resources, app, { verifyAppSeal: false }],
       ["holder-sweep", appOutDir, resources, app, "arm64"],
+      ["core", appOutDir, productFilename],
     ] });
     writeFileSync(binary, "changed");
     expect(run()).toEqual({ calls: [], message: expect.stringMatching(/hash mismatch/u) });

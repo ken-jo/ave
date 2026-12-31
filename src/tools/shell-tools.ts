@@ -1,3 +1,4 @@
+import { BASH_COMMAND_HELP } from "./bash-help.js";
 import { onDemandBuiltins } from "./on-demand-builtins.js";
 import { MAX_OUTPUT_CHARS, ShellOutputTail } from "./shell-output-tail.js";
 import { hostExecutable } from "../main/host-resources.js";
@@ -56,7 +57,7 @@ import type { Readable, Writable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import { z } from "zod";
 
-import { spawnWindowsJobProcess } from "../main/windows-job-launcher.js";
+import { spawnWindowsJobProcess, withWindowsJobImage } from "../main/windows-job-launcher.js";
 import { t } from "../i18n/index.js";
 import { type HeldWindowsPolicy, type HeldWindowsRun, type WindowsHoldVerdict, windowsPathKey } from "../shared/windows-path-facts.js";
 import {
@@ -225,7 +226,10 @@ function maskShellTaskCommand(command: string): string {
 function formatOutput(raw: string, captureTruncated = false): string {
   const text = raw.replace(/\r\n/g, "\n").trim();
   if (text.length === 0) return captureTruncated ? TRUNCATION_MARKER.trimStart() : "(no output)";
-  if (text.length > OUTPUT_CAP || captureTruncated) return text.slice(0, OUTPUT_CAP) + TRUNCATION_MARKER;
+  if (text.length > OUTPUT_CAP || captureTruncated) {
+    const end = isUnicodeBoundary(text, OUTPUT_CAP) ? OUTPUT_CAP : OUTPUT_CAP - 1;
+    return text.slice(0, end) + TRUNCATION_MARKER;
+  }
   return text;
 }
 
@@ -2303,15 +2307,7 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
 
   readonly name = "bash";
   readonly unattendedEffect = "safe";
-  private readonly baseDescription = "Run a non-interactive shell command in the local repository under permission and path checks. " +
-    "Prefer the dedicated tools when one fits: grep_files instead of grep/rg, glob_files or list_files instead of " +
-    "find/ls, read_file instead of cat/head/tail, edit_file or apply_patch instead of sed -i, write_file instead of " +
-    "echo/heredoc redirects. Quote paths that contain spaces. " +
-    "A foreground command runs until it exits or timeoutSeconds (default 120) elapses. Set run_in_background to " +
-    "start an eligible command in the background, including isolated blocks on macOS and Linux. " +
-    "Use bash_output (waitFor/waitMs) to read it and bash_kill to stop it. " +
-    "Output is previewed up to 12,000 characters; when a result says it was truncated, page the rest with " +
-    "read_tool_result_chunk instead of rerunning the command. " +
+  private readonly baseDescription = BASH_COMMAND_HELP +
     "Recursive copying and archive creation/extraction remain blocked in this shell: use copy_path for files or " +
     "directory trees and extract_archive for tar or gzip-compressed tar extraction. Both require an absent exact " +
     "destination with an existing parent; no overwrite or merge. ZIP extraction and archive creation have no " +
@@ -3808,7 +3804,7 @@ async function spawnWithTimeout(
       if (prelude === undefined && authorizeShellStart(plan) === "route-changed") throw new ConversationShellRouteChangedError();
       assertPreparedShellAvailable(prepared);
       const releaseImages = holdPreparedWindowsNativeImages(prepared);
-      child = spawnWithImageHold(releaseImages, () => spawn(target.executable, target.args, {
+      child = spawnWithImageHold(releaseImages, () => withWindowsJobImage(target, launchHold?.stdio !== undefined, job => spawn(job.executable, job.args, {
         windowsHide: true,
         detached: hostPlatform.spawn.detached,
         cwd,
@@ -3816,7 +3812,7 @@ async function spawnWithTimeout(
         // Only generic shell and locale variables pass through.
         env: { ...environment },
         shell: false,
-      }) as PipedChild);
+      }) as PipedChild));
     }
     catch (error) { observation?.finish({ kind: "not-run", reason: "denied" }); throw error; }
     const held = bindForegroundShellHold(launchHold, child, sessionId);
@@ -5975,7 +5971,8 @@ function spawnManagedPowerShell(
   const launch = preparePowerShellLaunch(command, options.env, undefined, { hostShell: true });
   try {
     const target = hold?.command(executable, launch.args) ?? { executable, args: launch.args };
-    const child = spawn(target.executable, target.args, { ...options, env: powerShellExecutionEnvironment(verified, launch.env) }) as ManagedPowerShellChild;
+    const child = withWindowsJobImage(target, hold?.stdio !== undefined, job =>
+      spawn(job.executable, job.args, { ...options, env: powerShellExecutionEnvironment(verified, launch.env) }) as ManagedPowerShellChild);
     retainPowerShellLaunchUntilExit(launch, child);
     return child;
   } catch (error) { launch.cleanup(); throw error; }
@@ -6378,7 +6375,7 @@ async function spawnPowerShellInMxc(
         nativeImagesChanged = true;
         throw error;
       }
-      child = spawnWithImageHold(releaseNativeImages, () => spawn(target.executable, target.args, {
+      child = spawnWithImageHold(releaseNativeImages, () => withWindowsJobImage(target, true, job => spawn(job.executable, job.args, {
         // The launcher runs from its own (per-machine, admin-only) directory, so
         // nothing in the workspace sits beside it; the container's working
         // directory travels in the request.
@@ -6388,7 +6385,7 @@ async function spawnPowerShellInMxc(
         windowsHide: true,
         // The launcher's own environment: the container's is in the request.
         env: launcherEnv,
-      }));
+      })));
       launcherSpawned = child.pid !== undefined;
       const launcher = child;
       held = bindForegroundShellHold(cwdHold, launcher, sessionId, bindHeldPolicy === undefined ? undefined : {

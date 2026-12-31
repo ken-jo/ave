@@ -4,6 +4,7 @@ import { isAbsolute } from "node:path";
 import { Duplex } from "node:stream";
 import { CoreSession } from "../core-protocol/core-session.js";
 import { CoreProtocolError } from "../core-protocol/errors.js";
+import type { CoreWindowsConfigurationParams, CoreWindowsConfigurationResult, CoreWindowsQueryParams } from "../core-protocol/messages.js";
 import type { CoreCloseReason } from "../core-protocol/transport.js";
 import { StdioTransport } from "./core-stdio-transport.js";
 
@@ -11,12 +12,13 @@ type Launch = (file: string, args: string[], options: SpawnOptions) => ChildProc
 type State = "new" | "starting" | "ready" | "lost" | "failed" | "stopping" | "stopped";
 
 interface Instance {
+  transport: StdioTransport;
   session: CoreSession;
   closed: Promise<number | null>;
   armDeadline: () => void;
 }
 
-/** One private, lifecycle-only development core. Never starts from app boot.
+/** One private core. The host chooses its executable and owns its lifetime.
  * A restart replaces the whole session, including pending calls and credentials. */
 export class CoreProcess {
   readonly #restarts: number[] = [];
@@ -24,11 +26,13 @@ export class CoreProcess {
   #epoch = 0;
   #active?: Instance;
   #shutdown?: Promise<void>;
+  #profileBound = false;
 
   constructor(
     private readonly executable: string,
     private readonly deadlineMs: number,
     private readonly launch: Launch,
+    private readonly windowsConfigurationRoot?: string,
   ) {
     if (!isAbsolute(executable) || !Number.isSafeInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 0x7fff_ffff) {
       throw new Error("Invalid core launch parameters");
@@ -66,9 +70,17 @@ export class CoreProcess {
       const armDeadline = () => {
         forceTimer ??= setTimeout(() => child.kill("SIGKILL"), this.deadlineMs);
       };
-      const session = new CoreSession(new StdioTransport(child.stdout, child.stdin), closed => {
+      const transport = new StdioTransport(child.stdout, child.stdin);
+      const session = new CoreSession(transport, closed => {
         reason = closed;
-        if (this.#state === "ready") this.#state = "lost";
+        if (this.#state === "ready") {
+          this.#state = "lost";
+          if (closed.code === "timeout") {
+            // The channel watchdog already expired. Do not wait a second deadline.
+            child.kill("SIGKILL");
+            return;
+          }
+        }
         armDeadline();
       });
       const closed = new Promise<number | null>(resolve => {
@@ -82,10 +94,11 @@ export class CoreProcess {
           resolve(code);
         });
       });
-      this.#active = { session, closed, armDeadline };
+      this.#active = { session, transport, closed, armDeadline };
       owner.write(key);
       await session.start({
         deadlineMs: this.deadlineMs, epoch, nonce: key.toString("hex"),
+        ...(this.windowsConfigurationRoot !== undefined ? { windowsConfigurationRoot: this.windowsConfigurationRoot } : {}),
         latchedBootVerdict: null,
         capabilities: { browser: false, dialogs: false, terminal: "main" },
         host: {
@@ -101,7 +114,8 @@ export class CoreProcess {
         this.#active = undefined;
         const now = performance.now();
         while (this.#restarts.length && now - this.#restarts[0] >= 300_000) this.#restarts.shift();
-        if (code === 0 || reason?.code !== "peer-lost" || this.#restarts.length >= 3) {
+        const recoverable = reason?.code === "timeout" || (code !== 0 && reason?.code === "peer-lost");
+        if (this.#profileBound || !recoverable || this.#restarts.length >= 3) {
           this.#state = "failed";
           return;
         }
@@ -123,6 +137,43 @@ export class CoreProcess {
       return Promise.reject(new CoreProtocolError("channel-closed", "Core is not ready"));
     }
     return this.#active.session.ping(this.deadlineMs);
+  }
+
+  windowsQuery(operation: CoreWindowsQueryParams["operation"], drive: string | undefined, deadlineMs: number): Promise<string | null> {
+    if (this.#state !== "ready" || !this.#active) {
+      return Promise.reject(new CoreProtocolError("channel-closed", "Core is not ready"));
+    }
+    return this.#active.session.windowsQuery(operation, drive, deadlineMs);
+  }
+
+  async windowsProfile(epoch: number, operation: "reserve" | "confirm"): Promise<void> {
+    if (!this.windowsConfigurationRoot || this.#state !== "ready" || epoch !== this.#epoch || !this.#active) {
+      throw new CoreProtocolError("channel-closed", "Profile owner changed");
+    }
+    // From this point a dead owner cannot be restarted as a fresh writer.
+    this.#profileBound = true;
+    await this.#active.session.windowsProfile(operation, this.deadlineMs);
+  }
+
+  async sendUploadPart(epoch: number, transaction: string, index: number, part: string, signal: AbortSignal, scratch?: Buffer): Promise<Buffer> {
+    if (!this.#profileBound || !this.windowsConfigurationRoot || this.#state !== "ready" || !this.#active || epoch !== this.#epoch) {
+      throw new CoreProtocolError("channel-closed", "Upload owner changed");
+    }
+    return this.#active.transport.sendUploadPart(transaction, index, part, signal, scratch);
+  }
+
+  async windowsPolicy(epoch: number, evidence: string): Promise<string> {
+    if (!this.#profileBound || this.#state !== "ready" || epoch !== this.#epoch || !this.#active) {
+      throw new CoreProtocolError("channel-closed", "Policy owner changed");
+    }
+    return this.#active.session.windowsPolicy(evidence, this.deadlineMs);
+  }
+
+  windowsConfiguration(epoch: number, params: CoreWindowsConfigurationParams): Promise<CoreWindowsConfigurationResult> {
+    if (!this.windowsConfigurationRoot || this.#state !== "ready" || this.#epoch !== epoch || !this.#active) {
+      return Promise.reject(new CoreProtocolError("channel-closed", "Configuration owner changed"));
+    }
+    return this.#active.session.windowsConfiguration(params);
   }
 
   shutdown(): Promise<void> {

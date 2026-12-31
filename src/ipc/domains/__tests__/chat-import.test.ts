@@ -1,5 +1,6 @@
 import { installNativeChatWindow, invokeNativeChatHandler as invokeRegisteredHandler } from "../../../__tests__/support/native-chat-window.js";
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { prepareMarkedToolResultsForWire } from "../../../engine/wire-serialize.js";
 import { MAX_SESSION_FILE_BYTES } from "../../../memory/session-repository.js";
 import {
   MAX_LOCAL_USER_CONTENT_PARTS,
@@ -147,6 +148,37 @@ describe("ave:chat:import — success round-trip", () => {
     ] });
     expect(await invoke()).toMatchObject({ ok: true });
     expect(deps.memoryManager.sessions.saveImportedSession.mock.calls[0][1][1].toolCalls).toEqual([call]);
+  });
+
+  it("drops imported file grouping so an export cannot substitute another provider call", async () => {
+    const deps = await setup();
+    const child = { id: "child", name: "read_file", input: { path: "visible.txt" } };
+    const fileBatch = { id: "model", name: "read", index: 0, count: 1, keys: ["mode", "path"] };
+    const result = { role: "tool_result", toolUseId: child.id, toolName: child.name, content: "ok" };
+    for (const item of [{ ...child, fileBatch }, { ...child, fileBatch, via: "call_tool" }, { ...child, fileBatch: "invalid" }]) {
+      setFile({ ...validExport, messages: [{ role: "assistant", content: "", toolCalls: [item] }, result] });
+      expect((await invoke()).ok).toBe(item.fileBatch === fileBatch && !("via" in item));
+    }
+    const saved = deps.memoryManager.sessions.saveImportedSession.mock.calls[0][1];
+    expect(prepareMarkedToolResultsForWire(saved)).toEqual([{ role: "assistant", content: "", toolCalls: [child] }, result]);
+  });
+
+  it("only accepts read_file replay for result reads with the visible arguments", async () => {
+    const deps = await setup();
+    const call = { id: "lookup", name: "read_tool_result_chunk", via: "read_file", input: { toolUseId: "earlier" } };
+    for (const item of [call, { ...call, name: "bash" }, { ...call, viaInput: { path: "hidden" } }]) {
+      setFile({ ...validExport, messages: [
+        { role: "assistant", content: "", toolCalls: [item] },
+        { role: "tool_result", toolUseId: "lookup", toolName: call.name, content: "ok" },
+      ] });
+      expect((await invoke()).ok).toBe(item === call);
+    }
+    const saved = deps.memoryManager.sessions.saveImportedSession.mock.calls[0][1];
+    expect(saved[0].toolCalls).toEqual([{ id: call.id, name: call.name, input: call.input }]);
+    expect(prepareMarkedToolResultsForWire(saved)).toMatchObject([
+      { toolCalls: [{ name: call.name, input: call.input }] },
+      { toolName: call.name },
+    ]);
   });
 
   it("imports a valid export as a BRAND-NEW session (never the original id)", async () => {

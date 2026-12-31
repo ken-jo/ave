@@ -77,6 +77,41 @@ describe("core protocol schema", () => {
     }
   });
 
+  it("allows payloads only on configuration prepare, migration and recovery", () => {
+    const method = entryOf(SCHEMA.$defs.mainToCore.requests, "core/windowsConfiguration");
+    const query = compile(method.params);
+    const transaction = "af".repeat(16);
+    for (const operation of ["prepare", "migrate", "recover", "grant", "cancel"]) {
+      const params = { operation, deadlineMs: 500, transaction };
+      const needsPayload = operation === "prepare" || operation === "migrate" || operation === "recover";
+      expect(query(params)).toBe(!needsPayload);
+      expect(query({ ...params, message: "bytes" })).toBe(needsPayload);
+    }
+    expect(query({ operation: "grant", deadlineMs: 500 })).toBe(false);
+    if (!method.result) throw new Error("Missing Windows configuration result");
+    const result = compile(method.result);
+    expect(result({ transaction, status: "migrated", output: "" })).toBe(true);
+    expect(result({ transaction, status: "migrated" })).toBe(false);
+    expect(result({ transaction, status: "recovered", output: "bytes" })).toBe(true);
+    expect(result({ transaction, status: "refused", output: "partial" })).toBe(false);
+    expect(result({ transaction, status: "C" })).toBe(true);
+  });
+
+  it("permits a drive argument only on the Windows device query", () => {
+    const method = entryOf(SCHEMA.$defs.mainToCore.requests, "core/windowsQuery");
+    const query = compile(method.params);
+    expect(query({ operation: "dosDevice", drive: "D:", deadlineMs: 500 })).toBe(true);
+    expect(query({ operation: "dosDevice", deadlineMs: 500 })).toBe(false);
+    expect(query({ operation: "systemDirectory", deadlineMs: 500 })).toBe(true);
+    expect(query({ operation: "oemCodePage", deadlineMs: 500, drive: "D:" })).toBe(false);
+    expect(query({ operation: "unknown", deadlineMs: 500 })).toBe(false);
+    if (!method.result) throw new Error("Missing Windows query result");
+    const result = compile(method.result);
+    expect(result({ ok: true, value: null })).toBe(true);
+    expect(result({ ok: false, value: null })).toBe(true);
+    expect(result({ ok: false, value: "partial" })).toBe(false);
+  });
+
   it("uses one wire field for each piece of presentation state", () => {
     const main = SCHEMA.$defs.mainToCore;
     const core = SCHEMA.$defs.coreToMain;

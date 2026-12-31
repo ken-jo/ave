@@ -1,3 +1,7 @@
+import { resolveTrustedPowerShellExecutable } from "../../shared/powershell-executable.js";
+import { projectFileBatches } from "./file-batch-offer.js";
+import { combineResultRead } from "./result-read.js";
+import { compactBashHelp } from "../../tools/bash-help.js";
 import { compactBuiltinHelp } from "../../tools/compact-builtin-help.js";
 import { isRecord } from "../../shared/is-record.js";
 import type { ToolSchema } from "../llm/types.js";
@@ -41,18 +45,33 @@ function compactFieldHelp(schema: ToolSchema["inputSchema"], fields: Readonly<Re
   return { ...schema, properties };
 }
 
-export function rebuildToolSchemas(toolRegistry: ToolRegistry, scope: ToolScope,
+export function rebuildToolSchemas(toolRegistry: ToolRegistry, scope: ToolScope, refuseImages = false,
 ): ToolSchema[] {
-    const raw = toolRegistry.getToolSchemasForScope(scope);
+    const raw = toolRegistry.getToolSchemasForScope(scope).filter(s => {
+      if (refuseImages && toolRegistry.findByName(s.name)?.requiresImageInput) return false;
+      // The registry includes the optional interpreter even on systems without an installation.
+      return !scope.fileBatches || s.source !== "builtin" || s.name !== "powershell" || process.platform === "win32"
+        || resolveTrustedPowerShellExecutable() !== null;
+    });
+    const combined = scope.resultRead && raw.some(s => s.source === "builtin" && s.name === "read_file")
+      && raw.some(s => s.source === "builtin" && s.name === "read_tool_result_chunk");
     const result: ToolSchema[] = [];
     for (const s of raw) {
       try {
-        const help = scope.compactTools && s.source === "builtin" ? compactBuiltinHelp(s.name) : undefined;
+        const help = s.source !== "builtin" ? undefined
+          : combined && s.name === "bash" ? compactBashHelp(s)
+          : scope.compactTools ? compactBuiltinHelp(s.name) : undefined;
         const schema = s.input_schema as ToolSchema["inputSchema"];
         result.push({
           name: s.name,
           // A tool list can span multiple model requests in one turn.
-          get description() { return help?.description ?? s.description; },
+          get description() {
+            const text = help?.description ?? s.description;
+            if (!scope.resultRead || s.source !== "builtin") return text;
+            if (s.name === "edit_file") return `${text} Include enough context for one match. Use replaceAll only to change every match.`;
+            if (s.name === "apply_patch") return `${text} Use unique context in file order. Matching can ignore surrounding whitespace and pick the first match.`;
+            return text;
+          },
           inputSchema: help?.fields ? compactFieldHelp(schema, help.fields) : schema,
         });
       } catch (err) {
@@ -61,7 +80,8 @@ export function rebuildToolSchemas(toolRegistry: ToolRegistry, scope: ToolScope,
       );
     }
     }
-    return result;
+    if (scope.fileBatches) return projectFileBatches(result, toolRegistry);
+    return combined ? combineResultRead(result) : result;
   }
 
 export function resolveToolScope(

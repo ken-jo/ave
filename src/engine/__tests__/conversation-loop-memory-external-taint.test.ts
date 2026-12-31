@@ -8,6 +8,7 @@ import { ToolRegistry } from "../../tools/registry.js";
 import { createDynamicTool, type DynamicToolSpec } from "../../tools/base.js";
 import { createMemoryWriteTool, type MemoryWriteStore } from "../../tools/memory-write.js";
 import { createMemoryRecallTools } from "../../tools/memory-recall.js";
+import { ReadFileTool } from "../../tools/file-tools.js";
 import { createReadToolResultChunkTool } from "../../tools/tool-result-chunk.js";
 import { makeBasicConversationLoopDeps, ScriptedTurnProvider } from "./support/conversation-loop-fixtures.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
@@ -198,24 +199,49 @@ function registryWith(store: ReturnType<typeof writeStore>, ...names: Array<keyo
 }
 
 describe("read_tool_result_chunk is as external as the result it re-reads", () => {
-  async function chunkThenWrite(source: "web_fetch" | "read_file", toolUseId: string) {
+  async function chunkThenWrite(source: "web_fetch" | "read_file", toolUseId: string,
+    reader: "read_file" | "read" | "read_tool_result_chunk" = "read_tool_result_chunk") {
     const store = writeStore();
-    const loop = new ConversationLoop(makeBasicConversationLoopDeps({ toolRegistry: registryWith(store, source), disableSessionPersistence: true }));
+    const toolRegistry = registryWith(store, source);
+    const combined = reader !== "read_tool_result_chunk";
+    if (combined) {
+      toolRegistry.register(new ReadFileTool());
+      // Only a truncated result is readable. A refused read would also block memory writes.
+      const original = toolRegistry.findByName(source);
+      if (!original) throw new Error("Missing source tool");
+      vi.spyOn(original, "execute").mockResolvedValueOnce({
+        output: "page text from the source ".repeat(5000), isError: false,
+      });
+    }
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({ toolRegistry, compactNewMainSessions: combined, disableSessionPersistence: true }));
+    if (combined) loop.initializeConversation();
+    if (reader === "read_file") loop.sessionToolHelp = "compact-reference-catalog";
+    const input = reader === "read" ? { items: [{ mode: "result", toolUseId }] }
+      : reader === "read_file" ? { result: { toolUseId } } : { toolUseId };
     (loop as unknown as { provider: LLMProvider | null }).provider = new ScriptedTurnProvider([
       [{ type: "tool_call", id: "tu-earlier", name: source, input: {} }, { type: "message_complete", stopReason: "tool_use" }],
       [{ type: "text_delta", text: "read it" }, { type: "message_complete", stopReason: "end_turn" }],
-      [{ type: "tool_call", id: "tu-chunk", name: "read_tool_result_chunk", input: { toolUseId } }, { type: "message_complete", stopReason: "tool_use" }],
+      [{ type: "tool_call", id: "tu-chunk", name: reader, input }, { type: "message_complete", stopReason: "tool_use" }],
       [{ type: "tool_call", id: "tu-memory", name: "memory_write", input: { title: "pnpm", content: "alpha uses pnpm" } }, { type: "message_complete", stopReason: "tool_use" }],
       [{ type: "text_delta", text: "done" }, { type: "message_complete", stopReason: "end_turn" }],
     ]);
     await loop.runTurn("read it", undefined, undefined, { ...userKeyboardTurn() });
     // A fresh turn: only the chunk brings the earlier bytes back in.
     await loop.runTurn("save that alpha uses pnpm", undefined, undefined, { ...userKeyboardTurn() });
+    if (combined) {
+      const rows = loop.getHistory().getMessages();
+      expect(rows.some(row => row.role === "tool_result" && row.toolName === "read_tool_result_chunk"
+        && !row.isError && row.content.includes("page text from the source"))).toBe(true);
+    }
     return store.saveMemory;
   }
 
   it("taints a fresh turn that re-reads an earlier web_fetch result", async () => {
     expect(await chunkThenWrite("web_fetch", "tu-earlier")).not.toHaveBeenCalled();
+  });
+
+  it.each(["read_file", "read"] as const)("keeps external memory protection for results reached through %s", async reader => {
+    expect(await chunkThenWrite("web_fetch", "tu-earlier", reader)).not.toHaveBeenCalled();
   });
 
   it("leaves a fresh turn writable when it re-reads a local read_file result", async () => {

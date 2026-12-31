@@ -2,15 +2,16 @@
 
 ## Current boundary
 
-Desktop, `--serve` and `--exec` share the TypeScript `startCore`. It owns
-live application services. A renderer never selects a core, supplies a
-channel or attests its own identity. The new native entry point has no
-application authority. It is exercised by the contract runner only. No
-native daemon starts with the app in this stage.
+Desktop, `--serve` and `--exec` share the TypeScript `startCore`. The
+Windows development trial uses one private Rust service for OS queries
+and profile transactions. The same executable has a separate
+per-command job role. The renderer cannot select the owner, supply a
+channel or attest its own identity. The host retains user approvals
+and owns the application state outside the operations listed below.
 
 Use the existing protocol version 2. The typed method table, JSON wire
 rules and 16 MiB frame limit apply on both transports. The native stream
-uses one JSON-RPC 2.0 frame per LF. A fresh pipe on descriptor 3 supplies
+uses one JSON-RPC 2.0 control frame per LF. A fresh pipe on descriptor 3 supplies
 32 random bytes per launch. Only the owning process retains its parent
 end. The child rejects invalid keys, stale initialization epochs, requests
 for the instance lock and inherited boot decisions. The receipt for this
@@ -23,13 +24,146 @@ requests on loss and requires a stop receipt. A timeout ends the control
 session. Never retry a mutation or fall back to another implementation on
 a transport error. A missing receipt leaves the exit unconfirmed.
 
-The host supplies the launch function. Only the contract runner does so
-today. After a ready process crashes, `CoreProcess` waits for the child and
+The host supplies the launch function. After a ready process crashes,
+`CoreProcess` waits for the child and
 all pipes to close, then starts a fresh epoch with a new key. It permits
-three restarts within any five-minute window. A startup error, bad handshake,
+three restarts within any five-minute window before profile reservation. A startup error, bad handshake,
 invalid protocol, deliberate shutdown or exhausted restart budget ends the
 attempt. No pending call transfers to the next epoch. Each credential is
-valid for one child only. The control session owns no grants or user files.
+valid for one child only. A fresh connection starts with no pending grant.
+
+## Windows service trial
+
+Build from a Windows checkout with `AVE_BUILD_WINDOWS_CORE=1`. This pins
+the SHA-256 of the Cargo release executable and a fixed checkout-relative
+location in the host bundle. Before opening the profile, launch that build
+with `AVE_NATIVE_WINDOWS_QUERIES=1` to select the native owner. Omit the
+runtime flag for the control group. A normal build has no pin and the
+packaged app cannot opt in. The experiment has no installer payload.
+
+The first asynchronous OS query or profile reservation starts
+the owner. Concurrent requests share that start. Each launch
+and replacement locks the executable and its ancestors, checks its bytes
+against the bundle and spawns while locked. The private channel negotiates
+`windowsQuery` on Windows only. It accepts fixed operations and a single
+drive letter plus colon for `dosDevice`. It never accepts a path or an
+arbitrary command. The same Rust functions serve both the existing
+one-shot helper and the private owner. The owner issues a fresh OS query
+for every request. Only a confirmed missing mapping produces a successful
+null answer. Failures, invalid replies and disconnects cannot route a call
+back to the one-shot helper. The host still validates the returned directory
+and owns its existing code page cache. Both normal and incomplete shutdown
+await the owner under the application cleanup deadline.
+
+### Profile ownership
+
+The initial handshake grants no profile access. After home admission,
+only a connection with the negotiated Windows profile capability can
+reserve the empty instance database. The service creates a missing directory
+or mutex under the account SID with a private DACL. It pins the home
+chain, directory and database and verifies their access controls.
+Before boot repair, only the mutex may admit the recognized user-owned
+legacy inheritance of system and administrator entries. The service
+locks one byte beyond the database locking page. This serializes
+competing native launches across the gap between the exclusive probe and
+the writer reservation. No schema, journal mode or user data is changed.
+
+A prior exclusive owner or surviving host reader blocks the exclusive
+probe. The service then holds the sole writer reservation. The host opens
+a read-only transaction in rollback mode before confirming the reservation
+in the same epoch. A host reader alone cannot approve a write. It prevents
+both older and newer clients from starting after a service crash until the
+old host exits. Losing a reserved owner is terminal for that connection.
+The host must be restarted to elect another writer.
+
+### Configuration and permission files
+
+The host binds the resolved Ave home to the private launch. The
+`windowsConfiguration` capability requires a matching root in the
+handshake. The path is a scope limit. Authorization also requires the
+live profile lock and the native checks on the open directory chain.
+Before acquiring the lock, the bootstrap verifier keeps its original
+lifetime. Once admitted, both sides must still own their transactions.
+
+For a sealed permissions document up to 1 MiB, the core owns the entire
+stage. It accepts bytes and the prior target identity for the fixed
+permissions leaf, never an arbitrary path. The host rechecks its admission
+after queueing and again before granting the commit. Rust checks the
+private root and target before creating a private, exclusive file. It
+flushes and verifies that file, then uses the same handle to replace the
+target or discard the stage on refusal. A crash can leave a private,
+uncommitted file. Its presence never authorizes a retry or recovery.
+
+Settings, policy and larger permissions documents keep host staging.
+The host chooses the path before dispatch. A failed native request never
+switches to host staging. A single serialized slot on the Rust service
+handles replacement. Each request carries a fresh transaction ID and stays in its original epoch.
+Rust holds the verified parents, marker when required, and exclusive stage
+across the ready reply. The host checks revocation, deadline and its
+one-use claim immediately before sending the grant. The same native
+worker revalidates and renames using those handles. Expiry, cancellation
+and lost ownership discard an unspent grant. A lost reply after dispatch
+leaves the result unknown. Never retry that write or clean up its evidence
+on the assumption that it failed.
+
+Post-lock configuration migration, cleanup and missing-marker recovery
+use the same service. Only the recovery verb is accepted from the boot
+protocol. The native helper and service share the transaction code.
+### Session transcripts
+
+Full replacements of primary profile transcripts share the
+same serialized slot. The host binds the directory and previous file
+identity before reading. The service accepts a session identifier, validates
+complete JSON lines, verifies the pinned directory and previous file,
+and stages the original bytes without reserializing them. A file synced
+in place must still match its original identity. The only two-link exception belongs to an
+in-progress history transfer. The host supplies a verified checkpoint number.
+Rust derives the snapshot path under the pinned session directory and checks
+both names against one file identity and change time across the grant.
+Above 1 MiB the authenticated profile owner requests `prepareUpload`.
+Only after that transaction is admitted may the host interleave data with
+control frames. A leading NUL identifies a data record at a frame boundary.
+It carries the 32 ASCII transaction digits, a zero-based sequence number and
+a byte count (both little-endian u32), then 1 to 1,048,576 payload bytes.
+The host waits for pipe backpressure before writing another record. The
+receiver rejects mixed formats, gaps and wrong transactions. The explicit
+seal distinguishes completion from loss of the owner or an incomplete write.
+Older clients can still request ordered JSON parts through `prepare`.
+The service verifies each row (up to 32 MiB), total length and digest before
+asking for a grant. Closing the stream before the seal cancels the write.
+
+The same service publishes the in-flight journal (up to 32 MiB) and
+decides whether the committed transcript absorbed the captured journal
+under the same pinned file identities. Missing evidence retains the journal.
+For eligible existing transcripts the same owner appends complete rows
+(up to 32 MiB) after checking the previous identity under an exclusive
+handle. The commit receipt carries the resulting identity, length and
+newline state. An ambiguous write must never be replayed. The host still
+constructs interrupted messages for display and manages indexes, history
+and independent profiles.
+
+### Policy decisions
+
+For initial and post-review decisions including unattended calls, the service receives
+bounded decision facts and returns a verdict code. The host holds the
+original request, validates mutable inputs again after the reply and issues
+the result only if the same authority still applies. Disconnects and
+invalid verdicts fail closed. An issued unattended decision binds the
+evidence to a single use. The service computes the bounded variants needed for synchronous
+rechecks in the original request. The host selects only a matching result
+while the evidence remains current. An active service cannot fall back to
+a local policy verdict. The host still gathers rules, holds grants and
+checks live path, containment and revocation state at the point of use.
+
+### Command lifetime
+
+A host command runs under a fresh `ave-core --windows-job` process with
+the same pinned image. This keeps each command's inherited handles,
+owner pipe, final execution checks and kill-on-close job independent.
+The private configuration channel cannot submit commands. AppContainer
+holders, token queries and installation receipts keep their own entry
+points. A changed image or a retired owner prevents a new launch.
+Switching defaults requires the signed trials and release gates below.
 
 ## One migration path
 
@@ -81,6 +215,8 @@ Rust toolchain and the local build. Supply the executable suffix on Windows.
 
 ```sh
 cargo test --locked --manifest-path native/ave-core/Cargo.toml
+# On Windows, set AVE_TEST_TMP_ROOT to an isolated scratch directory first.
+cargo test --locked --manifest-path native/windows-path-kind/effects/Cargo.toml
 cargo build --locked --manifest-path native/ave-core/Cargo.toml
 node --import tsx scripts/check-core-stdio.ts native/ave-core/target/debug/ave-core
 bun run test:vitest -- src/core-protocol src/main/__tests__/core-stdio-transport.test.ts

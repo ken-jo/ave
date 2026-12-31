@@ -14,6 +14,10 @@ export const MIN_CATALOG_MATCH_TOKEN_LENGTH = 2;
 /** They stand in any sentence, and begin or sit in many tool names ("me" in "memory_delete"). */
 const FUNCTION_WORDS = new Set("a an and are as at be by do for from i in is it me my of on or our that the these this to up us we what with you your".split(" "));
 
+// These describe a lookup or how precise it should be, not the capability sought.
+// Resolve names before ignoring them so an installed tool or skill can still be called "tool".
+const LOOKUP_WORDS = new Set("tool tools utility utilities function functions exact exactly 도구 도구를 도구로 정확한 정확히".split(" "));
+
 export function tokenizeQuery(query: string): string[] {
   const normalized = query.toLowerCase().trim();
   if (normalized.length === 0) return [];
@@ -78,7 +82,7 @@ export { scoreCatalogEntry as _scoreCatalogEntryForTest, computeIdfWeights as _c
 const asWords = (text: string): string => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 
 /** How much of the words is this entry's name, however it is separated; 0 when they do not name it. Korean may put a particle behind it. */
-export function namedLength(query: string, { name, plainName }: Pick<CatalogEntry, "name" | "plainName">): number {
+function namedLength(query: string, { name, plainName }: Pick<CatalogEntry, "name" | "plainName">): number {
   const said = asWords(query);
   return Math.max(...[name, plainName ?? ""].map(asWords).map((words) =>
     words.length >= MIN_CATALOG_MATCH_TOKEN_LENGTH && new RegExp(`(?:^| )${words}(?= |$|[가-힣])`, "u").test(said) ? words.length : 0));
@@ -92,7 +96,7 @@ export function matchCatalog<T extends CatalogEntry>(query: string, catalog: rea
   const plain = catalog.filter((entry) => entry.plainName?.toLowerCase() === asName);
   const exact = catalog.find((entry) => entry.name.toLowerCase() === asName) ?? (plain.length === 1 ? plain[0] : undefined);
   if (exact) return [exact];
-  const tokens = tokenizeQuery(query);
+  const tokens = tokenizeQuery(query).filter((token) => !LOOKUP_WORDS.has(token));
   const weights = computeIdfWeights(catalog, tokens);
   return catalog
     .map((entry) => ({ entry, score: scoreCatalogEntry(normalized, tokens, entry, weights), named: namedLength(query, entry) }))

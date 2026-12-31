@@ -3,7 +3,7 @@
 import { t } from "../../i18n/index.js";
 import { renderSkillLines, type ListedSkill } from "../../prompts/skill-lines.js";
 import { definitionStart, renderToolDefinitions, renderToolGroups } from "../../prompts/tool-groups.js";
-import { MIN_CATALOG_MATCH_TOKEN_LENGTH, matchCatalog, namedLength, tokenizeQuery, type CatalogEntry } from "../../shared/catalog-match.js";
+import { MIN_CATALOG_MATCH_TOKEN_LENGTH, matchCatalog, tokenizeQuery, type CatalogEntry } from "../../shared/catalog-match.js";
 import { isRecord } from "../../shared/is-record.js";
 import { MAX_TOOL_SEARCH_PER_TURN } from "../../shared/tool-exposure-policy.js";
 import { toolInputErrors } from "../../tools/input-schema.js";
@@ -17,7 +17,7 @@ const MAX_INPUT_ERRORS = 3;
 /** What the present request offers. */
 export interface OfferedTools {
   /** The tool list. */
-  loaded: readonly CatalogEntry[];
+  loaded: readonly (CatalogEntry & { loadedReminder?: string })[];
   /** Offered, but not in the list. */
   heldBack: readonly ToolCatalogEntry[];
   /** Skills this request may read with skill_load. */
@@ -26,24 +26,27 @@ export interface OfferedTools {
 }
 
 /** True when an earlier result or turn context still sends this definition; a summary or a cleared result takes it away. */
-function definitionInView(name: string, messages: readonly GenericMessage[]): boolean {
-  const start = definitionStart(name);
-  return messages.some((row) => row.meta?.hostParts?.some((part) => part.includes(start))
+function definitionInView(text: string, messages: readonly GenericMessage[]): boolean {
+  return messages.findLast((row) => row.meta?.hostParts?.some((part) => part.includes(text))
     || row.role === "tool_result" && toolResultContentReachesWire(row.meta)
-      && (row.toolName === TOOL_SEARCH_TOOL_NAME || row.isError === true) && row.content.includes(start));
+      && (row.toolName === TOOL_SEARCH_TOOL_NAME || row.isError === true) && row.content.includes(text)) !== undefined;
 }
 
 type Found = { tool: ToolCatalogEntry; skill?: undefined } | { skill: ListedSkill; tool?: undefined };
 
 /** What a lookup finds: the matches that can be opened, or the name of a tool that is in the list already. */
 function lookUp(query: string, offered: OfferedTools): { found: Found[]; loaded?: string } {
-  const found = matchCatalog(query, [
+  // One ranking keeps a weak match in a deferred description from hiding a better match in the tool list.
+  const matches = matchCatalog(query, [
     ...offered.heldBack.map((tool) => ({ ...tool, tool })),
     ...offered.skills.map((skill) => ({ ...skill, skill })),
+    ...offered.loaded.filter(({ name }) => name !== TOOL_SEARCH_TOOL_NAME && name !== CALL_TOOL_NAME)
+      .map((entry) => ({ ...entry, loaded: true })),
   ]);
-  const [loaded] = matchCatalog(query, offered.loaded.filter(({ name }) => name !== TOOL_SEARCH_TOOL_NAME && name !== CALL_TOOL_NAME));
-  // A tool in the list answers when nothing else does, or when the words name it and nothing else.
-  return loaded && (!found[0] || namedLength(query, loaded) > namedLength(query, found[0])) ? { found: [], loaded: loaded.name } : { found };
+  if (matches[0] && "loaded" in matches[0]) return { found: [], loaded: matches[0].name };
+  const found: Found[] = [];
+  for (const entry of matches) if (!("loaded" in entry)) found.push(entry);
+  return { found };
 }
 
 /** Whether a lookup would answer with the text of an extension or MCP server. */
@@ -57,13 +60,16 @@ interface ToolSearchOutcome {
   remaining: ToolUseBlock[];
   /** Tools whose definition a result brought. */
   lookedUpToolNames: string[];
-  /** Lookups that found a tool or a skill. */
+  /** Lookup results that introduce a definition or skill, excluding reminders. */
   answered: number;
   nextTurnSearches: number;
 }
 
 /** Answers every tool_search among `toolUses`; the other calls stay in `remaining`. */
-export function handleToolSearch(toolUses: readonly ToolUseBlock[], offered: OfferedTools, turnSearches: number): ToolSearchOutcome {
+export function handleToolSearch(
+  toolUses: readonly ToolUseBlock[], offered: OfferedTools, turnSearches: number,
+  messages: readonly GenericMessage[] = [], shownThisRound = new Set<string>(),
+): ToolSearchOutcome {
   const results: ToolSearchOutcome["results"] = [];
   const remaining: ToolUseBlock[] = [];
   const lookedUpToolNames: string[] = [];
@@ -79,16 +85,26 @@ export function handleToolSearch(toolUses: readonly ToolUseBlock[], offered: Off
       refuse(t("be_toolSearch.queryRequired"));
       continue;
     }
-    if (tokenizeQuery(query).length === 0) {
+    const { found: [best, ...others], loaded } = lookUp(query, offered);
+    if (query.trim().length < MIN_CATALOG_MATCH_TOKEN_LENGTH || (!best && !loaded && tokenizeQuery(query).length === 0)) {
       refuse(t("be_toolSearch.queryTokenTooShort", { minLen: String(MIN_CATALOG_MATCH_TOKEN_LENGTH) }));
       continue;
     }
-    const { found: [best, ...others], loaded } = lookUp(query, offered);
     const definition = best?.tool && offered.definition(best.tool.name);
     if (!definition && !best?.skill) {
       results.push(loaded !== undefined
-        ? { tool_use_id: use.id, content: t("be_toolSearch.alreadyLoaded", { name: loaded }), is_error: false }
+        ? { tool_use_id: use.id, is_error: false, content: offered.loaded.find(entry => entry.name === loaded)?.loadedReminder
+          ?? t("be_toolSearch.alreadyLoaded", { name: loaded }) }
         : { tool_use_id: use.id, content: t("be_toolSearch.noMatchFound", { query }), is_error: true });
+      continue;
+    }
+    // Re-resolve the live offer first. A different schema or source must get a fresh definition.
+    const rendered = definition && renderToolDefinitions([definition]);
+    if (definition && rendered && (shownThisRound.has(rendered) || definitionInView(rendered, messages))) {
+      results.push({
+        tool_use_id: use.id, is_error: false,
+        content: [t("be_toolSearch.definitionIntro", { name: definition.name }), t("be_callTool.definitionAbove")].join(" "),
+      });
       continue;
     }
     if (turnSearches >= MAX_TOOL_SEARCH_PER_TURN) {
@@ -97,6 +113,7 @@ export function handleToolSearch(toolUses: readonly ToolUseBlock[], offered: Off
     }
     turnSearches += 1;
     answered += 1;
+    if (rendered) shownThisRound.add(rendered);
     if (definition) lookedUpToolNames.push(definition.name);
     const tools = others.flatMap(({ tool }) => tool ? [tool] : []);
     const skills = others.flatMap(({ skill }) => skill ? [skill] : []);
@@ -104,7 +121,7 @@ export function handleToolSearch(toolUses: readonly ToolUseBlock[], offered: Off
       tool_use_id: use.id,
       is_error: false,
       content: [
-        ...(definition ? [t("be_toolSearch.definitionIntro", { name: definition.name }), renderToolDefinitions([definition])] : []),
+        ...(definition ? [t("be_toolSearch.definitionIntro", { name: definition.name }), rendered] : []),
         ...(best?.skill ? [t("be_toolSearch.skillIntro"), renderSkillLines([best.skill], "full")] : []),
         ...(others.length > 0 ? [t("be_toolSearch.otherMatches")] : []),
         ...renderToolGroups(tools, (entry) => `- **${entry.name}**: ${entry.description}`),
@@ -165,7 +182,7 @@ export function forwardCalls(
       const misplaced = beside.length > 0 ? t("be_callTool.argumentsBesideName", { fields: beside.slice(0, MAX_INPUT_ERRORS).join("`, `") })
         : input === undefined ? t("be_callTool.argumentsNotAnObject") : undefined;
       const errors = misplaced !== undefined ? [misplaced] : definition && input ? inputErrors(definition, input) : [];
-      const read = errors.length > 0 && definitionInView(name, messages);
+      const read = errors.length > 0 && definitionInView(definitionStart(name), messages);
       if (read && misplaced === undefined) {
         // The model has read the definition: the tool judges the call, as on a direct one. Without it, the arguments are a guess.
         misfits.set(call.id, t("be_callTool.argumentsAgainstDefinition", { errors: errors.slice(0, MAX_INPUT_ERRORS).join("; ") }));
