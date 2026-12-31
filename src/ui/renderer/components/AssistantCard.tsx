@@ -205,14 +205,14 @@ function AnswerMarkdown({ text, streaming, components }: { text: string; streami
   const [streamed, setStreamed] = useState(streaming);
   if (streaming && !streamed) setStreamed(true);
   const shown = streaming ? clampDanglingMarkdownLink(text) : text;
+  // An answer opened from history never grows: one parser is the cheapest. One that was streamed keeps its sections.
+  const single = !streaming && (!streamed || shown.length < LONG_ANSWER_CHARS);
+  const starts = useMemo(() => (single ? [0] : markdownSectionStarts(shown)), [single, shown]);
   const render = (section: string) => (
     <Markdown remarkPlugins={MARKDOWN_REMARK_PLUGINS} urlTransform={markdownUrlTransform} components={components}>
       {section}
     </Markdown>
   );
-  // An answer opened from history never grows: one parser is the cheapest. One that was streamed keeps its sections.
-  if (!streaming && (!streamed || shown.length < LONG_ANSWER_CHARS)) return render(shown);
-  const starts = markdownSectionStarts(shown);
   if (starts.length === 1) return render(shown);
   // Preserve the newline react-markdown emits between root block elements.
   return starts.map((start, index) => (
