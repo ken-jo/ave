@@ -14,9 +14,9 @@ import {
   TRUNCATION_PRESERVED_LINES,
 } from "../shared/compact-status.js";
 import { t } from "../i18n/index.js";
-import { fitTranscript, promptBytes, shortenTranscript, transcriptLine, transcriptText, type SummaryInputLimits } from "./summary-transcript.js";
+import { fitKeptMessages, fitTranscript, keptMessagesBudget, keptMessageText, personMessages, promptBytes, shortenTranscript, transcriptLines, type KeptMessage, transcriptText, type SummaryInputLimits } from "./summary-transcript.js";
 import { assistantRowReachesWire } from "./llm/assistant-wire-content.js";
-import { neutralizeFenceClose } from "../shared/fence-sanitizer.js";
+import { neutralizeFenceClose, neutralizeFenceOpen } from "../shared/fence-sanitizer.js";
 
 const log = createLogger("compact");
 
@@ -155,10 +155,17 @@ export function freezeBoundary(boundary: CompactBoundary): Readonly<CompactBound
 
 /** Keep summaries in history so compaction preserves the cached system prefix.
  * Fence prior content as context; only messages outside that fence may direct action. */
-export function renderCompactSummaryMessage(compactNum: number, summary: string): string {
+export function renderCompactSummaryMessage(compactNum: number, summary: string, kept: readonly KeptMessage[] = []): string {
+  // Before the summary: a stored summary is read from its first opening tag to the end of the row.
+  const messages = kept.map((message) => {
+    let text = keptMessageText(message);
+    for (const tag of ["earlier-user-message", "prior-context-summary"] as const) text = neutralizeFenceOpen(neutralizeFenceClose(text, tag), tag);
+    return `<earlier-user-message>\n${text}\n</earlier-user-message>`;
+  });
   return [
     t("be_structuredCompact.boundaryStub", { n: String(compactNum) }),
     "",
+    ...(messages.length ? [t("be_structuredCompact.keptMessages"), "", ...messages, ""] : []),
     t("be_structuredCompact.summaryMessageUseContext"),
     "",
     t("be_structuredCompact.summaryMessageSecurityGuard"),
@@ -301,6 +308,8 @@ export interface CompactWithBoundaryArgs {
   sessionId: string;
 
   preflightTokens: number;
+  /** The chat route's window; absent, the preflight threshold stands for it. */
+  contextWindow?: number;
   /** The chat route's vendor and image tokenizer, so every size this pass measures matches the request projection. */
   wireRoute: WireEstimateRoute;
   /** The digest budget and tokenizer belong to the summarizer. Fit and preservation use the chat route. */
@@ -378,7 +387,8 @@ async function truncateOversizeMessages(
   for (let i = 0; i < messages.length; i++) {
     const msg = messages[i];
     const msgTokens = estimateMessageTokensForWire(msg, wireRoute);
-    if (msgTokens <= TRUNCATION_THRESHOLD_TOKENS) {
+    // A boundary is bounded by what it keeps, and its preview would lose that.
+    if (msgTokens <= TRUNCATION_THRESHOLD_TOKENS || msg.meta?.compactBoundary) {
       result.push(msg);
       continue;
     }
@@ -448,12 +458,18 @@ async function fitSummaryInput(
   sessionId: string,
   compactNum: number,
 ): Promise<{ messages: GenericMessage[]; text: string; droppedCount: number; clippedCount: number; truncatedDir: string }> {
-  const lines = rows.map(transcriptLine);
-  const fitted = fitTranscript(lines, limits);
-  const messages = rows.filter((_row, i) => fitted.lines[i] !== undefined);
+  const parts = rows.map(transcriptLines);
+  const fitted = fitTranscript(parts.flat(), limits);
+  let at = 0;
+  const lines = parts.map((part) => {
+    const kept = fitted.lines.slice(at, at + part.length);
+    at += part.length;
+    return { gone: kept.every((line) => line === undefined), whole: kept.every((line, i) => line === part[i]) };
+  });
+  const messages = rows.filter((_row, i) => !lines[i]?.gone);
   // A small recap route may have to leave runs out of the summary; the boundary still covers them, so none returns.
-  const dropped = rows.filter((row, i) => fitted.lines[i] === undefined && row.meta?.scheduleRunId === undefined);
-  const clipped = rows.filter((_row, i) => fitted.lines[i] !== undefined && fitted.lines[i] !== lines[i]);
+  const dropped = rows.filter((row, i) => lines[i]?.gone && row.meta?.scheduleRunId === undefined);
+  const clipped = rows.filter((_row, i) => !lines[i]?.gone && !lines[i]?.whole);
   const truncatedDir = await archiveDroppedMessages([...dropped, ...clipped], sessionId, compactNum, "precompact-drop");
   return { messages, text: transcriptText(fitted), droppedCount: dropped.length, clippedCount: clipped.length, truncatedDir };
 }
@@ -473,6 +489,7 @@ export async function compactWithBoundary(
     compactNum,
     sessionId,
     preflightTokens,
+    contextWindow = preflightTokens,
     wireRoute,
     abortSignal,
     focus,
@@ -567,7 +584,7 @@ export async function compactWithBoundary(
       : t("be_structuredCompact.cachedPrefixInstructionWithBoundary", { boundary: prefixPlan.boundaryQuote });
     const fixedTokens = cachedPrefix.prefixTokens + CACHED_PREFIX_REVIEWER_MARGIN_TOKENS
       + estimateTokens(summaryPrompt({ conversationText: "", compactNum, focus, cachedPrefix: { instruction } }));
-    const digest = shortenTranscript(prefixPlan.digestRows.map(transcriptLine), cachedPrefix.maxInputTokens - fixedTokens, "rows");
+    const digest = shortenTranscript(prefixPlan.digestRows.flatMap(transcriptLines), cachedPrefix.maxInputTokens - fixedTokens, "rows");
     if (fixedTokens + digest.tokens <= cachedPrefix.maxInputTokens) {
       const conversationText = transcriptText(digest);
       try {
@@ -671,7 +688,12 @@ export async function compactWithBoundary(
 
   // Persist checkpoint metadata so reload renders a divider rather than a raw user bubble.
   // Use the same pre/post token delta as the live compact notice.
-  const boundaryContent = renderCompactSummaryMessage(compactNum, renderBoundaryAsPreamble(boundary));
+  const preamble = renderBoundaryAsPreamble(boundary);
+  const keep = (rows: GenericMessage[]) => {
+    const keptMessages = fitKeptMessages(rows.flatMap(personMessages), keptMessagesBudget(contextWindow, preflightTokens));
+    return { keptMessages, content: renderCompactSummaryMessage(compactNum, preamble, keptMessages) };
+  };
+  const { keptMessages, content: boundaryContent } = keep(toCompact);
   const stubEstimatedAfter = estimateMessagesTokens([
     { role: "user" as const, content: boundaryContent },
   ], wireRoute);
@@ -693,6 +715,7 @@ export async function compactWithBoundary(
     content: boundaryContent,
     meta: {
       compactBoundary: true,
+      keptMessages,
       compactedScheduleRunIds: [...compactedScheduleRunIds],
       // A cutoff from the rolling window older sessions used still applies to the runs before it.
       ...(priorBoundary?.meta?.omittedScheduleRunsThrough !== undefined
@@ -736,6 +759,9 @@ export async function compactWithBoundary(
         compactNum,
         "forced-drop",
       );
+      const kept = keep([...toCompact, ...droppedSlice]);
+      stubMessage.content = kept.content;
+      stubMessage.meta.keptMessages = kept.keptMessages;
       newHistory = [stubMessage, ...withoutReplayedReasoning(survivingPreserve, prefixCheckedThinking)];
       estimatedAfter = estimateMessagesTokens(newHistory, wireRoute);
       const finalTruncDir = forcedArchiveDir || reverseBudgetDir || perMessageTruncDir || "";

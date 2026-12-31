@@ -148,4 +148,26 @@ describe("what the summary request carries", () => {
     expect(prompt).toContain(russian("person"));
     expect(prompt).toContain("answer-begin=4711");
   });
+
+  it("keeps a typed message that only the forced drop removes, and adds up what repeated cuts leave out", async () => {
+    const typed = (content: string): GenericMessage => ({ role: "user", content, meta: { typedByUser: true } });
+    const run = (messages: GenericMessage[], options: Partial<CompactWithBoundaryArgs>) => compactWithBoundary({
+      prefixCheckedThinking: true, wireRoute: { imageRoute: { kind: "openai" } }, buildProviderMessages: (rows) => rows, messages,
+      memoryReviewer: { review: async () => SUMMARY }, preserveRecentTokens: 10_000, preserveRecentTurns: 1, sessionId: "whole-text",
+      preflightTokens: 5_000, compactNum: 1, ...options,
+    });
+    const turns = Array.from({ length: 30 }, (_, i) => [typed(`rule ${i}.`), assistant(`answer${i}`, 4_000)]).flat();
+    const dropped = await run(turns, {});
+    expect(dropped.status).toBe("reduced_insufficient_forced");
+    const text = JSON.stringify(dropped.newHistory.map(({ content }) => content));
+    for (let i = 0; i < 30; i++) expect(text.split(`rule ${i}.`)).toHaveLength(2);
+
+    const long = withFacts("long", 40_000);
+    const first = await run([typed(long), ...TAIL], { preflightTokens: 20_000, preserveRecentTokens: 50 });
+    const second = await run([...first.newHistory, typed("one more"), assistant("later", 200), ...TAIL], { preflightTokens: 20_000, preserveRecentTokens: 50 });
+    const [cut, more] = second.newHistory[0]?.meta?.keptMessages ?? [];
+    expect(more?.text).toBe("one more");
+    expect((cut?.text.length ?? 0) + (cut?.left?.characters ?? 0)).toBe(long.length);
+    expect(second.newHistory[0]?.content).toContain(`[… ${cut?.left?.characters} characters left out …]`);
+  });
 });

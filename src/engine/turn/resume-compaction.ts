@@ -1,4 +1,7 @@
-import { fitTranscript, lineText, shortenTranscript, transcriptLine, transcriptText, type SummaryInputLimits, type TranscriptLine } from "../summary-transcript.js";
+import {
+  fitKeptMessages, fitTranscript, keptMessagesBudget, lineText, personMessages, shortenTranscript, transcriptLine, transcriptText,
+  type KeptMessage, type SummaryInputLimits, type TranscriptLine,
+} from "../summary-transcript.js";
 import { isDeepStrictEqual } from "node:util";
 import { endianness } from "node:os";
 import * as v8 from "node:v8";
@@ -113,7 +116,9 @@ const detached = (text: string) => Buffer.from(text, "utf16le").toString("utf16l
 
 // Keep only the longest suffix that could fit. Once the transcript ends, pack from
 // newest to oldest, reversing the rows inside each block back to conversation order.
-function recentBlocks(capacity: number, limits: Omit<SummaryInputLimits, "budget">) {
+function recentBlocks(capacity: number, limits: Omit<SummaryInputLimits, "budget">, keptTokens: number) {
+  let kept: KeptMessage[] = [];
+  let keptSize = 0;
   const units: Unit[] = [];
   let head = 0;
   let windowMinimum = 0;
@@ -148,6 +153,13 @@ function recentBlocks(capacity: number, limits: Omit<SummaryInputLimits, "budget
       if (row.role === "tool_result") current.atomic = true;
       const visible = row.meta?.withheldImages ? projectWithheldImages([row]) : [row];
       const line = transcriptLine(visible[0] ?? row);
+      for (const message of personMessages(row)) {
+        kept.push(message);
+        keptSize += minimumTokens(message.text.length);
+        if (keptSize <= keptTokens * 2) continue;
+        kept = fitKeptMessages(kept, keptTokens).map((held) => held.left ? { ...held, text: detached(held.text) } : held);
+        keptSize = kept.reduce((sum, held) => sum + minimumTokens(held.text.length), 0);
+      }
       // Keep every possible candidate without scanning the entire old history
       // a second time for summary tokens. The provider estimate is independent.
       const minimum = minimumTokens(lineText(line).length);
@@ -203,6 +215,7 @@ function recentBlocks(capacity: number, limits: Omit<SummaryInputLimits, "budget
       }
       selected.reverse();
       return {
+        kept,
         blocks: blocks.map((lines) => transcriptText(fitTranscript(lines, { ...limits, budget: capacity }))),
         summarized: selected.reduce((n, unit) => n + unit.lines.length, 0),
         pinnedArtifacts: [...new Set(selected.flatMap((unit) => unit.pinned))],
@@ -232,15 +245,16 @@ function resumeInputs(self: ConversationLoop) {
     fixedTokens: Math.floor(summaryInputTokens * 0.9) - capacity, priceSteps: summaryPriceSteps,
     maxBytes: transcriptByteRoom(summaryMaxPromptBytes, SUMMARY_TEMPLATE_PROMPT_V1 + fence("")),
   };
-  return { budget, route, summaryInputTokens, summaryMaxTokens, compactNum, fence, capacity, limits };
+  const keptTokens = keptMessagesBudget(budget.contextWindow ?? budget.usableContext, budget.preflight);
+  return { budget, route, summaryInputTokens, summaryMaxTokens, compactNum, fence, capacity, limits, keptTokens };
 }
 
 // The newest five completed turns and a pending user prompt can survive.
 // Delay those turns, feeding only definitely older rows into the same block
 // planner as replay. Oversized turns or a late schedule use verified replay.
 export function draftLargeResume(self: ConversationLoop, onPlanning?: () => void) {
-  const { route, capacity, limits } = resumeInputs(self);
-  const plan = recentBlocks(Math.max(capacity, 3), limits);
+  const { route, capacity, limits, keptTokens } = resumeInputs(self);
+  const plan = recentBlocks(Math.max(capacity, 3), limits, keptTokens);
   const measure = resumeTokenCounter();
   const turns: Array<{ rows: GenericMessage[]; bytes: number }> = [];
   let bytes = 0;
@@ -313,13 +327,13 @@ export async function compactLargeResume(
   onProgress?.("planning");
   check();
   const inputs = resumeInputs(self);
-  const { budget, route, summaryInputTokens, summaryMaxTokens, compactNum, fence, capacity, limits } = inputs;
+  const { budget, route, summaryInputTokens, summaryMaxTokens, compactNum, fence, capacity, limits, keptTokens } = inputs;
   const { count, recentTurnStarts } = scan;
   const firstRecent = protectedStart(recentTurnStarts, count);
   const runs = self.deps.disableSessionPersistence ? [] : schedules ?? self.deps.memoryManager.sessions.listScheduleRunRecords?.(sessionId) ?? [];
   const projectedRuns = projectScheduleRunHistory([], runs);
   const prepared = runs.length ? undefined : draft?.verified(count, firstRecent, inputs);
-  const plan = prepared?.plan ?? recentBlocks(Math.max(capacity, 3), limits);
+  const plan = prepared?.plan ?? recentBlocks(Math.max(capacity, 3), limits, keptTokens);
   let run = 0;
   function addRun() {
     const row = projectedRuns[run++];
@@ -390,7 +404,7 @@ export async function compactLargeResume(
   self.isCompacting = true;
   try {
     while (run < runs.length - SCHEDULE_RUNS_KEPT_VERBATIM) addRun();
-    const { blocks, summarized, pinnedArtifacts, toolBoundaryLedger } = plan.finish();
+    const { kept, blocks, summarized, pinnedArtifacts, toolBoundaryLedger } = plan.finish();
     if (!blocks.length) throw new Error("No complete transcript block fits the resume budget");
     const removed = firstRecent + run;
     const dropped = removed - summarized;
@@ -424,8 +438,9 @@ export async function compactLargeResume(
       templateVersion: 1, structuredSummary, recentVerbatim: structuredClone(tail),
       pinnedArtifacts, toolBoundaryLedger, createdAt: new Date().toISOString(), compactNum,
     });
+    const summary = renderBoundaryAsPreamble(boundary);
     const history = withSummaryBoundary(tail, {
-      compactNum, summary: renderBoundaryAsPreamble(boundary), trigger: "auto-compact", createdAt: boundary.createdAt,
+      compactNum, summary, trigger: "auto-compact", createdAt: boundary.createdAt,
     });
     const stub = history[0];
     if (!stub?.meta?.compactBoundary) throw new Error("Missing resume summary boundary");
@@ -440,9 +455,16 @@ export async function compactLargeResume(
         freedTokens: Math.max(0, coveredTokens - estimateMessageTokensForWire(stub, route)),
       },
     };
-    if (estimateMessagesTokens(projectScheduleRunHistory(history, runs), route) > budget.preflight) {
-      throw new Error("Resume summary and recent turns exceed the context budget");
+    const fits = () => estimateMessagesTokens(projectScheduleRunHistory(history, runs), route) <= budget.preflight;
+    if (!fits()) throw new Error("Resume summary and recent turns exceed the context budget");
+    // The person's messages take what the summary and the recent turns leave.
+    const { content, meta } = stub;
+    for (let room = keptTokens; kept.length && room >= 100; room = Math.floor(room / 2)) {
+      const keptMessages = fitKeptMessages(kept, room);
+      Object.assign(stub, { content: renderCompactSummaryMessage(compactNum, summary, keptMessages), meta: { ...meta, keptMessages } });
+      if (fits()) return history;
     }
+    Object.assign(stub, { content, meta });
     return history;
   } finally {
     self.isCompacting = false;

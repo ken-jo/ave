@@ -20,7 +20,7 @@ import { projectScheduleRunHistory } from "../schedule-run-context.js";
 
 const route = vi.hoisted((): { limits: object } => ({ limits: {} }));
 vi.mock("../compaction.js", () => ({
-  contextBudgetForCurrentRuntime: () => ({ preflight: 12_000 }),
+  contextBudgetForCurrentRuntime: () => ({ preflight: 12_000, usableContext: 15_000, contextWindow: 100_000 }),
   wireEstimateRoute: () => undefined,
   compactionInputBudget: () => ({ summaryInputTokens: 5_000, summaryMaxTokens: 1_000, ...route.limits }),
   compactionReviewer: (self: ConversationLoop) => self.deps.memoryReviewer,
@@ -296,6 +296,30 @@ describe("first send after opening a large session without a summary", () => {
     const blocks = review.mock.calls.slice(0, -1).map(([, prompt]) => prompt);
     expect(Math.max(...blocks.map(size))).toBeLessThanOrEqual(most);
     expect(blocks.join("\n")).toContain("older-1");
+  });
+
+  it("keeps the older messages the person typed, newest first, and gives way to large recent turns", async () => {
+    const typed = (text: string): GenericMessage => ({ role: "user", content: text, meta: { typedByUser: true } });
+    const older = [
+      typed("the oldest rule"), ...Array.from({ length: 40 }, () => typed("filler ".repeat(200))), { role: "user", content: "not typed" } as const,
+      typed("rule 7731"), { role: "assistant", content: "noted" } as const,
+    ];
+    const open = async (tail: string) => {
+      const { self, recent } = fixture();
+      const [boundary] = await resume(self, [...older, ...recent.slice(0, -1), { role: "assistant", content: tail }]);
+      return { content: boundary?.content as string, kept: boundary?.meta?.keptMessages?.map(({ text }) => text) ?? [] };
+    };
+    const small = await open("short");
+    expect(small.kept.at(-1)).toBe("rule 7731");
+    expect(small.content.split("rule 7731")).toHaveLength(2);
+    expect(small.content).not.toMatch(/the oldest rule|not typed/);
+    const kept = small.kept.reduce((sum, text) => sum + estimateTokens(text), 0);
+    expect(kept).toBeGreaterThan(2_000);
+    expect(kept).toBeLessThanOrEqual(2_400);
+    // About 1,000 tokens are left under the threshold.
+    const large = await open("가".repeat(10_400));
+    expect(large.kept.at(-1)).toBe("rule 7731");
+    expect(large.kept.length).toBeLessThan(small.kept.length);
   });
 
   it("does not hold the text of a very large tool round while it reads the file", async () => {

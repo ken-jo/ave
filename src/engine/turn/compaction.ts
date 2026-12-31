@@ -617,6 +617,7 @@ export async function manualCompact(self: ConversationLoop, callbacks?: ManualCo
         sessionId,
         preflightTokens: preflight,
         wireRoute,
+        contextWindow: runtimeBudget.contextWindow ?? runtimeBudget.usableContext,
         ...compactionInputBudget(self, runtimeBudget),
         ...(replay ? {} : withCachedPrefix(compactionCachedPrefix(self))),
         prefixCheckedThinking: routePrefixChecksThinking(self),
@@ -1150,6 +1151,7 @@ export async function runPreflightGuard(
         wireRoute,
         // A rate limit must not be answered with a second large request.
         ...(forceRateLimit ? { smallSummary: true, summaryInputTokens: Math.min(preflight > 0 ? preflight : recoveryTarget, recoveryTarget) } : {}),
+        contextWindow: runtimeBudget.contextWindow ?? runtimeBudget.usableContext,
         ...compactionInputBudget(self, runtimeBudget),
         ...withCachedPrefix(compactionCachedPrefix(self, forceRecover || forceRateLimit)),
         prefixCheckedThinking: routePrefixChecksThinking(self),

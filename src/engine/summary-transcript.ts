@@ -30,10 +30,63 @@ export const lineText = ({ head, body, left }: TranscriptLine) => left === undef
 /** The size of a prompt inside the JSON envelope a subscription sends. */
 export const promptBytes = (text: string) => Buffer.byteLength(escapeJsonForFence(JSON.stringify(text)));
 
+export type KeptMessage = NonNullable<NonNullable<GenericMessage["meta"]>["keptMessages"]>[number];
+
+/** The most the person's own messages take beside a summary. */
+const KEPT_MESSAGES_TOKENS = 20_000;
+const KEPT_MESSAGES_WINDOW_SHARE = 0.1;
+/** Half of what the newest turns keep, where the threshold lies far below the window. */
+const KEPT_MESSAGES_THRESHOLD_SHARE = 0.2;
+
+export const keptMessagesBudget = (window: number, threshold: number) => Math.floor(Math.min(
+  KEPT_MESSAGES_TOKENS, window * KEPT_MESSAGES_WINDOW_SHARE, threshold > 0 ? threshold * KEPT_MESSAGES_THRESHOLD_SHARE : Infinity,
+));
+
+const keptLine = ({ text, left }: KeptMessage): TranscriptLine => ({ head: "", body: text, kind: "user", ...(left ? { left } : {}) });
+export const keptMessageText = (message: KeptMessage) => lineText(keptLine(message));
+
+/** The person's own messages in a row: what a boundary already kept, or the text they typed. */
+export function personMessages({ role, content, meta }: GenericMessage): KeptMessage[] {
+  if (role !== "user") return [];
+  if (meta?.compactBoundary) return meta.keptMessages ?? [];
+  if (!meta?.typedByUser && !meta?.userGuidance) return [];
+  const typed = typeof content === "string" ? content : content.flatMap((part) => part.type === "text" ? part.text : [])[0];
+  const text = meta.displayText ?? typed ?? "";
+  return text.trim() ? [{ text }] : [];
+}
+
+/** The newest messages that fit; the one that no longer does keeps its beginning and end. */
+export function fitKeptMessages(messages: readonly KeptMessage[], budget: number): KeptMessage[] {
+  const kept: KeptMessage[] = [];
+  let room = budget;
+  for (const message of messages.toReversed()) {
+    const line = keptLine(message);
+    const tokens = lineTokens(lineText(line));
+    const fitted = tokens <= room ? line : cutLine(line, room);
+    if (fitted?.body) kept.unshift({ text: fitted.body, ...(fitted.left ? { left: fitted.left } : {}) });
+    if (tokens > room) break;
+    room -= tokens;
+  }
+  return kept;
+}
+
+/** A boundary reads as the messages it kept and its summary; every other row is one line. */
+export function transcriptLines(msg: GenericMessage): TranscriptLine[] {
+  const kept = msg.meta?.compactBoundary ? personMessages(msg) : [];
+  if (!kept.length) return [transcriptLine(msg)];
+  const body = userContentText(msg.content);
+  return [
+    ...kept.map((message) => ({ ...keptLine(message), head: "[user] " })),
+    { head: "[earlier summary] ", body: body.slice(body.indexOf("<prior-context-summary>")), kind: "user" },
+  ];
+}
+
 export function transcriptLine(msg: GenericMessage): TranscriptLine {
   if (msg.role === "user") {
     const body = userContentText(msg.content);
-    return msg.meta?.scheduleRunId !== undefined ? { head: "", body, kind: "whole" } : { head: "[user] ", body, kind: "user" };
+    if (msg.meta?.scheduleRunId !== undefined) return { head: "", body, kind: "whole" };
+    // Another agent's or the host's text is not the person's, which is cut last.
+    return { head: "[user] ", body, kind: msg.meta?.hostInputKind && !msg.meta.userGuidance ? "assistant" : "user" };
   }
   if (msg.role === "assistant") {
     const called = msg.toolCalls?.length ? ` (called: ${msg.toolCalls.map((call) => call.name).join(", ")})` : "";
