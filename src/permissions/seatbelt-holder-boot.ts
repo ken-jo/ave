@@ -17,7 +17,7 @@ import {
 } from "./holder-label-sweep.js";
 import { MxcHolderStartRefusedError } from "./mxc-extension-errors.js";
 import {
-  buildSeatbeltHolderLaunch, closeHeldHolderLeases, gateSeatbeltHolderStartsOn, measureSeatbeltHolderLaunchers, startSeatbeltHolderNow, type SeatbeltHolder, type SeatbeltHolderLaunchers,
+  captureSeatbeltHolderFloors, closeHeldHolderLeases, composeSeatbeltHolderLaunch, gateSeatbeltHolderStartsOn, measureSeatbeltHolderLaunchers, startSeatbeltHolderNow, type SeatbeltHolder, type SeatbeltHolderLaunchers,
 } from "./seatbelt-holder-launch.js";
 
 const log = createLogger("seatbelt-holder-boot");
@@ -92,11 +92,13 @@ export async function proveSeatbeltHolderRoute(deps: SeatbeltHolderBootDependenc
   let bystander: ChildProcess | undefined;
   const unproven = (detail: string): SeatbeltHolderRouteProof => ({ state: "unproven", reason: "sweep-unproven", detail });
   try {
+    // Both canaries start at this moment in this folder, so one capture of the host's floors serves both.
+    const floors = await captureSeatbeltHolderFloors({ cwd: work, writeRoots: [work] }, deps.signal);
     const start = async (): Promise<{ holder: SeatbeltHolder; job: number }> => {
-      const launch = await buildSeatbeltHolderLaunch({
+      const launch = composeSeatbeltHolderLaunch({
         command: "/bin/sh", args: ["-c", CANARY_SCRIPT], cwd: work, env: { PATH: "/usr/bin:/bin" },
         readRoots: [], writeRoots: [work], network: "offline", labels: newHolderLabels(deps.home),
-      }, deps.signal);
+      }, floors);
       const holder = await startSeatbeltHolderNow(launch, {
         label: "boot:holder-canary", helper, launchers, admittedDigest: launch.digest, assertStillValid: () => deps.signal?.throwIfAborted(),
       });
@@ -105,8 +107,12 @@ export async function proveSeatbeltHolderRoute(deps: SeatbeltHolderBootDependenc
       jobs.push(job);
       return { holder, job };
     };
-    const a = await start();
-    const b = await start();
+    // Beside each other; both settle first, so a failed start leaves no canary that the cleanup below does not know.
+    const [startedA, startedB] = await Promise.allSettled([start(), start()]);
+    if (startedA.status === "rejected") throw startedA.reason;
+    if (startedB.status === "rejected") throw startedB.reason;
+    const a = startedA.value;
+    const b = startedB.value;
     bystander = spawn("/bin/sleep", ["59"], { stdio: "ignore" });
     // C1: the group stop misses the background job; the sweep of A's label must find and end it.
     process.kill(-a.holder.process.pid, "SIGKILL");
