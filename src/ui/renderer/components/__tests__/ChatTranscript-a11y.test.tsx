@@ -123,8 +123,8 @@ describe("ChatTranscript accessibility", () => {
   });
 
   it("keeps status cards from being a second live region inside the log", () => {
-    const entry = { kind: "permission_review", toolUseId: "t1", status: "reviewing", source: "builtin" } as const;
-    const card = <PermissionReviewStatusCard entry={entry as never} />;
+    const entry = { kind: "permission_review", toolUseId: "t1", groupId: "g1", toolName: "shell", displayOrder: 0, status: "reviewing", source: "builtin" } as const;
+    const card = <PermissionReviewStatusCard entry={entry} />;
     const { unmount } = render(<ChatTranscript {...props(false)} transcriptEntries={card} />);
     const inLog = screen.getByTestId("permission-review-status-card");
     expect(screen.getByRole("log").contains(inLog)).toBe(true);
