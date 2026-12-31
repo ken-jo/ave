@@ -207,7 +207,9 @@ describe("read_tool_result_chunk is as external as the result it re-reads", () =
     if (combined) {
       toolRegistry.register(new ReadFileTool());
       // Only a truncated result is readable. A refused read would also block memory writes.
-      vi.spyOn(toolRegistry.findByName(source)!, "execute").mockResolvedValueOnce({
+      const original = toolRegistry.findByName(source);
+      if (!original) throw new Error("Missing source tool");
+      vi.spyOn(original, "execute").mockResolvedValueOnce({
         output: "page text from the source ".repeat(5000), isError: false,
       });
     }

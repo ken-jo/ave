@@ -31,7 +31,7 @@ describe.skipIf(process.platform === "win32")("atomic text file replacement", ()
   });
   afterEach(async () => { await cleanupTmpDir(root); });
 
-  it.each([0o600, 0o640, 0o751, 0o7755])("retains ordinary permissions and ownership for mode %i", async mode => {
+  it.each([0o400, 0o600, 0o640, 0o751, 0o7755])("retains ordinary permissions and ownership for mode %i", async mode => {
     chmodSync(target, mode);
     const previous = statSync(target, { bigint: true });
     const staged = await replace();

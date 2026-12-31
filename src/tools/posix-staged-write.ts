@@ -36,7 +36,7 @@ export async function stagePosixText<T>(
         throw new TargetIdentityChangedError();
       }
       const handle = await open(temp, constants.O_RDWR | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
-        existing ? 0o600 : 0o666);
+        existing ? Number(existing.mode & 0o600n) : 0o666);
       try {
         const created = fstatSync(handle.fd, { bigint: true });
         try {
