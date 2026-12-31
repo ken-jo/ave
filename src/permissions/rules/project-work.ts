@@ -1,4 +1,4 @@
-import { isAbsolute, sep, win32 } from "node:path";
+import { isAbsolute, sep } from "node:path";
 import { SHELL_BUILTINS } from "../../shared/shell-command-names.js";
 import { expandShellTildePaths } from "../../shared/home-tilde.js";
 import { analyzeShell, staticShellWord, type ShellCommand, type ShellStatement } from "../../shared/shell-analysis.js";
@@ -49,8 +49,8 @@ const URL_WORD = /^(?!file:)[a-z][a-z\d+.-]+:\/\//iu;
 
 /** The program's name without a Windows script extension or a package version: `npx.cmd` and `npm@latest` start what `npx` and `npm` start. */
 function plainName(word: string): string {
-  // A script that the project names by its own path keeps its extension: `./scripts/install.ps1` is not `install`.
-  const own = /[\\/]/u.test(word) && !win32.isAbsolute(word) && !/(?:^|[\\/])node_modules[\\/]/iu.test(word);
+  // A script named by its path keeps its extension: `./scripts/install.ps1` is not `install`. One outside the project asks for its path.
+  const own = /[\\/]/u.test(word) && !/(?:^|[\\/])node_modules[\\/]/iu.test(word);
   const unversioned = word.replace(/(?<=[^\\/])@[^\\/]*$/u, "");
   const program = own ? unversioned : unversioned.replace(/\.(?:cmd|bat|ps1|com)$/iu, "");
   // `programName` reads `bunx` as a version of `bun`; it is a runner of its own.
@@ -58,11 +58,17 @@ function plainName(word: string): string {
 }
 
 const RUNS_NEXT_WORD = new Set(["npx", "pnpx", "bunx", "uvx", "corepack"]);
+// They start an installed program by its bare name, but one of the project's scripts comes first.
+const RUNS_BARE_NAME = new Set(["yarn", "pnpm", "bun"]);
+const RUNS_MODULE = new Set(["python", "python2", "python3", "py", "pypy", "pypy3"]);
 const RUNS_AFTER_VERB: ReadonlyMap<string, readonly string[]> = new Map<string, readonly string[]>([
   ...["npm", "pnpm", "yarn", "bun"].map(name => [name, ["exec", "x", "dlx"]] as const),
   ...["uv", "poetry", "pipenv", "pdm", "pipx"].map(name => [name, ["run"]] as const),
   ["bundle", ["exec"]],
 ]);
+// Words of the package managers themselves and usual script names, which also name a program that edits files.
+const MANAGER_WORDS = new Set(["install", "unlink", "rm", "env", "exec"]);
+const SCRIPT_NAMES = new Set(["install", "format"]);
 const RUNNER_FLAGS = new Set(["-y", "--yes", "-q", "--quiet", "--no-install", "--silent", "--frozen", "--locked", "--offline", "--isolated"]);
 
 /** A chain with more starts than this is not read to its end, and asks. */
@@ -72,26 +78,56 @@ function carriesCommand(name: string): boolean {
   return WRAPPER_SET.has(name) || SHELLS.includes(name);
 }
 
-/** The command and, behind each package runner in it, the command that it starts, every one under its plain name. The word after an unknown option may be its value, so both count. With `wrappers`, also the command behind `timeout`, `env` or `find -exec`. */
+/** Where the word after `from` may be: behind the options. The word after an unknown option may be its value, so both count. */
+function wordsAfterOptions(argv: readonly string[], from: number, skipped?: RegExp): number[] {
+  const found: number[] = [];
+  for (let index = from, mayBeValue = false; index < argv.length; index += 1) {
+    const word = argv[index] ?? "";
+    if (word.startsWith("-")) { mayBeValue = word !== "--" && !word.includes("=") && !RUNNER_FLAGS.has(word); continue; }
+    if (skipped?.test(word)) continue;
+    found.push(index);
+    if (!mayBeValue) break;
+    mayBeValue = false;
+  }
+  return found;
+}
+
+/** The places in `argv` where the runner at `start` starts another program. */
+function startsOf(argv: readonly string[], start: number): number[] {
+  const name = plainName(argv[start] ?? "");
+  const after = (verbs: readonly string[]) => argv.flatMap((word, at) => at > start && verbs.includes(word) ? wordsAfterOptions(argv, at + 1) : []);
+  // With nothing behind it, a bare name is one of the project's scripts.
+  const program = (index: number, own: ReadonlySet<string>) => !SCRIPT_NAMES.has(argv[index] ?? "") && !own.has(argv[index] ?? "") && argv.slice(index + 1).some(word => !word.startsWith("-"));
+  if (name === "corepack") return wordsAfterOptions(argv, start + 1).filter(index => !MANAGER_WORDS.has(argv[index] ?? ""));
+  if (RUNS_NEXT_WORD.has(name)) return wordsAfterOptions(argv, start + 1);
+  if (RUNS_MODULE.has(name)) {
+    const module = argv.indexOf("-m", start + 1);
+    // Behind a script's name, `-m` belongs to the script.
+    return module > 0 && wordsAfterOptions(argv, start + 1).includes(module + 1) ? [module + 1] : [];
+  }
+  const verbs = RUNS_AFTER_VERB.get(name);
+  if (verbs === undefined) return [];
+  if (!RUNS_BARE_NAME.has(name)) return after(verbs);
+  return [...after(verbs), ...after(["run"]).filter(index => program(index, new Set())), ...wordsAfterOptions(argv, start + 1).filter(index => program(index, MANAGER_WORDS))];
+}
+
+/** The place of the command behind a wrapper such as `timeout` or `env`, or behind `find -exec`. */
+function wrappedStarts(argv: readonly string[], start: number): number[] {
+  const name = plainName(argv[start] ?? "");
+  if (name === "find") return argv.flatMap((word, at) => at > start && /^-(?:exec|ok)(?:dir)?$/u.test(word) ? [at + 1] : []);
+  return carriesCommand(name) ? wordsAfterOptions(argv, start + 1, /^(?:[\d.]+[smhd]?$|\w+=)/u) : [];
+}
+
+/** The command and, behind each runner in it, the command that it starts, every one under its plain name. With `wrappers`, also the command behind a wrapper. */
 function startedCommands(argv: readonly string[], wrappers = false): string[][] {
+  // `-mpipx` is `-m pipx`.
+  const words = argv.some(word => RUNS_MODULE.has(plainName(word))) ? argv.flatMap(word => /^-m\w/u.test(word) ? ["-m", word.slice(2)] : [word]) : argv;
   const starts = new Set([0]);
   for (const start of starts) {
     if (starts.size > MAX_STARTS) break;
-    const name = plainName(argv[start] ?? "");
-    const verbs = RUNS_AFTER_VERB.get(name);
-    const wraps = wrappers && carriesCommand(name);
-    let index = RUNS_NEXT_WORD.has(name) || wraps ? start + 1 : wrappers && name === "find" ? argv.findIndex((word, at) => at > start && /^-(?:exec|ok)(?:dir)?$/u.test(word)) + 1 : verbs === undefined ? 0 : argv.findIndex((word, at) => at > start && verbs.includes(word)) + 1;
-    if (index === 0) continue;
-    for (let mayBeValue = false; index < argv.length; index += 1) {
-      const word = argv[index] ?? "";
-      if (word.startsWith("-")) { mayBeValue = word !== "--" && !word.includes("=") && !RUNNER_FLAGS.has(word); continue; }
-      if (wraps && /^(?:[\d.]+[smhd]?$|\w+=)/u.test(word)) continue;
-      starts.add(index);
-      if (!mayBeValue) break;
-      mayBeValue = false;
-    }
+    for (const next of [...startsOf(words, start), ...(wrappers ? wrappedStarts(words, start) : [])]) starts.add(next);
   }
-  return [...starts].map(start => [plainName(argv[start] ?? ""), ...argv.slice(start + 1)]);
+  return [...starts].map(start => [plainName(words[start] ?? ""), ...words.slice(start + 1)]);
 }
 
 /** Code in the arguments or on standard input counts like a script file (owner decision 2026-12-31). `at`: the words that hold it. */

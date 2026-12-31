@@ -1,5 +1,6 @@
 // Unknown/unvouched identities deny; workers reach only declared/model endpoints, never prompt or inherit shell grants. Shells require a matching grant or explicit foreground approval; disabled asks and unattended calls deny.
 // Decide by name before DNS/routing, then recheck the resolved destination class; changed classes require fresh consent. Match origin in both phases so grants stay within their approved destination class. Exceptions and every value except literal true deny; audit each final decision with its reason.
+import { isIP } from "node:net";
 import { AveHomeConfigurationRefusedWriteError } from "../shared/ave-home.js";
 import { isRemoteControllerBoundToSession, refreshRemoteControllerBoundToSession } from "../shared/chat-origin.js";
 import type { ToolApprovalWait } from "../tools/executor-ceiling.js";
@@ -62,13 +63,16 @@ interface EgressApprovalRequestCommon {
   readonly scopes: readonly EgressGrantScope[];
   // `local`: this machine or a private network; `unverified`: the upstream proxy resolves the name. The card says so for both, and offers no persistent scope.
   readonly network: EgressGrantNetwork;
+  // A public name asked about before its address is known.
+  readonly byName?: true;
   // Ends the ask when the call is cancelled.
   readonly abortSignal: AbortSignal | undefined;
 }
 
 // The approval result, including refusals issued by the host.
 export type EgressApprovalAnswer =
-  | { readonly allow: true; readonly scope: EgressGrantScope; readonly oneConnection?: true }
+  // `coversUnchecked`: a person said yes once on a card that told them the address may stay unchecked. A reviewer's allow never carries it.
+  | { readonly allow: true; readonly scope: EgressGrantScope; readonly oneConnection?: true; readonly coversUnchecked?: true }
   | { readonly allow: false; readonly outcome: "controller-revoked" }
   | { readonly allow: false; readonly outcome?: never; readonly reason: string; readonly humanDenied?: true; readonly settledRefusal?: true;
       readonly recheckRefusal?: { readonly kind: "recheck-failed" }
@@ -155,6 +159,8 @@ interface HeldAnswer {
   readonly oneConnection?: true;
   readonly policyEpoch?: string;
   readonly approvalIdentity?: string;
+  readonly connection: object | undefined;
+  readonly coversUnchecked?: true;
 }
 
 // The verified invocation: its signal when its key was accepted, its number, and whether it is still that invocation.
@@ -205,7 +211,7 @@ function invocationRefusal({ owner, invocation }: Verified): Decision | undefine
 
 // A person's answer, before it becomes a grant: the scope chosen among those offered.
 type AskAnswer =
-  | { readonly allow: true; readonly scope: EgressGrantScope; readonly scopes: readonly EgressGrantScope[]; readonly oneConnection?: true; readonly policyEpoch?: string; readonly approvalIdentity?: string }
+  | { readonly allow: true; readonly scope: EgressGrantScope; readonly scopes: readonly EgressGrantScope[]; readonly oneConnection?: true; readonly coversUnchecked?: true; readonly policyEpoch?: string; readonly approvalIdentity?: string }
   | { readonly allow: false; readonly decision: Decision; readonly settledRefusal?: true };
 
 // Whether `host:port` matches one allowlist entry, by the sandbox runtime's own `allowedDomains` matcher (`d` exactly, `*.d` strictly under `d`, `*` anything, an optional `:port` suffix), so a worker reaches exactly what the shared allowlist let it reach before the lists were split per extension.
@@ -231,7 +237,7 @@ const ASK_AGAIN = Symbol("ask-again");
 
 export function createEgressAskCallback(deps: EgressAskDeps): SandboxAskCallback {
   // The ask in flight per (invocation, destination). `onceTaken` marks a one-connection answer as spent: it lets exactly one connection through.
-  const pendingAsks = new Map<string, { readonly answer: Promise<AskAnswer>; onceTaken: boolean }>();
+  const pendingAsks = new Map<string, { readonly answer: Promise<AskAnswer>; onceTaken: boolean; uncheckedTaken: boolean }>();
   const now = deps.now ?? (() => new Date());
 
   // Each verified invocation's number, so a token that comes to name a later invocation never meets an earlier one's pending ask or held answer.
@@ -256,9 +262,10 @@ export function createEgressAskCallback(deps: EgressAskDeps): SandboxAskCallback
     heldAnswers.set(key, list);
     heldCount += 1;
   };
-  const takeHeldAnswer = (key: string): HeldAnswer | undefined => {
+  const takeHeldAnswer = (key: string, connection: object | undefined): HeldAnswer | undefined => {
     const list = heldAnswers.get(key);
-    const held = list?.shift();
+    const index = list?.findIndex((answer) => answer.connection === connection) ?? -1;
+    const held = index < 0 ? undefined : list?.splice(index, 1)[0];
     if (held !== undefined) heldCount -= 1;
     if (list !== undefined && list.length === 0) heldAnswers.delete(key);
     return held !== undefined && now().getTime() - held.at < HELD_ANSWER_TTL_MS ? held : undefined;
@@ -271,13 +278,14 @@ export function createEgressAskCallback(deps: EgressAskDeps): SandboxAskCallback
     destination: EgressDestination,
     network: Exclude<EgressDestinationNetwork, "reserved">,
     strength: EgressIdentityStrength,
-    evaluation?: ShellNetworkPermissionEvaluation,
+    evaluation: ShellNetworkPermissionEvaluation,
+    byName: boolean,
   ): Promise<AskAnswer | typeof ASK_AGAIN> => {
     // Concurrent connections from this invocation to the same destination and class share the pending card.
     const key = `${token}\n${generation}\n${destination.host}\n${destination.port}\n${network}\n${strength}\n${evaluation?.policyEpoch ?? ""}\n${evaluation?.approvalIdentity ?? ""}`;
     let pending = pendingAsks.get(key);
     if (pending === undefined) {
-      const entry = { answer: startAsk(token, owner, destination, network, strength, evaluation).finally(() => pendingAsks.delete(key)), onceTaken: false };
+      const entry = { answer: startAsk(token, owner, destination, network, strength, evaluation, byName).finally(() => pendingAsks.delete(key)), onceTaken: false, uncheckedTaken: false };
       pendingAsks.set(key, entry);
       pending = entry;
     }
@@ -286,6 +294,11 @@ export function createEgressAskCallback(deps: EgressAskDeps): SandboxAskCallback
     if (answer.allow && answer.scope === "once" && answer.oneConnection) {
       if (pending.onceTaken) return ASK_AGAIN;
       pending.onceTaken = true;
+    }
+    // Only one of the connections that share the card may go on unchecked.
+    if (byName && answer.allow && answer.coversUnchecked) {
+      if (pending.uncheckedTaken) return { ...answer, coversUnchecked: undefined };
+      pending.uncheckedTaken = true;
     }
     return answer;
   };
@@ -296,7 +309,8 @@ export function createEgressAskCallback(deps: EgressAskDeps): SandboxAskCallback
     destination: EgressDestination,
     network: Exclude<EgressDestinationNetwork, "reserved">,
     strength: EgressIdentityStrength,
-    evaluation?: ShellNetworkPermissionEvaluation,
+    evaluation: ShellNetworkPermissionEvaluation,
+    byName: boolean,
   ): Promise<AskAnswer> => {
     const requester = deps.requester();
     if (requester === undefined) {
@@ -325,6 +339,7 @@ export function createEgressAskCallback(deps: EgressAskDeps): SandboxAskCallback
       destination,
       scopes,
       network,
+      ...(byName && network === "public" && isIP(destination.host) === 0 ? { byName: true as const } : {}),
       abortSignal: deps.abortSignalOf(token),
     });
     if (!answer.allow) {
@@ -342,6 +357,7 @@ export function createEgressAskCallback(deps: EgressAskDeps): SandboxAskCallback
     if (evaluation?.permission.forceModal && answer.scope !== "once") throw new Error("Forced network approval cannot create a standing grant");
     return { allow: true, scope: answer.scope, scopes,
       ...(answer.oneConnection || evaluation?.permission.forceModal ? { oneConnection: true as const } : {}),
+      ...(answer.coversUnchecked && answer.scope === "once" ? { coversUnchecked: true as const } : {}),
       ...(evaluation ? { policyEpoch: evaluation.policyEpoch, approvalIdentity: evaluation.approvalIdentity } : {}) };
   };
 
@@ -487,9 +503,10 @@ export function createEgressAskCallback(deps: EgressAskDeps): SandboxAskCallback
         const granted = await deps.grants.matchingScope(subject, grantDestination, eligibleScopes);
         const afterLookup = invocationRefusal(verified);
         if (afterLookup) return afterLookup;
-        const evaluation = await deps.evaluateShellPermission({ destination,
+        const evaluate = (as: typeof network, rememberedGrant?: EgressGrantScope) => deps.evaluateShellPermission({ destination,
           context: deps.shellAskEnabled() ? owner.context : { ...owner.context, approvalSurface: "unavailable" },
-          network, scopes: eligibleScopes, ...(granted === undefined ? {} : { rememberedGrant: granted }) });
+          network: as, scopes: egressScopesForNetwork(egressGrantScopesFor(strength), as), ...(rememberedGrant === undefined ? {} : { rememberedGrant }) });
+        const evaluation = await evaluate(network, granted);
         const afterPolicy = invocationRefusal(verified);
         if (afterPolicy) return afterPolicy;
         if (evaluation.permission.decision === "deny") {
@@ -523,9 +540,13 @@ export function createEgressAskCallback(deps: EgressAskDeps): SandboxAskCallback
         };
         if (resolvedPhase) {
           // An answer given by name becomes a grant only for the class it was given for.
-          const held = takeHeldAnswer(key);
-          if (held !== undefined && held.network === network && held.policyEpoch === evaluation.policyEpoch && held.approvalIdentity === evaluation.approvalIdentity) {
-            return resolved(await grantAnswer(token, owner, grantDestination, held.scope, held.scopes, invocation, held.oneConnection, checkDeny));
+          const held = takeHeldAnswer(key, context?.connection);
+          // A name card said that the address may stay unchecked. That yes makes no grant: it ends with this connection.
+          const unchecked = network === "unverified" && held?.coversUnchecked === true;
+          // What was asked about then must still read the same: the name by itself for an unchecked address.
+          const asAsked = held !== undefined && unchecked ? await evaluate(held.network) : evaluation;
+          if (held !== undefined && (unchecked || held.network === network) && held.policyEpoch === asAsked.policyEpoch && held.approvalIdentity === asAsked.approvalIdentity) {
+            return resolved(await grantAnswer(token, owner, grantDestination, held.scope, held.scopes, invocation, unchecked ? true : held.oneConnection, checkDeny));
           }
         }
         if (evaluation.permission.decision === "allow") {
@@ -534,14 +555,15 @@ export function createEgressAskCallback(deps: EgressAskDeps): SandboxAskCallback
           }
           return resolved(allow(evaluation.rule?.decision === "allow" ? "rule" : "policy", null));
         }
-        const answer = await ask(token, invocation.generation, owner, destination, network, strength, evaluation);
+        const answer = await ask(token, invocation.generation, owner, destination, network, strength, evaluation, !resolvedPhase);
         if (answer !== ASK_AGAIN && !answer.allow && answer.settledRefusal) return answer.decision;
         const afterAnswer = invocationRefusal(verified);
         if (afterAnswer) return afterAnswer;
         if (answer === ASK_AGAIN) return decide(host, port, context, verified);
         if (!answer.allow) return answer.decision;
         if (resolvedPhase) return resolved(await grantAnswer(token, owner, grantDestination, answer.scope, answer.scopes, invocation, answer.oneConnection, checkDeny));
-        holdAnswer(key, { scope: answer.scope, scopes: answer.scopes, network, at: now().getTime(),
+        holdAnswer(key, { scope: answer.scope, scopes: answer.scopes, network, at: now().getTime(), connection: context?.connection,
+          ...(answer.coversUnchecked ? { coversUnchecked: true as const } : {}),
           ...(answer.oneConnection ? { oneConnection: true as const } : {}),
           ...(answer.policyEpoch ? { policyEpoch: answer.policyEpoch, approvalIdentity: answer.approvalIdentity } : {}) });
         return provisional("prompt", answer.scope);

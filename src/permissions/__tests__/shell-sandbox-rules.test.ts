@@ -707,8 +707,8 @@ describe("contained project work", () => {
       it.each([
         ...lostWork, ...lostWork.map(command => `npm test ${then} ${command}`), `cp a.txt b.txt ${then} dropdb mydb`,
         "npx dropdb mydb", "npx -y kubectl delete ns prod", "uvx helm uninstall web", "uvx --from tool terraform destroy", "uv run git clean -fd", "uv run git push origin main", "npx -y git push", "npm exec -- dropdb mydb",
-        `npm test ${then} npx dropdb mydb`, "npm.cmd unpublish pkg --force", "npx.cmd dropdb mydb", ...["npx", "npx.cmd", "npm exec", "npx npx", "npx -y -p tool"].flatMap(runner => ["kubectl delete ns prod", "tool; npx dropdb mydb", "npm publish", "docker build .", "terraform destroy -auto-approve"].map(text => `${runner} -c '${text}'`)), "npx dropdb.ps1 mydb", "kubectl.com delete ns prod", "C:/tools/helm.bat uninstall web", "npx.cmd git.cmd push", "docker.cmd build .",
-        "node_modules/.bin/npx.cmd dropdb mydb", "npx uvx dropdb mydb", "npx npx kubectl delete ns prod", "bunx npm unpublish pkg", "bunx.exe dropdb mydb", "bunx kubectl delete ns prod", "pnpm dlx kubectl delete ns prod", "uvx --from x terraform destroy", `${"npx ".repeat(12)}vitest`, "pipx run terraform destroy", "corepack npm unpublish pkg", "npx npm@latest unpublish pkg", "npx.cmd -y corepack.cmd npm@10 unpublish pkg",
+        `npm test ${then} npx dropdb mydb`, "npm.cmd unpublish pkg --force", "npx.cmd dropdb mydb", ...["npx", "npx.cmd", "npm exec", "npx npx", "npx -y -p tool"].flatMap(runner => ["kubectl delete ns prod", "tool; npx dropdb mydb", "npm publish", "docker build .", "terraform destroy -auto-approve"].map(text => `${runner} -c '${text}'`)), "npx dropdb.ps1 mydb", "kubectl.com delete ns prod", "npx.cmd git.cmd push", "docker.cmd build .",
+        "node_modules/.bin/npx.cmd dropdb mydb", "npx uvx dropdb mydb", "yarn kubectl delete ns prod", "pnpm dropdb mydb", "yarn --cwd sub kubectl delete ns prod", "bun run dropdb mydb", "bun run rm -rf build", "yarn git push origin main", "python -m pipx run terraform destroy", "py -3 -mpipx run terraform destroy", "pnpm --dir x dlx dropdb mydb", "npx npx kubectl delete ns prod", "bunx npm unpublish pkg", "bunx.exe dropdb mydb", "bunx kubectl delete ns prod", "pnpm dlx kubectl delete ns prod", "uvx --from x terraform destroy", `${"npx ".repeat(12)}vitest`, "pipx run terraform destroy", "corepack npm unpublish pkg", "npx npm@latest unpublish pkg", "npx.cmd -y corepack.cmd npm@10 unpublish pkg",
         "python -m twine upload x.whl", "uv run twine upload x.whl", "bundle exec gem push x.gem",
       ])("still asks: %s", command => {
         for (const mode of ["strict", "auto"] as const) {
@@ -718,11 +718,21 @@ describe("contained project work", () => {
       });
 
       it.each(["npm test", "npm install", "make clean", "cargo clean", "terraform plan", "npx vitest", "npx -y playwright install", "uvx ruff check", "uv run pytest", "npm run install",
-        "npm.cmd test", "npx.cmd vitest", "npx vitest", "bunx vitest", "uvx ruff", "corepack npm test", "npx npm@latest test", "npx vitest@latest", "corepack pnpm install", "pipx run ruff check", "./scripts/install.ps1 a.txt", "./scripts/build.cmd", "build.cmd fast"])("runs: %s", command => {
+        "npm.cmd test", "npx.cmd vitest", "yarn test", "bun run build", "yarn build src", "pnpm --filter web build", "yarn format src", "pnpm run format", "yarn watch", "bun run docker", "yarn install --frozen-lockfile", "bun install", "bun install left-pad", "pnpm rm left-pad", "corepack install", "corepack enable", "python -m pytest tests", "python tool.py -m git", "npx vitest", "bunx vitest", "uvx ruff", "corepack npm test", "npx npm@latest test", "npx vitest@latest", "corepack pnpm install", "pipx run ruff check", "./scripts/install.ps1 a.txt", "./scripts/build.cmd", "build.cmd fast"])("runs: %s", command => {
         for (const mode of ["strict", "auto"] as const) {
           manager.setMode(mode);
           expect(projectCommand(command, {}, dialect).decision, mode).toBe("allow");
         }
+      });
+
+      it.runIf(process.platform === "win32").each(["C:/tools/helm.bat uninstall web", "C:/nodejs/npx.cmd dropdb mydb"])("still asks for a script outside the project: %s", command => {
+        expect(projectCommand(command, {}, dialect).decision).not.toBe("allow");
+      });
+
+      it("runs a script that the project names by its absolute path, also when it is called install", () => {
+        mkdirSync(join(dir, "scripts"), { recursive: true });
+        writeFileSync(join(dir, "scripts", "install.ps1"), "");
+        expect(projectCommand(`${join(dir, "scripts", "install.ps1").replaceAll("\\", "/")} fast`, {}, dialect).decision).toBe("allow");
       });
     });
 
