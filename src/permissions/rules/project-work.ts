@@ -1,4 +1,5 @@
 import { isAbsolute, sep } from "node:path";
+import { expandShellTildePaths } from "../../shared/home-tilde.js";
 import { SHELL_BUILTINS } from "../../shared/shell-command-names.js";
 import { staticShellWord, type ShellCommand, type ShellStatement } from "../../shared/shell-analysis.js";
 import { commandLeaf } from "../../shared/shell-effective-command.js";
@@ -113,14 +114,15 @@ function startedCommands(argv: readonly string[]): string[][] {
   return [...starts].map(start => [plainName(words[start] ?? ""), ...words.slice(start + 1)]);
 }
 
-/** Whether these arguments hold code, name code elsewhere on the network, or leave the code to standard input. */
-function readsCode(words: readonly string[], options: CodeOptions, stdin: boolean): boolean {
+/** Whether these arguments hold code, name code elsewhere on the network, or leave the code to standard input. `places` takes the place of the first code. */
+function readsCode(words: readonly string[], options: CodeOptions, stdin: boolean, places: number[] = []): boolean {
   let mayBeValue = false;
   for (let index = 0; index < words.length; index += 1) {
     const word = words[index] ?? "";
     if (word === "-") return options.code !== "";
     if (word === "--") return stdin && index + 1 === words.length;
     if (!word.startsWith("-")) {
+      if (word === "eval") places.push(index + 1);
       if (word === "eval" || URL_WORD.test(word)) return true;
       if (mayBeValue || word === "run") { mayBeValue = false; continue; }
       return false;
@@ -128,19 +130,69 @@ function readsCode(words: readonly string[], options: CodeOptions, stdin: boolea
     mayBeValue = false;
     if (word.startsWith("--")) {
       const [name = ""] = word.slice(2).split("=", 1);
-      if (options.long?.includes(name.toLowerCase())) return true;
+      if (options.long?.includes(name.toLowerCase())) { places.push(word.includes("=") ? index : index + 1); return true; }
       mayBeValue = !word.includes("=");
       continue;
     }
     for (let at = 1; at < word.length; at += 1) {
       const letter = word[at] ?? "";
-      if (options.code.includes(letter)) return true;
+      if (options.code.includes(letter)) {
+        const rest = [...word.slice(at + 1)];
+        places.push(rest.length > 0 && !rest.every(next => options.code.includes(next)) ? index : index + 1);
+        return true;
+      }
       if (options.names?.includes(letter)) return false;
       if (options.valued?.includes(letter)) { if (at + 1 === word.length) index += 1; break; }
       if (!options.flags?.includes(letter)) mayBeValue = true;
     }
   }
   return stdin && options.code !== "";
+}
+
+/** The places in `argv` that hold code for an interpreter, or for one a runner starts. Where an option or a script's own argument could stand instead, none. */
+export function codeArgumentPlaces(argv: readonly string[]): number[] {
+  const found: number[] = [];
+  const starts = new Set([0]);
+  for (const start of starts) {
+    if (starts.size > MAX_STARTS) return [];
+    for (const next of startsOf(argv, start)) starts.add(next);
+    const name = plainName(argv[start] ?? "");
+    const options = CODE_OPTIONS.get(name);
+    if (options === undefined || options === SHELL) continue;
+    for (let from = start + 1; from < argv.length;) {
+      const places: number[] = [];
+      const words = argv.slice(from);
+      if (!readsCode(words, options, false, places) || places[0] === undefined) break;
+      let place = places[0];
+      const before = words.slice(0, place);
+      if (options === OTHER) {
+        // The letters of this group also name files: `deno run -c deno.json`, `gdb -e program`.
+        if (name !== "deno" || before[0] !== "eval") break;
+        while (/^(?:-p|--print|--[a-z-]+=.*)$/u.test(words[place] ?? "")) place += 1;
+      } else if (before.some((word, index) => !word.startsWith("-") && !(options.valued ?? "").includes(/^-[a-z]*([a-z])$/iu.exec(before[index - 1] ?? "")?.[1] ?? " "))) break;
+      if (place >= words.length) break;
+      found.push(from + place);
+      from += place + 1;
+    }
+  }
+  return found;
+}
+
+/** The words of code that read as a file name: with a folder, a leading dot or an opening quote. `item.key` is none. */
+function filesNamedIn(code: string): string[] {
+  return [...code.matchAll(/([)\]]?)(["'`]?)([\w.~/\\@+-]+)/gu)]
+    .filter(([, before, quote, word = ""]) => quote || /[\\/]/u.test(word) || /^[.~]/u.test(word) && !before)
+    .flatMap(([, , , word = ""]) => expandShellTildePaths(word));
+}
+
+/** Whether code names a protected or secret file. */
+export function codeNamesKeptFile(code: string, folder: string, project: string): boolean {
+  const evidenceFor = createPermissionPathEvidence(project);
+  return filesNamedIn(code).some(word => {
+    const path = isAbsolute(word) ? word : `${folder}/${word}`;
+    const { secret, protectedControl } = evidenceFor({ lexical: path, canonical: path, runtimePath: path, effect: "read" });
+    return secret !== null || !!protectedControl || protectedControlEntryFor(path) !== undefined;
+  });
 }
 
 /** Code Ave cannot read: given in the arguments, or taken from standard input, by the program or by one it is told to start. */

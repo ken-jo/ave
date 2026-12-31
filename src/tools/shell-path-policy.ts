@@ -30,6 +30,7 @@ import { CURL_OPTION_TABLE, WGET_OPTION_TABLE, WGETRC_COMMAND_TABLE, type ShellO
 import { shellFloorParserBudgetExceeded } from "../permissions/rules/shell-floor-policy.js";
 import { MAX_SHELL_ANALYSIS_TOKENS } from "../shared/shell-analysis-limits.js";
 import { POWERSHELL_COMMAND_POLICIES } from "../permissions/rules/powershell-command-policy.js";
+import { codeArgumentPlaces, codeNamesKeptFile } from "../permissions/rules/project-work.js";
 import { wrapperCommand, wrapperOptions } from "../permissions/rules/shell-prefix-policy.js";
 import { shellQuote } from "../lib/shell-resolver.js";
 
@@ -2650,8 +2651,14 @@ function findShellPathPolicyViolationInDecision(
         const pattern = patterns.get(index);
         return pattern ? pattern.folder + pattern.name + pattern.tail : value;
       };
-      const argv = view.argv.map(patternName);
-      const knownArgv = view.knownArgv.map(patternName);
+      // Code for an interpreter is text. No Windows file name holds `*` or `?`, so the check answers as if an operator without that meaning stood there.
+      const code = new Set(process.platform === "win32" && !facts.guestPosixPaths ? codeArgumentPlaces(view.knownArgv).filter((index) => {
+        const text = words[index] && staticShellWord(words[index]);
+        return text !== undefined && /[*?]/.test(text) && !codeNamesKeptFile(text, projectedCwd ?? cwd, sandboxRoot);
+      }) : []);
+      const asRead = <T extends string | undefined>(value: T, index: number): T | string => code.has(index) && value !== undefined ? value.replace(/[*?]/g, "+") : patternName(value, index);
+      const argv = view.argv.map(asRead);
+      const knownArgv = view.knownArgv.map(asRead);
       if (evidence && slots.unknownWriteTarget) onUnknownWrite?.(slots.unknownWriteTarget);
       if (view.unsupported) decline(view.unsupported.reason, view.unsupported.word);
       const head = argv[0];

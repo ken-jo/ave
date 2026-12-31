@@ -198,6 +198,47 @@ describe("native PowerShell AST facts", () => {
     expect(check(command("curl.exe", [literal("-o"), literal("../outside/x"), literal("https://example.com/")]))?.kind).toBe("sandbox-boundary");
   });
 
+  // Each word as the parser gives it: a bare option is a parameter, a quoted word a literal whose text keeps its quotes.
+  const native = (words: string): PowerShellAstSummary => {
+    const [name = "", ...rest] = words.match(/[^\s']*'[^']*'|\S+/g) ?? [];
+    return command(name, rest.map(text => /^-[a-z]\w*$/i.test(text) ? { kind: "parameter", name: text.slice(1), text } : { kind: "literal", text, value: text.replaceAll("'", "") }));
+  };
+  const WILDCARD = /home or wildcard path requires an explicit ordinary path/;
+
+  it.each([
+    "node -e 'log(6*7)'", "node -p '6*7'", "node -pe '6*7'", "node --eval '6*7'", "node --eval='6*7'", "node --print '6*7'", "node.exe -e '6*7'", "node -r ./hook.js -e '6*7'",
+    "node -e 'a?b'", "node -e '[1,2].length'", "node -e '[...a.keys()]'", "node -e '~x'", "node -e 'a*b' -p 'c*d'", "bun -e '6*7'", "bun -p '6*7'", "tsx -e '6*7'",
+    "python -c 'print(6*7)'", "python -c 'from os import *'", "python -Bc 'print(2**8)'", "python '-cprint(6*7)'", "py -3 -c 'print(6*7)'",
+    "deno eval '6*7'", "deno eval --ext=ts '6*7'", "perl -pe 's/a*/b/'", "ruby -e 'puts 6*7'", "php -r 'echo 6*7;'", "npx tsx -e '6*7'", "uv run python -c 'print(6*7)'",
+  ])("reads code for an interpreter as text: %s", (words) => { expect(check(native(words))).toBeNull(); });
+
+  it.each(["node -e '/a*b/.test(1)'", "python -c 'x/../../../a*b'", "node -e 'log(a ? b : c*d)'", "node -e '6*7' ../../outside"])(
+    "answers for a `*` in code as for a `+`: %s", (words) => {
+      const [star, plus] = [words, words.replaceAll("*", "+")].map(text => check(native(text))?.kind);
+      expect(star).toBe(plus);
+      expect(check(native(words))?.reason ?? "").not.toMatch(WILDCARD);
+    },
+  );
+
+  it.each([
+    // Patterns of files, and what a script gets behind its own name.
+    "node src/*.js", "node ~/x.js", "node -r ./*.js -e '1'", "python x*.py", "python -m pytest tests/test_*.py", "node x.js -e 'a*b'", "python x.py -c 'a*b'",
+    // An option that may take the next word, or one that names a file.
+    "node --test x.js -e 'a*b'", "node run -e 'a*b'", "deno run -c den*.json x.js", "deno eval --config d*.json '1'", "gdb -e pro*", "node --check 'a*b'",
+    // Shell text, a server's statement and an unknown program.
+    "bash -c 'ls *'", "psql -c 'select * from t'", "tool -e 'a*b'",
+    // PowerShell writes the home folder there itself.
+    "node -e ~/x",
+    // A drive of PowerShell, and protected or secret files that the code names.
+    "node -e 'HKCU:x'", "node -e 'x(`.env`)*1'", "node -e 'x(`~/.ssh/id_rsa`)*1'", "node -e 'x(`.git/config`)*1'", "node -e '~/.ssh/id_rsa'",
+  ])("keeps the refusal of a wildcard, home or provider path: %s", (words) => { expect(check(native(words))?.reason).toMatch(WILDCARD); });
+
+  it("keeps the refusal of a wildcard redirect and of a changing value next to code", () => {
+    const code = native("node -e '6*7'");
+    expect(check({ ...code, redirections: [literal("out*.txt")] })?.reason).toMatch(WILDCARD);
+    expect(check(command("node", [{ kind: "parameter", name: "e", text: "-e" }, { kind: "dynamic", text: "$code" }]))?.reason).toBe("PowerShell path argument is unresolved");
+  });
+
   it.each([
     command("curl.exe", [literal("-o"), literal("https://x/../../../escaped")]),
     command("curl.exe", [literal("-o"), literal("https://x?/../../../escaped")]),
