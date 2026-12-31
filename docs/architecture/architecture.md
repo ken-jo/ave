@@ -1114,7 +1114,9 @@ Important rules:
   interpreter only when both are offered. A refused choice never changes
   interpreters. Existing conversations and their forks retain the stored
   profile. Fixed lists, child runs and command-line runs keep their own tools.
-- A malformed or over-budget group has no effects. Each admitted item passes
+- An over-budget group has no effects, nor has a malformed group that changes
+  files. In a `read` of several items a malformed item is reported at its
+  place and the others run. Each admitted item passes
   through the original tool's authorization and scheduling, records its own
   outcome and retains its own provenance. A refusal does not grant access to
   a sibling. The journal retains canonical calls. The provider sees its

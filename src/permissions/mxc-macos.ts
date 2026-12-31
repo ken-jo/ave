@@ -160,7 +160,8 @@ async function detectMxcMacShellSupport(deps: MacShellProbeDependencies): Promis
   return result.verdict === "available" ? { state: "available", rawIpProbe: result.rawIpProbe } : unavailable(result.verdict);
 }
 
-export function detectHostMxcMacShellSupport(resources: HostResources, signal?: AbortSignal): Promise<SandboxContainerShellSupport> {
+/** `onLaunched` runs once the canary process is started: from there this check mostly waits for it. */
+export function detectHostMxcMacShellSupport(resources: HostResources, signal?: AbortSignal, onLaunched?: () => void): Promise<SandboxContainerShellSupport> {
   signal?.throwIfAborted();
   const location = mxcShellSupervisorLocation(resources);
   return detectMxcMacShellSupport({
@@ -170,7 +171,7 @@ export function detectHostMxcMacShellSupport(resources: HostResources, signal?: 
     requireRuntimeRoot: requireMxcContainerStartRoot,
     async canary(root) {
       try {
-        return await runSeatbeltCanary(location, root, signal);
+        return await runSeatbeltCanary(location, root, signal, {}, onLaunched);
       } catch {
         signal?.throwIfAborted();
         return { verdict: "shell-start-failed" };
@@ -278,6 +279,7 @@ interface CanaryTestOverrides {
 
 async function runSeatbeltCanary(
   location: ReturnType<typeof mxcShellSupervisorLocation>, root: string, signal?: AbortSignal, overrides: CanaryTestOverrides = {},
+  onLaunched?: () => void,
 ): Promise<CanaryResult> {
   let scratch: string | undefined;
   let socketAlias: string | undefined;
@@ -397,6 +399,7 @@ async function runSeatbeltCanary(
     const staged = await stageMxcShellRequest(config, request);
     const launch = startMxcShellSupervisor(staged, timeoutMs, signal,
       () => { void proxy?.close(); }, "macos-shell-canary", location);
+    onLaunched?.();
     let stdout = "";
     launch.child.stdout.setEncoding("utf8").on("data", (chunk: string) => { stdout += chunk; });
     launch.child.stderr.resume();

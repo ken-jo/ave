@@ -917,8 +917,8 @@ describe("PermissionsTab — OS sandbox toggle and capability rendering", () => 
   });
 
   it.each([
-    ["en", /this device’s network.*Direct connections.*local addresses are refused.*refuses unspecified addresses, and loopback addresses unless you typed that exact address in the conversation.*Other destinations follow Ave’s network rules/u],
-    ["ko", /이 기기의 네트워크.*로컬 주소로 직접 연결할 수 없습니다.*미지정 주소를 거부하고, 루프백 주소는 대화에 그 주소를 직접 입력한 경우에만 허용합니다.*그 밖의 목적지는 Ave의 네트워크 규칙을 따릅니다/u],
+    ["en", /this device’s network.*Direct connections.*local addresses are refused.*refuses unspecified addresses, and loopback addresses unless you typed that exact address, or pasted it alone, in the conversation.*Other destinations follow Ave’s network rules/u],
+    ["ko", /이 기기의 네트워크.*로컬 주소로 직접 연결할 수 없습니다.*미지정 주소를 거부하고, 루프백 주소는 대화에 그 주소를 직접 입력하거나 그 주소만 붙여 넣은 경우에만 허용합니다.*그 밖의 목적지는 Ave의 네트워크 규칙을 따릅니다/u],
   ] as const)("describes local port access and saves through security settings in %s", async (locale, description) => {
     const previousLocale = getLocale();
     setLocale(locale);
