@@ -246,8 +246,16 @@ describe("work after reading a file", () => {
 
     it("runs without a card in a turn over the owner's remote connection, also after a file read and web content", async () => {
       const remote = (sessionId: string): RunTurnOptions => ({ inputOrigin: "tailnet-surface", remoteControllerAuthority: remoteConnectionFixture().in(sessionId) });
-      for (const before of [[], [READ], [call("web_fetch"), READ]]) expect(await run(before, "npm test", remote)).toBe(0);
+      for (const before of [[], [READ], [call("web_fetch"), READ]]) {
+        floors.length = 0;
+        expect(await run(before, "npm test", remote)).toBe(0);
+        expect(floors).toHaveLength(1);
+      }
       expect(await run([], "node ../x.js", remote)).toBe(1);
+    });
+
+    it("decides a queued message the same before and after a file read", async () => {
+      for (const before of [[], [READ], [call("web_fetch"), READ]]) expect(await run(before, "npm test", () => ({ inputOrigin: "queue-auto" }))).toBe(0);
     });
 
     it("asks after such a turn for every other command, and for a program that names an outside, protected or secret file", async () => {
