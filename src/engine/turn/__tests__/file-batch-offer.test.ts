@@ -108,6 +108,24 @@ describe("desktop file and shell offer", () => {
     ]);
     expect(requests[2].messages.at(-1)).toMatchObject({ role: "tool_result", toolUseId: "retry" });
   });
+  it("keeps the text restriction in a search hit for a binary document editor", async () => {
+    const { registry } = fixture();
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({ toolRegistry: registry, disableSessionPersistence: true }));
+    loop.sessionToolHelp = "compact-file-batches";
+    const requests: StreamTurnParams[] = [];
+    loop.provider = {
+      vendor: "openai",
+      async *streamTurn(input) {
+        requests.push(input);
+        if (requests.length === 1) yield* toolRound("lookup", "tool_search", { query: "docx document edit binary replace text" });
+        else yield* said("done");
+      },
+    };
+    await loop.runTurn("Find a document editor", undefined, undefined, userKeyboardTurn());
+    expect(requests[1].messages.at(-1)).toMatchObject({
+      role: "tool_result", toolUseId: "lookup", content: expect.stringMatching(/edit is already loaded.*UTF-8 plain text only.*binary file/),
+    });
+  });
   it("preserves 24 result identities in the journal and one ordered reply on the next request", async () => {
     const reader = new ReadFileTool();
     const execute = vi.spyOn(reader, "execute").mockImplementation(async input => ({

@@ -32,6 +32,7 @@ describe("file batch definitions", () => {
     for (const tool of schemas) {
       expect(tool.inputSchema).toMatchObject({ required: ["items"], additionalProperties: false,
         properties: { items: { type: "array", minItems: 1, maxItems: 32, items: { additionalProperties: false } } } });
+      if (tool.name === "edit") expect(tool.description).toMatch(/UTF-8 plain text only.*binary file/);
       if (tool.name === "move" || tool.name === "edit") {
         expect(tool.description).toContain("next response");
         expect(tool.description).toContain("Do not use a shell");

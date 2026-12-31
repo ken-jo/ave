@@ -25,6 +25,7 @@ const READ_HELP: Record<keyof typeof READERS, string> = {
   result: "result: previous toolUseId from this chat with optional absolute UTF-16 offset, maxChars and literal query. Never pass path. Continue from nextOffset.",
   image: "image: path to a local PNG, JPEG, GIF or WebP. Use a separate read call for each image.",
 };
+export const EDIT_TEXT_SCOPE = "Edit UTF-8 plain text only. A document preview, copy or rename cannot turn a binary file into editable text.";
 const EDIT_THEN_MOVE = "Even if requested together, edit directly first. After it succeeds, call move in the next response. Do not use a shell for this.";
 const ACTION_HELP = {
   write: "Create or fully replace UTF-8 files. Include the whole content, even for an empty file. Read existing files in this session first. Use edit for partial changes.",
@@ -101,7 +102,7 @@ function editSchema(available: Available): ToolSchema | undefined {
     maxItems: isPlainRecord(edits) ? edits.maxItems : 1,
     items: isPlainRecord(edits) ? edits.items : object(change, ["oldText", "newText"]),
   } });
-  const help = "Read each file in this session first. Apply edits in order and save once if all match. Use unique exact text or explicitly set replaceAll for every match. Never replace a file after a failed edit.";
+  const help = EDIT_TEXT_SCOPE + " Read each file in this session first. Apply edits in order and save once if all match. Use unique exact text or explicitly set replaceAll for every match. Never replace a file after a failed edit.";
   return batch("edit", offered(available, "move_file") ? `${help} ${EDIT_THEN_MOVE}` : help, item);
 }
 

@@ -50,6 +50,7 @@ import type {
 } from "../../tools/executor.js";
 import { CALL_TOOL_NAME, TOOL_SEARCH_TOOL_NAME } from "../../tools/registry.js";
 import { MAX_TOOL_SEARCH_PER_TURN } from "../../shared/tool-exposure-policy.js";
+import { EDIT_TEXT_SCOPE } from "./file-batch-tools.js";
 import { batchSearchWords, isFileBatchSchema, resolveBatchCalls } from "./file-batch-offer.js";
 import { offersResultRead, resolveResultReads } from "./result-read.js";
 import { forwardCalls, handleToolSearch, looksUpExtension, type OfferedTools } from "./on-demand-tools.js";
@@ -479,7 +480,10 @@ export async function queryLoop(
     const offeredTools = (): OfferedTools => ({
       loaded: toolSchemas.map(schema => {
         const { name, description } = schema;
-        if (isFileBatchSchema(schema)) return { name, description, searchWords: batchSearchWords(schema) };
+        if (isFileBatchSchema(schema)) return {
+          name, description, searchWords: batchSearchWords(schema),
+          ...(name === "edit" ? { loadedReminder: "edit is already loaded. " + EDIT_TEXT_SCOPE } : {}),
+        };
         return name === "read_file" && offersResultRead(toolSchemas)
           ? { name, description, plainName: "read_tool_result_chunk", searchWords: "result chunk oversized" }
           : { name, description, plainName: self.deps.toolRegistry.findByName(name)?.mcpRuleIdentity?.tool };
