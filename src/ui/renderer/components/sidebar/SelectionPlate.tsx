@@ -7,8 +7,8 @@ import { cn } from "../../../../lib/utils.js";
  * slides from the old selected row to the new one (Motion: selection plate); the rows themselves stay flat, so a row on the
  * plate only changes its text colour, at once. `selection-plate` is an opaque ground a step from both the card and the glass
  * surface in every scheme (resolve-theme.ts); the raise gradient is not, since in a light scheme its top is the card itself,
- * so a plate drawn with it was a white blob on the glass rail. On dark macOS glass the same class paints a see-through dark
- * ground, solved for the row's text over a bright and a dim material (styles.css, Window glass). Recent items omit the raise
+ * so a plate drawn with it was a white blob on the glass rail. On dark macOS glass the same class paints that colour
+ * see-through, solved for the row's text over a bright and a dim material (styles.css, Window glass). Recent items omit the raise
  * shadow.
  */
 export const SELECTED_ROW_FILL = "bg-selection-plate";

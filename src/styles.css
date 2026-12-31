@@ -1519,11 +1519,11 @@ html[data-glass] .ave-glass-tint .ave-sidebar-label {
 /* A selected row stands on its list's plate (`SelectionPlate`), whose fill is an
  * opaque ground. Over a bright window dark vibrancy turns the rail mid grey and
  * that plate reads as a near-black block, so there the selected and the hovered
- * row darken the glass with the scheme background instead; resolve-theme.ts
- * solves the strength for a bright and a dim material. Kept opaque: light
- * schemes; Windows, whose Mica stays dark in a dark window, so that a dark
- * see-through ground would not show; and a sidebar painted opaque (overlaying,
- * or under reduced transparency). */
+ * row paint the plate's colour see-through instead; resolve-theme.ts solves the
+ * strength for a bright and a dim material. Kept opaque: light schemes;
+ * Windows, whose Mica stays dark in a dark window, where the opaque plate stands
+ * out more; and a sidebar painted opaque (overlaying, or under reduced
+ * transparency). */
 @media (prefers-reduced-transparency: no-preference) {
   html[data-glass][data-shell="dark"]:not([data-platform="win32"]) .ave-glass-tint:not([data-sidebar-overlay="true"] *) {
     --row-selected: var(--glass-row-selected);

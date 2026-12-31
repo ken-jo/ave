@@ -528,13 +528,13 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
   if (!plateFits(selectionPlate)) throw new Error(`${scheme.id}/selection-plate: no step from the card and the surface keeps the text and graphic roles`);
   colors["selection-plate"] = selectionPlate;
   // On dark glass over a bright window (macOS vibrancy over a white page) the rail turns mid grey and the opaque plate
-  // reads as a near-black block. There a selected row darkens the glass with the scheme background instead, only as far
-  // as its text and marks need, the unsolved background-running dot (`action-view`) included; a hovered row takes half.
+  // reads as a near-black block. There a selected row paints the plate see-through, only as strong as its
+  // text and marks need, the unsolved background-running dot (`action-view`) included; a hovered row takes half.
   let glassRows: GlassRowGrounds | null = null;
   if (dark) {
-    const strength = glassRowStrength(palette.background, [glassGround, glassOver(BRIGHT_MATERIAL)],
+    const strength = glassRowStrength(selectionPlate, [glassGround, glassOver(BRIGHT_MATERIAL)],
       { text: [foreground, ...Object.values(glassHex)], graphics: [glassSignalFill, solved("action-view")] }, `${scheme.id}/glass-row`);
-    const row = (alpha: number) => `${hexToTriple(palette.background)} / ${alpha}`;
+    const row = (alpha: number) => `${hexToTriple(selectionPlate)} / ${alpha}`;
     glassRows = { selected: row(strength), hover: row(strength / 2) };
   }
   assertRoleSet(`derived tokens for ${scheme.id}`, [...THEME_TOKEN_NAMES, ...THEME_SURFACE_NAMES], colors, isHex);

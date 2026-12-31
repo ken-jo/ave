@@ -117,7 +117,7 @@ describe("row grounds on glass", () => {
     expect(seeThrough(mac)).toBe(true);
     expect(seeThrough(mac, true)).toBe(false);
     expect(seeThrough({ ...mac, "data-shell": "light" })).toBe(false);
-    // Mica stays dark in a dark window, where a dark see-through ground would not be seen.
+    // Mica stays dark in a dark window, where the opaque plate stands out more.
     expect(seeThrough({ ...mac, "data-platform": "win32" })).toBe(false);
     root.removeAttribute("data-glass");
     expect(seeThrough({ "data-shell": "dark", "data-platform": "darwin" })).toBe(false);

@@ -831,7 +831,7 @@ describe("curated color schemes", () => {
       if (!rows) throw new Error(`${scheme.id} has no row grounds on glass`);
       const [ground = "", strength = ""] = rows.selected.split(" / ");
       const [hoverGround, hoverStrength = ""] = rows.hover.split(" / ");
-      expect(rgbHex(ground), scheme.id).toBe(rgbHex(theme.tokens.background));
+      expect(ground, scheme.id).toBe({ ...theme.tokens, ...theme.surfaces }["selection-plate"]);
       expect(hoverGround, scheme.id).toBe(ground);
       expect(Number(hoverStrength), scheme.id).toBeCloseTo(Number(strength) / 2, 5);
       const texts = { foreground: theme.tokens.foreground, ...Object.fromEntries((["destructive", "warning", "success", "info", "emphasis", "signal"] as const).map((name) => [name, theme.glassStatus[name]])) };

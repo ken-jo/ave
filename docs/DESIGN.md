@@ -339,12 +339,14 @@ solved. It is checked against the foreground, muted, status and control-line rol
 set, which would re-solve danger and approval. A scheme with no such step throws.
 
 On dark macOS glass the plate and the hover ground are see-through. Over a bright window the vibrancy turns the
-rail mid grey, and the opaque plate reads as a near-black block. There a selected row darkens the glass with the
-scheme background at the least strength that keeps text at 4.5:1 and graphics at 3:1, over a bright material (grey 233)
-and over the dim one the glass statuses are solved on (`glassRowStrength`; a scheme with no such strength throws).
-A hovered row takes half of it, which keeps those floors over the dim material only. The opaque grounds stay in light
-schemes; on Windows, where Mica is dark in a dark window and a dark see-through ground would not show; and in an
-overlaying sidebar or under reduced transparency, where the sidebar itself is opaque.
+rail mid grey, and the opaque plate reads as a near-black block. There a selected row paints the `selection-plate`
+colour at the least strength that keeps text at 4.5:1 and graphics at 3:1, over a bright material (grey 233) and over
+the dim one the glass statuses are solved on (`glassRowStrength`; a scheme with no such strength throws). A hovered
+row takes half of it, which keeps those floors over the dim material only.
+
+Windows keeps the opaque grounds and shares only the row corners: Mica is dark in a dark window, where the opaque
+plate stands out more. The grounds also stay opaque in light schemes, and in an overlaying sidebar or under reduced
+transparency, where the sidebar itself is opaque.
 
 ### Shadows: eleven kinds, one ink
 
