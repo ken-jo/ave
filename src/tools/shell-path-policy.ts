@@ -964,6 +964,12 @@ function transferStructuredPaths(verb: string, option: string, value: string): s
 
 const CURL_OWN_NAME_OPTIONS = new Set(["-O", "--remote-name", "--remote-name-all", "-J", "--remote-header-name"]);
 
+/** The file name curl takes from a URL, or undefined when the text does not show one. */
+function curlUrlFileName(url: string): string | undefined {
+  const name = /^(?:[a-z][a-z0-9+.-]*:\/\/)?[^/?#]+\/(?:[^?#]*[\\/])?([^\\/?#]+)(?:[?#]|$)/iu.exec(url)?.[1];
+  return name === undefined || /^\.+$|["'$`*:<>|[\]{}\0\r\n]/u.test(name) ? undefined : name;
+}
+
 function classifyTransferOperandSlots(argv: readonly string[], verb: string, table: ShellOptionTable): OperandSlotClassification {
   const nonPathIndices = new Set<number>();
   const programIndices = new Set<number>();
@@ -980,13 +986,22 @@ function classifyTransferOperandSlots(argv: readonly string[], verb: string, tab
       }
     }
   }
-  // A curl transfer that names its own file writes into --output-dir, a path option judged on its own, or else into the current folder.
+  // A curl transfer that names its own file writes into --output-dir, or else into the current folder. The file is judged where a URL
+  // shows its name, and otherwise the folder.
   let ownNameIndex: number | undefined;
-  let outputDirectory = false;
+  let serverNames = false;
+  let outputDirectory = "";
+  let urls: string[] = [];
   const endTransfer = (): void => {
-    if (ownNameIndex !== undefined && !outputDirectory) extraCandidates.push({ value: ".", index: ownNameIndex, effect: "write" });
+    if (ownNameIndex !== undefined) {
+      const folder = outputDirectory || ".";
+      const names = serverNames || urls.length === 0 ? [undefined] : urls.map(curlUrlFileName);
+      for (const name of new Set(names)) extraCandidates.push({ value: name === undefined ? folder : `${folder}/${name}`, index: ownNameIndex, effect: "write" });
+    }
     ownNameIndex = undefined;
-    outputDirectory = false;
+    serverNames = false;
+    outputDirectory = "";
+    urls = [];
   };
   for (let i = 1; i < argv.length; i += 1) {
     const token = argv[i]!;
@@ -994,7 +1009,10 @@ function classifyTransferOperandSlots(argv: readonly string[], verb: string, tab
       optionsEnded = true;
       continue;
     }
-    if (optionsEnded || !token.startsWith("-") || token === "-") continue;
+    if (optionsEnded || !token.startsWith("-") || token === "-") {
+      urls.push(token);
+      continue;
+    }
     const long = token.startsWith("--");
     const equals = long ? token.indexOf("=") : -1;
     const name = equals >= 0 ? token.slice(0, equals) : token;
@@ -1016,6 +1034,7 @@ function classifyTransferOperandSlots(argv: readonly string[], verb: string, tab
         if (equals >= 0 && (verb !== "wget" || !/^(on|off|yes|no|0|1)$/i.test(token.slice(equals + 1)))) ambiguousTransferPath();
         if (verb === "wget" && option === "--no-config" && (equals < 0 || /^(on|yes|1)$/i.test(token.slice(equals + 1)))) defaultConfigDisabled = true;
         if (verb === "curl" && CURL_OWN_NAME_OPTIONS.has(option)) ownNameIndex = i;
+        if (option === "-J" || option === "--remote-header-name") serverNames = true;
         if (verb === "curl" && (option === "--next" || option === "-:")) endTransfer();
         if (j === options.length - 1) nonPathIndices.add(i);
         continue;
@@ -1034,7 +1053,8 @@ function classifyTransferOperandSlots(argv: readonly string[], verb: string, tab
       const fileFormat = writeOut && value.startsWith("@");
       if (fileFormat && (value === "@" || value === "@-" || /[\0\r\n]/.test(value))) ambiguousTransferPath();
       const rcCommand = verb === "wget" && ["-e", "--execute"].includes(option) ? readWgetrcCommand(value) : undefined;
-      if (option === "--output-dir") outputDirectory = true;
+      if (option === "--output-dir") outputDirectory = value;
+      if (option === "--url") urls.push(value);
       const fileOutput = role === "writePath" || rcCommand !== undefined
         && WGETRC_COMMAND_TABLE.writePath.some(command => command.replaceAll("_", "") === rcCommand.name);
       const config = role === "config" || (rcCommand !== undefined
@@ -2217,7 +2237,14 @@ export function inspectImplicitGitWriteTargets(
     if (arg?.startsWith("-")) { index++; continue; }
     break;
   }
-  const directory = gitFolderOptions(argv).reduce<string | null>((base, folder) => folder === undefined || base === null ? null : resolveDirectory(folder, base), cwd);
+  const directory = gitFolderOptions(argv).reduce<string | null>((base, folder) => {
+    if (folder === undefined || base === null) return null;
+    try { return resolveDirectory(folder, base); }
+    catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "EUNRESOLVEDSHELLPATH") return null;
+      throw error;
+    }
+  }, cwd);
   const verb = argv[index];
   if (verb === undefined || IMPLICIT_GIT_WRITE_TARGETS[verb] === undefined) return undefined;
   let metadataTarget = IMPLICIT_GIT_WRITE_TARGETS[verb]!;

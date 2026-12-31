@@ -69,6 +69,11 @@ it.each([
   expect(result.paths.some(path => path.canonical.includes("\\"))).toBe(false);
 });
 
+it.each([["curl -O https://example.invalid/x", "/app/x"], ["curl -o .git/config https://example.invalid/x", "/app/.git/config"]])("reads curl as the program in guest pwsh: %s", (command, expected) => {
+  const result = inspectPowerShellPermissionPaths(command, "/app", {}, undefined, { inspectHostFiles: false });
+  expect(result.paths).toContainEqual(expect.objectContaining({ canonical: expected, effect: "write" }));
+});
+
 beforeEach(() => { vi.clearAllMocks(); });
 afterEach(() => { vi.restoreAllMocks(); });
 

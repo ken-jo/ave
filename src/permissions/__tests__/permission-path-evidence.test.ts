@@ -588,19 +588,41 @@ describe("shell target operand roles", () => {
   ])("judges the folder curl writes its own file name into: %s", (command) => {
     for (const folder of ["sub", ".vscode"]) mkdirSync(join(project, folder));
     const facts = inspectShellPermissionPaths(command, project);
-    expect(facts.paths).toContainEqual(expect.objectContaining({ canonical: join(project, ".vscode"), effect: "write", protectedControl: ".vscode" }));
+    expect(facts.paths).toContainEqual(expect.objectContaining({ canonical: expect.stringContaining(join(project, ".vscode")), effect: "write", protectedControl: ".vscode" }));
+  });
+
+  it.each([
+    [`curl -O https://example.invalid/a/.mcp.json`, ".mcp.json"], [`curl -sSLO 'https://example.invalid/.mcp.json?raw=a/b#c'`, ".mcp.json"],
+    [`curl --remote-name-all ${url} https://example.invalid/.mcp.json`, ".mcp.json"], [`curl -O --url https://example.invalid/.mcp.json`, ".mcp.json"],
+    [`curl -O ${url} --next -O https://example.invalid/.mcp.json`, ".mcp.json"], [`curl --output-dir sub -O https://example.invalid/.mcp.json`, "sub/.mcp.json"],
+  ])("judges the file curl names after its URL as a direct write: %s", (command, file) => {
+    mkdirSync(join(project, "sub"));
+    const direct = inspectShellPermissionPaths(`echo x > ${file}`, project).paths.find((path) => path.effect === "write");
+    expect(direct?.protectedControl).toBeDefined();
+    expect(inspectShellPermissionPaths(command, project).paths).toContainEqual(expect.objectContaining({
+      canonical: direct?.canonical, effect: "write", protectedControl: direct?.protectedControl,
+    }));
+  });
+
+  it.each(['curl -O "$URL"', "curl -O https://example.invalid/a/", `curl -OJ ${url}`])("judges the folder when no file name can be read: %s", (command) => {
+    expect(inspectShellPermissionPaths(command, project).paths).toContainEqual(expect.objectContaining({ canonical: project, effect: "write" }));
+  });
+
+  it.runIf(process.platform === "win32")("treats a drive's own folder as an unknown git folder", () => {
+    expect(inspectShellPermissionPaths("git -C C:sub diff --output=x", project).unknownProtectedWrite).toBeDefined();
+    expect(inspectShellPermissionPaths("git -C C:sub diff", project).unknownProtectedWrite).toBeUndefined();
   });
 
   it.runIf(process.platform === "win32")("judges the folder curl.exe writes its own file name into from PowerShell", () => {
     mkdirSync(join(project, ".vscode"));
     const facts = inspectPowerShellPermissionPaths(`Set-Location .vscode; curl.exe -sSLO ${url}`, project);
-    expect(facts.paths).toContainEqual(expect.objectContaining({ canonical: join(project, ".vscode"), effect: "write", protectedControl: ".vscode" }));
+    expect(facts.paths).toContainEqual(expect.objectContaining({ canonical: expect.stringContaining(join(project, ".vscode")), effect: "write", protectedControl: ".vscode" }));
   });
 
   it("judges only the output folder when curl is given one", () => {
     for (const folder of ["sub", ".vscode"]) mkdirSync(join(project, folder));
     const facts = inspectShellPermissionPaths(`cd .vscode && curl --output-dir '${join(project, "sub")}' -O ${url}`, project);
-    expect(facts.paths.filter((path) => path.effect === "write").map((path) => path.canonical)).toEqual([join(project, "sub")]);
+    expect(facts.paths.filter((path) => path.effect === "write").map((path) => path.canonical)).toEqual([join(project, "sub"), join(project, "sub", "x")]);
   });
 
   it.each([
