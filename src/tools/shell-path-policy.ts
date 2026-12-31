@@ -2529,7 +2529,7 @@ function deletedFolders(verb: string, argv: readonly string[]): string[] {
   let named = "";
   return body.split(/[&|]+/u).flatMap((command) => {
     // cmd takes switches joined to the command and to each other: `rd/s/q D:\`.
-    const [, head = "", rest = ""] = /^[\s@(]*([a-z]+)(.*?)[\s)]*$/iu.exec(command.replaceAll('"', "")) ?? [];
+    const [, head = "", rest = ""] = /^(?:[\s@(]|call\s)*([a-z]+)(.*?)[\s)]*$/iu.exec(command.replaceAll('"', "")) ?? [];
     const words = rest.trim().split(/\s+/u);
     const switches = words.filter((word) => /^(?:\/{1,2}[a-z](?::[a-z-]*)?)+$/iu.test(word));
     const operands = words.filter((word) => word !== "" && !switches.includes(word));

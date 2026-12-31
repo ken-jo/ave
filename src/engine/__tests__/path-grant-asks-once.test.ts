@@ -198,6 +198,11 @@ describe("a path that one shell call was granted", () => {
     if (tool === "bash") expect((await outcome("npx -c 'cd /d packages\\app && jest'")).runs).toBe(1);
     expect((await outcome(`npx -c 'cd /d ${drive.replace("/", "\\")} && copy sub\\x.json .'`)).runs).toBe(0);
     expect((await outcome(`npx -c 'copy x.json ${drive.replace("/", "\\")} | more'`)).runs).toBe(0);
+    // A group and `call` hide nothing.
+    for (const text of ["call jest", "(jest) 2>&1", ...(tool === "bash" ? ["(cd packages\\app && jest)"] : [])]) expect((await outcome(`npx -c '${text}'`)).runs, text).toBe(1);
+    const back = drive.replace("/", "\\");
+    for (const text of [`call copy x.json ${back}`, `(cd /d ${back} && copy sub\\x.json .)`]) expect((await outcome(`npx -c '${text}'`)).runs, text).toBe(0);
+    if (tool === "powershell") expect((await outcome(`cmd /c 'call copy x.json ${back}'`)).runs).toBe(0);
   }, 120_000);
 
   it.each(cases)("judges a protected path beside a root as without the root (%s, %s)", async (mode, tool) => {

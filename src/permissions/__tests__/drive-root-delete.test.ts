@@ -39,6 +39,8 @@ const REFUSED: [Dialect, string][] = [
   ["powershell", "Get-ChildItem / | Remove-Item -Recurse"], ["powershell", "Remove-Item / -Recurse"], ["powershell", "Remove-Item -Recurse -Force /Volumes/USB/*"],
   ...(windows ? [
     ["bash", "npx -c 'rd /s /q D:\\'"], ["powershell", "npx -c 'rd /s /q D:\\'"], ["bash", "npm exec --call='rd /s/q D:\\'"], ["powershell", "npx --registry https://registry.npmjs.org -c 'rd /s /q D:\\'"],
+    ...["cmd /c", "npx -c"].flatMap((runner) => ["call rd /s /q D:\\", "@rd /s /q D:\\", "(rd /s /q D:\\)", "(cd /d D:\\ && rd /s /q .)", "echo x & call rd /s /q D:\\", "echo x && (call del /s /q D:\\*)"]
+      .flatMap((text) => [["bash", `${runner.replace("/c", "//c")} '${text}'`], ["powershell", `${runner} '${text}'`]])),
     ["bash", "rm -rf C:/"], ["bash", "rm -r 'D:\\'"], ["bash", "rm -rf D:/*"], ["bash", "rm -rf /c/"], ["bash", "rm -rf /d/*"], ["bash", "rm -rf //server/share/"],
     ["bash", "cd D:/ && rm -rf ./*"], ["bash", "find D:/ -delete"], ["bash", "cmd //c 'rd /s /q D:\\'"], ["bash", "cmd //c 'del /s /q D:\\*'"], ["bash", "cmd //c 'format D:'"],
     ["bash", "cmd //c 'rd /s/q D:\\'"], ["bash", "cmd //c 'rd/s/q D:\\'"], ["bash", "cmd //c 'del/s/q D:\\*'"], ["bash", "cmd //c 'cd /d D:\\ && rd /s /q .'"], ["bash", "cmd //c 'cd /d D:\\ && del /s/q *'"],
@@ -61,6 +63,8 @@ const ORDINARY: [Dialect, string][] = [
   ["powershell", "Get-ChildItem .\\build | Remove-Item -Recurse"], ["powershell", "Get-ChildItem .\\build -ErrorAction SilentlyContinue | Remove-Item -Recurse"], ["powershell", "'build' | Remove-Item -Recurse"], ["powershell", "Get-ChildItem / -Include *.tmp -ErrorAction SilentlyContinue | Remove-Item -Recurse"], ["powershell", "Get-Volume"], ["powershell", "Get-ChildItem / -Filter *.tmp | Remove-Item -Recurse"], ["powershell", "Get-ChildItem / *.tmp | Remove-Item -Recurse"], ["powershell", "Get-ChildItem / | Where-Object Name -eq x | Remove-Item -Recurse"], ["powershell", "Get-ChildItem /; Get-Item build | Remove-Item -Recurse"],
   ["powershell", "Remove-Item build -Recurse"], ["powershell", "Remove-Item $folder -Recurse"], ["powershell", "Get-ChildItem /"],
   ...(windows ? [
+    ...["cmd /c", "npx -c"].flatMap((runner) => ["call jest", "(cd packages\\app && jest)", "call rd /s /q build", "(cd /d D:\\proj && rd /s /q .)"]
+      .flatMap((text) => [["bash", `${runner.replace("/c", "//c")} '${text}'`], ["powershell", `${runner} '${text}'`]])),
     ["bash", "npx -c 'rd /s /q build'"], ["powershell", "npx -c 'rd /s /q build'"],
     ["bash", "cmd //c 'rd /s/q build'"],["bash", "cmd //c 'cd /d D:\\proj && rd /s /q .'"], ["bash", "cmd //c 'cd /d D:\\ && rd /s /q proj'"], ["bash", "cmd //c 'rd D:\\'"], ["powershell", "cmd /c 'rd/s/q build'"],
     ["bash", "cmd //c 'D: & rd /s /q build'"], ["bash", "cmd //c 'D: & cd proj & rd /s /q .'"], ["powershell", "cmd /c 'cd D:\\proj & D: & rd /s /q .'"],
