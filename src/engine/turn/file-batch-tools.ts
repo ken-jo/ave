@@ -102,7 +102,7 @@ function editSchema(available: Available): ToolSchema | undefined {
     maxItems: isPlainRecord(edits) ? edits.maxItems : 1,
     items: isPlainRecord(edits) ? edits.items : object(change, ["oldText", "newText"]),
   } });
-  const help = EDIT_TEXT_SCOPE + " Read each file in this session first. Apply edits in order and save once if all match. Use unique exact text or explicitly set replaceAll for every match. Never replace a file after a failed edit.";
+  const help = `${EDIT_TEXT_SCOPE} Read each file in this session first. Apply edits in order and save once if all match. Use unique exact text or explicitly set replaceAll for every match. Never replace a file after a failed edit.`;
   return batch("edit", offered(available, "move_file") ? `${help} ${EDIT_THEN_MOVE}` : help, item);
 }
 

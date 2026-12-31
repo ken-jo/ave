@@ -482,7 +482,7 @@ export async function queryLoop(
         const { name, description } = schema;
         if (isFileBatchSchema(schema)) return {
           name, description, searchWords: batchSearchWords(schema),
-          ...(name === "edit" ? { loadedReminder: "edit is already loaded. " + EDIT_TEXT_SCOPE } : {}),
+          ...(name === "edit" ? { loadedReminder: `edit is already loaded. ${EDIT_TEXT_SCOPE}` } : {}),
         };
         return name === "read_file" && offersResultRead(toolSchemas)
           ? { name, description, plainName: "read_tool_result_chunk", searchWords: "result chunk oversized" }
