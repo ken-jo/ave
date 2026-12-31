@@ -11,6 +11,8 @@ import {
   collectPinned,
   compactWithBoundary,
   IncompleteSummaryError,
+  reportMissingSections,
+  withSummaryBoundary,
   renderBoundaryAsPreamble,
   summaryInputKey,
   type CompactBoundary,
@@ -130,6 +132,39 @@ describe("parseSummary — 12-section template", () => {
     const r = parseSummary("just a plain text response without any headers");
     expect(r.raw).toBeDefined();
     expect(Object.keys(r.sections)).toHaveLength(0);
+  });
+});
+
+describe("parseSummary heading forms", () => {
+  const parsed = (form: (header: string) => string) =>
+    parseSummary(SUMMARY_TEMPLATE_HEADERS_V1.map((header) => `${form(header)}\nabout ${header}`).join("\n\n"));
+  const full = parseSummary(SUMMARY_TEMPLATE_HEADERS_V1.map((header) => `## ${header}\nabout ${header}`).join("\n\n"));
+
+  it.each<[string, (header: string) => string]>([
+    ["# Goal", (header) => `# ${header}`],
+    ["### Goal:", (header) => `### ${header}:`],
+    ["**Goal**", (header) => `**${header}**`],
+    ["**Goal:**", (header) => `**${header}:**`],
+    ["**Goal**:", (header) => `**${header}**:`],
+    ["## **GOAL**", (header) => `## **${header.toUpperCase()}**`],
+    ["## goal", (header) => `## ${header.toLowerCase()}`],
+  ])("reads %s", (_form, form) => {
+    expect(parsed(form)).toEqual(full);
+  });
+
+  it("reads text after the colon on the heading's own line", () => {
+    expect(parseSummary("**Goal:** ship it\n**Progress**: half done").sections).toEqual({ Goal: "ship it", Progress: "half done" });
+  });
+
+  it("takes only its own names for headings, and only when they are marked as one", () => {
+    expect(parseSummary("# Goal\nship it\nProgress: good\n**Goals**\n### Details\n- **Progress** was good").sections)
+      .toEqual({ Goal: "ship it\nProgress: good\n**Goals**\n### Details\n- **Progress** was good" });
+    expect(parseSummary("# Goal\nship it\n# Notes\nchat").sections).toEqual({ Goal: "ship it" });
+  });
+
+  it("leaves a summary in the asked form as it is, whatever its sections quote", () => {
+    const text = SUMMARY_TEMPLATE_HEADERS_V1.map((header) => `## ${header}\nabout ${header}\n**Goal**\n# Progress`).join("\n\n");
+    expect(parseSummary(text)).toMatchObject({ sections: { Goal: "about Goal\n**Goal**\n# Progress", Progress: "about Progress\n**Goal**\n# Progress" } });
   });
 });
 
@@ -293,6 +328,8 @@ function makeMockReviewer(responses: string[]): CompactRecapReviewer {
     },
   };
 }
+
+const summaryWith = (headers: readonly string[], body = "recorded") => headers.map((header) => `## ${header}\n${body}`).join("\n");
 
 function makeFullSummaryText(): string {
   return [
@@ -794,7 +831,11 @@ describe("compactWithBoundary — recap reviewer integration", () => {
   it.each([
     ["no heading at all", "OK", [...SUMMARY_TEMPLATE_HEADERS_V1]],
     ["nothing", "", [...SUMMARY_TEMPLATE_HEADERS_V1]],
-    ["one section missing", makeFullSummaryText().replace("## Next Steps\n", ""), ["Next Steps"]],
+    ["a reply to the transcript", "**Sure!** The build is green.\n\n# Next\nI would push it.", [...SUMMARY_TEMPLATE_HEADERS_V1]],
+    ["headings with nothing under them", SUMMARY_TEMPLATE_HEADERS_V1.map((header) => `## ${header}\n`).join("\n"), [...SUMMARY_TEMPLATE_HEADERS_V1]],
+    ["five sections", summaryWith(SUMMARY_TEMPLATE_HEADERS_V1.slice(0, 5)), SUMMARY_TEMPLATE_HEADERS_V1.slice(5)],
+    ["everything but the goal", summaryWith(SUMMARY_TEMPLATE_HEADERS_V1.slice(1)), ["Goal"]],
+    ["a goal left open", `${summaryWith(SUMMARY_TEMPLATE_HEADERS_V1.slice(1, 9))}\n## Goal\n(TBD)`, SUMMARY_TEMPLATE_HEADERS_V1.slice(9)],
   ])("fails after two answers without the required sections, so the history stays: %s", async (_case, answer, missing) => {
     const memoryReviewer = makeMockReviewer([answer, answer, makeFullSummaryText()]);
     const review = vi.spyOn(memoryReviewer, "review");
@@ -815,6 +856,78 @@ describe("compactWithBoundary — recap reviewer integration", () => {
     expect(error).toMatchObject({ missing });
     expect(review).toHaveBeenCalledTimes(2);
     expect(messages).toEqual(before);
+  });
+
+  const compactAnswers = async (answers: (string | Error)[], messages = makeLongHistory(50)) => {
+    const prompts: string[] = [];
+    const result = await compactWithBoundary({
+      prefixCheckedThinking: true,
+      wireRoute: { imageRoute: { kind: "openai" } },
+      buildProviderMessages,
+      messages,
+      memoryReviewer: { review: async (_task, prompt) => {
+        prompts.push(prompt);
+        const answer = answers.shift();
+        if (typeof answer !== "string") throw answer ?? new Error("a third request");
+        return answer;
+      } },
+      preserveRecentTokens: 200,
+      sessionId: "test-sess",
+      preflightTokens: 100_000,
+      compactNum: 2,
+    });
+    return { prompts, summary: requiredFixture(result.boundary).structuredSummary, content: String(result.newHistory[0].content) };
+  };
+  const NOT_STATED = t("be_structuredCompact.sectionNotStated");
+  const seven = SUMMARY_TEMPLATE_HEADERS_V1.slice(0, 7);
+  const long = "a much longer text ".repeat(40).trim();
+
+  it.each([
+    ["the first, with more sections, though the second is longer", [summaryWith(seven, "first"), summaryWith(seven.slice(0, 6), long)], "first", 7],
+    ["the second, with more sections, though the first is longer", [summaryWith(seven.slice(0, 6), long), summaryWith(seven, "second")], "second", 7],
+    ["the second, with as many", [summaryWith(seven, "first"), summaryWith(seven, "second")], "second", 7],
+    ["the first, before an answer that is no summary", [summaryWith(seven, "first"), "OK"], "first", 7],
+    ["the first, before a cut-off answer with less", [summaryWith(seven, "first"), new CutOffAnswerError("## Goal\nsecond\n## Progress\nhal")], "first", 7],
+    ["six of twelve", ["OK", summaryWith(seven.slice(0, 6), "second")], "second", 6],
+  ])("uses the better of two incomplete answers and marks what it lacks: %s", async (_case, answers, body, filled) => {
+    const { prompts, summary, content } = await compactAnswers([...answers]);
+    expect(prompts).toHaveLength(2);
+    expect(summary).toEqual({
+      templateVersion: 1,
+      sections: Object.fromEntries(SUMMARY_TEMPLATE_HEADERS_V1.map((header, index) => [header, index < filled ? body : NOT_STATED])),
+    });
+    expect(content).toContain(`## Open Blockers\n${NOT_STATED}`);
+  });
+
+  it("asks a second time although the first answer could be used, and takes the full one", async () => {
+    const { prompts, summary } = await compactAnswers([summaryWith(seven, "first"), summaryWith(SUMMARY_TEMPLATE_HEADERS_V1, "second")]);
+    expect(prompts).toHaveLength(2);
+    expect(Object.values(summary.sections)).toEqual(SUMMARY_TEMPLATE_HEADERS_V1.map(() => "second"));
+  });
+
+  it("gives the model an earlier summary whole, and marks a section of it that the new answer lacks", async () => {
+    const earlier = `## Goal\nship it\n## Open Blockers\nwaiting for the signing key`;
+    const messages = [...withSummaryBoundary([], { compactNum: 1, summary: earlier, trigger: "auto-compact" }), ...makeLongHistory(50)];
+    const lacking = summaryWith(SUMMARY_TEMPLATE_HEADERS_V1.filter((header) => header !== "Open Blockers"));
+    const { prompts, summary } = await compactAnswers([lacking, lacking], messages);
+    for (const prompt of prompts) expect(prompt).toContain("waiting for the signing key");
+    expect(summary.sections["Open Blockers"]).toBe(NOT_STATED);
+  });
+
+  it("logs which sections are missing, and names open tasks and standing instructions, without any of the answer", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const answer = "private words";
+      reportMissingSections(parseSummary(summaryWith(SUMMARY_TEMPLATE_HEADERS_V1.filter((header) => header !== "Relevant Files"), answer)), "digest");
+      reportMissingSections(parseSummary(summaryWith(seven.filter((header) => header !== "Constraints & Preferences"), answer)), "digest");
+      const [files, tasks] = warn.mock.calls.map((call) => call.join(" "));
+      expect(files).toContain("missing=1/12: Relevant Files");
+      expect(files).not.toMatch(/open tasks|standing instructions/);
+      expect(tasks).toMatch(/Constraints & Preferences.*open tasks missing.*standing instructions missing/);
+      expect(`${files} ${tasks}`).not.toContain(answer);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("recovers when 1st attempt malformed but 2nd succeeds", async () => {

@@ -255,6 +255,14 @@ describe("a request the provider refuses as too long", () => {
     expect((await run()).stopReason).toBe("end_turn");
   });
 
+  it("shortens a conversation over the limit with a model that always leaves out a section", async () => {
+    const { run, review } = await setup(new SizeLimitedProvider(HISTORY_CHARS * 0.6), {
+      review: vi.fn(async () => SUMMARY.replace("## Open Blockers\n", "")),
+    });
+    expect((await run()).stopReason).toBe("end_turn");
+    expect(review).toHaveBeenCalledTimes(2);
+  });
+
   it("opens a stored conversation whose summary is a text without sections, and sends that text as before", async () => {
     const raw = "The person plans a harbour trip in May.";
     const boundary = freezeBoundary({
