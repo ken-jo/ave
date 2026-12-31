@@ -198,9 +198,15 @@ export class ClaudeCodeStream {
   /** Counts are optional metadata: an unreadable one leaves the context unstated and does not stop the answer. */
   private readContext(message: unknown): void {
     if (!isRecord(message) || typeof message.model !== "string" || !CLAUDE_CODE_MODEL_ID.test(message.model) || !isRecord(message.usage)) return;
-    const { input_tokens: fresh, cache_read_input_tokens: read = 0, cache_creation_input_tokens: written = 0 } = message.usage;
+    const { input_tokens: fresh, cache_read_input_tokens: statedRead, cache_creation_input_tokens: statedWritten } = message.usage;
+    const read = statedRead === undefined ? 0 : statedRead;
+    const written = statedWritten === undefined ? 0 : statedWritten;
     if (!isNonNegativeSafeInteger(fresh) || !isNonNegativeSafeInteger(read) || !isNonNegativeSafeInteger(written)) return;
-    this.context = { model: message.model, inputTokens: fresh + read + written };
+    this.context = {
+      model: message.model, inputTokens: fresh + read + written,
+      ...(statedRead === undefined ? {} : { cacheReadTokens: read }),
+      ...(statedWritten === undefined ? {} : { cacheWriteTokens: written }),
+    };
   }
 
   private isAllowedTool(name: string): boolean {
