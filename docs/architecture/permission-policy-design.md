@@ -1330,7 +1330,10 @@ The shell domain allowlist starts empty; plugin-declared domains do not seed
 it. An unknown destination invokes the host approval callback and the existing
 approval dock, offering allow once, always for this destination, or deny when
 the destination can hold a persistent grant. Allow once covers that host and
-port for the current shell invocation. Always persists the destination through the
+port for the current shell invocation. The card is shown before the name is looked
+up, and says that an address may stay unchecked when only an upstream proxy can
+look it up; allow once then covers that one connection and leaves no grant. A
+name that turns out to be local or private asks again. Always persists the destination through the
 [egress grant store](../../src/permissions/egress-grants.ts), so later matching
 requests can proceed without another ask. Grants retain the destination's
 network class and shell origin; they do not authorize plugin or terminal
