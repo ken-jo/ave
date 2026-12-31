@@ -38,7 +38,7 @@ beforeEach(() => {
   vi.spyOn(process, "kill").mockReturnValue(true);
   runners = [];
   vi.mocked(spawn).mockImplementation(() => {
-    const runner = Object.assign(new EventEmitter(), { kill: vi.fn(() => true), unref: vi.fn() });
+    const runner = Object.assign(new EventEmitter(), { pid: 2_000_000_000, kill: vi.fn(() => true), unref: vi.fn() });
     runners.push(runner);
     return runner as unknown as ChildProcess;
   });

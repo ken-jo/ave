@@ -56,6 +56,7 @@ import { buildMandatorySandboxWritePolicy, closedGitContainerRows, type ClosedGi
 import { containsGlobChars, globPatternBaseDir } from "./sandbox-path-spelling.js";
 import { quoteSandboxWrappedWord as quote } from "./sandbox-wrapped-command.js";
 import { getConfiguredSessionReadPolicy } from "./sensitive-paths.js";
+import { killChild } from "../shared/process-signal.js";
 
 const runFile = promisify(execFile);
 const log = createLogger("mxc-linux");
@@ -640,7 +641,7 @@ function runLauncherWithEnvironment(
     if (kept > LINUX_CANARY_STDOUT_LIMIT) {
       overflowed = true;
       stdout.length = 0;
-      child.kill("SIGKILL");
+      killChild(child, "SIGKILL");
       return;
     }
     stdout.push(chunk);

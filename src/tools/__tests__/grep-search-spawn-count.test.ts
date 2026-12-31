@@ -1,18 +1,19 @@
 // How many search processes grep_files starts. An attended search lets one search of the tree shortlist the files whose
 // contents match and starts a bound search only for those; a scheduled search must not read a file's contents before the
 // candidate is authorized, so its tree search lists names only and every admitted name gets its own bound search.
+import { EventEmitter } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const spawned = vi.hoisted(() => ({ args: [] as string[][] }));
+const spawned = vi.hoisted(() => ({ args: [] as string[][], child: undefined as EventEmitter | undefined }));
 
 vi.mock("../../main/managed-child-processes.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../main/managed-child-processes.js")>();
   const spawnManaged = ((...args: Parameters<typeof actual.spawnManaged>) => {
     spawned.args.push([...(args[1] ?? [])]);
-    return actual.spawnManaged(...args);
+    return (spawned.child as unknown as ReturnType<typeof actual.spawnManaged> | undefined) ?? actual.spawnManaged(...args);
   }) as typeof actual.spawnManaged;
   return { ...actual, spawnManaged };
 });
@@ -30,6 +31,7 @@ beforeEach(() => {
   }
   writeFileSync(join(workDir, "src", "f017.ts"), "export const rareNeedle = 1;\n");
   spawned.args.length = 0;
+  spawned.child = undefined;
 });
 
 afterEach(() => {
@@ -65,5 +67,15 @@ describe("grep_files search processes", () => {
     expect(trees[0]).toContain("--files");
     expect(trees[0]).toContain("--no-ignore");
     expect(trees[0]).not.toContain("rareNeedle");
+  });
+
+  it("reports a search program that could not be started, and signals nothing for it", async () => {
+    // As Node returns it when no descriptor is left: no pid and no streams; its `error` follows.
+    const kill = vi.fn(() => { throw new Error("signalled a child that never started"); });
+    spawned.child = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null, kill });
+    const result = await searchWithRipgrep(workDir, GrepFilesInputSchema.parse({ pattern: "rareNeedle" }), undefined);
+    expect(result).toMatchObject({ isError: true, output: expect.stringContaining("could not start ripgrep") });
+    expect(() => spawned.child?.emit("error", new Error("spawn EMFILE"))).not.toThrow();
+    expect(kill).not.toHaveBeenCalled();
   });
 });

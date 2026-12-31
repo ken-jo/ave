@@ -31,6 +31,7 @@ import type { HeldWindowsDirectory } from "../shared/windows-path-facts.js";
 import { stripExtendedPathPrefix } from "./sandbox-path-spelling.js";
 import type { MxcHeldImageEntry } from "./mxc-supervisor-image-hold.js";
 import { isMxcApprovedReadHoldRefusal, PluginDirectoryReadGrantError } from "./plugin-directory-read-grant-types.js";
+import { killChild } from "../shared/process-signal.js";
 
 interface ProcessResult { exitCode: number; timedOut: boolean }
 export type MxcProcessLifecycleEvent = { type: "supervisor-started"; pid: number }
@@ -107,7 +108,7 @@ class SupervisedMxcProcess implements OwnedMxcExtensionProcess {
     private readonly release?: SupervisorPreparation["release"], private readonly beforeReady?: () => void,
     private readonly recordDirectoryReadSupervisor?: SupervisorPreparation["recordDirectoryReadSupervisor"]) {
     if (!child.stdin || !child.stdout || !child.stderr || !child.stdio[3]) {
-      child.kill();
+      killChild(child);
       throw new MxcProcessContractError("Supervisor requires private standard streams");
     }
     this.channel = new MxcExtensionChannel(child.stdout, child.stdin, generation, key, "host", "windows-extension");
@@ -292,7 +293,7 @@ class SupervisedMxcProcess implements OwnedMxcExtensionProcess {
             if (firstAttempt) {
               this.disposalTimedOut = true;
               this.liveness.destroy();
-              this.child.kill();
+              killChild(this.child);
             }
             reject(this.failure instanceof MxcProcessCleanupError || (this.creationStarted && !this.result && !this.stopped && !this.failureReceipt)
               ? new MxcProcessCleanupError("Extension supervisor cleanup deadline exceeded")

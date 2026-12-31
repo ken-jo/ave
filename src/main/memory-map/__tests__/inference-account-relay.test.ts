@@ -182,7 +182,7 @@ describe('account relay job evidence', () => {
   it.each(['stop failed', 'process still in job'] as const)('produces no verified exit when %s', async failure => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const [socket, peer] = duplexPair();
-    const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), kill: vi.fn() });
+    const child = Object.assign(new EventEmitter(), { pid: 2_000_000_000, stdin: new PassThrough(), stdout: new PassThrough(), kill: vi.fn() });
     if (failure === 'stop failed') child.kill.mockImplementation(() => { throw new Error('Stop failed'); });
     spawn.mockReturnValue(child);
     const targetTreeGone = vi.fn(() => false);

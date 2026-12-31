@@ -18,6 +18,12 @@ const spawned = vi.hoisted(() => ({ fake: undefined as ((args: readonly string[]
 vi.mock("node:child_process", async (original) => {
   const real = await original<typeof import("node:child_process")>();
   const spawn = ((...args: Parameters<typeof spawnType>) => {
+    // A made-up child has no tree; its tree kill answers that the process is unknown, and the direct kill follows.
+    if (spawned.fake && String(args[0]).endsWith("taskkill.exe")) {
+      const runner = Object.assign(new EventEmitter(), { pid: 2_000_000_000, kill: () => true, unref: () => undefined });
+      queueMicrotask(() => runner.emit("exit", 128, null));
+      return runner;
+    }
     spawned.calls += 1;
     spawned.env = (args[2] as { env?: NodeJS.ProcessEnv } | undefined)?.env;
     spawned.program = String(args[0]);
@@ -58,7 +64,7 @@ const reasonOf = async (run: Promise<unknown>): Promise<string> => run.then(() =
 function hangingChild(): { child: ChildProcess; killed: () => number } {
   let kills = 0;
   const child = Object.assign(new EventEmitter(), {
-    stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+    pid: 2_000_000_000, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
     kill: () => { kills += 1; queueMicrotask(() => child.emit("close", null)); return true; },
   });
   return { child: child as unknown as ChildProcess, killed: () => kills };
@@ -184,7 +190,7 @@ describe("host git", () => {
     // Nothing the host does makes it close.
     const deaf = (): { child: ChildProcess; kills: () => number } => {
       let kills = 0;
-      const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: () => { kills += 1; return true; } });
+      const child = Object.assign(new EventEmitter(), { pid: 2_000_000_000, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: () => { kills += 1; return true; } });
       return { child: child as unknown as ChildProcess, kills: () => kills };
     };
     const stopped = deaf();
@@ -238,7 +244,7 @@ describe("host git", () => {
   });
 
   it("a git process that ends without an exit code rejects as terminated, whatever it wrote first", async () => {
-    const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: () => true });
+    const child = Object.assign(new EventEmitter(), { pid: 2_000_000_000, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: () => true });
     spawned.fake = () => {
       queueMicrotask(() => { child.stdout.emit("data", Buffer.from("half an answer")); child.emit("close", null); });
       return child;
@@ -280,7 +286,7 @@ describe("host git", () => {
   function replying(...replies: { code: number; stdout?: string | Buffer; stderr?: string }[]): void {
     spawned.fake = () => {
       const reply = replies.shift() ?? { code: 1 };
-      const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: () => true });
+      const child = Object.assign(new EventEmitter(), { pid: 2_000_000_000, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: () => true });
       queueMicrotask(() => {
         if (reply.stdout !== undefined) child.stdout.emit("data", Buffer.from(reply.stdout));
         if (reply.stderr !== undefined) child.stderr.emit("data", Buffer.from(reply.stderr));
@@ -674,7 +680,7 @@ describe("the hook floor's probe", () => {
     spawned.fake = (args) => {
       const reply = answer(args);
       if (reply === "hang") return hangingChild().child;
-      const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: () => true });
+      const child = Object.assign(new EventEmitter(), { pid: 2_000_000_000, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: () => true });
       queueMicrotask(() => {
         const command = args.find(arg => arg.startsWith("hook.ave-floor-probe.command="));
         const marker = command === undefined ? undefined : /'([^']*)'/u.exec(command)?.[1];

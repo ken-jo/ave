@@ -1,4 +1,5 @@
 import type { ChildProcess } from "node:child_process";
+import { killChild, signalProcessGroup } from "../shared/process-signal.js";
 
 type TerminableChild = Pick<ChildProcess, "exitCode" | "signalCode" | "kill"> & { readonly pid?: number | undefined };
 
@@ -13,13 +14,13 @@ export interface TerminateChildOptions {
 function signal(child: TerminableChild, name: NodeJS.Signals, group: boolean): boolean {
   if (group && child.pid !== undefined && child.pid > 1) {
     try {
-      process.kill(-child.pid, name);
+      signalProcessGroup(child.pid, name);
       return true;
     } catch {
       // The group may already be gone; signal the child itself below.
     }
   }
-  return child.kill(name);
+  return killChild(child, name);
 }
 
 /** Ask a child to stop, then force it down if SIGTERM has not produced an exit. `ChildProcess.killed` only means that Node successfully sent

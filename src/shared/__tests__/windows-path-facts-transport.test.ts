@@ -316,7 +316,7 @@ describe("Windows path facts transport", () => {
 
     it.for(["valid", "reordered", "pipe failure", "timeout"])("checks parent ACLs in one bounded async frame (%s)", async (reply, { onTestFinished }) => {
       const child = Object.assign(new EventEmitter(), {
-        stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: vi.fn(),
+        pid: 2_000_000_000, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: vi.fn(),
       });
       const spawn = vi.spyOn(childProcess, "spawn").mockReturnValue(child as unknown as ReturnType<typeof childProcess.spawn>);
       onTestFinished(() => { spawn.mockRestore(); });
@@ -681,7 +681,7 @@ describe("Windows path facts transport", () => {
 
     it("cancels a pending parent descriptor read and its one-shot under the owner signal", async ({ onTestFinished }) => {
       const child = Object.assign(new EventEmitter(), {
-        stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: vi.fn(),
+        pid: 2_000_000_000, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: vi.fn(),
       });
       const spawn = vi.spyOn(childProcess, "spawn").mockReturnValue(child as unknown as ReturnType<typeof childProcess.spawn>);
       onTestFinished(() => spawn.mockRestore());

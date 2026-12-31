@@ -7,6 +7,7 @@ import { CoreProtocolError } from "../core-protocol/errors.js";
 import type { CoreWindowsConfigurationParams, CoreWindowsConfigurationResult, CoreWindowsQueryParams } from "../core-protocol/messages.js";
 import type { CoreCloseReason } from "../core-protocol/transport.js";
 import { StdioTransport } from "./core-stdio-transport.js";
+import { killChild } from "../shared/process-signal.js";
 
 type Launch = (file: string, args: string[], options: SpawnOptions) => ChildProcess;
 type State = "new" | "starting" | "ready" | "lost" | "failed" | "stopping" | "stopped";
@@ -64,14 +65,14 @@ export class CoreProcess {
       const lost: CoreCloseReason = { code: "peer-lost", message: "Core process lost" };
       if (!child.stdin || !child.stdout || !(owner instanceof Duplex)) {
         child.on("error", () => {});
-        child.kill();
+        killChild(child);
         throw new CoreProtocolError("peer-lost", "Missing core pipes");
       }
 
       let forceTimer: NodeJS.Timeout | undefined;
       let reason: CoreCloseReason | undefined;
       const armDeadline = () => {
-        forceTimer ??= setTimeout(() => child.kill("SIGKILL"), this.deadlineMs);
+        forceTimer ??= setTimeout(() => killChild(child, "SIGKILL"), this.deadlineMs);
       };
       const transport = new StdioTransport(child.stdout, child.stdin);
       const session = new CoreSession(transport, closed => {
@@ -80,7 +81,7 @@ export class CoreProcess {
           this.#state = "lost";
           if (closed.code === "timeout") {
             // The channel watchdog already expired. Do not wait a second deadline.
-            child.kill("SIGKILL");
+            killChild(child, "SIGKILL");
             return;
           }
         }
