@@ -61,7 +61,7 @@ import { inspectPowerShellCommand, inspectPowerShellPermissionPaths, isLiteralPo
 import { isActiveBrokerGuestSubstrate, type DisposablePathPolicyRelaxation } from "./execution-router.js";
 import { getActiveWorkloadBrokerProjection, isWorkloadBrokerActive } from "../workload/runtime.js";
 import { analyzeShellForRules } from "./rules/shell-rule-matcher.js";
-import { actsElsewhere, carriesShellText, commandsIn, hasTransfer, isPlainProjectPath, isPlainTransfer, onlyRunsAndTransfers, planBashWork, workStaysInProject } from "./rules/project-work.js";
+import { actsElsewhere, carriesShellText, commandsIn, commandsOf, hasTransfer, isPlainProjectPath, isPlainTransfer, onlyRunsAndTransfers, planBashWork, workStaysInProject } from "./rules/project-work.js";
 import { isDestructiveShellArgv, noReusableRuleReason, MAX_LITERAL_COMMAND_LENGTH } from "./rules/shell-prefix-values.js";
 import { isStagedTurnSource } from "../shared/staged-origins.js";
 import { PERMISSION_REVIEWER_FRAMEWORK_VERSION } from "../shared/permission-reviewer-framework.js";
@@ -2846,13 +2846,16 @@ export class PermissionManager {
     // Owner decision 2026-12-24: files the turn read itself do not take the choice from an isolated command.
     const conversationEligible = conversationCommand && (context.trustOrigin === undefined || isUntaintedToolTrustOrigin(context.trustOrigin)
       || context.onlyFileReads === true && shellExecution.runsSandboxed && !context.shellEscalated && floor === undefined);
+    const readsPowerShell = !containedReadAnalysis && hostPlan?.platform === "win32" && isPowerShellStartupPinned(hostPlan.platform, hostPlan);
     const workPlan = toolName === "bash" ? parsed?.analysis.ok ? planBashWork(parsed.analysis.program) : undefined
-      : !containedReadAnalysis && hostPlan?.platform === "win32" && isPowerShellStartupPinned(hostPlan.platform, hostPlan) ? powerShellPaths?.work : undefined;
-    const inProject = workPlan && context.invocationCwd !== undefined ? createProjectMembership(context.invocationCwd) : undefined;
+      : readsPowerShell ? powerShellPaths?.work : undefined;
+    // The commands of a PowerShell text of literal words that Ave reads completely, though not what each program does.
+    const shownPlan = workPlan ?? (toolName === "powershell" && readsPowerShell ? powerShellPaths?.shown : undefined);
+    const inProject = shownPlan && context.invocationCwd !== undefined ? createProjectMembership(context.invocationCwd) : undefined;
     const workDialect = toolName === "powershell" ? toolName : "bash";
-    const staysInProject = () => context.invocationCwd !== undefined && conversationCwd !== undefined && workPlan !== undefined && inProject !== undefined &&
+    const staysInProject = (plan = workPlan) => context.invocationCwd !== undefined && conversationCwd !== undefined && plan !== undefined && inProject !== undefined &&
       (shellPaths ?? powerShellPaths)?.paths.every(path => isPlainProjectPath(path, inProject)) === true &&
-      workStaysInProject(workPlan, conversationCwd, context.invocationCwd, workDialect);
+      workStaysInProject(plan, conversationCwd, context.invocationCwd, workDialect);
     const isolatedRootCommand = nativeShell && !turnPolicy?.unattendedStage && !isStagedTurnSource(overlayTriggerOrigin) &&
       context.sessionId !== undefined && approvalConversationRoot(context.sessionId) === context.sessionId &&
       (context.trustOrigin === "user-keyboard" || context.trustOrigin === "llm-tool-arg" || context.trustOrigin === "file-content" && (context.readInPersonsTurn === true || context.commandLineAllow === true)) &&
@@ -2863,9 +2866,10 @@ export class PermissionManager {
     const shellRestricted = ruleScopes.flat().some(rule => rule.action !== "allow" && /^(?:Bash|PowerShell)\(/u.test(rule.pattern));
     const commandLineWork = isolatedRootCommand && context.commandLineAllow === true && context.ownerUnattended === true && headlessShellExecution && !unattended &&
       this.modeFor(context) === "allow" && context.remoteControllerAuthority === undefined && turnPolicy?.withholdSessionAuthority !== true &&
-      // PowerShell shows no commands inside its blocks, so only a text that Ave reads completely counts there.
-      (workPlan === undefined ? toolName === "bash" : staysInProject()) &&
-      (toolName !== "bash" || parsed?.analysis.ok === true && !commandsIn(parsed.analysis.program).some(argv => actsElsewhere(argv) || shellRestricted && carriesShellText(argv)));
+      // PowerShell shows no commands inside its blocks, so only a text whose every command Ave reads counts there.
+      (shownPlan === undefined ? toolName === "bash" : staysInProject(shownPlan)) &&
+      (toolName !== "bash" || parsed?.analysis.ok === true) &&
+      !(toolName !== "bash" ? shownPlan ? commandsOf(shownPlan) : [] : parsed?.analysis.ok ? commandsIn(parsed.analysis.program) : []).some(argv => actsElsewhere(argv) || shellRestricted && carriesShellText(argv));
     // Isolated project work: unknown programs, and files moved or copied, inside the project (owner decisions 2026-12-25 and 2026-12-31).
     const containedProjectWork = commandLineWork || isolatedRootCommand && (attendedCommand || literalCommandHere && isOwnComputerJob(context.remoteControllerAuthority)) && !routineTurn && !approvalUnavailable && this.modeFor(context) !== "allow" &&
       !subject?.run_in_background && workPlan !== undefined &&
