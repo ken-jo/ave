@@ -9,7 +9,7 @@ import { answeringRequestAndWait } from "../../__tests__/support/answering-appro
 import { createDynamicTool } from "../base.js";
 import { ToolExecutor } from "../executor.js";
 import type { ExecuteOptions } from "../executor-contract.js";
-import { GrepFilesTool, ListFilesTool, ReadFileTool, WriteFileTool } from "../file-tools.js";
+import { GlobFilesTool, GrepFilesTool, ListFilesTool, ReadFileTool, WriteFileTool } from "../file-tools.js";
 import { BashTool } from "../shell-tools.js";
 import { currentEffectGateContext } from "../../permissions/effect-enforcement.js";
 import { ToolRegistry } from "../registry.js";
@@ -48,7 +48,7 @@ describe("tainted project read", () => {
     requestAndWait.mockClear();
     network.mockClear();
     const registry = new ToolRegistry();
-    for (const tool of [new ReadFileTool(), new GrepFilesTool(), new ListFilesTool(), new WriteFileTool()]) registry.register(tool);
+    for (const tool of [new ReadFileTool(), new GlobFilesTool(), new GrepFilesTool(), new ListFilesTool(), new WriteFileTool()]) registry.register(tool);
     registry.register(createDynamicTool({
       name: "network_probe", description: "Network action", source: "builtin", category: "network",
       jsonSchema: { type: "object", properties: {} }, execute: network,
@@ -80,6 +80,47 @@ describe("tainted project read", () => {
     expect((await run("list_files", { path: "." }))[0].is_error).toBeFalsy();
     expect((await run("read_file", { path: "src/main.ts" }))[0]).toMatchObject({ content: expect.stringContaining("answer") });
     expect(requestAndWait).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, (project: string) => Record<string, unknown>]>([
+    ["no path", () => ({ pattern: "src/*.ts" })],
+    ["the project folder", (folder) => ({ pattern: "**/*.ts", path: folder })],
+    ["a folder in the project", () => ({ pattern: "*.ts", path: "src" })],
+  ])("finds files by name in the project without a card: %s", async (_name, input) => {
+    expect((await run("glob_files", input(project)))[0]).toMatchObject({ content: expect.stringContaining("main.ts") });
+    expect(requestAndWait).not.toHaveBeenCalled();
+  });
+
+  it("finds nothing outside the project through the pattern", async () => {
+    await symlink(root, join(project, "escape"), "junction");
+    await writeFile(join(project, ".env"), "TOKEN=x\n");
+    const outside = root.replaceAll("\\", "/");
+    for (const pattern of ["../*", "../**", "src/../../*", `${outside}/**`, "escape/**", "**/outside.txt", ".env"]) {
+      const [result] = await run("glob_files", { pattern });
+      expect(result.is_error, pattern).toBeFalsy();
+      expect(String(result.content).trimEnd().split("\n"), pattern).toHaveLength(1);
+    }
+  });
+
+  it.each<[string, string]>([
+    ["the folder above", ".."],
+    ["a project link that resolves outside", "escape"],
+    ["a protected folder", ".git"],
+    ["an Ave folder", ".ave"],
+    ["a secret file", ".env"],
+  ])("keeps the one-time card on a name search in %s", async (_name, path) => {
+    for (const folder of [".git", ".ave"]) await mkdir(join(project, folder));
+    await writeFile(join(project, ".env"), "TOKEN=x\n");
+    await symlink(root, join(project, "escape"), "junction");
+    await run("glob_files", { pattern: "**/*", path });
+    expect(requestAndWait).toHaveBeenCalledOnce();
+    expect(requestAndWait).toHaveBeenCalledWith(expect.objectContaining(ONE_TIME));
+  });
+
+  it("keeps the one-time card on a name search once another agent's message is in the turn", async () => {
+    await run("glob_files", { pattern: "**/*" }, { permissionContext: { ...TAINTED, trustOrigin: "agent-message" } });
+    expect(requestAndWait).toHaveBeenCalledOnce();
+    expect(requestAndWait).toHaveBeenCalledWith(expect.objectContaining(ONE_TIME));
   });
 
   it.each([".ave/settings.json", ".env"])("keeps the one-time card on project secret %s", async (relative) => {
