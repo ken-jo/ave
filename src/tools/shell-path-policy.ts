@@ -966,7 +966,9 @@ const CURL_OWN_NAME_OPTIONS = new Set(["-O", "--remote-name", "--remote-name-all
 
 /** The file name curl takes from a URL, or undefined when the text does not show one. */
 function curlUrlFileName(url: string): string | undefined {
-  const name = /^(?:[a-z][a-z0-9+.-]*:\/\/)?[^/?#]+\/(?:[^?#]*[\\/])?([^\\/?#]+)(?:[?#]|$)/iu.exec(url)?.[1];
+  // A path that ends in a folder gives that folder's name.
+  const place = url.replace(/^[a-z][a-z0-9+.-]*:\/\//iu, "").replace(/[?#].*$/su, "").replace(/(?:\/\.?)+$/u, "");
+  const name = /^[^/]+\/(?:.*[\\/])?([^\\/]+)$/su.exec(place)?.[1];
   return name === undefined || /^\.+$|["'$`*:<>|[\]{}\0\r\n]/u.test(name) ? undefined : name;
 }
 
@@ -987,7 +989,7 @@ function classifyTransferOperandSlots(argv: readonly string[], verb: string, tab
     }
   }
   // A curl transfer that names its own file writes into --output-dir, or else into the current folder. The file is judged where a URL
-  // shows its name, and otherwise the folder.
+  // shows its name, and the folder where none does or the server may choose it.
   let ownNameIndex: number | undefined;
   let serverNames = false;
   let outputDirectory = "";
@@ -995,7 +997,7 @@ function classifyTransferOperandSlots(argv: readonly string[], verb: string, tab
   const endTransfer = (): void => {
     if (ownNameIndex !== undefined) {
       const folder = outputDirectory || ".";
-      const names = serverNames || urls.length === 0 ? [undefined] : urls.map(curlUrlFileName);
+      const names = [...urls.map(curlUrlFileName), ...(serverNames || urls.length === 0 ? [undefined] : [])];
       for (const name of new Set(names)) extraCandidates.push({ value: name === undefined ? folder : `${folder}/${name}`, index: ownNameIndex, effect: "write" });
     }
     ownNameIndex = undefined;

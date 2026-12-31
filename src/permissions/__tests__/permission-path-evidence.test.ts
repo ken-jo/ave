@@ -595,6 +595,8 @@ describe("shell target operand roles", () => {
     [`curl -O https://example.invalid/a/.mcp.json`, ".mcp.json"], [`curl -sSLO 'https://example.invalid/.mcp.json?raw=a/b#c'`, ".mcp.json"],
     [`curl --remote-name-all ${url} https://example.invalid/.mcp.json`, ".mcp.json"], [`curl -O --url https://example.invalid/.mcp.json`, ".mcp.json"],
     [`curl -O ${url} --next -O https://example.invalid/.mcp.json`, ".mcp.json"], [`curl --output-dir sub -O https://example.invalid/.mcp.json`, "sub/.mcp.json"],
+    ["curl -O https://example.invalid/a/.mcp.json/", ".mcp.json"], ["curl -O 'https://example.invalid/.mcp.json/./?q=1'", ".mcp.json"],
+    ["curl -OJ https://example.invalid/.mcp.json", ".mcp.json"],
   ])("judges the file curl names after its URL as a direct write: %s", (command, file) => {
     mkdirSync(join(project, "sub"));
     const direct = inspectShellPermissionPaths(`echo x > ${file}`, project).paths.find((path) => path.effect === "write");
@@ -604,7 +606,7 @@ describe("shell target operand roles", () => {
     }));
   });
 
-  it.each(['curl -O "$URL"', "curl -O https://example.invalid/a/", `curl -OJ ${url}`])("judges the folder when no file name can be read: %s", (command) => {
+  it.each(['curl -O "$URL"', "curl -O https://example.invalid/", `curl -OJ ${url}`])("judges the folder when no file name can be read: %s", (command) => {
     expect(inspectShellPermissionPaths(command, project).paths).toContainEqual(expect.objectContaining({ canonical: project, effect: "write" }));
   });
 
@@ -627,7 +629,7 @@ describe("shell target operand roles", () => {
 
   it.each([
     "git -C sub diff", "git -C sub log", "git -C sub diff --output=x.patch", `curl -O ${url}`, `curl -sSLO ${url}`,
-    `cd .vscode && curl ${url}`, "tar -xf a.tar",
+    "curl -O https://example.invalid/a/", `curl -OJ ${url}`, `cd .vscode && curl ${url}`, "tar -xf a.tar",
   ])("finds no protected write in %s", (command) => {
     for (const folder of ["sub", ".vscode"]) mkdirSync(join(project, folder));
     const facts = inspectShellPermissionPaths(command, project);
