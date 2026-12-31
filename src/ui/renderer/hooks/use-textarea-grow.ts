@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 /**
  * Size a textarea to its content (its CSS `max-height` caps it; past the cap it scrolls).
  *
- * Only typing moves (Motion row 13): when the new text came from an `input` event on the field, the height starts from
+ * Only typing moves (Motion row 12): when the new text came from an `input` event on the field, the height starts from
  * where it was, so the `.ave-composer-grow` transition runs from there. Every other change is set at once: the first
  * height (first paint never moves), a restored draft or a session switch (a switch does not animate), and a width change
  * that re-wraps the text. The field is measured collapsed to `auto` with its transition off, so measuring never animates,

@@ -166,7 +166,6 @@
     | Dialog (`.ave-dialog-*`) | overlay fades; content grows from 0.96, leaves to 0.98 | `base` / `fast` | `enter` / `exit` |
     | List reorder (`<Reorder>`: the sidebar's conversations and surfaces) | each moved item travels from its old rect; leavers exit as inert ghosts; a selection plate on a moving row rides the same move; a project switch or the pane bindings arriving is a new, still population | `base` ≤ 120px, else `slow` | `spring` |
     | Selection plate (`useSelectionPlate`, `SelectionPlate`) | One plate per list (the rail, the sidebar's home row, tree, footer and nav flyout) slides to the new row. Text colour changes at once. A resized list moves the plate with its row without a slide. | `base` (`slow` past 240px) | `spring` with a crossfade when it cannot slide |
-    | Number (`useAnimatedNumber`, `<CountSwap>`) | tweens from the shown value; a small count swaps up or down | `slow` / `fast` | `standard` |
     | Determinate progress (`.ave-track-fill`) | `scaleX` from the track's start | `base` | `standard` |
     | Toggle confirm (star, pin, copy) | the glyph scales to 1.06 and back, never on mount | `base` | `enter` |
     | Expand / collapse (`.ave-anim-expand`) | named exception: `max-height` with an opacity fade | `slow` | `standard` |
