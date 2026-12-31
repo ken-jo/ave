@@ -1292,15 +1292,16 @@ shell adds the Downloads folder and the user's temp folder to that list. An app
 execution alias is no install, and a Python without its own `Lib` folder, such
 as a virtual environment, is not opened.
 
-Settings files that can hold a sign-in (`npmrc`, `bunfig.toml`, `pip.ini` and
-the like) are denied inside an opened folder when they exist. A folder stays
-closed when it cannot be checked, when one of these files is a link, or when a
-read-deny pattern of the user's may match in it: the container expands patterns
-by walking every read root under one limit and refuses the start above it. The
-shell then starts as it does without the folder. The parser and a
-variable read that Ave scans before it runs never get these folders. When a
-command fails because one of the three could not be started, its result says
-that the program is installed and must not be installed again.
+These folders bring the one read deny this section adds: settings files that
+can hold a sign-in (`npmrc`, `bunfig.toml`, `pip.ini` and the like) are denied
+inside an opened folder when they exist. A folder stays closed when it cannot
+be checked, when one of these files is a link, or when a read-deny pattern of
+the user's may match in it: the container expands patterns by walking every
+read root under one limit and refuses the start above it. The shell then
+starts as it does without the folder. The parser and a variable read that Ave
+scans before it runs never get these folders. When a command fails because one
+of the three could not be started, its result says that the program is
+installed and must not be installed again.
 
 On every system an isolated shell sets `npm_config_update_notifier=false`,
 unless the person set that variable, so `npm test` does not ask for a network

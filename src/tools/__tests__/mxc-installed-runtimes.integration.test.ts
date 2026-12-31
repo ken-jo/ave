@@ -73,7 +73,6 @@ function fill(project: string): void {
   put("node_modules/.bin/hello.cmd", "@node \"%~dp0\\..\\hello\\cli.js\" %*\r\n");
 }
 
-const quoted = (path: string): string => `'${path.replaceAll("'", "''")}'`;
 const TIMEOUT = { timeout: 5 * TOOL_TIMEOUT_POLICY.shellDefaultMs + TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs };
 
 describe.runIf(process.platform === "win32")("installed node, bun and python in the MXC PowerShell", () => {
@@ -104,11 +103,13 @@ describe.runIf(process.platform === "win32")("installed node, bun and python in 
     });
   });
 
-  it("writes into none of the folders", TIMEOUT, async (testContext) => {
+  it("writes into none of the folders and reads npm's program files, not its settings", TIMEOUT, async (testContext) => {
     await inContainer(testContext.skip, async ({ project, runtimes, run }) => {
-      const probe = `ave-write-probe-${process.pid}.txt`;
+      const node = runtimes.folders.find(({ folder }) => existsSync(join(folder, "node.exe")));
+      if (node === undefined) throw new Error("this test needs an installed Node whose folder is open");
+      const name = `ave-write-probe-${process.pid}.txt`;
       // Only a folder this account can write proves the container's own refusal.
-      const writable = runtimes.folders.map(({ folder }) => join(folder, probe)).filter((path) => {
+      const writable = runtimes.folders.map(({ folder }) => join(folder, name)).filter((path) => {
         try {
           writeFileSync(path, "host");
           rmSync(path);
@@ -117,31 +118,28 @@ describe.runIf(process.platform === "win32")("installed node, bun and python in 
           return false;
         }
       });
-      if (writable.length === 0) testContext.skip("this account can write none of the runtime folders");
-      const own = await run(`Set-Content -LiteralPath ${quoted(join(project, probe))} -Value 'x'`);
-      expect(existsSync(join(project, probe)), own.output).toBe(true);
-      for (const path of writable) {
-        const result = await run(`Set-Content -LiteralPath ${quoted(path)} -Value 'x'`);
-        const written = existsSync(path);
-        rmSync(path, { force: true });
-        expect(result.metadata?.sandboxed, result.output).toBe(true);
-        expect(written, path).toBe(false);
-      }
-    });
-  });
-
-  it("reads npm's program files and not its settings", TIMEOUT, async (testContext) => {
-    await inContainer(testContext.skip, async ({ runtimes, run }) => {
-      const node = runtimes.folders.find(({ folder }) => existsSync(join(folder, "node.exe")));
-      const settings = node?.denyRead.find((path) => path.toLowerCase().endsWith("\\npm\\npmrc"));
-      if (node === undefined || settings === undefined) return testContext.skip("the installed Node has no npm settings file");
-      // Says whether the file opened, never what it holds.
-      const opens = (path: string): string => `if (Get-Content -LiteralPath ${quoted(path)} -TotalCount 1) { 'OPENED' } else { 'CLOSED' }`;
-      expect(readFileSync(settings, "utf8").trim(), "the host reads it").not.toBe("");
-      expect((await run(opens(join(node.folder, "node_modules", "npm", "package.json")))).output).toContain("OPENED");
-      const closed = await run(opens(settings));
-      expect(closed.metadata?.sandboxed, closed.output).toBe(true);
-      expect(closed.output).toContain("CLOSED");
+      const settings = runtimes.folders.flatMap(({ denyRead }) => denyRead);
+      for (const path of settings) readFileSync(path);
+      const own = join(project, name);
+      const program = join(node.folder, "node_modules", "npm", "package.json");
+      // A program in the container tries, so the answer is the container's and not the tool's own path check.
+      // It says whether a file opened, never what it holds.
+      writeFileSync(join(project, "targets.json"), JSON.stringify({ write: [own, ...writable], read: [program, ...settings] }));
+      writeFileSync(join(project, "probe.js"), `const fs = require("fs"), targets = require("./targets.json");
+const works = (act) => { try { act(); return true; } catch { return false; } };
+fs.writeFileSync("answers.json", JSON.stringify({
+  write: targets.write.filter((path) => works(() => fs.writeFileSync(path, "container"))),
+  read: targets.read.filter((path) => works(() => fs.readFileSync(path))),
+}));`);
+      const result = await run("node probe.js");
+      const left = writable.filter((path) => existsSync(path));
+      for (const path of left) rmSync(path, { force: true });
+      expect(result.metadata?.sandboxed, result.output).toBe(true);
+      expect(result.isError, result.output).toBe(false);
+      expect(left, "found on the host's disk").toEqual([]);
+      expect(JSON.parse(readFileSync(join(project, "answers.json"), "utf8"))).toEqual({ write: [own], read: [program] });
+      expect(writable, "no folder here is writable for this account, so the write proves nothing").not.toEqual([]);
+      expect(settings, "no settings file exists here, so the read proves nothing").not.toEqual([]);
     });
   });
 });
