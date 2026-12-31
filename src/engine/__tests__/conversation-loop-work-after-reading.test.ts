@@ -464,7 +464,8 @@ describe("work after reading a file", () => {
     });
   });
 
-  // Owner decision 2026-12-31: "명령줄에서 허용으로 실행한 작업은 웹이나 파일을 읽은 뒤에도 프로젝트 안의 파일을 묻지 않고 읽고 고친다. 보호된 파일은 거절한다."
+  // Owner decision 2026-12-31: "명령줄에서 허용으로 실행한 작업은 웹이나 파일을 읽은 뒤에도 프로젝트 안의 파일을 묻지 않고 읽고 고친다. 보호된 파일은 거절한다.
+  // 확장 기능이나 다른 에이전트의 내용을 읽은 뒤에도 같다."
   describe("file tools in a run started on the command line with nobody here", () => {
     type Call = readonly [string, Record<string, unknown>];
     const WEB = call("web_fetch");
@@ -505,6 +506,14 @@ describe("work after reading a file", () => {
       // An edit needs the file's own read before it.
       const edits = tool[0] === "edit_file" || tool[0] === "multi_edit";
       for (const before of HISTORIES) if (!edits || before.includes(READ)) expect(await ran(tool, { before }), `${before.length}`).toBe(true);
+    });
+
+    it.each(["plugin_lookup", "mcp_lookup", "agent_spawn"])("runs them after %s returned content and a file was read, and keeps the refusals", async (source) => {
+      for (const before of [[call(source), READ], [READ, call(source)]]) {
+        for (const tool of inside(".")) expect(await ran(tool, { before }), tool[0]).toBe(true);
+        for (const path of ["../outside/o.md", ".env", ".ave/notes.md"]) for (const tool of [["read_file", { path }], ["write_file", { path, content: "changed" }]] as const) expect(await ran(tool, { before }), path).toBe(false);
+        expect(await ran(inside(".")[4], { before, options: commandLine(false) })).toBe(false);
+      }
     });
 
     it("runs them in a folder that was handed in as another project folder", async () => {
