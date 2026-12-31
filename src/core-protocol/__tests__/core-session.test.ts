@@ -135,7 +135,7 @@ describe("Windows configuration ownership", () => {
     await session.start(configured);
     const done = ["C", "B", "A", "F", "X"];
     for (const [operation, statuses] of [
-      ["prepare", [...done, "ready", "uploading"]], ["transcriptPart", ["uploading"]],
+      ["prepare", [...done, "ready", "uploading"]], ["prepareUpload", ["uploading"]], ["transcriptPart", ["uploading"]],
       ["sealTranscript", ["ready"]], ["settleJournal", ["retained", "retired"]], ["grant", done], ["cancel", ["cancelled"]],
       ["migrate", ["migrated"]], ["recover", ["recovered"]],
     ] as const) {
@@ -147,6 +147,11 @@ describe("Windows configuration ownership", () => {
         expect(await answer).toEqual(result);
       }
     }
+    const answer = session.windowsConfiguration(request("grant"));
+    await Promise.resolve();
+    const result = { transaction, status: "C", output: "stamp\n1048577\n1" };
+    peer.send({ jsonrpc: "2.0", id: requests[requests.length - 1], result });
+    expect(await answer).toEqual(result);
     await session.shutdown(1000);
   });
 
@@ -172,6 +177,9 @@ describe("Windows configuration ownership", () => {
   it.each([
     ["prepare", { status: "cancelled" }],
     ["grant", { status: "ready" }],
+    ["prepareUpload", { status: "ready" }],
+    ["grant", { status: "C", output: "stamp\n-1\n0" }],
+    ["prepareUpload", { status: "C", output: "stamp\n1\n0" }],
     ["transcriptPart", { status: "ready" }],
     ["sealTranscript", { status: "uploading" }],
     ["settleJournal", { status: "ready" }],

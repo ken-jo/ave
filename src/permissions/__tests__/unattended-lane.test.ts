@@ -220,7 +220,7 @@ describe("unattended permission decisions", () => {
     const selected = vi.spyOn(queryService, "windowsQueryCore").mockReturnValue(owner);
     const decide = vi.spyOn(owner, "decidePolicy").mockImplementation(async () => {
       if (scenario === "lost") throw new Error("lost");
-      return "unattended-envelope";
+      return "unattended-envelope,unattended-envelope,forbidden-unattended,unattended-envelope,unattended-envelope";
     });
     const sessionId = "private-stage";
     let effect: ToolEffectEvidence = "safe";

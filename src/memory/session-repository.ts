@@ -63,7 +63,7 @@ import { inspectLargeTranscript, readLargeUsage, regularTranscript } from "./lar
 import { archiveAndPublish, recoverArchiveTransfer } from "./session-archive-transfer.js";
 import { parseArchivedHistory, pendingArchiveLink } from "./session-archive-recovery.js";
 import {
-  appendJsonlRecords, appendObservers,
+  appendJsonlRecords, appendObservers, type AppendOptions, type AppendedTranscriptState,
   orderToolResultRows,
   parseTurnInflightRecord,
   recoverInterruptedTurn,
@@ -135,7 +135,7 @@ function fileVersion(path: string): string | undefined {
   if (file) return versionOf(file);
 }
 
-function versionOf(file: BigIntStats): string {
+export function versionOf(file: BigIntStats): string {
   return `${file.size}:${file.mtimeNs}:${file.ctimeNs}:${file.dev}:${file.ino}`;
 }
 
@@ -1322,11 +1322,10 @@ export class SessionRepository {
           this.validationMs.set(targetPath, performance.now() - started);
         }
         try {
-          await this.appendSessionProgressLocked(sessionId, targetPath, ids, rows);
+          return await this.appendSessionProgressLocked(sessionId, targetPath, ids, rows, messages);
         } finally {
           if (observe) this.validationMs?.delete(targetPath);
         }
-        return "appended";
       }
       await this.rewriteSessionProgressLocked(sessionId, targetPath, messages);
       return "rewritten";
@@ -1335,27 +1334,44 @@ export class SessionRepository {
 
   declare private validationMs?: Map<string, number>;
 
+  protected appendTranscriptRows(
+    _sessionId: string, path: string, records: unknown[], _expectedVersion: string | undefined, options: AppendOptions,
+  ): Promise<AppendedTranscriptState | undefined> {
+    return appendJsonlRecords(path, records, options);
+  }
+
   protected async appendSessionProgressLocked(
     sessionId: string,
     targetPath: string,
     ids: string[],
     rows: unknown[],
-  ): Promise<void> {
+    messages: unknown[],
+  ): Promise<"appended" | "rewritten"> {
     const prepared = this.prepareSessionMessagesForDisk(sessionId, rows);
     const cached = this.artifactReferences.get(targetPath);
     const extend = cached && cached.version === fileVersion(targetPath);
     const observe = this.validationMs?.has(targetPath) ? appendObservers().get(targetPath) : undefined;
-    const after = await appendJsonlRecords(targetPath, prepared.messages, observe
-      ? { existingOnly: false, observe, idValidationMs: this.validationMs?.get(targetPath) } : undefined);
-    const version = fileVersion(targetPath);
+    const expected = transcriptWriteStates.get(targetPath)?.version;
+    const after = await this.appendTranscriptRows(sessionId, targetPath, prepared.messages, expected,
+      { existingOnly: false, observe, idValidationMs: this.validationMs?.get(targetPath) });
+    if (!after) {
+      // No command was sent. Never split a large progress group into separate
+      // grants, or read a large original into memory for a replacement.
+      if (!expected || expected !== fileVersion(targetPath) || this.isLargeSession(sessionId)) {
+        throw new Error("Cannot replace an oversized session append");
+      }
+      await this.writeSessionTranscriptLocked(sessionId, targetPath, messages);
+      return "rewritten";
+    }
+    const version = after.version ?? fileVersion(targetPath);
     transcriptWriteStates.set(targetPath, { ids, ...after, writer: this.writer, version });
     // Progress can land between every pair of tool calls. Extend only a known, durably appended prefix.
-    if (extend) {
-      if (!version) return;
+    if (extend && version) {
       for (const id of prepared.keepCaptureIds) cached.captureIds.add(id);
       for (const key of prepared.keepArtifactKeys) cached.resultKeys.add(key);
       cached.version = version;
     }
+    return "appended";
   }
 
   protected rewriteSessionProgressLocked(sessionId: string, targetPath: string, messages: unknown[]): Promise<void> {
@@ -1663,6 +1679,7 @@ export class SessionRepository {
     if (!isValidStoredRun(run, run.routineId)) throw new Error("Invalid schedule run transcript record");
     const path = join(this.sessionsDir, `${sessionId}.jsonl`);
     return withFileLock(path, async () => {
+      const expected = fileVersion(path);
       const records = this.readScheduleRunRecords(path);
       if (!records) return false;
       const id = scheduleRunKey(run.routineId, run.firedAt);
@@ -1672,12 +1689,13 @@ export class SessionRepository {
       // this exact append, even when the schedule itself crosses the threshold.
       const state = transcriptWriteStates.get(path);
       let version: string | undefined;
-      const after = await appendJsonlRecords(path, [record], {
+      const after = await this.appendTranscriptRows(sessionId, path, [record], expected, {
         existingOnly: true,
         observe: state?.version ? ({ before, after }) => {
           if (state.version === versionOf(before)) version = versionOf(after);
         } : undefined,
       });
+      if (!after) throw new Error("Schedule append exceeds the row limit");
       if (state && transcriptWriteStates.get(path) === state) {
         if (version && version === fileVersion(path)) transcriptWriteStates.set(path, { ...state, ...after, version });
         else transcriptWriteStates.delete(path);

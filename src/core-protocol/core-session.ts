@@ -41,7 +41,7 @@ function configurationParams(params: CoreWindowsConfigurationParams): CoreWindow
       return { operation, transaction, deadlineMs };
     }
     if (fields === 4 && (operation === "prepare" || operation === "migrate" || operation === "recover" ||
-      operation === "transcriptPart" || operation === "settleJournal")) {
+      operation === "prepareUpload" || operation === "transcriptPart" || operation === "settleJournal")) {
       const { message } = params;
       if (typeof message === "string") return { operation, transaction, deadlineMs, message };
     }
@@ -62,9 +62,11 @@ function configurationResult(
       ((operation === "migrate" && status === "migrated") || (operation === "recover" && status === "recovered"))) {
       return { transaction, status, output };
     }
+    if (fields === 3 && operation === "grant" && status === "C" && typeof output === "string" &&
+      output.length <= 256 && /^[^\r\n]+\n[0-9]{1,20}\n[01]$/u.test(output)) return { transaction, status, output };
     if (fields === 2) {
       if (status === "refused" || ((operation === "prepare" || operation === "sealTranscript") && status === "ready") ||
-        ((operation === "prepare" || operation === "transcriptPart") && status === "uploading") ||
+        ((operation === "prepare" || operation === "prepareUpload" || operation === "transcriptPart") && status === "uploading") ||
         (operation === "settleJournal" && (status === "retained" || status === "retired")) ||
         (operation === "cancel" && status === "cancelled")) return { transaction, status };
       if ((operation === "prepare" || operation === "grant") &&
@@ -240,11 +242,19 @@ export class CoreSession {
     if (typeof evidence !== "string" || !evidence || evidence.length > 2048 || new TextEncoder().encode(evidence).length > 2048) {
       throw new CoreProtocolError("frame-malformed", "Invalid policy evidence");
     }
+    let facts: JsonValue;
+    try { facts = JSON.parse(evidence); } catch { throw new CoreProtocolError("frame-malformed", "Invalid policy request"); }
+    if (!record(facts) || ("projections" in facts && typeof facts.projections !== "boolean")) {
+      throw new CoreProtocolError("frame-malformed", "Invalid policy projections");
+    }
+    const expected = facts.projections ? 5 : 1;
     const id = this.#nextId++;
     return this.#exchange(id, coreRequest("main", id, "core/windowsPolicy", { evidence, deadlineMs }), deadlineMs, reply => {
       const result = reply.kind === "result" ? reply.frame.result : undefined;
-      if (record(result) && Object.keys(result).length === 1 && typeof result.decision === "string" &&
-        /^[a-z][a-z0-9-]{0,63}$/u.test(result.decision)) return result.decision;
+      if (record(result) && Object.keys(result).length === 1 && typeof result.decision === "string" && result.decision.length <= 324) {
+        const codes = result.decision.split(",");
+        if (codes.length === expected && codes.every(code => /^[a-z][a-z0-9-]{0,63}$/u.test(code))) return result.decision;
+      }
       throw new CoreProtocolError("frame-malformed", "Invalid policy result");
     });
   }

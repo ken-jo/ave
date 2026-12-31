@@ -96,10 +96,21 @@ export function appendObservers(): Map<string, (receipt: AppendReceipt) => void>
 export interface AppendedTranscriptState {
   size: number;
   mtimeMs: number;
+  version?: string;
+}
+
+export interface AppendOptions {
+  existingOnly: boolean;
+  observe?: (receipt: AppendReceipt) => void;
+  idValidationMs?: number;
+}
+
+export function encodeAppendRows(records: readonly unknown[]): string {
+  return `${records.map(record => JSON.stringify(record)).join("\n")}\n`;
 }
 
 // Write a missing final newline before appending; a torn fragment must not swallow the next durable record.
-export async function appendJsonlRecords(path: string, records: readonly unknown[], options?: { existingOnly: boolean; observe?: (receipt: AppendReceipt) => void; idValidationMs?: number }): Promise<AppendedTranscriptState> {
+export async function appendJsonlRecords(path: string, records: readonly unknown[], options?: AppendOptions): Promise<AppendedTranscriptState> {
   const handle = await open(path, options?.existingOnly ? constants.O_RDWR | constants.O_APPEND : "a+", 0o600);
   try {
     const before = options?.observe ? await handle.stat({ bigint: true }).catch(() => undefined) : undefined;
@@ -110,7 +121,7 @@ export async function appendJsonlRecords(path: string, records: readonly unknown
       await handle.read(last, 0, 1, size - 1);
       if (last[0] !== 0x0a) prefix = "\n";
     }
-    const payload = Buffer.from(`${prefix}${records.map((record) => JSON.stringify(record)).join("\n")}\n`);
+    const payload = Buffer.from(prefix + encodeAppendRows(records));
     await handle.appendFile(payload);
     await handle.datasync();
     const after = await handle.stat();

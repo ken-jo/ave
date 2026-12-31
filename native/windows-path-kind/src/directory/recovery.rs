@@ -148,14 +148,22 @@ pub(crate) fn hash_config_source(input: &mut impl std::io::Read) -> std::io::Res
         return Err(error());
     }
     let hash = Hash(raw);
-    let mut bytes = [0; 8192];
+    // Most config documents fit in a single read. Grow only for a full
+    // block so a transcript needs fewer file reads and CNG transitions
+    // while memory remains independent of transcript length.
+    let mut inline = [0; 8192];
+    let mut large: Option<Vec<u8>> = None;
     loop {
-        let count = input.read(&mut bytes)?;
+        let bytes = large.as_deref_mut().unwrap_or(&mut inline);
+        let count = input.read(bytes)?;
         if count == 0 {
             break;
         }
         if unsafe { BCryptHashData(hash.0, bytes.as_ptr(), count as u32, 0) } < 0 {
             return Err(error());
+        }
+        if count == inline.len() && large.is_none() {
+            large = Some(vec![0; 256 * 1024]);
         }
     }
     let mut output = [0; 32];
@@ -163,6 +171,39 @@ pub(crate) fn hash_config_source(input: &mut impl std::io::Read) -> std::io::Res
         return Err(error());
     }
     Ok(output)
+}
+
+#[cfg(test)]
+mod readback_tests {
+    use super::{hash_bytes, hash_config_source};
+    use std::io::{self, Read};
+
+    #[test]
+    fn readback_hashes_the_complete_file_across_buffer_boundaries() {
+        let data = (0..(8192 + 256 * 1024 + 1)).map(|n| n as u8).collect::<Vec<_>>();
+        for length in [0, 1, 8191, 8192, 8193, data.len() - 1, data.len()] {
+            let bytes = &data[..length];
+            assert_eq!(hash_config_source(&mut &bytes[..]).unwrap(), hash_bytes(bytes).unwrap());
+        }
+    }
+
+    #[test]
+    fn readback_preserves_short_reads_and_never_accepts_an_error_as_eof() {
+        struct Source { inner: &'static [u8], fail: bool }
+        impl Read for Source {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                if self.fail && self.inner.is_empty() {
+                    return Err(io::Error::other("injected read failure"));
+                }
+                let limit = buffer.len().min(317);
+                self.inner.read(&mut buffer[..limit])
+            }
+        }
+        let bytes = &[42; 8193];
+        let mut source = Source { inner: bytes, fail: false };
+        assert_eq!(hash_config_source(&mut source).unwrap(), hash_bytes(bytes).unwrap());
+        assert!(hash_config_source(&mut Source { inner: bytes, fail: true }).is_err());
+    }
 }
 
 fn hash_span(file: Raw, offset: i64, byte_count: usize) -> Option<[u8; 32]> {

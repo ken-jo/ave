@@ -435,6 +435,43 @@ fn session_replacement(
     assert_eq!(replace_configuration(home, &archive("2"), || true), b'C');
     assert_eq!(fs::read(&target)?, body.as_bytes());
     assert_eq!(fs::read(&snapshot)?, b"\n");
+    let append = |before: &str, size: usize| {
+        format!(
+            "append-v1\n{sid}\n{root_id}\n{directory_id}\n{id}\n{before}\n{size}\n{}\n{hash}\n{body}",
+            body.len()
+        )
+    };
+    let input = append(&stamp(), body.len());
+    for invalid in [
+        append(&stamp(), 0),
+        append("other", body.len()),
+        input.replace(hash, &"0".repeat(44)),
+        input.replace(id, "../other"),
+    ] {
+        assert!(
+            super::append::append_session(home, &invalid, || panic!("invalid append")).is_none()
+        );
+    }
+    let mut entered = false;
+    assert!(
+        super::append::append_session(home, &input, || {
+            entered = true;
+            false
+        })
+        .is_none()
+    );
+    assert!(entered);
+    assert_eq!(fs::read(&target)?, body.as_bytes());
+    let result = super::append::append_session(home, &input, || true).expect("append");
+    assert_eq!(fs::read(&target)?, body.repeat(2).as_bytes());
+    assert_eq!(result, format!("{}\n{}\n0", stamp(), body.len() * 2));
+    assert!(super::append::append_session(home, &input, || panic!("append replay")).is_none());
+    fs::write(&target, "fragment")?;
+    let result =
+        super::append::append_session(home, &append(&stamp(), 8), || true).expect("repair");
+    assert_eq!(fs::read(&target)?, format!("fragment\n{body}").as_bytes());
+    assert_eq!(result, format!("{}\n{}\n1", stamp(), body.len() + 9));
+    fs::write(&target, body)?;
     let stream = prefix.replacen("session-v1", "session-stream-v1", 1);
     let hash = "SyLHWEDlUrYTgejUeOJnN8LxDP/G5FGYAyKHTTdoE0Y=";
     let header = format!("{stream}{}\n1048594\n{hash}", stamp());

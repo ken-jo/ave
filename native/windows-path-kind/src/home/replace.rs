@@ -546,21 +546,11 @@ fn replace(
                 "permissions.json"
             };
             let leaf = ascii(&format!(".{prefix}.{}.tmp", unique_suffix()?));
-            creation
-                .relative(
-                    &HomeOpen {
-                        access: READ_ONLY | WRITE_DATA | DELETE,
-                        share: 0,
-                        disposition: CREATE,
-                        directory: false,
-                        no_reparse: true,
-                    },
-                    directory,
-                    &leaf,
-                    true,
-                    REFUSED,
-                )?
-                .ok_or(REFUSED)?
+            // Overlap disk writes with delivery of subsequent chunks. The
+            // final flush and full same-handle readback remain mandatory.
+            // Short uploads finish before overlap pays for synchronous I/O.
+            let write_through = matches!(source, Source::Stream(size) if size >= 8 * 1024 * 1024);
+            creation.private_stage(directory, &leaf, write_through, REFUSED)?
         }
     };
     // Every error from this point, including a refused grant, must pass

@@ -329,6 +329,7 @@ export async function authorizeToolInvocation(
   let hostTerminalRuleVersions: AuthorizedInvocation["hostTerminalRuleVersions"];
   let checkCurrentHostTerminalPermission: AuthorizedInvocation["checkCurrentHostTerminalPermission"];
   let initialPermission: (() => InitialPermission) | undefined;
+  let originalPermission: PermissionCheckResult | undefined;
   let checkCurrentPermission: (() => PermissionCheckResult) | undefined;
   let authorizeGrepCandidate: AuthorizedInvocation["authorizeGrepCandidate"];
   const needsCentralDecision = context.directoryAuthorization === undefined || context.directoryAuthorization.pendingRationale === true;
@@ -449,8 +450,8 @@ export async function authorizeToolInvocation(
       ...(projectRulesCwd !== undefined ? { projectRulesCwd } : {}),
       approvedRoots: [executionCwd],
     });
-    const readPermission = (requireHuman?: true, candidatePaths?: PermissionDecisionRequest["paths"]): PermissionCheckResult => services.permissionManager
-      ? services.permissionManager.checkDetailed(toolUse.name, source, invocationCategory, overlayTriggerOrigin, permissionContext(requireHuman, candidatePaths))
+    const readPermission = (requireHuman?: true): PermissionCheckResult => services.permissionManager
+      ? services.permissionManager.checkDetailed(toolUse.name, source, invocationCategory, overlayTriggerOrigin, permissionContext(requireHuman), { recheck: originalPermission })
       : {
           decision: "deny", provenance: HOST_PROVENANCE,
           reason: "Permission manager is unavailable",
@@ -462,15 +463,19 @@ export async function authorizeToolInvocation(
     });
     checkCurrentPermission = checkPermission;
     const manager = services.permissionManager;
-    if (manager && !context.hostTerminalReapproval) initialPermission = () => checkWithCurrentFileTargets(() =>
+    if (manager) initialPermission = () => checkWithCurrentFileTargets(() =>
       manager.checkDetailed(toolUse.name, source, invocationCategory, overlayTriggerOrigin, permissionContext(), { signal: abortSignal }));
     const stage = registeredUnattendedStageOf(sessionId);
     const canonicalGrep: boolean = isCanonicalFileTool(tool) && tool.name === "grep_files";
-    if (stage && canonicalGrep) {
-      authorizeGrepCandidate = (lexical, runtimePath) =>
-        unattendedStageOf(sessionId) === stage && readPermission(undefined, [{
+    if (stage && canonicalGrep && manager) {
+      authorizeGrepCandidate = async (lexical, runtimePath, signal) => {
+        if (signal?.aborted || unattendedStageOf(sessionId) !== stage) return false;
+        const initial = manager.checkDetailed(toolUse.name, source, invocationCategory, overlayTriggerOrigin, permissionContext(undefined, [{
           lexical, runtimePath, canonical: caseFoldForMatch(foldCanonicalPathSeparators(runtimePath)), effect: "read",
-        }]).decision === "allow";
+        }]), { signal: signal ?? abortSignal });
+        const result = "pending" in initial ? await initial.pending : initial;
+        return !signal?.aborted && !abortSignal?.aborted && unattendedStageOf(sessionId) === stage && result.decision === "allow";
+      };
     }
     if (hostTerminalScope && services.permissionManager) {
       const manager = services.permissionManager;
@@ -511,6 +516,8 @@ export async function authorizeToolInvocation(
       abortSignal?.throwIfAborted();
       permissionResult = checkWithCurrentFileTargets(() => resolved);
     } else permissionResult = first;
+    originalPermission = permissionResult;
+    if (context.hostTerminalReapproval && permissionResult.decision === "allow") permissionResult = checkCurrentPermission();
     if (!permissionResult) {
       throw new Error("Permission evaluation returned no result");
     }
@@ -520,7 +527,12 @@ export async function authorizeToolInvocation(
         const current = checkCurrentPermission();
         return current.decision === "allow" && current.pipelineRequest?.shell?.verifiedHostRead === true;
       });
-      if (probed !== undefined) permissionResult = checkCurrentPermission();
+      if (probed !== undefined && initialPermission) {
+        const fresh = initialPermission();
+        originalPermission = "pending" in fresh ? await fresh.pending : fresh;
+        abortSignal?.throwIfAborted();
+        permissionResult = checkCurrentPermission();
+      }
     }
     // Retain the host-issued rule receipt where one exists. Other central
     // allows receive an exact live-action policy permit below.

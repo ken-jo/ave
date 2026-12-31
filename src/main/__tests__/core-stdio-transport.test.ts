@@ -21,6 +21,27 @@ const frame = coreNotification("core", "core/ready", { services: "ready", bootSt
 const text = encodeFrame(frame, "core");
 
 describe("core NDJSON transport", () => {
+  it("writes a single bounded upload record with a byte count and a transaction", async () => {
+    const { transport, sink, channel } = pair();
+    const tx = "a1".repeat(16);
+    const part = "한🌱\n\u0000";
+    const { signal } = new AbortController();
+    await transport.sendUploadPart(tx, 513, part, signal);
+    const packet = sink.read() as Buffer;
+    expect(packet[0]).toBe(0);
+    expect(packet.toString("ascii", 1, 33)).toBe(tx);
+    expect(packet.readUInt32LE(33)).toBe(513);
+    expect(packet.readUInt32LE(37)).toBe(Buffer.byteLength(part));
+    expect(packet.subarray(41)).toEqual(Buffer.from(part));
+    for (const [id, n, data] of [[tx, -1, part], [tx, 2 ** 32, part], [tx, 0, ""], [`${tx}0`, 0, part]] as const) {
+      await expect(transport.sendUploadPart(id, n, data, signal)).rejects.toMatchObject({ code: "frame-malformed" });
+    }
+    await expect(transport.sendUploadPart(tx, 0, "한".repeat(350000), signal)).rejects.toMatchObject({ code: "payload-too-large" });
+    await expect(transport.sendUploadPart(tx, 0, part, AbortSignal.abort(new Error("stop")))).rejects.toThrow("stop");
+    expect(sink.read()).toBeNull();
+    channel.close({ code: "closed", message: "done" });
+  });
+
   it("decodes split UTF-8 and multiple messages in the same chunk", async () => {
     const { source, receive, channel } = pair();
     const bytes = Buffer.from(text);

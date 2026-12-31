@@ -318,6 +318,15 @@ pub fn serve(mut input: impl BufRead, mut out: impl Write, key: [u8; 32]) -> io:
     )?;
 
     loop {
+        // The only non-JSON input is an ordered upload part on the confirmed
+        // owner's private pipe. It cannot grant or publish. The next control
+        // frame (including the explicit seal) checks live admission again.
+        #[cfg(windows)]
+        if attached && input.fill_buf()?.first() == Some(&0) {
+            input.consume(1);
+            config.receive_part(&mut input)?;
+            continue;
+        }
         read(&mut input, &mut buf)?;
         let frame = parse(&buf)?;
         #[cfg(windows)]
