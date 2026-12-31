@@ -196,7 +196,7 @@ describe("controlled shell startup", () => {
     expect(result.stdout.trim()).toBe(expected);
   });
 
-  // The web cmdlets of a real Windows PowerShell, a stand-in relay that refuses everything, and a server they must not reach on their own.
+  // The web cmdlets of a real Windows PowerShell, a stand-in relay that allows only /allowed, and a server they must not reach on their own.
   it.runIf(originalPlatform === "win32").each([
     ["Invoke-WebRequest -UseBasicParsing http://127.0.0.1:PORT/a", "GET http://127.0.0.1:PORT/a"],
     ["Invoke-RestMethod http://localhost:PORT/a%2Fb?c=d%2Fe", "GET http://localhost:PORT/a%2Fb?c=d%2Fe"],
@@ -205,12 +205,13 @@ describe("controlled shell startup", () => {
     ["irm https://localhost:PORT/a", "CONNECT localhost:PORT"],
     ["Set-StrictMode -Version Latest; $ErrorActionPreference = 'Stop'; irm http://127.0.0.1:PORT/a", "GET http://127.0.0.1:PORT/a"],
     ["irm http://example.invalid/a", "GET http://example.invalid/a"],
-  ])("leaves the answer to the relay for %s", async (command, asked) => {
+    ["irm http://localhost:PORT/allowed", "GET http://localhost:PORT/allowed", "relay carried it"],
+  ])("leaves the answer to the relay for %s", async (command, asked, answer = "relay refusal text") => {
     Object.defineProperty(process, "platform", { configurable: true, value: "win32" });
     const relayed: string[] = [];
     let direct = 0;
     const server = createServer((_request, response) => { direct += 1; response.end("reached"); });
-    const relay = createServer((request, response) => { relayed.push(`${request.method} ${request.url}`); response.writeHead(403, { "Content-Length": 18 }).end("relay refusal text"); });
+    const relay = createServer((request, response) => { relayed.push(`${request.method} ${request.url}`); if (request.url?.endsWith("/allowed")) response.end("relay carried it"); else response.writeHead(403, { "Content-Length": 18 }).end("relay refusal text"); });
     relay.on("connect", (request, socket) => { relayed.push(`CONNECT ${request.url}`); socket.end("HTTP/1.1 403 Forbidden\r\nContent-Length: 18\r\n\r\nrelay refusal text"); });
     try {
       const [port, relayPort] = await Promise.all([server, relay].map(async (listener) => {
@@ -226,7 +227,7 @@ describe("controlled shell startup", () => {
       await new Promise((resolve) => shell.on("close", resolve));
       expect(relayed).toEqual([asked.replaceAll("PORT", String(port))]);
       expect(direct).toBe(0);
-      expect(output).toContain("relay refusal text");
+      expect(output).toContain(answer);
       expect(output).not.toContain("proxy-secret");
     } finally {
       server.close();

@@ -55,7 +55,8 @@ const POWERSHELL_LOOPBACK_REQUESTS_ENV = "AVE_POWERSHELL_LOOPBACK";
 
 // The web cmdlets and HTTP clients use the system proxy by default. Route them to the invocation proxy when set.
 // These clients omit proxy URL credentials and receive a 407 when authentication is required.
-// The web cmdlets send loopback there too. HttpClient, and a redirect to loopback, still try it directly and fail in the container.
+// The web cmdlets send loopback there too. Other .NET clients before the first web cmdlet, HttpClient always, a redirect to loopback,
+// and an address with a login in it still try it directly and fail in the container.
 // Building the class takes time, so the first web cmdlet does it: a default for `-Proxy` runs only when one starts, and an empty one leaves
 // `-Proxy` unset. A host shell keeps the user's proxy.
 export const POWERSHELL_EGRESS_PROXY_PRELUDE =
