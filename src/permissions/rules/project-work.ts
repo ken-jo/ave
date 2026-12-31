@@ -129,8 +129,9 @@ export type WorkPlan = WorkCommand
 // Names that decide which program starts, what it loads first, or where its connections go.
 const STARTUP_VARIABLE = /^(?:PATH|PATHEXT|COMSPEC|SHELL|HOME|USERPROFILE|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA|PWD|PSMODULEPATH|BASH_.*|.*_PROXY|(?:GNU)?MAKEFLAGS|MAKEFILES|NPM_CONFIG_.*|(?:JAVA_TOOL|_JAVA|JDK_JAVA)_OPTIONS|RUSTC.*|CARGO_(?:HOME|BUILD_RUSTC.*|TARGET_.*_(?:RUNNER|LINKER))|RUSTFLAGS|GOFLAGS|CLASSPATH|CC|CXX|EDITOR|VISUAL|BROWSER|.*_OPTS|DOTNET_STARTUP_HOOKS)$/i;
 
-// Keywords, and the built-in aliases of Windows PowerShell 5.1 whose cmdlets have no policy: the shell's own commands, no programs.
+// Keywords, and the built-in functions and aliases of Windows PowerShell 5.1 that have no policy: the shell's own commands, no programs.
 const POWERSHELL_OWN_NAMES = new Set(("begin break catch class continue data do dynamicparam else elseif end enum exit filter finally for function if in param process return switch throw trap try until using while workflow "
+  + "cd.. help more oss pause prompt tabexpansion tabexpansion2 "
   + "asnp cfs clear clhy clp cls cnsn compare cpp cvpa dbp diff dnsn ebp exsn gal gbp gcm gcs gdr ghy gjb gl gm gmo gps gsn gsnp gsv gu gwmi h history ihy ipmo ipsn ise iwmi kill man mount mp "
   + "ndr nmo npssc ogv oh ps pwd r rbp rcjb rcsn rdr rjb rmo rnp rp rsn rsnp rujb rvpa rwmi sasv sbp shcm sleep spjb spps spsv sujb swmi trcm wjb").split(" "));
 
@@ -160,8 +161,8 @@ function namesUnknownProgram(argv: readonly string[], dialect: WorkDialect): boo
   // Windows PowerShell passes an inner quote on unescaped, so the program may read other words than these.
   if (args.some(word => word === "--%" || word.includes('"'))) return false;
   if (/[\\/]/u.test(head)) return /^\.{1,2}[\\/]|^[a-z]:[\\/]|^[^\\]*\//iu.test(head);
-  // A bare name with a hyphen may be a cmdlet.
-  return !(head.includes("-") && !/\.(?:exe|cmd|bat|com|ps1)$/iu.test(head)) && !POWERSHELL_OWN_NAMES.has(head.toLowerCase());
+  // A bare name with a hyphen may be a cmdlet, and a drive name changes the folder.
+  return !head.endsWith(":") && !(head.includes("-") && !/\.(?:exe|cmd|bat|com|ps1)$/iu.test(head)) && !POWERSHELL_OWN_NAMES.has(head.toLowerCase());
 }
 
 export function planWorkCommand(
