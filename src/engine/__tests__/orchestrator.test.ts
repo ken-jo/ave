@@ -173,6 +173,9 @@ function host(options: { orchestrator?: Partial<OrchestratorSettings>; judges?: 
   return { offered, toolRegistry, down, llm, saved, secrets, models, entry, easy, tool, openLoop, callTool, script, sections };
 }
 
+/** How long a wait lasts at most. A step can take seconds on a busy test computer. */
+const WAIT = { timeout: 8_000 };
+
 const send = (loop: ConversationLoop, text: string, callbacks?: TurnCallbacks, options: Partial<RunTurnOptions> = {}) =>
   loop.runTurn(text, callbacks, undefined, { ...userKeyboardTurn(), ...options });
 
@@ -370,7 +373,7 @@ describe("a new conversation gets its model by its task", () => {
     judge = (response) => { answered = () => { says({ easy: 0.9 }); judge(response); }; };
     const prepared = vi.spyOn(loop, "prepareMemoryQuery");
     const turn = send(loop, "Do it.");
-    await vi.waitFor(() => { expect(answered).toBeDefined(); expect(prepared).toHaveBeenCalled(); });
+    await vi.waitFor(() => { expect(answered).toBeDefined(); expect(prepared).toHaveBeenCalled(); }, WAIT);
     answered?.();
     await turn;
     expect(loop.modelPick?.first?.reason).toBe("easy");
@@ -733,7 +736,7 @@ describe("the orchestrator stays out", () => {
     let answered: (() => void) | undefined;
     judge = (response) => { answered = () => { says({ easy: 0.99 }); judge(response); }; };
     const turn = send(loop, "Do it.");
-    await vi.waitFor(() => { expect(answered).toBeDefined(); });
+    await vi.waitFor(() => { expect(answered).toBeDefined(); }, WAIT);
     await loop.setConversationRoute(undefined);
     answered?.();
     await turn;
@@ -800,7 +803,7 @@ describe("a conversation on the easy model moves up, once", () => {
     for (const id of ["a", "b", "c"]) callTool(id);
     await send(loop, "Look.");
     expect(models).toEqual([EASY, EASY, EASY, EASY]);
-    await vi.waitFor(() => { expect(loop.modelPick?.raised).toMatchObject({ reason: "tools-failed", model: HARD }); });
+    await vi.waitFor(() => { expect(loop.modelPick?.raised).toMatchObject({ reason: "tools-failed", model: HARD }); }, WAIT);
     await send(loop, "Go on.");
     expect(models.at(-1)).toBe(HARD);
   });
@@ -824,7 +827,7 @@ describe("a conversation on the easy model moves up, once", () => {
     ]);
     await send(loop, "Look.");
     if (reason === undefined) expect(loop.modelPick?.raised).toBeUndefined();
-    else await vi.waitFor(() => { expect(loop.modelPick?.raised).toMatchObject({ reason, model: HARD }); });
+    else await vi.waitFor(() => { expect(loop.modelPick?.raised).toMatchObject({ reason, model: HARD }); }, WAIT);
   });
 
   it("after the same input failed again, but not after different failures with a success between", async () => {
@@ -836,7 +839,7 @@ describe("a conversation on the easy model moves up, once", () => {
     expect(loop.modelPick?.raised).toBeUndefined();
     for (const id of ["a", "a"]) callTool(id);
     await send(loop, "Look again.");
-    await vi.waitFor(() => { expect(loop.modelPick?.raised?.reason).toBe("same-input-failed"); });
+    await vi.waitFor(() => { expect(loop.modelPick?.raised?.reason).toBe("same-input-failed"); }, WAIT);
     await send(loop, "Go on.");
     expect(models.at(-1)).toBe(HARD);
   });
@@ -850,7 +853,7 @@ describe("a conversation on the easy model moves up, once", () => {
     expect(loop.modelPick?.raised).toBeUndefined();
     for (const id of ["b", "c"]) callTool(id);
     await send(loop, "Look on.");
-    await vi.waitFor(() => { expect(loop.modelPick?.raised?.reason).toBe("long-turn"); });
+    await vi.waitFor(() => { expect(loop.modelPick?.raised?.reason).toBe("long-turn"); }, WAIT);
   });
 
   it("not when moving up is off", async () => {
@@ -879,7 +882,7 @@ describe("a conversation on the easy model moves up, once", () => {
     const { loop, models, callTool, easy } = await started();
     for (const id of ["a", "b", "c"]) callTool(id);
     await send(loop, "Look.");
-    await vi.waitFor(() => { expect(loop.modelPick?.raised).toBeDefined(); });
+    await vi.waitFor(() => { expect(loop.modelPick?.raised).toBeDefined(); }, WAIT);
     await loop.setConversationRoute(easy);
     await send(loop, "Go on.");
     expect(new Set(models)).toEqual(new Set([EASY]));
@@ -956,7 +959,7 @@ describe("a sub-agent gets its model by its task", () => {
     for (const id of ["a", "b", "c"]) callTool(id);
     const { childSessionId } = await spawn({ maxRounds: 3 });
     expect(models).toEqual([EASY, EASY, EASY]);
-    await vi.waitFor(() => { expect(sessions.loadSessionMetadata(childSessionId)?.modelPick?.raised?.reason).toBe("tools-failed"); });
+    await vi.waitFor(() => { expect(sessions.loadSessionMetadata(childSessionId)?.modelPick?.raised?.reason).toBe("tools-failed"); }, WAIT);
     // The row names the model that did the work so far.
     expect(runner.listPersistedSpawnsForOrigin(ORIGIN)).toMatchObject([{ model: { name: EASY } }]);
     await runner.resume(childSessionId, "Go on.", "Search", undefined, ORIGIN, "two");

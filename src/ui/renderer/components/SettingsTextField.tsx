@@ -1,6 +1,6 @@
 /** Keep draft and committed values separate; normalize only when saving, and preserve edits across unchanged settings
  * broadcasts. */
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Button } from "../../../components/ui/button.js";
 import { Input } from "../../../components/ui/input.js";
 import { Label } from "../../../components/ui/label.js";
@@ -53,8 +53,13 @@ export function SettingsTextField({
   // The committed value can move without the user touching the field — a
   // settings broadcast, another window, the first load resolving. The draft
   // follows it; anything the user typed against the old value was aimed at a
-  // state the app has left.
-  useEffect(() => { setDraft(value); }, [value]);
+  // state the app has left. It follows in the same render: an effect runs after
+  // the new value is on screen and would undo an edit made in between.
+  const [followed, setFollowed] = useState(value);
+  if (followed !== value) {
+    setFollowed(value);
+    setDraft(value);
+  }
 
   // Save means "apply what is in the box", so it is disabled only when the box
   // already shows the stored value EXACTLY. Comparing the normalized draft

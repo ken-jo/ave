@@ -15,8 +15,9 @@ const parent = (stays: boolean) => `
   child.once("spawn", () => process.stdout.write(child.pid + "\\n", () => { ${stays ? "" : "process.exit(7);"} }));
   ${stays ? "setInterval(() => {}, 1000);" : ""}`;
 
-/** Starting processes and listing them can be slow on a busy runner. */
-const LINE_LIMIT_MS = 15_000;
+/** Starting processes and listing them can be slow on a busy runner. A line can wait for a whole listing. */
+const LIST_LIMIT_MS = 30_000;
+const LINE_LIMIT_MS = LIST_LIMIT_MS + 5_000;
 
 const leftovers = new Set<number>();
 afterEach(() => {
@@ -31,7 +32,7 @@ function start(stays: boolean, reportAfterMs: number) {
   const app = spawn(process.execPath, ["-e", parent(stays)], { detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] });
   if (app.pid) leftovers.add(app.pid);
   const holder = once(app.stdout, "data").then(([data]) => { const pid = Number(String(data)); leftovers.add(pid); return pid; });
-  reportElectronQuit(app, reportAfterMs);
+  reportElectronQuit(app, reportAfterMs, LIST_LIMIT_MS);
   const line = (part: string) => vi.waitFor(() => {
     const found = lines.find((entry) => entry.includes(part));
     if (!found) throw new Error(`no line with ${part}: ${lines.join("")}`);
