@@ -212,9 +212,8 @@
    *
    * The exception: when the gap reaches the outer radius the result is zero or less, and the child keeps a small corner
    * of its own rather than going square. That floor is 1.5px: still a softened corner on a 1x display, and the largest
-   * floor that lifts any result of 0.5px or more by less than the 1px the concentric check tolerates (the rail's
-   * buttons come out at 0.75–1px at the 0.875 scale). The `min()` keeps a nested child never rounder than the md step a
-   * lone control takes. */
+   * floor that lifts any result of 0.5px or more by less than the 1px the concentric check tolerates. The `min()`
+   * keeps a nested child never rounder than the md step a lone control takes. */
   --radius-nested: min(var(--radius-md), max(1.5px, calc(var(--r-outer) - var(--r-pad))));
   /* A shell card's header-band controls (`HEADER_BUTTON_CLASS`, the sidebar's collapse toggle): 24px buttons centred
    * in the 36px band, so 6px from the card's edge at every type scale. The same rule, with the gap from the band. */
@@ -1066,10 +1065,6 @@
      * draws a 10px corner and still gets the macOS 26 value. */
     --window-radius: 0px;
     --shell-card-radius: max(4px, calc(var(--window-radius) - var(--shell-card-inset)));
-    /* The rail's buttons (`RAIL_CONTROL_SIZE_CLASS`, h-9) sit in its `py-2`
-     * and centred across its width; the nearer of the two is their gap from
-     * the rail card's corners, for `rounded-nested`. */
-    --shell-rail-pad: min(--spacing(2), calc((var(--shell-collapsed-rail-width) - --spacing(9)) / 2));
     /* The sidebar card's project header: a `py-1` row of `text-body-sm`
      * (1.25rem line) centred in the 36px band, `px-2` from the card's side. */
     --sidebar-header-row-pad: min(--spacing(2), calc((var(--chrome-band-height) - --spacing(7)) / 2));

@@ -21,7 +21,7 @@ interface Pair {
   actual: number;
   expected: number;
   exception: boolean;
-  /** Measured for the table, not held to the rule: not the corner element (see the call). */
+  /** Measured for the table, not held to the rule (see the call). */
   reportOnly?: boolean;
 }
 
@@ -154,14 +154,28 @@ test("inner corners stay concentric with their container at the small and large 
     for (const scale of SCALES) {
       await setScale(page, scale);
       const tag = String(scale).replace(".", "");
-      // Shell cards: the rail's buttons, the pane header band's buttons, the sidebar card's header and rows.
-      pairs.push(...await measure(page, "rail first button", scale, '[data-testid="sidebar-rail"] [data-testid="sidebar-project-button"]', '[data-testid="sidebar-rail"]', ["TL", "TR"]));
-      pairs.push(...await measure(page, "rail launcher", scale, '[data-testid="sidebar-rail"] [data-testid="sidebar-new-chat"]', '[data-testid="sidebar-rail"]', ["TL"]));
-      pairs.push(...await measure(page, "rail last button", scale, '[data-testid="sidebar-rail"] [data-testid="sidebar-settings"]', '[data-testid="sidebar-rail"]', ["BL", "BR"]));
+      // Shell cards: the pane header band's buttons and the sidebar card's header.
+      // The rail's buttons and the card's rows are not concentric: they share the md corner of the conversation rows.
+      const md = await page.evaluate(() => {
+        const probe = document.body.appendChild(Object.assign(document.createElement("div"), { className: "rounded-md" }));
+        const radius = parseFloat(getComputedStyle(probe).borderTopLeftRadius);
+        probe.remove();
+        return radius;
+      });
+      for (const [name, child, card, corners] of [
+        ["rail first button", "sidebar-project-button", "sidebar-rail", ["TL", "TR"]],
+        ["rail launcher", "sidebar-new-chat", "sidebar-rail", ["TL"]],
+        ["rail last button", "sidebar-settings", "sidebar-rail", ["BL", "BR"]],
+        ["sidebar project home", "sidebar-project-home", "sidebar-card", ["TL", "BL"]],
+      ] as const) {
+        for (const pair of await measure(page, name, scale, `[data-testid="${child}"]`, `[data-testid="${card}"]`, corners)) {
+          expect.soft(Math.abs(pair.actual - md), `${name} ${pair.corner} @${scale}: actual ${pair.actual}, md ${md}`).toBeLessThanOrEqual(0.01);
+          pairs.push({ ...pair, reportOnly: true });
+        }
+      }
       pairs.push(...await measure(page, "pane header last button", scale, '[data-testid="pane-header"] button:last-of-type', '[data-testid="pane"]', ["TL", "TR"]));
       pairs.push(...await measure(page, "sidebar collapse toggle", scale, '[data-testid="sidebar-collapse-toggle"]', '[data-testid="sidebar-card"]', ["TL", "TR"]));
       pairs.push(...await measure(page, "sidebar project header", scale, '[data-testid="sidebar-project-header"]', '[data-testid="sidebar-card"]', ["TL"]));
-      pairs.push(...await measure(page, "sidebar project home", scale, '[data-testid="sidebar-project-home"]', '[data-testid="sidebar-card"]', ["TL", "BL"]));
       // The composer box and the button in its corner, the action row's first.
       pairs.push(...await measure(page, "composer slash trigger", scale, '[data-testid="slash-picker-trigger"]', '[data-testid="composer-frame"]', ["BL"]));
       // The second button of the action row, the same 26px box: its corner is not the box's corner, so it is reported,

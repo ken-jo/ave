@@ -77,4 +77,12 @@ describe("selection plate", () => {
     expect(treeRowTone(true, true)).toBe("font-medium text-foreground");
     expect(treeRowTone(true, false)).toBe("bg-selection-plate font-medium text-foreground");
   });
+
+  it("hands the rail's buttons and plate the corner of the conversation rows", () => {
+    const view = render(rail("memory"));
+    const classes = screen.getByTestId("sidebar-rail").className.split(/\s+/);
+    expect(classes).toEqual(expect.arrayContaining(["[--r-outer:var(--radius-md)]", "[--r-pad:0px]"]));
+    expect(screen.getByTestId("memory").className).toContain("rounded-nested");
+    expect(plateOf(view.container)?.className).toContain("rounded-nested");
+  });
 });

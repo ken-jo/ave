@@ -66,7 +66,8 @@ export interface RailProps {
 
 /**
  * The 46px rail (case 01–03): the project dropdown, the launchers, the views, and search and settings. It stays whenever the
- * sidebar is not hidden; collapsing the sidebar folds only the list beside it (case 21).
+ * sidebar is not hidden; collapsing the sidebar folds only the list beside it (case 21). Its buttons take the md corner of
+ * the conversation rows: concentric with the card they would be nearly square, and a selected one would not match the list.
  */
 export function Rail({ project, launchers, views, footer, selectedId }: RailProps) {
   const { t } = useTranslation();
@@ -77,7 +78,7 @@ export function Rail({ project, launchers, views, footer, selectedId }: RailProp
       ref={listRef}
       aria-label={t("sidebar.railAriaLabel")}
       data-testid="sidebar-rail"
-      className="ave-glass-tint ave-shell-card relative flex min-h-0 w-(--shell-collapsed-rail-width) shrink-0 flex-col items-center overflow-hidden rounded-(--shell-card-radius) bg-card py-2 shadow-(--depth-plane) [--r-outer:var(--shell-card-radius)] [--r-pad:var(--shell-rail-pad)]"
+      className="ave-glass-tint ave-shell-card relative flex min-h-0 w-(--shell-collapsed-rail-width) shrink-0 flex-col items-center overflow-hidden rounded-(--shell-card-radius) bg-card py-2 shadow-(--depth-plane) [--r-outer:var(--radius-md)] [--r-pad:0px]"
     >
       <SelectionPlate ref={plateRef} className="rounded-nested" />
       <div className="flex flex-col items-center gap-1">{project}</div>
