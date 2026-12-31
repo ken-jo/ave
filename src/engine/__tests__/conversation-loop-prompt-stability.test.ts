@@ -350,8 +350,9 @@ describe("session result reads", () => {
     const compact = loop.rebuildToolSchemas({ ...scope, resultRead: undefined });
     const current = loop.rebuildToolSchemas(scope);
     for (const [name, hint] of [["edit_file", "one match"], ["apply_patch", "unique context"]] as const) {
-      const before = compact.find(schema => schema.name === name)!;
-      const after = current.find(schema => schema.name === name)!;
+      const before = compact.find(schema => schema.name === name);
+      const after = current.find(schema => schema.name === name);
+      if (!before || !after) throw new Error("Missing edit tool");
       expect(before.description).not.toContain(hint);
       expect(after.description).toContain(before.description);
       expect(after.description).toContain(hint);
@@ -368,9 +369,10 @@ describe("session result reads", () => {
     toolRegistry.register(shell);
     const scope = loop.resolveToolScope("");
     const compact = { ...scope, resultRead: undefined };
-    const before = loop.rebuildToolSchemas(compact).find(s => s.name === "bash")!;
-    const wire = loop.rebuildToolSchemas(scope).find(s => s.name === "bash")!;
-    const plain = loop.rebuildToolSchemas({ ...compact, compactTools: undefined }).find(s => s.name === "bash")!;
+    const before = loop.rebuildToolSchemas(compact).find(s => s.name === "bash");
+    const wire = loop.rebuildToolSchemas(scope).find(s => s.name === "bash");
+    const plain = loop.rebuildToolSchemas({ ...compact, compactTools: undefined }).find(s => s.name === "bash");
+    if (!before || !wire || !plain) throw new Error("Missing shell tool");
     expect(before).toEqual(plain);
     expect(before.description).toBe(original);
     expect(wire.description).toContain("result.toolUseId");
