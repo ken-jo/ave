@@ -135,6 +135,10 @@ impl Configuration {
                 }
             }
             Request::Prepare { message, .. } if self.pending.is_none() => {
+                if message.starts_with("permissions-v1\n") && !valid_permissions_document(&message)
+                {
+                    return Ok(reply("refused"));
+                }
                 let until = Instant::now() + Duration::from_millis(ms);
                 let (grant, decision) = mpsc::sync_channel(0);
                 let (ready, verified) = mpsc::sync_channel(0);
@@ -183,6 +187,16 @@ impl Configuration {
     }
 }
 
+// Only the authenticated owner accepts document bytes. Keep the path helper
+// independent of the JSON parser and never put document text in an error.
+fn valid_permissions_document(message: &str) -> bool {
+    let Some(body) = message.splitn(7, '\n').nth(6) else {
+        return false;
+    };
+    body.len() <= 1024 * 1024
+        && super::protocol::object::<&serde_json::value::RawValue>(body).is_ok()
+}
+
 fn lower_hex(text: &str) -> bool {
     text.bytes()
         .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -210,6 +224,18 @@ mod tests {
 
     fn command(operation: &str, digit: &str) -> String {
         json!({"operation":operation,"deadlineMs":500,"transaction":digit.repeat(32)}).to_string()
+    }
+
+    #[test]
+    fn permissions_frame_requires_one_bounded_object() {
+        let valid = |body: &str| {
+            valid_permissions_document(&format!("permissions-v1\ns\nr\n\n1\nh\n{body}"))
+        };
+        assert!(valid("{\n  \"rules\": []\n}\n"));
+        for body in ["", "[]", "null", "{", "{}{}", "{\"a\":}"] {
+            assert!(!valid(body));
+        }
+        assert!(!valid(&format!("{{}}{}", " ".repeat(1024 * 1024))));
     }
 
     #[test]

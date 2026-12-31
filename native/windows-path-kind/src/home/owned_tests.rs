@@ -171,5 +171,87 @@ fn owner_binding_holds_across_recovery_commit_and_revocation() -> std::io::Resul
         replace_configuration(&home, &message, || panic!("replay")),
         b'X'
     );
+    // Exercise the core-only variant against the same sealed private root.
+    crate::faults::move_fixture_entry(&target, &path.join("before-core"))?;
+    let body = "{\n  \"label\": \"\u{d55c}\u{ae00}\"\n}\n";
+    let hash = "sddXqlMwoLLangXRSeaWPs/bLsBP9YIu9Ux/9BPBjHo=";
+    let request = format!(
+        "permissions-v1\n{sid}\n{root_id}\n\n{}\n{hash}\n{body}",
+        body.len()
+    );
+    let stages = || -> Vec<_> {
+        fs::read_dir(&path)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "tmp"))
+            .collect()
+    };
+    for invalid in [
+        request.replace(&root_id, "wrong"),
+        request.replace(&sid, "wrong"),
+        request.replace(hash, &"0".repeat(44)),
+        request.replace(body, "{}"),
+        request.replace(body, &"x".repeat(1024 * 1024 + 1)),
+    ] {
+        assert_eq!(
+            replace_configuration(&home, &invalid, || panic!("invalid proof")),
+            b'X'
+        );
+        assert!(!target.exists() && stages().is_empty());
+    }
+    assert_eq!(
+        replace_configuration(&home, &request, || {
+            let entries = stages();
+            assert_eq!(entries.len(), 1);
+            assert_eq!(
+                fs::write(&entries[0], b"lost").unwrap_err().raw_os_error(),
+                Some(32)
+            );
+            assert!(!target.exists());
+            false
+        }),
+        b'X'
+    );
+    assert!(!target.exists() && stages().is_empty());
+    assert_eq!(
+        replace_configuration(&home, &request, || {
+            fs::write(&target, b"new target").unwrap();
+            true
+        }),
+        b'X'
+    );
+    assert_eq!(fs::read(&target)?, b"new target");
+    assert!(stages().is_empty());
+    crate::faults::move_fixture_entry(&target, &path.join("newer"))?;
+    assert_eq!(replace_configuration(&home, &request, || true), b'C');
+    assert_eq!(fs::read(&target)?, body.as_bytes());
+    assert!(stages().is_empty());
+    assert_eq!(
+        replace_configuration(&home, &request, || panic!("replayed creation")),
+        b'X'
+    );
+    let current = open_absolute(
+        &target.as_os_str().encode_wide().collect::<Vec<_>>(),
+        super::handles::READ_ONLY,
+        SHARE_ALL,
+        OPEN_REPARSE,
+    )
+    .unwrap();
+    let stamp = format!(
+        "{}:0x{:016x}",
+        admission::identity_key(admission::identity(&current).unwrap()),
+        basic(current.raw()).unwrap().change
+    );
+    drop(current);
+    let update = format!(
+        "permissions-v1\n{sid}\n{root_id}\n{stamp}\n2\nRBNvo1WzZ4oRRq0W9+hknpT7T8If536DEMBg9hyq/4o=\n{{}}"
+    );
+    assert_eq!(replace_configuration(&home, &update, || true), b'C');
+    assert_eq!(fs::read(&target)?, b"{}");
+    assert_eq!(
+        replace_configuration(&home, &update, || panic!("stale target")),
+        b'X'
+    );
+    assert!(stages().is_empty());
     crate::faults::remove_fixture_tree(&path)
 }

@@ -89,9 +89,13 @@ export class WindowsQueryCore {
     return next;
   }
 
-  replaceConfiguration(message: string, grant: () => void, signal: AbortSignal, deadline: number): Promise<string> {
+  replaceConfiguration(message: string, grant: () => void, signal: AbortSignal, deadline: number,
+    beforePrepare?: () => void): Promise<string> {
     return this.#write(async (core, epoch, transaction) => {
       signal.throwIfAborted();
+      // Direct permission writes can create a private stage during preparation.
+      // Revalidate after waiting for the slot and again at the commit boundary.
+      beforePrepare?.();
       const prepared = await core.windowsConfiguration(epoch, { operation: "prepare", transaction, message, deadlineMs: remaining(deadline) });
       if (prepared.status !== "ready") throw new Error("Windows configuration was not prepared");
       if (this.#closed || core.state !== "ready" || core.epoch !== epoch) throw new Error("Windows configuration owner changed");

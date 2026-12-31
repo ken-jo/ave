@@ -93,6 +93,15 @@ describe("private core lifetime", () => {
     });
     try {
       const replace = (authorize: () => void) => owner.replaceConfiguration("message", authorize, new AbortController().signal, performance.now() + 5000);
+      const controller = new AbortController();
+      let current = true;
+      const queued = owner.replaceConfiguration("private", grant, controller.signal, performance.now() + 5000, () => {
+        if (!current) throw new Error("revoked while waiting");
+      });
+      current = false;
+      await expect(queued).rejects.toThrow("revoked while waiting");
+      expect(send).not.toHaveBeenCalled();
+      expect(grant).not.toHaveBeenCalled();
       const attempts = await Promise.allSettled([replace(() => { throw new Error("permission revoked"); }), replace(grant)]);
       expect(attempts).toMatchObject([{ status: "rejected", reason: { message: "permission revoked" } },
         { status: "rejected", reason: { message: "Windows configuration owner changed" } }]);

@@ -65,8 +65,19 @@ Before acquiring the lock, the bootstrap verifier keeps its original
 lifetime. The host keeps its SQLite transaction open until process exit.
 A child restart must never release that lock while host writers exist.
 
-The existing settings, policy and permission writers stage the bytes.
-A single serialized slot on the Rust service handles replacement. Each
+For a sealed permissions document up to 1 MiB, the core owns the entire
+stage. It accepts bytes and the prior target identity for the fixed
+permissions leaf, never an arbitrary path. The host rechecks its admission
+after queueing and again before granting the commit. Rust checks the
+private root and target before creating a private, exclusive file. It
+flushes and verifies that file, then uses the same handle to replace the
+target or discard the stage on refusal. A crash can leave a private,
+uncommitted file. Its presence never authorizes a retry or recovery.
+
+Settings, policy and larger permissions documents keep host staging.
+The host chooses the path before dispatch. A failed native request never
+switches to host staging. A single serialized slot on the Rust service
+handles replacement. Each
 request carries a fresh transaction ID and stays in its original epoch.
 Rust holds the verified parents, marker when required, and exclusive stage
 across the ready reply. The host checks revocation, deadline and its

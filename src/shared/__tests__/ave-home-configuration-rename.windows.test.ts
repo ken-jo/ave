@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -9,9 +10,10 @@ import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
 import { useTempPaths as registerTempPaths } from "../../__tests__/test-helpers.js";
 import { _resetAveHomePrivacyForTest, AVE_HOME_CONFIGURATION_MARKER, AVE_HOME_CONFIGURATION_MARKER_CONTENT, AVE_HOME_TRUST_MANIFEST, ensureAveHomePrivate, isAveHomeConfigurationRefused, requireAveHomeEffectSeal, setAveHomePrivacyAtBoot, setAveHomeConfigurationRefusedAtBoot, win32SystemBinary } from "../ave-home.js";
 import { migrateAveHomeConfiguration, migrateAveHomeConfigurationAtBoot } from "../ave-home-configuration.js";
-import { setAveHomeConfigurationOwner, withAveHomeConfigurationWrite, writeOwnerConfigurationFile } from "../ave-home-configuration-access.js";
+import { bindWindowsPermissionsWrite, setAveHomeConfigurationOwner, withAveHomeConfigurationWrite, writeOwnerConfigurationFile } from "../ave-home-configuration-access.js";
 import { permissionsFilePath, readPermissionsFile, updatePermissionsFile } from "../../permissions/permissions-store.js";
 import { _resetAveHomeTrustForTest, evaluateAveHomeTrustAtBoot } from "../ave-home-trust.js";
+import * as atomic from "../../lib/atomic-file.js";
 import * as service from "../../main/windows-paths/query-core.js";
 import * as native from "../ave-home-configuration-rename.js";
 import { commitConfigurationRename, type WindowsConfigurationRename } from "../ave-home-configuration-rename.js";
@@ -161,25 +163,81 @@ describe.runIf(process.platform === "win32")("sealed configuration commits", () 
     }
   });
 
-  it("refuses approval revocation during a selected core permissions write", async () => {
+  it.each(["queued", "prepared", "lost reply"])("guards the selected core permissions write when %s", async phase => {
     const { home, dispatch } = fixture();
     dispatch.mockRestore();
     evaluateAveHomeTrustAtBoot(home);
     const target = permissionsFilePath();
+    const stage = vi.spyOn(atomic, "writeUtf8FileAtomicWithOwnedRename");
+    const requests = vi.spyOn(transport, "renameWindowsConfiguration");
     let current = true;
     const owner = new service.WindowsQueryCore("unused", "");
-    const replaceConfiguration = vi.fn(async (_message: string, grant: () => void) => {
-      current = false;
+    const replaceConfiguration = vi.fn(async (_message: string, grant: () => void, _signal: AbortSignal, _deadline: number,
+      beforePrepare?: () => void) => {
+      if (!beforePrepare) throw new Error("Missing admission");
+      if (phase === "queued") current = false;
+      beforePrepare();
+      if (phase === "prepared") current = false;
       grant();
-      return "C";
+      throw Object.assign(new Error("lost reply"), { code: "EBUSY" });
     });
     vi.spyOn(service, "windowsQueryCore").mockReturnValue(Object.assign(owner, { replaceConfiguration }));
-    await expect(updatePermissionsFile(target, file => { file.mode = "auto"; }, {
+    const pending = updatePermissionsFile(target, file => { file.mode = "auto"; }, {
       refresh: async () => true, isCurrent: () => current,
-    })).rejects.toThrow("Approval authority is unavailable");
+    });
+    if (phase === "lost reply") await expect(pending).rejects.toMatchObject({ code: "AVE_RENAME_UNCONFIRMED" });
+    else await expect(pending).rejects.toThrow("Approval authority is unavailable");
+    expect(stage).not.toHaveBeenCalled();
+    expect(requests).toHaveBeenCalledOnce();
     expect(replaceConfiguration).toHaveBeenCalledOnce();
-    expect(replaceConfiguration.mock.calls[0]?.[0].split("\n")[5]).toBe("permissions.json");
+    const input = requests.mock.calls[0]?.[0];
+    const exchange = replaceConfiguration.mock.calls[0];
+    if (!input || !exchange) throw new Error("Missing permissions request");
+    expect(input.stagePath).toBeUndefined();
+    expect(input.expected).toBeUndefined();
+    expect(input.targetIdentity).toBeNull();
+    const digest = createHash("sha256").update(input.content).digest("base64");
+    const expected = ["permissions-v1", input.sid, input.homeIdentity, "", String(Buffer.byteLength(input.content)), digest, input.content].join("\n");
+    expect(exchange[0] === expected).toBe(true);
+    expect(exchange[1]).toThrow();
+    expect(exchange[4]).toThrow();
     expect(existsSync(target)).toBe(false);
+  });
+
+  it.each([0, 1_048_576, 1_048_577])("selects permissions staging by UTF-8 size (%i bytes)", async bytes => {
+    const { home, dispatch } = fixture();
+    dispatch.mockRestore();
+    evaluateAveHomeTrustAtBoot(home);
+    const target = permissionsFilePath();
+    await updatePermissionsFile(target, file => { file.mode = "strict"; });
+    const previous = readFileSync(target, "utf8");
+    const stage = vi.spyOn(atomic, "writeUtf8FileAtomicWithOwnedRename");
+    const requests = vi.spyOn(transport, "renameWindowsConfiguration");
+    const owner = new service.WindowsQueryCore("unused", "");
+    const replaceConfiguration = vi.fn(async (_message: string) => { throw new Error("prepare denied"); });
+    vi.spyOn(service, "windowsQueryCore").mockReturnValue(Object.assign(owner, { replaceConfiguration }));
+    expect(() => bindWindowsPermissionsWrite(join(home, "config", "permissions.json"))).toThrow();
+    const write = bindWindowsPermissionsWrite(target);
+    if (!write) throw new Error("Missing permissions binding");
+    const json = '{\n  "label": "권한"\n}\n';
+    const body = bytes === 0 ? "" : json + " ".repeat(bytes - Buffer.byteLength(json));
+    await expect(write(body, () => {})).rejects.toThrow("prepare denied");
+    expect(requests).toHaveBeenCalledOnce();
+    expect(replaceConfiguration).toHaveBeenCalledOnce();
+    const input = requests.mock.calls[0]?.[0];
+    const message = replaceConfiguration.mock.calls[0]?.[0];
+    if (!input || !message) throw new Error("Missing permissions request");
+    expect(input.targetIdentity).toBeTruthy();
+    if (bytes === 1_048_576) {
+      expect(stage).not.toHaveBeenCalled();
+      const digest = createHash("sha256").update(body).digest("base64");
+      const expected = ["permissions-v1", input.sid, input.homeIdentity, input.targetIdentity, String(bytes), digest, body].join("\n");
+      expect(message === expected).toBe(true);
+    } else {
+      expect(stage).toHaveBeenCalledOnce();
+      expect(message.split("\n")[5]).toBe("permissions.json");
+    }
+    expect(readFileSync(target, "utf8") === previous).toBe(true);
   });
 
   it.each(["owner", "marker", "target", "grant"])("refuses a changed %s after native preparation", async change => {
@@ -221,7 +279,10 @@ describe.runIf(process.platform === "win32")("sealed configuration commits", () 
           if (outcome === "changed") writeFileSync(target, "other writer");
           if (outcome === "sibling") writeFileSync(join(home, "unrelated.log"), "entry");
           if (outcome === "widened") execFileSync(win32SystemBinary("icacls"), [home, "/grant", "*S-1-1-0:R", "/q"], { windowsHide: true, stdio: "pipe" });
-          if (outcome === "replaced-stage") writeFileSync(input.stagePath, "replacement");
+          if (outcome === "replaced-stage") {
+            if (!input.stagePath) throw new Error("Missing permissions stage");
+            writeFileSync(input.stagePath, "replacement");
+          }
         }
         assertCurrent?.();
       }, signal);
@@ -300,7 +361,10 @@ describe.runIf(process.platform === "win32")("sealed configuration commits", () 
       await Promise.resolve();
       if (change === "owner") setAveHomeConfigurationOwner(undefined);
       if (change === "refused") setAveHomeConfigurationRefusedAtBoot(home);
-      if (change === "stage") writeFileSync(input.stagePath, "altered");
+      if (change === "stage") {
+        if (!input.stagePath) throw new Error("Missing configuration stage");
+        writeFileSync(input.stagePath, "altered");
+      }
       if (change === "directory") {
         renameSync(dirname(target), join(home, "previous"));
         mkdirSync(dirname(target));

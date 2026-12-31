@@ -7,7 +7,7 @@ import { AVE_HOME_CONFIGURATION_DIRECTORY } from "./ave-home-configuration-marke
 
 /** Only settings, policy and the root permissions store can use the native commit.
  * The request carries observations, never authority to skip the native owner's checks. */
-export interface WindowsConfigurationRename {
+export type WindowsConfigurationReplacement = {
   readonly home: string;
   readonly homeIdentity: string;
   readonly configIdentity?: string;
@@ -17,23 +17,48 @@ export interface WindowsConfigurationRename {
   readonly rootClock?: string;
   readonly directoryClock?: string;
   readonly sid: string;
-  readonly stagePath: string;
   readonly target: string;
-  readonly expected: { readonly dev: bigint; readonly ino: bigint; readonly birthtimeNs: bigint };
   readonly content: string;
+} & ({
+  readonly nativePermissions: true;
+  readonly stagePath?: never;
+  readonly expected?: never;
+} | {
+  readonly nativePermissions?: false;
+  readonly stagePath: string;
+  readonly expected: { readonly dev: bigint; readonly ino: bigint; readonly birthtimeNs: bigint };
+});
+
+export type WindowsConfigurationRename = WindowsConfigurationReplacement & {
   readonly claim: Int32Array;
   readonly deadline: number;
+};
+
+export function fitsNativePermissionsWrite(content: string): boolean {
+  const size = Buffer.byteLength(content);
+  return size > 0 && size <= 1024 * 1024;
 }
 
 function refused(): never { throw new Error("Windows configuration rename is not current"); }
 
 function replacementMessage(input: WindowsConfigurationRename): string {
-  const { home, target, stagePath, expected, content } = input;
+  const { home, target, content } = input;
   const name = win32.basename(target);
   const permissions = name === "permissions.json";
   const directory = permissions ? home : win32.join(home, AVE_HOME_CONFIGURATION_DIRECTORY);
   if (permissions ? input.committedMarkerIdentity || input.configIdentity || input.rootClock || input.directoryClock
     : !input.rootClock || !input.configIdentity || !input.directoryClock) refused();
+  if (input.nativePermissions) {
+    // The epoch owns the root and the fixed leaf. Only the first six LF
+    // separators are framing. The final field is the original UTF-8 document.
+    if (!permissions || target !== win32.join(home, "permissions.json") || !fitsNativePermissionsWrite(content)
+      || input.stagePath !== undefined || input.expected !== undefined || input.targetIdentity === "") refused();
+    const fields = ["permissions-v1", input.sid, input.homeIdentity, input.targetIdentity ?? "",
+      String(Buffer.byteLength(content)), createHash("sha256").update(content).digest("base64")];
+    if (fields.some(field => /[^\x20-\x7e]/u.test(field))) refused();
+    return [...fields, content].join("\n");
+  }
+  const { stagePath, expected } = input;
   const stage = win32.basename(stagePath);
   if ((!permissions && name !== "settings.json" && name !== "policy.json") || target !== win32.join(directory, name)
     || stagePath !== win32.join(directory, stage) || !stage.startsWith(`.${name}.`)
@@ -181,18 +206,24 @@ export async function commitConfigurationRename(input: WindowsConfigurationRenam
     // The private inspection supplies the bound desktop lock, seal and approval
     // checks. Only this request can grant the held stage in the current epoch.
     if (!assertCurrent) refused();
-    assertCurrent();
-    signal.throwIfAborted();
     let active = true;
+    const beforePrepare = () => {
+      if (!active) refused();
+      assertCurrent();
+      signal.throwIfAborted();
+      if (!(performance.now() < deadline) || Atomics.load(claim, 0) !== 0) refused();
+    };
     try {
+      beforePrepare();
       const result = await owner.replaceConfiguration(message, () => {
         if (!active) refused();
         grant();
-      }, signal, deadline);
+      }, signal, deadline, beforePrepare);
       settleRename(claim, result);
     } finally { active = false; }
     return;
   }
+  if (input.nativePermissions) refused();
   const frame = replacementFrame(message);
   const generation = retirement;
   await withWindowsPathKindHelperAsync(async (helper, identify) => {
