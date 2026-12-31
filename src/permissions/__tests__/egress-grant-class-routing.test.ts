@@ -224,9 +224,9 @@ describe.runIf(process.platform === "win32")("egress grant class through the con
     const launch = await launchFor(TOKEN);
     try {
       resolveName = async () => [...addresses];
-      const routing = routingFixture(upstream.port, "manual");
-      routing.useUpstream(true);
-      setEgressRelayRouter(routing.router);
+      const { router, useUpstream: forwardNames } = routingFixture(upstream.port, "manual");
+      forwardNames(true);
+      setEgressRelayRouter(router);
       for (const count of [1, 2]) {
         expect(await wireRequest(laneFor(launch.proxyPort), "GET")).toMatch(/^HTTP\/1\.1 200/u);
         expect(approval.requests.map((request) => request.network)).toEqual(Array(count).fill("public"));
