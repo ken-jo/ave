@@ -979,6 +979,8 @@ async function verifySyncedTranscript(path: string, expected: Buffer, verify: ()
 type MetadataReader = (id: string) => SessionMetadata | null;
 
 const SEARCH_REPAIR_INTENT = ".search-repair.json";
+/** Long enough for the turn to reach its model request; a search meanwhile writes the row itself. */
+const OWED_SEARCH_ROW_DELAY_MS = 1_000;
 
 export interface TranscriptReplacement {
   replace(lines: string): Promise<void>;
@@ -1093,6 +1095,7 @@ export class SessionRepository {
   }
 
   closeSearchIndex(): void {
+    this.writeOwedSearchRows();
     this.lastProjection = undefined;
     this.searchIndex.close();
   }
@@ -1144,6 +1147,7 @@ export class SessionRepository {
     onGap?: (id: string) => void): SessionSearchEntry[] | undefined {
     // Require two code points; exactly two use LIKE because trigram MATCH requires three.
     if ([...query.trim()].length < 2) return [];
+    this.writeOwedSearchRows();
     const rows = this.withOpenIndex(index => index.query(query, {
       kind: options.kind,
       routineId: options.routineId,
@@ -1211,8 +1215,10 @@ export class SessionRepository {
     return false;
   }
 
-  protected async saveSessionLocked(sessionId: string, targetPath: string, messages: unknown[], schedules?: ScheduleRunRecord[], _hint?: "before-journal", archiveNumber?: number): Promise<void> {
-    await this.commitSessionLocked(sessionId, targetPath, messages, schedules, archiveNumber);
+  protected async saveSessionLocked(sessionId: string, targetPath: string, messages: unknown[], schedules?: ScheduleRunRecord[], hint?: "before-journal", archiveNumber?: number): Promise<void> {
+    const commit = () => this.commitSessionLocked(sessionId, targetPath, messages, schedules, archiveNumber);
+    if (hint === "before-journal" && await this.indexAfterModelStart(sessionId, commit, messages)) return;
+    await commit();
     this.indexSessionForSearch(sessionId, messages);
   }
 
@@ -1557,7 +1563,62 @@ export class SessionRepository {
   }
 
   protected indexSessionForSearch(sessionId: string, messages?: unknown[]): void {
-    this.withOpenIndex(() => this.writeSessionSearchRow(sessionId, messages));
+    const written = this.withOpenIndex(() => this.writeSessionSearchRow(sessionId, messages));
+    if (written && this.owedSearchRows.delete(sessionId)) this.settleOwedSearchRows();
+  }
+
+  /** Rows a save before the turn's journal left to write: the messages it saved, or undefined to read the transcript. */
+  private readonly owedSearchRows = new Map<string, unknown[] | undefined>();
+  private owedSearchWrites = 0;
+  /** This store wrote the repair marker for owed rows alone, so writing them all may remove it. */
+  private ownsRepairMarker = false;
+  private owedSearchTimer?: NodeJS.Timeout;
+
+  /**
+   * Save now and write the search row shortly after, so that indexing a long conversation does not hold up its next model
+   * request. The repair marker is durable before the save, so an app that ends in between rebuilds the index at its next
+   * start; within this run every search, and closing the index, writes the owed rows first.
+   * False, with nothing written, when the marker could not be published.
+   */
+  private async indexAfterModelStart(sessionId: string, write: () => Promise<void>, messages?: unknown[]): Promise<boolean> {
+    this.owedSearchWrites += 1;
+    try {
+      if (!this.hasSearchRepairIntent()) {
+        // Without a marker the row is written with the save, as for any other one.
+        if (!await this.publishSearchRepair().catch(() => false)) return false;
+        this.ownsRepairMarker = true;
+      }
+      try {
+        await write();
+      } finally {
+        // A failed write may still have replaced the file; the row then follows what is on disk.
+        this.owedSearchRows.set(sessionId, messages);
+        this.owedSearchTimer ??= setTimeout(() => this.writeOwedSearchRows(), OWED_SEARCH_ROW_DELAY_MS).unref();
+      }
+      return true;
+    } finally {
+      this.owedSearchWrites -= 1;
+      this.settleOwedSearchRows();
+    }
+  }
+
+  private writeOwedSearchRows(): void {
+    clearTimeout(this.owedSearchTimer);
+    this.owedSearchTimer = undefined;
+    for (const [sessionId, messages] of [...this.owedSearchRows]) {
+      try {
+        this.indexSessionForSearch(sessionId, messages);
+      } catch (error) {
+        // The marker stays, so the next start rebuilds the index.
+        log.warn("search row for a saved conversation was not written: %s", (error as Error).message);
+      }
+    }
+  }
+
+  private settleOwedSearchRows(): void {
+    if (!this.ownsRepairMarker || this.owedSearchWrites > 0 || this.owedSearchRows.size > 0) return;
+    this.ownsRepairMarker = false;
+    this.clearSearchRepairIntent();
   }
 
   protected hasSearchRepairIntent(): boolean {
@@ -1565,6 +1626,8 @@ export class SessionRepository {
   }
 
   protected markSearchRepair(): void {
+    // From here the marker stands for a whole rebuild, which only that rebuild may end.
+    this.ownsRepairMarker = false;
     if (!this.hasSearchRepairIntent()) this.sessionNamespace.writeExistingJsonSync(SEARCH_REPAIR_INTENT, true);
   }
 
@@ -1573,6 +1636,11 @@ export class SessionRepository {
   }
 
   protected clearSearchRepairIntent(): void {
+    if (this.owedSearchWrites > 0 || this.owedSearchRows.size > 0) {
+      // A rebuild that ends during such a save may not have read it; the marker then stays for the owed rows.
+      this.ownsRepairMarker = true;
+      return;
+    }
     try {
       unlinkSync(join(this.sessionsDir, SEARCH_REPAIR_INTENT));
     } catch (error) {
@@ -2320,7 +2388,8 @@ export class SessionRepository {
     return write();
   }
 
-  protected async mutateSessionSearchSource(sessionId: string, write: () => Promise<void>, _hint?: "before-journal"): Promise<void> {
+  protected async mutateSessionSearchSource(sessionId: string, write: () => Promise<void>, hint?: "before-journal"): Promise<void> {
+    if (hint === "before-journal" && await this.indexAfterModelStart(sessionId, write)) return;
     await write();
     this.indexSessionForSearch(sessionId);
   }
@@ -3024,6 +3093,7 @@ export class SessionRepository {
     await remove();
     this.lastProjection = undefined;
     this.withOpenIndex(index => index.deleteSession(sessionId));
+    if (this.owedSearchRows.delete(sessionId)) this.settleOwedSearchRows();
   }
 
   private toolResultArtifactsDir(sessionId: string): string {
