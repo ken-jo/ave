@@ -2,7 +2,7 @@ import type { VerifiedUserKeyboardIntent } from "../../shared/keyboard-intent.js
 import { t } from "../../i18n/runtime.js";
 import type { TerminalPaneInput } from "./terminal-pane-input.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
-import { formatQueueDisplay, formatQueueInject, queueAppSource, queueTypedText } from "../../shared/conversation-input-grouping.js";
+import { formatQueueDisplay, formatQueueInject, queueAppSource, queueTypedAddresses, queueTypedText } from "../../shared/conversation-input-grouping.js";
 import { createDlpSafeUuid } from "../../shared/dlp-safe-id.js";
 import { parseFileMentionReferences } from "../../shared/file-mention-reference.js";
 import { formatAppMessageEnvelope } from "../../shared/mcp-app-message-source.js";
@@ -56,6 +56,7 @@ export function createConversationInputSteerer(
         const result = enqueue(text, {
           ...(source === undefined ? { steering: true as const } : {}),
           ...(displayText === undefined ? {} : { displayText }),
+          typedAddresses: queueTypedAddresses(claim.rows),
           typedText: queueTypedText(claim.rows).flatMap(typed => sanitize(typed, "display") ?? []),
           onInjected: () => {
             queue.settleHandoff(turnId, handoffId, true);
@@ -92,6 +93,7 @@ export interface ConversationInputAdmission {
   readonly delivery: QueueDelivery;
   readonly displayText?: string;
   readonly typedText: readonly string[];
+  readonly typedAddresses: readonly string[];
   canEnter(): boolean;
   enter(): void;
 }
@@ -256,6 +258,7 @@ export class ConversationInputBinding {
           delivery: selected ? "interrupt" : "queue",
           ...(displayText === undefined ? {} : { displayText }),
           typedText: queueTypedText(claim.rows),
+          typedAddresses: queueTypedAddresses(claim.rows),
           canEnter: () => this.canDispatch(queue),
           enter: () => {
             if (!queue.admit(claim.requestId)) return;
@@ -324,7 +327,7 @@ export class ConversationInputBinding {
         if (!allowAppSource && command.appSource !== undefined) return { ok: false as const, error: "invalid-input" };
         const id = this.owner.terminal
           ? this.owner.terminal.add(queue, command, keyboardIntent, typed)
-          : queue.add(command.text, command.mode, command.appSource, false, typed);
+          : queue.add(command.text, command.mode, command.appSource, false, typed, command.typedAddresses);
         if (!id) return { ok: false as const, error: "invalid-input" };
         break;
       }
@@ -348,7 +351,7 @@ export class ConversationInputBinding {
         if (command.draft !== undefined) {
           if (queue.isFull(command.draft.text)) return { ok: false as const, error: "queue-full" };
           if (!allowAppSource && command.draft.appSource !== undefined) return { ok: false as const, error: "invalid-input" };
-          const id = queue.add(command.draft.text, "queue", command.draft.appSource, false, typed);
+          const id = queue.add(command.draft.text, "queue", command.draft.appSource, false, typed, command.draft.typedAddresses);
           if (!id) return { ok: false as const, error: "invalid-input" };
           ids.add(id);
         }

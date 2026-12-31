@@ -1,4 +1,5 @@
 import { captureKeyboardSurface, surfaceForContents } from "../../main/approval-surfaces.js";
+import { parseTypedAddresses } from "../../shared/typed-own-address.js";
 import { shellTaskOutputTarget } from "../../shared/shell-tasks.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 // Side chat owns independent loops and streams; never mutate the main conversation.
@@ -455,7 +456,7 @@ export function registerSideChatHandlers(deps: IpcDeps): import("./transcript.js
     keyboardIntent?: VerifiedUserKeyboardIntent,
   ) => {
     const sender = senderWindow.webContents;
-    const p = (payload ?? {}) as { input?: unknown; attachments?: unknown; originSessionId?: unknown; sendRequestId?: unknown; surface?: unknown; sessionId?: unknown; inputOrigin?: unknown; userActivation?: unknown };
+    const p = (payload ?? {}) as { input?: unknown; attachments?: unknown; originSessionId?: unknown; sendRequestId?: unknown; surface?: unknown; sessionId?: unknown; inputOrigin?: unknown; userActivation?: unknown; typedAddresses?: unknown };
     if (typeof p.input !== "string") {
       return { ok: false as const, error: "invalid-input" };
     }
@@ -563,6 +564,7 @@ export function registerSideChatHandlers(deps: IpcDeps): import("./transcript.js
           settingsService,
           ...(queueAdmission ? { hostSubmitted: true as const, queueDelivery: queueAdmission.delivery, typedText: queueAdmission.typedText.map(text => redactOutgoingDisplayText(settingsService, text)) } : {}),
           inputOrigin,
+          typedAddresses: queueAdmission?.typedAddresses ?? parseTypedAddresses(p.typedAddresses),
           ...(displayText === undefined ? {} : { displayText }),
           ...(inputOrigin === "user-keyboard" ? { keyboard: { intent: keyboardIntent, sessionId: turnSideChatSessionId } } : {}),
           ...(attachments && attachments.length > 0 ? { attachments } : {}),

@@ -26,6 +26,8 @@ export interface ConversationInputRow {
   readonly appSource?: string;
   /** A person is known to have typed or pasted the whole text. It decides only what a summary keeps word for word. */
   readonly typed?: true;
+  /** The addresses of this computer in the text that were typed in the composer. */
+  readonly typedAddresses?: readonly string[];
   readonly mode: ConversationInputMode;
   readonly selected: boolean;
   readonly createdAt: number;
@@ -66,7 +68,7 @@ export class ConversationInputQueue {
     return this.rows.length >= CONVERSATION_INPUT_MAX_ROWS || this.exceedsTotal(this.rows, text);
   }
 
-  add(text: string, mode: ConversationInputMode, appSource?: string, terminalWaiting = false, typed = false): string | undefined {
+  add(text: string, mode: ConversationInputMode, appSource?: string, terminalWaiting = false, typed = false, typedAddresses: readonly string[] = []): string | undefined {
     if (this.retired) return;
     const value = text.trim();
     if (!value || value.length > CONVERSATION_INPUT_MAX_CHARS || this.isFull(value)) return;
@@ -76,7 +78,7 @@ export class ConversationInputQueue {
     this.rows = [...this.rows, {
       id, text: value, mode, ...(appSource === undefined ? {} : { appSource }), selected: false,
       ...(terminalWaiting ? { terminalWaiting: true as const } : {}),
-      ...(typed && appSource === undefined ? { typed: true as const } : {}),
+      ...(typed && appSource === undefined ? { typed: true as const, ...(typedAddresses.length > 0 ? { typedAddresses } : {}) } : {}),
       createdAt: now, ...(appSource === undefined ? {} : { expiresAt: now + APP_ROW_TTL_MS }), delivery: PENDING,
     }];
     return id;
@@ -95,7 +97,7 @@ export class ConversationInputQueue {
     const value = text.trim();
     if (!value || value.length > CONVERSATION_INPUT_MAX_CHARS) return "invalid-input";
     if (this.exceedsTotal(this.rows.filter(row => row.id !== id), value)) return "queue-full";
-    if (!this.update(id, ({ typed: was, ...row }) => ({ ...row, text: value, ...(typed && was ? { typed: was } : {}), delivery: PENDING }))) return "stale-row";
+    if (!this.update(id, ({ typed: was, typedAddresses, ...row }) => ({ ...row, text: value, ...(typed && was ? { typed: was, ...(typedAddresses ? { typedAddresses } : {}) } : {}), delivery: PENDING }))) return "stale-row";
   }
 
   select(id: string, selected: boolean): void {

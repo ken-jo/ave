@@ -3067,8 +3067,8 @@ Conversation close and app shutdown wait for the native exit and cleanup.
 The desktop-only local ports switch defaults off. When enabled, new isolated
 macOS commands can open ports reachable from this device’s network. Direct
 connections from the command to local addresses are refused. The invocation
-proxy always refuses loopback and unspecified destinations. Other destinations
-follow Ave’s network rules.
+proxy refuses unspecified destinations, and loopback ones except an address the
+user wrote in the conversation. Other destinations follow Ave’s network rules.
 The command’s relay and proxy listen before its profile is built, and the
 Tailnet listener keeps its socket open while serving. After a macOS command
 ends, its proxy stops forwarding and keeps both available loopback binds
@@ -5143,7 +5143,8 @@ in its directory.
   `hostLoopback: "allow"`. The listener forwards
   to Ave's egress relay and stamps the command's egress token on every request it
   forwards, replacing any `Proxy-Authorization` the client sent, so refusals
-  are attributed to the command that made them. It refuses loopback and
+  are attributed to the command that made them. Except for a loopback address
+  the user wrote in the conversation, it refuses loopback and
   unspecified destinations in any numeric spelling, IPv4-mapped and
   IPv4-compatible IPv6 included. Measured on Windows 11 26H2 (build 26300): a
   container reached its own port, and could not reach another command's port,

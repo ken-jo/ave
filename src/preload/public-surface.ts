@@ -104,6 +104,7 @@ function buildSurfaceForChatGroup(chatGroupId: string) {
       ...(options?.sendRequestId !== undefined ? { sendRequestId: options.sendRequestId } : {}),
       ...(options?.expectedSessionId !== undefined ? { expectedSessionId: options.expectedSessionId } : {}),
       ...(options?.suggested ? { suggested: true } : {}),
+      ...(userIntent?.typedAddresses ? { typedAddresses: userIntent.typedAddresses } : {}),
       // One Enter gesture authorizes abort-and-send together; consume its intent once.
       ...(options?.interrupt === true ? { interrupt: true } : {}),
       ...((inputOrigin === "user-keyboard" || (inputOrigin === "app-emitted" && options?.interrupt === true))
@@ -129,6 +130,7 @@ function buildSurfaceForChatGroup(chatGroupId: string) {
   } : {
     inputOrigin: "user-keyboard",
     userActivation: consumeUserKeyboardIntent(userIntent),
+    ...(userIntent?.typedAddresses ? { typedAddresses: userIntent.typedAddresses } : {}),
   }),
   chatNew: async (project?: { projectRoot?: string; projectName?: string }, options?: ChatNewOptions): Promise<ChatNewReply> =>
     options === undefined ? ipcRenderer.invoke(CHANNELS.chat.new, project, chatGroupId)

@@ -3,6 +3,7 @@ import { openInvocationProxyListener } from "../permissions/egress-invocation-li
 import {
   egressInvocationAbortSignal, egressInvocationOwner, onEgressInvocationReleased, releaseEgressInvocation,
 } from "../permissions/egress-invocations.js";
+import { isTypedOwnAddress } from "../permissions/egress-runtime.js";
 import { onSandboxStatusChanged } from "../permissions/sandbox-capability.js";
 import type { ContainedShellLifecycle } from "./contained-shell-lifecycle.js";
 
@@ -84,6 +85,7 @@ export function openShellEgressAdmission(input: {
         upstream: () => admission.acceptsConnections()
           ? { host: "127.0.0.1", port: relay.port, proxyAuthorization: relay.proxyAuthorization }
           : undefined,
+        allowsLoopback: (host, port) => isTypedOwnAddress(owner.context.sessionId, host, port),
         onRefused: relay.recordRefusal,
       });
       assertAdmission();

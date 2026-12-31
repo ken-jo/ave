@@ -231,13 +231,16 @@ export function createConversationCommandPort(
         const publicTurn = publicTurnControlFor(actor, command);
         const stops = [commandContext.abortSignal, publicTurn?.abortController.signal, command.until].filter((signal) => signal !== undefined);
         const abortableContext = stops.length === 0 ? commandContext : { ...commandContext, abortSignal: AbortSignal.any(stops) };
-        const payload = bindMessageSendPayload(actor, command.payload);
+        const typedAfar = command.typedAfar === true && isRemoteConnection(remoteControllerAuthority);
+        const bound = bindMessageSendPayload(actor, command.payload);
+        // The same composer runs over the user's own remote connection, and says there too what was typed in it.
+        const payload = typedAfar && bound ? { ...bound, typedAddresses: (command.payload as { typedAddresses?: unknown }).typedAddresses } : bound;
         return handleChatSend(
           deps,
           command.tile && payload ? { ...payload, ...command.tile } : payload,
           remoteControllerAuthority === undefined
             ? { ...abortableContext, keyboardIntent: actor.kind === "desktop-owner" ? command.keyboardIntent : undefined }
-            : { ...abortableContext, typedAfar: command.typedAfar === true && isRemoteConnection(remoteControllerAuthority), remoteControllerAuthority: bindRemoteControllerToSession(remoteControllerAuthority, deps.conversationLoop.getSessionId()) },
+            : { ...abortableContext, typedAfar, remoteControllerAuthority: bindRemoteControllerToSession(remoteControllerAuthority, deps.conversationLoop.getSessionId()) },
         );
       }
       case "turn.cancel-own": {

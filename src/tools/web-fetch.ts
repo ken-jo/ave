@@ -242,15 +242,16 @@ export function createWebFetchTool(singleHopFetch: typeof fetch): Tool {
           authorizeTarget: async (target, signal) => {
             await context.authorizeNetworkTarget?.(target, signal);
             signal.throwIfAborted();
-            // Only an initial literal local address is refused before lookup or transport.
+            // Only an initial literal local address that the user did not write is refused before lookup or transport.
             // A redirect already came from another principal, even if its destination is blocked.
-            if (firstHop && classifyAddress(target.hostname) === "this-computer") {
+            if (firstHop && classifyAddress(target.hostname) === "this-computer" && !context.isTypedOwnAddress?.(target)) {
               localRefusal = new NetworkGuardError("Local address blocked");
               throw localRefusal;
             }
             firstHop = false;
           },
           allowPrivateNetworks: allowPrivateNetwork,
+          allowLoopback: (target) => context.isTypedOwnAddress?.(target) === true,
           fetchImpl: singleHopFetch,
           signal: context.abortSignal,
           headers: {

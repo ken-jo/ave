@@ -194,7 +194,8 @@ describe("ConversationCommandPort", () => {
         pairedShare: pairedShareFixture(), pairedShareGuard: { isCurrent: () => true, refreshCurrent: async () => true },
         ...(kind && { remoteConnection: true as const }),
       });
-    await expect(port.execute(actor, { kind: "message.send", payload: { input: "typed there", typedText: ["forged"] }, typedAfar: true })).resolves.toEqual(completedTurn);
+    await expect(port.execute(actor, { kind: "message.send", payload: { input: "typed there", typedText: ["forged"], typedAddresses: ["localhost 3000"] }, typedAfar: true })).resolves.toEqual(completedTurn);
+    expect((turnOptions(runTurn) as { typedAddresses?: unknown }).typedAddresses).toEqual(expected === undefined ? [] : ["localhost 3000"]);
     expect((turnOptions(runTurn) as { typedText?: unknown }).typedText).toEqual(expected);
   });
 

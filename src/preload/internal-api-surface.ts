@@ -306,7 +306,8 @@ export function buildInternalApiSurface() {
         ...(sessionId !== undefined ? { sessionId } : {}),
         // The same one-shot intent chatSend consumes; a send without a valid one is never the user's keyboard.
         ...(origin?.inputOrigin === "user-keyboard"
-          ? { inputOrigin: "user-keyboard", userActivation: consumeUserKeyboardIntent(origin.userIntent) }
+          ? { inputOrigin: "user-keyboard", userActivation: consumeUserKeyboardIntent(origin.userIntent),
+            ...(origin.userIntent?.typedAddresses ? { typedAddresses: origin.userIntent.typedAddresses } : {}) }
           : { inputOrigin: "queue-auto" }),
       }) as Promise<
         | { ok: true; result: TurnResult }
