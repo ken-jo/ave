@@ -2650,6 +2650,7 @@
                   "status": {
                     "enum": [
                       "uploading",
+                      "settling",
                       "retained",
                       "retired",
                       "ready",
@@ -2733,7 +2734,7 @@
           }
         },
         "core/windowsProfile": {
-          "description": "Reserves the profile writer and confirms the host's lifetime read guard.",
+          "description": "Reserves the profile writer and confirms the host's lifetime read guard. The same host resumes after a lost core.",
           "params": {
             "additionalProperties": false,
             "properties": {
@@ -2743,6 +2744,7 @@
               "operation": {
                 "enum": [
                   "reserve",
+                  "resume",
                   "confirm"
                 ],
                 "type": "string"
