@@ -607,6 +607,7 @@ async function runTurnInSpan(
       ...(personaPromptMeta ? { activePersonaPrompt: personaPromptMeta } : {}),
       ...(options.resumesInterruptedTurn ? { resumesInterruptedTurn: true as const } : {}),
       ...(typedByUser ? { typedByUser: true as const } : typedText.length ? { typedText } : {}),
+      ...(replaced?.archivedText ? { archivedText: replaced.archivedText } : {}),
       ...(options.displayText !== undefined
         ? { displayText: options.displayText }
         : customCommandDisplayText !== undefined

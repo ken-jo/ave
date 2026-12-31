@@ -17,7 +17,7 @@ import { isUserTurnMessage, serializeMessageForEstimation, type GenericMessage }
 import {
   callSummaryLLM, collectPinned, DEFAULT_PRESERVE_RECENT_TURNS, freezeBoundary, makeToolLedger,
   parseSummary, renderBoundaryAsPreamble, renderCompactSummaryMessage, keepPersonMessages,
-  SCHEDULE_RUNS_KEPT_VERBATIM, SUMMARY_TEMPLATE_PROMPT_V1, TOOL_BOUNDARY_LEDGER_K, transcriptByteRoom, withSummaryBoundary,
+  SCHEDULE_RUNS_KEPT_VERBATIM, SUMMARY_TEMPLATE_PROMPT_V1, TOOL_BOUNDARY_LEDGER_K, transcriptByteRoom, withArchivedText, withSummaryBoundary,
   type CompactBoundary,
 } from "../structured-compact.js";
 import { compactionInputBudget, compactionReviewer, contextBudgetForCurrentRuntime, wireEstimateRoute } from "./compaction.js";
@@ -116,7 +116,7 @@ const detached = (text: string) => Buffer.from(text, "utf16le").toString("utf16l
 
 // Keep only the longest suffix that could fit. Once the transcript ends, pack from
 // newest to oldest, reversing the rows inside each block back to conversation order.
-function recentBlocks(capacity: number, limits: Omit<SummaryInputLimits, "budget">, keptTokens: number) {
+function recentBlocks(sessionId: string, capacity: number, limits: Omit<SummaryInputLimits, "budget">, keptTokens: number) {
   let kept: KeptMessage[] = [];
   let keptSize = 0;
   const units: Unit[] = [];
@@ -145,7 +145,8 @@ function recentBlocks(capacity: number, limits: Omit<SummaryInputLimits, "budget
     current = undefined;
   }
   return {
-    add(row: GenericMessage) {
+    add(stored: GenericMessage) {
+      const row = withArchivedText(stored, sessionId);
       if (row.role !== "tool_result") finishUnit();
       const hasCalls = row.role === "assistant" && !!row.toolCalls?.length;
       if (hasCalls) round++;
@@ -254,7 +255,7 @@ function resumeInputs(self: ConversationLoop) {
 // planner as replay. Oversized turns or a late schedule use verified replay.
 export function draftLargeResume(self: ConversationLoop, onPlanning?: () => void) {
   const { route, capacity, limits, keptTokens } = resumeInputs(self);
-  const plan = recentBlocks(Math.max(capacity, 3), limits, keptTokens);
+  const plan = recentBlocks(self.sessionId, Math.max(capacity, 3), limits, keptTokens);
   const measure = resumeTokenCounter();
   const turns: Array<{ rows: GenericMessage[]; bytes: number }> = [];
   let bytes = 0;
@@ -333,7 +334,7 @@ export async function compactLargeResume(
   const runs = self.deps.disableSessionPersistence ? [] : schedules ?? self.deps.memoryManager.sessions.listScheduleRunRecords?.(sessionId) ?? [];
   const projectedRuns = projectScheduleRunHistory([], runs);
   const prepared = runs.length ? undefined : draft?.verified(count, firstRecent, inputs);
-  const plan = prepared?.plan ?? recentBlocks(Math.max(capacity, 3), limits, keptTokens);
+  const plan = prepared?.plan ?? recentBlocks(sessionId, Math.max(capacity, 3), limits, keptTokens);
   let run = 0;
   function addRun() {
     const row = projectedRuns[run++];

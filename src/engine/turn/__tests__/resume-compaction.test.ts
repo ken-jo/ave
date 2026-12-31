@@ -1,4 +1,5 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setFlagsFromString } from "node:v8";
@@ -8,6 +9,7 @@ import { requiredFixture } from "../../../__tests__/support/required-fixture.js"
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { inspectLargeTranscript, regularTranscript } from "../../../memory/large-session-resume.js";
 import { scheduleRunKey, type ScheduleRunRecord } from "../../../shared/routines-types.js";
+import { aveHome } from "../../../shared/ave-home.js";
 import { minimumTokens } from "../../../shared/token-estimate.js";
 import { estimateMessageTokensForWire, estimateTokens } from "../../auto-compact.js";
 import { streamBackgroundCall } from "../../background-usage.js";
@@ -320,6 +322,22 @@ describe("first send after opening a large session without a summary", () => {
     const large = await open("가".repeat(10_400));
     expect(large.kept.at(-1)).toBe("rule 7731");
     expect(large.kept.length).toBeLessThan(small.kept.length);
+  });
+
+  it("reads the whole text of a message that stands in the file as its preview", async () => {
+    const { self, recent } = fixture();
+    const file = "compact-1-msg-0-1798700000000-0b9d1c3e-5f7a-4c2d-8e6f-1a3b5c7d9e0f.txt";
+    const whole = ["begin QX-7731", ...Array.from({ length: 60 }, (_, i) => `rule ${i}`), "end 137"].join("\n");
+    const folder = join(aveHome(), "sessions", self.sessionId, "truncated");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, file), whole);
+    const preview: GenericMessage = {
+      role: "user", content: `[…earlier 32 lines truncated, full content saved to ${join(folder, file)}]\n${whole.split("\n").slice(-30).join("\n")}`,
+      meta: { archivedText: { file, sha256: createHash("sha256").update(whole).digest("hex"), typed: true } },
+    };
+    const filler = Array.from({ length: 60 }, (): GenericMessage => ({ role: "assistant", content: "filler ".repeat(200) }));
+    const [boundary] = await resume(self, [...filler, preview, { role: "assistant", content: "noted" }, ...recent]);
+    expect(boundary?.meta?.keptMessages).toEqual([{ text: whole }]);
   });
 
   it("does not hold the text of a very large tool round while it reads the file", async () => {

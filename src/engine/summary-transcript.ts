@@ -8,13 +8,15 @@ export interface TranscriptLine {
   head: string;
   body: string;
   /** A schedule result envelope is `whole`: cutting it would lose its provenance or its closing fence. */
-  kind: "tool" | "assistant" | "user" | "whole";
+  kind: "tool" | "assistant" | "user" | "summary" | "whole";
   /** What was cut out of `body`, and where. */
   left?: { at: number; characters: number };
 }
 
 /** What a cut row keeps at least; a row at or below it is left out rather than cut. */
 const KEPT_ROW_TOKENS = 400;
+/** The same for the earlier summary, which stands for everything before it. */
+const KEPT_SUMMARY_TOKENS = 2_000;
 /** What a cut tool result keeps at least. */
 const KEPT_RESULT_CHARACTERS = 2_000;
 /** Where a request should stay for its cost, when its model has no price step. */
@@ -23,6 +25,7 @@ const COST_TARGET_TOKENS = 100_000;
 const PRICE_STEP_SHARE = 0.75;
 
 const leftOut = (characters: number) => `[… ${characters} characters left out …]`;
+const keptTextTokens = ({ kind }: TranscriptLine) => kind === "summary" ? KEPT_SUMMARY_TOKENS : KEPT_ROW_TOKENS;
 const lineTokens = (text: string) => estimateTokens(`${text}\n`);
 const characters = ({ body, left }: TranscriptLine) => body.length + (left?.characters ?? 0);
 export const lineText = ({ head, body, left }: TranscriptLine) => left === undefined ? `${head}${body}`
@@ -44,15 +47,18 @@ export const keptMessagesBudget = (window: number, threshold: number) => Math.fl
 
 const keptLine = ({ text, left }: KeptMessage): TranscriptLine => ({ head: "", body: text, kind: "user", ...(left ? { left } : {}) });
 
+/** The first line of the app's preview of a longer message, also where a resent or edited message starts with it. */
+const ARCHIVED_NOTE = /^\[…earlier \d+ lines truncated, full content saved to /u;
+
 /** The person's own messages in a row: what a boundary already kept, or the text they typed. */
 export function personMessages({ role, content, meta }: GenericMessage): KeptMessage[] {
   if (role !== "user") return [];
-  if (meta?.compactBoundary) return meta.keptMessages ?? [];
+  if (meta?.compactBoundary) return Array.isArray(meta.keptMessages) ? meta.keptMessages.filter((kept) => typeof kept?.text === "string") : [];
   if (meta?.typedText) return meta.typedText.map((text) => ({ text }));
   if (!meta?.typedByUser && !meta?.userGuidance) return [];
   const typed = typeof content === "string" ? content : content.flatMap((part) => part.type === "text" ? part.text : [])[0];
   const text = meta.displayText ?? typed ?? "";
-  return text.trim() ? [{ text }] : [];
+  return text.trim() && !ARCHIVED_NOTE.test(text) ? [{ text }] : [];
 }
 
 /** A kept message as its own block. The blocks stand before the summary, which is read from its first opening tag to the end of the row. */
@@ -85,7 +91,7 @@ export function transcriptLines(msg: GenericMessage): TranscriptLine[] {
   const body = userContentText(msg.content);
   return [
     ...kept.map((message) => ({ ...keptLine(message), head: "[user] " })),
-    { head: "[earlier summary] ", body: body.slice(body.indexOf("<prior-context-summary>")), kind: "user" },
+    { head: "[earlier summary] ", body: body.slice(body.indexOf("<prior-context-summary>")), kind: "summary" },
   ];
 }
 
@@ -94,6 +100,7 @@ export function transcriptLine(msg: GenericMessage): TranscriptLine {
     const body = userContentText(msg.content);
     if (msg.meta?.scheduleRunId !== undefined) return { head: "", body, kind: "whole" };
     // Another agent's or the host's text is not the person's, which is cut last.
+    if (msg.meta?.compactBoundary) return { head: "[user] ", body, kind: "summary" };
     return { head: "[user] ", body, kind: msg.meta?.hostInputKind && !msg.meta.userGuidance && !msg.meta.typedText ? "assistant" : "user" };
   }
   if (msg.role === "assistant") {
@@ -169,12 +176,13 @@ export function shortenTranscript(source: readonly TranscriptLine[], budget: num
       replace(i, undefined);
     };
     each(["tool", "assistant"], leave);
-    each(["user"], cut(KEPT_ROW_TOKENS));
+    each(["user", "summary"], cut(keptTextTokens));
     each(["user"], leave);
-    each(["tool", "assistant", "user"], cut(0));
+    each(["summary"], leave);
+    each(["tool", "assistant", "user", "summary"], cut(0));
     each(["whole"], leave);
   } else if (limit === "rows") {
-    each(["user"], cut(KEPT_ROW_TOKENS));
+    each(["user", "summary"], cut(keptTextTokens));
   }
   const gone = source.filter((_line, i) => lines[i] === undefined);
   const notice = gone.length ? `[${gone.length} earlier messages left out: ${gone.reduce((sum, line) => sum + characters(line), 0)} characters]` : "";

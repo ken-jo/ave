@@ -90,6 +90,15 @@ describe("what the summary request carries", () => {
     expect(await promptFor(mixed, { summaryInputTokens: 12_100 })).toContain(`[tool_result read_file] [… ${source.length} characters left out …]`);
   });
 
+  it.each([{ kept: [] }, { kept: [{ text: "An older question." }] }])("keeps the earlier summary while it cuts the messages after it ($kept.length kept)", async ({ kept }) => {
+    const boundary: GenericMessage = {
+      role: "user", content: `<prior-context-summary>${withFacts("summary", 6_000)}</prior-context-summary>`,
+      meta: { compactBoundary: true, keptMessages: kept },
+    };
+    const prompt = await promptFor([boundary, person("person", 40_000)], { summaryInputTokens: 6_000 });
+    expect({ summary: held(prompt, "summary"), person: held(prompt, "person") }).toEqual({ summary: 3, person: 2 });
+  });
+
   it("keeps the person's text whole on a summary model with a 32,000 window", async () => {
     const prompt = await promptFor([...toolRound("result", 90_000), assistant("answer", 6_000), person("person", 60_000)], { summaryInputTokens: 25_600 });
     expect(estimateTokens(prompt)).toBeLessThanOrEqual(25_600 * 0.9);

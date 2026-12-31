@@ -1,4 +1,4 @@
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,12 +10,13 @@ import { SessionRepository } from "../../memory/session-repository.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { SystemPromptBuilder } from "../../prompts/system-prompt-builder.js";
 import { makePromptMemorySource } from "../../prompts/__tests__/test-helpers.js";
+import { aveHome } from "../../shared/ave-home.js";
 import { fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { estimateTokens } from "../auto-compact.js";
 import { ConversationLoop } from "../conversation-loop.js";
 import { userContentText, type GenericMessage, type LLMProvider, type StreamEvent, type StreamTurnParams } from "../llm/types.js";
-import { SUMMARY_TEMPLATE_HEADERS_V1 } from "../structured-compact.js";
+import { compactWithBoundary, SUMMARY_TEMPLATE_HEADERS_V1 } from "../structured-compact.js";
 import { makeConversationLoopDeps } from "./conversation-loop-test-helpers.js";
 
 const SESSION = "8b2e4f6a-1c3d-4e5f-9a7b-0c2d4e6f8a1b";
@@ -31,6 +32,7 @@ describe("the person's own words beside a summary", () => {
   let chat: string[];
   let summaries: string[];
   let autoCompact: boolean;
+  let answer: string;
 
   function open(): ConversationLoop {
     const memory = {
@@ -51,7 +53,7 @@ describe("the person's own words beside a summary", () => {
       vendor: "claude",
       async *streamTurn(input: StreamTurnParams): AsyncIterable<StreamEvent> {
         chat.push(input.messages.map((row) => row.role === "user" ? userContentText(row.content) : row.content).join("\n"));
-        yield { type: "text_delta", text: ANSWER };
+        yield { type: "text_delta", text: answer };
         yield { type: "message_complete", stopReason: "end_turn" };
       },
     };
@@ -71,7 +73,7 @@ describe("the person's own words beside a summary", () => {
   };
   const shorten = async (loop: ConversationLoop) => {
     expect((await loop.manualCompact()).compacted).toBe(true);
-    await repository.saveSession(SESSION, rows(loop));
+    await repository.saveSession(loop.getSessionId(), rows(loop));
   };
   const rows = (loop: ConversationLoop) => loop.getHistory().getMessages() as GenericMessage[];
 
@@ -90,6 +92,7 @@ describe("the person's own words beside a summary", () => {
     chat = [];
     summaries = [];
     autoCompact = false;
+    answer = ANSWER;
     process.env.AVE_DEV_PREFLIGHT_OVERRIDE = "6000";
   });
   afterEach(async () => {
@@ -113,7 +116,7 @@ describe("the person's own words beside a summary", () => {
     const loop = await started();
     await shorten(loop);
     const reopened = open();
-    expect(await reopened.loadSession(SESSION)).toBe(true);
+    expect(await reopened.loadSession(loop.getSessionId())).toBe(true);
     expect(count(await ask(reopened, "And now?"), RULE)).toBe(1);
     // The stored row still knows them, so the next shortening keeps them too.
     await askMany(reopened, 10);
@@ -127,7 +130,7 @@ describe("the person's own words beside a summary", () => {
     await ask(loop, "Undo me.");
     const at = rows(loop).findIndex((row) => row.role === "user" && userContentText(row.content) === "Undo me.");
     loop.getHistory().truncate(at);
-    await repository.saveSession(SESSION, rows(loop));
+    await repository.saveSession(loop.getSessionId(), rows(loop));
     const sent = await ask(loop, "Again.");
     expect(sent).not.toContain("Undo me.");
     expect(count(sent, RULE)).toBe(1);
@@ -227,8 +230,141 @@ describe("the person's own words beside a summary", () => {
     expect(rows(loop)[0]?.meta?.checkpointMeta?.summaryCounts?.dropped).toBe(0);
     autoCompact = true;
     const before = summaries.length;
+    // Without the pause after a shortening, so only the size decides.
+    loop.compactionHold = undefined;
     expect(count(await ask(loop, "And now?"), RULE)).toBe(1);
     expect(summaries).toHaveLength(before);
+  });
+
+  describe("a paste above the size of one row, among the newest turns", () => {
+    const FACTS = ["begin QX-7731", "middle heron-42", "end 137"];
+    const SPEC = Array.from({ length: 1_500 }, (_, i) => i === 3 ? FACTS[0] : i === 750 ? FACTS[1] : i === 1_497 ? FACTS[2]
+      : `Rule ${i}: the exporter writes the columns in the order of the table and leaves empty cells empty.`).join("\n");
+    /** About 10,000 tokens: a few of these push the paste out of what stays as it is. */
+    const LONG = "The import runs before the export. ".repeat(1_400);
+    const NOTE = "lines truncated, full content saved to";
+    const facts = (text: string | undefined) => FACTS.map((fact) => count(text ?? "", fact));
+    const pasteRow = (loop: ConversationLoop) => rows(loop).find((row) => row.role === "user" && userContentText(row.content).includes(FACTS[2] ?? ""));
+    const archive = (session: string) => join(aveHome(), "sessions", session, "truncated");
+
+    /** The paste stands behind the first shortening as the app's preview, and enough follows to shorten again. */
+    async function shortened(): Promise<ConversationLoop> {
+      process.env.AVE_DEV_PREFLIGHT_OVERRIDE = "100000";
+      expect(estimateTokens(SPEC)).toBeGreaterThan(30_000);
+      summaries = [];
+      answer = LONG;
+      const loop = await started();
+      answer = ANSWER;
+      await ask(loop, SPEC);
+      await shorten(loop);
+      expect(summaries).toHaveLength(1);
+      expect(facts(summaries[0])).toEqual([0, 0, 0]);
+      const row = pasteRow(loop);
+      expect(row?.content).toContain(NOTE);
+      expect(row?.meta?.typedByUser).toBeUndefined();
+      return loop;
+    }
+    async function again(loop: ConversationLoop): Promise<string> {
+      answer = LONG;
+      await askMany(loop, 10);
+      await shorten(loop);
+      return summaries.at(-1) ?? "";
+    }
+    const keptTexts = (loop: ConversationLoop) => (rows(loop)[0]?.meta?.keptMessages ?? []).map(({ text }) => text).join("\n");
+
+    it("is read whole by the next shortening, also after reopening", async () => {
+      for (const reopen of [false, true]) {
+        let loop = await shortened();
+        if (reopen) {
+          const session = loop.getSessionId();
+          loop = open();
+          expect(await loop.loadSession(session)).toBe(true);
+        }
+        const summary = await again(loop);
+        expect(facts(summary)).toEqual([1, 1, 1]);
+        expect(summary).not.toContain(NOTE);
+        const kept = keptTexts(loop);
+        expect(kept).not.toContain(NOTE);
+        // Above its share the paste keeps its beginning and end; the middle lives on in the summary.
+        expect(facts(kept)).toEqual([1, 0, 1]);
+        expect(facts(await ask(loop, "And now?"))).toEqual([1, 0, 1]);
+      }
+    }, 60_000);
+
+    it("goes whole behind a summary request that starts with the chat's own prefix", async () => {
+      const loop = await shortened();
+      const history = rows(loop);
+      const requests: string[] = [];
+      const id = pasteRow(loop)?.meta?.messageId;
+      await compactWithBoundary({
+        messages: [...history, ...["one", "two"].map((id): GenericMessage => ({ role: "user", content: `Next ${id}.`, meta: { messageId: id } }))],
+        buildProviderMessages: (messages) => messages, preserveRecentTokens: 1, preserveRecentTurns: 1, compactNum: 2,
+        prefixCheckedThinking: true, sessionId: loop.getSessionId(), preflightTokens: 100_000, contextWindow: 200_000, wireRoute: { imageRoute: { kind: "openai" } },
+        memoryReviewer: { review: async (_task, prompt) => { requests.push(prompt); return SUMMARY; } },
+        cachedPrefix: {
+          coveredKeys: new Set(history.map((row) => `id:${row.meta?.messageId}`)), prefixTokens: 10_000, maxInputTokens: 180_000, request: {} as never,
+        },
+      });
+      expect(id).toBeDefined();
+      expect(requests).toHaveLength(1);
+      expect(facts(requests[0])).toEqual([1, 1, 1]);
+    });
+
+    it("stays unread and out of the person's words where its archive is gone, changed or not this conversation's", async () => {
+      const damage: Array<(folder: string, stored: GenericMessage[]) => void> = [
+        (folder) => rmSync(folder, { recursive: true }),
+        (folder) => { for (const name of readdirSync(folder)) writeFileSync(join(folder, name), SPEC.replace("heron-42", "heron-43")); },
+        (folder, stored) => {
+          writeFileSync(join(folder, "..", "other.txt"), SPEC);
+          for (const { meta } of stored) if (meta?.archivedText) meta.archivedText.file = "../other.txt";
+        },
+      ];
+      for (const harm of damage) {
+        const first = await shortened();
+        const session = first.getSessionId();
+        const stored = structuredClone(rows(first));
+        expect(readdirSync(archive(session)).filter((name) => name.endsWith(".txt"))).toHaveLength(1);
+        harm(archive(session), stored);
+        await repository.saveSession(session, stored);
+        const loop = open();
+        expect(await loop.loadSession(session)).toBe(true);
+        const summary = await again(loop);
+        expect(facts(summary)).toEqual([0, 0, 1]);
+        expect(summary).toContain("could not be read");
+        expect(keptTexts(loop)).not.toContain(FACTS[2]);
+        expect(keptTexts(loop)).toContain(RULE);
+      }
+    }, 60_000);
+
+    it("stays the app's preview when the turn is sent again", async () => {
+      const loop = await shortened();
+      const history = rows(loop);
+      const from = history.indexOf(pasteRow(loop) as GenericMessage);
+      await loop.runTurn(userContentText(history[from]?.content as string), {}, undefined, {
+        ...userKeyboardTurn(), replay: { from, accept: () => { loop.getHistory().truncate(from); } },
+      });
+      expect(pasteRow(loop)?.meta?.typedByUser).toBeUndefined();
+      // Edited: a new message that starts with the preview.
+      await ask(loop, `${userContentText(pasteRow(loop)?.content as string)}\nchanged by hand`);
+      expect(facts(await again(loop))).toEqual([1, 1, 2]);
+      expect(keptTexts(loop)).not.toContain(NOTE);
+    });
+  });
+
+  it("opens, answers and shortens a stored conversation whose kept messages are damaged", async () => {
+    for (const keptMessages of ["text", 7, [null, 3, { text: 5 }, { text: RULE, left: "x" }]]) {
+      const loop = await started();
+      await shorten(loop);
+      const session = loop.getSessionId();
+      const stored = structuredClone(rows(loop));
+      Object.assign(stored[0]?.meta ?? {}, { keptMessages });
+      await repository.saveSession(session, stored);
+      const reopened = open();
+      expect(await reopened.loadSession(session)).toBe(true);
+      await askMany(reopened, 10);
+      await shorten(reopened);
+      expect(count(await ask(reopened, "And now?"), RULE)).toBe(Array.isArray(keptMessages) ? 1 : 0);
+    }
   });
 
   it("leaves the stored summary readable when the person's words hold the summary's own marks", async () => {

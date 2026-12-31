@@ -2,12 +2,13 @@ import { CutOffAnswerError } from "../shared/cut-off-answer.js";
 import * as fs from "node:fs/promises";
 import { errorMessage } from "../shared/error-message.js";
 import * as path from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { GenericMessage } from "./llm/types.js";
 import { userContentText } from "./llm/types.js";
 import { estimateMessageTokensForWire, estimateMessagesTokens, estimateTokens, type WireEstimateRoute } from "./auto-compact.js";
 import { aveHome } from "../shared/ave-home.js";
 import { createLogger } from "../lib/logger.js";
+import { readStableRegularFileUtf8 } from "../lib/stable-regular-file.js";
 import {
   CompressionStatus,
   TRUNCATION_THRESHOLD_TOKENS,
@@ -392,6 +393,30 @@ function archivedMessagePreview(text: string, filePath: string): string {
   ].join("\n");
 }
 
+const ARCHIVED_FILE = /^compact-\d+-msg-\d+-\d+-[0-9a-f-]{36}\.txt$/u;
+const ARCHIVED_TEXT_BYTES = 16 * 1024 * 1024;
+const textHash = (text: string) => createHash("sha256").update(text).digest("hex");
+
+/** A row that stands in the conversation as its preview, with its whole text again. Only a file of this conversation that
+ * still holds what was archived counts; without one the row says what is missing and stays nobody's own words. */
+export function withArchivedText(row: GenericMessage, sessionId: string): GenericMessage {
+  if (row.role !== "user" || !row.meta?.archivedText) return row;
+  const { archivedText: { file, sha256, typed }, ...meta } = row.meta;
+  const preview = userContentText(row.content);
+  try {
+    const filePath = path.join(aveHome(), "sessions", sessionId, "truncated", file);
+    const whole = ARCHIVED_FILE.test(file) ? readStableRegularFileUtf8(filePath, ARCHIVED_TEXT_BYTES, "archived message") : null;
+    const shown = whole === null || textHash(whole) !== sha256 ? undefined : archivedMessagePreview(whole, filePath);
+    // A retry can put further text behind the preview.
+    if (whole !== null && shown !== undefined && preview.startsWith(shown)) {
+      return { ...row, content: whole + preview.slice(shown.length), meta: { ...meta, ...(typed ? { typedByUser: true as const, displayText: undefined } : {}) } };
+    }
+  } catch (error) {
+    log.warn(`compact: archived message not read (${errorMessage(error)})`);
+  }
+  return { ...row, content: `[The archived text of this message could not be read; everything before its last lines is missing here.]\n${preview}` };
+}
+
 async function truncateOversizeMessages(
   messages: GenericMessage[],
   sessionId: string,
@@ -407,7 +432,7 @@ async function truncateOversizeMessages(
     const msg = messages[i];
     const msgTokens = estimateMessageTokensForWire(msg, wireRoute);
     // A boundary is bounded by what it keeps, and its preview would lose that.
-    if (msgTokens <= TRUNCATION_THRESHOLD_TOKENS || msg.meta?.compactBoundary) {
+    if (msgTokens <= TRUNCATION_THRESHOLD_TOKENS || msg.meta?.compactBoundary || msg.meta?.archivedText) {
       result.push(msg);
       continue;
     }
@@ -423,7 +448,17 @@ async function truncateOversizeMessages(
     const fullText = extractMessageText(msg);
     await fs.writeFile(filePath, fullText, { mode: 0o600 });
 
-    result.push(rebuildMessageWithText(msg, archivedMessagePreview(fullText, filePath)));
+    const preview = rebuildMessageWithText(msg, archivedMessagePreview(fullText, filePath));
+    if (msg.role === "user") {
+      // The preview is the app's text: only a separate display text still holds the person's.
+      const typed = msg.meta?.typedByUser && msg.meta.displayText === undefined;
+      const { typedByUser, ...meta } = msg.meta ?? {};
+      preview.meta = {
+        ...meta, ...(typedByUser && !typed ? { typedByUser } : {}),
+        archivedText: { file: fileName, sha256: textHash(fullText), ...(typed ? { typed } : {}) },
+      };
+    }
+    result.push(preview);
     truncatedCount++;
   }
 
@@ -541,6 +576,9 @@ export async function compactWithBoundary(
     const whole = new Map(workingMessages.map((message, i) => [message, messages[i] ?? message]));
     toCompact = toCompact.map((message) => whole.get(message) ?? message);
   }
+  // The chat's prefix holds only the preview of these, so their whole text goes behind it.
+  const previewed = new Set(toCompact.filter((message) => message.meta?.archivedText).map(summaryInputKey));
+  toCompact = toCompact.map((message) => withArchivedText(message, sessionId));
 
   // Schedule runs are history, so a run older than the last compacted row is summarized with it. But runs arrive on
   // their own clock, and a routine can record hundreds after the last answer, where no transcript row is old enough to
@@ -596,7 +634,7 @@ export async function compactWithBoundary(
   let wasCutOff = false;
   let summaryInput: CompactSummaryInput | undefined;
   // The cached-prefix request first: the rows the prefix carries are read from the cache, the rest as digest lines.
-  const prefixPlan = cachedPrefix ? planCachedPrefixSummary(cachedPrefix, projected, buildProviderMessages(toPreserve)) : undefined;
+  const prefixPlan = cachedPrefix ? planCachedPrefixSummary(cachedPrefix, projected, buildProviderMessages(toPreserve), previewed) : undefined;
   if (cachedPrefix && prefixPlan) {
     const instruction = prefixPlan.boundaryQuote === undefined
       ? t("be_structuredCompact.cachedPrefixInstruction")
@@ -821,14 +859,16 @@ function planCachedPrefixSummary(
   cachedPrefix: CompactionCachedPrefix,
   projected: GenericMessage[],
   preservedProjected: GenericMessage[],
+  previewed: ReadonlySet<string | undefined>,
 ): { prefixRows: GenericMessage[]; digestRows: GenericMessage[]; boundaryQuote?: string } | undefined {
   const covered = (row: GenericMessage) => {
     const key = summaryInputKey(row);
     return key !== undefined && cachedPrefix.coveredKeys.has(key);
   };
-  const prefixRows = projected.filter(covered);
+  const inPrefix = (row: GenericMessage) => covered(row) && !previewed.has(summaryInputKey(row));
+  const prefixRows = projected.filter(inPrefix);
   if (prefixRows.length === 0) return undefined;
-  const digestRows = projected.filter((row) => !covered(row));
+  const digestRows = projected.filter((row) => !inPrefix(row));
   const firstVerbatim = preservedProjected.find(covered);
   if (firstVerbatim === undefined) return { prefixRows, digestRows };
   const text = firstVerbatim.role === "user" ? userContentText(firstVerbatim.content) : firstVerbatim.content;

@@ -101,6 +101,8 @@ export interface MessageMeta {
   typedByUser?: true;
   /** The parts of this row a person typed, where the row holds other text too. */
   typedText?: readonly string[];
+  /** This row is the preview of a longer message; the whole text is this file of the conversation's own `truncated` folder. */
+  archivedText?: { file: string; sha256: string; typed?: true };
   /** On a compaction boundary: the person's messages it covers, oldest first, as `content` shows them. */
   keptMessages?: Array<{ text: string; left?: { at: number; characters: number } }>;
   /**
