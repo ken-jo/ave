@@ -12,6 +12,8 @@ module.exports = async function afterSign(context) {
     assertSignedMacosDirOps(context.appOutDir, join(app, "Contents", "Resources"), app, { verifyAppSeal });
     const { assertSignedMacosHolderSweep } = await import("./lib/macos-holder-sweep-package.mjs");
     assertSignedMacosHolderSweep(context.appOutDir, join(app, "Contents", "Resources"), app, "arm64");
+    const { verifyMacosAveCoreBundle } = await import("./lib/macos-ave-core-bundle.mjs");
+    verifyMacosAveCoreBundle(context);
     return;
   }
   if (context.electronPlatformName !== "win32") return;

@@ -1,4 +1,4 @@
-// Opt-in lifecycle trial only. The caller embeds the build's image digest in its signed trial entry point.
+// Internal bundle and lifecycle checks share the same image pin and signing requirements.
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -40,7 +40,7 @@ function checkPath(appBundle, executable, prepare = false) {
   return [stat.dev, stat.ino, stat.size, stat.ctimeNs].join(":");
 }
 
-/** Build from the locked crate into a fresh target directory. Only populate a new trial bundle. */
+/** Build from the locked crate into a fresh target directory. Only populate a fresh destination. */
 export function packageMacosAveCore({ appBundle, arch = process.arch }) {
   const executable = packagedMacosAveCore(appBundle, arch);
   if (process.platform !== "darwin" || process.arch !== arch) throw new Error("Expected a native arm64 macOS host");
@@ -106,6 +106,8 @@ export function createMacosAveCoreLauncher({ appBundle, arch = process.arch, ima
     if (signed) {
       const team = /^TeamIdentifier=([A-Z0-9]{10})$/mu.exec(app)?.[1];
       if (!team) throw new Error("Missing macOS signing team");
+      const flags = /^CodeDirectory .*flags=0x[0-9a-f]+\(([^)]*)\)/mu.exec(app)?.[1] ?? "";
+      if (!flags.split(",").includes("runtime")) throw new Error("The macOS app requires the hardened runtime");
       for (const file of [appBundle, executable]) {
         checkedCodesign(["--verify", "--strict", "-R", `${DEVELOPER_ID} and certificate leaf[subject.OU] = "${team}"`, file]);
       }

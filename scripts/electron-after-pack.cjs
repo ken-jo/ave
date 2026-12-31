@@ -240,6 +240,11 @@ module.exports = async function afterPack(context) {
   } else if (context.electronPlatformName === "darwin") {
     const { prunePackagedMxcSdk } = await import("./lib/mxc-sdk-packaging.mjs");
     prunePackagedMxcSdk(electronResourcesDir(context), ARCH_DIR_BY_ENUM[context.arch], "darwin");
+    const { stageMacosAveCoreBundle } = await import("./lib/macos-ave-core-bundle.mjs");
+    if (stageMacosAveCoreBundle(context)) {
+      const { installMacosAveCoreNotices } = await import("./lib/macos-ave-core-notices.mjs");
+      installMacosAveCoreNotices(electronResourcesDir(context));
+    }
   } else {
     const resources = electronResourcesDir(context);
     if (context.electronPlatformName === "linux") {
