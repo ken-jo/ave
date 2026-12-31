@@ -147,17 +147,9 @@ describe("MemoryManager AGENTS.md and MEMORY.md layout", () => {
     expect(mm.getMemoryIndex()).toContain("weekly sync discussion");
   });
 
-  it("updates MEMORY.md directly for sectioned urgent memory", async () => {
-    await mm.updateMemoryIndex("# Ave Memory Index\n\n## Urgent Memory\n\n500자 내외 긴급 기억\n");
-
-    const index = readFileSync(join(dir, "memories", "MEMORY.md"), "utf-8");
-    expect(index).toContain("500자 내외 긴급 기억");
-    expect(mm.getMemoryIndex()).toContain("500자 내외 긴급 기억");
-  });
-
   it("updates MEMORY.md sections under the current file lock without dropping saved memories", async () => {
     await mm.saveMemory("Meeting Notes", "weekly sync discussion", {}, "user");
-    await mm.updateMemoryIndex("# Ave Memory Index\n\n## Urgent Memory\n\nold urgent\n\n## References\n\nold link\n\n## Saved Memories\n\n- [Meeting Notes](./meeting-notes.md) — weekly sync discussion\n");
+    await mm.updateMemoryIndexIfUnchanged(mm.getMemoryIndex(), "# Ave Memory Index\n\n## Urgent Memory\n\nold urgent\n\n## References\n\nold link\n\n## Saved Memories\n\n- [Meeting Notes](./meeting-notes.md) — weekly sync discussion\n");
 
     await mm.updateMemoryIndexSections({
       urgentMemory: "new urgent",
