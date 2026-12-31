@@ -95,6 +95,35 @@ describe("FolderView", () => {
     }
   });
 
+  describe("→ pressed before the effects of the listing on screen have run", () => {
+    // The observer answers right after React writes the row, ahead of the effects of that commit.
+    const pressWhenShown = (shown: string) => {
+      const observer = new MutationObserver(() => {
+        if (!document.querySelector(`[data-path="${shown}"]`)) return;
+        observer.disconnect();
+        fireEvent.keyDown(row(`${ROOT}/data`), { key: "ArrowRight" });
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+    };
+    const childHasFocus = () => waitFor(() => expect(document.activeElement).toBe(row(`${ROOT}/data/settlement.sqlite`)));
+
+    it("focuses the opened folder when the view's own first focus is still due", async () => {
+      pressWhenShown(`${ROOT}/data`);
+      render(<FolderView projectRoot={ROOT} />);
+      await childHasFocus();
+    });
+
+    it("focuses the opened folder when a refreshed listing has just arrived", async () => {
+      await openView();
+      await waitFor(() => expect(document.activeElement).toBe(row(`${ROOT}/data`)));
+      const root = listings[ROOT] as { entries: Entry[] };
+      listDir.mockImplementationOnce(async () => ({ ...root, entries: [...root.entries, file(`${ROOT}/written.txt`)] }));
+      pressWhenShown(`${ROOT}/written.txt`);
+      notifyWorkspaceFilesChanged("tool");
+      await childHasFocus();
+    });
+  });
+
   it("lists the project root first, folders before files, with the first row focused and the key hint", async () => {
     await openView();
     expect(columns()).toEqual([ROOT]);
