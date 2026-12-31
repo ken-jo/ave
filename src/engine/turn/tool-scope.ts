@@ -1,4 +1,5 @@
 import { combineResultRead } from "./result-read.js";
+import { compactBashHelp } from "../../tools/bash-help.js";
 import { compactBuiltinHelp } from "../../tools/compact-builtin-help.js";
 import { isRecord } from "../../shared/is-record.js";
 import type { ToolSchema } from "../llm/types.js";
@@ -45,10 +46,14 @@ function compactFieldHelp(schema: ToolSchema["inputSchema"], fields: Readonly<Re
 export function rebuildToolSchemas(toolRegistry: ToolRegistry, scope: ToolScope,
 ): ToolSchema[] {
     const raw = toolRegistry.getToolSchemasForScope(scope);
+    const combined = scope.resultRead && raw.some(s => s.source === "builtin" && s.name === "read_file")
+      && raw.some(s => s.source === "builtin" && s.name === "read_tool_result_chunk");
     const result: ToolSchema[] = [];
     for (const s of raw) {
       try {
-        const help = scope.compactTools && s.source === "builtin" ? compactBuiltinHelp(s.name) : undefined;
+        const help = s.source !== "builtin" ? undefined
+          : combined && s.name === "bash" ? compactBashHelp(s)
+          : scope.compactTools ? compactBuiltinHelp(s.name) : undefined;
         const schema = s.input_schema as ToolSchema["inputSchema"];
         result.push({
           name: s.name,
@@ -62,9 +67,7 @@ export function rebuildToolSchemas(toolRegistry: ToolRegistry, scope: ToolScope,
       );
     }
     }
-    return scope.resultRead && raw.some(s => s.source === "builtin" && s.name === "read_file")
-      && raw.some(s => s.source === "builtin" && s.name === "read_tool_result_chunk")
-      ? combineResultRead(result) : result;
+    return combined ? combineResultRead(result) : result;
   }
 
 export function resolveToolScope(

@@ -1,3 +1,4 @@
+import { BASH_COMMAND_HELP } from "./bash-help.js";
 import { onDemandBuiltins } from "./on-demand-builtins.js";
 import { MAX_OUTPUT_CHARS, ShellOutputTail } from "./shell-output-tail.js";
 import { hostExecutable } from "../main/host-resources.js";
@@ -2306,15 +2307,7 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
 
   readonly name = "bash";
   readonly unattendedEffect = "safe";
-  private readonly baseDescription = "Run a non-interactive shell command in the local repository under permission and path checks. " +
-    "Prefer the dedicated tools when one fits: grep_files instead of grep/rg, glob_files or list_files instead of " +
-    "find/ls, read_file instead of cat/head/tail, edit_file or apply_patch instead of sed -i, write_file instead of " +
-    "echo/heredoc redirects. Quote paths that contain spaces. " +
-    "A foreground command runs until it exits or timeoutSeconds (default 120) elapses. Set run_in_background to " +
-    "start an eligible command in the background, including isolated blocks on macOS and Linux. " +
-    "Use bash_output (waitFor/waitMs) to read it and bash_kill to stop it. " +
-    "Output is previewed up to 12,000 characters; when a result says it was truncated, page the rest with " +
-    "read_tool_result_chunk instead of rerunning the command. " +
+  private readonly baseDescription = BASH_COMMAND_HELP +
     "Recursive copying and archive creation/extraction remain blocked in this shell: use copy_path for files or " +
     "directory trees and extract_archive for tar or gzip-compressed tar extraction. Both require an absent exact " +
     "destination with an existing parent; no overwrite or merge. ZIP extraction and archive creation have no " +

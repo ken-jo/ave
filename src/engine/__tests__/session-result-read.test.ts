@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 import { createDynamicTool } from "../../tools/base.js";
 import { createCallTool } from "../../tools/call-tool.js";
+import { BashTool } from "../../tools/shell-tools.js";
 import { ReadFileTool } from "../../tools/file-tools.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { createReadToolResultChunkTool } from "../../tools/tool-result-chunk.js";
@@ -41,6 +42,39 @@ describe("session result reads", () => {
     const tools = loop.rebuildToolSchemas(scope);
     expect(tools.map(tool => tool.name)).not.toContain(pattern);
     expect(tools).toEqual(loop.rebuildToolSchemas({ ...scope, resultRead: undefined }));
+  });
+
+  it("shortens only shell annotations while retaining live host guidance and authority fields", () => {
+    const { loop, toolRegistry } = open();
+    const shell = new BashTool();
+    const original = shell.description;
+    let suffix = "";
+    vi.spyOn(shell, "description", "get").mockImplementation(() => original + suffix);
+    toolRegistry.register(shell);
+    const scope = loop.resolveToolScope("");
+    const compact = { ...scope, resultRead: undefined };
+    const before = loop.rebuildToolSchemas(compact).find(s => s.name === "bash")!;
+    const wire = loop.rebuildToolSchemas(scope).find(s => s.name === "bash")!;
+    const plain = loop.rebuildToolSchemas({ ...compact, compactTools: undefined }).find(s => s.name === "bash")!;
+    expect(before).toEqual(plain);
+    expect(before.description).toBe(original);
+    expect(wire.description).toContain("result.toolUseId");
+    expect(wire.description).toContain("path and permission checks");
+    expect(wire.description).toContain(original.slice(original.indexOf("Recursive copying")));
+    const shape = (value: unknown) => JSON.stringify(value, (key, item) => key === "description" ? undefined : item);
+    expect(shape(wire)).toBe(shape(before));
+    for (const key of ["command", "executionMode", "justification"]) {
+      expect(wire.inputSchema.properties[key]).toEqual(before.inputSchema.properties[key]);
+    }
+    for (const key of ["cwd", "timeoutSeconds", "run_in_background"]) {
+      expect(JSON.stringify(wire.inputSchema.properties[key]).length).toBeLessThan(JSON.stringify(before.inputSchema.properties[key]).length);
+    }
+    expect(JSON.stringify(wire)).toBe(JSON.stringify(loop.rebuildToolSchemas(scope).find(s => s.name === "bash")));
+    suffix = " Host commands require approval.";
+    expect(wire.description.endsWith(suffix)).toBe(true);
+    expect(before.description).toBe(original + suffix);
+    toolRegistry.setDenyRules([{ pattern: "read_tool_result_chunk" }]);
+    expect(loop.rebuildToolSchemas(scope).find(s => s.name === "bash")).toEqual(before);
   });
 
   it("does not change the registry or the older compact definition", () => {

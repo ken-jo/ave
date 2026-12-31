@@ -1093,7 +1093,9 @@ Important rules:
   concise option applies only to that live command session. The original
   compact choice retains its separate result reader. New main chats pin
   `compact-result-read`, combining the two readers only when both builtins are
-  offered. Other tools retain their relative order and authorization.
+  offered. In that scope the shell uses concise command and field guidance
+  with the same approval, archive and platform restrictions. Other tools
+  retain their relative order and authorization.
 - Explicit project metadata must be attached before a project-scoped new
   session is persisted; a general conversation remains unscoped.
 - Tool calls must not execute until the permission manager has resolved the

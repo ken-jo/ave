@@ -32,11 +32,7 @@ export function combineResultRead(schemas: ToolSchema[]): ToolSchema[] {
   return schemas.flatMap(schema => {
     if (schema === result) return [];
     if (schema === file) return [reader];
-    if (schema.name !== "bash") return [schema];
-    return [{
-      name: schema.name, inputSchema: schema.inputSchema,
-      get description() { return schema.description.replace("read_tool_result_chunk", "read_file with result.toolUseId"); },
-    }];
+    return [schema];
   });
 }
 
