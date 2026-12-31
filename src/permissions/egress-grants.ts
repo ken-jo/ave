@@ -299,6 +299,8 @@ export class EgressGrantStore {
   private readonly once = new Map<string, Set<string>>();
   // Session id to destination key to the time it was granted.
   private readonly session = new Map<string, Map<string, string>>();
+  // Session id to the addresses of this computer that its user wrote in a message; the conversation's messages own them.
+  private readonly typedOwn = new Map<string, ReadonlySet<string>>();
   // Grant identity to the invocation tokens it let through (for closing them on revoke).
   private readonly uses = new Map<string, Set<string>>();
   private persistent: LoadedPersistentGrants | undefined;
@@ -339,7 +341,7 @@ export class EgressGrantStore {
     if (eligibleScopes.includes("once") && this.once.get(subject.token)?.has(key)) return "once";
     // A scheduled wake turn does not inherit the conversation's session grants.
     if (eligibleScopes.includes("session") && subject.sessionId !== undefined && !sessionAuthorityWithheld(subject.sessionId, approvalConversationRoot(subject.sessionId))
-      && this.session.get(subject.sessionId)?.has(key)) return "session";
+      && (this.session.get(subject.sessionId)?.has(key) || this.isTypedOwnAddress(subject.sessionId, destination))) return "session";
     if (!eligibleScopes.some(isPersistentScope)) return undefined;
     const loaded = this.persistent;
     if (loaded === undefined) return undefined;
@@ -358,6 +360,16 @@ export class EgressGrantStore {
       throw new StalePermissionPolicyError();
     }
     return matched;
+  }
+
+  // Replace the addresses of this computer (`host port`) that the messages of a conversation hold.
+  setTypedOwnAddresses(sessionId: string, addresses: readonly string[]): void {
+    if (addresses.length === 0) this.typedOwn.delete(sessionId);
+    else this.typedOwn.set(sessionId, new Set(addresses.map((address) => `${address} local`)));
+  }
+
+  isTypedOwnAddress(sessionId: string, destination: EgressGrantDestination): boolean {
+    return !sessionAuthorityWithheld(sessionId, approvalConversationRoot(sessionId)) && this.typedOwn.get(sessionId)?.has(destinationKey(destination)) === true;
   }
 
   private isPersistentSourceCurrent(loaded: LoadedPersistentGrants): boolean {
@@ -451,6 +463,7 @@ export class EgressGrantStore {
 
   // Forget every "This session" grant held by the sessions `ended` selects (a deleted conversation and, for a root, its sub-agents). Returns the grants dropped.
   releaseSessions(ended: (sessionId: string) => boolean): readonly SessionEgressGrant[] {
+    for (const sessionId of this.typedOwn.keys()) if (ended(sessionId)) this.typedOwn.delete(sessionId);
     const dropped = this.listSession().filter((grant) => ended(grant.sessionId));
     for (const sessionId of new Set(dropped.map((grant) => grant.sessionId))) this.session.delete(sessionId);
     for (const grant of dropped) this.uses.delete(grantUseKey(grant));

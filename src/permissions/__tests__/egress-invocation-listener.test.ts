@@ -125,6 +125,25 @@ async function setup(identity: string): Promise<{ listener: InvocationProxyListe
   return { listener, upstream, refused };
 }
 
+it("passes on only the loopback host and port that the user wrote, and never a reserved port", async () => {
+  const upstream = await startRecordingUpstream();
+  cleanups.push(upstream.close);
+  const release = reserveTailnetListenerPort(4100);
+  cleanups.push(async () => release());
+  const listener = await openInvocationProxyListener({
+    interceptReservedPorts: true,
+    allowsLoopback: (host, port) => host === "127.0.0.1" && (port === 4000 || port === 4100),
+    upstream: () => ({ host: "127.0.0.1", port: upstream.port, proxyAuthorization: "one" }),
+  });
+  cleanups.push(listener.close);
+  const get = (authority: string) => rawRequest(listener.port, `GET http://${authority}/ HTTP/1.1\r\nHost: ${authority}\r\nConnection: close\r\n\r\n`);
+  expect(await get("127.0.0.1:4000")).toContain("upstream saw http://127.0.0.1:4000/");
+  for (const authority of ["127.0.0.1:4001", "127.0.0.1", "localhost:4000", "0.0.0.0:4000", "127.0.0.1:4100"]) {
+    expect(await get(authority), authority).toMatch(/^HTTP\/1\.1 403 /u);
+  }
+  expect(upstream.seen).toHaveLength(1);
+});
+
 it.each(["Windows extension holder", "POSIX shell"] as const)("attributes reserved ports through the %s proxy", async (route) => {
   const upstream = await startRecordingUpstream();
   cleanups.push(upstream.close);

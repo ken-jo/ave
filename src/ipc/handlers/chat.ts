@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { parseTypedAddresses } from "../../shared/typed-own-address.js";
 import type { ConversationInputAdmission } from "./conversation-input.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 // Shared chat handlers remain transport-independent; wrappers own sender and gesture validation.
@@ -270,6 +271,7 @@ export function parseChatSendPayload(
     personaPromptId?: unknown;
     pluginPromptId?: unknown;
     suggested?: unknown;
+    typedAddresses?: unknown;
   };
   if (typeof candidate.input !== "string") {
     return { ok: false, error: "invalid-input" };
@@ -313,6 +315,7 @@ export function parseChatSendPayload(
       input: candidate.input,
       ...(typeof candidate.sendRequestId === "string" ? { sendRequestId: candidate.sendRequestId } : {}),
       ...(candidate.suggested === true ? { suggested: true as const } : {}),
+      ...(candidate.typedAddresses === undefined ? {} : { typedAddresses: parseTypedAddresses(candidate.typedAddresses) }),
       ...(candidate.expectedSessionId === undefined ? {} : { expectedSessionId: candidate.expectedSessionId }),
       attachments: candidate.attachments,
       inputOrigin: candidate.inputOrigin,
@@ -497,6 +500,7 @@ export async function handleChatSend(
         {
           settingsService: deps.settingsService,
           ...(ctx.queueAdmission ? { hostSubmitted: true as const, queueDelivery: ctx.queueAdmission.delivery } : {}),
+          typedAddresses: ctx.queueAdmission?.typedAddresses ?? parsed.payload.typedAddresses ?? [],
           ...(typedText ? { typedText: typedText.map(text => redactOutgoingDisplayText(deps.settingsService, text)) } : {}),
           attachments: validated,
           inputOrigin,

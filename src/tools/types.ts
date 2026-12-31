@@ -94,6 +94,8 @@ export interface ToolExecutionContext {
     onRefused?: () => void,
   ) => Promise<{ content: string; isError: boolean; hostRefused?: true; image?: ToolResultImage }>;
   authorizeNetworkTarget?: (url: URL, signal?: AbortSignal) => Promise<void>;
+  /** Whether the user wrote this host and port of this computer in the conversation. */
+  isTypedOwnAddress?: (url: URL) => boolean;
   /** User-authorized filesystem roots beyond `cwd` for this invocation. The executor derives this once from `permissions.additionalDirectories` and
    * every native file/shell tool reuses the same extra scope for its internal sandbox check. The full allow-list is `cwd ∪ extraAllowedDirectories`. */
   extraAllowedDirectories: readonly string[];

@@ -718,6 +718,7 @@ function SideChatSession({
             surface="side"
             text={draft}
             onTextChange={setDraft}
+            conversationId={sessionId ?? ""}
             promptHistory={promptHistory}
             attachments={attachments}
             onAttachmentsChange={setAttachments}

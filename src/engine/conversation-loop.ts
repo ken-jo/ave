@@ -137,6 +137,8 @@ export interface GuidanceQueueEntry {
   displayText?: string;
   /** Parts a person is known to have typed; kept word for word, no permission reads it. */
   typedText?: readonly string[];
+  /** The addresses of this computer in the text that were typed in the composer. */
+  typedAddresses?: readonly string[];
   steering?: true;
   /** Set only by queueUserGuidance (the renderer's guide path). Absent means another principal: a plugin, an app, an agent or a child. */
   principal?: "user-keyboard";
@@ -149,7 +151,7 @@ export interface SessionTransitionLease {
 }
 type GuidanceDisposition = Pick<
   GuidanceQueueEntry,
-  "onInjected" | "onDropped" | "approvalReasonPrefix" | "a2aCausalContext" | "onlyFileReads" | "source" | "displayText" | "typedText" | "steering"
+  "onInjected" | "onDropped" | "approvalReasonPrefix" | "a2aCausalContext" | "onlyFileReads" | "source" | "displayText" | "typedText" | "typedAddresses" | "steering"
 >;
 
 function providerBuildErrorKind(error: unknown): string {
