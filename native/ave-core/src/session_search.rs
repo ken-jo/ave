@@ -1,6 +1,9 @@
 //! Search a single immutable SQLite snapshot. Only the attached profile can
 //! supply the root. The caller supplies text and scope, never a filename or SQL.
 use ave_windows_effects::SearchIndexPin;
+#[path = "session_index.rs"]
+mod index;
+pub(crate) use index::IndexWriter;
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::{CString, c_char, c_int, c_void},
@@ -158,7 +161,7 @@ unsafe extern "C" fn expired(clock: Handle) -> c_int {
     (Instant::now() >= unsafe { *clock.cast::<Instant>() }) as c_int
 }
 
-fn uri(path: &Path) -> Option<CString> {
+fn uri(path: &Path, writable: bool) -> Option<CString> {
     let mut encoded = String::from("file:/");
     for byte in path.to_str()?.replace('\\', "/").bytes() {
         if byte.is_ascii_alphanumeric() || b"/:._-".contains(&byte) {
@@ -168,12 +171,16 @@ fn uri(path: &Path) -> Option<CString> {
             write!(encoded, "%{byte:02X}").ok()?;
         }
     }
-    encoded.push_str("?mode=ro&immutable=1");
+    encoded.push_str(if writable {
+        "?mode=rw"
+    } else {
+        "?mode=ro&immutable=1"
+    });
     CString::new(encoded).ok()
 }
 
 fn run(path: &Path, search: &Search) -> Option<String> {
-    let name = uri(path)?;
+    let name = uri(path, false)?;
     let deadline = Instant::now() + Duration::from_secs(8);
     let mut db = Database(null_mut());
     // READONLY | URI | PRIVATECACHE | NOFOLLOW. No recovery or extension loading.
@@ -363,7 +370,7 @@ mod tests {
     fn read_only_uri_cannot_be_redirected_by_profile_name() {
         let path = Path::new(r"D:\a #한%2f\b\search\index.db");
         assert_eq!(
-            uri(path).unwrap().to_str().unwrap(),
+            uri(path, false).unwrap().to_str().unwrap(),
             "file:/D:/a%20%23%ED%95%9C%252f/b/search/index.db?mode=ro&immutable=1"
         );
     }

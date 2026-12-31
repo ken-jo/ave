@@ -213,7 +213,7 @@ export interface CreateHostApiFactoryDeps {
   /** Minimal hosts may omit alerts; raiseAlert then fails loudly. */
   getAlertsService: () => AlertsService | undefined;
   /** Create and promote the Suggestions conversation before staging its card. */
-  stageInSuggestionsSession: () => void;
+  stageInSuggestionsSession: () => Promise<void>;
   /** Host-secret evidence contract: marketplace design, host-secret grant conditions. */
   grantEvidence: GrantEvidenceReader;
   /** Absent approvals deny every standalone effect. */
@@ -303,6 +303,7 @@ export function createHostApiFactory(
     const sendWindow = async <T,>(
       send: (signal: AbortSignal, admit: () => Promise<void>) => Promise<T>,
       permissionSignal = permissionManager?.getPluginRevokeSignal(pluginId),
+      prepare?: () => Promise<void>,
     ): Promise<T> => {
       const context = currentEffectGateContext();
       const controller = context?.permissionContext?.remoteControllerAuthority;
@@ -321,6 +322,13 @@ export function createHostApiFactory(
       await admit();
       signal.throwIfAborted();
       if (!isRemoteControllerBoundToSession(controller, context?.sessionId)) throw new Error("remote-controller-revoked");
+      if (prepare) {
+        await prepare();
+        // Session creation may outlive the grant or plugin generation.
+        await admit();
+        signal.throwIfAborted();
+        if (!isRemoteControllerBoundToSession(controller, context?.sessionId)) throw new Error("remote-controller-revoked");
+      }
       return send(signal, admit);
     };
     const registerOwnedDisposer = (dispose: () => void): (() => void) => {
@@ -1226,10 +1234,7 @@ export function createHostApiFactory(
                 createdAt: new Date().toISOString(),
                 originSessionId: SUGGESTIONS_SESSION_ID,
               };
-              await sendWindow(signal => {
-                stageInSuggestionsSession();
-                return pluginWindows().overlay(overlayItem, signal);
-              }, permissionSignal);
+              await sendWindow(signal => pluginWindows().overlay(overlayItem, signal), permissionSignal, stageInSuggestionsSession);
             },
             spec,
             pluginId,

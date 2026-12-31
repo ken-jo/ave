@@ -123,8 +123,26 @@ fn absorbed(journal: &[u8], transcript: impl Read) -> bool {
     found && complete
 }
 
-pub(crate) fn settle(root: &str, message: &str) -> bool {
-    ave_windows_effects::settle_journal(root, message, |journal, source| absorbed(journal, source))
+struct Bounded<'a, F> {
+    source: &'a mut dyn Read,
+    live: F,
+}
+
+impl<F: Fn() -> bool> Read for Bounded<'_, F> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if !(self.live)() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        self.source.read(buffer)
+    }
+}
+
+/// The transcript has no size limit, so the caller can end the comparison.
+/// An unfinished one retires nothing.
+pub(crate) fn settle(root: &str, message: &str, live: impl Fn() -> bool) -> bool {
+    ave_windows_effects::settle_journal(root, message, |journal, source| {
+        absorbed(journal, Bounded { source, live })
+    })
 }
 
 #[cfg(test)]

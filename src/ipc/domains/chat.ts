@@ -2481,7 +2481,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
         holder.inputQueue?.retire();
         holder.inputQueue = undefined;
       }
-      if (isSuggestionsSession(sessionId)) ensureSuggestionsSession(memoryManager);
+      if (isSuggestionsSession(sessionId)) await ensureSuggestionsSession(memoryManager);
       return { ok: true as const, wasLoaded: holder !== undefined };
     };
     const deleteOne = async (sessionId: string) => {

@@ -127,6 +127,24 @@ async function notifyTurnFailed(self: LoopContext): Promise<void> {
   }
 }
 
+/** The answer is on screen but not on disk. Says it once until a save works again. */
+async function notifyUnsaved(self: LoopContext, sessionId: string): Promise<void> {
+  if (self.deps.disableSessionPersistence) return;
+  try {
+    if (!self.deps.memoryManager.sessions.claimUnsavedNotice(sessionId)) return;
+    await self.deps.notificationService?.fire({
+      kind: "system",
+      title: t("be_conversationLoop.notificationUnsavedTitle"),
+      body: t("be_conversationLoop.notificationUnsavedBody"),
+      contextRef: { sessionId },
+      bypassFocusGate: true,
+      sticky: true,
+    });
+  } catch {
+    // A cue must not change the outcome of the turn.
+  }
+}
+
 /** Run under an active turn span so generated spans inherit it; no tracer creates no span. */
 export async function runTurn(
   self: LoopContext,
@@ -1240,6 +1258,7 @@ async function runTurnInSpan(
       if (self.activeTurnJournal === journal) self.activeTurnJournal = null;
       await journal.end();
     }
+    await notifyUnsaved(self, effectiveSessionId);
     await finalizeTurnState();
     // Notify settlement last, after persistence and guidance dispositions, before observers can start work.
     self.emitTurnSettled(effectiveSessionId);

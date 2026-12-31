@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -695,6 +695,20 @@ describe("pruneCheckpointsDiscardedByRewind", () => {
     expect(mm.sessions.loadSessionMetadata(SESSION_A)?.checkpoints?.map((c) => c.compactNum)).toEqual([1]);
     expect(mm.sessions.loadCheckpointSnapshot(SESSION_A, 1)).not.toBeNull();
     expect(mm.sessions.loadCheckpointSnapshot(SESSION_A, 2)).toBeNull();
+  });
+
+  it("retains recovery snapshots when metadata fails and ignores unrecorded boundaries", async () => {
+    await mm.sessions.saveSessionMetadata(SESSION_A, { checkpoints: [makeCheckpoint({ compactNum: 1 })] });
+    await mm.sessions.saveCheckpointSnapshot(SESSION_A, 1, [question("original")]);
+    await mm.sessions.saveCheckpointSnapshot(SESSION_A, 2, [question("other")]);
+    const save = vi.spyOn(mm.sessions, "saveSessionMetadata").mockRejectedValueOnce(new Error("disk full"));
+    try {
+      await expect(mm.sessions.pruneCheckpointsDiscardedByRewind(SESSION_A, [boundary(1)])).rejects.toThrow("disk full");
+    } finally { save.mockRestore(); }
+    expect(mm.sessions.loadCheckpointSnapshot(SESSION_A, 1)).not.toBeNull();
+    await mm.sessions.pruneCheckpointsDiscardedByRewind(SESSION_A, [boundary(1), boundary(2)]);
+    expect(mm.sessions.loadCheckpointSnapshot(SESSION_A, 1)).toBeNull();
+    expect(mm.sessions.loadCheckpointSnapshot(SESSION_A, 2)).not.toBeNull();
   });
 
   it("keeps a checkpoint that never recorded a compact number", async () => {

@@ -50,6 +50,19 @@ it.each(["staged", "linked", "rolled back"])("recovers the original when interru
   expect(existsSync(snapshot) || existsSync(intent)).toBe(false);
 });
 
+it("retains the original and a transfer with a duplicate escaped key", async () => {
+  const { input, path, intent, recover } = setup();
+  let corrupt = "";
+  await expect(archiveAndPublish({ ...input, validate() {
+    corrupt = readFileSync(intent, "utf8").replace("{", '{"compact\\u004eum":1,');
+    throw new Error("stop");
+  } })).rejects.toThrow("stop");
+  writeFileSync(intent, corrupt);
+  await expect(recover()).rejects.toThrow();
+  expect(readFileSync(intent, "utf8")).toBe(corrupt);
+  expect(readFileSync(path, "utf8")).toBe(original);
+});
+
 it("rolls back a failed publication without losing the original", async () => {
   const { input, path, snapshot, intent } = setup();
   await expect(archiveAndPublish({ ...input, publish: async () => {
