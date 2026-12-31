@@ -255,7 +255,8 @@ describe("SessionRepository", () => {
       for (const id of [quiet, busy]) writeFileSync(file(id), `${JSON.stringify(row("before"))}\n`);
       const marker = join(dir, "sessions", ".search-repair.json");
       writeFileSync(marker, "true");
-      repository = new WindowsSessionRepository({ aveDir: dir, refreshSearchIndexPolicy: async () => () => "enabled" });
+      const store = new WindowsSessionRepository({ aveDir: dir, refreshSearchIndexPolicy: async () => () => "enabled" });
+      repository = store;
       vi.spyOn(core, "replaceConfiguration").mockImplementation(async (message, grant) => {
         const fields = message.split("\n");
         grant();
@@ -274,7 +275,7 @@ describe("SessionRepository", () => {
         return command.op === "check" ? "present" : command.op === "matches" ? "changed" : "ok";
       });
       await repository.verifyOrRebuildSearchIndex();
-      await repository.searchIndexIdle();
+      await store.searchIndexIdle();
       expect(commands.map(({ op }) => op)).toEqual(["begin", "rows", "seal", "commit", "check", "matches", "begin", "rows", "seal", "commit", "clear"]);
       expect(commands.filter(({ op }) => op === "begin").map(({ rebuild }) => rebuild)).toEqual([true, false]);
       expect(commands[7].rows).toMatchObject([{ sessionId: busy, content: expect.stringContaining("during") }]);
@@ -771,7 +772,8 @@ describe("SessionRepository", () => {
       vi.spyOn(core, "profileEpoch", "get").mockImplementation(() => epoch);
       const restored = vi.spyOn(core, "profileRestored").mockImplementation(async () => {
         epoch = 2;
-        return held = true;
+        held = true;
+        return held;
       });
       const commit = (message: string) => writeFileSync(target, message.split("\n").slice(8).join("\n"));
       const replace = vi.spyOn(core, "replaceConfiguration").mockImplementation(async (message, grant) => {
