@@ -16,6 +16,7 @@ import { CORE_PROTOCOL_VERSION } from "../src/core-protocol/version.js";
 import { packageMacosAveCore } from "./lib/macos-ave-core-package.mjs";
 
 const appName = "AveCoreTrial";
+const endings = ["quit", "owner-loss", "restart", "independent-restart", "shutdown-loss"] as const;
 
 async function assemble(root: string, appBundle: string) {
   const runtime = createRequire(import.meta.url).resolve("electron/package.json");
@@ -61,7 +62,7 @@ function liveBundleProcesses(appBundle: string, pids: readonly number[]) {
   return rows.split("\n").filter(row => row.includes(`${appBundle}/`) || pids.includes(Number.parseInt(row, 10)));
 }
 
-async function run(root: string, appBundle: string, trial: Awaited<ReturnType<typeof assemble>>, ending: "quit" | "owner-loss" | "restart") {
+async function run(root: string, appBundle: string, trial: Awaited<ReturnType<typeof assemble>>, ending: typeof endings[number]) {
   const profile = join(root, ending);
   mkdirSync(profile);
   const app = spawn(trial.executable, [`--user-data-dir=${join(profile, "data")}`], {
@@ -74,7 +75,10 @@ async function run(root: string, appBundle: string, trial: Awaited<ReturnType<ty
     timedOut = true;
     app.kill("SIGKILL");
   }, 30_000);
+  const expected = ending === "independent-restart" ? [2, 1] : ending === "restart" ? [2] : [1];
   let epochs = 0;
+  let event: string | undefined;
+  let checks: { rejected: number; replayed: number; survivorPings: number } | undefined;
   let pids: number[] = [];
   const start = performance.now();
   try {
@@ -82,21 +86,27 @@ async function run(root: string, appBundle: string, trial: Awaited<ReturnType<ty
       const receipt = JSON.parse(line);
       assert.equal(epochs, 0);
       assert.equal(receipt.signing, "ad-hoc");
-      assert.equal(receipt.epoch, ending === "restart" ? 2 : 1);
-      epochs = receipt.epoch;
+      event = receipt.event;
+      assert.deepEqual(receipt.epochs, expected);
+      epochs = expected.reduce((total, count) => total + count, 0);
+      if (ending === "independent-restart" || ending === "restart") {
+        checks = receipt.checks;
+        const independent = ending === "independent-restart";
+        assert.deepEqual(checks, { rejected: independent ? 8 : 1, replayed: 0, survivorPings: independent ? 8 : 0 });
+      }
       pids = receipt.pids;
       assert(Array.isArray(pids) && pids.every(pid => Number.isSafeInteger(pid) && pid > 0));
       assert.equal(pids.length, epochs);
       assert.equal(new Set(pids).size, epochs);
       if (ending === "owner-loss") {
-        assert.equal(receipt.event, "ready");
+        assert.equal(event, "ready");
         assert.equal(receipt.closed, 0);
         const expected = [pids[0], app.pid, trial.core].join(" ");
         assert(liveBundleProcesses(appBundle, pids).some(row => row.trim().replace(/^([0-9]+)\s+([0-9]+)\s+/u, "$1 $2 ") === expected),
           "The app must own a live core before owner loss");
         assert(app.kill("SIGKILL"));
       } else {
-        assert.equal(receipt.event, "stopped");
+        assert.equal(event, ending === "shutdown-loss" ? "stop-unconfirmed" : "stopped");
         assert.equal(receipt.closed, epochs);
       }
     }
@@ -111,7 +121,7 @@ async function run(root: string, appBundle: string, trial: Awaited<ReturnType<ty
       await delay(25);
       orphanCount = liveBundleProcesses(appBundle, pids).length;
     }
-    return { ending, epochs, orphanCount, elapsedMs: Math.round(performance.now() - start) };
+    return { ending, event, epochs, clientEpochs: expected, checks, orphanCount, elapsedMs: Math.round(performance.now() - start) };
   } finally {
     clearTimeout(watchdog);
     if (app.exitCode === null && app.signalCode === null) app.kill("SIGKILL");
@@ -126,10 +136,12 @@ async function main() {
   try {
     const trial = await assemble(root, appBundle);
     const results = [];
-    for (const ending of ["quit", "owner-loss", "restart"] as const) {
+    for (const ending of endings) {
       results.push(await run(root, appBundle, trial, ending));
     }
-    console.log(JSON.stringify({ protocol: CORE_PROTOCOL_VERSION, signing: "ad-hoc", imageSha256: trial.imageSha256, results }));
+    console.log(JSON.stringify({
+      protocol: CORE_PROTOCOL_VERSION, signing: "ad-hoc", imageSha256: trial.imageSha256, ownership: "private-per-client", results,
+    }));
   } finally {
     rmSync(root, { recursive: true, force: true, maxRetries: 3 });
   }
