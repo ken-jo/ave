@@ -5,6 +5,7 @@ import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, 
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import manifest from "../../package.json" with { type: "json" };
 import { macosHolderSweepToolchain } from "../build-macos-holder-sweep.mjs";
 import { machoImageDigest } from "./macho-image-digest.mjs";
 import { assertSignedMacosHelper } from "./macos-holder-sweep-package.mjs";
@@ -92,6 +93,20 @@ function checkedCodesign(args) {
   return `${result.stdout}${result.stderr}`;
 }
 
+function checkCoreEntitlements(executable) {
+  const result = codesign("codesign", ["-d", "--entitlements", "-", "--xml", executable]);
+  if (result.error || result.status !== 0 || typeof result.stdout !== "string") {
+    throw new Error("Cannot inspect macOS core entitlements");
+  }
+  if (result.stdout === "") return;
+  const parsed = spawnSync("/usr/bin/plutil", ["-convert", "json", "-o", "-", "--", "-"], {
+    input: result.stdout, encoding: "utf8", shell: false, timeout: 10_000, env: {},
+  });
+  if (parsed.error || parsed.status !== 0 || parsed.stdout.trim() !== "{}") {
+    throw new Error("Unexpected macOS core entitlements");
+  }
+}
+
 /** Every CoreProcess epoch verifies the bundle, including replacement starts after a crash. */
 export function createMacosAveCoreLauncher({ appBundle, arch = process.arch, imageSha256, allowAdHoc = false }) {
   const executable = packagedMacosAveCore(appBundle, arch);
@@ -104,12 +119,17 @@ export function createMacosAveCoreLauncher({ appBundle, arch = process.arch, ima
     const app = describe(appBundle);
     let evidence;
     if (signed) {
+      const { appId } = manifest.build;
+      if (typeof appId !== "string" || !/^[A-Za-z0-9.-]+$/u.test(appId) || !app.split("\n").includes(`Identifier=${appId}`)) {
+        throw new Error("Unexpected macOS application identifier");
+      }
       const team = /^TeamIdentifier=([A-Z0-9]{10})$/mu.exec(app)?.[1];
       if (!team) throw new Error("Missing macOS signing team");
       const flags = /^CodeDirectory .*flags=0x[0-9a-f]+\(([^)]*)\)/mu.exec(app)?.[1] ?? "";
       if (!flags.split(",").includes("runtime")) throw new Error("The macOS app requires the hardened runtime");
       for (const file of [appBundle, executable]) {
-        checkedCodesign(["--verify", "--strict", "-R", `${DEVELOPER_ID} and certificate leaf[subject.OU] = "${team}"`, file]);
+        const identity = file === appBundle ? ` and identifier "${appId}"` : "";
+        checkedCodesign(["--verify", "--strict", "-R", `${DEVELOPER_ID} and certificate leaf[subject.OU] = "${team}"${identity}`, file]);
       }
       evidence = { signing: "developer-id", team };
     } else {
@@ -119,12 +139,18 @@ export function createMacosAveCoreLauncher({ appBundle, arch = process.arch, ima
       checkedCodesign(["--verify", "--strict", appBundle]);
       evidence = { signing: "ad-hoc" };
     }
+    checkCoreEntitlements(executable);
     if (checkPath(appBundle, executable) !== before) throw new Error("macOS core changed during verification");
     return evidence;
   }
   function launch(file, args, options) {
     if (file !== executable || args.length !== 1 || args[0] !== "--stdio") throw new Error("Invalid macOS core launch");
-    const stdio = options.stdio;
+    // The fourth descriptor carries the owner key. Never inherit a caller's descriptor or extra channels.
+    const stdio = ["pipe", "pipe", "inherit", "pipe"];
+    const supplied = options.stdio;
+    if (!Array.isArray(supplied) || supplied.length !== stdio.length || stdio.some((value, i) => supplied[i] !== value)) {
+      throw new Error("Invalid macOS core channels");
+    }
     verify();
     return spawn(executable, ["--stdio"], { shell: false, env: {}, stdio });
   }
