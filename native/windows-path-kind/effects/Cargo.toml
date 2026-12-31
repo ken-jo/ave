@@ -6,7 +6,7 @@ publish = false
 build = false
 
 [lib]
-path = "lib.rs"
+path = "../src/effects.rs"
 doctest = false
 
 [lints.rust]
