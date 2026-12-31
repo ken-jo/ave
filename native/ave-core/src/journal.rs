@@ -54,10 +54,11 @@ struct Meta {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Row {
+struct Row<'a> {
     kind: Option<String>,
     role: Option<String>,
-    meta: Option<Meta>,
+    #[serde(borrow)]
+    meta: Option<&'a serde_json::value::RawValue>,
     tool_calls: Option<Vec<serde::de::IgnoredAny>>,
 }
 
@@ -83,11 +84,24 @@ fn absorbed(journal: &[u8], transcript: impl Read) -> bool {
             Ok(_) if line.last() == Some(&b'\n') => (),
             _ => return false,
         }
-        if line.iter().all(u8::is_ascii_whitespace) {
-            continue;
+        // A serde struct may otherwise also deserialize from a positional array.
+        match line.trim_ascii_start().first() {
+            None => continue,
+            Some(b'{') => (),
+            _ => return false,
         }
         let Ok(row) = serde_json::from_slice::<Row>(&line) else {
             return false;
+        };
+        let meta = match row.meta {
+            Some(raw) if raw.get().starts_with('{') => {
+                let Ok(value) = serde_json::from_str::<Meta>(raw.get()) else {
+                    return false;
+                };
+                Some(value)
+            }
+            Some(_) => return false,
+            None => None,
         };
         if row.kind.as_deref() == Some("schedule-run") {
             continue;
@@ -95,7 +109,7 @@ fn absorbed(journal: &[u8], transcript: impl Read) -> bool {
         let assistant = row.role.as_deref() == Some("assistant");
         if assistant
             && partial.is_some()
-            && row.meta.as_ref().and_then(|m| m.message_id.as_ref()) == partial.as_ref()
+            && meta.as_ref().and_then(|m| m.message_id.as_ref()) == partial.as_ref()
         {
             found = true;
         }
@@ -103,7 +117,7 @@ fn absorbed(journal: &[u8], transcript: impl Read) -> bool {
         // or an interruption marker even if there is no streaming partial.
         complete = row.role.as_deref() == Some("user")
             || (assistant
-                && (row.meta.is_some_and(|m| m.interrupted == Some(true))
+                && (meta.is_some_and(|m| m.interrupted == Some(true))
                     || row.tool_calls.is_none_or(|calls| calls.is_empty())));
     }
     found && complete
@@ -166,6 +180,14 @@ mod tests {
     #[test]
     fn malformed_or_partial_evidence_never_retires() {
         assert!(!absorbed(b"{}", SAVED));
+        assert!(!absorbed(
+            PARTIAL,
+            b"[null,\"assistant\",{\"messageId\":\"a\"},null]\n"
+        ));
+        assert!(!absorbed(
+            PARTIAL,
+            b"{\"role\":\"assistant\",\"meta\":[\"a\",true]}\n"
+        ));
         assert!(!absorbed(PARTIAL, &SAVED[..SAVED.len() - 1]));
         assert!(!absorbed(PARTIAL, &[SAVED, b"broken\n"].concat()));
         let frame = |body| format!("journal-v1\ns\nr\nd\ni\n\n\n1\nh\n{body}");
