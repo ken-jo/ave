@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { placeProjectRootsOnWindows } from "../../../../__tests__/support/windows-project-roots.js";
+import { placeWindowsProjectRoots } from "../../../../__tests__/support/windows-project-roots.js";
 import type { SessionSummary } from "../../hooks/use-sessions.js";
 import {
   groupSessionsByProject,
@@ -82,7 +82,7 @@ describe("insights project group-by", () => {
   });
 
   it("uses the current canonical project label and keeps unscoped sessions in the fallback bucket", () => {
-    placeProjectRootsOnWindows();
+    placeWindowsProjectRoots();
     const projects = [
       { projectRoot: "C:\\workspace", projectName: "workspace", isDefault: true },
       { projectRoot: "C:\\work\\team-a\\shared", projectName: "shared — team-a" },

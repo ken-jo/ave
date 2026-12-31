@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { placeProjectRootsOnWindows } from "../../../../__tests__/support/windows-project-roots.js";
+import { placeWindowsProjectRoots } from "../../../../__tests__/support/windows-project-roots.js";
 import type { AveApi } from "../../types.js";
 import type { ProjectIdentity } from "../../../../shared/project-identity.js";
 import { useProjectSelection } from "../use-project-selection.js";
@@ -76,7 +76,7 @@ describe("useProjectSelection", () => {
   });
 
   it("opens and folds all-projects groups by root identity, and saves the open ones", async () => {
-    placeProjectRootsOnWindows();
+    placeWindowsProjectRoots();
     const { api, update } = makeApi({ projectSelection: { kind: "all" }, expandedProjectRoots: ["c:/work/beta"] });
     const { result } = renderHook(() => useProjectSelection(api, PROJECTS));
     await waitFor(() => expect(result.current.selection).toEqual({ kind: "all" }));

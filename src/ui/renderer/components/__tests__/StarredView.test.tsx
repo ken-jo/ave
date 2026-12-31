@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../../../../../test/renderer/setup.ts";
 import { describe, it, expect, vi } from "vitest";
-import { placeProjectRootsOnWindows } from "../../../../__tests__/support/windows-project-roots.js";
+import { placeWindowsProjectRoots } from "../../../../__tests__/support/windows-project-roots.js";
 import { act, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { StarredView } from "../StarredView.js";
 import { sessionRow } from "../../../../../test/renderer/mock-ave-api.js";
@@ -19,7 +19,7 @@ function hostDateKey(date: Date): string {
 
 describe("StarredView", () => {
   it("renders the current disambiguated project label and leaves general chats unlabelled", async () => {
-    placeProjectRootsOnWindows();
+    placeWindowsProjectRoots();
     const now = new Date().toISOString();
     const api = {
       starredRemove: vi.fn(async () => ({ ok: true })),

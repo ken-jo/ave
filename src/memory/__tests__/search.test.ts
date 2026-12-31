@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { placeProjectRootsOnWindows } from "../../__tests__/support/windows-project-roots.js";
+import { placeWindowsProjectRoots } from "../../__tests__/support/windows-project-roots.js";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import Database from "better-sqlite3";
 import { tmpdir } from "node:os";
@@ -78,7 +78,7 @@ describe("MemoryManager.searchMemoryEntries", () => {
   });
 
   it("scopes saved notes by projectRoot while keeping legacy notes for the default project", async () => {
-    placeProjectRootsOnWindows();
+    placeWindowsProjectRoots();
     await mm.saveMemory("Legacy Note", "shared baseline", {}, "user");
     await mm.saveMemory("Alpha Note", "alpha secret", {
       projectRoot: "C:\\workspace\\alpha",

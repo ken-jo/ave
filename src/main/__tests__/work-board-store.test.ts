@@ -1,6 +1,6 @@
 // Inject a temporary board path and clock so real user work-board files remain untouched.
 import { describe, it, expect, vi } from "vitest";
-import { placeProjectRootsOnWindows } from "../../__tests__/support/windows-project-roots.js";
+import { placeWindowsProjectRoots } from "../../__tests__/support/windows-project-roots.js";
 import { withTz } from "../../__tests__/test-helpers.js";
 import {
   mkdtempSync,
@@ -221,7 +221,7 @@ describe("WorkBoardStore — overdue projection", () => {
 
 describe("WorkBoardStore — project scope", () => {
   it("persists project identity and filters list results by projectRoot", async () => {
-    placeProjectRootsOnWindows();
+    placeWindowsProjectRoots();
     const { store, cleanup } = tempBoard(fixedClock);
     try {
       const legacy = await store.create({ title: "legacy" });
