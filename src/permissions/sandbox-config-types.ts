@@ -138,6 +138,8 @@ type SandboxAskIdentity = {
   attributionKey: string | undefined;
   // A username supplies a client-chosen label. A listener binds it to an invocation.
   identity: "listener" | "username";
+  // The connection that both phases of one decision belong to.
+  connection?: object;
 };
 
 export type SandboxAskContext =

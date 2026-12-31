@@ -216,6 +216,28 @@ describe.runIf(process.platform === "win32")("egress grant class through the con
     }
   });
 
+  it.each([["a name this computer cannot look up", []], ["a name in a plain HTTP request", [{ address: "203.0.113.10", family: 4 }]]] as const)("one yes, once, opens one connection for %s", async (_name, addresses) => {
+    const approval = approvalFixture();
+    const upstream = await recordingUpstream();
+    approval.answer = async (request) => ({ allow: true, scope: "once", ...(request.byName ? { coversUnchecked: true as const } : {}) });
+    await initializeProxy(approval.callback);
+    const launch = await launchFor(TOKEN);
+    try {
+      resolveName = async () => [...addresses];
+      const routing = routingFixture(upstream.port, "manual");
+      routing.useUpstream(true);
+      setEgressRelayRouter(routing.router);
+      for (const count of [1, 2]) {
+        expect(await wireRequest(laneFor(launch.proxyPort), "GET")).toMatch(/^HTTP\/1\.1 200/u);
+        expect(approval.requests.map((request) => request.network)).toEqual(Array(count).fill("public"));
+        expect(upstream.requests).toHaveLength(count);
+      }
+    } finally {
+      await launch.release();
+      await upstream.close();
+    }
+  });
+
   it("records a listener refusal in invocation output and network denials", async () => {
     const invocation = openEgressInvocation({ ...SHELL, requiresListener: true });
     const approval = approvalFixture(invocation.token);

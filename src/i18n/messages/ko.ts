@@ -2637,6 +2637,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "egressApprovalCard.localWarningConversation": "이 컴퓨터 또는 사설 네트워크(로컬 서비스, 내부망 호스트, 공유기)입니다. 이번 대화 동안 허용할 수 있습니다.",
   "egressApprovalCard.localWarningConnection": "이 컴퓨터 또는 사설 네트워크(로컬 서비스, 내부망 호스트, 공유기)입니다. 이번 한 번 허용은 연결 한 번에 적용됩니다.",
   "egressApprovalCard.localDestination": "이 컴퓨터 또는 사설 네트워크에 있는 연결 대상입니다.",
+  "egressApprovalCard.mayBeUnchecked": "네트워크의 프록시 서버가 이 이름을 직접 찾으면 Ave 가 연결 대상을 확인할 수 없습니다. 그때 이번 한 번 허용은 이 연결 하나에만 적용됩니다.",
   "egressApprovalCard.unverifiedWarning": "이 이름은 네트워크의 프록시 서버가 직접 찾기 때문에 Ave 가 연결 대상을 확인하지 못했습니다.",
 
   // errorBoundary

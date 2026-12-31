@@ -2635,6 +2635,7 @@ export const en = {
   "egressApprovalCard.localWarningConversation": "This is this computer or a private network (local services, intranet hosts, routers). You can allow it for this conversation.",
   "egressApprovalCard.localWarningConnection": "This is this computer or a private network (local services, intranet hosts, routers). Allow once covers one connection.",
   "egressApprovalCard.localDestination": "This destination is on this computer or a private network.",
+  "egressApprovalCard.mayBeUnchecked": "If your network's proxy server looks up this name, Ave can't check where it leads. Allowing it once then covers this one connection only.",
   "egressApprovalCard.unverifiedWarning": "Your network's proxy server looks up this name, so Ave could not check where it leads.",
 
   // errorBoundary

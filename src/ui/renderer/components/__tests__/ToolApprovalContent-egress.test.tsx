@@ -130,6 +130,14 @@ describe("network approval dock card", () => {
     expect(onDecide).not.toHaveBeenCalled();
   });
 
+  it("says on a card asked by name that the address may stay unchecked, and nothing about it elsewhere", () => {
+    renderCard({ ...request, egressHost: { ...request.egressHost, mayBeUnchecked: true } });
+    expect(screen.getByTestId("egress-approval-may-be-unchecked")).toHaveTextContent(t("egressApprovalCard.mayBeUnchecked"));
+    cleanup();
+    renderCard(request);
+    expect(screen.queryByTestId("egress-approval-may-be-unchecked")).toBeNull();
+  });
+
   it("offers no host rule for an address literal", () => {
     vi.stubGlobal("ave", { userApproval: { record: vi.fn() } });
     renderCard({ ...request, egressHost: { ...request.egressHost!, host: "203.0.113.7", rule: null } });
