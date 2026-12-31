@@ -155,11 +155,11 @@ export class CoreProcess {
     await this.#active.session.windowsProfile(operation, this.deadlineMs);
   }
 
-  async sendUploadPart(epoch: number, transaction: string, index: number, part: string, signal: AbortSignal): Promise<void> {
+  async sendUploadPart(epoch: number, transaction: string, index: number, part: string, signal: AbortSignal, scratch?: Buffer): Promise<Buffer> {
     if (!this.#profileBound || !this.windowsConfigurationRoot || this.#state !== "ready" || !this.#active || epoch !== this.#epoch) {
       throw new CoreProtocolError("channel-closed", "Upload owner changed");
     }
-    await this.#active.transport.sendUploadPart(transaction, index, part, signal);
+    return this.#active.transport.sendUploadPart(transaction, index, part, signal, scratch);
   }
 
   async windowsPolicy(epoch: number, evidence: string): Promise<string> {
