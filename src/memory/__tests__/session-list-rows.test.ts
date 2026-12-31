@@ -94,6 +94,7 @@ it("lists the same rows in the same order as whole transcripts", () => {
   expect(used).toBe(17);
   expect(listed).toEqual(fullList());
   expect(listed).toHaveLength(count);
+  expect(store().listSessionIds({ kind: "all" })).toEqual(listed.map((row) => row.id));
 });
 
 it("matches whole transcripts for mixed rows of any order", () => {
@@ -132,6 +133,7 @@ it("shows changes made outside the app at once and reads no whole chat for them"
   appendFileSync(file(changed), text([answer("After")]));
   rmSync(file(removed));
   expect(sessions.listSessions().map(({ id: listed, preview }) => [listed, preview])).toEqual([[id(changed), "After"]]);
+  expect(sessions.listSessionIds()).toEqual([id(changed)]);
   writeFileSync(file(changed), text([user("Replaced"), ...filler(300 * KB), answer("New end")]));
   expect(sessions.listSessions()[0]).toMatchObject({ title: "Replaced", preview: "New end" });
   expect(parse).not.toHaveBeenCalled();

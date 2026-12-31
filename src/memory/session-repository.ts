@@ -2701,7 +2701,17 @@ export class SessionRepository {
     return this.readSessionPage(options, (id) => this.loadSessionMetadata(id));
   }
 
-  private readSessionPage(options: ListSessionsOptions, readMetadata: MetadataReader, verifyAll = false): SessionListEntry[] {
+  /** The ids `listSessions` lists, in its order, without reading a transcript. */
+  listSessionIds(options: ListSessionsOptions = {}): string[] {
+    return this.readScopedPage(options, (id) => this.loadSessionMetadata(id), ({ id }) => id);
+  }
+
+  private readSessionPage(options: ListSessionsOptions, readMetadata: MetadataReader): SessionListEntry[] {
+    return this.readScopedPage(options, readMetadata, (session) => this.toSessionListEntry(session, readMetadata));
+  }
+
+  private readScopedPage<T>(options: ListSessionsOptions, readMetadata: MetadataReader,
+    toRow: (session: SessionFile & { metadata: SessionMetadata | null }) => T, verifyAll = false): T[] {
     const limit = Number.isFinite(options.limit)
       ? Math.max(0, Math.floor(options.limit ?? 0))
       : Number.POSITIVE_INFINITY;
@@ -2740,7 +2750,7 @@ export class SessionRepository {
         return timeDelta !== 0 ? timeDelta : b.id.localeCompare(a.id);
       });
     for (const id of missing) this.sessionSummaries.delete(id);
-    const page: SessionListEntry[] = [];
+    const page: T[] = [];
     for (const session of candidates) {
       if (!isValidSessionId(session.id)) {
         throw new InvalidSessionFilenameError(`loadSessionMetadata: invalid sessionId "${session.id}"`);
@@ -2749,12 +2759,12 @@ export class SessionRepository {
         const stat = statPathIfPresent(join(this.sessionsDir, `${session.id}.jsonl`));
         if (!stat || stat.size !== session.size || stat.mtime.getTime() !== session.modifiedAt.getTime()) {
           // Retry the full descriptor scan once when a concurrent edit invalidates the ranking.
-          return this.readSessionPage(options, readMetadata, true);
+          return this.readScopedPage(options, readMetadata, toRow, true);
         }
       }
       const metadata = readMetadata(session.id);
       if (!matchesSessionScope(metadata, options)) continue;
-      page.push(this.toSessionListEntry({ ...session, metadata }, readMetadata));
+      page.push(toRow({ ...session, metadata }));
       if (page.length === limit) break;
     }
     return page;

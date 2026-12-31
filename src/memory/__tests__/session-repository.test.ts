@@ -167,9 +167,8 @@ describe("SessionRepository", () => {
     const stamp = new Date(2026, 5, 1);
     utimesSync(path(first), now, now);
     utimesSync(path(second), stamp, stamp);
-    // Isolate usage reads from the separate preview reads in the session list.
-    const listed = repository.listSessions({ kind: "all" });
-    const list = vi.spyOn(repository, "listSessions").mockReturnValue(listed);
+    const listed = repository.listSessionIds({ kind: "all" });
+    const list = vi.spyOn(repository, "listSessionIds").mockReturnValue(listed);
     const ranges = [
       { dateFrom: "2026-06-16", dateTo: "2026-06-16" },
       { dateFrom: "2026-06-01", dateTo: "2026-06-30" },
@@ -190,14 +189,14 @@ describe("SessionRepository", () => {
     const updated = await query();
     expect(transcriptReads).toEqual([path(first)]);
     expect(updated.map(reply => reply.perModel[0].outputTokens)).toEqual([70, 50, 70]);
-    const uncached = { listSessions: list, loadSession: repository.loadSession.bind(repository) };
+    const uncached = { listSessionIds: list, loadSession: repository.loadSession.bind(repository) };
     expect(updated).toStrictEqual(await Promise.all(ranges.map(range => getUsageRange(uncached, range, now))));
 
     list.mockReturnValue(listed.toReversed());
     expect((await query()).map(reply => reply.perModel[0].outputTokens)).toEqual([70, 70, 90]);
     expect(transcriptReads).toEqual([]);
     unlinkSync(path(first));
-    list.mockReturnValue(listed.filter(row => row.id !== first));
+    list.mockReturnValue(listed.filter(id => id !== first));
     expect((await query()).map(reply => reply.perModel[0].outputTokens)).toEqual([30, 30, 30]);
     expect(transcriptReads).toEqual([]);
   });
