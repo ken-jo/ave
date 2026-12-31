@@ -3462,6 +3462,12 @@
               },
               "loop": {
                 "$ref": "#/$defs/types/CoreTurnLoop"
+              },
+              "typedAddresses": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               }
             },
             "required": [

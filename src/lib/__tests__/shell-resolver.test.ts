@@ -81,6 +81,41 @@ describe("shell-resolver", () => {
       expect(getBootBashCapabilities(command, shell?.fileStamp, { ...env, LANG: "other-locale" })).toBeUndefined();
     },
   );
+  it.each([
+    ["finds a shell", "during"], ["fails", "during"], ["fails", "before"],
+  ])("publishes the checked Bash when another lookup %s %s the boot check", async (outcome, when) => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    vi.mocked(execFileSync).mockImplementation((_command, args) => {
+      if (outcome === "fails") throw new Error("timed out");
+      return Buffer.from(String(args?.[1]).includes("__ave_shell_ok__") ? "__ave_shell_ok__" : "MINGW64_NT");
+    });
+    const lookup = () => {
+      if (outcome === "fails") expect(() => resolveShell("bash")).toThrow(ShellMismatchError);
+      else resolveShell("bash");
+      expect(getCachedBashInterpreter()).toBeUndefined();
+    };
+    if (when === "before") lookup();
+    vi.mocked(runBoundedProbe).mockImplementationOnce(async () => {
+      if (when === "during") lookup();
+      return "__ave_shell_ok__\0parent\0AB가😀\0";
+    });
+    await prepareWindowsBashAtBoot();
+    const checked = getCachedBashInterpreter();
+    expect(checked).toMatchObject({ windowsFlavor: "msys", fileStamp: expect.any(String) });
+    expect(resolveShell("bash").cmd).toBe(checked?.cmd);
+  });
+
+  it("keeps a failed boot check final", async () => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    vi.mocked(runBoundedProbe).mockRejectedValue(new Error("timed out"));
+    await prepareWindowsBashAtBoot();
+    const checks = vi.mocked(runBoundedProbe).mock.calls.length;
+    await prepareWindowsBashAtBoot();
+    expect(runBoundedProbe).toHaveBeenCalledTimes(checks);
+    expect(getCachedBashInterpreter()).toBeUndefined();
+    expect(() => resolveShell("bash")).toThrow(ShellMismatchError);
+  });
+
   it("does not start a boot probe when startup is already cancelled", async () => {
     vi.spyOn(process, "platform", "get").mockReturnValue("win32");
     await prepareWindowsBashAtBoot(AbortSignal.abort());

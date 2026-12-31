@@ -71,7 +71,7 @@ class RecordingProvider implements LLMProvider {
   reportCache = true;
   /** Ends a chat round as a subscription sign-in does: a token count for the window, no `usage`. */
   subscription = false;
-  summaryReply: "summary" | "fail" | "empty" = "summary";
+  summaryReply: "summary" | "fail" | "empty" | "partial" = "summary";
   /** Chat requests to refuse as a retired model, so the fallback route answers them. */
   retireNext = 0;
   summaryUsage = { inputTokens: 300, outputTokens: 40, cacheReadTokens: 2_000, cacheWriteTokens: 300 };
@@ -86,6 +86,7 @@ class RecordingProvider implements LLMProvider {
       this.summaries.push(recorded);
       this.summaryTelemetry.push(structuredClone({ functionId: input.functionId, usageContext: input.usageContext }));
       if (this.summaryReply === "fail") throw new Error("provider connection reset");
+      if (this.summaryReply === "partial") yield { type: "text_delta", text: SUMMARY.replace("## Open Blockers\n", "") };
       if (this.summaryReply === "summary") yield { type: "text_delta", text: SUMMARY };
       yield { type: "message_complete", stopReason: "end_turn", usage: this.summaryUsage };
       return;
@@ -459,6 +460,33 @@ describe("compaction summary request on the cached prefix", () => {
     expect(provider.summaries).toHaveLength(1);
     expect(digest).toHaveBeenCalledTimes(1);
     expect((await vi.mocked(compactWithBoundary).mock.results.at(-1)?.value)?.summaryInput?.mode).toBe("digest");
+  });
+
+  it("asks twice at most when the digest's answer is unusable too, and leaves the conversation as it is", async () => {
+    provider.summaryReply = "empty";
+    const { loop, digest } = await session(8);
+    digest.mockResolvedValue("OK");
+    const before = structuredClone(loop.history.getMessages());
+    expect((await loop.manualCompact()).compacted).toBe(false);
+    expect(provider.summaries).toHaveLength(1);
+    expect(digest).toHaveBeenCalledTimes(1);
+    expect(loop.history.getMessages()).toEqual(before);
+  });
+
+  it("names the digest's rows when the digest gave the full summary after an incomplete one", async () => {
+    provider.summaryReply = "partial";
+    const { loop } = await session(8);
+    expect((await loop.manualCompact()).compacted).toBe(true);
+    expect((await vi.mocked(compactWithBoundary).mock.results.at(-1)?.value)?.summaryInput?.mode).toBe("digest");
+  });
+
+  it("uses an incomplete answer from the cached prefix when the digest's answer is worse, with the rows that request read", async () => {
+    provider.summaryReply = "partial";
+    const { loop, digest } = await session(8);
+    digest.mockResolvedValue("OK");
+    expect((await loop.manualCompact()).compacted).toBe(true);
+    expect(digest).toHaveBeenCalledTimes(1);
+    expect((await vi.mocked(compactWithBoundary).mock.results.at(-1)?.value)?.summaryInput?.mode).toBe("cached-prefix");
   });
 });
 

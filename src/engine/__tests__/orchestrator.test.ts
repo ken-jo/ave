@@ -81,9 +81,19 @@ const transport = createProviderTransport({ env: () => ({}) });
 let origin = "";
 let dir: string;
 
+/** fetch refuses these (https://fetch.spec.whatwg.org/#port-blocking), and the system may hand one out. */
+const FETCH_BLOCKED_PORTS = new Set([
+  1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080,
+]);
+
 beforeAll(async () => {
-  await new Promise<void>((resolve) => { server.listen(0, "127.0.0.1", resolve); });
-  origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  let port = 0;
+  do {
+    if (port) await new Promise((resolve) => { server.close(resolve); });
+    await new Promise<void>((resolve) => { server.listen(0, "127.0.0.1", resolve); });
+    ({ port } = server.address() as AddressInfo);
+  } while (FETCH_BLOCKED_PORTS.has(port));
+  origin = `http://127.0.0.1:${port}`;
 });
 afterAll(async () => { await transport.close(); server.closeAllConnections(); server.close(); });
 beforeEach(() => {

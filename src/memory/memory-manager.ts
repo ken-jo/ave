@@ -1507,14 +1507,6 @@ export class MemoryManager implements PromptMemorySource {
     return this.history.read(safeId);
   }
 
-  async updateMemoryIndex(content: string): Promise<void> {
-    const targetPath = join(this.memoryDir, "MEMORY.md");
-    await withAveHomeAuthorityLock(targetPath, async () => {
-      await replaceHomeDoc(targetPath, content);
-    });
-    this.memoryIndex = this.readMemoryIndex();
-  }
-
   async updateMemoryIndexIfUnchanged(expectedContent: string, nextContent: string): Promise<boolean> {
     const targetPath = join(this.memoryDir, "MEMORY.md");
     let didUpdate = false;

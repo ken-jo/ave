@@ -23,7 +23,7 @@
 (allow file-read* (subpath "/vault/open"))
 (allow network-outbound (remote ip "localhost:9000"))
 (deny file-write* file-write-create file-write-unlink network-bind network-outbound (subpath "/workspace/.ave/commands"))
-(deny file-read* file-read-metadata file-write* file-write-create file-write-unlink network-bind network-outbound (subpath "/workspace/secret") (require-all (subpath "/vault") (require-not (subpath "/vault/open")) (require-not (literal "/vault"))) (subpath "/private/etc/hosts"))
+(deny file-read* file-read-metadata file-write* file-write-create file-write-unlink network-bind network-outbound (subpath "/workspace/secret") (subpath "/private/etc/hosts") (require-all (subpath "/vault") (require-not (subpath "/vault/open")) (require-not (literal "/vault"))))
 (deny file-write* file-write-create file-write-unlink (regex #"^/workspace/(\.[aA][gG][eE][nN][tT][sS]|\.[aA][vV][eE]/[cC][oO][mM][mM][aA][nN][dD][sS]|\.[aA][vV][eE]/[hH][oO][oO][kK][sS])(/|$)"))
 (deny file-write-create file-write-unlink (regex #"^/workspace/(\.[aA][vV][eE])$"))
 (deny file-write-create file-write-unlink (regex #"/\.[gG][iI][tT](/([mM][oO][dD][uU][lL][eE][sS]|[wW][oO][rR][kK][tT][rR][eE][eE][sS])/[^/]+)*(/([mM][oO][dD][uU][lL][eE][sS]|[wW][oO][rR][kK][tT][rR][eE][eE][sS])|/[oO][bB][jJ][eE][cC][tT][sS](/[iI][nN][fF][oO])?)?$"))

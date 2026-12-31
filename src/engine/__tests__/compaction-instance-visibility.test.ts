@@ -220,13 +220,11 @@ describe("hidden compaction instance persistence", () => {
   });
 
   it.each([
-    { trigger: "manual", selected: false, raw: false },
-    { trigger: "manual", selected: true, raw: false },
-    { trigger: "automatic", selected: false, raw: false },
-    { trigger: "automatic", selected: true, raw: false },
-    { trigger: "manual", selected: false, raw: true },
-    { trigger: "automatic", selected: false, raw: true },
-  ])("projects each eligible record through two $trigger recaps (selected=$selected, raw=$raw)", async ({ trigger, selected, raw }) => {
+    { trigger: "manual", selected: false },
+    { trigger: "manual", selected: true },
+    { trigger: "automatic", selected: false },
+    { trigger: "automatic", selected: true },
+  ])("projects each eligible record through two $trigger recaps (selected=$selected)", async ({ trigger, selected }) => {
     const llm = structuredClone(DEFAULT_SETTINGS.llm);
     llm.provider = "openai";
     llm.vendors.openai = {
@@ -265,7 +263,7 @@ describe("hidden compaction instance persistence", () => {
         const projection = recapping ? requiredFixture(project.mock.results.at(-1)).value : undefined;
         calls.push({ config, params, ...(projection === undefined ? {} : { projection }) });
         yield { type: "text_delta", text: recapping
-          ? `${raw ? "Preserved Goal" : recap}\n${echo}\nRetained recap detail`
+          ? `${recap}\n${echo}\nRetained recap detail`
           : "Follow-up answer" };
         yield { type: "message_complete", stopReason: "end_turn" };
       },
@@ -332,7 +330,7 @@ describe("hidden compaction instance persistence", () => {
       recapping = false;
       expect(onCompactOccurred).toHaveBeenCalledOnce();
       const requests = calls.slice(callStart);
-      expect(requests).toHaveLength(raw ? 2 : 1);
+      expect(requests).toHaveLength(1);
       const request = requiredFixture(requests[0]);
       expect(request.params).toMatchObject({ tools: [], model: selected ? "recap-model" : "chat-model" });
       expect(request.config).toMatchObject({
@@ -397,9 +395,6 @@ describe("hidden compaction instance persistence", () => {
       expect(JSON.stringify(saved)).toContain("Retained recap detail");
     }
     expect(String(savedBoundary?.content)).toContain(echo);
-    if (raw) {
-      expect(savedBoundary?.meta?.boundary?.structuredSummary.raw).toBe(`Preserved Goal\n${echo}\nRetained recap detail`);
-    }
     expect(markerIds(liveHistory)).toEqual([]);
     expect(reopenedMain.listScheduleRunRecords(sessionId).map((record) => record.id))
       .toEqual([...firstIds, preservedId, secondPreservedId]);

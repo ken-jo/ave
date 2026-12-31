@@ -460,8 +460,8 @@ async function openSession(shellPath: string, rig: Rig, promptTokens?: string): 
           '  if [[ -z "$ave_traps" ]]; then builtin trap - INT; fi');
       }
     } else {
-      tracedIntegration = instrument(tracedIntegration, '  [[ "$__ave_paste" = 1 && "$(bind -v)" == *"enable-bracketed-paste on"* ]]',
-        `  local -a ave_binding_options\n  bind -v >&5\n  mapfile -t ave_binding_options <&6\n  [[ "$__ave_paste" = 1 && "${"${ave_binding_options[*]}"}" == *"enable-bracketed-paste on"* ]]`);
+      tracedIntegration = instrument(tracedIntegration, '  ave_bindings=$\'\\n\'"$(builtin bind -v 2>/dev/null)"$\'\\n\' || :',
+        `  local -a ave_binding_options\n  bind -v >&5\n  mapfile ave_binding_options <&6\n  printf -v ave_bindings '\\n%s' "${"${ave_binding_options[@]}"}"`);
     }
   }
   const fencePath = join(rig.root, "descendants-finished");

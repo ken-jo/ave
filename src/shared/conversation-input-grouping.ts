@@ -17,6 +17,11 @@ export function queueTypedText(items: readonly { readonly text: string; readonly
   return items.flatMap(item => item.typed ? item.text : []);
 }
 
+/** The addresses of this computer that were typed in the messages of a delivery. */
+export function queueTypedAddresses(items: readonly { readonly typedAddresses?: readonly string[] }[]): string[] {
+  return items.flatMap(item => item.typedAddresses ?? []);
+}
+
 interface QueueInputSource {
   readonly appSource?: string;
 }

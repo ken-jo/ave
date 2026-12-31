@@ -72,6 +72,8 @@ export interface OpenInvocationProxyListenerOptions {
   readonly retainPort?: () => "quarantine" | "until-quit" | undefined;
   // POSIX shell listeners give a reserved port precedence over the loopback check.
   readonly interceptReservedPorts?: true;
+  /** Whether the user wrote this loopback host and port in the conversation of the command; the relay still decides the connection. */
+  readonly allowsLoopback?: (host: string, port: number) => boolean;
   // Called for each destination refused here, with the reason. Never throws into the listener.
   readonly onRefused?: (destination: string, reason: string, port?: number) => void;
   // Upper bound on the CONNECT response head read back from the upstream.
@@ -84,16 +86,18 @@ export function refusedInvocationProxyDestination(hostname: string): string | un
   if (host.startsWith("[") && host.endsWith("]")) host = host.slice(1, -1);
   while (host.endsWith(".")) host = host.slice(0, -1);
   if (host.length === 0) return "empty destination host";
-  if (host === "localhost" || host.endsWith(".localhost")) return "loopback destination";
+  if (host === "localhost" || host.endsWith(".localhost")) return LOOPBACK_DESTINATION;
   const family = net.isIP(host);
   if (family === 4) return refusedIPv4(host);
   if (family === 6) return refusedIPv6(host);
   return undefined;
 }
 
+const LOOPBACK_DESTINATION = "loopback destination";
+
 function refusedIPv4(address: string): string | undefined {
   const first = Number(address.split(".")[0]);
-  if (first === 127) return "loopback destination";
+  if (first === 127) return LOOPBACK_DESTINATION;
   if (first === 0) return "unspecified destination";
   return undefined;
 }
@@ -102,7 +106,7 @@ function refusedIPv6(address: string): string | undefined {
   const blocked = new net.BlockList();
   blocked.addAddress("::1", "ipv6");
   blocked.addAddress("::", "ipv6");
-  if (blocked.check(address, "ipv6")) return address === "::" ? "unspecified destination" : "loopback destination";
+  if (blocked.check(address, "ipv6")) return address === "::" ? "unspecified destination" : LOOPBACK_DESTINATION;
   // An IPv4-mapped or IPv4-compatible spelling reaches the IPv4 address it carries; judge that address too.
   const embedded = /^(?:::ffff:|::)(\d+\.\d+\.\d+\.\d+)$/.exec(address);
   if (embedded !== null) return refusedIPv4(embedded[1]!);
@@ -134,14 +138,16 @@ function parseInvocationProxyDestination(authorityOrUrl: string): URL | undefine
 
 function refuse(socketOrResponse: http.ServerResponse | Duplex, status: number, reason: string): void {
   const phrase = http.STATUS_CODES[status] ?? "Refused";
+  // Windows PowerShell shows a refusal's text only when its length is given.
+  const body = `${reason}\n`;
   if (socketOrResponse instanceof http.ServerResponse) {
     if (!socketOrResponse.headersSent) {
-      socketOrResponse.writeHead(status, { "content-type": "text/plain", connection: "close", "x-ave-egress-refused": reason });
+      socketOrResponse.writeHead(status, { "content-type": "text/plain", "content-length": Buffer.byteLength(body), connection: "close", "x-ave-egress-refused": reason });
     }
-    socketOrResponse.end(`${reason}\n`);
+    socketOrResponse.end(body);
     return;
   }
-  socketOrResponse.end(`HTTP/1.1 ${status} ${phrase}\r\nx-ave-egress-refused: ${reason}\r\nconnection: close\r\n\r\n`);
+  socketOrResponse.end(`HTTP/1.1 ${status} ${phrase}\r\ncontent-type: text/plain\r\ncontent-length: ${Buffer.byteLength(body)}\r\nx-ave-egress-refused: ${reason}\r\nconnection: close\r\n\r\n${body}`);
 }
 
 /** The status a destination refused at the listener is answered with, beside its `x-ave-egress-refused` reason. */
@@ -207,7 +213,7 @@ async function openListener(
     const port = target.port === "" ? (target.protocol === "https:" ? 443 : 80) : Number(target.port);
     const reserved = options.interceptReservedPorts === true && isTailnetListenerPort(port);
     const reason = reserved ? TAILNET_LOOPBACK_DESTINATION : refusedInvocationProxyDestination(target.hostname);
-    if (reason === undefined) return false;
+    if (reason === undefined || reason === LOOPBACK_DESTINATION && options.allowsLoopback?.(target.hostname, port)) return false;
     try {
       options.onRefused?.(target.hostname, reason, reserved ? port : undefined);
     } catch {
@@ -268,14 +274,14 @@ async function openListener(
     }
     const up = net.connect(upstream.port, upstream.host);
     sockets.add(up);
-    up.on("close", () => {
-      sockets.delete(up);
-      client.destroy();
-    });
-    client.on("close", () => up.destroy());
-    up.on("error", () => {
+    const dropClient = (): void => { client.destroy(); };
+    const refuseClient = (): void => {
       if (!client.destroyed) refuse(client, 502, "proxy unavailable");
-    });
+    };
+    up.on("close", () => sockets.delete(up));
+    up.on("close", dropClient);
+    client.on("close", () => up.destroy());
+    up.on("error", refuseClient);
     up.once("connect", () => {
       up.write(
         `CONNECT ${authority} HTTP/1.1\r\n` +
@@ -301,9 +307,12 @@ async function openListener(
       const ok = /^HTTP\/1\.[01] 200\b/.test(responseHead.toString("latin1"));
       client.write(responseHead);
       if (!ok) {
-        // The upstream refused (403, 407, 502…): relay its answer and close.
-        client.end();
-        up.destroy();
+        // The upstream refused (403, 407, 502…): relay its whole answer, which it ends by closing.
+        up.off("close", dropClient).off("error", refuseClient);
+        up.on("error", () => up.destroy());
+        up.on("close", () => client.end());
+        client.write(rest);
+        up.pipe(client);
         return;
       }
       if (rest.length > 0) client.write(rest);

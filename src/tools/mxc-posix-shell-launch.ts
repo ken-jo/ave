@@ -29,6 +29,7 @@ import { buildMandatorySandboxWritePolicy, buildSeatbeltSandboxWritePolicy, rest
 import { startMxcLinuxShell } from "../sandbox/linux-container-shell.js";
 import { errorMessage } from "../shared/error-message.js";
 import { holdSandboxGitWrites } from "../shared/host-git.js";
+import { withSharedLookups } from "../shared/local-path-io.js";
 import { getPolicyHome } from "../shared/policy-home.js";
 import type { BackgroundShellHandle } from "../shared/shell-tasks.js";
 import type { ContainedShellLifecycle } from "./contained-shell-lifecycle.js";
@@ -87,11 +88,11 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
   const inRuntime = protectedReadDenyMatcher([runtimeArea]);
   if (inRuntime(input.cwd) !== undefined) throw new Error("Container shell working directory is inside the sandbox runtime root");
   const admittedPath = (path: string) => inRuntime(path) === undefined && aveHomeReadBoundaryCovering(path) === undefined;
-  const sensitive = getDefaultSensitiveWriteDenyEntries();
+  const sensitive = withSharedLookups(getDefaultSensitiveWriteDenyEntries);
   const routingPaths = sensitive.map(entry => typeof entry === "string" ? entry : entry.path);
   const mandatory = await runWithSandboxWritePreflight(lifecycle.signal, () => {
     const allowWrite = input.allowWrite.filter(admittedPath);
-    if (!linux) return { ...buildSeatbeltSandboxWritePolicy(allowWrite, undefined, routingPaths), gitControlSnapshot: undefined };
+    if (!linux) return { ...withSharedLookups(() => buildSeatbeltSandboxWritePolicy(allowWrite, undefined, routingPaths)), gitControlSnapshot: undefined };
     const policy = buildMandatorySandboxWritePolicy(allowWrite, undefined, routingPaths,
       routingPaths.filter(path => path.startsWith("/") && !/[*?[\]]/u.test(path)));
     return {

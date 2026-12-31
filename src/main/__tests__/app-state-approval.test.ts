@@ -1,5 +1,5 @@
 import { desktopApprovalCardPresenters } from "../desktop-approval-presentation.js";
-import { surfaceForContents } from "../approval-surfaces.js";
+import { captureAnsweringSurface, surfaceForContents } from "../approval-surfaces.js";
 import { EventEmitter } from "node:events";
 import type { BrowserWindow, WebContents } from "electron";
 import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
@@ -77,16 +77,18 @@ describe("session-bound desktop authority", () => {
     expect(findSessionSurface("active")).toBeNull();
   });
 
-  it("requires a live registration and rejects a detached holder after window ID reuse", () => {
+  it("keeps a crashed holder's own registration and rejects a detached holder after window ID reuse", () => {
     const old = mainWindow(101);
     registerMainWindow(old.window, "primary");
     let holder = old.contents;
     setSessionContentsLookup(() => holder);
     const original = registeredOwner(old.contents);
     old.contents.emit("render-process-gone");
-    expect(findSessionSurface("active")).toBeNull();
+    expect(captureAnsweringSurface(old.contents)).toBeNull();
+    expect(findSessionSurface("active")).toBe(original);
     old.contents.emit("dom-ready");
     expect(findSessionSurface("active")).toBe(original);
+    old.contents.emit("render-process-gone");
     unregisterMainWindow(old.window);
     const next = mainWindow(101);
     registerMainWindow(next.window, "primary");

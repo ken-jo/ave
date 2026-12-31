@@ -128,6 +128,7 @@ export async function runStreamedTurn(
     hostSubmitted?: true;
     queueDelivery?: QueueDelivery;
     typedText?: readonly string[];
+    typedAddresses?: readonly string[];
     abortSignal?: AbortSignal;
     maxRounds?: number;
     compactTools?: true;
@@ -453,6 +454,7 @@ export async function runStreamedTurn(
         : {}),
       ...(display ? { displayText: display.input } : {}),
       ...(options.typedText ? { typedText: options.typedText } : {}),
+      ...(options.typedAddresses ? { typedAddresses: options.typedAddresses } : {}),
       ...(replay ? { replay: { from: replay.from, accept: announce } } : {}),
       ...(options.resumesInterruptedTurn ? { resumesInterruptedTurn: true as const } : {}),
       userMessageId,

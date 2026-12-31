@@ -99,16 +99,18 @@ export function resolveBatchCalls(
       const children = call.name === "shell"
         ? [resolveShellTool(call.input, offer.available)]
         : resolveFileBatch(call.name, call.input, offer.available);
+      const refusedItems = new Map<string, string>();
       live ??= new Set(registry.getModelVisibleTools(scope.workspace));
-      const group = children.map((child, index) => {
+      const group = children.map(({ refused, ...child }: ReturnType<typeof resolveFileBatch>[number], index) => {
         const tool = offer.bindings.get(child.name);
-        if (!tool || !live?.has(tool) || registry.findByName(child.name) !== tool ||
-          (scope.sessionId !== undefined && tool.offeredInSession?.(scope.sessionId) === false)) {
+        if (refused === undefined && (!tool || !live?.has(tool) || registry.findByName(child.name) !== tool ||
+          (scope.sessionId !== undefined && tool.offeredInSession?.(scope.sessionId) === false))) {
           throw new Error("This operation is no longer offered.");
         }
         const id = children.length === 1 ? call.id : randomUUID();
         if (children.length > 1 && ids.has(id)) throw new Error("Duplicate tool call id.");
         ids.add(id);
+        if (refused !== undefined) refusedItems.set(id, refused);
         return { ...child, id, fileBatch: makeFileBatchPart(call, index, child) };
       });
       // Never let the prefix cap split a single provider call into a partially executed group.
@@ -116,6 +118,7 @@ export function resolveBatchCalls(
         throw new Error("The remaining round budget cannot fit this batch. No item ran. Retry in smaller batches.");
       }
       calls.push(...group);
+      for (const [id, reason] of refusedItems) refusals.set(id, reason);
     } catch (error) {
       refusals.set(call.id, error instanceof Error ? error.message : "Invalid tool arguments.");
       calls.push(call);

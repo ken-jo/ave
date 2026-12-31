@@ -7,6 +7,7 @@ import { getTurnChangeReview } from "../../memory/code-checkpoints.js";
 import type { ChatSendInputOrigin } from "../../shared/chat-origin.js";
 import {
   FILE_MENTION_REFERENCE_POLICY,
+  FILE_REFERENCE_CONTEXT_OPEN,
   parseFileMentionReferences,
   pastedAttachmentSpans,
   type FileMentionReference,
@@ -14,7 +15,6 @@ import {
 import type { TurnChangeReview, TurnReviewHunk } from "../../shared/turn-change-review.js";
 import { fileReadKey, forgetFileRead, lookupFileRead } from "../../tools/file-read-state.js";
 
-const CONTEXT_OPEN = '<file-reference-context trust="untrusted-file-data">';
 const CONTEXT_CLOSE = "</file-reference-context>";
 
 interface ReferenceContext extends FileMentionReference {
@@ -168,11 +168,11 @@ export async function expandFileMentionContext(
     excerpt: "Before and after contain changed hunks only; omitted content is not shown.",
     references: [] as ReferenceContext[],
   };
-  const overhead = `\n\n${CONTEXT_OPEN}\n${contextJson(envelope)}\n${CONTEXT_CLOSE}`.length;
+  const overhead = `\n\n${FILE_REFERENCE_CONTEXT_OPEN}\n${contextJson(envelope)}\n${CONTEXT_CLOSE}`.length;
   const maxReferenceChars = Math.min(FILE_MENTION_REFERENCE_POLICY.maxReferenceChars,
     Math.floor((FILE_MENTION_REFERENCE_POLICY.maxContextChars - overhead - (mentions.length - 1)) / mentions.length));
   envelope.references = mentions.map(({ reference }) => referenceContext(reference, selectedHunks(review, reference), maxReferenceChars));
-  const block = `${CONTEXT_OPEN}\n${contextJson(envelope)}\n${CONTEXT_CLOSE}`;
+  const block = `${FILE_REFERENCE_CONTEXT_OPEN}\n${contextJson(envelope)}\n${CONTEXT_CLOSE}`;
   const suffix = `\n\n${block}`;
   if (suffix.length > FILE_MENTION_REFERENCE_POLICY.maxContextChars
     || input.length + suffix.length + attachmentTextChars > MAX_LOCAL_USER_CONTENT_TEXT_CHARS) throw new Error("file-reference-too-large");

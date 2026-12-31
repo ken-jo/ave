@@ -11,13 +11,14 @@ import { setTimeout as sleep } from "node:timers/promises";
 import {
   observeManagedProcessGroup, spawnGatedManagedProcess, terminateManagedProcessGroup, type ConfirmedExit, type ManagedResources,
 } from "../main/managed-child-processes.js";
+import { withSharedLookups } from "../shared/local-path-io.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { captureHolderExitBaseline } from "./holder-exit-baseline.js";
 import { assertHolderSweepHelperUnchanged, runHolderSweep, type HolderSweepHelper } from "./holder-label-sweep.js";
 import { MxcHolderStartRefusedError, MxcProcessCleanupError, MxcProcessContractError } from "./mxc-extension-errors.js";
 import { getDefaultSensitiveWriteDenyEntries, runWithSandboxWritePreflight, seatbeltHolderFloorRows } from "./os-sandbox.js";
 import { assertConfiguredLauncherEnvironment, buildLauncherEnvironment } from "./launcher-environment.js";
-import { atOrUnder, canonicalPath, posixPathFoldsCase, posixPolicyLookups, type PosixFilesystemGrants, type PosixPolicyLookups } from "./mxc-posix.js";
+import { atOrUnder, canonicalPath, posixPathFoldsCase, posixPolicyLookups, singleReadPosixLookups, type PosixFilesystemGrants, type PosixPolicyLookups } from "./mxc-posix.js";
 import { buildPolicyModel, policyGrantRow, type PolicyFloorRow, type PolicyModel } from "./policy-model.js";
 import { buildSeatbeltHolderProfile, rankSeatbeltPolicy, type SeatbeltHolderLabels } from "./seatbelt-profile.js";
 import { buildSeatbeltSandboxWritePolicy, type ClosedGitContainer } from "./sandbox-write-policy.js";
@@ -84,8 +85,8 @@ export interface SeatbeltHolderFloors {
 /** The host's floors for a start with these write roots: `seatbeltHolderFloorRows` plus the write-root protections. */
 export async function captureSeatbeltHolderFloors(input: Pick<SeatbeltHolderLaunchInput, "cwd" | "writeRoots">, signal?: AbortSignal): Promise<SeatbeltHolderFloors> {
   const sensitive = getDefaultSensitiveWriteDenyEntries();
-  const mandatory = await runWithSandboxWritePreflight(signal, () => buildSeatbeltSandboxWritePolicy(
-    [...input.writeRoots], undefined, sensitive.map(entry => typeof entry === "string" ? entry : entry.path)));
+  const mandatory = await runWithSandboxWritePreflight(signal, () => withSharedLookups(() => buildSeatbeltSandboxWritePolicy(
+    [...input.writeRoots], undefined, sensitive.map(entry => typeof entry === "string" ? entry : entry.path))));
   // A shell reports a withheld root beside its result; a holder has no result, and running it without a root it was
   // admitted to write would fail later and opaquely, so the start is refused by name.
   if (mandatory.narrowedWriteRoots.length > 0) {
@@ -143,7 +144,7 @@ export function seatbeltHolderLaunchDigest(launch: SeatbeltHolderLaunch): string
  * no proxy variable.
  */
 export function composeSeatbeltHolderLaunch(input: SeatbeltHolderLaunchInput, host: SeatbeltHolderFloors): SeatbeltHolderLaunch {
-  const { lookups } = host;
+  const lookups = singleReadPosixLookups(host.lookups);
   if (!posix.isAbsolute(input.command) || input.command.includes("\0") || input.args.some(arg => arg.includes("\0"))) {
     throw new SeatbeltHolderLaunchError("command-invalid", "Container holder executable must be an absolute path");
   }

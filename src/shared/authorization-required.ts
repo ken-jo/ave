@@ -4,12 +4,14 @@ export type ApprovalSurface = "interactive" | "unavailable";
 /** One locally minted authority selects unattended policy for one CLI turn without widening tool, plugin, MCP, or egress scope. Remote turns cannot inherit it. */
 export interface UnattendedTurnAuthority {
   readonly kind: "native-exec";
+  /** The owner started the run with Allow on the command line (`--exec-approve=allow`), not only with a stored mode. */
+  readonly commandLineAllow?: true;
 }
 
 const issuedUnattendedTurnAuthorities = new WeakSet<object>();
 
-export function issueUnattendedTurnAuthority(): UnattendedTurnAuthority {
-  const authority: UnattendedTurnAuthority = Object.freeze({ kind: "native-exec" });
+export function issueUnattendedTurnAuthority(options: { commandLineAllow?: boolean } = {}): UnattendedTurnAuthority {
+  const authority: UnattendedTurnAuthority = Object.freeze({ kind: "native-exec", ...(options.commandLineAllow ? { commandLineAllow: true as const } : {}) });
   issuedUnattendedTurnAuthorities.add(authority);
   return authority;
 }

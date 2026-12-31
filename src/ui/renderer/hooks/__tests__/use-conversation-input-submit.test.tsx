@@ -121,6 +121,24 @@ it("hands over a typing proof with a composer message and an edit, and none with
   expect([proof("changed"), proof("typed")]).toEqual([expect.objectContaining({ inputOrigin: "user-keyboard" }), expect.objectContaining({ inputOrigin: "user-keyboard" })]);
 });
 
+it.each([
+  ["insertText", { typedAddresses: ["localhost 3000"] }], ["insertFromDrop", {}],
+] as const)("hands over the address of this computer that the composer took with %s", async (inputType, reported) => {
+  const text = `open http://localhost:3000 ${inputType}`;
+  const composer = await renderBusyComposer(async () => undefined);
+  const primary = rendererShortcutPlatform() === "darwin" ? { metaKey: true } : { ctrlKey: true };
+  for (const keys of [{ altKey: true }, primary]) {
+    fireEvent.input(composer.field(), { target: { value: text }, inputType });
+    await act(async () => { fireEvent.keyDown(composer.field(), { key: "Enter", ...keys }); });
+  }
+  const sent = composer.command.mock.calls.flatMap(([input]) => input.kind === "add" ? [input] : input.kind === "interrupt" && input.draft ? [input.draft] : []);
+  expect(sent).toHaveLength(2);
+  for (const input of sent) {
+    expect(input.text).toBe(text);
+    expect("typedAddresses" in input ? { typedAddresses: input.typedAddresses } : {}).toEqual(reported);
+  }
+});
+
 describe("after-turn composer submissions", () => {
   afterEach(__resetShortcutsForTest);
 

@@ -3,6 +3,7 @@ import { statSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import type { EventEmitter } from "node:events";
 import { basename, isAbsolute, resolve } from "node:path";
+import { ownAddressesIn } from "../shared/typed-own-address.js";
 import {
   issueUnattendedTurnAuthority,
 } from "../shared/authorization-required.js";
@@ -428,7 +429,8 @@ async function runTurnRequest(deps: ExecDeps, request: ExecTurnRequest): Promise
   if (request.approveMode === "allow") permissionManager.setMode("allow");
   try {
     // Stdin may carry arbitrary external text. Only an inline prompt can supply owner input.
-    const skillMemory = request.prompt === null ? undefined : deps.conversationLoop.deps?.skillMemory;
+    const ownerInput = request.prompt !== null;
+    const skillMemory = !ownerInput ? undefined : deps.conversationLoop.deps?.skillMemory;
     const { runWithSkillMemoryOwnerInput } = deps;
     if (skillMemory && !runWithSkillMemoryOwnerInput) {
       throw new Error("skill memory owner-input hook is missing");
@@ -473,9 +475,10 @@ async function runTurnRequest(deps: ExecDeps, request: ExecTurnRequest): Promise
       // The owner typed this prompt on the command line. Its proof is the single-use unattended authority below, which run-turn
       // accepts in place of a renderer gesture; it never grants host terminal typing.
       inputOrigin: "user-keyboard",
+      typedAddresses: ownerInput ? ownAddressesIn(prompt) : [],
       // The owner started this turn from the command line with nobody to ask. The authority is minted per turn: a retained session's later turns arrive
       // through remote surfaces and never inherit it.
-      unattendedAuthority: issueUnattendedTurnAuthority(),
+      unattendedAuthority: issueUnattendedTurnAuthority({ commandLineAllow: request.approveMode === "allow" }),
       ...(request.compactTools ? { compactTools: true } : {}),
       ...(request.maxRounds === undefined ? {} : { maxRounds: request.maxRounds }),
     });

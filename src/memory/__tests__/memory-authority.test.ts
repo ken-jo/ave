@@ -46,7 +46,7 @@ it.runIf(process.platform === "win32").each(["index", "managed note"] as const)(
       fixture.restamp();
 
       const mutation = operation === "index"
-        ? manager.updateMemoryIndex("# Refused index")
+        ? manager.updateMemoryIndexIfUnchanged("", "# Refused index")
         : manager.saveMemory("Refused title", "Refused note", {}, "user");
       await expect(mutation).rejects.toMatchObject({ reason: "permissions" });
       expect(readdirSync(notes)).toEqual(before);

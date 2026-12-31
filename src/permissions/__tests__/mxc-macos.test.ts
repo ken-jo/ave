@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
-import { _bindRawIpHostTargetsForTest, _detectMxcMacShellSupportForTest, _seatbeltCanaryPassedForTest, buildSeatbeltShellRequest, mapSeatbeltShellRequest, udpSendOutcome } from "../mxc-macos.js";
+import { _bindRawIpHostTargetsForTest, _detectMxcMacShellSupportForTest, _seatbeltCanaryPassedForTest, buildSeatbeltShellRequest, udpSendOutcome } from "../mxc-macos.js";
+import { mapSeatbeltShellRequest } from "../mxc-macos-request.js";
 import * as rawIpUdp from "../mxc-raw-ip-udp.js";
 import { posixPolicyLookups } from "../mxc-posix.js";
 import { buildPolicyModel, policyFloorRow, policyGrantRow } from "../policy-model.js";
@@ -156,6 +157,16 @@ describe("macOS container shell request", () => {
     expect(request.seatbelt.profileOverride).toContain(`^/fixture/work\\${marker}/`);
     const model = shellPolicyModel({ ...lists, userDenyRead: ["/fixture/[a-z].key"] }, [], true);
     expect(() => buildSeatbeltShellRequest({ ...input, cwd, model })).toThrow(expect.objectContaining({ code: "pattern-undecidable" }));
+  });
+
+  it("resolves each path once for one request, and again for the next", () => {
+    const reads: string[] = [];
+    const lookups = { ...input.lookups, canonical: (path: string) => { reads.push(path); return path; } };
+    buildSeatbeltShellRequest({ ...input, lookups });
+    const first = reads.length;
+    expect(first).toBe(new Set(reads).size);
+    buildSeatbeltShellRequest({ ...input, lookups });
+    expect(reads.length).toBe(first * 2);
   });
 
   it("refuses a malformed lexical routing pin before walking its parents", () => {

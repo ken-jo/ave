@@ -18,7 +18,6 @@ import { PASTE_INLINE_MAX_CHARS } from "../../types/attachments.js";
 import type { SubscriptionImageAttachmentLimits } from "../../../../shared/subscription-runtime.js";
 import { TEST_IDS } from "../../../../shared/test-ids.js";
 import { composerTextarea } from "./support/composer-textarea.js";
-import * as markers from "../../utils/attachment-markers.js";
 
 // Stable across renders ON PURPOSE. Passing nothing let Composer's default parameter
 // mint a fresh `[]` every render, which rebuilt the memoized keydown handler every
@@ -170,17 +169,6 @@ describe.each(SURFACES)("Composer [%s]", (surface) => {
     // One line at rest on both surfaces — the shared field, not a per-surface copy.
     expect(ta.getAttribute("rows")).toBe("1");
     expect(ta.hasAttribute("data-tour-anchor")).toBe(false);
-  });
-
-  it("skips scanning draft markers until attachments exist", () => {
-    const parse = vi.spyOn(markers, "parseMarkers");
-    try {
-      render(<Harness initialText="plain text" />);
-      fireEvent.change(screen.getByTestId("composer-textarea"), { target: { value: "sample [Image #1]" } });
-      expect(parse).not.toHaveBeenCalled();
-    } finally {
-      parse.mockRestore();
-    }
   });
 
   it("renders empty composer with placeholder", () => {

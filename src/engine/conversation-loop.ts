@@ -48,6 +48,7 @@ import {
   turnExtensionPolicyContext,
 } from "../shared/turn-extension-policy.js";
 import { execTurnRequested } from "../main/exec-mode.js";
+import { isIssuedUnattendedTurnAuthority } from "../shared/authorization-required.js";
 import { offersFileResultRead } from "./turn/file-batch-offer.js";
 import { prepareMarkedToolResultsForWire } from "./wire-serialize.js";
 import { isToolResultStubContent } from "../shared/tool-result-stub.js";
@@ -136,6 +137,8 @@ export interface GuidanceQueueEntry {
   displayText?: string;
   /** Parts a person is known to have typed; kept word for word, no permission reads it. */
   typedText?: readonly string[];
+  /** The addresses of this computer in the text that were typed in the composer. */
+  typedAddresses?: readonly string[];
   steering?: true;
   /** Set only by queueUserGuidance (the renderer's guide path). Absent means another principal: a plugin, an app, an agent or a child. */
   principal?: "user-keyboard";
@@ -148,7 +151,7 @@ export interface SessionTransitionLease {
 }
 type GuidanceDisposition = Pick<
   GuidanceQueueEntry,
-  "onInjected" | "onDropped" | "approvalReasonPrefix" | "a2aCausalContext" | "onlyFileReads" | "source" | "displayText" | "typedText" | "steering"
+  "onInjected" | "onDropped" | "approvalReasonPrefix" | "a2aCausalContext" | "onlyFileReads" | "source" | "displayText" | "typedText" | "typedAddresses" | "steering"
 >;
 
 function providerBuildErrorKind(error: unknown): string {
@@ -288,8 +291,8 @@ export class ConversationLoop {
   compactNum: number = 0;
   /** The request size the next turn-boundary tool-result clear waits for (see clearAgedToolResults). */
   toolResultClearArmedAbove = 0;
-  /** After an automatic summary that was cut off with nothing to keep: the summarizer, and the request size to try it again at. */
-  cutOffCompaction: { summarizer: string; armedAbove: number } | undefined;
+  /** After an automatic summary that was cut off with nothing to keep, or lacked its sections: the summarizer, and the request size to try it again at. */
+  unusableSummary: { summarizer: string; armedAbove: number } | undefined;
   /** After an automatic shortening: the route, and the estimate the next one waits for. */
   compactionHold: { identity: string; armedAbove: number } | undefined;
   /** The last chat request the provider reported serving or writing from its prompt cache (see CachedChatRequest). Set
@@ -1339,6 +1342,7 @@ export class ConversationLoop {
         // A helper inherits the owner's absence, never the single-use authority that opened the parent turn.
         ownerUnattended: options?.unattendedAuthority !== undefined ||
           (this.sessionKind === "subagent" && turnExtensionPolicyContext.getStore()?.ownerUnattended === true),
+        ...(isIssuedUnattendedTurnAuthority(options?.unattendedAuthority) && options.unattendedAuthority.commandLineAllow ? { commandLineAllow: true as const } : {}),
         approvalSurface: this.deps.approvalSurface,
         overlayTriggerOrigin: options?.originSource,
         ...(options?.approvalReasonPrefix ? { floor: {

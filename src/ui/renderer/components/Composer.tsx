@@ -50,6 +50,7 @@ import type { PluginEntry } from "../types.js";
 import type { UserKeyboardIntentSnapshot } from "../../../shared/chat-origin.js";
 import type { SubscriptionImageAttachmentLimits } from "../../../shared/subscription-runtime.js";
 import { subscriptionImageAttachmentLimitViolation } from "../utils/subscription-runtime-ui-policy.js";
+import { TypedDraft } from "../state/typed-draft.js";
 import type { SuggestedReplies } from "../hooks/use-suggested-replies.js";
 import { TEST_IDS } from "../../../shared/test-ids.js";
 import { FILE_MENTION_DRAG_MIME, FILE_MENTION_REFERENCE_POLICY, formatFileMentionReference, type FileMentionReference } from "../../../shared/file-mention-reference.js";
@@ -75,6 +76,8 @@ export interface ComposerHandle {
    * shares.
    */
   textarea(): HTMLTextAreaElement | null;
+  /** The addresses of this computer in the draft that the user typed here. */
+  typedAddresses?(): string[];
 }
 
 /**
@@ -186,6 +189,8 @@ export interface ComposerProps {
   /** Prompts the user typed earlier, oldest first. Up on an empty composer recalls them; Down walks back to the draft.
    * Omitted → no recall. */
   promptHistory?: readonly string[];
+  /** The conversation of the draft: what was typed is remembered for it alone. */
+  conversationId?: string;
 }
 
 /**
@@ -259,7 +264,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     commandActions = EMPTY_ACTIONS,
     inlinePlugins = EMPTY_PLUGINS,
     onSelectPlugin,
-    promptHistory = EMPTY_PROMPT_HISTORY,
+    conversationId = "",
+  promptHistory = EMPTY_PROMPT_HISTORY,
   },
   ref,
 ) {
@@ -273,6 +279,13 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   // Mirror the controlled value for callbacks that outlive their render.
   const textRef = useRef(text);
   textRef.current = text;
+  const typedDraftRef = useRef<TypedDraft>(null as never);
+  typedDraftRef.current ??= new TypedDraft();
+  // A draft parked by leaving its conversation keeps what was typed.
+  const conversationIdRef = useRef(conversationId);
+  conversationIdRef.current = conversationId;
+  const pastedOverRef = useRef<{ start: number; end: number } | undefined>(undefined);
+  useEffect(() => () => { typedDraftRef.current.addresses(conversationIdRef.current, textRef.current); }, []);
   const promptHistoryCursorRef = useRef<PromptHistoryCursor>(IDLE_PROMPT_HISTORY);
 
   // because `e.nativeEvent.isComposing` is only available inside keydown — the ghost render path needs the value at render
@@ -569,6 +582,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       insertFileMention,
       dropZone,
       textarea() { return taRef.current; },
+      typedAddresses() { return typedDraftRef.current.addresses(conversationIdRef.current, textRef.current); },
     }),
     [insertAtCursor, insertFileReference, insertFileMention, dropZone],
   );
@@ -605,6 +619,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       // flag set for a later one that never asked for plain text — a
       // context-menu paste carries no keydown to clear it.
       const plainPasteRequested = plainPasteRequestedRef.current;
+      pastedOverRef.current = { start: e.currentTarget.selectionStart, end: e.currentTarget.selectionEnd };
       plainPasteRequestedRef.current = false;
       // When the composer is disabled (no API key, context overflow, etc.)
       // the action-bar attach button is also disabled. Without this
@@ -1018,6 +1033,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           aria-label={t("composer.inputLabel")}
           onChange={(e) => {
             if (isInputLocked?.()) return;
+            typedDraftRef.current.input(conversationId, text, e.target.value, (e.nativeEvent as Partial<InputEvent>).inputType, pastedOverRef.current);
+            pastedOverRef.current = undefined;
             onTextChange(e.target.value);
             syncCaret();
           }}
@@ -1048,7 +1065,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           placeholder={placeholder ?? fallbackPlaceholder}
           className={
             // The well draws the focus outline; the field inside it does not draw a second one. It grows with its text
-            // (Motion row 13): `ave-composer-grow` eases the height the grow hook sets.
+            // (Motion row 12): `ave-composer-grow` eases the height the grow hook sets.
             "ave-composer-grow min-w-0 min-h-0 flex-1 resize-none overflow-y-auto border-0 bg-transparent focus-visible:outline-none shadow-none rounded-none px-4 py-2 text-body-sm text-input-bar-foreground caret-input-bar-action placeholder:text-body-sm placeholder:text-input-bar-placeholder " +
             TEXTAREA_MAX_HEIGHT_CLASS[surface]
           }

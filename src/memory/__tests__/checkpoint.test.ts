@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { placeWindowsProjectRoots } from "../../__tests__/support/windows-project-roots.js";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -84,6 +85,7 @@ describe("appendCheckpoint", () => {
 
 describe("project metadata", () => {
   it("persists project identity and filters session lists by projectRoot", async () => {
+    placeWindowsProjectRoots();
     await mm.sessions.saveSession(SESSION_A, [{ role: "user", content: "project a" }]);
     await mm.sessions.saveSession(SESSION_B, [{ role: "user", content: "project b" }]);
     await mm.sessions.saveSessionMetadata(SESSION_A, {

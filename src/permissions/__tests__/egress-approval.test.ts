@@ -302,6 +302,17 @@ describe("shell egress uses the common decision pipeline", () => {
     expect(sentApprovalCards(wc)).toEqual([]);
   });
 
+  it("a run started with Allow on the command line connects only where a rule already allows it", async () => {
+    permissionManager.setMode("allow");
+    const { gate, wc } = makeGate();
+    const nobody = { ownerUnattended: true, approvalSurface: "unavailable" as const };
+    const ask = (permissionContext: EgressShellApprovalRequest["permissionContext"]) => createRequester(gate, permissionManager)(egressRequest({ ...nobody, permissionContext }));
+    await expect(ask({ ownerUnattended: true })).resolves.toMatchObject({ allow: true });
+    await expect(ask({ ownerUnattended: true, commandLineAllow: true })).resolves.toEqual({ allow: false, reason: "Nobody can approve this request; do not retry." });
+    permissionManager.setRules([{ pattern: "Network(github.com:443)", action: "allow" }]);
+    await expect(ask({ ownerUnattended: true, commandLineAllow: true })).resolves.toMatchObject({ allow: true });
+    expect(sentApprovalCards(wc)).toEqual([]);
+  });
 
   it("a shell request without a policy manager fails clearly", async () => {
     const { gate } = makeGate();
