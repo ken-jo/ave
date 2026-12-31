@@ -74,7 +74,9 @@ describe("Windows folder classifier launcher", () => {
   it("does not allow a runtime flag or pin to switch a packaged host to the trial", () => {
     vi.stubGlobal("__AVE_WINDOWS_QUERY_CORE__", { relativePath: "unused.exe", sha256: "0".repeat(64) });
     vi.stubGlobal("process", { ...process, env: { ...process.env, AVE_NATIVE_WINDOWS_QUERIES: "1" } });
-    queryService.configureWindowsQueryCore();
+    const home = vi.fn(() => "C:\\test");
+    queryService.configureWindowsQueryCore(home);
+    expect(home).not.toHaveBeenCalled();
     expect(queryService.windowsQueryCore()).toBeUndefined();
   });
 
