@@ -31,7 +31,7 @@ function bareCmdText(text: string): string {
   return text.replace(/"[^"]*"|(^\s*|[&|]\s*)((?:[@(]\s*|call\s+)+)|\)[\s)]*/giu, (found, before: string | undefined, lead: string | undefined, at: number) => {
     if (lead !== undefined) { open += lead.split("(").length - 1; return before ?? ""; }
     if (!found.startsWith(")") || !/^(?:$|[&|<>]|\d>)/u.test(text.slice(at + found.length, at + found.length + 2))) return found;
-    return found.replace(/\)/gu, (close) => open > 0 ? (open--, "") : close);
+    return found.replace(/\)/gu, (close) => { if (open === 0) return close; open -= 1; return ""; });
   });
 }
 
