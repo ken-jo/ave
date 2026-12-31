@@ -1287,6 +1287,14 @@ describe("file native tools", () => {
     expect(existsSync(join(workDir, "README.md"))).toBe(false);
   });
 
+  it("delete_file and move_file take no folder, so no root of a drive", async () => {
+    mkdirSync(join(workDir, "folder"));
+    expect(await new DeleteFileTool().execute({ path: "folder" }, ctx())).toMatchObject({ isError: true });
+    expect(await new MoveFileTool().execute({ sourcePath: "folder", destinationPath: "moved" }, ctx())).toMatchObject({ isError: true });
+    expect(existsSync(join(workDir, "folder"))).toBe(true);
+    expect(existsSync(join(workDir, "moved"))).toBe(false);
+  });
+
   it("rejects a WRITE outside the sandbox boundary", async () => {
     const outside = mkdtempSync(join(tmpdir(), "ave-file-tools-outside-"));
     try {

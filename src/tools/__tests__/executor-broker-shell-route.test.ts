@@ -578,8 +578,8 @@ describe("broker guest-aware protected-write floor", () => {
     })).toMatchObject({ decision: "deny", reasonCode: "invalid-rule-target" });
   });
 
-  it("keeps the critical-delete floor for a guest root delete", () => {
-    expect(check("rm -rf /", guest())).toMatchObject({ decision: "ask", reasonCode: "critical-delete", forceModal: true });
+  it("refuses a guest root delete", () => {
+    expect(check("rm -rf /", guest())).toMatchObject({ decision: "deny", reasonCode: "drive-root-delete" });
   });
 
   it("keeps a guest dynamic write forced", () => {

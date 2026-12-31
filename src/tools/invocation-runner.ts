@@ -653,7 +653,7 @@ async function runToolInvocationAttempt(
     ): Promise<void> => {
       const registeredTool = services.toolRegistry.findByName(toolUse.name);
       const fromOtherController = permissionContext?.remoteControllerAuthority !== undefined && !isRemoteConnection(permissionContext.remoteControllerAuthority);
-      const invocationRef = registeredTool && permissionContext?.trustOrigin && makeRecentlyDeniedInvocationRef(toolUse.input, {
+      const invocationRef = denied.reasonCode !== "drive-root-delete" && registeredTool && permissionContext?.trustOrigin && makeRecentlyDeniedInvocationRef(toolUse.input, {
         cwd: executionCwd, toolUseId: toolUse.id,
         pluginId: registeredTool.pluginId, mcpServerId: registeredTool.mcpServerId,
         replayOrigin: { trustOrigin: permissionContext.trustOrigin, remoteController: fromOtherController,
