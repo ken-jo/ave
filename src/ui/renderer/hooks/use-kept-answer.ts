@@ -70,19 +70,42 @@ function skipOffScreen(body: HTMLElement, known: readonly Block[]): () => void {
   const settled = new Set(near);
   const left = blocks.filter((block) => !settled.has(block));
   let frame = 0;
-  const next = () => {
+  const selected = () => window.getSelection()?.isCollapsed === false;
+  const giveBack = (count: number) => {
     // The row is a little wider than the group: a text above that wraps differently must not move the line being read.
     const edge = scroller?.getBoundingClientRect().top ?? 0;
-    const line = scroller && all.find((block) => block.getBoundingClientRect().bottom > edge);
+    // A selection draws the blocks it covers while they are still contained, a little taller. That goes away here by itself.
+    const line = selected() ? undefined : scroller && all.find((block) => block.getBoundingClientRect().bottom > edge);
     const top = line?.getBoundingClientRect().top ?? 0;
-    release(left.splice(-BLOCKS_PER_FRAME));
+    release(left.splice(-count));
     const moved = line ? line.getBoundingClientRect().top - top : 0;
     if (scroller && moved) scroller.scrollTop += moved;
-    if (left.length > 0) frame = requestAnimationFrame(next);
   };
-  if (left.length > 0) frame = requestAnimationFrame(next);
-  return () => {
+  const next = () => {
+    giveBack(BLOCKS_PER_FRAME);
+    if (left.length > 0) frame = requestAnimationFrame(next);
+    else stop();
+  };
+  // A formatted copy takes the styles of the page along, and a selection can cover any block.
+  const finish = () => {
+    giveBack(left.length);
+    stop();
+  };
+  const select = () => {
+    if (selected()) finish();
+  };
+  const stop = () => {
     cancelAnimationFrame(frame);
+    window.removeEventListener("copy", finish, true);
+    document.removeEventListener("selectionchange", select);
+  };
+  if (left.length > 0) {
+    frame = requestAnimationFrame(next);
+    window.addEventListener("copy", finish, true);
+    document.addEventListener("selectionchange", select);
+  }
+  return () => {
+    stop();
     release(left);
   };
 }

@@ -79,6 +79,37 @@ describe("a finished answer that moves to its own row", () => {
     expect(blocks.every((block) => !block.hasAttribute("style"))).toBe(true);
   });
 
+  it.each([false, true])("gives every block back before a copy takes the page's styles along (selected: %s)", (selected) => {
+    const page = (streaming: boolean) => <div data-radix-scroll-area-viewport="">{chat(TEXT, streaming)}</div>;
+    // Every block is far below the viewport.
+    vi.mocked(Element.prototype.getBoundingClientRect).mockImplementation(function (this: Element) {
+      return new DOMRect(0, this.hasAttribute("data-radix-scroll-area-viewport") ? 0 : 5_000, 100, 20);
+    });
+    const view = render(page(true));
+    view.rerender(page(false));
+    expect(skipped(view).length).toBeGreaterThan(0);
+    if (selected) window.getSelection()?.selectAllChildren(body(view));
+    let copied = "";
+    const copy = () => { copied = body(view).innerHTML; };
+    document.addEventListener("copy", copy);
+    body(view).dispatchEvent(new Event("copy", { bubbles: true }));
+    document.removeEventListener("copy", copy);
+    expect(copied).toContain("Step 3");
+    expect(copied).not.toContain("content-visibility");
+    window.getSelection()?.removeAllRanges();
+  });
+
+  it("gives every block back when text is selected", () => {
+    const view = render(chat(TEXT, true));
+    view.rerender(chat(TEXT, false));
+    document.dispatchEvent(new Event("selectionchange"));
+    expect(skipped(view).length).toBeGreaterThan(0);
+    window.getSelection()?.selectAllChildren(body(view));
+    document.dispatchEvent(new Event("selectionchange"));
+    expect(skipped(view)).toEqual([]);
+    window.getSelection()?.removeAllRanges();
+  });
+
   it("keeps the line being read in place when texts above it wrap differently in the wider row", () => {
     const page = (streaming: boolean) => <div data-radix-scroll-area-viewport="">{chat(TEXT, streaming)}</div>;
     const view = render(page(true));
