@@ -17,7 +17,7 @@ import { pinSandboxLookups, validateSandboxPath, validateSandboxPaths } from "..
 import type { VerifiedReadPath } from "../permissions/rules/verified-read-inputs.js";
 import { observeWindowsShellDirectories } from "../permissions/admitted-obligation.js";
 import { admitLocalRoute, type LocalEntry, localFs, withLocalityDecision } from "../shared/local-path-io.js";
-import { canonicalizePathForMatch, caseFoldForMatch, foldCanonicalPathSeparators, isConfiguredSessionReadPath, isAdmissionDeniedPath, isDriveRoot, createProtectedNameTest, createPermissionPathEvidence, type PermissionPathEvidence } from "../permissions/sensitive-paths.js";
+import { canonicalizePathForMatch, caseFoldForMatch, foldCanonicalPathSeparators, isConfiguredSessionReadPath, isAdmissionDeniedPath, isDriveRoot, keepProjectEscapes, createProtectedNameTest, createPermissionPathEvidence, type PermissionPathEvidence } from "../permissions/sensitive-paths.js";
 import { fileCompilesMagic, isReadOnlyShellLeaf, longOptionAbbreviates, shortClusterHas } from "../permissions/reviewer/host-risk-inspector.js";
 import { localFilesystemRootKey, pathEffectIsConfined, type PathEffect } from "../permissions/allowed-directories.js";
 import { parseTarListing } from "../shared/shell-tar-listing.js";
@@ -2824,11 +2824,13 @@ function findShellPathPolicyViolationInDecision(
       const {node, effective} = event;
       if (targetProof) targetProof.gitWorkOnly &&= runsAsPlainGit(event, facts.environment);
       const nativeRoles = matchesWindowsNativeBashEvent(native, event) ? native : undefined;
-      if (evidence && !nativeRoles?.directoryListing && !argumentView?.literalBodiesAlreadyInspected) for (const body of literalShellBodies(event.argv, event.dialect, effective.words.map(word => word.source.raw))) {
-        if (body.dialect !== "powershell") continue;
+      const bodies = evidence && !nativeRoles?.directoryListing && !argumentView?.literalBodiesAlreadyInspected
+        ? literalShellBodies(event.argv, event.dialect, effective.words.map(word => word.source.raw)) : [];
+      for (const body of bodies) {
+        if (!evidence || body.dialect !== "powershell") continue;
         if (!inspectPowerShellBody) throw new Error("Missing cross-dialect shell path inspector");
         const nested = inspectPowerShellBody(body.text, event.cwd ?? (facts.guestPosixPaths ? "" : cwd), event.environment, { tokens: literalBudget.tokens, depth: literalBudget.depth + 1 }, { inspectHostFiles: facts.guestPosixPaths !== true, holdsNoRepository: facts.holdsNoRepository, everydayGit: facts.everydayGit });
-        evidence.push(...nested.paths);
+        evidence.push(...bodies.length > 1 ? keepProjectEscapes(nested.paths, sandboxRoot) : nested.paths);
         if (nested.unknownProtectedWrite) onUnknownWrite?.(nested.unknownProtectedWrite);
         if (nested.createsRepository && targetProof) targetProof.createsRepository = true;
         if (nested.deletesDriveRoot && targetProof) targetProof.deletesDriveRoot = true;

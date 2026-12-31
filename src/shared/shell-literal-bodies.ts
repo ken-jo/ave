@@ -10,6 +10,7 @@ interface LiteralShellBody {
   text: string;
   dialect: "bash" | "posix" | "powershell";
   index: number;
+  packageCall?: true;
 }
 
 export type LiteralShellArgument = string | readonly string[] | undefined
@@ -36,14 +37,14 @@ export function packageCallBodies(argv: readonly LiteralShellArgument[]): Litera
       const at = option[1] === undefined ? index + 1 : index;
       const text = option[1] ?? argv[at];
       if (typeof text !== "string") return [];
-      if (sep !== "\\") return [{ text, dialect: "posix", index: at }];
+      if (sep !== "\\") return [{ text, dialect: "posix", index: at, packageCall: true }];
       // Both readings follow cmd's `cd /d` as a plain `cd`.
       const entered = text.replace(/(^|[&|]\s*)(?:cd|chdir)\s*\/d\s+(?=[^\s&|])/giu, "$1cd ");
-      const command: LiteralShellBody = { text: entered, dialect: "powershell", index: at };
+      const command: LiteralShellBody = { text: entered, dialect: "powershell", index: at, packageCall: true };
       // cmd's `set NAME=value` is no Bash `set`; it does nothing to a path.
       const slashed = entered.replace(/\\(?!")/gu, "/").replace(/(^|[&|]\s*)set\s+\w+=[^&|<>"'$`]*/giu, "$1: ");
       try { parseShellSyntax(slashed); } catch { return [command]; }
-      return [{ text: slashed, dialect: "posix", index: at }, command];
+      return [{ text: slashed, dialect: "posix", index: at, packageCall: true }, command];
     }
     // What follows the package npx runs belongs to that package.
     if (name === "npx" && !value.startsWith("-") && !NPM_VALUE_OPTION.test(String(argv[index - 1]))) return [];
