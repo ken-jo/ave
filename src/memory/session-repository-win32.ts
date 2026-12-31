@@ -1,6 +1,6 @@
 import { WindowsSearchAdmission, type SearchIndexWork } from "./session-search-admission-win32.js";
 import { lstatSync, readFileSync } from "node:fs";
-import { bindWindowsActiveSession, bindWindowsCheckpointRetirement, bindWindowsJournal, bindWindowsSessionAppend, bindWindowsSessionDeletion, bindWindowsSessionTouch, bindWindowsSessionSearch, bindWindowsSessionWrite, bindWindowsToolResult } from "../shared/ave-home-configuration-access.js";
+import { bindWindowsActiveSession, bindWindowsCheckpointRetirement, bindWindowsJournal, bindWindowsSessionAppend, bindWindowsSessionDeletion, bindWindowsSessionTouch, bindWindowsSessionSearch, bindWindowsSessionWrite, bindWindowsToolResult, hasWindowsSessionOwner, withRestoredSessionOwner } from "../shared/ave-home-configuration-access.js";
 import { publishWindowsIndex, readWindowsSearchIndex, runWindowsIndex, windowsIndexIdle, type SearchOwner } from "./session-search-core-win32.js";
 import { join } from "node:path";
 import { isValidSessionId } from "../shared/session-id.js";
@@ -57,6 +57,8 @@ export class WindowsSessionRepository extends SessionRepository {
   private livePartialWrites = 0;
   private searchIndexState: "current" | "stale" | "discarded" = "current";
   private searchIndexChecked = false;
+  /** Conversations whose last save failed, and whether the person was told. */
+  private readonly unsaved = new Map<string, boolean>();
 
   constructor(options?: { aveDir?: string } & SessionSearchIndexPolicySource) {
     super(options);
@@ -173,6 +175,31 @@ export class WindowsSessionRepository extends SessionRepository {
     return bindWindowsSessionWrite(this.aveDir, sessionId, targetPath, () => this.assertSessionWritable(sessionId), archiveNumber) ?? local;
   }
 
+  override async saveSession(sessionId: string, messages: unknown[], hint?: "before-journal"): Promise<void> {
+    await this.withLiveOwner(sessionId, () => super.saveSession(sessionId, messages, hint));
+  }
+
+  override appendSessionProgress(sessionId: string, readMessages: unknown[] | (() => unknown[])): Promise<"appended" | "rewritten" | "unchanged"> {
+    return this.withLiveOwner(sessionId, () => super.appendSessionProgress(sessionId, readMessages));
+  }
+
+  private async withLiveOwner<T>(sessionId: string, save: () => Promise<T>): Promise<T> {
+    try {
+      const result = await withRestoredSessionOwner(this.aveDir, save);
+      this.unsaved.delete(sessionId);
+      return result;
+    } catch (error) {
+      if (hasWindowsSessionOwner(this.aveDir) && !this.unsaved.has(sessionId)) this.unsaved.set(sessionId, false);
+      throw error;
+    }
+  }
+
+  override claimUnsavedNotice(sessionId: string): boolean {
+    if (this.unsaved.get(sessionId) !== false) return false;
+    this.unsaved.set(sessionId, true);
+    return true;
+  }
+
   protected override async saveSessionLocked(sessionId: string, targetPath: string, messages: unknown[], schedules?: ScheduleRunRecord[], hint?: "before-journal", archiveNumber?: number): Promise<void> {
     await this.mutateSessionSearchSource(sessionId, () =>
       this.commitSessionLocked(sessionId, targetPath, messages, schedules, archiveNumber), hint, messages);
@@ -222,7 +249,11 @@ export class WindowsSessionRepository extends SessionRepository {
     return journal ? journal.write(JSON.stringify(record), createOnly) : writeTurnInflightRecord(turnInflightPath(this.sessionsDir, id), record);
   }
 
-  override async beginTurnJournal(sessionId: string, startedAt: number): Promise<void> {
+  override beginTurnJournal(sessionId: string, startedAt: number): Promise<void> {
+    return withRestoredSessionOwner(this.aveDir, () => this.openTurnJournal(sessionId, startedAt));
+  }
+
+  private async openTurnJournal(sessionId: string, startedAt: number): Promise<void> {
     if (this.requiresLargeResume(sessionId)) throw new Error("Large session resume required before journaling");
     if (!isValidSessionId(sessionId)) {
       throw new Error(`beginTurnJournal: invalid sessionId "${sessionId}"`);

@@ -228,13 +228,13 @@ export class CoreSession {
     return result;
   }
 
-  async windowsProfile(operation: "reserve" | "confirm", deadlineMs: number): Promise<void> {
+  async windowsProfile(operation: "reserve" | "resume" | "confirm", deadlineMs: number): Promise<void> {
     if (!this.#windowsProfile || this.#state !== "ready") throw new CoreProtocolError("channel-closed", "Profile owner unavailable");
     const id = this.#nextId++;
     const status = await this.#exchange(id, coreRequest("main", id, "core/windowsProfile", { operation, deadlineMs }), deadlineMs, reply => {
       const result = reply.kind === "result" ? reply.frame.result : undefined;
       if (record(result) && Object.keys(result).length === 1 &&
-        (result.status === "refused" || result.status === (operation === "reserve" ? "reserved" : "held"))) return result.status;
+        (result.status === "refused" || result.status === (operation === "confirm" ? "held" : "reserved"))) return result.status;
       throw new CoreProtocolError("frame-malformed", "Invalid profile lock reply");
     });
     if (status === "refused") throw new CoreProtocolError("core-internal", "Profile lock refused");

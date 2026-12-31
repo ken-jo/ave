@@ -210,6 +210,27 @@ function bindSessionAuthority(home: string) {
   return { core, seal, current, owner };
 }
 
+/** Runs a whole save again after its core was lost and replaced. Every identity
+ * is bound afresh and the last request is never sent twice: a save that did
+ * land is seen on disk. */
+export async function withRestoredSessionOwner<T>(home: string, run: () => Promise<T>): Promise<T> {
+  const core = windowsQueryCore();
+  if (!core || home !== aveHome()) return run();
+  if (!core.ownsProfile) await core.profileRestored();
+  const epoch = core.profileEpoch;
+  try {
+    return await run();
+  } catch (error) {
+    if ((core.ownsProfile && core.profileEpoch === epoch) || !await core.profileRestored()) throw error;
+    return run();
+  }
+}
+
+/** Whether the Rust core is the only writer of this home's conversations. */
+export function hasWindowsSessionOwner(home: string): boolean {
+  return windowsQueryCore() !== undefined && home === aveHome();
+}
+
 export function bindWindowsSessionSearch(home: string) {
   const scope = bindSessionAuthority(home);
   if (!scope) return;
@@ -239,10 +260,18 @@ function sessionPublisher(scope: NonNullable<ReturnType<typeof bindSessionAuthor
   // One fresh no-follow chain per attempt, held through the live grant.
   const publish = (target: string, body: string, packet: (retry: boolean) => string, stream = false, receipt?: (text: string) => void, upload = body) => {
     let retry = false;
-    const commit = (claim: Int32Array) => guardAtomicWritePhase(target, () => {
+    const commit = (claim: Int32Array) => guardAtomicWritePhase(target, async () => {
       const message = packet(retry);
       retry = true;
-      return commitWindowsCoreReplacement(core, message, claim, performance.now() + timeout, current, AbortSignal.timeout(timeout), stream ? upload : undefined, receipt);
+      const expiry = new AbortController();
+      let timer: NodeJS.Timeout | undefined;
+      const begin = () => {
+        timer = setTimeout(() => expiry.abort(new Error("Session write deadline expired")), timeout);
+        return performance.now() + timeout;
+      };
+      try {
+        await commitWindowsCoreReplacement(core, message, claim, begin, current, expiry.signal, stream ? upload : undefined, receipt);
+      } finally { clearTimeout(timer); }
     });
     // The profile owner retains the no-follow ancestor chain for its entire
     // epoch. Appends pin and validate it again, together with the directory

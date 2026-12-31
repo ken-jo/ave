@@ -14,8 +14,8 @@ export interface MainToCoreRequests {
   "core/ping": { params: M.CorePingParams; result: null };
   /** Reads one Windows OS fact after the core advertises windowsQuery for this epoch. */
   "core/windowsQuery": { params: M.CoreWindowsQueryParams; result: M.CoreWindowsQueryResult };
-  /** Reserves the profile writer and confirms the host's lifetime read guard. */
-  "core/windowsProfile": { params: M.CoreRequestParams & { readonly operation: "reserve" | "confirm" }; result: { readonly status: "reserved" | "held" | "refused" } };
+  /** Reserves the profile writer and confirms the host's lifetime read guard. The same host resumes after a lost core. */
+  "core/windowsProfile": { params: M.CoreRequestParams & { readonly operation: "reserve" | "resume" | "confirm" }; result: { readonly status: "reserved" | "held" | "refused" } };
   /** Searches the reserved profile index without accepting a database path or SQL. */
   "core/windowsSessionSearch": { params: M.CoreRequestParams & { readonly request: string }; result: { readonly response: string } };
   /** Stages and commits bounded index work for the reserved profile. */

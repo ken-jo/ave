@@ -5,9 +5,11 @@ import { setImmediate } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 import { CoreProcess } from "../core-process.js";
 import { WindowsQueryCore } from "../windows-paths/query-core.js";
+const verified = vi.hoisted(() => ({ launch: undefined as (() => unknown) | undefined }));
+vi.mock("../../../scripts/lib/windows-locked-executable.mjs", () => ({ withVerifiedWindowsExecutable: () => verified.launch?.() }));
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 
-function fixture(windowsQuery = false, profile = false, policyReply = "reviewer-allow") {
+function fixture(windowsQuery = false, profile = false, policyReply = "reviewer-allow", onReplaced?: () => void, refusals = 0) {
   const children: {
     owner: PassThrough;
     stdout: PassThrough;
@@ -17,7 +19,7 @@ function fixture(windowsQuery = false, profile = false, policyReply = "reviewer-
     nonce: string;
     exit: (code: number) => void;
   }[] = [];
-  const core = new CoreProcess(process.execPath, 5000, () => {
+  const launch = () => {
     const child = new EventEmitter();
     const stdin = new PassThrough();
     const stdout = new PassThrough();
@@ -38,11 +40,16 @@ function fixture(windowsQuery = false, profile = false, policyReply = "reviewer-
           capabilities: { lifecycle: true, windowsQuery: windowsQuery && children.length === 1, windowsConfiguration: profile, windowsProfile: profile }, instanceLock: "refused:not-requested",
         } });
       } else if (method === "initialized") {
-        send({ method: "core/ready", params: { services: "ready", bootStatus: { lifecycleOnly: !windowsQuery || children.length > 1 } } });
+        send({ method: "core/ready", params: { services: "ready", bootStatus: { lifecycleOnly: !profile && (!windowsQuery || children.length > 1) } } });
       } else if (method === "core/windowsProfile") {
-        send({ id, result: { status: params.operation === "reserve" ? "reserved" : "held" } });
+        // A shared core can still be letting go of its lock when the host returns.
+        const refused = params.operation === "resume" && refusals-- > 0;
+        send({ id, result: { status: refused ? "refused" : params.operation === "confirm" ? "held" : "reserved" } });
       } else if (method === "core/windowsPolicy") {
         send({ id, result: { decision: policyReply } });
+      } else if (method === "core/windowsConfiguration") {
+        const status = ({ prepare: "ready", grant: "C", cancel: "cancelled" } as Record<string, string>)[params.operation];
+        send({ id, result: { transaction: params.transaction, status } });
       } else if (method === "core/shutdown") {
         send({ id, result: { receipt: { stopped: true } } });
         queueMicrotask(() => exit(0));
@@ -50,13 +57,15 @@ function fixture(windowsQuery = false, profile = false, policyReply = "reviewer-
       // Leave pings and queries pending to verify that the next process never receives them.
     });
     return Object.assign(child, { stdin, stdout, stdio: [stdin, stdout, null, owner], kill }) as unknown as ChildProcess;
-  }, profile ? "43003a005c006100" : undefined);
-  return { core, children };
+  };
+  const core = new CoreProcess(process.execPath, 5000, launch, profile ? "43003a005c006100" : undefined, false, onReplaced);
+  return { core, children, launch };
 }
 
 describe("private core lifetime", () => {
-  it("never re-elects a dead profile owner or forwards a decision into the next epoch", async () => {
-    const { core, children } = fixture(true, true);
+  it("replaces a dead profile owner without forwarding a decision or its profile into the next epoch", async () => {
+    const replaced = vi.fn();
+    const { core, children } = fixture(true, true, undefined, replaced);
     await core.start();
     await expect(core.windowsPolicy(1, "{}")).rejects.toThrow("Policy owner changed");
     await core.windowsProfile(1, "reserve");
@@ -69,10 +78,78 @@ describe("private core lifetime", () => {
     await expect(core.windowsPolicy(1, "한".repeat(683))).rejects.toThrow("Invalid policy evidence");
     children[0].exit(1);
     await setImmediate();
+    expect(core.state).toBe("ready");
+    expect(replaced).toHaveBeenCalledOnce();
+    expect(children[1].methods).toEqual(["initialize", "initialized"]);
+    await expect(core.windowsPolicy(1, "{}")).rejects.toThrow("Policy owner changed");
+    await expect(core.windowsPolicy(2, "{}")).rejects.toThrow("Policy owner changed");
+    await core.shutdown();
+  });
+
+  it("never replaces an owner that was lost before the host could hold its read guard", async () => {
+    const { core, children } = fixture(true, true);
+    await core.start();
+    await core.windowsProfile(1, "reserve");
+    children[0].exit(1);
+    await setImmediate();
     expect(core.state).toBe("failed");
     expect(children).toHaveLength(1);
-    await expect(core.windowsPolicy(1, "{}")).rejects.toThrow("Policy owner changed");
     await core.shutdown();
+  });
+
+  it("takes the profile up again after a lost core so that the next save works", async () => {
+    // The first core of a shared process may still be letting go of its lock.
+    const { children, launch } = fixture(false, true, undefined, undefined, 2);
+    verified.launch = launch;
+    const owner = new WindowsQueryCore(process.execPath, "", "C:\\test");
+    const save = (limit: number | (() => number) = performance.now() + 5000) =>
+      owner.replaceConfiguration("message", () => {}, new AbortController().signal, limit);
+    try {
+      expect(await owner.profileRestored()).toBe(false);
+      await owner.acquireProfile(() => {});
+      await expect(save()).resolves.toBe("C");
+      children[0].exit(1);
+      expect(owner.ownsProfile).toBe(false);
+      await setImmediate();
+      // A replacement that does not hold the profile yet gets no write.
+      expect(children).toHaveLength(2);
+      await expect(save()).rejects.toThrow("owner changed");
+      expect(children[1].methods).not.toContain("core/windowsConfiguration");
+      expect(await owner.profileRestored()).toBe(true);
+      expect(owner.profileEpoch).toBe(2);
+      await expect(save(() => performance.now() + 5000)).resolves.toBe("C");
+      expect(children[1].methods.filter(method => method === "core/windowsProfile")).toHaveLength(4);
+      // The person's session is only given up when restarts themselves run out.
+      for (let i = 1; i < 4; i++) {
+        children[i].exit(1);
+        await setImmediate();
+        expect(await owner.profileRestored()).toBe(i < 3);
+      }
+    } finally {
+      await owner.shutdown();
+      verified.launch = undefined;
+    }
+  });
+
+  it("starts a save's time limit when it gets its turn", async () => {
+    const { children, launch } = fixture(false, true);
+    verified.launch = launch;
+    const owner = new WindowsQueryCore(process.execPath, "", "C:\\test");
+    try {
+      await owner.acquireProfile(() => {});
+      const order: string[] = [];
+      const first = owner.replaceConfiguration("message", () => {}, new AbortController().signal, performance.now() + 5000, () => { order.push("first"); });
+      void first.then(() => { order.push("done"); });
+      await owner.replaceConfiguration("message", () => {}, new AbortController().signal, () => {
+        order.push("limit");
+        return performance.now() + 5000;
+      });
+      expect(order).toEqual(["first", "done", "limit"]);
+      expect(children).toHaveLength(1);
+    } finally {
+      await owner.shutdown();
+      verified.launch = undefined;
+    }
   });
 
   it.each([

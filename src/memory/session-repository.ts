@@ -1206,6 +1206,11 @@ export class SessionRepository {
     await withFileLock(targetPath, () => this.saveSessionLocked(sessionId, targetPath, messages.slice(), undefined, hint), { createTarget: false });
   }
 
+  /** True once for each stretch in which this conversation's saves fail. Only a store with a core of its own reports it. */
+  claimUnsavedNotice(_sessionId: string): boolean {
+    return false;
+  }
+
   protected async saveSessionLocked(sessionId: string, targetPath: string, messages: unknown[], schedules?: ScheduleRunRecord[], _hint?: "before-journal", archiveNumber?: number): Promise<void> {
     await this.commitSessionLocked(sessionId, targetPath, messages, schedules, archiveNumber);
     this.indexSessionForSearch(sessionId, messages);

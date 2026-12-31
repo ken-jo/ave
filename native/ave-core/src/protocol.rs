@@ -273,6 +273,7 @@ struct ProfileRequest {
 #[serde(rename_all = "camelCase")]
 enum ProfileOperation {
     Reserve,
+    Resume,
     Confirm,
 }
 
@@ -382,8 +383,9 @@ pub(crate) fn serve_client(
                 return Err(InvalidData.into());
             }
             let status = match request.operation {
-                ProfileOperation::Reserve if profile.is_none() => {
-                    profile = crate::windows_profile::Owner::acquire(root, &units);
+                ProfileOperation::Reserve | ProfileOperation::Resume if profile.is_none() => {
+                    let resume = matches!(request.operation, ProfileOperation::Resume);
+                    profile = crate::windows_profile::Owner::acquire(root, &units, resume);
                     if profile.is_some() {
                         "reserved"
                     } else {

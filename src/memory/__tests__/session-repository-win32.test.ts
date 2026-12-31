@@ -76,6 +76,7 @@ describe("SessionRepository", () => {
     const second = { role: "assistant", content: "reply", meta: { messageId: "second" } };
     let target: string;
     let core: windows.WindowsQueryCore;
+    const until = (limit: number | (() => number)) => typeof limit === "number" ? limit : limit();
 
     beforeEach(() => {
       repository.closeSearchIndex();
@@ -355,9 +356,9 @@ describe("SessionRepository", () => {
 
     it.runIf(process.platform === "win32")("keeps JSONL bytes, avoids identical rewrites and preserves the durable append prefix", async () => {
       let writes = 0;
-      const replace = vi.spyOn(core, "replaceConfiguration").mockImplementation(async (message, grant, signal, deadline, beforePrepare, _stream, receipt) => {
+      const replace = vi.spyOn(core, "replaceConfiguration").mockImplementation(async (message, grant, signal, limit, beforePrepare, _stream, receipt) => {
         expect(signal.aborted).toBe(false);
-        expect(deadline).toBeGreaterThan(performance.now());
+        expect(until(limit)).toBeGreaterThan(performance.now());
         if (!beforePrepare) throw new Error("Missing preflight");
         beforePrepare();
         if (message.startsWith("append-v1\n")) {
@@ -477,14 +478,14 @@ describe("SessionRepository", () => {
       }).mockImplementationOnce(async (_message, grant) => {
         grant();
         return "C"; // receipt lost
-      }).mockImplementationOnce(async (_message, grant, _signal, deadline, _prepare, _payload, receipt) => {
-        expect(deadline - performance.now()).toBeLessThanOrEqual(TOOL_TIMEOUT_POLICY.windowsAclRequestMs);
+      }).mockImplementationOnce(async (_message, grant, _signal, limit, _prepare, _payload, receipt) => {
+        expect(until(limit) - performance.now()).toBeLessThanOrEqual(TOOL_TIMEOUT_POLICY.windowsAclRequestMs);
         grant();
         receipt?.("archive-unsupported");
         return "C";
-      }).mockImplementationOnce(async (message, grant, _signal, deadline, _prepare, _payload, receipt) => {
+      }).mockImplementationOnce(async (message, grant, _signal, limit, _prepare, _payload, receipt) => {
         expect(message.split("\n").slice(7, 9)).toEqual(["copy", "3"]);
-        const left = deadline - performance.now();
+        const left = until(limit) - performance.now();
         expect(left).toBeGreaterThan(TOOL_TIMEOUT_POLICY.windowsAclRequestMs);
         expect(left).toBeLessThanOrEqual(TOOL_TIMEOUT_POLICY.workloadBrokerFileOperationMs);
         grant();
@@ -683,6 +684,53 @@ describe("SessionRepository", () => {
       expect(replace).toHaveBeenCalledTimes(phase === "missing owner" ? 0 : 1);
       expect(readFileSync(target, "utf8")).toBe(previous);
       expect(existsSync(journal)).toBe(true);
+    });
+
+    it.runIf(process.platform === "win32").each(["before", "after"])("saves again in the same session when the core died %s the rename", async phase => {
+      let epoch = 1;
+      let held = true;
+      vi.spyOn(core, "ownsProfile", "get").mockImplementation(() => held);
+      vi.spyOn(core, "profileEpoch", "get").mockImplementation(() => epoch);
+      const restored = vi.spyOn(core, "profileRestored").mockImplementation(async () => {
+        epoch = 2;
+        return held = true;
+      });
+      const commit = (message: string) => writeFileSync(target, message.split("\n").slice(8).join("\n"));
+      const replace = vi.spyOn(core, "replaceConfiguration").mockImplementation(async (message, grant) => {
+        grant();
+        if (epoch === 1) {
+          if (phase === "after") commit(message);
+          held = false;
+          throw new Error("Core process lost");
+        }
+        commit(message);
+        return "C";
+      });
+      await repository.saveSession(id, [first, second]);
+      expect(repository.loadSession(id)).toEqual([first, second]);
+      // A whole save starts over with what is on disk. No request is sent twice.
+      expect(replace).toHaveBeenCalledTimes(phase === "after" ? 1 : 2);
+      expect(repository.claimUnsavedNotice(id)).toBe(false);
+      held = false;
+      await repository.saveSession(id, [first]);
+      expect(restored).toHaveBeenCalledTimes(2);
+      expect(repository.loadSession(id)).toEqual([first]);
+    });
+
+    it.runIf(process.platform === "win32")("reports a conversation that cannot be saved once until a save works", async () => {
+      const held = vi.spyOn(core, "ownsProfile", "get").mockReturnValue(false);
+      vi.spyOn(core, "profileRestored").mockResolvedValue(false);
+      writeFileSync(target, `${JSON.stringify(first)}\n`);
+      for (const told of [true, false]) {
+        await expect(repository.saveSession(id, [first])).rejects.toThrow();
+        expect(repository.claimUnsavedNotice(id)).toBe(told);
+      }
+      held.mockReturnValue(true);
+      await repository.saveSession(id, [first]);
+      expect(repository.claimUnsavedNotice(id)).toBe(false);
+      held.mockReturnValue(false);
+      await expect(repository.saveSession(id, [first])).rejects.toThrow();
+      expect(repository.claimUnsavedNotice(id)).toBe(true);
     });
   });
 

@@ -924,6 +924,8 @@ export const en = {
   "be_conversationLoop.notificationTurnEndTitle": "Response complete",
   "be_conversationLoop.notificationTurnFailedBody": "Open the conversation to see what happened.",
   "be_conversationLoop.notificationTurnFailedTitle": "Response failed",
+  "be_conversationLoop.notificationUnsavedBody": "Your latest messages are only in the open window. Copy what you need, then restart Ave.",
+  "be_conversationLoop.notificationUnsavedTitle": "This conversation is not being saved",
   "be_conversationLoop.llmProviderNotConfigured": "LLM provider is not configured. Please check the vendor and API key in settings.",
   "be_conversationLoop.rateLimitWaitKnown": " After approximately {seconds} seconds, sending the same request again",
   "be_conversationLoop.rateLimitWaitUnknown": " After a moment, sending the same request again",

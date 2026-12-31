@@ -926,6 +926,8 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_conversationLoop.notificationTurnEndTitle": "응답 완료",
   "be_conversationLoop.notificationTurnFailedBody": "대화를 열어 무슨 일이 있었는지 확인하세요.",
   "be_conversationLoop.notificationTurnFailedTitle": "응답 실패",
+  "be_conversationLoop.notificationUnsavedBody": "최근 메시지는 지금 열린 창에만 있습니다. 필요한 내용을 복사한 뒤 Ave를 다시 시작하세요.",
+  "be_conversationLoop.notificationUnsavedTitle": "이 대화가 저장되지 않고 있습니다",
   "be_conversationLoop.llmProviderNotConfigured": "LLM 프로바이더가 설정되지 않았습니다. 설정에서 벤더와 API 키를 확인해 주세요.",
   "be_conversationLoop.rateLimitWaitKnown": " 약 {seconds}초 후 같은 요청을 다시 보내면",
   "be_conversationLoop.rateLimitWaitUnknown": " 잠시 후 같은 요청을 다시 보내면",
