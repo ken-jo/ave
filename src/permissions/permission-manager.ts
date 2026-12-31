@@ -65,7 +65,7 @@ import { FILE_INTERPRETERS, INTERPRETERS, isDestructiveShellArgv, noReusableRule
 import { isStagedTurnSource } from "../shared/staged-origins.js";
 import { PERMISSION_REVIEWER_FRAMEWORK_VERSION } from "../shared/permission-reviewer-framework.js";
 import type { ApprovalMemory, UserApprovalHitPayload, UserApprovalVerdict } from "../shared/permissions-events.js";
-import { decidePermission, isProjectFileEdit, reviewedPolicyDecision, reviewedPolicyEvidence, EXACT_HOST_RULE_REASON_CODE, GIT_BASH_HOST_RULE_REASON_CODE, HEADLESS_HOST_RULE_REASON_CODE, IN_PROJECT_READ_ONLY_REASON_CODE, NO_APPROVER_MESSAGE, SANDBOX_UNAVAILABLE_REASON, SHELL_ANALYSIS_LIMIT_REASON, SHELL_UNRESOLVED_OPERAND_REASON, SHELL_CONVERSATION_REASON_CODE, VERIFIED_HOST_READ_REASON_CODE, type PermissionDecisionRequest, type PermissionPipelineDecision } from "./decision-pipeline.js";
+import { decidePermission, isProjectFileEdit, policyDecision, policyEvidence, EXACT_HOST_RULE_REASON_CODE, GIT_BASH_HOST_RULE_REASON_CODE, HEADLESS_HOST_RULE_REASON_CODE, IN_PROJECT_READ_ONLY_REASON_CODE, NO_APPROVER_MESSAGE, SANDBOX_UNAVAILABLE_REASON, SHELL_ANALYSIS_LIMIT_REASON, SHELL_UNRESOLVED_OPERAND_REASON, SHELL_CONVERSATION_REASON_CODE, VERIFIED_HOST_READ_REASON_CODE, type PermissionDecisionRequest, type PermissionPipelineDecision } from "./decision-pipeline.js";
 import { isNativeShellRequest } from "./headless-decisions.js";
 import { registeredUnattendedStageOf, reportUnattendedDenial, unattendedStageOf } from "./unattended-lane-registry.js";
 import { unattendedGenerationTool } from "./unattended-lane.js";
@@ -348,13 +348,21 @@ export interface PermissionCheckContext {
 }
 
 type HostTerminalPermissionContext = Pick<PermissionCheckContext, "agentBrowser" | "hostTerminalTurn" | "userOwnedBrowser" | "trustOrigin" | "sessionId" | "remoteControllerAuthority" | "headless" | "approvalSurface">;
+export type InitialPermission = PermissionCheckResult | { pending: Promise<PermissionCheckResult> };
+type PreparedPermission = {
+  pipelineRequest: PermissionDecisionRequest;
+  hostTerminalContext?: HostTerminalPermissionContext;
+  reportDenial?: boolean;
+  onIssue?: (result: PermissionCheckResult) => void;
+};
 type IssuedPipelineRequest = {
   request: PermissionDecisionRequest;
   policyEpoch: string;
   policyContextEpoch: string;
   chatRuntimeGeneration?: number;
   hostTerminalContext?: HostTerminalPermissionContext;
-  pendingReview?: "checkpoint" | "ordinary";
+  pendingReview?: true;
+  native?: { owner: WindowsQueryCore; facts: string; code: string };
 };
 
 // Permission policy input bundle for reviewer-agent dispatch. Set when the caller wants the headless lane to consult the Layer 5 classifier (rather than the temporary "reviewer → ask" mapping).
@@ -1589,10 +1597,10 @@ export class PermissionManager {
     const subject = this.networkRuleSubject(destination, context);
     try {
       const rule = subject === undefined ? undefined : await this.networkRuleDecision(subject);
-      return this.evaluateNetworkPermission(destination, context, subject, rule);
+      return this.evaluateNetworkPermission(destination, context, subject, rule, undefined, true);
     } catch (error) {
       if (!(error instanceof PermissionRulesFileCorruptError)) throw error;
-      return this.evaluateNetworkPermission(destination, context, subject, undefined, error);
+      return this.evaluateNetworkPermission(destination, context, subject, undefined, error, true);
     }
   }
 
@@ -1637,13 +1645,18 @@ export class PermissionManager {
     return { host, port: destination.port, sessionId: context.sessionId, projectCwd: context.projectRulesCwd };
   }
 
+  private evaluateNetworkPermission(destination: NetworkPermissionDestination, context: PermissionCheckContext,
+    subject: NetworkRuleSubject | undefined, matched: NetworkRuleDecision | undefined, rulesError?: PermissionRulesFileCorruptError): NetworkPermissionEvaluation;
+  private evaluateNetworkPermission(destination: NetworkPermissionDestination, context: PermissionCheckContext,
+    subject: NetworkRuleSubject | undefined, matched: NetworkRuleDecision | undefined, rulesError: PermissionRulesFileCorruptError | undefined, initial: true): NetworkPermissionEvaluation | Promise<NetworkPermissionEvaluation>;
   private evaluateNetworkPermission(
     destination: NetworkPermissionDestination,
     context: PermissionCheckContext,
     subject: NetworkRuleSubject | undefined,
     matched: NetworkRuleDecision | undefined,
     rulesError?: PermissionRulesFileCorruptError,
-  ): NetworkPermissionEvaluation {
+    initial = false,
+  ): NetworkPermissionEvaluation | Promise<NetworkPermissionEvaluation> {
     const exactDestination = Object.freeze({ host: subject?.host ?? canonicalEgressHost(destination.host) ?? destination.host, port: destination.port });
     const identity = canonicalStringify({ kind: "network", ...exactDestination, source: destination.source });
     let admissionDenial = context.admissionDenial;
@@ -1651,7 +1664,7 @@ export class PermissionManager {
     if (rulesError) admissionDenial ??= { code: "policy-unreadable", reason: rulesError.message };
     const rule = matched?.decision !== "allow" || destination.network === "public" && destination.ruleScopes?.includes(matched.scope) ? matched : undefined;
     const unattended = registeredUnattendedStageOf(context.sessionId) !== undefined;
-    const base = this.evaluatePermission("sandbox_network", destination.source, "network", undefined, {
+    const inputs: PermissionCheckContext = {
       headless: context.headless, ownerUnattended: context.ownerUnattended, approvalSurface: context.approvalSurface,
       sessionId: context.sessionId, projectRulesCwd: context.projectRulesCwd, permissionStoreError: context.permissionStoreError,
       remoteControllerAuthority: context.remoteControllerAuthority, floor: context.floor, exfiltration: context.exfiltration, paths: context.paths,
@@ -1663,10 +1676,15 @@ export class PermissionManager {
         unattendedCallInput: exactDestination,
         unattendedNetworkRule: rule,
       } : {}),
-    });
-    const permission = base;
-    if (permission.reasonCode === undefined) throw new Error("Network permission decision has no reason code");
-    return { permission, identity, destination: exactDestination, reasonKey: permission.reasonCode, ...(rule ? { rule } : {}) };
+    };
+    const snapshot = (permission: PermissionCheckResult) => {
+      if (permission.reasonCode === undefined) throw new Error("Network permission decision has no reason code");
+      return { permission, identity, destination: exactDestination, reasonKey: permission.reasonCode, ...(rule ? { rule } : {}) };
+    };
+    const result = initial
+      ? this.checkDetailed("sandbox_network", destination.source, "network", undefined, inputs, {})
+      : this.checkDetailed("sandbox_network", destination.source, "network", undefined, inputs);
+    return "pending" in result ? result.pending.then(snapshot) : snapshot(result);
   }
 
   // Re-check actual destinations at the host fetch boundary, including redirects.
@@ -1952,14 +1970,32 @@ export class PermissionManager {
   // Decision
 
   // Staged non-user turn origins force foreground authority-bearing calls to ask despite memory, rules or auto mode. Use the shared staged-origin predicate so new origins cannot skip this gate; other calls follow the category matrix.
+  checkDetailed(toolName: string, source: ToolSource, category: ToolCategory, overlay: string | null | undefined,
+    context: PermissionCheckContext, initial: { signal?: AbortSignal }): InitialPermission;
+  checkDetailed(toolName: string, source: ToolSource, category: ToolCategory, overlay?: string | null, context?: PermissionCheckContext): PermissionCheckResult;
   checkDetailed(
     toolName: string,
     source: ToolSource,
     category: ToolCategory,
     overlayTriggerOrigin?: string | null,
     context: PermissionCheckContext = {},
-  ): PermissionCheckResult {
-    return this.evaluatePermission(toolName, source, category, overlayTriggerOrigin, context);
+    initial?: { signal?: AbortSignal },
+  ): InitialPermission {
+    // A locality decision is synchronous. Seal the observations inside it and
+    // let the caller await the one native reply only after leaving the scope.
+    return withLocalityDecision(() => {
+      const stage = this.evaluatePermission(toolName, source, category, overlayTriggerOrigin, context);
+      const { pipelineRequest: request, hostTerminalContext, reportDenial, onIssue } = stage;
+      const owner = initial && windowsQueryCore();
+      if (owner) {
+        const issued = { request, hostTerminalContext, policyEpoch: this.requestPolicyEpoch(request),
+          chatRuntimeGeneration: this.chatRuntimeReviewerGeneration };
+        return { pending: this.resolveOwnedPolicy(owner, issued, request, undefined, initial?.signal, stage) };
+      }
+      const result = this.issueDecision(request, hostTerminalContext, decidePermission(request), reportDenial);
+      onIssue?.(result);
+      return result;
+    });
   }
 
   private hostTerminalEvidence(context: HostTerminalPermissionContext, admissionDenial: PermissionDecisionRequest["admissionDenial"], floor: PermissionDecisionRequest["floor"]): Pick<PermissionDecisionRequest, "admissionDenial" | "floor"> {
@@ -2063,7 +2099,7 @@ export class PermissionManager {
   }
 
   private issueDecision(request: PermissionDecisionRequest, hostTerminalContext: HostTerminalPermissionContext | undefined,
-      decision: PermissionPipelineDecision, reportDenial = true): PermissionCheckResult {
+      decision: PermissionPipelineDecision, reportDenial = true, native?: IssuedPipelineRequest["native"]): PermissionCheckResult {
     const { unattended } = request;
     if (reportDenial && unattended && request.sessionId !== undefined && decision.outcome === "deny" && !decision.reviewRequired) {
       reportUnattendedDenial({
@@ -2088,7 +2124,8 @@ export class PermissionManager {
     const followsChat = (decision.reviewRequired || request.reviewer !== undefined) &&
       this.reviewFollowsChat(category, request.userOwnedSurface?.choice === "auto");
     this.pipelineRequests.set(result, { request, policyEpoch, policyContextEpoch: unattended ? policyEpoch : this.getPolicyContextEpoch(),
-      ...(decision.reviewRequired ? { pendingReview: decision.requiresCodeCheckpoint ? "checkpoint" : "ordinary" } : {}),
+      ...(native ? { native } : {}),
+      ...(decision.reviewRequired ? { pendingReview: true as const } : {}),
       ...(followsChat ? { chatRuntimeGeneration: this.chatRuntimeReviewerGeneration } : {}), ...(hostTerminalContext ? { hostTerminalContext } : {}) });
     return result;
   }
@@ -2100,12 +2137,28 @@ export class PermissionManager {
     const issued = this.pipelineRequests.get(result);
     if (!issued) throw new JudgeContractError("Permission recheck requires an issued pipeline request");
     this.pipelineRequests.delete(result);
-    const stale = (issued.chatRuntimeGeneration !== undefined && issued.chatRuntimeGeneration !== this.chatRuntimeReviewerGeneration)
+    let stale = (issued.chatRuntimeGeneration !== undefined && issued.chatRuntimeGeneration !== this.chatRuntimeReviewerGeneration)
       || (issued.policyEpoch !== this.requestPolicyEpoch(issued.request)
         && !(!issued.request.unattended && options?.acrossMemoryRuleChanges === true && issued.policyContextEpoch === this.getPolicyContextEpoch()));
-    const refreshed = this.pipelineResult({ ...issued.request,
-      ...(stale ? { admissionDenial: STALE_PERMISSION_POLICY } : {}),
-    }, issued.hostTerminalContext);
+    let refreshed: PermissionCheckResult;
+    if (issued.native) {
+      // Consume this exact issuance. Reobserve the live stage, roots, surface
+      // and pause instead of asking a second policy engine about the same call.
+      const { owner, facts, code } = issued.native;
+      const { request, hostTerminalContext } = this.preparePipeline(issued.request, issued.hostTerminalContext);
+      stale ||= windowsQueryCore() !== owner || !owner.ownsProfile || issued.request.unattended !== request.unattended ||
+        facts !== policyEvidence(request);
+      if (stale) {
+        const refused = Object.freeze({ ...request, admissionDenial: STALE_PERMISSION_POLICY });
+        refreshed = this.issueDecision(refused, hostTerminalContext, policyDecision(refused, "admission-denied"));
+      } else {
+        refreshed = this.issueDecision(request, hostTerminalContext, policyDecision(request, code), true, issued.native);
+      }
+    } else {
+      refreshed = this.pipelineResult({ ...issued.request,
+        ...(stale ? { admissionDenial: STALE_PERMISSION_POLICY } : {}),
+      }, issued.hostTerminalContext);
+    }
     const shellRule = issuedShellAllowRuleDecisions.get(result);
     issuedShellAllowRuleDecisions.delete(result);
     const floorSession = issuedFloorSessionDecisions.get(result);
@@ -2153,20 +2206,20 @@ export class PermissionManager {
     const reviewer = { route: result.reviewer.route, ...(review.requestId === undefined ? {} : { requestId: review.requestId }), verdict: review.verdict, outcome: review.outcome,
       ...(review.approvalBasis ? { approvalBasis: review.approvalBasis } : {}) };
     const owner = windowsQueryCore();
-    if (owner && !issued.request.unattended) {
+    if (owner) {
       if (!options || !issued.pendingReview) throw new JudgeContractError("The selected owner requires an asynchronous pending review");
-      return this.resolveOwnedReview(owner, issued, evidence, reviewer, options.signal);
+      return this.resolveOwnedPolicy(owner, issued, evidence, reviewer, options.signal);
     }
     const resolved = this.pipelineResult(evidence, issued.hostTerminalContext);
     resolved.reviewer = reviewer;
     return resolved;
   }
 
-  private async resolveOwnedReview(owner: WindowsQueryCore, issued: IssuedPipelineRequest, evidence: PermissionDecisionRequest,
-      reviewer: PermissionCheckResult["reviewer"], signal?: AbortSignal): Promise<PermissionCheckResult> {
+  private async resolveOwnedPolicy(owner: WindowsQueryCore, issued: Omit<IssuedPipelineRequest, "policyContextEpoch">,
+      evidence: PermissionDecisionRequest, reviewer: PermissionCheckResult["reviewer"], signal?: AbortSignal, stage?: PreparedPermission): Promise<PermissionCheckResult> {
     const refuse = (denial: { code: string; reason: string }) => {
       const request = Object.freeze({ ...evidence, admissionDenial: Object.freeze(denial) });
-      return this.issueDecision(request, issued.hostTerminalContext, reviewedPolicyDecision(request, "admission-denied"));
+      return this.issueDecision(request, issued.hostTerminalContext, policyDecision(request, "admission-denied"), stage?.reportDenial);
     };
     const approvalGeneration = getUserApprovalGeneration();
     const current = () => !signal?.aborted && windowsQueryCore() === owner &&
@@ -2174,17 +2227,18 @@ export class PermissionManager {
       (issued.chatRuntimeGeneration === undefined || issued.chatRuntimeGeneration === this.chatRuntimeReviewerGeneration);
     if (!current()) return refuse(evidence.admissionDenial ?? STALE_PERMISSION_POLICY);
     try {
-      const prepared = this.preparePipeline(evidence, issued.hostTerminalContext);
-      const facts = reviewedPolicyEvidence(prepared.request);
+      const prepared = stage?.pipelineRequest ?? this.preparePipeline(evidence, issued.hostTerminalContext).request;
+      const facts = policyEvidence(prepared);
       const code = await owner.decidePolicy(facts);
       // No replay. Reobserve mutable admission, turn, surface and pause state,
       // then publish against the same epoch without another asynchronous gap.
       const { request, hostTerminalContext } = this.preparePipeline(evidence, issued.hostTerminalContext);
-      if (!current() || request.unattended || facts !== reviewedPolicyEvidence(request)) return refuse(STALE_PERMISSION_POLICY);
-      const decision = reviewedPolicyDecision(request, code);
-      if (issued.pendingReview === "checkpoint" && !request.admissionDenial) decision.requiresCodeCheckpoint = true;
-      const resolved = this.issueDecision(request, hostTerminalContext, decision);
-      resolved.reviewer = reviewer;
+      if (!current() || request.unattended !== prepared.unattended || facts !== policyEvidence(request)) return refuse(STALE_PERMISSION_POLICY);
+      const decision = policyDecision(request, code);
+      const resolved = this.issueDecision(request, hostTerminalContext, decision, stage?.reportDenial, { owner, facts, code });
+      if (reviewer) resolved.reviewer = reviewer;
+      const onIssue = stage?.onIssue;
+      if (onIssue) withLocalityDecision(() => onIssue(resolved));
       return resolved;
     } catch {
       return refuse({ code: "policy-unavailable", reason: "Permission review could not be confirmed. Nothing was done." });
@@ -2202,13 +2256,18 @@ export class PermissionManager {
   }
 
   // One evaluation is one locality decision: its path judgments share drive answers, and the next evaluation reads them again.
+  private capturePermission(evidence: PermissionDecisionRequest, context: PermissionCheckContext): PreparedPermission {
+    const { request, hostTerminalContext } = this.preparePipeline(evidence, context);
+    return { pipelineRequest: request, hostTerminalContext, reportDenial: context.reportUnattendedDenials };
+  }
+
   private evaluatePermission(
     toolName: string,
     source: ToolSource,
     category: ToolCategory,
     overlayTriggerOrigin: string | null | undefined,
     context: PermissionCheckContext,
-  ): PermissionCheckResult {
+  ): PreparedPermission {
     // Rule "Reading in Allow mode": what the turn read itself asks and refuses nothing there. Dropped before the other floors are found, so each
     // of them still applies. In a template stage only native shells and file edits follow the chat mode.
     if (context.floor?.fromFileReads && this.modeFor(context) === "allow" && (!registeredUnattendedStageOf(context.sessionId)
@@ -2263,7 +2322,7 @@ export class PermissionManager {
     category: ToolCategory,
     overlayTriggerOrigin: string | null | undefined,
     context: PermissionCheckContext,
-  ): PermissionCheckResult {
+  ): PreparedPermission {
     const unattended = registeredUnattendedStageOf(context.sessionId);
     const gitBashHost = category === "shell" && source === "builtin" && toolName === "bash" &&
       context.disposableSubstrate === undefined && isGitBashHostPlan(context.hostShellExecutionPlan);
@@ -2271,7 +2330,7 @@ export class PermissionManager {
     const approvalUnavailable = context.headless === true || context.approvalSurface === "unavailable";
     if (source === "builtin" && (toolName === BROWSER_TOOL.search || toolName === BROWSER_TOOL.execute)
       && (approvalUnavailable || unattended || turnPolicy?.unattendedStage === true)) {
-      return this.pipelineResult({
+      return this.capturePermission({
         tool: { name: toolName, source, kind: category },
         mode: this.modeFor(context),
         headless: true,
@@ -2281,7 +2340,7 @@ export class PermissionManager {
     }
     const remoteGitBash = gitBashHost && !isRemoteConnection(context.remoteControllerAuthority) && (context.remoteControllerAuthority !== undefined || isRemoteUserOrigin(context.trustOrigin));
     if (gitBashHost && (unattended || turnPolicy?.unattendedStage === true || (approvalUnavailable && remoteGitBash))) {
-      return this.pipelineResult({
+      return this.capturePermission({
         tool: { name: toolName, source, kind: category },
         mode: this.modeFor(context),
         headless: true,
@@ -2853,31 +2912,34 @@ export class PermissionManager {
         } } : {}) } } : {}),
       ...(category === "shell" ? { shell: { sandboxed: shellExecution.runsSandboxed, readOnlyProven, unproven: shellAnalysisLimited || ruleProofLimited || unresolvedPath || !hostBoundWriteTargets && !readOnlyProven && containedProjectWork !== "program" && (shellSignals?.outcome === "unproven" || Boolean(shellShape?.ok ? shellShape.ordinaryAsk : shellShape?.reason)), destructive: shellDestructive, escalated: context.shellEscalated, ...(unresolvedPath ? { unresolvedPath: true as const } : {}), ...(headlessTargetBlocked ? { headlessTargetBlocked: true as const } : {}), ...(headlessShellExecution ? { headlessExecution: true as const } : {}), ...(ordinaryHost ? { ordinaryHost: true as const } : {}), ...(gitWorkOnly ? { gitWorkOnly: true as const } : {}), ...(verifiedHostRead ? { verifiedHostRead: true as const } : {}) } } : {}),
     };
-    const result = this.pipelineResult(request, context, context.reportUnattendedDenials);
-    if (result.decision === "allow" && result.reasonCode === "floor-session-allow" && requestedRuleSubject?.cwd !== undefined && context.hostShellExecutionPlan !== undefined) {
-      issuedFloorSessionDecisions.set(result, Object.freeze({ toolName, dialect: requestedRuleSubject.dialect, command: requestedRuleSubject.command, cwd: requestedRuleSubject.cwd,
-        planIdentity: context.hostShellExecutionPlan.identity, issuer: this, policyEpoch: this.getPolicyEpoch() }));
-    }
-    if (result.decision === "allow" && (result.reasonCode === SHELL_CONVERSATION_REASON_CODE || result.reasonCode === IN_PROJECT_READ_ONLY_REASON_CODE ||
-        inProjectReadOnly && result.reasonCode === VERIFIED_HOST_READ_REASON_CODE) &&
-        requestedRuleSubject?.cwd !== undefined && context.hostShellExecutionPlan !== undefined) {
-      issuedFloorSessionDecisions.set(result, Object.freeze({ toolName, dialect: requestedRuleSubject.dialect, command: requestedRuleSubject.command, cwd: requestedRuleSubject.cwd,
-        planIdentity: context.hostShellExecutionPlan.identity, issuer: this, policyEpoch: this.getPolicyEpoch(),
-        kind: result.reasonCode === SHELL_CONVERSATION_REASON_CODE ? "conversation" as const : "in-project-read-only" as const }));
-    }
-    if (result.decision === "allow" && result.reasonCode === HEADLESS_HOST_RULE_REASON_CODE && requestedRuleSubject?.cwd !== undefined && savedHostProof && hostPlan) {
-      issuedShellAllowRuleDecisions.set(result, Object.freeze({
-        toolName, dialect: requestedRuleSubject.dialect, command: requestedRuleSubject.command, cwd: requestedRuleSubject.cwd,
-        ...savedHostProof, issuer: this, policyEpoch: this.getPolicyEpoch(), headlessPlan: hostPlan,
-      }));
-    }
-    if (result.decision === "allow" && (result.reasonCode === EXACT_HOST_RULE_REASON_CODE || result.reasonCode === GIT_BASH_HOST_RULE_REASON_CODE) && requestedRuleSubject?.cwd !== undefined && exactHostRuleProof && context.hostShellExecutionPlan !== undefined) {
-      issuedShellAllowRuleDecisions.set(result, Object.freeze({ toolName, dialect: requestedRuleSubject.dialect, command: requestedRuleSubject.command, cwd: requestedRuleSubject.cwd, ...exactHostRuleProof, issuer: this, policyEpoch: this.getPolicyEpoch(), floorPlanIdentity: context.hostShellExecutionPlan.identity }));
-    }
-    if (result.decision === "allow" && result.reasonCode === "rule-allow" && context.hostShellExecutionPlan?.executionRequest === "host" && requestedRuleSubject?.cwd !== undefined && cwdIdentity && this.userRulesVersion && this.userRulesVersion.withheld !== true && projectPolicyVersion && projectPolicyVersion.withheld !== true && isPersistedPolicyVersionCurrent(this.userRulesVersion) && isPersistedPolicyVersionCurrent(projectPolicyVersion)) {
-      issuedShellAllowRuleDecisions.set(result, Object.freeze({ toolName, dialect: requestedRuleSubject.dialect, command: requestedRuleSubject.command, cwd: requestedRuleSubject.cwd, cwdIdentity, issuer: this, policyEpoch: this.getPolicyEpoch(), persistedPolicyVersions: Object.freeze([this.userRulesVersion, projectPolicyVersion]) }));
-    }
-    return result;
+    const captured = this.capturePermission(request, context);
+    if (!requestedRuleSubject) return captured;
+    captured.onIssue = (result) => {
+      if (result.decision === "allow" && result.reasonCode === "floor-session-allow" && requestedRuleSubject?.cwd !== undefined && context.hostShellExecutionPlan !== undefined) {
+        issuedFloorSessionDecisions.set(result, Object.freeze({ toolName, dialect: requestedRuleSubject.dialect, command: requestedRuleSubject.command, cwd: requestedRuleSubject.cwd,
+          planIdentity: context.hostShellExecutionPlan.identity, issuer: this, policyEpoch: this.getPolicyEpoch() }));
+      }
+      if (result.decision === "allow" && (result.reasonCode === SHELL_CONVERSATION_REASON_CODE || result.reasonCode === IN_PROJECT_READ_ONLY_REASON_CODE ||
+          inProjectReadOnly && result.reasonCode === VERIFIED_HOST_READ_REASON_CODE) &&
+          requestedRuleSubject?.cwd !== undefined && context.hostShellExecutionPlan !== undefined) {
+        issuedFloorSessionDecisions.set(result, Object.freeze({ toolName, dialect: requestedRuleSubject.dialect, command: requestedRuleSubject.command, cwd: requestedRuleSubject.cwd,
+          planIdentity: context.hostShellExecutionPlan.identity, issuer: this, policyEpoch: this.getPolicyEpoch(),
+          kind: result.reasonCode === SHELL_CONVERSATION_REASON_CODE ? "conversation" as const : "in-project-read-only" as const }));
+      }
+      if (result.decision === "allow" && result.reasonCode === HEADLESS_HOST_RULE_REASON_CODE && requestedRuleSubject?.cwd !== undefined && savedHostProof && hostPlan) {
+        issuedShellAllowRuleDecisions.set(result, Object.freeze({
+          toolName, dialect: requestedRuleSubject.dialect, command: requestedRuleSubject.command, cwd: requestedRuleSubject.cwd,
+          ...savedHostProof, issuer: this, policyEpoch: this.getPolicyEpoch(), headlessPlan: hostPlan,
+        }));
+      }
+      if (result.decision === "allow" && (result.reasonCode === EXACT_HOST_RULE_REASON_CODE || result.reasonCode === GIT_BASH_HOST_RULE_REASON_CODE) && requestedRuleSubject?.cwd !== undefined && exactHostRuleProof && context.hostShellExecutionPlan !== undefined) {
+        issuedShellAllowRuleDecisions.set(result, Object.freeze({ toolName, dialect: requestedRuleSubject.dialect, command: requestedRuleSubject.command, cwd: requestedRuleSubject.cwd, ...exactHostRuleProof, issuer: this, policyEpoch: this.getPolicyEpoch(), floorPlanIdentity: context.hostShellExecutionPlan.identity }));
+      }
+      if (result.decision === "allow" && result.reasonCode === "rule-allow" && context.hostShellExecutionPlan?.executionRequest === "host" && requestedRuleSubject?.cwd !== undefined && cwdIdentity && this.userRulesVersion && this.userRulesVersion.withheld !== true && projectPolicyVersion && projectPolicyVersion.withheld !== true && isPersistedPolicyVersionCurrent(this.userRulesVersion) && isPersistedPolicyVersionCurrent(projectPolicyVersion)) {
+        issuedShellAllowRuleDecisions.set(result, Object.freeze({ toolName, dialect: requestedRuleSubject.dialect, command: requestedRuleSubject.command, cwd: requestedRuleSubject.cwd, cwdIdentity, issuer: this, policyEpoch: this.getPolicyEpoch(), persistedPolicyVersions: Object.freeze([this.userRulesVersion, projectPolicyVersion]) }));
+      }
+    };
+    return captured;
   }
 
   // Dispatch review evidence; the decision pipeline owns its permission outcome.

@@ -3,8 +3,8 @@ import type { ExecutionMode } from "../shared/permission-mode.js";
 import type { UserOwnedSurface, UserOwnedSurfaceChoice } from "../shared/permissions-events.js";
 import type { ToolEffectEvidence } from "./tool-effect-evidence.js";
 import type { UnattendedStageEntry } from "./unattended-lane-registry.js";
-import { decideUnattended } from "./unattended-lane.js";
-import { decideCheckpointedProjectWrite, decideContainedShell, decideHeadlessContainedShell, decideHeadlessProjectWrite, NO_APPROVER_MESSAGE } from "./headless-decisions.js";
+import { decideUnattended, hasUnattendedEnvelopeEvidence, UNATTENDED_DENY_MESSAGE } from "./unattended-lane.js";
+import { decideCheckpointedProjectWrite, decideContainedShell, decideHeadlessContainedShell, decideHeadlessProjectWrite, isNativeShellRequest, NO_APPROVER_MESSAGE } from "./headless-decisions.js";
 
 export { NO_APPROVER_MESSAGE } from "./headless-decisions.js";
 
@@ -122,31 +122,130 @@ const SHELL_CONVERSATION_REASON = "You allowed this command for this conversatio
 export const SHELL_ANALYSIS_LIMIT_REASON = "Shell path analysis ran out of budget, so nothing is proven about where this command reads or writes; it needs your approval.";
 export const SHELL_UNRESOLVED_OPERAND_REASON = "A path in this shell command is only known when it runs, so nothing is proven about where it reads or writes; it needs your approval.";
 
-// Only an issued, pending review may cross this boundary. Every earlier rule and
-// path observation belongs to its frozen request. No command, rule text, session
-// identity or reviewer prose leaves the host.
-export function reviewedPolicyEvidence(request: PermissionDecisionRequest): string {
-  const review = request.reviewer;
-  if (!review || request.unattended) throw new Error("Expected an ordinary issued review");
+// Keep paths, raw arguments, session identities, credentials, rule text and
+// reviewer prose local. Send only typed observations of this frozen request.
+export function policyEvidence(r: PermissionDecisionRequest): string {
+  const { rules, fileWrite: write, shell } = r;
   return JSON.stringify({
-    admissionDenied: !!request.admissionDenial,
-    headless: request.headless,
-    floor: !request.floor ? "none" : request.floor.code === "sandbox-unavailable" ? "sandbox-unavailable" : "other",
-    exactHostTerminal: request.floorSessionEligible === true && request.rules?.exactHostRule !== undefined &&
-      request.userOwnedSurface?.kind === "host-terminal" && request.tool.source === "builtin" && request.tool.name === "terminal_run",
-    surface: request.userOwnedSurface?.choice ?? "none",
-    paused: !!request.automationPause,
-    success: review.status === "success",
-    breakerOpen: !!review.breakerOpen,
-    risk: review.level ?? "unknown",
-    rationaleAvailable: !!request.rationaleAvailable,
+    kind: ["read", "write", "file-write", "shell", "network", "mcp"].includes(r.tool.kind) ? r.tool.kind : "unsupported",
+    mode: r.mode,
+    floor: !r.floor ? "none" : r.floor.code === "sandbox-unavailable" ? "sandbox-unavailable" : "other",
+    surface: r.userOwnedSurface?.choice ?? "none",
+    risk: r.reviewer?.level ?? "unknown",
+    admissionDenied: !!r.admissionDenial,
+    headless: r.headless,
+    paused: !!r.automationPause,
+    reviewed: !!r.reviewer,
+    success: r.reviewer?.status === "success",
+    breakerOpen: !!r.reviewer?.breakerOpen,
+    rationaleAvailable: !!r.rationaleAvailable,
+    external: r.tool.source === "plugin" || r.tool.source === "mcp",
+    mcp: r.tool.source === "mcp",
+    readHint: r.tool.readOnlyHint === true,
+    ownPage: !!r.ownExtensionPage && r.tool.source === "plugin",
+    unattended: !!r.unattended,
+    isolation: !!r.unattended && (r.unattended.readOnly || r.unattended.isolation.proven),
+    insideEnvelope: hasUnattendedEnvelopeEvidence(r),
+    nativeShell: isNativeShellRequest(r.tool),
+    networkConnection: r.unattendedNetwork?.connection === true,
+    writePath: !!r.paths?.some(p => p.effect === "write"),
+    deny: rules?.deny !== undefined,
+    ask: rules?.ask !== undefined,
+    allow: rules?.allow !== undefined,
+    remembered: rules?.remembered !== undefined,
+    floorSession: rules?.floorSession !== undefined,
+    exactRule: rules?.exactHostRule !== undefined,
+    gitRule: rules?.gitBashHostRule !== undefined,
+    savedHost: rules?.savedHostAllow !== undefined,
+    askGranted: !!r.askRuleGranted,
+    analysis: r.ruleAnalysisAsk !== undefined,
+    analysisText: !!r.ruleAnalysisAsk,
+    exfiltration: !!r.exfiltration,
+    secret: !!r.secretRead,
+    manual: !!r.manualRerun,
+    agentBrowser: !!r.agentBrowser,
+    routine: !!r.routineTurn,
+    eligible: !!r.floorSessionEligible,
+    competing: !!r.competingFloor,
+    terminal: r.userOwnedSurface?.kind === "host-terminal" && r.tool.source === "builtin" && r.tool.name === "terminal_run",
+    headlessGit: !!r.headlessGitBashHost,
+    projectRead: !!r.inProjectReadOnly,
+    conversation: !!r.shellConversationGranted,
+    insideProject: !!write?.insideProject,
+    checkpoint: !!write?.checkpointAvailable,
+    intent: !!write?.hasUserIntent,
+    edit: !!write?.headlessEdit,
+    target: !!write?.headlessEdit?.targetEligible,
+    grant: write?.headlessEdit?.projectGrant !== undefined,
+    sandbox: !!shell?.sandboxed,
+    readOnly: !!shell?.readOnlyProven,
+    unproven: !!shell?.unproven,
+    destructive: !!shell?.destructive,
+    escalated: !!shell?.escalated,
+    ordinaryHost: !!shell?.ordinaryHost,
+    verified: !!shell?.verifiedHostRead,
+    blocked: !!shell?.headlessTargetBlocked,
+    execution: !!shell?.headlessExecution,
+    git: !!shell?.gitWorkOnly,
   });
+}
+
+export function policyDecision(request: PermissionDecisionRequest, code: string): PermissionPipelineDecision {
+  if (!code.startsWith("checkpoint-")) return renderDecision(request, code);
+  return { ...renderDecision(request, code.slice("checkpoint-".length)), requiresCodeCheckpoint: true };
+}
+
+function required(value: string | undefined): string {
+  if (value === undefined) throw new Error("Missing decision evidence");
+  return value;
 }
 
 // Both owners use these renderings. A refusal and a rationale request remain
 // distinct even when the two cards have the same public reason code.
-export function reviewedPolicyDecision(request: PermissionDecisionRequest, code: string): PermissionPipelineDecision {
+function renderDecision(request: PermissionDecisionRequest, code: string): PermissionPipelineDecision {
   switch (code) {
+    case "rule-deny": return { outcome: "deny", reasonCode: code, reason: required(request.rules?.deny) };
+    case "unsupported-tool-kind": return { outcome: "deny", reasonCode: code, reason: "The tool kind is not supported by the permission contract." };
+    case "forbidden-unattended":
+    case "isolation-unproven":
+    case "outside-envelope":
+    case "reviewer-denied": return { outcome: "deny", reasonCode: code, reason: UNATTENDED_DENY_MESSAGE };
+    case "unattended-ask": return { outcome: "deny", reasonCode: "rule-ask", reason: UNATTENDED_DENY_MESSAGE };
+    case "unattended-exfiltration": return { outcome: "deny", reasonCode: "exfiltration-guardrail", reason: UNATTENDED_DENY_MESSAGE };
+    case "unattended-review": return { outcome: "deny", reasonCode: "reviewer-denied", reason: UNATTENDED_DENY_MESSAGE, reviewRequired: true };
+    case "unattended-envelope": return { outcome: request.tool.kind === "shell" ? "sandbox-auto" : "allow", reasonCode: code, reason: "The confirmed envelope allows this call." };
+    case GIT_BASH_HOST_RULE_REASON_CODE: return { outcome: "allow", reasonCode: code, reason: `Saved project rule ${required(request.rules?.gitBashHostRule)} allows this command outside the sandbox.` };
+    case HEADLESS_HOST_RULE_REQUIRED_CODE: return { outcome: "deny", reasonCode: code, reason: HEADLESS_HOST_RULE_REQUIRED_MESSAGE };
+    case HEADLESS_HOST_RULE_REASON_CODE: return { outcome: "allow", reasonCode: code, reason: "A current saved allow rule matches the host command." };
+    case VERIFIED_HOST_READ_REASON_CODE: return { outcome: "allow", reasonCode: code, reason: VERIFIED_HOST_READ_REASON };
+    case IN_PROJECT_READ_ONLY_REASON_CODE: return { outcome: "allow", reasonCode: code, reason: IN_PROJECT_READ_ONLY_REASON };
+    case SHELL_CONVERSATION_REASON_CODE: return { outcome: "allow", reasonCode: code, reason: SHELL_CONVERSATION_REASON };
+    case "floor-session-allow": return { outcome: "allow", reasonCode: code, reason: required(request.rules?.floorSession) };
+    case "manual-rerun": return { outcome: "ask", reasonCode: code, reason: "The rerun requires fresh human approval." };
+    case RULE_ASK_NO_APPROVER_CODE: return { outcome: "deny", reasonCode: code, reason: NO_APPROVER_MESSAGE };
+    case "ask-rule-conversation-allow": return { outcome: "allow", reasonCode: code, reason: "The user approved this invocation for the conversation." };
+    case "rule-ask": return { outcome: "ask", reasonCode: code, reason: required(request.rules?.ask) };
+    case "rule-analysis-ask": return { outcome: "ask", reasonCode: code, reason: required(request.ruleAnalysisAsk) };
+    case "agent-browser-tool": return { outcome: "allow", reasonCode: code, reason: "Browser tool use is allowed; site loads require separate consent." };
+    case "review-required": return { outcome: "ask", reasonCode: code, reason: "Automatic review is required.", reviewRequired: true };
+    case "user-owned-surface-review": return { outcome: "ask", reasonCode: code, reason: "Logical consistency review is required.", reviewRequired: true };
+    case "rule-allow": return { outcome: "allow", reasonCode: code, reason: required(request.rules?.allow) };
+    case "remembered-approval": return { outcome: "allow", reasonCode: code, reason: required(request.rules?.remembered) };
+    case "exfiltration-guardrail": return { outcome: "ask", reasonCode: code, reason: required(request.exfiltration?.reason) };
+    case "secret-read": return { outcome: "ask", reasonCode: code, reason: "Reading this secret file requires approval." };
+    case "own-extension-page": return { outcome: "allow", reasonCode: code, reason: "The installed extension's own page calls its own tool." };
+    case "read-only-tool": return { outcome: "allow", reasonCode: code, reason: "The tool declares a read-only action." };
+    case "ordinary-read": return { outcome: "allow", reasonCode: code, reason: "Ordinary reads are allowed." };
+    case "external-tool": return { outcome: "ask", reasonCode: code, reason: "This tool requires approval." };
+    case "file-write": return { outcome: "ask", reasonCode: code, reason: "This write requires approval." };
+    case "shell-approval": return { outcome: "ask", reasonCode: code, reason: "This shell action requires approval." };
+    case "network-approval": return { outcome: "ask", reasonCode: code, reason: "This network action requires approval." };
+    case "allow-mode": return { outcome: "allow", reasonCode: code, reason: "The mode allows this action." };
+    case "read-only-shell": return { outcome: "allow", reasonCode: code, reason: "The sandboxed shell action is proven read-only." };
+    case "sandboxed-shell": return { outcome: "sandbox-auto", reasonCode: code, reason: "The sandbox confines this shell action." };
+    case "restorable-write": return { outcome: "allow", reasonCode: "project-write", reason: "The project write can be restored." };
+    case "project-write": return { outcome: "allow", reasonCode: code, reason: "Allow mode edits files in the working and allowed folders." };
+    case "standing-project-write-grant": return { outcome: "allow", reasonCode: code, reason: required(request.fileWrite?.headlessEdit?.projectGrant) };
     case "admission-denied":
       if (request.admissionDenial) return { outcome: "deny", reasonCode: request.admissionDenial.code, reason: request.admissionDenial.reason };
       break;
@@ -168,7 +267,7 @@ export function reviewedPolicyDecision(request: PermissionDecisionRequest, code:
     case "user-owned-surface-human-required": return { outcome: "ask", reasonCode: code, reason: "The action needs human confirmation." };
     case "user-owned-surface-ask": return { outcome: "ask", reasonCode: code, reason: "Choose how to approve actions on this user-owned surface." };
   }
-  throw new Error("Invalid reviewed permission decision");
+  throw new Error("Invalid permission decision");
 }
 
 function askHuman(request: PermissionDecisionRequest, reasonCode: string, reason: string): PermissionPipelineDecision {
@@ -188,12 +287,12 @@ function applyMode(request: PermissionDecisionRequest, reasonCode: string, reaso
     return { outcome: "ask", reasonCode: "review-required", reason: "Automatic review is required.", reviewRequired: true };
   }
   if (!reviewer.breakerOpen && reviewer.status === "success" && (reviewer.level === "low" || reviewer.level === "medium")) {
-    return reviewedPolicyDecision(request, "reviewer-allow");
+    return renderDecision(request, "reviewer-allow");
   }
   if (!reviewer.breakerOpen && reviewer.status === "success" && reviewer.level === "high" && request.rationaleAvailable) {
-    return reviewedPolicyDecision(request, "reviewer-rationale");
+    return renderDecision(request, "reviewer-rationale");
   }
-  return reviewedPolicyDecision(request, request.headless ? "no-approver" : "reviewer-human-required");
+  return renderDecision(request, request.headless ? "no-approver" : "reviewer-human-required");
 }
 
 export function isProjectFileEdit(tool: Pick<PermissionDecisionRequest["tool"], "name" | "source">): boolean {
@@ -244,7 +343,7 @@ export function decidePermission(request: PermissionDecisionRequest): Permission
       const decided = decidePermission({ ...ordinary, rules: { ...ordinary.rules, allow: request.rules.exactHostRule } });
       if (decided.reasonCode === "rule-allow" || hostTerminal &&
           (decided.reasonCode === "user-owned-surface-allow" || decided.reasonCode === "user-owned-surface-reviewed")) {
-        return reviewedPolicyDecision(request, EXACT_HOST_RULE_REASON_CODE);
+        return renderDecision(request, EXACT_HOST_RULE_REASON_CODE);
       }
       if (hostTerminal && decided.outcome === "ask") return decided;
     }
@@ -284,14 +383,14 @@ export function decidePermission(request: PermissionDecisionRequest): Permission
   if (request.userOwnedSurface && request.exfiltration) return askHuman(request, "exfiltration-guardrail", request.exfiltration.reason);
   if (request.userOwnedSurface) {
     if (request.headless) return { outcome: "deny", reasonCode: "no-approver", reason: NO_APPROVER_MESSAGE };
-    if (request.userOwnedSurface.choice === "allow") return reviewedPolicyDecision(request, "user-owned-surface-allow");
+    if (request.userOwnedSurface.choice === "allow") return renderDecision(request, "user-owned-surface-allow");
     if (request.userOwnedSurface.choice === "auto") {
       if (request.automationPause) return askHuman(request, "automation-paused", request.automationPause.reason);
       if (!request.reviewer) return { outcome: "ask", reasonCode: "user-owned-surface-review", reason: "Logical consistency review is required.", reviewRequired: true };
-      if (request.reviewer.status === "success" && request.reviewer.level === "low" && !request.reviewer.breakerOpen) return reviewedPolicyDecision(request, "user-owned-surface-reviewed");
-      return reviewedPolicyDecision(request, "user-owned-surface-human-required");
+      if (request.reviewer.status === "success" && request.reviewer.level === "low" && !request.reviewer.breakerOpen) return renderDecision(request, "user-owned-surface-reviewed");
+      return renderDecision(request, "user-owned-surface-human-required");
     }
-    return reviewedPolicyDecision(request, "user-owned-surface-ask");
+    return renderDecision(request, "user-owned-surface-ask");
   }
   if (request.agentBrowser) {
     if (request.headless) return { outcome: "deny", reasonCode: "no-approver", reason: NO_APPROVER_MESSAGE };

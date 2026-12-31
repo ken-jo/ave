@@ -1,7 +1,9 @@
 //! One outstanding configuration rename per private connection. The worker
 //! owns the verified handles through the grant. It cannot commit on its own.
+mod upload;
 use ave_windows_effects::{
     commit_configuration, recover_configuration_marker, replace_configuration,
+    replace_session_stream,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -19,6 +21,20 @@ use std::time::{Duration, Instant};
 )]
 enum Request {
     Prepare {
+        transaction: String,
+        deadline_ms: u64,
+        message: String,
+    },
+    TranscriptPart {
+        transaction: String,
+        deadline_ms: u64,
+        message: String,
+    },
+    SealTranscript {
+        transaction: String,
+        deadline_ms: u64,
+    },
+    SettleJournal {
         transaction: String,
         deadline_ms: u64,
         message: String,
@@ -47,10 +63,12 @@ struct Pending {
     transaction: String,
     grant: SyncSender<()>,
     worker: JoinHandle<u8>,
+    upload: Option<upload::Upload>,
 }
 
 impl Pending {
     fn finish(self, authorize: bool) -> io::Result<u8> {
+        drop(self.upload);
         if authorize {
             // A rendezvous never queues an approval for later delivery.
             let _ = self.grant.send(());
@@ -88,6 +106,20 @@ impl Configuration {
         let request: Request = super::protocol::object(text)?;
         let (id, ms) = match &request {
             Request::Prepare {
+                transaction,
+                deadline_ms,
+                ..
+            }
+            | Request::TranscriptPart {
+                transaction,
+                deadline_ms,
+                ..
+            }
+            | Request::SealTranscript {
+                transaction,
+                deadline_ms,
+            }
+            | Request::SettleJournal {
                 transaction,
                 deadline_ms,
                 ..
@@ -132,6 +164,41 @@ impl Configuration {
             self.cancel()?;
         }
         match request {
+            Request::SettleJournal { message, .. } if self.pending.is_none() => {
+                Ok(reply(if crate::journal::settle(root, &message) {
+                    "retired"
+                } else {
+                    "retained"
+                }))
+            }
+            Request::TranscriptPart { message, .. } => {
+                if let Some(upload) = self
+                    .pending
+                    .as_mut()
+                    .filter(|p| p.transaction == transaction)
+                    .and_then(|p| p.upload.as_mut())
+                {
+                    if upload.push(message) {
+                        return Ok(reply("uploading"));
+                    }
+                    self.cancel()?;
+                }
+                Ok(reply("refused"))
+            }
+            Request::SealTranscript { .. } => {
+                if let Some(upload) = self
+                    .pending
+                    .as_mut()
+                    .filter(|p| p.transaction == transaction)
+                    .and_then(|p| p.upload.take())
+                {
+                    if upload.seal() {
+                        return Ok(reply("ready"));
+                    }
+                    self.cancel()?;
+                }
+                Ok(reply("refused"))
+            }
             Request::Recover { message, .. } if self.pending.is_none() => {
                 match recover_configuration_marker(root, &message) {
                     Some(output) => {
@@ -156,7 +223,16 @@ impl Configuration {
                 if message.starts_with("session-v1\n") && !valid_transcript(&message) {
                     return Ok(reply("refused"));
                 }
+                if message.starts_with("journal-v1\n") && !crate::journal::valid(&message) {
+                    return Ok(reply("refused"));
+                }
+                let journal = message.starts_with("journal-stream-v1\n");
+                let streaming = journal || message.starts_with("session-stream-v1\n");
+                if streaming && message.len() > 2048 {
+                    return Ok(reply("refused"));
+                }
                 let until = Instant::now() + Duration::from_millis(ms);
+                let (sender, input) = mpsc::sync_channel(0);
                 let (grant, decision) = mpsc::sync_channel(0);
                 let (ready, verified) = mpsc::sync_channel(0);
                 let home = root.to_owned();
@@ -164,7 +240,7 @@ impl Configuration {
                     thread::Builder::new()
                         .name("configuration".into())
                         .spawn(move || {
-                            replace_configuration(&home, &message, || {
+                            let authorize = || {
                                 ready.send(()).is_ok()
                                     && decision
                                         .recv_timeout(
@@ -172,13 +248,33 @@ impl Configuration {
                                         )
                                         .is_ok()
                                     && Instant::now() < until
-                            })
+                            };
+                            if streaming {
+                                replace_session_stream(
+                                    &home,
+                                    &message,
+                                    upload::chunks(input, until, journal),
+                                    authorize,
+                                )
+                            } else {
+                                replace_configuration(&home, &message, authorize)
+                            }
                         })?;
-                let pending = Pending {
+                let mut pending = Pending {
                     transaction: transaction.clone(),
                     grant,
                     worker,
+                    upload: None,
                 };
+                if streaming {
+                    pending.upload = Some(upload::Upload {
+                        sender,
+                        ready: verified,
+                        next: 0,
+                    });
+                    self.pending = Some(pending);
+                    return Ok(reply("uploading"));
+                }
                 if verified.recv().is_err() {
                     return result(pending.finish(false)?);
                 }
@@ -192,6 +288,10 @@ impl Configuration {
                     .is_some_and(|p| p.transaction == transaction) =>
             {
                 let authorize = matches!(request, Request::Grant { .. });
+                if authorize && self.pending.as_ref().is_some_and(|p| p.upload.is_some()) {
+                    self.cancel()?;
+                    return Ok(reply("refused"));
+                }
                 let code = self.pending.take().ok_or(InvalidData)?.finish(authorize)?;
                 if authorize {
                     result(code)
@@ -247,6 +347,7 @@ mod tests {
                 transaction: "a".repeat(32),
                 grant,
                 worker,
+                upload: None,
             }),
         }
     }

@@ -226,6 +226,7 @@ describe("permission manager pipeline integration", () => {
       const review: ReviewerDispatchResult = { verdict: { level: "medium", reason: "private-reason" }, outcome: "fresh",
         cacheReason: "miss-not-found", judge: { judged: false, skip: "judge-off" } };
       const owner = new queryService.WindowsQueryCore("unused", "");
+      const alive = vi.spyOn(owner, "ownsProfile", "get").mockReturnValue(true);
       const selected = vi.spyOn(queryService, "windowsQueryCore").mockReturnValue(owner);
       onTestFinished(() => { selected.mockRestore(); });
       const controller = new AbortController();
@@ -245,11 +246,16 @@ describe("permission manager pipeline integration", () => {
       const call = decide.mock.calls[0];
       if (!call) throw new Error("Missing policy evidence");
       const [evidence] = call;
-      expect(Buffer.byteLength(evidence)).toBeLessThanOrEqual(512);
+      expect(Buffer.byteLength(evidence)).toBeLessThanOrEqual(2048);
       expect(evidence).not.toContain("private-");
       expect(JSON.parse(evidence)).toMatchObject({ risk: "medium", surface: "none", admissionDenied: false, success: true });
       if (scenario === "allow") {
         expect(result).toMatchObject({ decision: "allow", reasonCode: "reviewer-allow", reviewer: { outcome: "fresh" } });
+        const current = manager.recheckPermission(result);
+        expect(current.decision).toBe("allow");
+        alive.mockReturnValue(false);
+        expect(manager.recheckPermission(current).decision).toBe("deny");
+        expect(decide).toHaveBeenCalledTimes(1);
       } else {
         expect(result).toMatchObject({ decision: "deny", reasonCode: scenario === "invalid" || scenario === "owner-lost" ? "policy-unavailable" : "policy-changed" });
         expect(manager.recheckPermission(result).decision).toBe("deny");

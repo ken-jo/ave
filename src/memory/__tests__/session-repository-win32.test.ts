@@ -92,6 +92,67 @@ describe("SessionRepository", () => {
       vi.unstubAllEnvs();
     });
 
+    it.runIf(process.platform === "win32")("pins a newly created journal folder on retry and never adopts another journal", async () => {
+      writeFileSync(target, `${JSON.stringify(first)}\n`);
+      const folder = join(dir, "sessions", id);
+      const path = turnInflightPath(join(dir, "sessions"), id);
+      const partial = { messageId: "p", content: "진행", updatedAt: 22 };
+      let attempts = 0;
+      const replace = vi.spyOn(core, "replaceConfiguration").mockImplementation(async (message, grant, _signal, _deadline, check) => {
+        check?.();
+        const [kind, , , , session, folderId, fileId, size, hash, body] = message.split("\n");
+        expect(kind).toBe("journal-v1");
+        expect(session).toBe(id);
+        expect(size).toBe(String(Buffer.byteLength(body)));
+        expect(hash).toBe(createHash("sha256").update(body).digest("base64"));
+        attempts++;
+        if (attempts === 1) {
+          expect(folderId).toBe("");
+          mkdirSync(folder);
+          grant();
+          return "B";
+        }
+        expect(folderId).toBeTruthy();
+        if (attempts === 2) expect(fileId).toBe("");
+        else expect(fileId).toBeTruthy();
+        grant();
+        writeFileSync(path, body);
+        return "C";
+      });
+      await repository.beginTurnJournal(id, 10);
+      await repository.writeTurnPartial(id, 10, partial);
+      const saved = readFileSync(path, "utf8");
+      expect(JSON.parse(saved)).toEqual({ v: 1, startedAt: 10, partial });
+      const settle = vi.spyOn(core, "settleJournal").mockResolvedValue("retained");
+      await repository.clearTurnJournal(id);
+      expect(settle).not.toHaveBeenCalled();
+      repository.endTurnJournal(id);
+      await repository.clearTurnJournal(id);
+      expect(settle.mock.calls[0]?.[0].split("\n")).toHaveLength(8);
+      await expect(repository.beginTurnJournal(id, 11)).rejects.toThrow("needs recovery");
+      expect(replace).toHaveBeenCalledTimes(3);
+      expect(readFileSync(path, "utf8")).toBe(saved);
+    });
+
+    it.runIf(process.platform === "win32").each(["absent", "replaced", "lost"])("keeps a journal after %s retirement evidence", async mode => {
+      const path = turnInflightPath(join(dir, "sessions"), id);
+      writeFileSync(target, `${JSON.stringify(first)}\n`);
+      if (mode !== "absent") await writeTurnInflightRecord(path, { v: 1, startedAt: 11 });
+      const settle = vi.spyOn(core, "settleJournal").mockImplementation(async (_message, check) => {
+        check();
+        if (mode === "lost") throw new Error("lost");
+        return "retained";
+      });
+      const replace = vi.spyOn(core, "replaceConfiguration");
+      vi.mocked(syncExistingFile).mockImplementationOnce(async () => {
+        if (mode !== "lost") await writeTurnInflightRecord(path, { v: 1, startedAt: 12 });
+      });
+      await repository.saveSession(id, [first]);
+      expect(settle).toHaveBeenCalledTimes(mode === "absent" ? 0 : 1);
+      expect(replace).not.toHaveBeenCalled();
+      expect(JSON.parse(readFileSync(path, "utf8")).startedAt).toBe(mode === "lost" ? 11 : 12);
+    });
+
     it.runIf(process.platform === "win32")("keeps JSONL bytes, avoids identical rewrites and preserves the durable append prefix", async () => {
       let writes = 0;
       const replace = vi.spyOn(core, "replaceConfiguration").mockImplementation(async (message, grant, signal, deadline, beforePrepare) => {
@@ -171,15 +232,13 @@ describe("SessionRepository", () => {
       linkSync(target, archive);
       const replace = vi.spyOn(core, "replaceConfiguration");
       await expect(repository.saveSession(id, [second])).rejects.toThrow("Unverified session transcript");
-      const oversized = vi.fn(async () => {});
-      const bind = () => bindWindowsSessionWrite(dir, id, target, () => {}, oversized, 3);
+      const bind = () => bindWindowsSessionWrite(dir, id, target, () => {}, 3);
       const bound = bind();
       if (!bound) throw new Error("Expected a bound transcript");
       renameSync(archive, join(folder, "4.jsonl"));
       writeFileSync(archive, readFileSync(target));
       expect(bind).toThrow("Unverified archive pair");
       expect(() => bound.replace(`${"x".repeat(1024 * 1024)}\n`)).toThrow();
-      expect(oversized).not.toHaveBeenCalled();
       expect(replace).not.toHaveBeenCalled();
     });
 

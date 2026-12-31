@@ -192,17 +192,14 @@ function regularIdentity(path: string): string | null {
   return `${file.volumeSerial}:${file.fileId}:${file.changeTime}`;
 }
 
-/** Capture identities under the transcript lock before reading schedules or
- * preparing artifacts. A different document must never inherit this grant. */
-export function bindWindowsSessionWrite(home: string, sessionId: string, targetPath: string,
-  assertWritable: () => void, writeOversize: (lines: string) => Promise<void>, archiveNumber?: number) {
+function bindSessionOwner(home: string, sessionId: string, assertWritable: () => void) {
   const core = windowsQueryCore();
   if (!core) return;
   const seal = getWindowsConfigurationWriteSeal();
   const primary = aveHome();
   if (home.toLowerCase() !== primary.toLowerCase() && home.toLowerCase() !== seal?.home.toLowerCase()) return;
   if (!core.ownsProfile || seal?.kind !== "sealed" || seal.home !== home || home !== primary || !isValidSessionId(sessionId)
-    || sessionId.length + ".jsonl".length > 255 || targetPath !== join(home, "sessions", `${sessionId}.jsonl`)) throw new Error("Unverified session destination");
+    || sessionId.length + ".jsonl".length > 255) throw new Error("Unverified session destination");
   const owner = bindOwner();
   const current = () => {
     owner();
@@ -212,6 +209,79 @@ export function bindWindowsSessionWrite(home: string, sessionId: string, targetP
     assertWritable();
   };
   owner();
+  // One fresh no-follow chain per attempt, held through the live grant.
+  const publish = (target: string, body: string, packet: (retry: boolean) => string, stream = false) => {
+    let retry = false;
+    const attempt = (claim: Int32Array) => runAveHomeAuthorityEffect(home, target, () => guardAtomicWritePhase(target, () => {
+      const timeout = TOOL_TIMEOUT_POLICY.windowsAclRequestMs;
+      const message = packet(retry);
+      retry = true;
+      return commitWindowsCoreReplacement(core, message, claim, performance.now() + timeout, current, AbortSignal.timeout(timeout), stream ? body : undefined);
+    }));
+    return withBoundAtomicWrite(target, owner, () =>
+      guardAtomicWriteAsync(target, body, () => withRenameClaim(home, "Session", attempt)));
+  };
+  return { core, seal, current, publish };
+}
+
+function journalDirectory(path: string): string {
+  const item = windowsHandleMetadata(path);
+  if (!item && !lstatSync(path, { throwIfNoEntry: false })) return "";
+  if (!item || (item.attributes & 0x410) !== 0x10) throw new Error("Unverified journal directory");
+  return windowsObjectKey(item);
+}
+
+/** Capture the exact sidecar before saving. A new turn cannot inherit an
+ * earlier turn's permission to retire, even if both use the same session ID. */
+export function bindWindowsJournal(home: string, id: string, writable: () => void) {
+  const scope = bindSessionOwner(home, id, writable);
+  if (!scope) return;
+  const { core, seal, current, publish } = scope;
+  current();
+  const sessions = join(home, "sessions");
+  const directory = join(sessions, id);
+  const path = join(directory, "turn-inflight.json");
+  const parent = journalDirectory(sessions);
+  let folder = journalDirectory(directory);
+  const file = folder ? regularIdentity(path) ?? "" : "";
+  if (!parent) throw new Error("Missing journal root");
+  const fields = () => [seal.sid, seal.rootIdentity, parent, id, folder, file];
+  return {
+    write(body: string, createOnly: boolean) {
+      if (createOnly && file) throw new Error("An earlier journal still needs recovery");
+      const size = Buffer.byteLength(body);
+      const stream = size > 1024 * 1024;
+      if (size > 32 * 1024 * 1024) throw new Error("Journal exceeds recovery limit");
+      const hash = createHash("sha256").update(body).digest("base64");
+      return publish(path, body, retry => {
+        // A declined initial creation can leave a new empty private folder.
+        // Never adopt a new file identity on retry.
+        if (retry && !folder) folder = journalDirectory(directory);
+        const header = [stream ? "journal-stream-v1" : "journal-v1", ...fields(), String(size), hash].join("\n");
+        return stream ? header : `${header}\n${body}`;
+      }, stream);
+    },
+    async retire() {
+      if (!file) return false;
+      current();
+      const transcript = regularIdentity(join(sessions, `${id}.jsonl`));
+      if (!transcript) return false;
+      const message = ["journal-retire-v1", ...fields(), transcript].join("\n");
+      const status = await runAveHomeAuthorityEffect(home, path, () =>
+        core.settleJournal(message, current, TOOL_TIMEOUT_POLICY.windowsAclRequestMs));
+      return status === "retired";
+    },
+  };
+}
+
+/** Capture identities under the transcript lock before reading schedules or
+ * preparing artifacts. A different document must never inherit this grant. */
+export function bindWindowsSessionWrite(home: string, sessionId: string, targetPath: string,
+  assertWritable: () => void, archiveNumber?: number) {
+  const scope = bindSessionOwner(home, sessionId, assertWritable);
+  if (!scope) return;
+  const { seal, current, publish } = scope;
+  if (targetPath !== join(home, "sessions", `${sessionId}.jsonl`)) throw new Error("Unverified session destination");
   const stamp = () => {
     const directory = windowsHandleMetadata(dirname(targetPath));
     if (!directory || (directory.attributes & 0x410) !== 0x10) throw new Error("Unverified sessions directory");
@@ -244,23 +314,14 @@ export function bindWindowsSessionWrite(home: string, sessionId: string, targetP
   };
   const replace = (lines: string) => {
     const bytes = Buffer.byteLength(lines);
-    // Select once, before submitting anything. Oversize transcripts retain
-    // the established writer and never enter the bounded control channel.
-    if (bytes > 1024 * 1024) {
-      verifyUnchanged();
-      return writeOversize(lines);
-    }
-    current();
+    const stream = bytes > 1024 * 1024;
+    if (stream) verifyUnchanged();
+    else current();
     if (!bytes || !lines.endsWith("\n")) throw new Error("Invalid transcript framing");
-    const message = ["session-v1", seal.sid, seal.rootIdentity, expected.directory, sessionId, expected.target,
-      String(bytes), createHash("sha256").update(lines).digest("base64"), lines].join("\n");
-    // A fresh no-follow chain on each attempt remains pinned across prepare and grant.
-    const attempt = (claim: Int32Array) => runAveHomeAuthorityEffect(home, targetPath, () => guardAtomicWritePhase(targetPath, () => {
-      const timeout = TOOL_TIMEOUT_POLICY.windowsAclRequestMs;
-      return commitWindowsCoreReplacement(core, message, claim, performance.now() + timeout, current, AbortSignal.timeout(timeout));
-    }));
-    return withBoundAtomicWrite(targetPath, owner, () =>
-      guardAtomicWriteAsync(targetPath, lines, () => withRenameClaim(home, "Session", attempt)));
+    const header = [stream ? "session-stream-v1" : "session-v1", seal.sid, seal.rootIdentity, expected.directory, sessionId, expected.target,
+      String(bytes), createHash("sha256").update(lines).digest("base64")].join("\n");
+    const message = stream ? header : `${header}\n${lines}`;
+    return publish(targetPath, lines, () => message, stream);
   };
   return { verifyUnchanged, replace };
 }

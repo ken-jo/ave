@@ -3113,7 +3113,11 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
       expect(sentApprovalCards(wc)).toHaveLength(1);
       // The card's bound check judges the answer on the same captured context.
       expect(checkDetailed).toHaveBeenCalledTimes(2);
-      expect(checkDetailed.mock.calls[1]).toEqual(checkDetailed.mock.calls[0]);
+      const [initial, recheck] = checkDetailed.mock.calls;
+      expect(initial).toHaveLength(6);
+      expect(initial?.slice(5)).toEqual([{ signal: expect.any(AbortSignal) }]);
+      expect(recheck).toHaveLength(5);
+      expect(recheck).toEqual(initial?.slice(0, 5));
       expect(checkDetailed.mock.calls[0]?.[4]?.paths).toEqual(expect.arrayContaining([expect.objectContaining({ canonical: caseFoldForMatch(canonicalizePathForMatch(target)), lexical: target, effect: "write" })]));
       expect(results[0].is_error).toBeUndefined();
     } finally {

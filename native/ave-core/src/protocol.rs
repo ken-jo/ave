@@ -367,7 +367,7 @@ pub fn serve(mut input: impl BufRead, mut out: impl Write, key: [u8; 32]) -> io:
             let request: PolicyRequest = object(frame.params.get())?;
             if !(1..=0x7fff_ffff).contains(&request.deadline_ms)
                 || !attached
-                || request.evidence.len() > 512
+                || request.evidence.len() > 2048
             {
                 return Err(InvalidData.into());
             }

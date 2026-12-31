@@ -111,7 +111,7 @@ use the same service. Only the recovery verb is accepted from the boot
 protocol. The native helper and service share the transaction code.
 ### Session transcripts
 
-Full replacements of primary profile transcripts up to 1 MiB share the
+Full replacements of primary profile transcripts share the
 same serialized slot. The host binds the directory and previous file
 identity before reading. The service accepts a session identifier, validates
 complete JSON lines, verifies the pinned directory and previous file,
@@ -120,17 +120,25 @@ in place must still match its original identity. The only two-link exception bel
 in-progress history transfer. The host supplies a verified checkpoint number.
 Rust derives the snapshot path under the pinned session directory and checks
 both names against one file identity and change time across the grant.
-The host retains the journal until confirmation. Append, large transcripts, separate profiles,
-indexing, history and journal recovery remain with the repository.
+Above 1 MiB an ordered upload uses bounded frames and an explicit seal.
+The service verifies each row (up to 32 MiB), total length and digest before
+asking for a grant. Closing the stream before the seal cancels the write.
+
+The same service publishes the in-flight journal (up to 32 MiB) and
+decides whether the committed transcript absorbed the captured journal
+under the same pinned file identities. Missing evidence retains the journal.
+The repository still constructs interrupted messages for display, handles
+appends, indexes, history and independent profiles.
 
 ### Policy decisions
 
-For a pending ordinary or user-owned surface review, the service receives
+For initial and post-review decisions including unattended calls, the service receives
 bounded decision facts and returns a verdict code. The host holds the
 original request, validates mutable inputs again after the reply and issues
 the result only if the same authority still applies. Disconnects and
-invalid verdicts fail closed. Unattended decisions, initial rule collection
-and last-moment execution checks still run locally.
+invalid verdicts fail closed. An issued unattended decision binds the
+evidence to a single use. Rule collection, remembered grants and
+last-moment execution checks still run locally.
 
 ### Command lifetime
 

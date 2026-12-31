@@ -6,6 +6,7 @@ mod descriptor;
 mod handles;
 mod identity;
 mod inheritance;
+pub(crate) mod journal;
 mod managed;
 pub(crate) mod offpath;
 #[cfg(test)]

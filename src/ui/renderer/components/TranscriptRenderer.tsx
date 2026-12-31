@@ -201,9 +201,11 @@ const UserMessageAction = memo(function UserMessageAction({ index, invoke, label
 });
 
 interface TurnTools {
-  reviews: Map<ToolGroupEntry, Map<string, PermissionReviewEntry>>;
-  attached: Set<PermissionReviewEntry>;
-  callCounts: Map<string, number>;
+  // One cached turn can outlive the rest of its page. Do not keep other groups' payloads alive.
+  reviews: WeakMap<ToolGroupEntry, Map<string, PermissionReviewEntry>>;
+  attached: WeakSet<PermissionReviewEntry>;
+  hasReviews: boolean;
+  refusedCommands: ReturnType<typeof useTerminalObservation>["commands"];
   pageTrail: ReadonlyMap<string, string>;
 }
 
@@ -211,8 +213,7 @@ interface TurnTools {
 function sameTurnTools(turn: TranscriptTurn, before: TurnTools, after: TurnTools) {
   if (before === after) return true;
   if (
-    before.reviews.size === 0 && after.reviews.size === 0
-    && before.attached.size === 0 && after.attached.size === 0
+    !before.hasReviews && !after.hasReviews
     && before.pageTrail.size === 0 && after.pageTrail.size === 0
   ) {
     return true;
@@ -266,7 +267,7 @@ function useToolTimeline(entries: ChatEntry[]) {
   }
   previous.current.checked = entries;
   if (!retained || tools.length !== end) {
-    previous.current.tools = entries.slice(0, end);
+    previous.current.tools = end === entries.length ? entries : entries.slice(0, end);
   }
   return previous.current.tools;
 }
@@ -415,19 +416,34 @@ function useTranscriptState({
   });
 
   const toolEntries = useToolTimeline(entries);
+  // Ordinary terminal output changes independently of the transcript.
+  const refusals = useMemo(() => {
+    const rows = terminalObservation.commands.filter(command => command.route?.kind === "not-run");
+    return rows.length ? rows : undefined;
+  }, [terminalObservation.commands]);
   const tools = useMemo(() => {
     const byCall = new Map<string, Map<string, PermissionReviewEntry>>();
-    const reviews = new Map<ToolGroupEntry, Map<string, PermissionReviewEntry>>();
-    const attached = new Set<PermissionReviewEntry>();
+    const reviews = new WeakMap<ToolGroupEntry, Map<string, PermissionReviewEntry>>();
+    const attached = new WeakSet<PermissionReviewEntry>();
+    // Only ungrouped reviews need uniqueness, and only refused commands need
+    // an absence check. Neither needs a persistent index of every tool call.
     const callCounts = new Map<string, number>();
+    for (const command of refusals ?? []) callCounts.set(command.toolUseId, 0);
     for (const entry of toolEntries) {
-      if (entry.kind === "tool_group") {
-        for (const { toolUseId } of entry.tools) callCounts.set(toolUseId, (callCounts.get(toolUseId) ?? 0) + 1);
-      }
       if (entry.kind !== "permission_review") continue;
+      if (entry.groupId === "") callCounts.set(entry.toolUseId, 0);
       const groups = byCall.get(entry.toolUseId) ?? new Map<string, PermissionReviewEntry>();
       groups.set(entry.groupId, entry);
       byCall.set(entry.toolUseId, groups);
+    }
+    if (callCounts.size) {
+      for (const entry of toolEntries) {
+        if (entry.kind !== "tool_group") continue;
+        for (const { toolUseId } of entry.tools) {
+          const count = callCounts.get(toolUseId);
+          if (count !== undefined) callCounts.set(toolUseId, count + 1);
+        }
+      }
     }
     if (byCall.size > 0) {
       for (const group of toolEntries) {
@@ -447,8 +463,9 @@ function useTranscriptState({
         }
       }
     }
-    return { reviews, attached, callCounts, pageTrail: browserPageTrail(toolEntries, performance.timeOrigin) };
-  }, [toolEntries]);
+    const refusedCommands = refusals?.filter(command => callCounts.get(command.toolUseId) === 0) ?? [];
+    return { reviews, attached, hasReviews: byCall.size > 0, refusedCommands, pageTrail: browserPageTrail(toolEntries, performance.timeOrigin) };
+  }, [toolEntries, refusals]);
   const sandboxModesByToolUseId = useMemo(() => toolSandboxModes(terminalObservation.commands), [terminalObservation.commands]);
 
   // Retry is unavailable while streaming, so steering cannot affect a live row.
@@ -489,7 +506,7 @@ function renderTurn({
     showTokenCostBadge, viewMode, workGroupsForceOpen, processingDisplayLevel, terminalObservation,
     sandboxModesByToolUseId,
 }: ReturnType<typeof useTranscriptState>["bindings"], inputs: TurnInputs): RenderedTurn {
-  const { reviews, attached, callCounts, pageTrail } = inputs.tools;
+  const { reviews, attached, refusedCommands, pageTrail } = inputs.tools;
   const { turn, last, firstRecord, summary, currentMatch, matches, stars } = inputs;
   const reveal = windowed ? currentMatch : undefined;
   const { start, entries: activeEntries, classes: entryClassMap } = turn;
@@ -1117,8 +1134,6 @@ function renderTurn({
     i++;
   }
   if (last) {
-    const refusedCommands = terminalObservation.commands.filter((command) =>
-      command.route?.kind === "not-run" && !callCounts.has(command.toolUseId));
     if (refusedCommands.length > 0 || terminalObservation.error) {
       rendered.push(<TerminalObservationCommands view={view} key="unattached-terminal-observation" observation={terminalObservation} commands={refusedCommands} />);
     }

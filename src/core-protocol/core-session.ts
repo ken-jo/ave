@@ -37,10 +37,11 @@ function configurationParams(params: CoreWindowsConfigurationParams): CoreWindow
   const { operation, transaction, deadlineMs } = params;
   if (typeof transaction === "string" && /^[0-9a-f]{32}$/u.test(transaction)) {
     const fields = Object.keys(params).length;
-    if (fields === 3 && (operation === "grant" || operation === "cancel")) {
+    if (fields === 3 && (operation === "grant" || operation === "cancel" || operation === "sealTranscript")) {
       return { operation, transaction, deadlineMs };
     }
-    if (fields === 4 && (operation === "prepare" || operation === "migrate" || operation === "recover")) {
+    if (fields === 4 && (operation === "prepare" || operation === "migrate" || operation === "recover" ||
+      operation === "transcriptPart" || operation === "settleJournal")) {
       const { message } = params;
       if (typeof message === "string") return { operation, transaction, deadlineMs, message };
     }
@@ -62,7 +63,9 @@ function configurationResult(
       return { transaction, status, output };
     }
     if (fields === 2) {
-      if (status === "refused" || (operation === "prepare" && status === "ready") ||
+      if (status === "refused" || ((operation === "prepare" || operation === "sealTranscript") && status === "ready") ||
+        ((operation === "prepare" || operation === "transcriptPart") && status === "uploading") ||
+        (operation === "settleJournal" && (status === "retained" || status === "retired")) ||
         (operation === "cancel" && status === "cancelled")) return { transaction, status };
       if ((operation === "prepare" || operation === "grant") &&
         (status === "C" || status === "B" || status === "A" || status === "F" || status === "X")) {
@@ -234,7 +237,7 @@ export class CoreSession {
 
   async windowsPolicy(evidence: string, deadlineMs: number): Promise<string> {
     if (!this.#windowsProfile || this.#state !== "ready") throw new CoreProtocolError("channel-closed", "Policy owner unavailable");
-    if (typeof evidence !== "string" || !evidence || evidence.length > 512 || new TextEncoder().encode(evidence).length > 512) {
+    if (typeof evidence !== "string" || !evidence || evidence.length > 2048 || new TextEncoder().encode(evidence).length > 2048) {
       throw new CoreProtocolError("frame-malformed", "Invalid policy evidence");
     }
     const id = this.#nextId++;

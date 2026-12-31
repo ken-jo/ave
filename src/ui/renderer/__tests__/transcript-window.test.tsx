@@ -644,6 +644,30 @@ describe("transcript window", () => {
     }
   });
 
+  it("does not index every offscreen call for a timeline without reviews or refusals", () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const windowing = { viewport: { current: host }, hidden: false };
+    let reads = 0;
+    const old: ChatEntry = { kind: "tool_group", groupId: "g", groupIds: ["g"], status: "done",
+      tools: Array.from({ length: 256 }, (_, i) => ({
+        get toolUseId() { reads++; return String(i); },
+        displayOrder: i, status: "done" as const, name: "read_file", result: "ok",
+      })) };
+    const entries: ChatEntry[] = [
+      { kind: "user", text: "archive", createdAt: 1 }, old,
+      ...Array.from({ length: 100 }, (_, i) => ({ kind: "user" as const, text: String(i) })),
+    ];
+    const mounted = render(<TooltipProvider><TranscriptRenderer currentSessionId="s"
+      entries={entries} streaming={false} windowing={windowing} /></TooltipProvider>, { container: host });
+    try {
+      expect(reads).toBe(0);
+    } finally {
+      mounted.unmount();
+      host.remove();
+    }
+  });
+
   it("pairs earlier, late and repeated verdicts with an offscreen tool and restores a no-start card", () => {
     const host = document.createElement("div");
     document.body.append(host);
