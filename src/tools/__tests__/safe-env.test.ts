@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { vi } from "vitest";
 
-import { buildHostShellChildEnv, buildSafeChildEnv, buildSandboxedChildEnv, buildUserTerminalEnv } from "../safe-env.js";
+import { buildHostShellChildEnv, buildSafeChildEnv, isolatedShellNpmEnv, buildSandboxedChildEnv, buildUserTerminalEnv } from "../safe-env.js";
 
 const SAFE_KEYS = [
   "PATH",
@@ -405,4 +405,11 @@ describe("the user's own terminal inherits the application environment", () => {
       expect(env.TERM_PROGRAM).toBeUndefined();
     }
   });
+});
+
+it("turns npm's update check off unless the person set it, in any letter case", () => {
+  expect(isolatedShellNpmEnv({ npm_config_registry: "https://example.test" })).toEqual({ npm_config_update_notifier: "false" });
+  for (const name of ["npm_config_update_notifier", "NPM_CONFIG_UPDATE_NOTIFIER", "Npm_Config_Update_Notifier"]) {
+    expect(isolatedShellNpmEnv({ [name]: "true" }), name).toEqual({});
+  }
 });

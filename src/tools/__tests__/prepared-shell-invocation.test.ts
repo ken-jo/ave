@@ -59,6 +59,7 @@ it.each(["linux", "darwin", "win32"] as const)("allocates a private temporary di
     expect(prepared.environment.TMPDIR).not.toBe(join(home, "tmp"));
     expect(existsSync(prepared.environment.TMPDIR!)).toBe(true);
     expect(prepared.environment.TEMP).toBe(prepared.environment.TMPDIR);
+    expect(prepared.environment.npm_config_update_notifier).toBe("false");
     expect(prepared.environment.TMP).toBe(prepared.environment.TMPDIR);
     expect(cleanup).not.toHaveBeenCalled();
     vi.mocked(filesystem.mkdtempSync).mockImplementationOnce(() => {

@@ -90,6 +90,12 @@ export function buildHostShellChildEnv(
   return { ...env, ...extra };
 }
 
+/** npm asks its registry for a newer npm after a run, which in an isolated shell is a network question nobody asked for.
+ * A setting of the person's own is left alone; npm reads its name in any letter case. */
+export function isolatedShellNpmEnv(host: Readonly<NodeJS.ProcessEnv> = process.env): Record<string, string> {
+  return Object.keys(host).some(name => name.toLowerCase() === "npm_config_update_notifier") ? {} : { npm_config_update_notifier: "false" };
+}
+
 /*
  * Portions adapted from microsoft/vscode src/vs/base/common/processes.ts @ 6659689e6b03ec062f5b7bcea9850b4c59045807,
  * Copyright (c) Microsoft Corporation, MIT License.

@@ -1212,6 +1212,7 @@ describe("builtin shell — Windows MXC containers", () => {
     // The child's environment is secret-stripped and carries no proxy of its own.
     const env = launch["env"] as Record<string, string>;
     for (const key of Object.keys(env)) expect(key.toLowerCase()).not.toMatch(/_proxy$/);
+    expect(env.npm_config_update_notifier).toBe("false");
 
     expect(childProcessMock.spawn.mock.calls.every((call) => call[0] === WXC_EXEC)).toBe(true);
     const containerSpawn = childProcessMock.spawn.mock.calls.find((call) => call[0] === WXC_EXEC && (call[1] as string[]).at(-1) === "eyJ9");
