@@ -6,7 +6,8 @@ import { sha256Hex } from "../../lib/hex-digest-equal.js";
 import { dlpSafeCandidate } from "../../shared/dlp-safe-id.js";
 import { isValidSessionId } from "../../shared/session-id.js";
 import { scheduleRunKey } from "../../shared/routines-types.js";
-import { hasTranscriptUser, scanCheckpointUser, scanSessionRows, scanSessionSteps, type SessionVisitor } from "../session-scan.js";
+import { finishScan } from "../session-jsonl.js";
+import { hasTranscriptUser, scanCheckpointSteps, scanSessionRows, scanSessionSteps, type SessionVisitor } from "../session-scan.js";
 import { TranscriptProjection } from "../../shared/transcript-projection.js";
 import { liveTurnJournals, SessionRepository } from "../session-repository.js";
 import { WindowsSessionRepository } from "../session-repository-win32.js";
@@ -90,7 +91,7 @@ describe("sequential session scan", () => {
     if (latest >= 0 && !hasTranscriptUser(transcript)) {
       const snapshot = join(dir, ".checkpoints", sessionId, `${latest}.jsonl`);
       versions.set(snapshot, version(snapshot));
-      if (versions.get(snapshot)) checkpointUser = scanCheckpointUser(snapshot, sessionId);
+      if (versions.get(snapshot)) checkpointUser = finishScan(scanCheckpointSteps(snapshot, sessionId));
     }
 
     // Derive fixture ids independently so a wrong index or displaced owner fails the comparison.

@@ -167,9 +167,8 @@ describe("SessionRepository", () => {
     const stamp = new Date(2026, 5, 1);
     utimesSync(path(first), now, now);
     utimesSync(path(second), stamp, stamp);
-    // Isolate usage reads from the separate preview reads in the session list.
-    const listed = repository.listSessions({ kind: "all" });
-    const list = vi.spyOn(repository, "listSessions").mockReturnValue(listed);
+    const listed = repository.listSessionIds({ kind: "all" });
+    const list = vi.spyOn(repository, "listSessionIds").mockReturnValue(listed);
     const ranges = [
       { dateFrom: "2026-06-16", dateTo: "2026-06-16" },
       { dateFrom: "2026-06-01", dateTo: "2026-06-30" },
@@ -190,14 +189,14 @@ describe("SessionRepository", () => {
     const updated = await query();
     expect(transcriptReads).toEqual([path(first)]);
     expect(updated.map(reply => reply.perModel[0].outputTokens)).toEqual([70, 50, 70]);
-    const uncached = { listSessions: list, loadSession: repository.loadSession.bind(repository) };
+    const uncached = { listSessionIds: list, loadSession: repository.loadSession.bind(repository) };
     expect(updated).toStrictEqual(await Promise.all(ranges.map(range => getUsageRange(uncached, range, now))));
 
     list.mockReturnValue(listed.toReversed());
     expect((await query()).map(reply => reply.perModel[0].outputTokens)).toEqual([70, 70, 90]);
     expect(transcriptReads).toEqual([]);
     unlinkSync(path(first));
-    list.mockReturnValue(listed.filter(row => row.id !== first));
+    list.mockReturnValue(listed.filter(id => id !== first));
     expect((await query()).map(reply => reply.perModel[0].outputTokens)).toEqual([30, 30, 30]);
     expect(transcriptReads).toEqual([]);
   });
@@ -224,7 +223,7 @@ describe("SessionRepository", () => {
       writeRows(temporary, user, assistant(99));
       const link = transcript(first);
       symlinkSync(original, link);
-      vi.spyOn(repository, "listSessions").mockReturnValue(repository.listSessions({ kind: "all" }));
+      vi.spyOn(repository, "listSessionIds").mockReturnValue(repository.listSessionIds({ kind: "all" }));
       const pointTo = (target: string) => {
         unlinkSync(link);
         symlinkSync(target, link);
@@ -243,7 +242,7 @@ describe("SessionRepository", () => {
     it("keeps readable usage when another transcript exceeds the read limit", async () => {
       writeRows(transcript(first), user, assistant(10));
       writeRows(transcript(second), user, assistant(99));
-      vi.spyOn(repository, "listSessions").mockReturnValue(repository.listSessions({ kind: "all" }));
+      vi.spyOn(repository, "listSessionIds").mockReturnValue(repository.listSessionIds({ kind: "all" }));
       recoveryProbe.beforeRead = path => {
         if (path === transcript(second)) throw Object.assign(new Error("Read limit"), { code: "ERR_FS_FILE_TOO_LARGE" });
       };
@@ -254,7 +253,7 @@ describe("SessionRepository", () => {
 
     it("reads the transcript before applying an orphaned journal on a warm query", async () => {
       writeRows(transcript(first), user, assistant(10));
-      vi.spyOn(repository, "listSessions").mockReturnValue(repository.listSessions({ kind: "all" }));
+      vi.spyOn(repository, "listSessionIds").mockReturnValue(repository.listSessionIds({ kind: "all" }));
       expect((await query()).today.outputTokens).toBe(10);
       const journal = turnInflightPath(join(dir, "sessions"), first);
       await writeTurnInflightRecord(journal, { v: 1, startedAt: now.getTime() });
@@ -269,7 +268,7 @@ describe("SessionRepository", () => {
 
     it("keeps warm usage when a file occupies the journal directory", async () => {
       writeRows(transcript(first), user, assistant(10));
-      vi.spyOn(repository, "listSessions").mockReturnValue(repository.listSessions({ kind: "all" }));
+      vi.spyOn(repository, "listSessionIds").mockReturnValue(repository.listSessionIds({ kind: "all" }));
       const warm = await query();
       expect(warm.today.outputTokens).toBe(10);
       writeFileSync(join(dir, "sessions", first), "");
@@ -333,8 +332,8 @@ describe("SessionRepository", () => {
       createdAt: now.getTime(), turnSummary: { freshInputTokens: 100, tokensOut: 10 },
     } });
     writeFileSync(path, `${JSON.stringify({ role: "user", content: "question" })}\n${answer}`);
-    const listed = repository.listSessions({ kind: "all" });
-    vi.spyOn(repository, "listSessions").mockReturnValue(listed);
+    const listed = repository.listSessionIds({ kind: "all" });
+    vi.spyOn(repository, "listSessionIds").mockReturnValue(listed);
     const query = async () => {
       transcriptReads.length = 0;
       expect((await getUsageSummary(repository, 1, now)).today.outputTokens).toBe(10);

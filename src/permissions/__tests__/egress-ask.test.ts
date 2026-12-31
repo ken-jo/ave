@@ -230,6 +230,26 @@ describe("egress ask callback — refused home folder", () => {
 });
 
 describe("egress ask callback — a run started with Allow on the command line", () => {
+  it("reaches an address saved for this project, and no new one or one allowed in another conversation", async () => {
+    await new PermissionManager(join(dir, "permissions.json")).addRulePersist({ pattern: "Network(saved.example:443)", action: "allow" }, { kind: "project", projectCwd: PROJECT });
+    const manager = new PermissionManager(join(dir, "permissions.json"));
+    manager.setMode("allow");
+    manager.addSessionRule("another-session", "Network(elsewhere.example:443)");
+    owners.set(SHELL_TOKEN, { ...interactiveShell, context: { ...interactiveShell.context, approvalSurface: "unavailable", ownerUnattended: true,
+      permissionContext: { ownerUnattended: true, commandLineAllow: true } } });
+    const gate = new ApprovalGate(null);
+    try {
+      answer = createApprovalGateEgressRequester(gate, manager);
+      const ask = bothPhases(rawCallback(undefined, createShellNetworkPermissionEvaluator(manager)));
+      const connection = listener(SHELL_TOKEN, ["140.82.112.3"]);
+      expect(await ask({ host: "saved.example", port: 443 }, connection)).toBe(true);
+      for (const host of ["new.example", "elsewhere.example"]) expect(await ask({ host, port: 443 }, connection), host).toEqual({ allow: false, reason: NO_APPROVER_MESSAGE });
+    } finally {
+      gate.disposeAll();
+      await manager.removeRulePersist({ pattern: "Network(saved.example:443)", action: "allow" }, { kind: "project", projectCwd: PROJECT });
+    }
+  });
+
   it("refuses a new connection once, and lets a rule or an earlier grant answer without a card", async () => {
     const manager = new PermissionManager(join(dir, "permissions.json"));
     manager.setMode("allow");

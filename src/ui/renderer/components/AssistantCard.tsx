@@ -11,6 +11,7 @@ import { Button } from "../../../components/ui/button.js";
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
 import { clampDanglingMarkdownLink } from "../utils/streaming-markdown.js";
 import { MARKDOWN_REMARK_PLUGINS } from "../utils/markdown-plugins.js";
+import { markdownSectionStarts } from "../utils/markdown-sections.js";
 import { MARKDOWN_SAFE_COMPONENTS, markdownUrlTransform } from "../utils/markdown-safe.js";
 import { MarkdownCodeBlock } from "./MarkdownCodeBlock.js";
 import { replaceToolNamesInText } from "../utils/tool-display.js";
@@ -45,10 +46,6 @@ const Markdown = memo(ReactMarkdown);
 // combine consecutive appends to long answers. Replacements, notices, copies and the final answer never wait.
 const LONG_ANSWER_CHARS = 4_096;
 const STREAM_FRAME_MS = 64;
-// Bound the number of separate Markdown processors for heading-heavy answers.
-const MIN_SECTION_CHARS = 1_024;
-// Before frame batching starts, every delta reparses the open prose section.
-const EARLY_PROSE_CHARS = 256;
 
 function useAnswerFrame(text: string, streaming: boolean): string {
   const batch = streaming && text.length >= LONG_ANSWER_CHARS;
@@ -204,44 +201,18 @@ function answerMarkdown(text: string, route: AssistantEntry["route"]): string {
   return route === "command" ? preserveCommandLineBreaks(shown) : shown;
 }
 
-// A flush-left heading or pipe row after a blank line starts a new block,
-// unless the parser is inside a fence or HTML. Never split after a possible
-// opener, reference or footnote: a later definition can affect earlier text.
-function answerSectionStarts(text: string): number[] {
-  const starts = [0];
-  const limit = text.search(/\[|<|```|~~~/u);
-  let start = 0;
-  for (const match of text.matchAll(/\n\n(?:#{1,6}[ \t]|\|)/gu)) {
-    const next = match.index + 2;
-    if (limit >= 0 && next > limit) break;
-    if (next - start < MIN_SECTION_CHARS || !text.slice(start, next).trim()) continue;
-    starts.push(next);
-    start = next;
-  }
-  return starts;
-}
-
 function AnswerMarkdown({ text, streaming, components }: { text: string; streaming?: boolean; components: Components }) {
+  const [streamed, setStreamed] = useState(streaming);
+  if (streaming && !streamed) setStreamed(true);
   const shown = streaming ? clampDanglingMarkdownLink(text) : text;
+  // An answer opened from history never grows: one parser is the cheapest. One that was streamed keeps its sections.
+  const single = !streaming && (!streamed || shown.length < LONG_ANSWER_CHARS);
+  const starts = useMemo(() => (single ? [0] : markdownSectionStarts(shown)), [single, shown]);
   const render = (section: string) => (
     <Markdown remarkPlugins={MARKDOWN_REMARK_PLUGINS} urlTransform={markdownUrlTransform} components={components}>
       {section}
     </Markdown>
   );
-  if (shown.length < (streaming ? EARLY_PROSE_CHARS : LONG_ANSWER_CHARS)) return render(shown);
-  const starts = shown.length >= LONG_ANSWER_CHARS ? answerSectionStarts(shown) : [0];
-  if (streaming && starts.length === 1) {
-    // Only a contiguous prefix of single-line prose can be reused. A blank line closes
-    // each paragraph. Stop at the first possible block, reference or HTML opener and
-    // leave that entire suffix to one parser. The next letter guarantees a visible block.
-    const paragraph = /\p{L}[^<\r\n[]*\n\n(?=\p{L})/uy;
-    while (paragraph.test(shown)) {
-      // Base the size on the section offset so crossing the batching threshold keeps prior keys stable.
-      const start = starts[starts.length - 1];
-      const size = start < LONG_ANSWER_CHARS ? EARLY_PROSE_CHARS : MIN_SECTION_CHARS;
-      if (paragraph.lastIndex - start >= size) starts.push(paragraph.lastIndex);
-    }
-  }
   if (starts.length === 1) return render(shown);
   // Preserve the newline react-markdown emits between root block elements.
   return starts.map((start, index) => (

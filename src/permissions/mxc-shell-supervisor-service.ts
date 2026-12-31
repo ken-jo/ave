@@ -7,15 +7,14 @@ import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { MxcExtensionChannel, type MxcFramePayload } from "./mxc-extension-channel.js";
 import { MxcProcessContractError, MxcSupervisorLostError } from "./mxc-extension-errors.js";
 import { CONTAINER_SHELL_CWD_GRANT, containerShellWorkingDirectoryPrelude } from "../tools/host-shell-cwd-guard.js";
-import { mapSeatbeltShellRequest, SEATBELT_ENV_NAME, type buildSeatbeltShellRequest } from "./mxc-macos.js";
+import { mapSeatbeltShellRequest, SEATBELT_ENV_NAME, type SeatbeltShellRequest } from "./mxc-macos-request.js";
 import { MxcNativeProcess, seatbeltCleanupUnverified } from "./mxc-native-process.js";
+import { capturePosixDirectoryIdentity, sameShellWorkingDirectoryIdentity, type ShellWorkingDirectoryIdentity } from "./directory-identity.js";
 import { bootstrapMxcShellSupervisor, type MxcShellRuntime, type MxcShellSdk } from "./mxc-shell-supervisor-bootstrap.js";
 import { readMxcSupervisorKey } from "./mxc-supervisor-transport.js";
-import { matchesShellWorkingDirectoryIdentity, type ShellWorkingDirectoryIdentity } from "./shell-working-directory-identity.js";
 
 type ShellStart = Extract<MxcFramePayload, { type: "shell-start" }>;
 type ShellReceipt = Extract<MxcFramePayload, { type: "exit" | "stopped" | "error" }>;
-type SeatbeltRequest = ReturnType<typeof buildSeatbeltShellRequest>["request"];
 const CLEANUP_UNVERIFIED = { type: "error", code: "cleanup-unverified", message: "Native shell cleanup is unverified" } as const;
 const CWD_CHANGED = { type: "error", code: "cwd-changed", message: "Native shell working directory changed before the run" } as const;
 const ENDED_BEFORE_CHECK = { type: "error", code: "start-refused", message: "Native shell ended before its working directory check" } as const;
@@ -25,7 +24,7 @@ async function loadRequest(frame: ShellStart) {
   if (createHash("sha256").update(bytes).digest("hex") !== frame.requestSha256) {
     throw new MxcIntegrityError("Staged shell request hash mismatch");
   }
-  const wire: SeatbeltRequest = JSON.parse(bytes.toString("utf8"));
+  const wire: SeatbeltShellRequest = JSON.parse(bytes.toString("utf8"));
   if (wire.version !== "1.0.0" || wire.containment !== "seatbelt" || typeof wire.seatbelt?.profileOverride !== "string"
     || !wire.seatbelt.profileOverride || typeof wire.process?.cwd !== "string" || !wire.process.cwd
     || wire.process.inheritDefaultEnv !== false || !Array.isArray(wire.process.env)
@@ -135,7 +134,8 @@ export async function serveMxcShellSupervisor(
     if (stopping) return stopped();
     // The staged directory, restated just before the library check and the spawn. The workload compares it again,
     // after this, against the directory it inherited.
-    if (!matchesShellWorkingDirectoryIdentity(cwdIdentity.realpath, cwdIdentity)) return CWD_CHANGED;
+    const directory = capturePosixDirectoryIdentity(cwdIdentity.realpath);
+    if (directory === undefined || !sameShellWorkingDirectoryIdentity(directory, cwdIdentity)) return CWD_CHANGED;
     let native: Awaited<ReturnType<MxcShellSdk["spawn"]>>;
     try {
       // A standby may have waited since its bootstrap: the SDK loads the library by path at first use, so the
@@ -183,7 +183,7 @@ export async function serveMxcShellSupervisor(
       if (verdict === undefined && !stopping) handleFailure();
     }
     const streams = Promise.all([forward({ [Symbol.asyncIterator]: () => output }, stdout), errors]);
-    void streams.catch(handleFailure);
+    void streams.then(() => workload.checkExitNow()).catch(handleFailure);
     if (stopping) stop();
     else if (granted) {
       try { await channel.send({ type: "shell-ready", id: workload.id }); } catch { handleFailure(); }

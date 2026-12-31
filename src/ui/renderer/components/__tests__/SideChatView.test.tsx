@@ -361,10 +361,10 @@ describe("SideChatView — New button gating during streaming", () => {
     const onSessionIdChange = vi.fn();
     renderView(api, { hasApiKey: true, settingsLoaded: true }, { boundSurface, onSessionIdChange });
     await waitFor(() => expect(api.sideChat!.paneHistory).toHaveBeenCalledTimes(2));
-    expect(screen.getByTestId("side-chat-transcript")).toHaveTextContent("before hidden");
+    await waitFor(() => expect(screen.getByTestId("side-chat-transcript")).toHaveTextContent("before hidden"));
     expect(onSessionIdChange).toHaveBeenCalledWith("side-1");
     emit({ type: "text_delta", streamId: 1, text: "after" });
-    expect(screen.getByTestId("side-chat-transcript")).toHaveTextContent("before hidden after");
+    await waitFor(() => expect(screen.getByTestId("side-chat-transcript")).toHaveTextContent("before hidden after"));
     emit({ type: "done", streamId: 1 });
     await act(async () => { reply.resolve({ ok: true, result: {} }); });
   });

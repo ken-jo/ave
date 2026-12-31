@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * The composer field grows with its text up to its cap (Motion row 13, the named exception): its height follows the
+ * The composer field grows with its text up to its cap (Motion row 12, the named exception): its height follows the
  * content, the first height is set at once (first paint never moves), and a later change starts from the height it had,
  * so the `.ave-composer-grow` transition has somewhere to run from.
  */

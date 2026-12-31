@@ -124,6 +124,23 @@ export function posixPolicyLookups(home: string, foldsCase: boolean): PosixPolic
   };
 }
 
+/**
+ * The same lookups with each path resolved once, for one synchronous build of a profile: its rows name the same paths
+ * many times. A failed lookup is not kept, and nothing outlives the build.
+ */
+export function singleReadPosixLookups(lookups: PosixPolicyLookups): PosixPolicyLookups {
+  const canonical = new Map<string, string>();
+  const exists = new Map<string, boolean>();
+  const once = <T>(readings: Map<string, T>, read: (path: string) => T) => (path: string): T => {
+    const known = readings.get(path);
+    if (known !== undefined) return known;
+    const reading = read(path);
+    readings.set(path, reading);
+    return reading;
+  };
+  return { ...lookups, canonical: once(canonical, path => lookups.canonical(path)), exists: once(exists, path => lookups.exists(path)) };
+}
+
 export class PosixContainerPolicyError extends Error {
   constructor(readonly code: PosixPolicyRefusal, detail: string) {
     super(detail);

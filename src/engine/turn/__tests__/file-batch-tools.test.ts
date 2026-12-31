@@ -119,7 +119,9 @@ describe("file batch resolution before dispatch", () => {
 
   it("limits a call to one possible visual result, including rendered pages", () => {
     for (const items of [[image, image], [page, image], [page, page]]) {
-      expect(() => resolve("read", items)).toThrow(/separate read/);
+      const [first, second] = resolve("read", items);
+      expect(first?.refused).toBeUndefined();
+      expect(second).toEqual({ name: "read", input: items[1], refused: expect.stringMatching(/items\[1\]: .*separate read/) });
     }
     expect(resolve("read", [image, { ...page, selection: { kind: "page", includeImage: false } }])).toHaveLength(2);
   });
@@ -152,10 +154,13 @@ describe("file batch resolution before dispatch", () => {
     ]) expect(() => resolve("edit", [item])).toThrow();
   });
 
-  it("rejects the whole call on one malformed item or envelope", () => {
+  it("keeps a malformed read item apart, and rejects a malformed envelope or change", () => {
     expect(resolve("read", Array(32).fill(file))).toHaveLength(32);
-    expect(() => resolve("read", [...Array(31).fill(file), { ...file, unknown: true }])).toThrow(/items\[31\]/);
-    for (const items of [[], [null], Array(33).fill(file), new Array(2)]) expect(() => resolve("read", items)).toThrow();
+    const mixed = resolve("read", [...Array(31).fill(file), { ...file, unknown: true }]);
+    expect(mixed.filter(({ refused }) => refused === undefined)).toHaveLength(31);
+    expect(mixed[31]?.refused).toMatch(/^items\[31\]: /);
+    expect(() => resolve("delete", [{ path: "a" }, { path: "b", unknown: true }])).toThrow(/items\[1\]/);
+    for (const items of [[], [null], [file, null], Array(33).fill(file), new Array(2)]) expect(() => resolve("read", items)).toThrow();
     for (const name of ["apply_patch", "read_file", "constructor"]) expect(() => resolve(name, [file])).toThrow();
     expect(() => resolveFileBatch("read", { items: [file], mode: "file" }, all)).toThrow();
   });

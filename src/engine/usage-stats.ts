@@ -440,7 +440,7 @@ export interface UsageRangeOptions {
   calendarTotals?: true;
 }
 
-export type UsageSessionSource = Pick<SessionRepository, "listSessions" | "loadSession">
+export type UsageSessionSource = Pick<SessionRepository, "listSessionIds" | "loadSession">
   & Partial<Pick<SessionRepository, "loadSessionForUsage">>;
 
 interface SessionUsageRow {
@@ -564,18 +564,18 @@ async function collectSessionUsage(
   background?: BackgroundUsageKind,
 ): Promise<UsageTurnEntry[]> {
   const entries: UsageTurnEntry[] = [];
-  let listed: ReturnType<UsageSessionSource["listSessions"]>;
+  let listed: string[];
   try {
-    listed = sessions.listSessions({ kind: "all" });
+    listed = sessions.listSessionIds({ kind: "all" });
   } catch (error) {
     if (!(error instanceof InvalidSessionFilenameError) && !isSessionIoError(error)) throw error;
     return entries;
   }
   const cache: SessionUsageIndex = sessionUsageCache.get(sessions) ?? new Map();
   sessionUsageCache.set(sessions, cache);
-  const listedIds = new Set(listed.map(({ id }) => id));
+  const listedIds = new Set(listed);
   for (const id of cache.keys()) if (!listedIds.has(id)) cache.delete(id);
-  for (const { id } of listed) {
+  for (const id of listed) {
     await new Promise<void>((resolve) => setImmediate(resolve));
     // Reapply local dates and cross-session deduplication in the current listing order.
     for (const { createdAt, messageId, entry } of await sessionUsageRows(sessions, cache, id)) {

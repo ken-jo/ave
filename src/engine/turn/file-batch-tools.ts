@@ -10,6 +10,8 @@ import type { ToolSchema } from "../llm/types.js";
 type Available = ReadonlyMap<string, ToolSchema>;
 type Input = Record<string, unknown>;
 type Invocation = { name: string; input: Input };
+/** `refused` marks an item that must not run; it keeps the name and the input that the model wrote. */
+type BatchItem = Invocation & { refused?: string };
 
 export const FILE_BATCH_NAMES = ["read", "write", "edit", "open", "move", "delete", "copy"] as const;
 export const FILE_BATCH_TARGETS: readonly string[] = [
@@ -194,13 +196,16 @@ function resolveItem(name: string, item: unknown, available: Available): Invocat
   return canonical(ACTIONS[name as keyof typeof ACTIONS], item, available);
 }
 
-/** Return all calls in order or throw before any are made. Each still needs its own authorization. */
-export function resolveFileBatch(name: string, input: Input, available: Available): Invocation[] {
+/**
+ * Return all calls in order. Each still needs its own authorization. Reads change nothing, so a wrong item beside others is returned as refused.
+ * Any other tool throws on one wrong item before any call is made.
+ */
+export function resolveFileBatch(name: string, input: Input, available: Available): BatchItem[] {
   const items = exactDataRecord(input, ["items"])?.items;
   if (!Array.isArray(items) || !items.length || items.length > MAX_TOOL_CALLS_PER_ROUND) {
     throw new Error(`Supply only items with 1 to ${MAX_TOOL_CALLS_PER_ROUND} entries.`);
   }
-  const calls: Invocation[] = [];
+  const calls: BatchItem[] = [];
   let hasImage = false;
   for (let i = 0; i < items.length; i++) {
     try {
@@ -213,7 +218,10 @@ export function resolveFileBatch(name: string, input: Input, available: Availabl
       calls.push(call);
     } catch (error) {
       const reason = error instanceof Error ? error.message : "Invalid item.";
-      throw new Error(`items[${i}]: ${reason}`);
+      const refused = `items[${i}]: ${reason}`;
+      const item: unknown = items[i];
+      if (name !== "read" || items.length === 1 || !isPlainRecord(item)) throw new Error(refused);
+      calls.push({ name, input: item, refused });
     }
   }
   return calls;

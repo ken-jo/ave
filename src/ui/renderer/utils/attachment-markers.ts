@@ -11,11 +11,6 @@ const MARKER_RE = new RegExp(MARKER_BODY, "g");
 const STRIP_MARKER_RE = new RegExp(`${MARKER_BODY} ?`, "g");
 const LEADING_MARKER_RE = new RegExp(`^${MARKER_BODY}`);
 
-/** Parse all marker numbers present in the textarea body. Order of appearance is preserved; duplicates are deduplicated. */
-export function parseMarkers(text: string): number[] {
-  return [...markerNumbers(text)];
-}
-
 function markerNumbers(text: string): Set<number> {
   const seen = new Set<number>();
   if (!text.includes("[")) return seen;

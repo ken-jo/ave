@@ -162,7 +162,7 @@ describe("composeOutgoing", () => {
       lines: 5,
       chars: 14,
     };
-    // Marker in body has +99 lines (user edit) but parseMarkers + the expansion regex must still match.
+    // Marker in body has +99 lines (user edit) but the marker parser and the expansion regex must still match.
     const r = compose("before [Pasted text #7 +99 lines] after", [paste]);
     expect(r.text).toContain("actual content");
     expect(r.text).not.toContain("[Pasted text #7 +99 lines]");

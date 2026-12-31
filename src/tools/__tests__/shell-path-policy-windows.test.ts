@@ -345,4 +345,16 @@ describe.skipIf(process.platform !== "win32")("native shell path aliases", () =>
     expect(findShellPathPolicyViolation("openssl req -newkey rsa:2048 -out ./cert.pem", root, root, [], false)).toBeNull();
     expect(findShellPathPolicyViolation(`openssl req -newkey ${shellQuote(`ec:${root}\\.ave\\secrets\\credentials`)} -out ./cert.pem`, root, root, [], false)).not.toBeNull();
   });
+
+  const judge = (command: string) => {
+    const root = mkdtempSync(join(tmpdir(), "shell-code-operand-"));
+    roots.push(root);
+    return findShellPathPolicyViolation(command, root, root, [], true);
+  };
+
+  it.each(["node -pe '6*7'", "py -c 'print(6*7)'", "bun -p '6*7'", "tsx -e 'a?b'", "deno eval '6*7'", "npx tsx -e '6*7'"])(
+    "reads code for an interpreter as text: %s", (command) => { expect(judge(command)).toBeNull(); });
+
+  it.each(["py x.py -c 'a*b'", "deno run -c 'den*.json' x.js", "node -e '6*7' '*.txt'", "py -c 'x(\"~/.ssh/id_rsa\")*1'", "tool -e 'a*b'"])(
+    "still judges a quoted wildcard elsewhere, or next to a secret file, as a path: %s", (command) => { expect(judge(command)).not.toBeNull(); });
 });

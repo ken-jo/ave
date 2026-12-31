@@ -10,7 +10,7 @@ import { WorkflowTemplateLibrary } from "./work-board/WorkflowTemplateLibrary.js
 import { workBoardStage } from "../../../shared/work-board-lifecycle.js";
 import { EmptyState } from "../../../components/ui/empty-state.js";
 import { Loader, LoadingStatus, useLoadingReveal } from "../../../components/ui/loader.js";
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { OnboardingSurfaceVisibilityContext } from "../../../components/ui/modal-presence.js";
 import { AlertTriangle, GripVertical, CheckCircle2, CircleStop, ListTree, PanelRight, Play, Plus, RefreshCw, ShieldAlert, XCircle } from "lucide-react";
 import ReactMarkdown from "react-markdown";
@@ -122,6 +122,9 @@ export interface WorkBoardPanelProps {
  * approve → execute run on the board's own run state, so its progress and any refusal show on the item's card (the project
  * home's 확인 필요 "추가하고 계획"). */
 export type WorkBoardRequest = { kind: "create" } | { kind: "run"; itemId: number };
+
+/** A run step redraws the open item; its plan and output are parsed again only when their text changes. */
+const Markdown = memo(ReactMarkdown);
 
 /** Below this panel width the stack and the lanes become tabs instead of stacking (case board 17). */
 const NARROW_PANEL_WIDTH = 900;
@@ -1054,11 +1057,11 @@ function RunOutputPanel({
           <div className="text-dense font-medium text-muted-foreground">{t("workBoard.runLiveHeading")}</div>
           <div className="mt-1 max-h-32 overflow-auto rounded bg-background/(--opacity-strong) p-3">
             <div className="prose prose-sm ave-prose max-w-none break-words [overflow-wrap:anywhere]">
-              <ReactMarkdown
+              <Markdown
                 remarkPlugins={MARKDOWN_REMARK_PLUGINS}
                 urlTransform={markdownUrlTransform}
                 components={MARKDOWN_SAFE_COMPONENTS}
-              >{liveText}</ReactMarkdown>
+              >{liveText}</Markdown>
             </div>
           </div>
         </div>
@@ -1068,7 +1071,7 @@ function RunOutputPanel({
           <div className="text-dense font-medium text-muted-foreground">{t("workBoard.runPlanHeading")}</div>
           <div className="mt-1 max-h-48 overflow-auto rounded bg-background/(--opacity-strong) p-3">
             <div className="prose prose-sm ave-prose max-w-none break-words [overflow-wrap:anywhere]">
-              <ReactMarkdown remarkPlugins={MARKDOWN_REMARK_PLUGINS}>{plan}</ReactMarkdown>
+              <Markdown remarkPlugins={MARKDOWN_REMARK_PLUGINS}>{plan}</Markdown>
             </div>
           </div>
         </div>
@@ -1078,7 +1081,7 @@ function RunOutputPanel({
           <div className="text-dense font-medium text-muted-foreground">{t("workBoard.runOutputHeading")}</div>
           <div className="mt-1 max-h-48 overflow-auto rounded bg-background/(--opacity-strong) p-3">
             <div className="prose prose-sm ave-prose max-w-none break-words [overflow-wrap:anywhere]">
-              <ReactMarkdown remarkPlugins={MARKDOWN_REMARK_PLUGINS}>{output}</ReactMarkdown>
+              <Markdown remarkPlugins={MARKDOWN_REMARK_PLUGINS}>{output}</Markdown>
             </div>
           </div>
         </div>
@@ -1207,11 +1210,11 @@ function RunHistorySection({
                 ) : (
                   <div className="max-h-48 overflow-auto">
                     <div className="prose prose-sm ave-prose max-w-none break-words [overflow-wrap:anywhere]">
-                      <ReactMarkdown remarkPlugins={MARKDOWN_REMARK_PLUGINS}>
+                      <Markdown remarkPlugins={MARKDOWN_REMARK_PLUGINS}>
                         {events
                           .map((e) => `[${e.phase}${e.turn ? `#${e.turn}` : ""}] ${e.text ?? e.message ?? ""}`)
                           .join("\n\n")}
-                      </ReactMarkdown>
+                      </Markdown>
                     </div>
                   </div>
                 )}
@@ -1739,7 +1742,7 @@ function ReportResultBlock({
       </div>
       <div className="max-h-48 overflow-auto rounded bg-background/(--opacity-strong) p-3">
         <div className="prose prose-sm ave-prose max-w-none break-words [overflow-wrap:anywhere]">
-          <ReactMarkdown remarkPlugins={MARKDOWN_REMARK_PLUGINS}>{result.markdown}</ReactMarkdown>
+          <Markdown remarkPlugins={MARKDOWN_REMARK_PLUGINS}>{result.markdown}</Markdown>
         </div>
       </div>
     </div>

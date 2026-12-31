@@ -15,6 +15,8 @@ import { changesServer, isDestructiveShellArgv, noReusableRuleReason, programNam
 /** Where a program takes code from its own arguments. A letter counts inside a cluster and with the code attached. */
 interface CodeOptions {
   code: string;
+  /** The only code letters that may stand together with their code in the next word; empty: the first one always owns the rest of its word. Unset: any may. */
+  joined?: string;
   long?: readonly string[];
   /** Letters that own the rest of the word, or the next one. */
   valued?: string;
@@ -26,9 +28,9 @@ interface CodeOptions {
   asks?: true;
 }
 
-const PYTHON: CodeOptions = { code: "c", valued: "WXQ", flags: "bBdEhiIOPqRsSuvVx?", names: "m" };
-const NODE: CodeOptions = { code: "ep", long: ["eval", "print"], valued: "rC", flags: "cihv" };
-const PERL: CodeOptions = { code: "eE", valued: "IMmr", flags: "acnpsStTuUwWXl0123456789" };
+const PYTHON: CodeOptions = { code: "c", joined: "", valued: "WXQ", flags: "bBdEhiIOPqRsSuvVx?", names: "m" };
+const NODE: CodeOptions = { code: "ep", joined: "pe", long: ["eval", "print"], valued: "rC", flags: "cihv" };
+const PERL: CodeOptions = { code: "eE", joined: "", valued: "IMmr", flags: "acnpsStTuUwWXl0123456789" };
 const SHELL: CodeOptions = { code: "ce", long: ["command", "encodedcommand"], asks: true };
 const OTHER: CodeOptions = { code: "ceE", long: ["eval", "command", "execute", "print", "expression"] };
 const SERVER: CodeOptions = { ...OTHER, asks: true };
@@ -37,7 +39,7 @@ const CODE_OPTIONS: ReadonlyMap<string, CodeOptions> = new Map([
   ...["python", "python2", "python3", "pypy", "pypy3", "ipython", "py", "pythonw"].map(name => [name, PYTHON] as const),
   ...["node", "nodejs", "tsx", "ts-node", "bun"].map(name => [name, NODE] as const),
   ...["perl", "ruby"].map(name => [name, PERL] as const),
-  ["php", { code: "rBRE", valued: "dcfFzSt", flags: "aCehilmnqsvw" }],
+  ["php", { code: "rBRE", joined: "", valued: "dcfFzSt", flags: "aCehilmnqsvw" }],
   // Their first operand is the program. The owner's rule treats it as an argument (2026-12-31).
   ...["awk", "gawk", "mawk", "nawk"].map(name => [name, NO_CODE] as const),
   ...["deno", "zx", "qjs", "irb", "lua", "luajit", "osascript", "rscript", "r", "julia", "tclsh", "wish", "expect", "jshell", "groovy",
@@ -168,8 +170,9 @@ function readsCode(words: readonly string[], options: CodeOptions, stdin: boolea
       const letter = word[letterAt] ?? "";
       if (options.code.includes(letter)) {
         if (options.asks) return found(true);
-        const rest = [...word.slice(letterAt + 1)];
-        at.push(rest.length > 0 && !rest.every(next => options.code.includes(next)) ? index : ++index);
+        const rest = word.slice(letterAt + 1);
+        const joined = options.joined === undefined ? [...rest].every(next => options.code.includes(next)) : letter + rest === options.joined;
+        at.push(rest === "" || joined ? ++index : index);
         break;
       }
       if (options.names?.includes(letter)) return found(false);
@@ -204,6 +207,47 @@ function codeRead(argv: readonly string[], stdin: boolean): CodeRead & { shell: 
     fromStdin ||= read.stdin === true;
   }
   return { asks: false, at, shell, stdin: fromStdin };
+}
+
+/** The places in `argv` that hold code for an interpreter, or for one a runner starts. Where an option or a script's own argument could stand instead, none. */
+export function codeArgumentPlaces(argv: readonly string[]): number[] {
+  const found: number[] = [];
+  const starts = new Set([0]);
+  for (const start of starts) {
+    if (starts.size > MAX_STARTS) return [];
+    for (const next of startsOf(argv, start)) starts.add(next);
+    const name = plainName(argv[start] ?? "");
+    const options = CODE_OPTIONS.get(name);
+    // The letters of the last group also name files: `deno run -c deno.json`, `gdb -e program`.
+    if (options === undefined || options === OTHER && (name !== "deno" || argv[start + 1] !== "eval")) continue;
+    const words = argv.slice(start + 1);
+    const { at } = readsCode(words, options, false);
+    for (const holds of at) {
+      let place = holds;
+      if (options === OTHER) while (/^(?:-p|--print|--[a-z-]+=.*)$/u.test(words[place] ?? "")) place += 1;
+      // PowerShell hands over everything behind `--%` as one word, operands included.
+      if (place >= words.length || argv.slice(0, start + 1 + place).includes("--%")) break;
+      if (options !== OTHER && words.slice(0, place).some((word, index) => word.startsWith("-") ? codeLetterMayBeValue(word, options)
+        : !at.includes(index) && !(options.valued ?? "").includes(/^-[a-z]*([a-z])$/iu.exec(words[index - 1] ?? "")?.[1] ?? " "))
+        || words[place]?.startsWith("-") && codeLetterMayBeValue(words[place] ?? "", options)) break;
+      found.push(start + 1 + place);
+    }
+  }
+  return found;
+}
+
+/** Behind a letter or long option not known to stand alone, a letter for code may be that one's value: `ruby -Ke` names a character set. */
+function codeLetterMayBeValue(word: string, options: CodeOptions): boolean {
+  if (word.startsWith("--")) return options.joined === "" && !word.includes("=");
+  const letters = [...word.slice(1)];
+  const code = letters.findIndex(letter => options.code.includes(letter) || options.valued?.includes(letter));
+  return code > 0 && letters.slice(0, code).some(letter => !options.flags?.includes(letter));
+}
+
+/** Whether code names a protected or secret file. */
+export function codeNamesKeptFile(code: string, folder: string, project: string): boolean {
+  const evidenceFor = createPermissionPathEvidence(project);
+  return filesNamedIn(code).some(word => isKept(evidenceFor, word, folder));
 }
 
 /** Sends a package out under the owner's name; the person answers for each one. */
@@ -246,14 +290,14 @@ const GIT_WORK = new Set(("add am annotate apply archive bisect blame branch cat
   + "merge-tree mergetool mktree mv name-rev notes pack-refs prune pull range-diff read-tree rebase reflog remote repack replace rerere reset restore rev-list rev-parse revert rm shortlog show show-branch show-ref "
   + "sparse-checkout stash status stripspace submodule switch symbolic-ref tag update-index update-ref var verify-commit verify-tag version whatchanged worktree write-tree").split(" "));
 // Settings that start no program and name no other place. Any other one given for a single command may change what runs.
-const GIT_PLAIN_SETTING = /^(?:(?:user|author|committer|color|advice|status|init\.defaultbranch|(?:commit|tag)\.gpgsign|gc\.auto(?:detach)?|merge\.conflictstyle|pull\.(?:rebase|ff)|rebase\.autostash|protocol\.version|safe\.directory|log\.\w+|core\.(?:autocrlf|eol|safecrlf|quotepath|filemode|ignorecase|longpaths|precomposeunicode|abbrev))(?:[.=]|$))/iu;
+const GIT_PLAIN_SETTING = /^(?:(?:user|author|committer|color|advice|status|init\.defaultbranch|(?:commit|tag)\.gpgsign|gc\.auto(?:detach)?|merge\.conflictstyle|pull\.(?:rebase|ff)|rebase\.autostash|protocol\.version|safe\.directory|log\.\w+|core\.(?:autocrlf|eol|safecrlf|quotepath|filemode|ignorecase|longpaths|precomposeunicode|abbrev))(?:[.=]|$)|(?:core\.pager=(?:cat)?|pager\.\w+=(?:cat|false)|diff\.(?:renames|renamelimit|algorithm|context|noprefix|mnemonicprefix|colormoved|indentheuristic)=\w*)$)/iu;
 const GIT_SETTING_VARIABLE = /^GIT_(?:CONFIG(?!_NOSYSTEM)\w*|EXEC_PATH)$/u;
 
 function gitActsElsewhere(argv: readonly string[]): boolean {
   const [, command, ...rest] = stripGlobalOptions(argv);
   const options = argv.slice(1, argv.length - rest.length - (command === undefined ? 0 : 1));
   if (options.some((word, at) => /^--(?:config-env|exec-path=)/u.test(word) || word === "-c" && !GIT_PLAIN_SETTING.test(options[at + 1] ?? ""))) return true;
-  return command === undefined ? !options.some(word => /^(?:--version|--help|-[vh]|--exec-path)$/u.test(word)) : !GIT_WORK.has(command);
+  return command === undefined ? !options.some(word => /^(?:--version|--help|-[vh]|--exec-path)$/u.test(word)) : !GIT_WORK.has(command) && !(command === "lfs" && /^(?:pull|fetch|checkout|ls-files|status|track|env)$/u.test(rest[0] ?? ""));
 }
 
 /** What stands on a command's standard input: nothing, a text, or something Ave does not read. */
@@ -281,6 +325,13 @@ function commandsIn(node: unknown, input: Input, found: StartedCommand[]): void 
     return;
   }
   for (const part of Object.values(node)) commandsIn(part, input, found);
+}
+
+/** The same for a plan, whose every command is already read. */
+function commandsOf(plan: WorkPlan, input: Input, found: StartedCommand[]): void {
+  if (plan.kind === "command") found.push({ argv: plan.argv, input, sets: [] });
+  else if ("parts" in plan) plan.parts.forEach((part, index) => { commandsOf(part, plan.kind === "pipeline" && index > 0 ? "unread" : input, found); });
+  else for (const part of [plan.left, plan.right]) commandsOf(part, input, found);
 }
 
 const STANDARD_INPUT = /^(?:\/dev\/stdin|\/dev\/fd\/\d+|\/proc\/self\/fd\/\d+)$/u;
@@ -333,13 +384,14 @@ export interface CommandLineText {
   handsOnShellText: boolean;
 }
 
-/** What a command shows of the work it starts, for a run where nobody can answer: a Bash text, or the commands of a PowerShell text. */
-export function readCommandLineText(program: ShellStatement | readonly (readonly string[])[]): CommandLineText {
+/** What a command shows of the work it starts, for a run where nobody can answer: Bash text, or the plan of a PowerShell text that Ave reads completely. */
+export function readCommandLineText(program: ShellStatement | WorkPlan): CommandLineText {
   const commands: (readonly string[])[] = [], handedOn: (readonly string[])[] = [];
   let elsewhere = false, handsOn = false;
-  const visit = (statement: ShellStatement | readonly (readonly string[])[], depth: number): void => {
-    const found: StartedCommand[] = "kind" in statement ? [] : statement.map(argv => ({ argv, input: undefined, sets: [] }));
-    if ("kind" in statement) commandsIn(statement, undefined, found);
+  const visit = (statement: ShellStatement | WorkPlan, depth: number): void => {
+    const found: StartedCommand[] = [];
+    if (!("source" in statement)) commandsOf(statement, undefined, found);
+    else commandsIn(statement, undefined, found);
     // A text that may be none is judged only where it reads as one.
     const visitText = (text: string, certain: boolean): void => {
       const analysis = depth < MAX_STARTS ? analyzeShell(text) : undefined;
@@ -497,12 +549,6 @@ export function planShownCommand(argv: readonly string[], raw: readonly string[]
   if (!shell.every((plan): plan is WorkPlan => plan !== undefined)) return undefined;
   return { ...command, unknown: true, shell, operands: argv.filter((_word, index) => index > 0 && !read.at.includes(index)),
     code: argv.filter((_word, index) => shell.length === 0 && read.at.includes(index)) };
-}
-
-/** The words of every command in the plan. */
-export function commandsOf(plan: WorkPlan): (readonly string[])[] {
-  if (plan.kind === "command") return [plan.argv];
-  return "parts" in plan ? plan.parts.flatMap(commandsOf) : [...commandsOf(plan.left), ...commandsOf(plan.right)];
 }
 
 /** A command that has a path grammar was judged only where it stands in the call itself, so inside a text it asks. */

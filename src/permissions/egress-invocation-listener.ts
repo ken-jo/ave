@@ -138,14 +138,16 @@ function parseInvocationProxyDestination(authorityOrUrl: string): URL | undefine
 
 function refuse(socketOrResponse: http.ServerResponse | Duplex, status: number, reason: string): void {
   const phrase = http.STATUS_CODES[status] ?? "Refused";
+  // Windows PowerShell shows a refusal's text only when its length is given.
+  const body = `${reason}\n`;
   if (socketOrResponse instanceof http.ServerResponse) {
     if (!socketOrResponse.headersSent) {
-      socketOrResponse.writeHead(status, { "content-type": "text/plain", connection: "close", "x-ave-egress-refused": reason });
+      socketOrResponse.writeHead(status, { "content-type": "text/plain", "content-length": Buffer.byteLength(body), connection: "close", "x-ave-egress-refused": reason });
     }
-    socketOrResponse.end(`${reason}\n`);
+    socketOrResponse.end(body);
     return;
   }
-  socketOrResponse.end(`HTTP/1.1 ${status} ${phrase}\r\nx-ave-egress-refused: ${reason}\r\nconnection: close\r\n\r\n`);
+  socketOrResponse.end(`HTTP/1.1 ${status} ${phrase}\r\ncontent-type: text/plain\r\ncontent-length: ${Buffer.byteLength(body)}\r\nx-ave-egress-refused: ${reason}\r\nconnection: close\r\n\r\n${body}`);
 }
 
 /** The status a destination refused at the listener is answered with, beside its `x-ave-egress-refused` reason. */
@@ -272,14 +274,14 @@ async function openListener(
     }
     const up = net.connect(upstream.port, upstream.host);
     sockets.add(up);
-    up.on("close", () => {
-      sockets.delete(up);
-      client.destroy();
-    });
-    client.on("close", () => up.destroy());
-    up.on("error", () => {
+    const dropClient = (): void => { client.destroy(); };
+    const refuseClient = (): void => {
       if (!client.destroyed) refuse(client, 502, "proxy unavailable");
-    });
+    };
+    up.on("close", () => sockets.delete(up));
+    up.on("close", dropClient);
+    client.on("close", () => up.destroy());
+    up.on("error", refuseClient);
     up.once("connect", () => {
       up.write(
         `CONNECT ${authority} HTTP/1.1\r\n` +
@@ -305,9 +307,12 @@ async function openListener(
       const ok = /^HTTP\/1\.[01] 200\b/.test(responseHead.toString("latin1"));
       client.write(responseHead);
       if (!ok) {
-        // The upstream refused (403, 407, 502…): relay its answer and close.
-        client.end();
-        up.destroy();
+        // The upstream refused (403, 407, 502…): relay its whole answer, which it ends by closing.
+        up.off("close", dropClient).off("error", refuseClient);
+        up.on("error", () => up.destroy());
+        up.on("close", () => client.end());
+        client.write(rest);
+        up.pipe(client);
         return;
       }
       if (rest.length > 0) client.write(rest);

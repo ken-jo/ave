@@ -57,6 +57,7 @@ import { dlpSafeCandidate, isSafeStructuralId } from "../shared/dlp-safe-id.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { parseJsonlLines } from "../lib/jsonl-record-file.js";
 import { scanMatchingJsonlLines, scanMatchingLinesForDisplay } from "./session-jsonl.js";
+import { MIN_LIST_ROWS_BYTES, previewText, readListRows } from "./session-list-rows.js";
 import { isScheduleRunRecord, storedSchedule } from "./session-scan.js";
 import { type ArchivedHistory, historyCursor, isLargeSessionFile, LARGE_SESSION_BYTES, readSessionHistoryPage } from "./session-history-page.js";
 import { inspectLargeTranscript, readLargeUsage, regularTranscript } from "./large-session-resume.js";
@@ -1093,6 +1094,7 @@ export class SessionRepository {
   }
 
   closeSearchIndex(): void {
+    this.writeOwedSearchRows();
     this.lastProjection = undefined;
     this.searchIndex.close();
   }
@@ -1144,6 +1146,7 @@ export class SessionRepository {
     onGap?: (id: string) => void): SessionSearchEntry[] | undefined {
     // Require two code points; exactly two use LIKE because trigram MATCH requires three.
     if ([...query.trim()].length < 2) return [];
+    this.writeOwedSearchRows();
     const rows = this.withOpenIndex(index => index.query(query, {
       kind: options.kind,
       routineId: options.routineId,
@@ -1211,8 +1214,10 @@ export class SessionRepository {
     return false;
   }
 
-  protected async saveSessionLocked(sessionId: string, targetPath: string, messages: unknown[], schedules?: ScheduleRunRecord[], _hint?: "before-journal", archiveNumber?: number): Promise<void> {
-    await this.commitSessionLocked(sessionId, targetPath, messages, schedules, archiveNumber);
+  protected async saveSessionLocked(sessionId: string, targetPath: string, messages: unknown[], schedules?: ScheduleRunRecord[], hint?: "before-journal", archiveNumber?: number): Promise<void> {
+    const commit = () => this.commitSessionLocked(sessionId, targetPath, messages, schedules, archiveNumber);
+    if ((hint === "before-journal" || this.isTurnJournalLive(sessionId)) && await this.indexAfterTurn(sessionId, commit)) return;
+    await commit();
     this.indexSessionForSearch(sessionId, messages);
   }
 
@@ -1432,7 +1437,13 @@ export class SessionRepository {
     }
     const path = turnInflightPath(this.sessionsDir, sessionId);
     liveTurnJournals.set(path, (liveTurnJournals.get(path) ?? 0) + 1);
-    await writeTurnInflightRecord(path, { v: 1, startedAt });
+    try {
+      await writeTurnInflightRecord(path, { v: 1, startedAt });
+    } catch (error) {
+      // The turn runs on without a journal and never ends this one.
+      this.endTurnJournal(sessionId);
+      throw error;
+    }
   }
 
   // Undefined partial content preserves the in-flight marker.
@@ -1460,7 +1471,10 @@ export class SessionRepository {
     this.onTurnJournalEnded(sessionId);
   }
 
-  protected onTurnJournalEnded(_sessionId: string): void {}
+  protected onTurnJournalEnded(sessionId: string): void {
+    // After the caller has removed the sidecar, which a read would otherwise fold into the finished turn.
+    if (this.owedSearchRows.has(sessionId)) setImmediate(() => this.writeOwedSearchRows({ endedOnly: true }));
+  }
 
   // Remove the sidecar only after its owner confirms the transcript contains the turn.
   clearTurnJournal(sessionId: string): void | Promise<void> {
@@ -1557,7 +1571,137 @@ export class SessionRepository {
   }
 
   protected indexSessionForSearch(sessionId: string, messages?: unknown[]): void {
-    this.withOpenIndex(() => this.writeSessionSearchRow(sessionId, messages));
+    const written = this.withOpenIndex(() => this.writeSessionSearchRow(sessionId, messages));
+    if (written && !this.isTurnJournalLive(sessionId) && this.owedSearchRows.delete(sessionId)) this.settleOwedSearchRows();
+  }
+
+  /** Rows to write when their turn ends, with the transcript version a search during the turn already wrote. */
+  private readonly owedSearchRows = new Map<string, string | undefined>();
+  /** Saves on their way to disk, by conversation; their rows are owed as soon as they land. */
+  private readonly savingSearchRows = new Map<string, number>();
+  /**
+   * The repair marker names the owed conversations only, so the next start brings those up to date and nothing else. False
+   * while the marker stands for a whole rebuild, which only that rebuild may end.
+   */
+  private ownsRepairMarker = false;
+  /** The conversations the marker on disk names, valid while no marker write is running. */
+  private namedInMarker: ReadonlySet<string> = new Set();
+  private markerWrites = 0;
+  private markerWritten: Promise<unknown> = Promise.resolve();
+  /** Boot checks this store's index, so a marker left behind is acted on at the next start. */
+  private bootChecksIndex = false;
+
+  /**
+   * Save now and write the search row once the turn's journal has closed, as Windows does: indexing a long conversation then
+   * holds up neither its model request nor the answer, and a turn writes its row once. The repair marker names the
+   * conversation durably before the save and until its row is written, so after an app that ends in between the next start
+   * writes that row; within this run every search, and closing the index, brings the row up to date first.
+   * False, with nothing written, when boot does not check this store or the marker could not be published.
+   */
+  private async indexAfterTurn(sessionId: string, write: () => Promise<void>): Promise<boolean> {
+    if (!this.bootChecksIndex) return false;
+    this.savingSearchRows.set(sessionId, (this.savingSearchRows.get(sessionId) ?? 0) + 1);
+    try {
+      // Without a marker the row is written with the save, as for any other one.
+      if (!await this.nameInRepairMarker(sessionId)) return false;
+      try {
+        await write();
+      } finally {
+        // A failed write may still have replaced the file; the row then follows what is on disk.
+        this.owedSearchRows.set(sessionId, undefined);
+      }
+      return true;
+    } finally {
+      const saving = (this.savingSearchRows.get(sessionId) ?? 1) - 1;
+      if (saving > 0) this.savingSearchRows.set(sessionId, saving);
+      else this.savingSearchRows.delete(sessionId);
+      this.settleOwedSearchRows();
+    }
+  }
+
+  private async nameInRepairMarker(sessionId: string): Promise<boolean> {
+    // A marker for a whole rebuild covers every conversation.
+    if (!this.ownsRepairMarker && this.hasSearchRepairIntent()) return true;
+    this.ownsRepairMarker = true;
+    if (this.markerWrites === 0 && this.namedInMarker.has(sessionId)) return true;
+    try {
+      await this.writeOwedMarker();
+    } catch {
+      return false;
+    }
+    return this.ownsRepairMarker ? this.namedInMarker.has(sessionId) : this.hasSearchRepairIntent();
+  }
+
+  /** One at a time, each with the names owed when it starts, so that a late write cannot drop a newer name. */
+  private writeOwedMarker(): Promise<void> {
+    this.markerWrites += 1;
+    const written = this.markerWritten.then(async () => {
+      try {
+        if (!this.ownsRepairMarker) return;
+        const names = new Set([...this.owedSearchRows.keys(), ...this.savingSearchRows.keys()]);
+        if (names.size === 0) this.removeOwedMarker();
+        else if (await this.sessionNamespace.writeExistingJson(SEARCH_REPAIR_INTENT, { owed: [...names] }, () => this.ownsRepairMarker)) {
+          this.namedInMarker = names;
+        }
+      } finally {
+        this.markerWrites -= 1;
+      }
+    });
+    this.markerWritten = written.catch(() => {});
+    return written;
+  }
+
+  private removeOwedMarker(): void {
+    this.ownsRepairMarker = false;
+    this.namedInMarker = new Set();
+    this.clearSearchRepairIntent();
+  }
+
+  /** The conversations a marker names, or undefined for one that asks for a whole rebuild or cannot be read. */
+  private readOwedMarker(): string[] | undefined {
+    try {
+      const marker: unknown = JSON.parse(readFileSync(join(this.sessionsDir, SEARCH_REPAIR_INTENT), "utf8"));
+      if (!isRecord(marker) || !Array.isArray(marker.owed) || marker.owed.length === 0) return undefined;
+      const ids = marker.owed.filter((id): id is string => typeof id === "string" && isValidSessionId(id));
+      return ids.length === marker.owed.length ? ids : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** A running turn's row stays owed after a search wrote it, because the turn still appends to the transcript. */
+  private writeOwedSearchRows({ endedOnly = false } = {}): void {
+    for (const [sessionId, written] of [...this.owedSearchRows]) {
+      const live = this.isTurnJournalLive(sessionId);
+      const version = fileVersion(join(this.sessionsDir, `${sessionId}.jsonl`));
+      if (live && (endedOnly || (version !== undefined && written === version))) continue;
+      try {
+        if (!this.withOpenIndex(() => this.writeSessionSearchRow(sessionId))) continue;
+      } catch (error) {
+        // The marker keeps its name, so the next start tries again.
+        log.warn("search row for a saved conversation was not written: %s", (error as Error).message);
+        continue;
+      }
+      if (live) this.owedSearchRows.set(sessionId, version);
+      else this.owedSearchRows.delete(sessionId);
+    }
+    this.settleOwedSearchRows();
+  }
+
+  /** Keeps the names in the marker to those still owed; a name left too long costs one more row at the next start, never a missing one. */
+  private settleOwedSearchRows(): void {
+    if (!this.ownsRepairMarker) return;
+    if (this.markerWrites === 0) {
+      if (this.owedSearchRows.size === 0 && this.savingSearchRows.size === 0) {
+        this.removeOwedMarker();
+        return;
+      }
+      const names = new Set([...this.owedSearchRows.keys(), ...this.savingSearchRows.keys()]);
+      if (names.size === this.namedInMarker.size && [...names].every((id) => this.namedInMarker.has(id))) return;
+    }
+    void this.writeOwedMarker().catch((error: unknown) => {
+      log.warn("search repair marker was not updated: %s", (error as Error).message);
+    });
   }
 
   protected hasSearchRepairIntent(): boolean {
@@ -1565,7 +1709,10 @@ export class SessionRepository {
   }
 
   protected markSearchRepair(): void {
-    if (!this.hasSearchRepairIntent()) this.sessionNamespace.writeExistingJsonSync(SEARCH_REPAIR_INTENT, true);
+    // Names are not enough while the index is replaced: from here the marker stands for a whole rebuild.
+    if (!this.hasSearchRepairIntent() || this.readOwedMarker() !== undefined) this.sessionNamespace.writeExistingJsonSync(SEARCH_REPAIR_INTENT, true);
+    this.ownsRepairMarker = false;
+    this.namedInMarker = new Set();
   }
 
   protected publishSearchRepair(): Promise<boolean> {
@@ -1573,6 +1720,12 @@ export class SessionRepository {
   }
 
   protected clearSearchRepairIntent(): void {
+    if (this.owedSearchRows.size > 0 || this.savingSearchRows.size > 0) {
+      // A rebuild that ends during a turn may not have read its last save: the marker goes on with the owed names.
+      this.ownsRepairMarker = true;
+      this.settleOwedSearchRows();
+      return;
+    }
     try {
       unlinkSync(join(this.sessionsDir, SEARCH_REPAIR_INTENT));
     } catch (error) {
@@ -1621,11 +1774,22 @@ export class SessionRepository {
 
   // Boot integrity repair rebuilds missing or corrupt indexes from JSONL; search never scans as a fallback.
   async verifyOrRebuildSearchIndex(): Promise<void> {
+    this.bootChecksIndex = true;
     this.closeSearchIndex();
     const rows = this.withOpenIndex(index => index.rowCount());
     // A save after an interrupted rebuild can populate an incomplete index.
     const pending = this.hasSearchRepairIntent();
-    if (!pending && rows !== undefined && rows > 0) return;
+    if (rows !== undefined && rows > 0) {
+      const owed = pending ? this.readOwedMarker() : undefined;
+      if (owed) {
+        log.info("search index: bringing %d conversation(s) of an interrupted run up to date", owed.length);
+        this.ownsRepairMarker = true;
+        this.namedInMarker = new Set(owed);
+        for (const id of owed) if (!this.owedSearchRows.has(id)) this.owedSearchRows.set(id, undefined);
+        this.writeOwedSearchRows();
+      }
+      if (owed || !pending) return;
+    }
     const sessionFiles = this.listSessionJsonlFiles();
     if (rows !== undefined && this.reuseIndex) this.searchIndex.close();
     if (!pending && rows === 0 && !sessionFiles.length) return;
@@ -2321,6 +2485,8 @@ export class SessionRepository {
   }
 
   protected async mutateSessionSearchSource(sessionId: string, write: () => Promise<void>, _hint?: "before-journal"): Promise<void> {
+    // The save before a journal comes from a conversation without rows yet, so there is nothing worth putting off.
+    if (this.isTurnJournalLive(sessionId) && await this.indexAfterTurn(sessionId, write)) return;
     await write();
     this.indexSessionForSearch(sessionId);
   }
@@ -2700,7 +2866,17 @@ export class SessionRepository {
     return this.readSessionPage(options, (id) => this.loadSessionMetadata(id));
   }
 
-  private readSessionPage(options: ListSessionsOptions, readMetadata: MetadataReader, verifyAll = false): SessionListEntry[] {
+  /** The ids `listSessions` lists, in its order, without reading a transcript. */
+  listSessionIds(options: ListSessionsOptions = {}): string[] {
+    return this.readScopedPage(options, (id) => this.loadSessionMetadata(id), ({ id }) => id);
+  }
+
+  private readSessionPage(options: ListSessionsOptions, readMetadata: MetadataReader): SessionListEntry[] {
+    return this.readScopedPage(options, readMetadata, (session) => this.toSessionListEntry(session, readMetadata));
+  }
+
+  private readScopedPage<T>(options: ListSessionsOptions, readMetadata: MetadataReader,
+    toRow: (session: SessionFile & { metadata: SessionMetadata | null }) => T, verifyAll = false): T[] {
     const limit = Number.isFinite(options.limit)
       ? Math.max(0, Math.floor(options.limit ?? 0))
       : Number.POSITIVE_INFINITY;
@@ -2739,7 +2915,7 @@ export class SessionRepository {
         return timeDelta !== 0 ? timeDelta : b.id.localeCompare(a.id);
       });
     for (const id of missing) this.sessionSummaries.delete(id);
-    const page: SessionListEntry[] = [];
+    const page: T[] = [];
     for (const session of candidates) {
       if (!isValidSessionId(session.id)) {
         throw new InvalidSessionFilenameError(`loadSessionMetadata: invalid sessionId "${session.id}"`);
@@ -2748,12 +2924,12 @@ export class SessionRepository {
         const stat = statPathIfPresent(join(this.sessionsDir, `${session.id}.jsonl`));
         if (!stat || stat.size !== session.size || stat.mtime.getTime() !== session.modifiedAt.getTime()) {
           // Retry the full descriptor scan once when a concurrent edit invalidates the ranking.
-          return this.readSessionPage(options, readMetadata, true);
+          return this.readScopedPage(options, readMetadata, toRow, true);
         }
       }
       const metadata = readMetadata(session.id);
       if (!matchesSessionScope(metadata, options)) continue;
-      page.push(this.toSessionListEntry({ ...session, metadata }, readMetadata));
+      page.push(toRow({ ...session, metadata }));
       if (page.length === limit) break;
     }
     return page;
@@ -2787,7 +2963,7 @@ export class SessionRepository {
             : t("be_memoryManager.sessionTitleShort", { id: session.id.slice(0, 8) }),
           preview: t("be_memoryManager.sessionPreviewTooLarge"),
         }
-      : this.readSessionSummary(session.id, !!metadata?.checkpoints, readMetadata);
+      : this.readSessionSummary(session.id, session.size, !!metadata?.checkpoints, readMetadata);
     return {
       id: session.id,
       modifiedAt: session.modifiedAt,
@@ -3024,6 +3200,7 @@ export class SessionRepository {
     await remove();
     this.lastProjection = undefined;
     this.withOpenIndex(index => index.deleteSession(sessionId));
+    if (this.owedSearchRows.delete(sessionId)) this.settleOwedSearchRows();
   }
 
   private toolResultArtifactsDir(sessionId: string): string {
@@ -3358,16 +3535,10 @@ export class SessionRepository {
     let lastUser = "";
     let lastContent = "";
     for (const message of messages) {
-      const role = (message as Record<string, unknown>)?.role;
-      const content = (message as Record<string, unknown>)?.content;
-      if (typeof content !== "string" || content.trim().length === 0) continue;
-      // Exclude host resume instructions and host-injected rows from titles and previews, as conversation titles do;
-      // they do not describe the user's request.
-      const meta = (message as Record<string, unknown>)?.meta;
-      if (isRecord(meta) && (meta.resumesInterruptedTurn === true || meta.hostInjectionId !== undefined)) continue;
-      const normalized = unwrapStagedText(content, t, "body").replace(/\s+/g, " ").trim();
+      const normalized = previewText(message);
+      if (normalized === undefined) continue;
       lastContent = normalized;
-      if (role === "user") lastUser = normalized;
+      if ((message as Record<string, unknown>).role === "user") lastUser = normalized;
     }
 
     return {
@@ -3383,14 +3554,31 @@ export class SessionRepository {
     if (version) return `${locale}:${version}`;
   }
 
-  private readSessionSummary(sessionId: string, hasCheckpoints: boolean, readMetadata?: MetadataReader): SessionSummary {
+  private readEndsForList(sessionId: string): unknown[] | null {
+    try {
+      return readListRows(join(this.sessionsDir, `${sessionId}.jsonl`), (row) => this.normalizeStoredOutputCapture(sessionId, row));
+    } catch {
+      // The full read decides what a missing, changing or unreadable transcript shows.
+      return null;
+    }
+  }
+
+  private readSessionSummary(sessionId: string, size: number, hasCheckpoints: boolean, readMetadata?: MetadataReader): SessionSummary {
     const version = this.summaryVersion(sessionId);
     const cached = this.sessionSummaries.get(sessionId);
     // Only a user row in the transcript rules out checkpoint recovery. A live
     // journal can precede its file, and an orphan can change independently.
-    if (cached && cached.version === version && (!hasCheckpoints || cached.hasUser) && !this.isTurnJournalLive(sessionId)
-      && !fileVersion(turnInflightPath(this.sessionsDir, sessionId))) return cached;
+    const settled = !this.isTurnJournalLive(sessionId)
+      && !fileVersion(turnInflightPath(this.sessionsDir, sessionId));
+    if (settled && cached && cached.version === version && (!hasCheckpoints || cached.hasUser)) return cached;
     this.sessionSummaries.delete(sessionId);
+    const ends = version && settled && size >= MIN_LIST_ROWS_BYTES ? this.readEndsForList(sessionId) : null;
+    if (version && ends && version === this.summaryVersion(sessionId)) {
+      const summary = this.deriveSessionSummary(sessionId, ends);
+      // The naming row is a user row, so no checkpoint can add to this transcript.
+      this.sessionSummaries.set(sessionId, { version, ...summary, hasUser: true });
+      return summary;
+    }
     const loaded = this.loadSessionWithSource(sessionId, readMetadata);
     const summary = this.deriveSessionSummary(sessionId, loaded?.messages ?? null);
     // Recovery inputs can appear and disappear entirely within a single load.

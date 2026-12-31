@@ -1971,7 +1971,9 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
         createsRepository ||= nested.createsRepository === true;
       }
     }
-    const policy = stage.name === undefined ? undefined : POWERSHELL_COMMAND_POLICIES[stage.name];
+    // Ave runs Windows PowerShell on a Windows host and PowerShell 7 elsewhere, where `curl` is the program and no alias.
+    const curlProgram = (process.platform !== "win32" || !inspectHostFiles) && stage.argv[0]?.toLowerCase() === "curl";
+    const policy = stage.name === undefined ? undefined : POWERSHELL_COMMAND_POLICIES[curlProgram ? "curl.exe" : stage.name];
     const credential = policy?.credential;
     if (credential === true || (credential instanceof RegExp && credential.test(stage.visible.filter((value): value is string => value !== undefined).join(" ")))) {
       credentialStore ??= "Host credential store access";

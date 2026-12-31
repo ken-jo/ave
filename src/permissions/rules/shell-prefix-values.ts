@@ -442,14 +442,52 @@ const SERVER_PROGRAMS: ReadonlyMap<string, readonly [valued: ReadonlySet<string>
   ["terraform", [NO_OPTIONS, TERRAFORM_READ]], ["tofu", [NO_OPTIONS, TERRAFORM_READ]],
   ["gsutil", [NO_OPTIONS, /^(?:ls|cat|stat|du)(?: .*)?$/u]], ["s3cmd", [NO_OPTIONS, /^(?:ls|la|info|du)(?: .*)?$/u]],
   ["rclone", [NO_OPTIONS, /^(?:ls|lsl|lsd|lsf|lsjson|size|cat|check)(?: .*)?$/u]],
-  ...["gcloud", "redis-cli", "mongosh", "mongo", "ssh", "sftp"].map(name => [name, [NO_OPTIONS]] as const),
+  ["terragrunt", [NO_OPTIONS, TERRAFORM_READ]],
+  ["oc", [KUBECTL_VALUED_OPTIONS, /^(?:(?:get|describe|logs|explain|diff|status|whoami|api-resources|api-versions)(?: .*)?|config (?:view|get-contexts|current-context))$/u]],
+  ["pulumi", [NO_OPTIONS, /^(?:(?:preview|whoami|about|logs)(?: .*)?|stack (?:ls|output))$/u]],
+  ...["cdk", "aws-cdk"].map(name => [name, [NO_OPTIONS, /^(?:synth|synthesize|diff|ls|list|doctor|init)(?: .*)?$/u]] as const),
+  ["sam", [NO_OPTIONS, /^(?:(?:build|validate|init|local|logs)(?: .*)?|list \S+)$/u]],
+  ...["serverless", "sls"].map(name => [name, [NO_OPTIONS, /^(?:(?:package|print|offline|info|logs)(?: .*)?|invoke local)$/u]] as const),
+  ["eksctl", [NO_OPTIONS, /^(?:get|info)(?: .*)?$/u]],
+  ["argocd", [NO_OPTIONS, /^\S+ (?:list|get|diff|history|logs|manifests)$/u]],
+  ["vault", [NO_OPTIONS, /^(?:(?:status|read|list)(?: .*)?|kv (?:get|list))$/u]],
+  ["bq", [NO_OPTIONS, /^(?:ls|show|head)(?: .*)?$/u]],
+  ["vercel", [NO_OPTIONS, /^(?:(?:dev|build|ls|list|inspect|logs|whoami)(?: .*)?|\S+ ls)$/u]],
+  ...["netlify", "netlify-cli"].map(name => [name, [NO_OPTIONS, /^(?:dev|build|serve|status|\w+:list)(?: .*)?$/u]] as const),
+  ...["firebase", "firebase-tools"].map(name => [name, [NO_OPTIONS, /^(?:emulators:start|serve|\w+:list)(?: .*)?$/u]] as const),
+  ["wrangler", [NO_OPTIONS, /^(?:(?:dev|types|whoami|tail)(?: .*)?|pages dev|\S+ list)$/u]],
+  ...["fly", "flyctl"].map(name => [name, [NO_OPTIONS, /^(?:(?:status|logs|platform)(?: .*)?|\S+ (?:list|show|validate))$/u]] as const),
+  ...["hf", "huggingface-cli"].map(name => [name, [NO_OPTIONS, /^(?:(?:download|env|whoami|scan-cache)(?: .*)?|auth whoami|cache (?:ls|scan))$/u]] as const),
+  ["oras", [NO_OPTIONS, /^(?:(?:pull|discover|resolve)(?: .*)?|(?:manifest|blob) fetch|repo (?:ls|tags))$/u]],
+  ["crane", [NO_OPTIONS, /^(?:pull|export|digest|manifest|config|ls|catalog|validate)(?: .*)?$/u]],
+  ...["gcloud", "redis-cli", "mongosh", "mongo", "ssh", "sftp", "mosh", "doctl", "ansible", "ansible-playbook", "psql", "mysql", "mariadb", "mysqladmin", "sqlcmd", "pg_restore", "mongorestore", "gh-pages", "semantic-release"]
+    .map(name => [name, [NO_OPTIONS]] as const),
 ]);
+
+const PACKAGE_CHANGES = ["deprecate", "undeprecate"];
+const PACKAGE_SETTINGS = ["dist-tags", "tag", "access", "owner", "author", "team", "org"];
+/** Programs that mostly work in the project: only these commands of theirs change a server. */
+function changesPackages(name: string, args: readonly string[]): boolean {
+  if (name === "mvn" || name === "mvnw") return args.some(word => /^(?:deploy|release:\S+|\S+:deploy(?:-file)?)$/u.test(word));
+  if (!["npm", "pnpm", "yarn", "bun"].includes(name)) return false;
+  // npm takes the start of a command's name. The word after an option may be its value, so the next word counts too.
+  const isOf = (commands: readonly string[], word: string) => word.length > 2 && commands.some(command => command.startsWith(word));
+  for (let index = 0; index < args.length; index += 1) {
+    const word = args[index] ?? "";
+    if (word.startsWith("-") || name === "yarn" && word === "npm") continue;
+    if (isOf(PACKAGE_CHANGES, word) || isOf(PACKAGE_SETTINGS, word) && !/^(?:ls|list|get)$/u.test(args[index + 1] ?? "")) return true;
+    const before = args[index - 1] ?? "";
+    if (!before.startsWith("-") || before.includes("=")) return false;
+  }
+  return false;
+}
 
 /** Whether a program that works on a server is told to do anything there but a known read. */
 export function changesServer(argv: readonly string[]): boolean {
   const name = programName(argv[0] ?? ""), args = argv.slice(1);
   const known = SERVER_PROGRAMS.get(name);
-  if (known === undefined && name !== "az") return false;
+  if (known === undefined && name !== "az") return changesPackages(name, args);
+  if (known?.[1] !== undefined && args.at(-1) === "--help" && !args.slice(0, -1).some(word => word.startsWith("-"))) return false;
   if (args.length > 0 && (args.every(word => /^(?:--version|--help|-[hvV])$/u.test(word)) || /^(?:version|help|completion)$/u.test(args[0] ?? ""))) return false;
   if (name === "az") {
     // Its verb is the last word before the options.
