@@ -1,4 +1,14 @@
-import { programName, SHELLS } from "./shell-prefix-values.js";
+import { isAbsolute, sep } from "node:path";
+import { SHELL_BUILTINS } from "../../shared/shell-command-names.js";
+import { staticShellWord, type ShellCommand, type ShellStatement } from "../../shared/shell-analysis.js";
+import { commandLeaf } from "../../shared/shell-effective-command.js";
+import { resolveShellFilesystemPath } from "../../shared/shell-filesystem-path.js";
+import { isReadOnlyShellLeaf } from "../reviewer/host-risk-inspector.js";
+import { createPermissionPathEvidence, createProjectMembership, protectedControlEntryFor, type PermissionPathEvidence } from "../sensitive-paths.js";
+import { ENVIRONMENT_SELECTORS, readOnlyGitArguments } from "./git-readonly-argv.js";
+import { canonicalPowerShellName } from "./powershell-command-policy.js";
+import { proveStaticArgv } from "./shell-argument-grammar.js";
+import { isDestructiveShellArgv, noReusableRuleReason, programName, SHELLS, WRAPPER_SET } from "./shell-prefix-values.js";
 
 /** Where a program takes code from its own arguments. A letter counts inside a cluster and with the code attached. */
 interface CodeOptions {
@@ -88,7 +98,210 @@ function publishes(argv: readonly string[]): boolean {
 // They hand the work to an engine outside this shell's isolation.
 const CONTAINER_PROGRAMS = new Set(["docker", "docker-compose", "podman", "nerdctl"]);
 
+const DESTROYS_FILES = new Set(["truncate", "unlink", "shred", "dd"]);
+
 /** An unknown program that still asks: isolation does not answer for what it does, or Ave cannot tell what code it runs. */
-export function unknownProgramAsks(argv: readonly string[], stdin: boolean): boolean {
-  return CONTAINER_PROGRAMS.has(programName(argv[0] ?? "")) || publishes(argv) || runsUnreadCode(argv, stdin);
+function unknownProgramAsks(argv: readonly string[], stdin: boolean): boolean {
+  const name = programName(argv[0] ?? "");
+  return CONTAINER_PROGRAMS.has(name) || DESTROYS_FILES.has(name) || publishes(argv) || runsUnreadCode(argv, stdin);
+}
+
+type WorkDialect = "bash" | "powershell";
+interface WorkCommand {
+  kind: "command";
+  argv: readonly string[];
+  /** Ave has no grammar for the program, so each argument may name a path. */
+  unknown: boolean;
+  /** The folder a `cd` names. */
+  enters?: string;
+  /** The words are only printed. */
+  prints?: true;
+  /** Redirect targets and assigned values. */
+  targets: readonly string[];
+  values: readonly string[];
+}
+/** A command whose every part Ave read and none of which asks by itself, apart from where its paths lead. */
+export type WorkPlan = WorkCommand
+  | { kind: "sequence"; parts: readonly WorkPlan[] }
+  | { kind: "pipeline"; parts: readonly WorkPlan[] }
+  | { kind: "and" | "or"; left: WorkPlan; right: WorkPlan };
+
+// Names that decide which program starts, what it loads first, or where its connections go.
+const STARTUP_VARIABLE = /^(?:PATH|PATHEXT|COMSPEC|SHELL|HOME|USERPROFILE|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA|PWD|PSMODULEPATH|BASH_.*|.*_PROXY|(?:GNU)?MAKEFLAGS|MAKEFILES|NPM_CONFIG_.*|(?:JAVA_TOOL|_JAVA|JDK_JAVA)_OPTIONS|RUSTC.*|CARGO_(?:HOME|BUILD_RUSTC.*|TARGET_.*_(?:RUNNER|LINKER))|RUSTFLAGS|GOFLAGS|CLASSPATH|CC|CXX|EDITOR|VISUAL|BROWSER|.*_OPTS|DOTNET_STARTUP_HOOKS)$/i;
+
+function isTransfer(argv: readonly string[], dialect: WorkDialect): boolean {
+  const name = dialect === "bash" ? argv[0]! : canonicalPowerShellName(argv[0]!);
+  return ["cp", "mv"].includes(name) || dialect === "powershell" && ["copy-item", "move-item"].includes(name);
+}
+
+/** Two or more plain operands after at most one of `-n` and `-f`: nothing deleted, linked or copied by an option. */
+function isPlainTransfer(argv: readonly string[]): boolean {
+  let operands = argv.slice(1);
+  if (["-n", "-f"].includes(operands[0] ?? "")) operands = operands.slice(1);
+  if (operands[0] === "--") operands = operands.slice(1);
+  return operands.length >= 2 && operands.every(word => word !== "" && !/^[-~]/u.test(word));
+}
+
+function namesUnknownProgram(argv: readonly string[], dialect: WorkDialect): boolean {
+  const [head = "", ...args] = argv;
+  const name = programName(head);
+  if (!/^[\w.@]/u.test(head) && !isAbsolute(head) || SHELL_BUILTINS.has(name) || WRAPPER_SET.has(name) || SHELLS.includes(name) || name === "git") return false;
+  if (name === "find" && args.some(word => /^-(?:exec|ok|delete|fprint|fls)/u.test(word))) return false;
+  if (dialect === "bash") return true;
+  // Windows PowerShell passes an inner quote on unescaped, so the program may read other words than these.
+  if (args.some(word => word === "--%" || word.includes('"'))) return false;
+  if (/[\\/]/u.test(head)) return /^\.{1,2}[\\/]|^[a-z]:[\\/]|^[^\\]*\//iu.test(head);
+  // A bare name with a hyphen may be a cmdlet, and these words run what follows them.
+  return !(head.includes("-") && !/\.(?:exe|cmd|bat|com|ps1)$/iu.test(head)) && !/^(?:return|exit|throw|using)$/iu.test(head);
+}
+
+export function planWorkCommand(
+  argv: readonly string[], raw: readonly string[], dialect: WorkDialect, stdin: boolean,
+  targets: readonly string[] = [], assignments: readonly (readonly [name: string, value: string])[] = [], reads = false,
+): WorkCommand | undefined {
+  if (assignments.some(([name]) => STARTUP_VARIABLE.test(name) || ENVIRONMENT_SELECTORS.test(name))) return undefined;
+  const command: WorkCommand = { kind: "command", argv, unknown: false, targets, values: assignments.map(([, value]) => value) };
+  if (argv.length === 0) return command;
+  if (isDestructiveShellArgv(argv)) return undefined;
+  const proof = proveStaticArgv(argv, dialect, raw);
+  if (proof.kind === "static-complete") {
+    const name = dialect === "bash" ? argv[0]! : canonicalPowerShellName(argv[0]!);
+    if (name === "remove-item") return undefined;
+    if (noReusableRuleReason(argv) !== null && !(isTransfer(argv, dialect) && isPlainTransfer(argv))) return undefined;
+    if (name !== "cd" && name !== "set-location") return { ...command, ...(proof.dataOnly ? { prints: true as const } : {}) };
+    return argv.length === 2 && !argv[1]!.startsWith("-") ? { ...command, enters: argv[1]! } : undefined;
+  }
+  if (reads || readOnlyGitArguments(argv, true) !== null) return command;
+  return proof.kind === "unproven" && proof.unregisteredProgram && namesUnknownProgram(argv, dialect) && !unknownProgramAsks(argv, stdin)
+    ? { ...command, unknown: true } : undefined;
+}
+
+function planBashCommand(command: ShellCommand, piped: boolean): WorkCommand | undefined {
+  const argv = command.words.map(staticShellWord);
+  if (command.testForm || !argv.every((word): word is string => word !== undefined)) return undefined;
+  // The owner keeps the question for a transfer that names its files by a pattern; `{a,b}` reads as separate words here.
+  if (argv.length > 0 && isTransfer(argv, "bash") && command.source.raw.includes("{")) return undefined;
+  const assignments: [string, string][] = [];
+  for (const { name, value, elements, append } of command.assignments) {
+    const text = staticShellWord(value);
+    if (text === undefined || elements || append) return undefined;
+    assignments.push([name, text]);
+  }
+  const targets: string[] = [];
+  let stdin = piped;
+  for (const { effect, target, data, descriptor } of command.redirects) {
+    if (effect === "read") stdin = true;
+    if (data && staticShellWord(data) === undefined) return undefined;
+    if (!target || descriptor) continue;
+    const text = staticShellWord(target);
+    if (text === undefined) return undefined;
+    targets.push(text);
+  }
+  // A read this shell runs without a card alone (`tail -20`), though its options have no grammar here.
+  const reads = isReadOnlyShellLeaf(commandLeaf(command), { ignoreRedirects: true });
+  return planWorkCommand(argv, command.words.map(word => word.source.raw), "bash", stdin, targets, assignments, reads);
+}
+
+/** Undefined when any part asks by itself or was not read. Subshells, loops, background starts and functions are not planned. */
+export function planBashWork(statement: ShellStatement, piped = false): WorkPlan | undefined {
+  switch (statement.kind) {
+    case "command": return planBashCommand(statement, piped);
+    case "sequence": case "pipeline": {
+      const parts = statement.statements.map((part, index) => planBashWork(part, piped || statement.kind === "pipeline" && index > 0));
+      return parts.every((part): part is WorkPlan => part !== undefined) ? { kind: statement.kind, parts } : undefined;
+    }
+    case "and": case "or": {
+      const left = planBashWork(statement.left, piped), right = left && planBashWork(statement.right, piped);
+      return left && right ? { kind: statement.kind, left, right } : undefined;
+    }
+    default: return undefined;
+  }
+}
+
+/** Every command of the plan passes `test`. */
+function every(plan: WorkPlan, test: (command: WorkCommand) => boolean): boolean {
+  if (plan.kind === "command") return test(plan);
+  return "parts" in plan ? plan.parts.every(part => every(part, test)) : every(plan.left, test) && every(plan.right, test);
+}
+
+/** Beyond unknown programs and transfers the plan only reads, prints or changes folder. */
+export function onlyRunsAndTransfers(plan: WorkPlan, dialect: WorkDialect): boolean {
+  return every(plan, command => {
+    if (command.targets.some(target => target !== "/dev/null")) return false;
+    if (command.unknown || command.enters !== undefined || command.argv.length === 0 || isTransfer(command.argv, dialect)) return true;
+    const proof = proveStaticArgv(command.argv, dialect);
+    return proof.kind !== "static-complete" || !proof.changesState;
+  });
+}
+
+export function hasTransfer(plan: WorkPlan, dialect: WorkDialect): boolean {
+  return !every(plan, command => command.unknown || command.argv.length === 0 || !isTransfer(command.argv, dialect));
+}
+
+/** An operand inside the project that is neither secret nor protected, by every spelling it resolved to. */
+export function isPlainProjectPath(path: PermissionPathEvidence, contains: (path: string) => boolean): boolean {
+  return path.secret === null && !path.protectedControl && !path.projectEscape &&
+    [path.lexical, path.canonical, path.runtimePath ?? path.canonical].every(spelling =>
+      contains(spelling) && protectedControlEntryFor(spelling) === undefined);
+}
+
+/** Every place in an argument where a path may start: after an option letter, `=`, `:`, `,`, `;`, `@` or `file:`. Web addresses hold none. */
+function possiblePaths(word: string): string[] {
+  let text = word.replace(/file:(?:\/\/(?:localhost(?=\/))?)?/giu, "=").replace(/(^|[=,;@])[a-z][a-z\d+.-]+:\/\/[^\s,;]*/giu, "$1");
+  const whole = text === word ? [word] : [];
+  if (text.includes("%") && /file:/iu.test(word)) { try { text = decodeURIComponent(text); } catch { return ["~"]; } }
+  const paths = [...whole, text.slice(text.indexOf("=") + 1), ...text.split(/[=,;@]|(?<!(?:^|[=,;@:])[a-z]):|:(?![\\/])/iu)];
+  if (/^-[^-]/u.test(word)) for (let index = 2; index < word.length; index += 1) {
+    const rest = word.slice(index);
+    if (/[\\/]|^[.~]/u.test(rest)) paths.push(rest);
+  }
+  return paths.filter(path => path !== "" && path !== "/dev/null");
+}
+
+/**
+ * Whether no operand of the plan can lead outside the project or to a protected or secret file. A `cd` that may have failed
+ * leaves two folders to judge the later operands from.
+ */
+export function workStaysInProject(plan: WorkPlan, start: string, project: string, dialect: WorkDialect): boolean {
+  const contains = createProjectMembership(project);
+  const evidenceFor = createPermissionPathEvidence(project);
+  const locate = (word: string, folder: string, effect: "read" | "write" = "read"): string | undefined => {
+    // `C:name` is relative to a folder of that drive nobody knows here.
+    if (word.startsWith("~") || sep === "\\" && /^[a-z]:[^\\/]/iu.test(word)) return undefined;
+    let canonical: string;
+    try { canonical = resolveShellFilesystemPath(word, folder, { dialect }); } catch { return undefined; }
+    const lexical = isAbsolute(word) ? word : `${folder}/${word}`;
+    return isPlainProjectPath(evidenceFor({ lexical, canonical, runtimePath: canonical, effect }), contains) ? canonical : undefined;
+  };
+  interface After { done: readonly string[]; any: readonly string[] }
+  const union = (left: readonly string[], right: readonly string[]) => [...new Set([...left, ...right])];
+  const command = ({ argv, unknown, enters, prints, targets, values }: WorkCommand, folders: readonly string[]): After | undefined => {
+    const [head = "", ...args] = argv;
+    // The command's own path reading judged a known command from one folder; judge it again where there may be another.
+    const words = unknown ? [...(/[\\/]/u.test(head) ? [head] : []), ...args] : prints || enters !== undefined || folders.length === 1 ? [] : args;
+    const stays = folders.every(folder => [...words, ...values].every(word => possiblePaths(word).every(path => locate(path, folder) !== undefined))
+      && targets.every(target => target === "/dev/null" || locate(target, folder, "write") !== undefined));
+    if (!stays) return undefined;
+    if (enters === undefined) return { done: folders, any: folders };
+    const entered = folders.map(folder => locate(enters, folder));
+    if (!entered.every((folder): folder is string => folder !== undefined)) return undefined;
+    return { done: [...new Set(entered)], any: union(folders, entered) };
+  };
+  const visit = (node: WorkPlan, folders: readonly string[]): After | undefined => {
+    if (node.kind === "command") return command(node, folders);
+    if (node.kind === "pipeline") return node.parts.every(part => visit(part, folders) !== undefined) ? { done: folders, any: folders } : undefined;
+    if (node.kind === "sequence") {
+      let after: After = { done: folders, any: folders };
+      for (const part of node.parts) {
+        const next = visit(part, after.any);
+        if (next === undefined || next.any.length > 8) return undefined;
+        after = next;
+      }
+      return after;
+    }
+    const left = visit(node.left, folders);
+    const right = left && visit(node.right, node.kind === "and" ? left.done : left.any);
+    return left && right && { done: node.kind === "and" ? right.done : union(left.done, right.done), any: union(left.any, right.any) };
+  };
+  return contains(start) && visit(plan, [start]) !== undefined;
 }
