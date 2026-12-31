@@ -1705,9 +1705,10 @@ function createPathSensitivityMatcher(
     }
     if (nameOnly) return null;
     // A relocated application root need not contain a literal namespace segment.
-    // The rows share their parents, so each parent is looked up once per build. Off Windows the rows are kept beyond the
-    // decision and their witness has to be read again after they are resolved, so those builds stay live.
-    state.application ??= process.platform === "win32" ? withLookupsSharedOnce(buildApplicationIndex) : buildApplicationIndex();
+    // The rows share their parents, so each parent is looked up once per build. Builds that compare a witness with a fresh
+    // read stay live: a folder listing's own canonicalizer, and off Windows the rows kept beyond the decision.
+    state.application ??= process.platform === "win32" && matchingCanonicalize === canonicalizePathForMatch
+      ? withLookupsSharedOnce(buildApplicationIndex) : buildApplicationIndex();
     const application = state.application;
     const parent = foldedPath.slice(0, foldedPath.lastIndexOf("/"));
     const directories = applicationAt(application, parent);
