@@ -503,7 +503,7 @@ export async function gateMutatingEffect(params: {
     && await params.standaloneScope?.(params.methodPath, params.target) === true;
   // No enclosing-tool grant is reused: exact payloads have independent policy and cache identities.
   const effectToolName = `effect_${params.methodPath.replaceAll(".", "_")}`;
-  const checkEffect = (): PermissionCheckResult => manager.checkDetailed(effectToolName, "plugin", category, undefined, {
+  const effectContext = (): PermissionCheckContext => ({
     ...ctx.permissionContext,
     headless,
     approvalCacheKey: key,
@@ -515,12 +515,14 @@ export async function gateMutatingEffect(params: {
     ...(network ? { ruleSubject: issueHostNetworkSubject({ url: actualUrl as string, ...(serverRedirect ? { serverRedirect: true as const } : {}) }) } : workerCommand ? { ruleSubject: { kind: "shell" as const, dialect: "bash" as const, command: workerCommand, cwd: process.cwd() }, shellExecution: { runsSandboxed: false } } : {}),
     ...(remembered === "deny-always" ? { admissionDenial: { code: "effect-denied", reason: "The user denied this exact effect." } } : {}),
   });
+  const checkEffect = (): PermissionCheckResult => manager.checkDetailed(effectToolName, "plugin", category, undefined, effectContext());
+  const initialEffect = () => manager.checkDetailed(effectToolName, "plugin", category, undefined, effectContext(), { signal: abortSignal });
   // The paths, their policy and the own-storage root are one judgment; its seal holds them up to the effect.
   const judged = windows ? withLocalityDecision(() => {
     const sealed = params.targets ?? sealEffectTargets(params.methodPath, params.effect, snapshot.args, params.resolveStoragePath);
     if (params.targets) holdEffectTargets(params.targets.seal);
     identifyEffect(sealed.paths);
-    return { permission: checkEffect(), storageRoot: sealed.storageRoot, seal: sealed.seal };
+    return { permission: initialEffect(), storageRoot: sealed.storageRoot, seal: sealed.seal };
   }) : undefined;
   const assertTargets = (): void => {
     if (judged) holdEffectTargets(judged.seal);
@@ -530,7 +532,12 @@ export async function gateMutatingEffect(params: {
     if (judged) return judged.storageRoot;
     if (paths.length > 0 && params.resolveStoragePath) return canonicalizePathForMatch(params.resolveStoragePath("."));
   };
-  let permission = judged?.permission ?? checkEffect();
+  const initial = judged?.permission ?? initialEffect();
+  let permission = "pending" in initial ? await initial.pending : initial;
+  if ("pending" in initial) {
+    abortSignal?.throwIfAborted();
+    withLocalityDecision(assertTargets);
+  }
   const backgroundDenial = async (): Promise<string | undefined> => {
     // Storage reads and own-storage writes need no card but keep admission, floors and rules; remembered grants never widen the approved scope.
     const storageRead = params.effect === "read" && pathReadEffectPaths.has(params.methodPath);

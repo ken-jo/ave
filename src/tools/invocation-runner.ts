@@ -92,7 +92,7 @@ import type {
   ToolCategory,
 } from "./types.js";
 import { ToolUnavailableError, trustFromSource } from "./types.js";
-import { PermissionManager, requiredTier, type PermissionCheckResult } from "../permissions/permission-manager.js";
+import { PermissionManager, requiredTier, type PermissionCheckContext, type PermissionCheckResult } from "../permissions/permission-manager.js";
 import { registeredUnattendedStageOf, reportUnattendedDenial, unattendedStageOf } from "../permissions/unattended-lane-registry.js";
 import {
   isRemoteControllerBoundToSession,
@@ -1883,9 +1883,7 @@ async function runToolInvocationAttempt(
       const projectRulesCwd = hostShellExecutionPermitBinding?.cwdIdentity?.realpath ?? shellSubject?.cwd ?? executionCwd;
       if (!disposableShellRouteSelected() && hostShellExecutionPlan?.mode === "plain") await manager.ensurePermissionRulesLoaded(projectRulesCwd);
       else await manager.ensureProjectRulesLoaded(projectRulesCwd);
-      const checkDirectoryPermission = (): PermissionCheckResult => withLocalityDecision(() => {
-        assertFileTargetsUnchanged();
-        return manager.checkDetailed(toolUse.name, source, invocationCategory, overlayTriggerOrigin, {
+      const directoryContext = (): PermissionCheckContext => ({
           ...invocationPermissionContext, sessionId, projectRulesCwd,
           unattendedInvokedEffect: tool.unattendedEffect ?? "unknown",
           unattendedCallInput: auditInput,
@@ -1909,14 +1907,21 @@ async function runToolInvocationAttempt(
             fileWritePolicy: { insideProject: false, checkpointAvailable: false, directoryApproved: false },
           }),
           ...(approvalReasonPrefix || invocationPermissionContext.otherPrincipal ? { floor: otherPrincipalFloor("This action requires the user's approval.", approvalReasonPrefix ? undefined : invocationPermissionContext.floorFromFileReads) } : {}),
-        });
+      });
+      const checkDirectoryPermission = (): PermissionCheckResult => withLocalityDecision(() => {
+        assertFileTargetsUnchanged();
+        return manager.checkDetailed(toolUse.name, source, invocationCategory, overlayTriggerOrigin, directoryContext());
       });
       let directoryPermission: PermissionCheckResult;
       try {
-        directoryPermission = behavior === undefined ? checkDirectoryPermission() : withLocalityDecision(() => {
+        const initial = withLocalityDecision(() => {
           assertFileTargetsUnchanged();
-          return manager.recheckPermission(behavior.reviewedPermission);
+          return behavior === undefined
+            ? manager.checkDetailed(toolUse.name, source, invocationCategory, overlayTriggerOrigin, directoryContext(), { signal: abortSignal })
+            : manager.recheckPermission(behavior.reviewedPermission);
         });
+        directoryPermission = "pending" in initial ? await initial.pending : initial;
+        if ("pending" in initial) withLocalityDecision(assertFileTargetsUnchanged);
       } catch (error) {
         if (!isWindows || canonicalTargets.length === 0) throw error;
         return { allowed: false, result: await denyFileTargets(changedTargetReason) };
@@ -3150,14 +3155,18 @@ async function runToolInvocationAttempt(
       await manager.ensureProjectRulesLoaded(executionCwd);
       let savedEditAllowed: boolean;
       try {
-        savedEditAllowed = withLocalityDecision(() => {
+        const initial = withLocalityDecision(() => {
           assertFileTargetsUnchanged();
-          const editDecision = manager.checkDetailed(toolUse.name, source, invocationCategory, overlayTriggerOrigin, {
+          return manager.checkDetailed(toolUse.name, source, invocationCategory, overlayTriggerOrigin, {
             ...invocationPermissionContext, ruleSubject: editSubject, projectRulesCwd: executionCwd, fileWritePolicy,
             ...(registeredUnattendedStageOf(sessionId) !== undefined ? {
               sessionId, unattendedInvokedEffect: tool.unattendedEffect ?? "unknown", reportUnattendedDenials: false,
             } : {}),
-          });
+          }, { signal: abortSignal });
+        });
+        const editDecision = "pending" in initial ? await initial.pending : initial;
+        savedEditAllowed = withLocalityDecision(() => {
+          if ("pending" in initial) assertFileTargetsUnchanged();
           return editDecision.decision === "allow" && manager.checkScopedRules(editSubject, executionCwd).decision === "allow";
         });
       } catch (error) {

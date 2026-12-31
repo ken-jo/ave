@@ -18,6 +18,18 @@ function remaining(deadline: number): number {
 
 type Query = CoreWindowsQueryParams["operation"];
 
+// At most 768 KiB of UTF-8 per frame. Never split a Unicode scalar across
+// two JSON envelopes. The next part is sent only after the worker takes this one.
+function* transcriptParts(text: string): Generator<string> {
+  for (let offset = 0; offset < text.length;) {
+    let end = Math.min(offset + 256 * 1024, text.length);
+    const last = text.charCodeAt(end - 1);
+    if (end < text.length && last >= 0xd800 && last <= 0xdbff) end--;
+    yield text.slice(offset, end);
+    offset = end;
+  }
+}
+
 /** Selected by the composition root, never by a worker or an IPC caller. A failed
  * owner remains selected so no query is replayed through a different process. */
 export class WindowsQueryCore {
@@ -116,17 +128,30 @@ export class WindowsQueryCore {
   }
 
   replaceConfiguration(message: string, grant: () => void, signal: AbortSignal, deadline: number,
-    beforePrepare?: () => void): Promise<string> {
+    beforePrepare?: () => void, transcript?: string): Promise<string> {
     return this.#write(async (core, epoch, transaction) => {
       signal.throwIfAborted();
       // Direct permission writes can create a private stage during preparation.
       // Revalidate after waiting for the slot and again at the commit boundary.
       beforePrepare?.();
-      const prepared = await core.windowsConfiguration(epoch, { operation: "prepare", transaction, message, deadlineMs: remaining(deadline) });
-      if (prepared.status !== "ready") throw new Error("Windows configuration was not prepared");
-      if (this.#closed || core.state !== "ready" || core.epoch !== epoch) throw new Error("Windows configuration owner changed");
       let deadlineMs: number;
       try {
+        let prepared = await core.windowsConfiguration(epoch, { operation: "prepare", transaction, message, deadlineMs: remaining(deadline) });
+        if (transcript !== undefined) {
+          if (prepared.status !== "uploading") throw new Error("Transcript upload unavailable");
+          let index = 0;
+          for (const part of transcriptParts(transcript)) {
+            signal.throwIfAborted();
+            const reply = await core.windowsConfiguration(epoch, {
+              operation: "transcriptPart", transaction, message: `${index++}\n${part}`, deadlineMs: remaining(deadline),
+            });
+            if (reply.status !== "uploading") throw new Error("Transcript upload interrupted");
+          }
+          signal.throwIfAborted();
+          prepared = await core.windowsConfiguration(epoch, { operation: "sealTranscript", transaction, deadlineMs: remaining(deadline) });
+        }
+        if (prepared.status !== "ready") throw new Error("Windows configuration was not prepared");
+        if (this.#closed || core.state !== "ready" || core.epoch !== epoch) throw new Error("Windows configuration owner changed");
         signal.throwIfAborted();
         deadlineMs = remaining(deadline);
         // Recheck the owner and claim this change exactly once. Do not yield between claim and dispatch.
@@ -138,6 +163,17 @@ export class WindowsQueryCore {
       }
       const reply = await core.windowsConfiguration(epoch, { operation: "grant", transaction, deadlineMs });
       if (!/^[CBAFX]$/u.test(reply.status)) throw new Error("Unconfirmed configuration replacement");
+      return reply.status;
+    });
+  }
+
+  settleJournal(message: string, current: () => void, timeout: number): Promise<"retired" | "retained"> {
+    const deadline = performance.now() + timeout;
+    return this.#write(async (core, epoch, transaction) => {
+      current();
+      if (!this.ownsProfile) throw new Error("Journal owner unavailable");
+      const reply = await core.windowsConfiguration(epoch, { operation: "settleJournal", transaction, message, deadlineMs: remaining(deadline) });
+      if (reply.status !== "retired" && reply.status !== "retained") throw new Error("Journal settlement refused");
       return reply.status;
     });
   }

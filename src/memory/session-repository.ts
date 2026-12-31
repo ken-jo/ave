@@ -1171,11 +1171,22 @@ export class SessionRepository {
   }
 
   protected async commitSessionLocked(sessionId: string, targetPath: string, messages: unknown[], schedules?: ScheduleRunRecord[], archiveNumber?: number): Promise<void> {
+    const retire = this.prepareJournalRetirement(sessionId);
     await this.writeSessionTranscriptLocked(sessionId, targetPath, messages, schedules, archiveNumber);
-    // Whole-history save supersedes orphan recovery state only after directory sync.
-    if (!this.isTurnJournalLive(sessionId)) {
-      removeTurnInflightRecord(turnInflightPath(this.sessionsDir, sessionId));
-    }
+    // A whole-history save may absorb only a journal that preceded it.
+    if (retire && !this.isTurnJournalLive(sessionId)) await retire();
+  }
+
+  protected prepareJournalRetirement(sessionId: string): (() => void | Promise<void>) | undefined {
+    if (this.isTurnJournalLive(sessionId)) return;
+    const path = turnInflightPath(this.sessionsDir, sessionId);
+    const before = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    if (!before) return;
+    return () => {
+      const current = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+      if (current && current.dev === before.dev && current.ino === before.ino && current.birthtimeNs === before.birthtimeNs
+        && current.ctimeNs === before.ctimeNs && current.size === before.size) removeTurnInflightRecord(path);
+    };
   }
 
   // The lock serializes app writers. A delayed rename must not overwrite an

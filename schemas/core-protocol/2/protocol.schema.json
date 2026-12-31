@@ -2596,7 +2596,9 @@
                     "enum": [
                       "prepare",
                       "migrate",
-                      "recover"
+                      "recover",
+                      "transcriptPart",
+                      "settleJournal"
                     ],
                     "type": "string"
                   },
@@ -2621,7 +2623,8 @@
                   "operation": {
                     "enum": [
                       "grant",
-                      "cancel"
+                      "cancel",
+                      "sealTranscript"
                     ],
                     "type": "string"
                   },
@@ -2645,6 +2648,9 @@
                 "properties": {
                   "status": {
                     "enum": [
+                      "uploading",
+                      "retained",
+                      "retired",
                       "ready",
                       "cancelled",
                       "refused",

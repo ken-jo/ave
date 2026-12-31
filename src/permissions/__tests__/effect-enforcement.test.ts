@@ -1656,7 +1656,7 @@ describe("exact effect authority and sealed execution", () => {
       await runWithEffectGateContext({ headless: false, toolName: "outer" }, async () => {
         await expect(gateMutatingEffect({ pluginId: "p1", methodPath: "hostFetch", effect: "read", target: "https://service.example", input: ["https://service.example/resource", { method }], approvalGate: gate, permissionManager })).rejects.toBeInstanceOf(EffectBoundaryDeniedError);
       });
-      expect(check).toHaveBeenCalledWith("effect_hostFetch", "plugin", "network", undefined, expect.objectContaining({ ruleSubject: { kind: "webfetch", url: "https://service.example/resource" } }));
+      expect(check).toHaveBeenCalledWith("effect_hostFetch", "plugin", "network", undefined, expect.objectContaining({ ruleSubject: { kind: "webfetch", url: "https://service.example/resource" } }), { signal: undefined });
       expect(requests).toHaveLength(1);
     });
   }
