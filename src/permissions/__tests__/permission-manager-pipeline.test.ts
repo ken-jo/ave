@@ -242,7 +242,9 @@ describe("permission manager pipeline integration", () => {
       if (scenario === "replaced") selected.mockReturnValue(undefined);
       const result = await inFlight;
       expect(decide).toHaveBeenCalledTimes(1);
-      const evidence = decide.mock.calls[0]![0];
+      const call = decide.mock.calls[0];
+      if (!call) throw new Error("Missing policy evidence");
+      const [evidence] = call;
       expect(Buffer.byteLength(evidence)).toBeLessThanOrEqual(512);
       expect(evidence).not.toContain("private-");
       expect(JSON.parse(evidence)).toMatchObject({ risk: "medium", surface: "none", admissionDenied: false, success: true });

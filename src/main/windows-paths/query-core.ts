@@ -47,8 +47,10 @@ export class WindowsQueryCore {
   }
 
   async decidePolicy(evidence: string): Promise<string> {
-    if (!this.ownsProfile) throw new Error("Policy owner unavailable");
-    const decision = await this.#core!.windowsPolicy(this.#profileEpoch!, evidence);
+    const core = this.#core;
+    const epoch = this.#profileEpoch;
+    if (!core || epoch === undefined || !this.ownsProfile) throw new Error("Policy owner unavailable");
+    const decision = await core.windowsPolicy(epoch, evidence);
     if (!this.ownsProfile) throw new Error("Policy owner changed");
     return decision;
   }
