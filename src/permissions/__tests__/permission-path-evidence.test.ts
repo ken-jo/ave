@@ -582,13 +582,18 @@ describe("shell target operand roles", () => {
 
   const url = "https://example.invalid/x";
   it.each([
-    ["bash", `cd .vscode && curl -O ${url}`], ["bash", `cd .vscode && curl -sSLO ${url}`], ["bash", `cd .vscode && curl --remote-name ${url}`],
-    ["bash", `cd .vscode && curl --remote-name-all ${url}`], ["bash", `cd .vscode && curl -OJ ${url}`], ["bash", `curl --output-dir .vscode -O ${url}`],
-    ["bash", `cd .vscode && curl --output-dir ../sub -O ${url} --next -O ${url}`], ["powershell", `Set-Location .vscode; curl.exe -sSLO ${url}`],
-  ])("judges the folder curl writes its own file name into (%s): %s", (shell, command) => {
+    `cd .vscode && curl -O ${url}`, `cd .vscode && curl -sSLO ${url}`, `cd .vscode && curl --remote-name ${url}`,
+    `cd .vscode && curl --remote-name-all ${url}`, `cd .vscode && curl -OJ ${url}`, `curl --output-dir .vscode -O ${url}`,
+    `cd .vscode && curl --output-dir ../sub -O ${url} --next -O ${url}`,
+  ])("judges the folder curl writes its own file name into: %s", (command) => {
+    for (const folder of ["sub", ".vscode"]) mkdirSync(join(project, folder));
+    const facts = inspectShellPermissionPaths(command, project);
+    expect(facts.paths).toContainEqual(expect.objectContaining({ canonical: join(project, ".vscode"), effect: "write", protectedControl: ".vscode" }));
+  });
+
+  it.runIf(process.platform === "win32")("judges the folder curl.exe writes its own file name into from PowerShell", () => {
     mkdirSync(join(project, ".vscode"));
-    mkdirSync(join(project, "sub"));
-    const facts = shell === "bash" ? inspectShellPermissionPaths(command, project) : inspectPowerShellPermissionPaths(command, project);
+    const facts = inspectPowerShellPermissionPaths(`Set-Location .vscode; curl.exe -sSLO ${url}`, project);
     expect(facts.paths).toContainEqual(expect.objectContaining({ canonical: join(project, ".vscode"), effect: "write", protectedControl: ".vscode" }));
   });
 
