@@ -2,6 +2,7 @@ import { RunTrustCell } from "../engine/turn/trust-origin.js";
 import type { ApprovalPort } from "../permissions/approval-gate.js";
 import type { CommandRoute } from "../shared/agent-observation.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
+import { isNativeShellRequest } from "../permissions/headless-decisions.js";
 import { isHostRefusal, markHostRefusal, LOCAL_FETCH_REFUSAL, UNANSWERED_ACTIVATION } from "./host-refusal.js";
 import { isShellExecutableRefusal, markShellExecutableRefusal } from "./shell-executable-guard.js";
 import { sessionAuthorityWithheld, unattendedApprovalDenial } from "../shared/turn-extension-policy.js";
@@ -1713,6 +1714,9 @@ export async function executeAuthorizedToolInvocation(
     // missing person into a result of its own.
     meta.hostDenial = "no-approver";
     content = unansweredRefusal(NO_APPROVER_MESSAGE, effectUnanswered);
+    // A shell reports only a connection without the permission it asked for. The command ran, so what it wrote comes first.
+    const ran = outcome.ok && effectUnanswered === undefined && isNativeShellRequest({ kind: invocationCategory, name: toolUse.name, source }) ? outcome.value : undefined;
+    if (ran?.output.trim() && !isHostRefusal(ran) && !isShellExecutableRefusal(ran)) content = `${ran.output}\n\n${content}`;
     isError = true;
     terminationReason = "error";
   } else if (effectPermissionRefusal !== undefined) {
