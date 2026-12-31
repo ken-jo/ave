@@ -5,10 +5,11 @@ import { readExactly } from "./session-jsonl.js";
 import { isScheduleRunRecord } from "./session-scan.js";
 import { orderToolResultRows } from "./session-turn-journal.js";
 
-const SMALLEST_WINDOW = 8 * 1024;
+const SMALLEST_WINDOW = 2 * 1024;
 const WINDOWS = [1, 4, 16, 64].map((times) => times * SMALLEST_WINDOW);
-/** Below this size the whole transcript is as cheap to read. */
-export const MIN_LIST_ROWS_BYTES = 2 * SMALLEST_WINDOW;
+/** A window is at most this part of the file, so ends that settle nothing add little to the full read. */
+const WINDOW_SHARE = 8;
+export const MIN_LIST_ROWS_BYTES = WINDOW_SHARE * SMALLEST_WINDOW;
 const LF = 10;
 
 type Row = Record<string, unknown>;
@@ -74,13 +75,18 @@ export function readListRows(path: string, present: (row: unknown) => unknown): 
       readExactly(fd, buffer, bytes, offset);
       return buffer;
     };
+    const windows = WINDOWS.filter((bytes) => bytes * WINDOW_SHARE <= size);
     let first: unknown;
-    let last: unknown;
-    for (const bytes of WINDOWS) {
-      if (size <= 2 * bytes) return null;
-      first ??= namingRow(read(bytes, 0));
-      last ??= previewRow(read(bytes, size - bytes), present);
-      if (first !== undefined && last !== undefined) return [first, last];
+    for (const bytes of windows) {
+      const head = read(bytes, 0);
+      first = namingRow(head);
+      // Only a first row longer than the window is worth a longer one.
+      if (first !== undefined || head.includes(LF)) break;
+    }
+    if (first === undefined) return null;
+    for (const bytes of windows) {
+      const last = previewRow(read(bytes, size - bytes), present);
+      if (last !== undefined) return [first, last];
     }
     return null;
   } finally {
