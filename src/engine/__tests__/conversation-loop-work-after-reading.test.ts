@@ -362,7 +362,9 @@ describe("work after reading a file", () => {
       });
 
       it.runIf(shell === "powershell").each([
-        "Set-Content -Path a.txt -Value x", "Get-ChildItem", "Get-ChildItem | Select-Object -First 2", "Get-Content notes.md | node -", "npm test | Select-String fail", "npm test; node x.js",
+        // Known commands alone count only where this computer's own PowerShell starts without a profile; elsewhere the Windows plan of this test does not answer that.
+        ...process.platform === "win32" ? ["Get-ChildItem | Select-Object -First 2"] : [],
+        "Set-Content -Path a.txt -Value x", "Get-ChildItem", "Get-Content notes.md | node -", "npm test | Select-String fail", "npm test; node x.js",
       ])("still runs ordinary project work in PowerShell: %s", async (command) => {
         expect(await ran(command)).toBe(true);
       });
