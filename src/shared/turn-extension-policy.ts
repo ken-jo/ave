@@ -15,6 +15,8 @@ export interface TurnExtensionPolicy {
   /** Host-minted interim policy for a stage started by a schedule. */
   readonly unattendedStage?: true;
   readonly ownerUnattended?: boolean;
+  /** The owner's own `--exec-approve=allow` turn. A sub-agent, a later turn or any other start never has it. */
+  readonly commandLineAllow?: true;
   readonly approvalSurface?: ApprovalSurface;
   readonly remoteControllerAuthority?: RemoteControllerAuthority;
   readonly floor?: PermissionCheckContext["floor"];

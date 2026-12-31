@@ -827,6 +827,7 @@ async function runTurnInSpan(
           approvalReasonPrefix: options?.approvalReasonPrefix,
           remoteControllerAuthority: options?.remoteControllerAuthority,
           ownerUnattended: turnExtensionPolicyContext.getStore()?.ownerUnattended === true,
+          ...(turnExtensionPolicyContext.getStore()?.commandLineAllow ? { commandLineAllow: true as const } : {}),
           inputOrigin,
           a2aCausalContext: options?.a2aCausalContext,
           toolTrustOrigin: helpedFileContent ? "file-content" : reportTrustOrigin,

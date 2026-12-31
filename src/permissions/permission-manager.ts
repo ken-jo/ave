@@ -316,6 +316,8 @@ export interface PermissionCheckContext {
   headless?: boolean;
   // The app remains open while its owner is away; cards wait using the configured owner-away limit.
   ownerUnattended?: boolean;
+  /** The owner's own run, started on the command line with Allow: its isolated project work runs, a new connection of it does not. */
+  commandLineAllow?: true;
   // Permission policy — full approval-cache identity for authority-sensitive tools. When present, user allow rules / allow-always entries match this key instead of the bare tool name so a benign prior approval cannot silently authorize a later call with a broader argument scope.
   approvalCacheKey?: string;
   approvalMemory?: ApprovalMemory;
@@ -1626,7 +1628,7 @@ export class PermissionManager {
     const rule = matched?.decision !== "allow" || destination.network === "public" && destination.ruleScopes?.includes(matched.scope) ? matched : undefined;
     const unattended = registeredUnattendedStageOf(context.sessionId) !== undefined;
     const inputs: PermissionCheckContext = {
-      headless: context.headless, ownerUnattended: context.ownerUnattended, approvalSurface: context.approvalSurface,
+      headless: context.headless, ownerUnattended: context.ownerUnattended, commandLineAllow: context.commandLineAllow, approvalSurface: context.approvalSurface,
       sessionId: context.sessionId, projectRulesCwd: context.projectRulesCwd, permissionStoreError: context.permissionStoreError,
       remoteControllerAuthority: context.remoteControllerAuthority, floor: context.floor, exfiltration: context.exfiltration, paths: context.paths,
       manualRerun: context.manualRerun, admissionDenial, approvalCacheKey: identity,
@@ -2822,10 +2824,9 @@ export class PermissionManager {
     // conversation, and a literal pwd or echo in an approved project root runs without a card. Over the remote connection the person
     // gets both as at this computer (owner decision 2026-12-24).
     const conversationCwd = cwdIdentity?.realpath ?? requestedRuleSubject?.cwd;
-    const literalCommandHere = category === "shell" && source === "builtin" && (toolName === "bash" || toolName === "powershell") &&
+    const literalCommand = category === "shell" && source === "builtin" && (toolName === "bash" || toolName === "powershell") &&
       requestedRuleSubject !== undefined && requestedRuleSubject.dialect === toolName && requestedRuleSubject.hostTerminal === undefined &&
       conversationCwd !== undefined && command !== undefined && context.sessionId !== undefined && context.sessionId.length > 0 &&
-      !headless && !unattended && !context.ownerUnattended &&
       context.hostTerminalTurn === undefined && context.userOwnedBrowser === undefined && !context.agentBrowser &&
       !sessionAuthorityWithheld(context.sessionId, approvalConversationRoot(context.sessionId)) &&
       admissionDenial === undefined && rules.deny === undefined && rules.ask === undefined && ruleAnalysisAsk === undefined &&
@@ -2837,6 +2838,10 @@ export class PermissionManager {
       (toolName === "powershell" ? parsedPowerShell !== undefined && !parsedPowerShell.analysisLimited
         : shellShape?.ok === true && shellShape.hidden.length === 0 &&
           shellShape.commands.every(leaf => typeof leaf.argv[0] === "string" && !RUNS_OTHER_CODE.has(leaf.argv[0])));
+    const literalCommandHere = literalCommand && !headless && !unattended && !context.ownerUnattended;
+    // Owner decision 2026-12-31: "명령줄에서 허용으로 실행한 작업은 앞에 사람이 없어도 격리된 명령을 묻지 않고 실행한다."
+    const commandLineCommand = literalCommand && context.commandLineAllow === true && context.ownerUnattended === true && headlessShellExecution && !unattended &&
+      this.modeFor(context) === "allow" && context.remoteControllerAuthority === undefined && turnPolicy?.withholdSessionAuthority !== true;
     const attendedCommand = literalCommandHere && (context.remoteControllerAuthority === undefined || isRemoteConnection(context.remoteControllerAuthority));
     const conversationCommand = attendedCommand && powerShellPaths?.unproven !== true;
     // Owner decision 2026-12-24: files the turn read itself do not take the choice from an isolated command.
@@ -2846,16 +2851,16 @@ export class PermissionManager {
       : !containedReadAnalysis && hostPlan?.platform === "win32" && isPowerShellStartupPinned(hostPlan.platform, hostPlan) ? powerShellPaths?.work : undefined;
     const inProject = workPlan && context.invocationCwd !== undefined ? createProjectMembership(context.invocationCwd) : undefined;
     // Isolated project work: unknown programs, and files moved or copied, inside the project (owner decisions 2026-12-25 and 2026-12-31).
-    const containedProjectWork = (attendedCommand || literalCommandHere && isOwnComputerJob(context.remoteControllerAuthority)) && !routineTurn && !approvalUnavailable && this.modeFor(context) !== "allow" &&
+    const containedProjectWork = (commandLineCommand || (attendedCommand || literalCommandHere && isOwnComputerJob(context.remoteControllerAuthority)) && !routineTurn && !approvalUnavailable && this.modeFor(context) !== "allow") &&
       !turnPolicy?.unattendedStage && !isStagedTurnSource(overlayTriggerOrigin) &&
       context.sessionId !== undefined && approvalConversationRoot(context.sessionId) === context.sessionId &&
-      (context.trustOrigin === "user-keyboard" || context.trustOrigin === "llm-tool-arg" || context.trustOrigin === "file-content" && context.readInPersonsTurn === true) &&
+      (context.trustOrigin === "user-keyboard" || context.trustOrigin === "llm-tool-arg" || context.trustOrigin === "file-content" && (context.readInPersonsTurn === true || commandLineCommand)) &&
       context.nativeToolLaunch && isConfinedHostShellExecution(hostPlan, context.disposableSubstrate) &&
       shellExecution.runsSandboxed && !context.shellEscalated && !context.outsideDirectory && subject?.command === command && !subject?.run_in_background &&
       floor === undefined && context.invocationCwd !== undefined && workPlan !== undefined && inProject !== undefined &&
       (shellSignals?.unregisteredProgramOnly === true || shellSignals?.outcome === "static-complete" && hasTransfer(workPlan, toolName)) &&
-      // After a file read, a part that edits files keeps the question it has on its own.
-      (context.trustOrigin !== "file-content" || onlyRunsAndTransfers(workPlan, toolName)) &&
+      // After a file read, a part that edits files keeps the question it has on its own, except in Allow mode.
+      (context.trustOrigin !== "file-content" || commandLineCommand || onlyRunsAndTransfers(workPlan, toolName)) &&
       (shellPaths ?? powerShellPaths)?.paths.every(path => isPlainProjectPath(path, inProject)) === true &&
       workStaysInProject(workPlan, conversationCwd, context.invocationCwd, toolName);
     const unresolvedPath = shellPaths?.unproven != null || powerShellPaths?.unproven === true && !containedProjectWork;
@@ -2888,7 +2893,7 @@ export class PermissionManager {
     const pinnedPowerShellRead = parsedPowerShell !== undefined &&
       isPowerShellStartupPinned(hostPlan?.platform ?? process.platform, hostPlan) && isLiteralPowerShellPwdOrEcho(parsedPowerShell);
     const inProjectReadOnly = (toolName === "bash" && gitBashVerifiedHost && verifiedHostRead === true)
-      || inApprovedProject && (toolName === "bash"
+      || inApprovedProject && command !== undefined && (toolName === "bash"
         ? (shellExecution.environmentSnapshot !== undefined || shellExecution.runsSandboxed)
           && isLiteralPwdOrEcho(command, shellExecution.environmentSnapshot ?? {})
         : pinnedPowerShellRead);
@@ -2910,7 +2915,8 @@ export class PermissionManager {
       sessionId: context.sessionId,
       tool: { name: toolName, source, kind: source === "mcp" && !mediatedConnection ? "mcp" : context.fileWritePolicy ? "file-write" : effectKind, readOnlyHint: context.mcpReadOnlyHint },
       ...(context.ownExtensionPage ? { ownExtensionPage: true as const } : {}),
-      mode: this.modeFor(context),
+      // "새 네트워크 접속은 거절한다": Allow answers no connection of a command there, a rule or a grant still does.
+      mode: context.commandLineAllow && toolName === "sandbox_network" && approvalUnavailable ? "strict" : this.modeFor(context),
       rationaleAvailable: !unattended && context.rationaleAvailable === true,
       ...(unattended ? {
         unattended, unattendedEffect: context.unattendedInvokedEffect,

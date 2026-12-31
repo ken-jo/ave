@@ -48,6 +48,7 @@ import {
   turnExtensionPolicyContext,
 } from "../shared/turn-extension-policy.js";
 import { execTurnRequested } from "../main/exec-mode.js";
+import { isIssuedUnattendedTurnAuthority } from "../shared/authorization-required.js";
 import { offersFileResultRead } from "./turn/file-batch-offer.js";
 import { prepareMarkedToolResultsForWire } from "./wire-serialize.js";
 import { isToolResultStubContent } from "../shared/tool-result-stub.js";
@@ -1337,6 +1338,7 @@ export class ConversationLoop {
         // A helper inherits the owner's absence, never the single-use authority that opened the parent turn.
         ownerUnattended: options?.unattendedAuthority !== undefined ||
           (this.sessionKind === "subagent" && turnExtensionPolicyContext.getStore()?.ownerUnattended === true),
+        ...(isIssuedUnattendedTurnAuthority(options?.unattendedAuthority) && options.unattendedAuthority.commandLineAllow ? { commandLineAllow: true as const } : {}),
         approvalSurface: this.deps.approvalSurface,
         overlayTriggerOrigin: options?.originSource,
         ...(options?.approvalReasonPrefix ? { floor: {

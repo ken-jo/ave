@@ -160,7 +160,9 @@ from stdin. `--exec-cwd` defaults to the launch directory and resolves relative
 paths against it. Streaming JSON lines are the default output;
 `--exec-output=json` emits one final result. `--exec-max-rounds=<n>` sets the
 turn's round budget. `--exec-approve=allow` selects allow mode but preserves
-protected-path checks and directory grants. A call that would still need a
+protected-path checks and directory grants. In that run isolated commands that
+stay in the project run with nobody there; a new network connection, a path
+outside the project and a protected file are refused. A call that would still need a
 person is refused, the model gets the cause, and the turn goes on. Each such
 refusal is listed on stderr for either output, with what can be installed or
 switched when isolation is missing. Final JSON carries the turn result,

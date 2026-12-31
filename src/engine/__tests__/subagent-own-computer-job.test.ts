@@ -323,7 +323,7 @@ it.each(["bash", "powershell"] as const)("runs isolated project programs of a jo
   for (const window of [true, false]) {
     for (const read of [false, true]) expect(await job(window, "npm test", read), `${window} ${read}`).toEqual({ cards: 0, refused: false, ran: 1 });
     expect(await job(window, "node ../x.js"), `${window}`).toMatchObject({ refused: true, ran: 0 });
-    for (const command of ["node .git/config.js", "node .env", "node -e 'run()'", "git clean -fd", "curl https://example.invalid", "kubectl delete ns prod", "npm test; dropdb mydb", "npx dropdb mydb", "uvx terraform destroy"]) {
+    for (const command of ["node .git/config.js", "node .env", "node -e 'run()' .env", "git clean -fd", "curl https://example.invalid", "kubectl delete ns prod", "npm test; dropdb mydb", "npx dropdb mydb", "uvx terraform destroy"]) {
       expect(await job(window, command), `${window} ${command}`).toMatchObject({ cards: window ? 1 : 0, ran: 0 });
     }
   }

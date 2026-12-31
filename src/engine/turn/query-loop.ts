@@ -158,6 +158,7 @@ export async function queryLoop(
       approvalReasonPrefix?: string;
       remoteControllerAuthority?: import("../../shared/chat-origin.js").RemoteControllerAuthority;
       ownerUnattended?: boolean;
+      commandLineAllow?: true;
       a2aCausalContext?: A2AAgentCausalContext;
       inputOrigin: ChatInputOrigin;
       toolTrustOrigin: ToolTrustOrigin;
@@ -2158,6 +2159,7 @@ export async function queryLoop(
           permissionContext: {
             headless: self.deps.headless,
             ...(bounds.ownerUnattended ? { ownerUnattended: true } : {}),
+            ...(bounds.commandLineAllow ? { commandLineAllow: true as const } : {}),
             approvalSurface: self.deps.approvalSurface,
             allowedPluginIds: new Set(scope.activePluginIds),
             projectDirectories: self.deps.getAdditionalDirectories?.() ?? self.deps.additionalDirectories ?? [],

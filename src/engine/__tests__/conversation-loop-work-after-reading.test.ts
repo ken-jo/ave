@@ -14,6 +14,7 @@ import type { RunTurnOptions } from "../turn/types.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { withCodeCheckpoint } from "../../memory/code-checkpoints.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
+import { withCurrentShellRuleVersion } from "../../shared/shell-rule-version.js";
 import { currentEffectGateContext } from "../../permissions/effect-enforcement.js";
 import { __resetSessionStoreForTest } from "../../permissions/user-approval-store.js";
 import { formatAppMessageEnvelope } from "../../shared/mcp-app-message-source.js";
@@ -27,6 +28,7 @@ import { BashTool, PowerShellTool } from "../../tools/shell-tools.js";
 import * as sandboxCapability from "../../permissions/sandbox-capability.js";
 import { buildIssuedHostShellExecutionPlan } from "../../__tests__/support/issued-host-shell-plan.js";
 import { mxcShellCapability } from "../../boot/steps/windows-sandbox-plan.js";
+import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
 import { createSkillLoadTool, type SkillLoadToolDeps } from "../../tools/skill-load.js";
 import { markHostRefusal } from "../../tools/host-refusal.js";
@@ -254,6 +256,55 @@ describe("work after reading a file", () => {
       expect(await run([], "node ../x.js", remote)).toBe(1);
     });
 
+    it("runs code written in the command like a script file", async () => {
+      for (const before of [[], [READ], [call("web_fetch"), READ]]) expect(await run(before, "node -e 'run()'")).toBe(0);
+      expect(floors).toHaveLength(3);
+    });
+
+    // Owner decision 2026-12-31: "명령줄에서 허용으로 실행한 작업은 앞에 사람이 없어도 격리된 명령을 묻지 않고 실행한다."
+    describe("started on the command line with nobody here", () => {
+      const nobody = (commandLineAllow: boolean) => (): RunTurnOptions => ({ inputOrigin: "user-keyboard", unattendedAuthority: issueUnattendedTurnAuthority({ commandLineAllow }) });
+      const ran = async (command: string, { mode = "allow", before = [], options = nobody(true), rule, helper }: { helper?: boolean; rule?: "deny" | "ask"; mode?: "strict" | "auto" | "allow"; before?: readonly StreamEvent[][]; options?: () => RunTurnOptions } = {}) => {
+        requestAndWait.mockClear();
+        floors.length = 0;
+        const loop = makeLoop([...before, call(shell, { command }), END], { approvalSurface: "unavailable" });
+        if (helper) Object.assign(loop, { sessionKind: "subagent" });
+        loop.deps.permissionManager?.setMode(mode);
+        if (rule) loop.deps.permissionManager?.setRules([withCurrentShellRuleVersion({ pattern: `${shell === "bash" ? "Bash" : "PowerShell"}(npm test)`, action: rule })]);
+        loop.deps.toolRegistry.register(shell === "bash" ? new BashTool() : new PowerShellTool());
+        await turn(loop, "run it", options());
+        expect(requestAndWait).not.toHaveBeenCalled();
+        return floors.length === 1;
+      };
+      const and = shell === "bash" ? "&&" : ";";
+
+      it.each(["npm test", "python x.py", "python -c 'run()'", `cd sub ${and} npm test`, "npm test | python -"])("runs with Allow, also after a file read: %s", async (command) => {
+        await mkdir(join(project, "sub"));
+        expect(await ran(command)).toBe(true);
+        expect(await ran(command, { before: [READ] })).toBe(true);
+      });
+
+      it.each([
+        "python ../x.py", "python x.py --out=../z", "python .env", "python .git/config", "cp notes.md .agents/x", "python -c run ../z",
+        "curl https://example.invalid", "kubectl delete ns prod", "terraform destroy -auto-approve", "npm publish", "npx dropdb mydb", "docker build .", "git clean -fd",
+      ])("refuses with Allow: %s", async (command) => {
+        expect(await ran(command)).toBe(false);
+      });
+
+      it("stays refused without Allow on the command line, after web content, for a rule and without isolation", async () => {
+        for (const mode of ["strict", "auto", "allow"] as const) expect(await ran("npm test", { mode, options: nobody(false) }), mode).toBe(false);
+        expect(await ran("npm test", { before: [call("web_fetch"), READ] })).toBe(false);
+        for (const rule of ["deny", "ask"] as const) expect(await ran("npm test", { rule }), rule).toBe(false);
+        // A sub-agent that the run started.
+        await turnExtensionPolicyContext.run({ allowExternalHooks: true, ownerUnattended: true, commandLineAllow: true }, async () => {
+          expect(await ran("npm test", { helper: true, options: () => ({ inputOrigin: "llm-tool-arg" }) })).toBe(false);
+        });
+        vi.mocked(sandboxCapability.getHostShellExecutionPlan).mockImplementation(() =>
+          buildIssuedHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, activeCapability: { kind: "none", confidence: "verified", platform: "win32", reason: "fixture unavailable" } }));
+        expect(await ran("npm test")).toBe(false);
+      });
+    });
+
     // New desktop conversations offer grouped file tools and one `shell` tool.
     it.runIf(shell === "bash" || process.platform === "win32")("decides work through the grouped desktop tools the same", async () => {
       const grouped = async (before: readonly StreamEvent[][], command: string) => {
@@ -270,7 +321,7 @@ describe("work after reading a file", () => {
         expect(await grouped(before, "npm test")).toEqual([]);
         expect(floors).toEqual([before.length ? "other-principal" : undefined]);
       }
-      for (const command of ["node ../x.js", "node .env", "node -e 'run()'", "mkdir out"]) expect(await grouped([call("web_fetch"), read], command), command).toEqual([shell]);
+      for (const command of ["node ../x.js", "node .env", "node -e 'run()' .env", "mkdir out"]) expect(await grouped([call("web_fetch"), read], command), command).toEqual([shell]);
     });
 
     it("decides a queued message the same before and after a file read", async () => {
@@ -278,7 +329,7 @@ describe("work after reading a file", () => {
     });
 
     it("asks after such a turn for every other command, and for a program that names an outside, protected or secret file", async () => {
-      for (const command of ["mkdir out", "node ../x.js", "node .git/config.js", "node .env", "node -e 'run()'", "git clean -fd", "cp notes.md ../n.md", "curl https://example.invalid"]) {
+      for (const command of ["mkdir out", "node ../x.js", "node .git/config.js", "node .env", "node -e 'run()' ../x", "git clean -fd", "cp notes.md ../n.md", "curl https://example.invalid"]) {
         expect(await run([call("web_fetch"), READ], command), command).toBe(1);
       }
     });
