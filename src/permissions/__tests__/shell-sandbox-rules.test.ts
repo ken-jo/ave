@@ -691,7 +691,9 @@ describe("contained project work", () => {
       it.each([
         ...lostWork, ...lostWork.map(command => `npm test ${then} ${command}`), `cp a.txt b.txt ${then} dropdb mydb`,
         "npx dropdb mydb", "npx -y kubectl delete ns prod", "uvx helm uninstall web", "uvx --from tool terraform destroy", "uv run git clean -fd", "uv run git push origin main", "npx -y git push", "npm exec -- dropdb mydb",
-        `npm test ${then} npx dropdb mydb`, "python -m twine upload x.whl", "uv run twine upload x.whl", "bundle exec gem push x.gem",
+        `npm test ${then} npx dropdb mydb`, "npm.cmd unpublish pkg --force", "npx.cmd dropdb mydb", "npx.cmd -c run", "npx dropdb.ps1 mydb", "kubectl.com delete ns prod", "C:/tools/helm.bat uninstall web", "npx.cmd git.cmd push", "docker.cmd build .",
+        "node_modules/.bin/npx.cmd dropdb mydb", "npx uvx dropdb mydb", "npx npx -c run", "pipx run terraform destroy", "corepack npm unpublish pkg", "npx npm@latest unpublish pkg", "npx.cmd -y corepack.cmd npm@10 unpublish pkg",
+        "python -m twine upload x.whl", "uv run twine upload x.whl", "bundle exec gem push x.gem",
       ])("still asks: %s", command => {
         for (const mode of ["strict", "auto"] as const) {
           manager.setMode(mode);
@@ -699,7 +701,8 @@ describe("contained project work", () => {
         }
       });
 
-      it.each(["npm test", "npm install", "make clean", "cargo clean", "terraform plan", "npx vitest", "npx -y playwright install", "uvx ruff check", "uv run pytest", "npm run install"])("runs: %s", command => {
+      it.each(["npm test", "npm install", "make clean", "cargo clean", "terraform plan", "npx vitest", "npx -y playwright install", "uvx ruff check", "uv run pytest", "npm run install",
+        "npm.cmd test", "npx.cmd vitest", "npx vitest@latest", "corepack pnpm install", "pipx run ruff check", "./scripts/install.ps1 a.txt", "./scripts/build.cmd", "build.cmd fast"])("runs: %s", command => {
         for (const mode of ["strict", "auto"] as const) {
           manager.setMode(mode);
           expect(projectCommand(command, {}, dialect).decision, mode).toBe("allow");

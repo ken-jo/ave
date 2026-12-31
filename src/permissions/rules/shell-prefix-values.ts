@@ -254,31 +254,6 @@ export function noReusableRuleReason(argv: readonly (string | undefined)[]): str
   return isIrreversibleShellArgv(argv) ? "irreversible command" : null;
 }
 
-const RUNS_NEXT_WORD = new Set(["npx", "pnpx", "bunx", "uvx"]);
-const RUNS_AFTER_VERB: ReadonlyMap<string, readonly string[]> = new Map<string, readonly string[]>([
-  ...["npm", "pnpm", "yarn", "bun"].map(name => [name, ["exec", "x", "dlx"]] as const),
-  ...["uv", "poetry", "pipenv", "pdm"].map(name => [name, ["run"]] as const),
-  ["bundle", ["exec"]],
-]);
-const RUNNER_FLAGS = new Set(["-y", "--yes", "-q", "--quiet", "--no-install", "--silent", "--frozen", "--locked", "--offline", "--isolated"]);
-
-/** Where a command's program may start: its head and, behind a package runner, the program that it starts. The word after an unknown option may be its value, so both count. */
-export function programStarts(argv: readonly (string | undefined)[]): number[] {
-  const starts = [0];
-  const name = programName(argv[0] ?? "");
-  const verbs = RUNS_AFTER_VERB.get(name);
-  let index = RUNS_NEXT_WORD.has(name) ? 1 : verbs === undefined ? argv.length : argv.findIndex((word, at) => at > 0 && word !== undefined && verbs.includes(word)) + 1;
-  if (index === 0) return starts;
-  for (let mayBeValue = false; index < argv.length; index += 1) {
-    const word = argv[index];
-    if (word?.startsWith("-")) { mayBeValue = word !== "--" && !word.includes("=") && !RUNNER_FLAGS.has(word); continue; }
-    starts.push(index);
-    if (!mayBeValue) break;
-    mayBeValue = false;
-  }
-  return starts;
-}
-
 // The first word after a tool's leading options (`git -C dir clean` → `clean`); options that take a value skip it.
 function verbIndex(argv: readonly (string | undefined)[], valued: ReadonlySet<string>): number {
   let index = 1;
