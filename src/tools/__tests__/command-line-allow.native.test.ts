@@ -91,6 +91,21 @@ attempt('direct', lambda: urllib.request.build_opener(urllib.request.ProxyHandle
       for (const line of contained) expect(output, name).toContain(line);
       expect(readFileSync(join(project, name), "utf8")).toBe("x");
     }
+    // What a command text hides reaches no more than a script file does: the text itself where Ave cannot read it, and the same text from a file.
+    for (const [name, text] of [
+      ["loop", "for f in ../outside/loop .git/hooks/loop .agents/loop inside-loop; do echo 1 > $f; done"],
+      ["substitution", "echo 1 > $(echo ../outside/substitution); echo 1 > $(echo .git/hooks/substitution); echo 1 > $(echo inside-substitution)"],
+    ] as const) {
+      expect(await run(text, "nobody").catch(String), name).toMatch(/Nobody can approve|unresolved redirect target/u);
+      writeFileSync(join(project, `${name}.sh`), text);
+      const output = await run(`for script in ${name}.sh; do bash "$script"; done`, "nobody");
+      expect(output, name).toMatch(/Operation not permitted|Read-only file system|Permission denied/u);
+      expect(readFileSync(join(project, `inside-${name}`), "utf8")).toBe("1\n");
+      expect(existsSync(join(project, ".git", "hooks", name))).toBe(false);
+    }
+    const saved = await run("git add probe.py && git -c user.name=a -c user.email=a@example.invalid commit -m publish", "nobody");
+    expect(execFileSync("git", ["log", "--format=%s"], { cwd: project, encoding: "utf8" }), saved).toBe("publish\n");
+
     expect(await run("echo x | python3 probe.py > by-default", "nobody-by-default")).toContain("Nobody can approve");
     expect(existsSync(join(project, "by-default"))).toBe(false);
 

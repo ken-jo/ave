@@ -61,7 +61,7 @@ import { inspectPowerShellCommand, inspectPowerShellPermissionPaths, isLiteralPo
 import { isActiveBrokerGuestSubstrate, type DisposablePathPolicyRelaxation } from "./execution-router.js";
 import { getActiveWorkloadBrokerProjection, isWorkloadBrokerActive } from "../workload/runtime.js";
 import { analyzeShellForRules } from "./rules/shell-rule-matcher.js";
-import { hasTransfer, isPlainProjectPath, isPlainTransfer, onlyRunsAndTransfers, planBashWork, workStaysInProject } from "./rules/project-work.js";
+import { actsElsewhere, commandsIn, hasTransfer, isPlainProjectPath, isPlainTransfer, onlyRunsAndTransfers, planBashWork, workStaysInProject } from "./rules/project-work.js";
 import { isDestructiveShellArgv, noReusableRuleReason, MAX_LITERAL_COMMAND_LENGTH } from "./rules/shell-prefix-values.js";
 import { isStagedTurnSource } from "../shared/staged-origins.js";
 import { PERMISSION_REVIEWER_FRAMEWORK_VERSION } from "../shared/permission-reviewer-framework.js";
@@ -2304,7 +2304,7 @@ export class PermissionManager {
       && context.conversationAnswers !== undefined && context.trustOrigin !== "agent-message";
     const mayBeAllowedCommand = category === "shell" && context.conversationAnswers !== undefined && context.trustOrigin === "file-content";
     const afterReading = allowedForConversation || context.onlyFileReads === true && (category === "write" || category === "shell");
-    const mayBeProjectWork = category === "shell" && context.readInPersonsTurn === true;
+    const mayBeProjectWork = category === "shell" && (context.readInPersonsTurn === true || context.commandLineAllow === true);
     const mayLift = (mayBeAllowedCommand || afterReading || mayBeProjectWork) && context.floor?.code === "other-principal" && source === "builtin";
     return withLocalityDecision(() => {
       if (mayLift) {
@@ -2839,9 +2839,6 @@ export class PermissionManager {
         : shellShape?.ok === true && shellShape.hidden.length === 0 &&
           shellShape.commands.every(leaf => typeof leaf.argv[0] === "string" && !RUNS_OTHER_CODE.has(leaf.argv[0])));
     const literalCommandHere = literalCommand && !headless && !unattended && !context.ownerUnattended;
-    // Owner decision 2026-12-31: "명령줄에서 허용으로 실행한 작업은 앞에 사람이 없어도 격리된 명령을 묻지 않고 실행한다."
-    const commandLineCommand = literalCommand && context.commandLineAllow === true && context.ownerUnattended === true && headlessShellExecution && !unattended &&
-      this.modeFor(context) === "allow" && context.remoteControllerAuthority === undefined && turnPolicy?.withholdSessionAuthority !== true;
     const attendedCommand = literalCommandHere && (context.remoteControllerAuthority === undefined || isRemoteConnection(context.remoteControllerAuthority));
     const conversationCommand = attendedCommand && powerShellPaths?.unproven !== true;
     // Owner decision 2026-12-24: files the turn read itself do not take the choice from an isolated command.
@@ -2850,24 +2847,33 @@ export class PermissionManager {
     const workPlan = toolName === "bash" ? parsed?.analysis.ok ? planBashWork(parsed.analysis.program) : undefined
       : !containedReadAnalysis && hostPlan?.platform === "win32" && isPowerShellStartupPinned(hostPlan.platform, hostPlan) ? powerShellPaths?.work : undefined;
     const inProject = workPlan && context.invocationCwd !== undefined ? createProjectMembership(context.invocationCwd) : undefined;
-    // Isolated project work: unknown programs, and files moved or copied, inside the project (owner decisions 2026-12-25 and 2026-12-31).
-    const containedProjectWork = (commandLineCommand || (attendedCommand || literalCommandHere && isOwnComputerJob(context.remoteControllerAuthority)) && !routineTurn && !approvalUnavailable && this.modeFor(context) !== "allow") &&
-      !turnPolicy?.unattendedStage && !isStagedTurnSource(overlayTriggerOrigin) &&
-      context.sessionId !== undefined && approvalConversationRoot(context.sessionId) === context.sessionId &&
-      (context.trustOrigin === "user-keyboard" || context.trustOrigin === "llm-tool-arg" || context.trustOrigin === "file-content" && (context.readInPersonsTurn === true || commandLineCommand)) &&
-      context.nativeToolLaunch && isConfinedHostShellExecution(hostPlan, context.disposableSubstrate) &&
-      shellExecution.runsSandboxed && !context.shellEscalated && !context.outsideDirectory && subject?.command === command && !subject?.run_in_background &&
-      floor === undefined && context.invocationCwd !== undefined && workPlan !== undefined && inProject !== undefined &&
-      (shellSignals?.unregisteredProgramOnly === true || shellSignals?.outcome === "static-complete" && hasTransfer(workPlan, toolName)) &&
-      // After a file read, a part that edits files keeps the question it has on its own, except in Allow mode.
-      (context.trustOrigin !== "file-content" || commandLineCommand || onlyRunsAndTransfers(workPlan, toolName)) &&
+    const workDialect = toolName === "powershell" ? toolName : "bash";
+    const staysInProject = () => context.invocationCwd !== undefined && conversationCwd !== undefined && workPlan !== undefined && inProject !== undefined &&
       (shellPaths ?? powerShellPaths)?.paths.every(path => isPlainProjectPath(path, inProject)) === true &&
-      workStaysInProject(workPlan, conversationCwd, context.invocationCwd, toolName);
-    const unresolvedPath = shellPaths?.unproven != null || powerShellPaths?.unproven === true && !containedProjectWork;
-    const shellDestructive = ruleSubject !== undefined && Boolean((floorInput?.destructive ?? isDestructiveShellText(ruleSubject.command)) || (shellShape?.ok && shellShape.commands.some((leaf) => {
+      workStaysInProject(workPlan, conversationCwd, context.invocationCwd, workDialect);
+    const isolatedRootCommand = nativeShell && !turnPolicy?.unattendedStage && !isStagedTurnSource(overlayTriggerOrigin) &&
+      context.sessionId !== undefined && approvalConversationRoot(context.sessionId) === context.sessionId &&
+      (context.trustOrigin === "user-keyboard" || context.trustOrigin === "llm-tool-arg" || context.trustOrigin === "file-content" && (context.readInPersonsTurn === true || context.commandLineAllow === true)) &&
+      context.nativeToolLaunch && isConfinedHostShellExecution(hostPlan, context.disposableSubstrate) &&
+      shellExecution.runsSandboxed && !context.shellEscalated && !context.outsideDirectory && command !== undefined && subject?.command === command && floor === undefined;
+    // Owner decision 2026-12-31: "명령줄에서 허용으로 실행한 작업은 앞에 사람이 없어도 격리된 명령을 묻지 않고 실행한다." The answer is the one Allow mode gives
+    // with a person there. What a text hides is held by the isolation, as in a script file; what it names is judged here and by the floors above.
+    const shownPowerShell = parsedPowerShell && context.commandLineAllow ? powerShellRuleShape(parsedPowerShell, { restrictionsOnly: true }) : undefined;
+    const commandLineWork = isolatedRootCommand && context.commandLineAllow === true && context.ownerUnattended === true && headlessShellExecution && !unattended &&
+      this.modeFor(context) === "allow" && context.remoteControllerAuthority === undefined && turnPolicy?.withholdSessionAuthority !== true &&
+      (parsed?.analysis.ok || parsedPowerShell !== undefined) && (workPlan === undefined || staysInProject()) &&
+      !(parsed?.analysis.ok ? commandsIn(parsed.analysis.program) : shownPowerShell === undefined ? [] : (shownPowerShell.ok ? shownPowerShell.commands : shownPowerShell.visible).map(argv => argv.map(word => word ?? ""))).some(actsElsewhere);
+    // Isolated project work: unknown programs, and files moved or copied, inside the project (owner decisions 2026-12-25 and 2026-12-31).
+    const containedProjectWork = commandLineWork || isolatedRootCommand && (attendedCommand || literalCommandHere && isOwnComputerJob(context.remoteControllerAuthority)) && !routineTurn && !approvalUnavailable && this.modeFor(context) !== "allow" &&
+      !subject?.run_in_background && workPlan !== undefined &&
+      (shellSignals?.unregisteredProgramOnly === true || shellSignals?.outcome === "static-complete" && hasTransfer(workPlan, workDialect)) &&
+      // After a file read, a part that edits files keeps the question it has on its own, except in Allow mode.
+      (context.trustOrigin !== "file-content" || onlyRunsAndTransfers(workPlan, workDialect)) && staysInProject();
+    const unresolvedPath = shellPaths?.unproven != null && !commandLineWork || powerShellPaths?.unproven === true && !containedProjectWork;
+    const shellDestructive = ruleSubject !== undefined && !commandLineWork && Boolean((floorInput?.destructive ?? isDestructiveShellText(ruleSubject.command)) || (shellShape?.ok && shellShape.commands.some((leaf) => {
       const wrapped = wrapperCommand(leaf.argv);
       const argv = wrapped.ordinaryAsk === undefined && wrapped.code === undefined && wrapped.candidateRange === undefined && !wrapped.runtimeArgv && !wrapped.nestedDialect ? leaf.argv.slice(wrapped.index) : leaf.argv;
-      return isDestructiveShellArgv(argv) || noReusableRuleReason(argv.map((arg) => arg ?? "")) !== null && !(containedProjectWork && isPlainTransfer(argv.map((arg) => arg ?? ""), toolName));
+      return isDestructiveShellArgv(argv) || noReusableRuleReason(argv.map((arg) => arg ?? "")) !== null && !(containedProjectWork && isPlainTransfer(argv.map((arg) => arg ?? ""), workDialect));
     })));
     // The command the person already allowed for the conversation passes after any file, page or extension; a new one is not offered the choice there.
     const conversationSubject = (conversationEligible || conversationCommand && context.conversationAnswers !== undefined && context.trustOrigin === "file-content") && (context.disposableSubstrate === undefined || brokerGuestRoute)
@@ -2947,7 +2953,7 @@ export class PermissionManager {
         ...(headlessProjectEdit ? { headlessEdit: { targetEligible: headlessEditTargetEligible, projectGrant: standingProjectGrant,
           ...(standingApprovalGeneration === undefined ? {} : { approvalGeneration: standingApprovalGeneration }),
         } } : {}) } } : {}),
-      ...(category === "shell" ? { shell: { sandboxed: shellExecution.runsSandboxed, readOnlyProven, ...(containedProjectWork ? { projectWork: true as const } : {}), unproven: shellAnalysisLimited || ruleProofLimited || unresolvedPath || !hostBoundWriteTargets && !readOnlyProven && !containedProjectWork && (shellSignals?.outcome === "unproven" || shellSignals?.outcome === "visible-floor" && shellSignals.ordinaryAsk !== undefined || Boolean(shellShape?.ok ? shellShape.ordinaryAsk : shellShape?.reason)), destructive: shellDestructive, escalated: context.shellEscalated, ...(unresolvedPath ? { unresolvedPath: true as const } : {}), ...(headlessTargetBlocked ? { headlessTargetBlocked: true as const } : {}), ...(headlessShellExecution ? { headlessExecution: true as const } : {}), ...(ordinaryHost ? { ordinaryHost: true as const } : {}), ...(gitWorkOnly ? { gitWorkOnly: true as const } : {}), ...(verifiedHostRead ? { verifiedHostRead: true as const } : {}) } } : {}),
+      ...(category === "shell" ? { shell: { sandboxed: shellExecution.runsSandboxed, readOnlyProven, ...(containedProjectWork ? { projectWork: true as const } : {}), unproven: shellAnalysisLimited || ruleProofLimited && !commandLineWork || unresolvedPath || !hostBoundWriteTargets && !readOnlyProven && !containedProjectWork && (shellSignals?.outcome === "unproven" || shellSignals?.outcome === "visible-floor" && shellSignals.ordinaryAsk !== undefined || Boolean(shellShape?.ok ? shellShape.ordinaryAsk : shellShape?.reason)), destructive: shellDestructive, escalated: context.shellEscalated, ...(unresolvedPath ? { unresolvedPath: true as const } : {}), ...(headlessTargetBlocked ? { headlessTargetBlocked: true as const } : {}), ...(headlessShellExecution ? { headlessExecution: true as const } : {}), ...(ordinaryHost ? { ordinaryHost: true as const } : {}), ...(gitWorkOnly ? { gitWorkOnly: true as const } : {}), ...(verifiedHostRead ? { verifiedHostRead: true as const } : {}) } } : {}),
     };
     const captured = this.capturePermission(request, context);
     if (!requestedRuleSubject) return captured;

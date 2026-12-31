@@ -278,25 +278,40 @@ describe("work after reading a file", () => {
       };
       const and = shell === "bash" ? "&&" : ";";
 
-      it.each(["npm test", "python x.py", "python -c 'run()'", `cd sub ${and} npm test`, "npm test | python -"])("runs with Allow, also after a file read: %s", async (command) => {
+      it.each(["npm test", "python x.py", "python -c 'run()'", `cd sub ${and} npm test`, "npm test | python -", "git clean -fd", "curl https://example.invalid"])("runs with Allow, also after a page, a file read or both: %s", async (command) => {
         await mkdir(join(project, "sub"));
-        expect(await ran(command)).toBe(true);
-        expect(await ran(command, { before: [READ] })).toBe(true);
+        for (const before of [[], [call("web_fetch")], [READ], [call("web_fetch"), READ]]) expect(await ran(command, { before }), `${before.length}`).toBe(true);
+      });
+
+      it.runIf(shell === "bash").each([
+        "for i in 1 2; do npm test; done", "(npm test)", "python x.py $(ls)", "python x.py *.md", "timeout 5 npm test", "bash x.sh", "bash -c 'npm test'", "npm test &", "X=1; echo $X",
+        "git add notes.md && git commit -m publish", "rm -rf sub", `python -c '${"x=1;".repeat(600)}'`,
+      ])("gives the answer of Allow mode to a text that hides a part: %s", async (command) => {
+        await mkdir(join(project, "sub"));
+        for (const before of [[], [call("web_fetch"), READ]]) expect(await ran(command, { before }), `${before.length}`).toBe(true);
+        expect(await ran(command, { options: nobody(false) })).toBe(false);
+      });
+
+      it.runIf(shell === "bash").each([
+        "for n in a b; do kubectl delete ns $n; done", "timeout 5 npm publish", "echo $(terraform destroy -auto-approve)", "bash -c 'npm publish'", "env A=1 dropdb mydb", "find . -exec npm publish {} ;",
+        "npx -c 'timeout 5 npm publish'", "(docker run x)", "git -C sub push origin main", "sudo -u root dropdb mydb", "psql -c 'drop table x'", "for i in 1; do cat ../x; done", "for i in 1; do cat .env; done",
+      ])("refuses in such a text what a server, a container engine or an outside file would answer for: %s", async (command) => {
+        for (const before of [[], [call("web_fetch"), READ]]) expect(await ran(command, { before }), `${before.length}`).toBe(false);
       });
 
       it.each([
         "python ../x.py", "python x.py --out=../z", "python .env", "python .git/config", "cp notes.md .agents/x", "python -c run ../z",
-        "curl https://example.invalid", "kubectl delete ns prod", "terraform destroy -auto-approve", "npm publish", "npx dropdb mydb", "docker build .", "git clean -fd",
+        "kubectl delete ns prod", "terraform destroy -auto-approve", "npm publish", "npx dropdb mydb", "docker build .", "git push origin main",
       ])("refuses with Allow: %s", async (command) => {
         expect(await ran(command)).toBe(false);
       });
 
-      it("stays refused without Allow on the command line, after web content, for a rule and without isolation", async () => {
+      it("stays refused without Allow on the command line, for a rule and without isolation", async () => {
         for (const mode of ["strict", "auto", "allow"] as const) expect(await ran("npm test", { mode, options: nobody(false) }), mode).toBe(false);
-        expect(await ran("npm test", { before: [call("web_fetch"), READ] })).toBe(false);
-        // A page alone raises no floor in any turn: such a run already ran the commands Ave reads completely, with or without the flag.
-        for (const flag of [true, false]) expect(await ran("mkdir out", { before: [call("web_fetch")], options: nobody(flag) }), `${flag}`).toBe(shell === "bash" || process.platform === "win32");
-        for (const rule of ["deny", "ask"] as const) expect(await ran("npm test", { rule }), rule).toBe(false);
+        expect(await ran("npm test", { before: [call("web_fetch"), READ], options: nobody(false) })).toBe(false);
+        // A page alone raises no floor in any turn: such a run already ran the commands Ave reads completely, also without the flag.
+        for (const flag of [true, false]) expect(await ran("mkdir out", { before: [call("web_fetch")], options: nobody(flag) }), `${flag}`).toBe(flag || shell === "bash" || process.platform === "win32");
+        for (const rule of ["deny", "ask"] as const) for (const command of ["npm test", ...shell === "bash" ? ["for i in 1; do npm test; done"] : []]) expect(await ran(command, { rule }), rule).toBe(false);
         // A sub-agent that the run started.
         await turnExtensionPolicyContext.run({ allowExternalHooks: true, ownerUnattended: true, commandLineAllow: true }, async () => {
           expect(await ran("npm test", { helper: true, options: () => ({ inputOrigin: "llm-tool-arg" }) })).toBe(false);

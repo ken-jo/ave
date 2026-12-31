@@ -68,18 +68,24 @@ const RUNNER_FLAGS = new Set(["-y", "--yes", "-q", "--quiet", "--no-install", "-
 /** A chain with more starts than this is not read to its end, and asks. */
 const MAX_STARTS = 8;
 
-/** The command and, behind each package runner in it, the command that it starts, every one under its plain name. The word after an unknown option may be its value, so both count. */
-function startedCommands(argv: readonly string[]): string[][] {
+function carriesCommand(name: string): boolean {
+  return WRAPPER_SET.has(name) || SHELLS.includes(name);
+}
+
+/** The command and, behind each package runner in it, the command that it starts, every one under its plain name. The word after an unknown option may be its value, so both count. With `wrappers`, also the command behind `timeout`, `env` or `find -exec`. */
+function startedCommands(argv: readonly string[], wrappers = false): string[][] {
   const starts = new Set([0]);
   for (const start of starts) {
     if (starts.size > MAX_STARTS) break;
     const name = plainName(argv[start] ?? "");
     const verbs = RUNS_AFTER_VERB.get(name);
-    let index = RUNS_NEXT_WORD.has(name) ? start + 1 : verbs === undefined ? 0 : argv.findIndex((word, at) => at > start && verbs.includes(word)) + 1;
+    const wraps = wrappers && carriesCommand(name);
+    let index = RUNS_NEXT_WORD.has(name) || wraps ? start + 1 : wrappers && name === "find" ? argv.findIndex((word, at) => at > start && /^-(?:exec|ok)(?:dir)?$/u.test(word)) + 1 : verbs === undefined ? 0 : argv.findIndex((word, at) => at > start && verbs.includes(word)) + 1;
     if (index === 0) continue;
     for (let mayBeValue = false; index < argv.length; index += 1) {
       const word = argv[index] ?? "";
       if (word.startsWith("-")) { mayBeValue = word !== "--" && !word.includes("=") && !RUNNER_FLAGS.has(word); continue; }
+      if (wraps && /^(?:[\d.]+[smhd]?$|\w+=)/u.test(word)) continue;
       starts.add(index);
       if (!mayBeValue) break;
       mayBeValue = false;
@@ -182,6 +188,33 @@ function unknownProgramAsks(argv: readonly string[], stdin: boolean): boolean {
     // Rules do not look behind a package runner, so what has rules or a question of its own asks there too.
     return index > 0 && (name === "git" || WRAPPER_SET.has(name) || SHELLS.includes(name)) || CONTAINER_PROGRAMS.has(name) || DESTROYS_FILES.has(name) || publishes(started);
   });
+}
+
+// Their irreversible forms reach files here only, so the isolation answers for them.
+const LOSES_FILES_ONLY = new Set(["git", "truncate", "unlink", "mv", "cp", "tee", "install", "ln", "xattr", "rsync"]);
+
+/** Destroys on a server, publishes, or hands the work to an engine outside the isolation: refused where nobody can answer. Shell text in the arguments counts, also behind a wrapper or a runner. */
+export function actsElsewhere(argv: readonly string[]): boolean {
+  const commands = startedCommands(argv, true);
+  return commands.length > MAX_STARTS || codeRead(argv, false).shell.some(textActsElsewhere) || commands.some(started => {
+    const [name = "", ...args] = started;
+    return carriesCommand(name) && args.some(word => /\s/u.test(word) && textActsElsewhere(word))
+      || CONTAINER_PROGRAMS.has(name) || CODE_OPTIONS.get(name) === SERVER && readsCode(args, SERVER, true).asks
+      || name === "git" && /^(?:-[Cc] \S+ |-\S+ )*push(?: |$)/u.test(args.join(" ")) || !LOSES_FILES_ONLY.has(name) && noReusableRuleReason(started) !== null
+      || publishes(started) && namesUnknownProgram(started, "bash") && proveStaticArgv(started, "bash", started).kind !== "static-complete";
+  });
+}
+
+function textActsElsewhere(text: string): boolean {
+  const analysis = analyzeShell(text);
+  return analysis.ok && commandsIn(analysis.program).some(actsElsewhere);
+}
+
+/** Every command that the text shows, also in a loop, a subshell or a substitution. A word it does not show is empty. */
+export function commandsIn(node: unknown): string[][] {
+  if (typeof node !== "object" || node === null) return [];
+  const own = "kind" in node && node.kind === "command" ? [(node as ShellCommand).words.map(word => staticShellWord(word) ?? "")] : [];
+  return [...own, ...Object.values(node).flatMap(commandsIn)];
 }
 
 type WorkDialect = "bash" | "powershell";

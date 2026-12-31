@@ -320,16 +320,20 @@ File, stdin and network indirection remain accepted content limits only after a
 registered grammar consumes the known outer command and all its literal
 operands. The host then does not read a script, manifest or input stream to
 predict effects. An unregistered executable remains unproven for saved rules and
-host execution. For an isolated invocation in the person's own chat, or in a run
-they started on the command line with Allow, the
+host execution. For an isolated invocation in the person's own chat, the
 [decision tree](permission-decision-tree.md) permits a command whose only open
 point is what an unknown program does. The host builds one plan of the
 command's parts, each read by the same static grammar, and judges every operand
 from each folder a `cd` can leave. The independent network and protected-path
 checks stay. Unsupported arguments of a registered command remain unproven.
 Code for an interpreter in an argument or a here-document is no operand: the
-host looks in it only for the names of secret and protected files. The command
-line's choice travels with the turn's single-use authority, so a stored mode or
+host looks in it only for the names of secret and protected files.
+
+In a run started on the command line with Allow, an isolated command needs no
+such plan: signals that a text is unproven or destructive do not count, as they
+do not with a person in Allow. Floors, rules, secret and outside operands still
+refuse. The host also refuses every visible command that acts on a server,
+publishes or uses a container engine. The command line's choice travels with the turn's single-use authority, so a stored mode or
 a sub-agent does not carry it. In that run the connection decision uses Default,
 where a rule or a grant can still allow the destination.
 
