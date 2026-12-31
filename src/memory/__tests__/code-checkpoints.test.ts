@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { configureHostResources } from "../../main/host-resources.js";
+import * as heldFiles from "../../main/browser/browser-download-files.js";
 import fsPromises, { mkdtemp, readFile, writeFile, rm, symlink, link, stat, mkdir, realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
@@ -37,21 +38,27 @@ describe("native file-tool code checkpoints", () => {
   it.skipIf(process.platform === "win32")("checks every prepared POSIX move target after a failed mutation", async () => {
     const destination = join(root, "destination.txt");
     await writeFile(file, "before");
-    const copy = vi.spyOn(fsPromises, "copyFile").mockImplementationOnce(async () => {
-      await writeFile(file, "changed by another writer");
-      throw Object.assign(new Error("destination already exists"), { code: "EEXIST" });
+    const previous = join(root, "previous.txt");
+    const files = heldFiles.heldFileOperations(resolve("resources"));
+    const held = vi.spyOn(heldFiles, "heldFileOperations").mockReturnValueOnce({
+      ...files,
+      move: async (...args) => {
+        await fsPromises.rename(file, previous);
+        await writeFile(file, "changed by another writer");
+        return files.move(...args);
+      },
     });
-    syncBuiltinESMExports();
     try {
       await turn("failed-posix-move", async () => {
         const result = await new MoveFileTool().execute({ sourcePath: file, destinationPath: destination }, ctx);
         expect(result.isError).toBe(true);
       });
-      expect(copy).toHaveBeenCalledOnce();
+      expect(await readFile(previous, "utf8")).toBe("before");
+      expect(await readFile(file, "utf8")).toBe("changed by another writer");
+      await expect(stat(destination)).rejects.toMatchObject({ code: "ENOENT" });
       expect(await restoreCodeCheckpoint(sessionId, "failed-posix-move")).toMatchObject({ ok: false, conflictingFiles: [file] });
     } finally {
-      copy.mockRestore();
-      syncBuiltinESMExports();
+      held.mockRestore();
     }
   });
 

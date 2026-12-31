@@ -40,8 +40,8 @@ vi.mock("node:fs", async original => {
 // The sandbox read deny covers the Ave home as one directory: no per-file rows, every child denied unless re-allowed.
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join, sep } from "node:path";
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { dirname, join, sep } from "node:path";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const fakeHome = vi.hoisted(() => ({ value: undefined as string | undefined }));
 vi.mock("node:os", async (importOriginal) => {
@@ -275,10 +275,16 @@ describe("the Ave home read boundary through the MCP stdio wrap", () => {
 
 describe("a profile-child Ave home on Windows", () => {
   // A stamp on a profile child also stamps the profile root, so such a home denies its existing top-level children instead of itself.
+  // Sibling files created in the shared temp directory invalidate an ancestor before the final handle can be checked.
+  let profileRoot: string | undefined;
+  beforeAll(() => {
+    if (HOST_PLATFORM === "win32") profileRoot = realpathSync.native(mkdtempSync(join(dirname(tmpdir()), "ave-boundary-")));
+  });
+  afterAll(async () => { if (profileRoot) await cleanupTmpDir(profileRoot); });
   let profile = "";
   let original: string;
   beforeEach(() => {
-    profile = mkdtempSync(join(tmpdir(), "ave-boundary-profile-"));
+    profile = mkdtempSync(join(profileRoot ?? tmpdir(), "ave-boundary-profile-"));
     original = join(profile, ".ave");
     for (const dir of [["plugins", "alice-plugin"], ["mcp", "example-server"], ["workspace", "alice-project"], ["logs"], ["sessions"], ["runtime", "uv"]]) {
       mkdirSync(join(original, ...dir), { recursive: true });

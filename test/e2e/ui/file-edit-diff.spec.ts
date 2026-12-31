@@ -22,7 +22,7 @@ async function runScriptedTurn(steps: (directory: string) => ScriptedStep[], pre
   (settings.llm as { vendors: Record<string, { baseUrl?: string }> }).vendors["openai-compatible"].baseUrl = model.baseUrl;
   let ctx: Awaited<ReturnType<typeof launchSeededElectron>> | undefined;
   try {
-    ctx = await launchSeededElectron({ sessionTitle: "File diff cards", settings, historyRows: [] });
+    ctx = await launchSeededElectron({ sessionTitle: "File diff cards", settings, historyRows: [], toolHelp: "compact-file-batches" });
     writePermissionSettingsFixture(ctx.aveHome, JSON.stringify({ permissions: { reviewer: { interactive: { autoApprove: "off" } } } }));
     // Files of the default project, where a person's own files are.
     const project = join(ctx.aveHome, "workspace");
@@ -40,6 +40,11 @@ async function runScriptedTurn(steps: (directory: string) => ScriptedStep[], pre
     await composer.fill("Change the files.");
     await composer.press("Enter");
     await body(ctx.page, directory, model.toolResults, ctx.app);
+    const tools = JSON.parse(model.toolLists()[0]) as Array<{ function: { name: string } }>;
+    const names = tools.map(tool => tool.function.name);
+    expect(names).toEqual(expect.arrayContaining(["read", "write", "edit", "shell"]));
+    expect(names).not.toContain("apply_patch");
+    expect(names).not.toContain("write_file");
   } finally {
     if (ctx) await teardownSeededElectron(ctx, { terminate: true });
     await model.close();
