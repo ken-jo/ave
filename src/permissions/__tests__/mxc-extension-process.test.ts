@@ -93,6 +93,18 @@ describe("owned native process state machine", () => {
     expect(fixture.native.dispose).toHaveBeenCalledOnce();
   });
 
+  it("repeats the SDK's exit check at once until the process is terminal, then leaves it alone", async () => {
+    const fixture = createMxcNativeProcess();
+    let checks = 0;
+    const process = new MxcNativeProcess({ ...fixture.native, poll: () => { if (++checks === 3) fixture.native.kill(); } } as typeof fixture.native);
+    await process.checkExitNow();
+    expect(process.state).toBe("terminated");
+    expect(checks).toBe(3);
+    await process.checkExitNow();
+    expect(checks).toBe(3);
+    await process.dispose();
+  });
+
   it("drains unread output on stop", async () => {
     const fixture = createMxcNativeProcess();
     const process = new MxcNativeProcess(fixture.native);

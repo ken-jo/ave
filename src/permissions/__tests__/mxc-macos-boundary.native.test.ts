@@ -34,6 +34,7 @@ import { __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootFor
 import pins from "../mxc-launcher-pins.json" with { type: "json" };
 import { _runSeatbeltCanaryForTest, buildSeatbeltShellRequest, detectHostMxcMacShellSupport } from "../mxc-macos.js";
 import { configureSeatbeltLocalPorts } from "../seatbelt-local-ports.js";
+import { escapeSeatbeltRegex } from "../macos-sandbox-wrap.js";
 import { rawIpProbeShellLines } from "../mxc-macos-raw-ip.js";
 import { posixPolicyLookups } from "../mxc-posix.js";
 import { _mxcShellStandbyPidForTest, dropMxcShellStandbys, mxcShellSupervisorLocation, stageMxcShellRequest, startMxcShellSupervisor } from "../mxc-shell-supervisor-client.js";
@@ -959,7 +960,7 @@ print scalar <$peer>;
     const config = join(runtime, runDir, "request.json");
     expect(statSync(config).mode & 0o777).toBe(0o600);
     const request = JSON.parse(readFileSync(config, "utf8"));
-    expect(request.seatbelt.profileOverride).toContain('(subpath "/private/etc/hosts")');
+    expect(request.filesystem.deniedPaths).toContain("/private/etc/hosts");
     expect(request.filesystem.deniedPaths).toContain(libraryDeny);
     const completion = run(launch);
     await Promise.race([
@@ -1386,9 +1387,10 @@ req.end();
     model = buildPolicyModel({
       floors: [], userGrants: [], extensionManifests: [], launchGrants: [policyGrantRow(project, "rw", "launch-grant", true)],
     }),
+    foldsCase = true,
   ) {
     const { request } = buildSeatbeltShellRequest({
-      model, cwd: project, commandLine, timeoutMs, lookups: posixPolicyLookups(root, true),
+      model, cwd: project, commandLine, timeoutMs, lookups: posixPolicyLookups(root, foldsCase),
       env: { HOME: home, PATH: "/usr/bin:/bin" }, proxyUrl: "http://127.0.0.1:1",
     });
     edit?.(request);
@@ -1583,9 +1585,74 @@ req.end();
     expect(performance.now() - startedAt).toBeLessThan(5_000);
   });
 
+  it("decides every spelling alike whether a folder's names have one filter each or share one", async () => {
+    // Names a regular expression could read differently: its own characters, a longer and a shorter name, case.
+    const names = ["keys", "a.b", "a+b (c)", "x[1]{2}", "$h^m|n"];
+    const near = ["keysx", "xkeys", "KEYS", "\u212aeys", "keys ", "aXb", "A.B", "aab (c)", "x1", "h", "keys\nx"];
+    const shared = join(root, "shared");
+    for (const base of [join(project, "denied"), join(project, "fixed"), shared]) {
+      for (const name of [...names, "keysx", "aXb", "x1", "h"]) mkdirSync(join(base, name), { recursive: true });
+      for (const name of [...names, "keysx", "aXb", "x1", "h"]) writeFileSync(join(base, name, "in"), "x");
+    }
+    const model = buildPolicyModel({
+      userGrants: [], extensionManifests: [],
+      floors: names.flatMap(name => [policyFloorRow(join(project, "denied", name), "denied", "read-boundary", true),
+        policyFloorRow(join(project, "fixed", name), "ro", "protected-name", true)]),
+      launchGrants: [policyGrantRow(project, "rw", "launch-grant", true),
+        ...names.map(name => policyGrantRow(join(shared, name), "ro", "launch-grant", true))],
+    });
+    // Each probe undoes what it managed to do, so both runs meet the same files.
+    const script = join(project, "probe.pl");
+    writeFileSync(script, String.raw`use strict; use Socket; my @names = map { pack("H*", $_) } split(/,/, shift @ARGV);
+for my $base (@ARGV) { for my $name (@names) { my $p = "$base/$name"; my @r;
+  push @r, open(my $f, "<", "$p/in") ? "ok" : $! + 0;
+  my $made = mkdir($p); push @r, $made ? "ok" : $! + 0; rmdir($p) if $made;
+  push @r, open(my $n, ">", "$p/new") ? "ok" : $! + 0; unlink("$p/new");
+  my $moved = rename($p, "$base/moved"); push @r, $moved ? "ok" : $! + 0; rename("$base/moved", $p) if $moved;
+  push @r, defined((lstat($p))[0]) ? "ok" : $! + 0;
+  socket(my $s, PF_UNIX, SOCK_STREAM, 0); my $free = !-e $p; chdir($base);
+  push @r, bind($s, sockaddr_un($name)) ? "ok" : $! + 0; unlink($p) if $free;
+  print unpack("H*", $name), " ", join(",", @r), "\n"; } }`);
+    const command = `/usr/bin/perl ${quote(script)} ${[...names, ...near].map(name => Buffer.from(name).toString("hex")).join(",")} ${
+      [join(project, "denied"), join(project, "fixed"), shared].map(quote).join(" ")}`;
+    const outcomes: string[] = [];
+    for (const foldsCase of [true, false]) {
+      const { staged } = await stageDirect(command, 20_000, undefined, model, foldsCase);
+      const profile: string = JSON.parse(readFileSync(staged.requestPath, "utf8")).seatbelt.profileOverride;
+      expect(profile.includes(`${escapeSeatbeltRegex(join(project, "denied"))}/(keys|`)).toBe(foldsCase);
+      expect(profile.includes(`${escapeSeatbeltRegex(shared)}/(keys|`)).toBe(foldsCase);
+      const ran = await collectShell(startMxcShellSupervisor(staged, 20_000, undefined, () => {}, "test:grouped-names", supervisor.location));
+      expect(ran).toMatchObject({ code: 0, cleanupUnverified: false });
+      outcomes.push(ran.stdout);
+    }
+    const lines = outcomes[0]?.trim().split("\n") ?? [];
+    expect(lines).toHaveLength(3 * (names.length + near.length));
+    // The control: a named folder is closed, a neighbour is open.
+    expect(lines[0]).toMatch(/ 1,/u);
+    expect(lines[names.length]).toMatch(/ ok,/u);
+    expect(outcomes[0]).toBe(outcomes[1]);
+  });
+
+  it("reports a finished command without waiting for the SDK's next exit check", async () => {
+    const waits: number[] = [];
+    for (let run = 0; run < 5; run += 1) {
+      const { staged } = await stageDirect("/usr/bin/true", 5_000);
+      const launch = startMxcShellSupervisor(staged, 5_000, undefined, () => {}, "test:exit-check", supervisor.location);
+      let ended = 0;
+      launch.child.stdout.once("end", () => { ended = performance.now(); }).resume();
+      await launch.readiness;
+      const ready = performance.now();
+      expect(await launch.completion).toMatchObject({ code: 0, cleanupUnverified: false });
+      expect(ended).toBeGreaterThan(0);
+      waits.push(performance.now() - ready);
+    }
+    // The SDK checks every 100 ms from its spawn, so without the early check every one of these waits about 90 ms.
+    expect(Math.min(...waits)).toBeLessThan(60);
+  });
+
   it("runs a row-cap request above one frame and refuses a staged file altered after its digest", async () => {
     // About 400 generated rows: an admitted folder with a denied child, 199 times, beside the project grant.
-    const folders = Array.from({ length: 199 }, (_, index) => join(root, "rows", `r${index}`));
+    const folders = Array.from({ length: 199 }, (_, index) => join(root, "rows", `r${index}-${"x".repeat(80)}`));
     for (const folder of folders) mkdirSync(join(folder, "secret"), { recursive: true });
     const capped = await stageDirect("printf cap-ok", 10_000, undefined, buildPolicyModel({
       userGrants: [], extensionManifests: [],

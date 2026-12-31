@@ -7,12 +7,13 @@ import { isOsSandboxActive, resetOsSandbox } from "../../permissions/os-sandbox.
 import { setProvenLinuxHolderRoute } from "../../permissions/linux-holder-route.js";
 import {
   __resetContainerShellSubstrateForTest, __resetMacExtensionPlanForTest, __resetSandboxBootOutcomeForTest,
-  __resetSandboxRequestedAtBootForTest, detectSandboxCapability, getSandboxBootOutcome, setLinuxHolderSupport,
+  __resetSandboxRequestedAtBootForTest, detectSandboxCapability, getSandboxBootOutcome, onSandboxStatusChanged, setLinuxHolderSupport,
 } from "../../permissions/sandbox-capability.js";
 import { initSandboxGate } from "../steps/sandbox-init.js";
 
 const stub = vi.hoisted(() => ({
   shell: vi.fn<() => Promise<import("../../shared/sandbox-capability-info.js").SandboxContainerShellSupport>>(),
+  standby: vi.fn<() => void>(),
 }));
 
 vi.mock("../../permissions/mxc-linux.js", async original => ({
@@ -29,6 +30,10 @@ vi.mock("../../permissions/mxc-linux.js", async original => ({
 vi.mock("../../permissions/mxc-macos.js", async original => ({
   ...await original<typeof import("../../permissions/mxc-macos.js")>(),
   detectHostMxcMacShellSupport: stub.shell,
+}));
+vi.mock("../../permissions/mxc-shell-supervisor-client.js", async original => ({
+  ...await original<typeof import("../../permissions/mxc-shell-supervisor-client.js")>(),
+  prepareMxcShellStandby: stub.standby,
 }));
 vi.mock("../../permissions/seatbelt-holder-boot.js", () => ({
   startSeatbeltHolderBootServices: async ({ publish }: { publish(readiness: { ready: true }): void }) => publish({ ready: true }),
@@ -50,6 +55,7 @@ const host = process.platform;
 beforeEach(() => {
   vi.stubEnv("AVE_SANDBOX_ENABLED", "");
   vi.stubEnv("AVE_PLUGIN_WORKER_CONFINEMENT", "");
+  stub.standby.mockReset();
   stub.shell.mockReset().mockResolvedValue({ state: "available" });
 });
 afterEach(async () => {
@@ -67,9 +73,14 @@ afterEach(async () => {
 describe.each(["darwin", "linux"] as const)("B9 %s boot", platform => {
   it("starts the real relay with zero process-wide confinement", async () => {
     setProcessPlatform(platform);
+    // A status change stops every waiting supervisor, so the one for the first command starts after the last of them.
+    let changesAfterStandby = 0;
+    stub.standby.mockImplementation(() => { onSandboxStatusChanged(() => { changesAfterStandby += 1; }); });
     await initSandboxGate(createSandboxBootHarness().context(true, true));
     expect(getSandboxBootOutcome()?.action).toBe("activate");
     expect(isOsSandboxActive()).toBe(true);
+    expect(stub.standby).toHaveBeenCalledTimes(platform === "darwin" ? 1 : 0);
+    expect(changesAfterStandby).toBe(0);
     expect(detectSandboxCapability().confines).toEqual({ filesystem: false, process: false, network: false });
   });
 
@@ -89,6 +100,7 @@ describe.each(["darwin", "linux"] as const)("B9 %s boot", platform => {
     if (explicit) await expect(boot).rejects.toThrow("shell-start-failed");
     else await boot;
     expect(getSandboxBootOutcome()?.action).toBe(explicit ? "abort" : "degrade");
+    expect(stub.standby).not.toHaveBeenCalled();
     expect(isOsSandboxActive()).toBe(false);
   });
 
