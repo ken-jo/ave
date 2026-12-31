@@ -99,6 +99,8 @@ export interface MessageMeta {
   userGuidance?: true;
   /** The person typed or pasted this row's text (`displayText`, or the first text of `content`) on this computer. */
   typedByUser?: true;
+  /** The parts of this row a person typed, where the row holds other text too. */
+  typedText?: readonly string[];
   /** On a compaction boundary: the person's messages it covers, oldest first, as `content` shows them. */
   keptMessages?: Array<{ text: string; left?: { at: number; characters: number } }>;
   /**

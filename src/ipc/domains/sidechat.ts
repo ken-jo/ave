@@ -47,6 +47,7 @@ import { redactOutgoingDisplayText, sanitizeOutgoingInput, validateUserContentPa
 import type { IpcDeps } from "../types.js";
 import type { SubAgentTranscriptResult } from "../../shared/subagent-transcript.js";
 import type { PaneChatSurface } from "../../shared/browser-surface.js";
+import { queueRowOnly } from "../../shared/conversation-input-command.js";
 import { formatQueueInject } from "../../shared/conversation-input-grouping.js";
 import { type ConversationInputAdmission, ConversationInputBinding, createConversationInputSteerer, observeQueueReadiness } from "../handlers/conversation-input.js";
 
@@ -237,13 +238,13 @@ export function registerSideChatHandlers(deps: IpcDeps): import("./transcript.js
   ipcMain.handle(CHANNELS.sidechat.queueInput, async (event, command: unknown, expectedSessionId: unknown, keyboard?: unknown) => {
     if (!admitHostRendererSender(event, CHANNELS.sidechat.queueInput)) return UNAUTHORIZED_FRAME;
     const keyboardSurface = keyboard === true ? captureKeyboardSurface(event.sender) : undefined;
-    if (keyboardSurface === null) return INPUT_ATTESTATION_REFUSED;
+    if (keyboardSurface === null && !queueRowOnly(command)) return INPUT_ATTESTATION_REFUSED;
     const window = approvalOwnerWindow(event);
     if (!window) return UNAUTHORIZED_FRAME;
     if (typeof expectedSessionId !== "string" || !isValidSessionId(expectedSessionId)) {
       return { ok: false, error: "invalid-session-id" };
     }
-    const keyboardUse = keyboardSurface && { gesture: USER_GESTURE, surface: keyboardSurface };
+    const keyboardUse = keyboardSurface ? { gesture: USER_GESTURE, surface: keyboardSurface } : undefined;
     return (await sendWithKeyboardProof(keyboardUse, keyboardTextOfCommand(command), proof => commandInput({
       deadlineMs: DEADLINE_MS, loop: "side", side: { windowId: window.id, threadId: expectedSessionId }, command: wireObject(command as object),
       ...(proof && { keyboard: proof }),
@@ -261,7 +262,8 @@ export function registerSideChatHandlers(deps: IpcDeps): import("./transcript.js
       inputQueue = bindQueue(loop, target);
       inputQueueByLoop.set(loop, inputQueue);
     }
-    return inputQueue.command(command, false, keyboardIntent);
+    // A proof on a plain row only says who typed it: a correction of a running command names that command.
+    return inputQueue.command(command, false, queueRowOnly(command) ? undefined : keyboardIntent, keyboardIntent !== undefined);
   };
   const turnsOf = (loop: ConversationLoop): LoopTurns => {
     let turns = turnsByLoop.get(loop);
@@ -559,7 +561,7 @@ export function registerSideChatHandlers(deps: IpcDeps): import("./transcript.js
         } : completion.sink,
         {
           settingsService,
-          ...(queueAdmission ? { hostSubmitted: true as const, queueDelivery: queueAdmission.delivery } : {}),
+          ...(queueAdmission ? { hostSubmitted: true as const, queueDelivery: queueAdmission.delivery, typedText: queueAdmission.typedText.map(text => redactOutgoingDisplayText(settingsService, text)) } : {}),
           inputOrigin,
           ...(displayText === undefined ? {} : { displayText }),
           ...(inputOrigin === "user-keyboard" ? { keyboard: { intent: keyboardIntent, sessionId: turnSideChatSessionId } } : {}),

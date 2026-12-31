@@ -113,7 +113,7 @@ function buildSurfaceForChatGroup(chatGroupId: string) {
   sendRoutineRequest: (input: string, userIntent?: UserKeyboardIntentSnapshot) =>
     ipcRenderer.invoke(CHANNELS.chat.sendRoutineRequest, input, consumeUserKeyboardIntent(userIntent), chatGroupId),
   chatQueueInput: (command: ConversationInputCommand, intent?: UserKeyboardIntentSnapshot): Promise<ConversationInputReply> =>
-    command.kind === "interrupt"
+    intent !== undefined || command.kind === "interrupt"
       ? ipcRenderer.invoke(CHANNELS.chat.queueInput, command, chatGroupId, consumeUserKeyboardIntent(intent))
       : ipcRenderer.invoke(CHANNELS.chat.queueInput, command, chatGroupId),
   chatConversationModel: async () => ipcRenderer.invoke(CHANNELS.chat.conversationModel, chatGroupId) as Promise<ConversationModelReadResult>,

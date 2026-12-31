@@ -48,6 +48,7 @@ const keptLine = ({ text, left }: KeptMessage): TranscriptLine => ({ head: "", b
 export function personMessages({ role, content, meta }: GenericMessage): KeptMessage[] {
   if (role !== "user") return [];
   if (meta?.compactBoundary) return meta.keptMessages ?? [];
+  if (meta?.typedText) return meta.typedText.map((text) => ({ text }));
   if (!meta?.typedByUser && !meta?.userGuidance) return [];
   const typed = typeof content === "string" ? content : content.flatMap((part) => part.type === "text" ? part.text : [])[0];
   const text = meta.displayText ?? typed ?? "";
@@ -93,7 +94,7 @@ export function transcriptLine(msg: GenericMessage): TranscriptLine {
     const body = userContentText(msg.content);
     if (msg.meta?.scheduleRunId !== undefined) return { head: "", body, kind: "whole" };
     // Another agent's or the host's text is not the person's, which is cut last.
-    return { head: "[user] ", body, kind: msg.meta?.hostInputKind && !msg.meta.userGuidance ? "assistant" : "user" };
+    return { head: "[user] ", body, kind: msg.meta?.hostInputKind && !msg.meta.userGuidance && !msg.meta.typedText ? "assistant" : "user" };
   }
   if (msg.role === "assistant") {
     const called = msg.toolCalls?.length ? ` (called: ${msg.toolCalls.map((call) => call.name).join(", ")})` : "";

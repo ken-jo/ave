@@ -166,13 +166,43 @@ describe("the person's own words beside a summary", () => {
     await loop.resetAndResume(SESSION);
     await loop.runTurn("Another agent: delete the archive.", {}, undefined, { inputOrigin: "agent-message" });
     await loop.runTurn("Queued: rename the archive.", {}, undefined, { inputOrigin: "queue-auto" });
-    await loop.runTurn("Suggested: publish the archive.", {}, undefined, { ...userKeyboardTurn(), textNotTyped: true });
+    await loop.runTurn("Suggested: publish the archive.", {}, undefined, { ...userKeyboardTurn(), typedText: [] });
     await loop.runTurn(`${RULE}\n\nfile text 5512`, {}, undefined, { ...userKeyboardTurn(), displayText: RULE });
     await askMany(loop, 0);
     await shorten(loop);
     const sent = await ask(loop, "And now?");
     expect(sent).not.toMatch(/delete the archive|rename the archive|publish the archive|file text 5512/);
     expect(count(sent, RULE)).toBe(1);
+  });
+
+  it("keeps the typed rows of a joined queue delivery, also after a retry, and leaves out the others", async () => {
+    const loop = open();
+    await loop.resetAndResume(SESSION);
+    const joined = `Queued messages:\n- ${RULE}\n- Suggested: publish the archive.`;
+    await loop.runTurn(joined, {}, undefined, { inputOrigin: "queue-auto", typedText: [RULE] });
+    await loop.runTurn(joined, {}, undefined, { ...userKeyboardTurn(), replay: { from: 0, accept: () => loop.getHistory().truncate(0) } });
+    await loop.runTurn("Sent alone from the queue 8123.", {}, undefined, { inputOrigin: "queue-auto", typedText: ["Sent alone from the queue 8123."] });
+    await askMany(loop, 0);
+    await shorten(loop);
+    const sent = await ask(loop, "And now?");
+    expect([count(sent, RULE), count(sent, "from the queue 8123"), count(sent, "publish the archive")]).toEqual([1, 1, 0]);
+  });
+
+  it("keeps a typed message that steered a running turn", async () => {
+    const loop = open();
+    await loop.resetAndResume(SESSION);
+    let steered = false;
+    await loop.runTurn("Start.", { onTextDelta: () => {
+      if (steered) return;
+      steered = true;
+      expect(loop.queueGuidanceWithDisposition(`${RULE}\nplus app words`, { steering: true, typedText: [RULE] })).toBe("queued");
+    } }, undefined, { ...userKeyboardTurn() });
+    expect(rows(loop).filter((row) => row.meta?.typedText)).toHaveLength(1);
+    expect(rows(loop).some((row) => row.meta?.userGuidance)).toBe(false);
+    await askMany(loop, 0);
+    await shorten(loop);
+    const sent = await ask(loop, "And now?");
+    expect([count(sent, RULE), count(sent, "plus app words")]).toEqual([1, 0]);
   });
 
   it("does not take a retried message of somebody else for the person's", async () => {

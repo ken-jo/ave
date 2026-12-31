@@ -595,16 +595,18 @@ async function runTurnInSpan(
     // Show typed resource markers rather than server attachment bodies in the user transcript bubble.
     const carriesResourceAttachment = countResourceAttachmentFences(attachmentParts) > 0;
     // A replayed row stays what it was: the click does not show who wrote it.
-    const typedByUser = userKeyboardVerified && !isRemoteControllerTurn && options.unattendedAuthority === undefined
-      && !options.resumesInterruptedTurn && !options.textNotTyped
-      && (!options.replay || self.history.getMessages()[options.replay.from]?.meta?.typedByUser === true);
+    const replaced = options.replay && self.history.getMessages()[options.replay.from]?.meta;
+    const provenByKeyboard = userKeyboardVerified && !isRemoteControllerTurn && options.unattendedAuthority === undefined && !options.resumesInterruptedTurn;
+    const typedText = options.typedText ?? (provenByKeyboard ? replaced?.typedText?.filter((text) => turnInput.includes(text)) : undefined) ?? [];
+    const typedByUser = options.typedText || typedText.length ? typedText.length === 1 && typedText[0] === (options.displayText ?? turnInput)
+      : provenByKeyboard && (!options.replay || replaced?.typedByUser === true);
     const userMeta: MessageMeta = {
       // Preserve a caller-announced row ID; append mints one only if absent.
       messageId: userMessageId,
       ...(agentMessageInputId ? { hostInjectionId: agentMessageInputId, hostInputKind: "agent-message" as const } : {}),
       ...(personaPromptMeta ? { activePersonaPrompt: personaPromptMeta } : {}),
       ...(options.resumesInterruptedTurn ? { resumesInterruptedTurn: true as const } : {}),
-      ...(typedByUser ? { typedByUser: true as const } : {}),
+      ...(typedByUser ? { typedByUser: true as const } : typedText.length ? { typedText } : {}),
       ...(options.displayText !== undefined
         ? { displayText: options.displayText }
         : customCommandDisplayText !== undefined

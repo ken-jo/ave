@@ -1527,7 +1527,7 @@ describe("ChatView", () => {
     fireEvent.change(input, { target: { value: "Unacknowledged queued draft" } });
     fireEvent.keyDown(input, { key: "Enter", code: "Enter", altKey: true });
     expect(input).toHaveValue("");
-    expect(api.chatQueueInput).toHaveBeenCalledWith(expect.objectContaining({ kind: "add" }), undefined);
+    expect(api.chatQueueInput).toHaveBeenCalledWith(expect.objectContaining({ kind: "add" }), expect.objectContaining({ inputOrigin: "user-keyboard" }));
     await act(async () => { emitChatQueueRunning("main", false); });
     expect(source.queryByTestId("message-queue-row-text")).toBeNull();
     try {

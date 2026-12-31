@@ -188,7 +188,7 @@ export interface CoreKeyboardProof {
 
 /** A turn the window asks for. Main has checked the sender; `keyboard` in the params proves the gesture. */
 export type CoreTurnRequest =
-  | { readonly kind: "send"; readonly payload: JsonObject; readonly interrupt?: "check-session" | "take-over"; readonly ownerInput: boolean }
+  | { readonly kind: "send"; readonly payload: JsonObject; readonly interrupt?: "check-session" | "take-over"; readonly ownerInput: boolean; readonly typedAfar?: boolean }
   | { readonly kind: "routine"; readonly input: string }
   | { readonly kind: "edit"; readonly messageId: string; readonly text: string }
   | { readonly kind: "continue"; readonly threadId: string }
@@ -242,6 +242,8 @@ export interface TurnInputParams extends CoreRequestParams {
   readonly side?: CoreSideTurnOwner;
   readonly command: JsonValue;
   readonly keyboard?: CoreKeyboardProof;
+  /** Typed in a window of the owner's other computer; no keyboard proof of this one. */
+  readonly typedAfar?: boolean;
 }
 
 export interface TurnInputResult {

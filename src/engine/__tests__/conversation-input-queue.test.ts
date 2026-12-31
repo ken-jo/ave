@@ -104,6 +104,28 @@ describe("steering a running turn", () => {
   });
 });
 
+describe("what a waiting row knows about who typed it", () => {
+  const typedRows = (queue: ConversationInputQueue) => queue.snapshot().rows.map(row => row.typed ?? false);
+
+  it("keeps the mark through an edit only when both the row and the edit were typed", () => {
+    const queue = new ConversationInputQueue();
+    const typed = queue.add("mine", "queue", undefined, false, true) ?? "";
+    const chosen = queue.add("a suggestion", "queue") ?? "";
+    expect(typedRows(queue)).toEqual([true, false]);
+    queue.edit(typed, "mine, longer", true);
+    queue.edit(chosen, "a suggestion, longer", true);
+    expect(typedRows(queue)).toEqual([true, false]);
+    queue.edit(typed, "put there by something else");
+    expect(typedRows(queue)).toEqual([false, false]);
+  });
+
+  it("never marks an app's text", () => {
+    const queue = new ConversationInputQueue();
+    queue.add("draft", "queue", "mcp:notes", false, true);
+    expect(typedRows(queue).includes(true)).toBe(false);
+  });
+});
+
 describe("conversation input queue claims", () => {
   it("preserves FIFO and distinguishes identical rows by ID", () => {
     const queue = new ConversationInputQueue();

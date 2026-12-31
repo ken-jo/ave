@@ -809,7 +809,7 @@ describe("SideChatView — the main composer's input system", () => {
     fireEvent.keyDown(textarea, { key: "Enter", altKey: true });
     const restore = await view.findByRole("button", { name: t("messageQueuePanel.restoreDraft") });
     expect(side.queueInput).toHaveBeenCalledWith(
-      expect.objectContaining({ kind: "add", mode: "queue", text }), "side-1", undefined,
+      expect.objectContaining({ kind: "add", mode: "queue", text }), "side-1", expect.objectContaining({ inputOrigin: "user-keyboard" }),
     );
     expect(textarea.value).toBe("");
     fireEvent.click(restore);

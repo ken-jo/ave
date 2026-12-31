@@ -28,10 +28,12 @@ import { parseTurnReviewDecision, type TurnReviewError, type TurnReviewResult } 
 import { controlShellTask, endShellSession, listAllShellTasks, listShellTasks, ShellSessionCleanupError, stopAllShellTasks } from "../../tools/shell-tools.js";
 import { wakeLocalJudge } from "../../engine/orchestrator.js";
 import { isRewindMode, type RewindMode } from "../../shared/code-rewind.js";
+import { queueRowOnly } from "../../shared/conversation-input-command.js";
 import { formatQueueDisplay, formatQueueInject, queueAppSource } from "../../shared/conversation-input-grouping.js";
 import { ConversationInputBinding, createConversationInputSteerer, observeQueueReadiness } from "../handlers/conversation-input.js";
 import {
   BRANCH_CONTINUATION_REFUSED, bindRemoteControllerToSession, captureKeyboardGesture, hasUserKeyboardIntent, INPUT_ATTESTATION_REFUSED, InputAttestationError, refuseFailedAttestation, USER_GESTURE, RETRY_STEERING_NOT_RESENT, USER_KEYBOARD_REQUIRED,
+  isRemoteConnection,
   isRemoteControllerAuthorityCurrent,
   type UserKeyboardIntent,
 } from "../../shared/chat-origin.js";
@@ -1195,16 +1197,20 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     return (group: ChatGroupContext, args: A) => send({ loop: group.address, args });
   };
 
-  const commandInput = desktopCalls.request("main", "turn/input", ({ loop, command, keyboard }) => {
-    const { inputQueue } = groupAt(loop);
+  const commandInput = desktopCalls.request("main", "turn/input", ({ loop, command, keyboard, typedAfar }) => {
+    const group = groupAt(loop);
+    const { inputQueue } = group;
     if (!inputQueue) throw new ChatGroupAddressError("chat-group-closed");
     const intent = receiveUserKeyboardIntent(keyboard, keyboardTextOfCommand(command));
-    return { reply: wireObject(inputQueue.command(command, true, intent)) };
+    const remoteUser = environmentOf(group)?.remoteUser;
+    const typed = intent !== undefined || (typedAfar === true && remoteUser !== undefined && isRemoteConnection(remoteControllerAuthorityFor(remoteUser)));
+    return { reply: wireObject(inputQueue.command(command, true, intent, typed)) };
   });
   ipcMain.handle(CHANNELS.chat.queueInput, async (event, command: unknown, chatGroupId: unknown, keyboard?: unknown) => {
     if (!admitHostRendererSender(event, CHANNELS.chat.queueInput)) return UNAUTHORIZED_FRAME;
-    const keyboardSurface = keyboard === true && !remoteEnvironmentOf(event.sender) ? captureKeyboardSurface(event.sender) : undefined;
-    if (keyboardSurface === null) return INPUT_ATTESTATION_REFUSED;
+    const afar = remoteEnvironmentOf(event.sender) !== undefined;
+    const keyboardSurface = keyboard === true && !afar ? captureKeyboardSurface(event.sender) : undefined;
+    if (keyboardSurface === null && !queueRowOnly(command)) return INPUT_ATTESTATION_REFUSED;
     const address = captureGroupAddress(event, chatGroupId, CHANNELS.chat.queueInput);
     const group = resolveGroup(address);
     if (contentsOf(group) !== address.sender) return UNAUTHORIZED_FRAME;
@@ -1214,9 +1220,10 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       primaryInputDocument = address.document;
     }
     group.inputQueue ??= bindGroupInput(group);
-    const keyboardUse = keyboardSurface && { gesture: USER_GESTURE, surface: keyboardSurface };
+    const keyboardUse = keyboardSurface ? { gesture: USER_GESTURE, surface: keyboardSurface } : undefined;
     return (await sendWithKeyboardProof(keyboardUse, keyboardTextOfCommand(command), proof => commandInput({
       deadlineMs: TURN_DEADLINE_MS, loop: group.address, command: wireObject(command as object), ...(proof && { keyboard: proof }),
+      ...(afar && keyboard === true && { typedAfar: true }),
     }))).reply;
   });
 
@@ -1606,7 +1613,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
 
   const sendMessage = async (
     group: ChatGroupContext,
-    { payload: { input, expectedSessionId, sendRequestId }, interrupt, ownerInput }: Extract<CoreTurnRequest, { kind: "send" }>,
+    { payload: { input, expectedSessionId, sendRequestId }, interrupt, ownerInput, typedAfar }: Extract<CoreTurnRequest, { kind: "send" }>,
     payload: object,
     keyboardIntent: VerifiedUserKeyboardIntent | undefined,
   ) => {
@@ -1629,7 +1636,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       }
       const environment = environmentOf(group);
       const send = () => group.commandPort.execute(environment?.remoteUser ?? DESKTOP_CONVERSATION_ACTOR, {
-        kind: "message.send", payload, keyboardIntent,
+        kind: "message.send", payload, keyboardIntent, ...(typedAfar && { typedAfar }),
         ...(environment && { until: environment.ended, tile: { ...(expectedSessionId !== undefined && { expectedSessionId }), ...(sendRequestId !== undefined && { sendRequestId }) } }),
       });
       const start = () => ownerInput ? runWithSkillMemoryOwnerInput(input as string, send) : send();
@@ -1663,7 +1670,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
         channel: CHANNELS.chat.send, payload: admitted.payload.input,
       }) !== null;
     return sendWithAttachments(e.sender.id, group.address, payload as object, (sent, attachments) => requestTurn(group, {
-      kind: "send", payload: sent, ownerInput,
+      kind: "send", payload: sent, ownerInput, ...(typed && remoteUser && { typedAfar: true }),
       ...(interrupt ? { interrupt: keyboardSurface || (typed && remoteUser) ? "take-over" : "check-session" } : {}),
     }, keyboard && keyboardSurface ? { gesture: admitted.payload, surface: keyboardSurface } : undefined, attachments));
   });
