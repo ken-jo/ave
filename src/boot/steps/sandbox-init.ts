@@ -653,6 +653,10 @@ export async function initSandboxGate(
             "activate",
             windowsStart === "proxy-only" ? "activate-windows-mxc-proxy-only" : decision.reason,
           );
+          if (process.platform === "darwin" && shellSupport?.state === "available") {
+            const { prepareMxcShellStandby } = await import("../../permissions/mxc-shell-supervisor-client.js");
+            prepareMxcShellStandby();
+          }
         } catch (initErr) {
           unsubscribeDenyMonitor?.();
           startupSignal?.throwIfAborted();

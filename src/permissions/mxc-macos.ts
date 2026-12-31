@@ -6,17 +6,17 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promis
 import { createServer, type Server } from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import type { HostResources } from "../main/host-resources.js";
 import type { MacRawIpVerdict, MxcRawIpUdpArrival, SandboxContainerShellSupport, SandboxContainerShellUnavailableReason } from "../shared/sandbox-capability-info.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { INVOCATION_PROXY_REFUSED_STATUS, openInvocationProxyListener } from "./egress-invocation-listener.js";
 import pins from "./mxc-launcher-pins.json" with { type: "json" };
+import { SEATBELT_ENV_NAME, SeatbeltShellRequestError } from "./mxc-macos-request.js";
 import { openMxcRawIpUdpListener, type MxcRawIpUdpSend } from "./mxc-raw-ip-udp.js";
 import {
   parseRawIpProbeOutput, RAW_IP_PROBE_BUDGET_S, RAW_IP_PROBER, rawIpProbeShellLines, RAW_IP_TARGET_DEADLINE_S, rawIpVerdict,
 } from "./mxc-macos-raw-ip.js";
-import { atOrUnder, canonicalPath, posixPolicyLookups, type PosixPolicyLookups } from "./mxc-posix.js";
+import { atOrUnder, canonicalPath, posixPolicyLookups, singleReadPosixLookups, type PosixPolicyLookups } from "./mxc-posix.js";
 import { requireMxcContainerStartRoot } from "./mxc-runtime-root.js";
 import { mxcShellSupervisorLocation, stageMxcShellRequest, startMxcShellSupervisor } from "./mxc-shell-supervisor-client.js";
 import { buildPolicyModel, policyFloorRow, policyGrantRow, type PolicyModel } from "./policy-model.js";
@@ -25,20 +25,6 @@ import { buildSeatbeltShellProfile, isSeatbeltProfileTooLarge, seatbeltProfileAl
 import { quoteSandboxWrappedWord } from "./sandbox-wrapped-command.js";
 
 const PROXY_ENV_KEYS = new Set(["http_proxy", "https_proxy", "all_proxy", "no_proxy", "ftp_proxy"]);
-
-/**
- * The only environment names a container shell is given. The SDK starts every command under /bin/sh, and macOS's
- * /bin/sh (bash 3.2) imports a function from any `BASH_FUNC_<name>%%` entry, which would stand in for the cwd
- * prelude's own builtins (`read`, `pwd`, `[`). The host builds this request and the supervisor checks it again.
- */
-export const SEATBELT_ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/u;
-
-class SeatbeltShellRequestError extends Error {
-  constructor(readonly code: "cwd-ungranted" | "proxy-invalid" | "env-invalid", message: string) {
-    super(message);
-    this.name = "SeatbeltShellRequestError";
-  }
-}
 
 export function buildSeatbeltShellRequest(input: {
   readonly commandLine: string;
@@ -54,7 +40,8 @@ export function buildSeatbeltShellRequest(input: {
   readonly enclosingRepository?: EnclosingRepositoryGrant;
   readonly newRepositories?: readonly string[];
 }) {
-  const { lookups, model } = input;
+  const { model } = input;
+  const lookups = singleReadPosixLookups(input.lookups);
   const proxyPort = Number(/^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})$/u.exec(input.proxyUrl)?.[1]);
   if (!Number.isInteger(proxyPort) || proxyPort > 65535) {
     throw new SeatbeltShellRequestError("proxy-invalid", "Container proxy must be an IPv4 loopback listener");
@@ -96,29 +83,6 @@ export function buildSeatbeltShellRequest(input: {
       seatbelt: { profileOverride, nestedPty: false },
       ui: { disable: true, clipboard: "none", injection: false },
     },
-  };
-}
-
-export function mapSeatbeltShellRequest(wire: ReturnType<typeof buildSeatbeltShellRequest>["request"]): ContainerRequest {
-  const { process, seatbelt, filesystem, network, runtimeConfig, ui } = wire;
-  return {
-    command: process.commandLine,
-    workingDirectory: process.cwd,
-    timeoutMs: process.timeout,
-    environment: Object.fromEntries(process.env.map((entry) => {
-      const separator = entry.indexOf("=");
-      if (separator <= 0) throw new SeatbeltShellRequestError("env-invalid", "Invalid container environment entry");
-      return [entry.slice(0, separator), entry.slice(separator + 1)];
-    })),
-    inheritDefaultEnvironment: process.inheritDefaultEnv,
-    containment: { type: "seatbelt", config: seatbelt },
-    filesystem: {
-      readwritePaths: [...filesystem.readwritePaths],
-      readonlyPaths: [...filesystem.readonlyPaths],
-      deniedPaths: [...filesystem.deniedPaths],
-    },
-    network: { ...network as ContainerRequest["network"], runtimeConfig },
-    ui: { disable: ui.disable, clipboard: ui.clipboard as NonNullable<ContainerRequest["ui"]>["clipboard"], allowInputInjection: ui.injection },
   };
 }
 

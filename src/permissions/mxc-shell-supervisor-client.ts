@@ -233,6 +233,12 @@ function refillStandby(location: ShellSupervisorLocation): void {
   });
 }
 
+/** Boot, once the sandbox state is final: start the first command's supervisor before the command. The check's own standby
+ * went with the status changes that followed it. */
+export function prepareMxcShellStandby(): void {
+  refillStandby(mxcShellSupervisorLocation());
+}
+
 function takeShellSupervisor(location: ShellSupervisorLocation, label: string): ShellSupervisorProcess {
   assertManagedChildProcessAdmissionOpen(label);
   const key = standbyKey(location);
