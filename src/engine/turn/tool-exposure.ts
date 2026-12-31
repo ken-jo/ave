@@ -49,6 +49,10 @@ export function buildToolExposureMetrics(
     const catalogEntries = toolRegistry.getToolCatalogForScope(scope).filter((entry) => entry.source !== "builtin");
     const loadedToolSourceCounts = emptyToolSourceCounts();
     for (const entry of loadedEntries) incrementToolSourceCounts(loadedToolSourceCounts, entry.source);
+    if (scope.fileBatches) {
+      const builtins = new Set(loadedEntries.filter(entry => entry.source === "builtin").map(entry => entry.name));
+      loadedToolSourceCounts.builtin = toolSchemas.filter(schema => builtins.has(schema.name) || !toolRegistry.findByName(schema.name)).length;
+    }
     const deferredCatalogSourceCounts = { plugin: 0, mcp: 0 };
     for (const entry of catalogEntries) {
       if (entry.source === "plugin") deferredCatalogSourceCounts.plugin += 1;

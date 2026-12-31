@@ -7,8 +7,9 @@ import { ToolRegistry } from "../../tools/registry.js";
 import { SystemPromptBuilder } from "../../prompts/system-prompt-builder.js";
 import { makePromptMemorySource } from "../../prompts/__tests__/test-helpers.js";
 import { createCallTool } from "../../tools/call-tool.js";
+import { createToolSearchTool } from "../../tools/tool-search.js";
 import { BashTool } from "../../tools/shell-tools.js";
-import { ApplyPatchTool, EditFileTool, ReadFileTool } from "../../tools/file-tools.js";
+import { ApplyPatchTool, createFileTools, EditFileTool, ReadFileTool } from "../../tools/file-tools.js";
 import { createReadToolResultChunkTool } from "../../tools/tool-result-chunk.js";
 import { prepareMarkedToolResultsForWire } from "../wire-serialize.js";
 import { makeBasicConversationLoopDeps, said, ScriptedTurnProvider, toolRound } from "./support/conversation-loop-fixtures.js";
@@ -204,16 +205,14 @@ describe("system prompt stability across turns", () => {
 });
 
 describe("session tool help", () => {
-  it("pins the description before the first transcript and restores it independently of the new-chat default", async () => {
+  it.each(["compact-file-batches", "compact-reference-catalog"] as const)("pins %s before the first transcript and restores its original prefix after restart", async (toolHelp) => {
     const root = await mkdtemp(join(tmpdir(), "ave-chat-help-"));
     const provider = new RecordingProvider();
     const { hasProviderSpy, refreshProviderSpy } = patchLoopProvider(provider);
     const toolRegistry = new ToolRegistry();
-    toolRegistry.register(createDynamicTool({
-      name: "grep_files", description: "Original help.", category: "read", source: "builtin",
-      isReadOnly: () => true, jsonSchema: { type: "object", properties: {} },
-      execute: async () => ({ output: "", isError: false }),
-    }));
+    for (const tool of [...createFileTools(), createReadToolResultChunkTool(), createToolSearchTool(), createCallTool()]) {
+      toolRegistry.register(tool);
+    }
     const open = (compactNewMainSessions: boolean) => {
       const memoryManager = new MemoryManager({ aveDir: root });
       memoryManager.load();
@@ -227,6 +226,9 @@ describe("session tool help", () => {
     };
     let loop = open(true);
     try {
+      const fileBatches = toolHelp === "compact-file-batches";
+      // Simulate a conversation created before the grouped file tools became the default.
+      if (!fileBatches) loop.sessionToolHelp = toolHelp;
       const id = loop.getSessionId();
       const { sessions } = loop.deps.memoryManager;
       const metadata = vi.spyOn(sessions, "saveSessionMetadata");
@@ -235,28 +237,37 @@ describe("session tool help", () => {
       const [firstSave] = transcript.mock.invocationCallOrder;
       if (firstSave === undefined) throw new Error("Missing transcript write");
       expect(metadata.mock.invocationCallOrder[0]).toBeLessThan(firstSave);
-      expect(sessions.loadSessionMetadata(id)?.toolHelp).toBe("compact-reference-catalog");
+      expect(sessions.loadSessionMetadata(id)?.toolHelp).toBe(toolHelp);
       expect(loop.resolveToolScope("")).toMatchObject({ compactTools: true, resultRead: true, referenceCatalog: true });
+      expect(loop.resolveToolScope("").fileBatches === true).toBe(fileBatches);
       await loop.runTurn("second", undefined, undefined, userKeyboardTurn());
       await loop.cleanupSession();
       sessions.closeSearchIndex();
 
-      loop = open(false);
-      expect(loop.resolveToolScope("").compactTools).toBeUndefined();
-      expect(loop.resolveToolScope("").resultRead).toBeUndefined();
-      expect(loop.resolveToolScope("").referenceCatalog).toBeUndefined();
+      loop = open(!fileBatches);
+      expect(loop.resolveToolScope("").fileBatches === true).toBe(!fileBatches);
       expect(await loop.loadSession(id)).toBe(true);
       expect(loop.resolveToolScope("")).toMatchObject({ compactTools: true, resultRead: true, referenceCatalog: true });
+      expect(loop.resolveToolScope("").fileBatches === true).toBe(fileBatches);
       const unrelated = loop.resolveToolScope("", undefined, randomUUID());
       expect(unrelated.compactTools).toBeUndefined();
       expect(unrelated.resultRead).toBeUndefined();
       expect(unrelated.referenceCatalog).toBeUndefined();
+      expect(unrelated.fileBatches).toBeUndefined();
       await loop.runTurn("third", undefined, undefined, userKeyboardTurn());
       expect(provider.requests).toHaveLength(3);
       const [first] = provider.requests;
-      const help = compactBuiltinHelp("grep_files");
-      if (!first || !help) throw new Error("Missing first request or tool help");
-      expect(first.tools?.find(tool => tool.name === "grep_files")?.description).toBe(help.description);
+      if (!first) throw new Error("Missing first request");
+      const names = first.tools?.map(tool => tool.name).sort();
+      if (fileBatches) {
+        expect(names).toEqual(["call_tool", "copy", "delete", "edit", "move", "open", "read", "tool_search", "write"]);
+      } else {
+        expect(names).toContain("apply_patch");
+        expect(names).not.toContain("read");
+        const help = compactBuiltinHelp("grep_files");
+        if (!help) throw new Error("Missing original tool help");
+        expect(first.tools?.find(tool => tool.name === "grep_files")?.description).toBe(help.description);
+      }
       expect(JSON.stringify(first.messages)).not.toContain("<ave-memory-index>");
       expect(JSON.stringify(first.messages)).toContain("<ave-user-preferences>");
       for (const request of provider.requests.slice(1)) {
@@ -267,9 +278,10 @@ describe("session tool help", () => {
       const outgoing = vi.spyOn(loop.deps.memoryManager.sessions, "saveSession");
       await loop.newConversation();
       await Promise.all(outgoing.mock.results.map(({ value }) => value));
-      expect(loop.resolveToolScope("").compactTools).toBeUndefined();
-      expect(loop.resolveToolScope("").resultRead).toBeUndefined();
-      expect(loop.resolveToolScope("").referenceCatalog).toBeUndefined();
+      const fresh = loop.resolveToolScope("");
+      for (const flag of ["compactTools", "resultRead", "referenceCatalog", "fileBatches"] as const) {
+        expect(fresh[flag]).toBe(fileBatches ? undefined : true);
+      }
     } finally {
       hasProviderSpy.mockRestore();
       refreshProviderSpy.mockRestore();
@@ -292,7 +304,7 @@ describe("session tool help", () => {
       loop.initializeConversation();
       const id = loop.getSessionId();
       await loop.pickSubAgentModels(false);
-      const saved = { sessionKind: "main", toolHelp: "compact-reference-catalog", subAgentsOnHard: true };
+      const saved = { sessionKind: "main", toolHelp: "compact-file-batches", subAgentsOnHard: true };
       expect(sessions.loadSessionMetadata(id)).toMatchObject(saved);
       const writes = vi.spyOn(sessions, "saveSessionMetadata");
       await loop.runTurn("first", undefined, undefined, userKeyboardTurn());
@@ -316,7 +328,24 @@ describe("session tool help", () => {
     expect(loop.resolveToolScope("").compactTools).toBe(true);
     expect(loop.resolveToolScope("").resultRead).toBeUndefined();
     expect(loop.resolveToolScope("").referenceCatalog).toBeUndefined();
+    expect(loop.resolveToolScope("").fileBatches).toBeUndefined();
     expect(loop.sessionToolHelp).toBeUndefined();
+  });
+
+  it("keeps canonical file tools for fixed lists and headless callers", () => {
+    for (const overrides of [{ forcedActiveToolNames: new Set(["read_file"]) }, { headless: true }]) {
+      const toolRegistry = new ToolRegistry();
+      for (const tool of [...createFileTools(), createToolSearchTool(), createCallTool()]) toolRegistry.register(tool);
+      const loop = new ConversationLoop(makeBasicConversationLoopDeps({
+        toolRegistry, compactNewMainSessions: true, disableSessionPersistence: true, ...overrides,
+      }));
+      loop.initializeConversation();
+      const scope = loop.resolveToolScope("");
+      expect(scope.fileBatches).toBeUndefined();
+      const names = loop.rebuildToolSchemas(scope).map(tool => tool.name);
+      expect(names).toContain("read_file");
+      expect(names).not.toContain("read");
+    }
   });
 
   it("keeps empty legacy sessions standard and limits the default to fresh main chats", async () => {
@@ -331,12 +360,14 @@ describe("session tool help", () => {
       expect(loop.resolveToolScope("").compactTools).toBeUndefined();
       expect(loop.resolveToolScope("").resultRead).toBeUndefined();
       expect(loop.resolveToolScope("").referenceCatalog).toBeUndefined();
+      expect(loop.resolveToolScope("").fileBatches).toBeUndefined();
       expect(memoryManager.sessions.loadSessionMetadata(id)?.toolHelp).toBeUndefined();
       for (const kind of ["routine", "subagent", "main"] as const) {
         await loop.newConversation(kind);
         expect(loop.resolveToolScope("").compactTools === true).toBe(kind === "main");
         expect(loop.resolveToolScope("").resultRead === true).toBe(kind === "main");
         expect(loop.resolveToolScope("").referenceCatalog === true).toBe(kind === "main");
+        expect(loop.resolveToolScope("").fileBatches === true).toBe(kind === "main");
       }
     } finally {
       await loop.cleanupSession();
@@ -356,6 +387,8 @@ function openReaderSession(readers: "both" | "file" | "result" = "both") {
     toolRegistry, compactNewMainSessions: true, disableSessionPersistence: true,
   }));
   loop.initializeConversation();
+  // Earlier saved conversations retain the original paired reader and wire names.
+  loop.sessionToolHelp = "compact-reference-catalog";
   return { loop, toolRegistry, file };
 }
 

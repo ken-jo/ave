@@ -1354,15 +1354,13 @@ export class ConversationLoop {
   private readonly schemaTools = new WeakMap<ToolSchema, Tool>();
 
   rebuildToolSchemas(scope: ToolScope): ToolSchema[] {
-    const schemas = rebuildToolSchemas(this.deps.toolRegistry, scope);
+    // Filter image-only tools before grouping them with file reads.
+    const schemas = rebuildToolSchemas(this.deps.toolRegistry, scope, currentRouteRefusesImageInput(this));
     for (const schema of schemas) {
       const tool = this.deps.toolRegistry.findByName(schema.name);
       if (tool) this.schemaTools.set(schema, tool);
     }
-    // A route whose model cannot take image input is not offered image-only tools; its estimates count the same list.
-    return currentRouteRefusesImageInput(this)
-      ? schemas.filter((schema) => this.deps.toolRegistry.findByName(schema.name)?.requiresImageInput !== true)
-      : schemas;
+    return schemas;
   }
 
   buildToolExposureMetrics(
@@ -1412,7 +1410,12 @@ export class ConversationLoop {
   resolveToolScope(input: string, turnScopedPluginIds?: ReadonlySet<string>, sessionId: string = this.sessionId): ToolScope {
     const scope = resolveToolScope(input, this.deps, this, turnScopedPluginIds, this.getSessionProjectRoot() ?? undefined, sessionId);
     if (sessionId === this.sessionId) {
-      if (this.sessionToolHelp === "compact-reference-catalog") scope.referenceCatalog = true;
+      if (this.sessionToolHelp === "compact-file-batches") {
+        const policy = turnExtensionPolicyContext.getStore();
+        if (this.sessionKind === "main" && scope.loadedToolNames === undefined && !this.deps.headless
+          && !policy?.headless && !policy?.unattendedStage) scope.fileBatches = true;
+      }
+      if (this.sessionToolHelp === "compact-file-batches" || this.sessionToolHelp === "compact-reference-catalog") scope.referenceCatalog = true;
       if (scope.referenceCatalog || this.sessionToolHelp === "compact-result-read") scope.resultRead = true;
       if (scope.resultRead || this.sessionToolHelp === "compact" || sessionId === this.compactToolsSessionId) {
         scope.compactTools = true;

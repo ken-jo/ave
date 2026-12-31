@@ -7,6 +7,8 @@ import type { LLMProvider, StreamEvent, StreamTurnParams, TurnSummary,
 import type { LLMVendor } from "../../shared/llm-vendor-defaults.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { createDynamicTool } from "../../tools/base.js";
+import { createFileTools } from "../../tools/file-tools.js";
+import { createReadToolResultChunkTool } from "../../tools/tool-result-chunk.js";
 import { fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
 import { llmModelListCacheKey } from "../../shared/llm-model-list.js";
 import type { TurnDecisionEvent } from "../turn/types.js";
@@ -77,6 +79,14 @@ function makeLoop(
   return loop;
 }
 
+function makeFileLoop(provider: LLMProvider, settings = fakeLlmSettings()) {
+  const tools = ["tool_search", "call_tool", "skill_read"].map(name => ({ name }));
+  const loop = makeLoop(provider, tools, settings, true);
+  for (const tool of [...createFileTools(), createReadToolResultChunkTool()]) loop.deps.toolRegistry.register(tool);
+  loop.initializeConversation();
+  return loop;
+}
+
 // Use a catalog alias without a Responses family to exercise Chat Completions.
 // An uncataloged model lets the endpoint report its own reasoning parameter contract.
 function chatCompletionsGpt5Settings(): ReturnType<typeof fakeLlmSettings> {
@@ -136,7 +146,40 @@ describe("ConversationLoop — provider-as-oracle tool-schema guard (#1182)", ()
     expect(retry).toEqual(["tool_search", "call_tool"]);
     expect(direct).toEqual([rejected === "tool_search" ? "call_tool" : "tool_search", "skill_read"]);
     expect(later).toEqual(first);
-    expect(loop.sessionToolHelp).toBe("compact-reference-catalog");
+    expect(loop.sessionToolHelp).toBe("compact-file-batches");
+    expect(loop.resolveToolScope("")).toMatchObject({ referenceCatalog: true, fileBatches: true });
+  });
+
+  it("filters image-only input before grouping the available readers", () => {
+    const reader = (model: string) => {
+      const loop = makeFileLoop(new ToolRecordingProvider([]), fakeLlmSettings({ provider: "openai", model }));
+      const read = loop.rebuildToolSchemas(loop.resolveToolScope("")).find(schema => schema.name === "read");
+      if (!read) throw new Error("Missing grouped reader");
+      return read.inputSchema;
+    };
+    const modes = (values: string[]) => ({
+      properties: { items: { items: { properties: { mode: { enum: expect.arrayContaining(values) } } } } },
+    });
+    const text = reader("gpt-4");
+    expect(text).toMatchObject(modes(["file", "document", "result"]));
+    expect(text).not.toMatchObject(modes(["image"]));
+    expect(reader("gpt-5.4-mini")).toMatchObject(modes(["file", "image"]));
+  });
+
+  it("keeps a rejected grouped reader out of the direct offer until the next turn", async () => {
+    const done: StreamEvent[] = [
+      { type: "text_delta", text: "done" },
+      { type: "message_complete", stopReason: "end_turn" },
+    ];
+    const provider = new ToolRecordingProvider([[rejection("read")], [rejection("tool_search")], done, done]);
+    const loop = makeFileLoop(provider);
+    await loop.runTurn("check", undefined, undefined, userKeyboardTurn());
+    await loop.runTurn("again", undefined, undefined, userKeyboardTurn());
+    const [first, retry, direct, later] = provider.toolNamesPerCall;
+    expect(first?.toSorted()).toEqual(["call_tool", "copy", "delete", "edit", "move", "open", "read", "tool_search", "write"]);
+    expect(retry).toEqual(first?.filter(name => name !== "read"));
+    expect(direct?.toSorted()).toEqual(["call_tool", "copy", "delete", "edit", "move", "open", "skill_read", "write"]);
+    expect(later).toEqual(first);
   });
 
   it("records the reasoning of the retry after the last rejected tool is removed", async () => {

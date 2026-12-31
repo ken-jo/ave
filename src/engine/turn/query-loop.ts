@@ -50,6 +50,7 @@ import type {
 } from "../../tools/executor.js";
 import { CALL_TOOL_NAME, TOOL_SEARCH_TOOL_NAME } from "../../tools/registry.js";
 import { MAX_TOOL_SEARCH_PER_TURN } from "../../shared/tool-exposure-policy.js";
+import { batchSearchWords, isFileBatchSchema, resolveBatchCalls } from "./file-batch-offer.js";
 import { offersResultRead, resolveResultReads } from "./result-read.js";
 import { forwardCalls, handleToolSearch, looksUpExtension, type OfferedTools } from "./on-demand-tools.js";
 import { admitApprovalAnswer, approvalFailureKind, type ApprovalFailureKind, type ApprovalRequestInput } from "../../permissions/approval-gate.js";
@@ -297,7 +298,7 @@ export async function queryLoop(
       toolSchemas = next;
     };
     const pluginActivationMessage = (content: string): string => {
-      const loadedCount = toolSchemas.filter((tool) => self.deps.toolRegistry.findByName(tool.name)?.source !== "builtin").length;
+      const loadedCount = toolSchemas.filter((tool) => !isFileBatchSchema(tool) && self.deps.toolRegistry.findByName(tool.name)?.source !== "builtin").length;
       if (!scope.deferral) return t("be_conversationLoop.pluginToolsEager", { content, loadedCount });
       const catalogCount = self.deps.toolRegistry.getToolCatalogForScope(scope).filter((entry) => entry.source !== "builtin").length;
       return t("be_conversationLoop.pluginToolsDeferred", { content, catalogCount, loadedCount });
@@ -476,9 +477,13 @@ export async function queryLoop(
     let pluginExpansions = 0;
     const lookedUpToolNamesForTurn: string[] = [];
     const offeredTools = (): OfferedTools => ({
-      loaded: toolSchemas.map(({ name, description }) => name === "read_file" && offersResultRead(toolSchemas)
-        ? { name, description, plainName: "read_tool_result_chunk", searchWords: "result chunk oversized" }
-        : { name, description, plainName: self.deps.toolRegistry.findByName(name)?.mcpRuleIdentity?.tool }),
+      loaded: toolSchemas.map(schema => {
+        const { name, description } = schema;
+        if (isFileBatchSchema(schema)) return { name, description, searchWords: batchSearchWords(schema) };
+        return name === "read_file" && offersResultRead(toolSchemas)
+          ? { name, description, plainName: "read_tool_result_chunk", searchWords: "result chunk oversized" }
+          : { name, description, plainName: self.deps.toolRegistry.findByName(name)?.mcpRuleIdentity?.tool };
+      }),
       heldBack: toolsWithheld ? [] : self.deps.toolRegistry.getToolCatalogForScope(scope),
       // Skill discovery reads the local catalog. Ordinary tool rounds never need it.
       get skills() {
@@ -1530,8 +1535,10 @@ export async function queryLoop(
       const forwarded = forwardCalls(writtenToolCalls, () => ({
         offered: offeredTools(), messages: self.history.getMessages(),
       }));
-      const { calls: pendingToolCalls, refusals: callRefusals, misfits } = offersResultRead(toolSchemas)
-        ? resolveResultReads(forwarded) : forwarded;
+      const roundBudget = { usage: subscriptionRuntime ? undefined : stream.usage, preflight: runtimeContextBudget.preflight };
+      const { calls: pendingToolCalls, refusals: callRefusals, misfits } = scope.fileBatches
+        ? resolveBatchCalls(forwarded, toolSchemas, self.deps.toolRegistry, scope, roundBudget)
+        : offersResultRead(toolSchemas) ? resolveResultReads(forwarded) : forwarded;
       recordSubscriptionRoundTelemetry(
         self, subscriptionUsage, subscriptionRuntime, stream, stopReason === "end_turn",
       );
@@ -1604,10 +1611,7 @@ export async function queryLoop(
       }
 
       // Cap before persistence so every stored call receives a matching executed result.
-      const callLimit = toolRoundLimit(pendingToolCalls, {
-        usage: subscriptionRuntime ? undefined : stream.usage,
-        preflight: runtimeContextBudget.preflight,
-      });
+      const callLimit = toolRoundLimit(pendingToolCalls, roundBudget);
       let pendingToolCallsCapped = pendingToolCalls;
       const wasCapped = pendingToolCalls.length > callLimit;
       if (wasCapped) {

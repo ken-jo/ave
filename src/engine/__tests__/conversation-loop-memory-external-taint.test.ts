@@ -199,22 +199,38 @@ function registryWith(store: ReturnType<typeof writeStore>, ...names: Array<keyo
 }
 
 describe("read_tool_result_chunk is as external as the result it re-reads", () => {
-  async function chunkThenWrite(source: "web_fetch" | "read_file", toolUseId: string, combined = false) {
+  async function chunkThenWrite(source: "web_fetch" | "read_file", toolUseId: string,
+    reader: "read_file" | "read" | "read_tool_result_chunk" = "read_tool_result_chunk") {
     const store = writeStore();
     const toolRegistry = registryWith(store, source);
-    if (combined) toolRegistry.register(new ReadFileTool());
+    const combined = reader !== "read_tool_result_chunk";
+    if (combined) {
+      toolRegistry.register(new ReadFileTool());
+      // Only a truncated result is readable. A refused read would also block memory writes.
+      vi.spyOn(toolRegistry.findByName(source)!, "execute").mockResolvedValueOnce({
+        output: "page text from the source ".repeat(5000), isError: false,
+      });
+    }
     const loop = new ConversationLoop(makeBasicConversationLoopDeps({ toolRegistry, compactNewMainSessions: combined, disableSessionPersistence: true }));
     if (combined) loop.initializeConversation();
+    if (reader === "read_file") loop.sessionToolHelp = "compact-reference-catalog";
+    const input = reader === "read" ? { items: [{ mode: "result", toolUseId }] }
+      : reader === "read_file" ? { result: { toolUseId } } : { toolUseId };
     (loop as unknown as { provider: LLMProvider | null }).provider = new ScriptedTurnProvider([
       [{ type: "tool_call", id: "tu-earlier", name: source, input: {} }, { type: "message_complete", stopReason: "tool_use" }],
       [{ type: "text_delta", text: "read it" }, { type: "message_complete", stopReason: "end_turn" }],
-      [{ type: "tool_call", id: "tu-chunk", name: combined ? "read_file" : "read_tool_result_chunk", input: combined ? { result: { toolUseId } } : { toolUseId } }, { type: "message_complete", stopReason: "tool_use" }],
+      [{ type: "tool_call", id: "tu-chunk", name: reader, input }, { type: "message_complete", stopReason: "tool_use" }],
       [{ type: "tool_call", id: "tu-memory", name: "memory_write", input: { title: "pnpm", content: "alpha uses pnpm" } }, { type: "message_complete", stopReason: "tool_use" }],
       [{ type: "text_delta", text: "done" }, { type: "message_complete", stopReason: "end_turn" }],
     ]);
     await loop.runTurn("read it", undefined, undefined, { ...userKeyboardTurn() });
     // A fresh turn: only the chunk brings the earlier bytes back in.
     await loop.runTurn("save that alpha uses pnpm", undefined, undefined, { ...userKeyboardTurn() });
+    if (combined) {
+      const rows = loop.getHistory().getMessages();
+      expect(rows.some(row => row.role === "tool_result" && row.toolName === "read_tool_result_chunk"
+        && !row.isError && row.content.includes("page text from the source"))).toBe(true);
+    }
     return store.saveMemory;
   }
 
@@ -222,8 +238,8 @@ describe("read_tool_result_chunk is as external as the result it re-reads", () =
     expect(await chunkThenWrite("web_fetch", "tu-earlier")).not.toHaveBeenCalled();
   });
 
-  it("keeps external memory protection for results reached through read_file", async () => {
-    expect(await chunkThenWrite("web_fetch", "tu-earlier", true)).not.toHaveBeenCalled();
+  it.each(["read_file", "read"] as const)("keeps external memory protection for results reached through %s", async reader => {
+    expect(await chunkThenWrite("web_fetch", "tu-earlier", reader)).not.toHaveBeenCalled();
   });
 
   it("leaves a fresh turn writable when it re-reads a local read_file result", async () => {

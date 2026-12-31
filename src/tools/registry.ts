@@ -104,6 +104,7 @@ export interface ToolOfferScope {
   holdBuiltins?: boolean;
   /** The session was created with extra catalog entries for memory updates and skill resources. */
   referenceCatalog?: true;
+  fileBatches?: true;
 }
 
 function referenceCatalogLine(tool: Tool) {
@@ -115,6 +116,7 @@ function isHeldBack(tool: Tool, scope: ToolOfferScope, offered: readonly Tool[])
   if (scope.loadedToolNames?.has(tool.name)) return false;
   if (tool.source !== "builtin") return scope.deferral !== false;
   if (scope.holdBuiltins !== true) return false;
+  if (scope.fileBatches && ["multi_edit", "open_document", "powershell"].includes(tool.name)) return false;
   if (tool.onDemand) return true;
   // Recheck the live offer: a fixed list or a deny rule may remove either half of the lookup path.
   return scope.referenceCatalog === true && scope.sessionId !== undefined && scope.loadedToolNames === undefined
@@ -517,7 +519,7 @@ export class ToolRegistry {
     return this.getModelVisibleTools(scope.workspace).filter((tool) => {
       if (!offeredInSession(tool, scope.sessionId)) return false;
       if (tool.source === "builtin") {
-        if (!scope.includeBuiltins) return false;
+        if (!scope.includeBuiltins || (scope.fileBatches && tool.name === "apply_patch")) return false;
         // Server-data builtins must honor includeMcp so builtin identity cannot bypass headless restrictions.
         if (tool.requiresMcpScope && !scope.includeMcp) return false;
         // Withhold egress schemas at registry scope to resist tool requests from injected content.
@@ -683,7 +685,7 @@ export class ToolRegistry {
     }
   }
 
-  private isDenied(name: string): boolean {
+  isDenied(name: string): boolean {
     return this.denyRules.some((rule) =>
       this.matchPattern(rule.pattern, name),
     );

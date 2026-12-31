@@ -447,6 +447,16 @@ export function serializeMessageForEstimation(message: GenericMessage): string {
   }
 }
 
+/** Rebuild one model call from its independently authorized children. Keep field order, never a second copy of file contents. */
+export interface FileBatchPart {
+  id: string;
+  name: string;
+  index: number;
+  count: number;
+  keys: string[];
+  nestedKeys?: string[][];
+}
+
 export interface ToolCallBlock {
   id: string;
   name: string;
@@ -468,6 +478,8 @@ export interface ToolCallBlock {
   mcpServerId?: string;
   /** The model-facing name of a forwarded call, restored on provider replay. Host-side only. */
   via?: "call_tool" | "read_file";
+  /** Native history only. Imports cannot supply a provider replay mapping. */
+  fileBatch?: FileBatchPart;
   /** What the model wrote to call_tool, when it was not `{ name, arguments: {…} }`. Host-side only. */
   viaInput?: Record<string, unknown>;
   /**

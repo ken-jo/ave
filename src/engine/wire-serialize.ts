@@ -3,6 +3,7 @@
  */
 import { CALL_TOOL_NAME } from "../tools/registry.js";
 import type { GenericMessage } from "./llm/types.js";
+import { restoreFileBatches } from "./file-batch-wire.js";
 import { buildToolResultStrippedStub, buildToolResultTruncatedStub, isToolResultStrippedStub, withFileReadInstructions } from "../shared/tool-result-stub.js";
 
 type ToolResult = Extract<GenericMessage, { role: "tool_result" }>;
@@ -54,8 +55,9 @@ export function toolResultContentReachesWire(meta: GenericMessage["meta"]): bool
 }
 
 /** What a read_file pointer sends once the result it named is no longer shown in full. */
-export function orphanReadPointerText(targetToolUseId: string): string {
-  return `[read_file: this re-read returned no text because the file was unchanged since the read_file result ${targetToolUseId}, ` +
+export function orphanReadPointerText(targetToolUseId: string, fileBatches = false): string {
+  const name = fileBatches ? "read" : "read_file";
+  return `[${name}: this re-read returned no text because the file was unchanged since the ${name} result ${targetToolUseId}, ` +
     "but that result has since been summarized or cleared from this conversation. Read the file again if you need its text.]";
 }
 
@@ -103,11 +105,11 @@ function visibleResultIds(messages: GenericMessage[]): Set<string> {
   return ids;
 }
 
-export function prepareMarkedToolResultsForWire(history: GenericMessage[], resultRead = false): GenericMessage[] {
+export function prepareMarkedToolResultsForWire(history: GenericMessage[], resultRead = false, fileBatches = false): GenericMessage[] {
   const messages = withForwardedCallsAsWritten(history);
   const firstEligibleIdx = messages.findIndex((msg) =>
     (msg.role === "tool_result" && msg.meta !== undefined) || thinkingWithheld(msg));
-  if (firstEligibleIdx === -1) return messages;
+  if (firstEligibleIdx === -1) return restoreFileBatches(messages);
 
   // Most requests have no read pointers. Build the complete target index
   // only on the first pointer, including results later in the same request.
@@ -140,20 +142,20 @@ export function prepareMarkedToolResultsForWire(history: GenericMessage[], resul
         toolUseId: msg.toolUseId,
         toolName: msg.toolName,
         isError: msg.isError,
-        content: toolResultWireText(msg, resultRead ? withFileReadInstructions(compactedResultText, msg.toolUseId) : compactedResultText),
+        content: toolResultWireText(msg, resultRead ? withFileReadInstructions(compactedResultText, msg.toolUseId, fileBatches) : compactedResultText),
       } as GenericMessage);
     } else {
       // Exclude host-only tool metadata from both request projection and provider payloads.
       const { meta: _meta, ...wireMessage } = msg;
       // A pointer whose result was summarized away or is sent as a stub must not send the model to it.
       const pointerTo = msg.meta.readPointerTo;
-      let content = resultRead && msg.meta.serializedStub === true ? withFileReadInstructions(msg.content, msg.toolUseId) : msg.content;
+      let content = resultRead && msg.meta.serializedStub === true ? withFileReadInstructions(msg.content, msg.toolUseId, fileBatches) : msg.content;
       if (pointerTo !== undefined) {
         shownInFull ??= visibleResultIds(messages);
-        if (!shownInFull.has(pointerTo)) content = orphanReadPointerText(pointerTo);
+        if (!shownInFull.has(pointerTo)) content = orphanReadPointerText(pointerTo, fileBatches);
       }
       out.push({ ...wireMessage, content: toolResultWireText(msg, content) } as GenericMessage);
     }
   }
-  return out;
+  return restoreFileBatches(out);
 }

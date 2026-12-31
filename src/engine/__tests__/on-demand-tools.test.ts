@@ -574,9 +574,9 @@ describe("reference tools in a new main session", () => {
       lookup("words", query), lookup("name", name), callOnDemand("use", name, args),
     );
     approve(loop.getSessionId());
-    expect(loop.sessionToolHelp).toBe("compact-reference-catalog");
+    expect(loop.sessionToolHelp).toBe("compact-file-batches");
     const scope = loop.resolveToolScope("");
-    expect(scope).toMatchObject({ holdBuiltins: true, compactTools: true, resultRead: true, referenceCatalog: true });
+    expect(scope).toMatchObject({ holdBuiltins: true, compactTools: true, resultRead: true, referenceCatalog: true, fileBatches: true });
     const results = await run();
     expect([...provider.request(0).names].sort()).toEqual([CALL_TOOL_NAME, TOOL_SEARCH_TOOL_NAME]);
     sameList(provider);

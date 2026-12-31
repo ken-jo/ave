@@ -373,10 +373,11 @@ export interface Checkpoint {
   compactNum?: number;
 }
 
-export type SessionToolHelp = "standard" | "compact" | "compact-result-read" | "compact-reference-catalog";
+export type SessionToolHelp = "standard" | "compact" | "compact-result-read" | "compact-reference-catalog" | "compact-file-batches";
 
 function isSessionToolHelp(value: unknown): value is SessionToolHelp {
-  return value === "standard" || value === "compact" || value === "compact-result-read" || value === "compact-reference-catalog";
+  return value === "standard" || value === "compact" || value === "compact-result-read"
+    || value === "compact-reference-catalog" || value === "compact-file-batches";
 }
 
 // Metadata may be partial; missing kind normalizes without inferring chronological continuity.

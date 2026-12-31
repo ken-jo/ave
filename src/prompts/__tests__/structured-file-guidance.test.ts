@@ -3,8 +3,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { getLocale, setLocale, type Locale } from "../../i18n/index.js";
 import { createFileTools } from "../../tools/file-tools.js";
 import { ToolRegistry } from "../../tools/registry.js";
+import { PowerShellTool } from "../../tools/shell-tools.js";
 import { SystemPromptBuilder } from "../system-prompt-builder.js";
-import { makePromptMemorySource } from "./test-helpers.js";
+import { makePromptMemorySource, makeSystemPromptBuilder } from "./test-helpers.js";
 
 let previousLocale: Locale;
 
@@ -26,6 +27,70 @@ function buildFileToolPrompt() {
 
 describe.each(["en", "ko"] as const)("structured file guidance in %s", (locale) => {
   beforeEach(() => setLocale(locale));
+
+  const scope = {
+    sessionId: "chat", activePluginIds: new Set<string>(), includeBuiltins: true, includeMcp: true, includeEgress: true,
+    compactTools: true, resultRead: true, referenceCatalog: true, holdBuiltins: true,
+  } as const;
+  const batches = { ...scope, fileBatches: true } as const;
+
+  it("keeps legacy file names out of the on-demand catalog for batch sessions", () => {
+    const toolRegistry = new ToolRegistry();
+    toolRegistry.registerBatch([...createFileTools(), new PowerShellTool()]);
+    const builder = new SystemPromptBuilder({ memoryManager: makePromptMemorySource(), toolRegistry });
+    builder.setToolScope(scope);
+    const legacy = builder.build();
+    expect(legacy).toContain("- open_document:");
+    expect(legacy).toContain("- multi_edit:");
+    if (process.platform !== "win32") expect(legacy).toContain("- powershell:");
+    builder.setToolScope(batches);
+    const prompt = builder.build();
+    expect(prompt).toContain("- extract_archive:");
+    expect(prompt).not.toMatch(/^- (?:open_document|multi_edit|powershell):/m);
+  });
+
+  it("keeps batch calls and interpreter selection specific to the active desktop scope", () => {
+    const builder = makeSystemPromptBuilder();
+    builder.setToolScope(scope);
+    const previous = builder.build();
+    expect(previous).toContain("list_files and read_file");
+    expect(previous).toContain("copy_path({sourcePath, destinationPath})");
+    builder.setToolScope(batches);
+    const prompt = builder.build();
+    expect(prompt).toContain("read (mode=entries or mode=file)");
+    expect(prompt).toContain("read, write, edit, open, move, delete");
+    expect(prompt).toMatch(/file, document, image, result, entries, glob(?: or|,) grep/);
+    expect(prompt).toContain("edits");
+    expect(prompt).toContain(locale === "en" ? "then call move in the next response" : "다음 응답에서 move");
+    expect(prompt).toContain(locale === "en" ? "Never substitute shell" : "shell로 대체하지 마세요");
+    expect(prompt).toContain(locale === "en" ? "If only one is offered, omit it" : "하나면 생략하세요");
+    expect(prompt).toContain("interpreter");
+    expect(prompt).toContain("bash_output");
+    expect(prompt).toContain("bash_kill");
+    expect(prompt).toContain("copy({items:[{sourcePath, destinationPath}]})");
+    expect(prompt).toContain("extract_archive({archivePath, destinationPath})");
+    expect(prompt).not.toMatch(/\b(?:read_file|read_document|view_image|read_tool_result_chunk|list_files|glob_files|grep_files|write_file|edit_file|multi_edit|open_document|move_file|delete_file|copy_path|apply_patch)\b|\{fileTools\}/);
+    expect(builder.getSourceSizeBreakdown(scope).totalChars).toBe(previous.length);
+    expect(builder.build()).toBe(prompt);
+    builder.setToolScope({ ...batches, loadedToolNames: new Set(["read_file"]) });
+    expect(builder.build()).toBe(previous);
+    builder.setToolScope(scope);
+    expect(builder.build()).toBe(previous);
+  });
+
+  it("keeps file instructions unchanged for command-line execution", () => {
+    const builder = makeSystemPromptBuilder();
+    builder.setToolScope(scope);
+    const argv = process.argv;
+    try {
+      process.argv = [...argv, "--exec"];
+      const headless = builder.build();
+      builder.setToolScope(batches);
+      expect(builder.build()).toBe(headless);
+    } finally {
+      process.argv = argv;
+    }
+  });
 
   it.each([
     { name: "copy_path", sourceField: "sourcePath" },

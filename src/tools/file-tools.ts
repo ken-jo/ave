@@ -1,8 +1,12 @@
+import { stagePosixText } from "./posix-staged-write.js";
 import { onDemandBuiltins } from "./on-demand-builtins.js";
 import { createWindowsDriveOperation } from "../shared/windows-boot-path-facts.js";
 import { markHostRefusal } from "./host-refusal.js";
 import { dispatchFileListing, rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
 import { noteOwnedWrite, terminalFileEvidence, writtenFileIdentity, type WrittenFileIdentity } from "../main/terminal/changed-file-evidence.js";
+import { heldFileOperations, HeldDirectoryRefusedError, HeldFileHelperUnavailableError, type HeldDirectory } from "../main/browser/browser-download-files.js";
+import { getHostResources } from "../main/host-resources.js";
+import { prepareBirthTimeProbe, reportedBirthTimeNs } from "../lib/file-identity.js";
 import { checkpointFileMutation, markCodeCheckpointUnavailable, type RecordCheckpointEffect } from "../memory/code-checkpoints.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { constants, type Dirent, type Stats } from "node:fs";
@@ -1799,6 +1803,8 @@ export class MoveFileTool extends FileTool<typeof MoveFileInputSchema> {
       { path: source, content: null },
       { path: destination, copyFrom: source },
     ];
+    // Bind the original file before checkpoint capture. The exclusive rename must move this inode.
+    let original: FileHandle | undefined;
     const move = async (recordEffect?: (path: string) => void): Promise<ToolExecutionResult> => {
       ctx.fileTargetSeal?.verify();
       assertProjectWritePath(source);
@@ -1823,11 +1829,22 @@ export class MoveFileTool extends FileTool<typeof MoveFileInputSchema> {
           recordEffect?.(source);
           recordEffect?.(destination);
         } finally { await held.close(); }
-      } else {
+      } else if (process.platform === "win32") {
         // copyFile creates the destination without a descriptor Ave holds, so the evidence records no identity.
-        const copied = await noClobberMoveFile(source, destination, recordEffect, ctx.fileTargetSeal);
+        const copied = await noClobberWindowsMove(source, destination, recordEffect, ctx.fileTargetSeal);
         if (!copied.ok) return copied.error;
         noteOwnedWrite(destination, undefined);
+      } else {
+        if (!original) return toolError("move_file has no bound source.");
+        const info = await original.stat({ bigint: true });
+        const identity = writtenFileIdentity(info);
+        if (!identity || identity.birthtimeNs <= 0n || (process.platform === "linux" && reportedBirthTimeNs(info) === undefined)) {
+          return toolError("move_file could not verify the source identity.");
+        }
+        const failure = await this.movePosixFileExclusively(source, destination, identity, ctx);
+        if (failure) return failure;
+        moved = identity;
+        noteOwnedWrite(destination, moved);
       }
       return {
         output: JSON.stringify({ sourcePath: source, destinationPath: destination }),
@@ -1835,12 +1852,63 @@ export class MoveFileTool extends FileTool<typeof MoveFileInputSchema> {
         metadata: { sourcePath: source, destinationPath: destination },
       };
     };
-    const result = await (process.platform === "win32"
-      ? checkpointFileMutation(effects, { run: move }, ctx.fileTargetSeal)
-      : checkpointFileMutation(effects, move));
+    if (!input.overwrite && process.platform !== "win32") {
+      if (process.platform !== "darwin" && process.platform !== "linux") return toolError("Exclusive file moves are not supported on this host.");
+      if (process.platform === "linux") await prepareBirthTimeProbe();
+      ctx.fileTargetSeal?.verify();
+      try {
+        original = await open(source, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      } catch {
+        return toolError("move_file could not open the regular source file without following links.");
+      }
+    }
+    let result: ToolExecutionResult;
+    try {
+      result = await (process.platform === "win32"
+        ? checkpointFileMutation(effects, { run: move }, ctx.fileTargetSeal)
+        : checkpointFileMutation(effects, move));
+    } finally { await original?.close(); }
     const sessionId = sessionIdOf(ctx);
     if (sessionId !== undefined && !result.isError) await terminalFileEvidence.recordWrite(sessionId, destination, undefined, moved);
     return result;
+  }
+
+  private async movePosixFileExclusively(
+    source: string, destination: string, identity: WrittenFileIdentity, ctx: ToolExecutionContext,
+  ): Promise<ToolExecutionResult | null> {
+    const [from, to] = await Promise.all([moveParentDirectory(source), moveParentDirectory(destination)]);
+    const conflict = () => toolError(`move_file destination exists or changed: ${destination}`);
+    const crossVolume = () => toolError("move_file cannot move between volumes without copying.");
+    if (identity.dev !== to.dev) return crossVolume();
+    const signal = ctx.abortSignal ?? new AbortController().signal;
+    let blocked: ToolExecutionResult | null = null;
+    const proceed = () => {
+      ctx.fileTargetSeal?.verify();
+      for (const path of [join(from.path, basename(source)), join(to.path, basename(destination))]) {
+        blocked = this.ensureAllowed(path, ctx, "write");
+        if (blocked) return false;
+      }
+      return !signal.aborted;
+    };
+    try {
+      const files = heldFileOperations(process.platform === "darwin" ? getHostResources().resourcePath : "");
+      const outcome = await files.move(from, basename(source), to, basename(destination), proceed, signal, {
+        dev: identity.dev, ino: identity.ino, evidence: { class: "birth", value: String(identity.birthtimeNs) },
+      });
+      if (outcome === "committed") return null;
+      if (outcome === "replace") return conflict();
+      if (outcome === "cross-volume") return crossVolume();
+      return blocked ?? toolError("move_file cancelled.");
+    } catch (error) {
+      if (error instanceof HeldDirectoryRefusedError) {
+        return error.refusal === "target" ? conflict() : toolError("move_file source or directory identity changed.");
+      }
+      if (error instanceof HeldFileHelperUnavailableError && error.passed) {
+        return toolError("move_file outcome unknown. Check both paths before retrying.");
+      }
+      if (error instanceof TargetIdentityChangedError) throw error;
+      return toolError("move_file could not perform an exclusive rename on this host.");
+    }
   }
 }
 
@@ -2594,7 +2662,14 @@ export async function listFileNames(
   return { files: files.map(path => ({ path, relativePath: normalizeRelativePath(relative(root, path)) })), truncated: state.truncated };
 }
 
-async function noClobberMoveFile(
+async function moveParentDirectory(entry: string): Promise<HeldDirectory> {
+  const path = await realpath(dirname(entry));
+  const info = await lstat(path, { bigint: true });
+  if (!info.isDirectory()) throw new TargetIdentityChangedError();
+  return { path, dev: info.dev, ino: info.ino };
+}
+
+async function noClobberWindowsMove(
   source: string,
   destination: string,
   recordEffect?: (path: string) => void,
@@ -2642,7 +2717,7 @@ async function atomicTextWrite(target: string, content: string, seal?: TargetSea
   if (process.platform !== "win32") {
     return checkpointFileMutation([{ path: target, content }], () => {
       assertProjectWritePath(target);
-      return writePosixTextAtomically(target, content);
+      return writePosixTextAtomically(target, content, seal);
     });
   }
   seal?.verify();
@@ -2672,28 +2747,20 @@ function unlinkProjectFile(target: string, seal?: TargetSeal): Promise<void> {
   }, seal);
 }
 
-async function writePosixTextAtomically(target: string, content: string): Promise<WrittenFileIdentity | undefined> {
+async function writePosixTextAtomically(target: string, content: string, seal?: TargetSeal): Promise<WrittenFileIdentity | undefined> {
   const temp = temporaryWritePath(target);
-  try {
-    // The descriptor that wrote the bytes names the file; the rename moves that inode to the target. Anything that
-    // replaces the temporary path or the target in between is a different inode, which the evidence then refuses.
-    const handle = await open(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o666);
-    let identity: WrittenFileIdentity | undefined;
-    try {
-      await handle.writeFile(content, "utf8");
-      identity = writtenFileIdentity(await handle.stat({ bigint: true }));
-    } finally { await handle.close(); }
+  return stagePosixText(target, temp, content, async (staged, verify) => {
+    const identity = writtenFileIdentity(staged);
     noteOwnedWrite(target, identity);
-    await renameWithTransientRetry(temp, target);
+    await renameWithTransientRetry(temp, target, {
+      verify() {
+        seal?.verify();
+        assertProjectWritePath(target);
+        verify();
+      },
+    });
     return identity;
-  } catch (err) {
-    try {
-      await unlink(temp);
-    } catch {
-      // Best effort cleanup: preserve the original write/rename failure.
-    }
-    throw err;
-  }
+  });
 }
 
 async function writeTextAtomically(
