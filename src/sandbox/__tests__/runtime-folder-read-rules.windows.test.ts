@@ -108,6 +108,20 @@ describe.runIf(process.platform === "win32")("read rules of the person in an ins
     expect(matchReadPatterns(node, ["**/*.pem", "**/*.md"])).toEqual({ closedBy: "**/*.md" });
   }, 60_000);
 
+  it("sends no row for an absent settings file that a read rule names, because the folder stays closed", async () => {
+    const absent = join(node, "etc", "npmrc");
+    const { folders } = await resolved([absent]);
+    expect(folders).toEqual([]);
+    expect(rank(folders.map(({ folder }) => folder), [absent]).denied).not.toContain(absent);
+    // An open folder would send it, and the container refuses to start on an absent path.
+    expect(rank([node], [absent]).denied).toContain(absent);
+  });
+
+  it("takes a single program file as a read grant and leaves the rest of its folder out", () => {
+    const image = join(node, "node.exe");
+    expect(rank([image], []).readonly).toEqual([image]);
+  });
+
   it("lets the ranking walk the folder for a pattern the matches do not answer for", () => {
     const matched = matchReadPatterns(node, ["**/*.pem"]) as MxcMatchedFolder;
     expect(rank([node], ["**/*.pem", "**/.env"], [matched]).denied).toContain(join(node, ".env"));
