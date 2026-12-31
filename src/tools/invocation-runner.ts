@@ -124,6 +124,7 @@ import {
   directoryKey,
   isFilesystemRootPath,
   localFilesystemRootKey,
+  writesFilesystemRoot,
   isPathAllowed,
   pickClosestParent,
   validateDirectoryAddition,
@@ -2844,8 +2845,10 @@ async function runToolInvocationAttempt(
               ...(resolution.pendingRationale ? { pendingRationale: true, requestHumanApproval: resolution.requestHumanApproval } : {}) };
           }
           if (isRoot) {
-            // No folder scope may hold a root, so the answer covers this operand of this call and records no grant.
+            // No folder scope may hold a root, so the answer covers reading it and starting in it, for this call, and records no grant.
             const localRoot = localFilesystemRootKey(realPath);
+            if (localRoot !== undefined && (shellPathViolation.outsideWrite === true
+              || writesFilesystemRoot(localRoot, resolution.permissionResult?.pipelineRequest?.paths ?? []))) return await refuseShellPath(shellPathViolation);
             if (localRoot !== undefined) answeredRoots.add(localRoot);
             continue;
           }

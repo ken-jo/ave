@@ -18,6 +18,7 @@ import { AuditWriter } from "../../tools/pipeline/audit-writer.js";
 import * as pathExtraction from "../../tools/pipeline/path-extraction.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { findShellPathPolicyViolation } from "../../tools/shell-path-policy.js";
+import { inspectShellPermissionPaths } from "../../permissions/rules/literal-shell-inspection.js";
 import { BashTool, PowerShellTool } from "../../tools/shell-tools.js";
 import type { ToolExecutionContext } from "../../tools/types.js";
 import { ConversationLoop } from "../conversation-loop.js";
@@ -152,6 +153,24 @@ describe("a path that one shell call was granted", () => {
     expect(decide(command)).toBeUndefined();
     expect(decide(`cp x.json ${drive}elsewhere`)).toBe("sandbox-boundary");
     expect(decide(`${command}; cp x.json ${join(root, "state", "config", "ave-secrets.json").replaceAll("\\", "/")}`)).toBe("sensitive-path");
+  });
+
+  it.each(shells)("refuses a write to a filesystem root (%s)", async (tool) => {
+    const drive = parse(project).root.replaceAll("\\", "/");
+    const { ran, grants, context } = await run(tool, `${tool === "bash" ? "cp" : "Copy-Item"} x.json ${drive}`, "allow");
+    expect(ran).toEqual([]);
+    expect(grants).toEqual([]);
+    expect(context).toBeUndefined();
+  });
+
+  it.each([
+    ["cp x.json /", true], ["mv sub /", true], ["chmod -R 700 /", true], ["cd / && touch .", true],
+    ["git -C / status", false], ["cd / && ls", false], ["ls /", false], ["cp x.json /elsewhere/", false],
+  ])("reads what a command does to a root from its paths: %s", (command, writes) => {
+    // Read by the parser only; none of these is run.
+    const drive = parse(project).root.replaceAll("\\", "/");
+    const { paths } = inspectShellPermissionPaths(command.replace("/", drive), project);
+    expect(allowedDirectories.writesFilesystemRoot(allowedDirectories.localFilesystemRootKey(drive)!, paths)).toBe(writes);
   });
 
   it.each(cases)("judges a protected path beside a root as without the root (%s, %s)", async (mode, tool) => {

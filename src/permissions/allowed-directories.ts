@@ -305,6 +305,11 @@ export function localFilesystemRootKey(resolvedPath: string): string | undefined
   return /^([a-z]:)[\\/]*$/i.exec(resolvedPath)?.[1]?.toLowerCase();
 }
 
+/** Whether a command writes to this root itself, moves into it or changes its rights. What it only reads or starts in is none. */
+export function writesFilesystemRoot(root: string, paths: readonly { canonical: string; runtimePath?: string; effect: string }[]): boolean {
+  return paths.some((path) => path.effect === "write" && localFilesystemRootKey(path.runtimePath ?? path.canonical) === root);
+}
+
 export function isFilesystemRootPath(foldedPath: string): boolean {
   const normalized = normalizePolicySeparators(foldedPath);
   if (normalized === "/") return true;
