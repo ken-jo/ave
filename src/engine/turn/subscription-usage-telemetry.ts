@@ -1,5 +1,6 @@
 import type { GenericMessage } from "../llm/types.js";
 import { serializeMessageForEstimation } from "../llm/types.js";
+import { createLogger } from "../../lib/logger.js";
 import { estimateTokens } from "../../shared/token-estimate.js";
 import {
   normalizeSubscriptionUsageTelemetry,
@@ -7,6 +8,8 @@ import {
   type SubscriptionUsageTelemetry,
 } from "../../shared/subscription-runtime.js";
 import type { StreamCollectResult } from "./stream-collector.js";
+
+const log = createLogger("ave");
 
 type CompletedSubscriptionRound = Pick<
   Extract<StreamCollectResult, { kind: "ok" }>,
@@ -107,7 +110,12 @@ export function recordSubscriptionRoundTelemetry(
     stream,
     target.lastRoundInputProjection?.totalTokens ?? 0,
   );
-  const context = stream.subscriptionContext
+  const stated = stream.subscriptionContext;
+  if (runtime && stated) {
+    log.info(`subscription round: provider=${runtime.provider} model=${stated.model} input=${stated.inputTokens}`
+      + ` cacheRead=${stated.cacheReadTokens ?? "unstated"} cacheWrite=${stated.cacheWriteTokens ?? "unstated"}`);
+  }
+  const context = stated
     ?? (isTerminal && usage?.provider === "codex" && usage.source === "provider-reported" ? usage : undefined);
   if (!runtime || !context || context.inputTokens <= 0) return;
 

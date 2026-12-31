@@ -433,7 +433,7 @@ describe("CLI conversation boundary", () => {
     child.send({ ...assistant(), message }); child.send({ ...assistant(), message });
     void h.bridge.invoke("read_project_file", { path: "a" }).catch(() => undefined);
     expect((await done).at(-1)).toEqual({
-      type: "message_complete", stopReason: "tool_use", subscriptionContext: { model: "claude-opus-5-5", inputTokens: 735 },
+      type: "message_complete", stopReason: "tool_use", subscriptionContext: { model: "claude-opus-5-5", inputTokens: 735, cacheReadTokens: 700, cacheWriteTokens: 30 },
     });
   });
 
@@ -449,7 +449,7 @@ describe("CLI conversation boundary", () => {
       usage: { input_tokens: 30, cache_read_input_tokens: 4_000, cache_creation_input_tokens: 4_300, output_tokens: 2 },
       modelUsage: { "claude-opus-5-5": { contextWindow: 200_000 } },
     })); child.close();
-    expect((await done).at(-1)).toMatchObject({ subscriptionContext: { model: "claude-opus-5-5", inputTokens: 4_320, contextWindow: 200_000 } });
+    expect((await done).at(-1)).toMatchObject({ subscriptionContext: { model: "claude-opus-5-5", inputTokens: 4_320, cacheReadTokens: 4_000, cacheWriteTokens: 300, contextWindow: 200_000 } });
   });
 
   it("answers without a stated count when the CLI's numbers cannot be read", async () => {
