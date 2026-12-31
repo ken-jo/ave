@@ -14,3 +14,4 @@ interface MacosBundleContext {
 export declare function prepareMacosAveCoreBundle(context: MacosBundleContext): void;
 export declare function stageMacosAveCoreBundle(context: MacosBundleContext): boolean;
 export declare function verifyMacosAveCoreBundle(context: MacosBundleContext): { signing: "developer-id"; team: string } | undefined;
+export declare function verifyMacosAveCoreCandidate(appBundle: string, imageSha256: string, expectedTeam: string): void;
