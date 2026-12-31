@@ -1541,7 +1541,7 @@ export async function executeAuthorizedToolInvocation(
               ...(attendedHostDecision ? { assertShellAttendance } : {}),
               executionCwd,
               abortSignal: signal,
-              permissionContext: { ...(typedAddressesHold ? { typedAddressesHold } : {}), admissionDenial: permissionResult?.pipelineRequest?.admissionDenial, floor: permissionResult?.pipelineRequest?.floor ?? liftedFloor, exfiltration: permissionResult?.pipelineRequest?.exfiltration, manualRerun: invocationPermissionContext.manualRerun, ownerUnattended: invocationPermissionContext.ownerUnattended, remoteControllerAuthority: invocationPermissionContext.remoteControllerAuthority, permissionStoreError: invocationPermissionContext.permissionStoreError },
+              permissionContext: { ...(typedAddressesHold ? { typedAddressesHold } : {}), admissionDenial: permissionResult?.pipelineRequest?.admissionDenial, floor: permissionResult?.pipelineRequest?.floor ?? liftedFloor, exfiltration: permissionResult?.pipelineRequest?.exfiltration, manualRerun: invocationPermissionContext.manualRerun, ownerUnattended: invocationPermissionContext.ownerUnattended, commandLineAllow: invocationPermissionContext.commandLineAllow, remoteControllerAuthority: invocationPermissionContext.remoteControllerAuthority, permissionStoreError: invocationPermissionContext.permissionStoreError },
               ...(invocationPermissionContext.onOtherCommandContent ? { onNetworkContact: invocationPermissionContext.onOtherCommandContent } : {}),
               approvalSurface: invocationPermissionContext.approvalSurface,
               unattributedApproval: invocationPermissionContext.unattributedApproval,

@@ -590,6 +590,15 @@ describe("runExecTurn — headless approvals", () => {
     expect(isIssuedUnattendedTurnAuthority(options?.unattendedAuthority)).toBe(true);
   });
 
+  it("marks the authority only for a run that asked for Allow on the command line", async () => {
+    for (const approveMode of ["allow", "default"] as const) {
+      const harness = makeDeps();
+      await runExecTurn(harness.deps, turnRequest({ approveMode }));
+      const options = harness.runTurn.mock.calls[0]?.[3] as { unattendedAuthority?: { commandLineAllow?: true } } | undefined;
+      expect(options?.unattendedAuthority?.commandLineAllow, approveMode).toBe(approveMode === "allow" ? true : undefined);
+    }
+  });
+
   it("mints a fresh authority per turn rather than sharing one across runs", async () => {
     const first = makeDeps();
     await runExecTurn(first.deps, turnRequest());

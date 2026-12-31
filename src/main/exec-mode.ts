@@ -478,7 +478,7 @@ async function runTurnRequest(deps: ExecDeps, request: ExecTurnRequest): Promise
       typedAddresses: ownerInput ? ownAddressesIn(prompt) : [],
       // The owner started this turn from the command line with nobody to ask. The authority is minted per turn: a retained session's later turns arrive
       // through remote surfaces and never inherit it.
-      unattendedAuthority: issueUnattendedTurnAuthority(),
+      unattendedAuthority: issueUnattendedTurnAuthority({ commandLineAllow: request.approveMode === "allow" }),
       ...(request.compactTools ? { compactTools: true } : {}),
       ...(request.maxRounds === undefined ? {} : { maxRounds: request.maxRounds }),
     });
