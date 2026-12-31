@@ -41,7 +41,12 @@ function checkOutputDirectory(directory, beforePack = false) {
 
 export function prepareMacosAveCoreBundle(context) {
   if (!selected(context)) return;
-  if (context.targets?.length !== 1 || context.targets[0].name !== "dir") {
+  // The directory target creates no installer object. Confirm the original request as well.
+  const targets = context.packager.info.options.targets;
+  const architectures = targets?.get(context.packager.platform);
+  const names = architectures?.get(context.arch);
+  if (context.targets?.length !== 0 || targets?.size !== 1 || architectures?.size !== 1 ||
+      names?.length !== 1 || names[0] !== "dir") {
     throw new Error("The internal macOS core requires --dir");
   }
   // The packager can submit a signed app before afterSign even with publishing disabled.

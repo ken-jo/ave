@@ -5,7 +5,8 @@ interface MacosBundleContext {
   appOutDir: string;
   packager: {
     appInfo: { productFilename: string };
-    info: { options: { publish?: string } };
+    platform: object;
+    info: { options: { publish?: string; targets: Map<object, Map<number, string[]>> } };
     platformSpecificBuildOptions: { notarize?: boolean; identity?: string | null; type?: string; hardenedRuntime?: boolean };
     addBuildFinalizeTask(task: () => Promise<void>): void;
   };

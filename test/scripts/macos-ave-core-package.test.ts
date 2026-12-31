@@ -49,12 +49,14 @@ function mockCargo() {
 }
 
 function bundleContext() {
+  const platform = { nodeName: "darwin" };
   const finish = vi.fn<(task: () => Promise<void>) => void>();
   return {
-    appOutDir: root, electronPlatformName: "darwin", arch: 3, targets: [{ name: "dir" }],
+    appOutDir: root, electronPlatformName: "darwin", arch: 3, targets: [],
     packager: {
       appInfo: { productFilename: "Ave" },
-      info: { options: { publish: "never" } },
+      platform,
+      info: { options: { publish: "never", targets: new Map([[platform, new Map([[3, ["dir"]]])]]) } },
       platformSpecificBuildOptions: {},
       addBuildFinalizeTask: finish,
     },
@@ -242,9 +244,29 @@ describe.skipIf(process.platform === "win32")("macOS core trial", () => {
       expect(io.spawnSync).not.toHaveBeenCalled();
     });
 
+    it("accepts the actual arm64 directory target without an installer object", () => {
+      const load = createRequire(import.meta.url);
+      const { normalizeOptions } = load("electron-builder/out/builder");
+      const { MacPackager } = load("app-builder-lib/out/macPackager");
+      const { Platform } = load("app-builder-lib");
+      const options = normalizeOptions({ mac: [], arm64: true, dir: true, publish: "never" });
+      const context = bundleContext();
+      context.packager.platform = Platform.MAC;
+      context.packager.info.options = options;
+      const map = vi.fn();
+      MacPackager.prototype.createTargets(options.targets.get(Platform.MAC).get(context.arch), map);
+      expect(map).not.toHaveBeenCalled();
+      prepareMacosAveCoreBundle(context);
+      expect(context.packager.addBuildFinalizeTask).toHaveBeenCalledOnce();
+    });
+
     it("prevents installer generation and automatic submission before verification", () => {
       const context = bundleContext();
       expect(() => prepareMacosAveCoreBundle({ ...context, targets: [{ name: "zip" }] })).toThrow("--dir");
+      const requested = context.packager.info.options.targets.get(context.packager.platform);
+      requested?.set(3, ["dir", "zip"]);
+      expect(() => prepareMacosAveCoreBundle(context)).toThrow("--dir");
+      requested?.set(3, ["dir"]);
       context.packager.platformSpecificBuildOptions = { notarize: true };
       expect(() => prepareMacosAveCoreBundle(context)).toThrow("notarized");
       context.packager.platformSpecificBuildOptions = {};
