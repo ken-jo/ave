@@ -495,13 +495,13 @@ describe("contained project work", () => {
   });
 
   it("keeps other commands, patterns, indirect execution and sensitive or outside operands out of the exception", () => {
-    for (const command of ["cp source target", "cp source target >log", "cp source target && echo done", "install source target"]) {
+    for (const command of ["cp source target", "cp source target >log", "cp source target && echo done"]) {
       expect(projectCommand(command).decision, command).toBe("allow");
     }
     for (const command of [
       "cp *.txt folder", "mv {a,b} folder", "cp $src target",
       "cp .env target", "mv source .env", "cp source .git/config", "cp .git/config target", "cp ../source target", "mv source ../target",
-      "truncate -s 0 target", "tee target", "unlink target", "rm -f target",
+      "truncate -s 0 target", "tee target", "unlink target", "install source target", "rm -f target",
     ]) expect(projectCommand(command).decision, command).not.toBe("allow");
   });
 
@@ -664,19 +664,47 @@ describe("contained project work", () => {
         "ln -s ../outside l && tool l/z", "GOFLAGS=-toolexec=./a.txt go build",
       ].map(command => ["bash", command] as const),
       ...[...operands, ...keeps,
-        "tool /p:OutDir=..\\z", "tool --out ..\\z", "make > ../log.txt", "cd ..; make", "cd sub; tool ../../z", "cd missing; tool ../z", "cd sub && tool --out=../z", "cd sub; tool -vo../z", "mkdir out; Copy-Item a.txt ../z",
+        "tool /p:OutDir=..\\z", "make > ../log.txt", "cd ..; make", "cd sub; tool ../../z", "cd missing; tool ../z", "cd sub && tool --out=../z", "cd sub; tool -vo../z", "mkdir out; Copy-Item a.txt ../z",
         "$env:OUT='../z'; make", "$env:PATH='../bin'; make", "$env:PATH='sub'; make", "$env:NODE_OPTIONS='--require=./build.js'; npm test",
         "powershell -Command make", "cmd /c make", "Invoke-Expression make", "& $X build", "Start-Process make",
         "Copy-Item *.txt sub; make", "Remove-Item -Recurse sub; make", "make; git clean -fd", "make; curl https://example.invalid", "make; python -c run",
-        "../outside/check.ps1", "..\\outside\\check.ps1 fast", ".\\leads-out\\check.ps1", ".\\.git\\check.ps1", ".\\scripts\\check.ps1 ..\\z", ".\\scripts\\check.ps1 $X", "git status", "git status; make", "spps x; make", "cd..", "cd..; cp a.txt b.txt", "cd..; tool --out=z", "C:; cp a.txt b.txt", "C:; make", "more a.txt", "$env:LESSOPEN='./a.txt'; less a.txt", "ipmo ./a.txt", "saps make", "iex make", "mount x", "& .\\scripts\\check.ps1", ". .\\scripts\\check.ps1",
+        "../outside/check.ps1", ".\\.git\\check.ps1", ".\\scripts\\check.ps1 $X", "git status", "git status; make", "spps x; make", "cd..", "cd..; cp a.txt b.txt", "cd..; tool --out=z", "C:; cp a.txt b.txt", "C:; make", "more a.txt", "$env:LESSOPEN='./a.txt'; less a.txt", "ipmo ./a.txt", "saps make", "iex make", "mount x", "& .\\scripts\\check.ps1", ". .\\scripts\\check.ps1",
         "cd sub; Copy-Item ../a.txt ../../z; make", "cd sub; Get-Content ../../z | make", "cd leads-out; make", "cd .git; tool config", "make > .git/config", "$env:X=$(make); npm test", "$X='1'; make", "make *.txt", "make; ssh host", "New-Item -ItemType SymbolicLink -Path l -Target ../outside; tool l/z",
         "Copy-Item a.txt b.txt; git clean -fd", "Copy-Item a.txt b.txt; Copy-Item .env c.txt", "tool --% -x", "tool 'a\" ../z'", "Get-Unknown sub", "Import-Module ./a.txt", "make &", "make; node -e run", "if (1) { make }", "foreach ($i in 1) { make }", "function make { npm test }; make",
+        // A PowerShell plan exists only on Windows; elsewhere this made-up one would meet path rules that do not split at a backslash.
+        ...(process.platform === "win32" ? ["tool --out ..\\z", "..\\outside\\check.ps1 fast", ".\\leads-out\\check.ps1", ".\\scripts\\check.ps1 ..\\z"] : []),
       ].map(command => ["powershell", command] as const),
     ])("still asks in %s: %s", (dialect, command) => {
       for (const mode of ["strict", "auto"] as const) {
         manager.setMode(mode);
         expect(projectCommand(command, {}, dialect).decision, mode).not.toBe("allow");
       }
+    });
+
+    it.each(["darwin", "linux"] as const)("asks for a PowerShell command on %s", platform => {
+      const hostShellExecutionPlan = buildHostShellExecutionPlan({ platform, requestedSandbox: true, activeCapability: { kind: "os-sandbox", confidence: "verified", platform, reason: "fixture", confines: { filesystem: true, process: true, network: true } } });
+      for (const command of ["npm run lint", "..\\outside\\check.ps1 fast"]) expect(projectCommand(command, { hostShellExecutionPlan }, "powershell").decision, command).toBe("ask");
+    });
+
+    const lostWork = ["kubectl delete ns prod", "helm uninstall web", "npm unpublish pkg --force", "dropdb mydb", "redis-cli flushall", "terraform destroy -auto-approve"];
+    describe.each([["bash", "&&"], ["powershell", ";"]] as const)("a form that cannot be undone in %s", (dialect, then) => {
+      it.each([
+        ...lostWork, ...lostWork.map(command => `npm test ${then} ${command}`), `cp a.txt b.txt ${then} dropdb mydb`,
+        "npx dropdb mydb", "npx -y kubectl delete ns prod", "uvx helm uninstall web", "uvx --from tool terraform destroy", "uv run git clean -fd", "uv run git push origin main", "npx -y git push", "npm exec -- dropdb mydb",
+        `npm test ${then} npx dropdb mydb`, "python -m twine upload x.whl", "uv run twine upload x.whl", "bundle exec gem push x.gem",
+      ])("still asks: %s", command => {
+        for (const mode of ["strict", "auto"] as const) {
+          manager.setMode(mode);
+          expect(projectCommand(command, {}, dialect).decision, mode).not.toBe("allow");
+        }
+      });
+
+      it.each(["npm test", "npm install", "make clean", "cargo clean", "terraform plan", "npx vitest", "npx -y playwright install", "uvx ruff check", "uv run pytest", "npm run install"])("runs: %s", command => {
+        for (const mode of ["strict", "auto"] as const) {
+          manager.setMode(mode);
+          expect(projectCommand(command, {}, dialect).decision, mode).toBe("allow");
+        }
+      });
     });
 
     it("keeps the question of a part that edits files after the person's turn read a file", () => {

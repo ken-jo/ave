@@ -61,7 +61,7 @@ import { inspectPowerShellCommand, inspectPowerShellPermissionPaths, isLiteralPo
 import { isActiveBrokerGuestSubstrate, type DisposablePathPolicyRelaxation } from "./execution-router.js";
 import { getActiveWorkloadBrokerProjection, isWorkloadBrokerActive } from "../workload/runtime.js";
 import { analyzeShellForRules } from "./rules/shell-rule-matcher.js";
-import { hasTransfer, isPlainProjectPath, onlyRunsAndTransfers, planBashWork, workStaysInProject } from "./rules/project-work.js";
+import { hasTransfer, isPlainProjectPath, isPlainTransfer, onlyRunsAndTransfers, planBashWork, workStaysInProject } from "./rules/project-work.js";
 import { isDestructiveShellArgv, noReusableRuleReason, MAX_LITERAL_COMMAND_LENGTH } from "./rules/shell-prefix-values.js";
 import { isStagedTurnSource } from "../shared/staged-origins.js";
 import { PERMISSION_REVIEWER_FRAMEWORK_VERSION } from "../shared/permission-reviewer-framework.js";
@@ -2862,7 +2862,7 @@ export class PermissionManager {
     const shellDestructive = ruleSubject !== undefined && Boolean((floorInput?.destructive ?? isDestructiveShellText(ruleSubject.command)) || (shellShape?.ok && shellShape.commands.some((leaf) => {
       const wrapped = wrapperCommand(leaf.argv);
       const argv = wrapped.ordinaryAsk === undefined && wrapped.code === undefined && wrapped.candidateRange === undefined && !wrapped.runtimeArgv && !wrapped.nestedDialect ? leaf.argv.slice(wrapped.index) : leaf.argv;
-      return isDestructiveShellArgv(argv) || (!containedProjectWork && noReusableRuleReason(argv.map((arg) => arg ?? "")) !== null);
+      return isDestructiveShellArgv(argv) || noReusableRuleReason(argv.map((arg) => arg ?? "")) !== null && !(containedProjectWork && isPlainTransfer(argv.map((arg) => arg ?? ""), toolName));
     })));
     // The command the person already allowed for the conversation passes after any file, page or extension; a new one is not offered the choice there.
     const conversationSubject = (conversationEligible || conversationCommand && context.conversationAnswers !== undefined && context.trustOrigin === "file-content") && (context.disposableSubstrate === undefined || brokerGuestRoute)

@@ -8,7 +8,7 @@ import { createPermissionPathEvidence, createProjectMembership, protectedControl
 import { ENVIRONMENT_SELECTORS } from "./git-readonly-argv.js";
 import { canonicalPowerShellName } from "./powershell-command-policy.js";
 import { proveStaticArgv } from "./shell-argument-grammar.js";
-import { isDestructiveShellArgv, noReusableRuleReason, programName, SHELLS, WRAPPER_SET } from "./shell-prefix-values.js";
+import { isDestructiveShellArgv, noReusableRuleReason, programName, programStarts, SHELLS, WRAPPER_SET } from "./shell-prefix-values.js";
 
 /** Where a program takes code from its own arguments. A letter counts inside a cluster and with the code attached. */
 interface CodeOptions {
@@ -92,7 +92,7 @@ function publishes(argv: readonly string[]): boolean {
   const [head = "", ...args] = argv;
   const name = programName(head);
   return args.includes("publish") || name === "npm" && args.some(word => word.length > 2 && "publish".startsWith(word))
-    || name === "twine" && args.includes("upload") || ["gem", "nuget", "dotnet"].includes(name) && args.includes("push");
+    || args.includes("upload") && argv.some(word => programName(word) === "twine") || ["gem", "nuget", "dotnet"].includes(name) && args.includes("push");
 }
 
 // They hand the work to an engine outside this shell's isolation.
@@ -102,8 +102,11 @@ const DESTROYS_FILES = new Set(["truncate", "unlink", "shred", "dd"]);
 
 /** An unknown program that still asks: isolation does not answer for what it does, or Ave cannot tell what code it runs. */
 function unknownProgramAsks(argv: readonly string[], stdin: boolean): boolean {
-  const name = programName(argv[0] ?? "");
-  return CONTAINER_PROGRAMS.has(name) || DESTROYS_FILES.has(name) || publishes(argv) || runsUnreadCode(argv, stdin);
+  return runsUnreadCode(argv, stdin) || programStarts(argv).some(start => {
+    const name = programName(argv[start] ?? "");
+    // Rules do not look behind a package runner, so what has rules or a question of its own asks there too.
+    return start > 0 && (name === "git" || WRAPPER_SET.has(name) || SHELLS.includes(name)) || CONTAINER_PROGRAMS.has(name) || DESTROYS_FILES.has(name) || publishes(argv.slice(start));
+  });
 }
 
 type WorkDialect = "bash" | "powershell";
@@ -145,7 +148,8 @@ function isTransfer(argv: readonly string[], dialect: WorkDialect): boolean {
 }
 
 /** Two or more plain operands after at most one of `-n` and `-f`: nothing deleted, linked or copied by an option. */
-function isPlainTransfer(argv: readonly string[]): boolean {
+export function isPlainTransfer(argv: readonly string[], dialect: WorkDialect): boolean {
+  if (!isTransfer(argv, dialect)) return false;
   let operands = argv.slice(1);
   if (["-n", "-f"].includes(operands[0] ?? "")) operands = operands.slice(1);
   if (operands[0] === "--") operands = operands.slice(1);
@@ -165,6 +169,11 @@ function namesUnknownProgram(argv: readonly string[], dialect: WorkDialect): boo
   return !head.endsWith(":") && !(head.includes("-") && !/\.(?:exe|cmd|bat|com|ps1)$/iu.test(head)) && !POWERSHELL_OWN_NAMES.has(head.toLowerCase());
 }
 
+/** The forms that ask for each call everywhere else keep their question here, also behind a package runner. */
+function losesWork(argv: readonly string[]): boolean {
+  return programStarts(argv).some(start => isDestructiveShellArgv(argv.slice(start)) || noReusableRuleReason(argv.slice(start)) !== null);
+}
+
 export function planWorkCommand(
   argv: readonly string[], raw: readonly string[], dialect: WorkDialect, stdin: boolean,
   targets: readonly string[] = [], assignments: readonly (readonly [name: string, value: string])[] = [], reads = false,
@@ -172,12 +181,11 @@ export function planWorkCommand(
   if (assignments.some(([name, value]) => STARTUP_VARIABLE.test(name) || ENVIRONMENT_SELECTORS.test(name) || selectsExecutionTarget(`${name}=${value}`))) return undefined;
   const command: WorkCommand = { kind: "command", argv, unknown: false, targets, values: assignments.map(([, value]) => value) };
   if (argv.length === 0) return command;
-  if (isDestructiveShellArgv(argv)) return undefined;
+  if (losesWork(argv) && !isPlainTransfer(argv, dialect)) return undefined;
   const proof = proveStaticArgv(argv, dialect, raw);
   if (proof.kind === "static-complete") {
     const name = commandName(argv, dialect);
     if (name === "remove-item") return undefined;
-    if (noReusableRuleReason(argv) !== null && !(isTransfer(argv, dialect) && isPlainTransfer(argv))) return undefined;
     if (name !== "cd" && name !== "set-location") return { ...command, ...(proof.dataOnly ? { prints: true as const } : {}) };
     const folder = argv[1];
     return argv.length === 2 && folder !== undefined && !folder.startsWith("-") ? { ...command, enters: folder } : undefined;
