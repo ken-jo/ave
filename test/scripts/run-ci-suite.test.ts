@@ -78,7 +78,7 @@ function readText(path: string): string | null {
  * builds the whole suite's module graph, and on the 3-CPU CI slice one discovery per case took the file past two minutes (). The cases read the result. */
 const GRAPH_SOURCES = [
   "src/core/route-input.ts",
-  "src/shared/escape-html.ts",
+  "src/shared/corp-ca-config.ts",
   "src/main/ave-protocol-registration.ts",
   "src/core/model-catalog/refresh.ts",
   "src/__tests__/support/git-diff-entry.ts",
@@ -130,14 +130,15 @@ describe("CI test selection over the real import graph", () => {
   });
 
   it("selects the tests of a shared module's consumers, not only its direct importers", () => {
-    const consumerTest = "src/main/__tests__/link-window-service.test.ts";
-    // The consumer's test reaches escape-html only through link-window-service.
-    expect(readText(consumerTest)).not.toContain("escape-html");
-    expect(readText("src/main/link-window-service.ts")).toContain('from "../shared/escape-html.js"');
+    // A module few tests reach: one that most engine tests reach passes the limit as the suite grows, and then the full suite runs.
+    const consumerTest = "src/main/__tests__/persisted-corp-ca.test.ts";
+    // The consumer's test reaches corp-ca-config only through persisted-corp-ca.
+    expect(readText(consumerTest)).not.toContain("corp-ca-config");
+    expect(readText("src/main/persisted-corp-ca.ts")).toContain('from "../shared/corp-ca-config.js"');
 
-    const plan = select([modified("src/shared/escape-html.ts")]);
+    const plan = select([modified("src/shared/corp-ca-config.ts")]);
     expect(plan.mode, plan.reason).toBe("affected");
-    expect(plan.tests).toContain("src/shared/__tests__/escape-html.test.ts");
+    expect(plan.tests).toContain("src/shared/__tests__/corp-ca-config.test.ts");
     expect(plan.tests).toContain(consumerTest);
   });
 

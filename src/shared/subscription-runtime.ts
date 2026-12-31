@@ -67,6 +67,9 @@ export interface SubscriptionContextReport {
   /** The model that answered. */
   readonly model: string;
   readonly inputTokens: number;
+  /** The parts of `inputTokens` read from and written to the provider's prompt cache; absent when not stated. Never a price input. */
+  readonly cacheReadTokens?: number;
+  readonly cacheWriteTokens?: number;
   readonly contextWindow?: number;
 }
 
