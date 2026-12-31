@@ -27,10 +27,11 @@ const PRINT_SETTINGS = JSON.stringify({
 const FOREIGN_ACTIVITY = /^(?:hook|task|background_task|agent|subagent|local_command|plugin_install|permission|model_(?:refusal_|consent_)?fallback)/u;
 
 // Built-in tool selection and MCP approval use separate CLI options; omitting model selects the CLI default.
-export function claudeCodePrintArgs(mcpConfigPath: string, toolNames: readonly string[], model?: string): string[] {
+export function claudeCodePrintArgs(mcpConfigPath: string, toolNames: readonly string[], model?: string, blockInput = false): string[] {
   if (model !== undefined && !CLAUDE_CODE_MODEL_ID.test(model)) invalid();
   return [
-    "-p", "--output-format", "stream-json", "--include-partial-messages", "--verbose",
+    "-p", ...(blockInput ? ["--input-format", "stream-json"] : []),
+    "--output-format", "stream-json", "--include-partial-messages", "--verbose",
     "--tools", "", "--permission-mode", "default",
     "--strict-mcp-config", "--mcp-config", mcpConfigPath,
     "--setting-sources", "", "--settings", PRINT_SETTINGS,
@@ -38,6 +39,60 @@ export function claudeCodePrintArgs(mcpConfigPath: string, toolNames: readonly s
     ...(model !== undefined ? ["--model", model] : []),
     ...(toolNames.length ? ["--allowedTools", toolNames.join(",")] : []),
   ];
+}
+
+export type ClaudeCodeCacheLifetime = "5m" | "1h";
+
+/**
+ * Whether Ave may put its own prompt cache marker on the chat, and with which lifetime. The CLI puts its chat marker behind a message it adds last,
+ * so nothing of a growing chat is reused without one. The service refuses a request that mixes lifetimes in the wrong order or holds more than four
+ * markers, and the CLI does not state its own, so the lifetime is the one the CLI's last answered request was written with. Unknown: no marker.
+ */
+export class ClaudeCodeCacheMarks {
+  private known: ClaudeCodeCacheLifetime | undefined;
+  private refusals = 0;
+
+  constructor(private readonly onUnmarked?: (reason: string) => void) {}
+
+  /** Undefined: send the chat without a marker. */
+  take(): ClaudeCodeCacheLifetime | undefined {
+    if (this.refusals < 2 && this.known !== undefined) return this.known;
+    this.onUnmarked?.(this.refusals < 2 ? "lifetime-unknown" : "refused-twice");
+    return undefined;
+  }
+
+  learn(lifetime: ClaudeCodeCacheLifetime | "mixed" | undefined): void {
+    if (lifetime !== undefined) this.known = lifetime === "mixed" ? undefined : lifetime;
+  }
+
+  accepted(): void {
+    this.refusals = 0;
+  }
+
+  /** A marked request failed. The lifetime may have changed since, so the plain request that follows shows it again. */
+  retrying(): void {
+    this.known = undefined;
+    this.onUnmarked?.("refused");
+  }
+
+  /** The same chat was answered without the marker, so the marker was at fault. Twice in a row: markers do not fit this CLI. */
+  refused(): void {
+    this.refusals += 1;
+  }
+
+  /** Another account may have another lifetime. */
+  reset(): void {
+    this.known = undefined;
+    this.refusals = 0;
+  }
+}
+
+/** One user message whose text blocks join to exactly the plain prompt. The last block holds what changes per round, so the marker sits before it. */
+export function claudeCodeBlockInput(blocks: readonly string[], lifetime: ClaudeCodeCacheLifetime): string {
+  const content = blocks.map((text, index) => ({
+    type: "text", text, ...(index === blocks.length - 2 ? { cache_control: { type: "ephemeral", ttl: lifetime } } : {}),
+  }));
+  return `${JSON.stringify({ type: "user", message: { role: "user", content } })}\n`;
 }
 
 type ClaudeCodeStreamFailure = SubscriptionServiceFailure | "refused" | "unfinished" | "model-change" | "service";
@@ -72,6 +127,8 @@ export class ClaudeCodeStream {
   private readonly answer = new SubscriptionAnswerText();
   /** Of the last request only: one print call can send several, and its result adds them up. */
   context: SubscriptionContextReport | undefined;
+  /** The lifetime the last request's cache entries were written with; undefined when it wrote none or did not say. */
+  cacheLifetime: ClaudeCodeCacheLifetime | "mixed" | undefined;
   stopReason: "end_turn" | "max_tokens" = "end_turn";
   private readonly allowedTools: ReadonlySet<string>;
 
@@ -198,9 +255,20 @@ export class ClaudeCodeStream {
   /** Counts are optional metadata: an unreadable one leaves the context unstated and does not stop the answer. */
   private readContext(message: unknown): void {
     if (!isRecord(message) || typeof message.model !== "string" || !CLAUDE_CODE_MODEL_ID.test(message.model) || !isRecord(message.usage)) return;
-    const { input_tokens: fresh, cache_read_input_tokens: read = 0, cache_creation_input_tokens: written = 0 } = message.usage;
+    const { input_tokens: fresh, cache_read_input_tokens: statedRead, cache_creation_input_tokens: statedWritten } = message.usage;
+    const read = statedRead === undefined ? 0 : statedRead;
+    const written = statedWritten === undefined ? 0 : statedWritten;
     if (!isNonNegativeSafeInteger(fresh) || !isNonNegativeSafeInteger(read) || !isNonNegativeSafeInteger(written)) return;
-    this.context = { model: message.model, inputTokens: fresh + read + written };
+    if (isRecord(message.usage.cache_creation)) {
+      const short = isPositiveSafeInteger(message.usage.cache_creation.ephemeral_5m_input_tokens);
+      const long = isPositiveSafeInteger(message.usage.cache_creation.ephemeral_1h_input_tokens);
+      this.cacheLifetime = short && long ? "mixed" : short ? "5m" : long ? "1h" : undefined;
+    }
+    this.context = {
+      model: message.model, inputTokens: fresh + read + written,
+      ...(statedRead === undefined ? {} : { cacheReadTokens: read }),
+      ...(statedWritten === undefined ? {} : { cacheWriteTokens: written }),
+    };
   }
 
   private isAllowedTool(name: string): boolean {

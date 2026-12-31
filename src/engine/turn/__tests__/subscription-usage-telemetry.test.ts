@@ -1,6 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createSubscriptionUsageCollector, recordSubscriptionRoundTelemetry, type SubscriptionContextTelemetryTarget } from "../subscription-usage-telemetry.js";
 import type { StreamCollectResult } from "../stream-collector.js";
+
+const info = vi.hoisted(() => vi.fn());
+vi.mock("../../../lib/logger.js", () => ({ createLogger: () => ({ info }) }));
 
 describe("the provider's count of the context", () => {
   const completed: Extract<StreamCollectResult, { kind: "ok" }> = {
@@ -25,6 +28,21 @@ describe("the provider's count of the context", () => {
       lastReportedSubscriptionContextWindow: { provider: "claude-code", model: "fixture-model", contextWindow: 200_000 },
     });
     expect(usage).toMatchObject([{ source: "local-estimate", inputTokens: 100 }]);
+  });
+
+  it("logs the cache counts a runtime stated, and never turns them into usage", () => {
+    info.mockClear();
+    const { usage } = record("claude-code", {
+      ...completed, subscriptionContext: { model: "fixture-model", inputTokens: 140, cacheReadTokens: 90, cacheWriteTokens: 0 },
+    }, false);
+    expect(info.mock.calls).toEqual([["subscription round: provider=claude-code model=fixture-model input=140 cacheRead=90 cacheWrite=0"]]);
+    expect(usage).toMatchObject([{ source: "local-estimate", billable: false, inputTokens: 100 }]);
+    expect(usage[0]).not.toHaveProperty("cacheReadTokens");
+    expect(usage[0]).not.toHaveProperty("cacheWriteTokens");
+
+    info.mockClear();
+    record("claude-code", { ...completed, subscriptionContext: { model: "fixture-model", inputTokens: 140 } }, false);
+    expect(info.mock.calls).toEqual([["subscription round: provider=claude-code model=fixture-model input=140 cacheRead=unstated cacheWrite=unstated"]]);
   });
 
   it("updates Codex input counts without losing a previously reported window", () => {
