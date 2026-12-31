@@ -332,6 +332,17 @@ describe("session tool help", () => {
     expect(loop.sessionToolHelp).toBeUndefined();
   });
 
+  it("retains the original command-line tools when opening a grouped desktop conversation", () => {
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({ disableSessionPersistence: true }));
+    loop.sessionToolHelp = "compact-file-batches";
+    const previous = process.argv;
+    try {
+      process.argv = [...previous, "--exec"];
+      expect(loop.resolveToolScope("").fileBatches).toBeUndefined();
+    } finally { process.argv = previous; }
+    expect(loop.resolveToolScope("").fileBatches).toBe(true);
+  });
+
   it("keeps canonical file tools for fixed lists and headless callers", () => {
     for (const overrides of [{ forcedActiveToolNames: new Set(["read_file"]) }, { headless: true }]) {
       const toolRegistry = new ToolRegistry();

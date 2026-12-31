@@ -46,30 +46,33 @@ function bindMetadata() {
     return bytes;
   };
 
+  const verifyAttributes = (source: number, target: number) => {
+    const original = names(source).sort();
+    const staged = names(target).sort();
+    if (original.length !== staged.length || original.some((name, index) => name !== staged[index])) {
+      throw new Error("Unexpected file metadata.");
+    }
+    for (const name of original) {
+      if (!read(source, name).equals(read(target, name))) throw new Error("Cannot preserve file metadata.");
+    }
+  };
+
   if (!mac) {
     const set = lib.func("int fsetxattr(int, const char *, const void *, size_t, int)");
-    const remove = lib.func("int fremovexattr(int, const char *)");
-    return (source: number, target: number) => {
+    const copy = (source: number, target: number) => {
       const original = names(source);
-      if (!original.includes(ACCESS_ACL) && names(target).includes(ACCESS_ACL) && remove(target, ACCESS_ACL) !== 0) {
-        throw new Error("Cannot clear inherited file access rules.");
-      }
       for (const name of original) {
         const bytes = read(source, name);
         if (set(target, name, bytes, bytes.length, 0) !== 0) {
           throw new Error("Cannot preserve file metadata.");
         }
       }
-      return () => {
-        if (names(target).length !== original.length) throw new Error("Unexpected file metadata.");
-        for (const name of original) {
-          if (!read(source, name).equals(read(target, name))) throw new Error("Cannot preserve file metadata.");
-        }
-      };
+      verifyAttributes(source, target);
     };
+    return { copy, names, hasAcl: (target: number) => names(target).includes(ACCESS_ACL) };
   }
 
-  const copy = lib.func("int fcopyfile(int, int, void *, uint32_t)");
+  const copyFile = lib.func("int fcopyfile(int, int, void *, uint32_t)");
   const getAcl = lib.func("void *acl_get_fd_np(int, int)");
   const free = lib.func("int acl_free(void *)");
   const size = lib.func("intptr_t acl_size(void *)");
@@ -86,35 +89,37 @@ function bindMetadata() {
       return bytes;
     } finally { free(value); }
   };
-  return (source: number, target: number) => {
-    if (copy(source, target, null, COPYFILE_ACL | COPYFILE_XATTR) !== 0 || !acl(source).equals(acl(target))) {
+  const copy = (source: number, target: number) => {
+    if (copyFile(source, target, null, COPYFILE_ACL | COPYFILE_XATTR) !== 0 || !acl(source).equals(acl(target))) {
       throw new Error("Cannot preserve file access rules.");
     }
-    return () => {
-      if (!acl(source).equals(acl(target))) throw new Error("File access rules changed.");
-      for (const name of names(source)) {
-        if (!read(source, name).equals(read(target, name))) throw new Error("Cannot preserve file metadata.");
-      }
-    };
+    verifyAttributes(source, target);
   };
+  return { copy, names, hasAcl: (target: number) => acl(target).length !== 0 };
 }
 
-let copyMetadata: ReturnType<typeof bindMetadata> | undefined;
+let metadata: ReturnType<typeof bindMetadata> | undefined;
 
-export function preservePosixFileMetadata(source: number, target: number, original: BigIntStats): () => void {
+/** Never put bytes into a file with inherited access that mode bits alone cannot describe. */
+export function assertPrivateStagingFile(target: number): void {
+  metadata ??= bindMetadata();
+  if (metadata.hasAcl(target) || (fstatSync(target, { bigint: true }).mode & 0o7077n) !== 0n) {
+    throw new Error("Staging file has inherited access rules.");
+  }
+  if (metadata.names(target).length) throw new Error("Unexpected file metadata.");
+}
+
+export function preservePosixFileMetadata(source: number, target: number, original: BigIntStats): void {
   const temporary = fstatSync(target, { bigint: true });
   if (temporary.uid !== original.uid || temporary.gid !== original.gid) {
     fchownSync(target, Number(original.uid), Number(original.gid));
   }
   const mode = original.mode & 0o777n;
   fchmodSync(target, Number(mode));
-  copyMetadata ??= bindMetadata();
-  const verify = copyMetadata(source, target);
-  return () => {
-    verify();
-    const result = fstatSync(target, { bigint: true });
-    if (result.uid !== original.uid || result.gid !== original.gid || (result.mode & 0o7777n) !== mode) {
-      throw new Error("Cannot preserve file ownership and permissions.");
-    }
-  };
+  metadata ??= bindMetadata();
+  metadata.copy(source, target);
+  const result = fstatSync(target, { bigint: true });
+  if (result.uid !== original.uid || result.gid !== original.gid || (result.mode & 0o7777n) !== mode) {
+    throw new Error("Cannot preserve file ownership and permissions.");
+  }
 }

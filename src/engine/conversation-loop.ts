@@ -47,6 +47,7 @@ import {
   resolveTurnExtensionPolicy,
   turnExtensionPolicyContext,
 } from "../shared/turn-extension-policy.js";
+import { execTurnRequested } from "../main/exec-mode.js";
 import { isToolResultStubContent } from "../shared/tool-result-stub.js";
 import { createDlpSafeUuid } from "../shared/dlp-safe-id.js";
 import { createStepTracer, type ConversationTracer } from "./telemetry/tracing.js";
@@ -1413,7 +1414,8 @@ export class ConversationLoop {
       if (this.sessionToolHelp === "compact-file-batches") {
         const policy = turnExtensionPolicyContext.getStore();
         if (this.sessionKind === "main" && scope.loadedToolNames === undefined && !this.deps.headless
-          && !policy?.headless && !policy?.unattendedStage) scope.fileBatches = true;
+          && !policy?.headless && !policy?.unattendedStage
+          && !execTurnRequested(process.argv)) scope.fileBatches = true;
       }
       if (this.sessionToolHelp === "compact-file-batches" || this.sessionToolHelp === "compact-reference-catalog") scope.referenceCatalog = true;
       if (scope.referenceCatalog || this.sessionToolHelp === "compact-result-read") scope.resultRead = true;

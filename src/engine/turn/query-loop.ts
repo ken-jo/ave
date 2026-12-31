@@ -1530,9 +1530,17 @@ export async function queryLoop(
       // Keep cache reads and writes separate for their distinct prices.
       if (stream.usage) recordProviderUsage(stream.usage, true);
 
-      const { text: streamText, thought: thoughtContent, thinkingBlocks: roundThinkingBlocks, thoughtVendor, toolCalls: writtenToolCalls, stopReason } = stream;
-      // From here on every reader sees the tool that was meant, never the one that passes the call on.
-      const forwarded = forwardCalls(writtenToolCalls, () => ({
+      const { text: streamText, thought: thoughtContent, thinkingBlocks: roundThinkingBlocks, thoughtVendor, toolCalls: writtenToolCalls } = stream;
+      // A terminal frame can accompany malformed arguments. Never execute it or leave an
+      // unanswered call in the journal. Let the model correct it within the same round budget.
+      const conflictingStop = scope.fileBatches && stream.stopReason === "end_turn" && writtenToolCalls.length > 0;
+      const stopReason = conflictingStop ? "tool_use" : stream.stopReason;
+      const forwarded = conflictingStop ? {
+        calls: writtenToolCalls,
+        refusals: new Map(writtenToolCalls.filter(call => !call.invalidInput).map(call =>
+          [call.id, t("be_conversationLoop.toolCallTerminalFrame")] as const)),
+        misfits: new Map<string, string>(),
+      } : forwardCalls(writtenToolCalls, () => ({
         offered: offeredTools(), messages: self.history.getMessages(),
       }));
       const roundBudget = { usage: subscriptionRuntime ? undefined : stream.usage, preflight: runtimeContextBudget.preflight };

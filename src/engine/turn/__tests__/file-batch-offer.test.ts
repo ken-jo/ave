@@ -78,6 +78,36 @@ describe("desktop file and shell offer", () => {
     expect(result.calls[0].name).toBe("edit_file");
     expect(resolve([move]).calls[0].name).toBe("move_file");
   });
+  it("pairs malformed terminal calls with errors and executes only a separately corrected request", async () => {
+    const reader = new ReadFileTool();
+    const execute = vi.spyOn(reader, "execute").mockResolvedValue({ output: "ok", isError: false });
+    const toolRegistry = new ToolRegistry();
+    toolRegistry.register(reader);
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({ toolRegistry, disableSessionPersistence: true }));
+    loop.sessionToolHelp = "compact-file-batches";
+    const requests: StreamTurnParams[] = [];
+    const provider: LLMProvider = {
+      vendor: "openai",
+      async *streamTurn(input) {
+        requests.push(input);
+        if (requests.length === 1) {
+          yield { type: "tool_call", name: "edit", id: "broken", input: {},
+            invalidInput: { raw: "{", rawChars: 1, reason: "unparsable-json" } };
+          yield { type: "tool_call", name: "read", id: "sibling", input: { items: files(2) } };
+          yield { type: "message_complete", stopReason: "end_turn" };
+        } else if (requests.length === 2) yield* toolRound("retry", "read", { items: files(1) });
+        else yield* said("done");
+      },
+    };
+    loop.provider = provider;
+    const result = await loop.runTurn("Read a file", undefined, undefined, userKeyboardTurn());
+    expect(result.text).toBe("done");
+    expect(execute).toHaveBeenCalledOnce();
+    expect(requests[1].messages.filter(message => message.role === "tool_result")).toMatchObject([
+      { toolUseId: "broken", isError: true }, { toolUseId: "sibling", isError: true },
+    ]);
+    expect(requests[2].messages.at(-1)).toMatchObject({ role: "tool_result", toolUseId: "retry" });
+  });
   it("preserves 24 result identities in the journal and one ordered reply on the next request", async () => {
     const reader = new ReadFileTool();
     const execute = vi.spyOn(reader, "execute").mockImplementation(async input => ({

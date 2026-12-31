@@ -1,5 +1,6 @@
 import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { hasExactKeys, isRecord } from "../../../src/shared/is-record.js";
 import { modelToolCall } from "./browser-execute-call.js";
 
 /** One model turn: call a tool (a browser action is sent as its one-call browser_execute script), answer with text, or reject the request. */
@@ -8,12 +9,25 @@ export type ScriptedStep =
   | { text: string }
   | { error: { status: number; code: string; message: string; metadata?: Record<string, string> } };
 
-type ScriptedRequestMessage = { role: string; content: unknown };
+type ScriptedRequestMessage = { role: string; content: unknown; tool_call_id?: string };
+
+// Keep assertions on the complete original payload, including any unintended write content.
+// Only unwrap the exact one-item response for a call this fixture converted. requests() keeps the raw wire.
+function resultText(message: ScriptedRequestMessage, grouped: ReadonlySet<string>): string {
+  const text = typeof message.content === "string" ? message.content : JSON.stringify(message.content);
+  if (!message.tool_call_id || !grouped.has(message.tool_call_id)) return text;
+  let result: unknown;
+  try { result = JSON.parse(text); } catch { return text; }
+  if (!isRecord(result) || !hasExactKeys(result, ["items"]) || !Array.isArray(result.items) || result.items.length !== 1) return text;
+  const [item] = result.items;
+  return isRecord(item) && hasExactKeys(item, ["index", "ok", "content"]) && item.index === 0 &&
+    typeof item.ok === "boolean" && typeof item.content === "string" ? item.content : text;
+}
 
 export interface ScriptedModel {
   model: string;
   baseUrl: string;
-  /** Tool results the app sent back, in order: what the model would have seen. */
+  /** Tool results in script order, with single-item file envelopes removed. */
   toolResults(): string[];
   /** Messages in each request that offered tools, in dispatch order. */
   requests(): readonly (readonly ScriptedRequestMessage[])[];
@@ -30,6 +44,7 @@ export interface ScriptedModel {
  */
 export async function startScriptedModel(steps: readonly (ScriptedStep | Promise<ScriptedStep>)[], model = "scripted-e2e-model"): Promise<ScriptedModel> {
   const toolResults: string[] = [];
+  const grouped = new Set<string>();
   const requests: ScriptedRequestMessage[][] = [];
   const toolLists: string[] = [];
   const send = (response: ServerResponse, delta: Record<string, unknown>, finish: string | null) => {
@@ -54,7 +69,7 @@ export async function startScriptedModel(steps: readonly (ScriptedStep | Promise
       toolLists.push(JSON.stringify(body.tools));
     }
     const results = messages.filter((message) => message.role === "tool")
-      .map((message) => typeof message.content === "string" ? message.content : JSON.stringify(message.content));
+      .map((message) => resultText(message, grouped));
     if (body.tools?.length && results.length > toolResults.length) toolResults.splice(0, toolResults.length, ...results);
     const step: ScriptedStep = !body.tools?.length ? { text: "ok" } : await (steps[results.length] ?? { text: "Done." });
     if ("error" in step) {
@@ -66,8 +81,12 @@ export async function startScriptedModel(steps: readonly (ScriptedStep | Promise
     }
     response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
     if ("tool" in step) {
-      send(response, { role: "assistant", tool_calls: [{ index: 0, id: `scripted-call-${results.length}`, type: "function",
-        function: { name: modelToolCall(step.tool, step.args).name, arguments: JSON.stringify(modelToolCall(step.tool, step.args).args) } }] }, null);
+      const call = modelToolCall(step.tool, step.args, body.tools);
+      const id = `scripted-call-${results.length}`;
+      if (call.name !== step.tool && Array.isArray(call.args.items)) grouped.add(id);
+      else grouped.delete(id);
+      send(response, { role: "assistant", tool_calls: [{ index: 0, id, type: "function",
+        function: { name: call.name, arguments: JSON.stringify(call.args) } }] }, null);
       send(response, {}, "tool_calls");
     } else {
       send(response, { role: "assistant", content: step.text }, null);

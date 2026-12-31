@@ -2749,16 +2749,14 @@ function unlinkProjectFile(target: string, seal?: TargetSeal): Promise<void> {
 
 async function writePosixTextAtomically(target: string, content: string, seal?: TargetSeal): Promise<WrittenFileIdentity | undefined> {
   const temp = temporaryWritePath(target);
-  return stagePosixText(target, temp, content, async (staged, verify) => {
+  const beforeEffect = () => {
+    seal?.verify();
+    assertProjectWritePath(target);
+  };
+  return stagePosixText(target, temp, content, beforeEffect, async (staged, verify) => {
     const identity = writtenFileIdentity(staged);
     noteOwnedWrite(target, identity);
-    await renameWithTransientRetry(temp, target, {
-      verify() {
-        seal?.verify();
-        assertProjectWritePath(target);
-        verify();
-      },
-    });
+    await renameWithTransientRetry(temp, target, { verify });
     return identity;
   });
 }
