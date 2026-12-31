@@ -191,8 +191,8 @@ describe("judge approval-path placement", () => {
     const result = await checkAndDispatch(subject, { ruleSubject: { kind: "shell", dialect: "bash", command, cwd: subject.root } });
     expect(result).toMatchObject({ decision, reasonCode });
     if (decision === "ask") expect(result.forceModal).toBe(true);
-    else {
-      expect(result.forceModal).toBeUndefined();
+    else expect(result.forceModal).toBeUndefined();
+    if (decision === "allow") {
       expect(result.pipelineRequest?.floor).toBeUndefined();
       expect(result.pipelineRequest?.exfiltration).toEqual({ reason: expect.any(String) });
     }

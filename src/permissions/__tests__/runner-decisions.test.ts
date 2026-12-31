@@ -318,10 +318,10 @@ describe("shared runner decisions", () => {
     }
   });
 
-  it.each(DIALECTS)("keeps a backslash root delete forced in %s", (dialect) => {
+  it.each(DIALECTS)("refuses a backslash root delete in %s", (dialect) => {
     const manager = runnerManager();
     manager.setMode("allow");
-    expect(checkCommand(manager, dialect, "rm -rf \\")).toMatchObject({ decision: "ask", reasonCode: "critical-delete", forceModal: true });
+    expect(checkCommand(manager, dialect, "rm -rf \\")).toMatchObject({ decision: "deny", reasonCode: "drive-root-delete" });
     expect(checkCommand(manager, dialect, "rm -rf \\", false, true).decision).toBe("deny");
   });
 

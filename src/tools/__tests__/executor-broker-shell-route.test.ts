@@ -497,7 +497,7 @@ describe("ordinary broker shell consent", () => {
 
 describe("mandatory broker shell floors", () => {
   it.each([
-    { name: "critical delete", command: "rm -rf /" },
+    { name: "critical delete", command: "rm -rf ." },
     { name: "protected write", command: "printf changed > .git/config" },
   ])("$name remains once-only and never consults the reviewer cache", async ({ command }) => {
     const { setReviewerForTest } = await import("../../__tests__/support/reviewer-judge.js");

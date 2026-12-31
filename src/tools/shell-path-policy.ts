@@ -2007,9 +2007,10 @@ function filePatternOf(word: ShellWord | undefined): FilePattern | undefined {
 
 /** The folder with `*` when a word names everything in a written folder, else undefined. */
 function everythingIn(word: ShellWord | undefined): string | undefined {
-  const last = word?.parts.at(-1);
-  return last?.kind === "pattern" && last.value === "*" && word!.parts.slice(0, -1).every((part) => part.kind === "literal")
-    ? word!.parts.map((part) => part.kind === "literal" || part.kind === "pattern" ? part.value : "").join("") : undefined;
+  const parts = word?.parts ?? [];
+  const last = parts.at(-1);
+  return last?.kind === "pattern" && last.value === "*" && parts.slice(0, -1).every((part) => part.kind === "literal")
+    ? parts.map((part) => part.kind === "literal" || part.kind === "pattern" ? part.value : "").join("") : undefined;
 }
 
 /** The same for a PowerShell provider path, whose `*` also finds a leading dot. */
@@ -2780,7 +2781,7 @@ function findShellPathPolicyViolationInDecision(
       const verb = transferCommandVerb(head) ?? stripCommandPath(head);
       if (event.functionCall) return;
       // Git Bash has a `/` of its own that resolves to no host folder, so a `cd` into a root is kept as written.
-      if (verb === "cd") enteredRoot = isDriveRoot(argv[1] ?? "") ? argv[1]! : null;
+      if (verb === "cd") enteredRoot = argv[1] !== undefined && isDriveRoot(argv[1]) ? argv[1] : null;
       if (targetProof && deletedFolders(verb, view.argv.map((argument, index) => argument ?? everythingIn(words[index]) ?? "-")).some((folder) => reachesDriveRoot(folder, projectedCwd ?? enteredRoot, facts.guestPosixPaths === true))) targetProof.deletesDriveRoot = true;
       if (targetProof) {
         targetProof.commands++;
