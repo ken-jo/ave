@@ -149,21 +149,23 @@ describe("first send after opening a large session without a summary", () => {
       expect(estimateTokens(prompt)).toBeLessThanOrEqual(4_500);
       const body = summaryBody(prompt);
       expect(body).not.toContain("recent-");
-      expect(body).not.toContain("older-4");
+      expect(body).not.toContain("older-3");
       return body;
     });
     expect(pieces[0]).toContain("older-7");
     expect(pieces[0]).toContain(`before-tool\n[tool_result read] ${requiredFixture(rows[9]).content}`);
     expect(pieces[1]).toContain("older-6");
     expect(pieces[2]).toContain("older-5");
+    // The room left after three whole blocks takes the beginning and the end of the next older message.
+    expect(pieces[2]).toMatch(/older-4가+\n\[… \d+ characters left out …\]\n가+\n\[user\] older-5/);
     expect(pieces.slice(0, 3).join("")).not.toContain("recap-");
     expect(pieces[3]).toContain([summary(3), summary(2), summary(1)].join("\n\n"));
     const stub = requiredFixture(history[0]);
     expect(stub.content).toContain("recap-4");
     expect(stub.meta).toMatchObject({
-      compactBoundary: true, compactNum: 1, checkpointMeta: { summaryCounts: { summarized: 5, dropped: 5 } },
+      compactBoundary: true, compactNum: 1, checkpointMeta: { summaryCounts: { summarized: 6, dropped: 4 } },
     });
-    expect(stub.meta?.checkpointMeta?.summary).toContain("5");
+    expect(stub.meta?.checkpointMeta?.summary).toContain("4");
     expect(stub.content).toContain(requiredFixture(stub.meta?.checkpointMeta?.summary));
     expect(history.slice(1)).toEqual(recent);
     expect(withSummaryBoundary(history, { compactNum: 1, summary: "stored" })).toBe(history);
@@ -258,6 +260,21 @@ describe("first send after opening a large session without a summary", () => {
       return body.replace(`${notice}\n`, "");
     });
     expect(parts.reverse().join("")).toBe(`[user] ${long}\n`);
+  });
+
+  it("shortens a tool round too large for a block, with its amount, instead of leaving out it and all before it", async () => {
+    const { self, rows, recent, review } = fixture();
+    const result = `result-begin ${"a".repeat(80_000)} result-end`;
+    const round: GenericMessage[] = [
+      { role: "assistant", content: "reading", toolCalls: [{ id: "x", name: "read", input: {} }] },
+      { role: "tool_result", toolName: "read", toolUseId: "x", content: result },
+    ];
+    await resume(self, [...rows.slice(0, 2), ...round, ...recent]);
+    const bodies = review.mock.calls.slice(0, -1).map(([, prompt]) => summaryBody(prompt)).join("\n");
+    expect(bodies).toContain("older-1");
+    expect(bodies).toContain("result-begin");
+    expect(bodies).toContain("result-end");
+    expect(bodies).toMatch(/\[… \d+ characters left out …\]/);
   });
 
   it("keeps schedule envelopes whole and marks only the archived runs", async () => {

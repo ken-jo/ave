@@ -1,3 +1,5 @@
+import { resolveModelPricing } from "../../shared/model-pricing.js";
+import { resolvePricingOverrides } from "../../shared/pricing-overrides.js";
 import { RetiredModelError } from "../llm/retired-model-error.js";
 import { claudeThinkingIsAdaptive } from "../llm/thinking-route.js";
 import type { ConversationLoop } from "../conversation-loop.js";
@@ -342,7 +344,8 @@ export interface PreviousCompactionTurn {
   /** Where the turn's API route sent the chat; a subscription checks its own account. */
   route: SystemSubagentRouteIdentity | null;
   modelOverride: string | undefined;
-  budget: Pick<RuntimeContextBudget, "usableContext" | "preflight" | "thresholdSource" | "imageTokenRoute" | "contextWindow" | "contextWindowSource">;
+  budget: Pick<RuntimeContextBudget, "usableContext" | "preflight" | "thresholdSource" | "imageTokenRoute" | "contextWindow" | "contextWindowSource"
+    | "model" | "baseUrl" | "reportedPricing" | "reportedPricingEndpoint">;
   vendor: LLMVendor;
 }
 
@@ -424,11 +427,11 @@ function compactionCachedPrefix(self: ConversationLoop, forced = false): Compact
   return { coveredKeys: request.coveredKeys, prefixTokens, maxInputTokens: budget.usableContext, request };
 }
 
-export function compactionInputBudget(self: ConversationLoop, chat: RuntimeContextBudget): Pick<CompactWithBoundaryArgs, "summaryInputTokens" | "summaryMaxTokens" | "summaryWireRoute"> {
+export function compactionInputBudget(self: ConversationLoop, chat: RuntimeContextBudget): Pick<CompactWithBoundaryArgs, "summaryInputTokens" | "summaryMaxTokens" | "summaryPriceSteps"> {
   const llm = conversationLlmSettings(self);
   const presets = self.deps.settingsService.get("marketplace").installedProviderPresets;
   const { model } = compactionModelSelection(llm, presets);
-  if (!model) return summaryOutputLimit(chat);
+  if (!model) return { ...summaryOutputLimit(chat), ...(self.provider?.subscriptionRuntime ? {} : summaryPriceSteps(self, llm.provider, chat.model, chat)) };
   const summaryLlm = systemSubagentLlmSettings(self.deps.settingsService, model);
   const route = resolveContextWindowForRoute(summaryLlm, presets, model.model);
   const capacity = {
@@ -441,8 +444,20 @@ export function compactionInputBudget(self: ConversationLoop, chat: RuntimeConte
       ? summaryRouteInputLimit(capacity)
       : Math.min(chat.preflight, capacity.preflight),
     summaryMaxTokens: getSummaryOutputLimit(route.contextWindow, route.source),
-    summaryWireRoute: { vendor: model.vendor, imageRoute: route.imageTokenRoute },
+    ...summaryPriceSteps(self, model.vendor, model.model, route),
   };
+}
+
+function summaryPriceSteps(
+  self: ConversationLoop, vendor: string, model: string,
+  route: Pick<RuntimeContextBudget, "baseUrl" | "reportedPricing" | "reportedPricingEndpoint">,
+): Pick<CompactWithBoundaryArgs, "summaryPriceSteps"> {
+  const pricing = resolveModelPricing(vendor, model, resolvePricingOverrides(conversationLlmSettings(self).pricingOverrides), {
+    ...(route.baseUrl !== undefined ? { baseUrl: route.baseUrl } : {}),
+    ...(route.reportedPricing !== undefined ? { reported: route.reportedPricing } : {}),
+    ...(route.reportedPricingEndpoint !== undefined ? { reportedAt: route.reportedPricingEndpoint } : {}),
+  });
+  return "rates" in pricing && pricing.rates.tiers ? { summaryPriceSteps: pricing.rates.tiers.map((tier) => tier.afterInputTokens) } : {};
 }
 
 /** A subscription that states no window keeps the recap limit: its models are large. */
@@ -497,7 +512,7 @@ async function compactAfterModelSwitch(
       cachedPrefix: undefined,
       summaryInputTokens: summaryRouteInputLimit(previous.budget),
       summaryMaxTokens: summaryOutputLimit(previous.budget).summaryMaxTokens,
-      summaryWireRoute: { vendor: previous.vendor, imageRoute: previous.budget.imageTokenRoute },
+      ...(previous.route ? summaryPriceSteps(self, previous.vendor, previous.budget.model, previous.budget) : {}),
       requireStructuredSummary: true,
     });
     self.lastCompactionTurn = undefined;
@@ -1124,6 +1139,8 @@ export async function runPreflightGuard(
         // The summary request goes to the same model, so after a refusal it has to be smaller too.
         preflightTokens: forceRecover ? preflightEstimate : preflight,
         wireRoute,
+        // After a rate limit the summary request has to be smaller than the refused one as well.
+        ...(forceRateLimit ? { summaryInputTokens: Math.min(preflight > 0 ? preflight : recoveryTarget, recoveryTarget) } : {}),
         ...compactionInputBudget(self, runtimeBudget),
         ...withCachedPrefix(compactionCachedPrefix(self, forceRecover || forceRateLimit)),
         prefixCheckedThinking: routePrefixChecksThinking(self),

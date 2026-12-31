@@ -1,3 +1,4 @@
+import { lineText, shortenTranscript, transcriptLine, transcriptText, type TranscriptLine } from "../summary-transcript.js";
 import { isDeepStrictEqual } from "node:util";
 import { endianness } from "node:os";
 import * as v8 from "node:v8";
@@ -12,7 +13,7 @@ import type { ConversationLoop } from "../conversation-loop.js";
 import { isUserTurnMessage, serializeMessageForEstimation, type GenericMessage } from "../llm/types.js";
 import {
   callSummaryLLM, collectPinned, DEFAULT_PRESERVE_RECENT_TURNS, freezeBoundary, makeToolLedger,
-  parseSummary, renderBoundaryAsPreamble, renderCompactSummaryMessage, renderConversation,
+  parseSummary, renderBoundaryAsPreamble, renderCompactSummaryMessage,
   SCHEDULE_RUNS_KEPT_VERBATIM, SUMMARY_TEMPLATE_PROMPT_V1, TOOL_BOUNDARY_LEDGER_K, withSummaryBoundary,
   type CompactBoundary,
 } from "../structured-compact.js";
@@ -83,7 +84,7 @@ const MAX_BLOCKS = 3;
 export const MAX_RESUME_SUMMARY_CALLS = MAX_BLOCKS + 1;
 
 interface Unit {
-  lines: string[];
+  lines: TranscriptLine[];
   minimum: number;
   pinned: string[];
   ledger: CompactBoundary["toolBoundaryLedger"];
@@ -115,6 +116,8 @@ function recentBlocks(capacity: number) {
   let current: Unit | undefined;
   function finishUnit() {
     if (!current) return;
+    // A round too large for a block is shortened to fit one, so it does not push out what is newer or older.
+    if (current.atomic && current.lines.every((line) => line.kind !== "whole")) current.minimum = Math.min(current.minimum, capacity);
     windowMinimum += current.minimum;
     units.push(current);
     while (windowMinimum > capacity * MAX_BLOCKS) {
@@ -138,12 +141,11 @@ function recentBlocks(capacity: number) {
       if (hasCalls) round++;
       current ??= { lines: [], minimum: 0, pinned: [], ledger: [], atomic: hasCalls || row.meta?.scheduleRunId !== undefined };
       if (row.role === "tool_result") current.atomic = true;
-      if (current.minimum > capacity * MAX_BLOCKS) return;
       const visible = row.meta?.withheldImages ? projectWithheldImages([row]) : [row];
-      const line = `${renderConversation(visible, false)}\n`;
+      const line = transcriptLine(visible[0] ?? row);
       // Keep every possible candidate without scanning the entire old history
       // a second time for summary tokens. The provider estimate is independent.
-      current.minimum += minimumTokens(line.length);
+      current.minimum += minimumTokens(lineText(line).length);
       current.lines.push(line);
       if (row.meta?.lock || (row.role === "tool_result" && row.toolName === "skill")) {
         current.pinned.push(...collectPinned([row]));
@@ -160,24 +162,26 @@ function recentBlocks(capacity: number) {
       for (const unit of units.slice(head).reverse()) {
         // Preserve per-line rounding and the original combined budget before
         // considering splitText or the fit of an atomic tool round.
-        const tokens = unit.lines.reduce((sum, line) => sum + estimateTokens(line), 0);
-        if (tokens > available) break;
-        available -= tokens;
-        const text = unit.lines.join("");
-        if (tokens > capacity) {
-          const parts = unit.atomic ? [] : splitText(text, capacity);
-          if (!parts.length || blocks.length + parts.length > MAX_BLOCKS) break;
+        const tokens = unit.lines.reduce((sum, line) => sum + estimateTokens(`${lineText(line)}\n`), 0);
+        const parts = tokens > capacity && tokens <= available && !unit.atomic ? splitText(`${lineText(unit.lines[0])}\n`, capacity) : [];
+        if (parts.length && blocks.length + parts.length <= MAX_BLOCKS) {
           for (const part of parts.reverse()) blocks.push([part]);
+          available -= tokens;
           remaining = 0;
+          block = undefined;
         } else {
-          if (!block || tokens > remaining) {
-            if (blocks.length === MAX_BLOCKS) break;
+          if ((!block || tokens > remaining) && blocks.length < MAX_BLOCKS) {
             block = [];
             blocks.push(block);
             remaining = capacity;
           }
-          block.push(text);
-          remaining -= tokens;
+          // The oldest rows that no longer fit whole are shortened to the room left.
+          const room = Math.min(remaining, available);
+          const fitted = shortenTranscript(unit.lines, room, "rows");
+          if (!block || fitted.tokens > room) break;
+          block.push(`${transcriptText(fitted)}\n`);
+          remaining -= fitted.tokens;
+          available -= fitted.tokens;
         }
         selected.push(unit);
       }
