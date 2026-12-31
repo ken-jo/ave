@@ -254,6 +254,25 @@ describe("work after reading a file", () => {
       expect(await run([], "node ../x.js", remote)).toBe(1);
     });
 
+    // New desktop conversations offer grouped file tools and one `shell` tool.
+    it.runIf(shell === "bash" || process.platform === "win32")("decides work through the grouped desktop tools the same", async () => {
+      const grouped = async (before: readonly StreamEvent[][], command: string) => {
+        requestAndWait.mockClear();
+        const loop = makeLoop([...before, call("shell", { command }), END]);
+        loop.deps.toolRegistry.register(shell === "bash" ? new BashTool() : new PowerShellTool());
+        loop.sessionToolHelp = "compact-file-batches";
+        await turn(loop, "run it", userKeyboardTurn());
+        return requestAndWait.mock.calls.map(([request]) => request.toolName);
+      };
+      const read = call("read", { items: [{ mode: "file", path: "notes.md" }] });
+      for (const before of [[], [read], [call("web_fetch"), read]]) {
+        floors.length = 0;
+        expect(await grouped(before, "npm test")).toEqual([]);
+        expect(floors).toEqual([before.length ? "other-principal" : undefined]);
+      }
+      for (const command of ["node ../x.js", "node .env", "node -e 'run()'", "mkdir out"]) expect(await grouped([call("web_fetch"), read], command), command).toEqual([shell]);
+    });
+
     it("decides a queued message the same before and after a file read", async () => {
       for (const before of [[], [READ], [call("web_fetch"), READ]]) expect(await run(before, "npm test", () => ({ inputOrigin: "queue-auto" }))).toBe(0);
     });
