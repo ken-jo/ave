@@ -102,6 +102,7 @@ function withoutRuntimeMeta(messages: ReadonlyArray<GenericMessage>) {
       createdAt: _createdAt,
       messageId: _messageId,
       turnSummary: _turnSummary,
+      typedByUser: _typedByUser,
       toolDisplay: _toolDisplay,
       // Bookkeeping for the system-prompt change check; request-history-append-only.test.ts covers it.
       systemPromptSha256: _systemPromptSha256,
