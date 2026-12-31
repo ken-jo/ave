@@ -1,6 +1,6 @@
 import { isAbsolute, sep } from "node:path";
-import { expandShellTildePaths } from "../../shared/home-tilde.js";
 import { SHELL_BUILTINS } from "../../shared/shell-command-names.js";
+import { expandShellTildePaths } from "../../shared/home-tilde.js";
 import { staticShellWord, type ShellCommand, type ShellStatement } from "../../shared/shell-analysis.js";
 import { commandLeaf } from "../../shared/shell-effective-command.js";
 import { resolveShellFilesystemPath } from "../../shared/shell-filesystem-path.js";
@@ -176,13 +176,6 @@ export function codeArgumentPlaces(argv: readonly string[]): number[] {
     }
   }
   return found;
-}
-
-/** The words of code that read as a file name: with a folder, a leading dot or an opening quote. `item.key` is none. */
-function filesNamedIn(code: string): string[] {
-  return [...code.matchAll(/([)\]]?)(["'`]?)([\w.~/\\@+-]+)/gu)]
-    .filter(([, before, quote, word = ""]) => quote || /[\\/]/u.test(word) || /^[.~]/u.test(word) && !before)
-    .flatMap(([, , , word = ""]) => expandShellTildePaths(word));
 }
 
 /** Whether code names a protected or secret file. */
@@ -396,6 +389,13 @@ function possiblePaths(word: string): string[] {
   if (text.includes("%") && /file:/iu.test(word)) { try { text = decodeURIComponent(text); } catch { return ["~"]; } }
   const paths = [...whole, text.slice(text.indexOf("=") + 1), ...text.split(/[=,;@]|(?<!(?:^|[=,;@:])[a-z]):|:(?![\\/])/iu)];
   return paths.filter(path => path !== "" && path !== "/dev/null");
+}
+
+/** The words of code that read as a file name: with a folder, a leading dot or an opening quote. `item.key` is none. */
+function filesNamedIn(code: string): string[] {
+  return [...code.matchAll(/([)\]]?)(["'`]?)([\w.~/\\@+-]+)/gu)]
+    .filter(([, before, quote, word = ""]) => quote || /[\\/]/u.test(word) || /^[.~]/u.test(word) && !before)
+    .flatMap(([, , , word = ""]) => expandShellTildePaths(word));
 }
 
 /**
