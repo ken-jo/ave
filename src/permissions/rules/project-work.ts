@@ -47,7 +47,9 @@ function plainName(word: string): string {
   // A script that the project names by its own path keeps its extension: `./scripts/install.ps1` is not `install`.
   const own = /[\\/]/u.test(word) && !isAbsolute(word) && !/(?:^|[\\/])node_modules[\\/]/iu.test(word);
   const unversioned = word.replace(/(?<=[^\\/])@[^\\/]*$/u, "");
-  return programName(own ? unversioned : unversioned.replace(/\.(?:cmd|bat|ps1|com)$/iu, ""));
+  const program = own ? unversioned : unversioned.replace(/\.(?:cmd|bat|ps1|com)$/iu, "");
+  // `programName` reads `bunx` as a version of `bun`; it is a runner of its own.
+  return /(?:^|[\\/])bunx(?:\.exe)?$/iu.test(program) ? "bunx" : programName(program);
 }
 
 const RUNS_NEXT_WORD = new Set(["npx", "pnpx", "bunx", "uvx", "corepack"]);
@@ -114,7 +116,7 @@ function readsCode(words: readonly string[], options: CodeOptions, stdin: boolea
 /** Code Ave cannot read: given in the arguments, or taken from standard input, by the program or by one it is told to start. */
 function runsUnreadCode(argv: readonly string[], stdin: boolean): boolean {
   const [head = "", ...args] = argv;
-  const name = programName(head);
+  const name = plainName(head);
   const own = args.slice(0, args.includes("--") ? args.indexOf("--") : undefined);
   if (["npx", "pnpx", "bunx"].includes(name) && readsCode(own, PACKAGE_CALL, false)) return true;
   if (["npm", "pnpm", "yarn", "bun"].includes(name) && own.some(word => ["exec", "x", "dlx"].includes(word)) &&
@@ -129,7 +131,7 @@ function runsUnreadCode(argv: readonly string[], stdin: boolean): boolean {
 /** Sends a package out under the owner's name; the person answers for each one. */
 function publishes(argv: readonly string[]): boolean {
   const [head = "", ...args] = argv;
-  const name = programName(head);
+  const name = plainName(head);
   return args.includes("publish") || name === "npm" && args.some(word => word.length > 2 && "publish".startsWith(word))
     || args.includes("upload") && argv.some(word => plainName(word) === "twine") || ["gem", "nuget", "dotnet"].includes(name) && args.includes("push");
 }
