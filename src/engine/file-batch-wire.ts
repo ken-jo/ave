@@ -34,6 +34,8 @@ function itemFor(child: ChildCall, part: FileBatchPart): Record<string, unknown>
     check(Array.isArray(edits) && edits.length > 0 && edits.length === nested.length);
     return ordered({ path: input.path, edits: edits.map((edit, i) => ordered(edit, nested[i])) }, part.keys);
   }
+  // A refused item of a read has no reader; its input is the item as it was written, mode included.
+  if (part.name === "read" && name === "read") return ordered(input, part.keys);
   if (part.name === "read") {
     const mode = readModes.get(name);
     check(mode && part.keys.includes("mode") && nested.length === (input.selection === undefined ? 0 : 1));

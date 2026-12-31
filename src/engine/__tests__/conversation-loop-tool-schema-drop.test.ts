@@ -381,16 +381,23 @@ describe("desktop file and shell offer", () => {
     expect(resolve([command]).calls[0].name).toBe("bash");
     expect(resolve([{ ...command, input: { interpreter: "powershell", command: "pwd" } }]).refusals.size).toBe(1);
   });
-  it("refuses a removed schema, a malformed sibling or insufficient space before running any item", () => {
+  it("refuses a removed schema, a malformed change or insufficient space before running any item", () => {
     const { schemas, resolve } = fixture();
     for (const result of [
       resolve([read], schemas.filter(schema => schema.name !== "read")),
-      resolve([{ ...read, input: { items: [...files(2), { mode: "file" }] } }]),
+      resolve([{ id: "request", name: "write", input: { items: [{ path: "f", content: "" }, { path: "g" }] } }]),
       resolve([read], schemas, 1100),
     ]) {
       expect(result.calls.map(call => call.id)).toEqual(["request"]);
       expect(result.refusals.has("request")).toBe(true);
     }
+  });
+  it("refuses only the malformed item of a read, under its own id and in its place", () => {
+    const { resolve } = fixture();
+    const { calls, refusals } = resolve([{ ...read, input: { items: [...files(1), { mode: "file" }, ...files(1)] } }]);
+    expect(calls.map(call => call.name)).toEqual(["read_file", "read", "read_file"]);
+    expect(new Set(calls.map(call => call.id)).size).toBe(3);
+    expect([...refusals]).toEqual([[calls[1].id, expect.stringMatching(/^items\[1\]: /)]]);
   });
   it("does not execute legacy names, indirect aliases or a move contingent on a pending edit", () => {
     const { resolve } = fixture();
