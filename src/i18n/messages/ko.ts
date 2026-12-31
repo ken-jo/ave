@@ -1038,7 +1038,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_conversationLoop.hookAccepted": "Hook 신뢰 등록됨: {fileName}\ntrusted={count}",
   "be_conversationLoop.hookDisabled": "Hook 비활성화됨: {fileName}\ntrusted={count}",
   "be_conversationLoop.hookRejected": "Hook 영구 거부됨: {fileName}\ntrusted={count}",
-  "be_conversationLoop.largeResumeSummaryIncomplete": "이 대화는 너무 길어 요약해야 열 수 있는데, 모델이 만든 요약을 쓸 수 없었습니다. 저장된 대화는 그대로입니다. 다시 시도하거나 요약에 쓸 다른 모델을 선택하세요.",
+  "be_conversationLoop.largeResumeSummaryIncomplete": "이 대화는 너무 길어 요약해야 열 수 있는데, 모델이 만든 요약을 쓸 수 없었습니다. 저장된 대화는 그대로입니다. 대화를 다시 열어 재시도하거나, 먼저 설정에서 다른 압축 모델을 선택하세요.",
   "be_conversationLoop.largeResumeOmitted": "가장 오래된 메시지 {count}개는 이번 요약에 포함하지 않았습니다. 대화 원본 전체는 체크포인트에 보관했습니다.",
   "be_conversationLoop.userPromptBlocked": "신뢰된 hook 이 이 프롬프트를 차단했습니다: {reason}",
   "be_conversationLoop.hostExitToolResultUnknown": "중단됨: 이 도구 호출이 끝나기 전에 Ave 가 종료되었습니다. 결과는 알 수 없으며 다시 실행하지 않았습니다.",
@@ -8052,7 +8052,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "guidanceDrop.transcript": "{notice}: {text}",
 
   // useChatState
-  "useChatState.autoCompactFailed": "자동 압축에 실패했습니다. 현재 대화 기록을 유지한 채 계속 진행합니다.",
+  "useChatState.autoCompactFailed": "자동 압축에 실패했습니다. 대화는 그대로 두고 계속 진행합니다. /compact로 다시 시도하거나 요약에 쓸 다른 모델을 선택하세요.",
   "useChatState.errorPrefix": "오류: {error}",
   "useChatState.unknownError": "알 수 없는 오류",
   "useChatState.piiRedactedText": "🔒 전송 전 PII {count}건 리댁트됨{kindSuffix}",

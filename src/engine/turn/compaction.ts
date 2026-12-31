@@ -696,7 +696,7 @@ export async function manualCompact(self: ConversationLoop, callbacks?: ManualCo
       // The named refusal carries the model; its own message is fixed English.
       const message = err instanceof RetiredModelError
         ? t("app.retiredModelNoticeTitle", { model: err.model })
-        : err instanceof IncompleteSummaryError ? t("be_conversationLoop.summaryIncomplete")
+        : err instanceof IncompleteSummaryError || err instanceof CutOffAnswerError ? t("be_conversationLoop.summaryIncomplete")
         : (err as Error).message;
       return {
         compacted: false,

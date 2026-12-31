@@ -7,6 +7,7 @@ import { endianness } from "node:os";
 import * as v8 from "node:v8";
 import { t } from "../../i18n/index.js";
 import { LARGE_SESSION_BYTES } from "../../memory/session-history-page.js";
+import { CutOffAnswerError } from "../../shared/cut-off-answer.js";
 import type { ScheduleRunRecord } from "../../shared/routines-types.js";
 import { minimumTokens, tokenPrefixEnd, windowTokenHundredths } from "../../shared/token-estimate.js";
 import {
@@ -425,6 +426,9 @@ export async function compactLargeResume(
         conversationText: fence(notice ? `${notice}\n${content}` : content),
         ...(maxTokens !== undefined && { summaryMaxTokens: maxTokens }),
         ...(signal && { abortSignal: signal }),
+      }).catch((error: unknown) => {
+        // Its own message is fixed English and names no way on.
+        throw error instanceof CutOffAnswerError ? new Error(t("be_conversationLoop.largeResumeSummaryIncomplete"), { cause: error }) : error;
       });
       check();
       const parsed = parseSummary(text);

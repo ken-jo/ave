@@ -18,6 +18,7 @@ import { isUserTurnMessage, type GenericMessage, type LLMProvider, type StreamTu
 import { FallbackProvider } from "../../llm/vercel/fallback-chain.js";
 import { SUMMARY_TEMPLATE_HEADERS_V1, withSummaryBoundary, type CompactRecapReviewer } from "../../structured-compact.js";
 import { t } from "../../../i18n/index.js";
+import { CutOffAnswerError } from "../../../shared/cut-off-answer.js";
 import { compactLargeResume, draftLargeResume, resumeTokenCounter } from "../resume-compaction.js";
 import { projectScheduleRunHistory } from "../schedule-run-context.js";
 
@@ -216,9 +217,13 @@ describe("first send after opening a large session without a summary", () => {
     it.each([
       ["without the goal", answer({}, ["Goal"])],
       ["with fewer than half", answer({}, [...SUMMARY_TEMPLATE_HEADERS_V1.slice(5)])],
+      ["cut off at the output limit", new CutOffAnswerError("## Goal\nrec")],
     ])("fails with a reason for the person on an answer %s", async (_case, bad) => {
       const { self, rows, review } = fixture();
-      review.mockResolvedValueOnce(bad);
+      review.mockImplementationOnce(async () => {
+        if (typeof bad !== "string") throw bad;
+        return bad;
+      });
       await expect(compactLargeResume(self, replayRows(rows), undefined, [], scan(rows)))
         .rejects.toThrow(t("be_conversationLoop.largeResumeSummaryIncomplete"));
       expect(review).toHaveBeenCalledTimes(1);

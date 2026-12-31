@@ -3,6 +3,7 @@ import { systemSubagentRouteIdentity } from "../../shared/system-subagent-model.
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { DEFAULT_SETTINGS } from "../../data/settings-defaults.js";
 import { CutOffAnswerError } from "../../shared/cut-off-answer.js";
+import { t } from "../../i18n/index.js";
 import { MemoryReviewerService } from "../../memory/memory-reviewer-service.js";
 import { getLlmVendorSettings } from "../../shared/llm-vendor-defaults.js";
 import { ConversationLoop, type ConversationLoopDeps } from "../conversation-loop.js";
@@ -174,6 +175,16 @@ describe("explicit compaction model failure", () => {
   });
 });
 
+
+describe("manual compaction failure notice", () => {
+  it.each([new CutOffAnswerError("## Goal"), new IncompleteSummaryError(["Goal"])])("tells the person what to do after a $name", async (failure) => {
+    const { loop } = fixture();
+    vi.mocked(compactWithBoundary).mockRejectedValueOnce(failure);
+    const result = await loop.manualCompact();
+    expect(result.compacted).toBe(false);
+    expect(result.summary).toContain(t("be_conversationLoop.summaryIncomplete"));
+  });
+});
 
 describe("automatic compaction failure visibility", () => {
   it("reports summary-model exhaustion without terminating a usable chat route", async () => {
