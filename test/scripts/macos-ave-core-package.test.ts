@@ -1,3 +1,4 @@
+import type { SpawnOptions } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync,
@@ -5,18 +6,20 @@ import {
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createMacosAveCoreLauncher, packageMacosAveCore, packagedMacosAveCore,
 } from "../../scripts/lib/macos-ave-core-package.mjs";
 import {
-  prepareMacosAveCoreBundle, stageMacosAveCoreBundle, verifyMacosAveCoreBundle,
+  prepareMacosAveCoreBundle, stageMacosAveCoreBundle, verifyMacosAveCoreBundle, verifyMacosAveCoreCandidate,
 } from "../../scripts/lib/macos-ave-core-bundle.mjs";
 import { machoImageDigest } from "../../scripts/lib/macho-image-digest.mjs";
 import { machoFixture } from "./fixtures/macho-fixture.js";
 
-const io = vi.hoisted(() => ({ spawn: vi.fn(), spawnSync: vi.fn() }));
+const io = vi.hoisted(() => ({ spawn: vi.fn(), spawnSync: vi.fn(), sign: vi.fn() }));
 vi.mock("node:child_process", () => io);
+vi.mock("app-builder-lib/out/codeSign/macCodeSign.js", () => ({ sign: io.sign }));
 
 const bytes = machoFixture();
 const imageSha256 = machoImageDigest(bytes);
@@ -24,12 +27,19 @@ let root: string;
 let appBundle: string;
 let executable: string;
 const adhoc = "Signature=adhoc\nTeamIdentifier=not set\n";
-const team = "CodeDirectory v=20500 size=1 flags=0x10000(runtime)\nTeamIdentifier=ABCD123456\n";
+const channels: SpawnOptions = { stdio: ["pipe", "pipe", "inherit", "pipe"] };
+const appId = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")).build.appId;
+const team = `Identifier=${appId}\nCodeDirectory v=20500 size=1 flags=0x10000(runtime)\nTeamIdentifier=ABCD123456\n`;
 
-function signing(app = adhoc, core = adhoc, fail?: string) {
+function signing(app = adhoc, core = adhoc, fail?: string, entitlements = "", failure?: "inspect" | "parse") {
   io.spawnSync.mockImplementation((file: string, args: string[]) => {
+    if (file === "/usr/bin/plutil") return { status: failure === "parse" ? 1 : 0, stdout: entitlements };
     expect(file).toBe("/usr/bin/codesign");
     const target = args.at(-1);
+    if (args.includes("--entitlements")) {
+      expect(target).toBe(executable);
+      return { status: failure === "inspect" ? 1 : 0, stdout: entitlements ? "<plist/>" : "" };
+    }
     return { status: args[0] === "--verify" && target === fail ? 1 : 0,
       stdout: "", stderr: args[0] === "-d" ? (target === appBundle ? app : core) : "" };
   });
@@ -73,6 +83,22 @@ it("only resolves the supported architecture and an absolute bundle", () => {
   expect(() => packagedMacosAveCore(tmpdir(), "arm64")).toThrow("bundle");
 });
 
+it("keeps offline rejection output free of the candidate path and signing inputs", async () => {
+  const { spawnSync } = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+  const script = fileURLToPath(new URL("../../scripts/check-macos-ave-core-candidate.mjs", import.meta.url));
+  const path = join(tmpdir(), "private-candidate.app");
+  for (const args of [[path], [path, imageSha256, "ABCD123456"]]) {
+    const result = spawnSync(process.env.AVE_TEST_NODE_EXEC_PATH ?? process.execPath, [script, ...args], {
+      encoding: "utf8", env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+    });
+    expect(result.status).toBe(args.length === 1 ? 2 : 1);
+    expect(JSON.parse(result.stdout)).toEqual({
+      bundleIntegrity: args.length === 1 ? "invalid-input" : "rejected", sharedOwner: "unverified", cutover: "hold",
+    });
+    for (const arg of args) expect(result.stderr).not.toContain(arg);
+  }
+});
+
 // The bundle rejects writable directories, links and non-executable images using POSIX mode bits.
 describe.skipIf(process.platform === "win32")("macOS core trial", () => {
   beforeEach(() => {
@@ -109,7 +135,7 @@ describe.skipIf(process.platform === "win32")("macOS core trial", () => {
     const wrong = Buffer.from(bytes);
     wrong.writeUInt32LE(0x01000007, 4);
     writeFileSync(executable, wrong);
-    expect(() => trial().launch(executable, ["--stdio"], {})).toThrow("arm64");
+    expect(() => trial().launch(executable, ["--stdio"], channels)).toThrow("arm64");
     expect(io.spawn).not.toHaveBeenCalled();
   });
 
@@ -120,7 +146,7 @@ describe.skipIf(process.platform === "win32")("macOS core trial", () => {
     expect(() => trial().verify()).toThrow("Ad hoc");
     for (const target of [appBundle, executable]) {
       signing(adhoc, adhoc, target);
-      expect(() => trial().launch(executable, ["--stdio"], {})).toThrow();
+      expect(() => trial().launch(executable, ["--stdio"], channels)).toThrow();
     }
     expect(io.spawn).not.toHaveBeenCalled();
   });
@@ -133,11 +159,30 @@ describe.skipIf(process.platform === "win32")("macOS core trial", () => {
     expect(() => launcher.verify()).toThrow("hardened");
     signing(team.replace("runtime", "none"), team);
     expect(() => launcher.verify()).toThrow("hardened");
+    signing(team.replace(appId, "org.example.other"), team);
+    expect(() => launcher.verify()).toThrow("identifier");
     signing(team, team);
     expect(launcher.verify()).toEqual({ signing: "developer-id", team: "ABCD123456" });
     const required = io.spawnSync.mock.calls.map(([, args]) => args as string[]).filter(args => args.includes("-R"));
     expect(required.map(args => args.at(-1))).toEqual([appBundle, executable]);
+    expect(required[0][3]).toContain(`and identifier "${appId}"`);
+    expect(required[1][3]).not.toContain("and identifier");
     for (const args of required) expect(args[3]).toMatch(/anchor apple generic.*1\.2\.840\.113635\.100\.6\.1\.13.*ABCD123456/u);
+  });
+
+  it("rejects app privileges on the native core even with matching signatures", () => {
+    const launcher = createMacosAveCoreLauncher({ appBundle, imageSha256 });
+    signing(team, team, undefined, "{}");
+    expect(launcher.verify().signing).toBe("developer-id");
+    signing(team, team, undefined, '{"com.apple.security.cs.allow-jit":true}');
+    expect(() => launcher.verify()).toThrow("entitlements");
+    signing(team, team, undefined, "invalid");
+    expect(() => launcher.verify()).toThrow("entitlements");
+    signing(team, team, undefined, "", "inspect");
+    expect(() => launcher.verify()).toThrow("Cannot inspect");
+    signing(team, team, undefined, "{}", "parse");
+    expect(() => launcher.verify()).toThrow("entitlements");
+    expect(io.spawn).not.toHaveBeenCalled();
   });
 
   it("rejects a different path, an invalid invocation and a changed image on the next epoch", () => {
@@ -145,11 +190,24 @@ describe.skipIf(process.platform === "win32")("macOS core trial", () => {
     expect(() => launcher.launch(join(root, "ave-core"), ["--stdio"], {})).toThrow("launch");
     expect(() => launcher.launch(executable, ["--serve"], {})).toThrow("launch");
     writeFileSync(executable, machoFixture({ signature: Buffer.alloc(200) }));
-    launcher.launch(executable, ["--stdio"], { shell: true, env: { OTHER: "ignored" } });
+    launcher.launch(executable, ["--stdio"], { ...channels, shell: true, env: { OTHER: "ignored" } });
     expect(io.spawn).toHaveBeenCalledWith(executable, ["--stdio"], expect.objectContaining({ shell: false, env: {} }));
     writeFileSync(executable, machoFixture({ code: Buffer.from("different") }));
-    expect(() => launcher.launch(executable, ["--stdio"], {})).toThrow("before-pack");
+    expect(() => launcher.launch(executable, ["--stdio"], channels)).toThrow("before-pack");
     expect(io.spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it("requires a private owner pipe and refuses inherited or additional channels", () => {
+    const rejected: SpawnOptions["stdio"][] = [undefined, "pipe", ["pipe", "pipe", "inherit", 3],
+      ["pipe", "pipe", "inherit", "pipe", "ipc"], ["inherit", "pipe", "inherit", "pipe"]];
+    for (const stdio of rejected) {
+      expect(() => trial().launch(executable, ["--stdio"], { stdio })).toThrow("channels");
+    }
+    expect(io.spawn).not.toHaveBeenCalled();
+    trial().launch(executable, ["--stdio"], channels);
+    const options = io.spawn.mock.calls[0][2];
+    expect(options.stdio).toEqual(channels.stdio);
+    expect(options.stdio).not.toBe(channels.stdio);
   });
 
   it("refuses link substitution, unsafe modes and a redirected parent", () => {
@@ -178,7 +236,7 @@ describe.skipIf(process.platform === "win32")("macOS core trial", () => {
       writeFileSync(executable, bytes, { mode: 0o755 });
       return { status: 0 };
     });
-    expect(() => trial().launch(executable, ["--stdio"], {})).toThrow("changed during verification");
+    expect(() => trial().launch(executable, ["--stdio"], channels)).toThrow("changed during verification");
     expect(io.spawn).not.toHaveBeenCalled();
   });
 
@@ -315,6 +373,73 @@ describe.skipIf(process.platform === "win32")("macOS core trial", () => {
       expect(verifyMacosAveCoreBundle(context)).toEqual({ signing: "developer-id", team: "ABCD123456" });
       await expect(finish()).resolves.toBeUndefined();
       expect(io.spawn).not.toHaveBeenCalled();
+    });
+
+    it("removes inherited app privileges only for the staged core", async () => {
+      const custom = bundleContext();
+      custom.packager.platformSpecificBuildOptions = { sign: "another" };
+      expect(() => prepareMacosAveCoreBundle(custom)).toThrow("custom");
+      const { context } = staged();
+      expect(context.packager.platformSpecificBuildOptions).toMatchObject({ type: "distribution", notarize: false });
+      const { sign } = context.packager.platformSpecificBuildOptions as { sign(options: object): Promise<void> };
+      const inherited = { entitlements: "app.plist", hardenedRuntime: true, timestamp: "required" };
+      const options = { app: appBundle, identity: "test", platform: "darwin", type: "distribution", optionsForFile: () => inherited };
+      await expect(sign({ ...options, app: join(root, "Other.app") })).rejects.toThrow("signing request");
+      await expect(sign({ ...options, identity: "-" })).rejects.toThrow("signing request");
+      expect(io.sign).not.toHaveBeenCalled();
+      await sign(options);
+      const [forwarded] = io.sign.mock.calls[0];
+      expect(forwarded.identity).toBe(options.identity);
+      expect(forwarded.optionsForFile(executable)).toEqual({ ...inherited, entitlements: [] });
+      expect(forwarded.optionsForFile(appBundle)).toBe(inherited);
+      expect(forwarded.optionsForFile(`${executable}-other`)).toBe(inherited);
+      expect(inherited.entitlements).toBe("app.plist");
+    });
+
+    it("requires independent team and image pins when inspecting an existing candidate", () => {
+      const { pin } = staged();
+      const inspect = () => verifyMacosAveCoreCandidate(appBundle, imageSha256, "ABCD123456");
+      expect(inspect).not.toThrow();
+      expect(() => verifyMacosAveCoreCandidate(appBundle, imageSha256, "")).toThrow("inputs");
+      expect(() => verifyMacosAveCoreCandidate(appBundle, imageSha256, "EFGH123456")).toThrow("team");
+      expect(() => verifyMacosAveCoreCandidate(appBundle, "0".repeat(64), "ABCD123456")).toThrow("before-pack");
+      signing();
+      expect(inspect).toThrow("Ad hoc");
+      signing(team, team);
+      linkSync(pin, join(root, "other"));
+      expect(inspect).toThrow("digest");
+      expect(io.spawn).not.toHaveBeenCalled();
+    });
+
+    it("rechecks selection, signer, seals, executable and digest at finalization", async () => {
+      const { context, finish, pin } = staged();
+      verifyMacosAveCoreBundle(context);
+      expect(() => stageMacosAveCoreBundle(context)).toThrow("already staged");
+      vi.stubEnv("AVE_BUILD_MACOS_CORE", "0");
+      await expect(finish()).rejects.toThrow("selection");
+      vi.stubEnv("AVE_BUILD_MACOS_CORE", "1");
+      const other = team.replace("ABCD", "EFGH");
+      signing(other, other);
+      await expect(finish()).rejects.toThrow("team");
+      signing(team, team, appBundle);
+      await expect(finish()).rejects.toThrow("signing verification failed");
+      signing(team, team);
+      writeFileSync(pin, `${"0".repeat(64)}\n`);
+      await expect(finish()).rejects.toThrow("digest");
+      const replacement = machoFixture({ code: Buffer.from("replacement") });
+      writeFileSync(pin, `${machoImageDigest(replacement)}\n`);
+      writeFileSync(executable, replacement);
+      await expect(finish()).rejects.toThrow("before-pack");
+      expect(io.spawn).not.toHaveBeenCalled();
+    });
+
+    it("refuses a redirected digest even with the expected contents", async () => {
+      const { context, finish, pin } = staged();
+      verifyMacosAveCoreBundle(context);
+      const other = join(root, "pin");
+      renameSync(pin, other);
+      symlinkSync(other, pin);
+      await expect(finish()).rejects.toThrow();
     });
 
     it("rejects a rewritten pin and refuses a replacement even if its pin is rewritten too", async () => {

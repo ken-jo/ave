@@ -3,7 +3,7 @@ import { strict as assert } from "node:assert";
 import { writeSync } from "node:fs";
 import { resolve } from "node:path";
 import { app } from "electron";
-import { createClient, holdPings, restart } from "./macos-ave-core-client.js";
+import { checkRefusals, createClient, holdPings, restart } from "./macos-ave-core-client.js";
 import { createMacosAveCoreLauncher } from "./macos-ave-core-package.mjs";
 
 // The packager embeds the build's image identity in the signed archive.
@@ -14,7 +14,7 @@ const ending = process.env.AVE_TRIAL_ENDING;
 async function run() {
   assert(app.isPackaged && process.platform === "darwin");
   assert(ending === "quit" || ending === "owner-loss" || ending === "restart" ||
-    ending === "independent-restart" || ending === "shutdown-loss");
+    ending === "independent-restart" || ending === "shutdown-loss" || ending === "client-refusal");
   app.setActivationPolicy("prohibited");
   app.disableHardwareAcceleration();
   await app.whenReady();
@@ -25,7 +25,7 @@ async function run() {
   const primary = createClient(launcher);
   const peer = ending === "independent-restart" ? createClient(launcher) : undefined;
   const clients = peer ? [primary, peer] : [primary];
-  const report = (event: "ready" | "stopped" | "stop-unconfirmed", checks?: Awaited<ReturnType<typeof restart>>) => {
+  const report = (event: "ready" | "stopped" | "stop-unconfirmed", checks?: Awaited<ReturnType<typeof restart | typeof checkRefusals>>) => {
     const pids = clients.flatMap(c => c.children.map(child => child.pid));
     const epochs = clients.map(c => c.core.epoch);
     const closed = clients.reduce((total, c) => total + c.closed, 0);
@@ -41,6 +41,7 @@ async function run() {
     return; // The external runner terminates only this owner, with the core still live.
   }
   const recovery = ending === "restart" || ending === "independent-restart" ? await restart(primary, peer) : undefined;
+  const refusals = ending === "client-refusal" ? await checkRefusals(launcher, clients) : undefined;
   const { core, children } = primary;
   async function quit() {
     if (ending === "shutdown-loss") {
@@ -57,7 +58,7 @@ async function run() {
     if (recovery) assert.equal(primary.pings[1], 1, "Unexpected ping during shutdown");
     assert.equal(core.state, "stopped");
     assert.equal(primary.closed, children.length);
-    report(ending === "shutdown-loss" ? "stop-unconfirmed" : "stopped", recovery);
+    report(ending === "shutdown-loss" ? "stop-unconfirmed" : "stopped", recovery ?? refusals);
     app.quit();
   }
 
