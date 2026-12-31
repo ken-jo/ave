@@ -2703,7 +2703,7 @@ export class PermissionManager {
     const conversationEligible = conversationCommand && (context.trustOrigin === undefined || isUntaintedToolTrustOrigin(context.trustOrigin)
       || context.onlyFileReads === true && shellExecution.runsSandboxed && !context.shellEscalated && floor === undefined);
     const containedProjectWork = attendedCommand && !routineTurn && !approvalUnavailable && this.modeFor(context) !== "allow" &&
-      !turnPolicy?.unattendedStage && !isStagedTurnSource(overlayTriggerOrigin) && context.remoteControllerAuthority === undefined &&
+      !turnPolicy?.unattendedStage && !isStagedTurnSource(overlayTriggerOrigin) &&
       context.sessionId !== undefined && approvalConversationRoot(context.sessionId) === context.sessionId &&
       (context.trustOrigin === "user-keyboard" || context.trustOrigin === "llm-tool-arg" || context.trustOrigin === "file-content" && context.readInPersonsTurn === true) &&
       context.nativeToolLaunch && isConfinedHostShellExecution(hostPlan, context.disposableSubstrate) &&

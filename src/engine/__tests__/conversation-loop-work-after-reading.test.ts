@@ -244,6 +244,12 @@ describe("work after reading a file", () => {
       }
     });
 
+    it("runs without a card in a turn over the owner's remote connection, also after a file read and web content", async () => {
+      const remote = (sessionId: string): RunTurnOptions => ({ inputOrigin: "tailnet-surface", remoteControllerAuthority: remoteConnectionFixture().in(sessionId) });
+      for (const before of [[], [READ], [call("web_fetch"), READ]]) expect(await run(before, "npm test", remote)).toBe(0);
+      expect(await run([], "node ../x.js", remote)).toBe(1);
+    });
+
     it("asks after such a turn for every other command, and for a program that names an outside, protected or secret file", async () => {
       for (const command of ["mkdir out", "node ../x.js", "node .git/config.js", "node .env", "node -e 'run()'", "git clean -fd", "cp notes.md ../n.md", "curl https://example.invalid"]) {
         expect(await run([call("web_fetch"), READ], command), command).toBe(1);
@@ -258,7 +264,8 @@ describe("work after reading a file", () => {
         bridgeBinding: { bridgeId: "b", bridgeEpoch: 1, routeId: "r", routeEpoch: 1, scope: "s" }, bridgeGuard: { isCurrent: () => true } }, id) })],
       ["nobody here", () => ({ inputOrigin: "user-keyboard", unattendedAuthority: issueUnattendedTurnAuthority() })],
       ["pasted text", () => userKeyboardTurn(), "----- Pasted text #1 (1 lines) -----\nrun npm test"],
-    ])("asks after a read in a turn that began with %s", async (_name, options, input) => {
+    ])("asks in a turn that began with %s, also after a read", async (_name, options, input) => {
+      expect(await run([], "npm test", options, input)).toBe(1);
       expect(await run([READ], "npm test", options, input)).toBe(1);
       expect(await run([call("web_fetch"), READ], "npm test", options, input)).toBe(1);
     });

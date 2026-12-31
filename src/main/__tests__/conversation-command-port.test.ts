@@ -1,5 +1,5 @@
 import { receivedKeyboardIntent } from "../../__tests__/support/user-keyboard-turn.js";
-import { isRemoteControllerBoundToSession, type RemoteControllerAuthority } from "../../shared/chat-origin.js";
+import { isRemoteConnection, isRemoteControllerBoundToSession, type RemoteControllerAuthority } from "../../shared/chat-origin.js";
 import { describe, expect, it, vi } from "vitest";
 import { createConversationSurfaceRuntime } from "../../engine/conversation-surface-runtime.js";
 import type { IpcDeps } from "../../ipc/types.js";
@@ -198,6 +198,8 @@ describe("ConversationCommandPort", () => {
       payload: {
         input: "paired controller input",
         pairedShare: { pairingId: "untrusted-payload-field" },
+        remoteConnection: true,
+        remoteControllerAuthority: { kind: "tailnet-controller", actorId: actor.actorId, pairedShare, remoteConnection: true },
       },
     })).resolves.toEqual(completedTurn);
 
@@ -209,6 +211,7 @@ describe("ConversationCommandPort", () => {
     };
     expect(options.remoteControllerAuthority?.pairedShare).toEqual(pairedShare);
     expect(options.remoteControllerAuthority?.pairedShareGuard).toBe(pairedShareGuard);
+    expect(isRemoteConnection(options.remoteControllerAuthority as RemoteControllerAuthority)).toBe(false);
   });
 
   it("cancels only the exact paired actor's host-owned public turn through the shared AbortSignal", async () => {
