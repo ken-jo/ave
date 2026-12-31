@@ -1412,7 +1412,8 @@ export class ConversationLoop {
   resolveToolScope(input: string, turnScopedPluginIds?: ReadonlySet<string>, sessionId: string = this.sessionId): ToolScope {
     const scope = resolveToolScope(input, this.deps, this, turnScopedPluginIds, this.getSessionProjectRoot() ?? undefined, sessionId);
     if (sessionId === this.sessionId) {
-      if (this.sessionToolHelp === "compact-result-read") scope.resultRead = true;
+      if (this.sessionToolHelp === "compact-reference-catalog") scope.referenceCatalog = true;
+      if (scope.referenceCatalog || this.sessionToolHelp === "compact-result-read") scope.resultRead = true;
       if (scope.resultRead || this.sessionToolHelp === "compact" || sessionId === this.compactToolsSessionId) {
         scope.compactTools = true;
       }

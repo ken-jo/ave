@@ -5,17 +5,22 @@ import { forwardCalls } from "../turn/on-demand-tools.js";
 import type { LLMProvider, StreamEvent, StreamTurnParams } from "../llm/types.js";
 import { CALL_TOOL_NAME, ToolRegistry, TOOL_SEARCH_TOOL_NAME } from "../../tools/registry.js";
 import { createDynamicTool } from "../../tools/base.js";
-import type { SkillCatalogEntry } from "../../main/skill-store.js";
+import { SkillStore, type SkillCatalogEntry } from "../../main/skill-store.js";
+import { SkillOverlay } from "../../main/skill-overlay.js";
+import { createMemoryWriteTool } from "../../tools/memory-write.js";
+import { createSkillReadTool } from "../../tools/skill-read.js";
+import { createToolSearchTool } from "../../tools/tool-search.js";
 import { createCallTool } from "../../tools/call-tool.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { getLocale, setLocale } from "../../i18n/index.js";
+import { renderToolDefinitions } from "../../prompts/tool-groups.js";
 import { SystemPromptBuilder } from "../../prompts/system-prompt-builder.js";
 import { makePromptMemorySource } from "../../prompts/__tests__/test-helpers.js";
 import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import { fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
 import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
-import { makeTurnJournalStore, said, toolRound, ENOUGH_TO_HOLD_BACK } from "./support/conversation-loop-fixtures.js";
+import { makeBasicConversationLoopDeps, makeTurnJournalStore, said, toolRound, ENOUGH_TO_HOLD_BACK } from "./support/conversation-loop-fixtures.js";
 import { prepareMarkedToolResultsForWire } from "../wire-serialize.js";
 
 /** Records every request's tools exactly as the provider receives them: names and serialized bytes. */
@@ -412,6 +417,148 @@ describe("a builtin that is held back", () => {
     await makeLoop(provider, { open: false, executed: 0 }, { claudeModel: "claude-opus-5-5" }).runTurn("hello", undefined, undefined, userKeyboardTurn());
     expect((provider.messages[2] ?? []).flatMap((row) => row.role === "assistant" ? (row.thinkingBlocks ?? []).map((block) => block.signature) : []))
       .toEqual(["sig-look", "sig-act"]);
+  });
+});
+
+describe("reference tools in a new main session", () => {
+  const memory = { title: "reports", content: "I prefer short reports." };
+  const resource = { skillName: "ledger", resourcePath: "format.md" };
+  const lookup = (id: string, query: string) => toolRound(id, TOOL_SEARCH_TOOL_NAME, { query });
+
+  function openSession(...rounds: StreamEvent[][]) {
+    const provider = new RecordingProvider([...rounds, said("done")]);
+    const toolRegistry = new ToolRegistry();
+    const overlay = new SkillOverlay();
+    const store = new SkillStore();
+    const read = vi.spyOn(store, "readUserResource").mockResolvedValue({ path: resource.resourcePath, content: "table", bytes: 5 });
+    const save = vi.fn(async (title: string, content: string) => ({
+      op: "created" as const, entry: { filename: "reports.md", title, content }, fileDigest: "digest",
+    }));
+    toolRegistry.register(createToolSearchTool());
+    toolRegistry.register(createCallTool());
+    toolRegistry.register(createSkillReadTool({ store, overlay }));
+    toolRegistry.register(createMemoryWriteTool({
+      memoryManager: { saveMemory: save, updateMemoryById: vi.fn() }, notices: { saved: vi.fn(), skipped: vi.fn() },
+    }));
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({
+      toolRegistry, compactNewMainSessions: true, disableSessionPersistence: true,
+      systemPromptBuilder: new SystemPromptBuilder({ toolRegistry, memoryManager: makePromptMemorySource() }),
+    }));
+    loop.initializeConversation();
+    loop.provider = provider;
+    const approve = (sessionId: string) => overlay.register(sessionId, {
+      name: resource.skillName, description: "Ledger", body: "Formats", triggers: [], filePath: "ledger/SKILL.md",
+      resources: [{ path: resource.resourcePath, bytes: 5 }],
+    });
+    const run = async () => {
+      await loop.runTurn("go", undefined, undefined, userKeyboardTurn());
+      return loop.getHistory().getMessages().filter(row => row.role === "tool_result");
+    };
+    return { loop, provider, run, read, save, approve };
+  }
+
+  it.each([
+    ["memory_write", "save a memory", memory],
+    ["skill_read", "read a skill resource", resource],
+    ["memory_write", "선호를 기억해", memory],
+    ["skill_read", "스킬 첨부 자료", resource],
+  ] as const)("finds %s from %j and reuses its definition on a second lookup", async (name, query, args) => {
+    const { loop, provider, run, approve, read, save } = openSession(
+      lookup("words", query), lookup("name", name), callOnDemand("use", name, args),
+    );
+    approve(loop.getSessionId());
+    expect(loop.sessionToolHelp).toBe("compact-reference-catalog");
+    const scope = loop.resolveToolScope("");
+    expect(scope).toMatchObject({ holdBuiltins: true, compactTools: true, resultRead: true, referenceCatalog: true });
+    const results = await run();
+    expect([...provider.request(0).names].sort()).toEqual([CALL_TOOL_NAME, TOOL_SEARCH_TOOL_NAME]);
+    sameList(provider);
+    expect(new Set(provider.systemPrompts).size).toBe(1);
+    for (const tool of ["memory_write", "skill_read"]) expect(provider.systemPrompts[0]?.split(`- ${tool}:`)).toHaveLength(2);
+    expect(JSON.stringify(provider.messages[0])).not.toContain("<tool-definition");
+    const wire = prepareMarkedToolResultsForWire(provider.messages[2] ?? []);
+    const text = wire.filter(row => row.role === "tool_result").map(row => String(row.content));
+    const eager = loop.deps.toolRegistry.getToolSchemasForScope({ ...scope, referenceCatalog: undefined }).filter(tool => tool.name === name);
+    expect(eager).toHaveLength(1);
+    expect(text[0]).toContain(renderToolDefinitions(eager));
+    expect(text[1]).toContain(`${name}: call it through call_tool`);
+    expect(text[1]).not.toContain("<tool-definition");
+    expect(results[2]?.toolName).toBe(name);
+    expect(results[2]?.isError).not.toBe(true);
+    expect(name === "memory_write" ? save : read).toHaveBeenCalledOnce();
+  });
+
+  it.each(["memory_write", "skill_read"])("returns the definition for an invalid call to %s without running it", async (name) => {
+    const { run, save, read } = openSession(callOnDemand("guess", name, {}));
+    const [result] = await run();
+    expect(result?.isError).toBe(true);
+    expect(result?.content).toContain(`<tool-definition name="${name}">`);
+    expect(save).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("does not grant another session's skill approval or access to unlisted files", async () => {
+    const { loop, approve, run, read } = openSession(
+      lookup("find", "skill_read"), callOnDemand("foreign", "skill_read", resource), said("next"),
+      callOnDemand("unlisted", "skill_read", { ...resource, resourcePath: "other.md" }),
+    );
+    approve("another-session");
+    expect((await run())[1]?.content).toContain("call skill_load");
+    approve(loop.getSessionId());
+    expect((await run()).at(-1)?.content).toContain("resource not listed");
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("keeps denied tools out of the catalog, lookup results and forwarded calls", async () => {
+    const { loop, provider, run, save, read } = openSession(
+      lookup("lookup", "memory_write"), callOnDemand("write", "memory_write", memory), callOnDemand("read", "skill_read", resource),
+    );
+    loop.deps.toolRegistry.setDenyRules([{ pattern: "memory_write" }, { pattern: "skill_read" }]);
+    const results = await run();
+    expect(provider.systemPrompts[0]).not.toMatch(/- (memory_write|skill_read):/);
+    expect(results[0]?.content).toContain("No listed tool matches");
+    for (const row of results.slice(1)) expect(row.content).toContain("is not a tool of this conversation");
+    expect(results).toHaveLength(3);
+    expect(save).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("does not reuse a visible definition once the tool leaves the session's scope", async () => {
+    const { loop, run, save } = openSession(
+      lookup("lookup", "memory_write"), said("next"), lookup("again", "memory_write"), callOnDemand("write", "memory_write", memory),
+    );
+    expect((await run())[0]?.content).toContain('<tool-definition name="memory_write">');
+    loop.deps.toolRegistry.setDenyRules([{ pattern: "memory_write" }]);
+    const [, lookupResult, write] = await run();
+    expect(lookupResult?.content).toContain("No listed tool matches");
+    expect(write?.content).toContain("is not a tool of this conversation");
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("applies the write permission to the resolved tool even after a successful lookup", async () => {
+    const { loop, run, save } = openSession(lookup("find", "memory_write"), callOnDemand("write", "memory_write", memory));
+    loop.deps.permissionManager?.setRules([{ pattern: "memory_write", action: "deny" }]);
+    const [definition, write] = await run();
+    expect(definition?.content).toContain('<tool-definition name="memory_write">');
+    expect(write).toMatchObject({ toolName: "memory_write", isError: true });
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("refuses memory after a skill resource even across a lookup (forwarded %s)", async (forwarded) => {
+    const call = forwarded ? callOnDemand : toolRound;
+    const { loop, run, approve, read, save } = openSession(
+      call("read", "skill_read", resource), lookup("find", "memory_write"), call("write", "memory_write", memory),
+      said("next"), call("fresh", "memory_write", memory),
+    );
+    approve(loop.getSessionId());
+    const [result, definition, write] = await run();
+    expect(read).toHaveBeenCalledOnce();
+    expect(result?.content).toContain("table");
+    expect(definition?.content).toContain('<tool-definition name="memory_write">');
+    expect(write?.content).toContain("external-tool-result");
+    expect(save).not.toHaveBeenCalled();
+    expect((await run()).at(-1)).toMatchObject({ toolUseId: "fresh", toolName: "memory_write" });
+    expect(save).toHaveBeenCalledOnce();
   });
 });
 

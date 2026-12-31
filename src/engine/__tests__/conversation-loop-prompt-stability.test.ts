@@ -235,8 +235,8 @@ describe("session tool help", () => {
       const [firstSave] = transcript.mock.invocationCallOrder;
       if (firstSave === undefined) throw new Error("Missing transcript write");
       expect(metadata.mock.invocationCallOrder[0]).toBeLessThan(firstSave);
-      expect(sessions.loadSessionMetadata(id)?.toolHelp).toBe("compact-result-read");
-      expect(loop.resolveToolScope("")).toMatchObject({ compactTools: true, resultRead: true });
+      expect(sessions.loadSessionMetadata(id)?.toolHelp).toBe("compact-reference-catalog");
+      expect(loop.resolveToolScope("")).toMatchObject({ compactTools: true, resultRead: true, referenceCatalog: true });
       await loop.runTurn("second", undefined, undefined, userKeyboardTurn());
       await loop.cleanupSession();
       sessions.closeSearchIndex();
@@ -244,11 +244,13 @@ describe("session tool help", () => {
       loop = open(false);
       expect(loop.resolveToolScope("").compactTools).toBeUndefined();
       expect(loop.resolveToolScope("").resultRead).toBeUndefined();
+      expect(loop.resolveToolScope("").referenceCatalog).toBeUndefined();
       expect(await loop.loadSession(id)).toBe(true);
-      expect(loop.resolveToolScope("")).toMatchObject({ compactTools: true, resultRead: true });
+      expect(loop.resolveToolScope("")).toMatchObject({ compactTools: true, resultRead: true, referenceCatalog: true });
       const unrelated = loop.resolveToolScope("", undefined, randomUUID());
       expect(unrelated.compactTools).toBeUndefined();
       expect(unrelated.resultRead).toBeUndefined();
+      expect(unrelated.referenceCatalog).toBeUndefined();
       await loop.runTurn("third", undefined, undefined, userKeyboardTurn());
       expect(provider.requests).toHaveLength(3);
       const [first] = provider.requests;
@@ -267,11 +269,41 @@ describe("session tool help", () => {
       await Promise.all(outgoing.mock.results.map(({ value }) => value));
       expect(loop.resolveToolScope("").compactTools).toBeUndefined();
       expect(loop.resolveToolScope("").resultRead).toBeUndefined();
+      expect(loop.resolveToolScope("").referenceCatalog).toBeUndefined();
     } finally {
       hasProviderSpy.mockRestore();
       refreshProviderSpy.mockRestore();
       await loop.cleanupSession();
       loop.deps.memoryManager.sessions.closeSearchIndex();
+      await cleanupTmpDir(root);
+    }
+  });
+
+  it("keeps a choice already saved with session preferences without a duplicate journal write", async () => {
+    const root = await mkdtemp(join(tmpdir(), "ave-pinned-help-"));
+    const memoryManager = new MemoryManager({ aveDir: root });
+    const { sessions } = memoryManager;
+    const provider = new RecordingProvider();
+    const { hasProviderSpy, refreshProviderSpy } = patchLoopProvider(provider);
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({
+      memoryManager, compactNewMainSessions: true, networkFetch: offlineFetch,
+    }));
+    try {
+      loop.initializeConversation();
+      const id = loop.getSessionId();
+      await loop.pickSubAgentModels(false);
+      const saved = { sessionKind: "main", toolHelp: "compact-reference-catalog", subAgentsOnHard: true };
+      expect(sessions.loadSessionMetadata(id)).toMatchObject(saved);
+      const writes = vi.spyOn(sessions, "saveSessionMetadata");
+      await loop.runTurn("first", undefined, undefined, userKeyboardTurn());
+      expect(provider.requests).toHaveLength(1);
+      expect(writes.mock.calls.some(([, , hint]) => hint === "before-journal")).toBe(false);
+      expect(sessions.loadSessionMetadata(id)).toMatchObject(saved);
+    } finally {
+      hasProviderSpy.mockRestore();
+      refreshProviderSpy.mockRestore();
+      await loop.cleanupSession();
+      sessions.closeSearchIndex();
       await cleanupTmpDir(root);
     }
   });
@@ -283,6 +315,7 @@ describe("session tool help", () => {
     });
     expect(loop.resolveToolScope("").compactTools).toBe(true);
     expect(loop.resolveToolScope("").resultRead).toBeUndefined();
+    expect(loop.resolveToolScope("").referenceCatalog).toBeUndefined();
     expect(loop.sessionToolHelp).toBeUndefined();
   });
 
@@ -297,11 +330,13 @@ describe("session tool help", () => {
       expect(await loop.loadSession(id)).toBe(true);
       expect(loop.resolveToolScope("").compactTools).toBeUndefined();
       expect(loop.resolveToolScope("").resultRead).toBeUndefined();
+      expect(loop.resolveToolScope("").referenceCatalog).toBeUndefined();
       expect(memoryManager.sessions.loadSessionMetadata(id)?.toolHelp).toBeUndefined();
       for (const kind of ["routine", "subagent", "main"] as const) {
         await loop.newConversation(kind);
         expect(loop.resolveToolScope("").compactTools === true).toBe(kind === "main");
         expect(loop.resolveToolScope("").resultRead === true).toBe(kind === "main");
+        expect(loop.resolveToolScope("").referenceCatalog === true).toBe(kind === "main");
       }
     } finally {
       await loop.cleanupSession();
@@ -331,7 +366,7 @@ describe("session result reads", () => {
     const { loop } = openReaderSession(kind);
     const scope = loop.resolveToolScope("");
     expect(scope.resultRead).toBe(true);
-    expect(loop.rebuildToolSchemas(scope)).toEqual(loop.rebuildToolSchemas({ ...scope, resultRead: undefined }));
+    expect(loop.rebuildToolSchemas(scope)).toEqual(loop.rebuildToolSchemas({ ...scope, resultRead: undefined, referenceCatalog: undefined }));
   });
 
   it.each(["read_file", "read_tool_result_chunk"])("does not combine a denied reader (%s)", pattern => {
@@ -340,14 +375,14 @@ describe("session result reads", () => {
     const scope = loop.resolveToolScope("");
     const tools = loop.rebuildToolSchemas(scope);
     expect(tools.map(tool => tool.name)).not.toContain(pattern);
-    expect(tools).toEqual(loop.rebuildToolSchemas({ ...scope, resultRead: undefined }));
+    expect(tools).toEqual(loop.rebuildToolSchemas({ ...scope, resultRead: undefined, referenceCatalog: undefined }));
   });
 
   it("adds match guidance only to new main sessions without altering edit schemas", () => {
     const { loop, toolRegistry } = openReaderSession();
     for (const tool of [new EditFileTool(), new ApplyPatchTool()]) toolRegistry.register(tool);
     const scope = loop.resolveToolScope("");
-    const compact = loop.rebuildToolSchemas({ ...scope, resultRead: undefined });
+    const compact = loop.rebuildToolSchemas({ ...scope, resultRead: undefined, referenceCatalog: undefined });
     const current = loop.rebuildToolSchemas(scope);
     for (const [name, hint] of [["edit_file", "one match"], ["apply_patch", "unique context"]] as const) {
       const before = compact.find(schema => schema.name === name);
@@ -368,7 +403,7 @@ describe("session result reads", () => {
     vi.spyOn(shell, "description", "get").mockImplementation(() => original + suffix);
     toolRegistry.register(shell);
     const scope = loop.resolveToolScope("");
-    const compact = { ...scope, resultRead: undefined };
+    const compact = { ...scope, resultRead: undefined, referenceCatalog: undefined };
     const before = loop.rebuildToolSchemas(compact).find(s => s.name === "bash");
     const wire = loop.rebuildToolSchemas(scope).find(s => s.name === "bash");
     const plain = loop.rebuildToolSchemas({ ...compact, compactTools: undefined }).find(s => s.name === "bash");
@@ -398,7 +433,7 @@ describe("session result reads", () => {
     const { loop, toolRegistry } = openReaderSession();
     const scope = loop.resolveToolScope("");
     const registry = JSON.stringify(toolRegistry.getToolSchemasForScope(scope));
-    const legacy = { ...scope, resultRead: undefined };
+    const legacy = { ...scope, resultRead: undefined, referenceCatalog: undefined };
     const before = JSON.stringify(loop.rebuildToolSchemas(legacy));
     const after = JSON.stringify(loop.rebuildToolSchemas(scope));
     expect(after).toContain("toolUseId");

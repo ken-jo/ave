@@ -861,8 +861,8 @@ describe("ave:chat:session-history parent provenance", () => {
 });
 
 describe("ave:chat:fork", () => {
-  it.each(["compact-result-read", "compact", "standard", undefined, "fresh"] as const)("keeps the source tool help (%s) when forking", async (sourceMode) => {
-    const toolHelp = sourceMode === "fresh" ? "compact-result-read" : sourceMode;
+  it.each(["compact-reference-catalog", "compact-result-read", "compact", "standard", undefined, "fresh"] as const)("keeps the source tool help (%s) when forking", async (sourceMode) => {
+    const toolHelp = sourceMode === "fresh" ? "compact-reference-catalog" : sourceMode;
     const aveDir = mkdtempSync(path.join(os.tmpdir(), "chat-fork-help-"));
     const sessions = new SessionRepository({ aveDir });
     onTestFinished(async () => {
@@ -895,8 +895,10 @@ describe("ave:chat:fork", () => {
     expect(saved?.sessionKind).toBe("main");
     expect(saved?.toolHelp).toBe(toolHelp);
     const scope = loop.resolveToolScope("");
-    expect(scope.compactTools === true).toBe(toolHelp === "compact" || toolHelp === "compact-result-read");
-    expect(scope.resultRead === true).toBe(toolHelp === "compact-result-read");
+    const readsResults = toolHelp === "compact-result-read" || toolHelp === "compact-reference-catalog";
+    expect(scope.compactTools === true).toBe(toolHelp === "compact" || readsResults);
+    expect(scope.resultRead === true).toBe(readsResults);
+    expect(scope.referenceCatalog === true).toBe(toolHelp === "compact-reference-catalog");
   });
 
   it("carries the active rolling summary preamble into a normal fork", async () => {

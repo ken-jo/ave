@@ -373,10 +373,10 @@ export interface Checkpoint {
   compactNum?: number;
 }
 
-export type SessionToolHelp = "standard" | "compact" | "compact-result-read";
+export type SessionToolHelp = "standard" | "compact" | "compact-result-read" | "compact-reference-catalog";
 
 function isSessionToolHelp(value: unknown): value is SessionToolHelp {
-  return value === "standard" || value === "compact" || value === "compact-result-read";
+  return value === "standard" || value === "compact" || value === "compact-result-read" || value === "compact-reference-catalog";
 }
 
 // Metadata may be partial; missing kind normalizes without inferring chronological continuity.
@@ -2131,7 +2131,7 @@ export class SessionRepository {
       ),
     };
     // Older description choices accepted an implicit main kind. Result reads require an explicit main session.
-    const helpKind = safe.toolHelp === "compact-result-read" ? metadata.sessionKind : safe.sessionKind;
+    const helpKind = safe.toolHelp === "standard" || safe.toolHelp === "compact" ? safe.sessionKind : metadata.sessionKind;
     if (helpKind !== "main" || !isSessionToolHelp(safe.toolHelp)) delete safe.toolHelp;
     const hasA2AWireHandlerId = safe.a2aWireHandlerId !== undefined;
     const hasA2AWireInternalOrigin = safe.a2aWireInternalOrigin !== undefined;

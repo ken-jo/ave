@@ -59,7 +59,7 @@ describe("ConversationLoop.branchFromCheckpoint invalid cases", () => {
 });
 
 describe("ConversationLoop.branchFromCheckpoint tool help", () => {
-  it.each(["compact-result-read", "compact", "standard", undefined] as const)("preserves %s help when the branch is reopened", async (toolHelp) => {
+  it.each(["compact-reference-catalog", "compact-result-read", "compact", "standard", undefined] as const)("preserves %s help when the branch is reopened", async (toolHelp) => {
     const aveDir = mkdtempSync(join(tmpdir(), "checkpoint-help-"));
     const sessions = new SessionRepository({ aveDir });
     onTestFinished(async () => {
@@ -93,8 +93,10 @@ describe("ConversationLoop.branchFromCheckpoint tool help", () => {
     const reopened = openLoop();
     expect(await reopened.loadSession(newSessionId)).toBe(true);
     const scope = reopened.resolveToolScope("");
-    expect(scope.compactTools === true).toBe(toolHelp === "compact" || toolHelp === "compact-result-read");
-    expect(scope.resultRead === true).toBe(toolHelp === "compact-result-read");
+    const readsResults = toolHelp === "compact-result-read" || toolHelp === "compact-reference-catalog";
+    expect(scope.compactTools === true).toBe(toolHelp === "compact" || readsResults);
+    expect(scope.resultRead === true).toBe(readsResults);
+    expect(scope.referenceCatalog === true).toBe(toolHelp === "compact-reference-catalog");
   });
 });
 
