@@ -188,6 +188,9 @@ describe("a path that one shell call was granted", () => {
     if (process.platform !== "win32") return;
     // cmd runs the text here: its own verbs and its own `set` form count too.
     expect((await outcome("npx -c 'set NODE_ENV=test&& jest'")).runs).toBe(1);
+    await mkdir(join(project, "packages", "app"), { recursive: true });
+    if (tool === "bash") expect((await outcome("npx -c 'cd /d packages\\app && jest'")).runs).toBe(1);
+    expect((await outcome(`npx -c 'cd /d ${drive.replace("/", "\\")} && copy sub\\x.json .'`)).runs).toBe(0);
     expect((await outcome(`npx -c 'copy x.json ${drive.replace("/", "\\")} | more'`)).runs).toBe(0);
   }, 120_000);
 

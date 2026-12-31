@@ -37,9 +37,11 @@ export function packageCallBodies(argv: readonly LiteralShellArgument[]): Litera
       const text = option[1] ?? argv[at];
       if (typeof text !== "string") return [];
       if (sep !== "\\") return [{ text, dialect: "posix", index: at }];
-      const command: LiteralShellBody = { text, dialect: "powershell", index: at };
+      // Both readings follow cmd's `cd /d` as a plain `cd`.
+      const entered = text.replace(/(^|[&|]\s*)(?:cd|chdir)\s*\/d\s+(?=[^\s&|])/giu, "$1cd ");
+      const command: LiteralShellBody = { text: entered, dialect: "powershell", index: at };
       // cmd's `set NAME=value` is no Bash `set`; it does nothing to a path.
-      const slashed = text.replace(/\\(?!")/gu, "/").replace(/(^|[&|]\s*)set\s+\w+=[^&|<>"'$`]*/giu, "$1: ");
+      const slashed = entered.replace(/\\(?!")/gu, "/").replace(/(^|[&|]\s*)set\s+\w+=[^&|<>"'$`]*/giu, "$1: ");
       try { parseShellSyntax(slashed); } catch { return [command]; }
       return [{ text: slashed, dialect: "posix", index: at }, command];
     }
