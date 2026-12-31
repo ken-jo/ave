@@ -159,6 +159,22 @@ describe("a builtin that is held back", () => {
     expect(stored.find((row) => row.role === "tool_result" && row.toolUseId === "act")).toMatchObject({ toolName: "surface_act" });
   });
 
+  it.each([false, true])("reuses the visible definition for a second lookup and still runs through call_tool (open %s)", async (open) => {
+    const surface = { open, executed: 0 };
+    const provider = new RecordingProvider([
+      toolRound("first", TOOL_SEARCH_TOOL_NAME, { query: "surface_act" }),
+      toolRound("second", TOOL_SEARCH_TOOL_NAME, { query: "화면 조작" }),
+      callOnDemand("act", "surface_act", { row: 3 }), said("done"),
+    ]);
+    const loop = makeLoop(provider, surface);
+    await loop.runTurn("act", undefined, undefined, userKeyboardTurn());
+    const wire = prepareMarkedToolResultsForWire(provider.messages[2] ?? []);
+    expect(JSON.stringify(wire).split("<tool-definition name=").length - 1).toBe(1);
+    expect(wire.at(-1)).toMatchObject({ role: "tool_result", toolUseId: "second", content: expect.stringContaining("surface_act: call it through call_tool") });
+    expect(surface.executed).toBe(1);
+    sameList(provider);
+  });
+
   it("runs without a lookup when the arguments fit", async () => {
     const surface = { open: false, executed: 0 };
     const provider = new RecordingProvider([callOnDemand("act", "surface_act", { row: 3 }), said("done")]);

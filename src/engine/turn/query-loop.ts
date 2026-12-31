@@ -484,12 +484,6 @@ export async function queryLoop(
       },
       definition: (name) => toolsWithheld ? undefined : self.deps.toolRegistry.getHeldBackDefinition(name, scope),
     });
-    const searchTools = (uses: ToolUseBlock[]) => {
-      const outcome = handleToolSearch(uses, offeredTools(), toolSearches);
-      toolSearches = outcome.nextTurnSearches;
-      lookedUpToolNamesForTurn.push(...outcome.lookedUpToolNames);
-      return outcome;
-    };
     let roundIndex = 0;
     // Every round assembled for send rebuilds the same memory selection; record its injected ids once for the turn.
     const turnMemoryUse: TurnMemoryUse = {
@@ -662,7 +656,8 @@ export async function queryLoop(
       const messages = self.buildProviderMessages(rows, effectiveSessionId);
       // Prefill is wire-only and must follow every transcript row, including a late schedule result.
       if (assistantPrefill !== undefined) messages.push({ role: "assistant", content: assistantPrefill });
-      return { messages, handbacks, carrier, patch };
+      // Retain the source rows for lookups: projecting host parts merges them with ordinary user text.
+      return { messages, rows, handbacks, carrier, patch };
     };
     const commitRequestHandbacks = ({ handbacks, carrier, patch }: ReturnType<typeof assembleProviderRequest>): void => {
       if (handbacks.length === 0 || abortSignal?.aborted) return;
@@ -1972,6 +1967,13 @@ export async function queryLoop(
       }
 
       // Lookups are answered before the remaining calls execute.
+      const shownThisRound = new Set<string>();
+      const searchTools = (uses: ToolUseBlock[]) => {
+        const outcome = handleToolSearch(uses, offeredTools(), toolSearches, requestForRound.rows, shownThisRound);
+        toolSearches = outcome.nextTurnSearches;
+        lookedUpToolNamesForTurn.push(...outcome.lookedUpToolNames);
+        return outcome;
+      };
       let toolUsesForExecutor: ToolUseBlock[];
       const toolSearchesBefore = toolSearches;
       const requestedToolSearches = pluginOutcome.remaining
