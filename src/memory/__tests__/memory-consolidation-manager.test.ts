@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { placeProjectRootsOnWindows } from "../../__tests__/support/windows-project-roots.js";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -55,6 +56,7 @@ describe("MemoryManager long-term-memory consolidation", () => {
   });
 
   it("uses a bounded exact scope, preserves source notes, and keeps a derived overview out of ordinary context", async () => {
+    placeProjectRootsOnWindows();
     const { entry: global } = await memoryManager.saveMemory("Global source", "Global raw source detail.", {
       kind: "fact",
     }, "user");

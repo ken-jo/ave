@@ -2,6 +2,7 @@ import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { STAGE_REPORT_FAILURE_TOOL } from "../../shared/workflow-template-types.js";
 import { join, win32 } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { placeProjectRootsOnWindows } from "../../__tests__/support/windows-project-roots.js";
 import { setupCommittedAveHome } from "../../__tests__/support/committed-ave-home.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
@@ -143,6 +144,7 @@ it("rejects a stale template revision and starts only the exact confirmed remote
 });
 
 it("lists and binds the registered Windows project when a template uses native separators", async () => {
+  placeProjectRootsOnWindows();
   const nativeRoot = win32.join("C:\\", "Projects", "Selected");
   const otherNativeRoot = win32.join("C:\\", "Projects", "Selected-neighbor");
   const host = process.platform;

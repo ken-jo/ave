@@ -1,5 +1,6 @@
 import "../../../../../test/renderer/setup.js";
 import { describe, expect, it, vi } from "vitest";
+import { placeProjectRootsOnWindows } from "../../../../__tests__/support/windows-project-roots.js";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemorySearchPanel } from "../MemorySearchPanel.js";
@@ -168,6 +169,7 @@ describe("MemorySearchPanel", () => {
     ["/workspace/alpha", "/workspace/alpha/"],
     ["\\\\server\\share\\workspace", "//SERVER/SHARE/WORKSPACE/"],
   ])("omits the duplicate default-project card for equivalent roots %s and %s", async (projectRoot, defaultRoot) => {
+    placeProjectRootsOnWindows();
     render(<MemorySearchPanel api={memorySearchPanelApi()} project={{ projectRoot, projectName: "alpha" }} defaultProject={{ projectRoot: defaultRoot, projectName: "default", isDefault: true }} onAskAveToFix={noFix} />);
     const scopes = await screen.findByRole("region", { name: "기억 범위" });
     expect(within(scopes).queryByText("기본 프로젝트", { exact: true })).toBeNull();

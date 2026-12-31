@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { placeProjectRootsOnWindows } from "../../__tests__/support/windows-project-roots.js";
 
 import { MemoryManager } from "../memory-manager.js";
 import type { SessionMetadata } from "../session-repository.js";
@@ -35,6 +36,7 @@ afterEach(async () => {
 
 describe("MemoryManager workspace project detachment", () => {
   it("counts, writing nothing, exactly the conversations the detach then unlinks (removal preview)", async () => {
+    placeProjectRootsOnWindows();
     await seedSession(memory, dir, SESSION_A, ROOT, "alpha-a");
     await seedSession(memory, dir, SESSION_B, "c:/work/alpha/", "alpha-b");
     await seedSession(memory, dir, SESSION_OTHER, "C:\\Work\\Alpha\\child", "alpha-child");
@@ -49,6 +51,7 @@ describe("MemoryManager workspace project detachment", () => {
   });
 
   it("preserves JSONL and unrelated metadata while detaching matching path variants", async () => {
+    placeProjectRootsOnWindows();
     const originalA = await seedSession(memory, dir, SESSION_A, ROOT, "alpha-a");
     const originalB = await seedSession(memory, dir, SESSION_B, "c:/work/alpha/", "alpha-b");
     await seedSession(memory, dir, SESSION_OTHER, "C:\\Work\\Beta", "beta");
