@@ -222,7 +222,7 @@ describe("native PowerShell AST facts", () => {
 
   it.each([
     // Patterns of files, and what a script gets behind its own name.
-    "node src/*.js", "node ~/x.js", "node -r ./*.js -e '1'", "python x*.py", "python -m pytest tests/test_*.py", "node x.js -e 'a*b'", "python x.py -c 'a*b'",
+    "node src/*.js", "node ~/x.js", "node -r ./*.js -e '1'", "python x*.py", "python -m pytest tests/test_*.py", "node x.js -e 'a*b'", "python x.py -c 'a*b'", "ruby -Ke '.e*'", "perl -ie 'a*b'",
     // An option that may take the next word, or one that names a file.
     "node --test x.js -e 'a*b'", "node run -e 'a*b'", "deno run -c den*.json x.js", "deno eval --config d*.json '1'", "gdb -e pro*", "node --check 'a*b'",
     // Shell text, a server's statement and an unknown program.
@@ -232,6 +232,10 @@ describe("native PowerShell AST facts", () => {
     // A drive of PowerShell, and protected or secret files that the code names.
     "node -e 'HKCU:x'", "node -e 'x(`.env`)*1'", "node -e 'x(`~/.ssh/id_rsa`)*1'", "node -e 'x(`.git/config`)*1'", "node -e '~/.ssh/id_rsa'",
   ])("keeps the refusal of a wildcard, home or provider path: %s", (words) => { expect(check(native(words))?.reason).toMatch(WILDCARD); });
+
+  it("reads no code behind `--%`, where PowerShell hands over one word", () => {
+    expect(check(command("node", [literal("--%"), literal("-e 1 .e*")]))?.reason).toMatch(WILDCARD);
+  });
 
   it("keeps the refusal of a wildcard redirect and of a changing value next to code", () => {
     const code = native("node -e '6*7'");

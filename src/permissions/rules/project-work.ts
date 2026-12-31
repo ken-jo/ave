@@ -138,7 +138,8 @@ function readsCode(words: readonly string[], options: CodeOptions, stdin: boolea
       const letter = word[at] ?? "";
       if (options.code.includes(letter)) {
         const rest = [...word.slice(at + 1)];
-        places.push(rest.length > 0 && !rest.every(next => options.code.includes(next)) ? index : index + 1);
+        // Behind a letter not known to stand alone it may be that letter's value: `ruby -Ke` names a character set.
+        if (!mayBeValue) places.push(rest.length > 0 && !rest.every(next => options.code.includes(next)) ? index : index + 1);
         return true;
       }
       if (options.names?.includes(letter)) return false;
@@ -165,6 +166,8 @@ export function codeArgumentPlaces(argv: readonly string[]): number[] {
       if (!readsCode(words, options, false, places) || places[0] === undefined) break;
       let place = places[0];
       const before = words.slice(0, place);
+      // PowerShell hands over everything behind `--%` as one word, operands included.
+      if (argv.slice(0, from + place).includes("--%")) break;
       if (options === OTHER) {
         // The letters of this group also name files: `deno run -c deno.json`, `gdb -e program`.
         if (name !== "deno" || before[0] !== "eval") break;
