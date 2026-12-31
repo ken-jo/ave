@@ -47,8 +47,8 @@ export const keptMessagesBudget = (window: number, threshold: number) => Math.fl
 
 const keptLine = ({ text, left }: KeptMessage): TranscriptLine => ({ head: "", body: text, kind: "user", ...(left ? { left } : {}) });
 
-/** The first line of the app's preview of a longer message, also where a resent or edited message starts with it. */
-const ARCHIVED_NOTE = /^\[…earlier \d+ lines truncated, full content saved to /u;
+/** The first line of the app's preview of a longer message, wherever a resent or edited message carries it. */
+export const ARCHIVED_NOTE = /\[…earlier \d+ lines truncated, full content saved to /u;
 
 /** The person's own messages in a row: what a boundary already kept, or the text they typed. */
 export function personMessages({ role, content, meta }: GenericMessage): KeptMessage[] {
@@ -58,7 +58,7 @@ export function personMessages({ role, content, meta }: GenericMessage): KeptMes
   if (!meta?.typedByUser && !meta?.userGuidance) return [];
   const typed = typeof content === "string" ? content : content.flatMap((part) => part.type === "text" ? part.text : [])[0];
   const text = meta.displayText ?? typed ?? "";
-  return text.trim() && !ARCHIVED_NOTE.test(text) ? [{ text }] : [];
+  return text.trim() && text.search(ARCHIVED_NOTE) !== 0 ? [{ text }] : [];
 }
 
 /** A kept message as its own block. The blocks stand before the summary, which is read from its first opening tag to the end of the row. */

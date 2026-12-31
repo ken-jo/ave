@@ -3,7 +3,7 @@ import * as fs from "node:fs/promises";
 import { errorMessage } from "../shared/error-message.js";
 import * as path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
-import type { GenericMessage } from "./llm/types.js";
+import type { GenericMessage, MessageMeta } from "./llm/types.js";
 import { userContentText } from "./llm/types.js";
 import { estimateMessageTokensForWire, estimateMessagesTokens, estimateTokens, type WireEstimateRoute } from "./auto-compact.js";
 import { aveHome } from "../shared/ave-home.js";
@@ -397,24 +397,39 @@ const ARCHIVED_FILE = /^compact-\d+-msg-\d+-\d+-[0-9a-f-]{36}\.txt$/u;
 const ARCHIVED_TEXT_BYTES = 16 * 1024 * 1024;
 const textHash = (text: string) => createHash("sha256").update(text).digest("hex");
 
-/** A row that stands in the conversation as its preview, with its whole text again. Only a file of this conversation that
- * still holds what was archived counts; without one the row says what is missing and stays nobody's own words. */
-export function withArchivedText(row: GenericMessage, sessionId: string): GenericMessage {
-  if (row.role !== "user" || !row.meta?.archivedText) return row;
-  const { archivedText: { file, sha256, typed }, ...meta } = row.meta;
-  const preview = userContentText(row.content);
+/** What a preview stands for, and its length. Only a file of this conversation that still holds what was archived counts. */
+function readArchived(text: string, { file, sha256 }: NonNullable<MessageMeta["archivedText"]>, sessionId: string): { whole: string; shown: number } | undefined {
   try {
+    if (!ARCHIVED_FILE.test(file)) return undefined;
     const filePath = path.join(aveHome(), "sessions", sessionId, "truncated", file);
-    const whole = ARCHIVED_FILE.test(file) ? readStableRegularFileUtf8(filePath, ARCHIVED_TEXT_BYTES, "archived message") : null;
-    const shown = whole === null || textHash(whole) !== sha256 ? undefined : archivedMessagePreview(whole, filePath);
-    // A retry can put further text behind the preview.
-    if (whole !== null && shown !== undefined && preview.startsWith(shown)) {
-      return { ...row, content: whole + preview.slice(shown.length), meta: { ...meta, ...(typed ? { typedByUser: true as const, displayText: undefined } : {}) } };
-    }
+    const whole = readStableRegularFileUtf8(filePath, ARCHIVED_TEXT_BYTES, "archived message");
+    if (whole === null || textHash(whole) !== sha256) return undefined;
+    const preview = archivedMessagePreview(whole, filePath);
+    return text.startsWith(preview) ? { whole, shown: preview.length } : undefined;
   } catch (error) {
     log.warn(`compact: archived message not read (${errorMessage(error)})`);
+    return undefined;
   }
-  return { ...row, content: `[The archived text of this message could not be read; everything before its last lines is missing here.]\n${preview}` };
+}
+
+/** A row that stands in the conversation as its preview, with its whole text again. Without its file the row says what is
+ * missing and stays nobody's own words. */
+export function withArchivedText(row: GenericMessage, sessionId: string): GenericMessage {
+  if (row.role !== "user" || !row.meta?.archivedText) return row;
+  const { archivedText, ...meta } = row.meta;
+  const preview = userContentText(row.content);
+  const read = readArchived(preview, archivedText, sessionId);
+  if (!read) {
+    if (meta.displayText === undefined) delete meta.typedByUser;
+    return { ...row, meta: { ...meta, archivedText }, content: `[The archived text of this message could not be read; everything before its last lines is missing here.]\n${preview}` };
+  }
+  const { whole, shown } = read;
+  // An edit or a retry can put further text behind the preview. Where the app added some of it, the display text ends what was typed.
+  if (archivedText.typed && (meta.displayText === undefined || meta.displayText.startsWith(preview.slice(0, shown)))) {
+    meta.typedByUser = true;
+    if (meta.displayText !== undefined) meta.displayText = whole + meta.displayText.slice(shown);
+  }
+  return { ...row, content: whole + preview.slice(shown), meta };
 }
 
 async function truncateOversizeMessages(
@@ -429,12 +444,21 @@ async function truncateOversizeMessages(
   let dirCreated = false;
 
   for (let i = 0; i < messages.length; i++) {
-    const msg = messages[i];
+    let msg = messages[i];
     const msgTokens = estimateMessageTokensForWire(msg, wireRoute);
     // A boundary is bounded by what it keeps, and its preview would lose that.
-    if (msgTokens <= TRUNCATION_THRESHOLD_TOKENS || msg.meta?.compactBoundary || msg.meta?.archivedText) {
+    if (msgTokens <= TRUNCATION_THRESHOLD_TOKENS || msg.meta?.compactBoundary) {
       result.push(msg);
       continue;
+    }
+    if (msg.role === "user" && msg.meta?.archivedText) {
+      // A preview can be large by itself; only text behind it is worth another file.
+      const text = userContentText(msg.content);
+      if ((readArchived(text, msg.meta.archivedText, sessionId)?.shown ?? text.length) === text.length) {
+        result.push(msg);
+        continue;
+      }
+      msg = withArchivedText(msg, sessionId);
     }
 
     if (!dirCreated) {

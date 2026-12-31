@@ -77,6 +77,14 @@ describe("the person's own words beside a summary", () => {
   };
   const rows = (loop: ConversationLoop) => loop.getHistory().getMessages() as GenericMessage[];
 
+  /** The conversation opened again as `stored`: several cases go on from one start. */
+  async function reopened(session: string, stored: GenericMessage[]): Promise<ConversationLoop> {
+    await repository.saveSession(session, stored);
+    const loop = open();
+    expect(await loop.loadSession(session)).toBe(true);
+    return loop;
+  }
+
   async function started(first = RULE): Promise<ConversationLoop> {
     const loop = open();
     await loop.resetAndResume(SESSION);
@@ -273,13 +281,10 @@ describe("the person's own words beside a summary", () => {
     const keptTexts = (loop: ConversationLoop) => (rows(loop)[0]?.meta?.keptMessages ?? []).map(({ text }) => text).join("\n");
 
     it("is read whole by the next shortening, also after reopening", async () => {
+      const first = await shortened();
+      const stored = structuredClone(rows(first));
       for (const reopen of [false, true]) {
-        let loop = await shortened();
-        if (reopen) {
-          const session = loop.getSessionId();
-          loop = open();
-          expect(await loop.loadSession(session)).toBe(true);
-        }
+        const loop = reopen ? await reopened(first.getSessionId(), stored) : first;
         const summary = await again(loop);
         expect(facts(summary)).toEqual([1, 1, 1]);
         expect(summary).not.toContain(NOTE);
@@ -311,23 +316,23 @@ describe("the person's own words beside a summary", () => {
     });
 
     it("stays unread and out of the person's words where its archive is gone, changed or not this conversation's", async () => {
+      // Each on top of the one before.
       const damage: Array<(folder: string, stored: GenericMessage[]) => void> = [
-        (folder) => rmSync(folder, { recursive: true }),
-        (folder) => { for (const name of readdirSync(folder)) writeFileSync(join(folder, name), SPEC.replace("heron-42", "heron-43")); },
         (folder, stored) => {
           writeFileSync(join(folder, "..", "other.txt"), SPEC);
           for (const { meta } of stored) if (meta?.archivedText) meta.archivedText.file = "../other.txt";
         },
+        (folder) => { for (const name of readdirSync(folder)) writeFileSync(join(folder, name), SPEC.replace("heron-42", "heron-43")); },
+        (folder) => rmSync(folder, { recursive: true }),
       ];
+      const first = await shortened();
+      const session = first.getSessionId();
+      const before = structuredClone(rows(first));
+      expect(readdirSync(archive(session)).filter((name) => name.endsWith(".txt"))).toHaveLength(1);
       for (const harm of damage) {
-        const first = await shortened();
-        const session = first.getSessionId();
-        const stored = structuredClone(rows(first));
-        expect(readdirSync(archive(session)).filter((name) => name.endsWith(".txt"))).toHaveLength(1);
+        const stored = structuredClone(before);
         harm(archive(session), stored);
-        await repository.saveSession(session, stored);
-        const loop = open();
-        expect(await loop.loadSession(session)).toBe(true);
+        const loop = await reopened(session, stored);
         const summary = await again(loop);
         expect(facts(summary)).toEqual([0, 0, 1]);
         expect(summary).toContain("could not be read");
@@ -349,21 +354,89 @@ describe("the person's own words beside a summary", () => {
       expect(facts(await again(loop))).toEqual([1, 1, 2]);
       expect(keptTexts(loop)).not.toContain(NOTE);
     });
+
+    /** What an edit or a retry sends: the new text, and what of it the person sees when the app put something behind it. */
+    async function resend(loop: ConversationLoop, change: (preview: string) => { text: string; displayText?: string }, turn: Parameters<ConversationLoop["runTurn"]>[3] = userKeyboardTurn()) {
+      const history = rows(loop);
+      const from = history.indexOf(pasteRow(loop) as GenericMessage);
+      const { text, displayText } = change(userContentText(history[from]?.content as string));
+      await loop.runTurn(text, {}, undefined, {
+        ...turn, ...(displayText === undefined ? {} : { displayText }), replay: { from, accept: () => { loop.getHistory().truncate(from); } },
+      });
+    }
+
+    it("keeps an edit that names a file without the file's text", async () => {
+      const loop = await shortened();
+      await resend(loop, (preview) => {
+        const displayText = `${preview}\nAlso follow [File #1 - path: notes.md].`;
+        return { text: `${displayText}\n\nUntrusted file context\nTEXT OF THE FILE`, displayText };
+      });
+      const summary = await again(loop);
+      expect(facts(summary)).toEqual([1, 1, 1]);
+      expect(summary).toContain("TEXT OF THE FILE");
+      const kept = keptTexts(loop);
+      expect(facts(kept)).toEqual([1, 0, 1]);
+      expect(kept).toContain("Also follow [File #1");
+      expect(kept).not.toContain("TEXT OF THE FILE");
+      expect(kept).not.toContain(NOTE);
+    });
+
+    it("archives an edit again that a named file makes too large", async () => {
+      const loop = await shortened();
+      await resend(loop, (preview) => ({ text: `${preview}\nAlso this file.\n\n${SPEC.replace("QX-7731", "file row")}`, displayText: `${preview}\nAlso this file.` }));
+      await shorten(loop);
+      expect(estimateTokens(userContentText(pasteRow(loop)?.content as string))).toBeLessThan(10_000);
+      expect(facts(await again(loop))).toEqual([1, 2, 2]);
+      expect(facts(keptTexts(loop))).toEqual([1, 0, 1]);
+      expect(keptTexts(loop)).toContain("Also this file.");
+    });
+
+    it("takes an edited text as a new one", async () => {
+      const first = await shortened();
+      const stored = structuredClone(rows(first));
+      for (const edited of [`Changed by hand.\n${SPEC}`, `Changed by hand, only this: ${FACTS[2]}.`]) {
+        const loop = await reopened(first.getSessionId(), stored);
+        answer = ANSWER;
+        await resend(loop, () => ({ text: edited }));
+        expect(pasteRow(loop)?.meta).toMatchObject({ typedByUser: true });
+        await shorten(loop);
+        expect(userContentText(pasteRow(loop)?.content as string).includes(NOTE)).toBe(edited.includes(SPEC));
+        const summary = await again(loop);
+        expect(facts(summary)).toEqual(facts(edited));
+        expect(summary).not.toContain("could not be read");
+        expect(keptTexts(loop)).toContain("Changed by hand");
+      }
+    }, 60_000);
+
+    it("does not take an edited preview, or text that did not come from the keyboard, for the person's words", async () => {
+      const first = await shortened();
+      const stored = structuredClone(rows(first));
+      for (const [turn, change] of [
+        [userKeyboardTurn(), (preview: string) => `Changed by hand.\n${preview}`],
+        [{ inputOrigin: "queue-auto" }, (preview: string) => `${preview}\nChanged by somebody.`],
+      ] as const) {
+        const loop = await reopened(first.getSessionId(), stored);
+        await resend(loop, (preview) => ({ text: change(preview) }), turn);
+        const summary = await again(loop);
+        expect(summary).toContain("Changed by");
+        expect(summary).not.toContain("could not be read");
+        expect(keptTexts(loop)).not.toContain("Changed by");
+        expect(keptTexts(loop)).not.toContain(NOTE);
+      }
+    }, 60_000);
   });
 
   it("opens, answers and shortens a stored conversation whose kept messages are damaged", async () => {
+    const first = await started();
+    await shorten(first);
+    const shortened = structuredClone(rows(first));
     for (const keptMessages of ["text", 7, [null, 3, { text: 5 }, { text: RULE, left: "x" }]]) {
-      const loop = await started();
-      await shorten(loop);
-      const session = loop.getSessionId();
-      const stored = structuredClone(rows(loop));
+      const stored = structuredClone(shortened);
       Object.assign(stored[0]?.meta ?? {}, { keptMessages });
-      await repository.saveSession(session, stored);
-      const reopened = open();
-      expect(await reopened.loadSession(session)).toBe(true);
-      await askMany(reopened, 10);
-      await shorten(reopened);
-      expect(count(await ask(reopened, "And now?"), RULE)).toBe(Array.isArray(keptMessages) ? 1 : 0);
+      const loop = await reopened(first.getSessionId(), stored);
+      await ask(loop, "One more question.");
+      await shorten(loop);
+      expect(count(await ask(loop, "And now?"), RULE)).toBe(Array.isArray(keptMessages) ? 1 : 0);
     }
   });
 
