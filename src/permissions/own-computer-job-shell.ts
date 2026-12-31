@@ -30,7 +30,8 @@ function nodePrograms(bin: string): string[] {
 export function holdJobShellToFolder(sessionId: string, folder: string, platform = process.platform): () => void {
   const homes = policyHomeAnchors();
   // The home folder is closed, so programs installed in it need their folder back. The ordinary shell reads them on macOS and Linux,
-  // where its container starts from the whole disk. On Windows it starts from nothing and cannot, and a job gets no more than it.
+  // where its container starts from the whole disk. On Windows it starts from nothing: each command there is given the install folders of
+  // Node, Bun and Python, in a job too, and a job gets no more than that.
   const toolchainReadRoots = platform === "win32" ? []
     : getUnattendedPathReadRoots(homes, process.env.PATH ?? "").flatMap((bin) => [bin, ...nodePrograms(bin)]);
   const elsewhere = [...foldersAround(folder), ...homes, ...homes.map((home) => dirname(home)), ...registeredWorkspaceRoots().map(({ path }) => path), ...baseAllowedDirectories(), ...(MOUNTS[process.platform] ?? [])];

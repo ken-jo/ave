@@ -25,6 +25,7 @@ import {
   type MxcRankedPath,
   mxcRankedGrantIdentity,
   openMxcRequestTransport,
+  type MxcMatchedFolder,
   type MxcRequestTransport,
   rankMxcFilesystem,
   resolveHostWxcExecPath,
@@ -135,6 +136,7 @@ export interface PrepareMxcShellLaunchInput {
   /** The only roots this launch needs. Grants outside them and deny rows that cannot touch them are left out. */
   readonly rowScope?: readonly string[];
   readonly gitDiscovery?: { readonly project: string; readonly vacantWriteDenies: readonly string[] };
+  readonly matchedFolders?: readonly MxcMatchedFolder[];
   /** Host-side policy evidence for the contained payload. Parser children do not request this scan. */
   readonly protectedReadScan?: MxcProtectedReadScan;
   readonly preparedReadPolicy?: ReturnType<typeof observeMxcShellFilesystem>;
@@ -171,7 +173,7 @@ function matchesRankedPath({ path, obligation }: MxcRankedPath, facts: WindowsPa
 }
 
 type MxcShellFilesystemInput = Pick<PrepareMxcShellLaunchInput,
-  "cwd" | "filesystem" | "sandboxHome" | "rowScope" | "gitDiscovery" | "protectedReadScan" | "assertWorkingDirectory"> & {
+  "cwd" | "filesystem" | "sandboxHome" | "rowScope" | "gitDiscovery" | "matchedFolders" | "protectedReadScan" | "assertWorkingDirectory"> & {
   readonly enclosingRepository?: EnclosingRepositoryGrant;
   /** The named targets of a scanned read in the enclosing repository. Only these are granted, not its root. */
   readonly enclosingReads?: readonly string[];
@@ -295,7 +297,7 @@ export function observeMxcShellFilesystem(input: MxcShellFilesystemInput, assert
         ...scan,
         ...(enclosing === undefined ? {} : { gitLayouts: [...(scan.gitLayouts ?? []), enclosing], namedReads }),
         requiredPaths: [...(scan.requiredPaths ?? []), resolvePathForPolicy(input.cwd), ...(issuedHome === undefined ? [] : [issuedHome.home])],
-      });
+      }, input.matchedFolders);
     if (enclosing !== undefined) {
       const has = (rows: readonly string[], path: string) => rows.some(row => windowsPathKey(row) === windowsPathKey(path));
       const protects = (path: string) => {

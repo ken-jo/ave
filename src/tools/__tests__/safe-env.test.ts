@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { vi } from "vitest";
 
-import { buildHostShellChildEnv, buildSafeChildEnv, buildSandboxedChildEnv, buildUserTerminalEnv } from "../safe-env.js";
+import { buildHostShellChildEnv, buildSafeChildEnv, isolatedShellNpmEnv, buildSandboxedChildEnv, buildUserTerminalEnv } from "../safe-env.js";
 
 const SAFE_KEYS = [
   "PATH",
@@ -405,4 +405,14 @@ describe("the user's own terminal inherits the application environment", () => {
       expect(env.TERM_PROGRAM).toBeUndefined();
     }
   });
+});
+
+it("turns npm's update check off, or hands on the value the person set", () => {
+  // The shell's environment starts from an allowlist, so a value that is not handed on is lost.
+  expect(isolatedShellNpmEnv({ npm_config_registry: "https://example.test" })).toEqual({ npm_config_update_notifier: "false" });
+  for (const name of ["npm_config_update_notifier", "NPM_CONFIG_UPDATE_NOTIFIER", "Npm_Config_Update_Notifier", "npm_config_update-notifier"]) {
+    for (const value of ["true", "false"]) expect(isolatedShellNpmEnv({ [name]: value }), name).toEqual({ npm_config_update_notifier: value });
+    // npm reads an empty value as not set.
+    expect(isolatedShellNpmEnv({ [name]: "" }), name).toEqual({ npm_config_update_notifier: "false" });
+  }
 });

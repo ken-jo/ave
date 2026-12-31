@@ -929,9 +929,27 @@ const PATTERN_SEGMENT = /[*?]/;
 const WINDOWS_ABSOLUTE = /^(?:[a-z]:[\\/]|[\\/]{2})/i;
 // Bounds the one walk all pattern denies share per spawn; past it the spawn fails closed.
 const MXC_PATTERN_WALK_LIMIT = 20_000;
+/** Bounds the walk of one folder that is closed, instead of the spawn refused, when it is passed. A Python install holds over 23,000 entries. */
+const MXC_FOLDER_WALK_LIMIT = 100_000;
+/** The matching files of one folder, as the container request spells them: a quarter of what the whole request may hold. */
+const MXC_FOLDER_MATCH_CHARACTERS = 256 * 1024;
+
+class PatternDenyRefusal extends Error {
+  constructor(readonly pattern: string, reason: string) {
+    super(`Windows sandbox policy cannot hold pattern deny: ${pattern} (${reason})`);
+  }
+}
 
 function patternDenyRefusal(pattern: string, reason: string): Error {
-  return new Error(`Windows sandbox policy cannot hold pattern deny: ${pattern} (${reason})`);
+  return new PatternDenyRefusal(pattern, reason);
+}
+
+/** A readable folder whose pattern matches were found before the launch is ranked, so that ranking need not walk it. */
+export interface MxcMatchedFolder {
+  readonly folder: string;
+  /** Every pattern the matches answer for. With any other pattern the ranking walks the folder itself. */
+  readonly patterns: readonly string[];
+  readonly matches: readonly string[];
 }
 
 // The one spelling a pattern's walk prefix and matcher both use: drive-absolute with an upper-case drive, or relative; one separator;
@@ -963,6 +981,12 @@ function normalizedPatternSpelling(pattern: string): string {
 interface CompiledPatternDeny {
   readonly pattern: string;
   readonly matches: (path: string) => boolean;
+}
+
+function compiledPattern(pattern: string): CompiledPatternDeny {
+  const glob = pattern.replaceAll("\\", "/");
+  const anywhere = WINDOWS_ABSOLUTE.test(pattern) || glob.startsWith("**");
+  return { pattern, matches: compileGlobMatcher(anywhere ? glob : `**/${glob}`, { caseInsensitive: true }) };
 }
 
 // Every pattern's last segment must match an entry's name, so a name lookup narrows the full matches an entry needs to a handful.
@@ -1029,6 +1053,8 @@ function expandPatternDenies(
     readonly spend: () => void;
     readonly visit?: (directory: string, entry: MxcDirectoryEntry) => boolean;
   },
+  matchedFolders: readonly MxcMatchedFolder[] = [],
+  limit = MXC_PATTERN_WALK_LIMIT,
 ): { readonly matches: string[]; readonly outcomes: ReadonlyMap<string, PatternOutcome> } {
   const grants = rules.filter((rule) => rule.kind !== "deny");
   const compiled: CompiledPatternDeny[] = [];
@@ -1042,12 +1068,11 @@ function expandPatternDenies(
     if (present && !walkRoots.has(foldPath(root))) walkRoots.set(foldPath(root), { root, pattern });
   };
   for (const { requested, pattern } of patterns) {
-    const glob = pattern.replaceAll("\\", "/");
     if (!WINDOWS_ABSOLUTE.test(pattern)) {
       if (grants.length === 0) { outcomes.set(requested, "outside-reach"); continue; }
       if (!allowWritableMatches && grants.some((rule) => rule.kind === "readwrite")) throw patternDenyRefusal(requested, "an unanchored pattern reaches a writable grant");
       if (list === undefined) throw patternDenyRefusal(requested, "no directory lister");
-      compiled.push({ pattern, matches: compileGlobMatcher(glob.startsWith("**") ? glob : `**/${glob}`, { caseInsensitive: true }) });
+      compiled.push(compiledPattern(pattern));
       for (const rule of grants) addRoot(rule.path, requested);
       outcomes.set(requested, "walked");
       continue;
@@ -1062,7 +1087,7 @@ function expandPatternDenies(
       throw patternDenyRefusal(requested, "the shell can write where it matches");
     }
     if (list === undefined) throw patternDenyRefusal(requested, "no directory lister");
-    compiled.push({ pattern, matches: compileGlobMatcher(glob, { caseInsensitive: true }) });
+    compiled.push(compiledPattern(pattern));
     // Every grant inside the prefix is its own root: the walk from the prefix does not pass links, and a grant can sit behind one.
     for (const root of [...(nearest?.kind === "readonly" || (allowWritableMatches && nearest?.kind === "readwrite") ? [prefix] : []),
       ...reached.filter((rule) => strictlyUnder(rule.path, prefix)).map((rule) => rule.path)]) {
@@ -1073,7 +1098,9 @@ function expandPatternDenies(
   for (const root of strict?.roots ?? []) walkRoots.set(foldPath(root), { root, pattern: root });
   if ((compiled.length === 0 && strict?.roots === undefined) || list === undefined) return { matches: [], outcomes };
   const matched = patternMatcher(compiled);
-  const out: string[] = [];
+  const known = matchedFolders.filter(({ folder }) => grants.some(rule => foldPath(rule.path) === foldPath(folder)));
+  for (const [key, { root }] of walkRoots) if (known.some(({ folder }) => isWindowsPathAtOrUnder(root, folder))) walkRoots.delete(key);
+  const out = known.flatMap(({ matches }) => matches);
   // Roots may nest; a directory one walk already listed is not listed again, so nested roots cost nothing extra.
   const listed = new Set<string>();
   // Literal `~digit` components the walk compares with listed names: unanchored ones, and those after an anchored pattern's first wildcard.
@@ -1097,7 +1124,7 @@ function expandPatternDenies(
         listed.add(foldPath(directory));
         for (const entry of entries) {
           strict?.spend();
-          if (++visited > MXC_PATTERN_WALK_LIMIT) break;
+          if (++visited > limit) break;
           const name = entry.name.toLowerCase();
           if (strict !== undefined && names.has(name)) throw new Error("Ambiguous case-equivalent directory entries");
           names.add(name);
@@ -1115,13 +1142,57 @@ function expandPatternDenies(
         if (strict === undefined && errorCode(error) === "ENOENT") continue;
         throw patternDenyRefusal(pattern, `cannot list ${directory} under ${root}: ${errorMessage(error)}`);
       }
-      if (visited > MXC_PATTERN_WALK_LIMIT) throw patternDenyRefusal(pattern, `more than ${MXC_PATTERN_WALK_LIMIT} entries to check under ${root}`);
+      if (visited > limit) throw patternDenyRefusal(pattern, `more than ${limit} entries to check under ${root}`);
       for (const { name, requested } of shortNameCandidates) {
         if (!names.has(name.toLowerCase()) && named?.(winPath.join(directory, name)) === true) throw shortNameRefusal(requested, name);
       }
     }
   }
   return { matches: dedupe(out).sort(), outcomes };
+}
+
+/** A read pattern as the ranking names it. */
+const patternSpelling = (rule: string): string => stripExtendedPathPrefix(expandMxcPolicyPath(rule));
+
+/**
+ * The existing files in one readable folder that these read-deny patterns name. An error, or `closedBy`, means the folder
+ * cannot be opened: a pattern names it or a folder above it, matches more than a container request holds, or cannot be judged there.
+ */
+export function matchReadPatterns(folder: string, rules: readonly string[]): MxcMatchedFolder | { readonly closedBy: string } {
+  const ruleOf = new Map(rules.map(rule => [patternSpelling(rule), rule]));
+  const requested = [...ruleOf.keys()];
+  try {
+    return withLocalityDecision(() => withSharedLookups(() => {
+      const admitted = admitObligations({ purpose: "mxc-launch", principal: "mxc", rows: [
+        { spelling: { path: folder, literal: true }, polarity: { effect: "allow", access: "read" }, source: "per-command" },
+      ] });
+      requireEnforceable(admitted);
+      const grants = consumeObligations(admitted, "mxc-launch");
+      const patterns = canonicalPatternSpellings(requested, grants);
+      // The walk below sees only what is in the folder, not a pattern that names the folder itself or one above it.
+      const over = patterns.find(({ pattern }) => grants.some(({ target }) => userPatternCovers(pattern, target)));
+      if (over !== undefined) return { closedBy: ruleOf.get(over.requested) ?? over.requested };
+      const present = (path: string): boolean => localFs.lstat(admitLocalRoute(path, { projectMissing: true }).verdict) !== undefined;
+      const { matches } = expandPatternDenies(patterns, grants.map(({ target }) => ({ path: target, kind: "readonly" as const })),
+        present, listMxcPatternDirectory, true, present, undefined, [], MXC_FOLDER_WALK_LIMIT);
+      if (JSON.stringify(matches).length > MXC_FOLDER_MATCH_CHARACTERS) {
+        return { closedBy: ruleOf.get(broadestPattern(patterns, matches)) ?? "" };
+      }
+      return { folder, patterns: requested, matches };
+    }));
+  } catch (error) {
+    if (error instanceof PatternDenyRefusal) return { closedBy: ruleOf.get(error.pattern) ?? error.pattern };
+    throw error;
+  }
+}
+
+/** The pattern that names most of the matches. */
+function broadestPattern(patterns: readonly SpelledPatternDeny[], matches: readonly string[]): string {
+  const counts = patterns.map(({ requested, pattern }) => {
+    const matched = patternMatcher([compiledPattern(pattern)]);
+    return { requested, count: matches.filter(path => matched(path, winPath.basename(path))).length };
+  });
+  return counts.reduce((most, next) => next.count > most.count ? next : most).requested;
 }
 
 // The row classes the ranking below reads, each in the order its rows were stated.
@@ -1363,8 +1434,8 @@ function obligationRowsOf(model: PolicyModel): {
         if (row.ownWorktreeConfig === true) ownWorktreeConfigs.add(foldPath(spelling.path));
       }
       else if (isMxcReadPattern(row.path)) {
-        patterns.add(stripExtendedPathPrefix(spelling.path));
-        if (row.reason === "user-deny") userPatterns.add(stripExtendedPathPrefix(spelling.path));
+        patterns.add(patternSpelling(row.path));
+        if (row.reason === "user-deny") userPatterns.add(patternSpelling(row.path));
       } else {
         const source = row.reason === "secrets" ? "floor" : row.reason === "user-deny" ? "settings" : "read-mask";
         rows.push({ spelling, polarity: { effect: "deny", access: "read" }, source });
@@ -1628,6 +1699,7 @@ export function rankMxcFilesystem(
   retainPaths?: (paths: readonly MxcRankedPath[]) => void,
   discoveryOrScan?: MxcGitDiscoveryScope | MxcProtectedReadScan,
   protectedReadScan?: MxcProtectedReadScan,
+  matchedFolders: readonly MxcMatchedFolder[] = [],
 ): MxcFilesystemGrants {
   const gitDiscovery = discoveryOrScan !== undefined && "project" in discoveryOrScan ? discoveryOrScan : undefined;
   const scan = discoveryOrScan !== undefined && "deadline" in discoveryOrScan ? discoveryOrScan : protectedReadScan;
@@ -1651,7 +1723,8 @@ export function rankMxcFilesystem(
         || marker.vacant !== (entry.kind === "missing")) throw gitDiscoveryParentRefused(marker.path);
     }
     if (scan === undefined) {
-      return rankAdmittedMxcFilesystem(admitted, patterns, userPatterns, required, otherWriteDenies, ownWorktreeConfigs, retainPaths, gitDiscovery);
+      return rankAdmittedMxcFilesystem(admitted, patterns, userPatterns, required, otherWriteDenies, ownWorktreeConfigs, retainPaths, gitDiscovery,
+        undefined, undefined, undefined, undefined, matchedFolders);
     }
     try {
       scan.signal?.throwIfAborted();
@@ -1693,6 +1766,7 @@ function rankAdmittedMxcFilesystem(
   gitLayouts: NonNullable<MxcProtectedReadScan["gitLayouts"]> = [],
   requiredPaths: readonly string[] = [],
   namedReads: readonly string[] = [],
+  matchedFolders: readonly MxcMatchedFolder[] = [],
 ): MxcFilesystemGrants {
   requireEnforceable(set);
   if (set.scope.principal !== "mxc") throw new TypeError("Filesystem obligations were issued for another principal");
@@ -1795,7 +1869,8 @@ function rankAdmittedMxcFilesystem(
     path => {
       spend?.();
       return localFs.lstat(admitLocalRoute(path, { projectMissing: true }).verdict) !== undefined;
-    }, spend === undefined ? undefined : { spend });
+    }, spend === undefined ? undefined : { spend },
+    matchedFolders.filter(known => requestedPatterns.every(pattern => known.patterns.includes(pattern))));
     patternOutcomes = outcomes;
     const matched = admitObligations({ purpose: "mxc-launch", principal: "mxc", rows: matches.map(path => ({
       spelling: { path, literal: true }, polarity: { effect: "deny", access: "read" }, source: "settings",

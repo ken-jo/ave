@@ -171,17 +171,19 @@ export function assertPluginDirectoryReadBoundary(
 }
 
 /** The folder of a program from the host's PATH. A user deny inside it stays a deny row; one that covers it refuses. */
-export function assertPathRuntimeFolderBoundary(path: string, writable: readonly string[]): void {
-  assertReadFolderBoundary(path, writable, getProtectedReadDenyPaths(undefined, []));
+export function pathRuntimeFolderBoundary(writable: readonly string[]): (path: string) => void {
+  const floor = getProtectedReadDenyPaths(undefined, []);
+  const covering = protectedReadDenyMatcher(floor);
+  return path => assertReadFolderBoundary(path, writable, floor, covering);
 }
 
-function assertReadFolderBoundary(path: string, reserved: readonly string[], floor: readonly string[]): void {
+function assertReadFolderBoundary(path: string, reserved: readonly string[], floor: readonly string[], covering = protectedReadDenyMatcher(floor)): void {
   const intersects = (root: string) => isWindowsPathAtOrUnder(path, root) || isWindowsPathAtOrUnder(root, path);
   const privateRoots = [
     aveHome(), ...aveHomeReadBoundaryRoots(), ...appOwnedSandboxPrivateRoots(),
     ...pluginOwnedReadRoots(), resolvePluginPaths().cacheRoot, mxcRuntimeRootFloorPath(), ...reserved,
   ];
-  if (privateRoots.some(intersects) || protectedReadDenyCovering(path, floor) !== undefined
+  if (privateRoots.some(intersects) || covering(path) !== undefined
     || userReadDenyCovering(getUserReadDenies())(canonicalizePathForMatch(path)) !== undefined
     || floor.some(root => win32.isAbsolute(root) && !isMxcReadPattern(root) && intersects(root))) {
     throw new PluginDirectoryReadGrantError("plugin-read-root-protected");
@@ -1072,6 +1074,34 @@ function userDenyInside(entry: string, root: string): "certain" | "maybe" | unde
   return /[[\]]/u.test(spelling) ? "maybe" : "certain";
 }
 
+export interface UserReadDeniesInside {
+  /** Rules that name one path in the folder, with that path. */
+  readonly literals: readonly { readonly rule: string; readonly path: string }[];
+  /** Every pattern among the user's rules, wherever it may match. */
+  readonly patterns: readonly string[];
+}
+
+/** The user's read deny at or above a path, or matching it. */
+export function userReadDenyOver(path: string): string | undefined {
+  return userReadDenyCovering(getUserReadDenies())(canonicalizePathForMatch(path))?.rule;
+}
+
+/** The user's read denies as they concern a program folder from the host's PATH, home references expanded. `closedBy` is a
+ * pattern with a character class that may match in the folder: what such a class names is not known. */
+export function userReadDeniesInside(folder: string): UserReadDeniesInside | { readonly closedBy: string } {
+  const literals: { rule: string; path: string }[] = [];
+  const patterns: string[] = [];
+  for (const rule of getUserReadDenies()) {
+    const path = expandLeadingTilde(expandWindowsEnvRefs(rule));
+    const reaches = userDenyInside(rule, folder) !== undefined;
+    if (isMxcReadPattern(rule)) {
+      if ((reaches || !/^[a-z]:[\\/]/iu.test(path)) && /[[\]]/u.test(rule)) return { closedBy: rule };
+      patterns.push(rule);
+    } else if (reaches) literals.push({ rule, path });
+  }
+  return { literals, patterns };
+}
+
 export function getUnattendedPathReadRoots(homes: readonly string[], path: string, floor = getProtectedReadDenyPaths()): string[] {
   return withLocalityDecision(() => {
     const floorCovers = protectedReadDenyMatcher(floor);
@@ -1147,6 +1177,8 @@ export function getBuiltinShellReadPolicy(
   sandboxHome?: string,
   boundarySnapshot?: AveHomeBoundarySnapshot,
   backend?: "mxc",
+  /** Install folders among `readPaths` that an unattended shell reads too, inside the home folder that is closed to it. */
+  runtimeFolders: readonly string[] = [],
 ): {
   readonly allowRead: readonly string[];
   readonly denyRead: readonly string[];
@@ -1157,10 +1189,10 @@ export function getBuiltinShellReadPolicy(
   readonly policyNotices: readonly string[];
 } {
   void hostHome;
-  return withLocalityDecision(() => inAveHomeBoundarySnapshot(boundarySnapshot, () => composeBuiltinShellReadPolicy(readPaths, sandboxHome, backend)));
+  return withLocalityDecision(() => inAveHomeBoundarySnapshot(boundarySnapshot, () => composeBuiltinShellReadPolicy(readPaths, sandboxHome, backend, runtimeFolders)));
 }
 
-function composeBuiltinShellReadPolicy(readPaths: readonly string[], sandboxHome: string | undefined, backend: "mxc" | undefined): ReturnType<typeof getBuiltinShellReadPolicy> {
+function composeBuiltinShellReadPolicy(readPaths: readonly string[], sandboxHome: string | undefined, backend: "mxc" | undefined, runtimeFolders: readonly string[]): ReturnType<typeof getBuiltinShellReadPolicy> {
   const profile = unattendedShellProfileOf(currentAveHomeBoundarySnapshot()?.sessionId);
   if (profile && backend !== "mxc") throw new Error("Unattended shell requires a container");
   const sessions = getBuiltinShellSessionReadPolicyInSnapshot(undefined, profile !== undefined);
@@ -1190,7 +1222,7 @@ function composeBuiltinShellReadPolicy(readPaths: readonly string[], sandboxHome
   const canonicalHomes = homeDenies.map(home => caseFoldForMatch(canonicalizePathForMatch(home)));
   const underHome = readDenyCovering(homeDenies);
   const ambientReads = profile ? readPaths.filter(path =>
-    path === sandboxHome || underHome(canonicalizePathForMatch(path)) === undefined) : readPaths;
+    path === sandboxHome || runtimeFolders.includes(path) || underHome(canonicalizePathForMatch(path)) === undefined) : readPaths;
   const allowRead = [...ambientReads, ...sessions.allowRead, ...(profile?.readRoots ?? [])].filter((path) => {
     const resolved = canonicalizePathForMatch(path);
     const key = caseFoldForMatch(resolved);
