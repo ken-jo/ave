@@ -429,8 +429,8 @@ function executorWithDock(options: {
 
 describe("contained project work", () => {
   const plan = () => buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, activeCapability: mxcShellCapability(), shellSubstrate: "mxc" });
-  function projectCommand(command: string, extra: PermissionCheckContext = {}, dialect: "bash" | "powershell" = "bash") {
-    return manager.checkDetailed(dialect, "builtin", "shell", null, {
+  function projectCommand(command: string, extra: PermissionCheckContext = {}, dialect: "bash" | "powershell" = "bash", overlayTriggerOrigin: string | null = null) {
+    return manager.checkDetailed(dialect, "builtin", "shell", overlayTriggerOrigin, {
       sessionId: "chat", trustOrigin: "llm-tool-arg", nativeToolLaunch: true, invocationCwd: dir, invocationSubject: { command },
       ruleSubject: { kind: "shell", dialect, command, cwd: dir },
       hostShellExecutionPlan: plan(), shellExecution: { runsSandboxed: true }, ...extra,
@@ -599,6 +599,77 @@ describe("contained project work", () => {
       launch.mockRestore();
       issued.mockRestore();
     }
+  });
+
+  describe("unknown programs by the owner's condition", () => {
+    beforeEach(() => {
+      for (const folder of ["sub", "src", "scripts", ".git"]) mkdirSync(join(dir, folder));
+      for (const file of ["a.txt", "b.txt", "build.js", "x.py", "a.test.ts", "gradlew", "scripts/check.sh", "scripts/check.ps1", ".git/config"]) writeFileSync(join(dir, file), "fixture");
+      mkdirSync(join(root, "outside"));
+      symlinkSync(join(root, "outside"), join(dir, "leads-out"), "junction");
+    });
+
+    const operands = [
+      "tool --out=../z", "tool -o ../z", "tool -o../z", "tool -C ../z", "tool --prefix ../z", "npm --prefix ../z test", "python ../x.py", "../tool src",
+      "make DESTDIR=../z", "tool -DPREFIX=../z", "tool --a=b=../z", "tool @../z", "tool src:../z",
+      "tool ~/z", "tool leads-out/z", "tool .git/config", "tool --config=.git/config", "tool .env", "tool --config=.env",
+      "tool --out=leads-out/z", "tool -oleads-out/z", "tool @leads-out/z", "tool src:leads-out:ro", "tool .GIT/config", "tool src:.git/config", "tool NAME=~/z",
+    ];
+    const keeps = [
+      "python -c 'run()'", "python -c run", "node -e 'run()'", "node --eval=run", "npx -c run", "npm exec -c run", "make $X", "make $(echo all)",
+      "git clean -fd", "git reset --hard", "make &", "docker build .", "podman run x", "npm publish", "cargo publish", "pnpm -r publish", "twine upload a.txt",
+      "node -erun", "node -pe run", "python -Bc run", "python -W ignore -c run", "perl -ne x", "ruby -e x", "php -r x", "deno eval x", "deno run https://example.invalid/x.ts",
+      "npx -p tool -c run", "npm --prefix sub exec -c run", "npx node -e run", "uv run python -c run", "echo x | python", "echo x | python -", "echo x | node --test", "echo x | make -f -",
+    ];
+    it.each([
+      ...[...operands, ...keeps,
+        "make > ../log.txt", "cd .. && make", "cd ../outside && make", "cd sub && tool ../../z", "cd missing; tool ../z", "mkdir -p out && cp a.txt ../z",
+        "OUT=../z make", "PATH=../bin make", "PATH=sub make", "NODE_OPTIONS=--require=./build.js npm test", "LD_PRELOAD=./a.txt make",
+        "bash -c make", "eval make", "$X build", "sudo make", "env make", "timeout 5 make", "nohup make", "xargs make", "find . -exec make {} +",
+        "cp *.txt sub && make", "rm -rf sub && make", "make && git clean -fd", "make && curl https://example.invalid", "make && python -c run",
+        "python - <<'EOF'\nrun()\nEOF", "node <<<'run()'", "echo make | sh", "cd leads-out && make", "cd .git && tool config", "make > .git/config", "make > leads-out/log",
+        "export PATH=sub && make", "export NODE_OPTIONS=--require=./build.js; npm test", "cp a.txt b.txt && git clean -fd", "mv a.txt b.txt; rm -rf sub", "sub/../../tool src",
+        "make *.txt", "(make)", "while make; do echo; done", "make && ssh host", "cp a.txt b.txt && cp .env c.txt", "X=$(make) npm test",
+      ].map(command => ["bash", command] as const),
+      ...[...operands, ...keeps,
+        "tool /p:OutDir=..\\z", "tool --out ..\\z", "make > ../log.txt", "cd ..; make", "cd sub; tool ../../z", "cd missing; tool ../z", "mkdir out; Copy-Item a.txt ../z",
+        "$env:OUT='../z'; make", "$env:PATH='../bin'; make", "$env:PATH='sub'; make", "$env:NODE_OPTIONS='--require=./build.js'; npm test",
+        "powershell -Command make", "cmd /c make", "Invoke-Expression make", "& $X build", "Start-Process make",
+        "Copy-Item *.txt sub; make", "Remove-Item -Recurse sub; make", "make; git clean -fd", "make; curl https://example.invalid", "make; python -c run",
+        "../outside/check.ps1", "..\\outside\\check.ps1 fast", ".\\leads-out\\check.ps1", ".\\.git\\check.ps1", ".\\scripts\\check.ps1 ..\\z", ".\\scripts\\check.ps1 $X", "& .\\scripts\\check.ps1", ". .\\scripts\\check.ps1",
+        "cd leads-out; make", "cd .git; tool config", "make > .git/config", "$env:X=$(make); npm test", "$X='1'; make", "make *.txt", "make; ssh host", "New-Item -ItemType SymbolicLink -Path l -Target ../outside; tool l/z",
+        "Copy-Item a.txt b.txt; git clean -fd", "Copy-Item a.txt b.txt; Copy-Item .env c.txt", "tool --% -x", "tool 'a\" ../z'", "Get-Unknown sub", "Import-Module ./a.txt", "make &", "make; node -e run",
+      ].map(command => ["powershell", command] as const),
+    ])("still asks in %s: %s", (dialect, command) => {
+      for (const mode of ["strict", "auto"] as const) {
+        manager.setMode(mode);
+        expect(projectCommand(command, {}, dialect).decision, mode).not.toBe("allow");
+      }
+    });
+
+    describe.each([
+      ["bash", "npm test"], ["bash", "npm run build && npm test"], ["powershell", "npm test"], ["powershell", "npm run build; npm test"],
+    ] as const)("%s: %s", (dialect, command) => {
+      it.each(["deny", "ask"] as const)("follows a rule on one part: %s", action => {
+        manager.setRules([withCurrentShellRuleVersion({ pattern: `${dialect === "bash" ? "Bash" : "PowerShell"}(npm test)`, action })]);
+        expect(projectCommand(command, {}, dialect).decision).toBe(action);
+      });
+
+      it("asks outside the person's own isolated foreground turn", () => {
+        setApprovalConversationRootResolver(id => id === "child" ? "chat" : id);
+        const issued = (requestedSandbox: boolean, activeCapability: Parameters<typeof buildHostShellExecutionPlan>[0]["activeCapability"]) =>
+          ({ hostShellExecutionPlan: buildHostShellExecutionPlan({ platform: "win32", requestedSandbox, activeCapability }) });
+        const unavailable = { kind: "none", confidence: "verified", platform: "win32", reason: "fixture unavailable" } as const;
+        for (const extra of [
+          ...(["plugin-emitted", "app-emitted", "mcp-prompt-emitted", "plugin-prompt-emitted", "agent-message", "file-content", "tailnet-surface", "platform-bridge", "queue-auto"] as const).map(trustOrigin => ({ trustOrigin })),
+          { headless: true }, { ownerUnattended: true }, { sessionId: "child" }, { invocationSubject: { command, run_in_background: true } }, { shellEscalated: true },
+          { ...issued(false, unavailable), shellExecution: { runsSandboxed: false } }, { ...issued(true, unavailable), shellExecution: { runsSandboxed: false } }, issued(true, windowsProxyOnlyCapability()),
+        ] satisfies PermissionCheckContext[]) expect(projectCommand(command, extra, dialect).decision, JSON.stringify(extra)).not.toBe("allow");
+        expect(projectCommand(command, {}, dialect, "overlay:meeting-detection").decision).not.toBe("allow");
+        const release = withholdSessionAuthorityFor("chat");
+        try { expect(projectCommand(command, {}, dialect).decision).not.toBe("allow"); } finally { release(); }
+      });
+    });
   });
 });
 

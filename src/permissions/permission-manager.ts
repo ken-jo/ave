@@ -60,6 +60,7 @@ import { inspectPowerShellCommand, inspectPowerShellPermissionPaths, isLiteralPo
 import { isActiveBrokerGuestSubstrate, type DisposablePathPolicyRelaxation } from "./execution-router.js";
 import { getActiveWorkloadBrokerProjection, isWorkloadBrokerActive } from "../workload/runtime.js";
 import { analyzeShellForRules, type ShellRuleShape } from "./rules/shell-rule-matcher.js";
+import { unknownProgramAsks } from "./rules/project-work.js";
 import { FILE_INTERPRETERS, INTERPRETERS, isDestructiveShellArgv, noReusableRuleReason, MAX_LITERAL_COMMAND_LENGTH, programName } from "./rules/shell-prefix-values.js";
 import { isStagedTurnSource } from "../shared/staged-origins.js";
 import { PERMISSION_REVIEWER_FRAMEWORK_VERSION } from "../shared/permission-reviewer-framework.js";
@@ -735,6 +736,7 @@ function literalProjectWork(
     // Account for every word the path reader must see, including a relative executable.
     const local = name.startsWith("./");
     if (paths.length !== args.length + Number(local)) return false;
+    if (argv.some(word => word === undefined) || unknownProgramAsks(argv as readonly string[], false)) return false;
     if ("shape" in input) {
       const { shape } = input;
       if (shape.allowBlockers.length || shape.commands[0]?.allowBlockers.length !== 0) return false;
