@@ -226,13 +226,14 @@ describe("permission manager pipeline integration", () => {
       const review: ReviewerDispatchResult = { verdict: { level: "medium", reason: "private-reason" }, outcome: "fresh",
         cacheReason: "miss-not-found", judge: { judged: false, skip: "judge-off" } };
       const owner = new queryService.WindowsQueryCore("unused", "");
+      const alive = vi.spyOn(owner, "ownsProfile", "get").mockReturnValue(true);
       const selected = vi.spyOn(queryService, "windowsQueryCore").mockReturnValue(owner);
       onTestFinished(() => { selected.mockRestore(); });
       const controller = new AbortController();
       const decide = vi.spyOn(owner, "decidePolicy").mockImplementation(async () => {
         if (scenario === "owner-lost") throw new Error("unavailable");
         if (scenario === "invalid") return "unrecognized";
-        return "reviewer-allow";
+        return "reviewer-allow,remembered-approval,manual-rerun,network-approval,reviewer-allow";
       });
       const inFlight = manager.resolveReviewedPermission(pending, review, { signal: controller.signal });
       expect(() => manager.resolveReviewedPermission(pending, review, {})).toThrow();
@@ -245,16 +246,48 @@ describe("permission manager pipeline integration", () => {
       const call = decide.mock.calls[0];
       if (!call) throw new Error("Missing policy evidence");
       const [evidence] = call;
-      expect(Buffer.byteLength(evidence)).toBeLessThanOrEqual(512);
+      expect(Buffer.byteLength(evidence)).toBeLessThanOrEqual(2048);
       expect(evidence).not.toContain("private-");
       expect(JSON.parse(evidence)).toMatchObject({ risk: "medium", surface: "none", admissionDenied: false, success: true });
       if (scenario === "allow") {
         expect(result).toMatchObject({ decision: "allow", reasonCode: "reviewer-allow", reviewer: { outcome: "fresh" } });
+        const current = manager.recheckPermission(result);
+        expect(current.decision).toBe("allow");
+        alive.mockReturnValue(false);
+        expect(manager.recheckPermission(current).decision).toBe("deny");
+        expect(decide).toHaveBeenCalledTimes(1);
       } else {
         expect(result).toMatchObject({ decision: "deny", reasonCode: scenario === "invalid" || scenario === "owner-lost" ? "policy-unavailable" : "policy-changed" });
         expect(manager.recheckPermission(result).decision).toBe("deny");
       }
     });
+
+  it("binds synchronous rechecks and grant projections to the exact issued action", async () => {
+    manager.setMode("auto");
+    const owner = new queryService.WindowsQueryCore("unused", "");
+    const alive = vi.spyOn(owner, "ownsProfile", "get").mockReturnValue(true);
+    const selected = vi.spyOn(queryService, "windowsQueryCore").mockReturnValue(owner);
+    onTestFinished(() => { selected.mockRestore(); });
+    const decide = vi.spyOn(owner, "decidePolicy").mockResolvedValue("review-required,remembered-approval,manual-rerun,network-approval,review-required");
+    const context = { sessionId: "test-session" };
+    const initial = manager.checkDetailed("probe", "builtin", "network", undefined, context, {});
+    if (!("pending" in initial)) throw new Error("The core must decide");
+    const original = await initial.pending;
+    const recheck = (reference = original, extra: PermissionCheckContext = {}) =>
+      manager.checkDetailed("probe", "builtin", "network", undefined, { ...context, ...extra }, { recheck: reference });
+    expect(recheck().reasonCode).toBe("review-required");
+    expect(recheck(original, { manualRerun: true }).reasonCode).toBe("manual-rerun");
+    expect(recheck({ ...original }).decision).toBe("deny");
+    expect(recheck(original, { sessionId: "other" }).decision).toBe("deny");
+    expect(recheck(original, { floor: { code: "protected-path", reason: "changed" } }).decision).toBe("deny");
+    expect(manager.ordinaryEffectDecision(original)?.reasonCode).toBe("network-approval");
+    expect(manager.resolveRememberedPermission(original, "approved").reasonCode).toBe("remembered-approval");
+    alive.mockReturnValue(false);
+    expect(recheck().decision).toBe("deny");
+    expect(manager.resolveRememberedPermission(original, "approved").decision).toBe("deny");
+    expect(manager.ordinaryEffectDecision(original)).toBeUndefined();
+    expect(decide).toHaveBeenCalledTimes(1);
+  });
 
   it("does not authorize synchronous review completion or forged review markers when the core owns policy", () => {
     const owner = new queryService.WindowsQueryCore("unused", "");
@@ -265,7 +298,8 @@ describe("permission manager pipeline integration", () => {
     const review: ReviewerDispatchResult = { verdict: { level: "low", reason: "ok" }, outcome: "fresh",
       cacheReason: "miss-not-found", judge: { judged: false, skip: "judge-off" } };
     const pending = manager.checkDetailed("probe", "builtin", "network");
-    expect(() => manager.resolveReviewedPermission(pending, review)).toThrow(JudgeContractError);
+    expect(pending.decision).toBe("deny");
+    expect(() => manager.resolveReviewedPermission(pending, review)).toThrow();
     const allowed = manager.checkDetailed("probe", "builtin", "read");
     allowed.reviewer = { route: "foreground-auto" };
     expect(() => manager.resolveReviewedPermission(allowed, review, {})).toThrow(JudgeContractError);

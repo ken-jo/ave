@@ -5,7 +5,7 @@ import { appendFileSync, existsSync, mkdtempSync, readFileSync, writeFileSync } 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MemoryManager } from "../memory-manager.js";
-import { extractSearchableContent } from "../session-repository.js";
+import { extractSearchableContent, SessionRepository } from "../session-repository.js";
 import { appendJsonlRecords, orderToolResultRows, turnInflightPath, writeTurnInflightRecord } from "../session-turn-journal.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 
@@ -310,6 +310,39 @@ describe("in-flight sidecar recovery", () => {
     expect(existsSync(sidecarPath())).toBe(false);
     expect(next.sessions.loadSession(SESSION)).toEqual(recovered);
   });
+
+  it.each(["created", "replaced", "updated in place", "unchanged", "save failed"] as const)(
+    "retires only the original journal after a successful save (%s)",
+    async scenario => {
+      await mm.sessions.saveSession(SESSION, [user]);
+      const path = sidecarPath();
+      const original = { v: 1, startedAt: 11 } as const;
+      const next = { v: 1, startedAt: scenario === "updated in place" ? 123 : 12 } as const;
+      if (scenario !== "created") await writeTurnInflightRecord(path, original);
+
+      // Interleave publication and cleanup without depending on filesystem timing.
+      class SavingRepository extends SessionRepository {
+        protected override async writeSessionTranscriptLocked(...args: Parameters<SessionRepository["writeSessionTranscriptLocked"]>) {
+          if (scenario === "save failed") throw new Error("Transcript write failed");
+          await super.writeSessionTranscriptLocked(...args);
+          if (scenario === "created" || scenario === "replaced") await writeTurnInflightRecord(path, next);
+          if (scenario === "updated in place") writeFileSync(path, JSON.stringify(next));
+        }
+      }
+
+      const repository = new SavingRepository({ aveDir: dir });
+      const save = repository.saveSession(SESSION, [user, round1, result1]);
+      if (scenario === "save failed") {
+        await expect(save).rejects.toThrow("Transcript write failed");
+        expect(readFileSync(path, "utf8")).toBe(JSON.stringify(original));
+        return;
+      }
+      await save;
+      expect(lines()).toHaveLength(3);
+      if (scenario === "unchanged") expect(existsSync(path)).toBe(false);
+      else expect(readFileSync(path, "utf8")).toBe(JSON.stringify(next));
+    },
+  );
 
   it("reports a fold once per session however often the session is read", async () => {
     await crashMidTurn([user, round1, result1], { messageId: "a2-partial", content: "partial" });

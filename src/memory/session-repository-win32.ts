@@ -1,6 +1,6 @@
 import { WindowsSearchAdmission, type SearchIndexWork } from "./session-search-admission-win32.js";
 import { lstatSync, readFileSync } from "node:fs";
-import { bindWindowsSessionWrite } from "../shared/ave-home-configuration-access.js";
+import { bindWindowsJournal, bindWindowsSessionAppend, bindWindowsSessionWrite } from "../shared/ave-home-configuration-access.js";
 import { join } from "node:path";
 import { isValidSessionId } from "../shared/session-id.js";
 import type { ScheduleRunRecord } from "../shared/routines-types.js";
@@ -10,9 +10,9 @@ import { createLogger } from "../lib/logger.js";
 import { isRecord } from "../shared/is-record.js";
 import type { SessionSearchUnanswered } from "../shared/session-search.js";
 import { parseStrictJsonText } from "../shared/strict-json.js";
-import { removeTurnInflightRecord, turnInflightPath, writeTurnInflightRecord, type TurnInflightPartial } from "./session-turn-journal.js";
+import { encodeAppendRows, type AppendOptions, type AppendedTranscriptState, turnInflightPath, writeTurnInflightRecord, type TurnInflightRecord, type TurnInflightPartial } from "./session-turn-journal.js";
 import {
-  SessionRepository, liveTurnJournals, statPathIfPresent,
+  SessionRepository, liveTurnJournals, statPathIfPresent, versionOf,
   normalizeSessionKind, normalizeSessionMetadata, sessionMetadataInProject, MAX_PROJECT_ROOT_CHARS,
   type SessionSearchEntry, type ListSessionsOptions, type SessionMetadata, type TranscriptReplacement,
 } from "./session-repository.js";
@@ -137,7 +137,7 @@ export class WindowsSessionRepository extends SessionRepository {
 
   protected override bindTranscriptReplacement(sessionId: string, targetPath: string, archiveNumber?: number): TranscriptReplacement {
     const local = super.bindTranscriptReplacement(sessionId, targetPath, archiveNumber);
-    return bindWindowsSessionWrite(this.aveDir, sessionId, targetPath, () => this.assertSessionWritable(sessionId), local.replace, archiveNumber) ?? local;
+    return bindWindowsSessionWrite(this.aveDir, sessionId, targetPath, () => this.assertSessionWritable(sessionId), archiveNumber) ?? local;
   }
 
   protected override async saveSessionLocked(sessionId: string, targetPath: string, messages: unknown[], schedules?: ScheduleRunRecord[], hint?: "before-journal", archiveNumber?: number): Promise<void> {
@@ -152,17 +152,41 @@ export class WindowsSessionRepository extends SessionRepository {
     return this.withSearchSourceWrite(sessionId, write, mode, messages);
   }
 
-  protected override async appendSessionProgressLocked(
+  protected override async appendTranscriptRows(
+    sessionId: string, path: string, records: unknown[], expected: string | undefined, options: AppendOptions,
+  ): Promise<AppendedTranscriptState | undefined> {
+    const append = bindWindowsSessionAppend(this.aveDir, sessionId, path, () => this.assertSessionWritable(sessionId));
+    if (!append) return super.appendTranscriptRows(sessionId, path, records, expected, options);
+    const body = encodeAppendRows(records);
+    if (Buffer.byteLength(body) > 32 * 1024 * 1024) return;
+    const receipt = await append(body, before => versionOf(before) === expected);
+    try {
+      options.observe?.({ ...receipt, firstMessage: records[0], idValidationMs: options.idValidationMs ?? 0 });
+    } catch {
+      // A derived index can lose continuity evidence, never the durable append.
+    }
+    const { size, mtimeNs } = receipt.after;
+    const mtimeMs = Number(mtimeNs / 1_000_000n) + Number(mtimeNs % 1_000_000n) / 1_000_000;
+    return { size: Number(size), mtimeMs, version: versionOf(receipt.after) };
+  }
+
+  protected override appendSessionProgressLocked(
     sessionId: string,
     targetPath: string,
     ids: string[],
     rows: unknown[],
-  ): Promise<void> {
-    await this.withSearchSourceWrite(sessionId, () => super.appendSessionProgressLocked(sessionId, targetPath, ids, rows));
+    messages: unknown[],
+  ): Promise<"appended" | "rewritten"> {
+    return this.withSearchSourceWrite(sessionId, () => super.appendSessionProgressLocked(sessionId, targetPath, ids, rows, messages));
   }
 
   protected override rewriteSessionProgressLocked(sessionId: string, targetPath: string, messages: unknown[]): Promise<void> {
     return this.withSearchSourceWrite(sessionId, () => super.rewriteSessionProgressLocked(sessionId, targetPath, messages));
+  }
+
+  private writeJournal(id: string, record: TurnInflightRecord, createOnly = false): Promise<void> {
+    const journal = bindWindowsJournal(this.aveDir, id, () => this.assertSessionWritable(id));
+    return journal ? journal.write(JSON.stringify(record), createOnly) : writeTurnInflightRecord(turnInflightPath(this.sessionsDir, id), record);
   }
 
   override async beginTurnJournal(sessionId: string, startedAt: number): Promise<void> {
@@ -175,9 +199,16 @@ export class WindowsSessionRepository extends SessionRepository {
     liveTurnJournals.set(path, (liveTurnJournals.get(path) ?? 0) + 1);
     try {
       if (hadJournal) {
-        await this.withSearchSourceWrite(sessionId, () => writeTurnInflightRecord(path, { v: 1, startedAt }));
+        await this.withSearchSourceWrite(sessionId, async () => {
+          const previous = bindWindowsJournal(this.aveDir, sessionId, () => {
+            if (liveTurnJournals.get(path) !== 1) throw new Error("A concurrent turn owns this journal");
+            this.assertSessionWritable(sessionId);
+          });
+          if (previous && !await previous.retire()) throw new Error("An earlier journal still needs recovery");
+          await this.writeJournal(sessionId, { v: 1, startedAt }, true);
+        });
       } else {
-        await writeTurnInflightRecord(path, { v: 1, startedAt });
+        await this.writeJournal(sessionId, { v: 1, startedAt }, true);
       }
     } catch (error) {
       this.endTurnJournal(sessionId);
@@ -195,10 +226,7 @@ export class WindowsSessionRepository extends SessionRepository {
       return;
     }
     await this.withSearchSourceWrite(sessionId, async () => {
-      await writeTurnInflightRecord(
-        turnInflightPath(this.sessionsDir, sessionId),
-        partial ? { v: 1, startedAt, partial } : { v: 1, startedAt },
-      );
+      await this.writeJournal(sessionId, partial ? { v: 1, startedAt, partial } : { v: 1, startedAt });
       if (!partial) this.liveSearchRecovery.delete(sessionId);
     });
   }
@@ -216,7 +244,7 @@ export class WindowsSessionRepository extends SessionRepository {
       if (publishing) await publishing;
       durable = true;
       this.liveSearchRecovery.add(sessionId);
-      await writeTurnInflightRecord(turnInflightPath(this.sessionsDir, sessionId), { v: 1, startedAt, partial });
+      await this.writeJournal(sessionId, { v: 1, startedAt, partial });
     } finally {
       this.livePartialWrites -= 1;
       if (durable && !this.isTurnJournalLive(sessionId)) {
@@ -232,16 +260,28 @@ export class WindowsSessionRepository extends SessionRepository {
     this.markSessionChanged(sessionId);
   }
 
+  protected override prepareJournalRetirement(sessionId: string): (() => void | Promise<void>) | undefined {
+    if (this.isTurnJournalLive(sessionId) || !lstatSync(turnInflightPath(this.sessionsDir, sessionId), { throwIfNoEntry: false })) return;
+    const journal = bindWindowsJournal(this.aveDir, sessionId, () => {
+      if (this.isTurnJournalLive(sessionId)) throw new Error("A new turn owns this journal");
+      this.assertSessionWritable(sessionId);
+    });
+    if (!journal) return super.prepareJournalRetirement(sessionId);
+    return async () => {
+      // Losing the reply cannot undo the transcript or justify a second
+      // publication. The native owner alone can retire this exact journal.
+      try { await journal.retire(); }
+      catch { log.warn("Journal retirement unconfirmed after transcript save"); }
+    };
+  }
+
   override async clearTurnJournal(sessionId: string): Promise<void> {
     if (!isValidSessionId(sessionId) || this.isTurnJournalLive(sessionId) || this.requiresLargeResume(sessionId)) return;
-    const path = turnInflightPath(this.sessionsDir, sessionId);
-    const before = lstatSync(path, { bigint: true, throwIfNoEntry: false });
-    if (!before) return;
+    const retire = this.prepareJournalRetirement(sessionId);
+    if (!retire) return;
     await this.withSearchSourceWrite(sessionId, async () => {
       if (this.isTurnJournalLive(sessionId) || this.requiresLargeResume(sessionId)) return;
-      const current = lstatSync(path, { bigint: true, throwIfNoEntry: false });
-      if (current && current.dev === before.dev && current.ino === before.ino && current.birthtimeNs === before.birthtimeNs
-        && current.ctimeNs === before.ctimeNs && current.size === before.size) removeTurnInflightRecord(path);
+      await retire();
     });
   }
 

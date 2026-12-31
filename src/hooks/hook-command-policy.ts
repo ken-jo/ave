@@ -77,8 +77,11 @@ export function createHookCommandAuthorizer(deps: {
       hostShellExecutionPlan: plan,
       shellExecution: { runsSandboxed: plan.sandboxed },
     } as const;
-    const check = () => deps.permissionManager.checkDetailed("bash", "builtin", "shell", turnPolicy?.overlayTriggerOrigin, context);
-    let result = check();
+    const initial = deps.permissionManager.checkDetailed("bash", "builtin", "shell", turnPolicy?.overlayTriggerOrigin, context, { signal: abortSignal });
+    let result = "pending" in initial ? await initial.pending : initial;
+    const original = result;
+    const check = () => deps.permissionManager.checkDetailed("bash", "builtin", "shell", turnPolicy?.overlayTriggerOrigin, context, { recheck: original });
+    if (abortSignal?.aborted) return { decision: "deny", reason: "Hook command was cancelled" };
     if (result.decision === "deny") return { decision: "deny", reason: result.reason };
     const effectIdentity = (permission: PermissionCheckResult): string => JSON.stringify({
       paths: permission.pipelineRequest?.paths, floor: permission.pipelineRequest?.floor,

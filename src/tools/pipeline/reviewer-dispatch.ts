@@ -29,9 +29,11 @@ async function dispatchReview(args: ReviewArguments, headless: boolean): Promise
     context, evaluationContext, sandboxAttestation, callbacks, meta, approvalPurpose, hostShellExecutionPlan,
     abortSignal, auditInput, sessionId, permissionDecision] = args;
   if (!manager) throw new JudgeContractError("Permission review requires the permission manager");
-  const initial = permissionDecision as PermissionCheckResult | undefined ?? manager.checkDetailed(toolName, source, category, undefined, {
+  const first = permissionDecision as PermissionCheckResult | undefined ?? manager.checkDetailed(toolName, source, category, undefined, {
     ...context, sessionId, projectRulesCwd: evaluationContext.executionCwd,
-  });
+  }, { signal: abortSignal });
+  const initial = "pending" in first ? await first.pending : first;
+  abortSignal?.throwIfAborted();
   if (!initial.reviewer) return initial;
   emitPermissionReview(callbacks, { status: "reviewing", toolName, toolCategory: category, source, ...meta,
     ...(approvalPurpose ? { approvalPurpose } : {}) });

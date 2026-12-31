@@ -4,6 +4,8 @@ mod protocol;
 #[cfg(test)]
 mod tests;
 #[cfg(windows)]
+mod journal;
+#[cfg(windows)]
 mod windows_configuration;
 #[cfg(windows)]
 mod windows_queries;

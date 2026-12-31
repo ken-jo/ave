@@ -7,6 +7,7 @@ use super::{
     handles::*,
     identity::Identity,
     inheritance::inherited_acl,
+    journal,
     recovery::{marker_matches, unique_suffix},
     root::Root,
 };
@@ -66,17 +67,75 @@ pub(super) fn private(handle: &Handle, user: &Identity) -> Result<RawAcl> {
     private_acl(admission::read(handle)?.1, user, None)
 }
 
-fn stamp(file: &Handle) -> Result<String> {
+pub(super) fn stamp(file: &Handle) -> Result<String> {
     let id = admission::identity_key(admission::identity(file)?);
     let clock = basic(file.raw()).map_err(Error::system(REFUSED))?.change;
     require(clock > 0)?;
     Ok(format!("{id}:0x{clock:016x}"))
 }
 
-fn regular(file: &Handle) -> Result<Legacy> {
+pub(super) fn regular(file: &Handle) -> Result<Legacy> {
     let facts = legacy(file.raw()).map_err(Error::system(REFUSED))?;
     require(facts.attributes & (DIRECTORY | REPARSE) == 0 && facts.links == 1)?;
     Ok(facts)
+}
+
+pub(super) fn open_directory(
+    creation: &Creation,
+    parent: &Handle,
+    leaf: &str,
+    create: bool,
+) -> Result<Handle> {
+    creation
+        .relative(
+            &HomeOpen {
+                access: READ_ONLY | TRAVERSE,
+                share: PINNED_SHARE,
+                disposition: if create { CREATE } else { OPEN },
+                directory: true,
+                no_reparse: true,
+            },
+            parent,
+            &ascii(leaf),
+            true,
+            REFUSED,
+        )?
+        .ok_or_else(|| REFUSED.into())
+}
+
+pub(super) fn home_and_user(
+    home_hex: Option<&str>,
+    home: &str,
+    sid: &str,
+) -> Result<(Vec<u16>, Identity)> {
+    require(!home.is_empty() && home.len().is_multiple_of(4) && home.len() / 4 <= 32767)?;
+    let path = decode_hex(&ascii(home), home.len() / 2)
+        .ok_or(REFUSED)?
+        .chunks_exact(2)
+        .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
+        .collect::<Vec<_>>();
+    match home_hex {
+        Some(trusted) => require(super::configuration::bound_home(trusted, &path))?,
+        None => require(!path.contains(&0) && path == admission::full_path(&path)?)?,
+    }
+    let user = Identity::current().map_err(Error::system(REFUSED))?;
+    require(ascii(sid) == user.principal().map_err(Error::system(REFUSED))?)?;
+    Ok((path, user))
+}
+
+pub(super) fn verify_sessions(
+    root: &Handle,
+    root_stamp: &str,
+    sessions: &Handle,
+    sessions_stamp: &str,
+    user: &Identity,
+) -> Result<RawAcl> {
+    // Sibling logs, workspaces and other sessions can change directory
+    // clocks at any time. Bind to both objects and freshly verify their ACLs.
+    require(admission::identity_key(admission::identity(root)?) == root_stamp)?;
+    require(admission::identity_key(admission::identity(sessions)?) == sessions_stamp)?;
+    let root_acl = private(root, user)?;
+    private_acl(admission::read(sessions)?.1, user, Some((&root_acl, true)))
 }
 
 // The archive transfer has one short interval with two names for the
@@ -97,25 +156,8 @@ impl ArchivePair {
                     (1..=9_007_199_254_740_991).contains(&n) && n.to_string() == number
                 }),
         )?;
-        let open = |parent: &Handle, leaf: &str| -> Result<Handle> {
-            creation
-                .relative(
-                    &HomeOpen {
-                        access: READ_ONLY | TRAVERSE,
-                        share: PINNED_SHARE,
-                        disposition: OPEN,
-                        directory: true,
-                        no_reparse: true,
-                    },
-                    parent,
-                    &ascii(leaf),
-                    true,
-                    REFUSED,
-                )?
-                .ok_or_else(|| REFUSED.into())
-        };
-        let root = open(sessions, ".checkpoints")?;
-        let folder = open(&root, id)?;
+        let root = open_directory(creation, sessions, ".checkpoints", false)?;
+        let folder = open_directory(creation, &root, id, false)?;
         Ok(Self {
             root,
             folder,
@@ -173,7 +215,7 @@ const MAX_BODY_BYTES: usize = 1024 * 1024;
 
 // Keep in sync with src/shared/session-id.ts. The suffix is added here,
 // never supplied as a Windows path component by the host.
-fn valid_session_id(id: &str) -> bool {
+pub(super) fn valid_session_id(id: &str) -> bool {
     if id.len() + ".jsonl".len() > 255 {
         return false;
     }
@@ -217,16 +259,65 @@ fn validate_body(message: &str, body: &str, length: &str, hash: &str) -> Result<
 /// verified handles. Never hand those handles to the transport.
 #[allow(dead_code)] // The standalone helper obtains its grant from stdin.
 pub fn replace_configuration(home_hex: &str, message: &str, grant: impl FnOnce() -> bool) -> u8 {
-    replace(Some(home_hex), message, grant).unwrap_or(b'X')
+    replace(Some(home_hex), message, None, grant).unwrap_or(b'X')
+}
+
+/// Only the core may supply an authenticated, ordered stream. An empty
+/// chunk means abort, including after the exact declared byte count.
+#[allow(dead_code)] // No stream entry point in the standalone helper.
+pub fn replace_session_stream(
+    home_hex: &str,
+    header: &str,
+    mut chunks: impl Iterator<Item = Vec<u8>>,
+    grant: impl FnOnce() -> bool,
+) -> u8 {
+    replace(Some(home_hex), header, Some(&mut chunks), grant).unwrap_or(b'X')
+}
+
+fn write_stream(
+    stage: &Handle,
+    mut remaining: u64,
+    chunks: &mut dyn Iterator<Item = Vec<u8>>,
+    journal: bool,
+) -> Result<()> {
+    let mut object_end = None;
+    for chunk in chunks {
+        require((1..=MAX_BODY_BYTES).contains(&chunk.len()) && !chunk.contains(&0))?;
+        remaining = remaining.checked_sub(chunk.len() as u64).ok_or(REFUSED)?;
+        if journal {
+            // The authenticated producer validates the JSON record. Check
+            // its object envelope here even when chunks split UTF-8 scalars.
+            let part = chunk.trim_ascii();
+            if !part.is_empty() {
+                require(object_end.is_some() || part[0] == b'{')?;
+                object_end = part.last().copied();
+            }
+        } else {
+            require(remaining != 0 || chunk.last() == Some(&b'\n'))?;
+        }
+        write_all(stage.raw(), &chunk).map_err(Error::system(REFUSED))?;
+    }
+    require(remaining == 0 && (!journal || object_end == Some(b'}')))
 }
 
 enum Source<'a> {
     Staged { leaf: &'a str, id: &'a str },
     Owned(&'a [u8]),
+    Stream(u64),
 }
 
-fn replace(home_hex: Option<&str>, message: &str, grant: impl FnOnce() -> bool) -> Result<u8> {
-    let session = message.starts_with("session-v1\n");
+fn replace(
+    home_hex: Option<&str>,
+    message: &str,
+    chunks: Option<&mut dyn Iterator<Item = Vec<u8>>>,
+    grant: impl FnOnce() -> bool,
+) -> Result<u8> {
+    let streamed_journal = message.starts_with("journal-stream-v1\n");
+    let stream = streamed_journal || message.starts_with("session-stream-v1\n");
+    require(stream == chunks.is_some())?;
+    let journal = streamed_journal || message.starts_with("journal-v1\n");
+    let session = stream || message.starts_with("session-v1\n") || journal;
+    let mut journal_proof = None;
     let session_name;
     let (
         home,
@@ -243,35 +334,52 @@ fn replace(home_hex: Option<&str>, message: &str, grant: impl FnOnce() -> bool) 
         // Only the private core has a launch-bound home. Neither body
         // variant accepts a path or a caller-selected stage.
         let home = home_hex.ok_or(REFUSED)?;
-        let mut fields = message.splitn(if session { 9 } else { 7 }, '\n').skip(1);
+        let count = if journal {
+            10
+        } else if session {
+            9
+        } else {
+            7
+        };
+        let mut fields = message.splitn(count, '\n').skip(1);
         let mut next = || fields.next().ok_or(REFUSED);
         let (sid, root) = (next()?, next()?);
         let (directory, name) = if session {
             let (sessions, id) = (next()?, next()?);
             require(valid_session_id(id))?;
-            session_name = format!("{id}.jsonl");
-            (sessions, session_name.as_str())
+            if journal {
+                journal_proof = Some((id, next()?));
+                (sessions, journal::NAME)
+            } else {
+                session_name = format!("{id}.jsonl");
+                (sessions, session_name.as_str())
+            }
         } else {
             ("", "permissions.json")
         };
-        let (target, length, hash, body) = (next()?, next()?, next()?, next()?);
-        validate_body(message, body, length, hash)?;
-        require(if session {
-            body.ends_with('\n')
+        let (target, length, hash) = (next()?, next()?, next()?);
+        let source = if stream {
+            require(message.len() <= 2048 && hash.len() == 44 && fields.next().is_none())?;
+            let bytes = length.parse::<u64>().map_err(|_| REFUSED)?;
+            require(
+                bytes > MAX_BODY_BYTES as u64
+                    && bytes <= 9_007_199_254_740_991
+                    && (!journal || bytes <= journal::MAX_BYTES as u64)
+                    && bytes.to_string() == length,
+            )?;
+            Source::Stream(bytes)
         } else {
-            body.trim().starts_with('{') && body.trim().ends_with('}')
-        })?;
+            let body = next()?;
+            validate_body(message, body, length, hash)?;
+            require(if session && !journal {
+                body.ends_with('\n')
+            } else {
+                body.trim().starts_with('{') && body.trim().ends_with('}')
+            })?;
+            Source::Owned(body.as_bytes())
+        };
         (
-            home,
-            sid,
-            root,
-            directory,
-            "",
-            name,
-            target,
-            length,
-            hash,
-            Source::Owned(body.as_bytes()),
+            home, sid, root, directory, "", name, target, length, hash, source,
         )
     } else {
         require(
@@ -315,44 +423,35 @@ fn replace(home_hex: Option<&str>, message: &str, grant: impl FnOnce() -> bool) 
     };
     let permissions = name == "permissions.json";
     require(!permissions || (directory_stamp.is_empty() && marker_stamp.is_empty()))?;
-    require(!home.is_empty() && home.len() % 4 == 0 && home.len() / 4 <= 32767)?;
-    let path = decode_hex(&ascii(home), home.len() / 2)
-        .ok_or(REFUSED)?
-        .chunks_exact(2)
-        .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
-        .collect::<Vec<_>>();
-    match home_hex {
-        Some(trusted) => require(super::configuration::bound_home(trusted, &path))?,
-        None => require(!path.contains(&0) && path == admission::full_path(&path)?)?,
-    }
-    let user = Identity::current().map_err(Error::system(REFUSED))?;
-    require(ascii(sid) == user.principal().map_err(Error::system(REFUSED))?)?;
+    let (path, user) = home_and_user(home_hex, home, sid)?;
     let chain = admission::pin_existing(&path, &user)?;
     let root = chain.home();
     let creation = Creation::new(&user.sid)?;
     let protected;
-    let directory = if permissions {
+    let boundary = if permissions {
         root
     } else {
-        protected = creation
-            .relative(
-                &HomeOpen {
-                    access: READ_ONLY | TRAVERSE,
-                    share: PINNED_SHARE,
-                    disposition: OPEN,
-                    directory: true,
-                    no_reparse: true,
-                },
-                root,
-                &ascii(if session { "sessions" } else { "config" }),
-                true,
-                REFUSED,
-            )?
-            .ok_or(REFUSED)?;
+        protected = open_directory(
+            &creation,
+            root,
+            if session { "sessions" } else { "config" },
+            false,
+        )?;
         &protected
     };
+    let journal_folder = if let Some((id, expected)) = journal_proof {
+        require(!target_stamp.contains('@') && (!expected.is_empty() || target_stamp.is_empty()))?;
+        chain.verify()?;
+        verify_sessions(root, root_stamp, boundary, directory_stamp, &user)?;
+        Some(journal::Folder::pin(&creation, boundary, id, expected)?)
+    } else {
+        None
+    };
+    let directory = journal_folder
+        .as_ref()
+        .map_or(boundary, |folder| &folder.handle);
     let (target_stamp, archive) = match target_stamp.split_once('@') {
-        Some((stamp, number)) if session && !stamp.is_empty() => (
+        Some((stamp, number)) if session && !journal && !stamp.is_empty() => (
             stamp,
             Some(ArchivePair::pin(directory, name, number, &creation)?),
         ),
@@ -384,33 +483,27 @@ fn replace(home_hex: Option<&str>, message: &str, grant: impl FnOnce() -> bool) 
     };
     let verify = || -> Result<()> {
         chain.verify()?;
-        let mut session_acl = None;
-        if let Some(marker) = &marker {
-            regular(marker)?;
-            require(stamp(marker)? == marker_stamp)?;
+        let session_acl = if session {
+            let acl = verify_sessions(root, root_stamp, boundary, directory_stamp, &user)?;
+            Some(match &journal_folder {
+                Some(folder) => folder.verify(&acl, &user)?,
+                None => acl,
+            })
         } else {
-            let root_acl = private(root, &user)?;
-            if session {
-                session_acl = Some(private_acl(
-                    admission::read(directory)?.1,
-                    &user,
-                    Some((&root_acl, true)),
-                )?);
+            if let Some(marker) = &marker {
+                regular(marker)?;
+                require(stamp(marker)? == marker_stamp)?;
+            } else {
+                private(root, &user)?;
             }
-        }
-        if permissions || session {
-            // A sibling log or workspace may change the root clock at any time.
-            // Require the sealed object and freshly verify its DACL on each pass.
-            require(admission::identity_key(admission::identity(root)?) == root_stamp)?;
-            if session {
-                require(
-                    admission::identity_key(admission::identity(directory)?) == directory_stamp,
-                )?;
+            if permissions {
+                require(admission::identity_key(admission::identity(root)?) == root_stamp)?;
+            } else {
+                private(directory, &user)?;
+                require(stamp(root)? == root_stamp && stamp(directory)? == directory_stamp)?;
             }
-        } else {
-            private(directory, &user)?;
-            require(stamp(root)? == root_stamp && stamp(directory)? == directory_stamp)?;
-        }
+            None
+        };
         let access = READ_ATTRIBUTES | SYNCHRONIZE | if session { READ_CONTROL } else { 0 };
         match open_file(name, access, SHARE_ALL)? {
             None => require(target_stamp.is_empty()),
@@ -443,36 +536,29 @@ fn replace(home_hex: Option<&str>, message: &str, grant: impl FnOnce() -> bool) 
             require(format!("{}:{}:{birth}", facts.volume, facts.index()) == id)?;
             stage
         }
-        Source::Owned(_) => {
+        Source::Owned(_) | Source::Stream(_) => {
             verify()?;
-            let prefix = if session {
+            let prefix = if journal {
+                journal::NAME
+            } else if session {
                 "session"
             } else {
                 "permissions.json"
             };
             let leaf = ascii(&format!(".{prefix}.{}.tmp", unique_suffix()?));
-            creation
-                .relative(
-                    &HomeOpen {
-                        access: READ_ONLY | WRITE_DATA | DELETE,
-                        share: 0,
-                        disposition: CREATE,
-                        directory: false,
-                        no_reparse: true,
-                    },
-                    directory,
-                    &leaf,
-                    true,
-                    REFUSED,
-                )?
-                .ok_or(REFUSED)?
+            // Overlap disk writes with delivery of subsequent chunks. The
+            // final flush and full same-handle readback remain mandatory.
+            // Short uploads finish before overlap pays for synchronous I/O.
+            let write_through = matches!(source, Source::Stream(size) if size >= 8 * 1024 * 1024);
+            creation.private_stage(directory, &leaf, write_through, REFUSED)?
         }
     };
     // Every error from this point, including a refused grant, must pass
     // through the same handle-only cleanup. A caller-owned stage stays its own.
+    let owned = !matches!(source, Source::Staged { .. });
     let check_stage = || -> Result<()> {
         regular(&stage)?;
-        if matches!(source, Source::Owned(_)) {
+        if owned {
             let (_, descriptor) = read_descriptor(&stage)?;
             require(matches!(
                 Root::classify(&descriptor, &user.sid),
@@ -482,9 +568,17 @@ fn replace(home_hex: Option<&str>, message: &str, grant: impl FnOnce() -> bool) 
         Ok(())
     };
     let commit = || -> Result<u8> {
-        if let Source::Owned(body) = source {
+        if owned {
             check_stage()?;
-            write_all(stage.raw(), body).map_err(Error::system(REFUSED))?;
+            match source {
+                Source::Owned(body) => {
+                    write_all(stage.raw(), body).map_err(Error::system(REFUSED))?
+                }
+                Source::Stream(length) => {
+                    write_stream(&stage, length, chunks.ok_or(REFUSED)?, journal)?
+                }
+                Source::Staged { .. } => return Err(REFUSED.into()),
+            }
             flush(stage.raw()).map_err(Error::system(REFUSED))?;
             seek(stage.raw(), 0).map_err(Error::system(REFUSED))?;
         }
@@ -514,7 +608,7 @@ fn replace(home_hex: Option<&str>, message: &str, grant: impl FnOnce() -> bool) 
         )
     };
     let result = commit();
-    if matches!(source, Source::Owned(_)) && !matches!(result, Ok(b'C')) {
+    if owned && !matches!(result, Ok(b'C')) {
         require(discard_home_entry(&stage))?;
     }
     result
@@ -542,7 +636,7 @@ pub(super) fn run() -> u8 {
         let Ok(message) = std::str::from_utf8(&bytes) else {
             return 2;
         };
-        let result = replace(None, message, || {
+        let result = replace(None, message, None, || {
             let mut response = [0; 1];
             write_all(stdout, b"R").is_ok()
                 && read_exact(input(), &mut response).is_ok()
@@ -566,13 +660,13 @@ mod tests {
     fn the_standalone_protocol_has_no_permissions_body_authority() {
         let message =
             "permissions-v1\nS-1\nroot\n\n2\nRBNvo1WzZ4oRRq0W9+hknpT7T8If536DEMBg9hyq/4o=\n{}";
-        assert!(replace(None, message, || panic!("unbound request")).is_err());
+        assert!(replace(None, message, None, || panic!("unbound request")).is_err());
     }
 
     #[test]
     fn only_the_core_accepts_session_bodies() {
         let message = "session-v1\nS-1\nr\nd\n12345678-1234-1234-1234-123456789abc\n\n1\nAb\n\n";
-        assert!(replace(None, message, || panic!("unbound session")).is_err());
+        assert!(replace(None, message, None, || panic!("unbound session")).is_err());
         let max = "x".repeat(MAX_BODY_BYTES);
         assert!(validate_body(&max, &max, "1048576", &"0".repeat(44)).is_ok());
         let too_large = format!("{max}\n");
