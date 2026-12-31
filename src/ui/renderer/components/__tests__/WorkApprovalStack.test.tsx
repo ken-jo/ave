@@ -724,6 +724,17 @@ describe("확인 필요 — a routine the user can settle is the signal; only a 
     });
   }
 
+  it("spells hidden characters in an all-projects group's project name", async () => {
+    const item = proposal({ scope: { type: "project", projectRoot: PROJECT.projectRoot } });
+    const { api } = stubApi([item], {
+      listWorkApprovals: vi.fn(async () => ({ ok: true as const, items: [item], total: 1, projects: [{ ...PROJECT, projectName: "check\u202eout", isDefault: false }] })) as unknown as AveApi["listWorkApprovals"],
+    });
+    render(withApprovalSurface(<HomeWorkApprovals api={api} project={PROJECT} allProjects actions={workApprovalActions(api, { afterAccept: async () => {}, runItem: vi.fn(), openRoutine: vi.fn() })} onOpenApproval={vi.fn()} />));
+    const group = await screen.findByTestId("work-approvals-group");
+    expect(group.textContent).toContain("check\u27e8U+202E\u27e9out");
+    expect(group.textContent).not.toContain("\u202e");
+  });
+
   it("opens the all-projects home's stack in its all-projects mode", async () => {
     const { api } = stubApi([proposal()], {
       listWorkApprovals: vi.fn(async () => ({ ok: true as const, items: [proposal()], total: 1, projects: [{ ...PROJECT, isDefault: true }] })) as unknown as AveApi["listWorkApprovals"],

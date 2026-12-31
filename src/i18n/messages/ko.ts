@@ -8195,7 +8195,6 @@ export const ko: Record<MessageCatalogKey, string> = {
   "workApprovals.planNothingRan": "아무것도 실행하지 않았습니다.",
   "workApprovals.planClear": "목록에서 지우기",
   "workApprovals.proposalPickProject": "추가할 프로젝트",
-  "workApprovals.defaultProject": "기본 프로젝트",
   "workApprovals.defaultTag": "기본",
   "workApprovals.replanningHeading": "결정 대기 아님 {count}",
   "workApprovals.replanningRevision": "{count}번째 계획",

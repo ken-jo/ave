@@ -8193,7 +8193,6 @@ export const en = {
   "workApprovals.planNothingRan": "Nothing ran.",
   "workApprovals.planClear": "Remove from the list",
   "workApprovals.proposalPickProject": "Add to",
-  "workApprovals.defaultProject": "Default project",
   "workApprovals.defaultTag": "Default",
   "workApprovals.replanningHeading": "Not waiting for you {count}",
   "workApprovals.replanningRevision": "Plan {count}",
