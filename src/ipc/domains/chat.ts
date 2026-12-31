@@ -333,7 +333,9 @@ function normalizeImportedMessage(message: GenericMessage): GenericMessage | nul
         ...(message.thought !== undefined ? { thought: message.thought } : {}),
         ...(message.toolCalls !== undefined ? {
           // A file from elsewhere could carry text in viaInput that only the provider would see; the call is rebuilt from `input`.
-          toolCalls: message.toolCalls.map(({ viaInput: _written, ...call }) => call),
+          // Imported sessions use the standard catalog with a separate result reader.
+          toolCalls: message.toolCalls.map(({ viaInput: _written, via, ...call }) =>
+            via === "call_tool" ? { ...call, via } : call),
         } : {}),
       };
     case "tool_result":

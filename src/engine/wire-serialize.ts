@@ -65,24 +65,32 @@ function thinkingWithheld(msg: GenericMessage): boolean {
 
 /** The calls as the model wrote them. Restore the original name and arguments so a cached prefix still matches. */
 function withForwardedCallsAsWritten(messages: GenericMessage[]): GenericMessage[] {
-  let forwarded: Map<string, string> | undefined;
-  for (const row of messages) {
-    if (row.role !== "assistant" || !row.toolCalls) continue;
-    for (const call of row.toolCalls) {
-      if (call.via !== CALL_TOOL_NAME && call.via !== "read_file") continue;
-      forwarded ??= new Map();
-      forwarded.set(call.id, call.via);
+  let out: GenericMessage[] | undefined;
+  // A provider can reuse the same call id in a later round.
+  let pending: Map<string, string> | undefined;
+  for (const [index, row] of messages.entries()) {
+    if (row.role === "assistant") {
+      pending?.clear();
+      if (!row.toolCalls?.some((call) => call.via === CALL_TOOL_NAME || call.via === "read_file")) continue;
+      const toolCalls = row.toolCalls.map(({ via, viaInput, ...call }) => {
+        if (via !== CALL_TOOL_NAME && via !== "read_file") return call;
+        pending ??= new Map();
+        pending.set(call.id, via);
+        const input = via === CALL_TOOL_NAME
+          ? viaInput ?? { name: call.name, arguments: call.input }
+          : { result: call.input };
+        return { ...call, name: via, input };
+      });
+      out ??= messages.slice();
+      out[index] = { ...row, toolCalls };
+    } else if (row.role === "tool_result" && pending && out) {
+      const toolName = pending.get(row.toolUseId);
+      if (!toolName) continue;
+      pending.delete(row.toolUseId);
+      out[index] = { ...row, toolName };
     }
   }
-  if (!forwarded) return messages;
-  return messages.map((row) => {
-    if (row.role === "assistant" && row.toolCalls?.some((call) => forwarded.has(call.id))) {
-      return { ...row, toolCalls: row.toolCalls.map(({ via, viaInput, ...call }) => via === CALL_TOOL_NAME
-        ? { ...call, name: CALL_TOOL_NAME, input: viaInput ?? { name: call.name, arguments: call.input } }
-        : via === "read_file" ? { ...call, name: via, input: { result: call.input } } : call) };
-    }
-    return row.role === "tool_result" && forwarded.has(row.toolUseId) ? { ...row, toolName: forwarded.get(row.toolUseId) } : row;
-  });
+  return out ?? messages;
 }
 
 function visibleResultIds(messages: GenericMessage[]): Set<string> {
