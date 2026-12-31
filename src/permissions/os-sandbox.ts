@@ -171,17 +171,19 @@ export function assertPluginDirectoryReadBoundary(
 }
 
 /** The folder of a program from the host's PATH. A user deny inside it stays a deny row; one that covers it refuses. */
-export function assertPathRuntimeFolderBoundary(path: string, writable: readonly string[]): void {
-  assertReadFolderBoundary(path, writable, getProtectedReadDenyPaths(undefined, []));
+export function pathRuntimeFolderBoundary(writable: readonly string[]): (path: string) => void {
+  const floor = getProtectedReadDenyPaths(undefined, []);
+  const covering = protectedReadDenyMatcher(floor);
+  return path => assertReadFolderBoundary(path, writable, floor, covering);
 }
 
-function assertReadFolderBoundary(path: string, reserved: readonly string[], floor: readonly string[]): void {
+function assertReadFolderBoundary(path: string, reserved: readonly string[], floor: readonly string[], covering = protectedReadDenyMatcher(floor)): void {
   const intersects = (root: string) => isWindowsPathAtOrUnder(path, root) || isWindowsPathAtOrUnder(root, path);
   const privateRoots = [
     aveHome(), ...aveHomeReadBoundaryRoots(), ...appOwnedSandboxPrivateRoots(),
     ...pluginOwnedReadRoots(), resolvePluginPaths().cacheRoot, mxcRuntimeRootFloorPath(), ...reserved,
   ];
-  if (privateRoots.some(intersects) || protectedReadDenyCovering(path, floor) !== undefined
+  if (privateRoots.some(intersects) || covering(path) !== undefined
     || userReadDenyCovering(getUserReadDenies())(canonicalizePathForMatch(path)) !== undefined
     || floor.some(root => win32.isAbsolute(root) && !isMxcReadPattern(root) && intersects(root))) {
     throw new PluginDirectoryReadGrantError("plugin-read-root-protected");
@@ -1070,6 +1072,21 @@ function userDenyInside(entry: string, root: string): "certain" | "maybe" | unde
   if (!reachesWith((match) => (/[/\\]|^\[[!^]/u.test(match) ? "**" : "?"))) return undefined;
   // Any class leaves what the deny withholds inexact in the shared grammar, wherever it sits.
   return /[[\]]/u.test(spelling) ? "maybe" : "certain";
+}
+
+/** The user's read denies inside a program folder from the host's PATH, home references expanded. Undefined when one is a
+ * pattern that may match there: which files it names is not known. */
+export function literalUserReadDeniesInside(folder: string): readonly string[] | undefined {
+  const paths: string[] = [];
+  for (const rule of getUserReadDenies()) {
+    const path = expandLeadingTilde(expandWindowsEnvRefs(rule));
+    const pattern = isMxcReadPattern(rule);
+    if (pattern && !/^[a-z]:[\\/]/iu.test(path)) return undefined;
+    if (userDenyInside(rule, folder) === undefined) continue;
+    if (pattern) return undefined;
+    paths.push(path);
+  }
+  return paths;
 }
 
 export function getUnattendedPathReadRoots(homes: readonly string[], path: string, floor = getProtectedReadDenyPaths()): string[] {

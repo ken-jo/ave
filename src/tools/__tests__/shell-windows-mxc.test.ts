@@ -169,6 +169,7 @@ import * as powerShellLaunch from "../powershell-launch.js";
 import { POWERSHELL_EGRESS_PROXY_PRELUDE } from "../powershell-launch.js";
 import * as hostScriptRuntime from "../../main/host-script-runtime.js";
 import { containedCommandLengthRefusal } from "../contained-command-length.js";
+import * as pathRuntimes from "../../sandbox/contained-path-runtime.js";
 import { WINDOWS_COMMAND_LINE_LIMIT } from "../../shared/windows-command-line.js";
 
 const ORIGINAL_PLATFORM = process.platform;
@@ -1639,6 +1640,31 @@ describe("builtin shell — Windows MXC containers", () => {
       expect(folded(grants.readonly)).toEqual(expect.arrayContaining(folded([gitdir, common])));
       expect(folded(grants.readwrite).filter((path) => path.startsWith(pathKey(common)))).toEqual([]);
     } finally {
+      await cleanupTmpDir(base);
+    }
+  });
+
+  it("opens the installed runtimes read-only for the command, and not for the parser", async () => {
+    bootMxcShells();
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "ave-mxc-runtimes-")));
+    const folder = join(base, "nodejs");
+    const project = join(base, "project");
+    const npmrc = join(folder, "etc", "npmrc");
+    mkdirSync(join(folder, "etc"), { recursive: true });
+    mkdirSync(project);
+    writeFileSync(npmrc, "");
+    const resolve = vi.spyOn(pathRuntimes, "resolveShellPathRuntimes").mockResolvedValue({ installed: [], folders: [{ folder, denyRead: [npmrc] }] });
+    try {
+      const result = await executePowerShell({ ...context("ps-mxc-runtimes"), cwd: project, extraAllowedDirectories: [project] });
+      expect(result.isError, result.output).toBe(false);
+      expect(resolve).toHaveBeenCalledExactlyOnceWith(expect.arrayContaining([project]));
+      const [[parser], [launch]] = mxcLaunchMock.prepare.mock.calls as [[PrepareMxcShellLaunchInput], [PrepareMxcShellLaunchInput]];
+      expect(parser.filesystem.allowRead).not.toContain(folder);
+      expect(launch.filesystem.allowRead).toContain(folder);
+      expect(launch.filesystem.denyRead).toContain(npmrc);
+      expect(launch.filesystem.allowWrite).not.toContain(folder);
+    } finally {
+      resolve.mockRestore();
       await cleanupTmpDir(base);
     }
   });

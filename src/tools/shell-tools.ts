@@ -9,6 +9,7 @@ import { ConversationShellRouteChangedError } from "../permissions/host-shell-ex
 import { inspectPowerShellPermissionPaths, mayDiscardToPowerShellNull, POWERSHELL_PROVIDER_VARIABLE_REASON, powerShellProviderVariable, readPowerShellTextCommands } from "../permissions/rules/powershell-exfiltration.js";
 import { redactTerminalOutput, redactTerminalText } from "../observation/terminal-adapter.js";
 import { TERMINAL_OBSERVATION_LIMITS } from "../shared/agent-observation.js";
+import { resolveShellPathRuntimes, type ShellPathRuntimes } from "../sandbox/contained-path-runtime.js";
 import type { CommandNotRunReason, CommandRoute } from "../shared/agent-observation.js";
 import { currentAgentObservationIdentity, requireObservedCommandRoute } from "./agent-observation-context.js";
 import { raceWithAbort } from "../shared/abortable-deadline.js";
@@ -6248,6 +6249,7 @@ async function spawnPowerShellInMxc(
   let held: HeldWindowsRun | undefined;
   let policyNotices: readonly string[];
   let deniedWriteRows: readonly string[] = [];
+  let pathRuntimes: ShellPathRuntimes | undefined;
   const cwd = cwdIdentity.realpath;
   const assertWorkingDirectory = (): void => {
     // Each synchronous check of this launch asks afresh, in the process's one path-facts session.
@@ -6277,10 +6279,19 @@ async function spawnPowerShellInMxc(
     markParserTiming?.("powershell-ready");
     const sandboxWritePaths = [...writePaths, sandboxHome.path];
     const hostHome = process.env["USERPROFILE"] ?? process.env["HOME"];
+    // A parser runs no program, and a scanned read keeps the roots it was scanned with.
+    if (parserResponse === undefined) {
+      pathRuntimes = await resolveShellPathRuntimes([requestedCwd, cwd, ...writePaths,
+        ...(projectDirectory === undefined ? [] : [projectDirectory]), ...(enclosingRepository === undefined ? [] : [enclosingRepository.root])]);
+      signal?.throwIfAborted();
+    }
+    const runtimeFolders = protectedRead === undefined ? pathRuntimes?.folders ?? [] : [];
     // One Ave home boundary snapshot serves this command's read policy and its container grants.
     const boundarySnapshot = protectedRead?.boundary ?? createAveHomeBoundarySnapshot(sessionId);
-    const readPolicy = withWindowsRuntimePathFacts(() =>
-      getBuiltinShellReadPolicy([cwd, ...sandboxWritePaths, ...runtimeReadPaths, ...(verified === undefined ? [] : [verified.executable])], hostHome, sandboxHome.path, boundarySnapshot, "mxc"));
+    const composedReads = withWindowsRuntimePathFacts(() =>
+      getBuiltinShellReadPolicy([cwd, ...sandboxWritePaths, ...runtimeReadPaths, ...runtimeFolders.map(({ folder }) => folder), ...(verified === undefined ? [] : [verified.executable])], hostHome, sandboxHome.path, boundarySnapshot, "mxc"));
+    const runtimeDenies = runtimeFolders.flatMap(({ folder, denyRead }) => composedReads.allowRead.includes(folder) ? denyRead : []);
+    const readPolicy = runtimeDenies.length === 0 ? composedReads : { ...composedReads, denyRead: [...composedReads.denyRead, ...runtimeDenies] };
     markParserTiming?.("read-policy-ready");
     policyNotices = [...readPolicy.policyNotices, ...savedSessionReadNotices(readPolicy.withheldSessionReadRoot, commandReadPaths)];
     const egress = openEgressInvocation(

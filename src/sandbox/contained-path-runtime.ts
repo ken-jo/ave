@@ -3,11 +3,11 @@ import { win32 as winPath } from "node:path";
 import { createLogger } from "../lib/logger.js";
 import { admitWindowsLookupPaths } from "../permissions/admitted-obligation.js";
 import { baseAllowedDirectories } from "../permissions/base-allowed-directories.js";
-import { assertPathRuntimeFolderBoundary } from "../permissions/os-sandbox.js";
+import { literalUserReadDeniesInside, pathRuntimeFolderBoundary } from "../permissions/os-sandbox.js";
 import { savedWriteFolders } from "../permissions/saved-write-folders.js";
 import { listAuthorizedWorkspaceRoots, registeredWorkspaceRoots } from "../permissions/workspace-authorized-roots.js";
 import { errorMessage } from "../shared/error-message.js";
-import { findHostProgram } from "../shared/host-program-path.js";
+import { findHostProgram, findWindowsImage } from "../shared/host-program-path.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
 import { withWindowsRuntimePathFacts } from "../shared/windows-boot-path-facts.js";
 import { WINDOWS_DRIVE_FIXED, windowsDriveType } from "../shared/windows-drive-type.js";
@@ -42,24 +42,45 @@ function userFolders(): string[] {
     ...[APPDATA, LOCALAPPDATA].filter((path): path is string => path !== undefined && winPath.isAbsolute(path))];
 }
 
-function qualify(command: string, holderRoots: readonly string[], saved: readonly string[]): ContainedPathRuntime | undefined {
-  // Ave's own PATH: a package can set the one its process receives.
-  const found = findHostProgram(command, process.env, "win32");
-  if (found === null || !/^[a-z]:\\/iu.test(found)) return undefined;
+interface ReservedFolders {
+  /** A program folder at or above one of these is no program's own folder. */
+  readonly user: readonly string[];
+  /** Refuses a folder that is protected, or that someone other than the program's installer can write. */
+  readonly assertBoundary: (path: string) => void;
+}
+
+function reservedFolders(roots: readonly string[], saved: readonly string[]): ReservedFolders {
+  return {
+    user: resolvedForms(userFolders()),
+    assertBoundary: pathRuntimeFolderBoundary(resolvedForms([...new Set([
+      ...registeredWorkspaceRoots().map(root => root.path), ...listAuthorizedWorkspaceRoots(), ...baseAllowedDirectories(),
+      ...saved, ...roots,
+    ])])),
+  };
+}
+
+/** The program itself, links followed, when its folder is a program's own folder that no one else writes. */
+function admitProgram(command: string, found: string, reserved: () => ReservedFolders): string | undefined {
+  if (!/^[a-z]:\\/iu.test(found)) return undefined;
   const entry = admitWindowsLookupPaths([found], "mxc-launch").get(found);
   if (entry?.kind !== "file" || winPath.basename(entry.target).toLowerCase() !== `${command}.exe`) return undefined;
   const image = entry.target;
   if ([found, image].some(path => windowsDriveType(winPath.parse(path).root) !== WINDOWS_DRIVE_FIXED)) return undefined;
   const folder = winPath.dirname(image);
   if (folder === winPath.parse(folder).root) return undefined;
-  if (resolvedForms(userFolders()).some(path => isWindowsPathAtOrUnder(path, folder))) return undefined;
-  const writable = resolvedForms([...new Set([
-    ...registeredWorkspaceRoots().map(root => root.path), ...listAuthorizedWorkspaceRoots(), ...baseAllowedDirectories(),
-    ...saved, ...holderRoots,
-  ])]);
+  const { user, assertBoundary } = reserved();
+  if (user.some(path => isWindowsPathAtOrUnder(path, folder))) return undefined;
   // The PATH spelling too: whoever writes beside a link chooses what it names.
-  for (const path of new Set([folder, winPath.dirname(found)])) assertPathRuntimeFolderBoundary(path, writable);
-  const configs = [".npmrc", "etc\\npmrc"].map(name => winPath.join(folder, name));
+  for (const path of new Set([folder, winPath.dirname(found)])) assertBoundary(path);
+  return image;
+}
+
+function qualify(command: string, holderRoots: readonly string[], saved: readonly string[]): ContainedPathRuntime | undefined {
+  // Ave's own PATH: a package can set the one its process receives.
+  const found = findHostProgram(command, process.env, "win32");
+  const image = found === null ? undefined : admitProgram(command, found, () => reservedFolders(holderRoots, saved));
+  if (image === undefined) return undefined;
+  const configs = [".npmrc", "etc\\npmrc"].map(name => winPath.join(winPath.dirname(image), name));
   const observed = admitWindowsLookupPaths(configs, "mxc-launch");
   return Object.freeze({ image, denyRead: Object.freeze(configs.filter(path => observed.get(path)?.kind !== "missing")) });
 }
@@ -76,5 +97,90 @@ export async function resolveContainedPathRuntime(command: string, holderRoots: 
   } catch (error) {
     log.warn("%s from PATH does not qualify for the container: %s", command, errorMessage(error));
     return undefined;
+  }
+}
+
+export interface ShellPathRuntimes {
+  /** The programs PATH finds, whether or not their folder may be opened. */
+  readonly installed: readonly { readonly name: string; readonly image: string }[];
+  readonly folders: readonly { readonly folder: string; readonly denyRead: readonly string[] }[];
+}
+
+const SHELL_RUNTIMES = ["node", "bun", "python"];
+
+/** Settings files of the three and their package managers that can hold a sign-in. */
+const RUNTIME_SETTINGS = [
+  ".npmrc", "etc\\npmrc", "node_modules\\npm\\npmrc", "node_modules\\npm\\.npmrc", "bunfig.toml", ".bunfig.toml",
+  "pip.ini", "pip.conf", ".pypirc", ".condarc", "condarc", "Lib\\distutils\\distutils.cfg",
+  "Lib\\site-packages\\setuptools\\_distutils\\distutils.cfg",
+];
+
+/** The first real image on PATH. An app execution alias is no install, and a network folder is not asked. */
+function findInstalled(command: string): string | undefined {
+  for (const entry of (process.env.PATH ?? "").split(";")) {
+    const root = /^\s*"?([a-z]:)[\\/]/iu.exec(entry)?.[1];
+    if (root === undefined || windowsDriveType(`${root}\\`) !== WINDOWS_DRIVE_FIXED) continue;
+    const found = findHostProgram(command, { PATH: entry }, "win32");
+    if (found !== null && findWindowsImage(found) === found) return found;
+  }
+  return undefined;
+}
+
+function shellRuntimeFolder(name: string, found: string, reserved: () => ReservedFolders): ShellPathRuntimes["folders"][number] | undefined {
+  const image = admitProgram(name, found, reserved);
+  if (image === undefined) return undefined;
+  const folder = winPath.dirname(image);
+  // A virtual environment or a shim has no library of its own.
+  const library = winPath.join(folder, "Lib");
+  if (name === "python" && admitWindowsLookupPaths([library], "mxc-launch").get(library)?.kind !== "dir") return undefined;
+  const userDenies = literalUserReadDeniesInside(folder);
+  // The container expands a pattern by walking every read root under one cap, and refuses the start above it.
+  if (userDenies === undefined) return undefined;
+  const settings = RUNTIME_SETTINGS.map(file => winPath.join(folder, file));
+  const observed = admitWindowsLookupPaths([...settings, ...userDenies], "mxc-launch");
+  const denyRead: string[] = [];
+  for (const path of [...settings, ...userDenies]) {
+    const entry = observed.get(path);
+    if (entry?.kind === "missing" && settings.includes(path)) continue;
+    // The container cannot start with a read deny on an absent path, or on one spelled through a link.
+    if (entry === undefined || entry.kind === "missing" || entry.target.toLowerCase() !== winPath.normalize(path).toLowerCase()) {
+      throw new Error("a file to keep closed in it cannot be denied");
+    }
+    if (settings.includes(path)) denyRead.push(path);
+  }
+  return { folder, denyRead };
+}
+
+/**
+ * The installed Node, Bun and Python of an isolated shell and which of their folders it may read. A folder that cannot be
+ * checked stays closed, and the shell starts as it does without it.
+ * @param roots where the shell works or may write
+ */
+export async function resolveShellPathRuntimes(roots: readonly string[]): Promise<ShellPathRuntimes> {
+  if (process.platform !== "win32") return { installed: [], folders: [] };
+  const installed = SHELL_RUNTIMES.flatMap(name => {
+    const image = findInstalled(name);
+    return image === undefined ? [] : [{ name, image }];
+  });
+  if (installed.length === 0) return { installed, folders: [] };
+  const closed = (subject: string, error: unknown): void => { log.debug("%s stays closed to the isolated shell: %s", subject, errorMessage(error)); };
+  try {
+    const saved = await savedWriteFolders();
+    const local = process.env.LOCALAPPDATA ?? winPath.join(homedir(), "AppData\\Local");
+    const staging = [winPath.join(homedir(), "Downloads"), winPath.join(local, "Temp")];
+    return withWindowsRuntimePathFacts(() => withLocalityDecision(() => {
+      const reserved = reservedFolders([...roots, ...staging], saved);
+      return { installed, folders: installed.flatMap(({ name, image }) => {
+        try {
+          return shellRuntimeFolder(name, image, () => reserved) ?? [];
+        } catch (error) {
+          closed(name, error);
+          return [];
+        }
+      }) };
+    }));
+  } catch (error) {
+    closed("The installed runtimes", error);
+    return { installed, folders: [] };
   }
 }

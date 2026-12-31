@@ -230,7 +230,8 @@ const { PluginChildTerminationUnverifiedError } = await import("../../plugins/is
 const { ConfinementStateWriteGrantError } = await import("../../permissions/confinement-state-paths.js");
 const { getLocale, setLocale, t } = await import("../../i18n/runtime.js");
 
-const { resolveContainedPathRuntime } = await import("../contained-path-runtime.js");
+const { resolveContainedPathRuntime, resolveShellPathRuntimes } = await import("../contained-path-runtime.js");
+const { initializeOsSandbox, resetOsSandbox } = await import("../../permissions/os-sandbox.js");
 const { registerSavedWriteFolderSource } = await import("../../permissions/saved-write-folders.js");
 const { setWindowsDriveTypeForTest } = await import("../../shared/windows-drive-type.js");
 
@@ -558,6 +559,100 @@ describe("node or bun from PATH for an approved local extension", () => {
     expect(await resolveContainedPathRuntime("node", [TOOLS])).toBeUndefined();
     expect(await resolveContainedPathRuntime("node", [])).toMatchObject({ image: IMAGE });
   });
+});
+
+describe("installed node, bun and python for the isolated shell", () => {
+  withSourceHostResources();
+  const NODE = "E:\\tools\\nodejs";
+  const BUN = "E:\\tools\\bun";
+  const PYTHON = "E:\\tools\\Python314";
+  const PROJECT = "F:\\project";
+  const PROFILE = "C:\\Users\\me";
+  const folders = async (roots: readonly string[] = [PROJECT]) => (await resolveShellPathRuntimes(roots)).folders;
+  const opened = async (roots?: readonly string[]) => (await folders(roots)).map(({ folder }) => folder);
+
+  beforeEach(() => {
+    vi.stubEnv("PATH", [NODE, BUN, PYTHON].join(";"));
+    vi.stubEnv("USERPROFILE", PROFILE);
+    vi.stubEnv("HOME", PROFILE);
+    state.registered = [];
+    for (const dir of ["E:\\", NODE, BUN, PYTHON, `${PYTHON}\\Lib`]) state.dirs.add(dir);
+    for (const file of [`${NODE}\\node.exe`, `${BUN}\\bun.exe`, `${PYTHON}\\python.exe`]) state.files.add(file);
+    setWindowsDriveTypeForTest(() => 3);
+    registerSavedWriteFolderSource(async () => []);
+  });
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    setWindowsDriveTypeForTest();
+    registerSavedWriteFolderSource(async () => { throw new Error("No source"); });
+    setProcessPlatform("darwin");
+    await resetOsSandbox();
+    setProcessPlatform("win32");
+  });
+
+  it("opens the three install folders and denies only settings files that exist", async () => {
+    // A read deny for an absent file stops every container start (0x80070003).
+    expect(await folders()).toEqual([NODE, BUN, PYTHON].map(folder => ({ folder, denyRead: [] })));
+    const settings = [`${NODE}\\etc\\npmrc`, `${NODE}\\node_modules\\npm\\npmrc`, `${BUN}\\bunfig.toml`, `${PYTHON}\\pip.ini`];
+    for (const file of settings) state.files.add(file);
+    expect((await folders()).flatMap(({ denyRead }) => denyRead)).toEqual(settings);
+  });
+
+  it("finds python behind the Windows app alias, which is no install", async () => {
+    const alias = "E:\\WindowsApps";
+    state.dirs.add(alias);
+    vi.stubEnv("PATH", `${alias};${PYTHON}`);
+    expect(await resolveShellPathRuntimes([PROJECT])).toMatchObject({ installed: [{ name: "python", image: `${PYTHON}\\python.exe` }] });
+    vi.stubEnv("PATH", alias);
+    expect(await resolveShellPathRuntimes([PROJECT])).toEqual({ installed: [], folders: [] });
+  });
+
+  it.each<[string, () => unknown]>([
+    ["inside the project", () => ["E:\\tools"]],
+    ["that holds the project", () => [`${NODE}\\work`]],
+    ["a registered project can write", () => { state.registered = ["E:\\tools"]; }],
+    ["saved as a write folder", () => { registerSavedWriteFolderSource(async () => ["E:\\tools"]); }],
+    ["when the saved write folders cannot be read", () => { registerSavedWriteFolderSource(async () => { throw new Error("unreadable"); }); }],
+    ["in the temp folder", () => { vi.stubEnv("LOCALAPPDATA", "E:\\local"); moveNode("E:\\local\\Temp\\nodejs"); }],
+    ["in Downloads", () => { moveNode(`${PROFILE}\\Downloads\\nodejs`); }],
+    ["that is the whole profile", () => { moveNode(PROFILE); }],
+    ["at a drive root", () => { moveNode("E:\\"); }],
+    ["on a removable or network drive", () => { setWindowsDriveTypeForTest(() => 4); }],
+    ["in the Ave home", () => { moveNode("C:\\ave\\bin"); }],
+    ["whose settings file is a link", () => { state.links.set(`${NODE}\\.npmrc`, "E:\\else\\npmrc"); state.files.add("E:\\else\\npmrc"); }],
+  ])("does not open a node folder %s", async (_case, arrange) => {
+    vi.stubEnv("PATH", NODE);
+    expect(await opened()).toEqual([NODE]);
+    expect(await opened((arrange() ?? undefined) as readonly string[] | undefined)).toEqual([]);
+  });
+
+  it("does not open a python without its own library, such as a virtual environment", async () => {
+    state.dirs.delete(`${PYTHON}\\Lib`);
+    expect(await opened()).toEqual([NODE, BUN]);
+  });
+
+  it.each<[string, { denyRead?: string[]; userDataDir?: string }, boolean]>([
+    ["keeps the folder open around a denied path that exists", { denyRead: [`${NODE}\\private`] }, true],
+    ["leaves the folder closed for a denied path that is absent", { denyRead: [`${NODE}\\absent`] }, false],
+    ["leaves the folder closed for a pattern anywhere", { denyRead: ["**/*.pem"] }, false],
+    ["leaves the folder closed for a pattern inside it", { denyRead: ["E:\\tools\\**\\*.pem"] }, false],
+    ["ignores a pattern elsewhere", { denyRead: ["F:\\other\\**\\*.pem"] }, true],
+    ["leaves a folder closed that holds a protected file", { userDataDir: `${NODE}\\data` }, false],
+    ["leaves the folder closed when it is denied itself", { denyRead: ["E:\\tools"] }, false],
+  ])("%s", async (_case, settings, open) => {
+    vi.stubEnv("PATH", NODE);
+    state.dirs.add(`${NODE}\\private`);
+    setProcessPlatform("darwin");
+    await initializeOsSandbox(settings, async () => false);
+    setProcessPlatform("win32");
+    expect(await opened()).toEqual(open ? [NODE] : []);
+  });
+
+  function moveNode(folder: string): void {
+    state.dirs.add(folder);
+    state.files.add(winPath.join(folder, "node.exe"));
+    vi.stubEnv("PATH", folder);
+  }
 });
 
 describe("workspace concurrency", () => {
