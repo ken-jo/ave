@@ -102,8 +102,19 @@ export class WindowsQueryCore {
     return this.#indexRequest("windowsSessionSearch", request);
   }
 
-  updateSessionIndex(request: string): Promise<string> {
-    return this.#indexRequest("windowsSessionIndex", request);
+  // A step that takes longer goes on beside the core's other work. Asking again
+  // never holds up a save, and giving up drops this update, not the core.
+  async updateSessionIndex(request: string): Promise<string> {
+    const end = performance.now() + TOOL_TIMEOUT_POLICY.windowsSessionIndexStepMs;
+    let reply = await this.#indexRequest("windowsSessionIndex", request);
+    if (reply !== "pending") return reply;
+    const wait = JSON.stringify({ op: "wait", token: JSON.parse(request).token });
+    while (reply === "pending") {
+      if (performance.now() >= end) throw new Error("Session index step expired");
+      await delay(20);
+      reply = await this.#indexRequest("windowsSessionIndex", wait);
+    }
+    return reply;
   }
 
   async #indexRequest(method: "windowsSessionSearch" | "windowsSessionIndex", request: string): Promise<string> {
@@ -238,7 +249,12 @@ export class WindowsQueryCore {
       const deadline = performance.now() + timeout;
       current();
       if (!this.ownsProfile) throw new Error("Journal owner unavailable");
-      const reply = await core.windowsConfiguration(epoch, { operation: "settleJournal", transaction, message, deadlineMs: remaining(deadline) });
+      const settle = () => core.windowsConfiguration(epoch, { operation: "settleJournal", transaction, message, deadlineMs: remaining(deadline) });
+      let reply = await settle();
+      while (reply.status === "settling") {
+        await delay(20);
+        reply = await settle();
+      }
       if (reply.status !== "retired" && reply.status !== "retained") throw new Error("Journal settlement refused");
       return reply.status;
     });

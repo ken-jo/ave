@@ -1,13 +1,26 @@
 //! One writer per attached profile. A sealed generation remains private until
 //! the admitted caller rechecks its policy and source revision and commits.
-use super::{Database, SearchIndexPin, sqlite3_limit, sqlite3_open_v2, uri};
+//! Copying, inserting and sealing grow with the index, so a thread does them.
+//! The request loop only starts a step and asks for its end: it stays free for
+//! saves, and it alone may publish, clear or discard.
+use super::{
+    Database, Handle, SearchIndexPin, sqlite3_limit, sqlite3_open_v2, sqlite3_progress_handler, uri,
+};
 use ave_windows_effects::{SearchStage, valid_session_id};
 use serde::Deserialize;
 use std::{
     collections::HashSet,
+    ffi::c_int,
     os::windows::ffi::OsStrExt,
     path::Path,
     ptr::{null, null_mut},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, RecvTimeoutError},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
 };
 
 const MAX_CONTENT: usize = 128 * 1024 * 1024;
@@ -68,6 +81,9 @@ enum Command {
         sequence: u32,
         count: usize,
     },
+    Wait {
+        token: String,
+    },
     Commit {
         token: String,
     },
@@ -124,9 +140,15 @@ fn matches(home: &Path, path: &[u16], row: &Row) -> Option<bool> {
     }
     let pin = SearchIndexPin::acquire(path)?;
     let db = open(&home.join("search/index.db"), false)?;
+    // Looking one row up reads through the table. This only saves an update, so
+    // it never takes long: an answer that is late counts as a changed row.
+    let end = Instant::now() + Duration::from_secs(1);
+    unsafe {
+        sqlite3_progress_handler(db.0, 1000, late, (&raw const end).cast_mut().cast());
+    }
     let mut count = 0;
     let mut same = false;
-    db.rows("SELECT f.content,f.timestamp,f.sessionKind,f.routineId,f.projectRoot,f.title,
+    let found = db.rows("SELECT f.content,f.timestamp,f.sessionKind,f.routineId,f.projectRoot,f.title,
       CASE WHEN g.sourceRow IS NULL THEN 'absent' WHEN g.sourceRow=f.rowid THEN 'gap' ELSE 'stale' END
       FROM sessions_fts f LEFT JOIN session_search_gaps g ON f.sessionId=g.sessionId WHERE f.sessionId=?",
       &[&row.session_id],|r|{
@@ -135,8 +157,25 @@ fn matches(home: &Path, path: &[u16], row: &Row) -> Option<bool> {
           && r.text(3)?==row.routine_id.as_deref().unwrap_or("") && r.text(4)?==row.project_root.as_deref().unwrap_or("")
           && r.text(5)?==row.title.as_deref().unwrap_or("") && r.text(6)?==if row.unavailable{"gap"}else{"absent"};
         Some(())
-      })?;
-    pin.valid().then_some(count == 1 && same)
+      });
+    if found.is_none() && Instant::now() < end {
+        return None;
+    }
+    pin.valid().then_some(found.is_some() && count == 1 && same)
+}
+
+// SAFETY: a connection belongs to exactly one batch. The batch moves between
+// the request loop and its step thread and is never used by both at once.
+unsafe impl Send for Database {}
+
+unsafe extern "C" fn late(end: Handle) -> c_int {
+    // The deadline outlives the only statement that runs under it.
+    (Instant::now() >= unsafe { *end.cast::<Instant>() }) as c_int
+}
+
+unsafe extern "C" fn stopped(flag: Handle) -> c_int {
+    // The batch keeps the flag alive until after its connection is closed.
+    unsafe { &*flag.cast::<AtomicBool>() }.load(Ordering::Relaxed) as c_int
 }
 
 struct Batch {
@@ -148,15 +187,17 @@ struct Batch {
     rebuild: bool,
     seen: HashSet<String>,
     part: String,
+    stop: Arc<AtomicBool>,
 }
 
 impl Batch {
-    fn start(home: &Path, path: &[u16], token: String, rebuild: bool) -> Option<Self> {
-        if token.len() != 32 || !token.bytes().all(|v| v.is_ascii_hexdigit()) {
-            return None;
-        }
-        let stage = SearchStage::begin(path, rebuild)?;
+    fn start(home: &Path, token: String, rebuild: bool, stop: Arc<AtomicBool>) -> Option<Self> {
+        let path: Vec<u16> = home.as_os_str().encode_wide().collect();
+        let stage = SearchStage::begin(&path, rebuild, &|| !stop.load(Ordering::Relaxed))?;
         let db = open(&home.join("search").join(stage.name()), true)?;
+        unsafe {
+            sqlite3_progress_handler(db.0, 1000, stopped, Arc::as_ptr(&stop).cast_mut().cast());
+        }
         // No separate persistent journals for a private generation. A failure
         // always abandons the entire stage, never the published database.
         db.exec("PRAGMA locking_mode=EXCLUSIVE")?;
@@ -179,6 +220,7 @@ impl Batch {
             rebuild,
             seen: HashSet::new(),
             part: String::new(),
+            stop,
         })
     }
 
@@ -238,13 +280,85 @@ impl Batch {
     }
 }
 
+struct Step {
+    token: String,
+    stop: Arc<AtomicBool>,
+    done: Receiver<()>,
+    thread: JoinHandle<Option<Batch>>,
+}
+
 #[derive(Default)]
 pub(crate) struct IndexWriter {
     active: Option<Batch>,
+    step: Option<Step>,
+    // Told to stop, but still inside one uninterruptible call.
+    ending: Option<Step>,
     published: bool,
+    #[cfg(test)]
+    delay: Duration,
+}
+
+impl Drop for IndexWriter {
+    fn drop(&mut self) {
+        self.retire();
+        // No thread of this client may outlive its profile reservation.
+        if let Some(step) = self.ending.take() {
+            let _ = step.thread.join();
+        }
+    }
 }
 
 impl IndexWriter {
+    fn retire(&mut self) {
+        self.active = None;
+        self.published = false;
+        if let Some(step) = self.step.take() {
+            step.stop.store(true, Ordering::Relaxed);
+            self.ending = Some(step);
+        }
+    }
+
+    fn run(
+        &mut self,
+        token: String,
+        stop: Arc<AtomicBool>,
+        work: impl FnOnce() -> Option<Batch> + Send + 'static,
+    ) -> Option<&'static str> {
+        let ending = self.ending.take();
+        let (finished, done) = mpsc::channel();
+        #[cfg(test)]
+        let delay = self.delay;
+        let thread = thread::Builder::new()
+            .name("session-index".into())
+            .spawn(move || {
+                if let Some(step) = ending {
+                    let _ = step.thread.join();
+                }
+                #[cfg(test)]
+                thread::sleep(delay);
+                let batch = work();
+                let _ = finished.send(());
+                batch
+            })
+            .ok()?;
+        self.step = Some(Step {
+            token,
+            stop,
+            done,
+            thread,
+        });
+        // Most steps are short. Answer them without another round trip.
+        self.wait(Duration::from_millis(10))
+    }
+
+    fn wait(&mut self, limit: Duration) -> Option<&'static str> {
+        if self.step.as_ref()?.done.recv_timeout(limit) == Err(RecvTimeoutError::Timeout) {
+            return Some("pending");
+        }
+        self.active = Some(self.step.take()?.thread.join().ok()??);
+        Some("ok")
+    }
+
     pub(crate) fn handle(
         &mut self,
         home: &Path,
@@ -260,7 +374,7 @@ impl IndexWriter {
         }
         // No prefix, previously sealed stage or old clear receipt survives
         // an invalid frame, sequence error, failed row, or authority loss.
-        *self = Self::default();
+        self.retire();
         "refused"
     }
 
@@ -276,7 +390,7 @@ impl IndexWriter {
             | Command::Clear { .. }
             | Command::Discard
             | Command::Begin { .. } => {
-                if self.active.is_some() {
+                if self.active.is_some() || self.step.is_some() {
                     return None;
                 }
                 let path: Vec<u16> = home.as_os_str().encode_wide().collect();
@@ -296,10 +410,27 @@ impl IndexWriter {
                         self.published = true;
                     }
                     Command::Begin { token, rebuild } => {
-                        self.active = Some(Batch::start(home, &path, token, rebuild)?)
+                        if token.len() != 32 || !token.bytes().all(|v| v.is_ascii_hexdigit()) {
+                            return None;
+                        }
+                        let stop = Arc::new(AtomicBool::new(false));
+                        let (home, id, flag) = (home.to_owned(), token.clone(), stop.clone());
+                        return self
+                            .run(token, stop, move || Batch::start(&home, id, rebuild, flag));
                     }
                     _ => unreachable!(),
                 }
+            }
+            Command::Wait { token } => {
+                if self.step.as_ref()?.token != token {
+                    return None;
+                }
+                return self.wait(Duration::ZERO);
+            }
+            Command::Abort { ref token }
+                if self.step.as_ref().is_some_and(|s| s.token == *token) =>
+            {
+                self.retire();
             }
             Command::Commit { ref token } | Command::Abort { ref token } => {
                 if self.active.as_ref()?.token != *token {
@@ -348,11 +479,19 @@ impl IndexWriter {
                         if rows.is_empty() || rows.len() > 512 {
                             return None;
                         }
-                        for row in rows {
-                            batch.apply(row)?;
-                        }
+                        return self.run(batch.token.clone(), batch.stop.clone(), move || {
+                            for row in rows {
+                                batch.apply(row)?;
+                            }
+                            Some(batch)
+                        });
                     }
-                    Command::Seal { count, .. } => batch.seal(count)?,
+                    Command::Seal { count, .. } => {
+                        return self.run(batch.token.clone(), batch.stop.clone(), move || {
+                            batch.seal(count)?;
+                            Some(batch)
+                        });
+                    }
                     _ => unreachable!(),
                 }
                 self.active = Some(batch);
@@ -374,15 +513,39 @@ mod tests {
             (r#"{"op":"check"}"#, false),
             (r#"{"op":"discard","path":"another"}"#, true),
         ] {
-            let mut writer = IndexWriter {
-                active: None,
-                published: true,
-            };
+            let mut writer = IndexWriter::default();
+            writer.published = true;
             assert_eq!(
                 writer.handle(Path::new("unused"), request, || live),
                 "refused"
             );
             assert!(!writer.published);
         }
+    }
+
+    #[test]
+    fn a_slow_step_never_holds_the_loop_that_serves_saves() {
+        let home = Path::new("unused");
+        let token = "a".repeat(32);
+        let request = |op: &str| format!(r#"{{"op":"{op}","token":"{token}"}}"#);
+        let begin = format!(r#"{{"op":"begin","token":"{token}","rebuild":true}}"#);
+        let mut writer = IndexWriter::default();
+        writer.delay = Duration::from_millis(1500);
+        let started = Instant::now();
+        assert_eq!(writer.handle(home, &begin, || true), "pending");
+        assert_eq!(writer.handle(home, &request("wait"), || true), "pending");
+        // The caller gives this step up. Another can follow at once.
+        assert_eq!(writer.handle(home, &request("abort"), || true), "ok");
+        assert_eq!(writer.handle(home, &begin, || true), "pending");
+        assert!(started.elapsed() < Duration::from_millis(1000));
+        // The unusable home is refused, and only after the first thread ended.
+        let answer = loop {
+            match writer.handle(home, &request("wait"), || true) {
+                "pending" => thread::sleep(Duration::from_millis(20)),
+                answer => break answer,
+            }
+        };
+        assert_eq!(answer, "refused");
+        assert!(started.elapsed() >= Duration::from_millis(3000));
     }
 }

@@ -70,7 +70,7 @@ function configurationResult(
     if (fields === 2) {
       if (status === "refused" || ((operation === "prepare" || operation === "sealTranscript") && status === "ready") ||
         ((operation === "prepare" || operation === "prepareUpload" || operation === "transcriptPart") && status === "uploading") ||
-        (operation === "settleJournal" && (status === "retained" || status === "retired")) ||
+        (operation === "settleJournal" && (status === "retained" || status === "retired" || status === "settling")) ||
         (operation === "cancel" && status === "cancelled")) return { transaction, status };
       if ((operation === "prepare" || operation === "grant") &&
         (status === "C" || status === "B" || status === "A" || status === "F" || status === "X")) {

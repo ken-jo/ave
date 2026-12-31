@@ -145,7 +145,7 @@ pub struct SearchStage {
 }
 
 impl SearchStage {
-    pub fn begin(path: &[u16], rebuild: bool) -> Option<Self> {
+    pub fn begin(path: &[u16], rebuild: bool, live: &impl Fn() -> bool) -> Option<Self> {
         let boundary = Boundary::enter(path, true, rebuild)??;
         if !rebuild && boundary.original.is_none() {
             return None;
@@ -188,6 +188,7 @@ impl SearchStage {
             let mut output = configuration::borrowed_file(stage);
             let mut buffer = vec![0u8; remaining.min(512 * 1024)];
             while remaining > 0 {
+                live().then_some(())?;
                 let n = remaining.min(buffer.len());
                 input.read_exact(&mut buffer[..n]).ok()?;
                 output.write_all(&buffer[..n]).ok()?;
@@ -318,7 +319,7 @@ fn refuses_last_moment_disconnect_before_each_destructive_index_operation() {
     let path: Vec<u16> = home.as_os_str().encode_wide().collect();
     let index = home.join("search").join(DB);
     let publish = |bytes: &[u8], allowed: bool| {
-        let mut stage = SearchStage::begin(&path, true).unwrap();
+        let mut stage = SearchStage::begin(&path, true, &|| true).unwrap();
         write_all(stage.pin.as_ref().unwrap().raw(), bytes).unwrap();
         stage.seal().unwrap();
         assert_eq!(stage.publish(&|| allowed).is_some(), allowed);

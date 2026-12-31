@@ -9,7 +9,7 @@ const verified = vi.hoisted(() => ({ launch: undefined as (() => unknown) | unde
 vi.mock("../../../scripts/lib/windows-locked-executable.mjs", () => ({ withVerifiedWindowsExecutable: () => verified.launch?.() }));
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 
-function fixture(windowsQuery = false, profile = false, policyReply = "reviewer-allow", onReplaced?: () => void, refusals = 0) {
+function fixture(windowsQuery = false, profile = false, policyReply = "reviewer-allow", onReplaced?: () => void, refusals = 0, indexReply = () => "ok") {
   const children: {
     owner: PassThrough;
     stdout: PassThrough;
@@ -47,6 +47,8 @@ function fixture(windowsQuery = false, profile = false, policyReply = "reviewer-
         send({ id, result: { status: refused ? "refused" : params.operation === "confirm" ? "held" : "reserved" } });
       } else if (method === "core/windowsPolicy") {
         send({ id, result: { decision: policyReply } });
+      } else if (method === "core/windowsSessionIndex") {
+        send({ id, result: { response: indexReply() } });
       } else if (method === "core/windowsConfiguration") {
         const status = ({ prepare: "ready", grant: "C", cancel: "cancelled" } as Record<string, string>)[params.operation];
         send({ id, result: { transaction: params.transaction, status } });
@@ -125,6 +127,31 @@ describe("private core lifetime", () => {
         await setImmediate();
         expect(await owner.profileRestored()).toBe(i < 3);
       }
+    } finally {
+      await owner.shutdown();
+      verified.launch = undefined;
+    }
+  });
+
+  it("lets a save through while an index step takes long, and gives up only that step", async () => {
+    const owner = new WindowsQueryCore(process.execPath, "", "C:\\test");
+    const replies = ["pending", "pending", "ok"];
+    const { children, launch } = fixture(false, true, undefined, undefined, 0, () => replies.shift() ?? "pending");
+    verified.launch = launch;
+    try {
+      await owner.acquireProfile(() => {});
+      const step = owner.updateSessionIndex(JSON.stringify({ op: "seal", token: "t", sequence: 1, count: 1 }));
+      await expect(owner.replaceConfiguration("message", () => {}, new AbortController().signal, performance.now() + 5000)).resolves.toBe("C");
+      expect(replies.length).toBeGreaterThan(0);
+      await expect(step).resolves.toBe("ok");
+      const clock = vi.spyOn(performance, "now");
+      const now = performance.now();
+      const slow = expect(owner.updateSessionIndex(JSON.stringify({ op: "begin", token: "t", rebuild: true }))).rejects.toThrow("step expired");
+      clock.mockReturnValue(now + TOOL_TIMEOUT_POLICY.windowsSessionIndexStepMs + 1000);
+      await slow;
+      clock.mockRestore();
+      expect(owner.ownsProfile).toBe(true);
+      expect(children).toHaveLength(1);
     } finally {
       await owner.shutdown();
       verified.launch = undefined;

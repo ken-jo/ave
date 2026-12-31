@@ -8,7 +8,11 @@ use ave_windows_effects::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::{self, ErrorKind::InvalidData};
-use std::sync::mpsc::{self, SyncSender};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc::{self, SyncSender},
+};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -86,9 +90,42 @@ impl Pending {
     }
 }
 
+// Comparing a journal reads the whole transcript. The handle it holds would
+// refuse a save, so the next writer stops the comparison first.
+struct Settlement {
+    transaction: String,
+    stop: Arc<AtomicBool>,
+    worker: JoinHandle<bool>,
+}
+
+impl Settlement {
+    fn start(
+        transaction: &str,
+        settle: impl FnOnce(&dyn Fn() -> bool) -> bool + Send + 'static,
+        until: Instant,
+    ) -> io::Result<Self> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let worker = thread::Builder::new()
+            .name("journal".into())
+            .spawn(move || settle(&|| !flag.load(Ordering::Relaxed) && Instant::now() < until))?;
+        Ok(Self {
+            transaction: transaction.to_owned(),
+            stop,
+            worker,
+        })
+    }
+
+    fn end(self) -> bool {
+        self.stop.store(true, Ordering::Relaxed);
+        self.worker.join().unwrap_or(false)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Configuration {
     pending: Option<Pending>,
+    settlement: Option<Settlement>,
 }
 
 impl Drop for Configuration {
@@ -110,6 +147,7 @@ impl Configuration {
     }
 
     pub(crate) fn cancel(&mut self) -> io::Result<()> {
+        self.settlement.take().map(Settlement::end);
         if let Some(pending) = self.pending.take() {
             pending.finish(false)?;
         }
@@ -196,13 +234,38 @@ impl Configuration {
         {
             self.cancel()?;
         }
+        // The same settlement asks for its answer. Anything else ends it.
+        if !matches!(&request, Request::SettleJournal { .. })
+            || self
+                .settlement
+                .as_ref()
+                .is_some_and(|s| s.transaction != transaction)
+        {
+            self.settlement.take().map(Settlement::end);
+        }
         match request {
             Request::SettleJournal { message, .. } if self.pending.is_none() => {
-                Ok(reply(if crate::journal::settle(root, &message) {
-                    "retired"
-                } else {
-                    "retained"
-                }))
+                if self.settlement.is_none() {
+                    let home = root.to_owned();
+                    self.settlement = Some(Settlement::start(
+                        &transaction,
+                        move |live| crate::journal::settle(&home, &message, live),
+                        Instant::now() + Duration::from_millis(ms),
+                    )?);
+                }
+                let answer = Instant::now() + Duration::from_millis(10);
+                while self
+                    .settlement
+                    .as_ref()
+                    .is_some_and(|s| !s.worker.is_finished())
+                {
+                    if Instant::now() >= answer {
+                        return Ok(reply("settling"));
+                    }
+                    thread::sleep(Duration::from_millis(1));
+                }
+                let retired = self.settlement.take().is_some_and(Settlement::end);
+                Ok(reply(if retired { "retired" } else { "retained" }))
             }
             Request::TranscriptPart { message, .. } => {
                 if let Some(upload) = self
@@ -478,6 +541,7 @@ mod tests {
                 worker,
                 upload: None,
             }),
+            settlement: None,
         }
     }
 
@@ -566,5 +630,38 @@ mod tests {
                 "refused"
             );
         }
+    }
+
+    #[test]
+    fn a_long_journal_comparison_never_holds_up_the_next_request() {
+        let id = "a".repeat(32);
+        let started = Instant::now();
+        let mut configuration = Configuration {
+            pending: None,
+            settlement: Some(
+                Settlement::start(
+                    &id,
+                    |live| {
+                        while live() {
+                            thread::sleep(Duration::from_millis(1));
+                        }
+                        true
+                    },
+                    started + Duration::from_secs(60),
+                )
+                .unwrap(),
+            ),
+        };
+        let mut ask = |operation: &str, id: &str, more: &str| {
+            let text = format!(
+                r#"{{"operation":"{operation}","transaction":"{id}","deadlineMs":60000{more}}}"#
+            );
+            configuration.request("", &text).unwrap()["status"].clone()
+        };
+        assert_eq!(ask("settleJournal", &id, r#","message":"""#), "settling");
+        assert_eq!(ask("cancel", &"b".repeat(32), ""), "refused");
+        // The first comparison is gone. This one finds nothing to retire.
+        assert_eq!(ask("settleJournal", &id, r#","message":"""#), "retained");
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 }
