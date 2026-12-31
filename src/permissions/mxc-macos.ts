@@ -6,17 +6,17 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promis
 import { createServer, type Server } from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import type { HostResources } from "../main/host-resources.js";
 import type { MacRawIpVerdict, MxcRawIpUdpArrival, SandboxContainerShellSupport, SandboxContainerShellUnavailableReason } from "../shared/sandbox-capability-info.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { INVOCATION_PROXY_REFUSED_STATUS, openInvocationProxyListener } from "./egress-invocation-listener.js";
 import pins from "./mxc-launcher-pins.json" with { type: "json" };
+import { SEATBELT_ENV_NAME, SeatbeltShellRequestError } from "./mxc-macos-request.js";
 import { openMxcRawIpUdpListener, type MxcRawIpUdpSend } from "./mxc-raw-ip-udp.js";
 import {
   parseRawIpProbeOutput, RAW_IP_PROBE_BUDGET_S, RAW_IP_PROBER, rawIpProbeShellLines, RAW_IP_TARGET_DEADLINE_S, rawIpVerdict,
 } from "./mxc-macos-raw-ip.js";
-import { atOrUnder, canonicalPath, posixPolicyLookups, type PosixPolicyLookups } from "./mxc-posix.js";
+import { atOrUnder, canonicalPath, posixPolicyLookups, singleReadPosixLookups, type PosixPolicyLookups } from "./mxc-posix.js";
 import { requireMxcContainerStartRoot } from "./mxc-runtime-root.js";
 import { mxcShellSupervisorLocation, stageMxcShellRequest, startMxcShellSupervisor } from "./mxc-shell-supervisor-client.js";
 import { buildPolicyModel, policyFloorRow, policyGrantRow, type PolicyModel } from "./policy-model.js";
@@ -25,20 +25,6 @@ import { buildSeatbeltShellProfile, isSeatbeltProfileTooLarge, seatbeltProfileAl
 import { quoteSandboxWrappedWord } from "./sandbox-wrapped-command.js";
 
 const PROXY_ENV_KEYS = new Set(["http_proxy", "https_proxy", "all_proxy", "no_proxy", "ftp_proxy"]);
-
-/**
- * The only environment names a container shell is given. The SDK starts every command under /bin/sh, and macOS's
- * /bin/sh (bash 3.2) imports a function from any `BASH_FUNC_<name>%%` entry, which would stand in for the cwd
- * prelude's own builtins (`read`, `pwd`, `[`). The host builds this request and the supervisor checks it again.
- */
-export const SEATBELT_ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/u;
-
-class SeatbeltShellRequestError extends Error {
-  constructor(readonly code: "cwd-ungranted" | "proxy-invalid" | "env-invalid", message: string) {
-    super(message);
-    this.name = "SeatbeltShellRequestError";
-  }
-}
 
 export function buildSeatbeltShellRequest(input: {
   readonly commandLine: string;
@@ -54,7 +40,8 @@ export function buildSeatbeltShellRequest(input: {
   readonly enclosingRepository?: EnclosingRepositoryGrant;
   readonly newRepositories?: readonly string[];
 }) {
-  const { lookups, model } = input;
+  const { model } = input;
+  const lookups = singleReadPosixLookups(input.lookups);
   const proxyPort = Number(/^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})$/u.exec(input.proxyUrl)?.[1]);
   if (!Number.isInteger(proxyPort) || proxyPort > 65535) {
     throw new SeatbeltShellRequestError("proxy-invalid", "Container proxy must be an IPv4 loopback listener");
@@ -99,29 +86,6 @@ export function buildSeatbeltShellRequest(input: {
   };
 }
 
-export function mapSeatbeltShellRequest(wire: ReturnType<typeof buildSeatbeltShellRequest>["request"]): ContainerRequest {
-  const { process, seatbelt, filesystem, network, runtimeConfig, ui } = wire;
-  return {
-    command: process.commandLine,
-    workingDirectory: process.cwd,
-    timeoutMs: process.timeout,
-    environment: Object.fromEntries(process.env.map((entry) => {
-      const separator = entry.indexOf("=");
-      if (separator <= 0) throw new SeatbeltShellRequestError("env-invalid", "Invalid container environment entry");
-      return [entry.slice(0, separator), entry.slice(separator + 1)];
-    })),
-    inheritDefaultEnvironment: process.inheritDefaultEnv,
-    containment: { type: "seatbelt", config: seatbelt },
-    filesystem: {
-      readwritePaths: [...filesystem.readwritePaths],
-      readonlyPaths: [...filesystem.readonlyPaths],
-      deniedPaths: [...filesystem.deniedPaths],
-    },
-    network: { ...network as ContainerRequest["network"], runtimeConfig },
-    ui: { disable: ui.disable, clipboard: ui.clipboard as NonNullable<ContainerRequest["ui"]>["clipboard"], allowInputInjection: ui.injection },
-  };
-}
-
 // What the prober's UDP send code means. Only EPERM (1) and EACCES (13) are the profile refusing the send; any other
 // failure (no route, address unavailable, …) means nothing was sent, which is unmeasured, as on Windows (10013 only).
 const UDP_POLICY_REFUSALS = new Set(["1", "13"]);
@@ -160,7 +124,8 @@ async function detectMxcMacShellSupport(deps: MacShellProbeDependencies): Promis
   return result.verdict === "available" ? { state: "available", rawIpProbe: result.rawIpProbe } : unavailable(result.verdict);
 }
 
-export function detectHostMxcMacShellSupport(resources: HostResources, signal?: AbortSignal): Promise<SandboxContainerShellSupport> {
+/** `onLaunched` runs once the canary process is started: from there this check mostly waits for it. */
+export function detectHostMxcMacShellSupport(resources: HostResources, signal?: AbortSignal, onLaunched?: () => void): Promise<SandboxContainerShellSupport> {
   signal?.throwIfAborted();
   const location = mxcShellSupervisorLocation(resources);
   return detectMxcMacShellSupport({
@@ -170,7 +135,7 @@ export function detectHostMxcMacShellSupport(resources: HostResources, signal?: 
     requireRuntimeRoot: requireMxcContainerStartRoot,
     async canary(root) {
       try {
-        return await runSeatbeltCanary(location, root, signal);
+        return await runSeatbeltCanary(location, root, signal, {}, onLaunched);
       } catch {
         signal?.throwIfAborted();
         return { verdict: "shell-start-failed" };
@@ -278,6 +243,7 @@ interface CanaryTestOverrides {
 
 async function runSeatbeltCanary(
   location: ReturnType<typeof mxcShellSupervisorLocation>, root: string, signal?: AbortSignal, overrides: CanaryTestOverrides = {},
+  onLaunched?: () => void,
 ): Promise<CanaryResult> {
   let scratch: string | undefined;
   let socketAlias: string | undefined;
@@ -397,6 +363,7 @@ async function runSeatbeltCanary(
     const staged = await stageMxcShellRequest(config, request);
     const launch = startMxcShellSupervisor(staged, timeoutMs, signal,
       () => { void proxy?.close(); }, "macos-shell-canary", location);
+    onLaunched?.();
     let stdout = "";
     launch.child.stdout.setEncoding("utf8").on("data", (chunk: string) => { stdout += chunk; });
     launch.child.stderr.resume();

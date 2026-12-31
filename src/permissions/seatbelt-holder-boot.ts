@@ -17,8 +17,9 @@ import {
 } from "./holder-label-sweep.js";
 import { MxcHolderStartRefusedError } from "./mxc-extension-errors.js";
 import {
-  buildSeatbeltHolderLaunch, closeHeldHolderLeases, gateSeatbeltHolderStartsOn, measureSeatbeltHolderLaunchers, startSeatbeltHolderNow, type SeatbeltHolder, type SeatbeltHolderLaunchers,
+  captureSeatbeltHolderFloors, closeHeldHolderLeases, composeSeatbeltHolderLaunch, gateSeatbeltHolderStartsOn, measureSeatbeltHolderLaunchers, startSeatbeltHolderNow, type SeatbeltHolder, type SeatbeltHolderLaunchers,
 } from "./seatbelt-holder-launch.js";
+import { killChild, signalProcess, signalProcessGroup } from "../shared/process-signal.js";
 
 const log = createLogger("seatbelt-holder-boot");
 
@@ -92,11 +93,13 @@ export async function proveSeatbeltHolderRoute(deps: SeatbeltHolderBootDependenc
   let bystander: ChildProcess | undefined;
   const unproven = (detail: string): SeatbeltHolderRouteProof => ({ state: "unproven", reason: "sweep-unproven", detail });
   try {
+    // Both canaries start at this moment in this folder, so one capture of the host's floors serves both.
+    const floors = await captureSeatbeltHolderFloors({ cwd: work, writeRoots: [work] }, deps.signal);
     const start = async (): Promise<{ holder: SeatbeltHolder; job: number }> => {
-      const launch = await buildSeatbeltHolderLaunch({
+      const launch = composeSeatbeltHolderLaunch({
         command: "/bin/sh", args: ["-c", CANARY_SCRIPT], cwd: work, env: { PATH: "/usr/bin:/bin" },
         readRoots: [], writeRoots: [work], network: "offline", labels: newHolderLabels(deps.home),
-      }, deps.signal);
+      }, floors);
       const holder = await startSeatbeltHolderNow(launch, {
         label: "boot:holder-canary", helper, launchers, admittedDigest: launch.digest, assertStillValid: () => deps.signal?.throwIfAborted(),
       });
@@ -105,11 +108,15 @@ export async function proveSeatbeltHolderRoute(deps: SeatbeltHolderBootDependenc
       jobs.push(job);
       return { holder, job };
     };
-    const a = await start();
-    const b = await start();
+    // Beside each other; both settle first, so a failed start leaves no canary that the cleanup below does not know.
+    const [startedA, startedB] = await Promise.allSettled([start(), start()]);
+    if (startedA.status === "rejected") throw startedA.reason;
+    if (startedB.status === "rejected") throw startedB.reason;
+    const a = startedA.value;
+    const b = startedB.value;
     bystander = spawn("/bin/sleep", ["59"], { stdio: "ignore" });
     // C1: the group stop misses the background job; the sweep of A's label must find and end it.
-    process.kill(-a.holder.process.pid, "SIGKILL");
+    signalProcessGroup(a.holder.process.pid, "SIGKILL");
     await a.holder.process.completion;
     if (!alive(a.job)) return unproven("the canary's background job left with its group, so the check proves nothing");
     const c1 = await runHolderSweep(helper, "sweep", a.holder.labels.holder, TOOL_TIMEOUT_POLICY.mxcMacHolderSweepMs, a.holder.exitBaseline);
@@ -128,11 +135,11 @@ export async function proveSeatbeltHolderRoute(deps: SeatbeltHolderBootDependenc
     if (error instanceof MxcHolderStartRefusedError) return unproven(`a canary did not start: ${error.message}`);
     return unproven(errorMessage(error));
   } finally {
-    bystander?.kill("SIGKILL");
+    killChild(bystander, "SIGKILL");
     await Promise.allSettled(holders.map(holder => holder.dispose("holder boot check")));
     // A failed check may leave a canary's escaped job; Ave started it, so Ave ends it.
     for (const job of jobs) {
-      try { process.kill(job, "SIGKILL"); } catch { /* already gone */ }
+      try { signalProcess(job, "SIGKILL"); } catch { /* already gone */ }
     }
     rmSync(work, { recursive: true, force: true });
   }
@@ -217,7 +224,7 @@ export function startHolderWatcher(helper: HolderSweepHelper, input: { readonly 
       if (child === undefined || child.exitCode !== null) return false;
       const exited = new Promise<number | null>(resolve => child.once("exit", code => resolve(code)));
       child.stdin?.end();
-      const timer = setTimeout(() => child.kill("SIGKILL"), TOOL_TIMEOUT_POLICY.mxcMacHolderSweepMs);
+      const timer = setTimeout(() => killChild(child, "SIGKILL"), TOOL_TIMEOUT_POLICY.mxcMacHolderSweepMs);
       const code = await exited;
       clearTimeout(timer);
       if (code !== 0) log.warn({ code }, "holder watcher's quit sweep was not clean");

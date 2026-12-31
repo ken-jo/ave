@@ -2,10 +2,11 @@
 import "../../../../../test/renderer/setup.js";
 import { withApprovalSurface } from "../../../../../test/renderer/helpers.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { WorkBoardPanel } from "../WorkBoardPanel.js";
+import { MARKDOWN_REMARK_PLUGINS } from "../../utils/markdown-plugins.js";
 import type { AveApi } from "../../types.js";
-import type { WorkItemResolved } from "../../../../shared/work-board-types.js";
+import type { RunProgressEventPayload, WorkItemResolved } from "../../../../shared/work-board-types.js";
 import { SUPPORTED_LOCALES } from "../../../../i18n/locale.js";
 import { loadLocaleMessages } from "../../../../i18n/messages/index.js";
 import { getLocale, setLocale, t } from "../../../../i18n/runtime.js";
@@ -46,6 +47,26 @@ it("shows a busy status while waiting for work item details", async () => {
   expect(region.getAttribute("aria-busy")).toBe("true");
   await waitFor(() => expect(region.querySelector('[role="status"]')?.textContent).toBe(t("workBoard.loadingLabel")));
   expect(region.querySelector("[data-loader]")).toBeTruthy();
+});
+
+it("parses only the live text again while a run reports steps", async () => {
+  let report: (step: RunProgressEventPayload) => void = () => {};
+  const api = {
+    ...apiFor({ ...ITEM, status: "in_progress", status_resolved: "in_progress", runStatus: "executing", runId: "run-1", plan: "## Plan", output: "Earlier output" }),
+    onWorkBoardRunProgress: (listener: typeof report) => { report = listener; return () => {}; },
+  } as unknown as AveApi;
+  await openDetails(api);
+  const step = (turn: number, text: string) => act(async () => { report({ itemId: 1, phase: "executing", turn, text, at: ITEM.created_at }); });
+  await step(1, "First step");
+  const parsed: string[] = [];
+  MARKDOWN_REMARK_PLUGINS?.push(() => (_tree: unknown, file: { value: unknown }) => { parsed.push(String(file.value)); });
+  try {
+    await step(2, "Second step");
+    expect(screen.getByTestId("work-board-run-plan").textContent).toContain("Plan");
+    expect(parsed).toEqual(["Second step"]);
+  } finally {
+    MARKDOWN_REMARK_PLUGINS?.pop();
+  }
 });
 
 afterEach(() => {

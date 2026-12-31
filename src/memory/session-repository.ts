@@ -57,6 +57,7 @@ import { dlpSafeCandidate, isSafeStructuralId } from "../shared/dlp-safe-id.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { parseJsonlLines } from "../lib/jsonl-record-file.js";
 import { scanMatchingJsonlLines, scanMatchingLinesForDisplay } from "./session-jsonl.js";
+import { MIN_LIST_ROWS_BYTES, previewText, readListRows } from "./session-list-rows.js";
 import { isScheduleRunRecord, storedSchedule } from "./session-scan.js";
 import { type ArchivedHistory, historyCursor, isLargeSessionFile, LARGE_SESSION_BYTES, readSessionHistoryPage } from "./session-history-page.js";
 import { inspectLargeTranscript, readLargeUsage, regularTranscript } from "./large-session-resume.js";
@@ -2700,7 +2701,17 @@ export class SessionRepository {
     return this.readSessionPage(options, (id) => this.loadSessionMetadata(id));
   }
 
-  private readSessionPage(options: ListSessionsOptions, readMetadata: MetadataReader, verifyAll = false): SessionListEntry[] {
+  /** The ids `listSessions` lists, in its order, without reading a transcript. */
+  listSessionIds(options: ListSessionsOptions = {}): string[] {
+    return this.readScopedPage(options, (id) => this.loadSessionMetadata(id), ({ id }) => id);
+  }
+
+  private readSessionPage(options: ListSessionsOptions, readMetadata: MetadataReader): SessionListEntry[] {
+    return this.readScopedPage(options, readMetadata, (session) => this.toSessionListEntry(session, readMetadata));
+  }
+
+  private readScopedPage<T>(options: ListSessionsOptions, readMetadata: MetadataReader,
+    toRow: (session: SessionFile & { metadata: SessionMetadata | null }) => T, verifyAll = false): T[] {
     const limit = Number.isFinite(options.limit)
       ? Math.max(0, Math.floor(options.limit ?? 0))
       : Number.POSITIVE_INFINITY;
@@ -2739,7 +2750,7 @@ export class SessionRepository {
         return timeDelta !== 0 ? timeDelta : b.id.localeCompare(a.id);
       });
     for (const id of missing) this.sessionSummaries.delete(id);
-    const page: SessionListEntry[] = [];
+    const page: T[] = [];
     for (const session of candidates) {
       if (!isValidSessionId(session.id)) {
         throw new InvalidSessionFilenameError(`loadSessionMetadata: invalid sessionId "${session.id}"`);
@@ -2748,12 +2759,12 @@ export class SessionRepository {
         const stat = statPathIfPresent(join(this.sessionsDir, `${session.id}.jsonl`));
         if (!stat || stat.size !== session.size || stat.mtime.getTime() !== session.modifiedAt.getTime()) {
           // Retry the full descriptor scan once when a concurrent edit invalidates the ranking.
-          return this.readSessionPage(options, readMetadata, true);
+          return this.readScopedPage(options, readMetadata, toRow, true);
         }
       }
       const metadata = readMetadata(session.id);
       if (!matchesSessionScope(metadata, options)) continue;
-      page.push(this.toSessionListEntry({ ...session, metadata }, readMetadata));
+      page.push(toRow({ ...session, metadata }));
       if (page.length === limit) break;
     }
     return page;
@@ -2787,7 +2798,7 @@ export class SessionRepository {
             : t("be_memoryManager.sessionTitleShort", { id: session.id.slice(0, 8) }),
           preview: t("be_memoryManager.sessionPreviewTooLarge"),
         }
-      : this.readSessionSummary(session.id, !!metadata?.checkpoints, readMetadata);
+      : this.readSessionSummary(session.id, session.size, !!metadata?.checkpoints, readMetadata);
     return {
       id: session.id,
       modifiedAt: session.modifiedAt,
@@ -3358,16 +3369,10 @@ export class SessionRepository {
     let lastUser = "";
     let lastContent = "";
     for (const message of messages) {
-      const role = (message as Record<string, unknown>)?.role;
-      const content = (message as Record<string, unknown>)?.content;
-      if (typeof content !== "string" || content.trim().length === 0) continue;
-      // Exclude host resume instructions and host-injected rows from titles and previews, as conversation titles do;
-      // they do not describe the user's request.
-      const meta = (message as Record<string, unknown>)?.meta;
-      if (isRecord(meta) && (meta.resumesInterruptedTurn === true || meta.hostInjectionId !== undefined)) continue;
-      const normalized = unwrapStagedText(content, t, "body").replace(/\s+/g, " ").trim();
+      const normalized = previewText(message);
+      if (normalized === undefined) continue;
       lastContent = normalized;
-      if (role === "user") lastUser = normalized;
+      if ((message as Record<string, unknown>).role === "user") lastUser = normalized;
     }
 
     return {
@@ -3383,14 +3388,31 @@ export class SessionRepository {
     if (version) return `${locale}:${version}`;
   }
 
-  private readSessionSummary(sessionId: string, hasCheckpoints: boolean, readMetadata?: MetadataReader): SessionSummary {
+  private readEndsForList(sessionId: string): unknown[] | null {
+    try {
+      return readListRows(join(this.sessionsDir, `${sessionId}.jsonl`), (row) => this.normalizeStoredOutputCapture(sessionId, row));
+    } catch {
+      // The full read decides what a missing, changing or unreadable transcript shows.
+      return null;
+    }
+  }
+
+  private readSessionSummary(sessionId: string, size: number, hasCheckpoints: boolean, readMetadata?: MetadataReader): SessionSummary {
     const version = this.summaryVersion(sessionId);
     const cached = this.sessionSummaries.get(sessionId);
     // Only a user row in the transcript rules out checkpoint recovery. A live
     // journal can precede its file, and an orphan can change independently.
-    if (cached && cached.version === version && (!hasCheckpoints || cached.hasUser) && !this.isTurnJournalLive(sessionId)
-      && !fileVersion(turnInflightPath(this.sessionsDir, sessionId))) return cached;
+    const settled = !this.isTurnJournalLive(sessionId)
+      && !fileVersion(turnInflightPath(this.sessionsDir, sessionId));
+    if (settled && cached && cached.version === version && (!hasCheckpoints || cached.hasUser)) return cached;
     this.sessionSummaries.delete(sessionId);
+    const ends = version && settled && size >= MIN_LIST_ROWS_BYTES ? this.readEndsForList(sessionId) : null;
+    if (version && ends && version === this.summaryVersion(sessionId)) {
+      const summary = this.deriveSessionSummary(sessionId, ends);
+      // The naming row is a user row, so no checkpoint can add to this transcript.
+      this.sessionSummaries.set(sessionId, { version, ...summary, hasUser: true });
+      return summary;
+    }
     const loaded = this.loadSessionWithSource(sessionId, readMetadata);
     const summary = this.deriveSessionSummary(sessionId, loaded?.messages ?? null);
     // Recovery inputs can appear and disappear entirely within a single load.

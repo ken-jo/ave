@@ -1202,6 +1202,7 @@ describe("StdioTransport — regression", () => {
     try {
       const killCalls: string[] = [];
       class StubbornChild extends EventEmitter {
+        pid = 2_000_000_000;
         stdout = new PassThrough();
         stderr = new PassThrough();
         stdin = {
@@ -1271,6 +1272,7 @@ describe("StdioTransport — regression", () => {
     try {
       const killCalls: string[] = [];
       class BrokenStdinChild extends EventEmitter {
+        pid = 2_000_000_000;
         stdout = new PassThrough();
         stderr = new PassThrough();
         stdin = {
@@ -1285,6 +1287,10 @@ describe("StdioTransport — regression", () => {
         signalCode: NodeJS.Signals | null = null;
         kill(signal?: string): boolean {
           killCalls.push(signal ?? "SIGTERM");
+          if (signal === "SIGKILL") {
+            this.signalCode = "SIGKILL";
+            queueMicrotask(() => this.emit("exit", null, "SIGKILL"));
+          }
           return true;
         }
       }
@@ -1313,9 +1319,11 @@ describe("StdioTransport — regression", () => {
       await vi.advanceTimersByTimeAsync(0);
       await connectPromise;
 
-      await client.disconnect();
+      const stopped = client.disconnect();
+      await vi.advanceTimersByTimeAsync(0);
       expect(killCalls).toContain("SIGTERM");
       await vi.advanceTimersByTimeAsync(3_500);
+      await stopped;
       expect(killCalls).toContain("SIGKILL");
     } finally {
       vi.useRealTimers();

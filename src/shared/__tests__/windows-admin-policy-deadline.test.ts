@@ -30,7 +30,7 @@ vi.mock("node:child_process", async (importOriginal) => ({
   },
   spawn: (executable: string) => {
     native.spawned.push(executable);
-    const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), kill: vi.fn(() => true) });
+    const child = Object.assign(new EventEmitter(), { pid: 2_000_000_000, stdout: new PassThrough(), stderr: new PassThrough(), kill: vi.fn(() => true) });
     native.children.push(child);
     return child;
   },

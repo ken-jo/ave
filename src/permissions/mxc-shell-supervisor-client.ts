@@ -17,6 +17,7 @@ import {
   captureShellWorkingDirectoryIdentity, matchesShellWorkingDirectoryIdentity, sameShellWorkingDirectoryIdentity,
   type ShellWorkingDirectoryIdentity,
 } from "./shell-working-directory-identity.js";
+import { killChild } from "../shared/process-signal.js";
 
 type ShellStart = Extract<MxcFramePayload, { type: "shell-start" }>;
 type ShellReceipt = Extract<MxcFramePayload, { type: "exit" | "stopped" | "error" }>;
@@ -233,6 +234,12 @@ function refillStandby(location: ShellSupervisorLocation): void {
   });
 }
 
+/** Boot, once the sandbox state is final: start the first command's supervisor before the command. The check's own standby
+ * went with the status changes that followed it. */
+export function prepareMxcShellStandby(): void {
+  refillStandby(mxcShellSupervisorLocation());
+}
+
 function takeShellSupervisor(location: ShellSupervisorLocation, label: string): ShellSupervisorProcess {
   assertManagedChildProcessAdmissionOpen(label);
   const key = standbyKey(location);
@@ -344,7 +351,7 @@ export function startMxcShellSupervisor(
     revoke();
     // Only the supervisor child belongs to this host. Its workload has a separate owner.
     if (result.cleanupUnverified && !quitting && child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
-      child.kill("SIGKILL");
+      killChild(child, "SIGKILL");
     }
     closeControl();
     const drained = Promise.all([child.stdout, child.stderr].map(

@@ -35,7 +35,7 @@ describe("container route call sites", () => {
     // The setup benchmark uses the shared builder to generate the profile it runs against its fixture.
     expect(callers(/\bmxc-macos\.[jt]s\b|\bdetectHostMxcMacShellSupport\b/u, "src/permissions/mxc-macos.ts"))
       .toEqual(["scripts/perf/bench-core-a2.ts", "scripts/perf/bench-core-a4.ts", "src/boot/steps/sandbox-init.ts",
-        "src/permissions/mxc-shell-supervisor-service.ts", "src/tools/mxc-posix-shell-launch.ts"]);
+        "src/permissions/mxc-macos-request.ts", "src/tools/mxc-posix-shell-launch.ts"]);
     expect(callers(/\bsetContainerShellSubstrate\s*\(/u, "src/permissions/sandbox-capability.ts"))
       .toEqual(["src/boot/steps/sandbox-init.ts"]);
   });
@@ -50,8 +50,8 @@ describe("container route call sites", () => {
     ];
     const route = files.map(file => readFileSync(file, "utf8")).join("\n");
     expect(route).not.toMatch(/(?:\bexecFile\b|\bps\b|\bpgrep\b|mxc-exec-mac|\bprocess\.kill\b|\bdetached\s*:)/u);
-    expect(route.match(/\b\w+\.kill\s*\([^)]*\)/gu)).toEqual(['child.kill("SIGKILL")']);
-    expect(route).toMatch(/if \(result\.cleanupUnverified[^\n]*\) \{\s*child\.kill\("SIGKILL"\);/u);
+    expect(route.match(/\b\w+\.kill\s*\([^)]*\)|\b(?:killChild|signalProcess\w*)\s*\([^)]*\)/gu)).toEqual(['killChild(child, "SIGKILL")']);
+    expect(route).toMatch(/if \(result\.cleanupUnverified[^\n]*\) \{\s*killChild\(child, "SIGKILL"\);/u);
   });
 
   it("limits the route selector to startup, holder selection and filter proof", () => {

@@ -4,6 +4,7 @@ import { win32 } from "node:path";
 import { windowsQueryCore, type WindowsQueryCore } from "../main/windows-paths/query-core.js";
 import { withWindowsPathKindHelperAsync } from "../main/windows-paths/path-kind-launcher.js";
 import { AVE_HOME_CONFIGURATION_DIRECTORY } from "./ave-home-configuration-marker.js";
+import { killChild } from "./process-signal.js";
 
 /** Only settings, policy and the root permissions store can use the native commit.
  * The request carries observations, never authority to skip the native owner's checks. */
@@ -97,7 +98,7 @@ class ReplacementPipe {
     this.closed = new Promise(resolve => child.once("close", () => resolve()));
     const stop = (cause: unknown) => {
       this.failed?.(cause);
-      if (!child.killed) child.kill();
+      if (!child.killed) killChild(child);
     };
     child.once("error", stop);
     child.stdin.on("error", stop);
@@ -116,7 +117,7 @@ class ReplacementPipe {
 
   close() {
     this.child.stdin.end();
-    const force = setTimeout(() => this.child.kill(), PERMISSIONS_IDLE_MS);
+    const force = setTimeout(() => killChild(this.child), PERMISSIONS_IDLE_MS);
     return this.closed.finally(() => clearTimeout(force));
   }
 }
@@ -154,7 +155,7 @@ async function exchange(pipe: ReplacementPipe, input: WindowsConfigurationRename
   const { claim, deadline } = input;
   const { child } = pipe;
   let granted = false;
-  const timeout = setTimeout(() => child.kill(), Math.max(1, Math.ceil(deadline - performance.now())));
+  const timeout = setTimeout(() => killChild(child), Math.max(1, Math.ceil(deadline - performance.now())));
   const abort = () => { if (!granted) pipe.failed?.(signal.reason); };
   try {
     const result = await new Promise<string>((resolve, reject) => {

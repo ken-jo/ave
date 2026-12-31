@@ -115,7 +115,7 @@ function serveReply(beforeWrite?: (received: number) => void | Promise<void>) {
     },
   });
   const child = Object.assign(new EventEmitter(), {
-    stdin, stdout, stderr: new PassThrough(), exitCode: null, signalCode: null, kill: vi.fn(),
+    pid: 2_000_000_000, stdin, stdout, stderr: new PassThrough(), exitCode: null, signalCode: null, kill: vi.fn(),
   });
   child.kill.mockImplementation(() => { queueMicrotask(() => child.emit("exit", 0, null)); return true; });
   spawnHost.mockReturnValue(child);

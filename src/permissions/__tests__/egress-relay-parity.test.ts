@@ -370,6 +370,14 @@ describe("egress relay parity", () => {
     const refusedPlain = plain.statusLine() === "HTTP/1.1 403 Forbidden" && plain.output().includes("destination is a reserved address");
     expect(refusedPlain).toBe(true);
     expect(ask).not.toHaveBeenCalled();
+    // Windows PowerShell shows a refusal's text only when its length is given, on both paths.
+    const tunnel = send(relay.port, `CONNECT 169.254.169.254:80 HTTP/1.1\r\nHost: 169.254.169.254:80\r\nProxy-Authorization: ${relay.proxyAuthorization}\r\n\r\n`);
+    for (const reply of [plain, tunnel]) {
+      await expect.poll(() => {
+        const [head, body = ""] = reply.output().split("\r\n\r\n");
+        return body !== "" && head?.includes(`\r\nContent-Length: ${body.length}\r\n`);
+      }).toBe(true);
+    }
     // A zone id is not a destination on the relay.
     ask.mockClear();
     const zoned = await refused(relay, "[fe80::1%25eth0]:80");

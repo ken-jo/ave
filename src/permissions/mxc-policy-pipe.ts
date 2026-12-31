@@ -7,6 +7,7 @@ import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { decodeWindowsNativeReply } from "../shared/windows-native-host.js";
 import { commitUnderAdmission } from "../shared/admission-commit.js";
 import { createMxcStartAuthorization } from "./mxc-start-authorization.js";
+import { killChild } from "../shared/process-signal.js";
 
 const MAX_POLICY_BYTES = 4 * 1024 * 1024;
 const SYNCHRONIZE = 0x00100000;
@@ -191,7 +192,7 @@ export async function openMxcPolicyPipe(bytes: Buffer, pipe: string, options?: b
         });
       }
       cleanup(() => server.stdin.destroy());
-      if (!closed && !exited && server.exitCode == null && server.signalCode == null) cleanup(() => server.kill("SIGKILL"));
+      if (!closed && !exited && server.exitCode == null && server.signalCode == null) cleanup(() => killChild(server, "SIGKILL"));
       await stopped;
       if (failure) throw failure;
     });
@@ -202,7 +203,7 @@ export async function openMxcPolicyPipe(bytes: Buffer, pipe: string, options?: b
     if (failing) return;
     failing = true;
     if (stopHeld !== undefined) cleanup(stopHeld);
-    else if (bound?.exitCode === null && bound.signalCode === null) cleanup(() => bound?.kill());
+    else if (bound?.exitCode === null && bound.signalCode === null) cleanup(() => killChild(bound));
     void release().then(() => { rejectReady(recordFailure(error)); }, (releaseError) => { rejectReady(recordFailure(releaseError)); });
   };
   const revoke = () => {

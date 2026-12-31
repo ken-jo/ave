@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { terminateChildProcess } from "../terminate-child-process.js";
 
 function fakeChild(): {
+  pid: number;
   exitCode: number | null;
   signalCode: NodeJS.Signals | null;
   killed: boolean;
@@ -13,6 +14,8 @@ function fakeChild(): {
 } {
   const kill = vi.fn<(signal?: NodeJS.Signals | number) => boolean>();
   const child = {
+    // No system hands out a number this high.
+    pid: 2_000_000_000,
     exitCode: null,
     signalCode: null,
     killed: false,

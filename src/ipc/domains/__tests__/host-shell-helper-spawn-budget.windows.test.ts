@@ -1,7 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { testSurface } from "../../../__tests__/support/approval-surface.js";
-import { existsSync, mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { IpcMainInvokeEvent } from "electron";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -163,7 +164,9 @@ describe.skipIf(!helperPresent)("host shell admission native helper launch budge
   async function admitGitStatus(toolName: "bash" | "powershell") {
     const f = await subject();
     vi.stubEnv("AVE_HOME", f.root);
-    const project = resources.makeTmpDir("ave-spawn-budget-project-");
+    // Other workers create folders in the run temp directory. Its change time would cost one more pin launch.
+    const project = realpathSync.native(mkdtempSync(join(dirname(tmpdir()), "ave-spawn-budget-project-")));
+    onTestFinished(() => rmSync(project, { recursive: true, force: true }));
     mkdirSync(join(project, ".git"), { recursive: true });
     setShellSandboxRequestedAtBoot(true);
     setActiveSandboxCapability(windowsProxyOnlyCapability());

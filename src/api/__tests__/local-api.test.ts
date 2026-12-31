@@ -66,7 +66,7 @@ describe("local-api dispatch — public read routing", () => {
   it("serves external Usage from persisted session summaries", async () => {
     const modifiedAt = new Date();
     const sessions = {
-      listSessions: () => [{ id: "saved", modifiedAt, title: "Saved", preview: "", sessionKind: "main" }],
+      listSessionIds: () => ["saved"],
       loadSession: (id) => id === "saved" ? [{
         role: "assistant",
         meta: { createdAt: modifiedAt.getTime(), turnSummary: { freshInputTokens: 100, tokensOut: 20 } },
