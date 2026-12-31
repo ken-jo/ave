@@ -51,6 +51,20 @@ it("releases a discarded history page even when it contained no tracked rows", (
   hook.unmount();
 });
 
+it("drops completed payloads on a same-length swap without a user or any tracked row", () => {
+  const resume: ChatEntry = { kind: "assistant", text: "shared header" };
+  const original: ChatEntry[] = [resume, { kind: "assistant", text: "x".repeat(256 * 1024) }];
+  const hook = renderHook((entries: ChatEntry[]) => useTranscriptDerivationEntries(entries, ["turn_summary"]),
+    { initialProps: original });
+  const tools: ChatEntry[] = [resume, { kind: "tool_group", status: "done", groupId: "g", groupIds: ["g"], tools: [] }];
+  hook.rerender(tools);
+  expect(hook.result.current).toBe(tools);
+  const replaced: ChatEntry[] = [resume, { kind: "assistant", text: "new page" }];
+  hook.rerender(replaced);
+  expect(hook.result.current).toBe(replaced);
+  hook.unmount();
+});
+
 it("compares a streaming edit once, including when later renders use a new list of the same kinds", () => {
   const first: ChatEntry[] = [{ kind: "assistant", streaming: true, text: "a" }];
   let reads = 0;

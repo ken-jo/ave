@@ -1,6 +1,7 @@
 import { WindowsSearchAdmission, type SearchIndexWork } from "./session-search-admission-win32.js";
 import { lstatSync, readFileSync } from "node:fs";
-import { bindWindowsJournal, bindWindowsSessionAppend, bindWindowsSessionWrite } from "../shared/ave-home-configuration-access.js";
+import { bindWindowsJournal, bindWindowsSessionAppend, bindWindowsSessionSearch, bindWindowsSessionWrite } from "../shared/ave-home-configuration-access.js";
+import { readWindowsSearchIndex } from "./session-search-core-win32.js";
 import { join } from "node:path";
 import { isValidSessionId } from "../shared/session-id.js";
 import type { ScheduleRunRecord } from "../shared/routines-types.js";
@@ -109,6 +110,10 @@ export class WindowsSessionRepository extends SessionRepository {
       if (signal?.aborted) return { unanswered: "busy" };
       const revision = this.searchSourceRevision;
       const policy = admit();
+      let scope: ReturnType<typeof bindWindowsSessionSearch>;
+      if (policy === "enabled" || policy === "enabled-with-recovery") {
+        try { scope = bindWindowsSessionSearch(this.aveDir); } catch { return { unanswered: "unavailable" }; }
+      }
       if (policy !== "inactive") this.flushSearchWrites(admit, readPolicy);
       if (!this.canUseSearchIndex("read", admit)) {
         if (this.searchSourceWrites > 0) return { unanswered: "busy" };
@@ -116,10 +121,15 @@ export class WindowsSessionRepository extends SessionRepository {
         return { unanswered: policy === "inactive" && readPolicy() !== "inactive" ? "busy" : "unavailable" };
       }
       const assertLive = () => {
+        scope?.current();
         if (revision !== this.searchSourceRevision || this.searchSourceWrites !== 0 || admit() !== policy) throw new Error("Session search authorization changed");
       };
       onAdmission?.(assertLive);
-      return this.searchAdmittedHistory(query, options, assertLive, signal);
+      const read = scope?.read;
+      // Both sides of the asynchronous read must use the same project and kind.
+      const filter = read ? { ...options } : options;
+      return this.searchAdmittedHistory(query, filter, assertLive, signal,
+        read ? () => readWindowsSearchIndex(read, query, filter) : undefined);
     }, { bootQuery, signal });
   }
 
@@ -131,6 +141,11 @@ export class WindowsSessionRepository extends SessionRepository {
   override searchSessions(query: string, options: Pick<ListSessionsOptions, "kind" | "routineId" | "projectRoot" | "includeUnscoped"> = {}): SessionSearchEntry[] {
     // Require two code points; exactly two use LIKE because trigram MATCH requires three.
     if ([...query.trim()].length < 2) return [];
+    // The synchronous compatibility API cannot acquire a native read. Never
+    // open a second SQLite connection on behalf of an attached profile.
+    if (!this.admission) {
+      try { if (bindWindowsSessionSearch(this.aveDir)) return []; } catch { return []; }
+    }
     const admit = this.admission === undefined ? this.getSearchIndexPolicy : (): SessionSearchIndexPolicy => "inactive";
     return this.canUseSearchIndex("read", admit) ? super.searchSessions(query, options) : [];
   }

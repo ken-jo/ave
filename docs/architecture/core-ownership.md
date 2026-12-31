@@ -55,6 +55,33 @@ back to the one-shot helper. The host still validates the returned directory
 and owns its existing code page cache. Both normal and incomplete shutdown
 await the owner under the application cleanup deadline.
 
+### Windows logon sharing
+
+Use `AVE_NATIVE_WINDOWS_QUERIES=shared` with the same pinned development
+build to opt into one Rust service process per authenticated logon and
+compatible executable image. Each Electron or headless host launches a
+small stdio relay. The relay owns the parent lifetime pipe. Only the service
+holds the profile lock and pending transactions. Concurrent clients can
+own different profiles. A second writer to the same profile is refused.
+The existing direct trial and production defaults remain unchanged.
+
+The local pipe authenticates both processes against the pinned image,
+user, logon, session and token restrictions before the relay discloses
+the initialization nonce. Each connection has its own handshake, epoch,
+reservation and grants. Election may retry before that first credential.
+There is no reconnect or replay of an operation in flight. Losing a relay
+cancels only its connection. The shutdown receipt follows cancellation,
+worker join and release of the profile. The last disconnect allows a
+short idle interval before the listener exits.
+
+The confirmed profile service also answers bounded read-only search queries
+against the existing Windows session index. It accepts structured filters
+and search text. SQL and paths are selected by the service. The host retains
+source admission and the original transcript search for uncovered ranges.
+Index writes, rebuilding, history and metadata orchestration remain in the
+host. This trial does not authorize a default rollout or removal of older
+clients.
+
 ### Profile ownership
 
 The initial handshake grants no profile access. After home admission,

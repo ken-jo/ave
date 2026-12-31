@@ -39,7 +39,7 @@ export class WindowsQueryCore {
 
   #writes: Promise<void> = Promise.resolve();
 
-  constructor(private readonly binary: string, private readonly digest: string, private readonly home?: string) {}
+  constructor(private readonly binary: string, private readonly digest: string, private readonly home?: string, private readonly shared = false) {}
 
   #profileEpoch?: number;
   get ownsProfile(): boolean {
@@ -56,6 +56,15 @@ export class WindowsQueryCore {
     await core.windowsProfile(epoch, "confirm");
     this.#profileEpoch = epoch;
     if (!this.ownsProfile) throw new Error("Profile owner lost");
+  }
+
+  async searchSessions(request: string): Promise<string> {
+    const core = this.#core;
+    const epoch = this.#profileEpoch;
+    if (!core || epoch === undefined || !this.ownsProfile) throw new Error("Search owner unavailable");
+    const result = await core.windowsSessionSearch(epoch, request);
+    if (!this.ownsProfile || this.#core !== core || this.#profileEpoch !== epoch) throw new Error("Search owner changed");
+    return result;
   }
 
   async decidePolicy(evidence: string): Promise<string> {
@@ -78,7 +87,7 @@ export class WindowsQueryCore {
     const core = new CoreProcess(this.binary, TOOL_TIMEOUT_POLICY.windowsPathKindQueryMs,
       (file, args, options) => withVerifiedWindowsExecutable(file, this.digest, path =>
         spawn(path, args, { ...options, cwd: dirname(path), shell: false })),
-      this.home && Buffer.from(this.home, "utf16le").toString("hex"));
+      this.home && Buffer.from(this.home, "utf16le").toString("hex"), this.shared);
     this.#core = core;
     await core.start();
     return core;
@@ -215,9 +224,10 @@ let owner: WindowsQueryCore | undefined;
 export function configureWindowsQueryCore(home: () => string): void {
   if (process.platform !== "win32" || typeof __AVE_WINDOWS_QUERY_CORE__ === "undefined" || !__AVE_WINDOWS_QUERY_CORE__) return;
   const { resourcePath, isPackaged } = getHostResources();
-  if (readDevelopmentOnlyEnvVar("AVE_NATIVE_WINDOWS_QUERIES", process.env, isPackaged) !== "1") return;
+  const mode = readDevelopmentOnlyEnvVar("AVE_NATIVE_WINDOWS_QUERIES", process.env, isPackaged);
+  if (mode !== "1" && mode !== "shared") return;
   const { relativePath, sha256 } = __AVE_WINDOWS_QUERY_CORE__;
-  owner ??= new WindowsQueryCore(resolve(resourcePath, "..", relativePath), sha256, home());
+  owner ??= new WindowsQueryCore(resolve(resourcePath, "..", relativePath), sha256, home(), mode === "shared");
 }
 
 export function windowsJobCoreImage(): { binary: string; digest: string } | undefined {

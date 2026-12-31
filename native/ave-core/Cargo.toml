@@ -16,7 +16,13 @@ libc = "=0.2.177"
 [target.'cfg(windows)'.dependencies]
 ave-windows-effects = { path = "../windows-path-kind/effects" }
 ave-job = { path = "../windows-job/core" }
-windows-sys = { version = "=0.61.2", features = ["Win32_Storage_FileSystem"] }
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
 
 [profile.release]
 strip = "symbols"

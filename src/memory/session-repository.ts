@@ -48,7 +48,7 @@ import {
 } from "../shared/tool-result-stub.js";
 import { countLines } from "../shared/tool-result-trim.js";
 import { budgetTokens } from "../shared/token-estimate.js";
-import { SessionSearchIndex, type IndexedSessionInput } from "./session-search-index.js";
+import { SessionSearchIndex, type IndexedSessionInput, type SessionSearchIndexHit } from "./session-search-index.js";
 import { ArchivedSearchSources, searchLargeHistory } from "./large-session-search.js";
 import type { SessionSearchUnanswered } from "../shared/session-search.js";
 import { InvalidSessionFilenameError, isSessionIoError } from "./session-read-error.js";
@@ -1086,14 +1086,26 @@ export class SessionRepository {
   }
 
   protected async searchAdmittedHistory(query: string, options: Pick<ListSessionsOptions, "kind" | "routineId" | "projectRoot" | "includeUnscoped">,
-    assertLive: () => void, signal?: AbortSignal): Promise<SessionSearchEntry[] | SessionSearchUnanswered> {
+    assertLive: () => void, signal?: AbortSignal,
+    readIndex?: () => Promise<{ hits: SessionSearchIndexHit[]; gaps: string[] }>): Promise<SessionSearchEntry[] | SessionSearchUnanswered> {
     if ([...query.trim()].length < 2) return [];
     if (signal?.aborted) return { unanswered: "busy" };
     const large = new Set<string>();
     let matches: SessionSearchEntry[] | undefined;
     try {
-      matches = this.indexedMatches(query, options, id => large.add(id));
+      if (readIndex) {
+        assertLive();
+        const result = await readIndex();
+        assertLive();
+        if (signal?.aborted) return { unanswered: "busy" };
+        for (const id of result.gaps) large.add(id);
+        matches = this.presentSearchHits(result.hits);
+      } else {
+        matches = this.indexedMatches(query, options, id => large.add(id));
+      }
     } catch {
+      if (signal?.aborted) return { unanswered: "busy" };
+      try { assertLive(); } catch { return { unanswered: "busy" }; }
       return { unanswered: "unavailable" };
     }
     if (!matches) return { unanswered: "unavailable" };
@@ -1109,13 +1121,18 @@ export class SessionRepository {
     onGap?: (id: string) => void): SessionSearchEntry[] | undefined {
     // Require two code points; exactly two use LIKE because trigram MATCH requires three.
     if ([...query.trim()].length < 2) return [];
-    // Display unwrapped titles and snippets while keeping the raw source tags searchable.
-    return this.withOpenIndex(index => index.query(query, {
+    const rows = this.withOpenIndex(index => index.query(query, {
       kind: options.kind,
       routineId: options.routineId,
       projectRoot: options.projectRoot,
       includeUnscoped: options.includeUnscoped,
-    }, onGap))?.map((hit) => ({
+    }, onGap));
+    return rows && this.presentSearchHits(rows);
+  }
+
+  private presentSearchHits(rows: SessionSearchIndexHit[]): SessionSearchEntry[] {
+    // Display unwrapped titles and snippets while keeping the raw source tags searchable.
+    return rows.map((hit) => ({
       ...hit,
       ...(hit.title ? { title: unwrapStagedText(hit.title, t) } : {}),
       matchedMessage: stripStagedEnvelopeTags(hit.matchedMessage),

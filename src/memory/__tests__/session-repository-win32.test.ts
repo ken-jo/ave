@@ -98,6 +98,51 @@ describe("SessionRepository", () => {
       vi.unstubAllEnvs();
     });
 
+    it.runIf(process.platform === "win32")("passes only search text and scope to the active owner and preserves UTF-16 excerpt boundaries", async () => {
+      const read = vi.spyOn(core, "searchSessions").mockResolvedValue(JSON.stringify({
+        hits: [{ sessionId: id, timestamp: "2026-12-30", title: "", sessionKind: "subagent", matchedMessage: [0xdc00, 37, 95] }],
+        gaps: [],
+      }));
+      const hits = await repository.searchSessionsIncludingHistory(" %_ ", { kind: "subagent", projectRoot: "P", includeUnscoped: true });
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(read.mock.calls[0]?.[0] ?? "null")).toEqual({ query: "%_", kind: "subagent", projectRoot: "P", includeUnscoped: true });
+      expect(hits).toEqual([{ sessionId: id, sessionKind: "subagent", timestamp: "2026-12-30", matchedMessage: "\udc00%_" }]);
+      expect(existsSync(join(dir, "search", "index.db"))).toBe(false);
+    });
+
+    it.runIf(process.platform === "win32")("refuses malformed or declined reads without opening another index or treating a refusal as zero hits", async () => {
+      const hit = { sessionId: id, timestamp: "2026-12-30", title: "", sessionKind: "main", matchedMessage: "abc" };
+      const read = vi.spyOn(core, "searchSessions");
+      const cases = [
+        "null", '{"hits":[],"gaps":[],"gaps":[]}', JSON.stringify({ hits: [], gaps: ["../outside"] }),
+        JSON.stringify({ hits: Array(51).fill(hit), gaps: [] }),
+        JSON.stringify({ hits: [{ ...hit, sessionKind: "routine" }], gaps: [] }),
+        JSON.stringify({ hits: [{ ...hit, matchedMessage: [1] }], gaps: [] }),
+      ];
+      for (const reply of cases) {
+        read.mockResolvedValueOnce(reply);
+        expect(await repository.searchSessionsIncludingHistory("abc")).toEqual({ unanswered: "unavailable" });
+      }
+      expect(await repository.searchSessionsIncludingHistory("x".repeat(65536))).toEqual({ unanswered: "unavailable" });
+      expect(read).toHaveBeenCalledTimes(cases.length);
+      expect(repository.searchSessions("abc")).toEqual([]);
+      expect(existsSync(join(dir, "search", "index.db"))).toBe(false);
+    });
+
+    it.runIf(process.platform === "win32")("discards a result on abort or profile loss and refuses subsequent reads", async () => {
+      const abort = new AbortController();
+      const read = vi.spyOn(core, "searchSessions").mockResolvedValue('{"hits":[],"gaps":[]}');
+      const pending = repository.searchSessionsIncludingHistory("abc", {}, abort.signal);
+      abort.abort();
+      expect(await pending).toEqual({ unanswered: "busy" });
+      const stale = repository.searchSessionsIncludingHistory("abc");
+      setAveHomeConfigurationOwner(undefined);
+      expect(await stale).toEqual({ unanswered: "busy" });
+      expect(await repository.searchSessionsIncludingHistory("abc")).toEqual({ unanswered: "unavailable" });
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(existsSync(join(dir, "search", "index.db"))).toBe(false);
+    });
+
     it.runIf(process.platform === "win32")("pins a newly created journal folder on retry and never adopts another journal", async () => {
       writeFileSync(target, `${JSON.stringify(first)}\n`);
       const folder = join(dir, "sessions", id);

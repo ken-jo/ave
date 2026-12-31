@@ -192,32 +192,54 @@ function regularIdentity(path: string): string | null {
   return `${file.volumeSerial}:${file.fileId}:${file.changeTime}`;
 }
 
-function bindSessionOwner(home: string, sessionId: string, assertWritable: () => void) {
+function bindSessionAuthority(home: string) {
   const core = windowsQueryCore();
   if (!core) return;
   const seal = getWindowsConfigurationWriteSeal();
   const primary = aveHome();
   if (home.toLowerCase() !== primary.toLowerCase() && home.toLowerCase() !== seal?.home.toLowerCase()) return;
-  if (!core.ownsProfile || seal?.kind !== "sealed" || seal.home !== home || home !== primary || !isValidSessionId(sessionId)
-    || sessionId.length + ".jsonl".length > 255) throw new Error("Unverified session destination");
+  if (!core.ownsProfile || seal?.kind !== "sealed" || seal.home !== home || home !== primary) throw new Error("Unverified session destination");
   const owner = bindOwner();
   const current = () => {
     owner();
     const live = getWindowsConfigurationWriteSeal();
     if (core !== windowsQueryCore() || !core.ownsProfile || aveHome() !== home || live?.kind !== "sealed" || live.home !== home
       || live.rootIdentity !== seal.rootIdentity || live.sid !== seal.sid) throw new Error("Session owner changed");
-    assertWritable();
   };
   owner();
+  return { core, seal, current, owner };
+}
+
+export function bindWindowsSessionSearch(home: string) {
+  const scope = bindSessionAuthority(home);
+  if (!scope) return;
+  return { current: scope.current, read: (request: string) => scope.core.searchSessions(request) };
+}
+
+function bindSessionOwner(home: string, sessionId: string, assertWritable: () => void) {
+  const scope = bindSessionAuthority(home);
+  if (!scope) return;
+  if (!isValidSessionId(sessionId) || sessionId.length + ".jsonl".length > 255) throw new Error("Unverified session destination");
+  const { core, seal, owner } = scope;
+  const current = () => {
+    scope.current();
+    assertWritable();
+  };
   // One fresh no-follow chain per attempt, held through the live grant.
   const publish = (target: string, body: string, packet: (retry: boolean) => string, stream = false, receipt?: (text: string) => void) => {
     let retry = false;
-    const attempt = (claim: Int32Array) => runAveHomeAuthorityEffect(home, target, () => guardAtomicWritePhase(target, () => {
+    const commit = (claim: Int32Array) => guardAtomicWritePhase(target, () => {
       const timeout = TOOL_TIMEOUT_POLICY.windowsAclRequestMs;
       const message = packet(retry);
       retry = true;
       return commitWindowsCoreReplacement(core, message, claim, performance.now() + timeout, current, AbortSignal.timeout(timeout), stream ? body : undefined, receipt);
-    }));
+    });
+    // The profile owner retains the no-follow ancestor chain for its entire
+    // epoch. Appends pin and validate it again, together with the directory
+    // and file ACLs, before and after the grant and through the durable flush.
+    const attempt = (claim: Int32Array) => receipt
+      ? commit(claim)
+      : runAveHomeAuthorityEffect(home, target, () => commit(claim));
     const run = () => withRenameClaim(home, "Session", attempt);
     // An append is not a whole-file replacement. Its authenticated receipt
     // validates the old prefix and the exact extent of newly durable bytes.

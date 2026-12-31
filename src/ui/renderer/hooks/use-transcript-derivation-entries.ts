@@ -36,8 +36,13 @@ export function useTranscriptDerivationEntries(entries: ChatEntry[], kinds: read
     for (let i = sharedEntryCount(checked, entries); i < Math.max(checked.length, entries.length); i++) {
       const before = checked[i];
       const after = entries[i];
-      // Sliding a full history window can replace all rows without changing its length.
-      if (before !== after && (before?.kind === "user" || (before && kinds.includes(before.kind)) || (after && kinds.includes(after.kind)))) {
+      if (before === after) continue;
+      // Equal-length page swaps can discard large, finished payloads without a
+      // user boundary. Only an in-flight replacement should keep the old text.
+      const released = before?.kind === "user"
+        || ((before?.kind === "assistant" || before?.kind === "reasoning") && !before.streaming)
+        || (before?.kind === "tool_group" && before.status !== "running");
+      if (released || (before && kinds.includes(before.kind)) || (after && kinds.includes(after.kind))) {
         previous.current.retained = entries;
         break;
       }

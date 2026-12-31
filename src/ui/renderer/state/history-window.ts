@@ -1,6 +1,7 @@
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
 import type { LiveChatHistory } from "../../../shared/chat-history-types.js";
 import { transcriptPageCost } from "./transcript-budget.js";
+import { isTurnStartEntry } from "../utils/classify-turn-entries.js";
 
 type HistoryPage = NonNullable<LiveChatHistory["historyPage"]>;
 type Address = HistoryPage & { cursor: string };
@@ -54,11 +55,20 @@ export function moveHistory(
   // side for immediate reversal. Near the live tail or without a matching
   // row (including a resume divider), evict only under budget pressure.
   let limit = pages.length;
-  if (window.later && mountedEdge && pages.length > 3) {
+  if (window.later && mountedEdge && pages.length > 2) {
     const contains = (slice: Slice) => slice.entries.includes(mountedEdge);
     const edgeIndex = earlier ? pages.findLastIndex(contains) : pages.findIndex(contains);
-    // Shrink by at most one resident page per step out, so a short detour costs at most one extra read.
-    if (edgeIndex >= 0) limit = earlier ? Math.max(edgeIndex + 2, window.pages.length - 1) : pages.length - edgeIndex + 1;
+    if (earlier && edgeIndex >= 0) {
+      // Shrink by at most one resident page per step out, so a short detour costs at most one extra read.
+      limit = Math.max(edgeIndex + 2, window.pages.length - 1);
+    } else if (edgeIndex > 0) {
+      // On rejoining live history, a full turn before the mounted overscan
+      // already buffers a reversal. Keep the extra page for a split turn
+      // or a boundary at the first row, as well as throughout detached paging.
+      const first = pages[edgeIndex].entries[0];
+      const buffered = !later && first !== mountedEdge && isTurnStartEntry(first) && isTurnStartEntry(mountedEdge);
+      limit = pages.length - edgeIndex + (buffered ? 0 : 1);
+    }
   }
   // A single oversized turn must remain readable. Only that page is pinned
   // until the next move; a failed read never removes the current anchor.
