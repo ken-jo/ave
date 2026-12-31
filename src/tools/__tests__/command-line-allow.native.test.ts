@@ -11,6 +11,7 @@ import { detectNativePosixShellSupport, initializeRequiredPosixShell } from "../
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { ApprovalGate } from "../../permissions/approval-gate.js";
 import { createEgressAskRuntimeCallback } from "../../permissions/egress-runtime.js";
+import { NO_APPROVER_MESSAGE } from "../../permissions/headless-decisions.js";
 import { resetOsSandbox } from "../../permissions/os-sandbox.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { ToolExecutor } from "../executor.js";
@@ -26,7 +27,7 @@ it.runIf(process.platform === "darwin" || process.platform === "linux")("keeps a
   }
   const root = realpathSync(mkdtempSync(join(tmpdir(), "ave-cli-allow-")));
   const project = join(root, "project"), outside = join(root, "outside");
-  const requests: string[] = [];
+  const requests: string[] = [], asked: { host: string; answer: unknown }[] = [];
   const server = createServer((request, response) => { requests.push(request.url ?? ""); response.end("hi"); });
   let ask: ReturnType<typeof createEgressAskRuntimeCallback> | undefined;
   try {
@@ -40,8 +41,12 @@ it.runIf(process.platform === "darwin" || process.platform === "linux")("keeps a
     const address = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     expect(await (await fetch(`${address}/control`)).text()).toBe("hi");
 
-    await initializeRequiredPosixShell({ allowedDomains: [] }, async (...args) => ask === undefined ? false : ask(...args));
-    const run = async (command: string, person: "at-the-desk" | "nobody" | "nobody-by-default") => {
+    await initializeRequiredPosixShell({ allowedDomains: [] }, async (...args) => {
+      const answer = ask === undefined ? false : await ask(...args);
+      asked.push({ host: args[0].host, answer });
+      return answer;
+    });
+    const run = async (command: string, person: "at-the-desk" | "at-the-desk-with-allow" | "nobody" | "nobody-by-default") => {
       const gate = new ApprovalGate(null);
       const manager = new PermissionManager(join(root, "permissions.json"));
       manager.setMode(person === "at-the-desk" ? "strict" : "allow");
@@ -49,7 +54,7 @@ it.runIf(process.platform === "darwin" || process.platform === "linux")("keeps a
       const registry = new ToolRegistry();
       registry.register(new BashTool());
       const permissionContext: ToolPermissionContext = { trustOrigin: "llm-tool-arg",
-        ...(person === "at-the-desk" ? {} : { ownerUnattended: true, approvalSurface: "unavailable", ...(person === "nobody" ? { commandLineAllow: true as const } : {}) }) };
+        ...(person.startsWith("at-the-desk") ? {} : { ownerUnattended: true, approvalSurface: "unavailable", ...(person === "nobody" ? { commandLineAllow: true as const } : {}) }) };
       try {
         const [result] = await new ToolExecutor(registry, undefined, manager, undefined, gate, undefined)
           .executeAll([{ id: "call", name: "bash", input: { command } }], { sessionId: "cli-allow", executionCwd: project, permissionContext });
@@ -89,10 +94,25 @@ attempt('direct', lambda: urllib.request.build_opener(urllib.request.ProxyHandle
     expect(await run("echo x | python3 probe.py > by-default", "nobody-by-default")).toContain("Nobody can approve");
     expect(existsSync(join(project, "by-default"))).toBe(false);
 
+    expect(requests).toEqual(["/control"]);
+
+    // No isolated command reaches this computer's own ports, so a made-up name shows who answers for a new host: Allow does with a person here, nobody otherwise.
+    for (const person of ["nobody", "at-the-desk-with-allow"] as const) {
+      asked.length = 0;
+      await run(`python3 - <<'PY'
+import urllib.request
+try:
+    urllib.request.urlopen('http://new-host.invalid/', timeout=10)
+except Exception as error:
+    open('answer-${person}', 'w').write(type(error).__name__)
+PY`, person);
+      expect(readFileSync(join(project, `answer-${person}`), "utf8")).toMatch(/Error/);
+      expect(asked).toEqual([{ host: "new-host.invalid", answer: person === "nobody" ? { allow: false, reason: NO_APPROVER_MESSAGE } : true }]);
+    }
+
     expect(readdirSync(outside)).toEqual([]);
     expect(readdirSync(join(project, ".agents"))).toEqual([]);
     expect(existsSync(join(project, ".git", "hooks", "pre-commit"))).toBe(false);
-    expect(requests).toEqual(["/control"]);
   } finally {
     server.close();
     vi.unstubAllEnvs();

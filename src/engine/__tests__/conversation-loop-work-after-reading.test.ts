@@ -294,6 +294,8 @@ describe("work after reading a file", () => {
       it("stays refused without Allow on the command line, after web content, for a rule and without isolation", async () => {
         for (const mode of ["strict", "auto", "allow"] as const) expect(await ran("npm test", { mode, options: nobody(false) }), mode).toBe(false);
         expect(await ran("npm test", { before: [call("web_fetch"), READ] })).toBe(false);
+        // A page alone raises no floor in any turn: such a run already ran the commands Ave reads completely, with or without the flag.
+        for (const flag of [true, false]) expect(await ran("mkdir out", { before: [call("web_fetch")], options: nobody(flag) }), `${flag}`).toBe(shell === "bash" || process.platform === "win32");
         for (const rule of ["deny", "ask"] as const) expect(await ran("npm test", { rule }), rule).toBe(false);
         // A sub-agent that the run started.
         await turnExtensionPolicyContext.run({ allowExternalHooks: true, ownerUnattended: true, commandLineAllow: true }, async () => {
