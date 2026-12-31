@@ -141,10 +141,11 @@ export class WindowsQueryCore {
         if (transcript !== undefined) {
           if (prepared.status !== "uploading") throw new Error("Transcript upload unavailable");
           let index = 0;
+          let scratch: Buffer | undefined;
           for (const part of transcriptParts(transcript)) {
             signal.throwIfAborted();
             remaining(deadline);
-            await core.sendUploadPart(epoch, transaction, index++, part, signal);
+            scratch = await core.sendUploadPart(epoch, transaction, index++, part, signal, scratch);
           }
           signal.throwIfAborted();
           prepared = await core.windowsConfiguration(epoch, { operation: "sealTranscript", transaction, deadlineMs: remaining(deadline) });

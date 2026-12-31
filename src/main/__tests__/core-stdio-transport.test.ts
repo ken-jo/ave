@@ -21,6 +21,25 @@ const frame = coreNotification("core", "core/ready", { services: "ready", bootSt
 const text = encodeFrame(frame, "core");
 
 describe("core NDJSON transport", () => {
+  it("reuses only drained upload bytes and never emits a stale tail", async () => {
+    const { transport, sink, channel } = pair();
+    const tx = "ae".repeat(16);
+    const { signal } = new AbortController();
+    const first = await transport.sendUploadPart(tx, 0, "한🌱".repeat(100), signal);
+    const before = Buffer.from(sink.read());
+    expect(before.subarray(41)).toEqual(Buffer.from("한🌱".repeat(100)));
+    const second = await transport.sendUploadPart(tx, 1, "x", signal, first);
+    expect(second).toBe(first);
+    const bytes = sink.read() as Buffer;
+    expect(bytes.length).toBe(42);
+    expect(bytes.readUInt32LE(33)).toBe(1);
+    expect(bytes.readUInt32LE(37)).toBe(1);
+    expect(bytes.subarray(41)).toEqual(Buffer.from("x"));
+    await expect(transport.sendUploadPart(tx, 2, "y", AbortSignal.abort(new Error("stop")), second)).rejects.toThrow("stop");
+    expect(sink.read()).toBeNull();
+    channel.close({ code: "closed", message: "done" });
+  });
+
   it("writes a single bounded upload record with a byte count and a transaction", async () => {
     const { transport, sink, channel } = pair();
     const tx = "a1".repeat(16);

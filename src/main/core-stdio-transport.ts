@@ -91,7 +91,7 @@ export class StdioTransport implements CoreTransport {
 
   // Only after prepareUpload has bound a transaction to this pipe. One write
   // keeps concurrent control frames outside the payload, even under backpressure.
-  async sendUploadPart(transaction: string, index: number, part: string, signal: AbortSignal): Promise<void> {
+  async sendUploadPart(transaction: string, index: number, part: string, signal: AbortSignal, scratch?: Buffer): Promise<Buffer> {
     signal.throwIfAborted();
     if (this.#closed) throw new CoreProtocolError("channel-closed", "Core pipe closed");
     if (!/^[0-9a-f]{32}$/u.test(transaction) || !Number.isSafeInteger(index) || index < 0 || index > 0xffffffff ||
@@ -102,7 +102,10 @@ export class StdioTransport implements CoreTransport {
     if (length > 1024 * 1024 || this.output.writableLength + 41 + length > CORE_FRAME_BYTES_MAX) {
       throw new CoreProtocolError("payload-too-large", "Upload part exceeds cap");
     }
-    const frame = Buffer.allocUnsafe(41 + length);
+    // Only reuse this transaction's drained frame. Never send a prior part's tail.
+    const bytes = 41 + length;
+    if (!scratch || scratch.length < bytes) scratch = Buffer.allocUnsafe(bytes);
+    const frame = scratch.length === bytes ? scratch : scratch.subarray(0, bytes);
     frame[0] = 0;
     frame.write(transaction, 1, 32, "ascii");
     frame.writeUInt32LE(index, 33);
@@ -122,6 +125,7 @@ export class StdioTransport implements CoreTransport {
         reject(error);
       }
     });
+    return scratch;
   }
 
   close(reason: CoreCloseReason): void {
