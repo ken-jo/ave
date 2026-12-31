@@ -55,6 +55,11 @@ describe("markdownSectionStarts", () => {
     expect(split).toBeGreaterThan(20);
   });
 
+  it("keeps a fence open when a no-break space follows its closing marker", () => {
+    const text = `\`\`\`\ncode\n\`\`\`\u00a0\n\n${words}\n\n## still code\n\n${words}\n`;
+    expect(sections(text).map(html).join("\n")).toBe(html(text));
+  });
+
   it("closes sections after links, generics and finished fences", () => {
     const parts = [
       `## Link\n\n- [a file](src/a.ts) ${words}`,

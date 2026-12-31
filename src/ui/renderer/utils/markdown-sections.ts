@@ -11,6 +11,9 @@ const FENCE = /^([ \t]*)(`{3,}(?!.*`)|~{3,})(.*)$/u;
 const LASTING_BLOCK =
   /^[\s>]*(?:(?:[-*+]|\d+[.)])\s+)*<(?:[!?]|(?:script|pre|style|textarea)\b)|^[\s>]*(?:(?:[-*+]|\d+[.)])\s+)+(?:```|~~~)/iu;
 
+/** Markdown counts only spaces and tabs as blank, unlike `trim()`. */
+const BLANK = /^[ \t]*$/u;
+
 /**
  * Offsets at which `text` can be handed to separate Markdown parsers and still give the document one parser gives.
  * Appending text never moves an earlier offset, except when a link definition or footnote arrives: it can change any
@@ -29,8 +32,8 @@ export function markdownSectionStarts(text: string): number[] {
     const mark = FENCE.exec(line);
     if (fence && splitting) {
       const { indent, marker } = fence;
-      if (indent && line.trim() && !line.startsWith(indent)) splitting = false;
-      else if (mark && mark[2][0] === marker[0] && mark[2].length >= marker.length && !mark[3].trim()) {
+      if (indent && !BLANK.test(line) && !line.startsWith(indent)) splitting = false;
+      else if (mark && mark[2][0] === marker[0] && mark[2].length >= marker.length && BLANK.test(mark[3])) {
         // A flush-left fence closes with up to three spaces. Inside a list only the same indent is certain.
         if (indent ? mark[1] === indent : /^ {0,3}$/u.test(mark[1])) fence = undefined;
         else if (indent) splitting = false;
@@ -51,7 +54,7 @@ export function markdownSectionStarts(text: string): number[] {
     }
     if (defines) break;
     afterBlank = line === "";
-    if (!line.trim()) inHtml = false;
+    if (BLANK.test(line)) inHtml = false;
     else if (/^[\s>]*</u.test(line)) inHtml = true;
     offset += line.length + 1;
   }
