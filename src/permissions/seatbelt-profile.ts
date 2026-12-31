@@ -200,6 +200,31 @@ function pathFilter(operation: "literal" | "subpath", path: string): string {
   return `(${operation} ${seatbeltQuotedString(path)})`;
 }
 
+const PLAIN_PATH = /^\/[\x20-\x7e]*$/u;
+const MIN_GROUPED_NAMES = 3;
+
+/**
+ * Filters for many paths, with the names of one folder in one regular expression. It decides every path as a filter for
+ * each name does, case included (`mxc-macos-boundary.native.test.ts`), and compiles several times faster, which every
+ * start waits for. Where a volume does not fold case, and for a name outside ASCII, each path keeps its own filter.
+ */
+function manyPathFilters(operation: "literal" | "subpath", paths: readonly string[], foldsCase: boolean): string[] {
+  const names = new Map<string, Set<string>>();
+  const folderOf = (path: string) => foldsCase && path !== "/" && PLAIN_PATH.test(path) ? posix.dirname(path) : undefined;
+  const unique = [...new Set(paths)].map(path => ({ path, folder: folderOf(path), filter: pathFilter(operation, path) }));
+  for (const { path, folder } of unique) {
+    if (folder !== undefined) names.set(folder, (names.get(folder) ?? new Set()).add(escapeSeatbeltRegex(posix.basename(path))));
+  }
+  const written = new Set<string>();
+  return unique.flatMap(({ folder, filter }) => {
+    const grouped = folder === undefined ? undefined : names.get(folder);
+    if (folder === undefined || grouped === undefined || grouped.size < MIN_GROUPED_NAMES) return [filter];
+    if (written.has(folder)) return [];
+    written.add(folder);
+    return groupedRegexFilters(`^${escapeSeatbeltRegex(folder === "/" ? "" : folder)}/`, grouped, operation === "subpath" ? "(/|$)" : "$");
+  });
+}
+
 function addDeny(forms: string[], operations: string, filters: readonly string[]): void {
   if (filters.length > 0) forms.push(`(deny ${operations} ${[...new Set(filters)].join(" ")})`);
 }
@@ -369,6 +394,7 @@ function buildSeatbeltProfile(input: SeatbeltProfileInput, proxyPort: number | n
   const { readwrite, readonly, denied, chainFolders, ungrantedDenies, carvedWrites } = grants;
   const subpath = (path: string) => pathFilter("subpath", path);
   const literal = (path: string) => pathFilter("literal", path);
+  const filtersFor = (operation: "literal" | "subpath", paths: readonly string[]) => manyPathFilters(operation, paths, lookups.foldsCase);
   const atOrBelow = pathCoverage(lookups.foldsCase);
 
   const rows = [...new Set([...readwrite, ...readonly])];
@@ -379,13 +405,10 @@ function buildSeatbeltProfile(input: SeatbeltProfileInput, proxyPort: number | n
   // A writable subpath already allows reads of its children, including the
   // entries ranked read-only for the write floor. Keep their denies and any
   // carve exceptions. Compare exact spellings as the native subpath filter does.
-  const readFilters = readonly.flatMap(path => {
-    const filter = subpath(path);
-    return readwrite.some(root => atOrUnder(path, root, false)) ? [] : [filter];
-  });
+  const readFilters = filtersFor("subpath", readonly.filter(path => !readwrite.some(root => atOrUnder(path, root, false))));
   for (const [operations, filters] of [
     ["file-read* file-write*", [...writable].map(subpath)],
-    ["file-read*", [...new Set(readFilters)]],
+    ["file-read*", readFilters],
     ["file-write*", carvedWriteRoots.map(subpath)],
   ] as const) {
     if (filters.length > 0) forms.push(`(allow ${operations} ${filters.join(" ")})`);
@@ -401,7 +424,7 @@ function buildSeatbeltProfile(input: SeatbeltProfileInput, proxyPort: number | n
     return root === undefined ? [] : [{ path, root }];
   });
   addDeny(forms, WRITE_DENY, [
-    ...strips.map(({ path }) => subpath(path)),
+    ...filtersFor("subpath", strips.map(({ path }) => path)),
     ...(lookups.foldsCase ? [] : strips.map(({ path, root }) => caseVariantFilter(path, root))),
   ]);
   // A carved deny reopens chain entries for metadata. Keep writes to the entries
@@ -409,17 +432,17 @@ function buildSeatbeltProfile(input: SeatbeltProfileInput, proxyPort: number | n
   const coveredByCarvedWrite = (path: string) => carvedWriteRoots.some(root => atOrBelow(path, root));
   addDeny(forms, FILE_WRITE_DENY, chainFolders.filter(folder => coveredByCarvedWrite(folder)
     && !readwrite.some(root => atOrBelow(folder, root))).map(literal));
-  const readDenies = denied.map(subpath);
+  const readDenies: string[] = [];
+  const wholeDenies = [...denied];
   for (const path of ungrantedDenies) {
-    const filter = subpath(path);
     const exceptions = [
       ...rows.filter(root => root !== path && atOrBelow(root, path)).map(subpath),
       ...chainFolders.filter(folder => atOrBelow(folder, path)).map(literal),
     ];
-    readDenies.push(exceptions.length === 0 ? filter : "(require-all " + filter + " " +
-      [...new Set(exceptions)].map(exception => `(require-not ${exception})`).join(" ") + ")");
+    if (exceptions.length === 0) wholeDenies.push(path);
+    else readDenies.push(`(require-all ${subpath(path)} ${[...new Set(exceptions)].map(exception => `(require-not ${exception})`).join(" ")})`);
   }
-  addDeny(forms, READ_DENY, readDenies);
+  addDeny(forms, READ_DENY, [...filtersFor("subpath", wholeDenies), ...readDenies]);
 
   forms.push(macWriteRootNameRules(effectiveWriteRoots, true), macWriteRootLinkedNameRules(effectiveWriteRoots, true), GIT_METADATA_RULES);
   // These names identify the directory entries traversed during discovery. Resolving them would pin their targets instead.
@@ -481,7 +504,7 @@ function buildSeatbeltProfile(input: SeatbeltProfileInput, proxyPort: number | n
     addDeny(forms, FILE_WRITE_DENY, filters);
     for (const path of enclosing.movementPins.flatMap(spellings)) pins.add(path);
   }
-  addDeny(forms, MOVE_DENY, [...[...pins].map(literal), ...closedGitContainers.flatMap(container => storeFilters(container, "$"))]);
+  addDeny(forms, MOVE_DENY, [...filtersFor("literal", [...pins]), ...closedGitContainers.flatMap(container => storeFilters(container, "$"))]);
   const profile = `${forms.filter(Boolean).join("\n")}\n`;
   if (RESERVED_PROFILE_TEXT.some(reserved => profile.includes(reserved))) {
     throw new SeatbeltDenyError("profile-reserved-name", "Container profile uses a reserved name");

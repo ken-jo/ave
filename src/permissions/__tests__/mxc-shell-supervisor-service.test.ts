@@ -1,3 +1,4 @@
+import { build } from "esbuild";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -95,6 +96,15 @@ describe("macOS shell supervisor working directory check before spawn", () => {
     await served;
     expect(h.frames.at(-1)).toMatchObject({ type: "error", code: "cwd-changed" });
     expect(h.spawned).toEqual([]);
+  });
+
+  it("loads neither the host's policy modules nor a package before the SDK: one starts for every command", async () => {
+    const { metafile } = await build({ entryPoints: ["src/permissions/mxc-shell-supervisor.ts"], bundle: true, write: false, metafile: true,
+      platform: "node", format: "esm", packages: "external", outdir: "unwritten" });
+    const [output] = Object.values(metafile.outputs);
+    const loaded = Object.keys(output?.inputs ?? {}).filter(path => /(?:os-sandbox|mxc-macos|sandbox-write-policy|egress-invocation-listener)\.ts$/u.test(path));
+    expect(loaded).toEqual([]);
+    expect(output?.imports.filter(({ external, path, kind }) => external && kind !== "dynamic-import" && !path.startsWith("node:"))).toEqual([]);
   });
 
   it.runIf(POSIX_CWD_IDENTITY)(`stages the cwd's physical identity, and refuses a path that is not physical or not the expected directory${POSIX_ONLY}`, async () => {

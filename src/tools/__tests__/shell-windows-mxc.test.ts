@@ -1204,6 +1204,7 @@ describe("builtin shell — Windows MXC containers", () => {
       expect(script).toContain(`[System.Convert]::FromBase64String('${encodedCwd}')`);
       expect(prepared.env.PSModulePath).toBe("");
       expect(script).toContain(POWERSHELL_EGRESS_PROXY_PRELUDE);
+      expect(prepared.env.AVE_POWERSHELL_LOOPBACK).toContain("RegisterPrefix");
     }
     expect(launch["egressToken"]).toEqual(expect.any(String));
     expect(launch["commandLine"]).toMatch(/WindowsPowerShell\\v1\.0\\powershell\.exe.* -EncodedCommand /);

@@ -22,7 +22,7 @@ const h = vi.hoisted(() => ({
   isProbeError: vi.fn(),
   isMacProbeError: vi.fn(),
   detectLinuxHolder: vi.fn(),
-  detectMacShell: vi.fn<() => Promise<SandboxContainerShellSupport>>(),
+  detectMacShell: vi.fn<(resources: unknown, signal?: AbortSignal, onLaunched?: () => void) => Promise<SandboxContainerShellSupport>>(),
   detectLinuxShell: vi.fn<() => Promise<SandboxContainerShellSupport>>(),
   logger: {
     debug: vi.fn(),
@@ -263,6 +263,56 @@ it.each(["linux", "darwin"] as const)("waits for the %s detector before deciding
   }
   expect(getSandboxBootOutcome()).toMatchObject({ action: "degrade" });
   expect(h.initialize).not.toHaveBeenCalled();
+});
+
+describe("the two macOS proofs", () => {
+  async function bootWithPendingShellCanary(failure?: Error) {
+    setProcessPlatform("darwin");
+    const { startSeatbeltHolderBootServices } = await import("../../permissions/seatbelt-holder-boot.js");
+    const holderStart = vi.mocked(startSeatbeltHolderBootServices);
+    holderStart.mockClear();
+    const canary = deferred<SandboxContainerShellSupport>();
+    const called = deferred<void>();
+    let launched = (): void => {};
+    h.detectMacShell.mockImplementationOnce((_resources, _signal, onLaunched) => {
+      launched = onLaunched ?? launched;
+      called.resolve();
+      return failure ? Promise.reject(failure) : canary.promise;
+    });
+    const onWait = vi.fn();
+    const boot = initSandboxGate(harness.context(true), undefined, undefined, onWait);
+    boot.catch(() => {});
+    await called.promise;
+    return { boot, canary, holderStart, launched: () => launched(), onWait };
+  }
+
+  it("run beside each other once the shell canary runs, and the gate waits for both", async () => {
+    const { boot, canary, holderStart, launched, onWait } = await bootWithPendingShellCanary();
+    const holder = deferred<void>();
+    holderStart.mockImplementationOnce(async (deps) => {
+      await holder.promise;
+      deps.publish({ ready: false, reason: "binary-missing" });
+      return { proof: { state: "unproven", reason: "binary-missing", detail: "" } };
+    });
+    expect(holderStart).not.toHaveBeenCalled();
+    launched();
+    await vi.waitFor(() => expect(holderStart).toHaveBeenCalledOnce());
+    expect(onWait).toHaveBeenCalledOnce();
+    canary.resolve({ state: "unavailable", reason: "shell-start-failed" });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(sandboxGateEvents()).toEqual([]);
+    holder.resolve();
+    await boot;
+    expect(sandboxGateEvents()).toHaveLength(1);
+  });
+
+  it("a shell check that ends before its canary runs still lets the holder proof finish", async () => {
+    const { boot, holderStart, onWait } = await bootWithPendingShellCanary(new Error("cancelled"));
+    await boot;
+    expect(holderStart).toHaveBeenCalledOnce();
+    expect(onWait).toHaveBeenCalledOnce();
+    expect(getSandboxBootOutcome()).toMatchObject({ action: "degrade" });
+  });
 });
 
 it.each(["linux", "darwin"] as const)("aborts forced %s shell startup on a failed container canary", async platform => {

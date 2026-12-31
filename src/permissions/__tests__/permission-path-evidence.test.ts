@@ -711,7 +711,7 @@ describe("shell target operand roles", () => {
     expect(inspectShellPermissionPaths('$COMMAND > "$OUTPUT"; echo x > later.txt', project, { dialect: "bash", environment }).unknownProtectedWrite).toBeDefined();
   });
 
-  it.each(["strict", "auto", "allow"] as const)("retains critical deletion from inherited group stdin in %s", mode => {
+  it.each(["strict", "auto", "allow"] as const)("refuses a root deletion from inherited group stdin in %s", mode => {
     const manager = new PermissionManager(join(root, "permissions.json"));
     manager.setMode(mode);
     manager.setRules([{ pattern: "bash", action: "allow" }]);
@@ -720,8 +720,7 @@ describe("shell target operand roles", () => {
         ruleSubject: { kind: "shell", dialect: "bash", command: "( bash ) <<'EOF'\nrm -rf /\nEOF", cwd: project },
         shellExecution: { runsSandboxed: true }, headless,
       });
-      expect(result).toMatchObject(headless ? { decision: "deny", reasonCode: "no-approver" }
-        : { decision: "ask", reasonCode: process.platform === "win32" ? "protected-path" : "critical-delete", forceModal: true });
+      expect(result).toMatchObject({ decision: "deny", reasonCode: "drive-root-delete" });
       expect(result.reviewer).toBeUndefined();
     }
   });

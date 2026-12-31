@@ -75,7 +75,7 @@ import { POWER_SHELL_AST_PARSER, containedPowerShellAstParser, normalizePowerShe
 import { resolveShellFilesystemPath } from "../shared/shell-filesystem-path.js";
 import { powerShellProviderPathReadings } from "../shared/shell-native-path.js";
 import { bindsPowerShellProviderPaths } from "../permissions/rules/powershell-command-policy.js";
-import { withLocalityDecision } from "../shared/local-path-io.js";
+import { withLocalityDecision, withSharedLookups } from "../shared/local-path-io.js";
 import {
   isDefinitePowerShellRecursion,
   isPowerShellParameterPrefix,
@@ -3423,9 +3423,9 @@ async function runPosixContainerShell(input: {
       input.signal?.throwIfAborted();
       const writePaths = [...input.writePaths, input.homePath];
       const boundary = createAveHomeBoundarySnapshot(input.sessionId);
-      const read = getBuiltinShellReadPolicy(
+      const read = withSharedLookups(() => getBuiltinShellReadPolicy(
         [input.cwd, ...writePaths, ...input.readPaths], getPolicyHome(), input.homePath, boundary, "mxc",
-      );
+      ));
       const context = ambientShellEgressContext();
       const egress = openEgressInvocation({
         kind: "shell", toolName: input.toolName, toolUseId: input.toolUseId,

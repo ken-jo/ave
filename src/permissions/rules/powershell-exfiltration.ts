@@ -40,7 +40,7 @@ import { createPermissionPathEvidence, PROTECTED_ROOT_ENTRIES, resolvePathForPol
 import { aveHome } from "../../shared/ave-home.js";
 import { isPowerShellFilesystemSyntax, localDriveAlias, modelShellPath, powerShellProviderPathReadings } from "../../shared/shell-native-path.js";
 import { resolveShellFilesystemPath } from "../../shared/shell-filesystem-path.js";
-import { archiveProgram, CURRENT_BRANCH, type FolderListings, inspectImplicitGitWriteTargets, inspectPosixShellPermissionPaths, inspectUnknownNativeWriteArguments, inspectUnknownNativeWriteLocation, isProvenGitRead, protectedFilesFound, wildcardFilePattern } from "../../tools/shell-path-policy.js";
+import { archiveProgram, CURRENT_BRANCH, type FolderListings, inspectImplicitGitWriteTargets, inspectPosixShellPermissionPaths, reachesDriveRoot, inspectUnknownNativeWriteArguments, inspectUnknownNativeWriteLocation, isProvenGitRead, protectedFilesFound, wildcardFilePattern } from "../../tools/shell-path-policy.js";
 import { shellQuote } from "../../lib/shell-resolver.js";
 import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
@@ -1785,6 +1785,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   evidenceLimitExceeded?: true;
   /** A stage runs git init or git clone. */
   createsRepository?: true;
+  deletesDriveRoot?: true;
   /** Nothing but everyday git work and the creation of repositories, by the rules of Allow mode. */
   gitWorkOnly?: true;
 } {
@@ -1808,7 +1809,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     return { paths: fallback.paths, unproven: true, credentialStore: null,
       ...(fallback.unknownProtectedWrite ? { unknownProtectedWrite: fallback.unknownProtectedWrite } : {}),
       ...(fallback.unproven?.kind === "analysis-limit" ? { evidenceLimitExceeded: true as const } : {}),
-      ...(fallback.createsRepository ? { createsRepository: true as const } : {}) };
+      ...(fallback.createsRepository ? { createsRepository: true as const } : {}), ...(fallback.deletesDriveRoot ? { deletesDriveRoot: true as const } : {}) };
   }
   if (fallback) paths.push(...fallback.paths);
   // Evidence-only redirection lexing never creates a reusable argv or read-only proof.
@@ -1828,6 +1829,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   let unknownProtectedWrite: string | undefined = fallback?.unknownProtectedWrite;
   let evidenceLimitExceeded = fallback?.unproven?.kind === "analysis-limit";
   let createsRepository = fallback?.createsRepository === true;
+  let deletesDriveRoot = fallback?.deletesDriveRoot === true;
   // Earlier stages may change environment or location; only an isolated stage can use the launch snapshot.
   const stages: PermissionStage[] = evidencePipelines ? permissionStages(evidencePipelines, program) : program.stages.map(stage => ({ stage, conditional: false }));
   // A variable an earlier stage, or the command around this one, assigned has a value nobody knows here.
@@ -1926,8 +1928,17 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     const binding = permissionArgumentBinding(redirect.target, {});
     if (binding) add(binding, "write", false, false, null);
   }
+  let listsRoot = false;
   for (const { stage: parsedStage, conditional, uncertainLocation } of stages) {
+    const listedBefore = listsRoot;
+    listsRoot = false;
     if (uncertainLocation) currentDirectory = null;
+    // A literal path in the pipeline: `'D:\' | Remove-Item -Recurse`.
+    if (parsedStage.command.tokens[0]?.kind === "word" && parsedStage.command.tokens[0].quoted) {
+      listsRoot = parsedStage.command.tokens.some((token) => reachesDriveRoot(literalWordValue(token) ?? "-", currentDirectory, !inspectHostFiles));
+    }
+    // These always take a whole volume or disk.
+    deletesDriveRoot ||= parsedStage.name === "format-volume" || parsedStage.name === "clear-disk";
     for (const redirect of redirectFacts ?? []) {
       if (redirect.commandTokens !== (assignmentStage.get(parsedStage.command) ?? parsedStage.command).tokens) continue;
       const binding = permissionArgumentBinding(redirect.target, stageEnvironment);
@@ -1951,6 +1962,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
         unknownProtectedWrite ??= nested.unknownProtectedWrite;
         evidenceLimitExceeded ||= nested.evidenceLimitExceeded === true;
         createsRepository ||= nested.createsRepository === true;
+        deletesDriveRoot ||= nested.deletesDriveRoot === true;
       } else {
         const nested = inspectPosixShellPermissionPaths(body.text, currentDirectory ?? (inspectHostFiles ? cwd : ""), shellFacts(currentDirectory, stageEnvironment), undefined, childBudget, inspectPowerShellPermissionPaths);
         paths.push(...nested.paths);
@@ -1958,6 +1970,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
         unknownProtectedWrite ??= nested.unknownProtectedWrite;
         evidenceLimitExceeded ||= nested.unproven?.kind === "analysis-limit";
         createsRepository ||= nested.createsRepository === true;
+        deletesDriveRoot ||= nested.deletesDriveRoot === true;
       }
     }
     // Ave runs Windows PowerShell on a Windows host and PowerShell 7 elsewhere, where `curl` is the program and no alias.
@@ -2003,6 +2016,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
         evidenceLimitExceeded ||= native.unproven?.kind === "analysis-limit";
         unknownProtectedWrite ??= native.unknownProtectedWrite;
         createsRepository ||= native.createsRepository === true;
+        deletesDriveRoot ||= native.deletesDriveRoot === true;
         if (native.unresolvedFile) { gitWorkOnly = false; plan = undefined; }
       }
       if (currentDirectory === null) unknownProtectedWrite ??= inspectUnknownNativeWriteLocation(values.map((binding) => binding && !binding.dynamic ? binding.value : undefined), stage.raw);
@@ -2018,6 +2032,16 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     const bindings = filesystemArgumentBindings(stage, stageEnvironment);
     unproven ||= bindings.unproven;
     if (writes && bindings.splat) unknownProtectedWrite ??= "Runtime splatting may replace the shell write destination.";
+    // `Get-ChildItem <root> | Remove-Item -Recurse` deletes what the stage before it lists.
+    const removes = stage.name === "remove-item" && stage.raw.some((word) => /^-r[a-z]*(?::\$true)?$/iu.test(word));
+    const lists = (stage.name === "get-childitem" || stage.name === "get-item") && bindings.positional.length <= 1
+      && !stage.raw.some((word) => /^-(?:fi|in(?!f)|ex|di|h|sy|reado|at|a[dfhrs]$)/iu.test(word));
+    if (removes || lists) {
+      const targets = [...bindings.named.get("path") ?? [], ...bindings.named.get("literalpath") ?? [], ...bindings.positional.flat()];
+      const reaches = targets.some((target) => !target.dynamic && reachesDriveRoot(target.value.replace(/^(?:Microsoft\.PowerShell\.Core\\)?FileSystem::/iu, ""), currentDirectory, !inspectHostFiles));
+      deletesDriveRoot ||= removes && (reaches || stage.fedByPipeline && listedBefore);
+      listsRoot = lists && (reaches || targets.length === 0 && reachesDriveRoot(".", currentDirectory, !inspectHostFiles));
+    }
     const pathParameters = new Set(["path", "literalpath", "filepath", "destination", "destinationpath", "newname", "workingdirectory", ...(stage.name === "new-item" || stage.name === "mkdir" ? ["name"] : []), ...(destination?.parameters ?? [])]);
     // A link's -Value or -Target is the path it points to; only a literal File or Directory prefix keeps it content.
     if (stage.name === "new-item") {
@@ -2082,7 +2106,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   }
   return { paths, unproven: unproven || program.work !== undefined && program.dynamic, credentialStore, ...(unknownProtectedWrite ? { unknownProtectedWrite } : {}),
     ...(plan && !unproven && !work.unresolvedPath && !unknownProtectedWrite && !evidenceLimitExceeded ? { work: plan } : {}),
-    ...(evidenceLimitExceeded ? { evidenceLimitExceeded: true as const } : {}), ...(createsRepository ? { createsRepository: true as const } : {}),
+    ...(evidenceLimitExceeded ? { evidenceLimitExceeded: true as const } : {}), ...(createsRepository ? { createsRepository: true as const } : {}), ...(deletesDriveRoot ? { deletesDriveRoot: true as const } : {}),
     ...(gitWorkOnly && !unknownProtectedWrite ? { gitWorkOnly: true as const } : {}) };
 }
 

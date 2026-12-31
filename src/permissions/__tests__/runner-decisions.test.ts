@@ -318,19 +318,18 @@ describe("shared runner decisions", () => {
     }
   });
 
-  it.each(DIALECTS)("keeps a backslash root delete forced in %s", (dialect) => {
+  it.each(DIALECTS)("refuses a backslash root delete in %s", (dialect) => {
     const manager = runnerManager();
     manager.setMode("allow");
-    expect(checkCommand(manager, dialect, "rm -rf \\")).toMatchObject({ decision: "ask", reasonCode: "critical-delete", forceModal: true });
+    expect(checkCommand(manager, dialect, "rm -rf \\")).toMatchObject({ decision: "deny", reasonCode: "drive-root-delete" });
     expect(checkCommand(manager, dialect, "rm -rf \\", false, true).decision).toBe("deny");
   });
 
-  it.each(DIALECTS)("keeps a slash root delete forced in %s", (dialect) => {
+  it.each(DIALECTS)("refuses a slash root delete in %s", (dialect) => {
     const manager = runnerManager();
     manager.setMode("allow");
-    const reasonCode = process.platform === "win32" ? (dialect === "bash" ? "protected-path" : "critical-delete") : "critical-delete";
-    expect(checkCommand(manager, dialect, "rm -rf /")).toMatchObject({ decision: "ask", reasonCode, forceModal: true });
-    expect(checkCommand(manager, dialect, "rm -rf /", false, true)).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
+    expect(checkCommand(manager, dialect, "rm -rf /")).toMatchObject({ decision: "deny", reasonCode: "drive-root-delete" });
+    expect(checkCommand(manager, dialect, "rm -rf /", false, true)).toMatchObject({ decision: "deny", reasonCode: "drive-root-delete" });
   });
 
   it("keeps an unresolved write forced despite a saved grant", async () => {

@@ -59,6 +59,9 @@ const DEVELOPMENT_ENV_POLICY = [
   { name: "AVE_TEST_PWSH", lifecycle: "active", packaged: "scrub" },
   // Explicitly source/test-only; packaged builds do not accept this env switch.
   { name: "AVE_TRACE", lifecycle: "active", packaged: "scrub" },
+  // Trial switches of the chat index: its rows and the pages the window reads from it.
+  { name: "AVE_TRANSCRIPT_INDEX", lifecycle: "active", packaged: "scrub" },
+  { name: "AVE_TRANSCRIPT_PAGES", lifecycle: "active", packaged: "scrub" },
   // Kept the signed whitelist feed offline; host-secret grants no longer fetch anything.
   { name: "AVE_WHITELIST_OFFLINE", lifecycle: "tombstone", packaged: "scrub" },
   // Re-injected --no-sandbox into the dev ave:// registration; unpackaged launches no longer register.
