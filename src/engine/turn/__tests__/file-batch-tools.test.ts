@@ -108,6 +108,14 @@ describe("file batch resolution before dispatch", () => {
     for (const item of invalid) expect(() => resolve("read", [item])).toThrow();
   });
 
+  it("points misplaced page options to the nested field without executing another reader", () => {
+    const selection = { kind: "page", page: 1 };
+    expect(() => resolve("read", [{ ...page, selection, includeImage: false }])).toThrow(/Omit includeImage.*inside selection.*mode=document/);
+    expect(resolve("read", [{ ...page, selection }])[0]).toMatchObject({ name: "read_document",
+      input: { selection: { includeImage: false } } });
+    expect(() => resolve("read", [{ ...page, selection: { kind: "sheet", rowCount: 100, columnCount: 20 } }])).toThrow(/500 cells/);
+  });
+
   it("limits a call to one possible visual result, including rendered pages", () => {
     for (const items of [[image, image], [page, image], [page, page]]) {
       expect(() => resolve("read", items)).toThrow(/separate read/);

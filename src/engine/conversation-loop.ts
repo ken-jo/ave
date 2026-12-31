@@ -48,6 +48,8 @@ import {
   turnExtensionPolicyContext,
 } from "../shared/turn-extension-policy.js";
 import { execTurnRequested } from "../main/exec-mode.js";
+import { offersFileResultRead } from "./turn/file-batch-offer.js";
+import { prepareMarkedToolResultsForWire } from "./wire-serialize.js";
 import { isToolResultStubContent } from "../shared/tool-result-stub.js";
 import { createDlpSafeUuid } from "../shared/dlp-safe-id.js";
 import { createStepTracer, type ConversationTracer } from "./telemetry/tracing.js";
@@ -825,7 +827,11 @@ export class ConversationLoop {
     // Host parts are part of what is sent; projection is idempotent, so already-projected rows pass unchanged.
     const projected = projectHostParts(input.messages);
     // Count tool-result images as the marker the transport sends on a route that cannot take them.
-    const messages = currentRouteRefusesImageInput(this) ? withholdToolResultImages(projected) : projected;
+    const visible = currentRouteRefusesImageInput(this) ? withholdToolResultImages(projected) : projected;
+    // The journal counts one receipt per operation. Preflight counts the model's single envelope.
+    const grouped = visible.some(row => row.role === "assistant" && row.toolCalls?.some(call => call.fileBatch));
+    const batchRead = grouped && offersFileResultRead(input.toolSchemas);
+    const messages = grouped ? prepareMarkedToolResultsForWire(visible, batchRead, batchRead) : visible;
     // Images count on the tier of the model this runtime sends to.
     const { imageTokenRoute } = contextBudgetForCurrentRuntime(this);
     return estimateRequestInputProjection({ ...input, messages, imageTokenRoute }, this.provider ?? undefined);

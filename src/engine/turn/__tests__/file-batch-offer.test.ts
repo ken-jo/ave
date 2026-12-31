@@ -141,6 +141,13 @@ describe("desktop file and shell offer", () => {
     expect(journal.every(call => call.name === "read_file")).toBe(true);
     const wire = requests[1].messages;
     expect(wire.at(-2)).toMatchObject({ toolCalls: [read] });
+    const project = vi.fn(() => undefined);
+    provider.projectRequestInput = project;
+    loop.projectProviderRequestInput({ systemPrompt: "test", messages: rows, toolSchemas: requests[1].tools ?? [] });
+    expect(project).toHaveBeenCalledWith(expect.objectContaining({ messages: expect.arrayContaining([
+      expect.objectContaining({ role: "assistant", toolCalls: [read] }),
+      expect.objectContaining({ role: "tool_result", toolUseId: read.id }),
+    ]) }));
     const last = wire.at(-1);
     if (last?.role !== "tool_result") throw new Error("Missing file result");
     expect(last.toolUseId).toBe(read.id);

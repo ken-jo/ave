@@ -144,7 +144,15 @@ function canonical(name: string, input: Input, available: Available): Invocation
   let args: Input = input;
   if (name === "read_document") {
     const parsed = ReadDocumentInputSchema.safeParse(args);
-    if (!parsed.success) throw new Error("Invalid document selection or window. Use at most 500 cells.");
+    if (!parsed.success) {
+      if (Object.hasOwn(input, "includeImage")) {
+        throw new Error('Omit includeImage for text. For an image put it inside selection: {"kind":"page","page":1,"includeImage":true}. Retry with mode=document.');
+      }
+      if (isPlainRecord(input.selection) && input.selection.kind === "sheet") {
+        throw new Error("Invalid sheet window. Use nonnegative indices and at most 500 cells.");
+      }
+      throw new Error("Use mode=document with path alone for text, or put page, sheet or info fields inside selection.");
+    }
     args = parsed.data;
   } else {
     args = structuredClone(input);
