@@ -341,10 +341,10 @@ describe("SessionRepository", () => {
       expect(replace).not.toHaveBeenCalled();
     });
 
-    it.runIf(process.platform === "win32").each(["lost lock", "changed file"])("preserves the journal after %s during sync", async change => {
+    it.runIf(process.platform === "win32").each(["lost lock", "changed file", "same size"])("preserves the journal after %s during sync", async change => {
       const replace = vi.spyOn(core, "replaceConfiguration");
       const previous = `${JSON.stringify(first)}\n`;
-      const concurrent = `${JSON.stringify(second)}\n`;
+      const concurrent = change === "same size" ? previous.replace("first", "other") : `${JSON.stringify(second)}\n`;
       writeFileSync(target, previous);
       const journal = turnInflightPath(join(dir, "sessions"), id);
       await writeTurnInflightRecord(journal, { v: 1, startedAt: 1 });

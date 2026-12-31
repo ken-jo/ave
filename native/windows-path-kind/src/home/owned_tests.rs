@@ -280,13 +280,13 @@ fn check_pre_repair_lock(parent: &std::path::Path) -> std::io::Result<()> {
     // per-write pin, and again until the host verifies the durable receipt.
     let moved = parent.with_extension("moved");
     assert!(!moved.exists());
-    assert!(fs::rename(parent, &moved).is_err());
-    assert!(fs::rename(&path, parent.join("replaced")).is_err());
+    assert!(crate::faults::move_fixture_entry(parent, &moved).is_err());
+    assert!(crate::faults::move_fixture_entry(&path, &parent.join("replaced")).is_err());
     assert!(pin.valid());
     drop(pin);
     // Positive control: the exact same move works after the epoch ends.
-    fs::rename(parent, &moved)?;
-    fs::rename(&moved, parent)?;
+    crate::faults::move_fixture_entry(parent, &moved)?;
+    crate::faults::move_fixture_entry(&moved, parent)?;
     assert!(ProfilePin::acquire(&root, &units).is_some());
     fs::write(&mutex, b"unexpected")?;
     assert!(ProfilePin::acquire(&root, &units).is_none());
