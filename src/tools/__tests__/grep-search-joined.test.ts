@@ -269,6 +269,23 @@ describe("grep_files searching several files at once", () => {
     expect(await grep({}, controller.signal)).toMatchObject({ isError: true, output: "turn aborted" });
   });
 
+  it("reports too many open files and leaves out a file that is gone or refused", async () => {
+    add("a.txt", "needle a\n");
+    const failing = add("b.txt", "needle b\n");
+    const failOpen = (code: string) => hooks.beforeOpen.set(failing, () => { throw Object.assign(new Error(`${code}: injected`), { code }); });
+    for (const code of ["EMFILE", "ENFILE"]) {
+      failOpen(code);
+      expect(await grep()).toMatchObject({ isError: true, output: expect.stringContaining(code) });
+    }
+    for (const code of ["ENOENT", "EACCES"]) {
+      failOpen(code);
+      const result = await grep();
+      expect(result.isError).toBeFalsy();
+      expect(result.output).toContain("a.txt");
+      expect(result.output).not.toContain("b.txt");
+    }
+  });
+
   it("ends when it is stopped after the names are listed and before any is searched", async () => {
     add("a.txt", "needle a\n");
     const controller = new AbortController();

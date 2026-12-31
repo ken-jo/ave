@@ -671,7 +671,11 @@ async function searchListedFiles(search: BoundSearch, paths: string[], rootSeal:
       if (search.signal.aborted) return;
       let handle: FileHandle;
       try { handle = await openSealedReadTarget(file.judged); }
-      catch { return; }
+      catch (error) {
+        // A file that vanished or refuses to open gives no result; too many open files says nothing about this one.
+        if (["EMFILE", "ENFILE"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+        return;
+      }
       handles.push(handle);
       const opened = await handle.stat({ bigint: true });
       if (opened.isFile()) files[index] = { ...file, handle, opened };
