@@ -90,6 +90,11 @@ function fitsInText(attachments: readonly Attachment[]): boolean {
   return attachments.every(({ kind }) => kind === "paste" || kind === "file");
 }
 
+const typedOf = (composer: React.RefObject<ComposerHandle | null>): { typedAddresses?: string[] } => {
+  const typedAddresses = composer.current?.typedAddresses?.() ?? [];
+  return typedAddresses.length === 0 ? {} : { typedAddresses };
+};
+
 /** The view mirrors the host; only user actions invoke commands. */
 export function useConversationInput({
   command, subscribe, composerRef, currentSessionId, question, appSource, draftIdentity, attachments, attachmentNCounter, busyEnterMode = "steer", terminalInput,
@@ -274,16 +279,21 @@ export function useConversationInput({
     if (clearAttachments) setAttachments(value => value === submitted.attachments ? [] : value);
   }, [setQuestion, setAttachments]);
 
+  /** Adds what was typed in the composer to the proof of its send. An app's draft has neither. */
+  const withTyped = useCallback(<T extends UserKeyboardIntentSnapshot | undefined>(intent: T): T =>
+    intent && { ...intent, ...typedOf(composerRef) }, [composerRef]);
+
   const sendDraft = useCallback((draft: typeof draftRef.current, intent?: UserKeyboardIntentSnapshot, options?: ComposerSendOptions) => {
     submittedDrafts.current.add(draft);
+    const typed = withTyped(intent);
     void (async () => {
       try {
-        await onAsk(draft.question, intent, options);
+        await onAsk(draft.question, typed, options);
       } finally {
         submittedDrafts.current.delete(draft);
       }
     })();
-  }, [onAsk]);
+  }, [onAsk, withTyped]);
 
   const enqueue = useCallback((mode: "steer" | "queue", intent?: UserKeyboardIntentSnapshot) => {
     const draft = draftRef.current;
@@ -314,7 +324,7 @@ export function useConversationInput({
       ...(terminalDelivery && { terminalDelivery }),
       mode,
       text,
-      ...(draft.appSource === undefined ? {} : { appSource: draft.appSource }),
+      ...(draft.appSource === undefined ? typedOf(composerRef) : { appSource: draft.appSource }),
     } satisfies ConversationInputMutation;
     if (mode === "queue") {
       const settle = trackQueueDraft(draft.currentSessionId, {
@@ -332,7 +342,7 @@ export function useConversationInput({
       if (accepted) clearSubmittedDraft(draft, true);
       else submittedDrafts.current.delete(draft);
     });
-  }, [isSubmitBlocked, command, mutate, clearSubmittedDraft, queueIsFull, terminalCommand, terminalMode]);
+  }, [isSubmitBlocked, command, mutate, clearSubmittedDraft, queueIsFull, terminalCommand, terminalMode, composerRef]);
 
   const submitOtherMode = useCallback(() => {
     if (isSubmitLocked?.()) return;
@@ -420,13 +430,13 @@ export function useConversationInput({
     void mutate({
       kind: "interrupt",
       ids,
-      ...(text ? { draft: { text, ...(draft.appSource === undefined ? {} : { appSource: draft.appSource }) } } : {}),
+      ...(text ? { draft: { text, ...(draft.appSource === undefined ? typedOf(composerRef) : { appSource: draft.appSource }) } } : {}),
     }, captureComposerKeyboardIntent()).then(accepted => {
       if (!accepted && running) onQueueInterrupt?.("refused");
       if (accepted && text) clearSubmittedDraft(draft);
       if (!accepted && text) submittedDrafts.current.delete(draft);
     });
-  }, [isSubmitLocked, interceptSubmit, clearSubmittedDraft, isSubmitBlocked, sendDraft, mutate, onQueueInterrupt, queueIsFull, t]);
+  }, [isSubmitLocked, interceptSubmit, clearSubmittedDraft, isSubmitBlocked, sendDraft, mutate, onQueueInterrupt, queueIsFull, composerRef, t]);
 
   const selectedRowIds = useCallback(() => stateRef.current?.snapshot.rows.filter(row => row.selected
     && (row.delivery.state === "pending" || row.delivery.state === "paused")).map(row => row.id) ?? [], []);
@@ -484,7 +494,7 @@ export function useConversationInput({
       submittedDrafts.current.add(draft);
       setNotice(undefined);
       const attachment = attachmentRef.current;
-      void guide.inject(input, draft.appSource === undefined ? captureComposerKeyboardIntent() : undefined, draft.appSource)
+      void guide.inject(input, draft.appSource === undefined ? withTyped(captureComposerKeyboardIntent()) : undefined, draft.appSource)
         .then(result => {
           if (result.ok) clearSubmittedDraft(draft);
           else {
@@ -501,7 +511,7 @@ export function useConversationInput({
     };
     window.addEventListener("keydown", handleGuideKey, true);
     return () => window.removeEventListener("keydown", handleGuideKey, true);
-  }, [composerRef, guide, isSubmitBlocked, clearSubmittedDraft]);
+  }, [composerRef, guide, isSubmitBlocked, clearSubmittedDraft, withTyped]);
 
   return {
     store,

@@ -1469,6 +1469,43 @@ describe("egress ask callback — local, private and reserved destinations", () 
     });
   });
 
+  describe("an address of this computer that the user typed, beside a yes, once", () => {
+    const own = { host: "127.0.0.1", port: 3000 };
+    const who = { attributionKey: SHELL_TOKEN, identity: "listener" as const };
+    const typed = (...addresses: string[]) => grants.setTypedOwnAddresses("session-1", addresses);
+    const local = { addresses: ["127.0.0.1"], resolution: "pinned" as const };
+
+    it("leaves the yes to the connection that it was given for", async () => {
+      answer = async () => ({ allow: true, scope: "once", oneConnection: true });
+      const raw = rawCallback();
+      const waiting = { ...who, connection: {} };
+      expect(await raw(own, { ...waiting, phase: "name" })).toBe(true);
+      expect(asked).toHaveLength(1);
+      typed("127.0.0.1 3000");
+      expect(await bothPhases(raw)(own, listener(SHELL_TOKEN, local.addresses))).toBe(true);
+      typed();
+      answer = async () => ({ allow: false, reason: "denied by the user" });
+      expect(await raw(own, { ...waiting, ...local, phase: "resolved" })).toBe(true);
+      expect(asked).toHaveLength(1);
+      expect(await bothPhases(raw)(own, listener(SHELL_TOKEN, local.addresses))).toMatchObject({ allow: false });
+      expect(asked).toHaveLength(2);
+    });
+
+    it("opens nothing more after a yes for another connection, and does not lend itself to a name that leads there", async () => {
+      typed("127.0.0.1 3000");
+      answer = async (request) => request.byName ? { allow: true, scope: "once", coversUnchecked: true } : { allow: false, reason: "denied by the user" };
+      const ask = callback();
+      expect(await ask({ host: "only-proxy.example", port: 3000 }, listener(SHELL_TOKEN, [], "upstream"))).toBe(true);
+      expect(await ask(own, listener(SHELL_TOKEN, local.addresses))).toBe(true);
+      expect(asked).toHaveLength(1);
+      expect(await ask({ host: "only-proxy.example", port: 3000 }, listener(SHELL_TOKEN, local.addresses, "upstream"))).toMatchObject({ allow: false });
+      expect(asked.map((request) => [request.destination.host, request.network])).toEqual([
+        ["only-proxy.example", "public"], ["only-proxy.example", "public"], ["only-proxy.example", "local"]]);
+      expect(await ask({ ...own, port: 3001 }, listener(SHELL_TOKEN, local.addresses))).toMatchObject({ allow: false });
+      expect(asked.at(-1)?.destination).toEqual({ ...own, port: 3001 });
+    });
+  });
+
   it("turns an answer given by name into the grant it chose when the name resolves to what the card said", async () => {
     answer = async () => ({ allow: true, scope: "project" });
     expect(await callback()({ host: "github.com", port: 443 }, listener(SHELL_TOKEN, ["140.82.112.3"]))).toBe(true);

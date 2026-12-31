@@ -276,6 +276,8 @@ export interface PermissionCheckContext {
   // project roots, in a turn whose only extra principal is file content. Its other-principal floor lifts when no target is
   // a secret, protected, escaping or refused path.
   taintedProjectRead?: true;
+  /** What the turn read does not close an address of this computer that the user wrote; absent where another agent or an app speaks. */
+  typedAddressesHold?: true;
   // Rule "Work after reading": the turn's only other principal is what its own built-in file reads returned.
   onlyFileReads?: true;
   /** The person's own turn read files, whatever else came in; only isolated project programs look at it. */

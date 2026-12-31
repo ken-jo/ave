@@ -43,8 +43,11 @@ export function createShellNetworkPermissionEvaluator(manager?: PermissionManage
     if (request.scopes.includes("project")) ruleScopes.push("project");
     if (request.scopes.includes("session")) ruleScopes.push("session");
     const destination = { ...request.destination, source: "builtin" as const, network: request.network, ruleScopes };
+    const own = request.context.permissionContext;
     const context = {
-      ...request.context.permissionContext,
+      ...own,
+      // What the turn read does not close an address that the user wrote.
+      ...(request.typedOwnAddress && own?.typedAddressesHold && own.floor?.code === "other-principal" ? { floor: undefined } : {}),
       headless: request.context.headless === true || request.context.approvalSurface === "unavailable",
       approvalSurface: request.context.approvalSurface,
       ownerUnattended: request.context.ownerUnattended ?? request.context.permissionContext?.ownerUnattended,

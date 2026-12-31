@@ -72,6 +72,8 @@ export interface OpenInvocationProxyListenerOptions {
   readonly retainPort?: () => "quarantine" | "until-quit" | undefined;
   // POSIX shell listeners give a reserved port precedence over the loopback check.
   readonly interceptReservedPorts?: true;
+  /** Whether the user wrote this loopback host and port in the conversation of the command; the relay still decides the connection. */
+  readonly allowsLoopback?: (host: string, port: number) => boolean;
   // Called for each destination refused here, with the reason. Never throws into the listener.
   readonly onRefused?: (destination: string, reason: string, port?: number) => void;
   // Upper bound on the CONNECT response head read back from the upstream.
@@ -84,16 +86,18 @@ export function refusedInvocationProxyDestination(hostname: string): string | un
   if (host.startsWith("[") && host.endsWith("]")) host = host.slice(1, -1);
   while (host.endsWith(".")) host = host.slice(0, -1);
   if (host.length === 0) return "empty destination host";
-  if (host === "localhost" || host.endsWith(".localhost")) return "loopback destination";
+  if (host === "localhost" || host.endsWith(".localhost")) return LOOPBACK_DESTINATION;
   const family = net.isIP(host);
   if (family === 4) return refusedIPv4(host);
   if (family === 6) return refusedIPv6(host);
   return undefined;
 }
 
+const LOOPBACK_DESTINATION = "loopback destination";
+
 function refusedIPv4(address: string): string | undefined {
   const first = Number(address.split(".")[0]);
-  if (first === 127) return "loopback destination";
+  if (first === 127) return LOOPBACK_DESTINATION;
   if (first === 0) return "unspecified destination";
   return undefined;
 }
@@ -102,7 +106,7 @@ function refusedIPv6(address: string): string | undefined {
   const blocked = new net.BlockList();
   blocked.addAddress("::1", "ipv6");
   blocked.addAddress("::", "ipv6");
-  if (blocked.check(address, "ipv6")) return address === "::" ? "unspecified destination" : "loopback destination";
+  if (blocked.check(address, "ipv6")) return address === "::" ? "unspecified destination" : LOOPBACK_DESTINATION;
   // An IPv4-mapped or IPv4-compatible spelling reaches the IPv4 address it carries; judge that address too.
   const embedded = /^(?:::ffff:|::)(\d+\.\d+\.\d+\.\d+)$/.exec(address);
   if (embedded !== null) return refusedIPv4(embedded[1]!);
@@ -207,7 +211,7 @@ async function openListener(
     const port = target.port === "" ? (target.protocol === "https:" ? 443 : 80) : Number(target.port);
     const reserved = options.interceptReservedPorts === true && isTailnetListenerPort(port);
     const reason = reserved ? TAILNET_LOOPBACK_DESTINATION : refusedInvocationProxyDestination(target.hostname);
-    if (reason === undefined) return false;
+    if (reason === undefined || reason === LOOPBACK_DESTINATION && options.allowsLoopback?.(target.hostname, port)) return false;
     try {
       options.onRefused?.(target.hostname, reason, reserved ? port : undefined);
     } catch {

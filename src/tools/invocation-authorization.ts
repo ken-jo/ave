@@ -101,6 +101,7 @@ import { EXACT_HOST_RULE_REASON_CODE, GIT_BASH_HOST_RULE_REASON_CODE, NO_APPROVE
 import { completeVerifiedShellRepositoryProbe } from "../permissions/verified-shell-command.js";
 import { screenEgressRequest } from "../permissions/reviewer/risk-classifier.js";
 import { isCanonicalWebFetchTool } from "./web-fetch.js";
+import { isTypedOwnAddressUrl, typedAddressesHoldIn } from "../permissions/egress-runtime.js";
 
 const log = createLogger("executor");
 
@@ -326,6 +327,10 @@ export async function authorizeToolInvocation(
   const floor = context.floor ?? (otherPrincipal
     ? otherPrincipalFloor("another principal's request requires local allow-once approval", approvalReasonPrefix === undefined ? invocationPermissionContext.floorFromFileReads : undefined)
     : undefined);
+  // An address of this computer that the user wrote is opened without a question, whatever the turn read since.
+  const typedOwnAddress = (): boolean => isCanonicalWebFetchTool(tool) && typeof finalInput.url === "string"
+    && isTypedOwnAddressUrl(sessionId, URL.parse(finalInput.url));
+  const typedAddressesHold = typedAddressesHoldIn(invocationPermissionContext.trustOrigin, approvalReasonPrefix, overlayTriggerOrigin);
   let hostTerminalRuleVersions: AuthorizedInvocation["hostTerminalRuleVersions"];
   let checkCurrentHostTerminalPermission: AuthorizedInvocation["checkCurrentHostTerminalPermission"];
   let initialPermission: (() => InitialPermission) | undefined;
@@ -413,7 +418,7 @@ export async function authorizeToolInvocation(
       ...(requireHuman ? { manualRerun: true as const } : {}),
       decisionOverride: metaOverride,
       fileWritePolicy: fileWritePolicy && projectApprovalGeneration !== undefined ? { ...fileWritePolicy, projectApprovalGeneration } : fileWritePolicy,
-      floor,
+      floor: floor?.code === "other-principal" && typedAddressesHold && typedOwnAddress() ? undefined : floor,
       ...(context.taintedProjectRead ? { taintedProjectRead: true as const } : {}),
       admissionDenial: context.admissionDenial
         ?? browserExactOriginAdmissionDenial(
@@ -552,6 +557,11 @@ export async function authorizeToolInvocation(
     const sandboxAttestation = {
       ...(ownerPluginSandboxRoot !== undefined ? { ownerPluginSandboxRoot } : {}),
     };
+    // The pipeline keeps the order: admission, deny and ask rules, floors and the unattended lane still decide before this.
+    if (permissionResult.decision !== "allow" && permissionResult.pipelineRequest && !permissionResult.pipelineRequest.exfiltration
+      && services.permissionManager && typedAddressesHold && typedOwnAddress()) {
+      permissionResult = services.permissionManager.resolveRememberedPermission(permissionResult, "The user wrote this address of this computer in the conversation.");
+    }
     // Stored grants are stage-three evidence even when the initial mode path
     // has no human approver. The manager preserves admission, floor and ask
     // precedence when it incorporates a matching grant.

@@ -214,6 +214,8 @@ export interface MessageMeta {
   compactBoundary?: boolean;
   /** Schedule run IDs supplied to this recap or carried forward from an earlier recap. */
   compactedScheduleRunIds?: string[];
+  /** Addresses of this computer (`host port`) that the user wrote in this message, or in the messages this summary stands for, and the conversation it was sent in. */
+  typedOwnAddresses?: { sessionId: string; addresses: string[] };
 
   removedCount?: number;
   /** Compact boundary #N in the numbered checkpoint chain. */

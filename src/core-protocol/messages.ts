@@ -217,6 +217,8 @@ export interface TurnStartResult {
 export interface TurnSteerParams extends CoreRequestParams {
   readonly loop: CoreTurnLoop;
   readonly guidance: string;
+  /** The addresses of this computer in the text that were typed in the composer. */
+  readonly typedAddresses?: readonly string[];
   /** Present when the text is the user's own words. */
   readonly keyboard?: CoreKeyboardProof;
 }

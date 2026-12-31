@@ -1,6 +1,7 @@
 import { resolveModelPricing } from "../../shared/model-pricing.js";
 import { resolvePricingOverrides } from "../../shared/pricing-overrides.js";
 import { RetiredModelError } from "../llm/retired-model-error.js";
+import { carriedOwnAddressMeta } from "../typed-own-address.js";
 import { claudeThinkingIsAdaptive } from "../llm/thinking-route.js";
 import type { ConversationLoop } from "../conversation-loop.js";
 import { subscriptionModelRefusesImages, supportsVision } from "../llm/vendor-capabilities.js";
@@ -758,6 +759,7 @@ export async function applyBoundaryToSession(
       abortSignal?.throwIfAborted();
       acceptReplay?.();
       self.compactNum += 1;
+      const ownAddresses = carriedOwnAddressMeta(messagesBefore, sessionId);
       let truncated = contentTruncatedHistoryWithContextCarrier({
         messages: result.newHistory,
         compactNum: self.compactNum,
@@ -766,6 +768,7 @@ export async function applyBoundaryToSession(
         estimatedAfter: result.estimatedAfter,
         freedTokens: Math.max(0, estimatedBefore - result.estimatedAfter),
         ...(result.truncatedDir !== undefined ? { truncatedDir: result.truncatedDir } : {}),
+        ownAddresses,
       });
       self.history.clear();
       self.history.restore(truncated.history);
@@ -779,6 +782,7 @@ export async function applyBoundaryToSession(
         freedTokens,
         estimatedAfter: contextTokensAfter,
         ...(result.truncatedDir !== undefined ? { truncatedDir: result.truncatedDir } : {}),
+        ownAddresses,
       });
       self.history.clear();
       self.history.restore(truncated.history);
@@ -1259,6 +1263,7 @@ function contentTruncatedHistoryWithContextCarrier(params: {
   freedTokens: number;
   estimatedAfter: number;
   truncatedDir?: string;
+  ownAddresses: Pick<MessageMeta, "typedOwnAddresses">;
 }): { history: GenericMessage[]; contextTokensAfter: number; createdAt: string } {
   const createdAt = new Date().toISOString();
   const checkpointContent = `[compact #${params.compactNum}: content truncated]`;
@@ -1267,6 +1272,7 @@ function contentTruncatedHistoryWithContextCarrier(params: {
     content: checkpointContent,
     meta: {
       compactBoundary: true,
+      ...params.ownAddresses,
       compactNum: params.compactNum,
       removedCount: params.removedCount,
       compactedAt: createdAt,
