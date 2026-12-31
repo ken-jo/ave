@@ -216,6 +216,8 @@ describe("session tool help", () => {
     }));
     const open = (compactNewMainSessions: boolean) => {
       const memoryManager = new MemoryManager({ aveDir: root });
+      memoryManager.load();
+      expect(memoryManager.getPromptMemoryIndex()).toContain("## Urgent Memory");
       const loop = new ConversationLoop(makeBasicConversationLoopDeps({
         memoryManager, toolRegistry, compactNewMainSessions, networkFetch: offlineFetch,
         systemPromptBuilder: new SystemPromptBuilder({ memoryManager, toolRegistry }),
@@ -253,6 +255,8 @@ describe("session tool help", () => {
       const help = compactBuiltinHelp("grep_files");
       if (!first || !help) throw new Error("Missing first request or tool help");
       expect(first.tools?.find(tool => tool.name === "grep_files")?.description).toBe(help.description);
+      expect(JSON.stringify(first.messages)).not.toContain("<ave-memory-index>");
+      expect(JSON.stringify(first.messages)).toContain("<ave-user-preferences>");
       for (const request of provider.requests.slice(1)) {
         expect(JSON.stringify(request.tools)).toBe(JSON.stringify(first.tools));
         expect(request.systemPrompt).toBe(first.systemPrompt);

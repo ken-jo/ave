@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { translate } from "../../i18n/index.js";
 import { MemoryManager } from "../memory-manager.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 
@@ -98,6 +99,22 @@ describe("MemoryManager — scoped long-term memory governance", () => {
     expect(selection.context).toContain("retention review");
     expect(selection.usedTokens).toBeLessThanOrEqual(90);
     expect(selection.context).not.toContain("Unrelated note");
+  });
+
+  it.each(["en", "ko"] as const)("can skip only the untouched %s index template, retaining real references", async locale => {
+    const template = translate(locale, "be_memoryManager.defaultMemoryIndex");
+    const options = { omitEmptyTemplate: true };
+    await memoryManager.updateMemoryIndex(template);
+    expect(memoryManager.getPromptMemoryIndex()).toContain("## Urgent Memory");
+    expect(memoryManager.getPromptMemoryIndex(options)).toBe("");
+    await memoryManager.saveMemory("Meeting Notes", "A detailed saved memory.", {}, "user");
+    expect(memoryManager.getPromptMemoryIndex(options)).toBe("");
+    expect(memoryManager.getMemoryIndex()).toContain("Meeting Notes");
+    const edited = memoryManager.getMemoryIndex().replace("## References", "## References\nA user reference.");
+    await memoryManager.updateMemoryIndex(edited);
+    expect(memoryManager.getPromptMemoryIndex(options)).toBe(memoryManager.getPromptMemoryIndex());
+    expect(memoryManager.getPromptMemoryIndex(options)).toContain("A user reference.");
+    expect(memoryManager.getPromptMemoryIndex(options)).not.toContain("Meeting Notes");
   });
 
   it("keeps saved-memory index links out of prompt index context", async () => {

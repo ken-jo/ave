@@ -1612,6 +1612,9 @@ the role preset, the staged-origin warning, the skills catalog, MCP server
 guidance, MCP app context, the browser pane note, the deferred tool catalog,
 the requestable plugin catalog, user preferences, the memory index and
 overview, indexed knowledge, ranked memory notes and the host-shell note.
+New main chats using the combined reader omit the memory index only if its
+visible text matches the unmodified starter template. User preferences and
+selected notes remain independent.
 Untrusted sections keep their own fences and labels inside the block, and no
 item text can close the block. A compaction inside the turn can summarize the
 row that carried an item; the items the remaining rows no longer hold are then
