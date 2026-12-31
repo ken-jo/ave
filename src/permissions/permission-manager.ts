@@ -2305,17 +2305,32 @@ export class PermissionManager {
     const mayBeAllowedCommand = category === "shell" && context.conversationAnswers !== undefined && context.trustOrigin === "file-content";
     const afterReading = allowedForConversation || context.onlyFileReads === true && (category === "write" || category === "shell");
     const mayBeProjectWork = category === "shell" && (context.readInPersonsTurn === true || context.commandLineAllow === true);
-    const mayLift = (mayBeAllowedCommand || afterReading || mayBeProjectWork) && context.floor?.code === "other-principal" && source === "builtin";
+    const mayBeUnattendedEdit = category === "write" && isProjectFileEdit({ name: toolName, source }) && context.trustOrigin === "file-content" && this.isUnattendedCommandLineRun(context);
+    const mayLift = (mayBeAllowedCommand || afterReading || mayBeProjectWork || mayBeUnattendedEdit) && context.floor?.code === "other-principal" && source === "builtin";
     return withLocalityDecision(() => {
       if (mayLift) {
         const before = this.evaluatePermissionInDecision(toolName, source, category, overlayTriggerOrigin, { ...context, floor: undefined, reportUnattendedDenials: false });
-        if (mayBeAllowedCommand && before.pipelineRequest?.shellConversationGranted || mayBeProjectWork && before.pipelineRequest.shell?.projectWork && ["allow", "sandbox-auto"].includes(decidePermission(before.pipelineRequest).outcome) || afterReading && this.isWorkAfterReading(before.pipelineRequest, category, context)) return before;
+        if (mayBeAllowedCommand && before.pipelineRequest?.shellConversationGranted || mayBeProjectWork && before.pipelineRequest.shell?.projectWork && ["allow", "sandbox-auto"].includes(decidePermission(before.pipelineRequest).outcome) || afterReading && this.isWorkAfterReading(before.pipelineRequest, category, context)
+          || mayBeUnattendedEdit && this.isRestorableProjectEdit(before.pipelineRequest)) return before;
         // Outside the project the floor stays, so the person answers and no reviewer; the card may be answered for the conversation.
         if (category === "write" && context.fileWritePolicy?.insideProject === false && context.onlyFileReads && context.conversationAnswers !== undefined
           && this.asksOnlyAfterReading(before.pipelineRequest, context)) context = { ...context, conversationOffered: true };
       }
       return this.evaluatePermissionInDecision(toolName, source, category, overlayTriggerOrigin, context);
     });
+  }
+
+  /** The one turn that the owner started on the command line with Allow, with nobody here to answer; not a sub-agent, routine, template stage or remote controller in it. */
+  private isUnattendedCommandLineRun(context: PermissionCheckContext): boolean {
+    return context.commandLineAllow === true && context.ownerUnattended === true && (context.headless === true || context.approvalSurface === "unavailable")
+      && this.modeFor(context) === "allow" && context.remoteControllerAuthority === undefined && turnExtensionPolicyContext.getStore()?.withholdSessionAuthority !== true
+      && context.sessionId !== undefined && registeredUnattendedStageOf(context.sessionId) === undefined && approvalConversationRoot(context.sessionId) === context.sessionId;
+  }
+
+  /** The edit runs without the floor of what was read, stays in the project folders, and can be undone. */
+  private isRestorableProjectEdit(request: PermissionDecisionRequest): boolean {
+    const decision = decidePermission(request);
+    return decision.outcome === "allow" && decision.requiresCodeCheckpoint === true && request.fileWrite?.insideProject === true;
   }
 
   /** Rule "Work after reading": a restorable write in the working folder or an isolated command that stays in it takes the decision it had before the
@@ -2497,9 +2512,9 @@ export class PermissionManager {
       inspectHostFiles: !activeBrokerGuest,
       keyMaterialByName: unattended !== undefined && source === "builtin" && toolName === "grep_files",
     });
-    // Rule "Tainted project read": only an attended read, or a job from the user's own computer, lifts the floor; a protected name keeps it even though reads elsewhere skip that floor.
+    // Rule "Tainted project read": only an attended read, a job from the user's own computer, or a run started on the command line with Allow lifts the floor; a protected name keeps it even though reads elsewhere skip that floor.
     if (context.taintedProjectRead && category === "read" && floor?.code === "other-principal" && floor === context.floor && !context.secretRead &&
-      (!headless || isOwnComputerJob(context.remoteControllerAuthority)) && unattended === undefined && !isStagedTurnSource(overlayTriggerOrigin ?? null) && context.paths !== undefined && context.paths.length > 0 &&
+      (!headless || isOwnComputerJob(context.remoteControllerAuthority) || this.isUnattendedCommandLineRun(context)) && unattended === undefined && !isStagedTurnSource(overlayTriggerOrigin ?? null) && context.paths !== undefined && context.paths.length > 0 &&
       context.paths.every((path) => {
         const evidence = withoutOwnStageFloor(evidenceForPath(path), path.runtimePath);
         return path.effect === "read" && !evidence.admissionDenial && !evidence.projectEscape && !evidence.protectedControl && evidence.secret === null &&
@@ -2859,8 +2874,7 @@ export class PermissionManager {
     // Owner decision 2026-12-31: "명령줄에서 허용으로 실행한 작업은 앞에 사람이 없어도 격리된 명령을 묻지 않고 실행한다." The answer is the one Allow mode gives
     // with a person there. What a text hides is held by the isolation, as in a script file; what it names is judged here and by the floors above.
     const shellRestricted = ruleScopes.flat().some(rule => rule.action !== "allow" && /^(?:Bash|PowerShell)\(/u.test(rule.pattern));
-    const commandLineWork = isolatedRootCommand && context.commandLineAllow === true && context.ownerUnattended === true && headlessShellExecution && !unattended &&
-      this.modeFor(context) === "allow" && context.remoteControllerAuthority === undefined && turnPolicy?.withholdSessionAuthority !== true &&
+    const commandLineWork = isolatedRootCommand && headlessShellExecution && this.isUnattendedCommandLineRun(context) &&
       // PowerShell shows no commands inside its blocks, so only a text that Ave reads completely counts there.
       (workPlan === undefined ? toolName === "bash" : staysInProject()) &&
       (toolName !== "bash" || parsed?.analysis.ok === true && !commandsIn(parsed.analysis.program).some(argv => actsElsewhere(argv) || shellRestricted && carriesShellText(argv)));

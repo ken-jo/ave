@@ -467,7 +467,8 @@ export async function authorizeToolInvocation(
       manager.checkDetailed(toolUse.name, source, invocationCategory, overlayTriggerOrigin, permissionContext(), { signal: abortSignal }));
     const stage = registeredUnattendedStageOf(sessionId);
     const canonicalGrep: boolean = isCanonicalFileTool(tool) && tool.name === "grep_files";
-    if (stage && canonicalGrep && manager) {
+    // A folder search with nobody here checks each file it opens, so a protected file below the folder stays closed as when it is named.
+    if ((stage || context.taintedProjectRead && invocationPermissionContext.commandLineAllow) && canonicalGrep && manager) {
       authorizeGrepCandidate = async (lexical, runtimePath, signal) => {
         if (signal?.aborted || unattendedStageOf(sessionId) !== stage) return false;
         const initial = manager.checkDetailed(toolUse.name, source, invocationCategory, overlayTriggerOrigin, permissionContext(undefined, [{

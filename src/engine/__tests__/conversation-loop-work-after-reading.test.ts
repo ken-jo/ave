@@ -3,7 +3,7 @@ import { t } from "../../i18n/index.js";
 // make the turn's next in-folder write ask. The turn's real path decides which other content is in it.
 import { remoteConnectionFixture } from "../../__tests__/support/remote-connection.js";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
@@ -12,6 +12,7 @@ import type { LLMProvider, StreamEvent } from "../llm/types.js";
 import { issueUnattendedTurnAuthority } from "../../shared/authorization-required.js";
 import type { RunTurnOptions } from "../turn/types.js";
 import { configureHostResources } from "../../main/host-resources.js";
+import * as codeCheckpoints from "../../memory/code-checkpoints.js";
 import { withCodeCheckpoint } from "../../memory/code-checkpoints.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { withCurrentShellRuleVersion } from "../../shared/shell-rule-version.js";
@@ -19,7 +20,7 @@ import { currentEffectGateContext } from "../../permissions/effect-enforcement.j
 import { __resetSessionStoreForTest } from "../../permissions/user-approval-store.js";
 import { formatAppMessageEnvelope } from "../../shared/mcp-app-message-source.js";
 import { createDynamicTool, type DynamicToolSpec } from "../../tools/base.js";
-import { ReadFileTool, WriteFileTool } from "../../tools/file-tools.js";
+import { ApplyPatchTool, CopyPathTool, DeleteFileTool, EditFileTool, GlobFilesTool, GrepFilesTool, ListFilesTool, MoveFileTool, MultiEditTool, ReadFileTool, WriteFileTool } from "../../tools/file-tools.js";
 import { createWebFetchTool } from "../../tools/web-fetch.js";
 import { HookRunner } from "../../hooks/hook-runner.js";
 import { ApprovalGate } from "../../permissions/approval-gate.js";
@@ -460,6 +461,120 @@ describe("work after reading a file", () => {
         const changes = requestAndWait.mock.calls.filter(([request]) => request.toolName === "write_probe").length;
         expect([ran, changes]).toEqual(deps.headless || deps.approvalSurface ? [1, 0] : [2, 1]);
       }
+    });
+  });
+
+  // Owner decision 2026-12-31: "명령줄에서 허용으로 실행한 작업은 웹이나 파일을 읽은 뒤에도 프로젝트 안의 파일을 묻지 않고 읽고 고친다. 보호된 파일은 거절한다."
+  describe("file tools in a run started on the command line with nobody here", () => {
+    type Call = readonly [string, Record<string, unknown>];
+    const WEB = call("web_fetch");
+    const commandLine = (commandLineAllow = true) => (): RunTurnOptions => ({ inputOrigin: "user-keyboard", unattendedAuthority: issueUnattendedTurnAuthority({ commandLineAllow }) });
+    beforeEach(async () => {
+      for (const folder of ["outside", "extra", "project/.ave", "project/.git", "project/sub"]) await mkdir(join(root, folder));
+      for (const file of ["outside/o.md", "extra/notes.md", "project/.env", "project/.ave/notes.md", "project/.git/config", "project/AGENTS.md"]) await writeFile(join(root, file), "read me\n");
+      await symlink(join(root, "outside"), join(project, "link"), "junction");
+    });
+    let content = "";
+    /** Whether the call ran; a refusal must be the one that nobody can approve, and no card may show. */
+    const ran = async ([name, input]: Call, { before = [WEB, READ], options = commandLine(), mode = "allow", rule, helper, deps = {} }: {
+      before?: readonly StreamEvent[][]; options?: (sessionId: string) => RunTurnOptions; mode?: "strict" | "auto" | "allow"; rule?: { pattern: string; action: "deny" | "ask" }; helper?: boolean; deps?: Record<string, unknown>;
+    } = {}): Promise<boolean> => {
+      requestAndWait.mockClear();
+      await writeFile(join(project, "notes.md"), "read me\n");
+      await rm(join(project, "out.md"), { force: true });
+      const loop = makeLoop([...before, call(name, input), END], { approvalSurface: "unavailable", additionalDirectories: [join(root, "extra")], ...deps });
+      if (helper) Object.assign(loop, { sessionKind: "subagent" });
+      for (const Tool of [ApplyPatchTool, CopyPathTool, DeleteFileTool, EditFileTool, GlobFilesTool, GrepFilesTool, ListFilesTool, MoveFileTool, MultiEditTool]) loop.deps.toolRegistry.register(new Tool());
+      loop.deps.permissionManager?.setMode(mode);
+      if (rule) loop.deps.permissionManager?.setRules([rule]);
+      await turn(loop, "do it", options(loop.sessionId));
+      expect(requestAndWait).not.toHaveBeenCalled();
+      const result = loop.getHistory().getMessages().findLast((row) => row.role === "tool_result" && row.toolName === name);
+      if (result?.role !== "tool_result") throw new Error("the call has no result");
+      content = String(result.content);
+      return result.isError !== true;
+    };
+    const inside = (folder: string): readonly Call[] => [
+      ["read_file", { path: join(folder, "notes.md") }], ["list_files", { path: folder }], ["glob_files", { pattern: "*.md", path: folder }], ["grep_files", { pattern: "read", path: folder }],
+      ["write_file", { path: join(folder, "out.md"), content: "written" }], ["edit_file", { path: join(folder, "notes.md"), oldText: "read me", newText: "changed" }],
+      ["multi_edit", { path: join(folder, "notes.md"), replacements: [{ oldText: "read me", newText: "changed" }] }],
+    ];
+    const HISTORIES = [[], [WEB], [READ], [WEB, READ], [READ, WEB]];
+
+    it.each(inside("."))("runs %s in the project, whatever was read before", async (...tool) => {
+      // An edit needs the file's own read before it.
+      const edits = tool[0] === "edit_file" || tool[0] === "multi_edit";
+      for (const before of HISTORIES) if (!edits || before.includes(READ)) expect(await ran(tool, { before }), `${before.length}`).toBe(true);
+    });
+
+    it("runs them in a folder that was handed in as another project folder", async () => {
+      for (const tool of inside(join(root, "extra"))) {
+        await writeFile(join(root, "extra", "notes.md"), "read me\n");
+        expect(await ran(tool, { before: [WEB, READ, call("read_file", { path: join(root, "extra", "notes.md") })] }), tool[0]).toBe(true);
+      }
+      expect(await ran(["read_file", { path: "notes.md" }], { deps: { additionalDirectories: [project] } })).toBe(true);
+    });
+
+    it("leaves protected and secret files out of a search of the project after a page and a file", async () => {
+      for (const [before, protectedToo] of [[[WEB], true], [[READ], true], [[WEB, READ], false], [[READ, WEB], false]] as const) {
+        expect(await ran(["grep_files", { pattern: "read", path: "." }], { before })).toBe(true);
+        expect(content).toContain(join(project, "notes.md"));
+        expect(content).not.toContain(".env");
+        expect(content.includes(join(".ave", "notes.md"))).toBe(protectedToo);
+      }
+    });
+
+    it("deletes through a patch only what can be restored", async () => {
+      const patch: Call = ["apply_patch", { patch: "*** Begin Patch\n*** Delete File: notes.md\n*** End Patch" }];
+      expect(await ran(patch)).toBe(true);
+      const available = vi.spyOn(codeCheckpoints, "isCodeCheckpointAvailable").mockResolvedValue(false);
+      onTestFinished(() => available.mockRestore());
+      for (const tool of [patch, inside(".")[4]]) expect(await ran(tool), tool[0]).toBe(false);
+    });
+
+    const refused: readonly Call[] = [
+      ...["../outside/o.md", "link/o.md", ".env", ".ave/notes.md"].flatMap((path): Call[] => [
+        ["read_file", { path }], ["write_file", { path, content: "changed" }], ["edit_file", { path, oldText: "read me", newText: "changed" }]]),
+      ...["../outside", "link", ".ave"].flatMap((path): Call[] => [["list_files", { path }], ["glob_files", { pattern: "*", path }], ["grep_files", { pattern: "read", path }]]),
+      ["write_file", { path: ".git/config", content: "changed" }], ["write_file", { path: "AGENTS.md", content: "changed" }], ["write_file", { path: "../outside/new.md", content: "changed" }],
+      ["apply_patch", { patch: "*** Begin Patch\n*** Update File: notes.md\n@@\n-read me\n+changed\n*** Update File: ../outside/o.md\n@@\n-read me\n+changed\n*** End Patch" }],
+    ];
+    it.each(refused)("refuses %s %j after a page and a file", async (...tool) => {
+      for (const before of [[WEB, READ], [READ, WEB]]) expect(await ran(tool, { before })).toBe(false);
+      for (const file of ["outside/o.md", "project/.env", "project/.ave/notes.md", "project/.git/config", "project/AGENTS.md", "project/notes.md"]) expect(await readFile(join(root, file), "utf8"), file).toBe("read me\n");
+      await expect(stat(join(root, "outside", "new.md"))).rejects.toThrow();
+    });
+
+    it("keeps deny and ask rules", async () => {
+      for (const action of ["deny", "ask"] as const) {
+        expect(await ran(["write_file", { path: "out.md", content: "written" }], { rule: { pattern: "Edit(out.md)", action } }), action).toBe(false);
+        expect(await ran(["list_files", { path: "." }], { rule: { pattern: "list_files", action } }), action).toBe(false);
+      }
+    });
+
+    it.each<[string, Parameters<typeof ran>[1]]>([
+      ["a stored Allow alone", { options: commandLine(false) }],
+      ["another mode", { mode: "strict" }],
+      ["a routine", { deps: { headless: true }, options: () => ({ inputOrigin: "plugin-emitted" }) }],
+      ["a phone", { options: (id) => ({ inputOrigin: "tailnet-surface", remoteControllerAuthority: remoteConnectionFixture({ phone: true }).in(id) }) }],
+    ])("refuses with %s", async (_name, run) => {
+      for (const tool of inside(".")) expect(await ran(tool, run), tool[0]).toBe(false);
+    });
+
+    it("refuses in a sub-agent and in a template stage of such a run", async () => {
+      const inherited = { allowExternalHooks: true, ownerUnattended: true, commandLineAllow: true as const };
+      await turnExtensionPolicyContext.run(inherited, async () => {
+        for (const tool of inside(".")) expect(await ran(tool, { helper: true, options: () => ({ inputOrigin: "llm-tool-arg" }) }), tool[0]).toBe(false);
+      });
+      await turnExtensionPolicyContext.run({ ...inherited, withholdSessionAuthority: true }, async () => {
+        for (const tool of inside(".")) expect(await ran(tool, { options: () => ({ inputOrigin: "llm-tool-arg" }) }), tool[0]).toBe(false);
+      });
+    });
+
+    it("refuses once another agent's message is in the turn", async () => {
+      await turnExtensionPolicyContext.run({ allowExternalHooks: true, ownerUnattended: true, commandLineAllow: true }, async () => {
+        for (const tool of inside(".")) expect(await ran(tool, { options: () => ({ inputOrigin: "agent-message" }) }), tool[0]).toBe(false);
+      });
     });
   });
 
