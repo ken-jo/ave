@@ -869,7 +869,6 @@ fn journal_transaction(
         assert_eq!(previous.is_file(), kind.contains("aside"));
     }
     assert_eq!(fs::read(&previous)?, body.as_bytes());
-    fs::remove_file(&previous)?;
     assert_eq!(
         replace_configuration(home, &put(&folder_id, ""), || true),
         b'C'
