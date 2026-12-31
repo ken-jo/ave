@@ -14,6 +14,8 @@ export interface MainToCoreRequests {
   "core/ping": { params: M.CorePingParams; result: null };
   /** Reads one Windows OS fact after the core advertises windowsQuery for this epoch. */
   "core/windowsQuery": { params: M.CoreWindowsQueryParams; result: M.CoreWindowsQueryResult };
+  /** Prepares, authorizes, cancels or migrates configuration on a core advertising windowsConfiguration. */
+  "core/windowsConfiguration": { params: M.CoreWindowsConfigurationParams; result: M.CoreWindowsConfigurationResult };
   /** Runs the core's teardown and answers with its receipt before the core exits. */
   "core/shutdown": { params: M.CoreShutdownParams; result: M.CoreShutdownResult };
   /** Lists threads, as today's session channel does. */
@@ -219,6 +221,7 @@ const MAIN_TO_CORE_REQUESTS = {
   initialize: true,
   "core/ping": true,
   "core/windowsQuery": true,
+  "core/windowsConfiguration": true,
   "core/shutdown": true,
   "thread/list": true,
   "thread/read": true,

@@ -56,7 +56,6 @@ unsafe extern "system" {
     fn BCryptHashData(hash: Handle, data: *const u8, length: u32, flags: u32) -> i32;
     fn BCryptFinishHash(hash: Handle, output: *mut u8, length: u32, flags: u32) -> i32;
     fn BCryptDestroyHash(hash: Handle) -> i32;
-    fn BCryptGenRandom(algorithm: Handle, buffer: *mut u8, length: u32, flags: u32) -> i32;
 }
 
 fn last_error() -> String {
@@ -222,16 +221,12 @@ pub fn sha256(mut read: impl FnMut(&mut [u8]) -> Result<usize, String>) -> Resul
     Ok(output)
 }
 
+#[path = "../unique_id.rs"]
+mod unique_id;
+
 /// `Guid.NewGuid().ToString("N")`: 32 lowercase hexadecimal characters.
 pub fn new_quarantine_id() -> Result<String, String> {
-    const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 2;
-    let mut bytes = [0u8; 16];
-    if unsafe { BCryptGenRandom(null_mut(), bytes.as_mut_ptr(), 16, BCRYPT_USE_SYSTEM_PREFERRED_RNG) } < 0 {
-        return Err("could not generate a quarantine name".into());
-    }
-    bytes[6] = (bytes[6] & 0x0f) | 0x40;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+    unique_id::generate().ok_or_else(|| "could not generate a quarantine name".into())
 }
 
 /// What the shortcut must be to belong to this installation.

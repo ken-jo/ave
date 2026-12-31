@@ -3,6 +3,7 @@ import { CoreSession } from "../core-session.js";
 import { coreNotification, type CoreRequestId } from "../framing.js";
 import { serveInitialize } from "../handshake.js";
 import { LoopbackTransport } from "../loopback-transport.js";
+import type { CoreWindowsConfigurationParams } from "../messages.js";
 import { CoreFrameChannel } from "../transport.js";
 import { CORE_PROTOCOL_VERSION } from "../version.js";
 
@@ -16,7 +17,7 @@ const launch = {
   },
 } as const;
 
-function pair(options: { windowsQuery?: boolean; badReceipt?: boolean; wrongId?: boolean; badReady?: boolean } = {}) {
+function pair(options: { windowsConfiguration?: boolean; windowsQuery?: boolean; badReceipt?: boolean; wrongId?: boolean; badReady?: boolean } = {}) {
   const [a, b] = LoopbackTransport.pair();
   const session = new CoreSession(a);
   const peer = new CoreFrameChannel(b, "core");
@@ -24,10 +25,11 @@ function pair(options: { windowsQuery?: boolean; badReceipt?: boolean; wrongId?:
   const queries: unknown[] = [];
   const capabilities: Record<string, boolean> = { lifecycle: true };
   if (options.windowsQuery) capabilities.windowsQuery = true;
+  if (options.windowsConfiguration) capabilities.windowsConfiguration = true;
   peer.onFrame(message => {
     if (message.kind === "notification" && message.frame.method === "initialized") {
       peer.send(coreNotification("core", "core/ready", {
-        services: "ready", bootStatus: { lifecycleOnly: Boolean(options.windowsQuery) === Boolean(options.badReady) },
+        services: "ready", bootStatus: { lifecycleOnly: Boolean(options.windowsQuery || options.windowsConfiguration) === Boolean(options.badReady) },
       }));
     }
     if (message.kind !== "request") return;
@@ -39,6 +41,7 @@ function pair(options: { windowsQuery?: boolean; badReceipt?: boolean; wrongId?:
           capabilities, instanceLock: "refused:not-requested",
         }));
         break;
+      case "core/windowsConfiguration":
       case "core/windowsQuery":
         queries.push(frame.params);
         requests.push(frame.id);
@@ -52,8 +55,137 @@ function pair(options: { windowsQuery?: boolean; badReceipt?: boolean; wrongId?:
         break;
     }
   });
-  return { session, peer, requests, queries };
+  return { session, peer, requests, queries, transport: a };
 }
+
+describe("Windows configuration ownership", () => {
+  const configured = { ...launch, windowsConfigurationRoot: "43003a005c006100" };
+  const transaction = "c7".repeat(16);
+  const request = (operation: CoreWindowsConfigurationParams["operation"]): CoreWindowsConfigurationParams => {
+    const common = { deadlineMs: 1000, transaction };
+    return operation === "prepare" || operation === "migrate" || operation === "recover"
+      ? { ...common, operation, message: "payload" }
+      : { ...common, operation };
+  };
+
+  it("binds the capability to the opted-in root of this epoch", async () => {
+    const unsolicited = pair({ windowsConfiguration: true });
+    await expect(unsolicited.session.start(launch)).rejects.toMatchObject({ code: "frame-malformed" });
+    const missing = pair();
+    await expect(missing.session.start(configured)).rejects.toMatchObject({ code: "frame-malformed" });
+    const { session, transport } = pair({ windowsConfiguration: true });
+    const send = vi.spyOn(transport, "send");
+    for (const root of ["", "c1", "FF00", "xxxx", "00ab".repeat(32768)]) {
+      await expect(session.start({ ...launch, windowsConfigurationRoot: root })).rejects.toMatchObject({ code: "frame-malformed" });
+    }
+    expect(send).not.toHaveBeenCalled();
+    session.close();
+  });
+
+  it("requires the negotiated capability even on an active query channel", async () => {
+    const { session, requests } = pair({ windowsQuery: true });
+    await expect(session.windowsConfiguration(request("grant"))).rejects.toMatchObject({ code: "channel-closed" });
+    await session.start(launch);
+    await expect(session.windowsConfiguration(request("grant"))).rejects.toMatchObject({ code: "method-unknown" });
+    expect(requests).toHaveLength(0);
+    await session.shutdown(1000);
+  });
+
+  it("dispatches a grant before yielding and correlates with the sent transaction", async () => {
+    const { session, transport, peer, requests, queries } = pair({ windowsConfiguration: true });
+    await session.start(configured);
+    const send = vi.spyOn(transport, "send");
+    const grant = { ...request("grant") };
+    const answer = session.windowsConfiguration(grant);
+    expect(send).toHaveBeenCalledOnce();
+    grant.transaction = "d".repeat(32);
+    await Promise.resolve();
+    expect(queries).toEqual([request("grant")]);
+    const result = { transaction, status: "C" };
+    peer.send({ jsonrpc: "2.0", id: requests[0], result });
+    expect(await answer).toEqual(result);
+    await session.shutdown(1000);
+  });
+
+  it("validates early completion, grant results, cancellation, migration, recovery and explicit refusal", async () => {
+    const { session, peer, requests } = pair({ windowsConfiguration: true });
+    await session.start(configured);
+    const done = ["C", "B", "A", "F", "X"];
+    for (const [operation, statuses] of [
+      ["prepare", [...done, "ready"]], ["grant", done], ["cancel", ["cancelled"]],
+      ["migrate", ["migrated"]], ["recover", ["recovered"]],
+    ] as const) {
+      for (const status of [...statuses, "refused"]) {
+        const answer = session.windowsConfiguration(request(operation));
+        await Promise.resolve();
+        const result = status === "migrated" || status === "recovered" ? { transaction, status, output: "complete" } : { transaction, status };
+        peer.send({ jsonrpc: "2.0", id: requests[requests.length - 1], result });
+        expect(await answer).toEqual(result);
+      }
+    }
+    await session.shutdown(1000);
+  });
+
+  it("never sends malformed transactions or operation payloads", async () => {
+    const { session, requests } = pair({ windowsConfiguration: true });
+    await session.start(configured);
+    for (const invalid of [
+      { ...request("cancel"), transaction: transaction.toUpperCase() },
+      { ...request("grant"), transaction: "a".repeat(31) },
+      { ...request("grant"), transaction: "z".repeat(32) },
+      { ...request("grant"), message: "unexpected" },
+      { ...request("prepare"), message: null },
+      { ...request("prepare"), operation: "unknown" },
+      { deadlineMs: 100, operation: "migrate", transaction },
+    ]) {
+      await expect(session.windowsConfiguration(invalid as CoreWindowsConfigurationParams)).rejects.toMatchObject({ code: "frame-malformed" });
+    }
+    await expect(session.windowsConfiguration({ ...request("grant"), deadlineMs: -1 })).rejects.toMatchObject({ code: "timeout" });
+    expect(requests).toHaveLength(0);
+    await session.shutdown(1000);
+  });
+
+  it.each([
+    ["prepare", { status: "cancelled" }],
+    ["grant", { status: "ready" }],
+    ["grant", { status: "C", transaction: "1".repeat(32) }],
+    ["grant", { status: "C", output: "" }],
+    ["cancel", { status: "X" }],
+    ["cancel", { status: "cancelled", extra: true }],
+    ["migrate", { status: "migrated" }],
+    ["migrate", { status: "migrated", output: null }],
+    ["migrate", { status: "refused", output: "partial" }],
+    ["migrate", { status: "C" }],
+    ["migrate", { status: "recovered", output: "ok" }],
+    ["recover", { status: "migrated", output: "ok" }],
+    ["recover", { status: "recovered" }],
+  ] as const)("seals the epoch on invalid %s reply %#", async (operation, fields) => {
+    const { session, peer, requests } = pair({ windowsConfiguration: true });
+    await session.start(configured);
+    const pending = expect(session.windowsConfiguration(request(operation))).rejects.toMatchObject({ code: "frame-malformed" });
+    await Promise.resolve();
+    peer.send({ jsonrpc: "2.0", id: requests[0], result: { transaction, ...fields } });
+    await pending;
+    await expect(session.windowsConfiguration(request("grant"))).rejects.toMatchObject({ code: "channel-closed" });
+  });
+
+  it.each(["timeout", "peer-lost"] as const)("does not replay a grant on %s", async code => {
+    const { session, peer, requests } = pair({ windowsConfiguration: true });
+    await session.start(configured);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const pending = expect(session.windowsConfiguration(request("grant"))).rejects.toMatchObject({ code });
+      await Promise.resolve();
+      if (code === "timeout") await vi.advanceTimersByTimeAsync(1000);
+      else peer.close({ code, message: "lost" });
+      await pending;
+      await expect(session.windowsConfiguration(request("grant"))).rejects.toMatchObject({ code: "channel-closed" });
+      expect(requests).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe("Windows query ownership", () => {
   it("requires a ready, capable epoch and never probes a legacy endpoint", async () => {

@@ -57,7 +57,7 @@ import type { Readable, Writable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import { z } from "zod";
 
-import { spawnWindowsJobProcess } from "../main/windows-job-launcher.js";
+import { spawnWindowsJobProcess, withWindowsJobImage } from "../main/windows-job-launcher.js";
 import { t } from "../i18n/index.js";
 import { type HeldWindowsPolicy, type HeldWindowsRun, type WindowsHoldVerdict, windowsPathKey } from "../shared/windows-path-facts.js";
 import {
@@ -3804,7 +3804,7 @@ async function spawnWithTimeout(
       if (prelude === undefined && authorizeShellStart(plan) === "route-changed") throw new ConversationShellRouteChangedError();
       assertPreparedShellAvailable(prepared);
       const releaseImages = holdPreparedWindowsNativeImages(prepared);
-      child = spawnWithImageHold(releaseImages, () => spawn(target.executable, target.args, {
+      child = spawnWithImageHold(releaseImages, () => withWindowsJobImage(target, launchHold?.stdio !== undefined, job => spawn(job.executable, job.args, {
         windowsHide: true,
         detached: hostPlatform.spawn.detached,
         cwd,
@@ -3812,7 +3812,7 @@ async function spawnWithTimeout(
         // Only generic shell and locale variables pass through.
         env: { ...environment },
         shell: false,
-      }) as PipedChild);
+      }) as PipedChild));
     }
     catch (error) { observation?.finish({ kind: "not-run", reason: "denied" }); throw error; }
     const held = bindForegroundShellHold(launchHold, child, sessionId);
@@ -5971,7 +5971,8 @@ function spawnManagedPowerShell(
   const launch = preparePowerShellLaunch(command, options.env, undefined, { hostShell: true });
   try {
     const target = hold?.command(executable, launch.args) ?? { executable, args: launch.args };
-    const child = spawn(target.executable, target.args, { ...options, env: powerShellExecutionEnvironment(verified, launch.env) }) as ManagedPowerShellChild;
+    const child = withWindowsJobImage(target, hold?.stdio !== undefined, job =>
+      spawn(job.executable, job.args, { ...options, env: powerShellExecutionEnvironment(verified, launch.env) }) as ManagedPowerShellChild);
     retainPowerShellLaunchUntilExit(launch, child);
     return child;
   } catch (error) { launch.cleanup(); throw error; }
@@ -6374,7 +6375,7 @@ async function spawnPowerShellInMxc(
         nativeImagesChanged = true;
         throw error;
       }
-      child = spawnWithImageHold(releaseNativeImages, () => spawn(target.executable, target.args, {
+      child = spawnWithImageHold(releaseNativeImages, () => withWindowsJobImage(target, true, job => spawn(job.executable, job.args, {
         // The launcher runs from its own (per-machine, admin-only) directory, so
         // nothing in the workspace sits beside it; the container's working
         // directory travels in the request.
@@ -6384,7 +6385,7 @@ async function spawnPowerShellInMxc(
         windowsHide: true,
         // The launcher's own environment: the container's is in the request.
         env: launcherEnv,
-      }));
+      })));
       launcherSpawned = child.pid !== undefined;
       const launcher = child;
       held = bindForegroundShellHold(cwdHold, launcher, sessionId, bindHeldPolicy === undefined ? undefined : {

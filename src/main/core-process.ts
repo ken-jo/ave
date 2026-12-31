@@ -4,7 +4,7 @@ import { isAbsolute } from "node:path";
 import { Duplex } from "node:stream";
 import { CoreSession } from "../core-protocol/core-session.js";
 import { CoreProtocolError } from "../core-protocol/errors.js";
-import type { CoreWindowsQueryParams } from "../core-protocol/messages.js";
+import type { CoreWindowsConfigurationParams, CoreWindowsConfigurationResult, CoreWindowsQueryParams } from "../core-protocol/messages.js";
 import type { CoreCloseReason } from "../core-protocol/transport.js";
 import { StdioTransport } from "./core-stdio-transport.js";
 
@@ -30,6 +30,7 @@ export class CoreProcess {
     private readonly executable: string,
     private readonly deadlineMs: number,
     private readonly launch: Launch,
+    private readonly windowsConfigurationRoot?: string,
   ) {
     if (!isAbsolute(executable) || !Number.isSafeInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 0x7fff_ffff) {
       throw new Error("Invalid core launch parameters");
@@ -94,6 +95,7 @@ export class CoreProcess {
       owner.write(key);
       await session.start({
         deadlineMs: this.deadlineMs, epoch, nonce: key.toString("hex"),
+        ...(this.windowsConfigurationRoot !== undefined ? { windowsConfigurationRoot: this.windowsConfigurationRoot } : {}),
         latchedBootVerdict: null,
         capabilities: { browser: false, dialogs: false, terminal: "main" },
         host: {
@@ -139,6 +141,13 @@ export class CoreProcess {
       return Promise.reject(new CoreProtocolError("channel-closed", "Core is not ready"));
     }
     return this.#active.session.windowsQuery(operation, drive, deadlineMs);
+  }
+
+  windowsConfiguration(epoch: number, params: CoreWindowsConfigurationParams): Promise<CoreWindowsConfigurationResult> {
+    if (!this.windowsConfigurationRoot || this.#state !== "ready" || this.#epoch !== epoch || !this.#active) {
+      return Promise.reject(new CoreProtocolError("channel-closed", "Configuration owner changed"));
+    }
+    return this.#active.session.windowsConfiguration(params);
   }
 
   shutdown(): Promise<void> {

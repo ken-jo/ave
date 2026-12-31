@@ -42,24 +42,11 @@ impl Fault {
     }
 }
 
-#[link(name = "ole32")]
-unsafe extern "system" {
-    fn CoCreateGuid(guid: *mut Guid) -> i32;
-}
+#[path = "../unique_id.rs"]
+mod unique_id;
 
 pub(super) fn unique_suffix() -> Result<String> {
-    let mut guid = Guid(0, 0, 0, [0; 8]);
-    let status = unsafe { CoCreateGuid(&mut guid) };
-    if status < 0 {
-        return Err("Repair identifier could not be generated".into());
-    }
-    Ok(format!(
-        "{:08x}{:04x}{:04x}{}",
-        guid.0,
-        guid.1,
-        guid.2,
-        hex(guid.3)
-    ))
+    unique_id::generate().ok_or_else(|| "Repair identifier could not be generated".into())
 }
 
 pub(super) fn move_entry(entry: &Handle, parent: &Handle, name: &[u16]) -> Result<()> {

@@ -8,9 +8,11 @@ mod identity;
 mod inheritance;
 mod managed;
 pub(crate) mod offpath;
+#[cfg(test)]
+mod owned_tests;
 pub(crate) mod protocol;
 mod recovery;
-mod replace;
+pub(crate) mod replace;
 mod root;
 #[cfg(test)]
 mod tests;

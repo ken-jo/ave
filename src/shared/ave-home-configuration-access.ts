@@ -1,6 +1,7 @@
 import { check, runChecksAsync, runChecksSync, type Checks } from "./sync-async-checks.js";
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { WindowsConfigurationRename } from "./ave-home-configuration-rename.js";
+import { windowsQueryCore } from "../main/windows-paths/query-core.js";
+import { fitsNativePermissionsWrite, type WindowsConfigurationReplacement } from "./ave-home-configuration-rename.js";
 import { getWindowsPathFactsWorkerEntry, readWindowsInspectionConfiguration, renameWindowsConfiguration, withWindowsDesktopPathFacts, withWindowsPathInspection } from "./windows-boot-path-facts.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
 import { acquireWindowsHomeRoot, acquireWindowsPinnedDirectory, strictHomeDacl } from "./windows-home-effect.js";
@@ -16,7 +17,7 @@ import {
   getWindowsConfigurationWriteSeal, isAveHomeConfigurationAuthorityAbsent, isAveHomeConfigurationRefused,
   resolveRefusedConfigurationForWrite, revokeWindowsConfigurationRenames, trackWindowsConfigurationRename, verifyAveHomeConfiguration,
 } from "./ave-home.js";
-import { assertBoundAtomicWrite, guardAtomicWritePhase, isCommittedAtomicWriteError, replaceUtf8FileAtomicIf, withBoundAtomicWrite, writeUtf8FileAtomicSync, writeUtf8FileAtomicWithOwnedRename } from "../lib/atomic-file.js";
+import { assertBoundAtomicWrite, guardAtomicWriteAsync, guardAtomicWritePhase, isCommittedAtomicWriteError, replaceUtf8FileAtomicIf, withBoundAtomicWrite, writeUtf8FileAtomicSync, writeUtf8FileAtomicWithOwnedRename } from "../lib/atomic-file.js";
 import { isTransientFsLockError, retryOnFileLock, SYNC_UI_BLOCKING_ATTEMPTS } from "../lib/transient-fs-lock-retry.js";
 import { bindAveHomeAuthority } from "./ave-home-authority.js";
 import { isWindowsHomeRootSafe } from "./windows-home-boundary.js";
@@ -174,6 +175,9 @@ export async function writeOwnerConfigurationFile(path: string, content: string,
     const delegated = writeSealedConfiguration(path, content, mode, entry);
     if (delegated) return delegated;
   }
+  if (windowsQueryCore() && configurationHomeForFile(path) && ["settings.json", "policy.json"].includes(basename(path).toLowerCase())) {
+    throw new AveHomeConfigurationUntrustedError(path, "Configuration replacement requires a verified boundary");
+  }
   await replaceOwnerConfigurationFileIf(path, content, () => true, mode);
 }
 
@@ -191,22 +195,38 @@ function regularIdentity(path: string): string | null {
 export function bindWindowsPermissionsWrite(target: string) {
   const entry = getWindowsPathFactsWorkerEntry();
   const seal = getWindowsConfigurationWriteSeal();
-  if (!entry || seal?.kind !== "sealed") return;
+  const core = windowsQueryCore();
+  if (!entry || seal?.kind !== "sealed") {
+    if (core) throw new AveHomeConfigurationUntrustedError(target, "Permissions replacement requires a verified root");
+    return;
+  }
   const { home, rootIdentity: homeIdentity, sid } = seal;
   if (target !== join(home, "permissions.json")) throw new AveHomeConfigurationUntrustedError(target, "Invalid permissions destination");
   const owner = bindOwner();
   owner();
   const targetIdentity = regularIdentity(target);
   return (content: string, approval: () => void) => {
-    const current = () => { owner(); approval(); };
+    const current = () => {
+      owner();
+      approval();
+      if (core !== windowsQueryCore()) throw new AveHomeConfigurationNotOwnerError();
+    };
     current();
-    return withBoundAtomicWrite(target, bindAveHomeAuthority(target, home, owner), () =>
-      writeUtf8FileAtomicWithOwnedRename(target, content, 0o600, (stagePath, expected) =>
-        commitSealedRename({ home, homeIdentity, sid, target, targetIdentity, content, stagePath, expected }, "sealed", entry, current)));
+    const document = { home, homeIdentity, sid, target, targetIdentity, content };
+    return withBoundAtomicWrite(target, bindAveHomeAuthority(target, home, owner), () => {
+      if (core && fitsNativePermissionsWrite(content)) {
+        // Persist intent before the core creates its private stage. Each
+        // retry gets a fresh admission check and a separate one-shot claim.
+        return guardAtomicWriteAsync(target, content, () =>
+          commitSealedRename({ ...document, nativePermissions: true }, "sealed", entry, current));
+      }
+      return writeUtf8FileAtomicWithOwnedRename(target, content, 0o600, (stagePath, expected) =>
+        commitSealedRename({ ...document, stagePath, expected }, "sealed", entry, current));
+    });
   };
 }
 
-function commitSealedRename(input: Omit<WindowsConfigurationRename, "claim" | "deadline">,
+function commitSealedRename(input: WindowsConfigurationReplacement,
   kind: "sealed" | "committed", entry: string, owner: () => void): Promise<void> {
   const { home, homeIdentity, target, sid } = input;
   const assertCurrent = () => {

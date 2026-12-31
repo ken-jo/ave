@@ -91,9 +91,41 @@ pub(crate) fn run(args: &[Vec<u16>]) -> u8 {
     if write_all(stdout, REPLY_PREFIX.as_bytes()).is_err() {
         return 3;
     }
+    let output = transact_rows(request, false);
+    if write_all(stdout, output.as_bytes()).is_err()
+        || write_all(stdout, STDOUT_LINE_ENDING.as_bytes()).is_err()
+    {
+        return 3;
+    }
+    0
+}
+
+/// Compare the exact decoded UTF-16 units against the launch authority before
+/// performing even path expansion. Never resolve relative or device paths.
+pub(super) fn bound_home(home_hex: &str, path: &[u16]) -> bool {
+    matches!(path, [65..=90 | 97..=122, 58, 92, _, ..])
+        && !path[3..].contains(&58)
+        && path.last() != Some(&92)
+        && hex(path.iter().flat_map(|unit| unit.to_le_bytes())) == home_hex
+        && admission::full_path(path).is_ok_and(|canonical| canonical == path)
+}
+
+#[allow(dead_code)] // The library entry is not used by the standalone CLI.
+pub fn commit_configuration(home_hex: &str, input: &str) -> Option<String> {
+    let request = parse(input)?;
+    if !bound_home(home_hex, &request.home) {
+        return None;
+    }
+    Some(format!(
+        "{REPLY_PREFIX}{}{STDOUT_LINE_ENDING}",
+        transact_rows(request, true),
+    ))
+}
+
+fn transact_rows(request: Request, bind_chain: bool) -> String {
     let mut output = String::new();
     let mut rows = Vec::new();
-    if let Err(error) = transact(request, &mut rows) {
+    if let Err(error) = transact(request, bind_chain, &mut rows) {
         rows.push(Row::Failed("refused", None, error));
     }
     if rows.is_empty() {
@@ -106,12 +138,7 @@ pub(crate) fn run(args: &[Vec<u16>]) -> u8 {
         row.encode(&mut output);
     }
     output.push_str("]}");
-    if write_all(stdout, output.as_bytes()).is_err()
-        || write_all(stdout, STDOUT_LINE_ENDING.as_bytes()).is_err()
-    {
-        return 3;
-    }
-    0
+    output
 }
 
 enum Row {
@@ -176,17 +203,26 @@ impl Row {
     }
 }
 
-struct Transaction {
-    path: Vec<u16>,
+struct Transaction<'a> {
+    path: &'a [u16],
+    chain: Option<admission::BootPath<'a>>,
     user: Identity,
     creation: Creation,
 }
 
-fn transact(request: Request, rows: &mut Vec<Row>) -> Result<()> {
+fn transact(request: Request, bind_chain: bool, rows: &mut Vec<Row>) -> Result<()> {
     let user = Identity::current().map_err(Error::system("Token is unverified"))?;
     let creation = Creation::new(&user.sid)?;
+    let path = if bind_chain {
+        request.home
+    } else {
+        admission::full_path(&request.home)?
+    };
     let transaction = Transaction {
-        path: admission::full_path(&request.home)?,
+        path: &path,
+        chain: bind_chain
+            .then(|| admission::pin_existing(&path, &user))
+            .transpose()?,
         user,
         creation,
     };
@@ -202,8 +238,22 @@ fn transact(request: Request, rows: &mut Vec<Row>) -> Result<()> {
     Ok(())
 }
 
-impl Transaction {
+impl Transaction<'_> {
     fn home(&self) -> Result<Handle> {
+        let home = if let Some(chain) = &self.chain {
+            // Keep migration and cleanup on the same no-follow handle chain.
+            chain.verify()?;
+            reopen(chain.home())?
+        } else {
+            self.open_standalone_home()?
+        };
+        if !self.protected(&home, true)? {
+            return Err("Configuration home protection is unverified".into());
+        }
+        Ok(home)
+    }
+
+    fn open_standalone_home(&self) -> Result<Handle> {
         let split = self
             .path
             .iter()
@@ -220,12 +270,8 @@ impl Transaction {
             0x02000000,
         )
         .map_err(Error::system("Directory parent handle could not be opened"))?;
-        let home = open(&self.creation, &parent, leaf, OPEN, true, true, true)?
-            .ok_or("Configuration home protection is unverified")?;
-        if !self.protected(&home, true)? {
-            return Err("Configuration home protection is unverified".into());
-        }
-        Ok(home)
+        open(&self.creation, &parent, leaf, OPEN, true, true, true)?
+            .ok_or_else(|| "Configuration home protection is unverified".into())
     }
 
     fn protected(&self, dir: &Handle, root: bool) -> Result<bool> {

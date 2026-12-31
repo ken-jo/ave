@@ -85,17 +85,44 @@ pub(crate) fn run(args: &[Vec<u16>]) -> u8 {
     let Some((verb, path, operation)) = std::str::from_utf8(&bytes).ok().and_then(parse) else {
         return 2;
     };
-    let code = match transact(&path, operation) {
-        Ok(code) => code,
-        Err(error) => error.category.text(),
-    };
-    let output = format!(
-        "{{\"version\":1,\"operation\":\"{verb}\",\"rows\":[\"{code}\",\"complete\"]}}{STDOUT_LINE_ENDING}"
-    );
+    let output = reply(verb, transact(&path, operation));
     if write_all(unsafe { GetStdHandle(STDOUT) }, output.as_bytes()).is_err() {
         return 3;
     }
     0
+}
+
+fn reply(verb: &str, result: Result<&'static str>) -> String {
+    let code = match result {
+        Ok(code) => code,
+        Err(error) => error.category.text(),
+    };
+    format!(
+        "{{\"version\":1,\"operation\":\"{verb}\",\"rows\":[\"{code}\",\"complete\"]}}{STDOUT_LINE_ENDING}"
+    )
+}
+
+/// Only the post-lock migration owner can repair a marker. Keep every other
+/// boot operation, including initial directory creation, out of this service.
+#[allow(dead_code)]
+pub fn recover_configuration_marker(home_hex: &str, input: &str) -> Option<String> {
+    if input.len() > 132_000 {
+        return None;
+    }
+    let (verb, path, Operation::Recover) = parse(input)? else {
+        return None;
+    };
+    if !super::configuration::bound_home(home_hex, &path) {
+        return None;
+    }
+    let recover = || {
+        let user = Identity::current().map_err(Error::system("Windows identity is unavailable"))?;
+        let creation = Creation::new(&user.sid)?;
+        let chain = super::admission::pin_existing(&path, &user)?;
+        chain.verify()?;
+        recover_marker(chain.home(), &creation, &user)
+    };
+    Some(reply(verb, recover()))
 }
 
 fn transact(path: &[u16], operation: Operation<'_>) -> Result<&'static str> {

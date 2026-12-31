@@ -6,11 +6,21 @@ version = 4
 name = "ave-core"
 version = "0.1.0"
 dependencies = [
+ "ave-job",
+ "ave-windows-effects",
  "libc",
  "serde",
  "serde_json",
  "windows-sys",
 ]
+
+[[package]]
+name = "ave-job"
+version = "0.1.0"
+
+[[package]]
+name = "ave-windows-effects"
+version = "0.1.0"
 
 [[package]]
 name = "itoa"

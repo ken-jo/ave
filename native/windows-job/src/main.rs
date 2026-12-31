@@ -11,5 +11,5 @@ mod win32;
 mod tests;
 
 fn main() {
-    launcher::main()
+    launcher::main::<false>()
 }

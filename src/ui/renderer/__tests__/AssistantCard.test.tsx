@@ -245,6 +245,47 @@ describe("streaming Markdown", () => {
   };
   afterEach(() => { vi.useRealTimers(); });
 
+  it("reuses closed prose while streaming and reparses an edited prefix or final answer", () => {
+    const prefix = `${"한국어 **문장**과 English prose. ".repeat(40)}\n\n`;
+    const parsed: string[] = [];
+    const observe = () => (_tree: unknown, file: { value: unknown }) => { parsed.push(String(file.value)); };
+    MARKDOWN_REMARK_PLUGINS?.push(observe);
+    try {
+      const view = render(show(`${prefix}다음`));
+      expect(parsed).toEqual([prefix, "다음"]);
+      parsed.length = 0;
+      view.rerender(show(`${prefix}다음 문단`));
+      expect(parsed).toEqual(["다음 문단"]);
+      parsed.length = 0;
+      const edited = prefix.replace("English", "revised");
+      const complete = `${edited}다음 문단`;
+      view.rerender(show(complete));
+      expect(parsed).toEqual([edited]);
+      const streamed = body(view.container).innerHTML;
+      parsed.length = 0;
+      view.rerender(show(complete, false));
+      expect(parsed).toEqual([complete]);
+      expect(body(view.container).innerHTML).toBe(streamed);
+    } finally {
+      MARKDOWN_REMARK_PLUGINS?.pop();
+    }
+  });
+
+  it.each([
+    ["late link", "See [earlier][id]\n\nMore text.\n\n[id]: https://example.invalid/"],
+    ["footnote", "See a note[^1]\n\nOther text.\n\n[^1]: a footnote"],
+    ["ordered list", "Items:\n\n3. three\n\n4. four\n\n   - nested"],
+    ["continuation", "A paragraph\ncontinued here\n\nLast paragraph"],
+    ["HTML", "Text\n\n<!-- unclosed\n\nStill hidden -->"],
+    ["definition only", "[id]: https://example.invalid/"],
+    ["table", "Name | Value\n--- | ---\nOne | Two"],
+  ])("keeps the same GFM document when prose is followed by %s", (_, tail) => {
+    const text = `${"An ordinary paragraph.\n\n".repeat(50)}${tail}`;
+    const view = render(show(text));
+    const whole = render(<ReactMarkdown remarkPlugins={MARKDOWN_REMARK_PLUGINS}>{text}</ReactMarkdown>);
+    expect(body(view.container).innerHTML).toBe(whole.container.innerHTML);
+  });
+
   it("reuses completed sections as text grows and matches a single GFM document through completion", () => {
     vi.useFakeTimers();
     const row = "| name | value |\n| --- | ---: |\n| 한국어 | **bold** |";

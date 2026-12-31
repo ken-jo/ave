@@ -64,7 +64,8 @@ retains ownership of request projection and attachment limits.
 ## Process Boundaries
 
 [Core ownership and process cutover](core-ownership.md) describes the private
-Rust control channel and the conditions for transferring live services.
+Rust control channel, the Windows configuration and command roles, and
+the conditions for transferring live services.
 
 Local document previews use a bounded and killable child. Admission covers reading
 and parsing; separate startup and parse deadlines cover the child lifecycle.

@@ -49,7 +49,17 @@ function shellLocale(environment: Readonly<Record<string, string>>): string {
 
 let resolverEpoch = 0;
 
-/** Publish only after the same executable and sandbox route survive both asynchronous probes. */
+// The installed Git locations have a known MSYS path mapping. PATH candidates still need discovery first.
+const BASH_PROBE = 'test -n "$BASH_VERSION" && values=(__ave_shell_ok__) && read -r value <<< "${values[0]}" && printf "%s" "$value"';
+const BASH_PROBE_PREFIX = "__ave_shell_ok__\0";
+
+function capabilityEnvironment(shell: ResolvedShellCommand) {
+  const environment = shellEnvForChild(shell, buildSafeChildEnv());
+  delete environment.PWD;
+  return environment;
+}
+
+/** Publish only after the same executable and sandbox route survive both asynchronous checks. */
 export async function prepareWindowsBashAtBoot(signal?: AbortSignal, current = () => true): Promise<void> {
   if (bootBashInterpreter || cachedErrors.has("bash") || signal?.aborted) return;
   const epoch = resolverEpoch;
@@ -58,17 +68,24 @@ export async function prepareWindowsBashAtBoot(signal?: AbortSignal, current = (
   try {
     let shell = cachedShells.get("bash");
     let selectedStamp: string | undefined;
+    let combined: { output: string; locale: string } | undefined;
     if (!shell) {
       const search = discoverShell("bash");
       let step = search.next();
       while (!step.done) {
-        const { cmd, args } = step.value;
+        const { cmd, args, gitBash } = step.value;
         let output: string;
         try {
           selectedStamp = shellInterpreterStamp(cmd);
-          output = await runBoundedProbe(cmd, args, {
-            cwd, env: buildSafeChildEnv(), timeout: SHELL_PROBE_TIMEOUT_MS, maxBytes: 1024 * 1024, windowsHide: true, signal,
+          const env = gitBash ? capabilityEnvironment(gitBash) : buildSafeChildEnv();
+          output = await runBoundedProbe(cmd, gitBash ? capabilityArgs(gitBash, true) : args, {
+            cwd, env, timeout: SHELL_PROBE_TIMEOUT_MS, maxBytes: gitBash ? 4096 : 1024 * 1024, windowsHide: true, signal,
           });
+          if (gitBash) {
+            if (!output.startsWith(BASH_PROBE_PREFIX)) throw new ShellMismatchError("Bash qualification failed.");
+            combined = { output: output.slice(BASH_PROBE_PREFIX.length), locale: shellLocale(env) };
+            output = "__ave_shell_ok__";
+          }
         } catch (error) {
           if (!valid()) return;
           step = search.throw(error);
@@ -85,18 +102,25 @@ export async function prepareWindowsBashAtBoot(signal?: AbortSignal, current = (
       return;
     }
     const stamp = selectedStamp ?? shellInterpreterStamp(shell.cmd);
-    const environment = shellEnvForChild(shell, buildSafeChildEnv());
-    delete environment.PWD;
-    const facts = await runBoundedProbe(shell.cmd, capabilityArgs(shell), {
-      cwd, env: environment, timeout: SHELL_PROBE_TIMEOUT_MS, maxBytes: 4096, windowsHide: true, signal,
-    }).then(parseCapabilities).catch(() => undefined);
+    let facts: BashCapabilities | undefined;
+    let locale: string;
+    if (combined) {
+      locale = combined.locale;
+      try { facts = parseCapabilities(combined.output); } catch { /* Not proven; do not cache facts. */ }
+    } else {
+      const env = capabilityEnvironment(shell);
+      locale = shellLocale(env);
+      facts = await runBoundedProbe(shell.cmd, capabilityArgs(shell), {
+        cwd, env, timeout: SHELL_PROBE_TIMEOUT_MS, maxBytes: 4096, windowsHide: true, signal,
+      }).then(parseCapabilities).catch(() => undefined);
+    }
     if (!valid() || bootBashInterpreter || cachedErrors.has("bash")) return;
     if (cachedShells.has("bash") && cachedShells.get("bash") !== shell) return;
     if (shellInterpreterStamp(shell.cmd) !== stamp) throw new ShellMismatchError("Bash changed during verification.");
     cachedShells.set("bash", shell);
     bootBashInterpreter = Object.freeze({ ...shell, fileStamp: stamp });
     bashCapabilities.delete(shell);
-    if (facts) bootBashCapabilities = { path: shell.cmd, stamp, locale: shellLocale(environment), facts };
+    if (facts) bootBashCapabilities = { path: shell.cmd, stamp, locale, facts };
   } catch (error) {
     if (!valid() || bootBashInterpreter) return;
     cachedShells.delete("bash");
@@ -116,10 +140,11 @@ export function getBootBashCapabilities(path: string, stamp: string | undefined,
     ? observation.facts : undefined;
 }
 
-function capabilityArgs(shell: ResolvedShellCommand): string[] {
+function capabilityArgs(shell: ResolvedShellCommand, qualify = false): string[] {
   const child = `${shellQuote(shellPathForHostPath(shell, shell.cmd))} -c ${shellQuote('printf "%s\\0" "$AVE_PROBE_RHS"')}`;
   const source = `AVE_PROBE_VALUE=parent; AVE_PROBE_VALUE=child AVE_PROBE_RHS=$AVE_PROBE_VALUE ${child}; printf '%s\\0' $'\\u0041\\U00000042\\uac00\\U0001f600'`;
-  return shell.shellArgs(source);
+  // Only fixed host controls run here. The nested invocation requires the original Bash checks to succeed.
+  return shell.shellArgs(qualify ? `${BASH_PROBE} && printf '\\0' || exit 1; ${source}` : source);
 }
 
 function parseCapabilities(raw: string) {
@@ -190,24 +215,26 @@ export function resolveShell(dialect: ShellDialect = "posix"): ResolvedShellComm
   }
 }
 
-type ShellCheck = { cmd: string; args: string[] };
+type ShellCheck = { cmd: string; args: string[]; gitBash?: ResolvedShellCommand };
 
 // Keep candidate order, non-login arguments and PATH resolution identical for both callers.
 function* discoverShell(dialect: ShellDialect): Generator<ShellCheck, ResolvedShellCommand, string> {
   const candidates: ResolvedShellCommand[] = process.platform === "win32"
     ? windowsShellCandidates().filter((candidate) => dialect !== "bash" || /(?:^|[\\/])bash(?:\.exe)?$/.test(candidate.cmd))
     : ["/bin/bash", "/usr/bin/bash"].map((cmd) => ({ cmd, shellArgs: (script: string) => ["-c", script] }));
-  const probeCommand = dialect === "bash"
-    ? 'test -n "$BASH_VERSION" && values=(__ave_shell_ok__) && read -r value <<< "${values[0]}" && printf "%s" "$value"'
-    : "printf __ave_shell_ok__";
+  const probeCommand = dialect === "bash" ? BASH_PROBE : "printf __ave_shell_ok__";
 
   let lastError: unknown;
   for (const candidate of candidates) {
     try {
+      const fixedGitBash = process.platform === "win32" && dialect === "bash" && win32.isAbsolute(candidate.cmd);
       if (process.platform === "win32") candidate.cmd = resolveWindowsShellCandidate(candidate.cmd);
       // Non-interactive shell tools must not load login profiles.
       if (dialect === "bash") candidate.shellArgs = (script: string) => ["-c", script];
-      const probe = yield { cmd: candidate.cmd, args: candidate.shellArgs(probeCommand) };
+      const probe = yield {
+        cmd: candidate.cmd, args: candidate.shellArgs(probeCommand),
+        ...(fixedGitBash ? { gitBash: { ...candidate, windowsFlavor: "msys" as const } } : {}),
+      };
       if (probe !== "__ave_shell_ok__") {
         throw new Error(`unexpected shell probe output: ${JSON.stringify(probe)}`);
       }

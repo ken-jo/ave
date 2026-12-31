@@ -451,11 +451,26 @@ fn std_input() -> Handle {
     win32::std_handle(win32::STD_INPUT_HANDLE)
 }
 
-pub fn main() -> ! {
+pub fn main<const CORE: bool>() -> ! {
     panic_state::install();
     let argv = cmdline::arguments();
     let argc = argv.len();
     let flag = |index: usize, name: &str| argc > index && equals(&argv[index], name);
+    if CORE {
+        // Keep process-global owner state, the job and its inherited pipes in
+        // this single-use role. No holder, receipt or token-query dispatch.
+        if !flag(1, "--windows-job")
+            || !matches!(token::route(false, argc, token::token_dword(win32::TOKEN_IS_APP_CONTAINER)), Route::Host)
+        {
+            win32::exit_process(HOST_MODE_REFUSED);
+        }
+        if !(argv.get(2).is_some_and(|value| absolute_path(value))
+            || flag(2, "--hold") || flag(2, "--hold-policy-v1") || flag(2, "--extension-stdio-v2"))
+        {
+            win32::exit_process(125);
+        }
+        win32::exit_process(run_host(&argv[1..], true));
+    }
     if let Some(mode) = ["--mxc-holder", "--mxc-mcp-holder", "--mxc-profile-holder"]
         .into_iter()
         .find(|mode| flag(1, mode))
@@ -479,10 +494,10 @@ pub fn main() -> ! {
     if argc == 3 && equals(&argv[1], "--test-policy-reader") {
         win32::exit_process(policy_fixture::policy_bytes(&argv[2]));
     }
-    win32::exit_process(run_host(&argv))
+    win32::exit_process(run_host(&argv, false))
 }
 
-fn run_host(argv: &[Vec<u16>]) -> u32 {
+fn run_host(argv: &[Vec<u16>], core_role: bool) -> u32 {
     let argc = argv.len();
     let flag = |name: &str| argc >= 2 && equals(&argv[1], name);
     // `--receipt <absolute path>` appends "0" to an existing registered receipt only
@@ -548,6 +563,9 @@ fn run_host(argv: &[Vec<u16>]) -> u32 {
     let command = cmdline::command_line();
     let mut same = true;
     let mut cursor = skip_argument(command, 0, None, &mut same);
+    if core_role {
+        cursor = skip_argument(command, cursor, Some(&argv[0]), &mut same);
+    }
     for argument in &argv[1..first] {
         cursor = skip_argument(command, cursor, Some(argument), &mut same);
     }

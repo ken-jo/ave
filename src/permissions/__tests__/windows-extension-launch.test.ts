@@ -176,7 +176,10 @@ vi.mock("../windows-launch-account.js", async original => {
     },
   };
 });
-vi.mock("../../main/windows-job-launcher.js", () => ({ resolveWindowsJobLauncher: () => process.execPath }));
+vi.mock("../../main/windows-job-launcher.js", async original => ({
+  ...await original<typeof import("../../main/windows-job-launcher.js")>(),
+  resolveWindowsJobLauncher: () => process.execPath,
+}));
 vi.mock("../../main/host-resources.js", async original => {
   const actual = await original<typeof import("../../main/host-resources.js")>();
   return {

@@ -5,6 +5,7 @@ import { lstat, readdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { z } from "zod";
 import { isWindowsPathKindHelperUnavailable, windowsPathKindHelperUnavailable, withWindowsPathKindHelper, withWindowsPathKindHelperAsync } from "../main/windows-paths/path-kind-launcher.js";
+import { windowsQueryCore } from "../main/windows-paths/query-core.js";
 import { replaceStagedFile } from "../lib/atomic-file.js";
 import { parseConfigurationObject, parsePolicyDocument } from "./configuration-document.js";
 import { aveHomeConfigurationDirectory, AVE_HOME_CONFIGURATION_DIRECTORY, AVE_HOME_CONFIGURATION_MARKER, AVE_HOME_CONFIGURATION_MARKER_CONTENT, AVE_HOME_CONFIGURATION_SOURCES, AVE_HOME_TRUST_MANIFEST, AveHomeConfigurationUntrustedError, finishWindowsConfigurationMigration, isAveHomeConfigurationRefused, sealAveHomeHelperUnavailable, setAveHomeConfigurationRefusedAtBoot, verifyAveHomeConfiguration, verifyWindowsConfigurationForMigration, type AveHomePrivacy } from "./ave-home.js";
@@ -446,30 +447,43 @@ function* windowsConfigurationRequest(home: string, current?: () => void, commit
       ...(commit && { documents: commit.documents.map(hex), manifest: hex(commit.manifest) }),
     });
     const timeout = TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs + TOOL_TIMEOUT_POLICY.windowsAclRequestMs;
-    const output = yield* check(() => withWindowsPathKindHelper(helper => {
-      // The verified image stays pinned through exit. A helper ended at the deadline leaves whole documents and no marker, or a
-      // committed directory; the next boot finishes either.
-      const result = spawnProcessSync(helper, ["--commit-home-config-v1"], {
-        input, ignoreStderr: true,
-        timeout,
-      });
-      if (result.error || result.status !== 0 || result.signal || !result.stdout) {
-        throw new Error("Configuration helper did not complete");
-      }
-      return result.stdout;
-    }), () => withWindowsPathKindHelperAsync(helper => new Promise<Buffer>((resolve, reject) => {
-      // Ownership can change while the executable is pinned. Never start a late write.
+    const owner = windowsQueryCore();
+    let output: Buffer;
+    if (owner) {
+      // Migration and cleanup use the same live desktop lock. A synchronous
+      // caller cannot hand this effect to the private core, so fail closed.
       if (!current) throw new Error("Missing configuration owner");
       current();
-      let inputError: Error | undefined;
-      const child = execFile(helper, ["--commit-home-config-v1"], { windowsHide: true, timeout, encoding: "buffer" }, (error, stdout) => {
-        if (error || inputError) reject(error ?? inputError);
-        else resolve(stdout);
-      });
-      // Keep the executable pinned until the helper exits even on a broken input pipe.
-      child.stdin?.on("error", (error: Error) => { inputError = error; });
-      child.stdin?.end(input);
-    }), AbortSignal.timeout(timeout)));
+      output = yield* check<Buffer>(
+        () => { throw new Error("Configuration migration requires asynchronous dispatch"); },
+        () => owner.migrateConfiguration(input, current, timeout),
+      );
+    } else {
+      output = yield* check(() => withWindowsPathKindHelper(helper => {
+        // The verified image stays pinned through exit. A helper ended at the deadline leaves whole documents and no marker, or a
+        // committed directory; the next boot finishes either.
+        const result = spawnProcessSync(helper, ["--commit-home-config-v1"], {
+          input, ignoreStderr: true,
+          timeout,
+        });
+        if (result.error || result.status !== 0 || result.signal || !result.stdout) {
+          throw new Error("Configuration helper did not complete");
+        }
+        return result.stdout;
+      }), () => withWindowsPathKindHelperAsync(helper => new Promise<Buffer>((resolve, reject) => {
+        // Ownership can change while the executable is pinned. Never start a late write.
+        if (!current) throw new Error("Missing configuration owner");
+        current();
+        let inputError: Error | undefined;
+        const child = execFile(helper, ["--commit-home-config-v1"], { windowsHide: true, timeout, encoding: "buffer" }, (error, stdout) => {
+          if (error || inputError) reject(error ?? inputError);
+          else resolve(stdout);
+        });
+        // Keep the executable pinned until the helper exits even on a broken input pipe.
+        child.stdin?.on("error", (error: Error) => { inputError = error; });
+        child.stdin?.end(input);
+      }), AbortSignal.timeout(timeout)));
+    }
     current?.();
     rows = decodeConfigurationReply(output, commit !== undefined);
   } catch {
