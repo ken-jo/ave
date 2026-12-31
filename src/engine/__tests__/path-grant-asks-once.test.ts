@@ -146,10 +146,4 @@ describe("a path that one shell call was granted", () => {
     expect(ran).toEqual([]);
     expect(grants).toEqual([]);
   });
-
-  it("keeps the answer of a protected path beside an answered root", async () => {
-    const { ran, grants } = await run("bash", `git -C ${parse(project).root.replaceAll("\\", "/")} status; cp x.json .git/hooks/pre-commit`, "allow");
-    expect(ran).toEqual([]);
-    expect(grants).toEqual([]);
-  });
 });

@@ -166,11 +166,30 @@ function findProgramTextViolation(text: string, cwd: string, label: string, effe
   judge: (absolute: string) => ShellPathPolicyViolation | null, isProtected: (absolute: string) => boolean): ShellPathPolicyViolation | null {
   const refused = (why: string): ShellPathPolicyViolation => ({ kind: "invalid-path", candidate: label,
     reason: `Shell path policy: ${label} holds characters a Windows file name cannot have, and ${why}` });
+  if (/[^\s{]\{[^{}\s]*,[^{}\s]*\}|\{[^{}\s]*,[^{}\s]*\}[^\s}]/u.test(text)) return refused("a list of names in it is not expanded here");
   // A program splits text at its own signs, and a shell joins what quotes and escapes divide, so both readings count.
-  const parts = new Set([text, text.replace(/["'^`]/gu, "")].flatMap((reading) => reading.split(/[\s<>|"'`;&(),=]+/u)).filter(Boolean));
+  const words = [text, text.replace(/["'^`]/gu, "")].flatMap((reading) => reading.split(/[\s<>|"'`;&(),=@]+/u)).filter(Boolean);
+  // A path may be joined to its option, as in `-fname`.
+  const parts = new Set(words.flatMap((word) => /^-\w./u.test(word) ? [word, word.slice(2)] : [word]));
   if (parts.size > MAX_PROGRAM_TEXT_PARTS) return refused("it is too long to check for paths");
+  // The protected files a name with wildcards could find. A search also matches short names, which have at most 12 characters and no space.
+  const finds = (path: string, wildcard: RegExp): string | undefined => {
+    const start = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1;
+    const folder = path.slice(0, start);
+    const name = path.slice(start);
+    const written = name.split(wildcard);
+    if (written.length === 1) return undefined;
+    const pattern = new RegExp(`^${written.map((literal) => literal.replace(/[\\^$.*+?()[\]{}|]/gu, "\\$&")).join(".*")}$`, "siu");
+    const rest = written.join("");
+    const mayBeShort = rest.length <= 12 && !/\s/u.test(rest);
+    return protectedFilesFound({ folder, name, tail: "", matches: (candidate) => mayBeShort || pattern.test(candidate) }, cwd, new Map(), effect === "write")[0];
+  };
   for (const part of parts) {
     if (/[$%!]/u.test(part) && /[\\/]/u.test(part)) return refused(`the path '${part}' in it is not known`);
+    const glob = /[*?]|\[[^\]]+\]/u;
+    if (glob.test(part) && part.startsWith("~") || glob.test(part.replace(/[^\\/]*$/u, ""))) return refused(`the folder of '${part}' in it is not known`);
+    const matched = finds(part, glob);
+    if (matched !== undefined) return refused(`'${part}' in it could find '${matched}'`);
     let paths: readonly string[];
     try { paths = part.startsWith("~") ? expandShellTildePaths(part) : [resolveShellFilesystemPath(part, cwd), ...(part.startsWith("/") ? [resolveShellFilesystemPath(part, cwd, { dialect: "bash" })] : [])]; }
     catch { return refused(`'${part}' in it cannot be resolved`); }
@@ -183,15 +202,9 @@ function findProgramTextViolation(text: string, cwd: string, label: string, effe
   // MSYS programs store these characters in a file name as private ones.
   const stored = judge(resolveShellFilesystemPath(text.replace(/[<>|"]/gu, (sign) => String.fromCharCode(0xf000 + sign.charCodeAt(0))), cwd));
   if (stored) return stored.kind === "sandbox-boundary" ? refused("it is outside the allowed folders") : stored;
-  // A Win32 search reads `<`, `>` and `"` in the last name as wildcards, and also matches short names, which have at most 12 characters and no space.
-  const start = Math.max(text.lastIndexOf("/"), text.lastIndexOf("\\")) + 1;
-  const folder = text.slice(0, start);
-  const name = text.slice(start);
-  if (NO_WINDOWS_NAME.test(folder) || !/[<>"]/u.test(name)) return null;
-  const pattern = new RegExp(`^${name.replace(/[\\^$.*+?()[\]{}|]/gu, "\\$&").replace(/[<>"]/gu, ".*")}$`, "siu");
-  const mayBeShort = name.length <= 12 && !/\s/u.test(name);
-  const found = protectedFilesFound({ folder, name, tail: "", matches: (candidate) => mayBeShort || pattern.test(candidate) }, cwd, new Map(), effect === "write");
-  return found.length > 0 ? refused(`it could be read as a pattern that finds '${found[0]}'`) : null;
+  // A Win32 search reads these three as wildcards too, but only in the last name.
+  const found = NO_WINDOWS_NAME.test(text.slice(0, Math.max(text.lastIndexOf("/"), text.lastIndexOf("\\")) + 1)) ? undefined : finds(text, /[<>"*?]/u);
+  return found === undefined ? null : refused(`it could be read as a pattern that finds '${found}'`);
 }
 
 function checkResolvedShellPathAdmission(
