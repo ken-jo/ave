@@ -1,6 +1,6 @@
-import { homedir } from "node:os";
 import { isAbsolute, sep } from "node:path";
 import { SHELL_BUILTINS } from "../../shared/shell-command-names.js";
+import { expandShellTildePaths } from "../../shared/home-tilde.js";
 import { analyzeShell, staticShellWord, type ShellCommand, type ShellStatement } from "../../shared/shell-analysis.js";
 import { commandLeaf } from "../../shared/shell-effective-command.js";
 import { resolveShellFilesystemPath } from "../../shared/shell-filesystem-path.js";
@@ -113,7 +113,7 @@ function readsCode(words: readonly string[], options: CodeOptions, stdin: boolea
       const [name = ""] = word.slice(2).split("=", 1);
       if (options.long?.includes(name.toLowerCase())) {
         if (options.asks) return found(true);
-        at.push(word.includes("=") ? index : index += 1);
+        at.push(word.includes("=") ? index : ++index);
         continue;
       }
       mayBeValue = !word.includes("=");
@@ -124,7 +124,7 @@ function readsCode(words: readonly string[], options: CodeOptions, stdin: boolea
       if (options.code.includes(letter)) {
         if (options.asks) return found(true);
         const rest = [...word.slice(letterAt + 1)];
-        at.push(rest.length > 0 && !rest.every(next => options.code.includes(next)) ? index : index += 1);
+        at.push(rest.length > 0 && !rest.every(next => options.code.includes(next)) ? index : ++index);
         break;
       }
       if (options.names?.includes(letter)) return found(false);
@@ -370,7 +370,7 @@ function possiblePaths(word: string): string[] {
 function filesNamedIn(code: string): string[] {
   return [...code.matchAll(/([)\]]?)(["'`]?)([\w.~/\\@+-]+)/gu)]
     .filter(([, before, quote, word = ""]) => quote || /[\\/]/u.test(word) || /^[.~]/u.test(word) && !before)
-    .map(([, , , word = ""]) => word.replace(/^~(?=[\\/])/u, homedir()));
+    .flatMap(([, , , word = ""]) => expandShellTildePaths(word));
 }
 
 /**
