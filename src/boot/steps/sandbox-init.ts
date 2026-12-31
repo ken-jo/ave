@@ -96,7 +96,10 @@ export async function recoverBackgroundShellTranscripts(
   }
 }
 
-export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSignal, onCheckStarted?: () => void): Promise<void> {
+/** `onSandboxProofWait` runs once the macOS shell canary is started, when this process mostly waits. */
+export async function initSandboxGate(
+  ctx: BootContext, startupSignal?: AbortSignal, onCheckStarted?: () => void, onSandboxProofWait?: () => void,
+): Promise<void> {
   startupSignal?.throwIfAborted();
   const { settingsService, buildWorkerEgressAllowlists } = ctx;
   if (process.platform !== "win32") onCheckStarted?.();
@@ -474,16 +477,23 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
           if (process.platform === "linux" && (shellRequested || holderRequested)) {
             shellSupport = await recordLinuxShellSupport(startupSignal);
           }
-          if (process.platform === "darwin" && shellRequested && isContainerShellRouteEnabled("darwin")) {
+          // The two macOS proofs share no folder, listener or process label, so they run beside each other; the gate below
+          // still waits for both, and neither is left running when the other fails. The holder proof and the caller's own
+          // work (`onSandboxProofWait`) begin once the slower shell canary runs, so their work does not delay its start.
+          let shellCanaryRuns = (): void => {};
+          const shellCanaryRunning = new Promise<void>((resolve) => { shellCanaryRuns = resolve; });
+          const proveMacShell = async (): Promise<void> => {
+            if (!shellRequested || !isContainerShellRouteEnabled("darwin")) return;
             const [{ detectHostMxcMacShellSupport }, { setContainerShellSubstrate }, { getHostResources }] = await Promise.all([
               import("../../permissions/mxc-macos.js"),
               import("../../permissions/sandbox-capability.js"),
               import("../../main/host-resources.js"),
             ]);
-            shellSupport = await detectHostMxcMacShellSupport(getHostResources(), startupSignal);
+            shellSupport = await detectHostMxcMacShellSupport(getHostResources(), startupSignal, shellCanaryRuns);
             setContainerShellSubstrate("darwin", shellSupport);
-          }
-          if (process.platform === "darwin") {
+          };
+          const proveMacHolder = async (): Promise<void> => {
+            await shellCanaryRunning;
             const { setMacExtensionPlan, setMacHolderCapability } = await import("../../permissions/sandbox-capability.js");
             // The plan is the extension setting's; the holder capability is this run's proof, which a user hook also
             // reads because it follows the shell setting. Extensions with confinement off start plain, never contained.
@@ -516,6 +526,13 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
               });
             } else {
               setMacExtensionPlan(off);
+            }
+          };
+          if (process.platform === "darwin") {
+            for (const proof of await Promise.allSettled([
+              proveMacShell().finally(shellCanaryRuns), proveMacHolder(), shellCanaryRunning.then(onSandboxProofWait),
+            ])) {
+              if (proof.status === "rejected") throw proof.reason;
             }
           }
           startupSignal?.throwIfAborted();

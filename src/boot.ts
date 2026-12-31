@@ -161,6 +161,17 @@ export type { AppServices } from "./boot/types.js";
  */
 export type BootLaunch = "interactive" | "headless";
 
+/** A headless run starts its first turn right after boot. The turn imports these on demand; loading them while boot waits
+ * for the isolation proofs takes them out of that turn. A failed load is reported there, by the same import. */
+function loadTurnModules(): void {
+  void Promise.allSettled([
+    import("./ipc/handlers/chat-stream.js"),
+    import("./engine/turn/query-loop.js"),
+    import("./engine/orchestrator.js"),
+    import("./engine/llm/vercel/adapter.js"),
+  ]);
+}
+
 /**
  * @param getMainWindow Live MainWindow getter — must read the current
  *   `main.ts` binding because Electron close+reopen replaces the window.
@@ -858,7 +869,7 @@ export async function bootstrap(
   // startPluginsOnce refreshes it (same builder, safe global live-swap) after
   // load() and before startAll().
   recordBootPhase("conversation-wiring");
-  await initSandboxGate(ctx, startupSignal, onSandboxCheckStarted);
+  await initSandboxGate(ctx, startupSignal, onSandboxCheckStarted, launch === "headless" ? loadTurnModules : undefined);
   recordBootPhase("sandbox-gate");
   if (process.platform === "win32") {
     // Started together so the stores share one evidence refresh. Boot does not wait for the native answer: searches queue behind it.
