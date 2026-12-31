@@ -14,6 +14,7 @@ vi.mock("../../main/managed-child-processes.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../main/managed-child-processes.js")>();
   const spawnManaged = ((...args: Parameters<typeof actual.spawnManaged>) => {
     spawned.args.push([...(args[1] ?? [])]);
+    if (spawned.child !== undefined) spawned.child.emit("asked");
     return (spawned.child as unknown as ReturnType<typeof actual.spawnManaged> | undefined) ?? actual.spawnManaged(...args);
   }) as typeof actual.spawnManaged;
   return { ...actual, spawnManaged };
@@ -76,14 +77,13 @@ describe("grep_files search processes", () => {
     const streams = /^E[MN]FILE$/u.test(code) ? {} : { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() };
     const child = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null, kill, ...streams });
     spawned.child = child;
-    const failed = new Promise<void>((resolve) => setImmediate(() => {
+    // Node reports it after the start was asked for, however long the search took to get there.
+    child.once("asked", () => setImmediate(() => {
       child.emit("error", new Error(`spawn ${code}`));
       for (const stream of Object.values(streams)) stream.end();
       child.emit("close", -1, null);
-      resolve();
     }));
     const result = await searchWithRipgrep(workDir, GrepFilesInputSchema.parse({ pattern: "rareNeedle" }), undefined);
-    await failed;
     expect(result).toMatchObject({ isError: true, output: expect.stringMatching(/could not start ripgrep|spawn E/u) });
     expect(kill).not.toHaveBeenCalled();
   });
