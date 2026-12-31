@@ -133,7 +133,26 @@ function summary(values: number[]) {
   return { n: values.length, medianMs, p95Ms: values[Math.ceil(values.length * 0.95) - 1] };
 }
 
+async function checkIndependentClose() {
+  const start = () => new CoreProcess(resolve(executable), deadlineMs, (file, args, options) =>
+    spawn(file, args, options), undefined, true);
+  const first = start();
+  const survivor = start();
+  try {
+    await first.start();
+    await survivor.start();
+    // If the elected owner inherited any first-client pipe, Node waits
+    // for the surviving client before it can report the first close.
+    await first.shutdown();
+    await survivor.ping();
+    assert.equal(survivor.epoch, 1);
+  } finally {
+    await Promise.allSettled([first.shutdown(), survivor.shutdown()]);
+  }
+}
+
 async function main() {
+  if (process.platform === "win32") await checkIndependentClose();
   await run("wrong-key");
   await run("replacement-refused");
   await run("crash");

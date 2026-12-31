@@ -3,14 +3,63 @@
 //! retry. After sending the first credential no request can be replayed.
 use crate::windows_pipe::{self, Connection};
 use std::io::{self, BufReader, BufWriter, ErrorKind, Read, Write};
-use std::os::windows::process::CommandExt;
-use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
 const STARTUP: Duration = Duration::from_secs(4);
 const IDLE: Duration = Duration::from_millis(500);
 const MAX_CLIENTS: usize = 16;
+
+// The daemon can outlive any one host. In particular, inheriting a CRT
+// descriptor or stderr from the electing relay keeps that host waiting for
+// ChildProcess "close" even after the relay has exited.
+fn launch_host(path: &std::path::Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr::null;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::*;
+
+    let wide = |s: &std::ffi::OsStr| s.encode_wide().chain([0]).collect::<Vec<_>>();
+    let image = wide(path.as_os_str());
+    let directory = wide(path.parent().ok_or(ErrorKind::InvalidInput)?.as_os_str());
+    let mut command = "ave-core.exe --session-host\0"
+        .encode_utf16()
+        .collect::<Vec<_>>();
+    let mut root = std::ffi::OsString::from("SystemRoot=");
+    root.push(std::env::var_os("SystemRoot").ok_or(ErrorKind::NotFound)?);
+    let mut environment = wide(&root);
+    environment.push(0);
+    let startup = STARTUPINFOW {
+        cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+        ..Default::default()
+    };
+    let mut child = PROCESS_INFORMATION::default();
+    // SAFETY: the pinned image and terminated UTF-16 buffers remain live
+    // throughout the call. No relay handle is inheritable by this launch.
+    let ok = unsafe {
+        CreateProcessW(
+            image.as_ptr(),
+            command.as_mut_ptr(),
+            null(),
+            null(),
+            0,
+            CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+            environment.as_ptr().cast(),
+            directory.as_ptr(),
+            &startup,
+            &mut child,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: successful creation returns two handles owned by this caller.
+    unsafe {
+        CloseHandle(child.hThread);
+        CloseHandle(child.hProcess);
+    }
+    Ok(())
+}
 
 fn join() -> io::Result<Connection> {
     let start = Instant::now();
@@ -32,21 +81,8 @@ fn join() -> io::Result<Connection> {
                     // Keep the loaded section and all parent directories pinned
                     // until the independent pipe owner has identified itself.
                     let image = windows_pipe::pin_executable()?;
-                    let path = image.path();
-                    let child = Command::new(path)
-                        .arg("--session-host")
-                        .env_clear()
-                        .env(
-                            "SystemRoot",
-                            std::env::var_os("SystemRoot").ok_or(ErrorKind::NotFound)?,
-                        )
-                        .current_dir(path.parent().ok_or(ErrorKind::InvalidInput)?)
-                        .stdin(Stdio::null())
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
-                        .spawn()?;
-                    launch = Some((image, child));
+                    launch_host(image.path())?;
+                    launch = Some(image);
                 }
             }
             Err(e) if e.kind() == ErrorKind::WouldBlock => {}
