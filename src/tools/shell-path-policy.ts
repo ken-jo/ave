@@ -2718,11 +2718,17 @@ function findShellPathPolicyViolationInDecision(
         const selectors = verb === "curl" ? ["CURL_HOME", "XDG_CONFIG_HOME"] : ["WGETRC", "SYSTEM_WGETRC"];
         const homeSelectors = ["HOME", ...(verb === "curl" && process.platform === "win32" ? ["APPDATA", "USERPROFILE"] : [])];
         const normalizeName = (name: string): string => process.platform === "win32" ? name.toUpperCase() : name;
-        const redirected = Object.entries(projectedEnvironment).some(([name, value]) => {
-          const normalized = normalizeName(name);
-          return selectors.includes(normalized) || (homeSelectors.includes(normalized)
-            && (value === undefined || value !== Object.entries(facts.environment).find(([key]) => normalizeName(key) === normalized)?.[1]));
-        });
+        const started = (normalized: string): string | undefined => Object.entries(facts.environment).find(([key]) => normalizeName(key) === normalized)?.[1];
+        const present = new Set(Object.keys(projectedEnvironment).map(normalizeName));
+        // The isolation starts a shell with a configuration home of its own. Only a command that changes or removes a selector
+        // redirects the program; a relative one would follow the working directory.
+        const redirected = selectors.some((name) => !present.has(name) && started(name) !== undefined)
+          || Object.entries(projectedEnvironment).some(([name, value]) => {
+            const normalized = normalizeName(name);
+            const selector = selectors.includes(normalized);
+            return (selector || homeSelectors.includes(normalized))
+              && (value === undefined || value !== started(normalized) || (selector && !isAbsolute(value)));
+          });
         if (redirected) decline("transfer configuration environment is unsupported", words[0]);
       }
       // State analysis checks cd semantics; builtin exit consumes status data after expansion and redirect checks.
