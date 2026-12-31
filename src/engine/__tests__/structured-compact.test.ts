@@ -883,7 +883,7 @@ describe("compactWithBoundary — recap reviewer integration", () => {
     expect(messages).toEqual(before);
   });
 
-  const compactAnswers = async (answers: (string | Error)[], messages = makeLongHistory(50)) => {
+  const compactAnswers = async (answers: (string | Error)[], messages = makeLongHistory(50), stop?: AbortController) => {
     const prompts: string[] = [];
     const result = await compactWithBoundary({
       prefixCheckedThinking: true,
@@ -893,6 +893,7 @@ describe("compactWithBoundary — recap reviewer integration", () => {
       memoryReviewer: { review: async (_task, prompt) => {
         prompts.push(prompt);
         const answer = answers.shift();
+        if (prompts.length === 2) stop?.abort();
         if (typeof answer !== "string") throw answer ?? new Error("a third request");
         return answer;
       } },
@@ -900,6 +901,7 @@ describe("compactWithBoundary — recap reviewer integration", () => {
       sessionId: "test-sess",
       preflightTokens: 100_000,
       compactNum: 2,
+      ...(stop && { abortSignal: stop.signal }),
     });
     return { prompts, summary: requiredFixture(result.boundary).structuredSummary, content: String(result.newHistory[0].content) };
   };
@@ -924,6 +926,15 @@ describe("compactWithBoundary — recap reviewer integration", () => {
       sections: Object.fromEntries(SUMMARY_TEMPLATE_HEADERS_V1.map((header, index) => [header, index >= filled ? note : note === CUT_OFF && index === filled - 1 ? `${body}\n${note}` : body])),
     });
     expect(content).toContain(`## Open Blockers\n${note}`);
+  });
+
+  it("uses a usable first answer when the second request fails, but not after the person's stop", async () => {
+    const failed = new Error("503 overloaded");
+    const { prompts, summary } = await compactAnswers([summaryWith(seven, "first"), failed]);
+    expect(prompts).toHaveLength(2);
+    expect(summary.sections).toMatchObject({ Goal: "first", "Open Blockers": NOT_STATED });
+    await expect(compactAnswers(["OK", failed])).rejects.toBe(failed);
+    await expect(compactAnswers([summaryWith(seven, "first"), failed], makeLongHistory(50), new AbortController())).rejects.toBe(failed);
   });
 
   it("asks a second time although the first answer could be used, and takes the full one", async () => {

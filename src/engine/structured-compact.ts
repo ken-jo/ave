@@ -778,7 +778,13 @@ export async function compactWithBoundary(
           ...(summaryInputTokens !== undefined ? { summaryInputTokens } : {}),
         });
       } catch (error) {
-        if (args.requireStructuredSummary || !(error instanceof CutOffAnswerError)) throw error;
+        if (args.requireStructuredSummary || !(error instanceof CutOffAnswerError)) {
+          // No answer to compare with: a usable first one is not paid for again.
+          if (!partial || abortSignal?.aborted) throw error;
+          log.warn(`compact: second summary request failed (${errorMessage(error)}); using the incomplete first answer`);
+          summary = partial.summary;
+          break;
+        }
         unusableAnswers += 1;
         partial = betterSummary(partial, cutOffSummary(error.text));
         if (unusableAnswers < maxUnusable) continue;
