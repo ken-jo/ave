@@ -4,7 +4,7 @@ import { isEnclosingPath } from "../permissions/enclosing-repository-discovery.j
 import { randomUUID } from "node:crypto";
 import { readShellOptionValue as readOptionValue } from "../shared/shell-option-value.js";
 import { classifySedArgumentSlots } from "../shared/shell-sed-arguments.js";
-import { literalShellBodies, packageCallBody, type LiteralBodyBudget } from "../shared/shell-literal-bodies.js";
+import { literalShellBodies, packageCallBodies, type LiteralBodyBudget } from "../shared/shell-literal-bodies.js";
 import { basename as hostBasename, dirname as hostDirname, isAbsolute, join, posix, sep, win32 } from "node:path";
 import { gitRevisionOperandIndices, readOnlyGitArguments } from "../permissions/rules/git-readonly-argv.js";
 import { isReadOnlyGitLeaf } from "../permissions/reviewer/host-risk-inspector.js";
@@ -1254,7 +1254,7 @@ function classifyCommandOperandSlots(argv: readonly string[]): OperandSlotClassi
     if (uvRun) return uvRun;
   }
   if (verb === "git") return classifyGitCommitOperandSlots(argv);
-  const call = packageCallBody(argv);
+  const [call] = packageCallBodies(argv);
   if (call) return { ...empty, nonPathIndices: new Set([call.index]), programIndices: new Set([call.index]) };
   if (verb === "sqlite3") return classifySqliteArgumentSlots(argv);
   if (verb === "sed") return classifySedArgumentSlots(argv);
@@ -2520,8 +2520,10 @@ function deletedFolders(verb: string, argv: readonly string[]): string[] {
     const cleans = argv[at] === "clean" && flags.every((flag) => /^(?:-[dfxX]+|--force)$/u.test(flag)) && flags.some((flag) => /^-[a-zA-Z]*d/u.test(flag));
     return cleans ? [argv.slice(0, at).filter((_, index) => argv[index - 1] === "-C").reduce((from, folder) => isAbsolute(folder) ? folder : `${from}/${folder}`, ".")] : [];
   }
-  if (name !== "cmd") return [];
-  const body = args.slice(args.findIndex((arg) => /^\/{1,2}[ck]$/iu.test(arg)) + 1).join(" ");
+  // Windows npx hands its text to cmd.
+  const call = packageCallBodies(argv).find((entry) => entry.dialect === "powershell");
+  if (name !== "cmd" && !call) return [];
+  const body = call?.text ?? args.slice(args.findIndex((arg) => /^\/{1,2}[ck]$/iu.test(arg)) + 1).join(" ");
   let entered = "";
   let named = "";
   return body.split(/[&|]+/u).flatMap((command) => {
@@ -3210,6 +3212,8 @@ export function inspectEmbeddedShellPrograms(event: ShellCommandEvent, suppliedS
       && literalShellBodies(literalArgv, event.dialect, words.map(word => word.source.raw), "").length > 0) decline("unresolved shell input program", event.inputRedirect.data);
     const bodies = literalShellBodies(literalArgv, event.dialect, words.map(word => word.source.raw), inputProgram);
     for (const body of bodies) {
+      // The cmd reading beside a Bash one adds path evidence only.
+      if (body.dialect === "powershell" && bodies.length > 1) continue;
       if (body.dialect === "powershell") decline("nested shell dialect is not supported", words[0]);
       event.inspectNested(body.text, body.dialect, nestedContext, words[body.index]?.source);
     }

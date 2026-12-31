@@ -38,6 +38,7 @@ const REFUSED: [Dialect, string][] = [
   ["bash", "find / -exec rm -rf {} \\;"], ["bash", "find / -mindepth 1 -exec rm -r {} +"], ["bash", "find / | xargs rm -rf"], ["bash", "find / -print0 | xargs -0 rm -r"],
   ["powershell", "Get-ChildItem / | Remove-Item -Recurse"], ["powershell", "Remove-Item / -Recurse"], ["powershell", "Remove-Item -Recurse -Force /Volumes/USB/*"],
   ...(windows ? [
+    ["bash", "npx -c 'rd /s /q D:\\'"], ["powershell", "npx -c 'rd /s /q D:\\'"], ["bash", "npm exec --call='rd /s/q D:\\'"], ["powershell", "npx --registry https://registry.npmjs.org -c 'rd /s /q D:\\'"],
     ["bash", "rm -rf C:/"], ["bash", "rm -r 'D:\\'"], ["bash", "rm -rf D:/*"], ["bash", "rm -rf /c/"], ["bash", "rm -rf /d/*"], ["bash", "rm -rf //server/share/"],
     ["bash", "cd D:/ && rm -rf ./*"], ["bash", "find D:/ -delete"], ["bash", "cmd //c 'rd /s /q D:\\'"], ["bash", "cmd //c 'del /s /q D:\\*'"], ["bash", "cmd //c 'format D:'"],
     ["bash", "cmd //c 'rd /s/q D:\\'"], ["bash", "cmd //c 'rd/s/q D:\\'"], ["bash", "cmd //c 'del/s/q D:\\*'"], ["bash", "cmd //c 'cd /d D:\\ && rd /s /q .'"], ["bash", "cmd //c 'cd /d D:\\ && del /s/q *'"],
@@ -60,7 +61,8 @@ const ORDINARY: [Dialect, string][] = [
   ["powershell", "Get-ChildItem .\\build | Remove-Item -Recurse"], ["powershell", "Get-ChildItem .\\build -ErrorAction SilentlyContinue | Remove-Item -Recurse"], ["powershell", "'build' | Remove-Item -Recurse"], ["powershell", "Get-ChildItem / -Include *.tmp -ErrorAction SilentlyContinue | Remove-Item -Recurse"], ["powershell", "Get-Volume"], ["powershell", "Get-ChildItem / -Filter *.tmp | Remove-Item -Recurse"], ["powershell", "Get-ChildItem / *.tmp | Remove-Item -Recurse"], ["powershell", "Get-ChildItem / | Where-Object Name -eq x | Remove-Item -Recurse"], ["powershell", "Get-ChildItem /; Get-Item build | Remove-Item -Recurse"],
   ["powershell", "Remove-Item build -Recurse"], ["powershell", "Remove-Item $folder -Recurse"], ["powershell", "Get-ChildItem /"],
   ...(windows ? [
-    ["bash", "cmd //c 'rd /s/q build'"], ["bash", "cmd //c 'cd /d D:\\proj && rd /s /q .'"], ["bash", "cmd //c 'cd /d D:\\ && rd /s /q proj'"], ["bash", "cmd //c 'rd D:\\'"], ["powershell", "cmd /c 'rd/s/q build'"],
+    ["bash", "npx -c 'rd /s /q build'"], ["powershell", "npx -c 'rd /s /q build'"],
+    ["bash", "cmd //c 'rd /s/q build'"],["bash", "cmd //c 'cd /d D:\\proj && rd /s /q .'"], ["bash", "cmd //c 'cd /d D:\\ && rd /s /q proj'"], ["bash", "cmd //c 'rd D:\\'"], ["powershell", "cmd /c 'rd/s/q build'"],
     ["bash", "cmd //c 'D: & rd /s /q build'"], ["bash", "cmd //c 'D: & cd proj & rd /s /q .'"], ["powershell", "cmd /c 'cd D:\\proj & D: & rd /s /q .'"],
     ["bash", "rm -rf D:/proj"], ["bash", "rm -rf /d/proj/*"], ["bash", "cmd //c 'rd /s /q D:\\proj'"], ["bash", "git -C D:/ status"],
     ["powershell", "Remove-Item C:\\work\\x -Recurse"], ["powershell", "Remove-Item D:\\proj -Recurse"], ["powershell", "cmd /c rd /s /q D:\\proj"],

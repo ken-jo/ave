@@ -184,6 +184,11 @@ describe("a path that one shell call was granted", () => {
     for (const command of ["npx -c 'npm test 2>&1'", "npx -c 'eslint src | head'", "npm exec -c 'eslint src | head'"]) expect((await outcome(command)).runs, command).toBe(1);
     for (const command of [`npx -c 'cp x.json ${drive} | cat'`, `npx --call='cp x.json ${drive} | cat'`]) expect((await outcome(command)).runs, command).toBe(0);
     expect(await outcome("npx -c 'cat .env'")).toEqual(await outcome("cat .env"));
+    expect((await outcome(`npx --registry https://registry.npmjs.org -c 'cp x.json ${drive} | cat'`)).runs).toBe(0);
+    if (process.platform !== "win32") return;
+    // cmd runs the text here: its own verbs and its own `set` form count too.
+    expect((await outcome("npx -c 'set NODE_ENV=test&& jest'")).runs).toBe(1);
+    expect((await outcome(`npx -c 'copy x.json ${drive.replace("/", "\\")} | more'`)).runs).toBe(0);
   }, 120_000);
 
   it.each(cases)("judges a protected path beside a root as without the root (%s, %s)", async (mode, tool) => {
