@@ -24,27 +24,35 @@ export function areProjectReadTargetsClear(
   return targets.every((target) => belowRoots(fold(target.filePath), lexicalRoots) && belowRoots(fold(target.canonicalPath), canonicalRoots));
 }
 
-/**
- * A built-in file read whose only extra principal is file content the turn already read, and whose targets are clear
- * project reads, may lift the other-principal floor; the permission manager re-checks its path evidence.
- */
-export function isTaintedProjectReadExempt(input: {
-  toolName: string;
-  source: ToolSource;
-  category: string;
+/** The turn's own origin of outside content; {@link isOnlyReadContent} says whether what tools returned is all that stands against a call. */
+export interface ReadContentFacts {
   trustOrigin: ToolTrustOrigin | undefined;
-  /** The turn's own built-in file reads are the only other content in it. */
-  onlyFileReads: boolean;
   approvalReasonPrefix: string | undefined;
   overlayTriggerOrigin: string | null | undefined;
   /** A phone, share, bridge or job; the owner over their remote connection reads as at this computer. */
   remoteController: boolean;
   floorCode: string | undefined;
+}
+
+/** The one check for reads and for edits: content that was read, no other principal's message, staged source, remote controller or floor. */
+export function isOnlyReadContent(facts: ReadContentFacts): boolean {
+  return facts.trustOrigin === "file-content" && facts.approvalReasonPrefix === undefined
+    && !isStagedTurnSource(facts.overlayTriggerOrigin) && !facts.remoteController && facts.floorCode === undefined;
+}
+
+/**
+ * A built-in file read whose only extra principal is file content the turn already read, and whose targets are clear
+ * project reads, may lift the other-principal floor; the permission manager re-checks its path evidence.
+ */
+export function isTaintedProjectReadExempt(input: ReadContentFacts & {
+  toolName: string;
+  source: ToolSource;
+  category: string;
+  /** The turn's own built-in file reads are the only other content in it. */
+  onlyFileReads: boolean;
   targetsClear: () => boolean;
 }): boolean {
   return input.source === "builtin" && input.category === "read"
     && (TAINTED_PROJECT_READ_TOOLS.has(input.toolName) || input.onlyFileReads && OWN_READS_PROJECT_READ_TOOLS.has(input.toolName))
-    && input.trustOrigin === "file-content" && input.approvalReasonPrefix === undefined
-    && !isStagedTurnSource(input.overlayTriggerOrigin) && !input.remoteController && input.floorCode === undefined
-    && input.targetsClear();
+    && isOnlyReadContent(input) && input.targetsClear();
 }

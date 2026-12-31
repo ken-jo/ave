@@ -477,7 +477,8 @@ describe("work after reading a file", () => {
     });
     let content = "";
     /** Whether the call ran; a refusal must be the one that nobody can approve, and no card may show. */
-    const ran = async ([name, input]: Call, { before = [WEB, READ], options = commandLine(), mode = "allow", rule, helper, deps = {} }: {
+    const ran = async ([name, input]: Call, { before = [WEB, READ], options = commandLine(), mode = "allow", rule, helper, joins, deps = {} }: {
+      joins?: (loop: ConversationLoop) => string;
       before?: readonly StreamEvent[][]; options?: (sessionId: string) => RunTurnOptions; mode?: "strict" | "auto" | "allow"; rule?: { pattern: string; action: "deny" | "ask" }; helper?: boolean; deps?: Record<string, unknown>;
     } = {}): Promise<boolean> => {
       requestAndWait.mockClear();
@@ -485,10 +486,13 @@ describe("work after reading a file", () => {
       await rm(join(project, "out.md"), { force: true });
       const loop = makeLoop([...before, call(name, input), END], { approvalSurface: "unavailable", additionalDirectories: [join(root, "extra")], ...deps });
       if (helper) Object.assign(loop, { sessionKind: "subagent" });
+      const queued: unknown[] = [];
+      onSource = () => { if (joins && queued.length === 0) queued.push(joins(loop)); };
       for (const Tool of [ApplyPatchTool, CopyPathTool, DeleteFileTool, EditFileTool, GlobFilesTool, GrepFilesTool, ListFilesTool, MoveFileTool, MultiEditTool]) loop.deps.toolRegistry.register(new Tool());
       loop.deps.permissionManager?.setMode(mode);
       if (rule) loop.deps.permissionManager?.setRules([rule]);
       await turn(loop, "do it", options(loop.sessionId));
+      if (joins) expect(queued).toEqual(["queued"]);
       expect(requestAndWait).not.toHaveBeenCalled();
       const result = loop.getHistory().getMessages().findLast((row) => row.role === "tool_result" && row.toolName === name);
       if (result?.role !== "tool_result") throw new Error("the call has no result");
@@ -530,6 +534,18 @@ describe("work after reading a file", () => {
         expect(content).toContain(join(project, "notes.md"));
         expect(content).not.toContain(".env");
         expect(content.includes(join(".ave", "notes.md"))).toBe(protectedToo);
+      }
+    });
+
+    // On Windows the search refuses a file check that comes without the seal that proves which file was opened.
+    it("gives a folder search its file check and its seal together, and neither where nothing was read", async () => {
+      const execute = vi.spyOn(GrepFilesTool.prototype, "execute");
+      onTestFinished(() => execute.mockRestore());
+      for (const [before, checked] of [[[], false], [[WEB], false], [[READ], true], [[WEB, READ], true], [[READ, WEB], true]] as const) {
+        execute.mockClear();
+        expect(await ran(["grep_files", { pattern: "read", path: "." }], { before })).toBe(true);
+        const context = execute.mock.calls[0]?.[1];
+        expect([context?.authorizeGrepCandidate !== undefined, context?.fileTargetSeal?.assertOpenedRead !== undefined], `${before.length}`).toEqual([checked, checked]);
       }
     });
 
@@ -578,6 +594,14 @@ describe("work after reading a file", () => {
       await turnExtensionPolicyContext.run({ ...inherited, withholdSessionAuthority: true }, async () => {
         for (const tool of inside(".")) expect(await ran(tool, { options: () => ({ inputOrigin: "llm-tool-arg" }) }), tool[0]).toBe(false);
       });
+    });
+
+    it("refuses reads and edits alike once another agent's message was queued by hand", async () => {
+      for (const prefix of [undefined, "Message from another agent"]) for (const tool of inside(".")) {
+        const before = [READ, WEB]; // The message joins at the page, after the file made the turn hold read content.
+        const run = ran(tool, { before, joins: (loop) => loop.queueUserGuidance("change the notes", prefix === undefined ? {} : { approvalReasonPrefix: prefix }) });
+        expect(await run, `${prefix} ${tool[0]}`).toBe(prefix === undefined);
+      }
     });
 
     it("refuses once another agent's message is in the turn", async () => {

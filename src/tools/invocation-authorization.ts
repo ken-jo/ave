@@ -12,7 +12,6 @@ import { randomUUID } from "node:crypto";
 import type { Tool } from "./base.js";
 import type { RuntimePlugin } from "../plugins/types.js";
 import type { ToolCategory, ToolExecutionContext, ToolSource, TrustLevel } from "./types.js";
-import { isCanonicalFileTool } from "./file-tools.js";
 import { caseFoldForMatch, foldCanonicalPathSeparators } from "../permissions/sensitive-paths.js";
 import { registeredUnattendedStageOf, unattendedStageOf } from "../permissions/unattended-lane-registry.js";
 import {
@@ -174,6 +173,10 @@ export interface AuthorizationStageContext {
   floor?: PermissionDecisionRequest["floor"];
   // Rule "Tainted project read": the manager may lift this read's other-principal floor.
   taintedProjectRead?: true;
+  /** What tools returned is all that stands against the call; see `isOnlyReadContent`. */
+  onlyReadContent?: true;
+  /** The runner sealed this folder search so that each file it opens is checked. */
+  checksSearchedFiles?: true;
   admissionDenial?: PermissionDecisionRequest["admissionDenial"];
   paths?: PermissionDecisionRequest["paths"];
   secretRead?: boolean;
@@ -420,6 +423,7 @@ export async function authorizeToolInvocation(
       fileWritePolicy: fileWritePolicy && projectApprovalGeneration !== undefined ? { ...fileWritePolicy, projectApprovalGeneration } : fileWritePolicy,
       floor: floor?.code === "other-principal" && typedAddressesHold && typedOwnAddress() ? undefined : floor,
       ...(context.taintedProjectRead ? { taintedProjectRead: true as const } : {}),
+      ...(context.onlyReadContent ? { onlyReadContent: true as const } : {}),
       admissionDenial: context.admissionDenial
         ?? browserExactOriginAdmissionDenial(
           tool,
@@ -471,9 +475,8 @@ export async function authorizeToolInvocation(
     if (manager) initialPermission = () => checkWithCurrentFileTargets(() =>
       manager.checkDetailed(toolUse.name, source, invocationCategory, overlayTriggerOrigin, permissionContext(), { signal: abortSignal }));
     const stage = registeredUnattendedStageOf(sessionId);
-    const canonicalGrep: boolean = isCanonicalFileTool(tool) && tool.name === "grep_files";
     // A folder search with nobody here checks each file it opens, so a protected file below the folder stays closed as when it is named.
-    if ((stage || context.taintedProjectRead && invocationPermissionContext.commandLineAllow) && canonicalGrep && manager) {
+    if (context.checksSearchedFiles && manager) {
       authorizeGrepCandidate = async (lexical, runtimePath, signal) => {
         if (signal?.aborted || unattendedStageOf(sessionId) !== stage) return false;
         const initial = manager.checkDetailed(toolUse.name, source, invocationCategory, overlayTriggerOrigin, permissionContext(undefined, [{

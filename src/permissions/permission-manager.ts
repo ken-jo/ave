@@ -276,6 +276,8 @@ export interface PermissionCheckContext {
   // project roots, in a turn whose only extra principal is file content. Its other-principal floor lifts when no target is
   // a secret, protected, escaping or refused path.
   taintedProjectRead?: true;
+  /** What tools returned is all that stands against the call: no other principal's message, staged source or remote controller. */
+  onlyReadContent?: true;
   /** What the turn read does not close an address of this computer that the user wrote; absent where another agent or an app speaks. */
   typedAddressesHold?: true;
   // Rule "Work after reading": the turn's only other principal is what its own built-in file reads returned.
@@ -2307,7 +2309,7 @@ export class PermissionManager {
     const mayBeAllowedCommand = category === "shell" && context.conversationAnswers !== undefined && context.trustOrigin === "file-content";
     const afterReading = allowedForConversation || context.onlyFileReads === true && (category === "write" || category === "shell");
     const mayBeProjectWork = category === "shell" && (context.readInPersonsTurn === true || context.commandLineAllow === true);
-    const mayBeUnattendedEdit = category === "write" && isProjectFileEdit({ name: toolName, source }) && context.trustOrigin === "file-content" && this.isUnattendedCommandLineRun(context);
+    const mayBeUnattendedEdit = category === "write" && isProjectFileEdit({ name: toolName, source }) && context.onlyReadContent === true && this.isUnattendedCommandLineRun(context);
     const mayLift = (mayBeAllowedCommand || afterReading || mayBeProjectWork || mayBeUnattendedEdit) && context.floor?.code === "other-principal" && source === "builtin";
     return withLocalityDecision(() => {
       if (mayLift) {
