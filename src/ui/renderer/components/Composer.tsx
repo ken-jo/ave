@@ -1065,7 +1065,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           placeholder={placeholder ?? fallbackPlaceholder}
           className={
             // The well draws the focus outline; the field inside it does not draw a second one. It grows with its text
-            // (Motion row 13): `ave-composer-grow` eases the height the grow hook sets.
+            // (Motion row 12): `ave-composer-grow` eases the height the grow hook sets.
             "ave-composer-grow min-w-0 min-h-0 flex-1 resize-none overflow-y-auto border-0 bg-transparent focus-visible:outline-none shadow-none rounded-none px-4 py-2 text-body-sm text-input-bar-foreground caret-input-bar-action placeholder:text-body-sm placeholder:text-input-bar-placeholder " +
             TEXTAREA_MAX_HEIGHT_CLASS[surface]
           }

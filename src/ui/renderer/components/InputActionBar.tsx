@@ -114,8 +114,7 @@ const PERMISSION_LABEL_KEYS: Record<ExecutionModeDisplay, string> = {
   unknown: "permissionModeBadge.labelUnknown",
 };
 
-// Per-mode TEXT color (no pill/outline); reuses the PermissionModeBadge color
-
+// Per-mode TEXT color (no pill/outline).
 const PERMISSION_TEXT_COLOR: Record<ExecutionModeDisplay, string> = {
   strict: "text-destructive",
   auto: "text-warning",

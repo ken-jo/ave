@@ -104,14 +104,14 @@ describe("MemoryManager — scoped long-term memory governance", () => {
   it.each(["en", "ko"] as const)("can skip only the untouched %s index template, retaining real references", async locale => {
     const template = translate(locale, "be_memoryManager.defaultMemoryIndex");
     const options = { omitEmptyTemplate: true };
-    await memoryManager.updateMemoryIndex(template);
+    await memoryManager.updateMemoryIndexIfUnchanged(memoryManager.getMemoryIndex(), template);
     expect(memoryManager.getPromptMemoryIndex()).toContain("## Urgent Memory");
     expect(memoryManager.getPromptMemoryIndex(options)).toBe("");
     await memoryManager.saveMemory("Meeting Notes", "A detailed saved memory.", {}, "user");
     expect(memoryManager.getPromptMemoryIndex(options)).toBe("");
     expect(memoryManager.getMemoryIndex()).toContain("Meeting Notes");
     const edited = memoryManager.getMemoryIndex().replace("## References", "## References\nA user reference.");
-    await memoryManager.updateMemoryIndex(edited);
+    await memoryManager.updateMemoryIndexIfUnchanged(memoryManager.getMemoryIndex(), edited);
     expect(memoryManager.getPromptMemoryIndex(options)).toBe(memoryManager.getPromptMemoryIndex());
     expect(memoryManager.getPromptMemoryIndex(options)).toContain("A user reference.");
     expect(memoryManager.getPromptMemoryIndex(options)).not.toContain("Meeting Notes");

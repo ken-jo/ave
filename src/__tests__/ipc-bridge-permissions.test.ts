@@ -98,7 +98,6 @@ function makeServices(pm: ReturnType<typeof makeMockPM>, gate = makeMockGate()) 
       deleteMemory: vi.fn(),
       searchMemoryEntries: vi.fn(() => []),
       getMemoryIndex: vi.fn(() => "# Memory"),
-      updateMemoryIndex: vi.fn(),
       updateMemoryIndexIfUnchanged: vi.fn(async () => true),
       updateMemoryIndexSections: vi.fn(),
       sessions: {

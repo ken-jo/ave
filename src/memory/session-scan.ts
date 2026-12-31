@@ -96,10 +96,6 @@ export function hasTranscriptUser(path: string, onChunk?: ScanHooks["onChunk"]) 
   return present;
 }
 
-export function scanCheckpointUser(path: string, sessionId: string, hooks?: ScanHooks & { onUser?(span: PhysicalSpan): void }) {
-  return finishScan(scanCheckpointSteps(path, sessionId, hooks));
-}
-
 export function* scanCheckpointSteps(path: string, sessionId: string,
   hooks?: ScanHooks & { onUser?(span: PhysicalSpan): void }, pause?: () => boolean) {
   let latest: unknown;
