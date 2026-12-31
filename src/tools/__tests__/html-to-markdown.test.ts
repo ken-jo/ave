@@ -104,4 +104,65 @@ describe("htmlToMarkdown", () => {
       expect(markdown.indexOf(text)).toBeLessThan(markdown.indexOf("| a | b |"));
     }
   });
+
+  describe("forms", () => {
+    it("says where a page that holds only a form sends, and what it needs", () => {
+      expect(md(`<html><body><form method="post" action="/book"><input type="hidden" name="token" value="a1b2"><select name="room"><option>Oak</option><option value="2" selected>Elm</option></select>
+        <input name="date" placeholder="YYYY-MM-DD" required><textarea name="note">
+Two &amp; "three"
+lines</textarea><input type=checkbox name=tea><input type=radio name=size value=s checked><button>Book <b>now</b></button></form></body></html>`)).toBe([
+        "Form: POST https://example.test/book",
+        "",
+        '- token (hidden) = "a1b2"',
+        '- room (select): "Oak", "2" ("Elm", selected)',
+        "- date (text), required, placeholder \"YYYY-MM-DD\"",
+        '- note (textarea) = "Two & \\"three\\"\\nlines"',
+        '- tea (checkbox) = "on"',
+        '- size (radio) = "s", checked',
+        '- button "Book now"',
+      ].join("\n"));
+    });
+
+    it("keeps the text of a form before its fields, and fields that name the form from outside", () => {
+      expect(md('<form id=f action="?q"><label>Your name <input name=who></label></form><p>after</p><input form=f name=late type=number disabled><input type=submit form=f name=go value=Send><input name=loose>')).toBe(
+        'Your name\n\nForm: GET https://example.test/dir/page.html?q\n\n- who (text)\n- late (number), disabled\n- button "Send", name go\n\nafter',
+      );
+    });
+
+    it("sends a form without an action to the page itself, not to the base address", () => {
+      for (const action of ["", "action=''", "action=' '"]) {
+        expect(md(`<base href="https://cdn.test/x/"><form ${action} enctype="multipart/form-data"><input type=file name=up></form>`)).toBe("Form: GET https://example.test/dir/page.html (multipart/form-data)\n\n- up (file)");
+      }
+      expect(md('<base href="https://cdn.test/x/"><form action=y><input name=a></form>')).toContain("https://cdn.test/x/y");
+      expect(md('<form action="javascript:go()"><input name=a></form>')).toContain("Form: GET (no web address)");
+    });
+
+    it("never shows the value of a password", () => {
+      const markdown = md('<form><input type=PASSWORD name=a value=s3cret1><input name=b autocomplete="section-x current-password" value=s3cret2><input type=hidden name="user[password]" value=s3cret3><input type=password name=c></form>');
+      expect(markdown).not.toContain("s3cret");
+      expect(markdown).toContain("- a (password), has a value that is not shown\n- b (text), has a value that is not shown\n- user[password] (hidden), has a value that is not shown\n- c (password)");
+    });
+
+    it("keeps each field on its line whatever its texts hold", () => {
+      const markdown = md('<form><input name="x&#10;- y" value="1&#10;2&#1;0&#1;"><select name=s><option>a&#10;- b<option>c<optgroup label=g><option>d</select></form>');
+      expect(markdown.split("\n").slice(2)).toEqual(['- "x\\n- y" (text) = "1\\n2\\u00010\\u0001"', '- s (select): "a - b", "c", "d"']);
+    });
+
+    it("cuts long values, choices and lists of fields, and says so", () => {
+      const markdown = md(`<form><input name=v value="${"x".repeat(5000)}"><select name=s>${"<option>o</option>".repeat(120)}</select>${"<input name=f>".repeat(400)}</form>`);
+      expect(markdown).toContain(`"${"x".repeat(2000)}" (cut, 5000 characters)`);
+      expect(markdown).toContain(', and 70 more');
+      expect(markdown).toMatch(/\n- and 202 more fields$/);
+    });
+
+    it("keeps the fields of a page too nested to render", () => {
+      const open = "<ul><li>", levels = 30_000;
+      expect(htmlToMarkdown(`${open.repeat(levels)}deepest<form action=/go><input name=deep></form>`, "https://example.test/").markdown).toMatch(/Form: GET https:\/\/example\.test\/go\s+- deep \(text\)/u);
+    });
+
+    it("says when a body gives no text, and not for an empty page", () => {
+      for (const html of ['<body><div id="root"></div><script src=a.js></script></body>', "<nav>menu</nav>", "<script>build()</script>"]) expect(htmlToMarkdown(html), html).toMatchObject({ markdown: "", noText: true });
+      for (const html of ["", "<html><head><title>T</title></head><body></body></html>", "<p>x</p>", "<form><input name=a></form>"]) expect(htmlToMarkdown(html).noText, html).toBeUndefined();
+    });
+  });
 });
