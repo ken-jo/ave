@@ -111,6 +111,7 @@ function applyFreshSessionState(
 ): void {
   self.replaceSessionIdentity(createDlpSafeUuid());
   self.sessionKind = kind;
+  if (kind === "main" && self.deps.compactNewMainSessions) self.sessionToolHelp = "compact";
   self.sessionRoutineId = null;
   self.sessionRoutineTitle = null;
   self.sessionAdditionalDirectories = [];
@@ -408,6 +409,7 @@ async function loadHeldSession(
     self.sessionSource = "resume";
     const sessionMeta = self.deps.memoryManager.sessions.loadSessionMetadata(sessionId);
     self.sessionKind = sessionMeta?.sessionKind ?? "main";
+    self.sessionToolHelp = self.sessionKind === "main" ? sessionMeta?.toolHelp : undefined;
     self.sessionRoutineId = sessionMeta?.routineId ?? null;
     self.sessionRoutineTitle = sessionMeta?.routineTitle ?? null;
     self.sessionAdditionalDirectories = [];
@@ -625,7 +627,9 @@ export async function saveConversationRoute(
     // As when a chat starts: the default directory is no project of its own.
     ...(self.sessionProjectIsDefault ? {} : currentProjectContext(self)),
   };
-  await sessions.saveSessionMetadata(self.sessionId, { ...metadata, chatRoute, modelPick });
+  await sessions.saveSessionMetadata(self.sessionId, {
+    ...metadata, ...(self.sessionToolHelp ? { toolHelp: self.sessionToolHelp } : {}), chatRoute, modelPick,
+  });
 }
 
 export async function branchFromCheckpoint(self: ConversationLoop, compactNum: number): Promise<{
@@ -675,6 +679,7 @@ export async function branchFromCheckpoint(self: ConversationLoop, compactNum: n
 
     await self.deps.memoryManager.sessions.saveSessionMetadata(newSessionId, {
       sessionKind: self.sessionKind,
+      ...(self.sessionToolHelp ? { toolHelp: self.sessionToolHelp } : {}),
       ...(self.sessionRoutineId ? { routineId: self.sessionRoutineId } : {}),
       ...(self.sessionRoutineTitle ? { routineTitle: self.sessionRoutineTitle } : {}),
       ...currentProjectContext(self),

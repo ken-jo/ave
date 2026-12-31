@@ -861,6 +861,42 @@ describe("ave:chat:session-history parent provenance", () => {
 });
 
 describe("ave:chat:fork", () => {
+  it.each(["compact", "standard", undefined, "fresh"] as const)("keeps the source tool help (%s) when forking", async (sourceMode) => {
+    const toolHelp = sourceMode === "fresh" ? "compact" : sourceMode;
+    const aveDir = mkdtempSync(path.join(os.tmpdir(), "chat-fork-help-"));
+    const sessions = new SessionRepository({ aveDir });
+    onTestFinished(async () => {
+      sessions.closeSearchIndex();
+      await cleanupTmpDir(aveDir);
+    });
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({ memoryManager: { sessions }, compactNewMainSessions: true }));
+    loop.initializeConversation("main");
+    if (sourceMode !== "fresh") {
+      const id = "02bde5ab-2204-4072-8851-84a51c4ff368";
+      await sessions.saveSession(id, [
+        { role: "user", content: "first question", meta: { messageId: "question" } },
+        { role: "assistant", content: "old answer", meta: { messageId: "answer" } },
+      ]);
+      await sessions.saveSessionMetadata(id, { sessionKind: "main", ...(toolHelp && { toolHelp }) });
+      expect(await loop.loadSession(id)).toBe(true);
+    }
+    const source = loop.getSessionId();
+    await setupHandlers(makeConversationLoop(source, []), {}, { conversationLoop: loop, memoryManager: loop.deps.memoryManager });
+
+    const saves = vi.spyOn(sessions, "saveSession");
+    const messageId = sourceMode === "fresh" ? undefined : "question";
+    const result = await invokeRegisteredHandler(handlers, CHANNELS.chat.fork, messageId, "main") as { ok: boolean; sessionId: string };
+    // Loading the branch also saves the outgoing transcript in the background.
+    await Promise.all(saves.mock.results.map(({ value }) => value));
+    expect(result.ok).toBe(true);
+    expect(result.sessionId).not.toBe(source);
+    expect(loop.getSessionId()).toBe(result.sessionId);
+    const saved = sessions.loadSessionMetadata(result.sessionId);
+    expect(saved?.sessionKind).toBe("main");
+    expect(saved?.toolHelp).toBe(toolHelp);
+    expect(loop.resolveToolScope("").compactTools === true).toBe(toolHelp === "compact");
+  });
+
   it("carries the active rolling summary preamble into a normal fork", async () => {
     const loop = makeConversationLoop("02bde5ab-2204-4072-8851-84a51c4ff368", [
       { role: "user", content: "old context" },

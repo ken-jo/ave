@@ -36,6 +36,7 @@ import type {
 } from "./llm/types.js";
 import { toolResultRowsWithId } from "./llm/types.js";
 import type { ReadableToolResult } from "../tools/tool-result-chunk.js";
+import type { SessionToolHelp } from "../memory/session-repository.js";
 import type { SessionKind } from "../shared/session-lookup.js";
 import type { ActiveRolePrompt } from "../data/role-presets.js";
 import type { TurnMemoryUse } from "../prompts/system-prompt-builder.js";
@@ -218,6 +219,8 @@ export class ConversationLoop {
     if (this.manualCompactionAbortController) this.abortCurrentTurn(new Error("session changed"));
     updateApprovalSurface({ kind: "move", previousSessionId: this.approvalSessionId, sessionId });
     this.clearSessionPromptCache();
+    this.sessionToolHelp = undefined;
+    this.compactToolsSessionId = undefined;
     this.approvalSessionId = sessionId;
     this.deletedSessionId = null;
     this.sessionEpochValue += 1;
@@ -263,6 +266,7 @@ export class ConversationLoop {
   extensionToolsHeldBack = false;
   // A retained command keeps its own descriptions. A different session never inherits the option.
   compactToolsSessionId?: string;
+  sessionToolHelp?: SessionToolHelp;
 
   sessionPluginExpansions = 0;
   // Session-only activations may expose allowlisted disabled plugins without persisting enabled state.
@@ -665,7 +669,9 @@ export class ConversationLoop {
   async pickSubAgentModels(byTask: boolean): Promise<void> {
     const { sessions } = this.deps.memoryManager;
     await sessions.saveSessionMetadata(this.sessionId, {
-      ...(sessions.loadSessionMetadata(this.sessionId) ?? { sessionKind: this.sessionKind }), subAgentsOnHard: byTask ? undefined : true,
+      ...(sessions.loadSessionMetadata(this.sessionId) ?? { sessionKind: this.sessionKind }),
+      ...(this.sessionToolHelp ? { toolHelp: this.sessionToolHelp } : {}),
+      subAgentsOnHard: byTask ? undefined : true,
     });
     this.#notifyModelPick();
   }
@@ -1405,7 +1411,9 @@ export class ConversationLoop {
 
   resolveToolScope(input: string, turnScopedPluginIds?: ReadonlySet<string>, sessionId: string = this.sessionId): ToolScope {
     const scope = resolveToolScope(input, this.deps, this, turnScopedPluginIds, this.getSessionProjectRoot() ?? undefined, sessionId);
-    if (sessionId === this.compactToolsSessionId) scope.compactTools = true;
+    if (sessionId === this.sessionId && (sessionId === this.compactToolsSessionId || this.sessionToolHelp === "compact")) {
+      scope.compactTools = true;
+    }
     this.extensionToolsHeldBack ||= scope.deferral;
     return scope;
   }

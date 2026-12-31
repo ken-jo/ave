@@ -1086,6 +1086,12 @@ the group, session epoch, authorized roots or latest initiating turn changes.
 
 Important rules:
 
+- New interactive desktop main chats use concise built-in tool descriptions.
+  Session metadata pins the choice before the first transcript write. Resume
+  and both kinds of fork retain it. Missing or unknown values keep the original
+  standard descriptions, including for empty conversations. A command's explicit
+  concise option applies only to that live command session. The description
+  choice changes neither tool order and constraints nor permission checks.
 - Explicit project metadata must be attached before a project-scoped new
   session is persisted; a general conversation remains unscoped.
 - Tool calls must not execute until the permission manager has resolved the
