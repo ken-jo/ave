@@ -429,6 +429,52 @@ function isIrreversibleShellArgv(argv: readonly (string | undefined)[]): boolean
   return false;
 }
 
+const NO_OPTIONS: ReadonlySet<string> = new Set();
+const HELM_VALUED_OPTIONS = new Set(["-n", "--namespace", "--kube-context", "--kubeconfig"]);
+const FORGE_READ = /^(?:\S+ (?:list|ls|view|status|diff|checks|watch|download|clone|checkout)|(?:status|search|browse)(?: .*)?)$/u;
+const TERRAFORM_READ = /^(?:init|fmt|validate|plan|show|output|graph|providers|get|(?:state|workspace) (?:list|show))(?: .*)?$/u;
+// Programs whose work is on a server: the options before the verb that take a value, and the commands, in their first two words, that change nothing there.
+const SERVER_PROGRAMS: ReadonlyMap<string, readonly [valued: ReadonlySet<string>, read?: RegExp]> = new Map<string, readonly [ReadonlySet<string>, RegExp?]>([
+  ["gh", [GH_VALUED_OPTIONS, FORGE_READ]], ["glab", [GH_VALUED_OPTIONS, FORGE_READ]],
+  ["aws", [AWS_VALUED_OPTIONS, /^(?:s3 ls|\S+ (?:list|describe|get|head|batch-get|search)-\S+)$/u]],
+  ["kubectl", [KUBECTL_VALUED_OPTIONS, /^(?:(?:get|describe|logs|top|explain|diff|api-resources|api-versions|cluster-info)(?: .*)?|config (?:view|get-contexts|current-context))$/u]],
+  ["helm", [HELM_VALUED_OPTIONS, /^(?:list|ls|status|get|history|show|search|template|lint|env)(?: .*)?$/u]],
+  ["terraform", [NO_OPTIONS, TERRAFORM_READ]], ["tofu", [NO_OPTIONS, TERRAFORM_READ]],
+  ["gsutil", [NO_OPTIONS, /^(?:ls|cat|stat|du)(?: .*)?$/u]], ["s3cmd", [NO_OPTIONS, /^(?:ls|la|info|du)(?: .*)?$/u]],
+  ["rclone", [NO_OPTIONS, /^(?:ls|lsl|lsd|lsf|lsjson|size|cat|check)(?: .*)?$/u]],
+  ...["gcloud", "redis-cli", "mongosh", "mongo", "ssh", "sftp"].map(name => [name, [NO_OPTIONS]] as const),
+]);
+
+/** Whether a program that works on a server is told to do anything there but a known read. */
+export function changesServer(argv: readonly string[]): boolean {
+  const name = programName(argv[0] ?? ""), args = argv.slice(1);
+  const known = SERVER_PROGRAMS.get(name);
+  if (known === undefined && name !== "az") return false;
+  if (args.length > 0 && (args.every(word => /^(?:--version|--help|-[hvV])$/u.test(word)) || /^(?:version|help|completion)$/u.test(args[0] ?? ""))) return false;
+  if (name === "az") {
+    // Its verb is the last word before the options.
+    const end = args.findIndex(word => word.startsWith("-"));
+    const words = end < 0 ? args : args.slice(0, end);
+    return words.length < 2 || !/^(?:list|show|list-\S+|show-\S+)$/u.test(words.at(-1) ?? "");
+  }
+  const [valued, read] = known ?? [NO_OPTIONS];
+  const words: string[] = [];
+  for (let index = 0; index < args.length && words.length < 2; index += 1) {
+    const word = args[index] ?? "";
+    if (!word.startsWith("-")) { words.push(word); continue; }
+    if (valued.has(word)) index += 1;
+    // The word after an unknown option may be its value and not the verb.
+    else if (words.length === 0 && !word.includes("=")) return true;
+    else if (words.length > 0) break;
+  }
+  if ((name === "gh" || name === "glab") && words[0] === "api") {
+    const methods = httpMethods(argv);
+    return methods.some(method => method?.toUpperCase() !== "GET") || args.some(word => /^-[a-zA-Z]+X/u.test(word))
+      || methods.length === 0 && args.some(word => /^(?:-[a-zA-Z]*[fF]|--(?:raw-)?field|--input|--form)/u.test(word));
+  }
+  return read === undefined || !read.test(words.join(" "));
+}
+
 // The command a `find -exec` runs, up to its `;` or `+` terminator.
 function execArgv(args: readonly (string | undefined)[], start: number): (string | undefined)[] {
   const end = args.findIndex((arg, index) => index >= start && (arg === ";" || arg === "+"));

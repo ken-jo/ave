@@ -61,7 +61,7 @@ import { inspectPowerShellCommand, inspectPowerShellPermissionPaths, isLiteralPo
 import { isActiveBrokerGuestSubstrate, type DisposablePathPolicyRelaxation } from "./execution-router.js";
 import { getActiveWorkloadBrokerProjection, isWorkloadBrokerActive } from "../workload/runtime.js";
 import { analyzeShellForRules } from "./rules/shell-rule-matcher.js";
-import { actsElsewhere, carriesShellText, commandsIn, commandsOf, hasTransfer, isPlainProjectPath, isPlainTransfer, onlyRunsAndTransfers, planBashWork, workStaysInProject } from "./rules/project-work.js";
+import { commandsOf, discardsFiles, hasTransfer, isPlainProjectPath, isPlainTransfer, namesKeptFile, onlyRunsAndTransfers, planBashWork, readCommandLineText, workStaysInProject } from "./rules/project-work.js";
 import { isDestructiveShellArgv, noReusableRuleReason, MAX_LITERAL_COMMAND_LENGTH } from "./rules/shell-prefix-values.js";
 import { isStagedTurnSource } from "../shared/staged-origins.js";
 import { PERMISSION_REVIEWER_FRAMEWORK_VERSION } from "../shared/permission-reviewer-framework.js";
@@ -320,6 +320,8 @@ export interface PermissionCheckContext {
   ownerUnattended?: boolean;
   /** The owner's own run, started on the command line with Allow: its isolated project work runs, a new connection of it does not. */
   commandLineAllow?: true;
+  /** The other-principal floor set aside while a command is judged as project work: content from outside came in and the turn read a file. */
+  floorSetAside?: true;
   // Permission policy — full approval-cache identity for authority-sensitive tools. When present, user allow rules / allow-always entries match this key instead of the bare tool name so a benign prior approval cannot silently authorize a later call with a broader argument scope.
   approvalCacheKey?: string;
   approvalMemory?: ApprovalMemory;
@@ -2310,7 +2312,7 @@ export class PermissionManager {
     const mayLift = (mayBeAllowedCommand || afterReading || mayBeProjectWork) && context.floor?.code === "other-principal" && source === "builtin";
     return withLocalityDecision(() => {
       if (mayLift) {
-        const before = this.evaluatePermissionInDecision(toolName, source, category, overlayTriggerOrigin, { ...context, floor: undefined, reportUnattendedDenials: false });
+        const before = this.evaluatePermissionInDecision(toolName, source, category, overlayTriggerOrigin, { ...context, floor: undefined, floorSetAside: true, reportUnattendedDenials: false });
         if (mayBeAllowedCommand && before.pipelineRequest?.shellConversationGranted || mayBeProjectWork && before.pipelineRequest.shell?.projectWork && ["allow", "sandbox-auto"].includes(decidePermission(before.pipelineRequest).outcome) || afterReading && this.isWorkAfterReading(before.pipelineRequest, category, context)) return before;
         // Outside the project the floor stays, so the person answers and no reviewer; the card may be answered for the conversation.
         if (category === "write" && context.fileWritePolicy?.insideProject === false && context.onlyFileReads && context.conversationAnswers !== undefined
@@ -2864,12 +2866,18 @@ export class PermissionManager {
     // Owner decision 2026-12-31: "명령줄에서 허용으로 실행한 작업은 앞에 사람이 없어도 격리된 명령을 묻지 않고 실행한다." The answer is the one Allow mode gives
     // with a person there. What a text hides is held by the isolation, as in a script file; what it names is judged here and by the floors above.
     const shellRestricted = ruleScopes.flat().some(rule => rule.action !== "allow" && /^(?:Bash|PowerShell)\(/u.test(rule.pattern));
+    const commandLineTextStaysHere = (): boolean => {
+      const program = toolName !== "bash" ? shownPlan && commandsOf(shownPlan) : parsed?.analysis.ok ? parsed.analysis.program : undefined;
+      if (!program) return false;
+      const text = readCommandLineText(program);
+      // After content from outside and a file read a person gets a card for a deletion; the project's own programs go on (owner decision 2026-12-31).
+      return !text.actsElsewhere && !(shellRestricted && text.handsOnShellText) && !(context.floorSetAside && text.commands.some(discardsFiles))
+        && !namesKeptFile(text.handedOn, context.invocationCwd ?? conversationCwd);
+    };
     const commandLineWork = isolatedRootCommand && context.commandLineAllow === true && context.ownerUnattended === true && headlessShellExecution && !unattended &&
       this.modeFor(context) === "allow" && context.remoteControllerAuthority === undefined && turnPolicy?.withholdSessionAuthority !== true &&
       // PowerShell shows no commands inside its blocks, so only a text whose every command Ave reads counts there.
-      (shownPlan === undefined ? toolName === "bash" : staysInProject(shownPlan)) &&
-      (toolName !== "bash" || parsed?.analysis.ok === true) &&
-      !(toolName !== "bash" ? shownPlan ? commandsOf(shownPlan) : [] : parsed?.analysis.ok ? commandsIn(parsed.analysis.program) : []).some(argv => actsElsewhere(argv) || shellRestricted && carriesShellText(argv));
+      (shownPlan === undefined ? toolName === "bash" : staysInProject(shownPlan)) && commandLineTextStaysHere();
     // Isolated project work: unknown programs, and files moved or copied, inside the project (owner decisions 2026-12-25 and 2026-12-31).
     const containedProjectWork = commandLineWork || isolatedRootCommand && (attendedCommand || literalCommandHere && isOwnComputerJob(context.remoteControllerAuthority)) && !routineTurn && !approvalUnavailable && this.modeFor(context) !== "allow" &&
       !subject?.run_in_background && workPlan !== undefined &&
