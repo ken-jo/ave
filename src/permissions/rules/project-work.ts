@@ -1,4 +1,4 @@
-import { isAbsolute, sep } from "node:path";
+import { isAbsolute, sep, win32 } from "node:path";
 import { SHELL_BUILTINS } from "../../shared/shell-command-names.js";
 import { staticShellWord, type ShellCommand, type ShellStatement } from "../../shared/shell-analysis.js";
 import { commandLeaf } from "../../shared/shell-effective-command.js";
@@ -45,7 +45,7 @@ const URL_WORD = /^(?!file:)[a-z][a-z\d+.-]+:\/\//iu;
 /** The program's name without a Windows script extension or a package version: `npx.cmd` and `npm@latest` start what `npx` and `npm` start. */
 function plainName(word: string): string {
   // A script that the project names by its own path keeps its extension: `./scripts/install.ps1` is not `install`.
-  const own = /[\\/]/u.test(word) && !isAbsolute(word) && !/(?:^|[\\/])node_modules[\\/]/iu.test(word);
+  const own = /[\\/]/u.test(word) && !win32.isAbsolute(word) && !/(?:^|[\\/])node_modules[\\/]/iu.test(word);
   const unversioned = word.replace(/(?<=[^\\/])@[^\\/]*$/u, "");
   const program = own ? unversioned : unversioned.replace(/\.(?:cmd|bat|ps1|com)$/iu, "");
   // `programName` reads `bunx` as a version of `bun`; it is a runner of its own.
