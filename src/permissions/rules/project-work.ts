@@ -246,14 +246,14 @@ const GIT_WORK = new Set(("add am annotate apply archive bisect blame branch cat
   + "merge-tree mergetool mktree mv name-rev notes pack-refs prune pull range-diff read-tree rebase reflog remote repack replace rerere reset restore rev-list rev-parse revert rm shortlog show show-branch show-ref "
   + "sparse-checkout stash status stripspace submodule switch symbolic-ref tag update-index update-ref var verify-commit verify-tag version whatchanged worktree write-tree").split(" "));
 // Settings that start no program and name no other place. Any other one given for a single command may change what runs.
-const GIT_PLAIN_SETTING = /^(?:(?:user|author|committer|color|advice|status|init\.defaultbranch|(?:commit|tag)\.gpgsign|gc\.auto(?:detach)?|merge\.conflictstyle|pull\.(?:rebase|ff)|rebase\.autostash|protocol\.version|safe\.directory|log\.\w+|core\.(?:autocrlf|eol|safecrlf|quotepath|filemode|ignorecase|longpaths|precomposeunicode|abbrev))(?:[.=]|$))/iu;
+const GIT_PLAIN_SETTING = /^(?:(?:user|author|committer|color|advice|status|init\.defaultbranch|(?:commit|tag)\.gpgsign|gc\.auto(?:detach)?|merge\.conflictstyle|pull\.(?:rebase|ff)|rebase\.autostash|protocol\.version|safe\.directory|log\.\w+|core\.(?:autocrlf|eol|safecrlf|quotepath|filemode|ignorecase|longpaths|precomposeunicode|abbrev))(?:[.=]|$)|(?:core\.pager=(?:cat)?|pager\.\w+=(?:cat|false)|diff\.(?:renames|renamelimit|algorithm|context|noprefix|mnemonicprefix|colormoved|indentheuristic)=\w*)$)/iu;
 const GIT_SETTING_VARIABLE = /^GIT_(?:CONFIG(?!_NOSYSTEM)\w*|EXEC_PATH)$/u;
 
 function gitActsElsewhere(argv: readonly string[]): boolean {
   const [, command, ...rest] = stripGlobalOptions(argv);
   const options = argv.slice(1, argv.length - rest.length - (command === undefined ? 0 : 1));
   if (options.some((word, at) => /^--(?:config-env|exec-path=)/u.test(word) || word === "-c" && !GIT_PLAIN_SETTING.test(options[at + 1] ?? ""))) return true;
-  return command === undefined ? !options.some(word => /^(?:--version|--help|-[vh]|--exec-path)$/u.test(word)) : !GIT_WORK.has(command);
+  return command === undefined ? !options.some(word => /^(?:--version|--help|-[vh]|--exec-path)$/u.test(word)) : !GIT_WORK.has(command) && !(command === "lfs" && /^(?:pull|fetch|checkout|ls-files|status|track|env)$/u.test(rest[0] ?? ""));
 }
 
 /** What stands on a command's standard input: nothing, a text, or something Ave does not read. */
@@ -281,6 +281,13 @@ function commandsIn(node: unknown, input: Input, found: StartedCommand[]): void 
     return;
   }
   for (const part of Object.values(node)) commandsIn(part, input, found);
+}
+
+/** The same for a plan, whose every command is already read. */
+function commandsOf(plan: WorkPlan, input: Input, found: StartedCommand[]): void {
+  if (plan.kind === "command") found.push({ argv: plan.argv, input, sets: [] });
+  else if ("parts" in plan) plan.parts.forEach((part, index) => { commandsOf(part, plan.kind === "pipeline" && index > 0 ? "unread" : input, found); });
+  else for (const part of [plan.left, plan.right]) commandsOf(part, input, found);
 }
 
 const STANDARD_INPUT = /^(?:\/dev\/stdin|\/dev\/fd\/\d+|\/proc\/self\/fd\/\d+)$/u;
@@ -333,13 +340,14 @@ export interface CommandLineText {
   handsOnShellText: boolean;
 }
 
-/** What a command shows of the work it starts, for a run where nobody can answer. */
-export function readCommandLineText(program: ShellStatement): CommandLineText {
+/** What a command shows of the work it starts, for a run where nobody can answer: Bash text, or the plan of a PowerShell text that Ave reads completely. */
+export function readCommandLineText(program: ShellStatement | WorkPlan): CommandLineText {
   const commands: (readonly string[])[] = [], handedOn: (readonly string[])[] = [];
   let elsewhere = false, handsOn = false;
-  const visit = (statement: ShellStatement, depth: number): void => {
+  const visit = (statement: ShellStatement | WorkPlan, depth: number): void => {
     const found: StartedCommand[] = [];
-    commandsIn(statement, undefined, found);
+    if (!("source" in statement)) commandsOf(statement, undefined, found);
+    else commandsIn(statement, undefined, found);
     // A text that may be none is judged only where it reads as one.
     const visitText = (text: string, certain: boolean): void => {
       const analysis = depth < MAX_STARTS ? analyzeShell(text) : undefined;

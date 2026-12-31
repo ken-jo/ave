@@ -2864,8 +2864,9 @@ export class PermissionManager {
     // with a person there. What a text hides is held by the isolation, as in a script file; what it names is judged here and by the floors above.
     const shellRestricted = ruleScopes.flat().some(rule => rule.action !== "allow" && /^(?:Bash|PowerShell)\(/u.test(rule.pattern));
     const commandLineTextStaysHere = (): boolean => {
-      if (parsed?.analysis.ok !== true) return false;
-      const text = readCommandLineText(parsed.analysis.program);
+      const program = toolName === "bash" ? parsed?.analysis.ok ? parsed.analysis.program : undefined : workPlan;
+      if (program === undefined) return false;
+      const text = readCommandLineText(program);
       // After content from outside and a file read a person gets a card for a deletion; the project's own programs go on (owner decision 2026-12-31).
       return !text.actsElsewhere && !(shellRestricted && text.handsOnShellText) && !(context.floorSetAside && text.commands.some(discardsFiles))
         && !namesKeptFile(text.handedOn, context.invocationCwd ?? conversationCwd);
@@ -2874,7 +2875,7 @@ export class PermissionManager {
       this.modeFor(context) === "allow" && context.remoteControllerAuthority === undefined && turnPolicy?.withholdSessionAuthority !== true &&
       // PowerShell shows no commands inside its blocks, so only a text that Ave reads completely counts there.
       (workPlan === undefined ? toolName === "bash" : staysInProject()) &&
-      (toolName !== "bash" || commandLineTextStaysHere());
+      commandLineTextStaysHere();
     // Isolated project work: unknown programs, and files moved or copied, inside the project (owner decisions 2026-12-25 and 2026-12-31).
     const containedProjectWork = commandLineWork || isolatedRootCommand && (attendedCommand || literalCommandHere && isOwnComputerJob(context.remoteControllerAuthority)) && !routineTurn && !approvalUnavailable && this.modeFor(context) !== "allow" &&
       !subject?.run_in_background && workPlan !== undefined &&

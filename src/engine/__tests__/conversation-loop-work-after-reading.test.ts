@@ -3,10 +3,11 @@ import { t } from "../../i18n/index.js";
 // make the turn's next in-folder write ask. The turn's real path decides which other content is in it.
 import { remoteConnectionFixture } from "../../__tests__/support/remote-connection.js";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
+import { changesServer } from "../../permissions/rules/shell-prefix-values.js";
 import { ConversationLoop } from "../conversation-loop.js";
 import type { LLMProvider, StreamEvent } from "../llm/types.js";
 import { issueUnattendedTurnAuthority } from "../../shared/authorization-required.js";
@@ -313,6 +314,73 @@ describe("work after reading a file", () => {
         "terraform apply", "gcloud compute instances create x", "timeout 5 gh release create v1", "ssh host ls",
       ])("refuses what changes a server, and what may stand for such a command: %s", async (command) => {
         expect(await ran(command)).toBe(false);
+      });
+
+      it.each([
+        "gh pr merge 1", "gh release create v1", "gh secret set X -b y", "gh workflow run x", "ssh h rm x", "az group delete -n x -y", "gcloud compute instances delete x", "terraform apply -auto-approve",
+        "psql -c 'drop table x'", "psql mydb", "mariadb -e 'drop table x'", "mysqladmin drop db", "sqlcmd -Q 'drop table x'", "pg_restore -d mydb x.dump", "mongorestore x",
+        "pulumi up -y", "pulumi destroy -y", "terragrunt destroy", "cdk deploy", "sam deploy", "serverless deploy", "eksctl delete cluster x", "doctl compute droplet delete 1", "oc delete pod x",
+        "ansible all -m ping", "ansible-playbook x.yml", "argocd app delete x", "vault kv delete x", "bq rm x", "mosh h",
+        "vercel", "vercel --prod", "netlify deploy --prod", "firebase deploy", "wrangler deploy", "fly deploy", "flyctl deploy",
+        "npm dist-tag add x@1 latest", "npm --silent dist-tag rm x latest", "npm deprecate x y", "npm access public", "npm owner add a b", "yarn npm tag add x@1 latest", "mvn deploy", "mvn -q clean deploy",
+        "hf upload a b", "oras push a", "crane push a b", "gh-pages -d dist", "semantic-release",
+      ])("refuses a known program that changes a server: %s", async (command) => {
+        expect(await ran(command)).toBe(false);
+      });
+
+      it.each(["gh pr merge 1", "gh-pages -d dist", "semantic-release", "vercel --prod", "netlify deploy --prod", "netlify-cli deploy", "firebase deploy", "firebase-tools@13 deploy", "wrangler deploy", "fly deploy", "aws-cdk deploy"])("refuses it behind each package runner: %s", async (program) => {
+        for (const runner of ["npx", "npx -y", "pnpm dlx", "bunx", "yarn dlx", "npm exec --"]) expect(await ran(`${runner} ${program}`), runner).toBe(false);
+      });
+
+      it.each([
+        "vercel dev", "npx vercel dev", "netlify dev", "npx wrangler dev", "pulumi preview", "cdk synth", "npx cdk diff", "terragrunt plan", "sam build", "npm dist-tag ls", "npm owner ls x", "npm access list packages",
+        "npm install", "npm --prefix sub test", "npm run deprecate", "pnpm build", "mvn -q package", "hf download a", "argocd app list", "vault status", "gh pr view 1", "gh pr create --help",
+        "npm test", "node x.js",
+      ])("still runs what only reads there or works here: %s", async (command) => {
+        await mkdir(join(project, "sub"));
+        expect(await ran(command)).toBe(true);
+      });
+
+      it("keeps the local emulators apart from a deployment", () => {
+        expect(changesServer(["firebase", "emulators:start"])).toBe(false);
+        expect(changesServer(["firebase", "deploy"])).toBe(true);
+      });
+
+      it.runIf(shell === "bash").each(["git -c core.pager=cat log", "git -c diff.renames=true diff", "git lfs pull"])("still runs local Git work: %s", async (command) => {
+        expect(await ran(command)).toBe(true);
+      });
+
+      it.each(["git -c core.pager=x.sh log", "git -c diff.external=x.sh diff", "git -c diff.renames.command=x.sh diff", "git lfs push origin main", "gh pr merge 1 --body --help"])("does not take for harmless: %s", async (command) => {
+        expect(await ran(command)).toBe(false);
+      });
+
+      it.runIf(shell === "powershell").each([
+        "& gh pr merge 1", "& 'gh' pr merge 1", "gh.exe pr merge 1", "& .\\gh.exe pr merge 1", "GH pr merge 1", "gh.cmd pr merge 1", "& 'C:\\Program Files\\GitHub CLI\\gh.exe' pr merge 1", "npm test; gh pr merge 1", "npm test | gh pr merge 1", "npx.cmd gh pr merge 1",
+        "git -c alias.p=push p", "git unknown-word", "git submodule foreach 'git push'",
+      ])("applies the server-program check to PowerShell as well: %s", async (command) => {
+        expect(await ran(command)).toBe(false);
+      });
+
+      it.runIf(shell === "powershell").each([
+        "Set-Content -Path a.txt -Value x", "Get-ChildItem", "Get-ChildItem | Select-Object -First 2", "Get-Content notes.md | node -", "npm test | Select-String fail", "npm test; node x.js",
+      ])("still runs ordinary project work in PowerShell: %s", async (command) => {
+        expect(await ran(command)).toBe(true);
+      });
+
+      it("writes over a project file after a page and a file read, and refuses a protected or outside one", async () => {
+        const outside = await mkdtemp(join(tmpdir(), "ave-over-"));
+        onTestFinished(() => rm(outside, { recursive: true, force: true }));
+        await symlink(outside, join(project, "linked"), "junction");
+        await writeFile(join(outside, "a.txt"), "x");
+        await writeFile(join(project, "a.txt"), "x");
+        const writes = shell === "bash"
+          ? [(to: string) => `echo x > ${to}`, (to: string) => `cp notes.md ${to}`, (to: string) => `sed -i s/a/b/ ${to}`]
+          : [(to: string) => `Set-Content -Path ${to} -Value x`, (to: string) => `Copy-Item notes.md ${to} -Force`];
+        const before = [call("web_fetch"), READ];
+        for (const write of writes) {
+          expect(await ran(write("a.txt"), { before }), write("a.txt")).toBe(true);
+          for (const to of [".git/hooks/pre-commit", ".mcp.json", ".agents/x", "../a.txt", "linked/a.txt"]) expect(await ran(write(to), { before }), write(to)).toBe(false);
+        }
       });
 
       it.runIf(shell === "bash").each([
