@@ -82,6 +82,8 @@ interface ShellNetworkPermissionRequest {
   readonly network: EgressGrantNetwork;
   readonly scopes: readonly EgressGrantScope[];
   readonly rememberedGrant?: EgressGrantScope;
+  /** The user wrote this address of this computer in the conversation. */
+  readonly typedOwnAddress?: boolean;
 }
 
 interface ShellNetworkPermissionSnapshot extends NetworkPermissionEvaluation {
@@ -489,6 +491,7 @@ export function createEgressAskCallback(deps: EgressAskDeps): SandboxAskCallback
         if (afterLookup) return afterLookup;
         const evaluation = await deps.evaluateShellPermission({ destination,
           context: deps.shellAskEnabled() ? owner.context : { ...owner.context, approvalSurface: "unavailable" },
+          typedOwnAddress: subject.sessionId !== undefined && deps.grants.isTypedOwnAddress(subject.sessionId, grantDestination),
           network, scopes: eligibleScopes, ...(granted === undefined ? {} : { rememberedGrant: granted }) });
         const afterPolicy = invocationRefusal(verified);
         if (afterPolicy) return afterPolicy;

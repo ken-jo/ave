@@ -179,6 +179,8 @@ describe("first send after opening a large session without a summary", () => {
     onTestFinished(() => { vi.useRealTimers(); });
     const { self, rows, review, cached } = fixture();
     if (pending) rows.push({ role: "user", content: "one more" });
+    rows[1] = { ...requiredFixture(rows[1]), meta: { typedOwnAddresses: { sessionId: "legacy", addresses: ["127.0.0.1 3000"] } } };
+    rows[2] = { ...requiredFixture(rows[2]), meta: { typedOwnAddresses: { sessionId: "another", addresses: ["127.0.0.1 4000"] } } };
     const reference = fixture();
     const expected = await resume(reference.self, structuredClone(rows));
     const draft = draftLargeResume(self);
@@ -189,6 +191,7 @@ describe("first send after opening a large session without a summary", () => {
     expect(replay).not.toHaveBeenCalled();
     expect(review.mock.calls).toEqual(reference.review.mock.calls);
     expect(actual).toEqual(expected);
+    expect(actual[0]?.meta?.typedOwnAddresses).toEqual({ sessionId: "legacy", addresses: ["127.0.0.1 3000"] });
     expect(self.lastCachedChatRequest).toBe(cached);
   });
 

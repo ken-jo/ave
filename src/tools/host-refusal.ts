@@ -21,6 +21,6 @@ export const UNANSWERED_ACTIVATION = Object.freeze(markHostRefusal({
 }));
 
 export const LOCAL_FETCH_REFUSAL = Object.freeze(markHostRefusal({
-  output: JSON.stringify({ error: "Web access to this computer is blocked (non-public address). No request was sent. Changing the URL spelling cannot grant access. If no authorized tool can reach the service, report the blocked step." }),
+  output: JSON.stringify({ error: "Web access to this computer is blocked (non-public address). No request was sent. Changing the URL spelling cannot grant access. Ave opens an address of this computer only when the user wrote that exact host and port in a message of this conversation. If no authorized tool can reach the service, report the blocked step." }),
   isError: true,
 }));

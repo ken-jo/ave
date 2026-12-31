@@ -69,7 +69,7 @@ export interface EffectGateContext {
   // Invocation-scoped `allow-once` descriptor keys (discarded when the frame pops).
   readonly onceGrants: Set<string>;
   readonly executionCwd?: string;
-  readonly permissionContext?: Pick<PermissionCheckContext, "admissionDenial" | "floor" | "exfiltration" | "manualRerun" | "ownerUnattended" | "remoteControllerAuthority" | "permissionStoreError">;
+  readonly permissionContext?: Pick<PermissionCheckContext, "admissionDenial" | "typedAddressesHold" | "floor" | "exfiltration" | "manualRerun" | "ownerUnattended" | "remoteControllerAuthority" | "permissionStoreError">;
   readonly abortSignal?: AbortSignal;
   /** Plugin work outside any tool call: never asks; only the background scope approved for this manifest runs. */
   readonly standalone?: true;

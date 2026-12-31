@@ -25,6 +25,8 @@ import { isUserTurnMessage, type GenericMessage, type LLMProvider, type LLMVendo
 import { selectAssistantWireThinkingBlocks } from "../llm/assistant-wire-content.js";
 import { takeReadPointer } from "../../tools/file-read-state.js";
 import { claudeThinkingIsAdaptive } from "../llm/thinking-route.js";
+import { setTypedOwnAddresses } from "../../permissions/egress-runtime.js";
+import { typedOwnAddressesIn, typedOwnAddressMeta } from "../typed-own-address.js";
 import { isUntaintedToolTrustOrigin, isOwnComputerJob, type ChatInputOrigin } from "../../shared/chat-origin.js";
 import type { PermissionReviewEvent } from "../../shared/permission-review-status.js";
 import type { ToolTrustOrigin } from "../../tools/types.js";
@@ -895,7 +897,7 @@ export async function queryLoop(
               hostInputKind: "guidance",
               displayText,
               ...(steeringText === undefined ? {} : { steering: true as const }),
-              ...(group.every(isUserTypedGuidance) ? { userGuidance: true as const } : {}),
+              ...(group.every(isUserTypedGuidance) ? { userGuidance: true as const, ...typedOwnAddressMeta(effectiveSessionId, promptText) } : {}),
               ...(subAgentHistoryMeta(source).meta ?? {}),
             },
           }, kept.every(isUserTypedGuidance) ? { principal: "user-keyboard", userText: { sessionId: effectiveSessionId, text: joined } } : undefined);
@@ -2096,6 +2098,7 @@ export async function queryLoop(
         ? self.conversationAnswers(bounds.onlyFileReadsAddedContent?.({ trustOrigin: isUntaintedToolTrustOrigin(toolTrustOrigin) ? "file-content" : toolTrustOrigin,
           approvalReasonPrefix: activeApprovalReasonPrefix, stagedOrigin, tookOtherContent }) === true,
           toolTrustOrigin !== "file-content" ? undefined : isFloorFromFileReads() ? "own-reads" : "other") : undefined;
+      setTypedOwnAddresses(effectiveSessionId, typedOwnAddressesIn(self.history.getMessages(), effectiveSessionId));
       const executeOptions = {
           ...(advertisedToolNames ? { advertisedToolNames } : {}),
           onToolResult: async (result) => {

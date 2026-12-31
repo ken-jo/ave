@@ -52,6 +52,7 @@ import { HeadlessHostRuleRequiredError, HOST_SHELL_AUTHORIZATION_REVOKED_ERROR, 
 import { assertIssuedConversationShellRoute, ConversationShellRouteChangedError } from "../permissions/host-shell-execution-plan-issuance.js";
 import { resolveEffectiveCeilingMs, runWithCeiling, type ToolCeilingOutcome } from "./executor-ceiling.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
+import { isTypedOwnAddressUrl, typedAddressesHoldIn } from "../permissions/egress-runtime.js";
 import { isRemoteControllerBoundToSession, refreshRemoteControllerBoundToSession } from "../shared/chat-origin.js";
 import {
   A2A_CAUSAL_CONTEXT_METADATA_KEY,
@@ -375,6 +376,7 @@ export async function executeAuthorizedToolInvocation(
   if (!("humanApproved" in context) || initialHumanApproved !== undefined && humanApproved === undefined) {
     throw new Error("Handler admission is missing human approval provenance");
   }
+  const typedAddressesHold = typedAddressesHoldIn(stepBasePermissionContext.trustOrigin, approvalReasonPrefix, overlayTriggerOrigin);
   let approvedPolicyEpoch = context.approvedPolicyEpoch;
   const approvalMemory = invocationPermissionContext.approvalMemory;
   let terminalWriteAuthority: HostTerminalWriteAuthority | undefined;
@@ -1038,6 +1040,7 @@ export async function executeAuthorizedToolInvocation(
       },
     } : {}),
     ...(isCanonicalWebFetchTool(tool) && services.permissionManager && typeof finalInput.url === "string" ? {
+      isTypedOwnAddress: (url: URL): boolean => isTypedOwnAddressUrl(sessionId, url),
       authorizeNetworkTarget: (() => {
         const initialUrl = new URL(finalInput.url as string);
         // The authorization stage decided this exact initial request.
@@ -1054,6 +1057,7 @@ export async function executeAuthorizedToolInvocation(
           first = false;
           if (initial && (rules.decision === "allow" || rules.decision === "ask")) scopedFetch = true;
           if (rules.decision === "deny") throw new Error("Network destination requires a new permission decision");
+          if (!initial && rules.decision !== "ask" && typedAddressesHold && isTypedOwnAddressUrl(sessionId, url)) return;
           // The pipeline already authorized these exact initial arguments.
           if (initial) return;
           const approvedOrigin = hasPerCallApproval && url.origin === initialUrl.origin;
@@ -1536,7 +1540,7 @@ export async function executeAuthorizedToolInvocation(
               ...(attendedHostDecision ? { assertShellAttendance } : {}),
               executionCwd,
               abortSignal: signal,
-              permissionContext: { admissionDenial: permissionResult?.pipelineRequest?.admissionDenial, floor: permissionResult?.pipelineRequest?.floor ?? liftedFloor, exfiltration: permissionResult?.pipelineRequest?.exfiltration, manualRerun: invocationPermissionContext.manualRerun, ownerUnattended: invocationPermissionContext.ownerUnattended, remoteControllerAuthority: invocationPermissionContext.remoteControllerAuthority, permissionStoreError: invocationPermissionContext.permissionStoreError },
+              permissionContext: { ...(typedAddressesHold ? { typedAddressesHold } : {}), admissionDenial: permissionResult?.pipelineRequest?.admissionDenial, floor: permissionResult?.pipelineRequest?.floor ?? liftedFloor, exfiltration: permissionResult?.pipelineRequest?.exfiltration, manualRerun: invocationPermissionContext.manualRerun, ownerUnattended: invocationPermissionContext.ownerUnattended, remoteControllerAuthority: invocationPermissionContext.remoteControllerAuthority, permissionStoreError: invocationPermissionContext.permissionStoreError },
               ...(invocationPermissionContext.onOtherCommandContent ? { onNetworkContact: invocationPermissionContext.onOtherCommandContent } : {}),
               approvalSurface: invocationPermissionContext.approvalSurface,
               unattributedApproval: invocationPermissionContext.unattributedApproval,

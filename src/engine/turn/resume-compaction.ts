@@ -18,6 +18,7 @@ import {
 } from "../structured-compact.js";
 import { compactionInputBudget, compactionReviewer, contextBudgetForCurrentRuntime, wireEstimateRoute } from "./compaction.js";
 import { projectScheduleRunHistory } from "./schedule-run-context.js";
+import { carriedOwnAddressMeta } from "../typed-own-address.js";
 
 // Latin-1 has no surrogate pairs. Each code unit escapes independently in
 // JSON, so precompute the exact weight of each pair without materializing
@@ -218,6 +219,7 @@ export function draftLargeResume(self: ConversationLoop, onPlanning?: () => void
   const { route, capacity } = resumeInputs(self);
   const plan = recentBlocks(Math.max(capacity, 3));
   const measure = resumeTokenCounter();
+  const addressRows: GenericMessage[] = [];
   const turns: Array<{ rows: GenericMessage[]; bytes: number }> = [];
   let bytes = 0;
   let count = 0;
@@ -244,6 +246,7 @@ export function draftLargeResume(self: ConversationLoop, onPlanning?: () => void
             for (const item of oldest.rows) {
               prefixTokens += estimateMessageTokensForWire(item, route, measure);
               plan.add(item);
+              if (item.meta?.typedOwnAddresses) addressRows.push(item);
               index++;
             }
           } catch {
@@ -263,7 +266,7 @@ export function draftLargeResume(self: ConversationLoop, onPlanning?: () => void
     },
     verified(expected: number, firstRecent: number, inputs: ReturnType<typeof resumeInputs>) {
       if (count !== expected || index > firstRecent || inputs.capacity !== capacity || !isDeepStrictEqual(inputs.route, route)) return;
-      return { index, prefixTokens, plan, measure, turns };
+      return { index, prefixTokens, plan, measure, turns, addressRows };
     },
   };
 }
@@ -296,6 +299,7 @@ export async function compactLargeResume(
   const projectedRuns = projectScheduleRunHistory([], runs);
   const prepared = runs.length ? undefined : draft?.verified(count, firstRecent, inputs);
   const plan = prepared?.plan ?? recentBlocks(Math.max(capacity, 3));
+  const addressRows: GenericMessage[] = [...prepared?.addressRows ?? []];
   let run = 0;
   function addRun() {
     const row = projectedRuns[run++];
@@ -331,6 +335,7 @@ export async function compactLargeResume(
       return;
     }
     prefixTokens += tokens;
+    if (row.meta?.typedOwnAddresses) addressRows.push(row);
     // Match mergeScheduleRunRecords, including contiguous tool results.
     const at = row.role === "tool_result" ? undefined : row.meta?.requestOnly ? Infinity : row.meta?.createdAt;
     while (at !== undefined && (runs[run]?.recordedAt ?? Infinity) < at) addRun();
@@ -409,6 +414,7 @@ export async function compactLargeResume(
     stub.meta = {
       ...stub.meta, boundary, compactedAt: boundary.createdAt, removedCount: removed,
       compactedScheduleRunIds: runs.slice(0, run).map(({ id }) => id),
+      ...carriedOwnAddressMeta(addressRows, sessionId),
       checkpointMeta: {
         compactNum, trigger: "auto-compact", removedMessages: removed,
         summaryCounts: { summarized, dropped },

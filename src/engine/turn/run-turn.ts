@@ -26,7 +26,8 @@ import {
 import type { ChatInputOrigin } from "../../shared/chat-origin.js";
 import type { MessageMeta } from "../llm/types.js";
 import type * as QueryLoopModule from "./query-loop.js";
-import { isOwnComputerJob, isRemoteControllerBoundToSession, isRemoteUserOrigin } from "../../shared/chat-origin.js";
+import { isOwnComputerJob, isRemoteConnection, isRemoteControllerBoundToSession, isRemoteUserOrigin } from "../../shared/chat-origin.js";
+import { typedOwnAddressMeta } from "../typed-own-address.js";
 import { continuedTurnHeldOtherContent, continuedTurnHeldOtherInput, continuedTurnTookExternalContent, conversationAnswersHold, floorComesFromFileReads, initialToolTrustOrigin, onlyFileReadsAddedContent, otherPrincipalOf, summarizePermissionUserIntent, turnStartToolTrustOrigin,
 } from "./trust-origin.js";
 import { projectNextTurnInputTokens } from "../request-input-projection.js";
@@ -621,6 +622,13 @@ async function runTurnInSpan(
           }
         : {}),
     };
+
+    const fromOwnComputer = isRemoteUserOrigin(inputOrigin) && (isRemoteConnection(options.remoteControllerAuthority) || isOwnComputerJob(options.remoteControllerAuthority));
+    // A queued message is the user's own and carries no fresh keyboard proof.
+    if ((isUserKeyboardOrigin(inputOrigin) || inputOrigin === "queue-auto" || fromOwnComputer)
+      && options.resumesInterruptedTurn !== true) {
+      Object.assign(userMeta, typedOwnAddressMeta(effectiveSessionId, input));
+    }
 
     // Stamp exactly the row holding a child report, whether turn input or guidance.
     if (options?.subAgentReport && !options.initialGuidance && inputOrigin === "agent-message") {

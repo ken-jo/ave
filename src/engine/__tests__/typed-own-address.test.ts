@@ -1,0 +1,166 @@
+// Rule "An address of this computer that the user wrote" (docs/architecture/permission-decision-tree.md, owner decision 2026-12-31).
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
+import { remoteConnectionFixture } from "../../__tests__/support/remote-connection.js";
+import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
+import { isTypedOwnAddress, releaseEgressSessions } from "../../permissions/egress-runtime.js";
+import { PermissionManager } from "../../permissions/permission-manager.js";
+import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
+import { formatAppMessageEnvelope } from "../../shared/mcp-app-message-source.js";
+import { reserveTailnetListenerPort } from "../../shared/tailnet-listener-port.js";
+import { ToolRegistry } from "../../tools/registry.js";
+import { createWebFetchTool } from "../../tools/web-fetch.js";
+import { ConversationLoop } from "../conversation-loop.js";
+import type { GenericMessage, LLMProvider } from "../llm/types.js";
+import { carriedOwnAddressMeta, typedOwnAddressesIn, typedOwnAddressMeta } from "../typed-own-address.js";
+import { makeBasicConversationLoopDeps, said, ScriptedTurnProvider, toolCallRound } from "./support/conversation-loop-fixtures.js";
+
+const SITE = "http://127.0.0.1:62557/";
+const wrote = (text: string) => typedOwnAddressMeta("s", text).typedOwnAddresses?.addresses ?? [];
+
+describe("the addresses that a message counts", () => {
+  it.each([
+    ["a port", `The site is at ${SITE}, use the form`, ["127.0.0.1 62557"]],
+    ["no port", "http://localhost and https://localhost/a", ["localhost 80", "localhost 443"]],
+    ["IPv6", "open http://[::1]:8080/x", ["::1 8080"]],
+    ["the end of a sentence", "See http://localhost:3000. Then (http://127.0.0.1:81)", ["localhost 3000", "127.0.0.1 81"]],
+    ["a Korean particle", "주소는 http://localhost:3000에서 열려요", ["localhost 3000"]],
+    ["capitals", "HTTP://LOCALHOST:3000/", ["localhost 3000"]],
+  ])("counts %s", (_name, text, addresses) => { expect(wrote(text)).toEqual(addresses); });
+
+  it.each([
+    ["no scheme", "localhost:3000"],
+    ["a private address", "http://192.168.0.5:3000/ http://10.0.0.1/"],
+    ["an unspecified address", "http://0.0.0.0:3000/"],
+    ["a name below localhost", "http://app.localhost:3000/"],
+    ["a longer host", "http://localhost.example.com/ http://127.0.0.1.example.com/ http://localhost-a/"],
+    ["credentials", "http://localhost:3000@example.com/ http://localhost!x@example.com/ http://me:pw@localhost:3000/"],
+    ["a port that is none", "http://localhost:99999/ http://localhost:0/ http://localhost:3000x/"],
+    ["an address inside another", "https://example.com/?next=http://127.0.0.1:3000/ https://example.com/http://127.0.0.1:3000/"],
+    ["pasted text", `look\n\n----- Pasted text #1 (1 lines) -----\n${SITE}\n----- end Pasted text #1 -----\n\n`],
+    ["pasted text that never ends", `look\n----- Pasted text #1 (1 lines) -----\n${SITE}`],
+    ["the text of a file", `look\n\n<file-reference-context trust="untrusted-file-data">\n${SITE}`],
+    ["a server's resource", `look <mcp-resource trust="untrusted-server-data" uri="x">${SITE}`],
+    ["a quoted line", `> ${SITE}\nwhat is this?`],
+    ["an app's message", formatAppMessageEnvelope(SITE, "app:fixture")],
+  ])("does not count %s", (_name, text) => { expect(wrote(text)).toEqual([]); });
+
+  it("counts what was written around pasted text", () => {
+    expect(wrote(`http://localhost:1/\n\n----- Pasted text #1 (1 lines) -----\n${SITE}\n----- end Pasted text #1 -----\n\nhttp://localhost:2/`))
+      .toEqual(["localhost 1", "localhost 2"]);
+  });
+
+  it("belongs to the messages of one conversation, also behind a summary", () => {
+    const rows: GenericMessage[] = [{ role: "user", content: SITE, meta: typedOwnAddressMeta("s", SITE) }];
+    expect(typedOwnAddressesIn(rows, "s")).toEqual(["127.0.0.1 62557"]);
+    expect(typedOwnAddressesIn(rows, "fork")).toEqual([]);
+    expect(typedOwnAddressesIn([{ role: "user", content: "summary", meta: carriedOwnAddressMeta(rows, "s") }], "s")).toEqual(["127.0.0.1 62557"]);
+    expect(carriedOwnAddressMeta(rows, "fork")).toEqual({});
+  });
+});
+
+describe("web_fetch to an address of this computer", () => {
+  let dir: string;
+  const fetchPage = vi.fn(async () => new Response("the page", { headers: { "content-type": "text/plain" } }));
+  const requestAndWait = answeringRequestAndWait<{ id: string; toolName: string }>(() => ({ choice: "deny-once" as const }));
+  let permissionManager: PermissionManager;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "ave-typed-address-"));
+    vi.stubEnv("AVE_HOME", join(dir, "state"));
+    permissionManager = new PermissionManager(join(dir, "permissions.json"));
+    fetchPage.mockClear();
+    requestAndWait.mockClear();
+  });
+  afterEach(async () => {
+    releaseEgressSessions(() => true);
+    vi.unstubAllEnvs();
+    await cleanupTmpDir(dir);
+  });
+
+  function makeLoop(url = SITE): ConversationLoop {
+    const toolRegistry = new ToolRegistry();
+    toolRegistry.register(createWebFetchTool(fetchPage as never));
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({ toolRegistry, permissionManager, disableSessionPersistence: true, approvalGate: { requestAndWait } as never }));
+    vi.spyOn(loop, "getSessionExecutionCwd").mockReturnValue(dir);
+    (loop as unknown as { provider: LLMProvider | null }).provider = new ScriptedTurnProvider([toolCallRound("web_fetch", { url }), said("done"), toolCallRound("web_fetch", { url }), said("done")]);
+    return loop;
+  }
+
+  it.each([
+    ["typed here", () => userKeyboardTurn()],
+    ["queued here", () => ({ inputOrigin: "queue-auto" as const })],
+    ["sent over the user's remote connection", (id: string) => ({ inputOrigin: "tailnet-surface" as const, remoteControllerAuthority: remoteConnectionFixture().in(id) })],
+    ["sent as a job of the user's own computer", (id: string) => ({ inputOrigin: "own-computer" as const, remoteControllerAuthority: bindRemoteControllerToSession(
+      { kind: "own-computer", actorId: "own-computer:pairing", computer: "laptop", isCurrent: () => true }, id) })],
+  ])("passes without a card when the message was %s", async (_name, options) => {
+    const loop = makeLoop();
+    await loop.runTurn(`Use ${SITE}`, undefined, undefined, options(loop.getSessionId()));
+    expect(fetchPage).toHaveBeenCalledOnce();
+    expect(requestAndWait).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["another agent sent it", () => ({ inputOrigin: "agent-message" as const })],
+    ["a phone sent it", (id: string) => ({ inputOrigin: "tailnet-surface" as const, remoteControllerAuthority: remoteConnectionFixture({ phone: true }).in(id) })],
+  ])("stays closed when %s", async (_name, options) => {
+    permissionManager.setMode("allow");
+    const loop = makeLoop();
+    await loop.runTurn(`Use ${SITE}`, undefined, undefined, options(loop.getSessionId()));
+    expect(fetchPage).not.toHaveBeenCalled();
+  });
+
+  it.each([["the user", 1], ["an extension", 0]] as const)("follows guidance that %s sent while the turn ran", async (from, calls) => {
+    const loop = makeLoop();
+    const guide = () => from === "the user" ? loop.queueUserGuidance(`Use ${SITE}`) : loop.queueGuidance(`Use ${SITE}`);
+    (loop as unknown as { provider: LLMProvider | null }).provider = new ScriptedTurnProvider([
+      toolCallRound("web_fetch", { url: SITE }), toolCallRound("web_fetch", { url: SITE }), said("done")]);
+    let sent = false;
+    await loop.runTurn("read the site", { onToolEnd: () => { if (!sent) { sent = true; expect(guide()).toBe("queued"); } } }, undefined, userKeyboardTurn());
+    expect(sent).toBe(true);
+    expect(fetchPage).toHaveBeenCalledTimes(calls);
+  });
+
+  it("asks where a rule asks, and refuses where a rule denies", async () => {
+    await permissionManager.addRulePersist({ pattern: "WebFetch(domain:127.0.0.1)", action: "ask" }, { kind: "user" });
+    await makeLoop().runTurn(`Use ${SITE}`, undefined, undefined, userKeyboardTurn());
+    expect(requestAndWait).toHaveBeenCalledOnce();
+    await permissionManager.addRulePersist({ pattern: "WebFetch(domain:127.0.0.1)", action: "deny" }, { kind: "user" });
+    await makeLoop().runTurn(`Use ${SITE}`, undefined, undefined, userKeyboardTurn());
+    expect(requestAndWait).toHaveBeenCalledOnce();
+    expect(fetchPage).not.toHaveBeenCalled();
+  });
+
+  it("holds after a restart for the conversation with the message, and for no copy of it", async () => {
+    const first = makeLoop();
+    await first.runTurn(`Use ${SITE}`, undefined, undefined, userKeyboardTurn());
+    const id = first.getSessionId();
+    const stored = JSON.stringify(first.getHistory().getMessages());
+    for (const [opened, calls] of [[id, 1], [crypto.randomUUID(), 0]] as const) {
+      releaseEgressSessions(() => true);
+      fetchPage.mockClear();
+      const loop = makeLoop();
+      Object.assign(loop.deps.memoryManager.sessions, { loadSession: () => JSON.parse(stored) as GenericMessage[], saveSession: async () => {} });
+      expect(await loop.loadSession(opened)).toBe(true);
+      await loop.runTurn("again", undefined, undefined, userKeyboardTurn());
+      expect(fetchPage).toHaveBeenCalledTimes(calls);
+    }
+  });
+
+  it("never opens the port of a listener that Ave protects", async () => {
+    const release = reserveTailnetListenerPort(62557);
+    const loop = makeLoop();
+    try {
+      await loop.runTurn(`Use ${SITE}`, undefined, undefined, userKeyboardTurn());
+      expect(fetchPage).not.toHaveBeenCalled();
+    } finally {
+      release();
+    }
+    expect(isTypedOwnAddress(loop.getSessionId(), "127.0.0.1", 62557)).toBe(true);
+    expect(isTypedOwnAddress(loop.getSessionId(), "localhost", 62557)).toBe(false);
+  });
+});

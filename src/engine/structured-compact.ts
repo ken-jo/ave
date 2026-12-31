@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { GenericMessage } from "./llm/types.js";
 import { userContentText } from "./llm/types.js";
+import { carriedOwnAddressMeta } from "./typed-own-address.js";
 import { estimateMessageTokensForWire, estimateMessagesTokens, estimateTokens, type WireEstimateRoute } from "./auto-compact.js";
 import { aveHome } from "../shared/ave-home.js";
 import { createLogger } from "../lib/logger.js";
@@ -719,6 +720,7 @@ export async function compactWithBoundary(
     meta: {
       compactBoundary: true,
       compactedScheduleRunIds: [...compactedScheduleRunIds],
+      ...carriedOwnAddressMeta(toCompact, sessionId),
       // A cutoff from the rolling window older sessions used still applies to the runs before it.
       ...(priorBoundary?.meta?.omittedScheduleRunsThrough !== undefined
         ? { omittedScheduleRunsThrough: priorBoundary.meta.omittedScheduleRunsThrough }
