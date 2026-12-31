@@ -264,6 +264,12 @@ describe("file native tools", () => {
       );
       expect(result.isError).toBe(true);
       expect(result.output).toContain(kind === "missing" ? "oldText not found" : "matched 2 times");
+      if (kind === "missing") {
+        expect(result.output).toContain("Re-read the target range");
+        expect(result.output).not.toContain("replaceAll");
+      } else {
+        expect(result.output).toContain("Include surrounding lines to target one match. Use replaceAll=true only to change every match.");
+      }
       expect(readFileSync(path, "utf8")).toBe(source);
     });
   });

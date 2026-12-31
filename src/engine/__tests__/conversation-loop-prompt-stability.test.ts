@@ -8,7 +8,7 @@ import { SystemPromptBuilder } from "../../prompts/system-prompt-builder.js";
 import { makePromptMemorySource } from "../../prompts/__tests__/test-helpers.js";
 import { createCallTool } from "../../tools/call-tool.js";
 import { BashTool } from "../../tools/shell-tools.js";
-import { ReadFileTool } from "../../tools/file-tools.js";
+import { ApplyPatchTool, EditFileTool, ReadFileTool } from "../../tools/file-tools.js";
 import { createReadToolResultChunkTool } from "../../tools/tool-result-chunk.js";
 import { prepareMarkedToolResultsForWire } from "../wire-serialize.js";
 import { makeBasicConversationLoopDeps, said, ScriptedTurnProvider, toolRound } from "./support/conversation-loop-fixtures.js";
@@ -341,6 +341,22 @@ describe("session result reads", () => {
     const tools = loop.rebuildToolSchemas(scope);
     expect(tools.map(tool => tool.name)).not.toContain(pattern);
     expect(tools).toEqual(loop.rebuildToolSchemas({ ...scope, resultRead: undefined }));
+  });
+
+  it("adds match guidance only to new main sessions without altering edit schemas", () => {
+    const { loop, toolRegistry } = openReaderSession();
+    for (const tool of [new EditFileTool(), new ApplyPatchTool()]) toolRegistry.register(tool);
+    const scope = loop.resolveToolScope("");
+    const compact = loop.rebuildToolSchemas({ ...scope, resultRead: undefined });
+    const current = loop.rebuildToolSchemas(scope);
+    for (const [name, hint] of [["edit_file", "one match"], ["apply_patch", "unique context"]] as const) {
+      const before = compact.find(schema => schema.name === name)!;
+      const after = current.find(schema => schema.name === name)!;
+      expect(before.description).not.toContain(hint);
+      expect(after.description).toContain(before.description);
+      expect(after.description).toContain(hint);
+      expect(after.inputSchema).toEqual(before.inputSchema);
+    }
   });
 
   it("shortens only shell annotations while retaining live host guidance and authority fields", () => {

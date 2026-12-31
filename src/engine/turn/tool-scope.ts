@@ -58,7 +58,13 @@ export function rebuildToolSchemas(toolRegistry: ToolRegistry, scope: ToolScope,
         result.push({
           name: s.name,
           // A tool list can span multiple model requests in one turn.
-          get description() { return help?.description ?? s.description; },
+          get description() {
+            const text = help?.description ?? s.description;
+            if (!scope.resultRead || s.source !== "builtin") return text;
+            if (s.name === "edit_file") return `${text} Include enough context for one match. Use replaceAll only to change every match.`;
+            if (s.name === "apply_patch") return `${text} Use unique context in file order. Matching can ignore surrounding whitespace and pick the first match.`;
+            return text;
+          },
           inputSchema: help?.fields ? compactFieldHelp(schema, help.fields) : schema,
         });
       } catch (err) {
