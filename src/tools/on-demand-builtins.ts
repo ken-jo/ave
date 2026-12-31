@@ -1,6 +1,6 @@
 import { t } from "../i18n/index.js";
 
-/** Builtins offered as a line rather than a definition in ordinary chat. Read the locale at registration. */
+/** Read the locale when a builtin's catalog line is created. */
 export const onDemandBuiltins = {
   bash_kill: () => ({
     when: t("be_onDemand.bash_kill"),
@@ -9,6 +9,10 @@ export const onDemandBuiltins = {
   memory_read: () => ({
     when: t("be_onDemand.memory_read"),
     searchWords: "memory memories saved remembered recall read complete full detail excerpt note entry id 기억 메모 저장 읽어 원문 전문 전체 내용 자세히 항목",
+  }),
+  memory_write: () => ({
+    when: t("be_onDemand.memory_write"),
+    searchWords: "remember save update correct memory memories preference fact durable long-term 기억해 기억 메모 저장 수정 고쳐 선호 설정 장기",
   }),
   multi_edit: () => ({
     when: t("be_onDemand.multi_edit"),
@@ -25,5 +29,9 @@ export const onDemandBuiltins = {
   skill_list: () => ({
     when: t("be_onDemand.skill_list"),
     searchWords: "skills list available installed browse search catalog find show 스킬 기술 기능 사용 가능 설치 목록 종류 어떤 찾아 보여줘 나열",
+  }),
+  skill_read: () => ({
+    when: t("be_onDemand.skill_read"),
+    searchWords: "skill bundled attachment resource reference asset resourcePath 스킬 첨부 번들 자료 리소스 참고 참조 에셋",
   }),
 };

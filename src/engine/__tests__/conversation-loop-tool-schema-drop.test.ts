@@ -44,6 +44,7 @@ function makeLoop(
   provider: LLMProvider,
   tools: ToolSpec[] = [{ name: "good_tool" }, { name: "bad_tool" }],
   settings = fakeLlmSettings(),
+  compactNewMainSessions = false,
 ) {
   const toolRegistry = new ToolRegistry();
   for (const { name, source = "builtin" } of tools) {
@@ -70,6 +71,7 @@ function makeLoop(
       getSecret: () => "test-key",
     },
     toolRegistry,
+    ...(compactNewMainSessions ? { compactNewMainSessions, disableSessionPersistence: true } : {}),
   }));
   (loop as unknown as { provider: LLMProvider | null }).provider = provider;
   return loop;
@@ -117,6 +119,26 @@ describe("ConversationLoop — the price a turn records (design §6, endpoint re
 });
 
 describe("ConversationLoop — provider-as-oracle tool-schema guard (#1182)", () => {
+  it.each(["tool_search", "call_tool"])("offers reference tools directly for the turn after %s is rejected", async rejected => {
+    const done: StreamEvent[] = [
+      { type: "text_delta", text: "done" },
+      { type: "message_complete", stopReason: "end_turn" },
+    ];
+    const provider = new ToolRecordingProvider([[rejection("bad_tool")], [rejection(rejected)], done, done]);
+    const tools = ["tool_search", "call_tool", "bad_tool", "memory_write", "skill_read"].map(name => ({ name }));
+    const loop = makeLoop(provider, tools, fakeLlmSettings(), true);
+    loop.initializeConversation();
+    loop.deps.toolRegistry.setDenyRules([{ pattern: "memory_write" }]);
+    await loop.runTurn("check", undefined, undefined, userKeyboardTurn());
+    await loop.runTurn("again", undefined, undefined, userKeyboardTurn());
+    const [first, retry, direct, later] = provider.toolNamesPerCall;
+    expect(first).toEqual(["tool_search", "call_tool", "bad_tool"]);
+    expect(retry).toEqual(["tool_search", "call_tool"]);
+    expect(direct).toEqual([rejected === "tool_search" ? "call_tool" : "tool_search", "skill_read"]);
+    expect(later).toEqual(first);
+    expect(loop.sessionToolHelp).toBe("compact-reference-catalog");
+  });
+
   it("records the reasoning of the retry after the last rejected tool is removed", async () => {
     const provider = new ToolRecordingProvider([
       [rejection("bad_tool")],

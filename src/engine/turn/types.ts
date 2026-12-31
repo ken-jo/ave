@@ -427,6 +427,8 @@ export interface ToolScope {
   compactTools?: true;
   /** The session's pinned read_file schema accepts stored result references. */
   resultRead?: true;
+  /** The session offers reference tools through the on-demand catalog. */
+  referenceCatalog?: true;
   workspace?: string;
   /** The conversation the turn's requests are for. */
   sessionId?: string;

@@ -111,7 +111,7 @@ function applyFreshSessionState(
 ): void {
   self.replaceSessionIdentity(createDlpSafeUuid());
   self.sessionKind = kind;
-  if (kind === "main" && self.deps.compactNewMainSessions) self.sessionToolHelp = "compact-result-read";
+  if (kind === "main" && self.deps.compactNewMainSessions) self.sessionToolHelp = "compact-reference-catalog";
   self.sessionRoutineId = null;
   self.sessionRoutineTitle = null;
   self.sessionAdditionalDirectories = [];

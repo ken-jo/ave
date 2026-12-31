@@ -1091,11 +1091,18 @@ Important rules:
   and both kinds of fork retain it. Missing or unknown values keep the original
   standard descriptions, including for empty conversations. A command's explicit
   concise option applies only to that live command session. The original
-  compact choice retains its separate result reader. New main chats pin
-  `compact-result-read`, combining the two readers only when both builtins are
+  compact choice retains its separate result reader. Sessions pinned to
+  `compact-result-read` combine the two readers only when both builtins are
   offered. In that scope the shell uses concise command and field guidance
-  with the same approval, archive and platform restrictions. Other tools
-  retain their relative order and authorization.
+  with the same approval, archive and platform restrictions.
+- New interactive desktop main chats pin `compact-reference-catalog`. They keep
+  the combined reader and offer `memory_write` and `skill_read` through the
+  catalog when both lookup and forwarding are available. The full definitions
+  enter history on demand without changing the stable tool list. Fixed lists
+  and unattended runs keep their original offer. If a provider rejects a
+  lookup or forwarding schema, that turn rebuilds the direct offer under the
+  same permissions and continues excluding every rejected schema. Stored
+  choices and earlier transcripts are never rewritten.
 - Explicit project metadata must be attached before a project-scoped new
   session is persisted; a general conversation remains unscoped.
 - Tool calls must not execute until the permission manager has resolved the

@@ -93,6 +93,7 @@ export interface TurnMemoryUse {
 
 /** The tool scope a prompt is built for; null exposes every tool. */
 type PromptToolScope = {
+  sessionId?: string;
   activePluginIds: Set<string>;
   loadedToolNames?: ReadonlySet<string>;
   includeBuiltins: boolean;
@@ -102,6 +103,7 @@ type PromptToolScope = {
   holdBuiltins?: boolean;
   compactTools?: true;
   resultRead?: true;
+  referenceCatalog?: true;
 } | null;
 
 /** What a turn's context is rendered for: the tool scope, session and role preset the turn sends with. */

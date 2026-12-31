@@ -48,7 +48,7 @@ import type {
   ToolResult,
   ToolUseBlock,
 } from "../../tools/executor.js";
-import { TOOL_SEARCH_TOOL_NAME } from "../../tools/registry.js";
+import { CALL_TOOL_NAME, TOOL_SEARCH_TOOL_NAME } from "../../tools/registry.js";
 import { MAX_TOOL_SEARCH_PER_TURN } from "../../shared/tool-exposure-policy.js";
 import { offersResultRead, resolveResultReads } from "./result-read.js";
 import { forwardCalls, handleToolSearch, looksUpExtension, type OfferedTools } from "./on-demand-tools.js";
@@ -1364,7 +1364,7 @@ export async function queryLoop(
           `queryLoop: EARLY-EXIT(stream-error) — round=${roundIndex} userMessage="${stream.userMessage.slice(0, 100)}"`,
         );
         self.tracer.step("LLM_STREAM_ERROR", streamErrorMeta);
-        // Drop only the rejected tool still present in schemas; each retry shrinks the finite set.
+        // Each retry excludes another rejected name for this turn, including across scope rebuilds.
         const rejectedTool = rejectedToolNameFromError(
           stream.providerError,
           toolSchemas.map((s) => s.name),
@@ -1389,7 +1389,16 @@ export async function queryLoop(
           droppedToolSchemaNames.size < MAX_TOOL_SCHEMA_DROPS_PER_TURN
         ) {
           droppedToolSchemaNames.add(rejectedTool);
-          toolSchemas = toolSchemas.filter((s) => s.name !== rejectedTool);
+          if (scope.referenceCatalog && scope.holdBuiltins && !scope.loadedToolNames &&
+            (rejectedTool === CALL_TOOL_NAME || rejectedTool === TOOL_SEARCH_TOOL_NAME)) {
+            // The lookup path is gone for this turn. Rebuild from the live offer so a denial
+            // can never be undone by restoring a cached copy of either reference tool.
+            delete scope.referenceCatalog;
+            toolSchemas = rebuildTurnToolSchemas();
+            systemPrompt = self.buildSystemPromptForScope(scope, effectiveSessionId);
+          } else {
+            toolSchemas = toolSchemas.filter((s) => s.name !== rejectedTool);
+          }
           log.warn(
             {
               sessionId: self.sessionId,
