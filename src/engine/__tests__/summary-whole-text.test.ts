@@ -103,20 +103,49 @@ describe("what the summary request carries", () => {
     expect(prompt).not.toMatch(/[\uD800-\uDFFF]/u);
   });
 
-  describe("a price step at 100,000 tokens", () => {
-    const priced = (person_: number, tool: number) => promptFor(
+  describe("what a request may cost", () => {
+    const priced = (person_: number, tool: number, summaryPriceSteps?: number[]) => promptFor(
       [...toolRound("old", tool), ...toolRound("new", tool), assistant("answer", 4_000), person("person", person_)],
-      { preflightTokens: 400_000, summaryPriceSteps: [100_000] },
+      { preflightTokens: 400_000, ...(summaryPriceSteps ? { summaryPriceSteps } : {}) },
     );
-    it("cuts results to stay below it", async () => {
-      const prompt = await priced(100_000, 160_000);
-      expect(estimateTokens(prompt)).toBeLessThanOrEqual(80_000);
-      expect([held(prompt, "person"), held(prompt, "answer"), held(prompt, "new")]).toEqual([3, 3, 3]);
-    });
-    it.each([["far above it", 100_000, 400_000], ["when only the person's text could get below it", 400_000, 8_000]] as const)(
-      "cuts nothing %s", async (_case, person_, tool) => {
-        const prompt = await priced(person_, tool);
-        expect([held(prompt, "person"), held(prompt, "old"), held(prompt, "new")]).toEqual([3, 3, 3]);
+    it.each([["a price step at 100,000", [100_000], 75_000], ["no price step", undefined, 100_000], ["steps on both sides", [32_000, 128_000, 256_000], 96_000]] as const)(
+      "is held down by shortening the oldest results: %s", async (_case, steps, target) => {
+        const prompt = await priced(target * 2, target * 1.2, steps && [...steps]);
+        expect(estimateTokens(prompt)).toBeLessThanOrEqual(target);
+        expect([held(prompt, "person"), held(prompt, "answer"), held(prompt, "old"), held(prompt, "new")]).toEqual([3, 3, 2, 3]);
       });
+
+    it("leaves about 2,000 characters of each result before it removes one", async () => {
+      const rows = Array.from({ length: 20 }, (_, i) => toolRound(`r${i}-`, 30_000)).flat();
+      const prompt = await promptFor([...rows, person("person", 245_000)], { preflightTokens: 400_000, summaryPriceSteps: [100_000] });
+      expect(estimateTokens(prompt)).toBeLessThanOrEqual(75_000);
+      const kept = [...prompt.matchAll(/\[tool_result read_file\] ([\s\S]*?)\n\[… \d+ characters left out …\]\n([\s\S]*?)\n\[/g)].map(([, begin = "", end = ""]) => begin.length + end.length);
+      expect(kept).toHaveLength(20);
+      expect(Math.min(...kept)).toBeGreaterThan(1_900);
+    });
+
+    it("never cuts what the person or the assistant wrote", async () => {
+      const prompt = await promptFor([...toolRound("old", 40_000), assistant("answer", 300_000), person("person", 400_000)], { preflightTokens: 400_000, summaryPriceSteps: [100_000] });
+      expect([held(prompt, "person"), held(prompt, "answer"), held(prompt, "old")]).toEqual([3, 3, 0]);
+      expect(prompt.match(/characters left out/g)).toHaveLength(1);
+    });
+  });
+
+  it("is small after a rate limit, with the person's text whole", async () => {
+    const prompt = await promptFor([...toolRound("old", 30_000), assistant("answer", 30_000), person("person", 30_000)], { smallSummary: true });
+    expect([held(prompt, "person"), held(prompt, "answer"), held(prompt, "old")]).toEqual([3, 2, 0]);
+    expect(estimateTokens(prompt)).toBeLessThan(10_000);
+  });
+
+  it("stays within a prompt limit in bytes that the token estimate does not see", async () => {
+    const russian = (name: string) => `${name}-begin=4711 ${"слово ".repeat(25_000)} ${name}-end=4713`;
+    const prompt = await promptFor([
+      { role: "assistant", content: "", toolCalls: [{ id: "x", name: "read_file", input: {} }] },
+      { role: "tool_result", toolUseId: "x", toolName: "read_file", content: russian("old") },
+      { role: "assistant", content: russian("answer") }, { role: "user", content: russian("person") },
+    ], { preflightTokens: 130_000, summaryMaxPromptBytes: 512 * 1024 });
+    expect(Buffer.byteLength(JSON.stringify(prompt))).toBeLessThan(512 * 1024 - 8 * 1024);
+    expect(prompt).toContain(russian("person"));
+    expect(prompt).toContain("answer-begin=4711");
   });
 });

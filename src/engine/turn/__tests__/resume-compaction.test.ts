@@ -1,6 +1,8 @@
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { requiredFixture } from "../../../__tests__/support/required-fixture.js";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
@@ -16,10 +18,11 @@ import { SUMMARY_TEMPLATE_HEADERS_V1, withSummaryBoundary, type CompactRecapRevi
 import { compactLargeResume, draftLargeResume, resumeTokenCounter } from "../resume-compaction.js";
 import { projectScheduleRunHistory } from "../schedule-run-context.js";
 
+const route = vi.hoisted((): { limits: object } => ({ limits: {} }));
 vi.mock("../compaction.js", () => ({
   contextBudgetForCurrentRuntime: () => ({ preflight: 12_000 }),
   wireEstimateRoute: () => undefined,
-  compactionInputBudget: () => ({ summaryInputTokens: 5_000, summaryMaxTokens: 1_000 }),
+  compactionInputBudget: () => ({ summaryInputTokens: 5_000, summaryMaxTokens: 1_000, ...route.limits }),
   compactionReviewer: (self: ConversationLoop) => self.deps.memoryReviewer,
 }));
 
@@ -259,7 +262,7 @@ describe("first send after opening a large session without a summary", () => {
       expect(body).not.toMatch(/[\uD800-\uDFFF]/u);
       return body.replace(`${notice}\n`, "");
     });
-    expect(parts.reverse().join("")).toBe(`[user] ${long}\n`);
+    expect(parts.reverse().join("")).toBe(`[user] ${long}`);
   });
 
   it("shortens a tool round too large for a block, with its amount, instead of leaving out it and all before it", async () => {
@@ -275,6 +278,50 @@ describe("first send after opening a large session without a summary", () => {
     expect(bodies).toContain("result-begin");
     expect(bodies).toContain("result-end");
     expect(bodies).toMatch(/\[… \d+ characters left out …\]/);
+  });
+
+  it.each([
+    ["a price step", { summaryPriceSteps: [4_000] }, "a", (prompt: string) => estimateTokens(prompt), 3_000],
+    ["a prompt limit in bytes", { summaryMaxPromptBytes: 24 * 1024 }, "я", (prompt: string) => Buffer.byteLength(JSON.stringify(prompt)), 16 * 1024],
+  ] as const)("holds each block to %s", async (_case, limits, letter, size, most) => {
+    route.limits = limits;
+    onTestFinished(() => { route.limits = {}; });
+    const { self, recent, review } = fixture();
+    await resume(self, [
+      { role: "user", content: "older-1" },
+      { role: "assistant", content: "reading", toolCalls: [{ id: "x", name: "read", input: {} }] },
+      { role: "tool_result", toolName: "read", toolUseId: "x", content: `result-begin ${letter.repeat(80_000)} result-end` },
+      ...recent,
+    ]);
+    const blocks = review.mock.calls.slice(0, -1).map(([, prompt]) => prompt);
+    expect(Math.max(...blocks.map(size))).toBeLessThanOrEqual(most);
+    expect(blocks.join("\n")).toContain("older-1");
+  });
+
+  it("does not hold the text of a very large tool round while it reads the file", async () => {
+    setFlagsFromString("--expose-gc");
+    const collect = runInNewContext("gc") as () => void;
+    const { self, recent, review } = fixture();
+    const results = 60;
+    let peak = 0;
+    // A string made from a large buffer lies outside the heap.
+    const used = () => { collect(); const { heapUsed, external } = process.memoryUsage(); return heapUsed + external; };
+    const replay = async (visit: (row: GenericMessage) => void) => {
+      const before = used();
+      visit({ role: "user", content: "older-1" });
+      visit({ role: "assistant", content: "reading", toolCalls: Array.from({ length: results }, (_, i) => ({ id: `x${i}`, name: "read", input: {} })) });
+      for (let i = 0; i < results; i++) {
+        visit({ role: "tool_result", toolName: "read", toolUseId: `x${i}`, content: Buffer.alloc(1024 * 1024, 97 + i % 26).toString("latin1") });
+        if (i % 10 === 9) peak = Math.max(peak, used() - before);
+      }
+      for (const row of recent) visit(row);
+    };
+    const turnStarts = [0, ...scan(recent).recentTurnStarts.map((start) => results + 2 + start)];
+    await compactLargeResume(self, replay, undefined, [], { count: results + 2 + recent.length, recentTurnStarts: turnStarts });
+    expect(peak).toBeLessThan(15 * 1024 * 1024);
+    const bodies = review.mock.calls.slice(0, -1).map(([, prompt]) => summaryBody(prompt)).join("\n");
+    // Each amount counts from the whole result, however often it was cut on the way.
+    expect(bodies).toContain(`[tool_result read] [… ${1024 * 1024} characters left out …]`);
   });
 
   it("keeps schedule envelopes whole and marks only the archived runs", async () => {

@@ -1,4 +1,4 @@
-import { lineText, shortenTranscript, transcriptLine, transcriptText, type TranscriptLine } from "../summary-transcript.js";
+import { fitTranscript, lineText, shortenTranscript, transcriptLine, transcriptText, type SummaryInputLimits, type TranscriptLine } from "../summary-transcript.js";
 import { isDeepStrictEqual } from "node:util";
 import { endianness } from "node:os";
 import * as v8 from "node:v8";
@@ -14,7 +14,7 @@ import { isUserTurnMessage, serializeMessageForEstimation, type GenericMessage }
 import {
   callSummaryLLM, collectPinned, DEFAULT_PRESERVE_RECENT_TURNS, freezeBoundary, makeToolLedger,
   parseSummary, renderBoundaryAsPreamble, renderCompactSummaryMessage,
-  SCHEDULE_RUNS_KEPT_VERBATIM, SUMMARY_TEMPLATE_PROMPT_V1, TOOL_BOUNDARY_LEDGER_K, withSummaryBoundary,
+  SCHEDULE_RUNS_KEPT_VERBATIM, SUMMARY_TEMPLATE_PROMPT_V1, TOOL_BOUNDARY_LEDGER_K, transcriptByteRoom, withSummaryBoundary,
   type CompactBoundary,
 } from "../structured-compact.js";
 import { compactionInputBudget, compactionReviewer, contextBudgetForCurrentRuntime, wireEstimateRoute } from "./compaction.js";
@@ -86,6 +86,8 @@ export const MAX_RESUME_SUMMARY_CALLS = MAX_BLOCKS + 1;
 interface Unit {
   lines: TranscriptLine[];
   minimum: number;
+  /** As minimum, for what `lines` still hold. */
+  held: number;
   pinned: string[];
   ledger: CompactBoundary["toolBoundaryLedger"];
   atomic: boolean;
@@ -106,9 +108,12 @@ function splitText(text: string, capacity: number): string[] {
   return start === text.length ? pieces : [];
 }
 
+/** A copy, because a slice keeps the whole text it was taken from in memory. */
+const detached = (text: string) => Buffer.from(text, "utf16le").toString("utf16le");
+
 // Keep only the longest suffix that could fit. Once the transcript ends, pack from
 // newest to oldest, reversing the rows inside each block back to conversation order.
-function recentBlocks(capacity: number) {
+function recentBlocks(capacity: number, limits: Omit<SummaryInputLimits, "budget">) {
   const units: Unit[] = [];
   let head = 0;
   let windowMinimum = 0;
@@ -139,33 +144,44 @@ function recentBlocks(capacity: number) {
       if (row.role !== "tool_result") finishUnit();
       const hasCalls = row.role === "assistant" && !!row.toolCalls?.length;
       if (hasCalls) round++;
-      current ??= { lines: [], minimum: 0, pinned: [], ledger: [], atomic: hasCalls || row.meta?.scheduleRunId !== undefined };
+      current ??= { lines: [], minimum: 0, held: 0, pinned: [], ledger: [], atomic: hasCalls || row.meta?.scheduleRunId !== undefined };
       if (row.role === "tool_result") current.atomic = true;
       const visible = row.meta?.withheldImages ? projectWithheldImages([row]) : [row];
       const line = transcriptLine(visible[0] ?? row);
       // Keep every possible candidate without scanning the entire old history
       // a second time for summary tokens. The provider estimate is independent.
-      current.minimum += minimumTokens(lineText(line).length);
+      const minimum = minimumTokens(lineText(line).length);
+      current.minimum += minimum;
+      current.held += minimum;
       current.lines.push(line);
+      // One round can hold more text than the window: keep only what fits a block.
+      if (current.atomic && current.held > capacity * 2 && current.lines.every(({ kind }) => kind !== "whole")) {
+        current.lines = shortenTranscript(current.lines, capacity, "rows").lines.flatMap((kept) => kept ?? [])
+          .map((kept) => kept.left ? { ...kept, body: detached(kept.body) } : kept);
+        current.held = current.lines.reduce((sum, kept) => sum + minimumTokens(lineText(kept).length), 0);
+      }
       if (row.meta?.lock || (row.role === "tool_result" && row.toolName === "skill")) {
         current.pinned.push(...collectPinned([row]));
       }
-      if (row.role === "tool_result") current.ledger.push(...makeToolLedger([row], 1, round));
+      if (row.role === "tool_result") {
+        const [entry] = makeToolLedger([row], 1, round);
+        if (entry) current.ledger.push({ ...entry, resultSummary: detached(entry.resultSummary) });
+      }
     },
     finish() {
       finishUnit();
-      const blocks: string[][] = [];
+      const blocks: TranscriptLine[][] = [];
       const selected: Unit[] = [];
       let remaining = 0;
       let available = capacity * MAX_BLOCKS;
-      let block: string[] | undefined;
+      let block: TranscriptLine[] | undefined;
       for (const unit of units.slice(head).reverse()) {
         // Preserve per-line rounding and the original combined budget before
         // considering splitText or the fit of an atomic tool round.
         const tokens = unit.lines.reduce((sum, line) => sum + estimateTokens(`${lineText(line)}\n`), 0);
-        const parts = tokens > capacity && tokens <= available && !unit.atomic ? splitText(`${lineText(unit.lines[0])}\n`, capacity) : [];
+        const parts = tokens > capacity && tokens <= available && !unit.atomic ? splitText(lineText(unit.lines[0]), capacity - 1) : [];
         if (parts.length && blocks.length + parts.length <= MAX_BLOCKS) {
-          for (const part of parts.reverse()) blocks.push([part]);
+          for (const body of parts.reverse()) blocks.push([{ head: "", body, kind: unit.lines[0]?.kind ?? "user" }]);
           available -= tokens;
           remaining = 0;
           block = undefined;
@@ -179,7 +195,7 @@ function recentBlocks(capacity: number) {
           const room = Math.min(remaining, available);
           const fitted = shortenTranscript(unit.lines, room, "rows");
           if (!block || fitted.tokens > room) break;
-          block.push(`${transcriptText(fitted)}\n`);
+          block.unshift(...fitted.lines.flatMap((line) => line ?? []));
           remaining -= fitted.tokens;
           available -= fitted.tokens;
         }
@@ -187,7 +203,7 @@ function recentBlocks(capacity: number) {
       }
       selected.reverse();
       return {
-        blocks: blocks.map((lines) => lines.reverse().join("")),
+        blocks: blocks.map((lines) => transcriptText(fitTranscript(lines, { ...limits, budget: capacity }))),
         summarized: selected.reduce((n, unit) => n + unit.lines.length, 0),
         pinnedArtifacts: [...new Set(selected.flatMap((unit) => unit.pinned))],
         toolBoundaryLedger: selected.flatMap((unit) => unit.ledger).slice(-TOOL_BOUNDARY_LEDGER_K),
@@ -207,20 +223,24 @@ function protectedStart(turns: readonly number[], count: number): number {
 function resumeInputs(self: ConversationLoop) {
   const budget = contextBudgetForCurrentRuntime(self);
   const route = wireEstimateRoute(self, budget);
-  const { summaryInputTokens = budget.preflight, summaryMaxTokens } = compactionInputBudget(self, budget);
+  const { summaryInputTokens = budget.preflight, summaryMaxTokens, summaryPriceSteps, summaryMaxPromptBytes } = compactionInputBudget(self, budget);
   const compactNum = self.compactNum + 1;
   const fence = (text: string) => renderCompactSummaryMessage(compactNum, text);
   const capacity = Math.floor(summaryInputTokens * 0.9) - estimateTokens(SUMMARY_TEMPLATE_PROMPT_V1)
     - estimateTokens(t("be_structuredCompact.callSummarySystemPrompt")) - estimateTokens(fence("")) - 128;
-  return { budget, route, summaryInputTokens, summaryMaxTokens, compactNum, fence, capacity };
+  const limits = {
+    fixedTokens: Math.floor(summaryInputTokens * 0.9) - capacity, priceSteps: summaryPriceSteps,
+    maxBytes: transcriptByteRoom(summaryMaxPromptBytes, SUMMARY_TEMPLATE_PROMPT_V1 + fence("")),
+  };
+  return { budget, route, summaryInputTokens, summaryMaxTokens, compactNum, fence, capacity, limits };
 }
 
 // The newest five completed turns and a pending user prompt can survive.
 // Delay those turns, feeding only definitely older rows into the same block
 // planner as replay. Oversized turns or a late schedule use verified replay.
 export function draftLargeResume(self: ConversationLoop, onPlanning?: () => void) {
-  const { route, capacity } = resumeInputs(self);
-  const plan = recentBlocks(Math.max(capacity, 3));
+  const { route, capacity, limits } = resumeInputs(self);
+  const plan = recentBlocks(Math.max(capacity, 3), limits);
   const measure = resumeTokenCounter();
   const turns: Array<{ rows: GenericMessage[]; bytes: number }> = [];
   let bytes = 0;
@@ -293,13 +313,13 @@ export async function compactLargeResume(
   onProgress?.("planning");
   check();
   const inputs = resumeInputs(self);
-  const { budget, route, summaryInputTokens, summaryMaxTokens, compactNum, fence, capacity } = inputs;
+  const { budget, route, summaryInputTokens, summaryMaxTokens, compactNum, fence, capacity, limits } = inputs;
   const { count, recentTurnStarts } = scan;
   const firstRecent = protectedStart(recentTurnStarts, count);
   const runs = self.deps.disableSessionPersistence ? [] : schedules ?? self.deps.memoryManager.sessions.listScheduleRunRecords?.(sessionId) ?? [];
   const projectedRuns = projectScheduleRunHistory([], runs);
   const prepared = runs.length ? undefined : draft?.verified(count, firstRecent, inputs);
-  const plan = prepared?.plan ?? recentBlocks(Math.max(capacity, 3));
+  const plan = prepared?.plan ?? recentBlocks(Math.max(capacity, 3), limits);
   let run = 0;
   function addRun() {
     const row = projectedRuns[run++];

@@ -48,7 +48,7 @@ import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
 import { RetiredModelError } from "../llm/retired-model-error.js";
 import { buildProvider } from "../turn/provider.js";
 import { MODEL_CALL_FUNCTION_IDS } from "../telemetry/model-call-ids.js";
-import { contextBudgetForCurrentRuntime } from "../turn/compaction.js";
+import { compactionInputBudget, contextBudgetForCurrentRuntime } from "../turn/compaction.js";
 import { prepareMarkedToolResultsForWire } from "../wire-serialize.js";
 import { CompressionStatus } from "../../shared/compact-status.js";
 import type { ReasoningPlan } from "../llm/reasoning-plan.js";
@@ -395,6 +395,7 @@ describe("compaction summary request on the cached prefix", () => {
     expect(digest).toHaveBeenCalledTimes(1);
     // The refused request says how much is too much for the summary as well.
     expect(vi.mocked(compactWithBoundary).mock.calls[0]?.[0].summaryInputTokens).toBeLessThan(refused);
+    expect(vi.mocked(compactWithBoundary).mock.calls[0]?.[0].smallSummary).toBe(true);
   });
 
   it.each([
@@ -424,6 +425,14 @@ describe("compaction summary request on the cached prefix", () => {
     expect((await loop.manualCompact()).compacted).toBe(true);
     expect(provider.summaries).toHaveLength(0);
     expect(digest).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([undefined, "claude-haiku-5-5"])("holds a summary on the Claude sign-in to what its CLI takes as one prompt: model %s", async (model) => {
+    const { loop } = await session(1);
+    const signedIn = Object.assign(loop as unknown as Parameters<typeof compactionInputBudget>[0], {
+      provider: { vendor: "claude", subscriptionRuntime: { provider: "claude-code", ...(model ? { model } : {}) } },
+    });
+    expect(compactionInputBudget(signedIn, contextBudgetForCurrentRuntime(signedIn)).summaryMaxPromptBytes).toBe(512 * 1024);
   });
 
   it("knows the price step of the model that writes the summary", async () => {

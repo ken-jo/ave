@@ -14,7 +14,7 @@ import {
   TRUNCATION_PRESERVED_LINES,
 } from "../shared/compact-status.js";
 import { t } from "../i18n/index.js";
-import { fitTranscript, lineText, shortenTranscript, transcriptLine, transcriptText } from "./summary-transcript.js";
+import { fitTranscript, promptBytes, shortenTranscript, transcriptLine, transcriptText, type SummaryInputLimits } from "./summary-transcript.js";
 import { assistantRowReachesWire } from "./llm/assistant-wire-content.js";
 import { neutralizeFenceClose } from "../shared/fence-sanitizer.js";
 
@@ -309,6 +309,10 @@ export interface CompactWithBoundaryArgs {
   summaryMaxTokens?: number;
   /** Prompt sizes above which the model that writes the summary costs more per token. */
   summaryPriceSteps?: number[];
+  /** Bytes the whole prompt may take where the summary's route limits them. */
+  summaryMaxPromptBytes?: number;
+  /** Keep the summary request small, for a route that just refused one for its rate. */
+  smallSummary?: boolean;
   requireStructuredSummary?: boolean;
   /** Keep the accepted question and its following guidance in the current turn. */
   preserveFromMessageId?: string;
@@ -440,19 +444,16 @@ async function archiveDroppedMessages(
 /** Shorten the summary's input to its budget (see shortenTranscript) and archive every row that lost text. */
 async function fitSummaryInput(
   rows: GenericMessage[],
-  budget: number,
-  fixedTokens: number,
-  priceSteps: readonly number[] | undefined,
+  limits: SummaryInputLimits,
   sessionId: string,
   compactNum: number,
 ): Promise<{ messages: GenericMessage[]; text: string; droppedCount: number; clippedCount: number; truncatedDir: string }> {
   const lines = rows.map(transcriptLine);
-  const whole = lines.map(lineText);
-  const fitted = fitTranscript(lines, budget, fixedTokens, priceSteps);
-  const messages = rows.filter((_row, i) => fitted.texts[i] !== undefined);
+  const fitted = fitTranscript(lines, limits);
+  const messages = rows.filter((_row, i) => fitted.lines[i] !== undefined);
   // A small recap route may have to leave runs out of the summary; the boundary still covers them, so none returns.
-  const dropped = rows.filter((row, i) => fitted.texts[i] === undefined && row.meta?.scheduleRunId === undefined);
-  const clipped = rows.filter((_row, i) => fitted.texts[i] !== undefined && fitted.texts[i] !== whole[i]);
+  const dropped = rows.filter((row, i) => fitted.lines[i] === undefined && row.meta?.scheduleRunId === undefined);
+  const clipped = rows.filter((_row, i) => fitted.lines[i] !== undefined && fitted.lines[i] !== lines[i]);
   const truncatedDir = await archiveDroppedMessages([...dropped, ...clipped], sessionId, compactNum, "precompact-drop");
   return { messages, text: transcriptText(fitted), droppedCount: dropped.length, clippedCount: clipped.length, truncatedDir };
 }
@@ -478,6 +479,8 @@ export async function compactWithBoundary(
     summaryInputTokens,
     summaryMaxTokens,
     summaryPriceSteps,
+    summaryMaxPromptBytes,
+    smallSummary,
     keepRecentScheduleRuns = SCHEDULE_RUNS_KEPT_VERBATIM,
     cachedPrefix,
     prefixCheckedThinking,
@@ -596,12 +599,16 @@ export async function compactWithBoundary(
 
   // Shorten excess combined input before summary generation, even when each message fits individually. A summary written
   // on the cached prefix read every row there, so nothing is archived for it.
-  const promptTokens = estimateTokens(summaryPrompt({ conversationText: "", compactNum, focus }));
+  const emptyPrompt = summaryPrompt({ conversationText: "", compactNum, focus });
+  const promptTokens = estimateTokens(emptyPrompt);
   const inputLimit = summaryInputTokens !== undefined && summaryInputTokens > 0 ? summaryInputTokens : preflightTokens;
   const llmInputBudget = inputLimit > 0 ? Math.max(1, Math.floor(inputLimit * 0.9) - promptTokens) : Infinity;
   const reverseBudgetResult = summary
     ? { messages: projected, text: "", droppedCount: 0, clippedCount: 0, truncatedDir: "" }
-    : await fitSummaryInput(projected, llmInputBudget, promptTokens, summaryPriceSteps, sessionId, compactNum);
+    : await fitSummaryInput(projected, {
+      budget: llmInputBudget, fixedTokens: promptTokens, priceSteps: summaryPriceSteps,
+      maxBytes: transcriptByteRoom(summaryMaxPromptBytes, emptyPrompt), small: smallSummary,
+    }, sessionId, compactNum);
   const finalToCompact = reverseBudgetResult.messages.filter((message) => message.meta?.scheduleRunId === undefined);
   const reverseBudgetDir = reverseBudgetResult.truncatedDir;
   const totalTruncatedCount = truncatedCount + reverseBudgetResult.droppedCount + reverseBudgetResult.clippedCount;
@@ -970,6 +977,15 @@ function clampDropBeforeLatestRenderableUser(messages: GenericMessage[], dropCou
     }
   }
   return dropCount;
+}
+
+/** The sign-in runtime's own instructions around the request. */
+const SUBSCRIPTION_ENVELOPE_BYTES = 8 * 1024;
+
+/** What a prompt of limited bytes leaves for the transcript beside `prompt`. */
+export function transcriptByteRoom(maxPromptBytes: number | undefined, prompt: string): number | undefined {
+  return maxPromptBytes === undefined ? undefined
+    : maxPromptBytes - promptBytes(prompt) - promptBytes(t("be_structuredCompact.callSummarySystemPrompt")) - SUBSCRIPTION_ENVELOPE_BYTES;
 }
 
 function summaryPrompt(args: { conversationText: string; compactNum: number; focus?: string; cachedPrefix?: { instruction: string } }): string {

@@ -99,6 +99,8 @@ interface RuntimeContextBudget
   readonly output?: ResolvedOutputTokenLimit;
   /** How this runtime's model counts images, for every estimate of what it is sent. */
   readonly imageTokenRoute: ImageTokenRoute;
+  /** Bytes this runtime takes as one prompt, where it limits them. */
+  readonly maxPromptBytes?: number;
 }
 
 // Warn once per route; repeated preflight evaluations must not flood long-turn logs.
@@ -282,14 +284,16 @@ export function contextBudgetForCurrentRuntime(self: RouteRuntime): RuntimeConte
         ...(catalogWindow.inputLimit !== undefined ? { inputLimit: catalogWindow.inputLimit, inputLimitSource: catalogWindow.inputLimitSource } : {}),
       };
     }
+    const promptLimit = subscriptionRuntime.provider === "claude-code" ? { maxPromptBytes: CLAUDE_CODE_MAX_PROMPT_BYTES } : {};
     const claudeBudget = subscriptionRuntime.provider === "claude-code"
       ? claudeSignInBudget(subscriptionRuntime.model, self.lastReportedSubscriptionContextWindow) : undefined;
-    if (claudeBudget) return { model, ...claudeBudget, identity: `subscription:claude-code/${model}`, imageTokenRoute };
+    if (claudeBudget) return { model, ...claudeBudget, ...promptLimit, identity: `subscription:claude-code/${model}`, imageTokenRoute };
     return {
       model,
       preflight: SUBSCRIPTION_FALLBACK_PREFLIGHT,
       usableContext: SUBSCRIPTION_FALLBACK_USABLE_CONTEXT,
       identity: `subscription:${subscriptionRuntime.provider}/${model}`,
+      ...promptLimit,
       imageTokenRoute,
       thresholdSource: "subscription-fallback",
       contextWindowSource: "subscription-fallback",
@@ -345,7 +349,7 @@ export interface PreviousCompactionTurn {
   route: SystemSubagentRouteIdentity | null;
   modelOverride: string | undefined;
   budget: Pick<RuntimeContextBudget, "usableContext" | "preflight" | "thresholdSource" | "imageTokenRoute" | "contextWindow" | "contextWindowSource"
-    | "model" | "baseUrl" | "reportedPricing" | "reportedPricingEndpoint">;
+    | "model" | "baseUrl" | "reportedPricing" | "reportedPricingEndpoint" | "maxPromptBytes">;
   vendor: LLMVendor;
 }
 
@@ -427,11 +431,11 @@ function compactionCachedPrefix(self: ConversationLoop, forced = false): Compact
   return { coveredKeys: request.coveredKeys, prefixTokens, maxInputTokens: budget.usableContext, request };
 }
 
-export function compactionInputBudget(self: ConversationLoop, chat: RuntimeContextBudget): Pick<CompactWithBoundaryArgs, "summaryInputTokens" | "summaryMaxTokens" | "summaryPriceSteps"> {
+export function compactionInputBudget(self: ConversationLoop, chat: RuntimeContextBudget): Pick<CompactWithBoundaryArgs, "summaryInputTokens" | "summaryMaxTokens" | "summaryPriceSteps" | "summaryMaxPromptBytes"> {
   const llm = conversationLlmSettings(self);
   const presets = self.deps.settingsService.get("marketplace").installedProviderPresets;
   const { model } = compactionModelSelection(llm, presets);
-  if (!model) return { ...summaryOutputLimit(chat), ...(self.provider?.subscriptionRuntime ? {} : summaryPriceSteps(self, llm.provider, chat.model, chat)) };
+  if (!model) return { ...summaryOutputLimit(chat), ...promptByteLimit(chat), ...(self.provider?.subscriptionRuntime ? {} : summaryPriceSteps(self, llm.provider, chat.model, chat)) };
   const summaryLlm = systemSubagentLlmSettings(self.deps.settingsService, model);
   const route = resolveContextWindowForRoute(summaryLlm, presets, model.model);
   const capacity = {
@@ -447,6 +451,9 @@ export function compactionInputBudget(self: ConversationLoop, chat: RuntimeConte
     ...summaryPriceSteps(self, model.vendor, model.model, route),
   };
 }
+
+const promptByteLimit = ({ maxPromptBytes }: Pick<RuntimeContextBudget, "maxPromptBytes">) =>
+  maxPromptBytes === undefined ? {} : { summaryMaxPromptBytes: maxPromptBytes };
 
 function summaryPriceSteps(
   self: ConversationLoop, vendor: string, model: string,
@@ -512,6 +519,8 @@ async function compactAfterModelSwitch(
       cachedPrefix: undefined,
       summaryInputTokens: summaryRouteInputLimit(previous.budget),
       summaryMaxTokens: summaryOutputLimit(previous.budget).summaryMaxTokens,
+      summaryMaxPromptBytes: previous.budget.maxPromptBytes,
+      summaryPriceSteps: undefined,
       ...(previous.route ? summaryPriceSteps(self, previous.vendor, previous.budget.model, previous.budget) : {}),
       requireStructuredSummary: true,
     });
@@ -1139,8 +1148,8 @@ export async function runPreflightGuard(
         // The summary request goes to the same model, so after a refusal it has to be smaller too.
         preflightTokens: forceRecover ? preflightEstimate : preflight,
         wireRoute,
-        // After a rate limit the summary request has to be smaller than the refused one as well.
-        ...(forceRateLimit ? { summaryInputTokens: Math.min(preflight > 0 ? preflight : recoveryTarget, recoveryTarget) } : {}),
+        // A rate limit must not be answered with a second large request.
+        ...(forceRateLimit ? { smallSummary: true, summaryInputTokens: Math.min(preflight > 0 ? preflight : recoveryTarget, recoveryTarget) } : {}),
         ...compactionInputBudget(self, runtimeBudget),
         ...withCachedPrefix(compactionCachedPrefix(self, forceRecover || forceRateLimit)),
         prefixCheckedThinking: routePrefixChecksThinking(self),
