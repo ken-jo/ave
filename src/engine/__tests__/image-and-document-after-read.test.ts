@@ -18,6 +18,8 @@ import type { ExecuteOptions } from "../../tools/executor-contract.js";
 import { ToolExecutor } from "../../tools/executor.js";
 import { ReadDocumentTool, ReadFileTool, ViewImageTool } from "../../tools/file-tools.js";
 import { ToolRegistry } from "../../tools/registry.js";
+import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
+import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import { ConversationLoop } from "../conversation-loop.js";
 import type { StreamEvent } from "../llm/types.js";
 import { makeConversationLoopDeps } from "./conversation-loop-test-helpers.js";
@@ -123,6 +125,36 @@ describe("an image or document after a file read", () => {
           await run(tool, { path }, context, options);
           expectAsked(tool);
         }
+      });
+
+      it("runs in the folder of a job from the user's own computer with nobody there, and is refused elsewhere", async () => {
+        const authority = { kind: "own-computer", actorId: "own-computer:pairing", computer: "laptop", isCurrent: () => true } as const;
+        const job = { ...OWN_READS, headless: true, remoteControllerAuthority: bindRemoteControllerToSession(authority, sessionId) };
+        await run(tool, { path: `${extension === "png" ? "shot" : "table"}.${extension}` }, job);
+        expectRan(tool);
+        looked.mockClear();
+        for (const path of [`../file.${extension}`, `escape/file.${extension}`, `.git/file.${extension}`, `.ave/file.${extension}`, ".env"]) {
+          expect(await run(tool, { path }, job), path).toMatchObject({ is_error: true });
+        }
+        expect(requestAndWait).not.toHaveBeenCalled();
+        expect(looked).not.toHaveBeenCalled();
+      });
+
+      it("stays refused in a scheduled job with nobody there", async () => {
+        const path = `${extension === "png" ? "shot" : "table"}.${extension}`;
+        // A scheduled turn is not the user's own, so the loop never marks it as holding file reads only.
+        const scheduled = { ...OWN_READS, onlyFileReads: undefined, headless: true };
+        expect(await turnExtensionPolicyContext.run({ allowExternalHooks: true, headless: true, withholdSessionAuthority: true },
+          () => run(tool, { path }, scheduled))).toMatchObject({ is_error: true });
+        expect(requestAndWait).not.toHaveBeenCalled();
+        expect(looked).not.toHaveBeenCalled();
+      });
+
+      it("still asks after a read where the user's own rule says ask", async () => {
+        manager.setRules([{ pattern: tool, action: "ask" }]);
+        await run(tool, { path: `${extension === "png" ? "shot" : "table"}.${extension}` });
+        expect(requestAndWait.mock.calls.map(([request]) => request.toolName)).toEqual([tool]);
+        expect(looked).not.toHaveBeenCalled();
       });
 
       it("stays refused by a deny rule and with nobody there", async () => {
