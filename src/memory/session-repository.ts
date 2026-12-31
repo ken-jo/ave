@@ -979,8 +979,6 @@ async function verifySyncedTranscript(path: string, expected: Buffer, verify: ()
 type MetadataReader = (id: string) => SessionMetadata | null;
 
 const SEARCH_REPAIR_INTENT = ".search-repair.json";
-/** Long enough for the turn to reach its model request; a search meanwhile writes the row itself. */
-const OWED_SEARCH_ROW_DELAY_MS = 1_000;
 
 export interface TranscriptReplacement {
   replace(lines: string): Promise<void>;
@@ -1217,7 +1215,7 @@ export class SessionRepository {
 
   protected async saveSessionLocked(sessionId: string, targetPath: string, messages: unknown[], schedules?: ScheduleRunRecord[], hint?: "before-journal", archiveNumber?: number): Promise<void> {
     const commit = () => this.commitSessionLocked(sessionId, targetPath, messages, schedules, archiveNumber);
-    if (hint === "before-journal" && await this.indexAfterModelStart(sessionId, commit, messages)) return;
+    if ((hint === "before-journal" || this.isTurnJournalLive(sessionId)) && await this.indexAfterTurn(sessionId, commit)) return;
     await commit();
     this.indexSessionForSearch(sessionId, messages);
   }
@@ -1438,7 +1436,13 @@ export class SessionRepository {
     }
     const path = turnInflightPath(this.sessionsDir, sessionId);
     liveTurnJournals.set(path, (liveTurnJournals.get(path) ?? 0) + 1);
-    await writeTurnInflightRecord(path, { v: 1, startedAt });
+    try {
+      await writeTurnInflightRecord(path, { v: 1, startedAt });
+    } catch (error) {
+      // The turn runs on without a journal and never ends this one.
+      this.endTurnJournal(sessionId);
+      throw error;
+    }
   }
 
   // Undefined partial content preserves the in-flight marker.
@@ -1466,7 +1470,10 @@ export class SessionRepository {
     this.onTurnJournalEnded(sessionId);
   }
 
-  protected onTurnJournalEnded(_sessionId: string): void {}
+  protected onTurnJournalEnded(sessionId: string): void {
+    // After the caller has removed the sidecar, which a read would otherwise fold into the finished turn.
+    if (this.owedSearchRows.has(sessionId)) setImmediate(() => this.writeOwedSearchRows({ endedOnly: true }));
+  }
 
   // Remove the sidecar only after its owner confirms the transcript contains the turn.
   clearTurnJournal(sessionId: string): void | Promise<void> {
@@ -1564,25 +1571,25 @@ export class SessionRepository {
 
   protected indexSessionForSearch(sessionId: string, messages?: unknown[]): void {
     const written = this.withOpenIndex(() => this.writeSessionSearchRow(sessionId, messages));
-    if (written && this.owedSearchRows.delete(sessionId)) this.settleOwedSearchRows();
+    if (written && !this.isTurnJournalLive(sessionId) && this.owedSearchRows.delete(sessionId)) this.settleOwedSearchRows();
   }
 
-  /** Rows a save before the turn's journal left to write: the messages it saved, or undefined to read the transcript. */
-  private readonly owedSearchRows = new Map<string, unknown[] | undefined>();
+  /** Rows to write when their turn ends, with the transcript version a search during the turn already wrote. */
+  private readonly owedSearchRows = new Map<string, string | undefined>();
   private owedSearchWrites = 0;
   /** This store wrote the repair marker for owed rows alone, so writing them all may remove it. */
   private ownsRepairMarker = false;
   /** Boot checks this store's index, so a marker left behind is acted on at the next start. */
   private bootChecksIndex = false;
-  private owedSearchTimer?: NodeJS.Timeout;
 
   /**
-   * Save now and write the search row shortly after, so that indexing a long conversation does not hold up its next model
-   * request. The repair marker is durable before the save, so an app that ends in between rebuilds the index at its next
-   * start; within this run every search, and closing the index, writes the owed rows first.
+   * Save now and write the search row once the turn's journal has closed, as Windows does: indexing a long conversation then
+   * holds up neither its model request nor the answer, and a turn writes its row once. The repair marker is durable before
+   * the save and stays until the turn's row is written, so an app that ends in between rebuilds the index at its next start;
+   * within this run every search, and closing the index, brings the row up to date first.
    * False, with nothing written, when boot does not check this store or the marker could not be published.
    */
-  private async indexAfterModelStart(sessionId: string, write: () => Promise<void>, messages?: unknown[]): Promise<boolean> {
+  private async indexAfterTurn(sessionId: string, write: () => Promise<void>): Promise<boolean> {
     if (!this.bootChecksIndex) return false;
     this.owedSearchWrites += 1;
     try {
@@ -1595,8 +1602,7 @@ export class SessionRepository {
         await write();
       } finally {
         // A failed write may still have replaced the file; the row then follows what is on disk.
-        this.owedSearchRows.set(sessionId, messages);
-        this.owedSearchTimer ??= setTimeout(() => this.writeOwedSearchRows(), OWED_SEARCH_ROW_DELAY_MS).unref();
+        this.owedSearchRows.set(sessionId, undefined);
       }
       return true;
     } finally {
@@ -1605,17 +1611,23 @@ export class SessionRepository {
     }
   }
 
-  private writeOwedSearchRows(): void {
-    clearTimeout(this.owedSearchTimer);
-    this.owedSearchTimer = undefined;
-    for (const [sessionId, messages] of [...this.owedSearchRows]) {
+  /** A running turn's row stays owed after a search wrote it, because the turn still appends to the transcript. */
+  private writeOwedSearchRows({ endedOnly = false } = {}): void {
+    for (const [sessionId, written] of [...this.owedSearchRows]) {
+      const live = this.isTurnJournalLive(sessionId);
+      const version = fileVersion(join(this.sessionsDir, `${sessionId}.jsonl`));
+      if (live && (endedOnly || (version !== undefined && written === version))) continue;
       try {
-        this.indexSessionForSearch(sessionId, messages);
+        if (!this.withOpenIndex(() => this.writeSessionSearchRow(sessionId))) continue;
       } catch (error) {
         // The marker stays, so the next start rebuilds the index.
         log.warn("search row for a saved conversation was not written: %s", (error as Error).message);
+        continue;
       }
+      if (live) this.owedSearchRows.set(sessionId, version);
+      else this.owedSearchRows.delete(sessionId);
     }
+    this.settleOwedSearchRows();
   }
 
   private settleOwedSearchRows(): void {
@@ -2392,8 +2404,9 @@ export class SessionRepository {
     return write();
   }
 
-  protected async mutateSessionSearchSource(sessionId: string, write: () => Promise<void>, hint?: "before-journal"): Promise<void> {
-    if (hint === "before-journal" && await this.indexAfterModelStart(sessionId, write)) return;
+  protected async mutateSessionSearchSource(sessionId: string, write: () => Promise<void>, _hint?: "before-journal"): Promise<void> {
+    // The save before a journal comes from a conversation without rows yet, so there is nothing worth putting off.
+    if (this.isTurnJournalLive(sessionId) && await this.indexAfterTurn(sessionId, write)) return;
     await write();
     this.indexSessionForSearch(sessionId);
   }
