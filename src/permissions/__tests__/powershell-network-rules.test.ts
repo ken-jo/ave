@@ -280,16 +280,9 @@ describe("PowerShell encoded code and literal rule proof", () => {
 
   it.each(["powershell", "bash"] as const)("uses visible floors and sandbox authority (%s)", (dialect) => {
     const criticalCommand = dialect === "powershell" ? "Remove-Item -LiteralPath / -Recurse -Force" : `rm -rf '${parse(dir).root.replace(/\\/g, "/")}'`;
-    expect(check(criticalCommand, dialect, true)).toMatchObject({ decision: "ask", forceModal: true, reasonCode: "critical-delete" });
-    expect(check(criticalCommand, dialect, true, true)).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
-    if (dialect === "bash" && process.platform === "win32") {
-      expect(check("rm -rf /", dialect, true)).toMatchObject({ decision: "ask", forceModal: true, reasonCode: "protected-path" });
-      expect(check("rm -rf /", dialect, true, true)).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
+    for (const command of [criticalCommand, "rm -rf /", 'pwsh -Command "rm -rf /"']) {
+      for (const headless of [false, true]) expect(check(command, dialect, true, headless)).toMatchObject({ decision: "deny", reasonCode: "drive-root-delete" });
     }
-    const literalChild = check('pwsh -Command "rm -rf /"', dialect, true);
-    expect(literalChild).toMatchObject({ decision: "ask", forceModal: true });
-    expect(literalChild.reasonCode).toBe("critical-delete");
-    expect(check('pwsh -Command "rm -rf /"', dialect, true, true)).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
     for (const flag of ["-EncodedCommand", "-enc", "-e", "-ec"]) {
       const command = `pwsh -NoProfile ${flag} ${PAYLOAD}`;
       expect(check(command, dialect, true)).toMatchObject({ decision: "ask", reasonCode: "shell-approval" });

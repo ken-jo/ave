@@ -473,6 +473,14 @@ describe("work after reading a file", () => {
         expect(await ran(command)).toBe(false);
       });
 
+      it.runIf(shell === "powershell" && process.platform === "win32").each([["Remove-Item notes.md", true], ["Remove-Item sub -Recurse", false]])(
+        "leaves a plain deletion in the project as it is: %s", async (command, runs) => {
+          await mkdir(join(project, "sub"));
+          expect(await ran(command)).toBe(runs);
+          expect(await ran(command, { before: [call("web_fetch"), READ] })).toBe(false);
+        },
+      );
+
       it.runIf(shell === "powershell")("keeps a PowerShell line of literal words refused without the flag and beside a rule it cannot check", async () => {
         for (const mode of ["strict", "auto", "allow"] as const) expect(await ran("git commit -m x", { mode, options: nobody(false) }), mode).toBe(false);
         for (const rule of ["deny", "ask"] as const) expect(await ran("git commit -m x", { rule }), rule).toBe(false);

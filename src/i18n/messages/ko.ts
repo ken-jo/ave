@@ -6358,6 +6358,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "shellExecution.noInteractiveApproval": "헤드리스 실행에서는 대화형 호스트 실행 승인을 받을 수 없습니다.",
   "shellExecution.pipelineStatus": "파이프의 마지막 명령이 성공해도 앞선 명령의 성공을 뜻하지 않습니다. 진단 출력을 보존하고 요청한 작업의 결과를 확인한 뒤 성공을 보고하세요.",
   "shellExecution.mxcBashUnavailable": "Windows 컨테이너가 활성화되면 Ave는 승인 전에 Git Bash를 샌드박스 밖으로 라우팅합니다. 로컬 데스크톱 승인 또는 적용 가능한 프로젝트의 정확한 명령이나 토큰 접두사 규칙이 있어야 실행합니다. 격리 실행에는 PowerShell을 사용하세요.",
+  "shellExecution.driveRootDelete": "Ave는 드라이브 루트나 그 안의 전체를 절대 삭제하지 않으며, 어떤 설정으로도 허용할 수 없습니다. 삭제할 폴더를 지정하세요.",
   "shellExecution.gitBashHostApproval": "Git Bash는 Windows 컨테이너에서 시작할 수 없습니다. 이 명령을 샌드박스 밖에서 실행하려면 로컬 승인이 필요합니다.",
   "shellExecution.hostWarning": "이 명령은 현재 사용자 계정으로 OS 샌드박스 없이 한 번 실행됩니다.",
   "shellExecution.justification": "호스트 실행을 요청하는 이유",

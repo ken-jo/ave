@@ -6356,6 +6356,7 @@ export const en = {
   "shellExecution.noInteractiveApproval": "Interactive host-execution approval is unavailable in headless execution.",
   "shellExecution.pipelineStatus": "A pipeline's successful final command does not prove earlier commands succeeded. Preserve diagnostic output and verify the requested operation before reporting success.",
   "shellExecution.mxcBashUnavailable": "With the Windows container active, Ave routes Git Bash outside the sandbox before approval. Only a local desktop approval or an eligible exact or token-prefix project rule permits the command. Use PowerShell for isolated execution.",
+  "shellExecution.driveRootDelete": "Ave never deletes the root of a drive or everything in it, and no setting allows it: name the folder you mean.",
   "shellExecution.gitBashHostApproval": "Git Bash cannot start in the Windows container. This command requires local approval to run outside the sandbox.",
   "shellExecution.hostWarning": "This command will run once as the current user without the OS sandbox.",
   "shellExecution.justification": "Why host execution is requested",
