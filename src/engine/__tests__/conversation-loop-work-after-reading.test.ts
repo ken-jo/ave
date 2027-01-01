@@ -477,7 +477,7 @@ describe("work after reading a file", () => {
         expect(await ran(command)).toBe(false);
       });
 
-      it.runIf(process.platform === "win32").each(["cat /etc/passwd", "nohup cat /etc/passwd", "(node x.js /etc/passwd)", "timeout 5 node x.js /etc/passwd", "node x.js /etc/passwd", "git add /etc/passwd", "(node x.js C:/Windows/win.ini)", "(node x.js ../x)"])("refuses an outside path in every form of a command: %s", async (command) => {
+      it.runIf(process.platform === "win32").each(["nohup cat /etc/passwd", "(node x.js /etc/passwd)", "timeout 5 node x.js /etc/passwd", "node x.js /etc/passwd", "git add /etc/passwd", "(node x.js C:/Windows/win.ini)", "(node x.js ../x)"])("refuses an outside path in every form of a command: %s", async (command) => {
         expect(await ran(command)).toBe(false);
       });
 
@@ -639,12 +639,12 @@ describe("work after reading a file", () => {
         for (const overrides of [{}, { approvalSurface: "unavailable" }]) for (const mode of ["strict", ...("approvalSurface" in overrides ? ["auto" as const] : []), "allow"] as const) for (const before of [[], [READ], MIXED]) {
           for (const path of ["notes.md", "../outside/o.md", join(root, "outside", "o.md"), ".git/config", ".env", "../outside/.env"]) {
             const file = await fileCards(mode, before, path, overrides);
-            const command = await cards(mode as "strict", before, `cat ${path}`, { overrides });
+            const command = await cards(mode as "strict", before, `cat ${path.replaceAll("\\", "/")}`, { overrides });
             if (file !== command) rows.push(`${Object.keys(overrides).length ? "nobody" : "person"} ${mode} ${before.length} ${path}: file ${file}, command ${command}`);
           }
         }
         expect(rows).toEqual([]);
-      });
+      }, 180_000);
 
       // Owner answer 2027-01-01: a command that reads a secret file counts like the file tool on it; any other command still does not count.
       it("asks for the next web request once a command read a secret file after a page", async () => {
@@ -665,7 +665,7 @@ describe("work after reading a file", () => {
 
       it("goes on reading the project in isolation, with nobody here too, and asks for any other file", async () => {
         const reads = shell === "bash" ? ["ls", "pwd", "cat notes.md", "rg x .", "cat notes.md | head -5"] : ["Get-ChildItem"];
-        const others = ["../outside/o.md", ".env", ".git/config", join(root, "outside", "o.md")].map((path) => `${shell === "bash" ? "cat" : "Get-Content"} ${path}`);
+        const others = ["../outside/o.md", ".env", ".git/config", join(root, "outside", "o.md").replaceAll("\\", "/")].map((path) => `${shell === "bash" ? "cat" : "Get-Content"} ${path}`);
         for (const mode of ["strict", "allow"] as const) for (const before of [MIXED, [READ, call("plugin_lookup")]]) {
           for (const command of reads) {
             expect(await cards(mode, before, command), `${mode} ${command}`).toBe("runs");

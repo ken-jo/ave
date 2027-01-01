@@ -145,7 +145,8 @@ describe("shell confinement and escape rules", () => {
     ["rm -rf .", "critical-delete"], ["printf changed > .git/config", "protected-path"],
     ["cat leads-out/notes.txt", "project-escape"],
   ] as const)("retains mandatory %s evidence inside confinement", (command, code) => {
-    symlinkSync(root, join(dir, "leads-out"), "junction");
+    mkdirSync(join(root, "elsewhere"));
+    symlinkSync(join(root, "elsewhere"), join(dir, "leads-out"), "junction");
     for (const mode of ["strict", "auto", "allow"] as const) {
       manager.setMode(mode);
       manager.setRules(([{ pattern: "bash", action: "allow" }] as const).map(withCurrentShellRuleVersion));
@@ -372,7 +373,8 @@ describe("shell confinement and escape rules", () => {
     expect(checkOn("mxc", "printf other")).toMatchObject({ decision: "allow" });
     expect(checkOn("mxc", "printf other")).toEqual(checkOn("os-sandbox", "printf other"));
     expect(checkOn("mxc", "env grep -R term .")).toMatchObject({ decision: "allow", reasonCode: "read-only-shell" });
-    symlinkSync(root, join(dir, "leads-out"), "junction");
+    mkdirSync(join(root, "elsewhere"));
+    symlinkSync(join(root, "elsewhere"), join(dir, "leads-out"), "junction");
     expect(checkOn("mxc", "env grep -R term leads-out/outside")).toMatchObject({ decision: "ask", forceModal: true, reasonCode: "project-escape" });
   });
 

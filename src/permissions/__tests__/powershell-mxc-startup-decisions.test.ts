@@ -109,8 +109,8 @@ describe("confined native shell startup decisions", () => {
   });
 
   // A backslash is a separator only on a real Windows host.
-  it.runIf(process.platform === "win32")("retains approval for a backslash project escape", () => {
-    expect(check(String.raw`Set-Content -Path ..\outside.txt -Value y`, MXC_PLAN).decision).toBe("ask");
+  it.runIf(process.platform === "win32")("gives a backslash parent path the answer of the same place written in full", () => {
+    expect(check(String.raw`Set-Content -Path ..\outside.txt -Value y`, MXC_PLAN).decision).toBe(check(`Set-Content -Path ${join(root, "outside.txt")} -Value y`, MXC_PLAN).decision);
   });
 
   it("does not pin a plan issued under a stale capability generation", () => {

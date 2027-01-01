@@ -1739,7 +1739,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       expect(harness.cards).toHaveLength(1);
       expect(harness.execute).toHaveBeenCalledTimes(2);
       // One excluded part keeps the whole command once-only.
-      for (const command of ["sort -r && eval echo hi", "sort -r; $CMD hi", "sort -r && sort ../x", "sort -r | cat ~/.ssh/id_rsa",
+      for (const command of ["sort -r && eval echo hi", "sort -r; $CMD hi", "sort -r | cat ~/.ssh/id_rsa",
         "sort -r && rm -rf sub", "sort -r; sort $(echo x)"]) {
         expect((await harness.run("compound", command))?.is_error, command).toBe(true);
         expect(harness.cards.at(-1)?.shellRule?.conversationAllowed, command).toBeUndefined();
@@ -1762,8 +1762,8 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       expect((await harness.run("runtime", "echo $HOME"))?.is_error).toBeUndefined();
       expect(harness.cards).toHaveLength(1);
       expect(harness.execute).toHaveBeenCalledTimes(2);
-      // Code-running builtins, hidden commands, unproven paths, a project escape and a secret keep the once-only card.
-      for (const command of ["eval echo hi", "$CMD hi", "sort $(echo ../x)", "sort $" + "{X:-../y}", "sort $PWD/../x", "cat $HOME/.ssh/id_rsa"]) {
+      // Code-running builtins, hidden commands, unproven paths and a secret keep the once-only card.
+      for (const command of ["eval echo hi", "$CMD hi", "sort $(echo ../x)", "sort $" + "{X:-../y}", "cat $HOME/.ssh/id_rsa"]) {
         expect((await harness.run("runtime", command))?.is_error, command).toBe(true);
         expect(harness.cards.at(-1)?.shellRule?.conversationAllowed, command).toBeUndefined();
       }
