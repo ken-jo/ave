@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
@@ -10,7 +10,7 @@ import {
   isAdmissionDeniedPath,
   isSensitivePath,
 } from "../sensitive-paths.js";
-import { localFs, withLocalityDecision } from "../../shared/local-path-io.js";
+import { localFs, withLocalityDecision, withSharedLookups } from "../../shared/local-path-io.js";
 
 withSourceHostResources();
 
@@ -182,6 +182,113 @@ describe.skipIf(process.platform === "win32")("shared Ave home index for sensiti
     renameSync(join(home, "keys.next"), join(home, "keys"));
     expect(isSensitivePath(join(vaultB, "token"), "read")).toBe("ave-home:keys");
     expect(isSensitivePath(join(vaultA, "token"), "read")).toBeNull();
+  });
+
+  it("builds the kept list from its own lookups", () => {
+    const home = relocatedHome();
+    const vault = join(root, "vault");
+    put(join(vault, "token"));
+    mkdirSync(join(home, "secrets"));
+    withSharedLookups(() => {
+      canonicalizePathForMatch(join(canonicalizePathForMatch(home), "secrets"));
+      renameSync(join(home, "secrets"), join(root, "away"));
+      symlinkSync(vault, join(home, "secrets"));
+      isSensitivePath(join(vault, "token"), "read");
+    });
+    const realpaths = vi.spyOn(localFs, "realpathNative");
+    expect(isSensitivePath(join(vault, "token"), "read")).toBe("ave-home:secrets");
+    expect(realpaths.mock.calls.length).toBeLessThan(20);
+  });
+
+  it("keeps nothing from a build in which a lookup failed, and keeps the next good one", () => {
+    const realHome = join(root, "real-home");
+    const vault = join(root, "vault");
+    const file = put(join(root, "project", "a.ts"));
+    mkdirSync(realHome);
+    mkdirSync(vault);
+    symlinkSync(vault, join(realHome, "secrets"));
+    const native = localFs.realpathNative.bind(localFs);
+    const lstat = localFs.lstatBigint.bind(localFs);
+    for (const method of ["realpathNative", "lstatBigint"] as const) {
+      let failed = true;
+      // Each lookup of the first check fails once, through a home that no earlier check has seen.
+      for (let at = 0; failed; at++) {
+        const home = join(root, `home-${method}-${at}`);
+        symlinkSync(realHome, home);
+        vi.stubEnv("AVE_HOME", home);
+        let asked = 0;
+        failed = false;
+        const maybeFail = (): void => {
+          if (asked++ !== at) return;
+          failed = true;
+          throw Object.assign(new Error("lookup failed"), { code: "EPERM" });
+        };
+        const spy = method === "realpathNative"
+          ? vi.spyOn(localFs, method).mockImplementation((path) => { maybeFail(); return native(path); })
+          : vi.spyOn(localFs, method).mockImplementation((path) => { maybeFail(); return lstat(path); });
+        try { isSensitivePath(file, "read"); } catch { /* A check may refuse on a failed lookup. */ }
+        spy.mockRestore();
+        expect({ method, at, verdict: isSensitivePath(join(vault, "k"), "read") }).toEqual({ method, at, verdict: "ave-home:secrets" });
+        const realpaths = vi.spyOn(localFs, "realpathNative");
+        isSensitivePath(file, "read");
+        expect({ method, at, kept: realpaths.mock.calls.length < 20 }).toEqual({ method, at, kept: true });
+        realpaths.mockRestore();
+      }
+    }
+  });
+
+  it.each(["a folder with two paths", "an entry that can never be read"])("takes the unshared route after two lists in a row that could not be kept: %s", (reason) => {
+    const home = relocatedHome();
+    const other = join(root, "other-path");
+    const file = put(join(root, "project", "a.ts"));
+    mkdirSync(join(home, "secrets"));
+    if (reason === "a folder with two paths") {
+      // As with a volume mounted twice: resolution answers with the other path.
+      const native = localFs.realpathNative.bind(localFs);
+      vi.spyOn(localFs, "realpathNative").mockImplementation((path) => native(path).replace(home, other));
+    }
+    const lstat = localFs.lstatBigint.bind(localFs);
+    const unreadable = lstatSync(join(home, "secrets"), { bigint: true }).ino;
+    const entries = vi.spyOn(localFs, "lstatBigint").mockImplementation((path) => {
+      const entry = lstat(path);
+      if (reason === "an entry that can never be read" && entry?.ino === unreadable) throw Object.assign(new Error("lookup failed"), { code: "EACCES" });
+      return entry;
+    });
+    const reads = (): number => {
+      entries.mockClear();
+      expect(isSensitivePath(file, "read")).toBeNull();
+      return entries.mock.calls.length;
+    };
+    const first = reads();
+    expect(reads()).toBe(first);
+    expect(reads()).toBeLessThan(first / 2);
+    const secret = canonicalizePathForMatch(join(home, "secrets", "k"));
+    expect(isSensitivePath(secret, "read")).toBe("ave-home:secrets");
+    expectSameVerdicts([secret, file]);
+  });
+
+  it("does not count two differing lists with a good one between them", () => {
+    const home = relocatedHome();
+    const vault = join(root, "vault");
+    const file = put(join(root, "project", "a.ts"));
+    mkdirSync(vault);
+    const native = localFs.realpathNative.bind(localFs);
+    for (const row of ["secrets", "keys"]) {
+      // A new link makes the next check build the list again.
+      symlinkSync(vault, join(home, row));
+      const spy = vi.spyOn(localFs, "realpathNative").mockImplementation((path) => {
+        const reached = native(path);
+        if (reached === vault) throw Object.assign(new Error("lookup failed"), { code: "EPERM" });
+        return reached;
+      });
+      isSensitivePath(file, "read");
+      spy.mockRestore();
+      isSensitivePath(file, "read");
+      const realpaths = vi.spyOn(localFs, "realpathNative");
+      isSensitivePath(file, "read");
+      expect({ row, kept: realpaths.mock.calls.length < 20 }).toEqual({ row, kept: true });
+      realpaths.mockRestore();
+    }
   });
 
   it("picks up a protected row created after the index was built", () => {

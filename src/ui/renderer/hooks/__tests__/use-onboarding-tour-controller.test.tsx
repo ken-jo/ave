@@ -379,6 +379,25 @@ describe("useOnboardingTourController", () => {
     await waitFor(() => expect(second.result.current.educationReady).toBe(true));
   });
 
+  it("expects a grant only while the launch's tip is neither held nor shown", async () => {
+    const returning = createApi(returningDecision);
+    const { result } = renderHook(() => useOnboardingTourController(returning.api));
+    const expects = () => result.current.autoTip.expectsGrant?.("approval-card-v1");
+    expect(expects()).toBe(false);
+    await waitFor(() => expect(result.current.tourState).not.toBeNull());
+    expect(expects()).toBe(true);
+    await result.current.autoTip.claim("approval-card-v1");
+    expect(expects()).toBe(false);
+    act(() => result.current.autoTip.release("test-token"));
+    expect(expects()).toBe(true);
+    await result.current.autoTip.claim("approval-card-v1");
+    act(() => {
+      result.current.autoTip.ackShown("test-token");
+      result.current.autoTip.release("test-token");
+    });
+    expect(expects()).toBe(false);
+  });
+
   it("asks the host for the launch's automatic opportunity and records each guide outcome", async () => {
     const returning = createApi(returningDecision);
     const { result } = renderHook(() => useOnboardingTourController(returning.api));
@@ -437,7 +456,7 @@ describe("useOnboardingTourController", () => {
     expect(result.current.tourState?.tipsEnabled).toBe(true);
   });
 
-  it.each(["0.16.1", "0.17.0-beta.1", "0.18.0"])("offers no release notes in %s", async (version) => {
+  it.each(["0.16.1", "0.17.0-beta.1", "0.19.0"])("offers no release notes in %s", async (version) => {
     const returning = createApi(returningDecision);
     const getAppInfo = vi.fn(async () => ({ version }));
     const api = Object.assign(returning.api as object, { getAppInfo }) as never;
@@ -447,16 +466,16 @@ describe("useOnboardingTourController", () => {
     expect(result.current.releaseNotice).toBeNull();
   });
 
-  it("offers the 0.17.4 notes after the 0.17.0 notes were seen", async () => {
+  it("offers the 0.18.0 notes after the 0.17.0 notes were seen", async () => {
     const returning = createApi(returningDecision);
-    const api = Object.assign(returning.api as object, { getAppInfo: async () => ({ version: "0.17.4" }) }) as never;
+    const api = Object.assign(returning.api as object, { getAppInfo: async () => ({ version: "0.18.0" }) }) as never;
     const { result } = renderHook(() => useOnboardingTourController(api));
-    await waitFor(() => expect(result.current.releaseNotice).toBe("release-0.17.4"));
+    await waitFor(() => expect(result.current.releaseNotice).toBe("release-0.18.0"));
     act(() => returning.emitReleaseSeen("release-0.17.0"));
-    expect(result.current.releaseNotice).toBe("release-0.17.4");
-    act(() => returning.emitReleaseSeen("release-0.17.4"));
+    expect(result.current.releaseNotice).toBe("release-0.18.0");
+    act(() => returning.emitReleaseSeen("release-0.18.0"));
     expect(result.current.releaseNotice).toBeNull();
-    expect(result.current.whatsNew).toBe("release-0.17.4");
+    expect(result.current.whatsNew).toBe("release-0.18.0");
   });
 
   it("keeps a cross-window release acknowledgement after an older state reply", async () => {

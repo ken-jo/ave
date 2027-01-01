@@ -314,6 +314,17 @@ fn session_replacement(
     .unwrap();
     let directory_id = admission::identity_key(admission::identity(&sessions).unwrap());
     drop(sessions);
+    let checkpoints = directory.join(".checkpoints");
+    fs::create_dir(&checkpoints)?;
+    let lifecycle = "4ecf664f-824b-437f-8741-4a5ad5e04372";
+    fs::write(directory.join(format!("{lifecycle}.jsonl")), b"\n")?;
+    fs::write(directory.join(format!("{lifecycle}.meta.json")), b"{}")?;
+    fs::create_dir(directory.join(lifecycle))?;
+    fs::write(
+        directory.join(lifecycle).join("turn-inflight.json"),
+        br#"{"v":1,"startedAt":7}"#,
+    )?;
+    transcript_lifecycle(&directory, lifecycle);
     let id = "a2a-wire-8ab-12345678-1234-1234-1234-123456789abc";
     let target = directory.join(format!("{id}.jsonl"));
     let stamp = || {
@@ -337,6 +348,47 @@ fn session_replacement(
             .filter(|path| path.extension().is_some_and(|ext| ext == "tmp"))
             .collect()
     };
+    let marker = directory.join(".search-repair.json");
+    let request = |prior: &str, digest: &str, body: &str| {
+        format!("search-repair-v1\n{sid}\n{root_id}\n{directory_id}\n{prior}\n5\n{digest}\n{body}")
+    };
+    let true_digest = "oX/PCi9Q4tSV5PkM4mNBDtwYOt1sYmmaL6y8z2BBD3Q=";
+    let create_marker = request("", true_digest, "true\n");
+    for invalid in [
+        request("", "OOC53oF/ZFxL7DfA1KPli67MywQPVxjcBppyxzhaC+0=", "null\n"),
+        request("prior", true_digest, "true\n"),
+        create_marker.replace(&directory_id, root_id),
+    ] {
+        assert_eq!(
+            replace_configuration(home, &invalid, || panic!("bad marker")),
+            b'X'
+        );
+    }
+    assert_eq!(replace_configuration(home, &create_marker, || false), b'X');
+    assert!(!marker.exists() && stages().is_empty());
+    assert_eq!(replace_configuration(home, &create_marker, || true), b'C');
+    assert_eq!(fs::read(&marker)?, b"true\n");
+    fs::write(&marker, br#"{"owed":["a"]}"#)?;
+    assert_eq!(replace_configuration(home, &create_marker, || true), b'X');
+    assert_eq!(fs::read(&marker)?, br#"{"owed":["a"]}"#);
+    let marker_stamp = {
+        let file = open_absolute(
+            &marker.as_os_str().encode_wide().collect::<Vec<_>>(),
+            super::handles::READ_ONLY,
+            SHARE_ALL,
+            OPEN_REPARSE,
+        )
+        .unwrap();
+        super::replace::stamp(&file).unwrap()
+    };
+    let promote = request(&marker_stamp, true_digest, "true\n");
+    assert_eq!(replace_configuration(home, &promote, || false), b'X');
+    assert_eq!(fs::read(&marker)?, br#"{"owed":["a"]}"#);
+    assert_eq!(replace_configuration(home, &promote, || true), b'C');
+    assert_eq!(fs::read(&marker)?, b"true\n");
+    assert_eq!(replace_configuration(home, &promote, || true), b'X');
+    crate::faults::move_fixture_entry(&marker, &path.join("saved-intent"))?;
+
     let touch = |before: &str, mode: &str| {
         format!("touch-v1\n{sid}\n{root_id}\n{directory_id}\n{id}\n{before}\n{mode}")
     };
@@ -466,8 +518,6 @@ fn session_replacement(
     assert_eq!(fs::read(&target)?, b"\n");
     assert_eq!(fs::read(&alias)?, b"\n");
     let archive = |number: &str| request(&format!("{}@{number}", stamp()));
-    let checkpoints = directory.join(".checkpoints");
-    fs::create_dir(&checkpoints)?;
     let folder = checkpoints.join(id);
     fs::create_dir(&folder)?;
     fs::write(folder.join("1.jsonl"), b"\n")?;
@@ -613,7 +663,11 @@ fn session_replacement(
         &directory,
         &format!("{sid}\n{root_id}\n{directory_id}"),
     )?;
-    super::archive::exercise(home, &directory, &format!("{sid}\n{root_id}\n{directory_id}"))?;
+    super::archive::exercise(
+        home,
+        &directory,
+        &format!("{sid}\n{root_id}\n{directory_id}"),
+    )?;
     super::checkpoint_retirement::exercise(
         home,
         &checkpoints,
@@ -638,6 +692,108 @@ fn session_replacement(
         &directory,
         &format!("{sid}\n{root_id}\n{directory_id}"),
     )?;
+    metadata_transaction(
+        home,
+        &directory,
+        &format!("{sid}\n{root_id}\n{directory_id}"),
+    )?;
+    assert!(stages().is_empty());
+    Ok(())
+}
+
+fn metadata_transaction(
+    home: &str,
+    directory: &std::path::Path,
+    proof: &str,
+) -> std::io::Result<()> {
+    let id = "sub-abc-12345678-1234-1234-1234-123456789abc";
+    let target = directory.join(format!("{id}.meta.json"));
+    let stamp = || {
+        let handle = open_absolute(
+            &target.as_os_str().encode_wide().collect::<Vec<_>>(),
+            super::handles::READ_ONLY,
+            SHARE_ALL,
+            OPEN_REPARSE,
+        )
+        .unwrap();
+        super::replace::stamp(&handle).unwrap()
+    };
+    let denied = || panic!("invalid metadata reached grant");
+    let digest = "RBNvo1WzZ4oRRq0W9+hknpT7T8If536DEMBg9hyq/4o=";
+    let put = |before: &str| format!("metadata-v1\n{proof}\n{id}\n{before}\n2\n{digest}\n{{}}");
+    let create = put("");
+    for invalid in [
+        create.replace(id, &format!(r"..\{id}")),
+        create.replace(id, &format!("{id}.meta.json")),
+        create.replace(digest, &"0".repeat(44)),
+        create.replace("\n2\n", "\n3\n"),
+        put("missing"),
+    ] {
+        assert_eq!(replace_configuration(home, &invalid, denied), b'X');
+    }
+    assert_eq!(replace_configuration(home, &create, || false), b'X');
+    assert!(!target.exists());
+    assert_eq!(replace_configuration(home, &create, || true), b'C');
+    assert_eq!(replace_configuration(home, &create, denied), b'X');
+    assert_eq!(fs::read(&target)?, b"{}");
+    let update = put(&stamp());
+    assert_eq!(
+        replace_configuration(home, &update, || {
+            fs::write(&target, b"newer").unwrap();
+            true
+        }),
+        b'X'
+    );
+    assert_eq!(fs::read(&target)?, b"newer");
+    assert_eq!(replace_configuration(home, &update, denied), b'X');
+    assert_eq!(replace_configuration(home, &put(&stamp()), || true), b'C');
+
+    let hash = "tPQgOUxpv5mF7oPvR0J3sVFxQGxQsYRoByMholnXMzI=";
+    let header = format!(
+        "metadata-stream-v1\n{proof}\n{id}\n{}\n1048594\n{hash}",
+        stamp()
+    );
+    let chunks = || {
+        [
+            br#"{"title":""#.to_vec(),
+            vec![b'x'; 1 << 20],
+            vec![0xed, 0x95],
+            b"\x9c\xea\xb8\x80\"}".to_vec(),
+        ]
+        .into_iter()
+    };
+    assert_eq!(replace_configuration(home, &header, denied), b'X');
+    for size in ["1048576", "33554433"] {
+        let invalid = header.replace("1048594", size);
+        let unread = std::iter::from_fn(|| panic!("invalid stream size"));
+        assert_eq!(replace_session_stream(home, &invalid, unread, denied), b'X');
+    }
+    let corrupt = header.replace(hash, &"0".repeat(44));
+    assert_eq!(
+        replace_session_stream(home, &corrupt, chunks(), denied),
+        b'X'
+    );
+    let aborted = chunks().chain(std::iter::once(Vec::new()));
+    assert_eq!(replace_session_stream(home, &header, aborted, denied), b'X');
+    assert_eq!(
+        replace_session_stream(home, &header, chunks(), || false),
+        b'X'
+    );
+    assert_eq!(fs::read(&target)?, b"{}");
+    assert_eq!(
+        replace_session_stream(home, &header, chunks(), || true),
+        b'C'
+    );
+    assert_eq!(fs::read(&target)?, chunks().flatten().collect::<Vec<_>>());
+    assert!(!directory.join(format!("{id}.jsonl")).exists());
+
+    let folder = directory.join(".checkpoints").join(id);
+    fs::create_dir(&folder)?;
+    crate::faults::link_fixture_entry(&target, &folder.join("1.jsonl"))?;
+    for before in [stamp(), format!("{}@1", stamp())] {
+        assert_eq!(replace_configuration(home, &put(&before), denied), b'X');
+    }
+    assert_eq!(fs::metadata(&target)?.len(), 1_048_594);
     Ok(())
 }
 
@@ -869,6 +1025,8 @@ fn journal_transaction(
         assert_eq!(previous.is_file(), kind.contains("aside"));
     }
     assert_eq!(fs::read(&previous)?, body.as_bytes());
+    // Keep the evidence under the fixture root, outside the stage-leak check.
+    crate::faults::move_fixture_entry(&previous, &directory.join("previous-journal"))?;
     assert_eq!(
         replace_configuration(home, &put(&folder_id, ""), || true),
         b'C'
@@ -958,4 +1116,208 @@ fn journal_transaction(
     assert!(!settle_journal(home, &oversized, unavailable));
     assert_eq!(fs::metadata(&journal)?.len(), 32 * 1024 * 1024 + 1);
     Ok(())
+}
+
+// Drive the same protocol on the ordinary scratch file and the CI-owned
+// legacy file. The caller creates an isolated, single-row fixture.
+fn transcript_lifecycle(dir: &std::path::Path, id: &str) {
+    use super::{append::append_session, journal::settle_journal, replace::stamp};
+    let home = dir.parent().unwrap();
+    let open = |p: &std::path::Path| {
+        open_absolute(
+            &p.as_os_str().encode_wide().collect::<Vec<_>>(),
+            super::handles::READ_ONLY,
+            SHARE_ALL,
+            0x02000000 | OPEN_REPARSE,
+        )
+        .unwrap()
+    };
+    let version = |p: &std::path::Path| stamp(&open(p)).unwrap();
+    let key = |p: &std::path::Path| admission::identity_key(admission::identity(&open(p)).unwrap());
+    let user = Identity::current().unwrap();
+    let sid = String::from_utf16(&user.principal().unwrap()).unwrap();
+    let proof = format!("{sid}\n{}\n{}\n{id}", key(home), key(dir));
+    let home = hex(home.as_os_str().encode_wide().flat_map(u16::to_le_bytes));
+    let source = dir.join(format!("{id}.jsonl"));
+    let marker = dir.join(format!(".{id}.deleted"));
+    let metadata = dir.join(format!("{id}.meta.json"));
+    let folder = dir.join(id);
+    let inflight = folder.join("turn-inflight.json");
+    let stamp = || version(&source);
+    assert_eq!(fs::read(&source).unwrap(), b"\n");
+    let descriptor =
+        |path: &std::path::Path| super::handles::read_descriptor(&open(path)).unwrap().1;
+    let before = descriptor(&source);
+    let folder_before = descriptor(&folder);
+    let metadata_before = descriptor(&metadata);
+    let journal_before = descriptor(&inflight);
+    for item in [&folder_before, &metadata_before, &journal_before] {
+        assert!(item.owner == before.owner);
+    }
+    let body = "{\"text\":\"\u{d55c}\u{ae00}\"}\n{}\n";
+    let hash = "ucgOFWG1duafT/BW1Ig2dD9/5dO4mRPflVCr2Ntq5/A=";
+    let append = format!(
+        "append-v1\n{proof}\n{}\n1\n{}\n{hash}\n{body}",
+        stamp(),
+        body.len()
+    );
+    assert!(append_session(&home, &append, || false).is_none());
+    assert!(append_session(&home, &append, || true).is_some());
+    let send = |request: &str, allow: bool| replace_configuration(&home, request, || allow);
+    let touch = format!("touch-v1\n{proof}\n{}\nbump", stamp());
+    assert_eq!(send(&touch, false), b'X');
+    assert_eq!(send(&touch, true), b'C');
+    let retire = format!(
+        "journal-retire-v1\n{proof}\n{}\n{}\n{}",
+        key(&folder),
+        version(&inflight),
+        stamp()
+    );
+    let mut compared = false;
+    assert!(!settle_journal(&home, &retire, |data, _| {
+        compared = true;
+        assert_eq!(data, br#"{"v":1,"startedAt":7}"#);
+        false
+    }));
+    assert!(compared);
+    let journal = || {
+        format!(
+            "journal-v1\n{proof}\n{}\n{}\n22\ndpRqDyAcPHO4CE1ORkegZBeVmtQSdkyPMX5VmxDsttE=\n{{\"v\":1,\"startedAt\":42}}",
+            key(&folder),
+            version(&inflight)
+        )
+    };
+    let other = dir.join(format!("{id}.linked"));
+    crate::faults::link_fixture_entry(&inflight, &other).unwrap();
+    assert_eq!(send(&journal(), true), b'X');
+    crate::faults::unlink_fixture_entry(&other).unwrap();
+    assert_eq!(send(&journal(), false), b'X');
+    assert!(journal_before == descriptor(&inflight));
+    assert_eq!(fs::read(&inflight).unwrap(), br#"{"v":1,"startedAt":7}"#);
+    assert_eq!(send(&journal(), true), b'C');
+    assert!(descriptor(&inflight).owner == Some(user.sid.clone()));
+    assert!(folder_before == descriptor(&folder));
+    let folded = format!(
+        "journal-folded-v1\n{proof}\n{}\n{}\n{}",
+        key(&folder),
+        version(&inflight),
+        stamp()
+    );
+    assert!(settle_journal(&home, &folded, |_, _| panic!(
+        "unexpected comparison"
+    )));
+    assert!(!inflight.exists());
+    let checkpoints = super::archive_publish::exercise_private_archive(&home, dir, &proof, id);
+    let mark = format!("session-marker-v1\n{proof}\nmark\n\n{}", stamp());
+    assert_eq!(send(&mark, false), b'X');
+    assert!(!marker.exists());
+    assert_eq!(send(&mark, true), b'C');
+    // Recovery finds a live transcript and must only clear its own marker.
+    let clear = format!(
+        "session-marker-v1\n{proof}\nclear\n{}\n{}",
+        version(&marker),
+        stamp()
+    );
+    assert_eq!(send(&clear, true), b'C');
+    assert_eq!(send(&mark, true), b'C');
+    let delete = || {
+        format!(
+            "session-delete-v1\n{proof}\n{}\n{checkpoints}\n\n{}\n{}",
+            version(&marker),
+            version(&metadata),
+            stamp()
+        )
+    };
+    crate::faults::link_fixture_entry(&metadata, &other).unwrap();
+    assert_eq!(send(&delete(), true), b'X');
+    crate::faults::unlink_fixture_entry(&other).unwrap();
+    assert_eq!(send(&delete(), false), b'X');
+    assert_eq!(fs::read(&metadata).unwrap(), b"{}");
+    assert!(metadata_before == descriptor(&metadata));
+    assert_eq!(fs::read(&source).unwrap(), format!("\n{body}").as_bytes());
+    assert!(before == super::handles::read_descriptor(&open(&source)).unwrap().1);
+    assert_eq!(send(&delete(), true), b'C');
+    assert!(!source.exists() && !metadata.exists());
+    assert_eq!(send(&clear, true), b'X');
+    let retire = format!("session-marker-v1\n{proof}\nclear\n{}\n", version(&marker));
+    assert_eq!(send(&retire, true), b'C');
+    assert!(!marker.exists());
+}
+
+// The hosted owner differential creates a new isolated fixture.
+// It exercises the real owner SID, not a non-elevated token.
+#[test]
+#[ignore = "requires the hosted owner fixture"]
+fn hosted_transcript_owners() {
+    use super::{
+        handles::{READ_ONLY, read_descriptor},
+        replace::SessionDataOwner,
+        root::ADMINISTRATORS,
+    };
+    for (key, expected) in [
+        ("AVE_CI_OWNER_CLAIM_DIFFERENTIAL", "1"),
+        ("GITHUB_ACTIONS", "true"),
+        ("RUNNER_ENVIRONMENT", "github-hosted"),
+    ] {
+        assert_eq!(std::env::var(key).as_deref(), Ok(expected));
+    }
+    let user = Identity::current().unwrap();
+    assert!(user.administrator);
+    let folder = PathBuf::from(std::env::var_os("AVE_CI_TRANSCRIPT_DIR").unwrap());
+    let id = std::env::var("AVE_CI_TRANSCRIPT_ID").unwrap();
+    assert!(super::replace::valid_session_id(&id));
+    let temp = PathBuf::from(std::env::var_os("RUNNER_TEMP").unwrap())
+        .canonicalize()
+        .unwrap();
+    let expected = temp
+        .join(format!("ave-owner-claim-{}", id.replace('-', "")))
+        .join("profile")
+        .join("sessions");
+    assert!(folder.canonicalize().unwrap() == expected);
+    let legacy = format!("{id}.jsonl");
+    let parent = open_absolute(
+        &folder.as_os_str().encode_wide().collect::<Vec<_>>(),
+        READ_ONLY,
+        SHARE_ALL,
+        0x02000000 | OPEN_REPARSE,
+    )
+    .unwrap();
+    let acl = super::replace::private(&parent, &user).unwrap();
+    let creation = Creation::new(&user.sid).unwrap();
+    let mut control = None;
+    for (name, owner) in [
+        ("control.jsonl", user.sid.as_slice()),
+        (legacy.as_str(), ADMINISTRATORS),
+    ] {
+        let file = creation
+            .relative(
+                &HomeOpen {
+                    access: READ_ONLY,
+                    share: SHARE_ALL,
+                    disposition: OPEN,
+                    directory: false,
+                    no_reparse: true,
+                },
+                &parent,
+                &ascii(name),
+                false,
+                "Missing owner fixture",
+            )
+            .unwrap()
+            .unwrap();
+        let descriptor = read_descriptor(&file).unwrap().1;
+        assert!(descriptor.owner.as_deref() == Some(owner));
+        if let Some(expected) = &control {
+            assert!(&descriptor.dacl == expected);
+            assert!(super::replace::private_acl(descriptor, &user, Some((&acl, false))).is_err());
+        } else {
+            control = Some(descriptor.dacl);
+        }
+        let proof = SessionDataOwner::default();
+        proof.verify(&file, &user, &acl).unwrap();
+        proof.verify(&file, &user, &acl).unwrap();
+    }
+    drop(super::replace::open_directory(&creation, &parent, ".checkpoints", true).unwrap());
+    drop(parent);
+    transcript_lifecycle(&folder, &id);
 }

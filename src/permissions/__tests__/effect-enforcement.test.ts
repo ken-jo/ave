@@ -1,3 +1,4 @@
+import { COMMAND_LINE } from "../../__tests__/support/turn-start.js";
 import { testSurface } from "../../__tests__/support/approval-surface.js";
 // Actual effects retain descriptor scope, common policy ordering and effect-before-execution enforcement.
 import { registerRunSession, __resetRunGrantsForTest } from "../run-grants.js";
@@ -1675,7 +1676,7 @@ describe("exact effect authority and sealed execution", () => {
   it("owner-away effect cards carry their unlimited-wait policy marker", async () => {
     const { gate, requests } = makeGate("allow-once");
     const api = enforceMutatingEffects(makeApi([]), deps(gate));
-    await runWithEffectGateContext({ headless: false, toolName: "outer", permissionContext: { ownerUnattended: true } }, () => api.callLlm("hello"));
+    await runWithEffectGateContext({ headless: false, toolName: "outer", permissionContext: { start: COMMAND_LINE } }, () => api.callLlm("hello"));
     expect(requests[0].ownerUnattended).toBe(true);
   });
 
@@ -1842,7 +1843,7 @@ describe("human fallback termination", () => {
     const gate = { requestAndWait: vi.fn(async (request: ApprovalRequest) => ({ requestId: request.id, choice: "deny-once", rememberPattern: "Nobody can approve this request; do not retry." })) } as unknown as ApprovalGate;
     const log: string[] = [];
     const api = enforceMutatingEffects(makeApi(log), deps(gate));
-    await runWithEffectGateContext({ headless: false, toolName: "outer", permissionContext: { ownerUnattended: true } }, async () => {
+    await runWithEffectGateContext({ headless: false, toolName: "outer", permissionContext: { start: COMMAND_LINE } }, async () => {
       await expect(api.callLlm("hello")).rejects.toThrow("Nobody can approve this request; do not retry.");
     });
     expect(log).toEqual([]);

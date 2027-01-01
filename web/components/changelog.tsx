@@ -1,4 +1,4 @@
-import { releases, type ChangeBlock, type Inline, type ListItem, type Release } from "@/lib/changelog";
+import { listedReleases, releases, type ChangeBlock, type Inline, type ListItem, type Release } from "@/lib/changelog";
 import { englishRelease, staleEnglishNotes } from "@/lib/changelog-en";
 import { koreanBlocks } from "@/lib/changelog-ko";
 import type { Locale } from "@/lib/i18n";
@@ -93,7 +93,7 @@ function ReleaseEntry({ r, locale }: { r: Release; locale: Locale }) {
 export function ChangelogPage({ locale }: { locale: Locale }) {
   const c = pagesCopy(locale).changelog;
   const all = releases();
-  const stale = staleEnglishNotes(all.map((r) => r.name));
+  const stale = staleEnglishNotes(listedReleases().map((r) => r.name));
   if (stale.length) throw new Error(`lib/changelog-en.ts has notes for releases CHANGELOG.md does not list: ${stale.join(", ")}`);
   return (
     <>

@@ -13,8 +13,8 @@ import { deleteHeldResults } from "./held-results.js";
 import { MAX_TOOL_RESULT_ARTIFACT_BYTES, MAX_TOOL_OUTPUT_PREVIEW_CHARS, normalizeToolOutputArtifactInfo, type ToolOutputCapture, type ToolOutputArtifactInfo } from "../shared/tool-output-artifact.js";
 import { isValidSessionId, SESSION_ID_NAMESPACE_KINDS } from "../shared/session-id.js";
 import type { BackgroundShellHandle, BackgroundShellRecovery } from "../shared/shell-tasks.js";
-import { withFileLock } from "../lib/with-file-lock.js";
-import { SYNC_UI_BLOCKING_ATTEMPTS } from "../lib/transient-fs-lock-retry.js";
+import { withFileLock, withInProcessFileQueue } from "../lib/with-file-lock.js";
+import { retryOnFileLock, SYNC_UI_BLOCKING_ATTEMPTS } from "../lib/transient-fs-lock-retry.js";
 import { errorMessage } from "../shared/error-message.js";
 import { syncExistingFile, writeUtf8FileAtomic, replaceUtf8FileAtomicIf, isMissingPathError, syncExistingFileSync } from "../lib/atomic-file.js";
 import { isSessionTaskItem, type SessionTaskItem } from "../shared/session-tasks.js";
@@ -1233,10 +1233,19 @@ export class SessionRepository {
     const path = turnInflightPath(this.sessionsDir, sessionId);
     const before = lstatSync(path, { bigint: true, throwIfNoEntry: false });
     if (!before) return;
-    return () => {
-      const current = lstatSync(path, { bigint: true, throwIfNoEntry: false });
-      if (current && current.dev === before.dev && current.ino === before.ino && current.birthtimeNs === before.birthtimeNs
-        && current.ctimeNs === before.ctimeNs && current.size === before.size) removeTurnInflightRecord(path);
+    return async () => {
+      // The transcript is durable. Cleanup cannot turn it into a failed save,
+      // and a wait for a scanner may let a different journal take its place.
+      try {
+        await retryOnFileLock(async () => {
+          if (this.isTurnJournalLive(sessionId)) return;
+          const current = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+          if (current && current.dev === before.dev && current.ino === before.ino && current.birthtimeNs === before.birthtimeNs
+            && current.ctimeNs === before.ctimeNs && current.size === before.size) removeTurnInflightRecord(path);
+        }, 3);
+      } catch {
+        log.warn({ sessionId }, "Journal retirement unconfirmed after saving the conversation");
+      }
     };
   }
 
@@ -1245,16 +1254,26 @@ export class SessionRepository {
   protected replaceSessionFile(
     path: string,
     body: string,
-    { version, canCommit }: { version?: string; canCommit?: () => boolean } = {},
+    { version, canCommit, metadataId }: { version?: string; canCommit?: () => boolean; metadataId?: string } = {},
   ): Promise<boolean> {
     let checkVersion = version !== undefined;
-    return replaceUtf8FileAtomicIf(path, body, () => {
+    const stillCurrent = () => {
       const current = fileVersion(path);
       if (checkVersion && current !== version) throw new Error("Session source changed during replacement");
       version = current;
       checkVersion = true;
       return canCommit?.() ?? true;
-    });
+    };
+    if (metadataId !== undefined) {
+      const replace = this.bindMetadataReplacement(metadataId, path, stillCurrent);
+      if (replace) return replace(body);
+    }
+    return replaceUtf8FileAtomicIf(path, body, stillCurrent);
+  }
+
+  protected bindMetadataReplacement(_sessionId: string, _target: string, _current: () => boolean):
+    ((body: string) => Promise<boolean>) | undefined {
+    return undefined;
   }
 
   /** Reconcile only saved result rows. No command output is recovered from the launcher. */
@@ -1658,7 +1677,7 @@ export class SessionRepository {
   }
 
   /** The conversations a marker names, or undefined for one that asks for a whole rebuild or cannot be read. */
-  private readOwedMarker(): string[] | undefined {
+  protected readOwedMarker(): string[] | undefined {
     try {
       const marker: unknown = JSON.parse(readFileSync(join(this.sessionsDir, SEARCH_REPAIR_INTENT), "utf8"));
       if (!isRecord(marker) || !Array.isArray(marker.owed) || marker.owed.length === 0) return undefined;
@@ -2430,7 +2449,9 @@ export class SessionRepository {
     const capturedRootGeneration = guardedProjectKey
       ? this.projectRootGeneration(guardedProjectKey)
       : undefined;
-    await withFileLock(this.sessionMetadataLockPath(sessionId), async () => {
+    const owner = this.bindMetadataOwner();
+    const save = () => withFileLock(this.sessionMetadataLockPath(sessionId), async () => {
+      owner?.verify();
       this.assertSessionWritable(sessionId);
       this.beforeMetadataWrite(targetPath);
       await this.mutateSessionSearchSource(sessionId, async () => {
@@ -2468,6 +2489,7 @@ export class SessionRepository {
             this.rememberDetachedWireTerminal(sessionId, safe);
           }
           const committed = await this.replaceSessionFile(targetPath, JSON.stringify(safe, null, 2), {
+            metadataId: sessionId,
             canCommit: () => shouldDetachProject || !guardedProjectKey
               || capturedRootGeneration === this.projectRootGeneration(guardedProjectKey),
           });
@@ -2476,6 +2498,20 @@ export class SessionRepository {
         this.notePaneSession(sessionId, safe);
       }, hint);
     });
+    if (!owner) return save();
+    // Keep later saves of this sidecar behind the interrupted save without
+    // locking other windows out of unrelated sessions during recovery.
+    return withInProcessFileQueue(targetPath, async () => {
+      await owner.ready([{ targetPath }]);
+      return save();
+    });
+  }
+
+  protected bindMetadataOwner(): {
+    ready(targets: readonly { targetPath: string }[]): Promise<void>;
+    verify(): void;
+  } | undefined {
+    return undefined;
   }
 
   protected beforeMetadataWrite(_path: string): void {}
@@ -2551,6 +2587,8 @@ export class SessionRepository {
       next: Record<string, unknown>;
     };
     const metadataTargets = this.sessionMetadataTargets();
+    const owner = this.bindMetadataOwner();
+    if (owner) await owner.ready(metadataTargets);
 
     let detachedCount = 0;
     const withAllMetadataLocks = async <T>(
@@ -2566,6 +2604,7 @@ export class SessionRepository {
     };
 
     await withAllMetadataLocks(0, async () => {
+      owner?.verify();
       const plans: DetachPlan[] = [];
       // Preflight every candidate while all locks are held before rewriting any metadata.
       for (const { sessionId, targetPath } of metadataTargets) {
@@ -2594,7 +2633,7 @@ export class SessionRepository {
       await this.withSearchSourceChange(async () => {
         // Keep root intent active through partial I/O failure so retry can repair metadata and the complete index.
         for (const { sessionId, targetPath, version, normalized, next } of plans) {
-          await this.replaceSessionFile(targetPath, JSON.stringify(next, null, 2), { version });
+          await this.replaceSessionFile(targetPath, JSON.stringify(next, null, 2), { version, metadataId: sessionId });
           const sessionTombstones = this.detachedProjectRootsBySession.get(sessionId)
             ?? new Set<string>();
           sessionTombstones.add(key);
@@ -3101,14 +3140,24 @@ export class SessionRepository {
     this.isSessionDeletionPending = isPending;
   }
 
-  pruneSessionDeletionMarkers(referencedIds: ReadonlySet<string>, sessionId?: string): void {
+  protected prepareDeletionMarker(_sessionId: string): { mark(): Promise<void>; clear(): Promise<void> } | undefined {
+    return undefined;
+  }
+
+  private async clearDeletionMarker(sessionId: string): Promise<void> {
+    const owner = this.prepareDeletionMarker(sessionId);
+    if (owner) await owner.clear();
+    else unlinkIfPresent(this.deletionMarkerPath(sessionId));
+  }
+
+  async pruneSessionDeletionMarkers(referencedIds: ReadonlySet<string>, sessionId?: string): Promise<void> {
     const candidates = sessionId === undefined ? readdirSync(this.sessionsDir)
       .filter((name) => name.startsWith(".") && name.endsWith(".deleted"))
       .map((name) => name.slice(1, -".deleted".length)) : [sessionId];
     for (const id of candidates) {
       if (!isValidSessionId(id) || referencedIds.has(id)) continue;
       try {
-        unlinkIfPresent(this.deletionMarkerPath(id));
+        await this.clearDeletionMarker(id);
       } catch (error) {
         log.warn("Conversation deletion marker could not be pruned for %s: %s", id, errorMessage(error));
       }
@@ -3126,16 +3175,37 @@ export class SessionRepository {
     else await removeArtifacts();
   }
 
-  async recoverSessionDeletion(sessionId: string): Promise<boolean> {
+  async recoverSessionDeletion(sessionId: string, options?: {
+    reserve(): Promise<boolean>;
+    onContention?: () => void;
+  }): Promise<boolean | undefined> {
     if (!isValidSessionId(sessionId)) throw new Error("Invalid conversation ID");
-    return withFileLock(join(this.sessionsDir, `${sessionId}.jsonl`), async () => {
+    const path = join(this.sessionsDir, `${sessionId}.jsonl`);
+    let acquired = false;
+    const recover = async () => {
+      acquired = true;
+      // Waiting for a live or abandoned lease is not a recovery attempt.
+      // Reserve durably before the first operation on this conversation.
+      if (options && !await options.reserve()) return undefined;
       if (this.hasSessionTranscript(sessionId)) {
-        if (!isSuggestionsSession(sessionId)) unlinkIfPresent(this.deletionMarkerPath(sessionId));
+        if (!isSuggestionsSession(sessionId)) await this.clearDeletionMarker(sessionId);
         return false;
       }
       await this.removeMarkedSessionArtifacts(sessionId);
       return true;
-    }, { createTarget: false });
+    };
+    if (options?.onContention) {
+      try {
+        return await withFileLock(path, recover, { createTarget: false, retries: 0 });
+      } catch (error) {
+        // Never replay an operation that started, even if the callback
+        // itself encountered a different locked file.
+        if (acquired || (error as NodeJS.ErrnoException)?.code !== "ELOCKED") throw error;
+        options.onContention();
+      }
+    }
+    // Cover a dead writer's ten-second lease without displacing a living writer.
+    return withFileLock(path, recover, { createTarget: false, retries: 26 });
   }
 
   private deletionMarkerPath(sessionId: string): string {
@@ -3148,7 +3218,9 @@ export class SessionRepository {
     const marker = this.deletionMarkerPath(sessionId);
     const hadTranscript = this.hasSessionTranscript(sessionId);
     const alreadyMarked = markDeleted && statPathIfPresent(marker) !== null;
-    if (markDeleted) {
+    const owner = markDeleted ? this.prepareDeletionMarker(sessionId) : undefined;
+    if (owner) await owner.mark();
+    else if (markDeleted) {
       // Stage the marker before unlinking. It blocks writes once the transcript is gone.
       const namespace = openFeatureNamespace("sessions", this.aveDir, { role: "ordinary" });
       if (!await namespace.writeExistingJson(basename(marker), true)) {
@@ -3157,9 +3229,17 @@ export class SessionRepository {
     }
     try {
       await this.deleteSessionArtifacts(sessionId);
-      if (markDeleted) syncExistingFileSync(marker);
+      // A bound deletion flushes the pinned marker after the transcript commit point.
+      if (markDeleted && !owner) syncExistingFileSync(marker);
     } catch (error) {
-      if (markDeleted && ((!alreadyMarked && !hadTranscript) || this.hasSessionTranscript(sessionId))) unlinkIfPresent(marker);
+      if (markDeleted && ((!alreadyMarked && !hadTranscript) || this.hasSessionTranscript(sessionId))) {
+        try {
+          if (owner) await owner.clear();
+          else unlinkIfPresent(marker);
+        } catch (cleanupError) {
+          log.warn("Conversation deletion marker remains pending for %s: %s", sessionId, errorMessage(cleanupError));
+        }
+      }
       throw error;
     }
   }

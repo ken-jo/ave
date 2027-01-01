@@ -1,3 +1,4 @@
+import { COMMAND_LINE } from "../../__tests__/support/turn-start.js";
 import { NO_APPROVER_MESSAGE } from "../../permissions/decision-pipeline.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, realpathSync } from "node:fs";
@@ -359,7 +360,7 @@ describe("Unattended helper restrictions", () => {
       return decision?.reasonCode;
     };
     const child = (ownerUnattended: boolean) => turnExtensionPolicyContext.run(
-      { allowExternalHooks: true, ownerUnattended, approvalSurface: "unavailable" },
+      { allowExternalHooks: true, ...(ownerUnattended ? { start: COMMAND_LINE } : {}), approvalSurface: "unavailable" },
       () => run("subagent"),
     );
     const parentResult = await run("main");
