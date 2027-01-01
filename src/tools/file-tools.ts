@@ -108,6 +108,8 @@ import { DOCUMENT_PARSE_MESSAGES } from "./preview-document-protocol.js";
 import { RENAME_FILE_LOCK_CODES } from "../lib/file-lock-codes.js";
 import { transientFsLockDelayMs } from "../lib/transient-fs-lock-retry.js";
 import { openWindowsStagedWrite } from "./windows-staged-write.js";
+import { computeLineChanges, splitLinesKeepingEnds } from "../shared/line-diff.js";
+import { maskSensitiveData } from "../audit/dlp-filter.js";
 import { MIN_TOOL_RESULT_TOKENS, toolOutputTokenBudget } from "../shared/tool-result-trim.js";
 import { budgetTokens } from "../shared/token-estimate.js";
 import {
@@ -1282,6 +1284,38 @@ const log = createLogger("file-tools");
  * Keep the line diff of a completed write for its chat card. Calls without a session and tool-use id
  * (tests, internal callers) have no card to serve and store nothing.
  */
+const MAX_LEFT_ENTRIES_SHOWN = 3;
+const MAX_CHANGED_LINES_SHOWN = 8;
+const MAX_CHANGED_CHARACTERS_SHOWN = 400;
+
+/** Whether `target` holds `content`, read from disk after the write; undefined when it could not be read. */
+async function standsAsWritten(target: string, content: string): Promise<boolean | undefined> {
+  try { return (await readFile(target)).equals(Buffer.from(content, "utf8")); }
+  catch { return undefined; }
+}
+
+/** What a later read of a just written file would tell, for a model that wrote `content` itself. */
+async function writeReadBack(target: string, content: string): Promise<{ readBack?: string }> {
+  const same = await standsAsWritten(target, content);
+  if (same === undefined) return {};
+  const lines = splitLinesKeepingEnds(content).length;
+  return { readBack: same ? `same as content, ${lines} ${lines === 1 ? "line" : "lines"}` : "differs from content" };
+}
+
+/** What a later read of a just edited file would tell: the lines that changed, as they stand, when they are few and hold nothing masked. */
+async function editReadBack(target: string, before: string, after: string): Promise<{ now?: string[]; readBack?: string }> {
+  const same = await standsAsWritten(target, after);
+  if (same === undefined) return {};
+  if (!same) return { readBack: "differs from the edit" };
+  const lines = splitLinesKeepingEnds(after);
+  const changed = computeLineChanges(splitLinesKeepingEnds(before), lines)
+    .flatMap(({ newStart, newCount }) => lines.slice(newStart, newStart + newCount).map((line, at) => `${newStart + at + 1}\t${line.trimEnd()}`));
+  const text = changed.join("\n");
+  const shown = changed.length > 0 && changed.length <= MAX_CHANGED_LINES_SHOWN && text.length <= MAX_CHANGED_CHARACTERS_SHOWN
+    && sensitiveFilePattern(target) === null && maskSensitiveData(text).masked === text;
+  return { ...(shown && { now: changed }), readBack: `as edited, all other lines unchanged, ${lines.length} in all` };
+}
+
 async function storeWriteDiff(ctx: ToolExecutionContext, before: string | null, after: string): Promise<boolean> {
   const sessionId = typeof ctx.metadata?.sessionId === "string" ? ctx.metadata.sessionId : "";
   const toolUseId = typeof ctx.metadata?.toolUseId === "string" ? ctx.metadata.toolUseId : "";
@@ -1390,7 +1424,7 @@ export class WriteFileTool extends FileTool<typeof WriteFileInputSchema> {
     // A skipped pre-image (oversized or binary) has no honest diff; the card then shows the path and size only.
     const hasSidecar = skipSidecar ? false : await storeWriteDiff(ctx, isNewFile ? null : before, after);
     const details = { path: target, bytes: afterBytes, ...(isNewFile ? { isNewFile: true } : {}), ...(hasSidecar ? { hasSidecar: true } : {}) };
-    return { output: JSON.stringify(details), isError: false, metadata: details };
+    return { output: JSON.stringify({ ...details, ...await writeReadBack(target, after) }), isError: false, metadata: details };
   }
 }
 
@@ -1512,7 +1546,7 @@ export class EditFileTool extends TextEditTool<typeof EditFileInputSchema> {
       replacements: input.replaceAll ? occurrences : 1,
       ...(await storeWriteDiff(ctx, current, next) ? { hasSidecar: true } : {}),
     };
-    return { output: JSON.stringify(details), isError: false, metadata: details };
+    return { output: JSON.stringify({ ...details, ...await editReadBack(target, current, next) }), isError: false, metadata: details };
   }
 }
 
@@ -1560,7 +1594,7 @@ export class MultiEditTool extends TextEditTool<typeof MultiEditInputSchema> {
       replacements: totalReplacements,
       ...(await storeWriteDiff(ctx, current, next) ? { hasSidecar: true } : {}),
     };
-    return { output: JSON.stringify(details), isError: false, metadata: details };
+    return { output: JSON.stringify({ ...details, ...await editReadBack(target, current, next) }), isError: false, metadata: details };
   }
 }
 
@@ -1848,7 +1882,7 @@ export class MoveFileTool extends FileTool<typeof MoveFileInputSchema> {
         noteOwnedWrite(destination, moved);
       }
       return {
-        output: JSON.stringify({ sourcePath: source, destinationPath: destination }),
+        output: JSON.stringify({ sourcePath: source, destinationPath: destination, ...await this.leftBeside(source, ctx) }),
         isError: false,
         metadata: { sourcePath: source, destinationPath: destination },
       };
@@ -1872,6 +1906,18 @@ export class MoveFileTool extends FileTool<typeof MoveFileInputSchema> {
     const sessionId = sessionIdOf(ctx);
     if (sessionId !== undefined && !result.isError) await terminalFileEvidence.recordWrite(sessionId, destination, undefined, moved);
     return result;
+  }
+
+  /** The last few entries of the folder a file was moved out of. Left out when a listing of the folder would hold one of them back. */
+  private async leftBeside(source: string, ctx: ToolExecutionContext): Promise<{ leftInSourceFolder?: string[] }> {
+    const folder = dirname(source);
+    try {
+      const count = (await readdir(folder)).length;
+      if (count > MAX_LEFT_ENTRIES_SHOWN || this.ensureAllowed(folder, ctx, "read")) return {};
+      const listed = await listEntries(folder, 1, count + 1);
+      if (!listed.ok || listed.value.truncated || listed.value.entries.length !== count) return {};
+      return { leftInSourceFolder: listed.value.entries.map(entry => entry.relativePath) };
+    } catch { return {}; }
   }
 
   private async movePosixFileExclusively(
