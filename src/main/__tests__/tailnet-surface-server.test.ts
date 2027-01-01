@@ -1948,6 +1948,56 @@ describe("own-device admission", () => {
     expect(store.activatePairing).not.toHaveBeenCalled();
   });
 
+  it.each([null, { version: 1 }, { version: 1, admittedActorId: "invalid" }, { version: 9, admittedActorId: OWN_ACTOR }])(
+    "preserves an unreadable grant on both enable and release (%#)",
+    async raw => {
+      const namespace = memoryNamespace({ [ADMISSION_FILE]: raw });
+      const write = vi.spyOn(namespace, "writeJson");
+      const store = fakeStore([{ id: PENDING_ID, actorId: OWN_ACTOR, state: "pending" }]);
+      const runtime = fakeRuntime(store);
+      for (const enabled of [false, true]) {
+        await expect(setTailnetOwnDeviceAdmission(enabled, { runtime, namespace })).rejects.toThrow("tailnet-own-device-admission-unavailable");
+      }
+      expect(write).not.toHaveBeenCalled();
+      expect(store.activatePairing).not.toHaveBeenCalled();
+      expect(store.revokePairing).not.toHaveBeenCalled();
+      expect(await namespace.readJson(ADMISSION_FILE, null)).toEqual(raw);
+    },
+  );
+
+  it("keeps manual pairing available while the automatic admission ledger is locked", async () => {
+    const namespace = memoryNamespace({ [ADMISSION_FILE]: { version: 1, admittedActorId: OWN_ACTOR } });
+    const read = vi.spyOn(namespace, "readJson").mockRejectedValue(new Error("locked private path"));
+    const write = vi.spyOn(namespace, "writeJson");
+    const store = fakeStore();
+    const runtime = fakeRuntime(store);
+    const deviceStatus = await deviceStatusFor({ namespace, runtime, probeLogin: OWNER_LOGIN });
+    await expect(isTailnetOwnDeviceAdmissionEnabled(namespace)).resolves.toBe(false);
+    await expect(deviceStatus(OWNER_LOGIN, OWN_ACTOR)).resolves.toEqual({ pairing: "pending", ownDevice: true });
+    await expect(setTailnetOwnDeviceAdmission(true, { runtime, namespace })).rejects.toEqual(new Error("tailnet-own-device-admission-unavailable"));
+    expect(write).not.toHaveBeenCalled();
+    expect(store.activatePairing).not.toHaveBeenCalled();
+    const options = read.mock.calls[0]?.[2];
+    expect(options?.policy).toBe("block");
+    expect(options?.validate?.(null)).toBe(false);
+    expect(options?.validate?.({ version: 1, admittedActorId: null })).toBe(true);
+    read.mockRestore();
+    await expect(deviceStatus(OWNER_LOGIN, OWN_ACTOR)).resolves.toEqual({ pairing: "active", ownDevice: true });
+  });
+
+  it("checks the admission ledger again at commit and never activates after a refused write", async () => {
+    const namespace = memoryNamespace();
+    const read = vi.spyOn(namespace, "readJson");
+    const write = vi.spyOn(namespace, "writeJson").mockRejectedValueOnce(new Error("locked private path"));
+    const store = fakeStore([{ id: PENDING_ID, actorId: OWN_ACTOR, state: "pending" }]);
+    const runtime = fakeRuntime(store);
+    await expect(setTailnetOwnDeviceAdmission(true, { runtime, namespace })).rejects.toEqual(new Error("tailnet-own-device-admission-unavailable"));
+    expect(store.activatePairing).not.toHaveBeenCalled();
+    expect(write.mock.calls[0]?.[2]).toEqual(read.mock.calls[0]?.[2]);
+    expect(write.mock.calls[0]?.[2]?.policy).toBe("block");
+    await expect(isTailnetOwnDeviceAdmissionEnabled(namespace)).resolves.toBe(false);
+  });
+
   it("has no admission to change without a pairing runtime", async () => {
     await expect(setTailnetOwnDeviceAdmission(true, {
       runtime: null,
