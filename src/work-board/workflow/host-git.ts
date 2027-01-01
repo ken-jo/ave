@@ -616,7 +616,7 @@ export async function configuredWorkflowPush(git: HostGit, cwd: string, runId: s
   } catch { return refused; }
 }
 
-function pushHost(url: string): string {
+export function pushHost(url: string): string {
   if (url.includes("://")) {
     try { return new URL(url).hostname; } catch { return ""; }
   }

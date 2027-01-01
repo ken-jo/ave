@@ -4,7 +4,7 @@ import { createSandboxProcessHome } from "../permissions/sandbox-process-home.js
 import { createHostGit } from "../work-board/workflow/host-git.js";
 import { type PrePushHook, runUnattendedGitStep } from "../work-board/workflow/repository-remote.js";
 import type { ToolExecutionResult } from "./types.js";
-import { quotePowerShell, type UnattendedGitLine } from "./unattended-git-line.js";
+import { quotePowerShell, type UnattendedGitLine, type UnattendedGitWork } from "./unattended-git-line.js";
 
 export interface UnattendedGitRun {
   cwd: string;
@@ -14,7 +14,7 @@ export interface UnattendedGitRun {
   /** Why the line may not work in the folder, or null. */
   folderViolation(folder: string): string | null;
   isolatedCanWrite(path: string): boolean;
-  runBegan: number | undefined;
+  work: Omit<UnattendedGitWork, "line">;
   /** Runs one command in the isolation, in the folder. `readable`: a private folder of Ave that this command alone may read. */
   execute(command: string, folder: string, readable?: string): Promise<ToolExecutionResult>;
 }
@@ -58,7 +58,7 @@ export async function runUnattendedGitLine(line: UnattendedGitLine, run: Unatten
         // No isolated command can read or write a home that is not its own.
         const home = createSandboxProcessHome();
         const result = violation !== null ? { ok: false, output: violation } : await runUnattendedGitStep({
-          git, cwd: folder, privateFolder: home.path, runBegan: run.runBegan,
+          git, cwd: folder, privateFolder: home.path, ...run.work,
           runIsolatedGit: (commands, readable) => isolated(isolatedGitCommand(commands, run.dialect), folder, readable), timeoutMs: run.timeoutMs, ...(run.signal ? { signal: run.signal } : {}), isolatedCanWrite: run.isolatedCanWrite,
           runPrePush: hook => isolated(prePushCommand(hook, run.dialect), folder),
         }, at.step).finally(() => home.cleanup());

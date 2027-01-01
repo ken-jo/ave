@@ -188,6 +188,14 @@ process.exit(require("node:child_process").spawnSync("git", [service.slice(4), $
     await run(`cd made && ${IDENTITY} && git commit --allow-empty -m made && cd ..`, "allow", "command line", true);
     expect(await run("git -C made push origin HEAD:refs/heads/taken", "allow", "command line, after a web page", true)).toContain("new connection");
     expect(remoteHead("taken")).toBe("");
+    // A rule the person saved for the host is the grant, and one that denies it holds for the repository's own address too.
+    await manager.addRulePersist({ pattern: "WebFetch(domain:elsewhere.test)", action: "allow" }, { kind: "user" });
+    const granted = await run("git -C made push origin HEAD:refs/heads/taken", "allow", "command line, after a web page", true);
+    expect(remoteHead("taken"), granted).not.toBe("");
+    await manager.addRulePersist({ pattern: "WebFetch(domain:example.test)", action: "deny" }, { kind: "user" });
+    expect(await run("git push origin HEAD:refs/heads/elsewhere", "allow", "command line", true)).toMatch(/rules do not allow/u);
+    expect(remoteHead("elsewhere")).toBe("");
+    execFileSync("rm", [join(root, "permissions.json")]);
     execFileSync("rm", ["-rf", join(project, "made"), join(project, "plant.cjs"), join(project, "shallow")]);
 
     await refused("git config core.sshCommand 'touch ran' && git push origin HEAD:refs/heads/elsewhere", /./u);

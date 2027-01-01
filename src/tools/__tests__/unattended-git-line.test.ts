@@ -66,7 +66,7 @@ describe("a line of git work that nobody watches", () => {
       ran.length = 0;
       const line = bash(command);
       if (line === undefined) throw new Error("The line has no remote part");
-      return runUnattendedGitLine(line, { cwd: "/work", dialect: "bash", timeoutMs: 1_000, runBegan: undefined, signal: undefined, folderViolation: folder => `outside: ${folder}`, isolatedCanWrite: () => false,
+      return runUnattendedGitLine(line, { cwd: "/work", dialect: "bash", timeoutMs: 1_000, work: { runBegan: undefined, addressRule: async () => undefined }, signal: undefined, folderViolation: folder => `outside: ${folder}`, isolatedCanWrite: () => false,
         execute: async (text, folder) => { ran.push(`${folder}: ${text}`); return { output: text, isError: false, metadata: { returncode: 0 }, ...answer(text) }; } });
     };
     const moved = await run("cd sub && git push; git status", () => ({}));

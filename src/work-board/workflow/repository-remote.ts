@@ -1,7 +1,7 @@
 import { accessSync, closeSync, constants, existsSync, fchmodSync, lstatSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { hasControlChars } from "../../shared/display-safe-text.js";
-import { COMMIT_ID, type HostGit, HostGitError, readRemoteUrl, REMOTE_NAME, remoteGitCall, SIGN_IN_FAILURE, withoutUrlSecrets } from "./host-git.js";
+import { COMMIT_ID, type HostGit, HostGitError, pushHost, readRemoteUrl, REMOTE_NAME, remoteGitCall, SIGN_IN_FAILURE, withoutUrlSecrets } from "./host-git.js";
 import { holdDir, OwnedFsError } from "./owned-fs.js";
 
 /** One part of a line of git work that only the host can do: it needs the person's sign-in, or the repository's settings. */
@@ -24,6 +24,8 @@ export interface UnattendedGitHost {
   signal?: AbortSignal;
   /** When the conversation's run began; an address set later is not the repository's own. */
   runBegan: number | undefined;
+  /** What the person's saved rules say about a connection to the host. */
+  addressRule(host: string): Promise<"allow" | "refuse" | undefined>;
   /** Whether an isolated command of this conversation may have written the file. */
   isolatedCanWrite(path: string): boolean;
   /** Runs the hook in the isolation. */
@@ -130,12 +132,11 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
     const remote = named ?? (use === "push" ? last(`branch.${current}.pushremote`) ?? last("remote.pushdefault") : undefined)
       ?? last(`branch.${current}.remote`) ?? (remotes.length === 1 ? remotes[0] : undefined) ?? "origin";
     if (!REMOTE_NAME.test(remote) || !remotes.includes(remote)) refuse("Ave reaches only a remote that the repository's settings name.");
-    if (!repository.ownAddress) refuse("The settings of this repository were written during this run, so its address is a new connection, and nobody is there to allow it.");
     return remote;
   }
 
   /** A repository of Ave's own with this one remote, the refs as they are now and the project's objects to read. */
-  async function mirror({ common, settings }: Repository, remote: string, use: "push" | "fetch"): Promise<Mirror> {
+  async function mirror({ common, settings, ownAddress }: Repository, remote: string, use: "push" | "fetch"): Promise<Mirror> {
     const unread = "The refs of the repository could not be read.";
     const folder = mkdtempSync(join(host.privateFolder, "git-")), control = join(folder, ".git");
     const format = await read(["rev-parse", "--show-object-format"], unread);
@@ -157,7 +158,11 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
     const head = current === undefined ? await read(["rev-parse", "--verify", "--quiet", "HEAD"], unread) : "";
     await read(current === undefined ? ["update-ref", "--no-deref", "HEAD", head] : ["symbolic-ref", "HEAD", `refs/heads/${current}`], unread, folder);
     const found = await readRemoteUrl(host.git, folder, remote, remoteGitCall(host.timeoutMs), use);
-    return "url" in found ? { folder, remote, url: withoutUrlSecrets(found.url), refs: await refsIn(folder) } : refuse("The remote has no single https or ssh address.");
+    if (!("url" in found)) return refuse("The remote has no single https or ssh address.");
+    const rule = await host.addressRule(pushHost(found.url));
+    if (rule === "refuse") refuse("The user's rules do not allow a connection to this address.");
+    if (!ownAddress && rule !== "allow") refuse("The settings of this repository were written during this conversation, so its address is a new connection, and nobody is there to allow it.");
+    return { folder, remote, url: withoutUrlSecrets(found.url), refs: await refsIn(folder) };
   }
 
   const refsIn = async (folder: string): Promise<string[]> => (await read(["for-each-ref", "--format=%(objectname) %(refname)"], "The refs could not be read.", folder)).split("\n");

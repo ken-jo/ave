@@ -861,12 +861,17 @@ export async function executeAuthorizedToolInvocation(
     }
     if (decision.choice !== "allow-once" || isHostApprovalRejectedDecision(decision)) throw browserApprovalRejected();
   };
+  const addressRule = async (host: string): Promise<"allow" | "refuse" | undefined> => {
+    const rules = await services.permissionManager?.checkNetworkRules(`https://${host}/`, executionCwd);
+    return rules === undefined ? undefined : rules.decision === "allow" && !rules.admissionDenial && !rules.floor ? "allow"
+      : rules.decision !== undefined || rules.admissionDenial || rules.floor ? "refuse" : undefined;
+  };
   const executionContext: ToolExecutionContext = {
     cwd: executionCwd,
     ...(tool.source === "builtin" && tool.name === "agent_spawn" && invocationPermissionContext.conversationAnswers && !sessionAuthorityWithheld(sessionId)
       ? { conversationAnswers: invocationPermissionContext.conversationAnswers } : {}),
     ...(invocationPermissionContext.newRepositories?.controls.length ? { newRepositories: invocationPermissionContext.newRepositories.controls } : {}),
-    ...(invocationPermissionContext.unattendedGit?.line ? { unattendedGit: { line: invocationPermissionContext.unattendedGit.line, runBegan: invocationPermissionContext.unattendedGit.runBegan } } : {}),
+    ...(invocationPermissionContext.unattendedGit?.line ? { unattendedGit: { line: invocationPermissionContext.unattendedGit.line, runBegan: invocationPermissionContext.unattendedGit.runBegan, addressRule } } : {}),
     ...(canonicalBrowser ? {
       authorizeBrowserSite: async (url: string, lifecycleSignal?: AbortSignal): Promise<void> => {
         const openedCards: ApprovalRequestInput[] = [];

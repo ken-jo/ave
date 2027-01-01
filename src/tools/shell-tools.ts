@@ -2437,7 +2437,7 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
     }
     if (ctx.unattendedGit !== undefined && !disposableExecution && hostShellPlan.mode === "os-sandbox") {
       if (ctx.preparedShellInvocation !== undefined) disposePreparedShellInvocation(ctx.preparedShellInvocation);
-      return runUnattendedGitLine(ctx.unattendedGit.line, unattendedGitRun(ctx, resolvedCwd, timeoutSeconds, "bash",
+      return runUnattendedGitLine(ctx.unattendedGit.line, unattendedGitRun(ctx, ctx.unattendedGit, resolvedCwd, timeoutSeconds, "bash",
         (command, cwd, partContext) => this.executeTyped({ ...input, command, cwd }, partContext)));
     }
     const cwdViolation = withSharedWindowsPathFacts(() => validateShellWorkingDirectory(
@@ -4062,13 +4062,13 @@ function interactiveHint(command: string, output: string): string | null {
 
 /** Each isolated part is a call of its own, so it passes every check of this tool again; nothing prepared for the whole line serves it. */
 function unattendedGitRun(
-  ctx: ToolExecutionContext, cwd: string, timeoutSeconds: number, dialect: "bash" | "powershell",
+  ctx: ToolExecutionContext, work: UnattendedGitRun["work"], cwd: string, timeoutSeconds: number, dialect: "bash" | "powershell",
   execute: (command: string, cwd: string, ctx: ToolExecutionContext) => Promise<ToolExecutionResult>,
 ): UnattendedGitRun {
   const partContext: ToolExecutionContext = { ...ctx, unattendedGit: undefined, preparedShellInvocation: undefined, verifiedShellCommand: undefined, preCardPowerShellParse: undefined };
   const written = deriveSandboxWritePaths({ allowedDirectories: [cwd, ctx.cwd, ...ctx.extraAllowedDirectories] }, boundarySessionOf(ctx));
   return {
-    cwd, dialect, runBegan: ctx.unattendedGit?.runBegan, timeoutMs: resolveShellTimeoutMs(timeoutSeconds), signal: ctx.abortSignal,
+    cwd, dialect, work: { runBegan: work.runBegan, addressRule: work.addressRule }, timeoutMs: resolveShellTimeoutMs(timeoutSeconds), signal: ctx.abortSignal,
     folderViolation: folder => validateShellWorkingDirectory(folder, ctx.cwd, ctx.extraAllowedDirectories),
     isolatedCanWrite: path => isPathAllowed(canonicalizePathForMatch(path), { directories: written }),
     execute: (command, folder, readable) => execute(command, folder, readable === undefined ? partContext : { ...partContext, isolatedRead: readable }),
@@ -4590,7 +4590,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
       return { output: "Verified shell commands require a native host execution route.", isError: true };
     }
     if (ctx.unattendedGit !== undefined && !disposableExecution && hostShellPlan.mode === "os-sandbox") {
-      return runUnattendedGitLine(ctx.unattendedGit.line, unattendedGitRun(ctx, resolvedCwd, input.timeoutSeconds, "powershell",
+      return runUnattendedGitLine(ctx.unattendedGit.line, unattendedGitRun(ctx, ctx.unattendedGit, resolvedCwd, input.timeoutSeconds, "powershell",
         (command, cwd, partContext) => this.executeTyped({ ...input, command, cwd }, partContext)));
     }
     const cwdViolation = withWindowsRuntimePathFacts(() => validateShellWorkingDirectory(
