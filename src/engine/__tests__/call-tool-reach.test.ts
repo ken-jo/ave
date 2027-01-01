@@ -98,7 +98,7 @@ describe("call_tool reaches what this run is offered, and nothing else", () => {
         load: () => undefined,
       } as never,
     });
-    const outcome = await runner.spawn({ title: "reader", instructions: "read", toolScope: { kind: "exactly", names: ["record_read", "call_tool", "tool_search"] } } as never);
+    const outcome = await runner.spawn({ title: "reader", instructions: "read", attended: true, toolScope: { kind: "exactly", names: ["record_read", "call_tool", "tool_search"] } } as never);
     expect(outcome.error).toBeUndefined();
     expect(provider.requests[0]?.tools?.map((each) => each.name)).not.toContain("other_read");
     expect(executed).toEqual(["record_read"]);

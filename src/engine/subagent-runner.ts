@@ -138,6 +138,7 @@ import {
 } from "../shared/subagent-events.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { nobodyToAsk } from "../shared/turn-start.js";
+import { currentEffectGateContext } from "../permissions/effect-enforcement.js";
 import { sessionAuthorityWithheld, turnExtensionPolicyContext, withholdSessionAuthorityForLifetime } from "../shared/turn-extension-policy.js";
 import { admittedUnattendedStage, endUnattendedStage, inheritUnattendedStage, registeredUnattendedStageOf } from "../permissions/unattended-lane-registry.js";
 import { holdJobShellToFolder } from "../permissions/own-computer-job-shell.js";
@@ -2740,6 +2741,8 @@ export class SubAgentRunner {
     });
 
     const caller = turnExtensionPolicyContext.getStore();
+    // A refused call that the person runs again from the settings belongs to no turn. They have just answered its card.
+    const ranAgain = currentEffectGateContext()?.permissionContext?.manualRerun === true;
     const childDeps: ConversationLoopDeps = {
       ...this.deps.parentDeps,
       toolRegistry: scopedRegistry,
@@ -2749,7 +2752,7 @@ export class SubAgentRunner {
       memoryManager: this.deps.subAgentMemoryManager,
       approvalGate: wrappedApprovalGate,
       // These are the app's own dependencies. Where nobody can answer the turn that starts or continues the helper, nobody can answer the helper.
-      ...(caller?.start === undefined ? args.attended ? {} : { headless: true, approvalSurface: "unavailable" as const }
+      ...(caller?.start === undefined ? args.attended || ranAgain ? {} : { headless: true, approvalSurface: "unavailable" as const }
         : nobodyToAsk(caller) ? { headless: caller.headless, approvalSurface: caller.approvalSurface } : {}),
       ...(args.unattendedStage ? { headless: true, approvalSurface: "unavailable" as const } : {}),
       unattendedMcpEnabled: envelope ? true : undefined,
