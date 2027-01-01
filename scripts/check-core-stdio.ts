@@ -248,6 +248,8 @@ async function checkWindowsSharing(recovery = false) {
       reader.exec("BEGIN; SELECT count(*) FROM sqlite_schema");
       await core.windowsProfile(1, "confirm");
     }));
+    const { checkWindowsPolicies } = await import("./lib/windows-policy-check.js");
+    const policies = await checkWindowsPolicies(first.core, first.home);
     const elected = await pids();
     const relays = [first.children[0].pid, survivor.children[0].pid];
     assert.equal(elected.length, 3);
@@ -293,7 +295,7 @@ async function checkWindowsSharing(recovery = false) {
     assert.deepEqual((await pids()).sort(), [service, survivor.children[0].pid].sort());
     await survivor.core.shutdown();
     await drained();
-    return { profiles: 2, services: 1, refusedKey: true, refusedWriters: 2, refusedWrite: true, refusedGrants: 2, restoredEpoch: 2, survivors: 1, residual: 0 };
+    return { profiles: 2, services: 1, policies, refusedKey: true, refusedWriters: 2, refusedWrite: true, refusedGrants: 2, restoredEpoch: 2, survivors: 1, residual: 0 };
   } finally {
     await Promise.allSettled(clients.map(core => core.shutdown()));
     for (const reader of guards) reader.close();

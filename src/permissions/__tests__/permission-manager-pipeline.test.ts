@@ -219,7 +219,7 @@ describe("permission manager pipeline integration", () => {
     for (let index = 0; index < 3; index += 1) manager.getJudgeBreaker().record(sessionId, "ask", `block-${index}`);
   }
 
-  it.each(["allow", "owner-lost", "invalid", "mode", "pause", "cancel", "replaced"] as const)(
+  it.each(["allow", "owner-lost", "invalid", "format", "mode", "pause", "cancel", "replaced"] as const)(
     "consumes one issued review, never replaying the selected owner (%s)", async (scenario) => {
       manager.setMode("auto");
       const sessionId = "private-session";
@@ -234,6 +234,7 @@ describe("permission manager pipeline integration", () => {
       const decide = vi.spyOn(owner, "decidePolicy").mockImplementation(async () => {
         if (scenario === "owner-lost") throw new Error("unavailable");
         if (scenario === "invalid") return "unrecognized";
+        if (scenario === "format") return "invalid-evidence";
         return "reviewer-allow,remembered-approval,manual-rerun,network-approval,reviewer-allow";
       });
       const inFlight = manager.resolveReviewedPermission(pending, review, { signal: controller.signal });
@@ -258,7 +259,9 @@ describe("permission manager pipeline integration", () => {
         expect(manager.recheckPermission(current).decision).toBe("deny");
         expect(decide).toHaveBeenCalledTimes(1);
       } else {
-        expect(result).toMatchObject({ decision: "deny", reasonCode: scenario === "invalid" || scenario === "owner-lost" ? "policy-unavailable" : "policy-changed" });
+        const unavailable = scenario === "invalid" || scenario === "owner-lost" || scenario === "format";
+        expect(result).toMatchObject({ decision: "deny", reasonCode: unavailable ? "policy-unavailable" : "policy-changed" });
+        if (scenario === "format") expect(result.reason).toContain("permission request format");
         expect(manager.recheckPermission(result).decision).toBe("deny");
       }
     });

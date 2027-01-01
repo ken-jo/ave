@@ -2238,7 +2238,11 @@ export class PermissionManager {
     try {
       const prepared = stage?.pipelineRequest ?? this.preparePipeline(evidence, issued.hostTerminalContext).request;
       const facts = policyEvidence(prepared, true);
-      const codes = (await owner.decidePolicy(facts)).split(",");
+      const reply = await owner.decidePolicy(facts);
+      if (reply === "invalid-evidence") {
+        return refuse({ code: "policy-unavailable", reason: "The Windows core rejected the permission request format. Check that Ave and its core are from the same build. Nothing ran." });
+      }
+      const codes = reply.split(",");
       if (codes.length !== 5) throw new Error("Missing core policy projections");
       const [code, remembered, manual, effect, attended] = codes as [string, string, string, string, string];
 
