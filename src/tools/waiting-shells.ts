@@ -137,16 +137,18 @@ export function keepShellWaiting(request: WaitingShellRequest): void {
 const othersFirst = (): Promise<void> => new Promise((resolve) => { setImmediate(resolve); });
 
 async function start(request: WaitingShellRequest, prepared: PreparedShellInvocation, lifecycle: ContainedShellLifecycle): Promise<WaitingPosixShell> {
-  await othersFirst();
-  lifecycle.signal.throwIfAborted();
   const { sessionId, cwd } = request;
+  // Read before the first pause: a command that takes the shell there takes the preparation's home with it.
   const { homePath, environment, shell } = preparedShellCommand(prepared);
   if (homePath === undefined) throw new Error("Sandbox shell preparation has no owned HOME");
+  const programReads = preparedShellExecutableReadPaths(prepared);
+  await othersFirst();
+  lifecycle.signal.throwIfAborted();
   const allowedDirectories = [cwd, ...buildRuntimeAllowedDirectories(request.additionalDirectories, cwd)];
   const writePaths = [...deriveSandboxWritePaths({ allowedDirectories }, sessionId), homePath];
   const boundary = createAveHomeBoundarySnapshot(sessionId);
   const read = withSharedLookups(() => getBuiltinShellReadPolicy(
-    [cwd, ...writePaths, ...preparedShellExecutableReadPaths(prepared), shell.cmd], getPolicyHome(), homePath, boundary, "mxc",
+    [cwd, ...writePaths, ...programReads, shell.cmd], getPolicyHome(), homePath, boundary, "mxc",
   ));
   await othersFirst();
   lifecycle.signal.throwIfAborted();

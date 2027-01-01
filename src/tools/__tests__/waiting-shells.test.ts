@@ -23,7 +23,10 @@ vi.mock("../prepared-shell-invocation.js", () => ({
   prepareShellInvocation: () => ({ taken: false }),
   bindPreparedShellExecutableReadPaths: () => {},
   preparedShellExecutableReadPaths: () => [],
-  preparedShellCommand: () => ({ homePath: "/ave-made-up/home", environment: {}, shell: { cmd: "/bin/bash" } }),
+  preparedShellCommand: (handle: { taken: boolean }) => {
+    if (handle.taken) throw new Error("This preparation is closed");
+    return { homePath: "/ave-made-up/home", environment: {}, shell: { cmd: "/bin/bash" } };
+  },
   releaseShellHome: (handle: { taken: boolean }) => { handle.taken = true; return { home: {}, temporary: "/ave-made-up/tmp" }; },
   disposePreparedShellInvocation: (handle: { taken: boolean } | undefined) => { if (handle?.taken === false) harness.homesRemoved += 1; },
 }));
@@ -209,6 +212,16 @@ describe("shells that wait for their command", () => {
     expect(take("a")).toBeUndefined();
     await started();
     expect(harness.starts).toHaveLength(0);
+  });
+
+  it("goes on starting for a command that takes it in a pause of its preparation", async () => {
+    keep("a");
+    vi.advanceTimersByTime(30);
+    const taken = take("a");
+    expect(taken).toBeDefined();
+    await started();
+    await expect(taken?.ready).resolves.toBeDefined();
+    endWaitingShell("a");
   });
 
   it("tells a command that took a shell which then could not start", async () => {
