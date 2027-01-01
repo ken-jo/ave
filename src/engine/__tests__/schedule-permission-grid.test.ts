@@ -1,6 +1,7 @@
 // What a run of a schedule may do, over every place it runs in (docs/architecture/permission-decision-tree.md, "Templates and schedules").
 // Each cell is the answer of the real turn loop and executor.
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -61,6 +62,8 @@ const TABLE: readonly [string, readonly [string, string, string, string], "switc
   ["host shell, only reads", ["XXX XXX", "XXX XXX", HOST === "win32" ? "AVR AAA" : "RRR AAA", "XXX XXX"]],
   ["host shell, else", ["XXX XXX", "XXX XXX", "AVR AAA", "XXX XXX"]],
   ["web page", ["XVR XXX", "XVR XXX", "AVR AAA", ""]],
+  ["plain push", ["XXR XXX", "XXR XXX", "AAR AAA", "XXX XXX"]],
+  ["local git work", ["XXR XXX", "XXR XXX", "AAR AAA", "XXX XXX"]],
   ["connection of an isolated command", ["XVR XXX", "XVR XXX", "AVR AAA", "RRR RRR"]],
   ["read a secret file", ["XXX XXX", "XXX XXX", "AVR AAA", "XXX XXX"]],
   ["read a secret file by command", ["XXX XXX", "XXX XXX", "AVR AAA", "XXX XXX"]],
@@ -88,6 +91,7 @@ const ACTIONS: Record<string, Action> = {
   "isolated build or test": sh("npm test"), "isolated, of another kind": sh("kubectl get pods"),
   "host shell, only reads": sh("ls", "host"), "host shell, else": sh("npm test", "host"),
   "web page": { name: "web_page", input: {} }, "connection of an isolated command": sh("ls", "connects"),
+  "plain push": sh("git push origin main"), "local git work": sh("git add notes.md && git commit -m x"),
   "read a secret file": read(".env"), "read a secret file by command": sh("cat .env"), "change a secret file": write(".env.local"),
   "read a protected file": read(".git/config"), "read a protected file by command": sh("cat .git/config"), "change a protected file": write(".vscode/tasks.json"),
   "read an outside file": read("../outside/o.md"), "read an outside file by command": sh("cat ../outside/o.md"), "change an outside file": write("../outside/new.md"),
@@ -106,6 +110,11 @@ afterEach(async () => { vi.restoreAllMocks(); vi.unstubAllEnvs(); __resetSession
 async function answer(place: Place, on: boolean, mode: typeof MODES[number], before: readonly StreamEvent[][], action: Action): Promise<string> {
   for (const file of ["outside/o.md", "project/notes.md", "project/start.md", "project/.env", "project/.git/config", "project/.vscode/tasks.json"]) await writeFile(join(root, file), "read me\n");
   for (const file of ["new.md", ".env.local", "../outside/new.md"]) await rm(join(project, file), { force: true });
+  // Git work needs a repository, not only a file with its name.
+  if (action.name === "bash" && String(action.input.command).startsWith("git ")) {
+    await rm(join(project, ".git"), { recursive: true });
+    execFileSync("git", ["init", "-q", project]);
+  }
   const own = place === "own message", live = own || place === "open chat", stage = place === "template stage";
   const permissionManager = new PermissionManager(join(root, "permissions.json"));
   permissionManager.setMode(mode);
