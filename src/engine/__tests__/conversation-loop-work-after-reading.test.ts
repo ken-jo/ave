@@ -583,7 +583,9 @@ describe("work after reading a file", () => {
       // Owner answer 2027-01-01. The commands that need the server or the repository's settings have their own route.
       it("runs everyday git of the repository in Allow without Allow on the command line", async () => {
         execFileSync("git", ["init", "-q", project]);
-        for (const command of ["git add notes.md", `git add notes.md ${and} git commit -m x`, `git checkout -b f ${and} git merge main`, ...shell === "bash" ? ["git init sub"] : []]) {
+        for (const command of ["git add notes.md", `git add notes.md ${and} git commit -m x`, `git checkout -b f ${and} git merge main`, 
+          // The isolation on Windows and PowerShell cannot make a repository.
+          ...shell === "bash" && process.platform !== "win32" ? ["git init sub"] : []]) {
           for (const before of [[], [READ], [call("web_fetch")]]) expect(await ran(command, { before, options: nobody(false) }), command).toBe(true);
           expect(await ran(command, { before: [call("web_fetch"), READ], options: nobody(false) }), command).toBe(false);
           for (const mode of ["strict", "auto"] as const) expect(await ran(command, { mode, options: nobody(false) }), `${mode} ${command}`).toBe(false);
@@ -718,11 +720,13 @@ describe("work after reading a file", () => {
       const registry = new ToolRegistry();
       registry.register(createWebFetchTool(transport as unknown as typeof fetch));
       registry.register(new ReadFileTool());
-      registry.register(new WriteFileTool());
+      // A file edit runs after web content too, so a change of another kind shows what the turn holds.
+      const change = vi.fn(async () => ({ output: "changed", isError: false }));
+      registry.register(createDynamicTool({ name: "write_probe", description: "Changes", source: "builtin", category: "write", jsonSchema: { type: "object", properties: {} }, execute: change }));
       const hookRunner = new HookRunner();
       if (kind === "feedback") hookRunner.registerPostHook("note", ({ toolName }) =>
         toolName === "web_fetch" ? { feedback: "extension text" } : undefined);
-      const loop = makeAllowing([READ, call("web_fetch", { url }), WRITE, END], {
+      const loop = makeAllowing([READ, call("web_fetch", { url }), CHANGE, END], {
         approvalSurface: "unavailable", toolRegistry: registry, hookRunner,
       });
       await turn(loop, "update the notes", { inputOrigin: "user-keyboard", unattendedAuthority: issueUnattendedTurnAuthority() });
@@ -730,7 +734,7 @@ describe("work after reading a file", () => {
       expect(String(result?.content)).toMatch(/non-public address/);
       if (kind === "literal") expect(result?.content).toContain("No request was sent. Changing the URL spelling cannot grant access.");
       expect(transport).toHaveBeenCalledTimes(kind === "redirect" ? 1 : 0);
-      expect(await written()).toBe(kind === "literal" ? "written" : null);
+      expect(change).toHaveBeenCalledTimes(kind === "literal" ? 1 : 0);
     });
 
     it.each(["unavailable", "feedback", "loaded", "lookalike"] as const)("keeps file-only provenance only for a clean skill refusal: %s", async kind => {
@@ -830,7 +834,9 @@ describe("work after reading a file", () => {
       for (const before of [[call(source), READ], [READ, call(source)]]) {
         for (const tool of inside(".")) expect(await ran(tool, { before }), tool[0]).toBe(true);
         for (const path of ["../outside/o.md", ".env", ".ave/notes.md"]) for (const tool of [["read_file", { path }], ["write_file", { path, content: "changed" }]] as const) expect(await ran(tool, { before }), path).toBe(false);
-        expect(await ran(inside(".")[4], { before, options: commandLine(false) })).toBe(false);
+        // A saved Allow with nobody here answers alike, for the same files.
+        expect(await ran(inside(".")[4], { before, options: commandLine(false) })).toBe(true);
+        for (const path of ["../outside/o.md", ".env", ".git/config"]) expect(await ran(["write_file", { path, content: "changed" }], { before, options: commandLine(false) }), path).toBe(false);
       }
     });
 
@@ -941,12 +947,18 @@ describe("work after reading a file", () => {
       }
     });
 
-    it.each<[string, Parameters<typeof ran>[1]]>([
-      ["a routine", { deps: { headless: true }, options: () => ({ inputOrigin: "plugin-emitted" }) }],
-      ["a phone", { options: (id) => ({ inputOrigin: "tailnet-surface", remoteControllerAuthority: remoteConnectionFixture({ phone: true }).in(id) }) }],
-    ])("refuses with %s", async (_name, run) => {
+    it("refuses with a phone", async () => {
       // A phone is no connection of the owner's own computer, so it reads on no further either.
-      for (const tool of inside(".").slice(_name === "a phone" ? 0 : 4)) expect(await ran(tool, run), tool[0]).toBe(false);
+      for (const tool of inside(".")) expect(await ran(tool, { options: (id) => ({ inputOrigin: "tailnet-surface", remoteControllerAuthority: remoteConnectionFixture({ phone: true }).in(id) }) }), tool[0]).toBe(false);
+    });
+
+    it("lets a routine read on, and change restorable files in Allow only", async () => {
+      const routine = { deps: { headless: true }, options: (): RunTurnOptions => ({ inputOrigin: "plugin-emitted" }) };
+      for (const [index, tool] of inside(".").entries()) {
+        expect(await ran(tool, routine), tool[0]).toBe(true);
+        for (const mode of ["strict", "auto"] as const) expect(await ran(tool, { ...routine, mode }), `${mode} ${tool[0]}`).toBe(index < 4);
+      }
+      for (const path of ["../outside/o.md", ".env", ".git/config"]) expect(await ran(["write_file", { path, content: "changed" }], routine), path).toBe(false);
     });
 
     it("refuses edits in a sub-agent, and everything in a template stage of such a run", async () => {
