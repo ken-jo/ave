@@ -88,7 +88,8 @@ const EN: Record<string, EnBlock[]> = {
           points: [
             "A run started with `--exec-approve=allow` runs commands in the isolated shell and reads and edits the files of its project, also after it read web pages or files.",
             "Anything outside the project, protected files and new network connections are refused.",
-            "In a run without a person, deleting or moving files outside the project and copying or unpacking to a place outside it are refused, like writing."
+            "In a run without a person, deleting or moving files outside the project and copying or unpacking to a place outside it are refused, like writing.",
+            "In Auto review, a run without a person, such as a schedule, is now also refused deleting, moving, copying and unpacking inside the project; in Allow these still run."
           ]
         },
         {
