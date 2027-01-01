@@ -229,6 +229,43 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
     expect(commit.output).toContain("contained");
   });
 
+  it("works in a folder of the project's repository, and keeps refusing a repository at the edge of the project", timeout, async (testContext) => {
+    await ready(testContext.skip);
+    const project = join(base, "repo-with-folder");
+    const sub = join(project, "sub");
+    mkdirSync(sub, { recursive: true });
+    git(project, "init", "-q");
+    git(project, "commit", "-q", "--allow-empty", "-m", "seed");
+    writeFileSync(join(sub, "notes.txt"), "notes\n");
+    const inSub = (command: string) => run(project, command, [project], { cwdOverride: sub });
+    for (const [command, expected] of [["git status --short", "?? ./"], ["git log -1 --format=%s", "seed"]] as const) {
+      const result = await inSub(command);
+      expect(result.isError, result.output).toBe(false);
+      expect(result.output).toContain(expected);
+    }
+    const commit = await inSub(
+      "git add notes.txt; git -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -q -m contained; git log -1 --format=%s");
+    expect(commit.isError, commit.output).toBe(false);
+    expect(commit.output).toContain("contained");
+
+    const outside = join(base, "saved-folder");
+    const plain = join(outside, "plain-with-folder");
+    for (const name of ["plain-with-folder/sub", "other"]) mkdirSync(join(outside, name), { recursive: true });
+    const create = (path: string) => `New-Item -ItemType Directory -Path '${path}' -ErrorAction Stop`;
+    for (const [cwd, folders] of [[join(plain, "sub"), [plain]], [join(outside, "other"), [plain, outside]]] as const) {
+      const status = await run(plain, "git status", [...folders], { cwdOverride: cwd });
+      expect(status.isError, status.output).toBe(true);
+      expect(status.output).toMatch(/this folder is not a git repository|fatal: not a git repository/iu);
+      const allowed = await run(plain, create("control"), [...folders], { cwdOverride: cwd });
+      expect(allowed.isError, allowed.output).toBe(false);
+      for (const marker of [join(plain, ".git"), join(cwd, ".git")]) {
+        const refused = await run(plain, create(marker), [...folders], { cwdOverride: cwd });
+        expect(refused.isError, refused.output).toBe(true);
+        expect(existsSync(marker)).toBe(false);
+      }
+    }
+  });
+
   it("refuses planting an alternates file and keeps objects\\info writable", timeout, async (testContext) => {
     await ready(testContext.skip);
     const repo = join(base, "planted");

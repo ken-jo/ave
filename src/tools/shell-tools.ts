@@ -4953,7 +4953,7 @@ function isPurePowerShellMember({ type, member }: { type: string | null; member:
 }
 
 export function validatePowerShellAst(ast: PowerShellAstSummary): string | null {
-  return powerShellAstRefusal(ast)?.reason ?? null;
+  return powerShellAstRefusal(ast, false)?.reason ?? null;
 }
 
 /**
@@ -4970,11 +4970,13 @@ function bindsPowerShellPath(argument: PowerShellArgument, previous: PowerShellA
 }
 
 /** A dynamic filesystem operand is an unknown effect, reported only after every conclusive refusal. */
-function powerShellAstRefusal(ast: PowerShellAstSummary): { reason: string; unresolvedOperand?: true } | null {
+function powerShellAstRefusal(ast: PowerShellAstSummary, blockReadsOutsideWorkingDirectories: boolean): { reason: string; unresolvedOperand?: true } | null {
   const structural = validatePowerShellAstStructure(ast);
   if (structural) return { reason: structural };
   const names = ast.commands.map((command) => gatedPowerShellCommandNames(command.name ?? ""));
-  if (ast.commands.some((command, index) => (names[index] ?? []).some((name) => isDefinitePowerShellRecursion(name, command.arguments.slice(1))))) {
+  // As in Bash, a listing of subfolders is refused only where reading keeps to the working folders.
+  if (ast.commands.some((command, index) => (names[index] ?? []).some((name) => (blockReadsOutsideWorkingDirectories || name !== "get-childitem")
+    && isDefinitePowerShellRecursion(name, command.arguments.slice(1))))) {
     return { reason: POWERSHELL_RECURSIVE_TRAVERSAL_REASON };
   }
   const value = (argument: PowerShellArgument) => argument.kind === "parameter" ? argument.argument : argument;
@@ -5290,7 +5292,7 @@ function checkPowerShellAstPaths(
 ): ShellPathPolicyViolation | null {
   const cwdError = validateShellWorkingDirectory(cwd, sandboxRoot, extraAllowedDirectories, canonicalize);
   if (cwdError) return { kind: cwdError.startsWith("Sensitive") ? "sensitive-path" : "sandbox-boundary", reason: cwdError, path: cwd };
-  const refusal = powerShellAstRefusal(ast);
+  const refusal = powerShellAstRefusal(ast, blockReadsOutsideWorkingDirectories);
   if (refusal && !refusal.unresolvedOperand) {
     const variableCommand = refusal.reason === DYNAMIC_COMMAND_INVOCATION && ast.commands.some((command) => command.name === null
       && command.arguments[0]?.kind === "dynamic" && command.arguments[0].scriptBlock !== true);
@@ -5784,7 +5786,7 @@ export async function prepareContainedPowerShellVariableRead(parse: PreCardPower
       getBuiltinShellReadPolicy([cwd, ...writePaths, sandboxHome.path, ...linked.reads], undefined, sandboxHome.path, boundary, "mxc"));
     const sensitiveDenyWrite = await runWithSandboxWritePreflight(signal, () => withWindowsRuntimePathFacts(() => withLocalityDecision(getDefaultSensitiveWriteDenyPaths)));
     const { filesystem, vacantWriteDenies } = withWindowsRuntimePathFacts(() =>
-      powerShellMxcFilesystem([...writePaths, sandboxHome.path], readPolicy, sensitiveDenyWrite));
+      powerShellMxcFilesystem([...writePaths, sandboxHome.path], readPolicy, sensitiveDenyWrite, project));
     const policy = withWindowsRuntimePathFacts(() => boundary.run(() => observeMxcShellFilesystem({ cwd, filesystem, sandboxHome: sandboxHome.path,
       ...(physicalProject === undefined ? {} : { gitDiscovery: { project: physicalProject, vacantWriteDenies } }),
       ...(enclosingRepository === undefined ? {} : { enclosingRepository, enclosingReads: proof.enclosingReads }),
@@ -6211,8 +6213,8 @@ async function spawnPowerShellWithSandbox(
  * @internal — called only for a plan whose substrate is `mxc`.
  */
 function powerShellMxcFilesystem(writePaths: readonly string[], readPolicy: ReturnType<typeof getBuiltinShellReadPolicy>,
-  sensitiveDenyWrite: Awaited<ReturnType<typeof getDefaultSensitiveWriteDenyPaths>>) {
-  const mandatory = withLocalityDecision(() => buildMandatorySandboxWritePolicy(writePaths, undefined, sensitiveDenyWrite));
+  sensitiveDenyWrite: Awaited<ReturnType<typeof getDefaultSensitiveWriteDenyPaths>>, project?: string) {
+  const mandatory = withLocalityDecision(() => buildMandatorySandboxWritePolicy(writePaths, undefined, sensitiveDenyWrite, [], undefined, project));
   return {
     filesystem: {
       allowWrite: [...mandatory.allowWrite, ...mandatory.closedGitContainers.flatMap(({ openStores }) => openStores)],
@@ -6397,7 +6399,7 @@ async function spawnPowerShellInMxc(
     markParserTiming?.("sensitive-write-floor-ready");
     const { filesystem, vacantWriteDenies, narrowedWriteRoots } =
       withWindowsRuntimePathFacts(() => powerShellMxcFilesystem(sandboxWritePaths,
-        { ...readPolicy, ...withIsolatedRead(readPolicy, isolatedRead) }, sensitiveDenyWrite));
+        { ...readPolicy, ...withIsolatedRead(readPolicy, isolatedRead) }, sensitiveDenyWrite, projectDirectory));
     policyNotices = [...policyNotices, ...withheldWriteNotices(narrowedWriteRoots)];
     if (protectedRead && JSON.stringify(filesystem) !== JSON.stringify(protectedRead.filesystem)) {
       throw new MxcProtectedReadCoverageError(new Error("Container read scope changed"));
