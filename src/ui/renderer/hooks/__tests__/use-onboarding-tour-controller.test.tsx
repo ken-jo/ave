@@ -447,6 +447,18 @@ describe("useOnboardingTourController", () => {
     expect(result.current.releaseNotice).toBeNull();
   });
 
+  it("offers the 0.17.4 notes after the 0.17.0 notes were seen", async () => {
+    const returning = createApi(returningDecision);
+    const api = Object.assign(returning.api as object, { getAppInfo: async () => ({ version: "0.17.4" }) }) as never;
+    const { result } = renderHook(() => useOnboardingTourController(api));
+    await waitFor(() => expect(result.current.releaseNotice).toBe("release-0.17.4"));
+    act(() => returning.emitReleaseSeen("release-0.17.0"));
+    expect(result.current.releaseNotice).toBe("release-0.17.4");
+    act(() => returning.emitReleaseSeen("release-0.17.4"));
+    expect(result.current.releaseNotice).toBeNull();
+    expect(result.current.whatsNew).toBe("release-0.17.4");
+  });
+
   it("keeps a cross-window release acknowledgement after an older state reply", async () => {
     const returning = createApi(returningDecision);
     const stale = deferred<{ ok: boolean; state: TourState }>();

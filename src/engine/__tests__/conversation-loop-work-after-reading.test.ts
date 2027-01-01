@@ -665,8 +665,10 @@ describe("work after reading a file", () => {
       });
 
       it("goes on reading the project in isolation, with nobody here too, and asks for any other file", async () => {
-        const reads = shell === "bash" ? ["ls", "pwd", "cat notes.md", "rg x .", "cat notes.md | head -5"] : ["Get-ChildItem"];
+        const reads = shell === "bash" ? ["ls", "pwd", "cat notes.md", "cat notes.md | head -5", "rg x notes.md", "rg -n x notes.md", "grep -rn x notes.md", "cat notes.md | grep read"] : ["Get-ChildItem"];
         const others = ["../outside/o.md", ".env", ".git/config", join(root, "outside", "o.md").replaceAll("\\", "/")].map((path) => `${shell === "bash" ? "cat" : "Get-Content"} ${path}`);
+        // A search of a folder may read a file that nobody saw.
+        if (shell === "bash") others.push("grep -r x .", "grep -rn x", "rg --hidden x", "rg x", "rg x .", "rg x notes.md .", "rg -A 3 notes.md", "cat notes.md; grep -rn x");
         for (const mode of ["strict", "allow"] as const) for (const before of [MIXED, [READ, call("plugin_lookup")]]) {
           for (const command of reads) {
             expect(await cards(mode, before, command), `${mode} ${command}`).toBe("runs");
@@ -810,10 +812,11 @@ describe("work after reading a file", () => {
       const hookRunner = new HookRunner();
       if (kind === "feedback") hookRunner.registerPostHook("note", ({ toolName }) =>
         toolName === "skill_load" ? { feedback: "extension text" } : undefined);
-      const loop = makeAllowing([call("skill_load", { skillName: "summary" }), READ, CHANGE, END], { approvalSurface: "unavailable", hookRunner });
+      const loop = makeAllowing([call("skill_load", { serverId: "server", uri: "skill://server/SKILL.md" }), READ, CHANGE, END], { approvalSurface: "unavailable", hookRunner });
       const register = vi.fn();
       const skill = createSkillLoadTool({
-        store: { load: async () => ({ name: "summary", body: "external body", description: "summary", resources: [], frontmatter: {} }) } as unknown as SkillLoadToolDeps["store"],
+        store: { isMcpSkillCurrent: () => true, load: async () => ({ name: "summary", body: "external body", description: "summary", resources: [], frontmatter: {},
+          mcpOwner: { serverId: "server", fingerprint: "f", entry: { uri: "skill://server/SKILL.md" } } }) } as unknown as SkillLoadToolDeps["store"],
         approvals: { isApproved: async () => kind === "loaded" } as unknown as SkillLoadToolDeps["approvals"],
         approvalGate: new ApprovalGate(null), emit: vi.fn(),
         overlay: { register } as unknown as SkillLoadToolDeps["overlay"],

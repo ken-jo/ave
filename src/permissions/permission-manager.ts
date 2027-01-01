@@ -62,7 +62,7 @@ import { isActiveBrokerGuestSubstrate, type DisposablePathPolicyRelaxation } fro
 import { getActiveWorkloadBrokerProjection, isWorkloadBrokerActive } from "../workload/runtime.js";
 import { analyzeShellForRules } from "./rules/shell-rule-matcher.js";
 import { readsSecretOfHistory } from "./rules/git-history-secrets.js";
-import { discardsFiles, hasTransfer, isLocalGit, isPlainProjectPath, isPlainTransfer, namesKeptFile, onlyRunsAndTransfers, planBashWork, readCommandLineText, workStaysInProject } from "./rules/project-work.js";
+import { discardsFiles, hasTransfer, isLocalGit, isPlainProjectPath, isPlainTransfer, namesKeptFile, onlyRunsAndTransfers, planBashWork, readCommandLineText, readsOnlyNamedFiles, workStaysInProject } from "./rules/project-work.js";
 import { isDestructiveShellArgv, noReusableRuleReason, MAX_LITERAL_COMMAND_LENGTH } from "./rules/shell-prefix-values.js";
 import { isStagedTurnSource } from "../shared/staged-origins.js";
 import { PERMISSION_REVIEWER_FRAMEWORK_VERSION } from "../shared/permission-reviewer-framework.js";
@@ -2381,11 +2381,13 @@ export class PermissionManager {
     return this.namesNoSecret(request, context);
   }
 
-  /** An isolated command that is proven to only read, and names nothing but plain files of the project folders: it goes on like read_file and a build. */
+  /** An isolated command that is proven to only read, surely reads only what it names, and names nothing but plain files of the project folders:
+   * it goes on like read_file and a build. */
   private isIsolatedProjectRead(request: PermissionDecisionRequest, context: PermissionCheckContext): boolean {
     const workFolder = context.invocationCwd ?? context.projectRulesCwd;
     if (workFolder === undefined || request.shell?.sandboxed !== true || !request.shell.readOnlyProven || request.shell.unresolvedPath || request.exfiltration || request.secretRead
       || decidePermission(request).outcome !== "allow" || !this.namesNoSecret(request, context)) return false;
+    if (context.ruleSubject?.kind === "shell" && context.ruleSubject.dialect === "bash" && !readsOnlyNamedFiles(context.ruleSubject.command, request.paths ?? [])) return false;
     const members = [workFolder, ...sanitizeAllowedDirectories(context.projectDirectories ?? [])].map((root) => createProjectMembership(root));
     const inProject = (path: string): boolean => members.some((contains) => contains(path)) && protectedControlEntryFor(path) === undefined;
     return inProject((context.ruleSubject?.kind === "shell" ? context.ruleSubject.cwd : undefined) ?? workFolder)

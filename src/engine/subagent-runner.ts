@@ -906,8 +906,8 @@ export function resolveSubAgentModel(
   return null;
 }
 
-/** Build the mode preamble prepended to a sub-agent's instructions: - working-posture line (mode.reasoningHint) - auto-skill RECOMMENDATION (not a force-load; Ave gates every skill behind a
- * body-hash approval; the LLM must call `skill_load` so the normal approval dock runs. See agent-mode-map.ts SECURITY MODEL). Returns "" for the default/inert mode so the profile body is unchanged. */
+/** Build the mode preamble prepended to a sub-agent's instructions: - working-posture line (mode.reasoningHint) - auto-skill RECOMMENDATION (not a force-load: the model decides and calls
+ * `skill_load`, so its rules and the card of an MCP server's skill hold). Returns "" for the default/inert mode so the profile body is unchanged. */
 export function buildModePreamble(config: AgentModeConfig): string {
   const parts: string[] = [];
   if (config.reasoningHint) {

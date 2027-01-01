@@ -316,7 +316,7 @@ const ko: Record<DocSlug, DocPage> = {
             ["entry", "JavaScript 모듈입니다."],
             ["process", "익스텐션 격리가 작동해야 하며 Windows에서는 사용할 수 없습니다."],
           ] },
-          { p: "Ave 0.17.0은 호스트 프로토콜 5를 사용합니다. 의존성 선언이나 워커 출력 게시처럼 0.17.0에서 추가된 기능을 사용하는 플러그인은 최소 앱 버전 0.17.0을, 기기 코드 인증까지만 사용하는 플러그인은 0.16.0을 선언합니다. 도구 핸들러는 handlers 객체 자체의 함수 속성으로 정의하세요. 상속된 메서드만 있는 도구는 비활성화됩니다." },
+          { p: "Ave 0.17.4는 호스트 프로토콜 5를 사용합니다. 0.17.4에서 추가된 destructiveHint를 사용하는 플러그인은 최소 앱 버전 0.17.4를 선언하고, 새 기능을 쓰지 않는 플러그인은 지금의 최소 버전을 유지합니다. 의존성 선언이나 워커 출력 게시처럼 0.17.0에서 추가된 기능을 사용하는 플러그인은 최소 앱 버전 0.17.0을, 기기 코드 인증까지만 사용하는 플러그인은 0.16.0을 선언합니다. 도구 핸들러는 handlers 객체 자체의 함수 속성으로 정의하세요. 상속된 메서드만 있는 도구는 비활성화됩니다." },
         ],
       },
       {
@@ -851,7 +851,7 @@ const en: Record<DocSlug, DocPage> = {
             ["entry", "A JavaScript module."],
             ["process", "Requires working extension isolation and is unavailable on Windows."],
           ] },
-          { p: "Ave 0.17.0 serves host protocol 5. For features added in 0.17.0, such as declared dependencies and worker output publication, declare minimum app version 0.17.0. A plugin that needs nothing newer than device-code authentication declares 0.16.0. Define each tool handler as a function property on the handlers object itself. A tool with only an inherited method is disabled." },
+          { p: "Ave 0.17.4 serves host protocol 5. A plugin that uses destructiveHint, added in 0.17.4, declares minimum app version 0.17.4; a plugin that uses nothing new keeps its current minimum. For features added in 0.17.0, such as declared dependencies and worker output publication, declare minimum app version 0.17.0. A plugin that needs nothing newer than device-code authentication declares 0.16.0. Define each tool handler as a function property on the handlers object itself. A tool with only an inherited method is disabled." },
         ],
       },
       {

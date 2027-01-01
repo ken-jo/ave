@@ -128,7 +128,7 @@ import { wireWorkApprovalsChanged } from "./boot/steps/work-approvals-wiring.js"
 import { wireRoutinesScheduler } from "./boot/steps/routines-wiring.js";
 import { deferredRemoteA2AFactories, setupRemoteA2A } from "./boot/steps/remote-a2a-setup.js";
 import { setupMcp } from "./boot/steps/mcp-setup.js";
-import { initSandboxGate, recoverBackgroundShellTranscripts } from "./boot/steps/sandbox-init.js";
+import { initSandboxGate, recoverBackgroundShellTranscripts, startMacIsolationProofsAtBoot } from "./boot/steps/sandbox-init.js";
 import { markSandboxGatePendingAtBoot } from "./permissions/sandbox-capability.js";
 import { snapshotA2ARemoteGates } from "./main/a2a-remote-gates.js";
 import { buildSingleFlightAgentActionApprover } from "./permissions/agent-action-approver.js";
@@ -336,6 +336,14 @@ export async function bootstrap(
   ctx.memoryCaptureService = memoryCaptureService;
   ctx.memorySaveNotices = memorySaveNotices;
   ctx.toolRegistry = toolRegistry;
+
+  // Everything the macOS isolation proofs read exists from here on: the home's protection and trust verdict, and the settings.
+  // They run beside the steps below; the gate further down still decides with their results, and a boot that ends early stops them.
+  const proofStop = new AbortController();
+  const macIsolationProofs = await startMacIsolationProofsAtBoot(
+    settingsService, startupSignal === undefined ? proofStop.signal : AbortSignal.any([startupSignal, proofStop.signal]),
+  );
+  if (macIsolationProofs) registerShutdownHook("mac-isolation-proofs", () => proofStop.abort());
 
   // Notification service and plugin authentication partitions.
   await setupNotifications(ctx);
@@ -869,7 +877,7 @@ export async function bootstrap(
   // startPluginsOnce refreshes it (same builder, safe global live-swap) after
   // load() and before startAll().
   recordBootPhase("conversation-wiring");
-  await initSandboxGate(ctx, startupSignal, onSandboxCheckStarted, launch === "headless" ? loadTurnModules : undefined);
+  await initSandboxGate(ctx, startupSignal, onSandboxCheckStarted, launch === "headless" ? loadTurnModules : undefined, macIsolationProofs);
   recordBootPhase("sandbox-gate");
   if (process.platform === "win32") {
     // Started together so the stores share one evidence refresh. Boot does not wait for the native answer: searches queue behind it.

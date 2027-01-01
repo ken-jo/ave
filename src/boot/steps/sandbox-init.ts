@@ -96,9 +96,149 @@ export async function recoverBackgroundShellTranscripts(
   }
 }
 
+/** What the settings, the environment and a pending home review ask to confine, read at the moment of the call. */
+async function confinementRequests(settingsService: BootContext["settingsService"]) {
+  const features = settingsService.get("features");
+  const shellExplicitEnv = process.env["AVE_SANDBOX_ENABLED"] === "1";
+  const workerExplicitEnv = process.env["AVE_PLUGIN_WORKER_CONFINEMENT"] === "1";
+  // While any Ave folder input is pending review, both scopes are requested whatever the settings say; the verdict is the
+  // boot's own, never a settings value. Like a settings request, a missing backend degrades visibly instead of aborting.
+  const homeTrustPending = isAveHomeTrustPendingAtBoot();
+  const shellRequested = (features?.osToolSandbox ?? false) || shellExplicitEnv || homeTrustPending;
+  const workerRequested = (features?.pluginWorkerConfinement ?? false) || workerExplicitEnv || homeTrustPending;
+  const mcpRequested = !workerRequested && await import("../../mcp/holder-demand.js")
+    .then(({ hasMcpHolderDemand }) => hasMcpHolderDemand(key => settingsService.getEncryptedSecret(key)))
+    .catch(() => {
+      log.warn("boot: MCP holder demand could not be verified");
+      return false;
+    });
+  return { features, shellExplicitEnv, workerExplicitEnv, homeTrustPending, shellRequested, workerRequested, mcpRequested, holderRequested: workerRequested || mcpRequested };
+}
+
+/** The private folders every confined process needs, before the first one starts. */
+async function prepareSandboxRoots(): Promise<void> {
+  const { appOwnedSandboxHomeRoot, ensureSandboxPrivateRoot } = await import("../../permissions/os-sandbox.js");
+  // Sweep old private homes before canaries or launches can acquire their own directories.
+  await sweepSandboxPrivateRoots();
+  // Establish the shared private HOME boundary before attempts to start any confined process.
+  ensureSandboxPrivateRoot(appOwnedSandboxHomeRoot());
+  // Linux establishes and sweeps the runtime root immediately before its canaries.
+  if (process.platform === "linux") return;
+  const { establishMxcRuntimeRoot } = await import("../../permissions/mxc-runtime-root.js");
+  try {
+    establishMxcRuntimeRoot();
+  } catch (error) {
+    log.warn("boot: container runtime root unavailable: %s", errorMessage(error));
+  }
+}
+
+export interface MacIsolationProofs {
+  readonly shell: boolean;
+  readonly holder: boolean;
+  /** The shell canary's process is started, or never will be. */
+  readonly launched: Promise<void>;
+  /** The gate only: publishes the results, and waits for both proofs. Until then nothing outside reads them. */
+  take(wanted: { readonly shell: boolean; readonly worker: boolean }): Promise<SandboxContainerShellSupport | undefined>;
+}
+
+type MacHolderCapability = Parameters<typeof import("../../permissions/sandbox-capability.js").setMacHolderCapability>[0];
+
+/**
+ * The two macOS proofs share no folder, listener or process label, so they run beside each other, and neither is left
+ * running when the other fails. The holder proof begins once the slower shell canary runs, so its work does not delay
+ * that start.
+ */
+function startMacIsolationProofs(needed: { readonly shell: boolean; readonly holder: boolean }, signal?: AbortSignal): MacIsolationProofs {
+  let shellCanaryRuns = (): void => {};
+  const launched = new Promise<void>((resolve) => { shellCanaryRuns = resolve; });
+  let holderCapability: MacHolderCapability | undefined;
+  let publishLive: ((capability: MacHolderCapability) => void) | undefined;
+  const publish = (capability: MacHolderCapability): void => {
+    holderCapability = capability;
+    publishLive?.(capability);
+  };
+  const prepared = prepareSandboxRoots();
+  const proveShell = async (): Promise<SandboxContainerShellSupport | undefined> => {
+    await prepared;
+    if (!needed.shell) return undefined;
+    const [{ detectHostMxcMacShellSupport }, { getHostResources }] = await Promise.all([
+      import("../../permissions/mxc-macos.js"), import("../../main/host-resources.js"),
+    ]);
+    return detectHostMxcMacShellSupport(getHostResources(), signal, shellCanaryRuns);
+  };
+  const proveHolder = async (): Promise<void> => {
+    await prepared;
+    await launched;
+    if (!needed.holder) return;
+    const [{ startSeatbeltHolderBootServices }, { getHostResources }] = await Promise.all([
+      import("../../permissions/seatbelt-holder-boot.js"), import("../../main/host-resources.js"),
+    ]);
+    publish({ state: "checking" });
+    // Boot waits for the decision (two canary starts, three helper runs and the boot sweep; the proof measured
+    // about 0.13 s on an M-series Mac): no extension start
+    // can then meet a "checking" plan, which has no retry path. Holder starts also wait on the sequence.
+    await startSeatbeltHolderBootServices({
+      resourcePath: getHostResources().resourcePath, home: aveHome(), signal,
+      publish: (readiness) => publish(readiness.ready ? { state: "ready" } : { state: "unavailable", reason: readiness.reason }),
+    }).catch((error: unknown) => {
+      log.error("boot: macOS holder route check failed: %s", errorMessage(error));
+      publish({ state: "unavailable", reason: "sweep-unproven" });
+    });
+  };
+  const settled = Promise.allSettled([proveShell().finally(shellCanaryRuns), proveHolder()]);
+  return {
+    ...needed, launched,
+    take: async (wanted) => {
+      const { setContainerShellSubstrate, setMacExtensionPlan, setMacHolderCapability } = await import("../../permissions/sandbox-capability.js");
+      // The plan is the extension setting's; the holder capability is this run's proof, which a user hook also
+      // reads because it follows the shell setting. Extensions with confinement off start plain, never contained.
+      const off = { platform: "darwin", requestedBackend: "none", selectedBackend: "none", readiness: "off", reason: "not-requested", egressIdentity: "shared" } as const;
+      const plan = { platform: "darwin", requestedBackend: "mxc", egressIdentity: "shared" } as const;
+      if (needed.holder) {
+        publishLive = (capability) => {
+          setMacHolderCapability(capability);
+          if (!wanted.worker) {
+            setMacExtensionPlan(off);
+            return;
+          }
+          setMacExtensionPlan(capability.state === "ready" ? { ...plan, selectedBackend: "mxc", readiness: "ready", reason: "ready" }
+            : capability.state === "checking" ? { ...plan, selectedBackend: "none", readiness: "checking", reason: "checking" }
+              : { ...plan, selectedBackend: "none", readiness: "unavailable", reason: capability.reason });
+        };
+        if (holderCapability !== undefined) publishLive(holderCapability);
+      } else if (!isContainerHolderRouteEnabled("darwin")) {
+        setMacExtensionPlan(off);
+      }
+      const [shell, holder] = await settled;
+      if (shell.status === "rejected") throw shell.reason;
+      if (holder.status === "rejected") throw holder.reason;
+      if (!wanted.shell || shell.value === undefined) return undefined;
+      setContainerShellSubstrate("darwin", shell.value);
+      return shell.value;
+    },
+  };
+}
+
+/**
+ * Begins the macOS proofs as soon as the settings are read, so that they run beside the other boot steps instead of after
+ * them. Only `initSandboxGate` publishes what they find, and it waits for both as before. No proof starts here when nothing
+ * is to be confined or when the Ave folder's protection failed: the gate decides those without one.
+ */
+export async function startMacIsolationProofsAtBoot(
+  settingsService: BootContext["settingsService"], signal: AbortSignal,
+): Promise<MacIsolationProofs | undefined> {
+  if (process.platform !== "darwin" || getAveHomePrivacyFailure() !== undefined) return undefined;
+  const { shellRequested, holderRequested } = await confinementRequests(settingsService);
+  if (!shellRequested && !holderRequested) return undefined;
+  return startMacIsolationProofs({
+    shell: shellRequested && isContainerShellRouteEnabled("darwin"), holder: isContainerHolderRouteEnabled("darwin"),
+  }, signal);
+}
+
 /** `onSandboxProofWait` runs once the macOS shell canary is started, when this process mostly waits. */
 export async function initSandboxGate(
   ctx: BootContext, startupSignal?: AbortSignal, onCheckStarted?: () => void, onSandboxProofWait?: () => void,
+  earlyProofs?: MacIsolationProofs,
 ): Promise<void> {
   startupSignal?.throwIfAborted();
   const { settingsService, buildWorkerEgressAllowlists } = ctx;
@@ -150,8 +290,6 @@ export async function initSandboxGate(
     const {
       initializeOsSandbox,
       subscribeSandboxViolations,
-      appOwnedSandboxHomeRoot,
-      ensureSandboxPrivateRoot,
       useAppOwnedSandboxTempRoot,
       closeAllEgressConnections,
     } = await import("../../permissions/os-sandbox.js");
@@ -178,21 +316,8 @@ export async function initSandboxGate(
 
     // Shell and worker signals control independent scopes; either may initialize the shared runtime.
     // Explicit environment activation and settings activation use different failure policies.
-    const features = settingsService.get("features");
-    const shellExplicitEnv = process.env["AVE_SANDBOX_ENABLED"] === "1";
-    const workerExplicitEnv = process.env["AVE_PLUGIN_WORKER_CONFINEMENT"] === "1";
-    // While any Ave folder input is pending review, both scopes are requested whatever the settings say; the verdict is the
-    // boot's own, never a settings value. Like a settings request, a missing backend degrades visibly instead of aborting.
-    const homeTrustPending = isAveHomeTrustPendingAtBoot();
-    const shellRequested = (features?.osToolSandbox ?? false) || shellExplicitEnv || homeTrustPending;
-    const workerRequested = (features?.pluginWorkerConfinement ?? false) || workerExplicitEnv || homeTrustPending;
-    const mcpRequested = !workerRequested && await import("../../mcp/holder-demand.js")
-      .then(({ hasMcpHolderDemand }) => hasMcpHolderDemand(key => settingsService.getEncryptedSecret(key)))
-      .catch(() => {
-        log.warn("boot: MCP holder demand could not be verified");
-        return false;
-      });
-    const holderRequested = workerRequested || mcpRequested;
+    const { features, shellExplicitEnv, workerExplicitEnv, homeTrustPending, shellRequested, workerRequested, mcpRequested, holderRequested } =
+      await confinementRequests(settingsService);
     const explicitEnv = shellExplicitEnv || workerExplicitEnv;
     const settingOn = (features?.osToolSandbox ?? false) || (features?.pluginWorkerConfinement ?? false) || homeTrustPending || mcpRequested;
     const sandboxOptIn = shellRequested || holderRequested;
@@ -460,79 +585,25 @@ export async function initSandboxGate(
             return { workerAllowlists, egressAskCallback };
           };
           const windowsEgress = process.platform === "win32" ? await prepareEgressAsk() : undefined;
-          // Sweep old private homes before canaries or launches can acquire their own directories.
-          await sweepSandboxPrivateRoots();
-          // Establish the shared private HOME boundary before attempts to start any confined process.
-          ensureSandboxPrivateRoot(appOwnedSandboxHomeRoot());
-          // Linux establishes and sweeps the runtime root immediately before its canaries.
-          if (process.platform !== "linux") {
-            const { establishMxcRuntimeRoot } = await import("../../permissions/mxc-runtime-root.js");
-            try {
-              establishMxcRuntimeRoot();
-            } catch (error) {
-              log.warn("boot: container runtime root unavailable: %s", errorMessage(error));
-            }
-          }
+          // macOS prepares the same roots with its proofs, which may have begun earlier in this boot.
+          if (process.platform !== "darwin") await prepareSandboxRoots();
           let shellSupport: SandboxContainerShellSupport | undefined;
           if (process.platform === "linux" && (shellRequested || holderRequested)) {
             shellSupport = await recordLinuxShellSupport(startupSignal);
           }
-          // The two macOS proofs share no folder, listener or process label, so they run beside each other; the gate below
-          // still waits for both, and neither is left running when the other fails. The holder proof and the caller's own
-          // work (`onSandboxProofWait`) begin once the slower shell canary runs, so their work does not delay its start.
-          let shellCanaryRuns = (): void => {};
-          const shellCanaryRunning = new Promise<void>((resolve) => { shellCanaryRuns = resolve; });
-          const proveMacShell = async (): Promise<void> => {
-            if (!shellRequested || !isContainerShellRouteEnabled("darwin")) return;
-            const [{ detectHostMxcMacShellSupport }, { setContainerShellSubstrate }, { getHostResources }] = await Promise.all([
-              import("../../permissions/mxc-macos.js"),
-              import("../../permissions/sandbox-capability.js"),
-              import("../../main/host-resources.js"),
-            ]);
-            shellSupport = await detectHostMxcMacShellSupport(getHostResources(), startupSignal, shellCanaryRuns);
-            setContainerShellSubstrate("darwin", shellSupport);
-          };
-          const proveMacHolder = async (): Promise<void> => {
-            await shellCanaryRunning;
-            const { setMacExtensionPlan, setMacHolderCapability } = await import("../../permissions/sandbox-capability.js");
-            // The plan is the extension setting's; the holder capability is this run's proof, which a user hook also
-            // reads because it follows the shell setting. Extensions with confinement off start plain, never contained.
-            const off = { platform: "darwin", requestedBackend: "none", selectedBackend: "none", readiness: "off", reason: "not-requested", egressIdentity: "shared" } as const;
-            const plan = { platform: "darwin", requestedBackend: "mxc", egressIdentity: "shared" } as const;
-            const publish = (capability: Parameters<typeof setMacHolderCapability>[0]): void => {
-              setMacHolderCapability(capability);
-              if (!workerRequested) {
-                setMacExtensionPlan(off);
-                return;
-              }
-              setMacExtensionPlan(capability.state === "ready" ? { ...plan, selectedBackend: "mxc", readiness: "ready", reason: "ready" }
-                : capability.state === "checking" ? { ...plan, selectedBackend: "none", readiness: "checking", reason: "checking" }
-                  : { ...plan, selectedBackend: "none", readiness: "unavailable", reason: capability.reason });
-            };
-            if (isContainerHolderRouteEnabled("darwin") && (shellRequested || holderRequested)) {
-              const [{ startSeatbeltHolderBootServices }, { getHostResources }, { aveHome }] = await Promise.all([
-                import("../../permissions/seatbelt-holder-boot.js"), import("../../main/host-resources.js"), import("../../shared/ave-home.js"),
-              ]);
-              publish({ state: "checking" });
-              // Boot waits for the decision (two canary starts, three helper runs and the boot sweep; the proof measured
-              // about 0.13 s on an M-series Mac): no extension start
-              // can then meet a "checking" plan, which has no retry path. Holder starts also wait on the sequence.
-              await startSeatbeltHolderBootServices({
-                resourcePath: getHostResources().resourcePath, home: aveHome(), signal: startupSignal,
-                publish: (readiness) => publish(readiness.ready ? { state: "ready" } : { state: "unavailable", reason: readiness.reason }),
-              }).catch((error: unknown) => {
-                log.error("boot: macOS holder route check failed: %s", errorMessage(error));
-                publish({ state: "unavailable", reason: "sweep-unproven" });
-              });
-            } else {
-              setMacExtensionPlan(off);
-            }
-          };
           if (process.platform === "darwin") {
-            for (const proof of await Promise.allSettled([
-              proveMacShell().finally(shellCanaryRuns), proveMacHolder(), shellCanaryRunning.then(onSandboxProofWait),
-            ])) {
+            const shell = shellRequested && isContainerShellRouteEnabled("darwin");
+            const holder = isContainerHolderRouteEnabled("darwin");
+            // What the settings asked for when the proofs began can have changed since: run what is missing, ignore what is not wanted.
+            const missing = { shell: shell && !earlyProofs?.shell, holder: holder && !earlyProofs?.holder };
+            const proofs = earlyProofs === undefined || missing.shell || missing.holder
+              ? [earlyProofs, startMacIsolationProofs(missing, startupSignal)] : [earlyProofs];
+            const taken = proofs.flatMap((proof) => proof === undefined ? [] : [proof.take({ shell, worker: workerRequested })]);
+            // The caller's own work runs while this process mostly waits for the slower shell canary.
+            void Promise.all(proofs.map((proof) => proof?.launched)).then(onSandboxProofWait);
+            for (const proof of await Promise.allSettled(taken)) {
               if (proof.status === "rejected") throw proof.reason;
+              shellSupport ??= proof.value;
             }
           }
           startupSignal?.throwIfAborted();
