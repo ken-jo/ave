@@ -46,7 +46,9 @@ export async function foldersOfClosedFiles(denies: readonly IsolatedFileDeny[], 
   for (const root of patterns.length === 0 ? [] : new Set(writes)) {
     try {
       for (const deny of patterns) {
-        for (const path of await lookUpPattern(patternBelow(deny.path, root), [root], signal, round)) if (denyCovers(deny, path)) found.push([root, path]);
+        // The shared temporary folders are write folders of every command; a rule about the project has nothing to find there.
+        const pattern = patternBelow(deny.path, root);
+        for (const path of pattern === undefined ? [] : await lookUpPattern(pattern, [root], signal, round)) if (denyCovers(deny, path)) found.push([root, path]);
       }
     } catch (error) {
       signal.throwIfAborted();
@@ -57,8 +59,9 @@ export async function foldersOfClosedFiles(denies: readonly IsolatedFileDeny[], 
   return foldersAbove(found, unknown);
 }
 
-/** A pattern that begins above a write folder, or elsewhere, is looked up below it by its last name alone. */
-function patternBelow(pattern: string, root: string): string {
+/** Where a pattern can meet a write folder: as it is below it, by its last name alone when it begins above it, and nowhere when they lie apart. */
+function patternBelow(pattern: string, root: string): string | undefined {
   const base = posix.dirname(`${pattern.slice(0, pattern.search(/[*?]/u))}x`);
-  return atOrUnder(base, root, false) ? pattern : `${root}/**/${posix.basename(pattern)}`;
+  if (atOrUnder(base, root, false)) return pattern;
+  return atOrUnder(root, base, false) ? `${root}/**/${posix.basename(pattern)}` : undefined;
 }

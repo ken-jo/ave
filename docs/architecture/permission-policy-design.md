@@ -3250,9 +3250,11 @@ paths with it, and the composers of the isolation turn the same list into rows, 
 - **Secret files with nobody there (owner decisions 2027-01-01 and 2027-01-02), macOS and Linux.** When nobody can answer for a command, its programs
   cannot read `.env` files other than templates, `id_rsa` and its siblings, and `*.pem` and `*.key` files that hold a private key. The names are the
   list by which reading a secret file asks. They cannot be moved or linked away, nor can a folder that holds such a
-  key; a new one can be written. Key files in the project and its write folders are looked up when the command starts. macOS closes the names of `.env` files and of
+  key; a new one can be written. A file that holds only certificates is no secret. With more than 400 keys on macOS, more than 1,000 files and folders on Linux, or a look-up over ten
+  seconds, the command is refused with the reason. Key files in the project and its write folders, apart from the shared temporary folders, are looked up when the command starts. macOS closes the names of `.env` files and of
   `id_rsa` and its siblings everywhere, so also for files that appear later; Linux closes the files that the look-up finds.
-  Known limits: a `*.pem` or `*.key` file elsewhere on the disk stays open, since programs need the certificates there; on Linux also any other secret file outside
+  Known limits: a `*.pem` or `*.key` file elsewhere on the disk stays open, since programs need the certificates there; where Ave may not look into files, outside the
+  projects it knows, and for a file over 1 MiB, such a name counts as a key; on Linux also any other secret file outside
   these folders that the read floor does not close, and one made after the start. Key files stay open in a project folder named for tests
   (`src/shared/test-folder-names.ts`), `.env` files do not. A command that names a secret file is refused before it starts, as before, `.npmrc` included. The result names the file
   a program was refused; if the output names none and the command failed, it names the `.env` files beside it. With a person there nothing changes.

@@ -453,8 +453,7 @@ function lockedFolderForms({ folders, wholly }: LockedFolders, open: readonly st
 function closedSecretForms({ project, keyFiles, locked }: ClosedSecretFiles, own: readonly string[], lookups: PosixPolicyLookups): string {
   const any = (names: Iterable<string>) => `(${[...names].map(escapeSeatbeltRegex).join("|")})`;
   const tests = regexFilter(`^${escapeSeatbeltRegex(project)}/(.*/)?${any(TEST_FOLDER_NAMES)}/`);
-  const keys = [regexFilter(`/${any(KEY_FILE_NAMES)}$`), ...keyFiles?.flatMap(path => storedNames(path).map(name => pathFilter("literal", name)))
-    ?? [regexFilter(`^${escapeSeatbeltRegex(project)}/.*\\.(pem|key)$`)]];
+  const keys = [regexFilter(`/${any(KEY_FILE_NAMES)}$`), ...manyPathFilters("literal", keyFiles.flatMap(storedNames), lookups.foldsCase)];
   const open = [...new Set(own.flatMap(path => [path, canonicalPath(path, true, lookups)]))];
   const kept = open.map(path => `(require-not ${pathFilter("subpath", path)})`).join(" ");
   const closed = `(require-any (require-all ${regexFilter("/\\.env(\\.[^/]*)?$")} (require-not ${regexFilter(`/${any(ENV_TEMPLATE_NAMES)}$`)})) (require-all (require-any ${keys.join(" ")}) (require-not ${tests})))`;

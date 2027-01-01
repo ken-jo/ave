@@ -26,14 +26,29 @@ describe.skipIf(process.platform === "win32")("secret files that are closed whil
     for (const file of ["a/b/tls.key", "root.pem", "c/id_rsa", ...TEST_FOLDER_NAMES.map(name => `x/${name}/deep/tls.key`), "x/Tests/id_rsa"]) put(file);
     put("d/public.pem", "-----BEGIN CERTIFICATE-----\nbWFkZSB1cA==\n");
     const found = await closedSecretFiles(project, [project], new AbortController().signal);
-    expect([...found.keyFiles ?? []].sort()).toEqual([join(project, "a/b/tls.key"), join(project, "root.pem")]);
+    expect([...found.keyFiles].sort()).toEqual([join(project, "a/b/tls.key"), join(project, "root.pem")]);
     expect(found.locked).toEqual({ folders: [join(project, "a"), join(project, "a/b"), join(project, "c")], wholly: [] });
   });
 
-  it("closes every key ending in the project when there are too many to name", async () => {
-    for (let index = 0; index < 201; index++) put(`keys/${index}.pem`);
-    const found = await closedSecretFiles(project, [project], new AbortController().signal);
-    expect(found).toMatchObject({ keyFiles: undefined, locked: { folders: [join(project, "keys")] } });
+  it("closes each key by itself, never a certificate, and refuses the command when there are too many keys", async () => {
+    put("venv/certifi/cacert.pem", "-----BEGIN CERTIFICATE-----\nbWFkZSB1cA==\n");
+    for (let index = 0; index < 400; index++) put(`keys/${index}.pem`);
+    const look = () => closedSecretFiles(project, [project], new AbortController().signal);
+    const found = await look();
+    expect(found.keyFiles).toHaveLength(400);
+    expect(found.files).not.toContain(join(project, "venv/certifi/cacert.pem"));
+    expect(found.locked.folders).toEqual([join(project, "keys")]);
+    put("keys/400.pem");
+    await expect(look()).rejects.toThrow(t("sandboxPolicy.tooManySecretFiles"));
+  });
+
+  it("does not look through the shared temporary folders", async () => {
+    const beside = mkdtempSync(join(tmpdir(), "beside-"));
+    try {
+      writeFileSync(join(beside, "id_rsa"), KEY);
+      const found = await closedSecretFiles(project, [project, realpathSync(tmpdir())], new AbortController().signal);
+      expect(found.files).toEqual([]);
+    } finally { rmSync(beside, { recursive: true, force: true }); }
   });
 
   it("gives Linux a row for each file, and refuses when they need more mounts than are left", async () => {

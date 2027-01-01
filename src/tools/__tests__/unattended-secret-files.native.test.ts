@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -12,6 +12,7 @@ import { RoutineEngine } from "../../routines/routine-engine.js";
 import { detectNativePosixShellSupport, initializeRequiredPosixShell } from "../../__tests__/support/native-sandbox.js";
 import { COMMAND_LINE_ALLOW } from "../../__tests__/support/turn-start.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { t } from "../../i18n/index.js";
 import { allowKeyMaterialInspectionUnder } from "../../permissions/sensitive-paths.js";
 import { resetOsSandbox } from "../../permissions/os-sandbox.js";
 import { ApprovalGate } from "../../permissions/approval-gate.js";
@@ -136,6 +137,16 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("s
       const shown = await call("sh ./read.sh", "allow", start);
       expect(shown.match(new RegExp(MARK, "gu")), shown).toHaveLength(seen);
     }
+  });
+
+  it("holds hundreds of keys, and says why it does not start with more", async () => {
+    for (let index = 0; index < 400; index++) put(`keys/${index}.pem`, KEY.privateKey);
+    for (const file of ["server.pem", "sub/tls.key"]) rmSync(join(project, file));
+    const held = await inScript("cat keys/0.pem keys/399.pem; cat public.pem; echo end");
+    expect(held.output).not.toContain("PRIVATE KEY");
+    expect(held.output).toMatch(/PUBLIC KEY[^]*end/u);
+    for (let index = 400; index < 1001; index++) put(`keys/${index}.pem`, KEY.privateKey);
+    expect(await inScript("echo started")).toMatchObject({ isError: true, output: expect.stringContaining(t("sandboxPolicy.tooManySecretFiles")) });
   });
 
   it("names a tracked secret file that git may not read", async () => {
