@@ -293,6 +293,23 @@ describe.each(SHELLS)("the commands Ave builds for git in %s", (dialect) => {
     expect(git(project, "rev-list", "HEAD").split("\n")).not.toContain(other);
   });
 
+  it.each(["a folder of the repository", "a repository in a folder of the project"])("fetch and pull from %s", async (place) => {
+    const folder = join(project, "sub");
+    git(project, "remote", "add", "origin", "ssh://git@example.test/remote.git");
+    git(project, "push", "-q", "-u", "origin", "HEAD:main");
+    const head = git(project, "rev-parse", "HEAD"), nested = place !== "a folder of the repository";
+    if (nested) git(project, "clone", "-q", "ssh://git@example.test/remote.git", "sub");
+    else mkdirSync(folder);
+    const first = theirs("first.txt");
+    const fetched = await run(dialect, fetch(), { cwd: folder });
+    expect(fetched, fetched.output).toMatchObject({ isError: false });
+    expect(git(folder, "rev-parse", "origin/main", "HEAD")).toBe(`${first}\n${head}`);
+    const tip = theirs("second.txt"), pulled = await run(dialect, fetch({ merge: ["--ff-only"] }), { cwd: folder });
+    expect(pulled, pulled.output).toMatchObject({ isError: false });
+    expect(git(folder, "rev-parse", "origin/main", "HEAD")).toBe(`${tip}\n${tip}`);
+    expect(git(project, "rev-parse", "HEAD")).toBe(nested ? head : tip);
+  });
+
   it("move no branch that changed in the last moment or that is in use, and name what is in the way", async () => {
     git(project, "remote", "add", "origin", "ssh://git@example.test/remote.git");
     git(project, "push", "-q", "origin", "HEAD:main", "HEAD:old");
