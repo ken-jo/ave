@@ -660,10 +660,21 @@ export function bindWindowsJournal(home: string, id: string, writable: () => voi
  * preparing artifacts. A different document must never inherit this grant. */
 export function bindWindowsSessionWrite(home: string, sessionId: string, targetPath: string,
   assertWritable: () => void, archiveNumber?: number) {
+  return bindSessionReplacement(home, sessionId, targetPath, assertWritable, { kind: "session", archiveNumber });
+}
+
+export function bindWindowsMetadataWrite(home: string, sessionId: string, targetPath: string, assertWritable: () => void) {
+  return bindSessionReplacement(home, sessionId, targetPath, assertWritable, { kind: "metadata" })?.replace;
+}
+
+function bindSessionReplacement(home: string, sessionId: string, targetPath: string, assertWritable: () => void,
+  document: { kind: "session"; archiveNumber?: number } | { kind: "metadata" }) {
   const scope = bindSessionOwner(home, sessionId, assertWritable);
   if (!scope) return;
   const { seal, current, publish } = scope;
-  if (targetPath !== join(home, "sessions", `${sessionId}.jsonl`)) throw new Error("Unverified session destination");
+  const archiveNumber = document.kind === "session" ? document.archiveNumber : undefined;
+  const name = sessionId + (document.kind === "session" ? ".jsonl" : ".meta.json");
+  if (name.length > 255 || targetPath !== join(home, "sessions", name)) throw new Error("Unverified session destination");
   const stamp = () => {
     const directory = windowsHandleMetadata(dirname(targetPath));
     if (!directory || (directory.attributes & 0x410) !== 0x10) throw new Error("Unverified sessions directory");
@@ -699,8 +710,9 @@ export function bindWindowsSessionWrite(home: string, sessionId: string, targetP
     const stream = bytes > 1024 * 1024;
     if (stream) verifyUnchanged();
     else current();
-    if (!bytes || !lines.endsWith("\n")) throw new Error("Invalid transcript framing");
-    const header = [stream ? "session-stream-v1" : "session-v1", seal.sid, seal.rootIdentity, expected.directory, sessionId, expected.target,
+    if (!bytes || (document.kind === "session" && !lines.endsWith("\n"))) throw new Error("Invalid transcript framing");
+    if (document.kind === "metadata" && bytes > 32 * 1024 * 1024) throw new Error("Session metadata too large");
+    const header = [document.kind + (stream ? "-stream-v1" : "-v1"), seal.sid, seal.rootIdentity, expected.directory, sessionId, expected.target,
       String(bytes), createHash("sha256").update(lines).digest("base64")].join("\n");
     const message = stream ? header : `${header}\n${lines}`;
     return publish(targetPath, lines, () => message, stream);

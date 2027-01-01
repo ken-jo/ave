@@ -340,13 +340,13 @@ fn write_stream(
     stage: &Handle,
     mut remaining: u64,
     chunks: &mut dyn Iterator<Item = Vec<u8>>,
-    journal: bool,
+    object: bool,
 ) -> Result<()> {
     let mut object_end = None;
     for chunk in chunks {
         require((1..=MAX_BODY_BYTES).contains(&chunk.len()) && !chunk.contains(&0))?;
         remaining = remaining.checked_sub(chunk.len() as u64).ok_or(REFUSED)?;
-        if journal {
+        if object {
             // The authenticated producer validates the JSON record. Check
             // its object envelope here even when chunks split UTF-8 scalars.
             let part = chunk.trim_ascii();
@@ -359,7 +359,7 @@ fn write_stream(
         }
         write_all(stage.raw(), &chunk).map_err(Error::system(REFUSED))?;
     }
-    require(remaining == 0 && (!journal || object_end == Some(b'}')))
+    require(remaining == 0 && (!object || object_end == Some(b'}')))
 }
 
 enum Source<'a> {
@@ -469,10 +469,14 @@ fn replace(
     let repair = message.starts_with("search-repair-v1\n");
     let fixed = repair || message.starts_with("active-v1\n");
     let streamed_journal = message.starts_with("journal-stream-v1\n");
-    let stream = streamed_journal || message.starts_with("session-stream-v1\n");
+    let streamed_metadata = message.starts_with("metadata-stream-v1\n");
+    let streamed_transcript = message.starts_with("session-stream-v1\n");
+    let stream = streamed_journal || streamed_metadata || streamed_transcript;
     require(stream == chunks.is_some())?;
     let journal = streamed_journal || message.starts_with("journal-v1\n");
-    let session = stream || message.starts_with("session-v1\n") || journal || fixed;
+    let metadata = streamed_metadata || message.starts_with("metadata-v1\n");
+    let transcript = streamed_transcript || message.starts_with("session-v1\n");
+    let session = transcript || metadata || journal || fixed;
     let mut journal_proof = None;
     let session_name;
     let (
@@ -513,7 +517,9 @@ fn replace(
                 journal_proof = Some((id, next()?));
                 (sessions, journal::NAME)
             } else {
-                session_name = format!("{id}.jsonl");
+                let suffix = if metadata { ".meta.json" } else { ".jsonl" };
+                require(id.len() + suffix.len() <= 255)?;
+                session_name = format!("{id}{suffix}");
                 (sessions, session_name.as_str())
             }
         } else {
@@ -526,7 +532,7 @@ fn replace(
             require(
                 bytes > MAX_BODY_BYTES as u64
                     && bytes <= 9_007_199_254_740_991
-                    && (!journal || bytes <= journal::MAX_BYTES as u64)
+                    && (transcript || bytes <= journal::MAX_BYTES as u64)
                     && bytes.to_string() == length,
             )?;
             Source::Stream(bytes)
@@ -536,7 +542,7 @@ fn replace(
             require(if repair {
                 // A complete rebuild also covers legacy markers naming individual rows.
                 body == "true\n"
-            } else if session && !journal && !fixed {
+            } else if transcript {
                 body.ends_with('\n')
             } else {
                 body.trim().starts_with('{') && body.trim().ends_with('}')
@@ -616,7 +622,7 @@ fn replace(
         .as_ref()
         .map_or(boundary, |folder| &folder.handle);
     let (target_stamp, archive) = match target_stamp.split_once('@') {
-        Some((stamp, number)) if session && !journal && !fixed && !stamp.is_empty() => (
+        Some((stamp, number)) if transcript && !stamp.is_empty() => (
             stamp,
             Some(ArchivePair::pin(directory, name, number, &creation)?),
         ),
@@ -684,7 +690,7 @@ fn replace(
                         target_stamp,
                     )?;
                 } else if session && !fixed {
-                    // Only <id>.jsonl or <id>/turn-inflight.json can reach this arm.
+                    // Only a transcript, its metadata or its turn journal can reach this arm.
                     data_owner.verify(&handle, &user, session_acl.as_ref().ok_or(REFUSED)?)?;
                     return require(stamp(&handle)? == target_stamp);
                 } else {
@@ -745,7 +751,7 @@ fn replace(
                     write_all(stage.raw(), body).map_err(Error::system(REFUSED))?
                 }
                 Source::Stream(length) => {
-                    write_stream(&stage, length, chunks.ok_or(REFUSED)?, journal)?
+                    write_stream(&stage, length, chunks.ok_or(REFUSED)?, journal || metadata)?
                 }
                 Source::Staged { .. } => return Err(REFUSED.into()),
             }
@@ -831,6 +837,17 @@ mod tests {
         let message =
             "permissions-v1\nS-1\nroot\n\n2\nRBNvo1WzZ4oRRq0W9+hknpT7T8If536DEMBg9hyq/4o=\n{}";
         assert!(replace(None, message, None, || panic!("unbound request")).is_err());
+    }
+
+    #[test]
+    fn standalone_helper_never_accepts_session_metadata() {
+        let proof = "S-1\nr\nd\n12345678-1234-1234-1234-123456789abc\n";
+        let hash = "RBNvo1WzZ4oRRq0W9+hknpT7T8If536DEMBg9hyq/4o=";
+        let direct = format!("metadata-v1\n{proof}\n2\n{hash}\n{{}}");
+        let header = format!("metadata-stream-v1\n{proof}\n1048577\n{hash}");
+        let denied = || panic!("unbound metadata");
+        assert!(replace(None, &direct, None, denied).is_err());
+        assert!(replace(None, &header, Some(&mut std::iter::empty()), denied).is_err());
     }
 
     #[test]

@@ -13,7 +13,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { windowsPeImageDigest } from "./windows-path-kind-image-digest.mjs";
 
-const points = ["session-marker-v1", "session-delete-v1"] as const;
+const points = ["session-marker-v1", "session-delete-v1", "metadata-prepared", "metadata-committed"] as const;
 const entry = fileURLToPath(import.meta.url);
 const id = "55dbb0d8-97a3-11ed-a8fc-0242ac120002";
 const other = "65dbb0d8-97a3-11ed-a8fc-0242ac120003";
@@ -29,6 +29,12 @@ function checkFiles(home: string, deleted: boolean, marked: boolean) {
   assert.equal(existsSync(transcript), !deleted);
   if (!deleted) assert.deepEqual(readFileSync(transcript), bytes("original"));
   assert.deepEqual(readFileSync(join(sessions, `${other}.jsonl`)), bytes("survivor"));
+}
+
+function checkMetadata(home: string, committed: boolean) {
+  checkFiles(home, false, false);
+  const expected = { title: committed ? "after" : "before", sessionKind: "main" };
+  assert.equal(readFileSync(join(home, "sessions", `${id}.meta.json`), "utf8"), JSON.stringify(expected, null, 2));
 }
 
 async function host() {
@@ -70,11 +76,37 @@ async function host() {
   assert(owner.ownsProfile);
   const repo = new WindowsSessionRepository({ aveDir: home, getSearchIndexPolicy: () => "enabled" });
   const deleted = point === "session-delete-v1";
+  const metadata = point.startsWith("metadata-");
   if (stage === "create") {
     await repo.saveSession(id, [row("original")]);
     await repo.saveSession(other, [row("survivor")]);
     await repo.searchIndexIdle();
     checkFiles(home, false, false);
+    if (metadata) {
+      await repo.saveSessionMetadata(id, { title: "before" });
+      await repo.searchIndexIdle();
+      checkMetadata(home, false);
+      // Observe the actual stage before the host can grant it, or the final
+      // receipt before the repository can acknowledge the replacement.
+      const { CoreProcess } = await import("../../src/main/core-process.js");
+      const send = CoreProcess.prototype.windowsConfiguration;
+      let transaction: string | undefined;
+      CoreProcess.prototype.windowsConfiguration = async function(epoch, params) {
+        const result = await send.call(this, epoch, params);
+        if (params.operation === "prepare" && params.message.startsWith("metadata-v1\n")) {
+          assert.equal(result.status, "ready");
+          transaction = params.transaction;
+          if (point !== "metadata-prepared") return result;
+        } else if (params.operation === "grant" && transaction && transaction === params.transaction) {
+          assert.equal(result.status, "C");
+        } else return result;
+        checkMetadata(home, point === "metadata-committed");
+        process.send?.("paused");
+        return new Promise<never>(() => {});
+      };
+      await repo.saveSessionMetadata(id, { title: "after" });
+      throw new Error("Missing metadata replacement");
+    }
     // Pause after the actual commit receipt but before repository cleanup.
     const publish = owner.replaceConfiguration.bind(owner);
     owner.replaceConfiguration = async (...args) => {
@@ -83,7 +115,7 @@ async function host() {
         assert.equal(result, "C");
         assert(owner.ownsProfile);
         checkFiles(home, deleted, true);
-        process.send?.("committed");
+        process.send?.("paused");
         await new Promise<never>(() => {});
       }
       return result;
@@ -92,6 +124,12 @@ async function host() {
     throw new Error("Missing deletion commit");
   }
   assert.equal(stage, "recover");
+  if (metadata) {
+    checkMetadata(home, point === "metadata-committed");
+    assert.equal(repo.loadSessionMetadata(id)?.title, point === "metadata-committed" ? "after" : "before");
+    await owner.shutdown();
+    process.exit(0);
+  }
   checkFiles(home, deleted, true);
   assert.equal(await repo.recoverSessionDeletion(id), deleted);
   assert.equal(repo.wasSessionDeleted(id), deleted);
@@ -139,13 +177,13 @@ export async function checkSessionRecovery(image: string, pids: () => Promise<nu
       };
       await message("ready");
       // Start after the imports, inside the service's idle interval.
-      step = "deletion-commit";
+      step = point;
       const service = track(spawn(image, ["--session-host"], { stdio: "ignore", windowsHide: true }));
       await once(service.child, "spawn");
       await delay(50);
-      const committed = message("committed");
+      const paused = message("paused");
       app.child.send("start");
-      await committed;
+      await paused;
       step = "verify-service";
       const live = await pids();
       assert.equal(live.length, 2);
@@ -155,13 +193,16 @@ export async function checkSessionRecovery(image: string, pids: () => Promise<nu
       assert(app.child.kill());
       await Promise.all([service.closed, app.closed]);
       await drained();
-      checkFiles(home, point === "session-delete-v1", true);
+      const verify = (pending: boolean) => point.startsWith("metadata-")
+        ? checkMetadata(home, point === "metadata-committed")
+        : checkFiles(home, point === "session-delete-v1", pending);
+      verify(true);
       step = "restart-and-recover";
       const [code] = await launch("recover").closed;
       assert.equal(code, 0);
       step = "verify-recovered";
       await drained();
-      checkFiles(home, point === "session-delete-v1", false);
+      verify(false);
       checked.push(point);
     } catch (error) {
       console.error(JSON.stringify({ point, step, passed: false }));

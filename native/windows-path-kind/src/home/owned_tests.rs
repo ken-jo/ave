@@ -692,6 +692,108 @@ fn session_replacement(
         &directory,
         &format!("{sid}\n{root_id}\n{directory_id}"),
     )?;
+    metadata_transaction(
+        home,
+        &directory,
+        &format!("{sid}\n{root_id}\n{directory_id}"),
+    )?;
+    assert!(stages().is_empty());
+    Ok(())
+}
+
+fn metadata_transaction(
+    home: &str,
+    directory: &std::path::Path,
+    proof: &str,
+) -> std::io::Result<()> {
+    let id = "sub-abc-12345678-1234-1234-1234-123456789abc";
+    let target = directory.join(format!("{id}.meta.json"));
+    let stamp = || {
+        let handle = open_absolute(
+            &target.as_os_str().encode_wide().collect::<Vec<_>>(),
+            super::handles::READ_ONLY,
+            SHARE_ALL,
+            OPEN_REPARSE,
+        )
+        .unwrap();
+        super::replace::stamp(&handle).unwrap()
+    };
+    let denied = || panic!("invalid metadata reached grant");
+    let digest = "RBNvo1WzZ4oRRq0W9+hknpT7T8If536DEMBg9hyq/4o=";
+    let put = |before: &str| format!("metadata-v1\n{proof}\n{id}\n{before}\n2\n{digest}\n{{}}");
+    let create = put("");
+    for invalid in [
+        create.replace(id, &format!(r"..\{id}")),
+        create.replace(id, &format!("{id}.meta.json")),
+        create.replace(digest, &"0".repeat(44)),
+        create.replace("\n2\n", "\n3\n"),
+        put("missing"),
+    ] {
+        assert_eq!(replace_configuration(home, &invalid, denied), b'X');
+    }
+    assert_eq!(replace_configuration(home, &create, || false), b'X');
+    assert!(!target.exists());
+    assert_eq!(replace_configuration(home, &create, || true), b'C');
+    assert_eq!(replace_configuration(home, &create, denied), b'X');
+    assert_eq!(fs::read(&target)?, b"{}");
+    let update = put(&stamp());
+    assert_eq!(
+        replace_configuration(home, &update, || {
+            fs::write(&target, b"newer").unwrap();
+            true
+        }),
+        b'X'
+    );
+    assert_eq!(fs::read(&target)?, b"newer");
+    assert_eq!(replace_configuration(home, &update, denied), b'X');
+    assert_eq!(replace_configuration(home, &put(&stamp()), || true), b'C');
+
+    let hash = "tPQgOUxpv5mF7oPvR0J3sVFxQGxQsYRoByMholnXMzI=";
+    let header = format!(
+        "metadata-stream-v1\n{proof}\n{id}\n{}\n1048594\n{hash}",
+        stamp()
+    );
+    let chunks = || {
+        [
+            br#"{"title":""#.to_vec(),
+            vec![b'x'; 1 << 20],
+            vec![0xed, 0x95],
+            b"\x9c\xea\xb8\x80\"}".to_vec(),
+        ]
+        .into_iter()
+    };
+    assert_eq!(replace_configuration(home, &header, denied), b'X');
+    for size in ["1048576", "33554433"] {
+        let invalid = header.replace("1048594", size);
+        let unread = std::iter::from_fn(|| panic!("invalid stream size"));
+        assert_eq!(replace_session_stream(home, &invalid, unread, denied), b'X');
+    }
+    let corrupt = header.replace(hash, &"0".repeat(44));
+    assert_eq!(
+        replace_session_stream(home, &corrupt, chunks(), denied),
+        b'X'
+    );
+    let aborted = chunks().chain(std::iter::once(Vec::new()));
+    assert_eq!(replace_session_stream(home, &header, aborted, denied), b'X');
+    assert_eq!(
+        replace_session_stream(home, &header, chunks(), || false),
+        b'X'
+    );
+    assert_eq!(fs::read(&target)?, b"{}");
+    assert_eq!(
+        replace_session_stream(home, &header, chunks(), || true),
+        b'C'
+    );
+    assert_eq!(fs::read(&target)?, chunks().flatten().collect::<Vec<_>>());
+    assert!(!directory.join(format!("{id}.jsonl")).exists());
+
+    let folder = directory.join(".checkpoints").join(id);
+    fs::create_dir(&folder)?;
+    crate::faults::link_fixture_entry(&target, &folder.join("1.jsonl"))?;
+    for before in [stamp(), format!("{}@1", stamp())] {
+        assert_eq!(replace_configuration(home, &put(&before), denied), b'X');
+    }
+    assert_eq!(fs::metadata(&target)?.len(), 1_048_594);
     Ok(())
 }
 
