@@ -1659,7 +1659,7 @@ describe("initSandboxGate — Windows MXC substrate", () => {
         if (scenario === "aborted") controller.abort();
         if (scenario === "replaced") __resetWindowsSandboxSubstrateForTest();
         if (scenario === "changed pin") h.requireLauncher.mockReturnValue("C:/replacement.exe");
-        qualification.resolve(scenario === "failed" ? Promise.reject(new Error("qualification failed")) : undefined);
+        qualification.resolve(scenario === "failed" ? (Promise.reject(new Error("qualification failed")) as never) : undefined);
         await afterQueuedCallbacks();
         if (scenario === "failed") expect(isWindowsShellRoutePending()).toBe(false);
         if (scenario === "success") expect(getWindowsSandboxSubstrate()?.shells).toBe("mxc");
