@@ -1,5 +1,6 @@
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,7 +19,7 @@ import { captureShellWorkingDirectoryIdentity } from "../../permissions/shell-wo
 import * as policyHome from "../../shared/policy-home.js";
 import * as filesystem from "../../shared/shell-filesystem-path.js";
 import { createContainedShellLifecycle } from "../contained-shell-lifecycle.js";
-import { prepareMxcPosixShellLaunch } from "../mxc-posix-shell-launch.js";
+import { prepareMxcPosixShellLaunch, startWaitingPosixShell } from "../mxc-posix-shell-launch.js";
 
 const harness = vi.hoisted(() => ({
   route: { kind: "os-sandbox", platform: "darwin", confidence: "verified", reason: "Contained shell" },
@@ -421,5 +422,137 @@ describe("POSIX container launch requests and refusals", () => {
     lifecycle.revoke();
     expect(() => launch.start("test:refusal", authorize, () => true)).toThrow(/aborted/iu);
     expect(harness.startSupervisor).not.toHaveBeenCalled();
+  });
+});
+
+describe("a macOS shell that waits for its command", () => {
+  let waitingLife: ReturnType<typeof createContainedShellLifecycle>;
+  const waitingReads = (): string[] => [cwd, "/bin/bash"];
+  const waitInput = () => ({ cwd, env: { PATH: "/usr/bin:/bin" }, allowRead: waitingReads(), allowWrite: [cwd], denyRead: [], floorPierces: [] });
+
+  beforeEach(() => { waitingLife = createContainedShellLifecycle(); });
+  afterEach(async () => { expect(await waitingLife.dispose()).toEqual([]); });
+
+  /** Supervisors whose shells wait at their grant and end with their signal. */
+  function supervisors() {
+    const started: Array<{ request: string; awaitsCommand: boolean; granted: unknown[]; exit: () => void; accepts: boolean }> = [];
+    harness.startSupervisor.mockImplementation((start, _timeout, signal: AbortSignal, _revoke, _label, _metadata, authorizeRun) => {
+      const ended = deferred<{ code: number; cleanupUnverified: boolean }>();
+      const exit = (): void => ended.resolve({ code: 0, cleanupUnverified: false });
+      const one = {
+        request: readFileSync(start.requestPath, "utf8"), awaitsCommand: start.awaitsCommand === true, granted: [] as unknown[], exit, accepts: true,
+      };
+      started.push(one);
+      signal.addEventListener("abort", exit, { once: true });
+      void Promise.resolve().then(() => authorizeRun((command: unknown) => {
+        if (!one.accepts) return false;
+        one.granted.push(command);
+        return true;
+      })).then((granted: boolean) => { if (!granted) exit(); }, exit);
+      return { child: { pid: 40 + started.length }, completion: ended.promise, readiness: Promise.resolve(true) };
+    });
+    return started;
+  }
+  const command = (waiting: Awaited<ReturnType<typeof startWaitingPosixShell>>, options: { allowRead?: string[]; allowWrite?: string[]; programReads?: string[] } = {}) =>
+    prepareMxcPosixShellLaunch({
+      ...waitInput(), egressToken: invocation.token, commandLine: "exec /bin/bash -c ls", timeoutMs: 5000, backgroundable: true, waiting, ...options,
+    }, lifecycle);
+  /** What a connection to the shell's address gets: an answer of the proxy, or nothing. */
+  const ask = (port: number) => new Promise<string>((resolve) => {
+    const socket = connect(port, "127.0.0.1");
+    let answer = "";
+    socket.on("connect", () => socket.write("GET http://ave-made-up.invalid/ HTTP/1.1\r\nHost: ave-made-up.invalid\r\nConnection: close\r\n\r\n"));
+    socket.on("data", (bytes) => { answer += String(bytes); });
+    socket.on("error", () => {});
+    socket.on("close", () => resolve(answer.split("\r\n")[0] ?? ""));
+  });
+
+  posixIt("runs the command in the waiting shell when its rules, worked out again, are the same", async () => {
+    const started = supervisors();
+    const waiting = await startWaitingPosixShell(waitInput(), waitingLife);
+    expect(started).toHaveLength(1);
+    expect(started[0]).toMatchObject({ awaitsCommand: true, granted: [] });
+    expect(JSON.parse(started[0]?.request ?? "").process).toMatchObject({ commandLine: "", timeout: 0 });
+
+    const launch = await command(waiting);
+    expect(started[0]?.granted).toEqual([]);
+    const run = launch.start("test:waiting", authorize, () => true);
+    await expect("granted" in run && run.granted).resolves.toBe("sent");
+    expect(started).toHaveLength(1);
+    expect(started[0]?.granted).toEqual([{ commandLine: "exec /bin/bash -c ls", timeoutMs: 5000 }]);
+    started[0]?.exit();
+    await run.completion;
+  });
+
+  posixIt("refuses every connection until the go, and again after the command's end", async () => {
+    supervisors();
+    const waiting = await startWaitingPosixShell(waitInput(), waitingLife);
+    await expect(ask(waiting.proxy.port)).resolves.toBe("");
+    const launch = await command(waiting);
+    await expect(ask(waiting.proxy.port)).resolves.toBe("");
+    const run = launch.start("test:waiting", authorize, () => true);
+    await expect("granted" in run && run.granted).resolves.toBe("sent");
+    await expect(ask(waiting.proxy.port)).resolves.toMatch(/^HTTP\/1\.1 /u);
+    lifecycle.revoke();
+    await expect(ask(waiting.proxy.port)).resolves.toBe("");
+  });
+
+  posixIt("ends the waiting shell, its address too, when one rule differs, and starts the command as ever", async () => {
+    const started = supervisors();
+    const waiting = await startWaitingPosixShell(waitInput(), waitingLife);
+    const other = join(root, "other");
+    mkdirSync(other);
+    const launch = await command(waiting, { allowWrite: [cwd, other] });
+    expect(waitingLife.signal.aborted).toBe(true);
+    await expect(ask(waiting.proxy.port)).resolves.toBe("");
+    const run = launch.start("test:waiting", authorize, () => true);
+    expect("granted" in run).toBe(false);
+    await vi.waitFor(() => expect(started[1]?.granted).toEqual([undefined]));
+    expect(started[0]?.granted).toEqual([]);
+    expect(started[1]?.awaitsCommand).toBe(false);
+    expect(JSON.parse(started[1]?.request ?? "").process).toMatchObject({ commandLine: "exec /bin/bash -c ls", timeout: 5000 });
+    started[1]?.exit();
+    await run.completion;
+  });
+
+  posixIt("does not count the command's own programs as a difference", async () => {
+    supervisors();
+    const waiting = await startWaitingPosixShell(waitInput(), waitingLife);
+    const launch = await command(waiting, { allowRead: [cwd, "/bin/cat", "/bin/bash"], programReads: ["/bin/cat"] });
+    expect(launch.fromWaiting).toBe(true);
+  });
+
+  posixIt("starts the command as ever when the waiting shell ended before the take-over, with the one relay it has", async () => {
+    const started = supervisors();
+    const waiting = await startWaitingPosixShell(waitInput(), waitingLife);
+    waitingLife.revoke();
+    const launch = await command(waiting, { allowRead: [cwd, "/bin/cat", "/bin/bash"], programReads: ["/bin/cat"] });
+    expect(launch.fromWaiting).toBe(false);
+    const run = launch.start("test:waiting", authorize, () => true);
+    await vi.waitFor(() => expect(started[1]?.granted).toEqual([undefined]));
+    // An ordinary start keeps the line of the command's program.
+    expect(JSON.parse(started[1]?.request ?? "").filesystem.readonlyPaths).toContain("/bin/cat");
+    started[1]?.exit();
+    await run.completion;
+  });
+
+  posixIt("calls the shell lost, with nothing sent, when it ends or refuses at the go, and refused when the caller says no", async () => {
+    const started = supervisors();
+    const waiting = await startWaitingPosixShell(waitInput(), waitingLife);
+    const launch = await command(waiting);
+    if (started[0]) started[0].accepts = false;
+    const run = launch.start("test:waiting", authorize, () => true);
+    await expect("granted" in run && run.granted).resolves.toBe("lost");
+    await run.completion;
+    expect(started[0]?.granted).toEqual([]);
+  });
+
+  posixIt("keeps the caller's own refusal at the go a refusal", async () => {
+    const started = supervisors();
+    const launch = await command(await startWaitingPosixShell(waitInput(), waitingLife));
+    const run = launch.start("test:waiting", async () => false, () => true);
+    await expect("granted" in run && run.granted).resolves.toBe("refused");
+    await run.completion;
+    expect(started[0]?.granted).toEqual([]);
   });
 });
