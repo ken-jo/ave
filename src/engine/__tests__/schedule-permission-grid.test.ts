@@ -14,6 +14,7 @@ import { currentEffectGateContext } from "../../permissions/effect-enforcement.j
 import { createApprovalGateEgressRequester } from "../../permissions/egress-approval.js";
 import { __resetSessionStoreForTest } from "../../permissions/user-approval-store.js";
 import { activateUnattendedAdmission, endUnattendedStage, unattendedLaneHooks } from "../../permissions/unattended-lane-registry.js";
+import { bindStageWorkspace, unbindStageWorkspace } from "../../permissions/stage-workspace-binding.js";
 import { judgeSettings } from "../../permissions/judge/__tests__/judge-request-fixture.js";
 import { VerdictCache } from "../../permissions/reviewer/verdict-cache.js";
 import * as sandboxCapability from "../../permissions/sandbox-capability.js";
@@ -136,6 +137,7 @@ async function answer(place: Place, on: boolean, mode: typeof MODES[number], bef
   const envelope = { tools: ["read_file", "write_file", "delete_file", "bash", "outside_page", "web_page"], writePaths: ["**"], readRoots: [], network: [{ host: "example.com", port: 443 }], commands: ["cat", "rg", "mkdir", "npm", "kubectl", "ls"], mcpReadOnlyTools: [], mcpGenerationTools: [], pluginGenerationTools: [], outputs: [], budget: { rounds: 1, minutes: 1, costUsd: 0 } };
   const release = stage ? activateUnattendedAdmission("run", "stage", { envelope, workspaceRoot: project, prove: () => ({ proven: true, profile: {} as never }), changesFiles: () => on }) : undefined;
   try {
+    if (stage && project.startsWith(join(process.env.AVE_HOME ?? "", "worktrees"))) bindStageWorkspace(sessionId, project);
     if (stage) unattendedLaneHooks.sessionLinked({ runKey: "run", stageId: "stage", sessionId, envelope, workspaceRoot: project });
     await turnExtensionPolicyContext.run({
       allowExternalHooks: !stage, ...(live || place === "nobody there" ? {} : { withholdSessionAuthority: true }), ...(place === "chat not open" ? { autonomousHostCommands: true } : {}),
@@ -144,7 +146,7 @@ async function answer(place: Place, on: boolean, mode: typeof MODES[number], bef
       }),
     }, () => withCodeCheckpoint({ sessionId, messageId: randomUUID() }, () => loop.runTurn("do it", undefined, undefined,
       own ? userKeyboardTurn() : live ? { watchedSchedule: true, inputOrigin: "agent-message", routineScope: { pluginIds: { mode: "deny-all" }, forcedPluginIds: [], directories: [] } } : { inputOrigin: stage ? "llm-tool-arg" : "plugin-emitted" })));
-  } finally { release?.(); endUnattendedStage(sessionId); }
+  } finally { release?.(); endUnattendedStage(sessionId); unbindStageWorkspace(sessionId); }
   const row = loop.getHistory().getMessages().findLast((message) => message.role === "tool_result" && message.toolName === action.name);
   if (row?.role !== "tool_result") return "?";
   if (action.shell === "connects" && !entered) return "-";
@@ -165,3 +167,21 @@ it.each(TABLE.flatMap(([label, cells, on]) => [...PLACES, "own message" as const
   }
   expect(histories.join(" ")).toBe(cell);
 });
+
+// Such a stage works in Ave's own folder, whose name is protected for everyone else.
+it.each([["read a project file", "RRR RRR"], ["the same by isolated command", "RRR RRR"], ["read a protected file", "RRR XXX"], ["read a protected file by command", "RRR XXX"]])(
+  "%s, template stage in its own workspace", async (label, cell) => {
+    const whole = root;
+    root = join(root, "state", "worktrees", "project-0a1b2c3d", "000189abcdef");
+    project = join(root, "project");
+    for (const folder of ["outside", "project/.git", "project/.vscode"]) await mkdir(join(root, folder), { recursive: true });
+    try {
+      const histories: string[] = [];
+      for (const before of HISTORIES) {
+        let modes = "";
+        for (const mode of MODES) modes += await answer("template stage", false, mode, before, ACTIONS[label]);
+        histories.push(modes);
+      }
+      expect(histories.join(" ")).toBe(cell);
+    } finally { root = whole; }
+  });
