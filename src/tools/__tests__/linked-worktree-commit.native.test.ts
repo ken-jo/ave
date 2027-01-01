@@ -1,6 +1,7 @@
 // Owner decision 2027-01-01: an isolated command may commit in a linked worktree whose main repository lies outside the project, when both name each other.
 // Real git in the real container.
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -93,12 +94,10 @@ describe.runIf(posix)("an isolated command in a linked worktree", () => {
   it.each([["gc", "project"], ["geometric", "project"], ["gc", "main"], ["geometric", "main"]])("leaves nothing half done when a commit starts git's own clean-up: %s, in %s", async (strategy, where) => {
     // The same in the main checkout as an ordinary project.
     if (where === "main") project = main;
-    const many = join(root, "many");
-    mkdirSync(many);
-    const files = Array.from({ length: 1500 }, (_, index) => join(many, `${index}`));
-    for (const file of files) writeFileSync(file, file.slice(many.length));
-    execFileSync("git", ["hash-object", "-w", "--stdin-paths"], { cwd: main, input: files.join("\n") });
-    // Git looks in this one folder to guess how many loose objects there are.
+    // Git guesses the number of loose objects from this one folder, so a few that fall into it are enough.
+    const few = Array.from({ length: 2000 }, (_, index) => `loose ${index}`)
+      .filter(text => createHash("sha1").update(`blob ${text.length}\0${text}`).digest("hex").startsWith("17"));
+    for (const text of few) execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: main, input: text });
     expect(readdirSync(join(store, "objects", "17")).length).toBeGreaterThan(1);
     for (const key of ["gc.auto", "maintenance.geometric-repack.auto"]) git(main, "config", key, "1");
     git(main, "config", "maintenance.strategy", strategy);
