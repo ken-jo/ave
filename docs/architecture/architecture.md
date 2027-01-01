@@ -1604,7 +1604,14 @@ request counts as five minutes (`writtenPromptCacheTtl`).
 
 The system prompt holds only resident sections: role, safety, AGENTS.md, tool
 strategy, browser guidance and the sources of loaded extension tools,
-environment and the continuity guard. Two
+environment, the continuity guard and, last, the project's AGENTS.md. Every
+section before that one is equal in all conversations of the same settings, in
+any folder, so a provider or a local model server can reuse the tools and those
+sections for a new conversation. Values that differ per profile, temp folder or
+install (the application paths) are in the turn context; what they mean and the
+rules for them stay in the environment section. With explicit cache marks the
+part before the project's AGENTS.md has its own mark. It covers the tools too,
+so the tool list then has none and the request keeps to four. Two
 turns of one conversation therefore send the same system bytes, and a change
 between turns does not rewrite the cached system block and the history behind
 it. That browser and source section follows the tool scope, as the tools array does, and the
@@ -1634,7 +1641,8 @@ Browser hand-back notices use the same host parts. Request assembly adds a
 pending notice to a copy of its carrier, then commits that part to history
 after a successful provider response. See [Browser control and tab lifetime](#browser-control-and-tab-lifetime).
 
-The turn context goes with new input. It holds the date, the session title,
+The turn context goes with new input. It holds the date, the application
+paths, the session title,
 the role preset, the staged-origin warning, the skills catalog, MCP server
 guidance, MCP app context, the browser pane note, the deferred tool catalog,
 the requestable plugin catalog, user preferences, the memory index and

@@ -51,6 +51,7 @@ import { normalizeLocalUserContentParts } from "../../../main/subscription-attac
 import {
   OPENROUTER_MARKED_MODELS,
   cachedSystemPrompt,
+  systemPromptMarksTools,
   withCachedConversationPrefix,
   withCachedToolList,
   withOpenRouterCacheBreakpoints,
@@ -532,7 +533,7 @@ export class VercelUnifiedProvider implements LLMProvider {
         ? remapToolSchemasForOpenAIResponses(toolSchemas)
         : toolSchemas;
       const builtTools = buildTools(sentToolSchemas);
-      const tools = markCacheBreakpoints ? withCachedToolList(builtTools, promptCacheTtl) : builtTools;
+      const tools = markCacheBreakpoints && !systemPromptMarksTools(params.systemPrompt) ? withCachedToolList(builtTools, promptCacheTtl) : builtTools;
       const hasTools = Boolean(tools && Object.keys(tools).length > 0);
 
       // The model's own ceiling bounds every request, whoever asked. A chat
