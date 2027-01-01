@@ -3247,10 +3247,13 @@ paths with it, and the composers of the isolation turn the same list into rows, 
 - On Linux a running extension keeps what was mounted at its start: a file that the host renames over a closed one is open to it until its next start.
 - A command without isolation is refused when it names a file closed for reading, or writes one closed for changing. What its programs open is not held.
 - Not held either: another name (hard link) that a file had before the rule or the command, a folder that a command makes itself and moves, a version stored in Git, and what the person opens or attaches.
-- **Secret files with nobody there (owner decisions 2027-01-01 and 2027-01-02), macOS so far.** When nobody can answer for a command, its programs
+- **Secret files with nobody there (owner decisions 2027-01-01 and 2027-01-02), macOS and Linux.** When nobody can answer for a command, its programs
   cannot read `.env` files other than templates, `id_rsa` and its siblings, and `*.pem` and `*.key` files that hold a private key. The names are the
-  list by which reading a secret file asks. They cannot be moved or linked away; a new one can be written. Key files in the project and its write folders are
-  looked up when the command starts; one elsewhere on the disk is closed by the names of `id_rsa` and its siblings only. Key files stay open in a project folder named for tests
+  list by which reading a secret file asks. They cannot be moved or linked away, nor can a folder that holds such a
+  key; a new one can be written. Key files in the project and its write folders are looked up when the command starts. macOS closes the names of `.env` files and of
+  `id_rsa` and its siblings everywhere, so also for files that appear later; Linux closes the files that the look-up finds.
+  Known limits: a `*.pem` or `*.key` file elsewhere on the disk stays open, since programs need the certificates there; on Linux also any other secret file outside
+  these folders that the read floor does not close, and one made after the start. Key files stay open in a project folder named for tests
   (`src/shared/test-folder-names.ts`), `.env` files do not. A command that names a secret file is refused before it starts, as before, `.npmrc` included. The result names the file
   a program was refused; if the output names none and the command failed, it names the `.env` files beside it. With a person there nothing changes.
 - Windows: the file tools hold these rules, and a command that names a closed file is refused, with isolation or without. What an isolated command's

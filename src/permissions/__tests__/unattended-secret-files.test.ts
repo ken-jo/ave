@@ -2,9 +2,10 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { t } from "../../i18n/index.js";
 import { TEST_FOLDER_NAMES } from "../../shared/test-folder-names.js";
 import { allowKeyMaterialInspectionUnder } from "../sensitive-paths.js";
-import { closedSecretFiles, closedSecretNotices, isClosedSecretFile } from "../unattended-secret-files.js";
+import { closedSecretFiles, closedSecretNotices, isClosedSecretFile, linuxSecretFileRows } from "../unattended-secret-files.js";
 
 const KEY = ["-----BEGIN PRIVATE", "KEY-----\nbWFkZSB1cA==\n"].join(" ");
 
@@ -33,6 +34,16 @@ describe.skipIf(process.platform === "win32")("secret files that are closed whil
     for (let index = 0; index < 201; index++) put(`keys/${index}.pem`);
     const found = await closedSecretFiles(project, [project], new AbortController().signal);
     expect(found).toMatchObject({ keyFiles: undefined, locked: { folders: [join(project, "keys")] } });
+  });
+
+  it("gives Linux a row for each file, and refuses when they need more mounts than are left", async () => {
+    for (const file of ["a/b/tls.key", "c/.env", "test/.env"]) put(file);
+    mkdirSync(join(project, "venv/.env"), { recursive: true });
+    const found = await closedSecretFiles(project, [project], new AbortController().signal);
+    const { rows, mounts } = linuxSecretFileRows(found, [project], 7);
+    expect(rows.map(row => ("path" in row ? row.path : "")).sort()).toEqual(["a/b/tls.key", "c/.env", "test/.env"].map(file => join(project, file)));
+    expect(mounts).toBe(7);
+    expect(() => linuxSecretFileRows(found, [project], 6)).toThrow(t("sandboxPolicy.tooManySecretFiles"));
   });
 
   it("closes .env files in a test folder too, and opens the keys there only below the project", () => {

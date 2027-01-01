@@ -916,13 +916,13 @@ describe("PermissionsTab — OS sandbox toggle and capability rendering", () => 
     });
   });
 
-  it.each(["darwin", "linux"] as const)("says which secret files programs cannot read with nobody there, only where that holds: %s", async platform => {
+  it.each(["darwin", "linux", "win32"] as const)("says which secret files programs cannot read with nobody there, only where that holds: %s", async platform => {
     const ave = installApi([]);
     ave.permission.sandboxCapability.mockResolvedValue({ ...await ave.permission.sandboxCapability(), platform });
     await act(async () => { render(<PermissionsTab />); });
     await screen.findByTestId("os-sandbox-toggle");
     const line = screen.queryByTestId("permissions-unattended-secrets");
-    if (platform !== "darwin") { expect(line).toBeNull(); return; }
+    if (platform === "win32") { expect(line).toBeNull(); return; }
     for (const name of [".npmrc", "test, tests, __tests__", "testdata"]) expect(line).toHaveTextContent(name);
   });
 

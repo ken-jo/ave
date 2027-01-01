@@ -3709,7 +3709,7 @@ async function runPosixContainerShell(input: {
         const policyNotices = [...read.policyNotices,
           ...(launch.carvedReadLimitedAt?.map(folder => t("sandboxPolicy.carvedReadLimited", { folder })) ?? []),
           ...withheldWriteNotices(launch.narrowedWriteRoots),
-          ...(input.secretsClosedIn === undefined || process.platform !== "darwin" ? []
+          ...(input.secretsClosedIn === undefined ? []
             : closedSecretNotices(collector.format(), input.cwd, input.secretsClosedIn, exit.code !== 0)),
           ...rulesBehindRefusals(collector.format(), input.cwd, input.savedFileDenies).map(rule => t("sandboxPolicy.savedRuleRefused", { rule })),
           ...(cleanupNotice === undefined ? [] : [cleanupNotice]),

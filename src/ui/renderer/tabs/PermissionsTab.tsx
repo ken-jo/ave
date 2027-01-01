@@ -1162,7 +1162,7 @@ export function PermissionsTab({
               <p className="text-dense text-muted-foreground">
                 {t(hostPlatform() === "win32" ? "permissionsTab.osSandboxShellHintWindows" : "permissionsTab.osSandboxShellHint")}
               </p>
-              {sandboxCapability?.platform === "darwin" ? (
+              {sandboxCapability?.platform === "darwin" || sandboxCapability?.platform === "linux" ? (
                 <p data-testid="permissions-unattended-secrets" className="text-dense text-muted-foreground">
                   {t("permissionsTab.unattendedSecretFiles", { folders: TEST_FOLDER_NAMES.join(", ") })}
                 </p>

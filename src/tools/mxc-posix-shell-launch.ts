@@ -1,5 +1,5 @@
 import { foldersOfClosedFiles } from "../permissions/closed-file-folders.js";
-import { closedSecretFiles } from "../permissions/unattended-secret-files.js";
+import { closedSecretFiles, linuxSecretFileRows } from "../permissions/unattended-secret-files.js";
 import { hostExecutable } from "../main/host-resources.js";
 import { createHash } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
@@ -20,7 +20,7 @@ import { UnheldWriteRootError } from "../permissions/macos-sandbox-wrap.js";
 import { buildSeatbeltShellRequest } from "../permissions/mxc-macos.js";
 import { seatbeltHoldsFileDeny } from "../permissions/seatbelt-profile.js";
 import { denyCovers, isolatedFileDenies, type SavedFileDenies } from "../permissions/rules/scoped-rule-matcher.js";
-import { heldLinuxFileDenies } from "../permissions/linux-saved-file-denies.js";
+import { MAX_RULE_MOUNTS, heldLinuxFileDenies } from "../permissions/linux-saved-file-denies.js";
 import { buildBubblewrapShellRequest, linuxContainerPolicyModel, projectLinuxSavedSessionDenies } from "../permissions/mxc-linux.js";
 import { ContainerPlaceholderChangedError, holdMxcLinuxPlaceholders, takeMxcLinuxPlaceholderRecoveryNotice } from "../permissions/mxc-linux-placeholders.js";
 import { atOrUnder, gitExclusions, posixPathFoldsCase, posixPolicyLookups, rankPosixContainerRows, type PosixPolicyLookups } from "../permissions/mxc-posix.js";
@@ -245,14 +245,17 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
       denies: fileDenies, own: [...own, dirname(linuxPrograms.launcher), dirname(linuxPrograms.helper)], lookups: spelled, signal: lifecycle.signal,
       allowRead: input.allowRead.filter(admittedPath), allowWrite: [...mandatory.allowWrite, ...linkedWrites?.paths ?? []], floorPierces: input.floorPierces,
     });
-    const lookups = { ...spelled, savedRuleMounts: saved.mounts };
+    const secretWrites = saved.allowWrite.filter(path => !own.includes(path)).map(path => spelled.canonical(path));
+    const secrets = input.secretsClosedIn === undefined ? undefined
+      : linuxSecretFileRows(await closedSecretFiles(spelled.canonical(input.secretsClosedIn), secretWrites, lifecycle.signal), secretWrites, MAX_RULE_MOUNTS - saved.mounts);
+    const lookups = { ...spelled, savedRuleMounts: saved.mounts + (secrets?.mounts ?? 0) };
     const reads = await projectLinuxSavedSessionDenies({
       denyRead, userDenyRead, lookups, grants: [...allowRead, ...saved.allowWrite, ...saved.floorPierces], signal: lifecycle.signal,
     });
     const model = linuxContainerPolicyModel({
       allowRead: saved.allowRead, allowWrite: saved.allowWrite,
       denyRead: reads.denyRead, userDenyRead: reads.userDenyRead, floorPierces: saved.floorPierces,
-      derivedRows: [...saved.rows, ...reads.rows, ...mandatory.literalRows, ...linkedRows(linkedControls.filter(path => gitEntryIdentity(path) !== undefined))], closedGitContainers: mandatory.closedGitContainers,
+      derivedRows: [...saved.rows, ...secrets?.rows ?? [], ...reads.rows, ...mandatory.literalRows, ...linkedRows(linkedControls.filter(path => gitEntryIdentity(path) !== undefined))], closedGitContainers: mandatory.closedGitContainers,
       programs: linuxPrograms, runtimeRoot,
     });
     const newRepositories = absentRepositories(saved.allowWrite, lookups);

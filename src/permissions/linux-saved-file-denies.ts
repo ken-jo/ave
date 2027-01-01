@@ -8,7 +8,7 @@ import { denyCovers, type IsolatedFileDeny } from "./rules/scoped-rule-matcher.j
 /** What a program needs to start, and what the container mounts itself. A rule on a folder above leaves these open. */
 const SYSTEM_FOLDERS = ["/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/etc", "/dev", "/proc", "/sys", "/run"];
 /** The container itself stops near 2,900. Each mount makes the next one slower: 200 add 0.1 seconds to a start, 1,000 add 1.1 seconds. */
-const MAX_RULE_MOUNTS = 1_000;
+export const MAX_RULE_MOUNTS = 1_000;
 
 /**
  * The person's saved rules as container rows. The container masks real paths, so a pattern is looked up when the command starts: a

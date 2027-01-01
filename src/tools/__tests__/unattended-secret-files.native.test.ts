@@ -21,7 +21,7 @@ const MARK = "made-up-word";
 const CLOSED = [".env", ".env.local", "sub/.env.production", "id_rsa", "sub/id_ed25519", "server.pem", "sub/tls.key", "test/.env"];
 const OPEN = [".env.example", ".npmrc", "public.pem", "id_rsa.pub", "test/server.pem", "pkg/__tests__/id_rsa", "pkg/fixtures/deep/tls.key", "a.txt"];
 
-describe.runIf(process.platform === "darwin")("secret files with nobody there", () => {
+describe.runIf(process.platform === "darwin" || process.platform === "linux")("secret files with nobody there", () => {
   let available = true;
   let project = "";
   let withdraw = (): void => {};
@@ -137,4 +137,26 @@ describe.runIf(process.platform === "darwin")("secret files with nobody there", 
     expect(result).toMatchObject({ isError: true });
     expect(result.output).toMatch(/(?:Not read|읽지 않음): \.env\./u);
   });
+
+  it("lets the everyday work of a schedule go on, and says what was left out of a copy", async () => {
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: project, stdio: "pipe" });
+    git("init", "-q"); git("config", "user.name", "Alice Example"); git("config", "user.email", "alice@example.invalid");
+    for (const [file, text] of [
+      [".gitignore", "*\n!/src/**\n!/src\n!/package.json\n"], [".npmrc", "//registry.example.test/:_authToken=made-up\n"],
+      ["src/index.js", "exports.add = (a, b) => a + b;\n"], ["test/fixtures/server.pem", KEY.privateKey],
+      ["test/a.test.js", `require("node:test")("adds, with a key of its own", () => { require("node:crypto").createPrivateKey(require("node:fs").readFileSync(__dirname + "/fixtures/server.pem")); if (require("../src").add(1, 2) !== 3) throw new Error("sum"); });\n`],
+      ["package.json", JSON.stringify({ name: "x", version: "1.0.0", scripts: { test: "node --test test/", build: "cp -r src dist", pack: "mkdir out && cp -r . out/copy" } })],
+    ] as const) { mkdirSync(dirname(join(project, file)), { recursive: true }); writeFileSync(join(project, file), text); }
+    git("add", "."); git("commit", "-qm", "first");
+    writeFileSync(join(project, "src/index.js"), "exports.add = (a, b) => b + a;\n");
+    for (const command of ["npm test", "npm run build && cat dist/index.js", "git status --short", "git commit -a -m second"]) {
+      const result = await new BashTool().execute({ command, timeoutSeconds: 60 }, { cwd: project, extraAllowedDirectories: [], metadata: {}, secretsClosedIn: project });
+      expect(result, `${command}\n${result.output}`).toMatchObject({ isError: false });
+      expect(result.output, command).not.toMatch(/Not read|읽지 않음/u);
+    }
+    const copied = await inScript("npm run pack");
+    expect(copied.output).toMatch(/(?:Not read|읽지 않음): .*\.env\.local/u);
+    expect(existsSync(join(project, "out/copy/src/index.js"))).toBe(true);
+    expect(existsSync(join(project, "out/copy/test/server.pem"))).toBe(true);
+  }, 120_000);
 });
