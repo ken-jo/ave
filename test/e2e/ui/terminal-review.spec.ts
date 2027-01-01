@@ -363,7 +363,7 @@ if (process.platform !== "win32") test("a host terminal keeps its output, focus,
     });
     expect(cardGeometry).toEqual({ commandInside: true, commandAboveChoices: true, confirmInside: true });
     await expect(card.getByTestId("user-owned-surface-accept-keys")).toHaveText(process.platform === "darwin" ? "⌘↵" : "Ctrl+↵");
-    await expect(view.getByTestId("permission-review-status-card").last()).toHaveText("Approval requiredterminal_run · Built-in");
+    await expect(view.getByTestId("permission-review-status-card").last()).toHaveText("terminal runBuilt-inApproval required");
     await waitForApprovalArming();
     await expect(approval).toBeFocused();
     await view.keyboard.press(acceptKey);

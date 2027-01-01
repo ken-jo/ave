@@ -1,3 +1,4 @@
+import { nobodyToAsk, startedOnCommandLine } from "../shared/turn-start.js";
 import { isPathAllowed } from "../permissions/allowed-directories.js";
 import { runUnattendedGitLine, type UnattendedGitRun } from "./unattended-git.js";
 import { BASH_COMMAND_HELP } from "./bash-help.js";
@@ -2589,7 +2590,7 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
         input.timeoutSeconds, prepared, ctx.abortSignal, outputCapture,
         outputProgress, sessionId, hostSpawnAuthorization, hostShellPlan,
         backgroundable ? { start: startInBackground,
-          headless: ctx.headless === true || currentEffectGateContext()?.permissionContext?.ownerUnattended === true } : undefined,
+          headless: ctx.headless === true || startedOnCommandLine(currentEffectGateContext()?.permissionContext?.start) } : undefined,
         ctx.cwd, enclosingRepository, ctx.newRepositories, ctx.isolatedRead,
       ), ctx.verifiedShellCommand, verifiedIdentity, ctx.abortSignal,
         { command: input.command, cwd: spawnCwd, plan: hostShellPlan });
@@ -3169,13 +3170,12 @@ function ambientShellEgressContext(): ShellEgressContext {
   return {
     sessionId: gate?.sessionId,
     headless: gate?.headless === true,
-    ownerUnattended: gate?.permissionContext?.ownerUnattended === true,
     toolApprovalWait: captureToolApprovalWait(),
     onNoApprover: captureEffectNoApprover(),
     permissionContext: gate?.permissionContext,
     onNetworkContact: gate?.onNetworkContact,
     workspaceRoot: currentToolExecutionCwd(),
-    approvalSurface: gate !== undefined && !gate.headless && gate.approvalSurface !== "unavailable" ? "interactive" : "unavailable",
+    approvalSurface: gate !== undefined && !nobodyToAsk(gate) ? "interactive" : "unavailable",
   };
 }
 
@@ -6334,6 +6334,7 @@ async function spawnPowerShellInMxc(
   let deniedWriteRows: readonly string[] = [];
   let pathRuntimes: ShellPathRuntimes | undefined;
   let gitTrace: ReturnType<typeof gitChildTrace>;
+  let launchPath: string | undefined;
   let withoutSh: ReturnType<typeof gitShNotStarted>;
   const cwd = cwdIdentity.realpath;
   const assertWorkingDirectory = (): void => {
@@ -6362,6 +6363,7 @@ async function spawnPowerShellInMxc(
     else markParserTiming?.("cwd-hold-ready");
     if (parserResponse === undefined && protectedRead === undefined && verified === undefined) gitTrace = gitChildTrace(sandboxHome.path);
     const powerShellLaunch = preparePowerShellLaunch(launchedText, powerShellExecutionEnvironment(verified, buildSafeChildEnv({ ...sandboxHome.env, ...isolatedShellNpmEnv(), ...gitTrace?.env })), sandboxHome);
+    launchPath = Object.entries(powerShellLaunch.env).find(([name]) => name.toUpperCase() === "PATH")?.[1];
     markParserTiming?.("powershell-ready");
     const sandboxWritePaths = [...writePaths, sandboxHome.path];
     const hostHome = process.env["USERPROFILE"] ?? process.env["HOME"];
@@ -6614,7 +6616,7 @@ async function spawnPowerShellInMxc(
           resolve();
           void lifecycle.dispose();
           // Authority has ended; the run's folder goes in a later microtask.
-          withoutSh = gitShNotStarted(gitTrace?.file, spawned.exitCode);
+          withoutSh = gitShNotStarted(gitTrace?.file, spawned.exitCode, launchPath);
         };
         if (run !== undefined) void run.verdict.then(ended);
         else {
@@ -6686,9 +6688,9 @@ async function spawnPowerShellInMxc(
               watch.timedOut || watch.aborted || failedPin(pin) ? undefined : { code, signal: exitSignal }));
             const gitNote = absentGitMarkerNote(formatted, exitCode, deniedWriteRows, path => lstatSync(path, { throwIfNoEntry: false }) !== undefined);
             const runtimeNote = installedRuntimeNotStartedNote(formatted, exitCode, pathRuntimes?.installed ?? []);
-            const attended = gate !== undefined && !gate.headless && gate.approvalSurface !== "unavailable" && gate.permissionContext?.ownerUnattended !== true;
+            const attended = gate !== undefined && !gate.headless && gate.approvalSurface !== "unavailable" && !startedOnCommandLine(gate.permissionContext?.start);
             const shNote = withoutSh === undefined || exitCode === undefined ? undefined
-              : `${t(withoutSh === "proven" ? "sandboxPolicy.gitNeedsSh" : "sandboxPolicy.gitProbablyNeedsSh")} ${t(attended ? "sandboxPolicy.gitShThroughBash" : "sandboxPolicy.gitShNobodyThere")}`;
+              : `${t(withoutSh === "ssh" ? "sandboxPolicy.gitNeedsSsh" : withoutSh === "proven" ? "sandboxPolicy.gitNeedsSh" : "sandboxPolicy.gitProbablyNeedsSh")} ${t(attended ? "sandboxPolicy.gitShThroughBash" : "sandboxPolicy.gitShNobodyThere")}`;
             const text = await annotateWithSandboxViolations(egressToken, formatted, undefined,
               [...policyNotices, ...[gitNote, runtimeNote, shNote].filter(note => note !== undefined)], exitCode);
             completed = {

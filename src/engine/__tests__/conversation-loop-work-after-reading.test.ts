@@ -1,3 +1,4 @@
+import { COMMAND_LINE_ALLOW } from "../../__tests__/support/turn-start.js";
 import { t } from "../../i18n/index.js";
 // Rule "Work after reading" (docs/architecture/permission-decision-tree.md, owner decision 2026-12-24): reading a file does not by itself
 // make the turn's next in-folder write ask. The turn's real path decides which other content is in it.
@@ -16,6 +17,8 @@ import type { RunTurnOptions } from "../turn/types.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import * as codeCheckpoints from "../../memory/code-checkpoints.js";
 import { withCodeCheckpoint } from "../../memory/code-checkpoints.js";
+import { judgeSettings } from "../../permissions/judge/__tests__/judge-request-fixture.js";
+import { VerdictCache } from "../../permissions/reviewer/verdict-cache.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { withCurrentShellRuleVersion } from "../../shared/shell-rule-version.js";
 import { currentEffectGateContext } from "../../permissions/effect-enforcement.js";
@@ -211,6 +214,8 @@ describe("work after reading a file", () => {
     async function scheduled(live: boolean, turns: StreamEvent[][][], { on = true, during }: { on?: boolean; during?: (loop: ConversationLoop) => void } = {}) {
       const permissionManager = new PermissionManager(join(root, "permissions.json"));
       permissionManager.setMode(mode);
+      permissionManager.setReviewer({ classifier: { classify: () => ({ level: "low", reason: "fine" }) }, cache: new VerdictCache(join(root, "reviews.jsonl")) });
+      permissionManager.setJudge({ settings: judgeSettings({ chain: [] }), chain: [], breaker: permissionManager.getJudgeBreaker() });
       const loop = makeLoop(turns.flat(), { permissionManager, headless: !live });
       if (during) onSource = () => during(loop);
       for (const _turn of turns) {
@@ -327,9 +332,11 @@ describe("work after reading a file", () => {
       });
     });
 
-    describe.each([".env", ".git/config", "../outside/o.md"].flatMap((path) => readers(path).map((tool) => [tool[0], path, tool] as const)))("with %s on %s", (_name, _path, tool) => {
-      it("still asks in its chat", async () => {
-        for (const before of [[], [READ], MIXED]) expect(await answer(before, tool, { live: true, on: false }), `${before.length}`).toBe("card");
+    describe.each([".env", ".git/config", "../outside/o.md"].flatMap((path) => readers(path).map((tool) => [tool[0], path, tool] as const)))("with %s on %s", (_name, path, tool) => {
+      // Before it read anything, it reads what a run with nobody there reads.
+      it("asks in its chat for a secret file, and for the others after it read something", async () => {
+        expect(await answer([], tool, { live: true, on: false })).toBe(path === ".env" ? "card" : "runs");
+        for (const before of [[READ], MIXED]) expect(await answer(before, tool, { live: true, on: false }), `${before.length}`).toBe("card");
         expect(await answer(MIXED, tool, { live: true, on: true })).toBe("card");
       });
 
@@ -764,7 +771,7 @@ describe("work after reading a file", () => {
         for (const flag of [true, false]) expect(await ran("mkdir out", { before: [call("web_fetch")], options: nobody(flag) }), `${flag}`).toBe(flag || shell === "bash" || process.platform === "win32");
         for (const rule of ["deny", "ask"] as const) for (const command of ["npm test", ...shell === "bash" ? ["for i in 1; do npm test; done"] : []]) expect(await ran(command, { rule }), rule).toBe(false);
         // A sub-agent that the run started.
-        await turnExtensionPolicyContext.run({ allowExternalHooks: true, ownerUnattended: true, commandLineAllow: true }, async () => {
+        await turnExtensionPolicyContext.run({ allowExternalHooks: true, start: COMMAND_LINE_ALLOW }, async () => {
           expect(await ran("npm test", { helper: true, options: () => ({ inputOrigin: "llm-tool-arg" }) })).toBe(false);
         });
         vi.mocked(sandboxCapability.getHostShellExecutionPlan).mockImplementation(() =>
@@ -1217,7 +1224,7 @@ describe("work after reading a file", () => {
     });
 
     it("refuses edits in a sub-agent, and everything in a template stage of such a run", async () => {
-      const inherited = { allowExternalHooks: true, ownerUnattended: true, commandLineAllow: true as const };
+      const inherited = { allowExternalHooks: true, start: COMMAND_LINE_ALLOW };
       await turnExtensionPolicyContext.run(inherited, async () => {
         for (const [index, tool] of inside(".").entries()) expect(await ran(tool, { helper: true, options: () => ({ inputOrigin: "llm-tool-arg" }) }), tool[0]).toBe(index < 4);
       });
@@ -1235,7 +1242,7 @@ describe("work after reading a file", () => {
     });
 
     it("refuses once another agent's message is in the turn", async () => {
-      await turnExtensionPolicyContext.run({ allowExternalHooks: true, ownerUnattended: true, commandLineAllow: true }, async () => {
+      await turnExtensionPolicyContext.run({ allowExternalHooks: true, start: COMMAND_LINE_ALLOW }, async () => {
         for (const tool of inside(".")) expect(await ran(tool, { options: () => ({ inputOrigin: "agent-message" }) }), tool[0]).toBe(false);
       });
     });

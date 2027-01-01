@@ -10,15 +10,15 @@ For current Windows confinement and transport, see the
 platform comparisons and legacy Windows relay details below describe the
 protocol migration. Versioned schemas record their released contracts.
 
-**Released contract.** Ave 0.15.0 introduced protocol `"5"`, which Ave 0.17.4
+**Released contract.** Ave 0.15.0 introduced protocol `"5"`, which Ave 0.18.0
 continues to serve exclusively (`HOST_PROTOCOL_VERSION`,
 `src/plugins/isolation/host-api-wire.ts`). Extensions using the additive
 `authDeviceCode/*` wire methods introduced in 0.16.0 declare
 `requires.hostProtocol: "5"` and `requires.minAppVersion: "0.16.0"`.
 Extensions that declare `runtimeDependencies` or call `publishWorkerOutput`,
 both introduced in 0.17.0, declare `requires.minAppVersion: "0.17.0"`.
-Extensions that write the `destructiveHint` annotation, introduced in 0.17.4,
-declare `requires.minAppVersion: "0.17.4"`.
+Extensions that write the `destructiveHint` annotation, introduced in 0.18.0,
+declare `requires.minAppVersion: "0.18.0"`.
 Extensions that only use the 0.15.0 surface may retain the earlier minimum.
 Ave 0.14.0 serves protocol `"3"`; extensions for that host retain
 `requires.hostProtocol: "3"` and `requires.minAppVersion: "0.14.0"`.
@@ -52,7 +52,7 @@ The v5 JSON schema, generator, and parity test remain. Section 6.1 describes the
 current schema policy; the older publication plans below are historical.
 Vendor the contract from the app tag for the declared minimum app version.
 The `v0.16.0` tag carries the additive device-code methods. The `v0.17.0` tag
-carries `runtimeDependencies` and `publishWorkerOutput`. The `v0.17.4` tag carries
+carries `runtimeDependencies` and `publishWorkerOutput`. The `v0.18.0` tag carries
 `destructiveHint` and the `worker-not-launchable` error.
 
 Status: design, decided; the wire step ([§9.4](../history/plugin-hostapi-protocol-migration.md#94-the-wire-step-implementation-plan)) is implemented on `main`; the Lease step

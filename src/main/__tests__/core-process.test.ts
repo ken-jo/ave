@@ -120,7 +120,9 @@ describe("private core lifetime", () => {
       expect(children).toHaveLength(2);
       await expect(save()).rejects.toThrow("owner changed");
       expect(children[1].methods).not.toContain("core/windowsConfiguration");
-      expect(await owner.profileRestored()).toBe(true);
+      const recovery = owner.profileRestored();
+      expect(owner.profileRestored()).toBe(recovery);
+      expect(await recovery).toBe(true);
       expect(owner.profileEpoch).toBe(2);
       await expect(save(() => performance.now() + 5000)).resolves.toBe("C");
       expect(children[1].methods.filter(method => method === "core/windowsProfile")).toHaveLength(4);

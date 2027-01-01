@@ -1,3 +1,4 @@
+import { startedOnCommandLine } from "../shared/turn-start.js";
 import { z } from "zod";
 import { t } from "../i18n/index.js";
 import { resolveAuthorizedWorkspaceProject } from "../main/project-root-authorization.js";
@@ -122,13 +123,13 @@ export function createWorkflowTemplateProposeTool(store: WorkflowTemplateStore):
     // The same turns whose call is refused below; a sub-agent has a turn of its own.
     offeredInSession: () => {
       const turn = turnExtensionPolicyContext.getStore();
-      return turn?.headless !== true && turn?.ownerUnattended !== true;
+      return turn?.headless !== true && !startedOnCommandLine(turn?.start);
     },
     isReadOnly: () => true,
     jsonSchema: modelSchema(),
     execute: async (raw, ctx) => {
       const sessionId = toolSessionId(ctx);
-      if (!sessionId || ctx.headless !== false || currentEffectGateContext()?.permissionContext?.ownerUnattended) {
+      if (!sessionId || ctx.headless !== false || startedOnCommandLine(currentEffectGateContext()?.permissionContext?.start)) {
         return toolErrorResult("human-confirmation-unavailable");
       }
       const parsed = draftSchema.safeParse(raw);
