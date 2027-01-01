@@ -42,7 +42,7 @@ describe("saving a file rule", () => {
     await expect(new PermissionManager(store).addRulePersist({ pattern, action: "deny" }, { kind: "user" })).rejects.toThrow();
   });
 
-  it.runIf(process.platform === "linux").each(["Read(/**/key.txt)", "Edit(/*/**)"])("refuses %s on Linux, which looks a pattern up at each start", async pattern => {
+  it.runIf(process.platform === "linux").each(["Read(/**/key.txt)", "Edit(/*/**/key.txt)"])("refuses %s on Linux, which looks a pattern up at each start", async pattern => {
     await expect(new PermissionManager(store).addRulePersist({ pattern, action: "deny" }, { kind: "user" })).rejects.toThrow(/inside a folder/u);
   });
 });
