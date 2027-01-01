@@ -199,9 +199,9 @@ describe("transcript key paths and focus", () => {
     }, "");
     compare([
       { label: "start", entries: start, streaming: true },
-      { label: "draft", entries: live, streaming: true, focus: header },
+      { label: "draft", entries: live, streaming: true },
       { label: "delta", entries: updated, streaming: true },
-      { label: "tool commit", entries: committed, streaming: true },
+      { label: "tool commit", entries: committed, streaming: true, focus: header },
       { label: "tool start", entries: running, streaming: true },
       { label: "tool end", entries: done, streaming: true },
       { label: "reply", entries: reply, streaming: true },

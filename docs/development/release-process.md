@@ -126,7 +126,28 @@ marketplace updates.
 
 Review the [hosted acceptance checklist](../references/production-release-checklist.md#release-rehearsal)
 before relying on this path. A real release starts with review and merge of
-the version PR. The protected tag then builds its own installer artifacts.
+the version PR. Merge it only after the decision to publish. The protected tag
+then builds its own installer artifacts.
+
+Tag a commit whose CI run on `main` is green. `main` runs one push at a time and
+keeps only the newest waiting one, so the run of the release commit is cancelled
+when something else is merged before it starts. Merge nothing after it until its
+run has started, or run the cancelled one again with `gh run rerun <run-id>`.
+The tag starts its own CI run, which no other push cancels.
+
+## Show the release on the website
+
+The website lists only published releases: its build asks GitHub for the newest
+one that is no draft and no pre-release. Publishing does not deploy the site, so
+run Web Deploy after it:
+
+```bash
+gh api repos/ken-jo/ave/dispatches -f event_type=deploy-web
+```
+
+Then check that the home page and the changelog, in Korean and in English, name
+the new version. Do the same after a release was withdrawn. If GitHub gives no
+answer, the build fails and the live site stays as it is; run it again.
 
 ## Verify a published release
 

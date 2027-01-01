@@ -135,6 +135,8 @@ export const MAX_STOP_HOOK_CONTINUATIONS = 8;
 const MAX_TOOL_SCHEMA_DROPS_PER_TURN = 5;
 // A few recoverable tool failures do not justify an early progress notification.
 const PROGRESS_NUDGE_TOOL_ERROR_THRESHOLD = 3;
+/** Rounds in a row in which no call could run: an unknown name or arguments that are no object. */
+const UNUSABLE_CALL_ROUND_LIMIT = 5;
 // Retry ineffective compaction only after substantial new growth can produce a different boundary.
 // Images from earlier turns become a placeholder at the turn boundary; inside a turn they stay, so a long screenshot
 // turn compacts before it reaches the smallest documented per-request image limit (Claude: 100 images on models with
@@ -556,6 +558,7 @@ export async function queryLoop(
     // Count progress outside history because compaction must not make a long turn appear short.
     const turnStartedAtMs = Date.now();
     let toolErrorsRun = 0;
+    let unusableCallRounds = 0;
     let toolErrorsAtLastProgressNudge = 0;
     // Continuations and schema retries hold roundIndex; record the last notification to avoid duplicate sends.
     let roundIndexAtLastProgressNudge = -1;
@@ -1812,7 +1815,9 @@ export async function queryLoop(
         const cutOff = stopReason === "max_tokens" && tc === pendingToolCalls.at(-1);
         const content = cutOff
           ? t("be_conversationLoop.toolCallCutOff")
-          : t("be_conversationLoop.toolCallInvalidArguments", { excerpt: tc.invalidInput.raw });
+          : tc.invalidInput.reason === "unknown-tool"
+            ? t("be_conversationLoop.toolCallUnknownTool", { name: tc.name })
+            : t("be_conversationLoop.toolCallInvalidArguments", { excerpt: tc.invalidInput.raw });
         noteFirstBrowserResult(tc.name, self.history.appendToolResult({
           role: "tool_result",
           toolUseId: tc.id,
@@ -2045,8 +2050,22 @@ export async function queryLoop(
         allToolCalls.push({ name: TOOL_SEARCH_TOOL, input: { query: name }, result: `definition:${name}` });
       }
 
+      const unusable = pendingToolCallsCapped.every((tc) => tc.invalidInput !== undefined
+        || (callRefusals.has(tc.id) ? tc.name === CALL_TOOL_NAME
+          : !toolSchemas.some((tool) => tool.name === tc.name) && !self.deps.toolRegistry.findByName(tc.name)));
+      unusableCallRounds = unusable ? unusableCallRounds + 1 : 0;
+      const keepsMissing = unusableCallRounds >= UNUSABLE_CALL_ROUND_LIMIT;
+      // Nothing was answered, so a headless run and a sub-agent must read this as a failed turn.
+      const endUnusable = () => {
+        const text = t("be_conversationLoop.endedAfterUnusableCalls", { count: UNUSABLE_CALL_ROUND_LIMIT });
+        decide({ kind: "early_exit", branch: "unusable-calls", data: { assistantRoundsRun, toolCalls: allToolCalls.length } });
+        callbacks?.onError?.(text, "stream-error");
+        self.history.append({ role: "assistant", content: text, meta: { systemNotice: "stream-error" } });
+        return withServingIdentity({ text, toolCalls: allToolCalls, usage: turnUsage, stopReason: "stream-error" as const });
+      };
       // A successful lookup or activation alone can still reach the cap finalizer. The assistant budget stays fixed.
       if (toolUsesForExecutor.length === 0) {
+        if (keepsMissing && self.guidanceQueue.length === 0) return endUnusable();
         const deliveredSomething =
           pluginOutcome.activatedPluginIds.length > 0 || lookedUpThisRound;
         if (deliveredSomething) round--;
@@ -2450,6 +2469,7 @@ export async function queryLoop(
           ...(refusedToolCalls === attemptedToolCalls && { allToolCallsRefused: true }),
         });
       }
+      if (keepsMissing && self.guidanceQueue.length === 0) return endUnusable();
       const inputRequiredControls = toolResults.flatMap((toolResult) => {
         const toolUse = toolUsesForExecutor.find((candidate) =>
           candidate.id === toolResult.tool_use_id);

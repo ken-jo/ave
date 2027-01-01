@@ -40,6 +40,8 @@ import { holdSandboxGitWrites } from "../shared/host-git.js";
 import { withLiveLookups, withSharedLookups } from "../shared/local-path-io.js";
 import { getPolicyHome } from "../shared/policy-home.js";
 import type { BackgroundShellHandle } from "../shared/shell-tasks.js";
+import type { MxcFilesystemGrants } from "../permissions/mxc-windows.js";
+import { claimPrivateRead, heldPrivateRead } from "../permissions/sandbox-home-registry.js";
 import { type ContainedShellLifecycle, WaitingShellLostError } from "./contained-shell-lifecycle.js";
 import { containerShellEnvironment, shellPolicyModel, type PrepareMxcShellLaunchInput } from "./mxc-shell-launch.js";
 import { openShellEgressAdmission } from "./shell-egress-admission.js";
@@ -47,7 +49,7 @@ import type { WaitingProxy } from "./shell-egress-admission.js";
 
 const waitingLog = createLogger("waiting-shell");
 
-interface PreparePosixShellInput extends Pick<PrepareMxcShellLaunchInput, "commandLine" | "cwd" | "env" | "timeoutMs"> {
+interface PreparePosixShellInput extends Pick<PrepareMxcShellLaunchInput, "privateRead" | "commandLine" | "cwd" | "env" | "timeoutMs"> {
   /** Absent only for a shell that waits for its command. */
   readonly egressToken?: string;
   /** A shell that waits inside its own rules. It runs this command if the rules worked out now are the same text. */
@@ -76,6 +78,12 @@ interface PreparePosixShellInput extends Pick<PrepareMxcShellLaunchInput, "comma
 
 function assertShellRuntimeRoot(expected: string): void {
   if (requireMxcContainerStartRoot() !== expected) throw new Error("Container runtime root changed before shell launch");
+}
+
+/** The whole folder can be read and nothing in it written: the nearest row is a read, and no other row begins below it. */
+function readsOnly({ readonly, readwrite, denied }: Pick<MxcFilesystemGrants, "readonly" | "readwrite" | "denied">, folder: string, foldsCase: boolean): boolean {
+  const nearest = (rows: readonly string[]) => Math.max(-1, ...rows.filter(row => atOrUnder(folder, row, foldsCase)).map(row => row.length));
+  return nearest(readonly) > Math.max(nearest(readwrite), nearest(denied)) && ![...readwrite, ...denied].some(row => atOrUnder(row, folder, foldsCase));
 }
 
 /** Git detaches its own clean-up after a commit. The isolation ends it with the command, and the lock it leaves stops every later clean-up. */
@@ -123,7 +131,7 @@ function requestRules(request: { readonly process: object }): string {
 
 /** Start a shell through the same preparation as a command's, and return it once it waits for its go. */
 export async function startWaitingPosixShell(
-  input: Omit<PreparePosixShellInput, "egressToken" | "waiting" | "commandLine" | "timeoutMs" | "backgroundable" | "backgroundHandle" | "newRepositories">,
+  input: Omit<PreparePosixShellInput, "egressToken" | "waiting" | "privateRead" | "commandLine" | "timeoutMs" | "backgroundable" | "backgroundHandle" | "newRepositories">,
   lifecycle: ContainedShellLifecycle,
 ): Promise<WaitingPosixShell> {
   const launch = await prepareMxcPosixShellLaunch({ ...input, commandLine: "", timeoutMs: 0, backgroundable: true }, lifecycle);
@@ -167,7 +175,11 @@ export async function startWaitingPosixShell(
   };
 }
 
-export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, lifecycle: ContainedShellLifecycle) {
+export async function prepareMxcPosixShellLaunch(asked: PreparePosixShellInput, lifecycle: ContainedShellLifecycle) {
+  if (asked.privateRead !== undefined) claimPrivateRead(asked.privateRead);
+  const privateFolder = asked.privateRead === undefined ? undefined : heldPrivateRead(asked.privateRead).folder;
+  const input = privateFolder === undefined ? asked
+    : { ...asked, allowRead: [...asked.allowRead, privateFolder], floorPierces: [...asked.floorPierces, privateFolder] };
   const linux = process.platform === "linux";
   const linuxReadiness = linux ? requireLinuxShellLaunchReadiness() : undefined;
   const capability = linuxReadiness?.capability ?? detectMxcShellCapability();
@@ -189,7 +201,10 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
       return verifiedExit ? "quarantine" : "until-quit";
     },
   });
-  const { assertAdmission } = egress;
+  const assertAdmission = (): void => {
+    egress.assertAdmission();
+    if (input.privateRead !== undefined) heldPrivateRead(input.privateRead);
+  };
   assertAdmission();
   // The directory the grants are ranked for: staging, the supervisor and the workload each compare it again.
   // macOS only: the Linux route keeps its own launch checks.
@@ -284,7 +299,7 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
     // one reading of each.
     return runWithSandboxWritePreflight(lifecycle.signal, () => withSharedLookups(() => {
       const mandatory = buildSeatbeltSandboxWritePolicy(input.allowWrite.filter(admittedPath), undefined, routingPaths);
-      const { allowRead, denyRead, userDenyRead, lookups: spelled } = containerReadRows(waiting === undefined ? [] : input.programReads);
+      const { allowRead, denyRead, userDenyRead, lookups: spelled } = containerReadRows(waiting === undefined ? [] : programReads);
       const protectedFloor = getProtectedReadDenyFloor().filter(path => !userDenyRead.includes(path));
       let allowWrite: readonly string[] = mandatory.allowWrite;
       let narrowedWriteRoots: readonly { readonly root: string; readonly reason: string; readonly link?: string }[] = mandatory.narrowedWriteRoots;
@@ -345,7 +360,7 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
     }));
   };
   // A folder carved out or withheld for want of rows can close a program that its own line would open.
-  const programReads = linux || input.waiting === undefined ? [] : (input.programReads ?? []).filter(path => input.allowRead.includes(path));
+  const programReads = linux || input.waiting === undefined ? [] : (input.programReads ?? []).filter(path => path !== privateFolder && input.allowRead.includes(path));
   const programStamps = programReads.map(programStamp);
   const opensPrograms = (grants: Pick<ReturnType<typeof buildSeatbeltShellRequest>["grants"], "readonly" | "readwrite" | "denied">, lookups: PosixPolicyLookups): boolean =>
     programStamps.every(stamp => {
@@ -385,6 +400,9 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
     }
   }
   const { lookups, listener, held, newRepositories, grants, narrowedWriteRoots, enclosing, linked, request, environment, assertClosedPlaces, heldFolders, ...composed } = composition;
+  if (privateFolder !== undefined && !readsOnly(grants, lookups.canonical(privateFolder), lookups.foldsCase)) {
+    throw new Error("Private folder cannot be granted to this command");
+  }
   // A shell that only waits writes nothing: the host keeps its own Git writes until a command runs.
   if (enclosing !== undefined && !waits) lifecycle.defer(holdSandboxGitWrites([enclosing.root, ...enclosing.rows.writableRoots]));
   if (waiting !== undefined) {
