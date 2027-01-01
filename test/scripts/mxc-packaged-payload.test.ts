@@ -38,7 +38,7 @@ describe("release payload", () => {
   const fresh = () => { const dir = mkdtempSync(join(tmpdir(), "ave-release-payload-")); dirs.push(dir); return dir; };
   afterEach(async () => {
     for (const dir of dirs) plainFs.rmSync(dir, { recursive: true, force: true });
-    await Promise.all(dirs.splice(0).map(cleanupTmpDir));
+    await Promise.all(dirs.splice(0).map((dir) => cleanupTmpDir(dir)));
   });
 
   it.each(["x64", "arm64"])("names the %s containment files the package configuration ships", (arch) => {

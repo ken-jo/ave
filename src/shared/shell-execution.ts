@@ -111,6 +111,8 @@ export interface ShellExecutionFacts {
   guestPosixPaths?: true;
   /** Effective POSIX working directory sealed by the confirmed guest execution route. */
   guestCwd?: string;
+  /** PowerShell hands `*`, `?` and `[` to a program as they are written, and the program may expand them. */
+  programsExpandPatterns?: true;
   /** Allow mode only: whether this folder holds no repository yet, so `git init` or `git clone` there needs nobody's answer. */
   holdsNoRepository?: (folder: string, bare: boolean) => boolean;
   /** What the check knows about everyday git commands in an existing repository. */

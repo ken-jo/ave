@@ -486,9 +486,14 @@ export function isPlainTransfer(argv: readonly string[], dialect: WorkDialect): 
 }
 
 function namesUnknownProgram(argv: readonly string[], dialect: WorkDialect): boolean {
+  return plainName(argv[0] ?? "") !== "git" && namesProgram(argv, dialect);
+}
+
+/** The first word can only be a program, no command of the shell, and the program gets the words as they are written. */
+function namesProgram(argv: readonly string[], dialect: WorkDialect): boolean {
   const [head = "", ...args] = argv;
   const name = plainName(head);
-  if (!/^[\w.@]/u.test(head) && !isAbsolute(head) || SHELL_BUILTINS.has(name) || WRAPPER_SET.has(name) || SHELLS.includes(name) || name === "git") return false;
+  if (!/^[\w.@]/u.test(head) && !isAbsolute(head) || SHELL_BUILTINS.has(name) || WRAPPER_SET.has(name) || SHELLS.includes(name)) return false;
   if (name === "find" && args.some(word => /^-(?:exec|ok|delete|fprint|fls)/u.test(word))) return false;
   if (dialect === "bash") return true;
   // Windows PowerShell passes an inner quote on unescaped, so the program may read other words than these.
@@ -526,6 +531,24 @@ export function planWorkCommand(
   if (!shell.every((plan): plan is WorkPlan => plan !== undefined)) return undefined;
   return { ...command, unknown: true, shell, operands: argv.filter((_word, index) => index > 0 && !read.at.includes(index)),
     code: [...argv.filter((_word, index) => shell.length === 0 && read.at.includes(index)), ...(read.stdin ? input : [])] };
+}
+
+/**
+ * A PowerShell command of literal words that `planWorkCommand` leaves out because of what the program does: a program with a grammar of its own,
+ * a form with a question of its own. `readCommandLineText` answers for that, as for the commands of a Bash text. Another shell, an alias, `Remove-Item`
+ * and a cmdlet that Ave does not read completely stay out.
+ */
+export function planShownCommand(argv: readonly string[], raw: readonly string[]): WorkCommand | undefined {
+  const planned = planWorkCommand(argv, raw, "powershell", false);
+  if (planned) return planned;
+  const [head = ""] = argv;
+  const command: WorkCommand = { kind: "command", argv, unknown: false, targets: [], values: [] };
+  if (!/[\\/]/u.test(head) && canonicalPowerShellName(head) !== head.toLowerCase() || !namesProgram(argv, "powershell")) return undefined;
+  const read = codeRead(argv, false);
+  const shell = read.shell.map(planShellText);
+  if (!shell.every((plan): plan is WorkPlan => plan !== undefined)) return undefined;
+  return { ...command, unknown: true, shell, operands: argv.filter((_word, index) => index > 0 && !read.at.includes(index)),
+    code: argv.filter((_word, index) => shell.length === 0 && read.at.includes(index)) };
 }
 
 /** A command that has a path grammar was judged only where it stands in the call itself, so inside a text it asks. */
@@ -624,7 +647,7 @@ function filesNamedIn(code: string): string[] {
 
 function isKept(evidenceFor: ReturnType<typeof createPermissionPathEvidence>, word: string, folder: string): boolean {
   const path = isAbsolute(word) ? word : `${folder}/${word}`;
-  const { secret, protectedControl } = evidenceFor({ lexical: path, canonical: path, runtimePath: path, effect: "read" });
+  const { secret, protectedControl } = evidenceFor({ lexical: path, canonical: path, effect: "read" });
   return secret !== null || !!protectedControl || protectedControlEntryFor(path) !== undefined;
 }
 

@@ -2040,6 +2040,14 @@ function gitSubcommand(argv: readonly (string | undefined)[]): string | undefine
   return argv.find((value, at) => at > 0 && value !== undefined && !value.startsWith("-") && !/^(?:-[Cc]|--(?:git-dir|work-tree|namespace))$/u.test(argv[at - 1] ?? ""));
 }
 
+/** Text that git searches for, not a path: the pattern of `git grep`, or an option's value in the history commands. */
+function isGitSearchText(argv: readonly (string | undefined)[], index: number): boolean {
+  const start = gitSubcommandIndex(argv);
+  const before = argv[index - 1] ?? "";
+  if (argv[start] === "grep") return before === "-e" || !argv.slice(start + 1, index).some((value) => value === undefined || !value.startsWith("-") || /^-[ef]/u.test(value));
+  return ["log", "shortlog", "rev-list", "diff", "show"].includes(argv[start] ?? "") && /^(?:--grep|--author|--committer|-G|-S)$/u.test(before);
+}
+
 /** Operands that are a file pattern in a written folder. A program, an option's value, a URL and what stands before git's subcommand stay unread. */
 function filePatternOperands({ argv, words, slots }: CommandPolicyView): Map<number, FilePattern> {
   const patterns = new Map<number, FilePattern>();
@@ -2088,13 +2096,22 @@ function readFilePattern(signs: readonly { char: string; sign: boolean }[], powe
   if (!signs.slice(end).every(separates)) return undefined;
   let name = "";
   let expression = "";
-  // A bracket stands for anything up to the last one that closes.
+  const lastCloser = signs.findLastIndex((entry, at) => at < end && entry.char === "]");
+  // A bracket group stands for one character, whichever it is. A `]` right behind the opening or of a class such as `[:alpha:]` does not close it.
+  // Bash words do not show which `]` is quoted: with several, the group stands for anything up to the last one.
+  const bracketEnd = (inner: number): number => {
+    const rest = text(signs.slice(inner, end));
+    const length = /^[!^]?\]?(?:\[:\w+:\]|[^\]])*(?=\])/u.exec(rest)?.[0].length;
+    return length === undefined || !powerShell && rest.indexOf("]") !== rest.lastIndexOf("]") ? -1 : inner + length;
+  };
   let closer = start - 1;
   for (const [offset, { char, sign }] of signs.slice(start, end).entries()) {
     if (start + offset <= closer) continue;
     name += sign ? "_" : char;
-    expression += !sign ? char.replace(/[\\^$.*+?()[\]{}|]/gu, "\\$&") : char === "?" ? "." : ".*";
-    if (sign && char === "[") closer = signs.findLastIndex((entry, at) => at < end && entry.char === "]");
+    const group = sign && char === "[";
+    if (group) closer = bracketEnd(start + offset + 1);
+    expression += !sign ? char.replace(/[\\^$.*+?()[\]{}|]/gu, "\\$&") : char === "?" || group && closer >= 0 ? "." : ".*";
+    if (group && closer < 0) closer = lastCloser;
   }
   const pattern = new RegExp(`^${expression}$`, powerShell ? "siu" : "su");
   // A leading dot is found only by a written dot.
@@ -2551,6 +2568,8 @@ interface ShellWriteTargetProof {
   gitWorkOnly: boolean;
   /** A file it names has no place that can be resolved, so it may be a key. */
   unresolvedFile?: true;
+  /** It names an absolute path that is no folder of this computer, such as `/etc/passwd` on Windows. */
+  unmappedFile?: true;
   createsRepository?: true;
   deletesDriveRoot?: true;
   /** Control folders of the repositories the command creates where none was before. */
@@ -2745,6 +2764,7 @@ function findShellPathPolicyViolationInDecision(
       if (evidence) {
         unresolvedEvidence ??= { kind: "invalid-path", reason: "Shell path policy: cannot resolve command operand", candidate: label };
         if (targetProof) targetProof.unresolvedFile = true;
+        if (targetProof && error.code === "EUNRESOLVEDSHELLPATH") targetProof.unmappedFile = true;
         if (effect === "write") onUnknownWrite?.(`${UNRESOLVED_WRITE}${label}`);
         return;
       }
@@ -3043,6 +3063,18 @@ function findShellPathPolicyViolationInDecision(
           && words.every((word, index) => staticShellWord(word) === argv[index] && argv[index] !== undefined)
           ? gitRevisionOperandIndices(knownArgv) : undefined;
         let optionsEnded=false;
+        const filesFound = (pattern: FilePattern, index: number): string[] => protectedFilesFound(pattern, projectedCwd, listings, effect === "write" && !["rm", "rmdir", "unlink", "mv"].includes(verb)
+          && !(verb === "git" && ["add", "rm", "mv", "checkout", "restore"].includes(gitSubcommand(argv) ?? ""))
+          && (verb !== "cp" || index === knownArgv.length - 1 || knownArgv.some((value) => /^-[^-]*t|^--target/u.test(value))));
+        // A word that only the program expands stays the argument it is, beside the protected files it finds. Git leaves its own folder out.
+        const filesProgramFinds = (path: string, index: number): string[] => {
+          if (!evidence || !facts.programsExpandPatterns) return [];
+          const pattern = wildcardFilePattern(path);
+          if (pattern) return filesFound(pattern, index).filter((file) => verb !== "git" || file !== `${pattern.folder}.git`);
+          // A pattern of folders still writes the file's name out, and Windows drops spaces and dots behind a name.
+          const name = /[*?[].*[\\/]/u.test(path) ? path.replace(/^.*[\\/]/u, "") : path.replace(/(?<=[^\\/. ])[ .]+$/u, "");
+          return name === path ? [] : [name];
+        };
         for(let index=1;index<knownArgv.length;index++){
           const argument=knownArgv[index]!;
           if (evidence && argv[index] === undefined) continue;
@@ -3062,9 +3094,8 @@ function findShellPathPolicyViolationInDecision(
             continue;
           }
           const found = patterns.get(index);
-          const names = found ? protectedFilesFound(found, projectedCwd, listings, effect === "write" && !["rm", "rmdir", "unlink", "mv"].includes(verb)
-            && !(verb === "git" && ["add", "rm", "mv", "checkout", "restore"].includes(gitSubcommand(argv) ?? ""))
-            && (verb !== "cp" || index === knownArgv.length - 1 || knownArgv.some((value) => /^-[^-]*t|^--target/u.test(value)))) : [];
+          const searchesText = verb === "git" && isGitSearchText(argv, index);
+          const names = found ? filesFound(found, index) : searchesText ? [] : operandPaths(argument, !optionsEnded, verb).flatMap((path) => filesProgramFinds(path, index));
           for(const path of [argument, ...names].flatMap((name) => operandPaths(name, !optionsEnded, verb))) {
             const copySource = evidence && verb === "cp" && (index < knownArgv.length - 1
               || knownArgv.some((value) => value === "-t" || value.startsWith("--target-directory") || /^-[^-]*t/.test(value)));
@@ -3079,7 +3110,7 @@ function findShellPathPolicyViolationInDecision(
         }
         for(const path of projectedSlots.extraCandidates){
           if (evidence && argv[path.index] === undefined) continue;
-          checkPath(path.value,words[path.index]!.source.raw,projectedCwd,evidence ? path.effect ?? (isUnknownWriteTarget(verb, path.index, argv, knownArgv, projectedSlots, words[path.index]) ? "write" : "read") : path.refuseAfterCheck ? path.effect ?? effect : effect, path.deleteIntent === true);
+          for (const value of [path.value, ...filesProgramFinds(path.value, path.index)]) checkPath(value,words[path.index]!.source.raw,projectedCwd,evidence ? path.effect ?? (isUnknownWriteTarget(verb, path.index, argv, knownArgv, projectedSlots, words[path.index]) ? "write" : "read") : path.refuseAfterCheck ? path.effect ?? effect : effect, path.deleteIntent === true);
           // File-backed options are reads, but can redirect output at runtime.
           if(path.refuseAfterCheck)ambiguousTransferPath();
         }
@@ -3116,6 +3147,8 @@ export function inspectPosixShellPermissionPaths(command: string, cwd: string, f
   gitWorkOnly?: true;
   /** A file it names has no place that can be resolved, so a git read of it is not proven. */
   unresolvedFile?: true;
+  /** It names an absolute path that is no folder of this computer, so it lies outside every project. */
+  unmappedFile?: true;
 } {
   prepared ??= { command, analysis: analyzeShell(command, "bash", { totalTokens: MAX_SHELL_ANALYSIS_TOKENS }) };
   if (literalBudget.depth >= 16 || literalBudget.tokens.count > MAX_SHELL_ANALYSIS_TOKENS) return { paths: [], unproven: { kind: "analysis-limit", reason: "Shell analysis total token limit exceeded" } };
@@ -3133,6 +3166,7 @@ export function inspectPosixShellPermissionPaths(command: string, cwd: string, f
     ...(targetProof.createsRepository ? { createsRepository: true as const } : {}),
     ...(targetProof.deletesDriveRoot ? { deletesDriveRoot: true as const } : {}),
     ...(targetProof.unresolvedFile ? { unresolvedFile: true as const } : {}),
+    ...(targetProof.unmappedFile ? { unmappedFile: true as const } : {}),
     ...(targetProof.gitWorkOnly && !targetProof.unresolvedFile && targetProof.commands > 0 && !unknownProtectedWrite ? { gitWorkOnly: true as const } : {}) };
 }
 

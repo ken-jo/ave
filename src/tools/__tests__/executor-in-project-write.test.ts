@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { ToolExecutor } from "../executor.js";
 import { ToolRegistry } from "../registry.js";
-import { ApplyPatchTool, CopyPathTool, DeleteFileTool, EditFileTool, MultiEditTool, MoveFileTool, ReadFileTool, WriteFileTool } from "../file-tools.js";
+import { ApplyPatchTool, CopyPathTool, DeleteFileTool, EditFileTool, ExtractArchiveTool, MultiEditTool, MoveFileTool, ReadFileTool, WriteFileTool } from "../file-tools.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { markCodeCheckpointUnavailable, restoreCodeCheckpoint, trackCodeCheckpointChild, withCodeCheckpoint } from "../../memory/code-checkpoints.js";
 import { reviewerJudgeOutcomeForTest } from "../../__tests__/support/reviewer-judge.js";
@@ -41,7 +41,7 @@ describe("checkpointed project file writes", () => {
     requestAndWait.mockClear();
     hasToolApprovalRecipient.mockReset().mockReturnValue(true);
     registry = new ToolRegistry();
-    for (const tool of [new WriteFileTool(), new ReadFileTool(), new EditFileTool(), new MultiEditTool(), new ApplyPatchTool(), new DeleteFileTool(), new MoveFileTool(), new CopyPathTool()]) registry.register(tool);
+    for (const tool of [new WriteFileTool(), new ReadFileTool(), new EditFileTool(), new MultiEditTool(), new ApplyPatchTool(), new DeleteFileTool(), new MoveFileTool(), new CopyPathTool(), new ExtractArchiveTool()]) registry.register(tool);
     manager = new PermissionManager(join(root, "permissions.json"));
     // Fresh installs select Default, which runs restorable in-folder writes in chat turns.
     manager.setMode("strict");
@@ -112,6 +112,66 @@ describe("checkpointed project file writes", () => {
       expect(send).not.toHaveBeenCalled();
       expect(gate.pendingCount).toBe(0);
       await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
+    });
+
+    // Owner decisions 2026-12-24 and 2026-12-31: with nobody there, files outside the project, protected and secret ones are refused.
+    it.each([
+      ["delete in the project", "delete_file", ["notes.md"], true],
+      ["delete in a folder handed in", "delete_file", ["../extra/o.md"], true],
+      ["delete outside", "delete_file", ["../outside/o.md"], false],
+      ["delete a secret file", "delete_file", [".env"], false],
+      ["delete a protected file", "delete_file", [".vscode/tasks.json"], false],
+      ["delete AGENTS.md", "delete_file", ["AGENTS.md"], false],
+      ["move in the project", "move_file", ["notes.md", "new.md"], true],
+      ["move to a folder handed in", "move_file", ["notes.md", "../extra/new.md"], true],
+      ["move outside", "move_file", ["notes.md", "../outside/new.md"], false],
+      ["move in from outside", "move_file", ["../outside/o.md", "new.md"], false],
+      ["move a secret file", "move_file", [".env", "new.md"], false],
+      ["copy in the project", "copy_path", ["notes.md", "new.md"], true],
+      ["copy in from outside, which only reads there", "copy_path", ["../outside/o.md", "new.md"], true],
+      ["copy outside", "copy_path", ["notes.md", "../outside/new.md"], false],
+      ["copy over a secret file", "copy_path", ["notes.md", ".env"], false],
+      ["copy a secret file", "copy_path", [".env", "new.md"], false],
+      ["copy a secret file from outside", "copy_path", ["../outside/.env", "new.md"], false],
+      ["copy a protected file", "copy_path", [".vscode/tasks.json", "new.md"], false],
+      ["unpack in the project", "extract_archive", ["notes.md", "new"], true],
+      ["unpack an archive from outside in the project", "extract_archive", ["../outside/o.md", "new"], true],
+      ["unpack outside", "extract_archive", ["notes.md", "../outside/new"], false],
+    ] as const)("%s", async (_name, tool, spelled, runs) => {
+      const extra = join(root, "extra");
+      for (const folder of [extra, join(root, "outside"), join(project, ".vscode")]) await mkdir(folder);
+      for (const file of ["notes.md", ".env", ".vscode/tasks.json", "AGENTS.md", "../extra/o.md", "../outside/o.md", "../outside/.env"]) await writeFile(join(project, file), "kept");
+      const [path, destinationPath] = spelled.map((name) => join(project, name));
+      const input = destinationPath === undefined ? { path } : tool === "extract_archive" ? { archivePath: path, destinationPath } : { sourcePath: path, destinationPath };
+      // The decision is under test; a real move needs a native helper that a checkout may lack.
+      const execute = vi.spyOn({ delete_file: DeleteFileTool, move_file: MoveFileTool, copy_path: CopyPathTool, extract_archive: ExtractArchiveTool }[tool].prototype, "execute").mockResolvedValue({ output: "done", isError: false });
+      const attempt = async (mode: "strict" | "auto" | "allow") => {
+        manager.setMode(mode);
+        const [answer] = await turn(() => run(tool, input, { permissionContext: { ...context, additionalDirectories: [extra], projectDirectories: [extra] } }));
+        return answer;
+      };
+      // Without a saved grant only Allow changes a file.
+      for (const mode of ["strict", "auto"] as const) expect((await attempt(mode)).is_error, mode).toBe(true);
+      expect(execute).not.toHaveBeenCalled();
+      const result = await attempt("allow");
+      expect(result.is_error === true, result.content).toBe(!runs);
+      expect(execute).toHaveBeenCalledTimes(runs ? 1 : 0);
+      expect(requestAndWait).not.toHaveBeenCalled();
+    });
+
+    it("reads the source of a copy where read_file may read", async () => {
+      manager.setMode("allow");
+      const outside = join(root, "outside", "o.md");
+      await mkdir(dirname(outside));
+      await writeFile(outside, "from outside");
+      const attempts = async (name: string) => [
+        (await turn(() => run("read_file", { path: outside }, { permissionContext: context })))[0].is_error === true,
+        (await turn(() => run("copy_path", { sourcePath: outside, destinationPath: join(project, name) }, { permissionContext: context })))[0].is_error === true,
+      ];
+      expect(await attempts("new.md")).toEqual([false, false]);
+      expect(await readFile(join(project, "new.md"), "utf8")).toBe("from outside");
+      manager.setBlockReadsOutsideWorkingDirectories(true);
+      expect(await attempts("other.md")).toEqual([true, true]);
     });
 
     it("writes with a saved project Edit rule", async () => {

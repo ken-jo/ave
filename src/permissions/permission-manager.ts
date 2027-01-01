@@ -300,7 +300,7 @@ export interface PermissionCheckContext {
   shellUnresolvedOperand?: true;
   shellEscalated?: boolean;
   // Host-derived native file facts; never accepted from tool arguments.
-  fileWritePolicy?: { insideProject: boolean; checkpointAvailable?: boolean; directoryApproved: boolean; projectApprovalGeneration?: string };
+  fileWritePolicy?: { insideProject: boolean; /** The destination of a copy or an unpacked archive whose source lies elsewhere. */ destinationInsideProject?: boolean; checkpointAvailable?: boolean; directoryApproved: boolean; projectApprovalGeneration?: string };
   disposableSubstrate?: DisposableSubstrate;
   // Effective guest cwd sealed by the executor; usable only with a live confirmed broker route.
   guestCwd?: string;
@@ -2433,8 +2433,10 @@ export class PermissionManager {
     const headlessOwnerRun = context.headless === true || approvalUnavailable && ownerAwayTurn;
     const nativeShell = isNativeShellRequest({ kind: category, name: toolName, source });
     const headlessShellExecution = headlessOwnerRun && context.nativeToolLaunch === true && nativeShell && !context.disposableShellRoute;
-    const headlessProjectEdit = category === "write" &&
-      isProjectFileEdit({ name: toolName, source }) && (headlessOwnerRun || unattended !== undefined);
+    // Every built-in file tool that writes carries a file policy. A template stage deletes, copies, moves and unpacks within its confirmed envelope.
+    const headlessProjectEdit = category === "write" && (unattended === undefined
+      ? headlessOwnerRun && source === "builtin" && (context.fileWritePolicy !== undefined || isProjectFileEdit({ name: toolName, source }))
+      : isProjectFileEdit({ name: toolName, source }));
     const headless = approvalUnavailable || headlessShellExecution || headlessProjectEdit;
     let floor = context.floor;
     if (gitBashHost && headless && context.trustOrigin === "agent-message") {
@@ -2535,7 +2537,8 @@ export class PermissionManager {
       floor = undefined;
     }
     const insideRuleProject = headlessProjectEdit && projectRuleState?.ok ? createProjectMembership(projectRuleState.projectRoot) : undefined;
-    let headlessEditTargetEligible = headlessProjectEdit && context.fileWritePolicy?.insideProject === true && !!context.paths?.length;
+    let headlessEditTargetEligible = headlessProjectEdit && !!context.paths?.length &&
+      (context.fileWritePolicy?.insideProject === true || context.fileWritePolicy?.destinationInsideProject === true);
     let insideGrantScope = insideRuleProject !== undefined;
     for (const path of context.paths ?? []) {
       const evidence = withoutOwnStageFloor(evidenceForPath(path), path.runtimePath);
@@ -2545,7 +2548,9 @@ export class PermissionManager {
       secretRead ||= path.effect === "read" && evidence.secret !== null;
       notePathFacts(evidence);
       if (headlessEditTargetEligible) {
-        headlessEditTargetEligible = path.effect === "write" && path.runtimePath !== undefined && evidence.secret === null &&
+        // The source of a copy and an archive are only read: the answer for a read decides about it. A secret or protected one is refused.
+        headlessEditTargetEligible = path.effect === "read" ? [path.lexical, path.canonical].every((spelling) => protectedControlEntryFor(spelling) === undefined)
+          : path.effect === "write" && path.runtimePath !== undefined && evidence.secret === null &&
           !evidence.protectedControl && !evidence.projectEscape &&
           [path.lexical, path.runtimePath].every(spelling =>
             ![AGENTS_DOC_NAME, "agents.custom.md", "AGENTS.md.merged"].some(name =>
@@ -2873,13 +2878,16 @@ export class PermissionManager {
     // Owner decision 2026-12-24: files the turn read itself do not take the choice from an isolated command.
     const conversationEligible = conversationCommand && (context.trustOrigin === undefined || isUntaintedToolTrustOrigin(context.trustOrigin)
       || context.onlyFileReads === true && shellExecution.runsSandboxed && !context.shellEscalated && floor === undefined);
+    const readsPowerShell = !containedReadAnalysis && hostPlan?.platform === "win32" && isPowerShellStartupPinned(hostPlan.platform, hostPlan);
     const workPlan = toolName === "bash" ? parsed?.analysis.ok ? planBashWork(parsed.analysis.program) : undefined
-      : !containedReadAnalysis && hostPlan?.platform === "win32" && isPowerShellStartupPinned(hostPlan.platform, hostPlan) ? powerShellPaths?.work : undefined;
-    const inProject = workPlan && context.invocationCwd !== undefined ? createProjectMembership(context.invocationCwd) : undefined;
+      : readsPowerShell ? powerShellPaths?.work ?? powerShellPaths?.code : undefined;
+    // The commands of a PowerShell text of literal words that Ave reads completely, though not what each program does.
+    const shownPlan = toolName === "powershell" ? readsPowerShell ? powerShellPaths?.work ?? powerShellPaths?.shown : undefined : workPlan;
+    const inProject = (shownPlan ?? workPlan) && context.invocationCwd !== undefined ? createProjectMembership(context.invocationCwd) : undefined;
     const workDialect = toolName === "powershell" ? toolName : "bash";
-    const staysInProject = () => context.invocationCwd !== undefined && conversationCwd !== undefined && workPlan !== undefined && inProject !== undefined &&
-      (shellPaths ?? powerShellPaths)?.paths.every(path => isPlainProjectPath(path, inProject)) === true &&
-      workStaysInProject(workPlan, conversationCwd, context.invocationCwd, workDialect);
+    const staysInProject = (plan = workPlan) => context.invocationCwd !== undefined && conversationCwd !== undefined && plan !== undefined && inProject !== undefined &&
+      (plan === powerShellPaths?.code ? powerShellPaths?.commandPaths : (shellPaths ?? powerShellPaths)?.paths)?.every(path => isPlainProjectPath(path, inProject)) === true &&
+      workStaysInProject(plan, conversationCwd, context.invocationCwd, workDialect);
     const isolatedRootCommand = nativeShell && !turnPolicy?.unattendedStage && !isStagedTurnSource(overlayTriggerOrigin) &&
       context.sessionId !== undefined && approvalConversationRoot(context.sessionId) === context.sessionId &&
       (context.trustOrigin === "user-keyboard" || context.trustOrigin === "llm-tool-arg" || context.trustOrigin === "file-content" && (context.readInPersonsTurn === true || context.commandLineAllow === true)) &&
@@ -2889,7 +2897,7 @@ export class PermissionManager {
     // with a person there. What a text hides is held by the isolation, as in a script file; what it names is judged here and by the floors above.
     const shellRestricted = ruleScopes.flat().some(rule => rule.action !== "allow" && /^(?:Bash|PowerShell)\(/u.test(rule.pattern));
     const commandLineTextStaysHere = (): boolean => {
-      const program = toolName === "bash" ? parsed?.analysis.ok ? parsed.analysis.program : undefined : workPlan;
+      const program = toolName === "bash" ? parsed?.analysis.ok ? parsed.analysis.program : undefined : shownPlan;
       if (program === undefined) return false;
       const text = readCommandLineText(program);
       // After content from outside and a file read a person gets a card for a deletion; the project's own programs go on (owner decision 2026-12-31).
@@ -2897,9 +2905,10 @@ export class PermissionManager {
         && !namesKeptFile(text.handedOn, context.invocationCwd ?? conversationCwd);
     };
     const commandLineWork = isolatedRootCommand && headlessShellExecution && this.isUnattendedCommandLineRun(context) &&
-      // PowerShell shows no commands inside its blocks, so only a text that Ave reads completely counts there.
-      (workPlan === undefined ? toolName === "bash" : staysInProject()) &&
-      commandLineTextStaysHere();
+      // PowerShell shows no commands inside its blocks, so only a text whose every command Ave reads counts there.
+      (shownPlan === undefined ? toolName === "bash" : staysInProject(shownPlan)) &&
+      // On Windows a path such as `/etc/passwd` has no place to compare with the project; it is outside in every form of a command.
+      shellPaths?.unmappedFile !== true && commandLineTextStaysHere();
     // Isolated project work: unknown programs, and files moved or copied, inside the project (owner decisions 2026-12-25 and 2026-12-31).
     const containedProjectWork = commandLineWork || isolatedRootCommand && (attendedCommand || literalCommandHere && isOwnComputerJob(context.remoteControllerAuthority)) && !routineTurn && !approvalUnavailable &&
       // With a person here Allow answers project work after content from outside as Default does; the command-line run has its own conditions above.
