@@ -6,7 +6,7 @@ import { proveLocalShellExecutable, sameShellExecutable } from "../permissions/r
 import { assertWindowsNativeInvocationCurrent, holdWindowsNativeInvocation, windowsNativeInvocationFor, type WindowsNativeInvocation } from "../permissions/windows-native-invocation.js";
 import { discoverEnclosingRepository, type EnclosingRepositoryGrant } from "../permissions/enclosing-repository-discovery.js";
 import { ConversationShellRouteChangedError } from "../permissions/host-shell-execution-plan-issuance.js";
-import { inspectPowerShellPermissionPaths, mayDiscardToPowerShellNull, POWERSHELL_PROVIDER_VARIABLE_REASON, powerShellProviderVariable, readPowerShellTextCommands } from "../permissions/rules/powershell-exfiltration.js";
+import { inspectPowerShellPermissionPaths, mayDiscardToPowerShellNull, POWERSHELL_PROVIDER_VARIABLE_REASON, powerShellProviderVariable, readPowerShellTextCommands, refusedPowerShellProgram } from "../permissions/rules/powershell-exfiltration.js";
 import { redactTerminalOutput, redactTerminalText } from "../observation/terminal-adapter.js";
 import { TERMINAL_OBSERVATION_LIMITS } from "../shared/agent-observation.js";
 import { installedRuntimeNotStartedNote, resolveShellPathRuntimes, type ShellPathRuntimes } from "../sandbox/contained-path-runtime.js";
@@ -4856,6 +4856,8 @@ export function validatePowerShellAstStructure(ast: PowerShellAstSummary): strin
       const blocked = BLOCKED_COMMANDS.get(name);
       if (blocked) return blocked;
     }
+    const refused = refusedPowerShellProgram(names[0], command.piped === true, command.arguments);
+    if (refused !== undefined) return refused;
 
     const parameters = command.arguments.filter((argument) => argument.kind === "parameter");
     for (const name of names) {
