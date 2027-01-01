@@ -350,7 +350,8 @@ function gitActsElsewhere(argv: readonly string[]): boolean {
 }
 
 /** What stands on a command's standard input: nothing, a text, or something Ave does not read. */
-type Input = { text: string } | "unread" | undefined;
+/** `parameters`: the words that the text finds as `$0`, `$1` and so on. */
+type Input = { text: string; parameters?: readonly string[] } | "unread" | undefined;
 
 function inputAfter(redirects: readonly ShellRedirect[], input: Input): Input {
   for (const { effect, data, fileDescriptor = 0 } of redirects) {
@@ -389,7 +390,7 @@ function pipedInputs(parts: readonly ShellStatement[], input: Input): readonly I
   return inputs;
 }
 
-interface StartedCommand { argv: readonly string[]; input: Input; sets: readonly (readonly [name: string, value: string])[] }
+interface StartedCommand { argv: readonly string[]; input: Input; sets: readonly (readonly [name: string, value: string])[]; /** The parameters of a shell text that may start them. */ parameters?: true }
 
 /** Every command that the statement shows, also in a loop, a subshell or a substitution. A word it does not show is empty. */
 function commandsIn(node: unknown, input: Input, found: StartedCommand[]): void {
@@ -452,13 +453,14 @@ function textForShell([name = "", ...args]: readonly string[], input: Input): In
     if (word.startsWith("-")) { code ||= word.includes("c"); stdin ||= word.includes("s"); }
     at += [...word.slice(1)].filter(letter => letter === "o" || letter === "O").length;
   }
-  if (code) return args[at] ? { text: args[at] ?? "" } : "unread";
+  if (code) return args[at] ? { text: args[at] ?? "", parameters: args.slice(at + 1) } : "unread";
+  if (stdin && typeof input === "object") return { text: input.text, parameters: args.slice(at) };
   return stdin || at >= args.length ? input ?? "none" : read(args[at]);
 }
 
 /** The standard input that the commands of a shell's text find: what the shell found itself, unless that was the text. */
 function inputBehind(text: Input, input: Input): Input {
-  return text === input ? "unread" : input;
+  return text === input || typeof text === "object" && typeof input === "object" && text.text === input.text ? "unread" : input;
 }
 
 /** Shell text that a program other than a shell is told to run. */
@@ -504,7 +506,7 @@ export function readCommandLineText(program: ShellStatement | WorkPlan): Command
       if (analysis?.ok) visit(analysis.program, depth + 1, rest, runs && run);
       else if (certain) elsewhere = true;
     };
-    for (const { argv, input, sets } of found) {
+    for (const { argv, input, sets, parameters } of found) {
       const starts = startedCommands(argv, true);
       if (starts.length > MAX_STARTS || [...sets, ...argv.flatMap(word => { const [, name, value] = /^(\w+)=(.*)$/su.exec(word) ?? []; return name ? [[name, value ?? ""] as const] : []; })]
         .some(([name, value]) => GIT_SETTING_VARIABLE.test(name) && value !== "/dev/null")) elsewhere = true;
@@ -512,8 +514,8 @@ export function readCommandLineText(program: ShellStatement | WorkPlan): Command
       for (const [index, started] of starts.entries()) {
         const [name = "", ...args] = started;
         commands.push(started);
-        if (runs && (depth > 0 || find >= 0 && index >= find)) handedOn.push(started);
-        if (runs && (depth > 0 || index > 0)) carried.push(started);
+        if (runs && (depth > 0 || parameters || find >= 0 && index >= find)) handedOn.push(started);
+        if (runs && (depth > 0 || parameters || index > 0)) carried.push(started);
         elsewhere ||= actsElsewhere(started);
         const given = textForShell(started, input);
         const text = given === "none" ? undefined : given;
@@ -525,7 +527,13 @@ export function readCommandLineText(program: ShellStatement | WorkPlan): Command
         handsOn ||= name === "eval" || SHELLS.includes(name) && (text !== undefined || OTHER_SHELLS.has(name) && readsCode(args, SHELL, true).asks)
           || textWords(name, args).length > 0;
         if (text === "unread") elsewhere = true;
-        else if (typeof text === "object") visitText(text.text, true, inputBehind(text, input));
+        else if (typeof text === "object") {
+          const before = commands.length;
+          visitText(text.text, true, inputBehind(text, input));
+          // A program that the text does not name may be one of its parameters.
+          const words = text.parameters ?? [];
+          if (!parameters && commands.slice(before).some(([program]) => program === "")) words.forEach((_, at) => { found.push({ argv: words.slice(at), input: inputBehind(text, input), sets: [], parameters: true }); });
+        }
         else if (carriesCommand(name)) {
           const given = wrappedTexts(name, args);
           for (const text of given) visitText(text, false, input, true);
