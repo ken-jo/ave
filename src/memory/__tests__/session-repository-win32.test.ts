@@ -458,7 +458,7 @@ describe("SessionRepository", () => {
     it.runIf(process.platform === "win32")("keeps the folded answer recoverable if saving the next input failed", async () => {
       const path = turnInflightPath(join(dir, "sessions"), id);
       const previous = join(dir, "sessions", id, "turn-inflight.previous.json");
-      writeFileSync(target, JSON.stringify(first) + "\n");
+      writeFileSync(target, `${JSON.stringify(first)}\n`);
       await writeTurnInflightRecord(path, { v: 1, startedAt: 10, partial: { messageId: "p", content: "earlier partial", updatedAt: 11 } });
       const loaded = repository.loadSession(id) ?? [];
       expect(JSON.stringify(loaded)).toContain("earlier partial");

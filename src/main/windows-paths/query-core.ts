@@ -89,7 +89,8 @@ export class WindowsQueryCore {
 
   /** Waits until the replacement of a lost core holds the profile. False if none will. */
   profileRestored(): Promise<boolean> {
-    return this.#restoring ??= this.#waitForProfile().finally(() => { this.#restoring = undefined; });
+    this.#restoring ??= this.#waitForProfile().finally(() => { this.#restoring = undefined; });
+    return this.#restoring;
   }
 
   async #waitForProfile(): Promise<boolean> {
