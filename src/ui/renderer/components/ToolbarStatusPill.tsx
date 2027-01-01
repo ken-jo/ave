@@ -13,23 +13,32 @@ export type ToolbarStatusPillTone = "info" | "muted" | "success" | "warning" | "
 /** Full class strings per tone rather than an interpolated token name: the stylesheet build scans source text for
  * utilities, and a name assembled at runtime is not there to be found. */
 const TONE_CLASS: Record<ToolbarStatusPillTone, string> = {
-  info: "text-info border-info/(--opacity-medium) bg-info/(--opacity-subtle) hover:bg-info/(--opacity-light)",
+  info: "text-foreground border-info-fill bg-info-wash hover:bg-info-wash",
   muted: "text-muted-foreground border-border bg-muted/(--opacity-medium)",
-  success: "text-success border-success/(--opacity-medium) bg-success/(--opacity-subtle) hover:bg-success/(--opacity-light)",
-  warning: "text-warning border-warning/(--opacity-medium) bg-warning/(--opacity-subtle) hover:bg-warning/(--opacity-light)",
+  success: "text-foreground border-success-fill bg-success-wash hover:bg-success-wash",
+  warning: "text-foreground border-warning-fill bg-warning-wash hover:bg-warning-wash",
   destructive:
-    "text-destructive border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) hover:bg-destructive/(--opacity-light)",
+    "text-foreground border-destructive-fill bg-destructive-wash hover:bg-destructive-wash",
+};
+
+/** The pill's words are ink; its icon is the mark that carries the meaning (docs/DESIGN.md, Meaning colours). */
+const TONE_MARK_CLASS: Record<ToolbarStatusPillTone, string> = {
+  info: "text-info-fill",
+  muted: "",
+  success: "text-success-fill",
+  warning: "text-warning-fill",
+  destructive: "text-destructive-fill",
 };
 
 /** Use aria-disabled to keep tooltip progress reachable by pointer and keyboard; explicitly suppress hover tint for inert
  * pills. */
 const TONE_INERT_CLASS: Record<ToolbarStatusPillTone, string> = {
-  info: "aria-disabled:hover:bg-info/(--opacity-subtle) aria-disabled:hover:text-info",
+  info: "aria-disabled:hover:bg-info-wash aria-disabled:hover:text-foreground",
   muted: "aria-disabled:hover:bg-muted/(--opacity-medium) aria-disabled:hover:text-muted-foreground",
-  success: "aria-disabled:hover:bg-success/(--opacity-subtle) aria-disabled:hover:text-success",
-  warning: "aria-disabled:hover:bg-warning/(--opacity-subtle) aria-disabled:hover:text-warning",
+  success: "aria-disabled:hover:bg-success-wash aria-disabled:hover:text-foreground",
+  warning: "aria-disabled:hover:bg-warning-wash aria-disabled:hover:text-foreground",
   destructive:
-    "aria-disabled:hover:bg-destructive/(--opacity-subtle) aria-disabled:hover:text-destructive",
+    "aria-disabled:hover:bg-destructive-wash aria-disabled:hover:text-foreground",
 };
 
 export interface ToolbarStatusPillProps {
@@ -101,7 +110,7 @@ export function ToolbarStatusPill({
       aria-label={ariaLabel}
       data-testid={testId}
     >
-      {busy ? <Loader size={12} icon={Icon} /> : <Icon className="h-3 w-3" />}
+      {busy ? <Loader size={12} icon={Icon} /> : <Icon className={`h-3 w-3 ${TONE_MARK_CLASS[tone]}`} />}
       {!iconOnly && <><span>{label}</span>{trailing}</>}
     </Button>
   );

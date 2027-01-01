@@ -53,7 +53,7 @@ function StatusPill({ status, failedStreak, testId }: { status: RoutineHomeStatu
     case "failed":
       return (
         <span className={`${base} text-destructive`} title={reasonText(status.reason)} data-testid={testId} data-status="failed">
-          <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-destructive" />
+          <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-destructive-fill" />
           {failedStreak > 1 ? t("projectHome.statusFailedStreak", { count: failedStreak }) : t("projectHome.statusFailed")}
         </span>
       );
@@ -69,7 +69,7 @@ function StatusPill({ status, failedStreak, testId }: { status: RoutineHomeStatu
     case "ok":
       return (
         <span className={`${base} text-muted-foreground`} data-testid={testId} data-status={status.kind}>
-          <span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${status.kind === "ok" ? "bg-success" : "bg-muted-foreground"}`} />
+          <span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${status.kind === "ok" ? "bg-success-fill" : "bg-muted-foreground"}`} />
           {t(status.kind === "ok" ? "projectHome.statusOk" : status.kind === "paused" ? "projectHome.statusPaused" : "projectHome.statusIdle")}
         </span>
       );

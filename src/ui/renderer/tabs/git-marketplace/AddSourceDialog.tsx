@@ -352,7 +352,7 @@ export function AddSourceDialog({ api, open, direct = false, initialInput = "", 
                   ))}
                 </ul>
                 {preview.codeRunning > 0 && (
-                  <p className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-micro text-warning">
+                  <p className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-micro text-foreground">
                     {t("gitMarketplace.add.codeRunning", { count: preview.codeRunning })}
                   </p>
                 )}

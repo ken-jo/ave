@@ -32,10 +32,10 @@ export interface StatusBarProps {
 }
 
 const SEVERITY_DOT: Record<StatusBarSeverity, string> = {
-  info: "bg-info",
-  success: "bg-success",
-  warning: "bg-warning",
-  error: "bg-destructive",
+  info: "bg-info-fill",
+  success: "bg-success-fill",
+  warning: "bg-warning-fill",
+  error: "bg-destructive-fill",
 };
 
 const SEVERITY_TEXT: Record<StatusBarSeverity, string> = {

@@ -6,8 +6,8 @@ import { cn } from "../../lib/utils.js";
 /**
  * Buttons press (docs/DESIGN.md, Depth; Motion row 1). The command, secondary and outline buttons stand on the convex
  * press plate (`.ave-press`): it sinks while held and springs back on release. A ghost button is flat until hovered.
- * Danger and caution actions stand on the same plate with their own 1px edge and label in the state colour: the state
- * lives in the edge and the label, never in a hover tint (a tint under the label takes it below 4.5:1). The filled
+ * Danger and caution actions stand on the same plate with their own 1px edge in the meaning's mark colour and the label
+ * in ink (docs/DESIGN.md, Meaning colours): the state lives in the edge and the word, never in a hover tint. The filled
  * destructive and link buttons keep their own look. Focus is the 2px foreground outline, drawn at once, never a ring:
  * a ring would ride the plate's shadow transition.
  */
@@ -21,8 +21,8 @@ const buttonVariants = cva(
         outline: "ave-press text-foreground",
         secondary: "ave-press text-secondary-foreground",
         ghost: "ave-press ave-press-ghost hover:text-accent-foreground",
-        danger: "ave-press border border-destructive text-destructive",
-        caution: "ave-press border border-warning text-warning",
+        danger: "ave-press border border-destructive-fill text-foreground",
+        caution: "ave-press border border-warning-fill text-foreground",
         link: "text-primary underline-offset-4 hover:underline",
       },
       // One ladder of three heights, in rem so it follows the font-size setting (docs/DESIGN.md, Controls). The icon sizes are the

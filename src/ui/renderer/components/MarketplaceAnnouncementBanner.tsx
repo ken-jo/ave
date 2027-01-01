@@ -91,17 +91,17 @@ const LEVEL_PALETTE: Record<
 > = {
   info: {
     container: "ave-banner-info",
-    action: "border-info/(--opacity-medium) text-info hover:text-info/(--opacity-intense)",
+    action: "border-info-fill text-foreground hover:text-info/(--opacity-intense)",
   },
   warning: {
     container: "ave-banner-warning",
     action:
-      "border-warning/(--opacity-medium) text-warning hover:text-warning/(--opacity-intense)",
+      "border-warning-fill text-foreground hover:text-warning/(--opacity-intense)",
   },
   critical: {
     container: "ave-banner-critical",
     action:
-      "border-destructive/(--opacity-medium) text-destructive "
+      "border-destructive-fill text-foreground "
       + "hover:text-destructive/(--opacity-intense)",
   },
 };

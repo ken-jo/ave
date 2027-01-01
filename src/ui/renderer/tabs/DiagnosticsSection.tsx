@@ -250,7 +250,7 @@ export function DiagnosticsSection({ defaultDateFrom, defaultDateTo }: Diagnosti
           {exportMsg && <span className="text-dense text-muted-foreground">{exportMsg}</span>}
         </div>
         {exportErr && (
-          <div className="rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-3 py-2 text-micro text-destructive">
+          <div className="rounded-md border border-destructive-fill bg-destructive-wash px-3 py-2 text-micro text-foreground">
             {exportErr}
           </div>
         )}
@@ -282,7 +282,7 @@ export function DiagnosticsSection({ defaultDateFrom, defaultDateTo }: Diagnosti
         }
       >
         {logErr ? (
-          <div className="flex flex-wrap items-center gap-2 rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-3 py-2">
+          <div className="flex flex-wrap items-center gap-2 rounded-md border border-destructive-fill bg-destructive-wash px-3 py-2">
             <div role="alert" className="flex min-w-0 grow items-center gap-2 text-dense text-foreground">
               <CircleAlert className="size-3.5 shrink-0 text-destructive" aria-hidden="true" />
               <span className="[overflow-wrap:anywhere]">{logErr}</span>
@@ -309,7 +309,7 @@ export function DiagnosticsSection({ defaultDateFrom, defaultDateTo }: Diagnosti
         }
       >
         {crashErr && (
-          <div className="rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-3 py-2 text-micro text-destructive">
+          <div className="rounded-md border border-destructive-fill bg-destructive-wash px-3 py-2 text-micro text-foreground">
             {crashErr}
           </div>
         )}

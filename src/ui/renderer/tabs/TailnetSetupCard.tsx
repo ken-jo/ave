@@ -250,7 +250,7 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
       </p>
       {errorOutput === null ? null : (
         <pre
-          className="max-h-40 overflow-auto whitespace-pre-wrap rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-3 py-2 text-micro text-destructive"
+          className="max-h-40 overflow-auto whitespace-pre-wrap rounded-md border border-destructive-fill bg-destructive-wash px-3 py-2 text-micro text-foreground"
           data-testid="tailnet-setup-error-output"
         >
           {errorOutput}

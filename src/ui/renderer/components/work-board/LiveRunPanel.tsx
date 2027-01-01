@@ -251,7 +251,7 @@ const SEGMENT_BAR: Record<Segment["state"], string> = {
   idle: "bg-border",
   attention: "bg-signal-fill",
   stopping: "bg-muted-foreground",
-  danger: "bg-destructive",
+  danger: "bg-destructive-fill",
   stopped: "bg-muted-foreground",
 };
 
@@ -304,9 +304,9 @@ function ToolStepRow({ step }: { step: RunToolStep }) {
   const icon = running
     ? <Loader size={12} className="text-muted-foreground" />
     : step.status === "done"
-    ? <Check aria-hidden="true" className="h-3 w-3 shrink-0 text-success" />
+    ? <Check aria-hidden="true" className="h-3 w-3 shrink-0 text-success-fill" />
     : step.status === "error"
-    ? <AlertTriangle aria-hidden="true" className="h-3 w-3 shrink-0 text-destructive" />
+    ? <AlertTriangle aria-hidden="true" className="h-3 w-3 shrink-0 text-destructive-fill" />
     : <CircleStop aria-hidden="true" className="h-3 w-3 shrink-0 text-muted-foreground" />;
   const label = step.label ?? step.name;
   return (
@@ -536,7 +536,7 @@ function SettledFooter({ entry }: { entry: LiveRunEntry }) {
       );
     case "error":
       return (
-        <div className="rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-2 py-1.5 text-dense" data-testid="live-step-failed">
+        <div className="rounded-md border border-destructive-fill bg-destructive-wash px-2 py-1.5 text-dense" data-testid="live-step-failed">
           {run.reason && <p className="break-words text-destructive [overflow-wrap:anywhere]">{run.reason}</p>}
           <p className="mt-0.5 text-muted-foreground">{t("workBoard.liveFailedNote", { turns })}</p>
         </div>
@@ -697,7 +697,7 @@ function SteerComposer({ entry, onSteer, onStop, onAppendToDetail }: Pick<LiveRu
       <div
         data-depth="sink"
         data-depth-role="input"
-        className={`rounded-md bg-sink shadow-(--depth-sink) ${rejected ? "outline outline-destructive" : "has-[textarea:focus]:outline-2 has-[textarea:focus]:outline-offset-2 has-[textarea:focus]:outline-ring"}`}
+        className={`rounded-md bg-sink shadow-(--depth-sink) ${rejected ? "outline outline-destructive-fill" : "has-[textarea:focus]:outline-2 has-[textarea:focus]:outline-offset-2 has-[textarea:focus]:outline-ring"}`}
       >
         <textarea
           id={inputId}

@@ -70,7 +70,7 @@ function FileThumb() {
 
 export function PasteThumb() {
   return (
-    <div className="flex h-12 w-12 items-center justify-center rounded border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) text-warning">
+    <div className="flex h-12 w-12 items-center justify-center rounded border border-warning-fill bg-warning-wash text-foreground">
       <ClipboardPaste className="h-4 w-4" />
     </div>
   );

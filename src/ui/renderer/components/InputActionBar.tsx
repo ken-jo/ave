@@ -120,12 +120,18 @@ const PERMISSION_LABEL_KEYS: Record<ExecutionModeDisplay, string> = {
 /** A worded control of the status row: the dense control box (`sm`), flat until hovered, with the shared focus outline. */
 const STATUS_CELL_CLASS = "inline-flex h-7 items-center rounded-md px-1.5 transition-colors duration-(--motion-fast) ease-standard hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring motion-reduce:transition-none";
 
+/** Owner decision 2027-01-01: the asking and the reviewing mode are written in the text colour; the mode that allows
+ * everything carries the caution mark. A mode is never told by colour alone: the word is always there. */
 const PERMISSION_TEXT_COLOR: Record<ExecutionModeDisplay, string> = {
-  strict: "text-destructive",
-  auto: "text-warning",
-  allow: "text-success",
+  strict: "text-foreground",
+  auto: "text-foreground",
+  allow: "text-foreground",
   unknown: "text-input-bar-placeholder",
 };
+/** The caution mark before the word of the mode that allows everything. */
+function PermissionModeMark({ mode }: { mode: ExecutionModeDisplay }) {
+  return mode === "allow" ? <TriangleAlert className="h-3 w-3 shrink-0 text-warning-fill" aria-hidden="true" /> : null;
+}
 
 export function InputActionBar({
   statusSlot,
@@ -416,7 +422,7 @@ export function ComposerStatusRow({
           type="button"
           onClick={onOpenApprovalQueue}
           data-testid="iab-status-pending"
-          className="min-w-5 truncate rounded-full border border-warning px-1.5 tabular-nums text-warning transition-opacity duration-(--motion-fast) ease-standard hover:opacity-80 focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none"
+          className="min-w-5 truncate rounded-full border border-warning-fill px-1.5 tabular-nums text-foreground transition-opacity duration-(--motion-fast) ease-standard hover:opacity-80 focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none"
           title={t("permissionModeBadge.queueButtonLabel", {
             pendingText: t("permissionModeBadge.pendingTextCount", { count: pendingApprovals }),
           })}
@@ -428,7 +434,7 @@ export function ComposerStatusRow({
       ) : (
         <span
           data-testid="iab-status-pending"
-          className="min-w-5 truncate rounded-full border border-warning px-1.5 tabular-nums text-warning"
+          className="min-w-5 truncate rounded-full border border-warning-fill px-1.5 tabular-nums text-foreground"
           title={t("permissionModeBadge.pendingTextCount", { count: pendingApprovals })}
         >
           <span data-testid="permission-pending-badge">
@@ -440,7 +446,7 @@ export function ComposerStatusRow({
       {isHostRoute ? (
         <button
           type="button"
-          className="shrink-0 rounded-full border border-warning px-1.5 text-caption text-warning focus-visible:ring-1"
+          className="shrink-0 rounded-full border border-warning-fill px-1.5 text-caption text-foreground focus-visible:ring-1"
           data-testid="composer-host-commands"
           aria-describedby={restoreError === undefined ? undefined : routeErrorId}
           title={t("inputActionBar.conversationIsolationRestore")}
@@ -563,9 +569,10 @@ function PermissionQuickPicker({
           type="button"
           data-testid="iab-status-permission"
           data-mode={permissionMode}
-          className={`${STATUS_CELL_CLASS} shrink-0 font-medium ${PERMISSION_TEXT_COLOR[permissionMode]}`}
+          className={`${STATUS_CELL_CLASS} shrink-0 gap-1 font-medium ${PERMISSION_TEXT_COLOR[permissionMode]}`}
           title={permissionLabel}
         >
+          <PermissionModeMark mode={permissionMode} />
           {permissionLabel}
         </button>
       </PopoverTrigger>
@@ -584,8 +591,9 @@ function PermissionQuickPicker({
                   title={opt.description}
                   className="flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-body-sm hover:bg-accent focus:outline-none focus-visible:bg-accent disabled:opacity-50"
                 >
-                  <span className={`min-w-0 flex-1 truncate ${PERMISSION_TEXT_COLOR[opt.value]}`}>
-                    {t(PERMISSION_LABEL_KEYS[opt.value])}
+                  <span className={`flex min-w-0 flex-1 items-center gap-1.5 ${PERMISSION_TEXT_COLOR[opt.value]}`}>
+                    <PermissionModeMark mode={opt.value} />
+                    <span className="min-w-0 truncate">{t(PERMISSION_LABEL_KEYS[opt.value])}</span>
                   </span>
                   {current ? <Check className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" /> : null}
                 </button>

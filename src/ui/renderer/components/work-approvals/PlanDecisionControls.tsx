@@ -205,7 +205,7 @@ export function PlanDecisionControls({ api, itemId, runId, planHash, stale, onDe
   if (gone) {
     return (
       <div className="space-y-2" data-testid={`${p}-gone`}>
-        <p role="alert" className="rounded-md border border-destructive/(--opacity-medium) p-2 text-dense text-destructive" data-testid={`${p}-decision-error`}>
+        <p role="alert" className="rounded-md border border-destructive-fill p-2 text-dense text-foreground" data-testid={`${p}-decision-error`}>
           {error} {t("workApprovals.planNothingRan")}
         </p>
         <div className="flex justify-end">
@@ -220,7 +220,7 @@ export function PlanDecisionControls({ api, itemId, runId, planHash, stale, onDe
   return (
     <div className="space-y-2">
       {stale && (
-        <p role="status" className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-subtle) p-2 text-dense" data-testid={`${p}-stale`}>
+        <p role="status" className="rounded-md border border-warning-fill bg-warning-wash p-2 text-dense" data-testid={`${p}-stale`}>
           {t("workBoard.planDecisionStale")}
         </p>
       )}

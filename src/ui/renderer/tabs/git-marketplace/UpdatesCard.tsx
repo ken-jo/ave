@@ -639,7 +639,7 @@ export function UpdatesCard({ api, onReview, onShowSources, onSwitch, onOpenPlug
             {!running && ` · ${t("gitMarketplace.updates.next", { time: relativeTime(status.discovery.nextAt, locale) })}`}
           </p>
           {status.escalated && (
-            <div className="flex flex-wrap items-center gap-2 rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-micro" data-testid="git-marketplace:updates:escalated">
+            <div className="flex flex-wrap items-center gap-2 rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-micro" data-testid="git-marketplace:updates:escalated">
               <span className="min-w-0 flex-1">{t("gitMarketplace.updates.escalated", { count: waiting })}</span>
               <Button size="sm" variant="outline" className="h-6 px-2 text-dense" disabled={applying} onClick={() => void applyNow()}>
                 {t("gitMarketplace.updates.applyNow")}
@@ -647,17 +647,17 @@ export function UpdatesCard({ api, onReview, onShowSources, onSwitch, onOpenPlug
             </div>
           )}
           {status.historyReset && (
-            <p className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-micro" data-testid="git-marketplace:updates:history-reset">
+            <p className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-micro" data-testid="git-marketplace:updates:history-reset">
               {t("gitMarketplace.updates.historyReset")}
             </p>
           )}
           {!running && discovery?.result === "offline" && (
-            <p className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-micro" data-testid="git-marketplace:updates:offline">
+            <p className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-micro" data-testid="git-marketplace:updates:offline">
               {lastChecked === null ? t("gitMarketplace.updates.offlineNever") : t("gitMarketplace.updates.offline", { time: lastChecked })}
             </p>
           )}
           {!running && discovery?.result === "partial" && (
-            <div className="flex flex-wrap items-center gap-2 rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-micro" data-testid="git-marketplace:updates:partial">
+            <div className="flex flex-wrap items-center gap-2 rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-micro" data-testid="git-marketplace:updates:partial">
               <span className="min-w-0 flex-1">{t("gitMarketplace.updates.partial")}</span>
               <Button size="sm" variant="outline" className="h-6 px-2 text-dense" onClick={onShowSources}>
                 {t("gitMarketplace.updates.showSources")}
@@ -665,14 +665,14 @@ export function UpdatesCard({ api, onReview, onShowSources, onSwitch, onOpenPlug
             </div>
           )}
           {!running && discovery?.result === "error" && (
-            <p className="rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-soft) px-3 py-2 text-micro text-destructive" data-testid="git-marketplace:updates:failed">
+            <p className="rounded-md border border-destructive-fill bg-destructive-wash px-3 py-2 text-micro text-foreground" data-testid="git-marketplace:updates:failed">
               {t("gitMarketplace.updates.error")}
             </p>
           )}
           {status.unmetRequired.length > 0 && (
             <div className="space-y-1" data-testid="git-marketplace:updates:unmet">
               <p className="text-micro font-medium">{t("gitMarketplace.updates.unmet.title")}</p>
-              <ul className="divide-y rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft)">
+              <ul className="divide-y rounded-md border border-warning-fill bg-warning-wash">
                 {status.unmetRequired.map(unmetRow)}
               </ul>
             </div>
@@ -737,7 +737,7 @@ export function UpdatesCard({ api, onReview, onShowSources, onSwitch, onOpenPlug
                       />
                     </div>
                     {confirmSource === source.id && (
-                      <div className="space-y-2 rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2" data-testid="git-marketplace:updates:unencrypted">
+                      <div className="space-y-2 rounded-md border border-warning-fill bg-warning-wash px-3 py-2" data-testid="git-marketplace:updates:unencrypted">
                         <p>{t("gitMarketplace.warning.unencryptedUpdates", { source: source.name })}</p>
                         <div className="flex gap-2">
                           <Button size="sm" variant="outline" className="h-6 px-2 text-dense" onClick={() => setConfirmSource(null)}>

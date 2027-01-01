@@ -541,7 +541,7 @@ function FailedPluginNavItem({
   });
   const trailingSlot = (
     <span
-      className="rounded-full bg-destructive/(--opacity-soft) px-1.5 py-px text-tiny font-medium text-destructive"
+      className="rounded-full bg-destructive-wash px-1.5 py-px text-tiny font-medium text-foreground"
       aria-label={t("sidebar.pluginDoctorRequiredAriaLabel")}
     >
       {t("sidebar.pluginDoctorBadge")}
@@ -667,7 +667,7 @@ function PluginNavItem({
 
   const trailingSlot = isUnauthed ? (
     <span
-      className="h-1.5 w-1.5 rounded-full bg-destructive"
+      className="h-1.5 w-1.5 rounded-full bg-destructive-fill"
       aria-label={t("sidebar.authRequiredAriaLabel")}
     />
   ) : null;
@@ -1193,7 +1193,7 @@ export function Sidebar({
                 data-testid="sidebar-settings-alert"
                 aria-label={t("sidebar.settingsAlertNoModel")}
                 title={t("sidebar.settingsAlertNoModel")}
-                className="absolute -right-1 -top-1 h-2 w-2 rounded-full bg-destructive"
+                className="absolute -right-1 -top-1 h-2 w-2 rounded-full bg-destructive-fill"
               />
             ) : undefined}
           />

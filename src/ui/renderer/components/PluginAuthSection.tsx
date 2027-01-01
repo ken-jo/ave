@@ -135,21 +135,21 @@ export function PluginAuthSection({
 function renderBadge(state: PluginAuthState, t: (key: string) => string) {
   if (state.kind === "authed") {
     return (
-      <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-success/(--opacity-soft) px-1.5 py-px text-tiny font-medium text-success">
+      <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-success-wash px-1.5 py-px text-tiny font-medium text-foreground">
         {t("pluginAuthSection.badgeAuthed")}
       </span>
     );
   }
   if (state.kind === "unauthed") {
     return (
-      <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-destructive/(--opacity-soft) px-1.5 py-px text-tiny font-medium text-destructive">
+      <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-destructive-wash px-1.5 py-px text-tiny font-medium text-foreground">
         {t("pluginAuthSection.badgeUnauthed")}
       </span>
     );
   }
   if (state.kind === "error") {
     return (
-      <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-warning/(--opacity-soft) px-1.5 py-px text-tiny font-medium text-warning">
+      <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-warning-wash px-1.5 py-px text-tiny font-medium text-foreground">
         {t("pluginAuthSection.badgeError")}
       </span>
     );

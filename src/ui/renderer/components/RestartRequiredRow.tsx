@@ -8,7 +8,7 @@ export function RestartRequiredRow({ pending }: { pending: boolean }) {
   const { t } = useTranslation();
   const { busy, error, relaunch } = useRelaunchApp();
   if (!pending) return null;
-  return <div className="space-y-2 rounded-md border border-warning p-3" data-testid="settings-restart-required">
+  return <div className="space-y-2 rounded-md border border-warning-fill p-3" data-testid="settings-restart-required">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <p className="min-w-0 flex-1 text-body-sm">{t("settingsRestart.pending")}</p>
       <Button size="sm" variant="outline" disabled={busy} onClick={() => void relaunch()}>{t("permissionsTab.sandboxRestartNow")}</Button>
@@ -20,5 +20,5 @@ export function RestartRequiredRow({ pending }: { pending: boolean }) {
 /** Marks the specific startup value that differs from main's boot snapshot. */
 export function RestartRequiredChip({ pending }: { pending: boolean }) {
   const { t } = useTranslation();
-  return pending ? <span className="inline-flex rounded border border-warning px-1.5 py-0.5 text-micro text-warning" data-testid="setting-restart-chip">{t("settingsRestart.required")}</span> : null;
+  return pending ? <span className="inline-flex rounded border border-warning-fill px-1.5 py-0.5 text-micro text-foreground" data-testid="setting-restart-chip">{t("settingsRestart.required")}</span> : null;
 }

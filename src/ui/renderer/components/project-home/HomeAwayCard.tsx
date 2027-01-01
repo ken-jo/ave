@@ -42,7 +42,7 @@ export function HomeAwayCard({ state }: { state: HomeAwayState }) {
     const rows = [
       { key: "completed", count: summary.completed, pill: (
           <span className={`${PILL} text-foreground`}>
-            <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-success" />
+            <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-success-fill" />
             {t("projectHome.awayCompleted", { count: summary.completed })}
           </span>
         ),
@@ -51,7 +51,7 @@ export function HomeAwayCard({ state }: { state: HomeAwayState }) {
         key: "failed", count: summary.failed,
         pill: (
           <span className={`${PILL} text-destructive`}>
-            <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-destructive" />
+            <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-destructive-fill" />
             {t("projectHome.awayFailed", { count: summary.failed })}
           </span>
         ),

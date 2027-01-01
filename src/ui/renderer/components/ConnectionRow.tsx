@@ -44,10 +44,10 @@ function connectionStateLabelKey(state: ConnectionRowState): string {
 }
 
 const STATE_DOT: Record<ConnectionRowState, string> = {
-  connected: "bg-success",
+  connected: "bg-success-fill",
   "needs-setup": "bg-muted-foreground/(--opacity-half)",
-  pending: "bg-warning",
-  attention: "bg-destructive",
+  pending: "bg-warning-fill",
+  attention: "bg-destructive-fill",
   off: "bg-muted-foreground/(--opacity-half)",
 };
 

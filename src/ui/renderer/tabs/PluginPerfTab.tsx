@@ -86,7 +86,7 @@ export function PluginPerfTab({ api }: { api: AveApi }) {
         }
       >
         {error && (
-          <p className="rounded-md border border-destructive px-3 py-2 text-micro text-destructive">
+          <p className="rounded-md border border-destructive-fill px-3 py-2 text-micro text-foreground">
             {error}
           </p>
         )}

@@ -65,10 +65,10 @@ const ROUTE_LABELS = {
 } as const satisfies Record<McpLaunchRoute, string>;
 
 const STATUS_BADGE: Record<McpServerState["status"], string> = {
-  connected: "bg-success/(--opacity-soft) text-success",
-  connecting: "bg-warning/(--opacity-soft) text-warning",
+  connected: "bg-success-wash text-foreground",
+  connecting: "bg-warning-wash text-foreground",
   disconnected: "bg-muted text-muted-foreground",
-  error: "bg-destructive/(--opacity-soft) text-destructive",
+  error: "bg-destructive-wash text-foreground",
 };
 
 function getStatusLabel(status: McpServerState["status"]): string {
@@ -722,7 +722,7 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
 
         {/* 에러 */}
         {error && (
-          <div className="rounded-md bg-destructive/(--opacity-soft) px-3 py-2 text-body-sm text-destructive">{error}</div>
+          <div className="rounded-md bg-destructive-wash px-3 py-2 text-body-sm text-foreground">{error}</div>
         )}
 
         {management && <div data-testid="mcp-policy-state" className="rounded-md border p-3 text-body-sm space-y-1">

@@ -232,7 +232,7 @@ export function TerminalBlocksBar({
         <Button type="button" variant="ghost" size="icon" className={HEADER_BUTTON_CLASS}
           aria-label={attachedId === latestDone.id ? t("terminalBlocks.attached") : t("terminalBlocks.attachLast")}
           title={notice ?? t("terminalBlocks.attachLastTitle")} onClick={() => attach(latestDone.id)} data-testid="terminal-blocks-attach-last">
-          <MessageSquarePlus className={cn("h-4 w-4", attachedId === latestDone.id && "text-success", notice && "text-destructive")} aria-hidden />
+          <MessageSquarePlus className={cn("h-4 w-4", attachedId === latestDone.id && "text-success-fill", notice && "text-destructive-fill")} aria-hidden />
         </Button>
       ) : null}
       {notice ? <span className="sr-only" role="status">{notice}</span> : null}

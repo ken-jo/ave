@@ -392,7 +392,7 @@ export function SubscriptionAuthControls({
       {status?.errorCode && !(cliMissing && status.errorCode === "subscription-runtime-not-configured") ? (
         <p
           role="alert"
-          className="rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-3 py-2 text-micro text-destructive"
+          className="rounded-md border border-destructive-fill bg-destructive-wash px-3 py-2 text-micro text-foreground"
           data-testid={`subscription-provider:${descriptor.id}:error`}
         >
           {t(errorMessageKey(descriptor, status.errorCode), planNameVars)}

@@ -17,7 +17,7 @@ function statusKey(mark: SafetyFilterMark): string {
 /** What the filter says about a result, in the place of "Done". */
 export function SafetyFilterBadge({ mark }: { mark: SafetyFilterMark }) {
   const { t } = useTranslation();
-  return <Badge variant="outline" className="min-w-0 border-warning px-1 py-0 text-tiny text-warning" data-testid="safety-filter-status">{t(statusKey(mark))}</Badge>;
+  return <Badge variant="outline" className="min-w-0 border-warning-fill px-1 py-0 text-tiny text-foreground" data-testid="safety-filter-status">{t(statusKey(mark))}</Badge>;
 }
 
 /** The most serious mark among a group's results, for its closed header. */
@@ -73,7 +73,7 @@ const factsOf = (mark: SafetyFilterMark, source: string | undefined, probability
   [source, mark.state === "unchecked" ? undefined : probability(Math.round(mark.probability * 100)), mark.judge?.model].filter(Boolean).join(" · ");
 
 function Quote({ children }: { children: ReactNode }) {
-  return <blockquote className="border-l-2 border-warning pl-2 text-body-sm wrap-anywhere">{children}</blockquote>;
+  return <blockquote className="border-l-2 border-warning-fill pl-2 text-body-sm wrap-anywhere">{children}</blockquote>;
 }
 
 function HeldResultCard({ mark, sessionId }: { mark: SafetyFilterMark; sessionId: string | undefined }) {
@@ -88,8 +88,8 @@ function HeldResultCard({ mark, sessionId }: { mark: SafetyFilterMark; sessionId
   };
   const reason = mark.state === "unchecked" ? t(`safetyFilter.miss.${mark.miss}`) : t(`safetyFilter.finding.${mark.state === "held" ? mark.finding : "steers"}`);
   return (
-    <section className="space-y-2 rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-subtle) px-3 py-2" aria-label={t("safetyFilter.card.title")} data-testid="safety-filter-card">
-      <p className="flex items-center gap-2 text-body-sm font-medium"><ShieldAlert className="h-3.5 w-3.5 shrink-0 text-warning" aria-hidden />{t("safetyFilter.card.title")}</p>
+    <section className="space-y-2 rounded-md border border-warning-fill bg-warning-wash px-3 py-2" aria-label={t("safetyFilter.card.title")} data-testid="safety-filter-card">
+      <p className="flex items-center gap-2 text-body-sm font-medium"><ShieldAlert className="h-3.5 w-3.5 shrink-0 text-warning-fill" aria-hidden />{t("safetyFilter.card.title")}</p>
       <p className="text-body-sm text-muted-foreground">{reason} {t(known?.answer === "shown" ? "safetyFilter.card.shown" : "safetyFilter.card.unseen")}</p>
       {known?.passage ? <Quote>{known.passage}</Quote> : null}
       <p className="text-micro text-muted-foreground wrap-anywhere">{factsOf(mark, known?.source, (percent) => t("safetyFilter.probability", { percent }))}</p>

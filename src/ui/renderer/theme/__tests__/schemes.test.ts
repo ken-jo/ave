@@ -3,6 +3,7 @@ import { SCHEMES, requireScheme } from "../schemes/index.js";
 import {
   apartFrom, applyAppearance, CHART_MIN_DISTANCE, MARK_MIN_DISTANCE, contrastRatio, cvdDistance, oklabDistance, resolveTheme, resolveAppearanceScheme,
   SIGNAL_MIN_CVD_DISTANCE, SIGNAL_MIN_DISTANCE, SIGNAL_SOURCE,
+  statusDistance,
 } from "../resolve-theme.js";
 import { hexToOklch } from "../oklch.js";
 import { STATIC_DESIGN_TOKENS } from "../design-tokens.js";
@@ -56,6 +57,9 @@ const ROLE_CLASS = {
   "file-reference-bg": "ink", "file-selection-bg": "ink",
   // The command gradient top and the signal badge carry their own ink; the signal pill is a wash like the file badges.
   "primary-top": "ink", "signal-fill": "ink", "signal-foreground": "ink", "signal-wash": "ink",
+  // Meaning marks are graphics on every ground; the tints carry ink and muted text (docs/DESIGN.md, Meaning colours).
+  "destructive-fill": "graphic", "warning-fill": "graphic", "success-fill": "graphic", "info-fill": "graphic",
+  "destructive-wash": "ink", "warning-wash": "ink", "success-wash": "ink", "info-wash": "ink",
   border: "decorative", input: "decorative", "kbd-border": "decorative", "code-border": "decorative", divider: "decorative",
   "border-subtle": "decorative", "border-strong": "decorative",
   overlay: "decorative",
@@ -72,6 +76,8 @@ const INK_PAIRS = [
   ["file-session-fg", "file-session-bg"], ["file-reference-fg", "file-reference-bg"],
   ["primary-foreground", "primary-top"], ["signal-foreground", "signal-fill"], ["foreground", "signal-wash"],
   ["muted-foreground", "sink"],
+  ["foreground", "destructive-wash"], ["muted-foreground", "destructive-wash"], ["foreground", "warning-wash"], ["muted-foreground", "warning-wash"],
+  ["foreground", "success-wash"], ["muted-foreground", "success-wash"], ["foreground", "info-wash"], ["muted-foreground", "info-wash"],
 ] as const satisfies readonly (readonly [RoleName, RoleName])[];
 /** Decorative pairs that must still be told apart from their ground. */
 const DECORATIVE_PAIRS = [
@@ -387,6 +393,27 @@ describe("curated color schemes", () => {
           expect(oklabDistance(colorA, colorB), `${a} vs ${b}`).toBeGreaterThanOrEqual(CHART_MIN_DISTANCE);
         }
       }
+    });
+    it(`${scheme.id} keeps the meaning marks on their tints and apart from each other`, () => {
+      const { tokens } = resolveTheme(scheme);
+      const meanings = ["warning", "destructive", "success", "info"] as const;
+      const marks = meanings.map((name) => [name, rgbHex(tokens[`${name}-fill`])] as const);
+      for (const [name, mark] of marks) {
+        expect(contrastRatio(mark, rgbHex(tokens[`${name}-wash`])), `${name} mark on its tint`).toBeGreaterThanOrEqual(3);
+        // The signal always carries a shape too, so the marks are held a little less far from it than from each other.
+        expect(statusDistance(mark, rgbHex(tokens.signal)), `${name} vs signal`).toBeGreaterThanOrEqual(0.05);
+      }
+      for (const [i, [a, colorA]] of marks.entries()) {
+        for (const [b, colorB] of marks.slice(i + 1)) {
+          // Normal, protanope and deuteranope distance: the words-as-colour statuses they replace came as close as 0.008.
+          expect(statusDistance(colorA, colorB), `${a} vs ${b}`).toBeGreaterThanOrEqual(0.06);
+        }
+      }
+      // Caution reads as amber in every scheme, whatever the palette's yellow leans to.
+      const amber = hexToOklch(rgbHex(tokens["warning-fill"]));
+      expect(amber.h).toBeGreaterThanOrEqual(76);
+      expect(amber.h).toBeLessThanOrEqual(96);
+      expect(amber.c).toBeGreaterThanOrEqual(0.11);
     });
     it(`${scheme.id} keeps button labels at their floor on hover`, () => {
       // Hover fills move toward the foreground (accent) or fade the fill (opacity-90), so hover contrast is lower than

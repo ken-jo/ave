@@ -612,7 +612,7 @@ export function PermissionsTab({
         <div
           role="alert"
           data-testid={`permissions-load-error-${scope}`}
-          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-3 py-2 text-body-sm text-destructive"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive-fill bg-destructive-wash px-3 py-2 text-body-sm text-foreground"
         >
           <span className="min-w-0 break-words">{t("permissionsTab.errorLoadFailed")}</span>
           <Button type="button" variant="outline" onClick={() => void fetchAll()}>
@@ -1238,7 +1238,7 @@ export function PermissionsTab({
           {sandboxCapability && !sandboxCapability.available ? (
             <p
               data-testid="os-sandbox-unavailable"
-              className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-dense text-warning"
+              className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-dense text-foreground"
             >
               {t("permissionsTab.osSandboxUnavailable", { platform: sandboxCapability.platform })}
             </p>
@@ -1248,7 +1248,7 @@ export function PermissionsTab({
             <p
               role="alert"
               data-testid="os-sandbox-windows-homes-unavailable"
-              className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-dense text-warning"
+              className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-dense text-foreground"
             >
               {t("permissionsTab.osSandboxWindowsMxcReasonRuntimeRootUnproved")}
             </p>
@@ -1288,7 +1288,7 @@ export function PermissionsTab({
           {sandboxDegraded && sandboxBoot ? (
             <div
               data-testid="os-sandbox-boot-degraded"
-              className="space-y-1 rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-dense text-warning"
+              className="space-y-1 rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-dense text-foreground"
             >
               <p className="font-medium">{t("permissionsTab.osSandboxBootDegradedHeading")}</p>
               <p>{t("permissionsTab.osSandboxBootDegradedBody")}</p>
@@ -1386,7 +1386,7 @@ export function PermissionsTab({
             <div
               data-testid="os-sandbox-windows-home-privacy-error"
               role="alert"
-              className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-dense text-warning"
+              className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-dense text-foreground"
             >
               {withHomePrivacyFix(t("permissionsTab.osSandboxWindowsHomePrivacyError", {
                 path: windowsHomePrivacyError.path,
@@ -1429,7 +1429,7 @@ export function PermissionsTab({
               title={t("permissionsTab.exactDenyDraftTitle")}
               description={t("permissionsTab.exactDenyDraftDescription")}
             >
-              <div className="rounded-md border border-destructive/(--opacity-muted) bg-destructive/(--opacity-faint) p-3" data-testid="exact-deny-draft">
+              <div className="rounded-md border border-destructive-fill bg-destructive-wash p-3" data-testid="exact-deny-draft">
               <div className="grid gap-2 text-micro sm:grid-cols-2">
                 <div>
                   <p className="text-tiny text-muted-foreground">{t("permissionsTab.approvalsColTool")}</p>
@@ -1483,7 +1483,7 @@ export function PermissionsTab({
         {panelLoad.hooks === "ready" && quarantinedHooks.length > 0 && (
           <div
             data-testid="hook-quarantine-notice"
-            className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-body-sm text-warning"
+            className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-body-sm text-foreground"
           >
             <div className="flex items-start gap-2">
               <Badge variant="secondary" className="mt-0.5 text-tiny text-warning">
@@ -1496,7 +1496,7 @@ export function PermissionsTab({
                 </p>
                 <div className="mt-2 flex flex-wrap gap-1">
                   {quarantinedHooks.slice(0, 3).map((hook) => (
-                    <code key={hook.fileName} className="rounded border border-warning/(--opacity-medium) bg-background/(--opacity-stronger) px-1.5 py-0.5 font-mono text-tiny">
+                    <code key={hook.fileName} className="rounded border border-warning-fill bg-background/(--opacity-stronger) px-1.5 py-0.5 font-mono text-tiny">
                       {hook.fileName}
                     </code>
                   ))}
@@ -1546,7 +1546,7 @@ export function PermissionsTab({
 
         {reviewerModeInvalid ? (
           <div
-            className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-3 text-body-sm"
+            className="rounded-md border border-warning-fill bg-warning-wash px-3 py-3 text-body-sm"
             data-testid="reviewer-mode-fault"
             data-setting-id="permissions.reviewer.mode"
             id="reviewer-mode-fault"
@@ -1685,7 +1685,7 @@ export function PermissionsTab({
             {ownerAwayError ? <p role="alert" id="owner-away-error" data-testid="owner-away-error" className="text-micro text-destructive">{ownerAwayError}</p> : null}
           </div>
           {policyManaged && (
-            <p className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-dense text-warning">
+            <p className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-dense text-foreground">
               {policyAdminReason
                 ? t("permissionsTab.invalidAdminPolicy", { reason: policyAdminReason })
                 : (policySource === "admin" || policySource === "merged") && policyAdminPath
@@ -1835,7 +1835,7 @@ export function PermissionsTab({
           </div>
           {ruleInputError ? <p role="alert" id="permission-rule-input-error" data-testid="permissions-rule-input-error" className="text-micro text-destructive">{ruleInputError}</p> : null}
           {ruleWarningPending ? (
-            <div role="alert" data-testid="permissions-rule-warning" className="space-y-2 rounded-md border border-warning p-3 text-body-sm">
+            <div role="alert" data-testid="permissions-rule-warning" className="space-y-2 rounded-md border border-warning-fill p-3 text-body-sm">
               <p>{t(newPattern.trim() === "*" ? "permissionsTab.ruleAllowAllWarning" : "permissionsTab.ruleWildcardWarning")}</p>
               <div className="flex flex-wrap gap-2">
                 <Button data-testid="permissions-rule-confirm" disabled={rulesBusy} onClick={() => void handleAddRule(true)}>{t("permissionsTab.ruleWarningConfirm")}</Button>
@@ -1922,7 +1922,7 @@ export function PermissionsTab({
           {pendingDirectoryWarning && pendingDirectoryWarning.path === newDirectory.trim() && (
             <div
               data-testid="directory-warning-confirmation"
-              className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-body-sm text-warning"
+              className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-body-sm text-foreground"
             >
               <p className="font-medium">{t("permissionsTab.directoryWarningTitle")}</p>
               <p className="mt-1">{t("permissionsTab.directoryWarningBody")}</p>

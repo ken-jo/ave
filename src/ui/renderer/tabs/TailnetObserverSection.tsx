@@ -341,7 +341,7 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
 
       {snapshot.configFileError !== null ? (
         <div
-          className="mt-2 rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-3 py-2"
+          className="mt-2 rounded-md border border-destructive-fill bg-destructive-wash px-3 py-2"
           data-testid="tailnet-observer-config-file-error"
         >
           <p className="text-micro text-destructive">{tailnetObserverErrorText(snapshot.configFileError, t)}</p>
@@ -547,7 +547,7 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
           ) : null}
           {serveOutput !== null ? (
             <pre
-              className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-3 py-2 text-dense text-destructive"
+              className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded-md border border-destructive-fill bg-destructive-wash px-3 py-2 text-dense text-foreground"
               data-testid="tailnet-observer-serve-output"
             >
               {serveOutput}

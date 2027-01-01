@@ -30,6 +30,11 @@ export const THEME_TOKEN_NAMES = [
   "file-reference-fg", "file-reference-bg",
   "file-selection-bg",
   "signal", "signal-fill", "signal-foreground", "signal-wash",
+  // The mark (icon, dot, line) and the tint of each meaning; words on a tint are ink (docs/DESIGN.md, Meaning colours).
+  "destructive-fill", "destructive-wash",
+  "warning-fill", "warning-wash",
+  "success-fill", "success-wash",
+  "info-fill", "info-wash",
 ] as const;
 
 type ThemeTokenName = (typeof THEME_TOKEN_NAMES)[number];

@@ -262,7 +262,7 @@ function AttachedPtyTerminal({ api, tabId, tabLabel, onAttachText, initialCwd, a
   // Who controls the terminal, with the way to take it back. Drawn over the output, and again (under `prefix`) at the top of a work panel
   // that floats over this terminal: the controls a running agent command promises stay on screen whatever covers the output.
   const controlStrip = (prefix: "terminal" | "pane-chat-terminal"): ReactNode => control?.mode === "agent" ? (
-    <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-divider bg-warning/(--opacity-subtle) px-2 py-1 text-micro" data-testid={`${prefix}-agent-control`} role="status">
+    <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-divider bg-warning-wash px-2 py-1 text-micro" data-testid={`${prefix}-agent-control`} role="status">
       <span className="min-w-0 flex-1 truncate font-medium" title={control.command}>
         {t(control.typed ? "ptyTerminal.agentRunning" : "ptyTerminal.agentTyping", { command: control.command ?? "" })}
       </span>

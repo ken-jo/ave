@@ -64,7 +64,7 @@ export function MarketplaceProblem(props: MarketplaceProblemProps) {
     return (
       <div
         role="alert"
-        className={cn("space-y-2 rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-body-sm text-warning", props.className)}
+        className={cn("space-y-2 rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-body-sm text-foreground", props.className)}
         data-testid={props.testId}
         data-tone="warning"
       >
@@ -102,8 +102,8 @@ export function MarketplaceProblem(props: MarketplaceProblemProps) {
         policy
           ? "border-border bg-muted/(--opacity-light) text-foreground"
           : allowable
-            ? "border-warning/(--opacity-medium) bg-warning/(--opacity-soft) text-warning"
-            : "border-destructive/(--opacity-medium) bg-destructive/(--opacity-soft) text-destructive",
+            ? "border-warning-fill bg-warning-wash text-foreground"
+            : "border-destructive-fill bg-destructive-wash text-foreground",
         props.className,
       )}
       data-testid={props.testId}

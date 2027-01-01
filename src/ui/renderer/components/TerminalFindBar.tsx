@@ -50,7 +50,7 @@ export function TerminalFindBar({ live, onClose }: { live: LiveTerminal; onClose
       }}>
       <input ref={inputRef} type="text" value={query} spellCheck={false} autoComplete="off" data-testid="terminal-find-input"
         aria-label={t("ptyTerminal.findLabel")} placeholder={t("ptyTerminal.findPlaceholder")} aria-invalid={none}
-        className="h-6 w-40 min-w-0 rounded border border-input bg-background px-1.5 font-mono text-micro outline-none focus-visible:ring-1 focus-visible:ring-ring aria-invalid:border-destructive"
+        className="h-6 w-40 min-w-0 rounded border border-input bg-background px-1.5 font-mono text-micro outline-none focus-visible:ring-1 focus-visible:ring-ring aria-invalid:border-destructive-fill"
         onChange={(event) => { setQuery(event.target.value); search(event.target.value, "next", caseSensitive, true); }}
         onKeyDown={(event) => {
           if (event.key !== "Enter" || event.nativeEvent.isComposing) return;

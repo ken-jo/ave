@@ -25,18 +25,18 @@ function statusLabel(entry: PermissionReviewEntry): string {
 
 function toneClass(entry: PermissionReviewEntry): string {
   if (entry.status === "reviewing") {
-    return "border-info/(--opacity-medium) bg-info/(--opacity-faint) text-info";
+    return "border-info-fill bg-info-wash text-foreground";
   }
   if (entry.status === "auto_approved") {
-    return "border-success/(--opacity-medium) bg-success/(--opacity-faint) text-success";
+    return "border-success-fill bg-success-wash text-foreground";
   }
   if (
     entry.status === "failed" ||
     entry.verdictLevel === "high"
   ) {
-    return "border-destructive/(--opacity-medium) bg-destructive/(--opacity-faint) text-destructive";
+    return "border-destructive-fill bg-destructive-wash text-foreground";
   }
-  return "ave-warning-outline border-warning/(--opacity-medium) bg-warning/(--opacity-subtle) text-warning";
+  return "border-warning-fill bg-warning-wash text-foreground";
 }
 
 function StatusIcon({ entry }: { entry: PermissionReviewEntry }) {

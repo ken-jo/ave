@@ -359,7 +359,7 @@ function ReviewerSuggestionBand({ suggestion }: { suggestion: ReviewerSuggestion
   const { t: tBand } = useTranslation();
   return (
     <div
-      className="flex min-w-0 items-start gap-2 rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-faint) px-3 py-2"
+      className="flex min-w-0 items-start gap-2 rounded-md border border-warning-fill bg-warning-wash px-3 py-2"
       data-testid="reviewer-suggestion-band"
       data-reviewer-suggestion-reason={suggestion.reason}
     >
@@ -1215,8 +1215,8 @@ export function ToolApprovalContent({
             <div
                   className={`min-w-0 rounded-md border-l-2 px-3 py-2 ${
                     showsHighRiskReason
-                      ? "border-destructive bg-destructive/(--opacity-faint)"
-                      : "border-warning bg-warning/(--opacity-subtle)"
+                      ? "border-destructive-fill bg-destructive-wash"
+                      : "border-warning-fill bg-warning-wash"
                   }`}
                   data-testid="approval-impact-summary"
                 >
@@ -1579,7 +1579,7 @@ export function ToolApprovalContent({
 
             {isUnsupportedElicitationForm && (
               <div
-                className="mt-3 rounded-md border border-destructive/(--opacity-muted) bg-destructive/(--opacity-faint) p-3 text-micro text-destructive"
+                className="mt-3 rounded-md border border-destructive-fill bg-destructive-wash p-3 text-micro text-foreground"
                 data-testid="mcp-elicitation-unsupported"
               >
                 Requested form schema is not supported.

@@ -38,7 +38,7 @@ export function FileInfoCard({ name, kindLabel, icon, reason, size, modified, cr
         </div>
         {reason ? <div role="note" data-testid="file-info-reason" data-reason={reason}
           className={cn("mt-4 flex gap-2 rounded-lg border px-3 py-2 text-micro leading-5",
-            reason === "unsupported" ? "bg-muted/(--opacity-muted)" : "border-warning/(--opacity-medium) bg-warning/(--opacity-subtle) text-warning")}>
+            reason === "unsupported" ? "bg-muted/(--opacity-muted)" : "border-warning-fill bg-warning-wash text-foreground")}>
           <Info aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           <span>{reason === "too-large"
             ? size === undefined ? t("chatPreviewRail.fileErrorTooLarge")

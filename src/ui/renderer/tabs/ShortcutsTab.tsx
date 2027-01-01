@@ -195,7 +195,7 @@ export function ShortcutsTab() {
     <div className="min-w-0 space-y-6">
       <SettingsPageHeader title={t("shortcutsTab.title")} description={t("shortcutsTab.description")} />
       {replacement !== null ? (
-        <div className="space-y-2 rounded-md border border-warning p-3" role="alert" data-testid="shortcuts:replacement">
+        <div className="space-y-2 rounded-md border border-warning-fill p-3" role="alert" data-testid="shortcuts:replacement">
           <p className="text-body-sm">{t("shortcutsTab.usedBy", { labels: replacement.conflicts.map((row) => t(row.definition.labelKey)).join(", ") })}</p>
           <div className="flex flex-wrap gap-2">
             <Button size="sm" onClick={() => {
@@ -272,7 +272,7 @@ export function ShortcutsTab() {
                           <span className="min-w-0 truncate text-body-sm">{label}</span>
                           {conflict ? (
                             <span
-                              className="shrink-0 rounded border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-1 text-tiny text-warning"
+                              className="shrink-0 rounded border border-warning-fill bg-warning-wash px-1 text-tiny text-foreground"
                               data-testid={`shortcuts:conflict-${row.id}`}
                             >
                               {t("shortcutsTab.conflict")}

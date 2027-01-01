@@ -236,7 +236,7 @@ export function TelegramConnectionContent({ api, onCompleted }: TelegramConnecti
           <p
             role={feedback.tone === "error" ? "alert" : "status"}
             className={feedback.tone === "error"
-              ? "rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-3 py-2 text-micro text-destructive"
+              ? "rounded-md border border-destructive-fill bg-destructive-wash px-3 py-2 text-micro text-foreground"
               : "rounded-md bg-primary/(--opacity-subtle) px-3 py-2 text-micro text-foreground"}
             data-testid="telegram-connection-feedback"
           >

@@ -403,7 +403,7 @@ export function WelcomeDialog({
             data-ready={ready ? "true" : "false"}
           >
             {ready
-              ? <CheckCircle2 className="h-4 w-4 shrink-0 text-success" aria-hidden />
+              ? <CheckCircle2 className="h-4 w-4 shrink-0 text-success-fill" aria-hidden />
               : <CircleDashed className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />}
             {t(modelMissing ? "welcomeDialog.modelMissing" : ready
               ? "welcomeDialog.providerReady"

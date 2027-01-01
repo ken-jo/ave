@@ -362,7 +362,7 @@ export function SubAgentTranscriptDetail({
         </div>
       ) : null}
       {spawn.errorMessage ? (
-        <div className="rounded border border-destructive/(--opacity-medium) bg-destructive/(--opacity-faint) px-2 py-1 text-dense text-destructive">
+        <div className="rounded border border-destructive-fill bg-destructive-wash px-2 py-1 text-dense text-foreground">
           {spawn.errorMessage}
         </div>
       ) : null}

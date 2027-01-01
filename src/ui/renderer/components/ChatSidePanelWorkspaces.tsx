@@ -679,13 +679,13 @@ function ProjectRootsBrowser({
         <div
           role="alert"
           data-testid="chat-side-panel-op-error"
-          className="flex items-start gap-1 rounded-md border border-destructive bg-destructive/(--opacity-muted) px-2 py-1 text-dense text-destructive"
+          className="flex items-start gap-1 rounded-md border border-destructive-fill bg-destructive-wash px-2 py-1 text-dense text-foreground"
         >
           <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{opError}</span>
           {opErrorOffersEditorSetting ? (
             <button
               type="button"
-              className="shrink-0 rounded px-1 underline hover:bg-destructive/(--opacity-muted)"
+              className="shrink-0 rounded px-1 underline hover:bg-destructive-wash"
               data-testid="file-action-open-settings"
               onClick={() => requestSettingsSection(EDITOR_COMMAND_SETTINGS_PATH)}
             >
@@ -694,7 +694,7 @@ function ProjectRootsBrowser({
           ) : null}
           <button
             type="button"
-            className="shrink-0 rounded p-0.5 hover:bg-destructive/(--opacity-muted)"
+            className="shrink-0 rounded p-0.5 hover:bg-destructive-wash"
             aria-label={t("common.close")}
             data-testid="chat-side-panel-op-error-dismiss"
             onClick={() => setOpError(null)}
@@ -708,7 +708,7 @@ function ProjectRootsBrowser({
           data-testid="chat-side-panel-root-warning"
           // Only a folder with warnings is drawn as a danger; confirming a plain drop is an ordinary choice.
           className={pendingWarning.warnings.length > 0
-            ? "space-y-2 rounded-md border border-destructive bg-destructive/(--opacity-muted) p-2 text-dense"
+            ? "space-y-2 rounded-md border border-destructive-fill bg-destructive-wash p-2 text-dense"
             : "space-y-2 rounded-md border bg-muted/(--opacity-muted) p-2 text-dense"}
         >
           {/* A drop with no adjacency warning is still confirmed, since no dialog vouched for the path; it names that reason instead. */}

@@ -50,7 +50,7 @@ export function describeSchedule(routine: Pick<RoutineRecord, "schedule" | "trig
 /** A stored routine the host holds back: shown as an error with its reason and a remove action. */
 export function InvalidRoutineRow({ routine, onRemove }: { routine: InvalidRoutine; onRemove: (id: string) => void }) {
   return (
-    <div className="rounded-lg border border-destructive/(--opacity-strong) bg-destructive/(--opacity-subtle) p-3 outline-none focus-visible:ring-2 focus-visible:ring-ring" data-testid="invalid-routine-row" data-routine-id={routine.id} tabIndex={-1} role="alert">
+    <div className="rounded-lg border border-destructive-fill bg-destructive-wash p-3 outline-none focus-visible:ring-2 focus-visible:ring-ring" data-testid="invalid-routine-row" data-routine-id={routine.id} tabIndex={-1} role="alert">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
           <span className="text-body-sm font-semibold leading-snug text-foreground">{routine.id.slice(0, 8)}</span>

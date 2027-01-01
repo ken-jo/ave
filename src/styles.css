@@ -161,6 +161,16 @@
   --color-signal-foreground: hsl(var(--signal-foreground));
   --color-signal-wash: hsl(var(--signal-wash));
 
+  /* ─── Meaning marks and tints: the icon, dot or line of a meaning, and the ground its words stand on in ink ─── */
+  --color-destructive-fill: hsl(var(--destructive-fill));
+  --color-destructive-wash: hsl(var(--destructive-wash));
+  --color-warning-fill: hsl(var(--warning-fill));
+  --color-warning-wash: hsl(var(--warning-wash));
+  --color-success-fill: hsl(var(--success-fill));
+  --color-success-wash: hsl(var(--success-wash));
+  --color-info-fill: hsl(var(--info-fill));
+  --color-info-wash: hsl(var(--info-wash));
+
   /* Border split — hairline vs. assertive edge. `border-border-subtle` /
    * `border-border-strong` sit either side of the existing `--border`. */
   --color-border-subtle: hsl(var(--border-subtle));
@@ -925,6 +935,14 @@
     --signal-fill: 302.1127 77.1739% 36.0784%;
     --signal-foreground: 0.0000 0.0000% 100.0000%;
     --signal-wash: 300.0000 31.8182% 91.3725%;
+    --destructive-fill: 357.2727 65.2542% 46.2745%;
+    --destructive-wash: 4.4444 100.0000% 94.7059%;
+    --warning-fill: 42.5581 100.0000% 33.7255%;
+    --warning-wash: 37.5000 100.0000% 89.0196%;
+    --success-fill: 137.8723 72.3077% 25.4902%;
+    --success-wash: 126.3830 85.4545% 89.2157%;
+    --info-fill: 214.5000 90.0901% 56.4706%;
+    --info-wash: 215.1724 100.0000% 94.3137%;
     --surface-sunken: 0.0000 0.0000% 98.4314%;
     --surface: 0.0000 0.0000% 97.6471%;
     --surface-raised: 0.0000 0.0000% 95.6863%;
@@ -1506,6 +1524,11 @@ html[data-glass] .ave-glass-tint {
   --info: var(--glass-info);
   --info-foreground: var(--glass-info-foreground);
   --emphasis: var(--glass-emphasis);
+  /* On the material a mark takes the status colour already solved for it; the tints are not drawn on glass. */
+  --destructive-fill: var(--glass-destructive);
+  --warning-fill: var(--glass-warning);
+  --success-fill: var(--glass-success);
+  --info-fill: var(--glass-info);
   --signal: var(--glass-signal);
   --signal-fill: var(--glass-signal-fill);
   --signal-foreground: var(--glass-signal-foreground);
@@ -1555,20 +1578,9 @@ html[data-glass] [data-sidebar-overlay="true"] .ave-glass-tint {
   }
 }
 
-/* GitHub Light's ANSI yellow is brown on white. Use ink and shape for
-   these controls without changing terminal colors or the risk palette. */
+/* GitHub Light's ANSI yellow is brown on white. The caution mark and tint no longer take it (docs/DESIGN.md, Meaning
+   colours); the star and the search match still do, so they keep ink and shape here. */
 :root[data-scheme="github-light"] {
-  .ave-warning-outline {
-    color: hsl(var(--foreground));
-    border-color: hsl(var(--ui-line));
-    background-color: transparent;
-  }
-
-  .ave-shell-warning-icon {
-    display: inline;
-    margin-inline-end: 0.3125rem;
-  }
-
   .fill-emphasis.text-emphasis {
     color: hsl(var(--foreground));
     fill: currentColor;

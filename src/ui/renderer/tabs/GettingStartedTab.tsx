@@ -80,7 +80,7 @@ export function GettingStartedTab() {
                   data-complete={done ? "true" : "false"}
                 >
                   {done
-                    ? <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-success" aria-hidden />
+                    ? <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-success-fill" aria-hidden />
                     : <Circle className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />}
                   <div className="min-w-0 flex-1 space-y-1">
                     <p className="text-body-sm font-medium">

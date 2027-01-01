@@ -533,7 +533,7 @@ export function ModelPickerList({
                       {tab.label}
                       {tab.kind ? <span className="block text-caption font-normal text-muted-foreground">{tab.kind}</span> : null}
                     </>
-                  ) : <Star className="my-1 size-4 fill-current text-warning" aria-hidden="true" />}
+                  ) : <Star className="my-1 size-4 fill-current text-warning-fill" aria-hidden="true" />}
                 </button>
               );
             })}

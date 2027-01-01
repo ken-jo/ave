@@ -67,14 +67,14 @@ function stateTone(entry: CatalogEntryView): string {
     case "install":
       return "bg-primary text-primary-foreground";
     case "update":
-      return "bg-info/(--opacity-soft) text-info";
+      return "bg-info-wash text-foreground";
     case "installed":
     case "unbound":
-      return "bg-success/(--opacity-soft) text-success";
+      return "bg-success-wash text-foreground";
     case "requires-app":
     case "installed-elsewhere":
     case "source-removed":
-      return "bg-warning/(--opacity-soft) text-warning";
+      return "bg-warning-wash text-foreground";
     default:
       return "bg-muted text-muted-foreground";
   }
@@ -528,7 +528,7 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
         )}
 
         {view === "browse" && notice && (
-          <div className="mt-3 space-y-2 rounded-md border border-info/(--opacity-medium) bg-info/(--opacity-soft) px-3 py-2 text-micro" data-testid="git-marketplace:boot-notice">
+          <div className="mt-3 space-y-2 rounded-md border border-info-fill bg-info-wash px-3 py-2 text-micro" data-testid="git-marketplace:boot-notice">
             <div className="flex items-start justify-between gap-2">
               {/* The start-up sections are the boot pass's; revocations and automatic updates also arrive later, so alone they get a title that names no time. */}
               <p className="font-medium" data-testid="git-marketplace:boot-notice:title">

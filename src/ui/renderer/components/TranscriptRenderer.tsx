@@ -642,7 +642,7 @@ function renderTurn({
         <span
           data-testid="failed-turn-mark"
           title={t("chatView.failedTurnTitle")}
-          className="mb-1 ml-1 inline-flex items-center rounded bg-destructive/(--opacity-subtle) px-1.5 py-0.5 text-micro text-destructive/(--opacity-near)"
+          className="mb-1 ml-1 inline-flex items-center rounded bg-destructive-wash px-1.5 py-0.5 text-micro text-destructive/(--opacity-near)"
         >
           {t("chatView.failedTurnMark")}
         </span>
@@ -1295,11 +1295,11 @@ function SessionResumeDivider({ rowKey, preambleChars }: { rowKey?: string; prea
       data-testid="session-resume-divider"
       className="flex items-center gap-2 py-2 my-2"
     >
-      <span className="h-px flex-1 bg-success/(--opacity-muted)" />
+      <span className="h-px flex-1 bg-success-wash" />
       <span className="text-tiny text-success/(--opacity-emphatic) font-medium">
         {t("sessionResumeDivider.resumeLabel", { preambleChars })}
       </span>
-      <span className="h-px flex-1 bg-success/(--opacity-muted)" />
+      <span className="h-px flex-1 bg-success-wash" />
     </div>
   );
 }
@@ -1480,7 +1480,7 @@ const STATUS_VARIANTS: Record<CompactStatus, Variant> = {
   },
   content_truncated: {
     label: "checkpointDivider.statusContentTruncated",
-    lineCls: "bg-warning/(--opacity-medium)",
+    lineCls: "bg-warning-wash",
     textCls: "text-warning/(--opacity-near)",
   },
   noop: {
@@ -1490,7 +1490,7 @@ const STATUS_VARIANTS: Record<CompactStatus, Variant> = {
   },
   reduced_insufficient_forced: {
     label: "checkpointDivider.statusReducedInsufficient",
-    lineCls: "bg-destructive/(--opacity-medium)",
+    lineCls: "bg-destructive-wash",
     textCls: "text-destructive/(--opacity-near)",
   },
 };
