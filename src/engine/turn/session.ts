@@ -378,7 +378,7 @@ async function loadHeldSession(
     const sessions = self.deps.memoryManager.sessions;
     const source = sessions.largeResumeSource?.(sessionId);
     const messages = source ? [] : self.sessionKind === "subagent"
-      ? sessions.loadSession(sessionId, "resume-child")
+      ? await sessions.loadChildForResume(sessionId)
       : sessions.loadSession(sessionId);
     if (!messages) return false;
 

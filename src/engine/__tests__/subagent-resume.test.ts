@@ -542,8 +542,8 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
     }
   });
 
-  it.each(["valid", "missing", "truncated", "empty", "not JSON", "invalid UTF-8", "invalid role", "orphan result"])(
-    "only resumes an authorized waiting child with an intact transcript (%s)", async mode => {
+  it.each(["valid", "missing", "truncated", "interior", "terminated", "empty", "not JSON", "invalid UTF-8", "invalid role", "orphan result"])(
+    "resumes intact history or a single torn final append (%s)", async mode => {
       const { subStore, runner } = makeNoopRunner();
       const id = "sub-e3b0c442-76b2a5c4-b846-48a7-9db0-889f91ab7f21";
       await subStore.sessions.saveSessionMetadata(id, {
@@ -554,8 +554,9 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       const first = { role: "user", content: "PRIVATE_ROW original request" };
       if (mode === "valid") {
         await subStore.sessions.saveSession(id, [first, { role: "assistant", content: "Earlier answer" }]);
-      } else if (mode === "truncated") {
+      } else if (mode === "truncated" || mode === "interior" || mode === "terminated") {
         writeFileSync(path, `${JSON.stringify(first)}\n{"role":"assistant","content":"PRIVATE_ROW`);
+        if (mode !== "truncated") writeFileSync(path, Buffer.concat([readFileSync(path), Buffer.from(mode === "terminated" ? "\n" : ["", JSON.stringify(first)].join("\n"))]));
       } else if (mode === "invalid UTF-8") {
         writeFileSync(path, Buffer.concat([Buffer.from('{"role":"user","content":"'), Buffer.from([0xff]), Buffer.from('"}')]));
       } else if (mode === "orphan result") {
@@ -575,6 +576,14 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       const onError = vi.fn();
       try {
         const result = await runner.resume(id, "continue", "waiting", { onError });
+        if (mode === "truncated") {
+          expect(result.ok).toBe(true);
+          expect(provider.turnsServed).toBe(1);
+          expect(readFileSync(join(tmpHome, "subagent", "sessions", id, "original.damaged-jsonl"))).toEqual(before);
+          expect(JSON.stringify(provider.observedMessages)).toContain("original request");
+          expect(readFileSync(path, "utf8")).toContain("Continuation accepted");
+          return;
+        }
         if (mode === "valid") {
           expect(result.ok).toBe(true);
           expect(result.summary).toContain("Continuation accepted");
@@ -589,6 +598,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
         if (mode === "missing") expect(existsSync(path)).toBe(false);
         else {
           expect(readFileSync(path)).toEqual(before);
+          expect(result.resumeRefusal).toBe("invalid");
           expect(readFileSync(metaPath)).toEqual(waiting);
           await expect(subStore.sessions.saveSession(id, [first])).rejects.toThrow(/child transcript/);
           expect(readFileSync(path)).toEqual(before);
@@ -603,6 +613,37 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       }
     },
   );
+
+  it("resumes twice without joining a torn append to the next message", async () => {
+    const { toolRegistry, subStore } = makeNoopRunner();
+    const parentDeps = {
+      ...buildLoopDeps(toolRegistry),
+      settingsService: {
+        get: (key: string) => key === "chat" ? { subAgentMaxRounds: 1 } : fakeLlmSettings(),
+        getSecret: () => "test-key",
+      },
+    } as unknown as ConstructorParameters<typeof SubAgentRunner>[0]["parentDeps"];
+    const runner = new SubAgentRunner({ parentDeps, toolRegistry, subAgentMemoryManager: subStore });
+    const id = "sub-e3b0c442-76b2a5c4-b846-48a7-9db0-889f91ab7f21";
+    await subStore.sessions.saveSessionMetadata(id, {
+      sessionKind: "subagent", subAgentTitle: "waiting", sourceTools: ["noop"],
+      subAgentTaskState: "TASK_STATE_INPUT_REQUIRED", subAgentSuspensionReason: "budget",
+    });
+    const path = join(tmpHome, "subagent", "sessions", `${id}.jsonl`);
+    const original = '{"role":"user","content":"before"}\n{"role":"assistant","content":"uncommitted';
+    writeFileSync(path, original);
+    const restoreFirst = patchProvider(waitingSpawnProvider());
+    const first = await runner.resume(id, "first continuation", "waiting").finally(restoreFirst);
+    expect(first.incomplete).toBe(true);
+    const restoreSecond = patchProvider(cleanSpawnProvider());
+    const second = await runner.resume(id, "second continuation", "waiting").finally(restoreSecond);
+    expect(second.ok).toBe(true);
+    const rows = readFileSync(path, "utf8").trim().split("\n").map(line => JSON.parse(line));
+    expect(JSON.stringify(rows)).not.toContain("uncommitted");
+    expect(JSON.stringify(rows)).toContain("first continuation");
+    expect(JSON.stringify(rows)).toContain("second continuation");
+    expect(readFileSync(join(tmpHome, "subagent", "sessions", id, "original.damaged-jsonl"), "utf8")).toBe(original);
+  });
 
   it("keeps the live waiting child available after refusing a damaged transcript", async () => {
     const { subStore, runner } = makeNoopRunner();
