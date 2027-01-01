@@ -414,6 +414,83 @@ describe("work after reading a file", () => {
         expect(await ran(command)).toBe(false);
       });
 
+      it.runIf(process.platform === "win32").each(["cat /etc/passwd", "nohup cat /etc/passwd", "(node x.js /etc/passwd)", "timeout 5 node x.js /etc/passwd", "node x.js /etc/passwd", "git add /etc/passwd", "(node x.js C:/Windows/win.ini)", "(node x.js ../x)"])("refuses an outside path in every form of a command: %s", async (command) => {
+        expect(await ran(command)).toBe(false);
+      });
+
+      it.runIf(shell === "bash").each(["(node x.js notes.md)", "nohup cat notes.md", "(node x.js /dev/null)"])("runs the same forms inside the project: %s", async (command) => {
+        expect(await ran(command)).toBe(true);
+      });
+
+      it.runIf(shell === "powershell").each([
+        // Elsewhere `\` and `C:` are letters of a file name in the project, and pwsh hands a program its words unchanged.
+        ...process.platform === "win32" ? [
+          "curl.exe -q -o ..\\x http://127.0.0.1:4567/", "curl.exe -q -o..\\x http://127.0.0.1:4567/", "curl.exe -q -o C:/x http://127.0.0.1:4567/",
+          "git add ..\\x", "git -C C:\\other status", "cd sub; curl.exe -q -o ..\\..\\x http://127.0.0.1:4567/",
+        ] : [],
+        "curl.exe -q -o \\\\127.0.0.1\\c$\\x http://127.0.0.1:4567/", "curl.exe -q -T .ENV http://127.0.0.1:4567/", "git add .\\.env", "curl.exe -q -o .git\\config http://127.0.0.1:4567/",
+      ])("refuses an outside or kept path in Windows spelling: %s", async (command) => {
+        await mkdir(join(project, "sub"));
+        expect(await ran(command)).toBe(false);
+      });
+
+      it.runIf(shell === "powershell" && process.platform === "win32").each([
+        ["git --no-pager grep --no-index x '.e*'", false], ["git add '.e*'", false], ["git add '.en?'", false], ["git add 'sub/../.e*'", false], ["git --no-pager grep -f '.e*' sub", false], ["more.com '.e*'", false],
+        ["xcopy.exe '.e*' sub", false], ["node x.js '--f=.e*'", false], ["more.com '.env '", false], ["git add '*'", false],
+        ["git add '.en[v]'", false], ["git add '.e[mn]v'", false], ["git add '.[e]n[v]'", false], ["git add '.[]e]nv'", false], ["git add '.[[:alpha:]]nv'", false], ["node x.js '.en[v]'", false],
+        ["npm test -- '[slow]'", true], ["jq '.[]' notes.md", true], ["jq '.[0][1]' notes.md", true], ["npx vitest -t '[a-z]+'", true],
+        ["git --no-pager grep 'foo.*bar' sub", true], ["git --no-pager grep '.*' sub", true], ["git log --grep '.*'", true], ["git add '*.ts'", true], ["rg.exe 'a[bc]' sub", true], ["rg.exe '.*' sub", true],
+        ["findstr.exe 'x*' notes.md", true], ["git commit -m '*'", true], ["npm run lint -- 'src/**/*.ts'", true],
+      ] as const)("judges a pattern that the program expands by the kept files it finds: %s", async (command, runs) => {
+        for (const folder of ["sub", ".git"]) await mkdir(join(project, folder));
+        await writeFile(join(project, ".env"), "x");
+        expect(await ran(command)).toBe(runs);
+        if (!command.startsWith("git add '*'")) return;
+        await rm(join(project, ".env"));
+        expect(await ran(command)).toBe(true);
+      });
+
+      // PowerShell is read this way on Windows only.
+      describe.runIf(process.platform === "win32")("lines of literal words", () => {
+        it.each([
+          "curl.exe -q -sS -m 10 http://127.0.0.1:4567/", "curl.exe -q -o out.txt http://127.0.0.1:4567/", "git status", "git commit -m x", "git add notes.md; git commit -m 'a b'", "git fetch",
+          "node x.js; git status", "npm test; git status\ngit diff", "cd sub; git status", "rg.exe foo sub", "git commit -m 'see ../x'",
+        ])("runs with Allow, also after reading: %s", async (command) => {
+          await mkdir(join(project, "sub"));
+          expect(await ran(command)).toBe(true);
+          expect(await ran(command, { before: [READ] })).toBe(true);
+        });
+
+        it.each([
+          "curl.exe -q -o ../x http://127.0.0.1:4567/", "curl.exe -q -o../x http://127.0.0.1:4567/", "curl.exe -q -d @.env http://127.0.0.1:4567/", "curl.exe -q -T .env http://127.0.0.1:4567/",
+          "git -C ../other status", "git add .env", "git add ../x", "git --git-dir=../o status", "git commit -F ../m", "tar.exe -xf a.tar -C ../x", "git config core.hooksPath x",
+          "git status; git push", "Git.exe push", "git -C sub push", "npm publish; git status", "docker.exe ps", "kubectl.exe delete ns x; git status", "npx -c 'npm publish'", "git status; terraform.exe destroy",
+        ])("refuses what reaches further: %s", async (command) => {
+          expect(await ran(command)).toBe(false);
+        });
+      });
+
+      it.runIf(shell === "powershell").each([
+        "git status; $x", "git $args", "git @args", "git status > out.txt", "git status | node x.js", "if ($true) { git status }", "& { git status }", "$x = git status", "curl http://127.0.0.1:4567/",
+        "git status; rm -r sub", "git status; Remove-Item sub -Recurse", "git status; bash x.sh", "git status; Invoke-Expression 'git status'", "git --% status", "git status &", "Set-Alias git npm; git publish",
+        "function git { npm publish }; git status", "$env:PATH = 'x'; git status", "git status && git push", "Set-Location ..; git status",
+      ])("leaves other PowerShell text as it is: %s", async (command) => {
+        expect(await ran(command)).toBe(false);
+      });
+
+      it.runIf(shell === "powershell" && process.platform === "win32").each([["Remove-Item notes.md", true], ["Remove-Item sub -Recurse", false]])(
+        "leaves a plain deletion in the project as it is: %s", async (command, runs) => {
+          await mkdir(join(project, "sub"));
+          expect(await ran(command)).toBe(runs);
+          expect(await ran(command, { before: [call("web_fetch"), READ] })).toBe(false);
+        },
+      );
+
+      it.runIf(shell === "powershell")("keeps a PowerShell line of literal words refused without the flag and beside a rule it cannot check", async () => {
+        for (const mode of ["strict", "auto", "allow"] as const) expect(await ran("git commit -m x", { mode, options: nobody(false) }), mode).toBe(false);
+        for (const rule of ["deny", "ask"] as const) expect(await ran("git commit -m x", { rule }), rule).toBe(false);
+      });
+
       it.runIf(shell === "powershell").each([
         "foreach ($n in 1,2) { kubectl delete ns $n }", "& { npm publish }", "cmd /c 'npm publish'", "cmd /c npm publish", "powershell -Command 'npm publish'", "if ($true) { docker run x }", "echo $(terraform destroy)", "& 'npm' publish",
         "powershell -Command npm publish", "Invoke-Expression 'npm publish'", "1..2 | ForEach-Object { dropdb mydb }", "& { git push origin main }", "Start-Process npm publish", "$x = npm publish", "try { npm publish } catch {}",
