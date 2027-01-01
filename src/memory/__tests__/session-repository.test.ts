@@ -122,6 +122,7 @@ describe("SessionRepository", () => {
     for (const broken of ["{", "null", "[]"]) {
       writeFileSync(path, broken);
       await expect(repository.updateSessionRowFields(id, { title: "replacement" })).rejects.toThrow();
+      await expect(repository.saveSessionMetadata(id, { title: "replacement" })).rejects.toThrow();
       expect(readFileSync(path, "utf8")).toBe(broken);
     }
   });

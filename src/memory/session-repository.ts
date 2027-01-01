@@ -2469,10 +2469,10 @@ export class SessionRepository {
       owner?.verify();
       this.assertSessionWritable(sessionId);
       let safe: SessionMetadata;
-      let source: string | undefined;
+      const source = typeof change === "function" ? fileVersion(targetPath) : undefined;
+      // Even fresh-id creation must not replace an unreadable sidecar.
+      const raw = this.readMetadataForUpdate(targetPath);
       if (typeof change === "function") {
-        source = fileVersion(targetPath);
-        const raw = this.readMetadataForUpdate(targetPath);
         const current = raw === null ? null : normalizeSessionMetadata(raw);
         // Keep fields written by newer clients opaque. toolHelp is a known,
         // conditional field and must pass normalization even when omitted.
@@ -2482,7 +2482,6 @@ export class SessionRepository {
         if (next === undefined) return;
         safe = this.prepareMetadata({ ...extra, ...next });
       } else {
-        this.beforeMetadataWrite(targetPath);
         safe = change;
       }
       const guardedProjectKey = projectRootKey(safe.projectRoot);
@@ -2550,8 +2549,6 @@ export class SessionRepository {
   } | undefined {
     return undefined;
   }
-
-  protected beforeMetadataWrite(_path: string): void {}
 
   protected withSearchSourceChange(write: () => Promise<void>): Promise<void> {
     return write();

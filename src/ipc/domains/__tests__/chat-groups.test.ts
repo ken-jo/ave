@@ -608,6 +608,20 @@ describe("ave:chat:* with chat groups", () => {
     expect(mismatched).toEqual({ ok: false, error: "session-mismatch" });
   });
 
+  it.each(["pruneCheckpointsDiscardedByRewind", "saveSession"] as const)(
+    "retains live history when rewind fails at %s", async stage => {
+      const { invoke, groups, memoryManager } = await registerWithGroups(undefined, [
+        { role: "user", content: "question", meta: { messageId: "q1" } },
+        { role: "assistant", content: "answer", meta: { messageId: "a1" } },
+      ]);
+      await invoke(CHANNELS.chat.listCustomCommands, "group-2");
+      const tile = groups.get("group-2")!;
+      memoryManager.sessions[stage].mockRejectedValueOnce(new Error("write refused"));
+      await expect(invoke(CHANNELS.chat.rewindTo, "q1", "group-2")).rejects.toThrow("write refused");
+      expect(tile.getHistory().getMessages().map(row => row.content)).toEqual(["question", "answer"]);
+      if (stage === "pruneCheckpointsDiscardedByRewind") expect(memoryManager.sessions.saveSession).not.toHaveBeenCalled();
+    });
+
   it("rewinds the tile that asked and leaves the other tile's conversation whole", async () => {
     const { invoke, groups, main, memoryManager } = await registerWithGroups(undefined, [
       { role: "user", content: "tile question", meta: { messageId: "tile-q1" } },
