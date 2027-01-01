@@ -181,9 +181,6 @@ function resolveItem(name: string, item: unknown, available: Available): Invocat
   if (name === "read") {
     const { mode, ...fields } = item;
     if (typeof mode !== "string" || !Object.hasOwn(READERS, mode)) throw new Error("Choose an available read mode.");
-    // Beside the selection the field is misplaced, but false only states the default. It may not contradict the selection.
-    if (mode === "document" && fields.includeImage === false
-      && !(isPlainRecord(fields.selection) && fields.selection.includeImage === true)) delete fields.includeImage;
     return canonical(READERS[mode as keyof typeof READERS], fields, available);
   }
   if (name === "edit") {
@@ -197,6 +194,20 @@ function resolveItem(name: string, item: unknown, available: Available): Invocat
   }
   if (!Object.hasOwn(ACTIONS, name)) throw new Error("Unknown batch tool.");
   return canonical(ACTIONS[name as keyof typeof ACTIONS], item, available);
+}
+
+/**
+ * The only place that changes what the model wrote. Its result is what runs and what the history records.
+ * Beside the selection includeImage is misplaced, but false only states the default. It may not contradict the selection.
+ */
+export function tidyFileBatch(name: string, input: Input): Input {
+  if (name !== "read" || !isPlainRecord(input) || !Array.isArray(input.items)) return input;
+  return { ...input, items: input.items.map((item: unknown) => {
+    if (!isPlainRecord(item) || item.mode !== "document" || item.includeImage !== false
+      || (isPlainRecord(item.selection) && item.selection.includeImage === true)) return item;
+    const { includeImage: _misplaced, ...rest } = item;
+    return rest;
+  }) };
 }
 
 /**
