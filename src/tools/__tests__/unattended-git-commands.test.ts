@@ -81,7 +81,7 @@ describe.each(SHELLS)("the commands Ave builds for git in %s", (dialect) => {
       git(project, "commit", "-q", "--allow-empty", "-m", message);
       const pushed = await run(dialect, push({ refs: ["HEAD:refs/heads/main", "HEAD:refs/heads/unmapped"], upstream: true }), over);
       expect(pushed, pushed.output).toMatchObject({ isError: false });
-      expect(pushed.output).not.toContain("not updated");
+      expect(pushed.output).not.toContain("could not be moved");
     }
     const head = git(project, "rev-parse", "HEAD");
     expect(git(remote, "for-each-ref", "--format=%(refname) %(objectname)")).toBe(`refs/heads/main ${head}\nrefs/heads/unmapped ${head}`);
