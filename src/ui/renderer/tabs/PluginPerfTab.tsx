@@ -80,7 +80,7 @@ export function PluginPerfTab({ api }: { api: AveApi }) {
         title={t("pluginPerfTab.sectionTitle")}
         description={t("pluginPerfTab.sectionDescription")}
         actions={
-          <Button size="sm" variant="outline" onClick={() => void refresh()} disabled={loading}>
+          <Button variant="outline" onClick={() => void refresh()} disabled={loading}>
             {loading ? t("pluginPerfTab.refreshing") : t("pluginPerfTab.refresh")}
           </Button>
         }

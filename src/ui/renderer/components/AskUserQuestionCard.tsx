@@ -386,7 +386,6 @@ export function AskUserQuestionCard({
             data-testid="ask-skip-button"
             disabled={submitting}
             onClick={dismiss}
-            className="h-7 px-2 text-dense"
           >
             {t("askUserQuestionCard.skipButton")}
           </Button>
@@ -397,7 +396,6 @@ export function AskUserQuestionCard({
                 size="sm"
                 disabled={submitting}
                 onClick={goPrev}
-                className="h-7 px-3 text-dense"
               >
                 {t("askUserQuestionCard.prevButton")}
               </Button>
@@ -411,7 +409,6 @@ export function AskUserQuestionCard({
                   !isAnswerComplete(currentItem, currentDraft)
                 }
                 onClick={goNext}
-                className="h-7 px-3 text-dense"
               >
                 {step === total - 1 ? t("askUserQuestionCard.reviewStep") : t("askUserQuestionCard.nextButton")}
               </Button>
@@ -422,7 +419,6 @@ export function AskUserQuestionCard({
                 size="sm"
                 disabled={submitting || !allAnswered}
                 onClick={submitAll}
-                className="h-7 px-3 text-dense"
               >
                 {t("askUserQuestionCard.sendButton")}
               </Button>
@@ -436,7 +432,6 @@ export function AskUserQuestionCard({
                   size="sm"
                   disabled={submitting || !isAnswerComplete(currentItem, currentDraft)}
                   onClick={submitAll}
-                  className="h-7 px-3 text-dense"
                 >
                   {t("askUserQuestionCard.sendButton")}
                 </Button>

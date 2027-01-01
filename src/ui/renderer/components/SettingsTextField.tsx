@@ -108,7 +108,6 @@ export function SettingsTextField({
         )}
         <Button
           type="button"
-          size="sm"
           onClick={commit}
           disabled={disabled || validationError !== null || draft === value}
           data-testid={`${id}-save`}

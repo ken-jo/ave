@@ -300,7 +300,6 @@ function SectionSaveBar({
     <div className="flex justify-end gap-2 border-t border-border/(--opacity-medium) pt-2">
       {onCancel && (
         <Button
-          size="sm"
           variant="ghost"
           onClick={onCancel}
           disabled={saving}
@@ -310,7 +309,6 @@ function SectionSaveBar({
         </Button>
       )}
       <Button
-        size="sm"
         onClick={onSave}
         disabled={saving || !settingsLoaded || !dirty}
         data-testid={testId}
@@ -1486,9 +1484,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
           {view.descriptor.supportsLogout && logout ? (
             <Button
               type="button"
-              size="sm"
-              variant="ghost"
-              className="h-7 text-micro ave-mark-destructive"
+              variant="danger"
               disabled={Boolean(view.busyAction) || view.refreshPending === true}
               data-testid={`llm-tab:other-credential:${row.id}:sign-out`}
               onClick={() => {
@@ -1608,9 +1604,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
               )}
               {rowHasKey && (
                 <Button
-                  size="sm"
-                  variant="ghost"
-                  className="h-7 text-micro ave-mark-destructive"
+                  variant="danger"
                   onClick={() => deleteRowKey(row)}
                 >
                   {t("llmTab.delete")}
@@ -1831,9 +1825,9 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
     return (
       <Button
         type="button"
-        size="sm"
+        size="icon"
         variant="ghost"
-        className="h-7 w-7 shrink-0 p-0"
+        className="shrink-0"
         aria-label={t("llmTab.connectionRefresh", { provider: row.label })}
         title={t("llmTab.connectionRefresh", { provider: row.label })}
         data-testid={`llm-tab:connection-refresh:${row.id}`}
@@ -1982,7 +1976,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
       <div className="flex flex-wrap items-center gap-2">
         <DropdownMenu open={addProviderOpen} onOpenChange={setAddProviderOpen}>
           <DropdownMenuTrigger asChild>
-            <Button type="button" size="sm" variant="outline" className="h-7 gap-1.5 text-micro" data-testid="llm-tab:add-provider">
+            <Button type="button" variant="outline" className="gap-1.5" data-testid="llm-tab:add-provider">
               <Plus className="size-3.5" aria-hidden={true} />
               {t("llmTab.addProvider")}
             </Button>
@@ -2065,9 +2059,8 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
         actions={onOpenMarketplace ? (
           <Button
             type="button"
-            size="sm"
             variant="outline"
-            className="h-7 gap-1.5 text-micro"
+            className="gap-1.5"
             data-testid="llm-tab:marketplace-providers"
             onClick={onOpenMarketplace}
           >
@@ -2090,9 +2083,8 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
                     <TooltipTrigger asChild>
                       <Button
                         type="button"
-                        size="sm"
                         variant="ghost"
-                        className="h-7 gap-1.5 px-2 text-micro"
+                        className="gap-1.5"
                         data-testid="llm-tab:marketplace-models"
                         onClick={onOpenMarketplace}
                       >
@@ -2238,16 +2230,15 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
         id="llm-fallback"
         actions={
           <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            className="size-8"
+ type="button"
+ variant="ghost"
+ size="icon"
             aria-label={t("llmTab.fallbackTitle")}
             aria-controls="fallback-chain-content"
             aria-expanded={fallbackOpen}
-            onClick={() => setFallbackOpen((open) => !open)}
+ onClick={() => setFallbackOpen((open) => !open)}
             data-testid="fallback-chain-toggle"
-          >
+>
             {fallbackOpen ? <ChevronUp className="size-4" aria-hidden="true" /> : <ChevronDown className="size-4" aria-hidden="true" />}
           </Button>
         }
@@ -2315,9 +2306,8 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
                       </Label>
                     </div>
                     <Button
-                      size="sm"
-                      variant="ghost"
-                      className="h-8 self-end text-micro ave-mark-destructive sm:self-auto"
+                      variant="danger"
+                      className="self-end sm:self-auto"
                       onClick={() => setFallbackChain((c) => c.filter((_, i) => i !== idx))}
                     >
                       {t("llmTab.delete")}
@@ -2326,14 +2316,12 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
                 );
               })}
               <Button
-                size="sm"
-                variant="outline"
-                className="h-8 text-micro"
-                onClick={() => setFallbackChain((c) => [
+ variant="outline"
+ onClick={() => setFallbackChain((c) => [
                   ...c,
                   { provider: "openai", model: "" },
                 ])}
-              >
+>
                 {t("llmTab.addEntry")}
               </Button>
               {hasOnSave && (

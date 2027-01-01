@@ -76,7 +76,7 @@ export function ConnectionList({ api, connections, change, onAddRemote, onAddWor
   const lastUsed = (at: number) => t("ownComputers.lastUsed", { when: relativeTime(new Date(at).toISOString(), locale) });
   const line = (...parts: readonly (string | null)[]) => parts.filter(Boolean).join(" · ");
   const action = (label: string, spoken: string, onClick: () => void, disabled = false) => (
-    <Button type="button" size="sm" variant="outline" aria-label={spoken} disabled={disabled} onClick={onClick}>{label}</Button>
+    <Button type="button" variant="outline" aria-label={spoken} disabled={disabled} onClick={onClick}>{label}</Button>
   );
   const cut = (name: string, kind: string, title: string, text: readonly (string | false)[], run: Parameters<Change>[0]) =>
     action(t("ownComputers.cut"), t("connections.cutNamed", { name, kind }), () => setQuestion({
@@ -117,8 +117,8 @@ export function ConnectionList({ api, connections, change, onAddRemote, onAddWor
       <Rows>
         {counts.remote + counts.work + counts.other === 0 && !isShared && !showsThis ? (
           <Row name={t("connections.none")} detail={t("connections.noneHint")}>
-            <Button type="button" size="sm" variant="outline" onClick={onAddRemote}>{t("connections.addRemote")}</Button>
-            <Button type="button" size="sm" variant="outline" onClick={onAddWork}>{t("connections.addWork")}</Button>
+            <Button type="button" variant="outline" onClick={onAddRemote}>{t("connections.addRemote")}</Button>
+            <Button type="button" variant="outline" onClick={onAddWork}>{t("connections.addWork")}</Button>
           </Row>
         ) : null}
         {outgoing.filter(isOverTailscale).map(({ id, name, way, state, origin }) => (

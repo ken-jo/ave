@@ -12,6 +12,7 @@ import {
   RefreshCw,
   X,
 } from "lucide-react";
+import { NativeSelect } from "../../../components/ui/native-select.js";
 import { Button } from "../../../components/ui/button.js";
 import { Segmented } from "../../../components/ui/segmented.js";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../../components/ui/tooltip.js";
@@ -609,10 +610,11 @@ function ProjectRootsBrowser({
     >
       <div className="flex items-center gap-1">
         {roots.length > 1 ? (
-          <select
+          <NativeSelect
             aria-label={t("chatPreviewRail.rootSelectLabel")}
             data-testid="chat-side-panel-root-select"
-            className="h-7 min-w-0 flex-1 rounded-md border bg-background px-1 text-micro"
+            size="sm"
+            className="min-w-0 flex-1"
             value={activeRoot ?? ""}
             onChange={(event) => setActiveRoot(event.target.value)}
           >
@@ -622,7 +624,7 @@ function ProjectRootsBrowser({
                 {root.isDefault ? ` · ${t("chatPreviewRail.rootDefaultBadge")}` : ""}
               </option>
             ))}
-          </select>
+          </NativeSelect>
         ) : (
           <span className="min-w-0 flex-1 truncate text-dense font-medium text-muted-foreground">
             {activeRoot ? fileBasename(activeRoot) : t("chatPreviewRail.projectRoots")}

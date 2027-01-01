@@ -1455,7 +1455,6 @@ export function PermissionsTab({
                 <Button
                   type="button"
                   variant="outline"
-                  size="sm"
                   disabled={exactDenyBusy}
                   onClick={handleDiscardExactDeny}
                 >
@@ -1464,7 +1463,6 @@ export function PermissionsTab({
                 <Button
                   type="button"
                   variant="destructive"
-                  size="sm"
                   disabled={exactDenyBusy}
                   onClick={() => void handleSaveExactDeny()}
                   data-testid="save-exact-deny"
@@ -1509,8 +1507,6 @@ export function PermissionsTab({
               </div>
               <Button
                 variant="outline"
-                size="sm"
-                className="h-7 px-2 text-dense"
                 onClick={() => void fetchAll()}
               >
                 {t("permissionsTab.refreshButton")}
@@ -1802,7 +1798,7 @@ export function PermissionsTab({
           )}
           <div className="flex items-center gap-2">
             <Input
-              className="h-8 flex-1 text-micro"
+              className="flex-1"
               placeholder={t("permissionsTab.patternInputPlaceholder")}
               data-testid="permissions-rule-pattern-input"
               data-settings-transient
@@ -1855,8 +1851,6 @@ export function PermissionsTab({
           actions={
             <Button
               variant="outline"
-              size="sm"
-              className="h-7 px-2 text-dense"
               onClick={() => void refreshDirectories()}
               disabled={dirsBusy}
             >
@@ -1889,7 +1883,7 @@ export function PermissionsTab({
                           type="button"
                           variant="ghost"
                           size="sm"
-                          className="h-6 px-2 text-tiny text-muted-foreground"
+                          className="text-muted-foreground"
                           disabled={dirsBusy}
                           onClick={() => void handleRemoveDirectory(dir)}
                         >
@@ -1904,7 +1898,7 @@ export function PermissionsTab({
           )}
           <div className="flex items-center gap-2">
             <Input
-              className="h-8 flex-1 text-micro"
+              className="flex-1"
               placeholder={t("permissionsTab.directoryInputPlaceholder")}
               data-settings-transient
               value={newDirectory}
@@ -1928,8 +1922,6 @@ export function PermissionsTab({
               <p className="mt-1">{t("permissionsTab.directoryWarningBody")}</p>
               <div className="mt-2 flex gap-2">
                 <Button
-                  size="sm"
-                  className="h-7 px-2 text-dense"
                   onClick={() => void handleAddDirectory(true)}
                   disabled={dirsBusy}
                 >
@@ -1937,8 +1929,6 @@ export function PermissionsTab({
                 </Button>
                 <Button
                   variant="outline"
-                  size="sm"
-                  className="h-7 px-2 text-dense"
                   onClick={() => setPendingDirectoryWarning(null)}
                   disabled={dirsBusy}
                 >

@@ -38,7 +38,7 @@ export function QueueNotice({
             {onResume && (
               <Button
                 type="button"
-                variant="secondary"
+                variant="outline"
                 size="sm"
                 onClick={onResume}
                 disabled={resumeDisabled}
@@ -60,7 +60,7 @@ export function QueueNotice({
                   <div>{t("messageQueuePanel.draftRefused", { reason: queueRefusalMessage(draft.error) })}</div>
                   <div className="truncate">{draft.question}</div>
                 </div>
-                <Button type="button" variant="secondary" size="sm" disabled={!canRestoreDraft} onClick={() => onRestoreDraft?.(draft.id)}>
+                <Button type="button" variant="outline" size="sm" disabled={!canRestoreDraft} onClick={() => onRestoreDraft?.(draft.id)}>
                   {t("messageQueuePanel.restoreDraft")}
                 </Button>
               </li>

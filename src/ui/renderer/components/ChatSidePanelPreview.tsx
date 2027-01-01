@@ -485,9 +485,9 @@ export function UrlDocumentViewer({
             <TooltipTrigger asChild>
               <Button
                 type="button"
-                size="icon"
+                size="icon-sm"
                 variant="ghost"
-                className="h-7 w-7 shrink-0"
+                className="shrink-0"
                 disabled={externalUrl === null}
                 onClick={() => {
                   if (externalUrl !== null) void api.openExternalUrl(externalUrl);

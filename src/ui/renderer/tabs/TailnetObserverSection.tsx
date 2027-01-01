@@ -267,7 +267,6 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
         title={t("tailnetObserver.sectionTitle")}
         actions={
           <Button
-            size="sm"
             variant="outline"
             onClick={() => void refresh()}
             data-testid="tailnet-observer-refresh"
@@ -297,7 +296,6 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
       description={t("tailnetObserver.sectionDescription")}
       actions={
         <Button
-          size="sm"
           variant="outline"
           disabled={busy}
           onClick={() => void refresh()}
@@ -350,7 +348,6 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
           </p>
           <Button
             className="mt-2"
-            size="sm"
             variant="outline"
             disabled={busy}
             onClick={() => void save(RESET_CONFIG)}
@@ -496,7 +493,6 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
 
       <div className="mt-4 flex flex-wrap items-center gap-3">
         <Button
-          size="sm"
           disabled={busy}
           onClick={() => void save(draft)}
           data-testid="tailnet-observer-apply"
@@ -524,7 +520,6 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
           </code>
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <Button
-              size="sm"
               disabled={busy}
               onClick={() => void configureServe()}
               data-testid="tailnet-observer-serve-run"
@@ -532,7 +527,6 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
               {t("tailnetObserver.serveRun")}
             </Button>
             <Button
-              size="sm"
               variant="outline"
               onClick={() => copyToClipboard(snapshot.serveCommand ?? "")}
               data-testid="tailnet-observer-serve-copy"

@@ -8,11 +8,12 @@ import { useTranslation } from "../../../../i18n/react.js";
 import { EmptyState } from "../../../../components/ui/empty-state.js";
 import { Loader } from "../../../../components/ui/loader.js";
 import { Segmented } from "../../../../components/ui/segmented.js";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { CheckSquare } from "lucide-react";
 import { t } from "../../../../i18n/runtime.js";
 import { reasonText } from "../../hooks/use-work-board-run.js";
 import { Badge } from "../../../../components/ui/badge.js";
+import { NativeSelect } from "../../../../components/ui/native-select.js";
 import { Button } from "../../../../components/ui/button.js";
 import { cn } from "../../../../lib/utils.js";
 import type { AveApi } from "../../types.js";
@@ -216,6 +217,7 @@ interface ItemActionsProps {
 }
 
 function ItemActions({ item, actions, targetProjectRoot, projectChoices, compact = false }: ItemActionsProps) {
+  const projectSelectId = useId();
   const [pending, setPending] = useState<null | "dismiss" | "add" | "add-plan" | "acknowledge">(null);
   const [error, setError] = useState<string | null>(null);
   const defaultChoice = projectChoices?.find((project) => project.projectRoot === targetProjectRoot)
@@ -293,10 +295,10 @@ function ItemActions({ item, actions, targetProjectRoot, projectChoices, compact
     <div className="ml-auto flex max-w-full shrink-0 flex-col items-end gap-1" data-testid="work-approval-actions">
       <div className="flex flex-wrap items-center justify-end gap-1.5">
         {projectChoices && (
-          <label className="flex items-center gap-1 text-dense text-muted-foreground">
+          <label htmlFor={projectSelectId} className="flex items-center gap-1 text-dense text-muted-foreground">
             {t("workApprovals.proposalPickProject")}
-            <select
-              className="h-7 rounded-md border bg-background px-1.5 text-micro text-foreground"
+            <NativeSelect id={projectSelectId}
+              size="sm"
               value={chosenRoot ?? ""}
               disabled={busy}
               onChange={(event) => setChosenRoot(event.target.value)}
@@ -305,7 +307,7 @@ function ItemActions({ item, actions, targetProjectRoot, projectChoices, compact
               {projectChoices.map((project) => (
                 <option key={project.projectRoot} value={project.projectRoot}>{projectLabel(project, t)}</option>
               ))}
-            </select>
+            </NativeSelect>
           </label>
         )}
         <Button variant="outline" size={size} disabled={busy} onClick={() => void run("dismiss")} data-testid="work-approval-proposal-dismiss">

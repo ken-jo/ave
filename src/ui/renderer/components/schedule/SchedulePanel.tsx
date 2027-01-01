@@ -669,7 +669,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
           ))}
         </div>
         <div className="flex items-center gap-1">
-          <Button size="sm" variant="outline" className="h-7 w-7 p-0" aria-label={t("schedulePanel.previous")} onClick={() => setAnchor((a) => shiftAnchor(mode, a, -1, narrow))}>
+          <Button size="icon-sm" variant="outline" aria-label={t("schedulePanel.previous")} onClick={() => setAnchor((a) => shiftAnchor(mode, a, -1, narrow))}>
             <ChevronLeft className="h-4 w-4" />
           </Button>
           <Popover open={focusedRoutine !== undefined} onOpenChange={(open) => { if (!open) setFocusedDetail(null); }}>
@@ -682,10 +682,10 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
               </PopoverContent>
             )}
           </Popover>
-          <Button size="sm" variant="outline" className="h-7 w-7 p-0" aria-label={t("schedulePanel.next")} onClick={() => setAnchor((a) => shiftAnchor(mode, a, 1, narrow))}>
+          <Button size="icon-sm" variant="outline" aria-label={t("schedulePanel.next")} onClick={() => setAnchor((a) => shiftAnchor(mode, a, 1, narrow))}>
             <ChevronRight className="h-4 w-4" />
           </Button>
-          <Button size="sm" variant="outline" className="h-7" onClick={() => setAnchor(now())}>{todayLabel}</Button>
+          <Button size="sm" variant="outline" onClick={() => setAnchor(now())}>{todayLabel}</Button>
         </div>
         <span className="rounded-full border px-2 text-micro text-muted-foreground" data-testid="schedule-count">{t("schedulePanel.count", { count: String(visibleCount) })}</span>
         {!narrow && mode !== "month" && <span className="min-w-0 truncate text-micro text-muted-foreground">{t("schedulePanel.slotHint")}</span>}
@@ -709,7 +709,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
                   })}
                 </p>
               </div>
-              <Button size="sm" variant="ghost" className="h-7 shrink-0 px-2 ave-mark-destructive" onClick={() => startDelete(r.id)}>
+              <Button size="sm" variant="danger" className="shrink-0" onClick={() => startDelete(r.id)}>
                 {t("routinePanel.deleteButton")}
               </Button>
             </div>
@@ -720,7 +720,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
       {readError && (
         <div role="alert" className="flex items-center gap-2 border-b px-3 py-2 text-micro ave-mark-destructive" data-testid="schedule-load-error">
           <span className="min-w-0 flex-1">{scheduleReadErrorText(readError)}</span>
-          <Button size="sm" variant="outline" className="h-7 shrink-0 px-2" onClick={() => void refresh()}>{t("common.retry")}</Button>
+          <Button size="sm" variant="outline" className="shrink-0" onClick={() => void refresh()}>{t("common.retry")}</Button>
         </div>
       )}
 

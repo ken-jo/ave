@@ -181,14 +181,14 @@ export function ApprovalDecisionBar({
               ) : editing === "settings" && outcome ? choiceOutcomeText(t, outcome, "settings") : null}
             </p>
             {editing === "inline" && !editorOpen ? (
-              <Button type="button" size="sm" variant="outline" className="h-7 px-2 text-micro" disabled={lockAll}
+              <Button type="button" size="sm" variant="outline" disabled={lockAll}
                 data-testid="approval-edit-rule"
                 onClick={() => state.setDraft(selectedOption?.rule ?? "")}>
                 {t("toolApprovalDialog.editRule")}
               </Button>
             ) : null}
             {editing === "settings" ? (
-              <Button type="button" size="sm" variant="outline" className="h-7 px-2 text-micro" disabled={editInSettingsDisabled || !onEditInSettings}
+              <Button type="button" size="sm" variant="outline" disabled={editInSettingsDisabled || !onEditInSettings}
                 data-testid={TEST_IDS.openPermanentDenySettings}
                 onClick={() => onEditInSettings?.()}>
                 {t("toolApprovalDialog.editRule")}
@@ -200,7 +200,7 @@ export function ApprovalDecisionBar({
               <label className="block text-dense text-muted-foreground" htmlFor={inputId}>{t("toolApprovalDialog.editRuleLabel")}</label>
               <Input
                 id={inputId}
-                className="h-7 font-mono text-micro"
+                className="font-mono"
                 value={draftText}
                 disabled={lockAll}
                 spellCheck={false}

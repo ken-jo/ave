@@ -110,14 +110,14 @@ export function DirectInstallView({ api, onGitAddress, onOpenMcpSettings, onInst
       {mode === "git" && (
         <div className="space-y-2 text-body-sm">
           <p className="text-muted-foreground">{t("gitMarketplace.direct.gitHelp")}</p>
-          <Button size="sm" onClick={onGitAddress} data-testid="git-marketplace:direct:git">{t("gitMarketplace.direct.gitOpen")}</Button>
+          <Button onClick={onGitAddress} data-testid="git-marketplace:direct:git">{t("gitMarketplace.direct.gitOpen")}</Button>
         </div>
       )}
 
       {mode === "mcp" && (
         <div className="space-y-2 text-body-sm">
           <p className="text-muted-foreground">{t("gitMarketplace.direct.mcpHelp")}</p>
-          <Button size="sm" variant="outline" onClick={onOpenMcpSettings}>{t("gitMarketplace.direct.mcpOpen")}</Button>
+          <Button variant="outline" onClick={onOpenMcpSettings}>{t("gitMarketplace.direct.mcpOpen")}</Button>
         </div>
       )}
 
@@ -137,7 +137,7 @@ export function DirectInstallView({ api, onGitAddress, onOpenMcpSettings, onInst
             data-testid="git-marketplace:direct:server-json"
           />
           {!preview && (
-            <Button size="sm" disabled={busy || serverJson.trim().length === 0} onClick={() => void reviewServerJson()}>
+            <Button disabled={busy || serverJson.trim().length === 0} onClick={() => void reviewServerJson()}>
               {t("gitMarketplace.direct.review")}
             </Button>
           )}
@@ -152,12 +152,12 @@ export function DirectInstallView({ api, onGitAddress, onOpenMcpSettings, onInst
                 <div className="flex flex-wrap items-center gap-1.5 text-micro">
                   <span className="text-muted-foreground">{t("gitMarketplace.direct.otherOptions", { packages: preview.options.packages, remotes: preview.options.remotes })}</span>
                   {Array.from({ length: preview.options.packages }, (_, index) => (
-                    <Button key={`p${index}`} size="sm" variant="outline" className="h-6 px-2 text-micro" onClick={() => { const next = { package: index }; setSelect(next); void reviewServerJson(next); }}>
+                    <Button key={`p${index}`} variant="outline" onClick={() => { const next = { package: index }; setSelect(next); void reviewServerJson(next); }}>
                       {t("gitMarketplace.direct.usePackage", { index: index + 1 })}
                     </Button>
                   ))}
                   {Array.from({ length: preview.options.remotes }, (_, index) => (
-                    <Button key={`r${index}`} size="sm" variant="outline" className="h-6 px-2 text-micro" onClick={() => { const next = { remote: index }; setSelect(next); void reviewServerJson(next); }}>
+                    <Button key={`r${index}`} variant="outline" onClick={() => { const next = { remote: index }; setSelect(next); void reviewServerJson(next); }}>
                       {t("gitMarketplace.direct.useRemote", { index: index + 1 })}
                     </Button>
                   ))}
@@ -165,7 +165,7 @@ export function DirectInstallView({ api, onGitAddress, onOpenMcpSettings, onInst
               )}
               <p className="text-micro text-muted-foreground">{t("gitMarketplace.direct.unbound")}</p>
               <McpConsentLine review={preview.review} update={false} />
-              <Button size="sm" disabled={busy} onClick={() => void connect()} data-testid="git-marketplace:direct:connect">
+              <Button disabled={busy} onClick={() => void connect()} data-testid="git-marketplace:direct:connect">
                 {t("gitMarketplace.direct.connect")}
               </Button>
             </div>
@@ -188,7 +188,7 @@ export function DirectInstallView({ api, onGitAddress, onOpenMcpSettings, onInst
             placeholder='{ "mcpServers": { … } }'
           />
           {!importPreview && (
-            <Button size="sm" disabled={busy || config.trim().length === 0} onClick={() => void api.previewClaudeDesktopMcpImport(config).then(setImportPreview)}>
+            <Button disabled={busy || config.trim().length === 0} onClick={() => void api.previewClaudeDesktopMcpImport(config).then(setImportPreview)}>
               {t("gitMarketplace.direct.importPreview")}
             </Button>
           )}
@@ -208,7 +208,6 @@ export function DirectInstallView({ api, onGitAddress, onOpenMcpSettings, onInst
               ))}
               {importPreview.entries.length > 0 && !importResult && (
                 <Button
-                  size="sm"
                   disabled={busy}
                   onClick={() => void api.applyClaudeDesktopMcpImport({ raw: config, conflictPolicy: "skip" }).then((result) => {
                     setImportResult(result);

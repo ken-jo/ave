@@ -97,7 +97,7 @@ export function RunningScheduleCardView({ card, onOpenSession }: { card: Running
       </p>
       <p className="truncate text-micro text-muted-foreground">{ruleLine(card.routine)}</p>
       {sessionId && onOpenSession && (
-        <Button type="button" size="sm" variant="outline" className="mt-2 h-7" onClick={() => onOpenSession(sessionId)}>
+        <Button type="button" size="sm" variant="outline" className="mt-2" onClick={() => onOpenSession(sessionId)}>
           {t("schedulePanel.openChat")}
         </Button>
       )}

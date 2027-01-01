@@ -202,9 +202,8 @@ export function AboutTab({ api }: AboutTabProps) {
                   {appInfo?.userDataPath ?? t("generalTab.loading")}
                 </code>
                 <Button
-                  size="sm"
                   variant="ghost"
-                  className="h-6 shrink-0 px-2 text-dense"
+                  className="shrink-0"
                   onClick={copyDataPath}
                   disabled={!appInfo}
                   aria-label={t("generalTab.copyDataPathAriaLabel")}

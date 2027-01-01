@@ -11,7 +11,7 @@ export function FileActionNotice({ messageKey, testId }: { messageKey: string; t
     <div role="alert" className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b px-3 py-1 text-dense ave-mark-destructive" data-testid={testId}>
       <span className="min-w-0 [overflow-wrap:anywhere]">{t(messageKey)}</span>
       {messageKey === EDITOR_NOT_CONFIGURED_KEY ? (
-        <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-dense text-foreground" data-testid="file-action-open-settings"
+        <Button type="button" size="sm" variant="outline" className="text-foreground" data-testid="file-action-open-settings"
           onClick={() => requestSettingsSection(EDITOR_COMMAND_SETTINGS_PATH)}>
           {t("folderView.editorOpenSettings")}
         </Button>

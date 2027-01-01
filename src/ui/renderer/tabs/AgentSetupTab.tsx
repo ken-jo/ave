@@ -55,7 +55,7 @@ export function AgentSetupTab({ api, background, settingsLoaded, onSaved, onOpen
           <div className={SETUP_ROWS_CLASS}>
             <div className="px-4 py-3">
               <SetupRow label={t("agentSetup.review")} detail={t("agentSetup.reviewDetail")} inline>
-                <Button type="button" size="sm" variant="outline" onClick={() => requestSettingsSection({ tab: "permissions" })}>{t("agentSetup.reviewOpen")}</Button>
+                <Button type="button" variant="outline" onClick={() => requestSettingsSection({ tab: "permissions" })}>{t("agentSetup.reviewOpen")}</Button>
               </SetupRow>
             </div>
             <BackgroundModelSections api={api} onSaved={onSaved} onOpenProviders={onOpenProviders} />

@@ -135,7 +135,7 @@ export function DocumentSettingsContent() {
           disabled={!loaded || saving}
           aria-invalid={editorInvalid || undefined}
           aria-describedby="document-editor-command-hint"
-          className="font-mono text-micro"
+          className="font-mono"
           onChange={(event) => { setEditorDraft(event.target.value); setEditorInvalid(false); }}
           onBlur={() => void saveEditorCommand()}
           onKeyDown={(event) => {

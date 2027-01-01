@@ -140,7 +140,7 @@ export function HomeContentReview() {
             <DialogDescription className="break-all">{t("permissionsTab.homeTrustRemoveDescription", { path: removing?.path ?? "" })}</DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button variant="secondary" disabled={busy} onClick={() => setRemoving(null)}>{t("permissionsTab.homeTrustRemoveCancel")}</Button>
+            <Button variant="outline" disabled={busy} onClick={() => setRemoving(null)}>{t("permissionsTab.homeTrustRemoveCancel")}</Button>
             <Button variant="destructive" data-testid="home-trust-remove-confirm" disabled={busy} onClick={() => {
               const row = removing;
               setRemoving(null);

@@ -204,8 +204,8 @@ export function SessionTasksPanel({
             <Button
               type="button"
               variant="ghost"
-              size="icon"
-              className="ml-auto h-6 w-6 shrink-0"
+              size="icon-sm"
+              className="ml-auto  shrink-0"
               data-testid="session-tasks-dismiss"
               title={t("sessionTasksPanel.dismissTitle")}
               onClick={() => { void handleDismiss(); }}

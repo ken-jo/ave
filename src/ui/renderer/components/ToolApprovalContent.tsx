@@ -389,7 +389,6 @@ function ReviewerSuggestionBand({ suggestion }: { suggestion: ReviewerSuggestion
           type="button"
           size="sm"
           variant="outline"
-          className="h-7 px-2 text-micro"
           disabled={suggestion.busy}
           data-testid="reviewer-suggestion-enable"
           onClick={suggestion.onEnable}
@@ -402,7 +401,6 @@ function ReviewerSuggestionBand({ suggestion }: { suggestion: ReviewerSuggestion
           type="button"
           size="sm"
           variant="ghost"
-          className="h-7 px-2 text-micro"
           data-testid="reviewer-suggestion-dismiss"
           onClick={suggestion.onDismiss}
         >
@@ -1472,7 +1470,7 @@ export function ToolApprovalContent({
                         type="button"
                         variant="ghost"
                         size="sm"
-                        className="h-auto px-3 pb-2 pt-0 text-dense text-primary underline hover:bg-transparent"
+                        className="mx-1 mb-1 text-primary underline hover:bg-transparent"
                         onClick={() => setExpanded((v) => !v)}
                       >
                         {expanded ? tHook("toolApprovalDialog.collapse") : tHook("toolApprovalDialog.showAll")}
@@ -1743,7 +1741,7 @@ export function ToolApprovalContent({
                     type="button"
                     size="sm"
                     variant="link"
-                    className="h-auto min-w-0 max-w-full shrink p-0 text-right text-dense whitespace-normal break-words"
+                    className="min-w-0 max-w-full shrink text-right whitespace-normal break-words"
                     data-testid={TEST_IDS.openPermanentDenySettings}
                     onClick={() => onOpenPermanentDeny(request, finalVerdict as UserApprovalVerdict)}
                   >

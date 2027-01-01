@@ -86,7 +86,7 @@ export function ReportProblemDialog({ problem, scope = "current", open, onOpenCh
         )}
         {outcome && <p role={failed ? "alert" : "status"} className={`text-micro ${failed ? "ave-mark-destructive" : "text-muted-foreground"}`}>{t(`errorReport.outcome.${outcome}`)}</p>}
         <DialogFooter className="gap-2">
-          <Button variant="secondary" disabled={!draft} onClick={() => void (async () => {
+          <Button variant="outline" disabled={!draft} onClick={() => void (async () => {
             if (draft) setOutcome(await copy(draft.text) ? "copied" : "copy-failed");
           })()}>{t("errorReport.copy")}</Button>
           <Button disabled={!draft} onClick={() => void handleOpen()} data-testid="error-report-open">{t("errorReport.open")}</Button>
@@ -100,7 +100,7 @@ export function ReportProblemDialog({ problem, scope = "current", open, onOpenCh
 export function ReportProblemButton({ problem, className, variant = "outline" }: {
   problem: ReportedProblem;
   className?: string;
-  variant?: "outline" | "link" | "secondary";
+  variant?: "outline" | "link";
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);

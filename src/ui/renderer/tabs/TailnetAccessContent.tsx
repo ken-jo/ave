@@ -357,7 +357,7 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
           <p>{t("tailnetAccessTab.pageDescription")}</p>
           <p>{t("tailnetAccessTab.pairingIsNotAccess")}</p>
         </div>
-        <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => {
+        <Button variant="outline" disabled={busy !== null} onClick={() => {
           setFeedback(null);
           setRefreshVersion(version => version + 1);
           void refresh();
@@ -401,7 +401,6 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
               </label>
               <Button
                 ref={invitationButtonRef}
-                size="sm"
                 disabled={busy !== null}
                 onClick={() => void createInvitation()}
                 data-testid="tailnet-access-create-invitation"
@@ -420,7 +419,7 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
                     <code className="max-w-full overflow-x-auto rounded bg-background px-2 py-1 font-mono text-micro" data-testid="tailnet-access-invitation-code">
                       {visibleInvitation.code}
                     </code>
-                    <Button size="sm" variant="outline" onClick={copyInvitation} data-testid="tailnet-access-copy-invitation">
+                    <Button variant="outline" onClick={copyInvitation} data-testid="tailnet-access-copy-invitation">
                       {copied ? t("tailnetAccessTab.copied") : t("tailnetAccessTab.copy")}
                     </Button>
                   </div>

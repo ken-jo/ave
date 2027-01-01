@@ -606,7 +606,7 @@ function SideChatSession({
           type="button"
           variant="ghost"
           size="sm"
-          className="h-6 gap-1 px-1.5 text-dense"
+          className="gap-1"
           onClick={() => void startNew()}
           // Disabled mid-stream: starting a new session mutates the shared side loop; the main handler aborts the in-flight turn
           // first, but blocking the affordance avoids the surprising "New drops my streaming reply".
@@ -654,8 +654,8 @@ function SideChatSession({
         <Button
           type="button"
           size="sm"
-          variant="secondary"
-          className="absolute bottom-3 right-3 z-20 h-7 rounded-full px-2.5 text-dense shadow-(--depth-plane)"
+          variant="outline"
+          className="absolute bottom-3 right-3 z-20    shadow-(--depth-plane)"
           onClick={() => scrollChatToBottom("smooth")}
           data-testid="side-chat-jump-to-bottom"
         >

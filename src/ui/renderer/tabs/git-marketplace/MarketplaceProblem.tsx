@@ -76,8 +76,8 @@ export function MarketplaceProblem(props: MarketplaceProblemProps) {
           </p>
         ))}
         <div className="flex justify-end gap-2">
-          <Button size="sm" variant="ghost" onClick={props.onCancel} data-testid={props.testId ? `${props.testId}:cancel` : undefined}>{t("common.cancel")}</Button>
-          <Button size="sm" onClick={props.onContinue} data-testid={props.testId ? `${props.testId}:continue` : undefined}>{t("gitMarketplace.action.continue")}</Button>
+          <Button variant="ghost" onClick={props.onCancel} data-testid={props.testId ? `${props.testId}:cancel` : undefined}>{t("common.cancel")}</Button>
+          <Button onClick={props.onContinue} data-testid={props.testId ? `${props.testId}:continue` : undefined}>{t("gitMarketplace.action.continue")}</Button>
         </div>
       </div>
     );
@@ -126,21 +126,21 @@ export function MarketplaceProblem(props: MarketplaceProblemProps) {
       )}
       <div className="flex flex-wrap gap-2">
         {showSource && duplicated !== null && (
-          <Button size="sm" className="max-w-full" title={duplicated} onClick={() => showSource(duplicated)} data-testid={props.testId ? `${props.testId}:show-source` : undefined}>
+          <Button className="max-w-full" title={duplicated} onClick={() => showSource(duplicated)} data-testid={props.testId ? `${props.testId}:show-source` : undefined}>
             <span className="truncate">{t("gitMarketplace.action.showSource", { id: duplicated })}</span>
           </Button>
         )}
         {allowable && props.tone !== "error" && props.onAllow && (
-          <Button size="sm" onClick={props.onAllow} data-testid={props.testId ? `${props.testId}:allow` : undefined}>
+          <Button onClick={props.onAllow} data-testid={props.testId ? `${props.testId}:allow` : undefined}>
             {props.allowLabel ?? t("gitMarketplace.action.allow")}
           </Button>
         )}
         {command !== null && (
-          <Button size="sm" variant="outline" onClick={() => void navigator.clipboard?.writeText(command)}>
+          <Button variant="outline" onClick={() => void navigator.clipboard?.writeText(command)}>
             {t("gitMarketplace.action.copyCommand")}
           </Button>
         )}
-        <Button size="sm" variant="outline" onClick={() => void navigator.clipboard?.writeText(details)}>
+        <Button variant="outline" onClick={() => void navigator.clipboard?.writeText(details)}>
           {t("gitMarketplace.action.copyDetails")}
         </Button>
         {props.tone !== "error" && REPORTABLE_EXTENSION_CODES.has(props.failure.code) && (

@@ -83,7 +83,6 @@ export function WorkspaceStatsSection({ api, onNavigate }: WorkspaceStatsSection
           <Button
             size="sm"
             variant="outline"
-            className="h-7 px-2 text-micro"
             onClick={() => void refresh()}
             disabled={loading}
             aria-label={t("generalTab.refreshStatsAriaLabel")}

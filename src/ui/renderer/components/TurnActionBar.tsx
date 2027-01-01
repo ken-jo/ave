@@ -9,8 +9,7 @@ import { formatHhMm } from "../../../shared/format-time.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { useCopyFlash } from "../hooks/use-copy-flash.js";
 
-const ACTION_SIZE = "size-[max(24px,1.75rem)] shrink-0";
-const ACTION_CLASS = `${ACTION_SIZE} text-muted-foreground hover:text-foreground`;
+const ACTION_CLASS = "text-muted-foreground hover:text-foreground";
 
 export type TurnSummaryForBadge = Pick<
   TokenCostBadgeProps,
@@ -63,8 +62,8 @@ export function TurnActionBar({
         <Button
           type="button"
           variant="ghost"
-          size="icon"
-          className={copied ? `${ACTION_SIZE} ave-mark-success` : ACTION_CLASS}
+          size="icon-sm"
+          className={copied ? "ave-mark-success" : ACTION_CLASS}
           title={t("turnActionBar.copyButton")}
           aria-label={t("turnActionBar.copyButton")}
           onClick={() => copy(copyText)}
@@ -87,7 +86,7 @@ export function TurnActionBar({
             <Button
               type="button"
               variant="ghost"
-              size="icon"
+              size="icon-sm"
               className={ACTION_CLASS}
               aria-label={t("turnActionBar.forkButton")}
               onClick={() => onFork(index)}
@@ -104,7 +103,7 @@ export function TurnActionBar({
             <Button
               type="button"
               variant="ghost"
-              size="icon"
+              size="icon-sm"
               data-testid="turn-pin-button"
               className={ACTION_CLASS}
               aria-label={t("turnActionBar.starButton")}
@@ -135,7 +134,7 @@ export function TurnActionBar({
             <Button
               type="button"
               variant="ghost"
-              size="icon"
+              size="icon-sm"
               className={ACTION_CLASS}
               title={t("turnActionBar.retryButton")}
               onClick={() => onRetry()}

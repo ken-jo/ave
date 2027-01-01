@@ -208,7 +208,7 @@ export function WebTab(props: WebTabProps) {
       >
         <fieldset aria-label={t("webTab.searchEngineTitle")} className="grid min-w-0 grid-cols-2 gap-2">
           {WEB_PROVIDERS.map((p) => (
-            <Button key={p.id} aria-pressed={webProvider === p.id} size="sm" variant={webProvider === p.id ? "default" : "outline"} className="justify-start text-micro" disabled={saving || keyPersistence.saving} onClick={() => { setWebProvider(p.id); onImmediateChange?.(); }}>
+            <Button key={p.id} aria-pressed={webProvider === p.id} size="sm" variant={webProvider === p.id ? "default" : "outline"} className="justify-start" disabled={saving || keyPersistence.saving} onClick={() => { setWebProvider(p.id); onImmediateChange?.(); }}>
               {p.label}
             </Button>
           ))}
@@ -226,12 +226,12 @@ export function WebTab(props: WebTabProps) {
             <Label htmlFor="web-api-key-input" className="text-body-sm font-medium">{t("webTab.apiKeyLabel", { label: webInfo.label })}</Label>
             <div className="flex items-center gap-2">
               {hasWebKey ? <Badge variant="default" className="text-micro">{t("webTab.keySet")}</Badge> : <Badge variant="secondary" className="text-micro">{t("webTab.keyNotSet")}</Badge>}
-              {hasWebKey && <Button size="sm" variant="ghost" className="h-7 text-micro ave-mark-destructive" disabled={saving || keyPersistence.saving} onClick={() => { void keyPersistence.persist(() => api.deleteWebApiKey(webProvider)).then((result) => { if (result !== null) setHasWebKey(false); }); }}>{t("webTab.deleteButton")}</Button>}
+              {hasWebKey && <Button variant="danger" disabled={saving || keyPersistence.saving} onClick={() => { void keyPersistence.persist(() => api.deleteWebApiKey(webProvider)).then((result) => { if (result !== null) setHasWebKey(false); }); }}>{t("webTab.deleteButton")}</Button>}
             </div>
             <Input data-setting-id={`webSearch.apiKey.${webProvider}`} data-settings-transient={!webInfo.needsKey ? "not-applicable" : undefined} id="web-api-key-input" disabled={!webInfo.needsKey || saving} aria-label={t("webTab.apiKeyStaticTitle")} type="password" placeholder={hasWebKey ? t("webTab.replaceKeyPlaceholder") : webInfo.placeholder} value={webKeyInput} onChange={(e) => setWebKeyInput(e.target.value)} />
             {webKeyInput.trim() && <Badge variant="secondary">{t("llmTab.unsavedChanges")}</Badge>}
             {keyPersistence.error && <p role="alert" className="text-micro ave-mark-destructive">{keyPersistence.error}</p>}
-            {webInfo.needsKey && <div className="flex justify-end"><Button size="sm" disabled={saving || keyPersistence.saving || !webKeyInput.trim()} onClick={() => { void onSaveKey(); }} data-testid="web-api-key-save">{t("webTab.saveKey")}</Button></div>}
+            {webInfo.needsKey && <div className="flex justify-end"><Button disabled={saving || keyPersistence.saving || !webKeyInput.trim()} onClick={() => { void onSaveKey(); }} data-testid="web-api-key-save">{t("webTab.saveKey")}</Button></div>}
           </div>
         </SettingsSection>
       )}

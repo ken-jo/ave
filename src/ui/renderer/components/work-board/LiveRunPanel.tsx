@@ -682,7 +682,7 @@ function SteerComposer({ entry, onSteer, onStop, onAppendToDetail }: Pick<LiveRu
           type="button"
           size="sm"
           variant="outline"
-          className="h-6 shrink-0 px-2 text-dense"
+          className="shrink-0"
           disabled={!executing || stopping}
           aria-busy={stopping || undefined}
           onClick={stop}
@@ -723,7 +723,7 @@ function SteerComposer({ entry, onSteer, onStop, onAppendToDetail }: Pick<LiveRu
               {t("workBoard.liveSteerCounter", { count: text.length, max: PARENT_DIRECTIVE_MAX_CHARS })}
             </span>
             {rejected ? (
-              <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-dense" disabled={text.trim() === ""} onClick={append} data-testid="live-step-append">
+              <Button type="button" size="sm" variant="outline" disabled={text.trim() === ""} onClick={append} data-testid="live-step-append">
                 {t("workBoard.liveAppendToDetail")}
               </Button>
             ) : (
@@ -732,7 +732,6 @@ function SteerComposer({ entry, onSteer, onStop, onAppendToDetail }: Pick<LiveRu
                 <Button
                   type="button"
                   size="sm"
-                  className="h-6 px-2 text-dense"
                   disabled={!canSteer || text.trim() === "" || tooLong || status.kind === "sending"}
                   onClick={send}
                   data-testid="live-step-steer-send"
@@ -771,7 +770,7 @@ function SettledActions({ entry, onRerun }: { entry: LiveRunEntry; onRerun: (id:
     <div className="space-y-1.5" data-testid="live-step-settled-actions">
       {run.phase === "cancelled" && <p className="text-dense text-muted-foreground">{t("workBoard.liveCancelledFooter")}</p>}
       {item.status !== "completed" && (
-        <Button type="button" size="sm" variant="outline" className="h-7 w-full text-micro" onClick={() => onRerun(item.id)} data-testid="live-step-rerun">
+        <Button type="button" size="sm" variant="outline" className="w-full" onClick={() => onRerun(item.id)} data-testid="live-step-rerun">
           {t("workBoard.liveRerun")}
         </Button>
       )}
@@ -799,9 +798,9 @@ export function LiveRunPanel(props: LiveRunPanelProps) {
         <h3 className="min-w-0 flex-1 truncate text-micro font-semibold">{t("workBoard.liveStepsPanelTitle")}</h3>
         <Button
           type="button"
-          size="icon"
+          size="icon-sm"
           variant="ghost"
-          className={`h-6 w-6 ${pinned ? "bg-muted" : ""}`}
+          className={` ${pinned ? "bg-muted" : ""}`}
           aria-pressed={pinned}
           aria-label={t("workBoard.liveStepsPin")}
           title={t("workBoard.liveStepsPin")}
@@ -811,15 +810,14 @@ export function LiveRunPanel(props: LiveRunPanelProps) {
           <Pin className="h-3.5 w-3.5" />
         </Button>
         <Button
-          type="button"
-          size="icon"
-          variant="ghost"
-          className="h-6 w-6"
+ type="button"
+ size="icon-sm"
+ variant="ghost"
           aria-label={t("workBoard.liveStepsClose")}
-          title={t("workBoard.liveStepsClose")}
-          onClick={onClose}
+ title={t("workBoard.liveStepsClose")}
+ onClick={onClose}
           data-testid="live-step-close"
-        >
+>
           <X className="h-3.5 w-3.5" />
         </Button>
       </header>

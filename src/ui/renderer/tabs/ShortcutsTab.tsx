@@ -198,17 +198,17 @@ export function ShortcutsTab() {
         <div className="space-y-2 rounded-md border border-warning-fill p-3" role="alert" data-testid="shortcuts:replacement">
           <p className="text-body-sm">{t("shortcutsTab.usedBy", { labels: replacement.conflicts.map((row) => t(row.definition.labelKey)).join(", ") })}</p>
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" onClick={() => {
+            <Button onClick={() => {
               const bindings: Record<string, string | null> = Object.fromEntries(replacement.conflicts.map((row) => [row.id, ""]));
               bindings[replacement.id] = replacement.accelerator;
               void persistBindings(bindings, replacement.id);
             }} data-testid="shortcuts:replace">{t("shortcutsTab.replace")}</Button>
-            <Button size="sm" variant="outline" onClick={() => setReplacement(null)} data-testid="shortcuts:cancel-replace">{t("common.cancel")}</Button>
+            <Button variant="outline" onClick={() => setReplacement(null)} data-testid="shortcuts:cancel-replace">{t("common.cancel")}</Button>
           </div>
         </div>
       ) : null}
       {pageError !== null ? <p role="alert" className="text-body-sm ave-mark-destructive">{pageError}</p> : null}
-      <Button variant="outline" size="sm" disabled={counts.modified === 0} onClick={() => {
+      <Button variant="outline" disabled={counts.modified === 0} onClick={() => {
         void persistBindings(Object.fromEntries(rows.filter((row) => row.modified).map((row) => [row.id, null])));
       }} data-testid="shortcuts:reset-all">{t("shortcutsTab.resetAll")}</Button>
       <SettingsSection data-settings-section="shortcuts-list" title={t("shortcutsTab.listTitle")} description={t("shortcutsTab.listDescription")}>
@@ -314,8 +314,8 @@ export function ShortcutsTab() {
                           <Button
                             type="button"
                             variant="ghost"
-                            size="sm"
-                            className="h-7 w-7 shrink-0 p-0"
+                            size="icon-sm"
+                            className="shrink-0"
                             disabled={!row.modified}
                             onClick={() => reset(row.id)}
                             aria-label={t("shortcutsTab.resetAria", { label })}

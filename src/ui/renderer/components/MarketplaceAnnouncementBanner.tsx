@@ -64,7 +64,7 @@ export function MarketplaceAnnouncementBanner({
             variant="outline"
             size="sm"
             onClick={() => onAction(action.target)}
-            className={`h-auto px-2 py-0.5 text-micro ${palette.action}`}
+            className={palette.action}
             data-testid={`marketplace-announcement-action-${index}`}
           >
             {announcementActionLabel(action, locale)}
@@ -72,10 +72,9 @@ export function MarketplaceAnnouncementBanner({
         ))}
         <Button
           variant="ghost"
-          size="sm"
+          size="icon-sm"
           onClick={() => onDismiss(current.id)}
           aria-label={t("marketplaceAnnouncementBanner.dismissAriaLabel")}
-          className="h-auto p-1"
           data-testid="marketplace-announcement-dismiss"
         >
           ✕

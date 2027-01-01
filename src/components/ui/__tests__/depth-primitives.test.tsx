@@ -122,7 +122,7 @@ describe("value tracks are recessed and their thumbs raised", () => {
 });
 
 describe("buttons press", () => {
-  const variantClasses = (variant: "default" | "secondary" | "outline" | "ghost" | "destructive" | "link" | "danger" | "caution") => {
+  const variantClasses = (variant: "default" | "outline" | "ghost" | "destructive" | "link" | "danger" | "caution") => {
     const { container, unmount } = render(<Button variant={variant}>Go</Button>);
     const button = container.querySelector("button");
     const result = { cls: classes(button), depth: button?.getAttribute("data-depth") ?? null, role: button?.getAttribute("data-depth-role") ?? null };
@@ -130,8 +130,8 @@ describe("buttons press", () => {
     return result;
   };
 
-  it("raises the secondary and outline buttons on the press plate, with no drawn border", () => {
-    for (const variant of ["secondary", "outline"] as const) {
+  it("raises the outline button on the press plate, with no drawn border", () => {
+    for (const variant of ["outline"] as const) {
       const { cls, depth, role } = variantClasses(variant);
       expect(cls, variant).toContain("ave-press");
       expect(cls.filter((token) => /^(?:[a-z-]+:)*border(?:-|$)/.test(token)), variant).toEqual([]);

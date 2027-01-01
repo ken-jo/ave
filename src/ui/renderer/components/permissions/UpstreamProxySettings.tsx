@@ -22,7 +22,7 @@ export function UpstreamProxySettings(access: ProxySettingAccess): ReactElement 
           <p className="text-body-sm font-medium">{translate("upstreamProxySettings.title")}</p>
           <p className="text-dense text-muted-foreground">{translate("upstreamProxySettings.description")}</p>
         </div>
-        <Button type="button" size="sm" variant="outline" className="h-7 px-3 text-body-sm" data-testid="upstream-proxy-open-page"
+        <Button type="button" size="sm" variant="outline" data-testid="upstream-proxy-open-page"
           onClick={() => requestSettingsSection({ tab: "proxy", section: "proxy-connection" })}>
           {translate("upstreamProxySettings.openPage")}
         </Button>

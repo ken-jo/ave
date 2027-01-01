@@ -61,7 +61,6 @@ function ConnectButton({
 }) {
   return (
     <Button
-      size="sm"
       className="gap-1.5"
       disabled={busy}
       onClick={() => void onConnect()}
@@ -279,7 +278,6 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
               {t("tailnetSetup.ownDeviceAdmissionOn")}
             </Badge>
             <Button
-              size="sm"
               variant="ghost"
               disabled={admissionBusy}
               onClick={() => void setOwnDeviceAdmission(false)}
@@ -290,7 +288,6 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
           </>
         ) : (
           <Button
-            size="sm"
             variant="outline"
             disabled={admissionBusy}
             onClick={() => void setOwnDeviceAdmission(true)}
@@ -315,7 +312,6 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
 
   const manualToggle = (
     <Button
-      size="sm"
       variant="ghost"
       aria-expanded={showManualForm}
       onClick={() => setShowManualForm((shown) => !shown)}
@@ -366,7 +362,6 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
                 {derivedOrigin}
               </code>
               <Button
-                size="sm"
                 variant="outline"
                 onClick={() => copyToClipboard(derivedOrigin)}
                 data-testid="tailnet-setup-status-copy"
@@ -411,7 +406,6 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
                 {derivedOrigin}
               </code>
               <Button
-                size="sm"
                 variant="outline"
                 onClick={() => copyToClipboard(derivedOrigin)}
                 data-testid="tailnet-setup-done-copy"
@@ -428,14 +422,13 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
           <p className="text-body-sm text-muted-foreground">{t("tailnetSetup.doneOwnDevice")}</p>
           <div className="flex flex-wrap items-center gap-2">
             <Button
-              size="sm"
               variant="outline"
               onClick={onCreateInvitation}
               data-testid="tailnet-setup-create-invitation"
             >
               {t("tailnetSetup.createInvitation")}
             </Button>
-            <Button size="sm" onClick={closeSetup} data-testid="tailnet-setup-close">
+            <Button onClick={closeSetup} data-testid="tailnet-setup-close">
               {t("tailnetSetup.close")}
             </Button>
           </div>

@@ -280,8 +280,8 @@ export function SettingsControlActions({ section }: { section: string }) {
         const disabledReason = control.disabledReason ?? control.loadError ?? (control.loading ? t("settingsEditor.loadingPresence") : undefined) ?? (!control.reset && effectiveSettingValue(editor.defaults, control.id) === undefined ? t("settingsEditor.noDefault") : undefined);
         return <div key={control.id} data-setting-id={control.id} data-setting-registered="true" data-setting-modified={changed ? "true" : "false"} className="flex min-w-0 flex-wrap items-center gap-2">
           <span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">{control.label}{changed && <span className="ml-2 text-primary">{t("settingsEditor.modified")}</span>}</span>
-          <Button size="sm" variant="ghost" className="h-7 text-micro" disabled={busy !== null || !changed || !!disabledReason} aria-label={t("settingsEditor.resetLabel", { label: control.label })} onClick={() => void reset(control.id)}>{t("settingsEditor.reset")}</Button>
-          <Button size="sm" variant="ghost" className="h-7 text-micro" aria-label={t("settingsEditor.copyLabel", { label: control.label })} onClick={() => void copyId(control.id)}>{t("settingsEditor.copyId")}</Button>
+          <Button size="sm" variant="ghost" disabled={busy !== null || !changed || !!disabledReason} aria-label={t("settingsEditor.resetLabel", { label: control.label })} onClick={() => void reset(control.id)}>{t("settingsEditor.reset")}</Button>
+          <Button size="sm" variant="ghost" aria-label={t("settingsEditor.copyLabel", { label: control.label })} onClick={() => void copyId(control.id)}>{t("settingsEditor.copyId")}</Button>
           {disabledReason && <p className="w-full text-micro text-muted-foreground">{disabledReason}</p>}
         </div>;
       })}

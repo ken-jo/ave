@@ -1107,9 +1107,8 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
       {(laterMessages ? canPage && laterMessages.latest : showJumpToBottom) && (
         <Button
           type="button"
-          size="sm"
-          variant="secondary"
-          className="absolute bottom-4 right-5 z-20 h-8 rounded-full px-3 text-micro shadow-(--depth-plane)"
+          variant="outline"
+          className="absolute bottom-4 right-5 z-20    shadow-(--depth-plane)"
           onClick={() => {
             if (laterMessages && historyProtection?.current?.()) return;
             laterMessages?.latest?.();

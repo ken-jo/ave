@@ -92,12 +92,12 @@ export function CliCommandRow() {
         <span className="min-w-0 text-body-sm font-medium">{t("localApiSurfaces.cliLabel")}</span>
         <div className="flex shrink-0 gap-2">
           {canInstall ? (
-            <Button size="sm" variant="outline" disabled={busy} onClick={() => void run("install")} data-testid="cli-command-install">
+            <Button variant="outline" disabled={busy} onClick={() => void run("install")} data-testid="cli-command-install">
               {t("localApiSurfaces.cliInstall")}
             </Button>
           ) : null}
           {canRemove ? (
-            <Button size="sm" variant="outline" disabled={busy} onClick={() => void run("remove")} data-testid="cli-command-remove">
+            <Button variant="outline" disabled={busy} onClick={() => void run("remove")} data-testid="cli-command-remove">
               {t("localApiSurfaces.cliRemove")}
             </Button>
           ) : null}

@@ -174,10 +174,10 @@ export function ProxyTab(access: ProxySettingAccess): ReactElement {
                 placeholder=".example.internal, 10.0.0.0/8" onChange={(event) => change({ bypass: event.target.value })} />
             </Field>
             <div className="flex flex-wrap items-center gap-2">
-              <Button type="submit" size="sm" className="h-7 px-3 text-body-sm" disabled={busy} data-testid="proxy-save">{t("proxyTab.save")}</Button>
-              <Button type="button" size="sm" variant="outline" className="h-7 px-3 text-body-sm" disabled={busy || !draft.address.trim()} data-testid="proxy-check" onClick={() => void check()}>{t("proxyTab.check")}</Button>
+              <Button type="submit" disabled={busy} data-testid="proxy-save">{t("proxyTab.save")}</Button>
+              <Button type="button" variant="outline" disabled={busy || !draft.address.trim()} data-testid="proxy-check" onClick={() => void check()}>{t("proxyTab.check")}</Button>
               {view?.hasCredentials ? (
-                <Button type="button" size="sm" variant="outline" className="h-7 px-3 text-body-sm" disabled={busy} data-testid="proxy-clear-password"
+                <Button type="button" variant="outline" disabled={busy} data-testid="proxy-clear-password"
                   onClick={() => void save({ clearCredentials: true }, t("proxyTab.passwordRemoved")).then((saved) => { if (saved) setEdited(({ username: _username, password: _password, ...rest }) => rest); })}>
                   {t("proxyTab.clearPassword")}
                 </Button>

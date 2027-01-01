@@ -107,7 +107,7 @@ export function TelemetrySection() {
       </div>
       <p className="mt-2 text-micro text-muted-foreground" data-testid="telemetry-enabled-help">{t(appReports ? "diagnosticsTab.telemetryEnabledHelp" : "diagnosticsTab.telemetryExtensionsHelp")}</p>
       <p className="mt-2 text-micro text-muted-foreground" data-testid="telemetry-level-help">{t(appReports ? `diagnosticsTab.telemetryLevelHelp.${level}` : `diagnosticsTab.telemetryExtensionsLevel.${extensionLevel}`)}</p>
-      {appReports && legacyCrashDisabled ? <div className="mt-2 space-y-2" data-testid="telemetry-legacy-consent"><p className="text-micro text-muted-foreground">{t("diagnosticsTab.telemetryLegacyConsent")}</p><Button type="button" size="sm" disabled={saving} onClick={() => void persist({ level, ...telemetryLevelFlags(level), telemetryPromptAnswered: true })}>{t("diagnosticsTab.telemetryConfirmLevel")}</Button></div> : null}
+      {appReports && legacyCrashDisabled ? <div className="mt-2 space-y-2" data-testid="telemetry-legacy-consent"><p className="text-micro text-muted-foreground">{t("diagnosticsTab.telemetryLegacyConsent")}</p><Button type="button" disabled={saving} onClick={() => void persist({ level, ...telemetryLevelFlags(level), telemetryPromptAnswered: true })}>{t("diagnosticsTab.telemetryConfirmLevel")}</Button></div> : null}
       </div>
       {error ? <p role="alert" className="mt-2 text-micro ave-mark-destructive">{error}</p> : null}
       {appReports ? <>

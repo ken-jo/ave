@@ -221,7 +221,6 @@ export function TelegramConnectionContent({ api, onCompleted }: TelegramConnecti
       description={t("telegramConnection.sectionDescription")}
       actions={
         <Button
-          size="sm"
           variant="ghost"
           disabled={busy}
           onClick={() => void refresh()}
@@ -267,7 +266,7 @@ export function TelegramConnectionContent({ api, onCompleted }: TelegramConnecti
                     disabled={busy} onChange={(event) => setOwnerUserId(event.target.value)} data-testid="telegram-connection-owner-user-id" />
                 </label>
                 <p className="text-dense text-muted-foreground">{t("telegramConnection.ownerUserIdHelp")}</p>
-                <Button size="sm" disabled={busy || !isTelegramOwnerUserId(ownerUserId) || ownerUserId === snapshot.ownerUserId}
+                <Button disabled={busy || !isTelegramOwnerUserId(ownerUserId) || ownerUserId === snapshot.ownerUserId}
                   onClick={() => void run(() => api.telegramConnection.setOwnerUserId(ownerUserId), false)} data-testid="telegram-connection-save-owner">
                   {t("telegramConnection.saveOwnerUserId")}
                 </Button>
@@ -309,7 +308,7 @@ export function TelegramConnectionContent({ api, onCompleted }: TelegramConnecti
             ) : null}
 
             {snapshot.state === "disconnected" && !connecting ? (
-              <Button size="sm" disabled={busy} onClick={() => setConnecting(true)} data-testid="telegram-connection-connect">
+              <Button disabled={busy} onClick={() => setConnecting(true)} data-testid="telegram-connection-connect">
                 {t("telegramConnection.connect")}
               </Button>
             ) : null}
@@ -338,10 +337,10 @@ export function TelegramConnectionContent({ api, onCompleted }: TelegramConnecti
                   {t("telegramConnection.backlogNotice")}
                 </p>
                 <div className="mt-3 flex flex-wrap gap-2">
-                  <Button size="sm" disabled={busy || botToken.length === 0} onClick={() => void connect()} data-testid="telegram-connection-submit-token">
+                  <Button disabled={busy || botToken.length === 0} onClick={() => void connect()} data-testid="telegram-connection-submit-token">
                     {t("telegramConnection.connect")}
                   </Button>
-                  <Button size="sm" variant="outline" disabled={busy} onClick={() => { setConnecting(false); setBotToken(""); }}>
+                  <Button variant="outline" disabled={busy} onClick={() => { setConnecting(false); setBotToken(""); }}>
                     {t("telegramConnection.cancel")}
                   </Button>
                 </div>
@@ -351,7 +350,7 @@ export function TelegramConnectionContent({ api, onCompleted }: TelegramConnecti
             {canPair && !readOnly && snapshot.ownerUserId !== null ? (
               <div className="space-y-2">
                 <p className="text-dense text-muted-foreground">{t("telegramConnection.pairingIsNotAccess")}</p>
-                <Button size="sm" disabled={busy} onClick={() => void createPairingCode()} data-testid="telegram-connection-create-pairing-code">
+                <Button disabled={busy} onClick={() => void createPairingCode()} data-testid="telegram-connection-create-pairing-code">
                   {snapshot.pendingCode === null
                     ? t("telegramConnection.createPairingCode")
                     : t("telegramConnection.regeneratePairingCode")}
@@ -367,7 +366,7 @@ export function TelegramConnectionContent({ api, onCompleted }: TelegramConnecti
                   <code className="max-w-full overflow-x-auto rounded bg-background px-2 py-1 font-mono text-micro" data-testid="telegram-connection-pairing-code">
                     {issuedCode.code}
                   </code>
-                  <Button size="sm" variant="outline" onClick={copyCode} data-testid="telegram-connection-copy-code">
+                  <Button variant="outline" onClick={copyCode} data-testid="telegram-connection-copy-code">
                     {copied ? t("telegramConnection.copied") : t("telegramConnection.copy")}
                   </Button>
                   <a
@@ -415,7 +414,6 @@ export function TelegramConnectionContent({ api, onCompleted }: TelegramConnecti
                   </NativeSelect>
                 </label>
                 <Button
-                  size="sm"
                   disabled={busy}
                   onClick={() => void run(() => api.telegramConnection.approveCurrentConversation(duration))}
                   data-testid="telegram-connection-approve"
@@ -440,7 +438,7 @@ export function TelegramConnectionContent({ api, onCompleted }: TelegramConnecti
                 <p className="text-dense text-muted-foreground">{t("telegramConnection.pauseNotice")}</p>
                 <div className="flex flex-wrap gap-2">
                   {snapshot.state === "paused-by-owner" ? (
-                    <Button size="sm" disabled={busy} onClick={() => void run(() => api.telegramConnection.resume())} data-testid="telegram-connection-resume">
+                    <Button disabled={busy} onClick={() => void run(() => api.telegramConnection.resume())} data-testid="telegram-connection-resume">
                       {t("telegramConnection.resume")}
                     </Button>
                   ) : snapshot.state === "error" || snapshot.state === "reconnecting" ? (
@@ -453,7 +451,7 @@ export function TelegramConnectionContent({ api, onCompleted }: TelegramConnecti
                       control here (Disconnect) would spend. While reconnecting
                       main is already retrying on its own; this is "now".
                     */
-                    <Button size="sm" disabled={busy} onClick={() => void run(() => api.telegramConnection.resume())} data-testid="telegram-connection-retry">
+                    <Button disabled={busy} onClick={() => void run(() => api.telegramConnection.resume())} data-testid="telegram-connection-retry">
                       {t("telegramConnection.retry")}
                     </Button>
                   ) : null}
@@ -461,13 +459,12 @@ export function TelegramConnectionContent({ api, onCompleted }: TelegramConnecti
                       nothing; one that is reconnecting is still trying to reach
                       Telegram, and the owner may want that to stop. */}
                   {snapshot.state !== "paused-by-owner" && snapshot.state !== "error" ? (
-                    <Button size="sm" variant="outline" disabled={busy} onClick={() => void run(() => api.telegramConnection.pause())} data-testid="telegram-connection-pause">
+                    <Button variant="outline" disabled={busy} onClick={() => void run(() => api.telegramConnection.pause())} data-testid="telegram-connection-pause">
                       {t("telegramConnection.pause")}
                     </Button>
                   ) : null}
                   {snapshot.approval !== null ? (
                     <Button
-                      size="sm"
                       variant="outline"
                       disabled={busy}
                       onClick={() => void run(() => api.telegramConnection.revokeApproval(snapshot.approval!.id))}
@@ -478,7 +475,6 @@ export function TelegramConnectionContent({ api, onCompleted }: TelegramConnecti
                   ) : null}
                   {snapshot.pairing !== null ? (
                     <Button
-                      size="sm"
                       variant="outline"
                       disabled={busy}
                       onClick={() => void run(() => api.telegramConnection.revokePairing(snapshot.pairing!.id))}
@@ -487,7 +483,7 @@ export function TelegramConnectionContent({ api, onCompleted }: TelegramConnecti
                       {t("telegramConnection.unpair")}
                     </Button>
                   ) : null}
-                  <Button size="sm" variant="outline" disabled={busy} onClick={() => void run(() => api.telegramConnection.disconnect())} data-testid="telegram-connection-disconnect">
+                  <Button variant="outline" disabled={busy} onClick={() => void run(() => api.telegramConnection.disconnect())} data-testid="telegram-connection-disconnect">
                     {t("telegramConnection.disconnect")}
                   </Button>
                 </div>

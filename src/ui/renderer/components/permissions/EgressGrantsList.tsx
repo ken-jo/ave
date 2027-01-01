@@ -165,7 +165,7 @@ export function EgressGrantsList({ fetcher, revoker }: EgressGrantsListProps): R
               <Button
                 size="sm"
                 variant="outline"
-                className="h-7 shrink-0 px-2 text-body-sm"
+                className="shrink-0"
                 disabled={busy}
                 data-testid="egress-grant-revoke"
                 onClick={() => void revoke(grant)}

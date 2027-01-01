@@ -209,7 +209,7 @@ export function DiagnosticsSection({ defaultDateFrom, defaultDateTo }: Diagnosti
     return () => { restoreRefreshFocus.current = document.activeElement === button; };
   }, []);
   const refreshButton = (
-    <Button ref={refreshRef} data-settings-transient="true" size="sm" className="h-8 gap-1" variant="outline" onClick={() => void refreshLogs()}>
+    <Button ref={refreshRef} data-settings-transient="true" className="gap-1" variant="outline" onClick={() => void refreshLogs()}>
       {logErr && <RotateCw className="size-3" aria-hidden="true" />}
       {t("diagnosticsTab.logRefresh")}
     </Button>
@@ -236,7 +236,7 @@ export function DiagnosticsSection({ defaultDateFrom, defaultDateTo }: Diagnosti
         {consentLoadError && (
           <div className="space-y-2">
             <p role="alert" className="text-dense ave-mark-destructive">{consentLoadError}</p>
-            <Button data-settings-transient="true" size="sm" variant="outline" onClick={() => void loadConsent(true)} disabled={consentLoading}>{t("common.retry")}</Button>
+            <Button data-settings-transient="true" variant="outline" onClick={() => void loadConsent(true)} disabled={consentLoading}>{t("common.retry")}</Button>
           </div>
         )}
         {saveError && <p role="alert" className="text-dense ave-mark-destructive">{saveError}</p>}
@@ -244,7 +244,7 @@ export function DiagnosticsSection({ defaultDateFrom, defaultDateTo }: Diagnosti
           <p className="text-dense ave-mark-warning">{t("diagnosticsTab.bundleCrashDumpWarning")}</p>
         )}
         <div className="flex items-center gap-2">
-          <Button data-settings-transient="true" size="sm" className="h-8" onClick={() => void handleExport()} disabled={exporting || saving || consentLoading || includeCrashDumps === null}>
+          <Button data-settings-transient="true" onClick={() => void handleExport()} disabled={exporting || saving || consentLoading || includeCrashDumps === null}>
             {exporting ? t("diagnosticsTab.bundleExporting") : t("diagnosticsTab.bundleExportButton")}
           </Button>
           {exportMsg && <span className="text-dense text-muted-foreground">{exportMsg}</span>}
@@ -303,7 +303,7 @@ export function DiagnosticsSection({ defaultDateFrom, defaultDateTo }: Diagnosti
         data-settings-section="diagnostics-crash"
         title={t("diagnosticsTab.crashSectionTitle")}
         actions={
-          <Button data-settings-transient="true" size="sm" className="h-8" variant="outline" onClick={() => void refreshCrashes()}>
+          <Button data-settings-transient="true" variant="outline" onClick={() => void refreshCrashes()}>
             {t("diagnosticsTab.logRefresh")}
           </Button>
         }

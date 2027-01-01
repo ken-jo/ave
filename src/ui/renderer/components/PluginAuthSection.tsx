@@ -95,13 +95,12 @@ export function PluginAuthSection({
           {state.kind === "authed" ? (
             auth.logoutTool ? (
               <Button
-                size="sm"
-                variant="outline"
-                className="h-7 text-micro"
-                onClick={() => void handleLogout()}
-                disabled={working}
+ size="sm"
+ variant="outline"
+ onClick={() => void handleLogout()}
+ disabled={working}
                 data-testid={`plugin-auth-logout-${pluginId}`}
-              >
+>
                 {working ? t("pluginAuthSection.working") : t("pluginAuthSection.logoutButton")}
               </Button>
             ) : (
@@ -116,13 +115,12 @@ export function PluginAuthSection({
             <span className="text-tiny text-muted-foreground">{t("pluginAuthSection.checking")}</span>
           ) : (
             <Button
-              size="sm"
-              variant="default"
-              className="h-7 text-micro"
-              onClick={() => void handleLogin()}
-              disabled={working}
+ size="sm"
+ variant="default"
+ onClick={() => void handleLogin()}
+ disabled={working}
               data-testid={`plugin-auth-login-${pluginId}`}
-            >
+>
               {working ? t("pluginAuthSection.loggingIn") : t("pluginAuthSection.loginButton")}
             </Button>
           )}

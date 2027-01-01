@@ -184,7 +184,7 @@ export function TerminalBlocksBar({
                           type="button"
                           size="sm"
                           variant="outline"
-                          className="h-6 gap-1 px-2"
+                          className="gap-1"
                           title={t("terminalBlocks.copyTitle")}
                           onClick={() => void withBlock(block.id, (text) => copy(text.copy))}
                           data-testid="terminal-block-copy"
@@ -197,7 +197,7 @@ export function TerminalBlocksBar({
                             type="button"
                             size="sm"
                             variant="outline"
-                            className="h-6 gap-1 px-2"
+                            className="gap-1"
                             title={t("terminalBlocks.attachTitle")}
                             onClick={() => attach(block.id)}
                             data-testid="terminal-block-attach"

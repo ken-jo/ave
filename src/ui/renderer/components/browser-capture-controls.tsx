@@ -173,7 +173,7 @@ export function BrowserCaptureControls({ api, tabId, composerGroupId, paneChatGr
   return <>
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button ref={triggerRef} type="button" variant="ghost" size="sm" className="h-7 gap-1 px-2 text-micro" disabled={busy}
+        <Button ref={triggerRef} type="button" variant="ghost" size="sm" className="gap-1" disabled={busy}
           data-testid="browser-capture-menu"><Camera className="h-3.5 w-3.5" aria-hidden="true" />{t("browserCapture.capture")}</Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" onCloseAutoFocus={(event) => {

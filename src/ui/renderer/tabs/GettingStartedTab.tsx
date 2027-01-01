@@ -162,7 +162,6 @@ export function GettingStartedTab() {
         <p className="text-body-sm text-muted-foreground">{t("gettingStarted.approvalsBody")}</p>
         <Button
           type="button"
-          size="sm"
           variant="outline"
           aria-expanded={approvalSampleShown}
           onClick={() => setApprovalSampleShown((shown) => !shown)}
@@ -192,7 +191,7 @@ export function GettingStartedTab() {
         ) : null}
         {visibilityFailed ? <p role="alert" className="text-body-sm ave-mark-destructive">{t("gettingStarted.saveFailed")}</p> : null}
         <div className="flex flex-wrap items-center gap-2">
-          <Button type="button" size="sm" variant="outline" onClick={guide.replayWelcome} data-testid="getting-started:replay-welcome">
+          <Button type="button" variant="outline" onClick={guide.replayWelcome} data-testid="getting-started:replay-welcome">
             {t("gettingStarted.replayWelcome")}
           </Button>
         </div>
@@ -215,7 +214,6 @@ export function GettingStartedTab() {
         <p className="text-body-sm text-muted-foreground">{t("gettingStarted.documentEngineBody")}</p>
         <Button
           type="button"
-          size="sm"
           variant="outline"
           onClick={() => guide.open("document-engine")}
           data-testid="getting-started:open-document-engine"

@@ -323,7 +323,7 @@ export function ToolActivityBody({
             type="button"
             variant="ghost"
             size="sm"
-            className="w-full justify-start gap-2 text-micro"
+            className="w-full justify-start gap-2"
             data-testid="tool-activity-open-tab"
             onClick={onOpenActivityTab}
           >

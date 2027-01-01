@@ -657,11 +657,11 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
       {/* Inline lifecycle actions. stopPropagation so the card's open-detail
           click does not also fire when the user only wanted to transition. */}
       <div className="mt-2.5 flex flex-wrap justify-end gap-1">
-        <Button size="sm" variant="ghost" className="h-6 px-2 text-dense" onClick={(event) => { event.stopPropagation(); onMove(item.id); }} data-testid="work-board-move">
+        <Button size="sm" variant="ghost" onClick={(event) => { event.stopPropagation(); onMove(item.id); }} data-testid="work-board-move">
           {t("workBoard.moveTitle")}
         </Button>
         {item.templateId && item.runId ? (
-          <Button type="button" size="sm" variant="ghost" className="mr-auto h-6 px-2 text-dense"
+          <Button type="button" size="sm" variant="ghost" className="mr-auto"
             disabled={item.templateRunError !== undefined}
             onClick={event => { event.stopPropagation(); actions.onOpenWorkflowRun(item); }}>
             {t("workflowTemplates.openRun")}
@@ -669,8 +669,8 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
         ) : live && (
           <Button
             size="sm"
-            variant={stepsShowing ? "secondary" : "ghost"}
-            className="mr-auto h-6 px-2 text-dense"
+            variant={stepsShowing ? "outline" : "ghost"}
+            className="mr-auto"
             aria-pressed={stepsShowing}
             aria-controls={LIVE_STEP_PANEL_ID}
             onClick={(e) => {
@@ -687,7 +687,6 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
           <Button
             size="sm"
             variant="ghost"
-            className="h-6 px-2 text-dense"
             aria-label={t("workBoard.clearRunLabel", { id: item.id })}
             onClick={(e) => {
               e.stopPropagation();
@@ -702,7 +701,6 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
           <Button
             size="sm"
             variant="ghost"
-            className="h-6 px-2 text-dense"
             onClick={(e) => {
               e.stopPropagation();
               onRun(item.id);
@@ -717,7 +715,6 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
           <Button
             size="sm"
             variant="ghost"
-            className="h-6 px-2 text-dense"
             onClick={(e) => {
               e.stopPropagation();
               onStart(item.id);
@@ -731,7 +728,6 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
           <Button
             size="sm"
             variant="ghost"
-            className="h-6 px-2 text-dense"
             onClick={(e) => {
               e.stopPropagation();
               onComplete(item.id);
@@ -745,7 +741,6 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
           <Button
             size="sm"
             variant="ghost"
-            className="h-6 px-2 text-dense"
             onClick={(e) => {
               e.stopPropagation();
               onReopen(item.id);
@@ -938,7 +933,7 @@ export function WorkItemCreateDialog({ api, project, onClose, onCreated }: Creat
         <DialogHeader className="flex flex-row items-center justify-between space-y-0">
           <DialogTitle className="text-body">{t("workBoard.createTitle")}</DialogTitle>
           <DialogClose asChild>
-            <Button size="sm" variant="ghost" className="-mr-2 h-7 w-7 p-0" aria-label={t("workBoard.closeAriaLabel")}>✕</Button>
+            <Button size="icon-sm" variant="ghost" className="-mr-2" aria-label={t("workBoard.closeAriaLabel")}>✕</Button>
           </DialogClose>
         </DialogHeader>
 
@@ -994,9 +989,8 @@ export function WorkItemCreateDialog({ api, project, onClose, onCreated }: Creat
         </div>
 
         <DialogFooter>
-          <Button size="sm" variant="outline" onClick={onClose}>{t("workBoard.cancelButton")}</Button>
+          <Button variant="outline" onClick={onClose}>{t("workBoard.cancelButton")}</Button>
           <Button
-            size="sm"
             disabled={submitting || !title.trim()}
             onClick={() => void handleSubmit()}
             data-testid="work-board-create-submit"
@@ -1394,7 +1388,7 @@ function WorkItemDetailDialog({ api, itemId, run, openLatestRun, onClose, onChan
         <DialogHeader className="flex flex-row items-center justify-between space-y-0">
           <DialogTitle className="text-body">{t("workBoard.detailTitle")}</DialogTitle>
           <DialogClose asChild>
-            <Button size="sm" variant="ghost" className="-mr-2 h-7 w-7 p-0" aria-label={t("workBoard.closeAriaLabel")}>✕</Button>
+            <Button size="icon-sm" variant="ghost" className="-mr-2" aria-label={t("workBoard.closeAriaLabel")}>✕</Button>
           </DialogClose>
         </DialogHeader>
 
@@ -1494,9 +1488,7 @@ function WorkItemDetailDialog({ api, itemId, run, openLatestRun, onClose, onChan
         {item && (
           <DialogFooter className="sm:justify-between">
             <Button
-              size="sm"
-              variant="ghost"
-              className="ave-mark-destructive"
+              variant="danger"
               disabled={busy}
               onClick={() => void runLifecycle("delete")}
               aria-label={t("workBoard.deleteTaskWithStagesLabel")}
@@ -1508,7 +1500,6 @@ function WorkItemDetailDialog({ api, itemId, run, openLatestRun, onClose, onChan
             <div className="flex gap-2">
               {!isCompleted && (
                 <Button
-                  size="sm"
                   variant="outline"
                   disabled={busy || isRunInFlight(run)}
                   onClick={() => onRun(item.id)}
@@ -1522,11 +1513,10 @@ function WorkItemDetailDialog({ api, itemId, run, openLatestRun, onClose, onChan
                   {isRunInFlight(run) ? t("workBoard.runBusyShort") : t("workBoard.runButton")}
                 </Button>
               )}
-              <Button size="sm" variant="outline" disabled={busy} onClick={onClose}>
+              <Button variant="outline" disabled={busy} onClick={onClose}>
                 {t("workBoard.cancelButton")}
               </Button>
               <Button
-                size="sm"
                 variant="outline"
                 disabled={busy}
                 onClick={() => void runLifecycle(isCompleted ? "reopen" : "complete")}
@@ -1535,7 +1525,6 @@ function WorkItemDetailDialog({ api, itemId, run, openLatestRun, onClose, onChan
                 {isCompleted ? t("workBoard.reopenButton") : t("workBoard.completeButton")}
               </Button>
               <Button
-                size="sm"
                 disabled={!canSave}
                 onClick={() => void handleSave()}
                 data-testid="work-board-detail-save"
@@ -1736,7 +1725,7 @@ function ReportResultBlock({
         <span className="text-dense font-medium text-muted-foreground">
           {t("workBoard.reportResultHeading")} · {result.period}
         </span>
-        <Button size="sm" variant="ghost" className="h-5 px-1 text-dense" onClick={onClose}>
+        <Button size="sm" variant="ghost" onClick={onClose}>
           {t("workBoard.reportClose")}
         </Button>
       </div>
@@ -2375,7 +2364,7 @@ export function WorkBoardPanel({
             <span>{t("workBoard.showSchedule")}</span>
           </Label>
           {onOpenSchedule && (
-            <Button type="button" variant="link" size="sm" className="h-auto px-0 text-micro" onClick={onOpenSchedule}>
+            <Button type="button" variant="link" size="sm" onClick={onOpenSchedule}>
               {t("workBoard.openSchedule")}
             </Button>
           )}

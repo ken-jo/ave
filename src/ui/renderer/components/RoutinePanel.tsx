@@ -60,8 +60,8 @@ export function InvalidRoutineRow({ routine, onRemove }: { routine: InvalidRouti
         </div>
         <Button
           size="sm"
-          variant="ghost"
-          className="h-7 shrink-0 px-2 text-dense ave-mark-destructive"
+          variant="danger"
+          className="shrink-0"
           onClick={() => onRemove(routine.id)}
         >
           {t("routinePanel.deleteButton")}
@@ -291,7 +291,7 @@ export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: sl
         <DialogHeader className="flex flex-row items-center justify-between space-y-0">
           <DialogTitle className="text-body">{t("routinePanel.addRoutineTitle")}</DialogTitle>
           <DialogClose asChild>
-            <Button size="sm" variant="ghost" className="-mr-2 h-7 w-7 p-0" aria-label={t("routinePanel.closeAriaLabel")}>✕</Button>
+            <Button size="icon-sm" variant="ghost" className="-mr-2" aria-label={t("routinePanel.closeAriaLabel")}>✕</Button>
           </DialogClose>
         </DialogHeader>
 
@@ -474,7 +474,6 @@ export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: sl
                         type="button"
                         size="sm"
                         variant="ghost"
-                        className="h-7 px-2 text-dense"
                         onClick={() => setAllowedPluginIds([])}
                         data-testid="routine-clear-allowed-plugins"
                       >

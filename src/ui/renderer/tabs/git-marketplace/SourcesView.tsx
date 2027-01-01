@@ -161,10 +161,10 @@ export function SourcesView({ api, sources, onChanged, onAdd, highlightId = null
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-micro text-muted-foreground">{t("gitMarketplace.sources.description")}</p>
         <div className="flex gap-2">
-          <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => void run("all", () => api.refreshSources())} data-testid="git-marketplace:sources:refresh-all">
+          <Button variant="outline" disabled={busy !== null} onClick={() => void run("all", () => api.refreshSources())} data-testid="git-marketplace:sources:refresh-all">
             {t("gitMarketplace.sources.refreshAll")}
           </Button>
-          <Button size="sm" onClick={onAdd}>{t("gitMarketplace.add.title")}</Button>
+          <Button onClick={onAdd}>{t("gitMarketplace.add.title")}</Button>
         </div>
       </div>
       {failure && (
@@ -257,7 +257,7 @@ export function SourcesView({ api, sources, onChanged, onAdd, highlightId = null
                       <Button
                         size="sm"
                         variant="link"
-                        className="h-auto p-0 pl-1 text-micro"
+                        className="ml-1"
                         data-testid={`git-marketplace:source:${source.id}:copy-details`}
                         onClick={() => void navigator.clipboard?.writeText(scrubDiagnosticSecrets(status.message))}
                       >
@@ -275,7 +275,6 @@ export function SourcesView({ api, sources, onChanged, onAdd, highlightId = null
                       <Button
                         size="sm"
                         variant="link"
-                        className="h-auto p-0 text-micro"
                         disabled={busy !== null}
                         onClick={() => allowFor(source, status.state === "unreachable" ? status : { code: "SOURCE_AUTH_REQUIRED", ...(status.detail ? { detail: status.detail } : {}) })}
                         data-testid={`git-marketplace:source:${source.id}:allow`}
@@ -284,7 +283,7 @@ export function SourcesView({ api, sources, onChanged, onAdd, highlightId = null
                       </Button>
                     )}
                     {status.state === "history-rewritten" && status.reviewable && (
-                      <Button size="sm" variant="link" className="h-auto p-0 pl-1 text-micro" onClick={() => setConfirm({ kind: "rewrite", source, candidate: status.candidate })}>
+                      <Button size="sm" variant="link" className="ml-1" onClick={() => setConfirm({ kind: "rewrite", source, candidate: status.candidate })}>
                         {t("gitMarketplace.sources.review")}
                       </Button>
                     )}
@@ -303,7 +302,6 @@ export function SourcesView({ api, sources, onChanged, onAdd, highlightId = null
                         <Button
                           size="sm"
                           variant="outline"
-                          className="h-7 px-2 text-micro"
                           disabled={busy !== null}
                           onClick={() => void run(source.id, () => api.repairSource(source.id))}
                           data-testid={`git-marketplace:source:${source.id}:repair`}
@@ -311,7 +309,7 @@ export function SourcesView({ api, sources, onChanged, onAdd, highlightId = null
                           {busy === source.id ? t("gitMarketplace.sources.status.repairing") : t("gitMarketplace.sources.repair")}
                         </Button>
                       ) : status.state === "id-holds-credential" ? null : (
-                        <Button size="sm" variant="ghost" className="h-7 px-2 text-micro" disabled={busy !== null} onClick={() => void run(source.id, () => api.refreshSources(source.id))}>
+                        <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => void run(source.id, () => api.refreshSources(source.id))}>
                           {busy === source.id ? t("gitMarketplace.sources.status.syncing") : t("gitMarketplace.sources.refresh")}
                         </Button>
                       )}
@@ -320,7 +318,6 @@ export function SourcesView({ api, sources, onChanged, onAdd, highlightId = null
                         <Button
                           size="sm"
                           variant="ghost"
-                          className="h-7 px-2 text-micro"
                           disabled={busy !== null}
                           onClick={() => void run(source.id, () => api.revealSource(source.id))}
                           data-testid={`git-marketplace:source:${source.id}:reveal`}
@@ -329,12 +326,12 @@ export function SourcesView({ api, sources, onChanged, onAdd, highlightId = null
                         </Button>
                       )}
                       {source.transport === "git" && source.auth === "token" && source.tokenHost && (
-                        <Button size="sm" variant="ghost" className="h-7 px-2 text-micro" onClick={() => openToken(source)} data-testid={`git-marketplace:source:${source.id}:set-token`}>
+                        <Button size="sm" variant="ghost" onClick={() => openToken(source)} data-testid={`git-marketplace:source:${source.id}:set-token`}>
                           {t("gitMarketplace.sources.setToken")}
                         </Button>
                       )}
                       {source.canRemove && (
-                        <Button size="sm" variant="ghost" className="h-7 px-2 text-micro ave-mark-destructive" onClick={() => setConfirm({ kind: "remove", source })} data-testid={`git-marketplace:source:${source.id}:remove`}>
+                        <Button size="sm" variant="danger" onClick={() => setConfirm({ kind: "remove", source })} data-testid={`git-marketplace:source:${source.id}:remove`}>
                           {t("gitMarketplace.sources.remove")}
                         </Button>
                       )}

@@ -104,7 +104,7 @@ export function SandboxStatusBadge({
         </Tooltip>
       </TooltipProvider>
       {statusQueryFailed && onRetry ? (
-        <Button type="button" size="sm" variant="ghost" onClick={onRetry} className="h-6 min-w-0 px-1 text-caption" title={retryLabel}>
+        <Button type="button" size="sm" variant="ghost" onClick={onRetry} className="min-w-0" title={retryLabel}>
           <span className="truncate">{retryLabel}</span>
         </Button>
       ) : null}

@@ -108,7 +108,6 @@ export function AccessibilitySignalsSettings() {
               <Button
                 type="button"
                 variant="outline"
-                size="sm"
                 aria-label={t("accessibilitySignals.playAriaLabel", { signal: label })}
                 data-testid={`accessibility-signal-play:${id}`}
                 onClick={() => handlePreview(id)}

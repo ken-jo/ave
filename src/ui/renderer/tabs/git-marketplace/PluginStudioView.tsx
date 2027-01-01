@@ -245,12 +245,12 @@ export function PluginStudioView({ api, onInstalled }: { api: PluginStudioApi; o
   const reviewed = view?.reviewStatus === "reviewed";
   return <div className="mt-3 space-y-4" data-testid="plugin-studio">
     <div className="flex flex-wrap gap-2">
-      <Button size="sm" variant="outline" onClick={() => void importPackage()} data-testid="plugin-studio:import">{t("pluginStudio.import")}</Button>
-      <Button size="sm" variant="outline" onClick={() => void installFile()} data-testid="plugin-studio:install-file">{t("pluginStudio.installFile")}</Button>
+      <Button variant="outline" onClick={() => void importPackage()} data-testid="plugin-studio:import">{t("pluginStudio.import")}</Button>
+      <Button variant="outline" onClick={() => void installFile()} data-testid="plugin-studio:install-file">{t("pluginStudio.installFile")}</Button>
     </div>
     {failure && <p className="text-body-sm ave-mark-destructive" role="alert">{failure}</p>}
     {view ? <div className="space-y-3" data-testid="plugin-studio:review">
-      <div className="flex items-center justify-between"><h3 className="text-body font-semibold">{t("pluginStudio.reviewTitle", { name: view.draft.name })}</h3><Button size="sm" variant="ghost" onClick={() => setView(null)}>{t("pluginStudio.back")}</Button></div>
+      <div className="flex items-center justify-between"><h3 className="text-body font-semibold">{t("pluginStudio.reviewTitle", { name: view.draft.name })}</h3><Button variant="ghost" onClick={() => setView(null)}>{t("pluginStudio.back")}</Button></div>
       {view.reviewStatus === "needs-review" && <p className="text-micro text-muted-foreground" data-testid="plugin-studio:review-status">{t("pluginStudio.needsReview")}</p>}
       <DiagnosticGroup title={t("pluginStudio.lost")} diagnostics={view.diagnostics.filter((item) => item.group === "lost")} />
       <DiagnosticGroup title={t("pluginStudio.rewritten")} diagnostics={view.diagnostics.filter((item) => item.group === "rewritten")} />
@@ -284,7 +284,7 @@ export function PluginStudioView({ api, onInstalled }: { api: PluginStudioApi; o
       <div className="grid gap-2 sm:grid-cols-2"><Input value={reviewVersion} onChange={(event) => setReviewVersion(event.target.value)} aria-label={t("pluginStudio.version")} /><Input value={reviewDescription} onChange={(event) => setReviewDescription(event.target.value)} aria-label={t("pluginStudio.description")} /></div>
       {view.draft.pendingHooks.map((hook, index) => <div key={index} className="space-y-1 rounded border p-2 text-micro" data-testid={`plugin-studio:pending-hook:${index}`}><strong>{hook.event} · {t("pluginStudio.needsAdaptation")}</strong><p>{hook.sourcePath}</p><p>{t("pluginStudio.hookAdaptation")}</p><Textarea value={hookCommands[index] ?? ""} onChange={(event) => setHookCommands((current) => current.map((value, i) => i === index ? event.target.value : value))} aria-label={`${hook.event} argv`} /></div>)}
       {view.draft.pendingHooks.length > 0 && <label className="flex items-center gap-2 text-micro"><Checkbox checked={adaptedHooksConfirmed} onCheckedChange={(value) => setAdaptedHooksConfirmed(value === true)} />{t("pluginStudio.hooksConfirmed")}</label>}
-      <Button size="sm" variant="outline" onClick={() => void saveReviewEdits()} data-testid="plugin-studio:save-review">{t("pluginStudio.saveReview")}</Button>
+      <Button variant="outline" onClick={() => void saveReviewEdits()} data-testid="plugin-studio:save-review">{t("pluginStudio.saveReview")}</Button>
       {view.lint.length > 0 && <section className="rounded-md border p-3"><h4 className="text-body-sm font-semibold">{t("pluginStudio.lintTitle")}</h4><p className="text-micro text-muted-foreground">{t("pluginStudio.lintAdvisory")}</p><ul className="list-disc pl-5 text-micro">{view.lint.map((item, index) => <li key={index}>{item.path}: {item.message} · <code>{item.matched}</code></li>)}</ul></section>}
       {view.files.map((file) => <section key={file.path} className="space-y-1 border-t pt-2"><h4 className="font-mono text-micro font-semibold">{file.path}</h4>{file.text !== null && (/^skills\/[a-z][a-z0-9-]*\/SKILL\.md$/u.test(file.path) || /^ai\.agent-connector\.ave\/prompts\/[a-z][a-z0-9-]*\.md$/u.test(file.path) || file.path === "ai.agent-connector.ave/routines.json" || file.path === "mcp.json")
         ? <Textarea className="min-h-28 font-mono text-micro" value={fileEdits[file.path] ?? ""} onChange={(event) => setFileEdits((current) => ({ ...current, [file.path]: event.target.value }))} aria-label={file.path} />
@@ -293,10 +293,10 @@ export function PluginStudioView({ api, onInstalled }: { api: PluginStudioApi; o
         ? <Button onClick={() => void reloadLocal()} data-testid="plugin-studio:reload-local">{t("pluginStudio.reloadLocalContent")}</Button>
         : <Button disabled={view.errors.length > 0} onClick={() => void runLocal()} data-testid="plugin-studio:run-local">{t("pluginStudio.runLocal")}</Button>}
         <label className="flex items-center gap-2 text-micro"><Checkbox checked={confirmed} onCheckedChange={(value) => setConfirmed(value === true)} />{t("pluginStudio.readConfirm")}</label>
-        <Button size="sm" variant="outline" disabled={!confirmed || view.errors.length > 0 || reviewed} onClick={() => void markReviewed()} data-testid="plugin-studio:mark-reviewed">{t("pluginStudio.markReviewed")}</Button>
+        <Button variant="outline" disabled={!confirmed || view.errors.length > 0 || reviewed} onClick={() => void markReviewed()} data-testid="plugin-studio:mark-reviewed">{t("pluginStudio.markReviewed")}</Button>
         <label className="flex items-center gap-2 text-micro"><Checkbox checked={projection} onCheckedChange={(value) => setProjection(value === true)} />{t("pluginStudio.legacyProjection")}</label>
-        <Button size="sm" variant="outline" disabled={!reviewed} onClick={() => void share()} data-testid="plugin-studio:share">{t("pluginStudio.share")}</Button>
-        <Button size="sm" variant="outline" disabled={!reviewed} onClick={() => void shareCheckout()} data-testid="plugin-studio:share-checkout">{t("pluginStudio.shareCheckout")}</Button>
+        <Button variant="outline" disabled={!reviewed} onClick={() => void share()} data-testid="plugin-studio:share">{t("pluginStudio.share")}</Button>
+        <Button variant="outline" disabled={!reviewed} onClick={() => void shareCheckout()} data-testid="plugin-studio:share-checkout">{t("pluginStudio.shareCheckout")}</Button>
       </div>
       {checkoutSteps.length > 0 && <ol className="list-decimal pl-5 text-micro" data-testid="plugin-studio:checkout-steps">{checkoutSteps.map((step) => <li key={step}>{step}</li>)}</ol>}
     </div> : <div className="space-y-3">

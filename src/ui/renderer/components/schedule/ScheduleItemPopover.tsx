@@ -163,7 +163,7 @@ export function ScheduleItemPopover(props: ScheduleItemPopoverProps) {
   const connectable = scheduled && routine.execution === "llm-session";
   const linkedChat = routine.targetSessionId;
   const openChat = linkedChat && !routine.orphanedAt && props.onOpenSession ? (
-    <Button size="sm" variant="outline" className="h-8 shrink-0 self-end" onClick={() => props.onOpenSession?.(linkedChat)}>
+    <Button variant="outline" className="shrink-0 self-end" onClick={() => props.onOpenSession?.(linkedChat)}>
       {t("schedulePanel.openChat")}
     </Button>
   ) : null;
@@ -179,7 +179,7 @@ export function ScheduleItemPopover(props: ScheduleItemPopoverProps) {
             })}
           </div>
         </div>
-        <Button size="sm" variant="ghost" className="h-7 w-7 shrink-0 p-0" aria-label={t("routinePanel.closeAriaLabel")} onClick={props.onClose}>
+        <Button size="icon-sm" variant="ghost" className="shrink-0" aria-label={t("routinePanel.closeAriaLabel")} onClick={props.onClose}>
           <X className="h-4 w-4" />
         </Button>
       </div>
@@ -309,7 +309,7 @@ export function ScheduleItemPopover(props: ScheduleItemPopoverProps) {
         <Button size="sm" variant="outline" disabled={Boolean(routine.pausedAt || routine.orphanedAt || routine.chatDeletionStatus) || props.running} onClick={props.onRunNow}>
           <Play className="mr-1 h-3.5 w-3.5" />{t("routinePanel.triggerNowButton")}
         </Button>
-        <Button size="sm" variant="outline" className="ave-mark-destructive" onClick={props.onDelete}>
+        <Button size="sm" variant="danger" onClick={props.onDelete}>
           <Trash2 className="mr-1 h-3.5 w-3.5" />{t("routinePanel.deleteButton")}
         </Button>
         <Button size="sm" className="ml-auto" disabled={completed || !dirty || saving} onClick={() => void save()}>

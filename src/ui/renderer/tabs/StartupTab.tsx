@@ -362,7 +362,6 @@ export function StartupTab() {
               <Button
                 type="button"
                 variant="outline"
-                size="sm"
                 onClick={startCapture}
                 disabled={!loaded}
                 data-testid="startup-accelerator-record"
@@ -373,7 +372,6 @@ export function StartupTab() {
               <Button
                 type="button"
                 variant="ghost"
-                size="sm"
                 onClick={handleClearAccelerator}
                 disabled={!loaded || toggleWindow === null}
                 data-testid="startup-accelerator-clear"

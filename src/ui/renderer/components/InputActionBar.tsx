@@ -1014,7 +1014,7 @@ export function ComposerShellTasksHelp(props: Parameters<typeof useShellTasks>[0
     <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
         <Button type="button" variant="ghost" size="sm" data-testid="composer-shell-tasks-button"
-          className="shrink-0 gap-1 px-1 text-caption text-muted-foreground" aria-label={title}
+          className="shrink-0 gap-1 text-muted-foreground" aria-label={title}
           aria-describedby={open ? statusId : undefined} title={list ? status : title}>
           <Terminal className="size-3.5" aria-hidden="true" />
           {!!tasks?.length && <span>{t("shellTasks.shortTitle")}{running > 0 && ` ${running}`}</span>}

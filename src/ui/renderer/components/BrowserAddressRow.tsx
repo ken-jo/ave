@@ -1,6 +1,7 @@
 /** The one address row every browser host draws: a user tab in the side panel, a web pane, and a tab the agent opened. */
 import { useEffect, useId, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, ExternalLink, Globe, RotateCw, X } from "lucide-react";
+import { NativeSelect } from "../../../components/ui/native-select.js";
 import { Button } from "../../../components/ui/button.js";
 import { Input } from "../../../components/ui/input.js";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../../components/ui/tooltip.js";
@@ -147,7 +148,7 @@ export function BrowserAddressRow({ api, tabId, fallbackUrl, onNavigate, chrome,
   const iconButton = (label: string, testId: string, icon: React.ReactNode, onClick: () => void, disabled: boolean) => (
     <Tooltip>
       <TooltipTrigger asChild>
-        <Button type="button" variant="ghost" size="icon" className="h-7 w-7 shrink-0" aria-label={label} disabled={disabled}
+        <Button type="button" variant="ghost" size="icon-sm" className="shrink-0" aria-label={label} disabled={disabled}
           onClick={onClick} data-testid={testId}>
           {icon}
         </Button>
@@ -189,7 +190,7 @@ export function BrowserAddressRow({ api, tabId, fallbackUrl, onNavigate, chrome,
           : iconButton(t("mainPanels.reload"), testIds.reload, <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />, () => act("reload"), !surface || !currentAddress)}
         <Tooltip>
           <TooltipTrigger asChild>
-            <Button type="button" variant="ghost" size="icon" className="h-7 w-7 shrink-0" aria-label={t("browserSiteInfo.title")} aria-expanded={siteInfoOpen}
+            <Button type="button" variant="ghost" size="icon-sm" className="shrink-0" aria-label={t("browserSiteInfo.title")} aria-expanded={siteInfoOpen}
               disabled={!api.browserWorkspace} onClick={() => setSiteInfoOpen((open) => !open)} data-testid="browser-site-info-toggle">
               <Globe className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
             </Button>
@@ -223,24 +224,25 @@ export function BrowserAddressRow({ api, tabId, fallbackUrl, onNavigate, chrome,
           aria-activedescendant={chosen ? `${suggestionListId}-${suggestionIndex}` : undefined}
           autoComplete="off"
           placeholder={t("chatPreviewRail.browserAddressPlaceholder")}
-          className="h-7 min-w-0 flex-1 text-micro"
+          className="min-w-0 flex-1"
         />
         {api.browserWorkspace && zoomTab ? (
-          <select
+          <NativeSelect
             aria-label={t("browserWorkspace.zoom")}
             title={t("browserWorkspace.zoom")}
             data-testid="browser-zoom"
-            className="h-7 shrink-0 rounded-md border bg-background px-1 text-micro tabular-nums"
+            size="sm"
+            className="shrink-0 tabular-nums"
             value={zoomTab.zoomFactor}
             onChange={(event) => { void api.browserWorkspace?.zoom({ tabId, documentGeneration: zoomTab.documentGeneration, factor: Number(event.target.value) }).then((result) => setError(result.ok ? null : t("browserWorkspace.failed"))); }}
           >
             {BROWSER_ZOOM_FACTORS.includes(zoomTab.zoomFactor) ? null : <option value={zoomTab.zoomFactor}>{Math.round(zoomTab.zoomFactor * 100)}%</option>}
             {BROWSER_ZOOM_FACTORS.map((factor) => <option key={factor} value={factor}>{Math.round(factor * 100)}%</option>)}
-          </select>
+          </NativeSelect>
         ) : null}
         <Tooltip>
           <TooltipTrigger asChild>
-            <Button type="submit" size="icon" variant="ghost" className="h-7 w-7 shrink-0" ref={goRef}
+            <Button type="submit" size="icon-sm" variant="ghost" className="shrink-0" ref={goRef}
               aria-label={t("chatPreviewRail.browserGo")} data-testid={testIds.go}>
               <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
             </Button>

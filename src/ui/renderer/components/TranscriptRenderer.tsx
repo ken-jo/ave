@@ -1590,7 +1590,7 @@ export function CheckpointDivider({
         >
           {onEnterView !== undefined && compactNum !== undefined && (
             <Button
-              variant="secondary"
+              variant="outline"
               size="sm"
               type="button"
               data-testid="ck-btn-view"
@@ -1602,7 +1602,7 @@ export function CheckpointDivider({
           )}
           {onBranchFrom !== undefined && compactNum !== undefined && (
             <Button
-              variant="secondary"
+              variant="outline"
               size="sm"
               type="button"
               data-testid="ck-btn-fork"

@@ -272,9 +272,8 @@ export function SubscriptionAuthControls({
   const checkAgainButton = actions.refreshStatus ? (
     <Button
       type="button"
-      size="sm"
       variant="outline"
-      className="h-7 gap-1.5 text-micro"
+      className="gap-1.5"
       onClick={() => invoke(() => actions.refreshStatus?.(descriptor.id))}
       disabled={provider.disabled === true || isBusy || checking}
       data-testid={`subscription-provider:${descriptor.id}:check-again`}
@@ -349,13 +348,11 @@ export function SubscriptionAuthControls({
           <p className="min-w-0 flex-1">{t(NOTICE_MESSAGE_KEYS[status.notice], planNameVars)}</p>
           {actions.acknowledgeNotice ? (
             <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              className="h-6 text-micro"
-              onClick={() => invoke(() => actions.acknowledgeNotice?.(descriptor.id))}
+ type="button"
+ variant="ghost"
+ onClick={() => invoke(() => actions.acknowledgeNotice?.(descriptor.id))}
               data-testid={`subscription-provider:${descriptor.id}:notice-dismiss`}
-            >
+>
               {t("subscriptionProvidersSection.chatgptPlanNoticeDismiss")}
             </Button>
           ) : null}
@@ -380,7 +377,6 @@ export function SubscriptionAuthControls({
               type="button"
               size="sm"
               variant="link"
-              className="h-auto p-0 text-micro"
               onClick={() => invoke(() => actions.manageUsage?.(descriptor.id))}
               data-testid={`subscription-provider:${descriptor.id}:manage-usage`}
             >
@@ -496,7 +492,6 @@ export function SubscriptionAuthControls({
         {!discovered && !runsNoExecutable && needsRuntimeSelection && actions.configureRuntime ? (
           <Button
             type="button"
-            size="sm"
             onClick={() => invoke(() => actions.configureRuntime?.(descriptor.id))}
             disabled={disabled}
             data-testid={`subscription-provider:${descriptor.id}:configure-runtime`}
@@ -511,7 +506,6 @@ export function SubscriptionAuthControls({
           <Button
             type="button"
             variant="outline"
-            size="sm"
             onClick={() => invoke(() => actions.configureRuntime?.(descriptor.id))}
             disabled={disabled || pending}
             data-testid={`subscription-provider:${descriptor.id}:change-runtime`}
@@ -527,7 +521,6 @@ export function SubscriptionAuthControls({
           <Button
             type="button"
             variant="ghost"
-            size="sm"
             onClick={() => invoke(() => actions.forgetRuntime?.(descriptor.id))}
             disabled={disabled || pending}
             data-testid={`subscription-provider:${descriptor.id}:forget-runtime`}
@@ -542,7 +535,6 @@ export function SubscriptionAuthControls({
           <Button
             type="button"
             variant="outline"
-            size="sm"
             onClick={() => invoke(() => actions.verifyRuntime?.(descriptor.id))}
             disabled={disabled || pending}
             data-testid={`subscription-provider:${descriptor.id}:verify-runtime`}
@@ -558,7 +550,6 @@ export function SubscriptionAuthControls({
           <Button
             type="button"
             variant="outline"
-            size="sm"
             onClick={() => invoke(() => actions.openLoginBrowser?.(descriptor.id))}
             disabled={disabled}
             data-testid={`subscription-provider:${descriptor.id}:open-login-browser`}
@@ -574,7 +565,6 @@ export function SubscriptionAuthControls({
           <Button
             type="button"
             variant="outline"
-            size="sm"
             onClick={() => invoke(() => actions.cancelLogin?.(descriptor.id))}
             disabled={disabled}
             data-testid={`subscription-provider:${descriptor.id}:cancel-login`}
@@ -611,7 +601,6 @@ export function SubscriptionAuthControls({
           <Button
             type="button"
             variant="destructive"
-            size="sm"
             onClick={() => invoke(() => actions.logout?.(descriptor.id))}
             disabled={disabled}
             data-testid={`subscription-provider:${descriptor.id}:logout`}

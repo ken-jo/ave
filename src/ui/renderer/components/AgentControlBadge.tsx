@@ -42,7 +42,7 @@ export function AgentControlBadge({ mode, onPause, onResume }: {
         type="button"
         size="sm"
         variant="outline"
-        className="h-6 gap-1 px-2 text-dense"
+        className="gap-1"
         onClick={() => { void change(); }}
         disabled={pending}
         aria-label={t(paused ? "agentBrowser.resumeLabel" : "agentBrowser.stopLabel")}

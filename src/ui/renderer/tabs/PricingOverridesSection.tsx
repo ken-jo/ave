@@ -207,7 +207,6 @@ export function PricingOverridesSection() {
       <div className="mt-3 flex items-center gap-2">
         <Button
           type="button"
-          size="sm"
           variant="outline"
           disabled={disabled}
           onClick={addRow}
@@ -217,7 +216,6 @@ export function PricingOverridesSection() {
         </Button>
         <Button
           type="button"
-          size="sm"
           disabled={disabled || incomplete || sameAsSaved(rows, saved)}
           onClick={save}
           data-testid="llm-pricing-override-save"

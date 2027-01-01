@@ -945,7 +945,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
       <NoticeLiveRegion toast={banner} />
       {(configRead.error || Object.values(otherSettings).some((snapshot) => snapshot.error)) && (
         <p role="alert" className="text-micro ave-mark-destructive">{t("pluginConfigTab.errorLoadConfig")}
-          <Button size="sm" variant="outline" onClick={() => setRegistryRevision((revision) => revision + 1)}>{t("common.retry")}</Button>
+          <Button variant="outline" onClick={() => setRegistryRevision((revision) => revision + 1)}>{t("common.retry")}</Button>
         </p>
       )}
       {banner && (
@@ -956,15 +956,13 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
 
       <div className="flex flex-wrap items-center justify-end gap-2">
         <Button
-          size="sm"
-          variant="outline"
-          className="h-7 text-micro"
+ variant="outline"
           data-testid="plugin-config:install-folder"
-          onClick={() => {
+ onClick={() => {
             requestDirectInstall();
             onNavigate?.("marketplace");
           }}
-        >
+>
           {t("pluginConfigTab.installFromFolder")}
         </Button>
       </div>
@@ -1183,9 +1181,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                     {selectedPlugin.loadStatus === "failed" && (
                       selectedPlugin.installFailureKind === "incompatible-host-protocol" && protocolUpdatePath?.kind === "catalog" ? (
                         <Button
-                          size="sm"
                           variant="outline"
-                          className="h-7 text-micro px-2"
                           data-testid={`plugin-config:protocol-update-button:${selectedPlugin.id}`}
                           onClick={() => {
                             requestUpdateReview([{ key: protocolUpdatePath.key }]);
@@ -1196,9 +1192,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                         </Button>
                       ) : (
                         <Button
-                          size="sm"
                           variant="outline"
-                          className="h-7 text-micro px-2"
                           data-testid={`plugin-config:doctor:${selectedPlugin.id}`}
                           onClick={() => void handleDoctorPlugin(selectedPlugin)}
                           disabled={doctoringId === selectedPlugin.id}
@@ -1210,9 +1204,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                       )
                     )}
                     <Button
-                      size="sm"
                       variant="destructive"
-                      className="h-7 text-micro px-2"
                       data-testid={`plugin-config:remove:${selectedPlugin.id}`}
                       onClick={() => setUninstallTarget(selectedPlugin)}
                       disabled={saving}
@@ -1324,7 +1316,6 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                       </div>
                       {selectedPlugin.retryStartAvailable && !selectedPlugin.lifecycleQuarantined && !selectedPluginRuntimeLoaded && (
                         <Button
-                          size="sm"
                           variant="outline"
                           data-testid={`plugin-config:retry-start:${selectedPlugin.id}`}
                           disabled={retryingStart || doctoringId === selectedPlugin.id}
@@ -1407,7 +1398,6 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                             <Button
                               size="sm"
                               variant={approved ? "outline" : "default"}
-                              className="h-7 px-2 text-micro"
                               disabled={trustUpdating === key}
                               onClick={() => void handleContributionTrust(row, !approved)}
                             >
@@ -1615,13 +1605,13 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                         {entries.map((entry) => (
                           <div key={entry.key} className="flex items-center gap-2">
                             <Input
-                              className="h-7 text-micro font-mono flex-[0_0_30%]"
+                              className="font-mono flex-[0_0_30%]"
                               data-settings-transient="true"
                               value={entry.key}
                               readOnly
                             />
                             <Input
-                              className="h-7 text-micro font-mono flex-1"
+                              className="font-mono flex-1"
                               {...(Object.hasOwn(savedConfig, entry.key)
                                 ? { "data-setting-id": `pluginConfig.${selectedPlugin.id}.${entry.key}` }
                                 : { "data-settings-transient": "true" })}
@@ -1630,8 +1620,6 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                             />
                             <Button
                               variant="danger"
-                              size="sm"
-                              className="h-7 text-micro px-2"
                               onClick={() => handleRemoveEntry(entry.key)}
                             >
                               {t("pluginConfigTab.deleteButton")}
@@ -1645,26 +1633,26 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
 
                     <div className="flex items-center gap-2">
                       <Input
-                        className="h-7 text-micro font-mono flex-[0_0_30%]"
+                        className="font-mono flex-[0_0_30%]"
                         data-settings-transient="true"
                         placeholder="key"
                         value={newKey}
                         onChange={(e) => setNewKey(e.target.value)}
                       />
                       <Input
-                        className="h-7 text-micro font-mono flex-1"
+                        className="font-mono flex-1"
                         data-settings-transient="true"
                         placeholder={t("pluginConfigTab.valuePlaceholder")}
                         value={newValue}
                         onChange={(e) => setNewValue(e.target.value)}
                       />
-                      <Button size="sm" className="h-7 text-micro px-2" onClick={handleAddEntry}>
+                      <Button onClick={handleAddEntry}>
                         {t("pluginConfigTab.addButton")}
                       </Button>
                     </div>
 
                     <div className="flex justify-end">
-                      <Button size="sm" onClick={() => void handleSave()} disabled={saving || !sourceToken}>
+                      <Button onClick={() => void handleSave()} disabled={saving || !sourceToken}>
                         {saving ? t("pluginConfigTab.savingLabel") : t("pluginConfigTab.saveButton")}
                       </Button>
                     </div>
@@ -1678,7 +1666,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
         </div>
       )}
       <SettingsControlActions section="plugin-config-installed" />
-      {alerts.failed && <div role="alert" className="text-micro ave-mark-destructive">{t("alerts.loadFailed")} <Button size="sm" variant="outline" onClick={() => void alerts.refresh()}>{t("alerts.retry")}</Button></div>}
+      {alerts.failed && <div role="alert" className="text-micro ave-mark-destructive">{t("alerts.loadFailed")} <Button variant="outline" onClick={() => void alerts.refresh()}>{t("alerts.retry")}</Button></div>}
       {/* Performance section — the former standalone plugin-perf tab was
           merged here ("성능만 병합"); it renders as a section below the
           config content and pulls its own perf stats via the api. */}

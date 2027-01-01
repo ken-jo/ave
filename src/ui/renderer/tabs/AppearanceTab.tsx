@@ -389,7 +389,7 @@ export function AppearanceTab() {
         title={t("appearanceTab.fontSectionTitle")}
         description={t("appearanceTab.fontSectionDescription")}
       >
-        {fontLoadFailed && <div role="alert" className="space-y-2 text-body-sm ave-mark-destructive"><p>{t("appearanceTab.fontLoadFailed")}</p><Button type="button" size="sm" variant="outline" onClick={retryFonts}>{t("settingsEditor.retry")}</Button></div>}
+        {fontLoadFailed && <div role="alert" className="space-y-2 text-body-sm ave-mark-destructive"><p>{t("appearanceTab.fontLoadFailed")}</p><Button type="button" variant="outline" onClick={retryFonts}>{t("settingsEditor.retry")}</Button></div>}
         {fontSaveFailed && <p role="alert" className="text-body-sm ave-mark-destructive">{t("appearanceTab.fontSaveFailed")}</p>}
         <fieldset disabled={!fontLoaded} aria-label={t("appearanceTab.fontSectionTitle")} data-testid="appearance-font-controls" className="space-y-4">
         {/* 폰트 패밀리 */}

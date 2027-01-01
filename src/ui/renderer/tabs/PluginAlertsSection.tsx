@@ -91,14 +91,14 @@ function AlertKindControl({ row, api, refresh }: { row: AlertKindRow; api: Alert
       <p>{t("alerts.waiting", { label: row.predecessor?.label ?? row.blockedByPredecessor })}</p>
       {row.predecessor?.locked && <p>{t("alerts.managed")}</p>}
       {row.predecessor?.restartRequired && <p>{t("alerts.restart")}</p>}
-      {row.predecessor?.removable && <Button size="sm" variant="outline" disabled={working} onClick={() => setConfirming(true)}>{t("alerts.remove")}</Button>}
+      {row.predecessor?.removable && <Button variant="outline" disabled={working} onClick={() => setConfirming(true)}>{t("alerts.remove")}</Button>}
     </div>}
     {error && <p role="alert" className="text-micro ave-mark-destructive">{error}</p>}
     <Dialog open={confirming} onOpenChange={(open) => !working && setConfirming(open)}>
       <DialogContent>
         <DialogHeader><DialogTitle>{t("alerts.removeTitle")}</DialogTitle><DialogDescription>{t("alerts.removeDescription", { label: row.predecessor?.label ?? row.blockedByPredecessor ?? "" })}</DialogDescription></DialogHeader>
         {error && <p role="alert" className="text-micro ave-mark-destructive">{error}</p>}
-        <DialogFooter><Button variant="secondary" disabled={working} onClick={() => setConfirming(false)}>{t("alerts.cancel")}</Button><Button variant="destructive" disabled={working} onClick={() => void remove()}>{t("alerts.remove")}</Button></DialogFooter>
+        <DialogFooter><Button variant="outline" disabled={working} onClick={() => setConfirming(false)}>{t("alerts.cancel")}</Button><Button variant="destructive" disabled={working} onClick={() => void remove()}>{t("alerts.remove")}</Button></DialogFooter>
       </DialogContent>
     </Dialog>
   </div>;
