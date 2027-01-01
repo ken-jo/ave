@@ -925,7 +925,9 @@ mod tests {
         extra.aces.push(
             super::super::root::private_acl(ADMINISTRATORS)
                 .aces
-                .remove(0),
+                .into_iter()
+                .next()
+                .unwrap(),
         );
         let mut partial = parent.clone();
         partial.aces[0].0[4] ^= 1;

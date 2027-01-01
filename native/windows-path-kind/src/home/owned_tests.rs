@@ -1086,9 +1086,9 @@ fn transcript_lifecycle(dir: &std::path::Path, id: &str) {
         )
     };
     let other = dir.join(format!("{id}.linked"));
-    fs::hard_link(&inflight, &other).unwrap();
+    crate::faults::link_fixture_entry(&inflight, &other).unwrap();
     assert_eq!(send(&journal(), true), b'X');
-    fs::remove_file(&other).unwrap();
+    crate::faults::unlink_fixture_entry(&other).unwrap();
     assert_eq!(send(&journal(), false), b'X');
     assert!(journal_before == descriptor(&inflight));
     assert_eq!(fs::read(&inflight).unwrap(), br#"{"v":1,"startedAt":7}"#);
@@ -1126,9 +1126,9 @@ fn transcript_lifecycle(dir: &std::path::Path, id: &str) {
             stamp()
         )
     };
-    fs::hard_link(&metadata, &other).unwrap();
+    crate::faults::link_fixture_entry(&metadata, &other).unwrap();
     assert_eq!(send(&delete(), true), b'X');
-    fs::remove_file(&other).unwrap();
+    crate::faults::unlink_fixture_entry(&other).unwrap();
     assert_eq!(send(&delete(), false), b'X');
     assert_eq!(fs::read(&metadata).unwrap(), b"{}");
     assert!(metadata_before == descriptor(&metadata));
