@@ -443,9 +443,9 @@ export function readCommandLineText(program: ShellStatement | WorkPlan): Command
     if (!("source" in statement)) commandsOf(statement, standard, found);
     else commandsIn(statement, standard, found);
     // A text that may be none is judged only where it reads as one.
-    const visitText = (text: string, certain: boolean, rest: Input): void => {
+    const visitText = (text: string, certain: boolean, rest: Input, run = certain): void => {
       const analysis = depth < MAX_STARTS ? analyzeShell(text) : undefined;
-      if (analysis?.ok) visit(analysis.program, depth + 1, rest, runs && certain);
+      if (analysis?.ok) visit(analysis.program, depth + 1, rest, runs && run);
       else if (certain) elsewhere = true;
     };
     for (const { argv, input, sets } of found) {
@@ -458,7 +458,7 @@ export function readCommandLineText(program: ShellStatement | WorkPlan): Command
       for (const started of starts) {
         const [name = "", ...args] = started;
         commands.push(started);
-        if (depth > 0 && runs) handedOn.push(started);
+        if (runs && (depth > 0 || argv[0] === "find" && started !== argv)) handedOn.push(started);
         elsewhere ||= actsElsewhere(started);
         const given = textForShell(started, input);
         const text = given === "none" ? undefined : given;
@@ -467,7 +467,11 @@ export function readCommandLineText(program: ShellStatement | WorkPlan): Command
           || TEXT_WRAPPERS.has(name) && args.some(word => word === "" || /\s/u.test(word));
         if (text === "unread") elsewhere = true;
         else if (typeof text === "object") visitText(text.text, true, inputBehind(text, input));
-        else if (carriesCommand(name)) for (const word of args) if (/\s/u.test(word)) visitText(word, false, input);
+        else if (carriesCommand(name)) {
+          const given = wrappedTexts(name, args);
+          for (const text of given) visitText(text, false, input, true);
+          if (given.length === 0) for (const word of args) if (/\s/u.test(word)) visitText(word, false, input);
+        }
         if (own !== undefined) visitText(own, true, input);
       }
     }
@@ -485,6 +489,17 @@ export function isLocalGit(program: ShellStatement | WorkPlan): boolean {
 
 // They take a command as one text.
 const TEXT_WRAPPERS = new Set(["su", "script", "sg", "runuser", "parallel", "flock", "watch"]);
+
+/** The texts that the wrapper itself splits and runs: `flock f -c 'text'`, `env -S 'text' word`. */
+function wrappedTexts(name: string, args: readonly string[]): string[] {
+  if (name === "env") {
+    const at = args.findIndex(word => /^(?:-[A-Za-z]*S|--split-string(?:=|$))/u.test(word));
+    if (at < 0) return [];
+    const own = (args[at] ?? "").replace(/^(?:-[A-Za-z]*?S|--split-string=?)/u, "");
+    return [[...own ? [own] : [], ...args.slice(at + 1)].join(" ")];
+  }
+  return TEXT_WRAPPERS.has(name) ? args.filter(word => /\s/u.test(word)).map(word => word.replace(/^(?:--(?:session-)?command=|-[A-Za-z]*?c(?=\S))/u, "")) : [];
+}
 
 /** Deletes or overwrites files, or discards work, as the command itself says. */
 export function discardsFiles(argv: readonly string[]): boolean {
