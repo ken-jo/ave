@@ -4,7 +4,7 @@ import "../../../../test/renderer/setup.js";
 import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from "vitest";
 import { act, render, fireEvent, waitFor } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
-import { ApprovalDock, ApprovalLaneCard, blockingSurfaceCovers, unattributedRequestLabel } from "../components/permissions/ApprovalDock.js";
+import { ApprovalDock, ApprovalLaneCard, blockingSurfaceCovers, unattributedRequestLabel, unheldConversationName } from "../components/permissions/ApprovalDock.js";
 import { FloatingRightLane } from "../components/FloatingRightLane.js";
 import { QuestionOverlay } from "../components/QuestionOverlay.js";
 import { makeMockAveApi } from "../../../../test/renderer/mock-ave-api.js";
@@ -1799,6 +1799,33 @@ describe("unattributed panel approval labels", () => {
   it("retains host and unopened conversation attribution", () => {
     expect(unattributedRequestLabel({}, t)).toBe("호스트 요청");
     expect(unattributedRequestLabel({ sessionId: "closed-chat" }, t)).toBe("어느 타일에도 열려 있지 않은 대화");
+  });
+  // The review details of a request from a conversation that no surface holds: its title in quotation marks; without a
+  // title, when its scheduled run started; an id never stands for a name.
+  it("names a conversation that no surface holds by its title, else by when it started, never by its id", () => {
+    const id = "1a2b3c4d-0000-4000-8000-000000000000";
+    const request = { sessionId: id };
+    const at = (hour: number, minute: number, day = 2) => new Date(2027, 0, day, hour, minute).getTime();
+    expect(unheldConversationName(request, { id, title: "분기 회의록 정리" }, t, "ko")).toEqual({ conversationTitle: "분기 회의록 정리" });
+    // The host's stand-in title spells the id short.
+    expect(unheldConversationName(request, { id, title: "세션 1a2b3c4d" }, t, "ko")).toEqual({});
+    expect(unheldConversationName(request, { id, title: "세션 1a2b3c4d", routineFiredAt: new Date(at(7, 17)).toISOString() }, t, "ko", at(9, 0)))
+      .toEqual({ conversationStarted: "07:17에 시작한 대화" });
+    // Another day: the clock alone would not say when.
+    const earlier = unheldConversationName(request, { id, title: "세션 1a2b3c4d", routineFiredAt: new Date(at(7, 17, 1)).toISOString() }, t, "ko", at(9, 0));
+    expect(earlier.conversationStarted).toMatch(/2027.*7:17에 시작한 대화$/);
+    // A conversation the window's list does not hold, and a request of no conversation: the card's label stands.
+    expect(unheldConversationName(request, undefined, t, "ko")).toEqual({});
+    expect(unheldConversationName({}, { id, title: "분기 회의록 정리" }, t, "ko")).toEqual({});
+  });
+  it("shows the title in quotation marks, or the start sentence as it is, in the review details of a lane card", () => {
+    const named = render(<ApprovalLaneCard conversationLabel="어느 타일에도 열려 있지 않은 대화" conversationTitle="분기 회의록 정리"
+      queue={[makeRequest({ sessionId: "closed-chat" })]} onDecide={vi.fn()} />);
+    expect(named.getByTestId("approval-conversation-id")).toHaveTextContent("“분기 회의록 정리”");
+    named.unmount();
+    const started = render(<ApprovalLaneCard conversationLabel="어느 타일에도 열려 있지 않은 대화" conversationStarted="07:17에 시작한 대화"
+      queue={[makeRequest({ sessionId: "closed-chat" })]} onDecide={vi.fn()} />);
+    expect(started.getByTestId("approval-conversation-id").textContent).toBe("07:17에 시작한 대화");
   });
   it("names an extension-start consent as a start no turn waits on, though it carries the turn's session", () => {
     expect(unattributedRequestLabel({ kind: "extension-start", sessionId: "open-chat" }, t))

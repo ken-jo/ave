@@ -90,7 +90,7 @@ import { WelcomeDialog } from "./components/WelcomeDialog.js";
 import { OnboardingEducation } from "./components/OnboardingEducation.js";
 import { GettingStartedRailButton } from "./components/sidebar/GettingStartedRailButton.js";
 import { DevConsoleToggle } from "./components/DevConsoleToggle.js";
-import { ApprovalLaneCard, ApprovalRequestStatus, unattributedRequestLabel } from "./components/permissions/ApprovalDock.js";
+import { ApprovalLaneCard, ApprovalRequestStatus, unattributedRequestLabel, unheldConversationName } from "./components/permissions/ApprovalDock.js";
 import { OverlayCardRegion } from "./components/OverlayCardRegion.js";
 import type { ApprovalRequest } from "./types.js";
 import type { UserApprovalHitPayload, UserApprovalVerdict } from "../../shared/permissions-events.js";
@@ -2566,6 +2566,7 @@ export function App() {
         <ApprovalLaneCard
           queue={pendingAnswers.unattributed}
           conversationLabel={unattributedRequestLabel(laneApprovalHead, t)}
+          {...unheldConversationName(laneApprovalHead, laneApprovalHead.sessionId === undefined ? undefined : sessionsById.get(laneApprovalHead.sessionId), t, locale)}
           proposedChoice={
             approvalProposal?.requestId === laneApprovalHead.id ? approvalProposal.choice : null
           }

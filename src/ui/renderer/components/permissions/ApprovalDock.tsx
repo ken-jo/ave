@@ -2,6 +2,7 @@ import { chatSurface } from "../chat-surface.js";
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { canonicalStringify } from "../../../../shared/canonical-json.js";
 import { useTranslation } from "../../../../i18n/react.js";
+import { formatLocalClock, formatMediumDateTime } from "../../../../shared/format-time.js";
 import type { ApprovalDecisionExtras } from "../../hooks/use-approval.js";
 import type { ReviewerSuggestion } from "../../hooks/use-permission-signals.js";
 import type { ApprovalChoice, ApprovalRequest } from "../../types.js";
@@ -13,7 +14,7 @@ import { approvalAction } from "./approval-action.js";
 import { ToolApprovalContent } from "../ToolApprovalContent.js";
 import { FLOATING_LANE_ITEM_WIDTH } from "../FloatingRightLane.js";
 import { MODAL_DIALOG_SELECTOR, TEST_IDS, testIdSelector } from "../../../../shared/test-ids.js";
-import { resolveConversationTitle } from "../../../../shared/conversation-title.js";
+import { isIdStandInTitle, resolveConversationTitle } from "../../../../shared/conversation-title.js";
 
 const APPROVAL_ARMING_DELAY_MS = 500;
 const APPROVAL_PANEL_SELECTOR = '[data-testid="tool-approval-panel"]';
@@ -88,7 +89,8 @@ export function CoveredConversationApprovalDock({
 }) {
   const { t } = useTranslation();
   const title = resolveConversationTitle(conversation, t);
-  return <ApprovalDock {...props} conversationLabel={t("approvalAttribution.paneConversation", { title })} conversationTitle={title} />;
+  return <ApprovalDock {...props} conversationLabel={t("approvalAttribution.paneConversation", { title })}
+    {...(isIdStandInTitle(conversation.sessionId, title) ? {} : { conversationTitle: title })} />;
 }
 
 export interface ApprovalDockProps {
@@ -98,6 +100,8 @@ export interface ApprovalDockProps {
   conversationLabel: string;
   /** The title of the conversation or work item that asked, when the surface has one; the review details name it by this. */
   conversationTitle?: string;
+  /** For a conversation without a title that no surface holds: the app's sentence of when it started. */
+  conversationStarted?: string;
   /** Return to the conversation while another surface covers its pane. */
   onOpenConversation?: () => void;
   proposedChoice?: ApprovalChoice | null;
@@ -636,6 +640,7 @@ export function ApprovalLaneCard({
   queue,
   conversationLabel,
   conversationTitle,
+  conversationStarted,
   proposedChoice = null,
   onDecide,
   onOpenPermanentDeny,
@@ -691,6 +696,7 @@ export function ApprovalLaneCard({
         request={request}
         conversationLabel={conversationLabel}
         {...(conversationTitle === undefined ? {} : { conversationTitle })}
+        {...(conversationStarted === undefined ? {} : { conversationStarted })}
         pendingCount={queue.length}
         onDecide={(choice, pattern, extras) => {
           if (interactionLocked) return;
@@ -705,6 +711,28 @@ export function ApprovalLaneCard({
       />
     </section>
   );
+}
+
+/**
+ * How the review details name a conversation that no surface holds: by its title; without one, by when it started, which the
+ * host records for a scheduled run; else by nothing, and the card's label stands.
+ */
+export function unheldConversationName(
+  request: Pick<ApprovalRequest, "sessionId">,
+  row: { id: string; title: string; routineFiredAt?: string } | undefined,
+  t: (key: string, params?: Record<string, string | number>) => string,
+  locale: string,
+  now = Date.now(),
+): { conversationTitle?: string; conversationStarted?: string } {
+  if (request.sessionId === undefined || row === undefined) return {};
+  const title = row.title.trim();
+  if (title && !isIdStandInTitle(row.id, title)) return { conversationTitle: title };
+  const started = row.routineFiredAt === undefined ? Number.NaN : new Date(row.routineFiredAt).getTime();
+  if (Number.isNaN(started)) return {};
+  const sameDay = new Date(started).toDateString() === new Date(now).toDateString();
+  return { conversationStarted: t("approvalAttribution.conversationStarted", {
+    when: sameDay ? formatLocalClock(started) : formatMediumDateTime(started, locale),
+  }) };
 }
 
 /** Name the originating plugin, distinguishing panels from session-bound requests. */

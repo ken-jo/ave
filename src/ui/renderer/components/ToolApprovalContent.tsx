@@ -550,6 +550,7 @@ export function ToolApprovalContent({
   request,
   conversationLabel,
   conversationTitle,
+  conversationStarted,
   actionTitleVisible = true,
   narrowLaneScroll = false,
   cardScrollRef,
@@ -571,6 +572,8 @@ export function ToolApprovalContent({
   /** The title of the conversation or work item that asked, from a surface that has one. The review details name it by this,
    * in quotation marks; without it they repeat the label. An id is no name a person knows a conversation by. */
   conversationTitle?: string;
+  /** For a conversation without a title that no surface holds: the app's sentence of when it started, shown in the review details. */
+  conversationStarted?: string;
   /** Show the action heading when the content has no titled frame. */
   actionTitleVisible?: boolean;
   /** Let a very narrow floating approval scroll as one card when its footer cannot fit. */
@@ -1413,7 +1416,7 @@ export function ToolApprovalContent({
                       : stageAgentLabel !== undefined ? revealHiddenCharacters(stageAgentLabel, { lineBreaks: true })
                         : conversationTitle !== undefined
                           ? tHook("approvalAttribution.conversationNamed", { title: revealHiddenCharacters(conversationTitle, { lineBreaks: true }) })
-                          : revealHiddenCharacters(conversationLabel, { lineBreaks: true })}
+                          : revealHiddenCharacters(conversationStarted ?? conversationLabel, { lineBreaks: true })}
                   </span>
                 </p>
                 {reviewOutcome?.reason === "homeFolderRefused" && (decisionModel.variant !== "path-grant" || reviewOutcome.action === "deny") ? (

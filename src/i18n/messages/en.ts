@@ -626,6 +626,7 @@ export const en = {
   "approvalAttribution.extensionSessionRequest": "Extension request · {extension}",
   "approvalAttribution.rowConversation": "Conversation",
   "approvalAttribution.conversationNamed": "“{title}”",
+  "approvalAttribution.conversationStarted": "Conversation started at {when}",
   "approvalAttribution.unattributed": "No conversation (host request)",
   "approvalAttribution.headlessSession": "Conversation not open in any tile",
   "approvalAttribution.hostRequest": "Host request",

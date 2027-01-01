@@ -628,6 +628,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "approvalAttribution.extensionSessionRequest": "익스텐션 요청 · {extension}",
   "approvalAttribution.rowConversation": "대화",
   "approvalAttribution.conversationNamed": "“{title}”",
+  "approvalAttribution.conversationStarted": "{when}에 시작한 대화",
   "approvalAttribution.unattributed": "대화 없음 (호스트 요청)",
   "approvalAttribution.headlessSession": "어느 타일에도 열려 있지 않은 대화",
   "approvalAttribution.hostRequest": "호스트 요청",

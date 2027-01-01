@@ -4,7 +4,7 @@ import { useFocusOnce } from "./hooks/use-focus-once.js";
 import { indexTurnSummaries } from "./utils/index-turn-summaries.js";
 import { useScheduleRunRecords } from "./hooks/use-schedule-run-records.js";
 import { chatSurface } from "./components/chat-surface.js";
-import { resolveConversationTitle } from "../../shared/conversation-title.js";
+import { isIdStandInTitle, resolveConversationTitle } from "../../shared/conversation-title.js";
 import type { RewindMode } from "../../shared/code-rewind.js";
 import type { SessionKind } from "../../shared/session-lookup.js";
 import { RewindDialog } from "./dialogs/RewindDialog.js";
@@ -1259,7 +1259,7 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
       <ApprovalDock
         queue={pendingApprovals}
         conversationLabel={approvalConversationLabel}
-        conversationTitle={approvalConversationTitle}
+        {...(isIdStandInTitle(currentSessionId ?? "", approvalConversationTitle) ? {} : { conversationTitle: approvalConversationTitle })}
         proposedChoice={
           approvalHead !== null && approvals.proposal?.requestId === approvalHead.id
             ? approvals.proposal.choice

@@ -802,10 +802,11 @@ describe("a turn parked on an approval, with two tiles", () => {
     const label = second!.element.querySelector('[data-testid="approval-conversation"]');
     expect(label?.textContent).not.toContain(`session-${second!.chatGroupId}`);
     expect(label?.textContent?.trim().length).toBeGreaterThan(0);
-    // The details name it the same way, in quotation marks: an id is no name a person knows a conversation by.
+    // The details name it as the card does: an id is no name a person knows a conversation by. This conversation has no
+    // title yet, so nothing stands in quotation marks either.
     const named = second!.element.querySelector('[data-testid="approval-conversation-id"]')?.textContent ?? "";
     expect(named).not.toContain(`session-${second!.chatGroupId}`);
-    expect(named).toMatch(/^“.+”$/);
+    expect(named).toBe(label?.textContent?.trim());
   });
 
   it("tells the waiting tile that its queued messages are held by the approval", async () => {
