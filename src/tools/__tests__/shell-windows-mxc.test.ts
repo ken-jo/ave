@@ -118,7 +118,7 @@ vi.mock("../../permissions/sandbox-process-home.js", async (importOriginal) => {
 
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { offerWindowsInstallationAdoption } from "../../shared/verified-executable.js";
-import { _setPreCardParseBudgetForTest, BashTool, parsePowerShellAstBeforeCard, PowerShellTool } from "../shell-tools.js";
+import { unattendedGitPartContext, _setPreCardParseBudgetForTest, BashTool, parsePowerShellAstBeforeCard, PowerShellTool } from "../shell-tools.js";
 import { runWithAgentObservationInvocation, runWithAgentObservationTurn } from "../agent-observation-context.js";
 import { setAgentTerminalObservationSink, type AgentTerminalObservationSink } from "../agent-terminal-observation.js";
 import { MAX_POWERSHELL_PARSER_RESPONSE_BYTES } from "../powershell-parser-response.js";
@@ -325,6 +325,27 @@ describe("builtin shell — Windows MXC containers", () => {
       }
     },
   );
+
+  it.runIf(ORIGINAL_PLATFORM === "win32")("starts a part of a git line in a subfolder with that folder's identity", async () => {
+    bootMxcShells();
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-git-part-")));
+    const sub = join(root, "sub");
+    mkdirSync(sub);
+    try {
+      const identity = captureShellWorkingDirectoryIdentity(root);
+      if (identity === undefined) throw new Error("Fixture folder was not admitted");
+      const line = { ...context("mxc-git-part"), cwd: root, windowsContainerShellCwd: identity };
+      const start = (folder: string, ctx: ToolExecutionContext) => new PowerShellTool().execute({ command: "Write-Output hi", timeoutSeconds: 7, cwd: folder }, ctx);
+      // With the identity of the line's folder it is refused.
+      expect(await start(sub, line)).toMatchObject({ isError: true });
+      for (const folder of [sub, root]) {
+        const started = await start(folder, unattendedGitPartContext(line, root, folder));
+        expect(started, `${folder} ${started.output}`).toMatchObject({ isError: false });
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 
   describe("a command launch's path questions", { skip: ORIGINAL_PLATFORM !== "win32" }, () => {
     let root: string;

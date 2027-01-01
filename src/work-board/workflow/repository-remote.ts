@@ -194,7 +194,7 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
     const changed = (await refsIn(folder)).filter(line => line !== "" && !before.has(line)).map(line => line.slice(line.indexOf(" ") + 1));
     const specs = new Set(changed.map(name => name.startsWith(tracking) ? `+${tracking}*:${tracking}*` : name.startsWith("refs/tags/") ? "refs/tags/*:refs/tags/*" : `${name}:${name}`));
     for (const [at, id] of heads.entries()) await read(["update-ref", `refs/ave/fetched-${at}`, id], "What was fetched could not be read.", folder);
-    const fetch = ["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--update-shallow"];
+    const fetch = ["fetch", "--quiet", "--no-prune", "--no-prune-tags", "--no-tags", "--no-recurse-submodules", "--update-shallow"];
     const commands = [...(specs.size > 0 ? [[...fetch, "--no-write-fetch-head", folder, ...specs]] : []),
       ...(heads.length > 0 ? [[...fetch, folder, ...heads.map((_id, at) => `refs/ave/fetched-${at}`)]] : [])];
     return commands.length === 0 ? { ok: true, output: "", started: false } : host.runIsolatedGit(commands, folder);

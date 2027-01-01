@@ -427,6 +427,10 @@ literal still visible in the outer command keeps its own floor.
 
 ### Unattended Git Work With a Remote
 
+In Allow mode everyday Git work, a push included, runs without a question also
+when nobody is there, in a run that a schedule started as well. After a page and
+a file, only a run with Allow on the command line goes on with it.
+
 An address that a repository has had since before this conversation counts as its
 own, where its settings are closed to isolated commands. That holds for the
 project's own repository and its linked working trees on every system, and for a

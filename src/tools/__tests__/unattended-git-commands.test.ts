@@ -12,8 +12,9 @@ import { toForwardSlashes } from "../../permissions/sandbox-path-spelling.js";
 import { createSandboxWriteTest } from "../../permissions/sandbox-write-policy.js";
 import * as powerShellStartup from "../../shared/powershell-startup-policy.js";
 import { findShellPathPolicyViolation } from "../shell-path-policy.js";
-import { checkedShellFolders, findPowerShellCommandPathViolation } from "../shell-tools.js";
-import type { ToolExecutionResult } from "../types.js";
+import { captureShellWorkingDirectoryIdentity } from "../../permissions/shell-working-directory-identity.js";
+import { checkedShellFolders, findPowerShellCommandPathViolation, unattendedGitPartContext } from "../shell-tools.js";
+import type { ToolExecutionContext, ToolExecutionResult } from "../types.js";
 import { runUnattendedGitLine, type UnattendedGitRun } from "../unattended-git.js";
 import type { UnattendedGitStep } from "../../work-board/workflow/repository-remote.js";
 
@@ -122,6 +123,28 @@ describe.each(SHELLS)("the commands Ave builds for git in %s", (dialect) => {
     expect(built.map(command => /^git '(?:-c' '[^']*' ')?(\w+)'/u.exec(command)?.[1])).toEqual(expect.arrayContaining(["hook", "fetch", "pull"]));
   });
 
+  it.runIf(!windows)("delete no ref of the project in a fetch or a pull, whatever fetch.prune and fetch.pruneTags say", async () => {
+    git(project, "remote", "add", "origin", "ssh://git@example.test/remote.git");
+    git(project, "push", "-q", "origin", "HEAD:main", "HEAD:gone");
+    git(project, "remote", "add", "other", "ssh://git@other.test/remote.git");
+    for (const name of ["refs/remotes/origin/mine", "refs/remotes/other/main", "refs/heads/side", "refs/tags/mine"]) git(project, "update-ref", name, "HEAD");
+    const other = join(root, "other");
+    git(root, "clone", "-q", remote, other);
+    git(other, "commit", "-q", "--allow-empty", "-m", "theirs");
+    git(other, "tag", "theirs");
+    git(other, "push", "-q", "origin", "HEAD:main", "theirs", ":gone");
+    for (const key of ["fetch.prune", "fetch.pruneTags"]) git(root, "config", "--global", key, "true");
+    const names = (): string[] => git(project, "for-each-ref", "--format=%(refname)").split("\n");
+    const before = names();
+    for (const step of [fetch(), fetch({ flags: ["--tags"] }), fetch({ refs: ["main"] }), fetch({ merge: ["--no-rebase"], refs: ["main"] })]) {
+      const fetched = await run(dialect, step);
+      expect(fetched, fetched.output).toMatchObject({ isError: false });
+      expect(fetched.output).not.toContain("deleted");
+      expect(names()).toEqual(expect.arrayContaining(before));
+    }
+    expect(git(project, "rev-parse", "origin/main", "theirs", "HEAD").split("\n")).toEqual(Array(3).fill(git(other, "rev-parse", "HEAD")));
+  });
+
   it.runIf(!windows)("say why the hook stopped the push, and claim no more than is known", async () => {
     git(project, "remote", "add", "origin", "ssh://git@example.test/remote.git");
     hook("#!/bin/sh\necho no; exit 1\n");
@@ -163,6 +186,19 @@ describe.each(SHELLS)("the commands Ave builds for git in %s", (dialect) => {
     const fetched = await run(dialect, fetch({ refs: ["main"] }), { execute: (command, folder) => without(command, folder) });
     expect(fetched.output).toMatch(/outside[\s\S]*What was fetched could not be brought into the project/u);
   });
+});
+
+it("starts a part with the identity of its own folder and no other proof of the line", () => {
+  const identity = captureShellWorkingDirectoryIdentity(project);
+  const ofLine = { windowsNativeInvocation: {}, verifiedHostRead: true, hostShellExecutionPermit: {}, verifiedShellCommand: {}, preparedShellInvocation: {}, preCardPowerShellParse: {}, unattendedGit: {} };
+  const line = { cwd: project, extraAllowedDirectories: [], metadata: {}, windowsContainerShellCwd: identity, ...ofLine } as unknown as ToolExecutionContext;
+  const none = Object.fromEntries(Object.keys(ofLine).map(key => [key, undefined]));
+  expect(unattendedGitPartContext(line, project, project)).toMatchObject({ ...none, windowsContainerShellCwd: identity });
+  expect(unattendedGitPartContext(line, project, join(project, "sub", "..")).windowsContainerShellCwd).toBe(identity);
+  // An admission without a usable proof stays one.
+  expect(unattendedGitPartContext({ ...line, windowsContainerShellCwd: null }, project, project).windowsContainerShellCwd).toBeNull();
+  mkdirSync(join(project, "sub"));
+  expect(unattendedGitPartContext(line, project, join(project, "sub"), root)).toMatchObject({ ...none, windowsContainerShellCwd: undefined, isolatedRead: root });
 });
 
 // Settings of an earlier conversation: the time they were written says nothing here, only who can write them.

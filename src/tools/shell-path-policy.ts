@@ -1712,7 +1712,7 @@ const everydayGitWith = (verb: string, flags: readonly string[], short: GitOptio
 // Commands whose first operand is another repository.
 const GIT_REMOTE_COMMANDS: Readonly<Record<string, GitOptionTable>> = {
   clone: GIT_CLONE_OPTIONS,
-  fetch: everydayGitWith("fetch", ["force", "prune", "no-recurse-submodules", "update-shallow", "no-write-fetch-head"], { f: "force", p: "prune" }),
+  fetch: everydayGitWith("fetch", ["force", "prune", "no-prune", "no-prune-tags", "no-recurse-submodules", "update-shallow", "no-write-fetch-head"], { f: "force", p: "prune" }),
   pull: everydayGitWith("pull", ["force", "prune", "rebase"], { f: "force", p: "prune", r: "rebase" }),
   push: everydayGitWith("push", ["force", "force-with-lease", "delete", "mirror", "prune"], { f: "force", d: "delete" }),
   "ls-remote": { values: ["sort"], flags: ["heads", "branches", "tags", "refs", "quiet", "exit-code", "symref"], short: { h: "heads", b: "branches", t: "tags", q: "quiet" } },
