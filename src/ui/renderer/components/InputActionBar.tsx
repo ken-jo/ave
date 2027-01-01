@@ -172,7 +172,7 @@ export function InputActionBar({
     <div
       ref={setActionBar}
       data-testid="input-action-bar"
-      className="flex min-w-0 flex-nowrap items-center gap-1.5 px-3 py-2"
+      className="flex min-w-0 flex-nowrap items-center gap-1.5 p-(--composer-corner-gap)"
     >
       <div
         ref={leadingRef}
