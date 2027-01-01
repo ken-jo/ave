@@ -359,7 +359,7 @@ describe("work after reading a file", () => {
 
       it.runIf(shell === "bash").each([
         "for n in a b; do kubectl delete ns $n; done", "timeout 5 npm publish", "echo $(terraform destroy -auto-approve)", "bash -c 'npm publish'", "env A=1 dropdb mydb", "find . -exec npm publish {} ;",
-        "npx -c 'timeout 5 npm publish'", "(docker run x)", "git -C sub push origin main", "sudo -u root dropdb mydb", "psql -c 'drop table x'", "for i in 1; do cat ../x; done", "for i in 1; do cat .env; done",
+        "npx -c 'timeout 5 npm publish'", "(docker run x)", "git -C sub push origin main", "sudo -u root dropdb mydb", "psql -c 'drop table x'", "for i in 1; do cp ../x y; done", "for i in 1; do cat .env; done",
       ])("refuses in such a text what a server, a container engine or an outside file would answer for: %s", async (command) => {
         for (const before of [[], [call("web_fetch"), READ]]) expect(await ran(command, { before }), `${before.length}`).toBe(false);
       });
@@ -618,7 +618,31 @@ describe("work after reading a file", () => {
         await turn(loop, "run it", options);
         return requestAndWait.mock.calls.length > 0 ? "card" : floors.length > 0 ? "runs" : "refused";
       };
+      const fileCards = async (mode: "strict" | "auto" | "allow", before: readonly StreamEvent[][], path: string, overrides: Record<string, unknown>) => {
+        requestAndWait.mockClear();
+        const loop = makeLoop([...before, call("read_file", { path }), END], overrides);
+        loop.deps.permissionManager?.setMode(mode);
+        await turn(loop, "read it", userKeyboardTurn());
+        if (requestAndWait.mock.calls.length > 0) return "card";
+        const row = loop.getHistory().getMessages().findLast((message) => message.role === "tool_result" && message.toolName === "read_file");
+        return row?.role === "tool_result" && row.isError === true ? "refused" : "runs";
+      };
       const MIXED = [call("web_fetch"), READ];
+
+      // PowerShell counts only folder listings as reading, so Get-Content keeps its card.
+      it.runIf(shell === "bash")("answers a command that only reads like read_file on the same file, with a person here and without", async () => {
+        const rows: string[] = [];
+        for (const folder of ["outside", "project/.git"]) await mkdir(join(root, folder), { recursive: true });
+        for (const file of ["project/notes.md", "outside/o.md", "project/.git/config", "project/.env", "outside/.env"]) await writeFile(join(root, file), "read me\n");
+        for (const overrides of [{}, { approvalSurface: "unavailable" }]) for (const mode of ["strict", ...("approvalSurface" in overrides ? ["auto" as const] : []), "allow"] as const) for (const before of [[], [READ], MIXED]) {
+          for (const path of ["notes.md", "../outside/o.md", join(root, "outside", "o.md"), ".git/config", ".env", "../outside/.env"]) {
+            const file = await fileCards(mode, before, path, overrides);
+            const command = await cards(mode as "strict", before, `cat ${path}`, { overrides });
+            if (file !== command) rows.push(`${Object.keys(overrides).length ? "nobody" : "person"} ${mode} ${before.length} ${path}: file ${file}, command ${command}`);
+          }
+        }
+        expect(rows).toEqual([]);
+      });
 
       // Owner answer 2027-01-01: a command that reads a secret file counts like the file tool on it; any other command still does not count.
       it("asks for the next web request once a command read a secret file after a page", async () => {
