@@ -43,6 +43,50 @@ function Read-AdapterSection($source, $first, $next) {
   return [scriptblock]::Create((ConvertFrom-Json ('[' + ($lines -join ',') + ']')) -join "`n")
 }
 
+function Check-TranscriptOwnership {
+  # Keep the home and sessions boundary user-owned. Give only the disposable conversation data the legacy owner.
+  $id = [guid]::ParseExact((Split-Path -Leaf $root).Substring('ave-owner-claim-'.Length), 'N').ToString('D')
+  $profileDir = Join-Path $root 'profile'
+  $folder = Join-Path $profileDir 'sessions'
+  $security = [Security.AccessControl.DirectorySecurity]::new()
+  $security.SetSecurityDescriptorSddlForm("O:$($user)D:P(A;OICI;FA;;;$($user))(A;OICI;FA;;;SY)")
+  [void][IO.Directory]::CreateDirectory($profileDir, $security)
+  if ((Resolve-FixturePath $profileDir) -ine $profileDir) { throw 'Unexpected session fixture root' }
+  [void][IO.Directory]::CreateDirectory($folder, $security)
+  if ((Resolve-FixturePath $folder) -ine $folder) { throw 'Unexpected session fixture location' }
+  foreach ($name in 'control',$id) {
+    $path = Join-Path $folder ($name + '.jsonl')
+    $stream = [IO.File]::Open($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try { $stream.WriteByte(10) } finally { $stream.Dispose() }
+    if ($name -eq 'control') { Set-FixtureOwner $path $user } else { Set-FixtureOwner $path $administrator }
+  }
+  $turn = Join-Path $folder $id
+  $null = New-Item -ItemType Directory -Path $turn
+  if ((Resolve-FixturePath $turn) -ine $turn) { throw 'Unexpected journal fixture location' }
+  Set-FixtureOwner $turn $administrator
+  foreach ($item in @(
+      @{ path = (Join-Path $folder ($id + '.meta.json')); data = '{}' },
+      @{ path = (Join-Path $turn 'turn-inflight.json'); data = '{"v":1,"startedAt":7}' }
+  )) {
+    $data = [Text.Encoding]::ASCII.GetBytes($item.data)
+    $stream = [IO.File]::Open($item.path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try { $stream.Write($data, 0, $data.Length) } finally { $stream.Dispose() }
+    Set-FixtureOwner $item.path $administrator
+  }
+  $env:AVE_CI_TRANSCRIPT_ID = $id
+  $env:AVE_CI_TRANSCRIPT_DIR = $folder
+  try {
+    $result = Invoke-CapturedNative "transcript-owner" {
+      & cargo test --offline --locked --manifest-path native/windows-path-kind/Cargo.toml --bin ave-path-kind -- --ignored --exact home::owned_tests::hosted_transcript_owners
+    }
+    if (-not ($result -match 'test result: ok\. 1 passed;')) { throw 'Hosted transcript test did not run' }
+    Write-Output 'Hosted session owners, metadata, append, touch, journal directory, journal, archive, deletion and marker recovery verified. Non-elevated saves require a separate trial.'
+  } finally {
+    $env:AVE_CI_TRANSCRIPT_DIR = $null
+    $env:AVE_CI_TRANSCRIPT_ID = $null
+  }
+}
+
 function Set-FixtureOwner($path, $owner) {
   $null = Invoke-CapturedNative "icacls" { & $icacls $path /setowner "*$owner" /L /Q }
   if ([WindowsOwnerClaim]::Owner($path) -cne $owner) {
@@ -318,6 +362,8 @@ try {
   try {
     $operation = 'discovery-package-status'
     Compare-DiscoveryEvidence
+    $operation = 'transcript-owner'
+    Check-TranscriptOwnership
     $operation = 'scenario'
     foreach ($scenario in @('foreign', 'repeated', 'directory')) {
       $implementation = 'old'

@@ -10,6 +10,11 @@
 `.github/workflows/web-deploy.yml`이 **`web/**` 변경이 main에 머지되면 자동으로 배포**합니다.
 `repository_dispatch`(type `deploy-web`)로도 같은 워크플로를 돌릴 수 있습니다.
 
+빌드는 GitHub에 가장 최근에 게시된 릴리즈를 물어보고, 그보다 새로운 버전은 홈과 변경 내역에
+보여 주지 않습니다. 릴리즈를 게시한 뒤에는 `deploy-web`을 한 번 실행해야 새 버전이 나타납니다
+([절차](../docs/development/release-process.md#show-the-release-on-the-website)). GitHub가 답하지
+않으면 빌드가 실패하고 지금 사이트가 그대로 남습니다.
+
 배포하는 워크플로는 `web-ci.yml`이 **아니라** `web-deploy.yml`입니다. `web-ci.yml`은 스크린샷
 출처 검사와 static export 빌드만 하고 배포 단계가 없으므로, 그 런이 `success`여도 사이트는
 바뀌지 않습니다. 배포 여부는 `web-deploy.yml` 런에서 확인하세요:
