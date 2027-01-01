@@ -1147,6 +1147,14 @@ export const en = {
 
   // be_hookRunner
   "be_hookRunner.blockedByHook": "{name} blocked the tool execution",
+  "be_hooks.listUnreadable": "The hook {name} judges this call, but the list of accepted hooks cannot be read now, so the call is refused. The list is read again with the next call.",
+  "be_hooks.listDamaged": "The hook {name} judges this call, but the list of accepted hooks was damaged, so the call is refused. Confirm or disable this hook in Settings > Permissions.",
+  "be_hooks.hookUnreadable": "The hook {name} may judge this call, but its file cannot be read now, so the call is refused. It is read again with the next call.",
+  "be_hooks.listDamagedTitle": "The list of accepted hooks is damaged",
+  "be_hooks.listDamagedBody": "Confirm your hooks again in Settings > Permissions.",
+  "be_hooks.switchedOffTitle": "Hook switched off: {name}",
+  "be_hooks.switchedOffBody": "It is new or was changed. Confirm it in Settings > Permissions.",
+  "be_permissionRules.wayOut": "Review the file in Settings > Permissions.",
 
   // be_main
   "be_main.menuPlugins": "Extensions",
@@ -5066,6 +5074,7 @@ export const en = {
   "permissionsTab.hookStateManaged": "Managed: trusted by policy",
   "permissionsTab.hookStateDisabled": "Disabled",
   "permissionsTab.hookStateRemoved": "Removed",
+  "permissionsTab.hookStateUnconfirmed": "Not confirmed: the record of its acceptance is missing. Calls it judges are refused until you trust or disable it",
   "permissionsTab.hookTrustProject": "Trust this project",
   "permissionsTab.hookProjectUntrusted": "Project hooks are skipped until you trust this project and each definition.",
   "permissionsTab.hookQuarantineBadge": "Awaiting review {count}",
@@ -5187,6 +5196,7 @@ export const en = {
   "permissionsTab.homeTrustRemove": "Remove",
   "permissionsTab.homeTrustRemoveTitle": "Remove this item?",
   "permissionsTab.homeTrustRemoveDescription": "{path} will be deleted. A link is removed without touching what it points to.",
+  "permissionsTab.homeTrustRemoveDamagedDescription": "{path} will be removed from use. The damaged file stays beside it as a copy.",
   "permissionsTab.homeTrustRemoveCancel": "Cancel",
   "permissionsTab.homeTrustRemoveConfirm": "Remove",
   "permissionsTab.homeTrustRestartHint": "Approved items load after Ave restarts.",
@@ -5199,6 +5209,7 @@ export const en = {
   "permissionsTab.homeTrustReasonLink": "A link: remove it, then put a real file or folder in its place",
   "permissionsTab.homeTrustReasonUnreadable": "Cannot be read",
   "permissionsTab.homeTrustReasonDamaged": "Damaged: Ave cannot read this file. Restore it or remove it. After removing it, install your extensions again",
+  "permissionsTab.homeTrustReasonRulesDamaged": "Damaged: Ave cannot read these permission rules, so it refuses tool calls. Restore the file or remove it. After removing it, save your rules again",
   "permissionsTab.homeTrustReasonForeignOwner": "Owned by another account: remove it",
   "permissionsTab.homeTrustReasonForeignAccess": "Another account can change it: repair its permissions",
   "permissionsTab.homeTrustReasonForeignRead": "Another account can read it: repair its permissions",

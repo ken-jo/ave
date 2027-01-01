@@ -2,6 +2,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, sep, resolve as pathResolve } from "node:path";
+import { isMissingPathError } from "../lib/atomic-file.js";
 import { createLogger } from "../lib/logger.js";
 import {
   parseHookConfig,
@@ -29,8 +30,11 @@ export function discoverHookTrustFiles(dir: string, includeDisabledCopies = fals
   config: LoadedHookConfig;
   configs: LoadedHookConfig[];
   hooks: DiscoveredHook[];
+  // Names that are there but cannot be read now.
+  unreadable: ReadonlySet<string>;
 } {
-  const scripts = discoverHooks(dir, includeDisabledCopies);
+  const unreadable = new Set<string>();
+  const scripts = discoverHooks(dir, includeDisabledCopies, unreadable);
   const config = loadHookConfig(defaultHooksConfigPath(dir), configBaseDir);
   const configs = includeDisabledCopies && existsSync(dir)
     ? readdirSync(dir, { withFileTypes: true })
@@ -41,7 +45,8 @@ export function discoverHookTrustFiles(dir: string, includeDisabledCopies = fals
     const hook = syntheticConfigHook(loaded);
     return hook ? [{ ...hook, fileName: basename(loaded.path) }] : [];
   });
-  return { scripts, config, configs, hooks: [...scripts, ...synthetic] };
+  if (config.unreadable) unreadable.add(HOOKS_CONFIG_FILENAME);
+  return { scripts, config, configs, hooks: [...scripts, ...synthetic], unreadable };
 }
 
 export interface LoadedHookConfig {
@@ -55,6 +60,8 @@ export interface LoadedHookConfig {
   errors: string[];
   // Hash config bytes and every referenced script; null when config is absent.
   trustHash: string | null;
+  // The file is there but cannot be read now.
+  unreadable?: true;
 }
 
 // Reads config and referenced scripts for hashing; never executes them. Missing config yields no entries.
@@ -71,7 +78,8 @@ export function loadHookConfig(
     raw = readFileSync(configPath);
   } catch (err) {
     log.warn("hook-config-trust: read failed %s: %s", configPath, (err as Error).message);
-    return { path: configPath, exists: false, entries: [], warnings: [], errors: [], trustHash: null };
+    return { path: configPath, exists: false, entries: [], warnings: [], errors: [], trustHash: null,
+      ...(isMissingPathError(err) ? {} : { unreadable: true as const }) };
   }
 
   let parsedJson: unknown;

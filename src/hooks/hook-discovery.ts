@@ -10,6 +10,7 @@ import { dirname, extname, join, resolve as pathResolve } from "node:path";
 import { createLogger } from "../lib/logger.js";
 import { bindAveHomeFilesSync, withAveHomeAuthorityLock, writeAveHomeAuthorityFileAsync } from "../shared/ave-home-authority.js";
 import type { ScriptHookType } from "./script-hook-types.js";
+import { isMissingPathError } from "../lib/atomic-file.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import type { HookSourceKind } from "./hook-source-policy.js";
 import { clearHookDisableCause, disabledHookOriginalName, readHookDisableCause, writeHookDisableCause, type HookDisableCause } from "./hook-disable-state.js";
@@ -27,9 +28,11 @@ export interface DiscoveredHook {
   size: number;
   // Optional header matcher restricts tool names; absence matches all.
   matcher?: string;
+  // Set while nobody can tell whether this hook was accepted: it never runs, and a call it would judge is refused with this text.
+  unconfirmed?: string;
 }
 
-export type LockfileTrustState = "new" | "changed" | "trusted" | "removed";
+export type LockfileTrustState = "new" | "changed" | "trusted" | "removed" | "unconfirmed";
 
 export interface LockfileEntry {
   sourceId?: string;
@@ -45,6 +48,30 @@ export interface LockfileShape {
   schemaVersion: 1;
   updatedAt: string;
   hooks: LockfileEntry[];
+  // When a damaged list was replaced. A hook that is older than this and has no entry may have been accepted before.
+  lostAt?: string;
+}
+
+export interface HookList {
+  // The accepted hooks; null when nothing was ever accepted, and while `lost`.
+  lockfile: LockfileShape | null;
+  // The file is there, but its entries are not known: it cannot be read now, or it is damaged.
+  lost?: "unreadable" | "damaged";
+}
+
+export class HookListUnreadableError extends Error {
+  constructor(path: string) {
+    super(`The list of accepted hooks cannot be read now: ${path}`);
+    this.name = "HookListUnreadableError";
+  }
+}
+
+export type HookTrustEvent = { kind: "list-damaged" } | { kind: "switched-off"; fileName: string };
+let trustListener: ((event: HookTrustEvent) => void) | undefined;
+
+/** What the person is told: hooks also change while the app runs, so the start alone cannot tell it. */
+export function setHookTrustListener(listener: ((event: HookTrustEvent) => void) | undefined): void {
+  trustListener = listener;
 }
 
 export interface HookDiff {
@@ -196,8 +223,8 @@ export function compileHookMatcher(matcher: string | undefined): (subject: strin
   };
 }
 
-// Ignore non-hook filenames and never walk .disabled.
-export function discoverHooks(dir: string = defaultHooksDir(), includeDisabledCopies = false): DiscoveredHook[] {
+// Ignore non-hook filenames and never walk .disabled. `unreadable` collects the names of hooks that are there but cannot be read.
+export function discoverHooks(dir: string = defaultHooksDir(), includeDisabledCopies = false, unreadable?: Set<string>): DiscoveredHook[] {
   if (!existsSync(dir)) return [];
   let entries: string[];
   try {
@@ -224,6 +251,7 @@ export function discoverHooks(dir: string = defaultHooksDir(), includeDisabledCo
       h = sha256OfFile(path);
     } catch (err) {
       log.warn("hook-discovery: hash failed for %s: %s", path, (err as Error).message);
+      if (!isMissingPathError(err)) unreadable?.add(fileName);
       continue;
     }
     const matcherError = hookMatcherError(h.matcher);
@@ -238,23 +266,100 @@ export function discoverHooks(dir: string = defaultHooksDir(), includeDisabledCo
   return out;
 }
 
-// Missing or malformed lockfiles trust nothing; malformed files also warn.
-export function readLockfile(path: string = defaultLockfilePath()): LockfileShape | null {
-  if (!existsSync(path)) return null;
-  try {
-    const raw = readFileSync(path, "utf-8");
-    // The shared lock creates an empty target before the first enrollment write.
-    if (raw.length === 0) return null;
-    const parsed = JSON.parse(raw) as LockfileShape;
-    if (parsed.schemaVersion !== 1 || !Array.isArray(parsed.hooks)) {
-      log.warn("hook-discovery: lockfile schema mismatch at %s — treating as missing", path);
-      return null;
+// The last list each path gave in this run. It stands in only while the file cannot be read; every good read replaces it.
+const lastRead = new Map<string, LockfileShape>();
+const damageReported = new Set<string>();
+
+function parseLockfile(raw: string): LockfileShape | undefined {
+  let parsed: Partial<LockfileShape> | null;
+  try { parsed = JSON.parse(raw) as Partial<LockfileShape> | null; } catch { return undefined; }
+  if (parsed?.schemaVersion !== 1 || !Array.isArray(parsed.hooks)) return undefined;
+  if (!parsed.hooks.every((entry) => typeof entry?.fileName === "string" && typeof entry.sha256 === "string")) return undefined;
+  if (parsed.trustedProjects !== undefined && !Array.isArray(parsed.trustedProjects)) return undefined;
+  return parsed as LockfileShape;
+}
+
+// The damaged bytes stay beside the list under a name of their content, so one damage makes one copy.
+function setDamagedListAside(path: string, bytes: Buffer): void {
+  if (bytes.length > 0) {
+    const copy = `${path}.damaged-${sha256Hex(bytes).slice(0, 12)}.bak`;
+    try {
+      bindAveHomeFilesSync(copy).write(copy, bytes, { flag: "wx", mode: 0o600 });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") log.warn("hook-discovery: damaged hook list not copied to %s: %s", copy, (err as Error).message);
     }
-    return parsed;
-  } catch (err) {
-    log.warn("hook-discovery: lockfile read failed %s: %s", path, (err as Error).message);
-    return null;
   }
+}
+
+/** Tell the person once per damage, and only when a hook waits for an answer. */
+export function reportDamagedHookList(path: string): void {
+  if (damageReported.has(path)) return;
+  damageReported.add(path);
+  log.warn("hook-discovery: the list of accepted hooks is damaged: %s", path);
+  trustListener?.({ kind: "list-damaged" });
+}
+
+/** A file that is there but gives no list is never taken for an empty list: no hook may be dropped because of it. */
+export function readHookList(path: string = defaultLockfilePath()): HookList {
+  let bytes: Buffer;
+  try {
+    bytes = readFileSync(path);
+  } catch (err) {
+    if (isMissingPathError(err)) {
+      lastRead.delete(path);
+      damageReported.delete(path);
+      return { lockfile: null };
+    }
+    log.warn("hook-discovery: lockfile read failed %s: %s", path, (err as Error).message);
+    const last = lastRead.get(path);
+    return last === undefined ? { lockfile: null, lost: "unreadable" } : { lockfile: structuredClone(last) };
+  }
+  const lockfile = parseLockfile(bytes.toString("utf-8"));
+  if (lockfile === undefined) {
+    lastRead.delete(path);
+    setDamagedListAside(path, bytes);
+    return { lockfile: null, lost: "damaged" };
+  }
+  lastRead.set(path, structuredClone(lockfile));
+  damageReported.delete(path);
+  return { lockfile };
+}
+
+const UNREADABLE_RETRY_MS = [50, 100, 200];
+
+/** Read the list a few times while it cannot be read, so that a short lock decides nothing. */
+export async function settleHookList(path: string = defaultLockfilePath()): Promise<HookList> {
+  let list = readHookList(path);
+  for (const delay of UNREADABLE_RETRY_MS) {
+    if (list.lost !== "unreadable") break;
+    await new Promise((resolve) => setTimeout(resolve, delay));
+    list = readHookList(path);
+  }
+  return list;
+}
+
+/** The list a change starts from. A list that cannot be read now is not replaced; a damaged one begins anew and says so. */
+export async function readHookListForChange(path: string): Promise<LockfileShape> {
+  // The last list of this run does not stand in here: the file may hold newer entries.
+  const last = lastRead.get(path);
+  lastRead.delete(path);
+  const { lockfile, lost } = await settleHookList(path);
+  if (lost === "unreadable") {
+    if (last !== undefined) lastRead.set(path, last);
+    throw new HookListUnreadableError(path);
+  }
+  const now = new Date().toISOString();
+  return lockfile ?? { schemaVersion: 1, updatedAt: now, hooks: [], ...(lost === "damaged" ? { lostAt: now } : {}) };
+}
+
+export function readLockfile(path: string = defaultLockfilePath()): LockfileShape | null {
+  return readHookList(path).lockfile;
+}
+
+function isOlderThan(path: string, time: string | undefined): boolean {
+  if (time === undefined) return false;
+  // Unlike the other times, a program cannot set this one back.
+  try { return statSync(path).ctimeMs <= Date.parse(time); } catch { return false; }
 }
 
 // Removed hooks are informational and require no user action.
@@ -262,6 +367,7 @@ export function diffAgainstLockfile(
   discovered: DiscoveredHook[],
   lockfile: LockfileShape | null,
   sourceId?: string,
+  { listLost = false, unreadable }: { listLost?: boolean; unreadable?: ReadonlySet<string> } = {},
 ): HookDiff[] {
   const out: HookDiff[] = [];
   const known = new Map<string, LockfileEntry>();
@@ -271,7 +377,7 @@ export function diffAgainstLockfile(
   for (const hook of discovered) {
     const prev = known.get(hook.fileName);
     if (!prev) {
-      out.push({ hook, state: "new" });
+      out.push({ hook, state: listLost || isOlderThan(hook.path, lockfile?.lostAt) ? "unconfirmed" : "new" });
       continue;
     }
     if (prev.sha256 !== hook.sha256) {
@@ -293,7 +399,7 @@ export function diffAgainstLockfile(
             sha256: e.sha256,
             size: 0,
           },
-          state: "removed",
+          state: unreadable?.has(e.fileName) ? "unconfirmed" : "removed",
           previousSha256: e.sha256,
         });
       }
@@ -321,12 +427,16 @@ export async function persistLockfile(
     })),
   };
   await withAveHomeAuthorityLock(lockfilePath, async () => {
-    const current = readLockfile(lockfilePath);
-    if (current?.trustedProjects) next.trustedProjects = current.trustedProjects;
-    next.hooks.push(...(current?.hooks.filter((entry) => entry.sourceId !== sourceId) ?? []));
+    const current = await readHookListForChange(lockfilePath);
+    if (current.trustedProjects) next.trustedProjects = current.trustedProjects;
+    if (current.lostAt) next.lostAt = current.lostAt;
+    next.hooks.push(...current.hooks.filter((entry) => entry.sourceId !== sourceId));
     bindAveHomeFilesSync(lockfilePath).mkdir(dirname(lockfilePath), { recursive: true, mode: 0o700 });
     await writeAveHomeAuthorityFileAsync(lockfilePath, JSON.stringify(next, null, 2), 0o600);
-  });
+    // From here on the new list is the last one this run read.
+    readHookList(lockfilePath);
+    // An empty file is a damaged list, so the lock must not leave one.
+  }, { createTarget: false });
   return next;
 }
 
@@ -346,6 +456,7 @@ export async function disableHook(
   // A stale record from an earlier manual move must not survive a crash before the write.
   clearHookDisableCause(dest);
   effects.rename(hook.path, dest);
+  if (cause === "system-quarantine") trustListener?.({ kind: "switched-off", fileName: hook.fileName });
   try {
     await writeHookDisableCause(dest, cause);
   } catch (err) {

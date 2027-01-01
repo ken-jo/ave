@@ -25,6 +25,7 @@ const STATE_KEYS = {
   managed: "permissionsTab.hookStateManaged",
   disabled: "permissionsTab.hookStateDisabled",
   removed: "permissionsTab.hookStateRemoved",
+  unconfirmed: "permissionsTab.hookStateUnconfirmed",
 } as const;
 
 export function HookTrustReview({ rows, refresh, review = (request) => window.ave.permission.hookTrustReview(request) }: HookTrustReviewProps) {

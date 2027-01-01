@@ -36,7 +36,12 @@ These references do not specify cryptographic hook signing as the trust requirem
 Goals:
 
 - Preserve legacy command hooks, lifecycle event names, deny precedence, DLP and command sandbox admission.
-- Review every non-managed definition against its current hash. New and changed definitions are quarantined and skipped until explicitly trusted.
+- Review every non-managed definition against its current hash. New and changed definitions are quarantined and skipped until explicitly trusted, and a notice names each one that is switched off.
+- A `.lockfile.json` that is there but gives no list is never an empty list. No hook is moved and the file is not replaced because of it.
+  - It cannot be read now: it is read again a few times at start and before a change. The last list read in this run stands in. Without one, every hook is unconfirmed until the next good read.
+  - It is damaged (cut off, empty or of another shape): its bytes are copied once to `.lockfile.json.damaged-<hash>.bak`, one notice tells the person, and every hook is unconfirmed until the person trusts or disables it. The first such answer writes a new list with `lostAt`; a hook without an entry whose file is older than `lostAt` stays unconfirmed.
+  - An accepted hook whose own file cannot be read is unconfirmed for that time and keeps its entry.
+- An unconfirmed hook stays in place and never runs. A tool call or permission request that an unconfirmed `pre` or `perm` hook would judge is refused, with or without a person, and the refusal names the hook. Other calls and events go on.
 - Show source, current hash, trust state and trust/disable controls in the review surface.
 - Load project hooks only for a trusted project; user and system sources are independent.
 - Enforce administrator `allowManagedHooksOnly`; user settings cannot disable managed hooks.

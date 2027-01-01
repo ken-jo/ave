@@ -1149,6 +1149,14 @@ export const ko: Record<MessageCatalogKey, string> = {
 
   // be_hookRunner
   "be_hookRunner.blockedByHook": "{name} 훅에 의해 차단됨",
+  "be_hooks.listUnreadable": "{name} 훅이 이 호출을 검사하지만, 수락한 훅 목록을 지금 읽을 수 없어 호출을 거부했습니다. 다음 호출 때 목록을 다시 읽습니다.",
+  "be_hooks.listDamaged": "{name} 훅이 이 호출을 검사하지만, 수락한 훅 목록이 손상되어 호출을 거부했습니다. 설정 > 권한에서 이 훅을 확인하거나 끄세요.",
+  "be_hooks.hookUnreadable": "{name} 훅이 이 호출을 검사할 수 있지만, 지금 훅 파일을 읽을 수 없어 호출을 거부했습니다. 다음 호출 때 다시 읽습니다.",
+  "be_hooks.listDamagedTitle": "수락한 훅 목록이 손상되었습니다",
+  "be_hooks.listDamagedBody": "설정 > 권한에서 훅을 다시 확인하세요.",
+  "be_hooks.switchedOffTitle": "훅 꺼짐: {name}",
+  "be_hooks.switchedOffBody": "새 훅이거나 내용이 바뀌었습니다. 설정 > 권한에서 확인하세요.",
+  "be_permissionRules.wayOut": "설정 > 권한에서 이 파일을 검토하세요.",
 
   // be_main
   "be_main.menuPlugins": "익스텐션",
@@ -5068,6 +5076,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "permissionsTab.hookStateManaged": "관리됨: 정책에 따라 신뢰",
   "permissionsTab.hookStateDisabled": "사용 안 함",
   "permissionsTab.hookStateRemoved": "제거됨",
+  "permissionsTab.hookStateUnconfirmed": "확인 안 됨: 수락한 기록이 없습니다. 신뢰하거나 끌 때까지 이 훅이 검사하는 호출을 거부합니다",
   "permissionsTab.hookTrustProject": "이 프로젝트 신뢰",
   "permissionsTab.hookProjectUntrusted": "프로젝트와 각 정의를 신뢰하기 전까지 프로젝트 훅은 실행되지 않습니다.",
   "permissionsTab.hookQuarantineBadge": "검토 대기 {count}",
@@ -5189,6 +5198,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "permissionsTab.homeTrustRemove": "제거",
   "permissionsTab.homeTrustRemoveTitle": "이 항목을 제거할까요?",
   "permissionsTab.homeTrustRemoveDescription": "{path}을(를) 삭제합니다. 링크는 가리키는 대상을 건드리지 않고 링크만 지웁니다.",
+  "permissionsTab.homeTrustRemoveDamagedDescription": "{path}을(를) 더 이상 사용하지 않습니다. 손상된 파일은 옆에 사본으로 남습니다.",
   "permissionsTab.homeTrustRemoveCancel": "취소",
   "permissionsTab.homeTrustRemoveConfirm": "제거",
   "permissionsTab.homeTrustRestartHint": "승인한 항목은 Ave를 다시 시작하면 불러옵니다.",
@@ -5201,6 +5211,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "permissionsTab.homeTrustReasonLink": "링크: 제거한 뒤 실제 파일이나 폴더를 두세요",
   "permissionsTab.homeTrustReasonUnreadable": "읽을 수 없음",
   "permissionsTab.homeTrustReasonDamaged": "손상됨: Ave가 이 파일을 읽지 못합니다. 파일을 복구하거나 제거하세요. 제거하면 익스텐션을 다시 설치해야 합니다",
+  "permissionsTab.homeTrustReasonRulesDamaged": "손상됨: Ave가 이 권한 규칙을 읽지 못해 도구 호출을 거부합니다. 파일을 복구하거나 제거하세요. 제거하면 규칙을 다시 저장해야 합니다",
   "permissionsTab.homeTrustReasonForeignOwner": "다른 계정 소유: 제거하세요",
   "permissionsTab.homeTrustReasonForeignAccess": "다른 계정이 바꿀 수 있음: 권한을 고치세요",
   "permissionsTab.homeTrustReasonForeignRead": "다른 계정이 읽을 수 있음: 권한을 고치세요",

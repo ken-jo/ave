@@ -1,4 +1,5 @@
-import { deliverNotice } from "../desktop-loopback.js";
+import { deliverNotice, postNotice } from "../desktop-loopback.js";
+import { t } from "../../i18n/index.js";
 import { logPermissionEvent } from "../../lib/permission-log.js";
 /** Hook trust contract: docs/architecture/permission-policy-design.md, Layer 6. */
 import { ScriptHookManager } from "../../hooks/script-hook-manager.js";
@@ -15,7 +16,7 @@ import { collectHookMatcherDiagnostics } from "../../hooks/hook-matcher-diagnost
 import type { NotificationService } from "../../main/notification-service.js";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { defaultHooksDir, defaultLockfilePath } from "../../hooks/hook-discovery.js";
+import { defaultHooksDir, defaultLockfilePath, setHookTrustListener } from "../../hooks/hook-discovery.js";
 import { getAdminPolicyPath } from "../../permissions/policy-store.js";
 import { loadHookRuntimePolicy, type HookRuntimePolicy } from "../../hooks/hook-source-policy.js";
 import { registerHookSourceController, type HookSourceLocation } from "../../hooks/hook-source-controller.js";
@@ -45,6 +46,13 @@ export async function wireHookSystem(
   deps: WireHookSystemDeps = {},
 ): Promise<HookSystemBootResult> {
   const policy = deps.policy ?? await loadHookRuntimePolicy();
+  const { notificationService } = deps;
+  setHookTrustListener(notificationService && ((event) => void postNotice(notificationService, {
+    kind: "system", sticky: true, bypassFocusGate: true,
+    ...(event.kind === "list-damaged"
+      ? { title: t("be_hooks.listDamagedTitle"), body: t("be_hooks.listDamagedBody") }
+      : { title: t("be_hooks.switchedOffTitle", { name: event.fileName }), body: t("be_hooks.switchedOffBody") }),
+  })));
   const diagnostics = collectHookMatcherDiagnostics(deps.hooksDir, deps.disabledDir);
   const trust = await runHookTrustWorkflow({
     hooksDir: deps.hooksDir,

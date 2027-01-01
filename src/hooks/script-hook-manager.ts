@@ -445,6 +445,8 @@ export class ScriptHookManager {
     if (entries.length === 0) {
       return { decision: "allow", reason: "no matching hooks of this type", results: [] };
     }
+    const unconfirmed = entries.find((entry) => entry.unconfirmed)?.unconfirmed;
+    if (unconfirmed) return { decision: "deny", reason: unconfirmed, results: [] };
     const stdinPayload: ScriptHookStdin = {
       hookType: type,
       event: type,

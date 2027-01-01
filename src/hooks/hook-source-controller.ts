@@ -3,7 +3,8 @@ import { bindAveHomeAuthority, replaceAveHomeAuthorityFileIfAsync, withAveHomeAu
 import { dirname, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { parseConfigurationObject } from "../shared/configuration-document.js";
-import { defaultLockfilePath, diffAgainstLockfile, disableHook, readLockfile, type DiscoveredHook } from "./hook-discovery.js";
+import { t } from "../i18n/index.js";
+import { defaultLockfilePath, diffAgainstLockfile, disableHook, readHookList, readHookListForChange, readLockfile, reportDamagedHookList, type DiscoveredHook } from "./hook-discovery.js";
 import { HOOKS_CONFIG_FILENAME, discoverHookTrustFiles } from "./hook-config-trust.js";
 import type { HookConfigEntry } from "./hook-config.js";
 import { acceptHookTrust, disableHookTrust, hookDefinitionSummary, listHookTrustState, type HookTrustCommandOptions, type HookTrustCommandResult, type HookTrustRow } from "./hook-trust-commands.js";
@@ -60,11 +61,28 @@ function userHooksDisabled(source: HookSourceLocation | undefined): boolean {
 }
 
 function trustedSource(source: HookSourceLocation, controller: SourceController): { shHooks: DiscoveredHook[]; configEntries: HookConfigEntry[]; signature: string } {
-  if (source.kind === "project" && (!isProjectTrusted(source, controller) || !isHostWorkspaceConsumable(source.projectRoot ?? source.hooksDir))) {
+  const { lockfile, lost } = readHookList(controller.lockfilePath);
+  const projectTrusted = source.kind !== "project" || source.projectRoot !== undefined && (lockfile?.trustedProjects ?? []).includes(source.projectRoot);
+  // A lost list also held the trusted projects, so a project that was trusted before it may look untrusted now.
+  const listLost = lost !== undefined || lockfile?.lostAt !== undefined;
+  if (source.kind === "project" && (!projectTrusted && !listLost || !isHostWorkspaceConsumable(source.projectRoot ?? source.hooksDir))) {
     return { shHooks: [], configEntries: [], signature: "untrusted" };
   }
   const discovered = discoverHookTrustFiles(source.hooksDir);
-  const diff = diffAgainstLockfile(discovered.hooks, readLockfile(controller.lockfilePath), source.id === "user" ? undefined : source.id);
+  const diff = diffAgainstLockfile(discovered.hooks, lockfile, source.id === "user" ? undefined : source.id,
+    { listLost: lost !== undefined, unreadable: discovered.unreadable });
+  const unconfirmed = diff.filter((entry) => entry.state === "unconfirmed").map(({ hook }) => ({ ...hook, hookSource: source.kind, sourceId: source.id,
+    unconfirmed: t(discovered.unreadable.has(hook.fileName) ? "be_hooks.hookUnreadable" : lost === "unreadable" ? "be_hooks.listUnreadable" : "be_hooks.listDamaged",
+      { name: hook.fileName }) }));
+  if (lost === "damaged" && unconfirmed.length > 0) reportDamagedHookList(controller.lockfilePath);
+  const scriptGuards = unconfirmed.flatMap((hook): DiscoveredHook[] => hook.fileName !== HOOKS_CONFIG_FILENAME ? [hook]
+    // The events and matchers of a configuration that cannot be read are not known, so it may judge every call.
+    : discovered.unreadable.has(hook.fileName) ? (["pre", "perm"] as const).map((hookType) => ({ ...hook, hookType })) : []);
+  const configText = unconfirmed.find((hook) => hook.fileName === HOOKS_CONFIG_FILENAME)?.unconfirmed;
+  const configGuards: HookConfigEntry[] = configText === undefined ? []
+    : discovered.config.entries.map((entry) => ({ ...entry, hookSource: source.kind, unconfirmed: configText }));
+  const guardSignature = unconfirmed.map((hook) => [hook.fileName, hook.sha256, hook.unconfirmed]);
+  if (!projectTrusted) return { shHooks: scriptGuards, configEntries: configGuards, signature: JSON.stringify(["untrusted", guardSignature]) };
   for (const entry of diff) {
     if (entry.state !== "new" && entry.state !== "changed") continue;
     // The move happens synchronously. The untrusted hook stays excluded even if recording its cause fails.
@@ -76,12 +94,12 @@ function trustedSource(source: HookSourceLocation, controller: SourceController)
     ...(source.id === "user" ? {} : { sourceId: source.id }),
     ...(source.projectRoot ? { projectRoot: source.projectRoot } : {}),
   });
-  return { shHooks: trusted.filter((hook) => hook.fileName !== HOOKS_CONFIG_FILENAME)
-    .map((hook) => ({ ...hook, hookSource: source.kind, sourceId: source.id, validateTrust: validator(hook.fileName, hook.sha256) })),
+  return { shHooks: [...trusted.filter((hook) => hook.fileName !== HOOKS_CONFIG_FILENAME)
+    .map((hook) => ({ ...hook, hookSource: source.kind, sourceId: source.id, validateTrust: validator(hook.fileName, hook.sha256) })), ...scriptGuards],
     configEntries: discovered.config.errors.length === 0 && trusted.some((hook) => hook.fileName === HOOKS_CONFIG_FILENAME)
       ? discovered.config.entries.map((entry) => ({ ...entry, hookSource: source.kind,
-        validateTrust: validator(HOOKS_CONFIG_FILENAME, discovered.config.trustHash ?? "") })) : [],
-    signature: JSON.stringify(trusted.map((hook) => [hook.fileName, hook.sha256])),
+        validateTrust: validator(HOOKS_CONFIG_FILENAME, discovered.config.trustHash ?? "") })) : configGuards,
+    signature: JSON.stringify([trusted.map((hook) => [hook.fileName, hook.sha256]), guardSignature]),
   };
 }
 
@@ -178,14 +196,17 @@ export async function reviewRuntimeHookTrust(manager: ScriptHookManager, request
     };
     if (!stillReviewed()) return { ok: false, error: "hook-review-stale" };
     const written = await withAveHomeAuthorityLock(controller.lockfilePath, async () => {
-      const lockfile = readLockfile(controller.lockfilePath) ?? { schemaVersion: 1 as const, updatedAt: new Date().toISOString(), hooks: [] };
+      const lockfile = await readHookListForChange(controller.lockfilePath);
       lockfile.trustedProjects = [...new Set([...(lockfile.trustedProjects ?? []), projectRoot])];
-      return replaceAveHomeAuthorityFileIfAsync(controller.lockfilePath, JSON.stringify(lockfile, null, 2), stillReviewed);
-    });
+      const replaced = await replaceAveHomeAuthorityFileIfAsync(controller.lockfilePath, JSON.stringify(lockfile, null, 2), stillReviewed);
+      if (replaced) readHookList(controller.lockfilePath);
+      return replaced;
+    }, { createTarget: false });
     if (!written) return { ok: false, error: "hook-review-stale" };
     return listRuntimeHookTrustState(manager, currentProjectRoot);
   }
-  if (source.kind === "project" && !isProjectTrusted(source, controller)) return { ok: false, error: "hook-project-untrusted" };
+  // Disabling only narrows, and it must end an unconfirmed hook's refusals without trusting its project.
+  if (source.kind === "project" && request.action !== "disable" && !isProjectTrusted(source, controller)) return { ok: false, error: "hook-project-untrusted" };
   const reviewOptions = { ...opts, expectedSha256: request.expectedSha256,
     ...(source.kind === "project" ? {} : { manager }) };
   return request.action === "accept" ? acceptHookTrust(request.fileName, reviewOptions) : disableHookTrust(request.fileName, reviewOptions);

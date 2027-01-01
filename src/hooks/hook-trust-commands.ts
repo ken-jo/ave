@@ -10,10 +10,13 @@ import {
   disableHook,
   ensureHooksDirectory,
   hookMatcherError,
+  HookListUnreadableError,
   persistLockfile,
-  readLockfile,
+  readHookList,
+  readHookListForChange,
   type DiscoveredHook,
   type HookDiff,
+  type LockfileShape,
 } from "./hook-discovery.js";
 import {
   HOOKS_CONFIG_FILENAME,
@@ -43,7 +46,7 @@ export interface HookTrustRow {
   fileName: string;
   hookType: DiscoveredHook["hookType"];
   sha256: string;
-  state: "trusted" | "new" | "changed" | "removed" | "disabled" | "managed";
+  state: "trusted" | "new" | "changed" | "removed" | "unconfirmed" | "disabled" | "managed";
   sourceId?: string;
   hookSource?: HookSourceKind;
   hashState?: "new" | "changed" | "trusted";
@@ -155,16 +158,27 @@ function configPath(opts: HookTrustCommandOptions): string {
 function snapshot(opts: HookTrustCommandOptions): {
   active: DiscoveredHook[];
   disabled: DiscoveredHook[];
-  lockfile: ReturnType<typeof readLockfile>;
+  lockfile: LockfileShape | null;
   diff: HookDiff[];
 } {
   ensureHooksDirectory(hooksDir(opts));
-  const { hooks: active } = discoverHookTrustFiles(hooksDir(opts));
+  const { hooks: active, unreadable } = discoverHookTrustFiles(hooksDir(opts));
   const { hooks: disabled } = discoverHookTrustFiles(disabledDir(opts), true, hooksDir(opts));
-  const lockfile = readLockfile(lockfilePath(opts));
+  const { lockfile, lost } = readHookList(lockfilePath(opts));
 
-  const diff = diffAgainstLockfile(active, lockfile, opts.sourceId);
+  const diff = diffAgainstLockfile(active, lockfile, opts.sourceId, { listLost: lost !== undefined, unreadable });
   return { active, disabled, lockfile, diff };
+}
+
+// Asked before a review moves any file: a list that cannot be read now cannot take the answer.
+async function listUnreadable(opts: HookTrustCommandOptions): Promise<{ ok: false; error: string } | undefined> {
+  try {
+    await readHookListForChange(lockfilePath(opts));
+    return undefined;
+  } catch (error) {
+    if (!(error instanceof HookListUnreadableError)) throw error;
+    return { ok: false, error: error.message };
+  }
 }
 
 async function persistTrustedHooks(
@@ -177,7 +191,9 @@ async function persistTrustedHooks(
   const trusted = [...byName.values()].sort((a, b) => a.fileName.localeCompare(b.fileName));
   const current = snapshot(opts);
   const disabledNames = new Set(current.disabled.map((hook) => disabledHookOriginalName(hook.fileName)));
-  const retainedDefinitions = current.lockfile?.hooks.filter((entry) => entry.sourceId === opts.sourceId && disabledNames.has(entry.fileName)
+  const heldNames = new Set(current.diff.filter((entry) => entry.state === "unconfirmed").map((entry) => entry.hook.fileName));
+  const retainedDefinitions = current.lockfile?.hooks.filter((entry) => entry.sourceId === opts.sourceId
+    && (disabledNames.has(entry.fileName) || heldNames.has(entry.fileName))
     && !byName.has(entry.fileName)).map((entry): DiscoveredHook => ({ fileName: entry.fileName, sha256: entry.sha256,
     path: "", size: 0, hookType: "pre" })) ?? [];
   await persistLockfile([...trusted, ...retainedDefinitions], lockfilePath(opts), previousAcceptedAt, opts.sourceId);
@@ -236,6 +252,8 @@ export async function acceptHookTrust(
   const invalid = validateHookName(fileName);
   if (invalid) return { ok: false, error: invalid };
 
+  const unreadable = await listUnreadable(opts);
+  if (unreadable) return unreadable;
   let state = snapshot(opts);
   let target = state.active.find((hook) => hook.fileName === fileName);
   const reviewed = target ?? state.disabled.find((hook) => hook.fileName === fileName);
@@ -287,6 +305,8 @@ export async function disableHookTrust(
   const invalid = validateHookName(fileName);
   if (invalid) return { ok: false, error: invalid };
 
+  const unreadable = await listUnreadable(opts);
+  if (unreadable) return unreadable;
   const state = snapshot(opts);
   const active = state.active.find((hook) => hook.fileName === fileName);
   const reviewed = active ?? state.disabled.find((hook) => hook.fileName === fileName);
@@ -332,6 +352,8 @@ export async function rejectHookTrust(
   const invalid = validateHookName(fileName);
   if (invalid) return { ok: false, error: invalid };
 
+  const unreadable = await listUnreadable(opts);
+  if (unreadable) return unreadable;
   const state = snapshot(opts);
   const active = state.active.find((hook) => hook.fileName === fileName);
   if (active) {

@@ -27,6 +27,8 @@ export interface HookConfigEntry {
   http?: HttpHookDefinition;
   hookSource?: HookSourceKind;
   validateTrust?: () => boolean;
+  // See `DiscoveredHook.unconfirmed`.
+  unconfirmed?: string;
   reviewedHash?: string;
   env?: Record<string, string>;
   // Clamped to DEFAULT_HOOK_TIMEOUT_MS.
