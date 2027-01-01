@@ -36,6 +36,34 @@ describe("a command that searches a folder (owner answers 11 and 12)", () => {
     for (const command of without) expect(answer(command).decision, command).toBe("allow");
   });
 
+  it("looks only where the command searches", () => {
+    writeFileSync(join(root, "keys", "id_rsa"), "key\n");
+    writeFileSync(join(root, "patterns"), "x\n");
+    for (const command of ["rg x notes.md", "rg -e x notes.md", "rg -A 3 x notes.md", "grep -rn x notes.md", "git grep x notes.md", "git log | rg x", "git log | rg -i x | head", "rg --version", "rg x notes.md src", "rg x missing.md"]) {
+      expect(answer(command).decision, command).toBe("allow");
+    }
+    // Each of these searches the whole folder: grep leaves a pipe alone, ripgrep does where its input is no pipe or it is given names.
+    for (const command of [
+      "rg x", "git log | grep -r x", "git log | rg x .", "git log | rg x < /dev/null", "git ls-files | xargs rg x", "git log; rg x", "rg x notes.md .", "rg notes.md", "cat notes.md; rg notes.md", "cat notes.md; rg -A 3 notes.md",
+      "rg -f patterns", "grep -r -f patterns", "grep -rf patterns", "rg --ignore-file patterns x", "rg x notes.md $F", "git grep x",
+    ]) expect(answer(command), command).toMatchObject({ decision: "deny", pipelineRequest: { searchesSecret: true } });
+  });
+
+  it("enters no folder that ripgrep leaves out because of a glob", () => {
+    writeFileSync(join(root, ".gitignore"), "/keys/\nlocal.pem\n");
+    for (const folder of ["keys", ".hidden"]) {
+      mkdirSync(join(root, folder), { recursive: true });
+      writeFileSync(join(root, folder, "a.pem"), "key\n");
+    }
+    for (const command of ["rg -g '*.pem' x", "rg -g '*.ts' x"]) expect(answer(command).decision, command).toBe("allow");
+    expect(answer("rg --hidden -g '*.pem' x").decision).toBe("deny");
+    expect(answer("rg -u -g '*.pem' x").decision).toBe("deny");
+    // The glob goes before the ignore file for a file.
+    writeFileSync(join(root, "local.pem"), "key\n");
+    expect(answer("rg x").decision).toBe("allow");
+    expect(answer("rg -g '*.pem' x").decision).toBe("deny");
+  });
+
   it("knows what ripgrep leaves out by itself", () => {
     writeFileSync(join(root, "keys", "id_rsa"), "key\n");
     expect(answer("rg x .").decision).toBe("deny");
