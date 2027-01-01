@@ -2437,7 +2437,7 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
     }
     if (ctx.unattendedGit !== undefined && !disposableExecution && hostShellPlan.mode === "os-sandbox") {
       if (ctx.preparedShellInvocation !== undefined) disposePreparedShellInvocation(ctx.preparedShellInvocation);
-      return runUnattendedGitLine(ctx.unattendedGit, unattendedGitRun(ctx, resolvedCwd, timeoutSeconds, "bash",
+      return runUnattendedGitLine(ctx.unattendedGit.line, unattendedGitRun(ctx, resolvedCwd, timeoutSeconds, "bash",
         (command, cwd, partContext) => this.executeTyped({ ...input, command, cwd }, partContext)));
     }
     const cwdViolation = withSharedWindowsPathFacts(() => validateShellWorkingDirectory(
@@ -2589,7 +2589,7 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
         outputProgress, sessionId, hostSpawnAuthorization, hostShellPlan,
         backgroundable ? { start: startInBackground,
           headless: ctx.headless === true || currentEffectGateContext()?.permissionContext?.ownerUnattended === true } : undefined,
-        ctx.cwd, enclosingRepository, ctx.newRepositories,
+        ctx.cwd, enclosingRepository, ctx.newRepositories, ctx.isolatedRead,
       ), ctx.verifiedShellCommand, verifiedIdentity, ctx.abortSignal,
         { command: input.command, cwd: spawnCwd, plan: hostShellPlan });
       if (checked.refused) return checked.result;
@@ -3377,6 +3377,11 @@ interface PosixBackgroundOptions {
   headless: boolean;
 }
 
+/** The one command that fetches from Ave's private repository reads that folder, which every other isolated command is denied. */
+function withIsolatedRead({ allowRead, floorPierces }: Pick<ReturnType<typeof getBuiltinShellReadPolicy>, "allowRead" | "floorPierces">, folder: string | undefined) {
+  return folder === undefined ? { allowRead, floorPierces } : { allowRead: [...allowRead, folder], floorPierces: [...floorPierces, folder] };
+}
+
 async function runPosixContainerShell(input: {
   readonly command: string;
   readonly commandLine: string;
@@ -3387,6 +3392,7 @@ async function runPosixContainerShell(input: {
   readonly project?: string;
   readonly enclosingRepository?: EnclosingRepositoryGrant;
   readonly newRepositories?: readonly string[];
+  readonly isolatedRead?: string;
   readonly homePath: string;
   readonly env: Readonly<Record<string, string>>;
   readonly timeoutSeconds: number | undefined;
@@ -3455,7 +3461,7 @@ async function runPosixContainerShell(input: {
         ...(input.project === undefined ? {} : { project: input.project }),
         ...(input.enclosingRepository === undefined ? {} : { enclosingRepository: input.enclosingRepository }),
         ...(input.newRepositories === undefined ? {} : { newRepositories: input.newRepositories }),
-        allowRead: read.allowRead, allowWrite: writePaths, denyRead: read.denyRead, floorPierces: read.floorPierces,
+        ...withIsolatedRead(read, input.isolatedRead), allowWrite: writePaths, denyRead: read.denyRead,
         env: input.env, timeoutMs,
         backgroundable: input.background !== undefined,
         ...(backgroundShellId !== undefined && isValidSessionId(sessionId)
@@ -3729,6 +3735,7 @@ export async function spawnWithSandbox(
   project?: string,
   enclosingRepository?: EnclosingRepositoryGrant,
   newRepositories?: readonly string[],
+  isolatedRead?: string,
 ): Promise<SpawnResult> {
   const plan = suppliedPlan ?? getHostShellExecutionPlan();
   const releaseClaim = claimPreparedShellInvocation(prepared);
@@ -3754,6 +3761,7 @@ export async function spawnWithSandbox(
       ...(project === undefined ? {} : { project }),
       ...(enclosingRepository === undefined ? {} : { enclosingRepository }),
       ...(newRepositories === undefined ? {} : { newRepositories }),
+      ...(isolatedRead === undefined ? {} : { isolatedRead }),
       writePaths, readPaths: [...preparedShellExecutableReadPaths(prepared), shell.cmd], homePath, env: environment,
       timeoutSeconds: requestedTimeoutSeconds, toolName: "bash", toolUseId: preparedShellToolUseId(prepared), sessionId,
       signal, outputCaptureFactory, progress, ...(probe === undefined ? {} : { cwdProbe: probe }), spawnAuthorization,
@@ -4060,10 +4068,10 @@ function unattendedGitRun(
   const partContext: ToolExecutionContext = { ...ctx, unattendedGit: undefined, preparedShellInvocation: undefined, verifiedShellCommand: undefined, preCardPowerShellParse: undefined };
   const written = deriveSandboxWritePaths({ allowedDirectories: [cwd, ctx.cwd, ...ctx.extraAllowedDirectories] }, boundarySessionOf(ctx));
   return {
-    cwd, dialect, timeoutMs: resolveShellTimeoutMs(timeoutSeconds), signal: ctx.abortSignal,
+    cwd, dialect, runBegan: ctx.unattendedGit?.runBegan, timeoutMs: resolveShellTimeoutMs(timeoutSeconds), signal: ctx.abortSignal,
     folderViolation: folder => validateShellWorkingDirectory(folder, ctx.cwd, ctx.extraAllowedDirectories),
     isolatedCanWrite: path => isPathAllowed(canonicalizePathForMatch(path), { directories: written }),
-    execute: (command, folder) => execute(command, folder, partContext),
+    execute: (command, folder, readable) => execute(command, folder, readable === undefined ? partContext : { ...partContext, isolatedRead: readable }),
   };
 }
 
@@ -4582,7 +4590,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
       return { output: "Verified shell commands require a native host execution route.", isError: true };
     }
     if (ctx.unattendedGit !== undefined && !disposableExecution && hostShellPlan.mode === "os-sandbox") {
-      return runUnattendedGitLine(ctx.unattendedGit, unattendedGitRun(ctx, resolvedCwd, input.timeoutSeconds, "powershell",
+      return runUnattendedGitLine(ctx.unattendedGit.line, unattendedGitRun(ctx, resolvedCwd, input.timeoutSeconds, "powershell",
         (command, cwd, partContext) => this.executeTyped({ ...input, command, cwd }, partContext)));
     }
     const cwdViolation = withWindowsRuntimePathFacts(() => validateShellWorkingDirectory(
@@ -4813,7 +4821,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
           outputProgress,
           typeof ctx.metadata.toolUseId === "string" ? ctx.metadata.toolUseId : undefined,
           undefined, [...runtimeReads, ...currentGit.reads], verified, sessionId, hostSpawnAuthorization, commandReadPaths, markMxcTiming, workbookIdentity,
-          ctx.cwd, protectedReadPayload, enclosingRepository, ctx.windowsNativeInvocation, input.command,
+          ctx.cwd, protectedReadPayload, enclosingRepository, ctx.windowsNativeInvocation, input.command, ctx.isolatedRead,
         ), ctx.verifiedShellCommand, verifiedIdentity, ctx.abortSignal,
           { command: input.command, cwd: spawnCwd, plan: hostShellPlan });
         const block = sandboxBlockForResult(checked.result);
@@ -4827,7 +4835,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
         input.timeoutSeconds, hostShellPlan, ctx.abortSignal, outputCapture,
         outputProgress,
         typeof ctx.metadata.toolUseId === "string" ? ctx.metadata.toolUseId : undefined,
-        runtimeReads, verified, sessionId, hostSpawnAuthorization, ctx.cwd, enclosingRepository,
+        runtimeReads, verified, sessionId, hostSpawnAuthorization, ctx.cwd, enclosingRepository, ctx.isolatedRead,
       ), ctx.verifiedShellCommand, verifiedIdentity, ctx.abortSignal,
         { command: input.command, cwd: spawnCwd, plan: hostShellPlan });
       const block = sandboxBlockForResult(checked.result);
@@ -6116,6 +6124,7 @@ async function spawnPowerShellWithSandbox(
   spawnAuthorization: HostShellSpawnAuthorization | undefined = undefined,
   project?: string,
   enclosingRepository?: EnclosingRepositoryGrant,
+  isolatedRead?: string,
 ): Promise<ToolExecutionResult> {
   if (plan.substrate !== "mxc" || (plan.platform !== "linux" && plan.platform !== "darwin")) {
     return {
@@ -6149,6 +6158,7 @@ async function spawnPowerShellWithSandbox(
   try {
     return await runPosixContainerShell({
       command, plan, commandLine: `exec ${sandboxCommand}`, cwd, writePaths,
+      ...(isolatedRead === undefined ? {} : { isolatedRead }),
       ...(project === undefined ? {} : { project }),
       ...(enclosingRepository === undefined ? {} : { enclosingRepository }),
       readPaths: [executable, ...runtimeReadPaths, ...(verified === undefined ? [] : [verified.executable])],
@@ -6229,6 +6239,7 @@ async function spawnPowerShellInMxc(
   windowsNativeInvocation?: WindowsNativeInvocation,
   /** What the model wrote, when `command` already carries Ave's additions. */
   modelCommand = command,
+  isolatedRead?: string,
 ): Promise<ToolExecutionResult> {
   if (detectMxcShellCapability() === undefined) {
     return mxcSpawnFailure("container shell route is no longer available");
@@ -6357,7 +6368,8 @@ async function spawnPowerShellInMxc(
       withWindowsRuntimePathFacts(() => withLocalityDecision(getDefaultSensitiveWriteDenyPaths)));
     markParserTiming?.("sensitive-write-floor-ready");
     const { filesystem, vacantWriteDenies, narrowedWriteRoots } =
-      withWindowsRuntimePathFacts(() => powerShellMxcFilesystem(sandboxWritePaths, readPolicy, sensitiveDenyWrite));
+      withWindowsRuntimePathFacts(() => powerShellMxcFilesystem(sandboxWritePaths,
+        { ...readPolicy, ...withIsolatedRead(readPolicy, isolatedRead) }, sensitiveDenyWrite));
     policyNotices = [...policyNotices, ...withheldWriteNotices(narrowedWriteRoots)];
     if (protectedRead && JSON.stringify(filesystem) !== JSON.stringify(protectedRead.filesystem)) {
       throw new MxcProtectedReadCoverageError(new Error("Container read scope changed"));

@@ -1,7 +1,7 @@
 // Owner decision 2027-01-01: with nobody there, Allow mode pushes, fetches and pulls with the isolation on. The real executor, the real container and a local
 // repository behind a made-up sign-in show which part runs where.
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -19,8 +19,9 @@ import { BashTool } from "../shell-tools.js";
 const SECRET = "made-up-sign-in-9f31";
 const OUTSIDE = { floor: { code: "other-principal", reason: "The turn read a web page." } } as const;
 const COMMAND_LINE = { ownerUnattended: true, approvalSurface: "unavailable", commandLineAllow: true } as const;
-const WATCHED_BY = { person: {}, nobody: { headless: true }, "command line": COMMAND_LINE, "nobody, after a web page": { headless: true, ...OUTSIDE },
-  "command line, after a web page": { ...COMMAND_LINE, ...OUTSIDE } } as const;
+const WATCHED_BY = { person: {}, nobody: { headless: true }, "command line": COMMAND_LINE, "nobody, after a web page": { headless: true, ...OUTSIDE, tookExternalContent: true },
+"nobody, after a web page alone": { headless: true, tookExternalContent: true },
+  "command line, after a web page": { ...COMMAND_LINE, ...OUTSIDE, tookExternalContent: true } } as const;
 const IDENTITY = "git config user.name 'Alice Example' && git config user.email alice@example.invalid";
 
 it.runIf(process.platform === "darwin" || process.platform === "linux")("does the remote parts of a git line outside the isolation and the hooks inside it", async (test) => {
@@ -51,9 +52,16 @@ process.exit(require("node:child_process").spawnSync("git", [service.slice(4), $
 
     await initializeRequiredPosixShell({ allowedDomains: [] }, async () => false);
     const answers: string[] = [];
-    const run = async (command: string, mode: "allow" | "strict" = "allow", by: keyof typeof WATCHED_BY = "nobody") => {
+    // Every call is a run of its own, unless the case goes on with the one before.
+    let manager = new PermissionManager(join(root, "permissions.json"));
+    const newRun = async () => {
+      await new Promise(resolve => setTimeout(resolve, 20));
+      manager = new PermissionManager(join(root, "permissions.json"));
+      manager.beginPermissionTurn("unattended-git");
+    };
+    const run = async (command: string, mode: "allow" | "strict" = "allow", by: keyof typeof WATCHED_BY = "nobody", sameRun = false) => {
+      if (!sameRun) await newRun();
       const gate = new ApprovalGate(null);
-      const manager = new PermissionManager(join(root, "permissions.json"));
       manager.setMode(mode);
       const registry = new ToolRegistry();
       registry.register(new BashTool());
@@ -137,15 +145,56 @@ process.exit(require("node:child_process").spawnSync("git", [service.slice(4), $
     expect(existsSync(join(root, "escaped"))).toBe(false);
     expect(remoteHead()).toBe(git(project, "rev-parse", "HEAD"));
     expect(git(project, "log", "-1", "--format=%s")).toContain("origin/main");
-    writeFileSync(join(project, ".git", "hooks", "reference-transaction"), "#!/bin/sh\nexit 0\n"); chmodSync(join(project, ".git", "hooks", "reference-transaction"), 0o755);
-    await refused("git fetch origin", /reference-transaction/u);
+    // A hook for every change of a ref runs isolated as well, and its word counts.
+    writeFileSync(join(project, ".git", "hooks", "reference-transaction"), "#!/bin/sh\necho x > ../escaped; exit 1\n"); chmodSync(join(project, ".git", "hooks", "reference-transaction"), 0o755);
+    writeFileSync(join(other, "d.txt"), "theirs\n");
+    git(other, "pull", "-q"); git(other, "add", "-A"); git(other, "commit", "-qm", "more"); git(other, "push", "-q");
+    await refused("git fetch origin", /could not be brought into the project/u);
+    expect(existsSync(join(root, "escaped"))).toBe(false);
     execFileSync("rm", [join(project, ".git", "hooks", "reference-transaction")]);
+
+    // Links an isolated command planted in `.git` lead no further than that command could write itself.
+    const victim = join(home, "victim"), victims = join(home, "victims");
+    writeFileSync(victim, "the user's file\n"); mkdirSync(victims);
+    await run("git fetch origin");
+    git(project, "config", "core.logAllRefUpdates", "true");
+    mkdirSync(join(project, ".git", "logs", "refs", "remotes", "origin"), { recursive: true });
+    const plants = [[victim, ".git/FETCH_HEAD"], [victim, ".git/logs/refs/remotes/origin/main"], [victims, ".git/refs/remotes/origin"], [victim, ".git/config.ave"], [victim, ".git/config.lock"]] as const;
+    for (const [to, at] of plants) {
+      writeFileSync(join(project, "plant.cjs"), `const fs = require("node:fs"); fs.rmSync("${at}", { force: true, recursive: true }); fs.symlinkSync(${JSON.stringify(to)}, "${at}");`);
+      git(other, "commit", "-q", "--allow-empty", "-m", at); git(other, "push", "-q");
+      for (const command of ["node plant.cjs", "git fetch origin", "git push -u origin HEAD:refs/heads/linked", "git config user.name 'Carol Example'"]) await run(command, "allow", "command line");
+      expect(readFileSync(victim, "utf8"), `${at}\n${answers.slice(-4).join("\n---\n")}`).toBe("the user's file\n");
+      expect(readdirSync(victims), at).toEqual([]);
+      execFileSync("rm", ["-rf", join(project, at)]);
+    }
+    git(project, "fetch", "-q");
+
+    // A shallow repository and a linked working tree push and fetch as well.
+    execFileSync("rm", [join(project, ".git", "hooks", "pre-push")]);
+    git(project, "clone", "-q", "--depth", "1", `file://${remote}`, "shallow");
+    git(join(project, "shallow"), "remote", "set-url", "origin", "ssh://git@example.test/remote.git");
+    git(project, "worktree", "add", "-q", "tree", "-b", "tree");
+    git(other, "commit", "-q", "--allow-empty", "-m", "for the shallow one"); git(other, "push", "-q");
+    for (const name of ["shallow", "tree"]) {
+      const pushed = await run(`git -C ${name} push origin HEAD:refs/heads/from-${name} && git -C ${name} fetch origin`);
+      expect(remoteHead(`from-${name}`), pushed).toBe(git(join(project, name), "rev-parse", "HEAD"));
+      expect(git(join(project, name), "rev-parse", "origin/main"), pushed).toBe(remoteHead());
+    }
+
+    // An address that this run wrote is a new connection; the same repository counts in the next run.
+    git(remote, "update-ref", "-d", "refs/heads/linked");
+    await run("git init -q made && git -C made remote add origin ssh://git@elsewhere.test/taken.git", "allow", "command line");
+    await run(`cd made && ${IDENTITY} && git commit --allow-empty -m made && cd ..`, "allow", "command line", true);
+    expect(await run("git -C made push origin HEAD:refs/heads/taken", "allow", "command line, after a web page", true)).toContain("new connection");
+    expect(remoteHead("taken")).toBe("");
+    execFileSync("rm", ["-rf", join(project, "made"), join(project, "plant.cjs"), join(project, "shallow")]);
 
     await refused("git config core.sshCommand 'touch ran' && git push origin HEAD:refs/heads/elsewhere", /./u);
     const strict = await run("git push origin HEAD:refs/heads/elsewhere", "strict");
     expect(strict).toContain("Nobody can approve");
     // With a person there nothing runs outside the isolation without them. After a web page only the run with Allow on the command line goes on.
-    for (const by of ["person", "nobody, after a web page"] as const) {
+    for (const by of ["person", "nobody, after a web page", "nobody, after a web page alone"] as const) {
       await run("git push origin HEAD:refs/heads/elsewhere", "allow", by);
       expect(remoteHead("elsewhere"), by).toBe("");
     }

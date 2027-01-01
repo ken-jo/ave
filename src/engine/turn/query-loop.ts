@@ -2177,6 +2177,7 @@ export async function queryLoop(
             ...(bounds.onlyFileReadsAddedContent?.({ trustOrigin: toolTrustOrigin, approvalReasonPrefix: activeApprovalReasonPrefix, stagedOrigin, tookOtherContent: false })
               ? { readInPersonsTurn: true as const } : {}),
             ...(isFloorFromFileReads() ? { floorFromFileReads: true as const } : {}),
+            ...(tookExternalContent ? { tookExternalContent: true as const } : {}),
             onOtherCommandContent,
             ...(bounds.remoteControllerAuthority
               ? { remoteControllerAuthority: bounds.remoteControllerAuthority }

@@ -36,14 +36,15 @@ describe("a line of git work that nobody watches", () => {
     ["git push origin \"$BRANCH\"", undefined],
     ["git push --force", undefined],
     ["cd ~ && git push", undefined],
+    ["git fetch --depth 1 origin", undefined],
     ["git commit -F - <<X && git push\nmessage\nX", undefined],
   ])("reads %s", (command, expected) => expect(shape(bash(command))).toEqual(expected));
 
   it("keeps what each remote part asks for", () => {
     expect(bash('git -C a push -u origin "$(git branch --show-current)" --tags')).toEqual({ kind: "remote", folders: ["a"],
       step: { kind: "push", remote: "origin", refs: ["HEAD"], flags: ["--tags"], upstream: true, dryRun: false, skipsHook: false } });
-    expect(bash("git pull --ff-only --depth 3 origin main")).toEqual({ kind: "remote", folders: [],
-      step: { kind: "fetch", remote: "origin", refs: ["main"], all: false, flags: ["--depth=3"], merge: ["--ff-only"] } });
+    expect(bash("git pull --ff-only --tags origin main")).toEqual({ kind: "remote", folders: [],
+      step: { kind: "fetch", remote: "origin", refs: ["main"], all: false, flags: ["--tags"], merge: ["--ff-only"] } });
   });
 
   it("reads the same line in PowerShell and writes its isolated parts again with every word quoted", () => {
@@ -65,7 +66,7 @@ describe("a line of git work that nobody watches", () => {
       ran.length = 0;
       const line = bash(command);
       if (line === undefined) throw new Error("The line has no remote part");
-      return runUnattendedGitLine(line, { cwd: "/work", dialect: "bash", timeoutMs: 1_000, signal: undefined, folderViolation: folder => `outside: ${folder}`, isolatedCanWrite: () => false,
+      return runUnattendedGitLine(line, { cwd: "/work", dialect: "bash", timeoutMs: 1_000, runBegan: undefined, signal: undefined, folderViolation: folder => `outside: ${folder}`, isolatedCanWrite: () => false,
         execute: async (text, folder) => { ran.push(`${folder}: ${text}`); return { output: text, isError: false, metadata: { returncode: 0 }, ...answer(text) }; } });
     };
     const moved = await run("cd sub && git push; git status", () => ({}));

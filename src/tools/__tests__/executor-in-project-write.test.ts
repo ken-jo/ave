@@ -133,7 +133,7 @@ describe("checkpointed project file writes", () => {
       ["copy over a secret file", "copy_path", ["notes.md", ".env"], false],
       ["copy a secret file", "copy_path", [".env", "new.md"], false],
       ["copy a secret file from outside", "copy_path", ["../outside/.env", "new.md"], false],
-      ["copy a protected file", "copy_path", [".vscode/tasks.json", "new.md"], false],
+      ["copy a protected file", "copy_path", [".vscode/tasks.json", "new.md"], true],
       ["unpack in the project", "extract_archive", ["notes.md", "new"], true],
       ["unpack an archive from outside in the project", "extract_archive", ["../outside/o.md", "new"], true],
       ["unpack outside", "extract_archive", ["notes.md", "../outside/new"], false],

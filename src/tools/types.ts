@@ -62,7 +62,9 @@ export interface ToolExecutionContext {
   /** Control folders of repositories the permission check found absent; this command's isolation may create them. */
   newRepositories?: readonly string[];
   /** The permission check's reading of this command as everyday git work that nobody watches. */
-  unattendedGit?: import("./unattended-git-line.js").UnattendedGitLine;
+  unattendedGit?: import("./unattended-git-line.js").UnattendedGitWork;
+  /** A private folder of Ave that this one isolated command may read. Set by the shell tools for a command of Ave's own. */
+  isolatedRead?: string;
   /** Host authority over the original operands of a local file operation. */
   fileTargetSeal?: TargetSeal;
   /** Host permission decision for each candidate of a scheduled grep. */

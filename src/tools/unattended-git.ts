@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import { shellQuote } from "../lib/shell-resolver.js";
+import { createSandboxProcessHome } from "../permissions/sandbox-process-home.js";
 import { createHostGit } from "../work-board/workflow/host-git.js";
 import { type PrePushHook, runUnattendedGitStep } from "../work-board/workflow/repository-remote.js";
 import type { ToolExecutionResult } from "./types.js";
@@ -13,8 +14,9 @@ export interface UnattendedGitRun {
   /** Why the line may not work in the folder, or null. */
   folderViolation(folder: string): string | null;
   isolatedCanWrite(path: string): boolean;
-  /** Runs one command in the isolation, in the folder. */
-  execute(command: string, folder: string): Promise<ToolExecutionResult>;
+  runBegan: number | undefined;
+  /** Runs one command in the isolation, in the folder. `readable`: a private folder of Ave that this command alone may read. */
+  execute(command: string, folder: string, readable?: string): Promise<ToolExecutionResult>;
 }
 
 /** Runs the parts of the line in the shell's order: a part after `&&` only when the one before succeeded, after `||` only when it failed. */
@@ -24,8 +26,8 @@ export async function runUnattendedGitLine(line: UnattendedGitLine, run: Unatten
   const quote = run.dialect === "bash" ? shellQuote : quotePowerShell;
   let cwd = run.cwd, code = 0, stopped: ToolExecutionResult | undefined;
   const tell = (text: string): void => { if (text.trim() !== "") output.push(text.trimEnd()); };
-  const isolated = async (command: string, folder = cwd): Promise<{ ok: boolean; output: string }> => {
-    const result = await run.execute(command, folder);
+  const isolated = async (command: string, folder = cwd, readable?: string): Promise<{ ok: boolean; output: string }> => {
+    const result = await run.execute(command, folder, readable);
     const returned = result.metadata?.returncode;
     // Without an exit code of its own the part was refused or cut short, so nothing after it may run.
     if (typeof returned !== "number" || result.metadata?.timedOut === true || result.metadata?.aborted === true) stopped = result;
@@ -53,10 +55,13 @@ export async function runUnattendedGitLine(line: UnattendedGitLine, run: Unatten
       case "remote": {
         const folder = at.folders.reduce((from, next) => resolve(from, next), cwd);
         const violation = run.folderViolation(folder);
+        // No isolated command can read or write a home that is not its own.
+        const home = createSandboxProcessHome();
         const result = violation !== null ? { ok: false, output: violation } : await runUnattendedGitStep({
-          git, cwd: folder, timeoutMs: run.timeoutMs, ...(run.signal ? { signal: run.signal } : {}), isolatedCanWrite: run.isolatedCanWrite,
+          git, cwd: folder, privateFolder: home.path, runBegan: run.runBegan,
+          runIsolatedGit: (commands, readable) => isolated(isolatedGitCommand(commands, run.dialect), folder, readable), timeoutMs: run.timeoutMs, ...(run.signal ? { signal: run.signal } : {}), isolatedCanWrite: run.isolatedCanWrite,
           runPrePush: hook => isolated(prePushCommand(hook, run.dialect), folder),
-        }, at.step);
+        }, at.step).finally(() => home.cleanup());
         tell(result.output);
         code = result.ok ? 0 : 1;
         if (!result.ok || result.merge === undefined || at.step.kind !== "fetch") return result.ok;
@@ -69,6 +74,11 @@ export async function runUnattendedGitLine(line: UnattendedGitLine, run: Unatten
   const ok = await part(line);
   return { output: output.join("\n") || "(no output)", isError: !ok,
     metadata: { ...stopped?.metadata, returncode: ok ? 0 : code || 1, sandboxed: false, isolation: "none" } };
+}
+
+function isolatedGitCommand(commands: readonly (readonly string[])[], dialect: UnattendedGitRun["dialect"]): string {
+  const texts = commands.map(words => `git ${words.map(dialect === "bash" ? shellQuote : quotePowerShell).join(" ")}`);
+  return dialect === "bash" ? texts.join(" && ") : texts.map(text => `${text}; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }`).join("; ");
 }
 
 /** `git hook run` starts the hook as a push does, and fails when the isolation cannot find or start it. */

@@ -157,13 +157,19 @@ describe("an image or document after a file read", () => {
         expect(looked).not.toHaveBeenCalled();
       });
 
-      it("stays refused by a deny rule and with nobody there", async () => {
+      it("stays refused by a deny rule", async () => {
         const path = `${extension === "png" ? "shot" : "table"}.${extension}`;
-        expect(await run(tool, { path }, { ...OWN_READS, headless: true })).toMatchObject({ is_error: true });
         manager.setRules([{ pattern: tool, action: "deny" }]);
         expect(await run(tool, { path })).toMatchObject({ is_error: true });
         expect(requestAndWait).not.toHaveBeenCalled();
         expect(looked).not.toHaveBeenCalled();
+      });
+
+      it("goes on in the project with nobody there, and not outside", async () => {
+        const name = `${extension === "png" ? "shot" : "table"}.${extension}`;
+        expect((await run(tool, { path: name }, { ...OWN_READS, headless: true })).is_error).not.toBe(true);
+        expect(await run(tool, { path: join("..", name) }, { ...OWN_READS, headless: true })).toMatchObject({ is_error: true });
+        expect(requestAndWait).not.toHaveBeenCalled();
       });
     });
   });

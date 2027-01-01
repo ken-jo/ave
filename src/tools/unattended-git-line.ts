@@ -14,6 +14,9 @@ export type UnattendedGitLine =
   | { kind: "and" | "or"; left: UnattendedGitLine; right: UnattendedGitLine }
   | { kind: "sequence"; parts: readonly UnattendedGitLine[] };
 
+/** `runBegan`: when this process first ran a turn of the conversation. */
+export interface UnattendedGitWork { line: UnattendedGitLine; runBegan: number | undefined }
+
 /** Undefined when no part is remote, or when a part has a form that is not read here; the line then runs isolated as a whole. */
 export function readUnattendedGitLine(program: ShellStatement | undefined): UnattendedGitLine | undefined {
   const line = program && readBash(program);
@@ -95,13 +98,13 @@ function readStep(argv: readonly (string | undefined)[], text: string): Unattend
   if (git === undefined || !git.folders.every((folder): folder is string => folder !== undefined)) return undefined;
   const { options, folders, operands: [remote, ...refs] } = git;
   const given = (names: readonly string[]) => names.filter(name => options.has(name)).map(name => options.get(name) === undefined ? `--${name}` : `--${name}=${options.get(name)}`);
-  if (["repo", "push-option", "multiple"].some(name => options.has(name)) || verb === "pull" && options.has("all")) return undefined;
+  if (["repo", "push-option", "multiple", "unshallow", "depth", "deepen", "shallow-since"].some(name => options.has(name)) || verb === "pull" && options.has("all")) return undefined;
   const common = { ...(remote === undefined ? {} : { remote }), refs };
   if (verb === "push") {
     return { kind: "remote", folders, step: { kind: "push", ...common, flags: given(["all", "tags", "follow-tags", "atomic"]),
       upstream: options.has("set-upstream"), dryRun: options.has("dry-run"), skipsHook: options.has("no-verify") } };
   }
   return { kind: "remote", folders, step: { kind: "fetch", ...common, all: options.has("all"),
-    flags: given(["tags", "no-tags", "unshallow", "depth", "deepen", "shallow-since", "dry-run"]),
+    flags: given(["tags", "no-tags", "dry-run"]),
     ...(verb === "pull" ? { merge: given(["ff", "no-ff", "ff-only", "no-rebase", "no-edit", "squash", "quiet", "verbose"]) } : {}) } };
 }
