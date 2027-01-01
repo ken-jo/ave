@@ -337,6 +337,47 @@ fn session_replacement(
             .filter(|path| path.extension().is_some_and(|ext| ext == "tmp"))
             .collect()
     };
+    let marker = directory.join(".search-repair.json");
+    let request = |prior: &str, digest: &str, body: &str| {
+        format!("search-repair-v1\n{sid}\n{root_id}\n{directory_id}\n{prior}\n5\n{digest}\n{body}")
+    };
+    let true_digest = "oX/PCi9Q4tSV5PkM4mNBDtwYOt1sYmmaL6y8z2BBD3Q=";
+    let create_marker = request("", true_digest, "true\n");
+    for invalid in [
+        request("", "OOC53oF/ZFxL7DfA1KPli67MywQPVxjcBppyxzhaC+0=", "null\n"),
+        request("prior", true_digest, "true\n"),
+        create_marker.replace(&directory_id, root_id),
+    ] {
+        assert_eq!(
+            replace_configuration(home, &invalid, || panic!("bad marker")),
+            b'X'
+        );
+    }
+    assert_eq!(replace_configuration(home, &create_marker, || false), b'X');
+    assert!(!marker.exists() && stages().is_empty());
+    assert_eq!(replace_configuration(home, &create_marker, || true), b'C');
+    assert_eq!(fs::read(&marker)?, b"true\n");
+    fs::write(&marker, br#"{"owed":["a"]}"#)?;
+    assert_eq!(replace_configuration(home, &create_marker, || true), b'X');
+    assert_eq!(fs::read(&marker)?, br#"{"owed":["a"]}"#);
+    let marker_stamp = {
+        let file = open_absolute(
+            &marker.as_os_str().encode_wide().collect::<Vec<_>>(),
+            super::handles::READ_ONLY,
+            SHARE_ALL,
+            OPEN_REPARSE,
+        )
+        .unwrap();
+        super::replace::stamp(&file).unwrap()
+    };
+    let promote = request(&marker_stamp, true_digest, "true\n");
+    assert_eq!(replace_configuration(home, &promote, || false), b'X');
+    assert_eq!(fs::read(&marker)?, br#"{"owed":["a"]}"#);
+    assert_eq!(replace_configuration(home, &promote, || true), b'C');
+    assert_eq!(fs::read(&marker)?, b"true\n");
+    assert_eq!(replace_configuration(home, &promote, || true), b'X');
+    crate::faults::move_fixture_entry(&marker, &path.join("saved-intent"))?;
+
     let touch = |before: &str, mode: &str| {
         format!("touch-v1\n{sid}\n{root_id}\n{directory_id}\n{id}\n{before}\n{mode}")
     };
@@ -613,7 +654,11 @@ fn session_replacement(
         &directory,
         &format!("{sid}\n{root_id}\n{directory_id}"),
     )?;
-    super::archive::exercise(home, &directory, &format!("{sid}\n{root_id}\n{directory_id}"))?;
+    super::archive::exercise(
+        home,
+        &directory,
+        &format!("{sid}\n{root_id}\n{directory_id}"),
+    )?;
     super::checkpoint_retirement::exercise(
         home,
         &checkpoints,
@@ -869,6 +914,8 @@ fn journal_transaction(
         assert_eq!(previous.is_file(), kind.contains("aside"));
     }
     assert_eq!(fs::read(&previous)?, body.as_bytes());
+    // Keep the evidence under the fixture root, outside the stage-leak check.
+    crate::faults::move_fixture_entry(&previous, &directory.join("previous-journal"))?;
     assert_eq!(
         replace_configuration(home, &put(&folder_id, ""), || true),
         b'C'
