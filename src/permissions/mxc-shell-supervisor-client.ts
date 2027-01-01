@@ -11,6 +11,7 @@ import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { buildSafeChildEnv } from "../tools/safe-env.js";
 import { MxcExtensionChannel, type MxcFramePayload } from "./mxc-extension-channel.js";
 import { MxcProcessContractError } from "./mxc-extension-errors.js";
+import type { MxcReleasedCommand } from "./mxc-extension-protocol.js";
 import { isMxcSupervisorLoaderOverride } from "./mxc-supervisor-transport.js";
 import { onSandboxStatusChanged } from "./sandbox-capability.js";
 import {
@@ -72,9 +73,9 @@ function stagedCwdIdentity(request: ShellStart): ShellWorkingDirectoryIdentity {
 /**
  * The host's final check before user code runs: it may grant only by calling `grant` synchronously, with nothing
  * awaited between its last check and that call, and returns whether it granted. The client has already compared the
- * staged cwd identity when this runs.
+ * staged cwd identity when this runs. A shell staged to await its command gets it with the grant, and only then.
  */
-export type MxcShellRunAuthorizer = (grant: () => boolean) => Promise<boolean>;
+export type MxcShellRunAuthorizer = (grant: (command?: MxcReleasedCommand) => boolean) => Promise<boolean>;
 
 const AUTHORIZE_CWD_ONLY: MxcShellRunAuthorizer = (grant) => Promise.resolve(grant());
 
@@ -303,13 +304,21 @@ export function startMxcShellSupervisor(
     handleFailure();
     closeControl();
   };
+  const startWatchdog = (): ReturnType<typeof setTimeout> =>
+    setTimeout(handleFailure, (timeoutMs || TOOL_TIMEOUT_POLICY.shellDefaultMs) + STOP_MS);
   // The workload reported its inherited cwd matched. Grant only while that directory is still the staged one and the
   // caller's own final check passes; otherwise stop it before user code runs.
   const grantRun = (): void => {
-    const grant = (): boolean => {
+    const grant = (command?: MxcReleasedCommand): boolean => {
       if (settled || stopping !== undefined || !matchesShellWorkingDirectoryIdentity(cwdIdentity.realpath, cwdIdentity)) return false;
       grantSent = true;
-      void channel.send({ type: "spawn-authorized" }).catch(handleFailure);
+      if (command !== undefined) {
+        // The wait is over: from here the command's own limit counts.
+        timeoutMs = command.timeoutMs;
+        clearTimeout(watchdog);
+        watchdog = startWatchdog();
+      }
+      void channel.send({ type: "spawn-authorized", ...(command === undefined ? {} : { command }) }).catch(handleFailure);
       return true;
     };
     void authorize(grant).then((granted) => granted, () => false).then((granted) => {
@@ -337,7 +346,7 @@ export function startMxcShellSupervisor(
   })().catch(() => { receipt = undefined; handleFailure(); });
 
   signal?.addEventListener("abort", handleAbort, { once: true });
-  watchdog = setTimeout(handleFailure, (timeoutMs || TOOL_TIMEOUT_POLICY.shellDefaultMs) + STOP_MS);
+  watchdog = startWatchdog();
   const completion = (async (): Promise<ShellOutcome & { readonly grantSent: boolean }> => {
     const result = await Promise.race([
       Promise.all([exited, readReceipts]).then(() => receipt === undefined ? lostOutcome(ready) : shellOutcome(receipt, ready)),

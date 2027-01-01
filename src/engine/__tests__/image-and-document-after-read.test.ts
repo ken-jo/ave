@@ -146,7 +146,7 @@ describe("an image or document after a file read", () => {
       it("opens in the project for the schedule's own run, in its open chat as with nobody there, and no other file", async () => {
         const name = `${extension === "png" ? "shot" : "table"}.${extension}`;
         for (const headless of [false, true]) {
-          const schedule = { ...OWN_READS, content: readFiles({ speaks: "schedule", files: headless }), headless, trustOrigin: headless ? "file-content" : "agent-message" } as const;
+          const schedule = { ...OWN_READS, content: readFiles({ speaks: "schedule" }), headless, trustOrigin: "file-content" } as const;
           const open = (path: string) => turnExtensionPolicyContext.run({ allowExternalHooks: true, headless, withholdSessionAuthority: true }, () => run(tool, { path }, schedule));
           looked.mockClear();
           await open(name);

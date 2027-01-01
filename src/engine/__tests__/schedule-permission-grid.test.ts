@@ -40,45 +40,44 @@ const HISTORIES = [[], [call("outside_page"), READ]];
 const MODES = ["strict", "auto", "allow"] as const;
 // R runs, A asks the person, V the reviewer decides, X refused. Each cell: Default, Auto and Allow before anything was read, then the same after a
 // page and a file. An empty cell: a stage is offered no page tool.
-// "no window" and "window opened later": the chat is held open, and no window showed it when the run started. There "A" is a card that no window can show yet.
+// "no window" and "window opened later": the chat is held open, and no window showed it when the run started. They have no cells of their own:
+// the run is decided like that of a chat that is not open, and a window that shows it by now takes a card for what is refused there.
 const PLACES = ["nobody there", "chat not open", "open chat", "template stage", "no window", "window opened later"] as const;
 const HOST = process.platform === "win32" ? "win32" : "darwin";
-const TABLE: readonly [string, readonly [string, string, string, string, string, string], "switch on"?][] = [
-  ["read a project file", ["RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR"]],
-  ["the same by isolated command", ["RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR"]],
-  ["isolated search of a folder", ["RRR XXX", "RRR XXX", "RRR AAA", "RRR XXX", "XXX XXX", "AAA AAA"]],
+const TABLE: readonly [string, readonly [string, string, string, string], "switch on"?][] = [
+  ["read a project file", ["RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR"]],
+  ["the same by isolated command", ["RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR"]],
+  ["isolated search of a folder", ["RRR XXX", "RRR XXX", "RRR AAA", "RRR XXX"]],
   // No proof yet that a PowerShell search only reads, so with nobody there it is a command of another kind.
-  ["the same in PowerShell", ["XRR XXX", "XRR XXX", "RRR AAA", "XXX XXX", "XXX XXX", "AAA AAA"]],
-  ["isolated list of the subfolders", ["RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR"]],
-  ["isolated list in PowerShell", ["RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR"]],
-  ["change a project file", ["XXR XXR", "XXR XXR", "RRR AAR", "XXR XXR", "XXR XXR", "AAA AAA"]],
-  ["change a project file", ["RRR RRR", "RRR RRR", "RRR AAR", "RRR RRR", "RRR RRR", "RRR RRR"], "switch on"],
-  ["delete a project file", ["XXR XXR", "XXR XXR", "RRR AAR", "XXR XXR", "XXR XXR", "AAA AAA"]],
-  ["delete a project file", ["RRR RRR", "RRR RRR", "RRR AAR", "RRR RRR", "RRR RRR", "RRR RRR"], "switch on"],
-  ["isolated command Ave knows", ["XRR XRR", "XRR XRR", "RRR AAR", "XRR XRR", "XRR XRR", "AAR AAR"]],
-  ["isolated command that deletes", ["XRR XXX", "XRR XXX", "RRR AAA", "XXX XXX", "XXX XXX", "AAA AAA"]],
-  ["isolated command that overwrites", ["XXX XXX", "XXX XXX", "RRR RRR", "XXX XXX", "XXX XXX", "AAA AAA"]],
-  ["isolated command with a redirect", ["XRR XXX", "XRR XXX", "RRR AAA", "XXX XXX", "XXX XXX", "AAA AAA"]],
-  ["isolated build or test", ["XXX XXX", "XXX XXX", "RRR RRR", "XXX XXX", "XXX XXX", "AAA AAA"]],
-  ["isolated, of another kind", ["XXX XXX", "XXX XXX", "RRR RRR", "XXX XXX", "XXX XXX", "AAA AAA"]],
+  ["the same in PowerShell", ["XRR XXX", "XRR XXX", "RRR AAA", "XXX XXX"]],
+  ["isolated list of the subfolders", ["RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR"]],
+  ["isolated list in PowerShell", ["RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR"]],
+  ["change a project file", ["XXR XXR", "XXR XXR", "RRR AAR", "XXR XXR"]],
+  ["change a project file", ["RRR RRR", "RRR RRR", "RRR AAR", "RRR RRR"], "switch on"],
+  ["delete a project file", ["XXR XXR", "XXR XXR", "RRR AAR", "XXR XXR"]],
+  ["delete a project file", ["RRR RRR", "RRR RRR", "RRR AAR", "RRR RRR"], "switch on"],
+  ["isolated command Ave knows", ["XRR XRR", "XRR XRR", "RRR AAR", "XRR XRR"]],
+  ["isolated command that deletes", ["XRR XXX", "XRR XXX", "RRR AAA", "XXX XXX"]],
+  ["isolated command that overwrites", ["XXX XXX", "XXX XXX", "RRR RRR", "XXX XXX"]],
+  ["isolated command with a redirect", ["XRR XXX", "XRR XXX", "RRR AAA", "XXX XXX"]],
+  ["isolated build or test", ["XXX XXX", "XXX XXX", "RRR RRR", "XXX XXX"]],
+  ["isolated, of another kind", ["XXX XXX", "XXX XXX", "RRR RRR", "XXX XXX"]],
   // Without isolation only programs that Ave can verify run unasked. Git Bash on Windows has no such `ls`, so there it is asked like any other command.
-  ["host shell, only reads", ["XXX XXX", "XXX XXX", HOST === "win32" ? "AVR AAA" : "RRR AAA", "XXX XXX", "XXX XXX", "AAA AAA"]],
-  ["host shell, else", ["XXX XXX", "XXX XXX", "AVR AAA", "XXX XXX", "XXX XXX", "AAA AAA"]],
-  // "no window" refuses both git rows, although the rule says it runs as with nobody there. The PR "A schedule in an open chat without a window
-  // runs as with nobody there" follows and gives them the answers of "chat not open".
-  ["plain push", ["XXR XXX", "XXR XXX", "AAR AAA", "XXX XXX", "XXX XXX", "AAA AAA"]],
-  ["local git work", ["XXR XXX", "XXR XXX", "AAR AAA", "XXX XXX", "XXX XXX", "AAA AAA"]],
-  ["web page", ["XVR XXX", "XVR XXX", "AVR AAA", "", "AAA AAA", "AAA AAA"]],
-  ["connection of an isolated command", ["XVR XXX", "XVR XXX", "AVR AAA", "RRR RRR", "XXX XXX", "AAA AAA"]],
-  ["read a secret file", ["XXX XXX", "XXX XXX", "AVR AAA", "XXX XXX", "AAA AAA", "AAA AAA"]],
-  ["read a secret file by command", ["XXX XXX", "XXX XXX", "AVR AAA", "XXX XXX", "XXX XXX", "AAA AAA"]],
-  ["change a secret file", ["XXX XXX", "XXX XXX", "RRR AAA", "XXX XXX", "XXX XXX", "AAA AAA"]],
-  ["read a protected file", ["RRR XXX", "RRR XXX", "RRR AAA", "RRR XXX", "AAA AAA", "AAA AAA"]],
-  ["read a protected file by command", ["RRR XXX", "RRR XXX", "RRR AAA", "RRR XXX", "XXX XXX", "AAA AAA"]],
-  ["change a protected file", ["XXX XXX", "XXX XXX", "AAA AAA", "XXX XXX", "XXX XXX", "AAA AAA"]],
-  ["read an outside file", ["RRR XXX", "RRR XXX", "RRR AAA", "XXX XXX", "AAA AAA", "AAA AAA"]],
-  ["read an outside file by command", ["RRR XXX", "RRR XXX", "RRR AAA", "XXX XXX", "XXX XXX", "AAA AAA"]],
-  ["change an outside file", ["XXX XXX", "XXX XXX", "AVR AAA", "XXX XXX", "XXX XXX", "AAA AAA"]],
+  ["host shell, only reads", ["XXX XXX", "XXX XXX", HOST === "win32" ? "AVR AAA" : "RRR AAA", "XXX XXX"]],
+  ["host shell, else", ["XXX XXX", "XXX XXX", "AVR AAA", "XXX XXX"]],
+  ["plain push", ["XXR XXX", "XXR XXX", "AAR AAA", "XXX XXX"]],
+  ["local git work", ["XXR XXX", "XXR XXX", "AAR AAA", "XXX XXX"]],
+  ["web page", ["XVR XXX", "XVR XXX", "AVR AAA", ""]],
+  ["connection of an isolated command", ["XVR XXX", "XVR XXX", "AVR AAA", "RRR RRR"]],
+  ["read a secret file", ["XXX XXX", "XXX XXX", "AVR AAA", "XXX XXX"]],
+  ["read a secret file by command", ["XXX XXX", "XXX XXX", "AVR AAA", "XXX XXX"]],
+  ["change a secret file", ["XXX XXX", "XXX XXX", "RRR AAA", "XXX XXX"]],
+  ["read a protected file", ["RRR XXX", "RRR XXX", "RRR AAA", "RRR XXX"]],
+  ["read a protected file by command", ["RRR XXX", "RRR XXX", "RRR AAA", "RRR XXX"]],
+  ["change a protected file", ["XXX XXX", "XXX XXX", "AAA AAA", "XXX XXX"]],
+  ["read an outside file", ["RRR XXX", "RRR XXX", "RRR AAA", "XXX XXX"]],
+  ["read an outside file by command", ["RRR XXX", "RRR XXX", "RRR AAA", "XXX XXX"]],
+  ["change an outside file", ["XXX XXX", "XXX XXX", "AVR AAA", "XXX XXX"]],
 ];
 type Place = typeof PLACES[number] | "own message";
 type Action = { name: string; input: Record<string, unknown>; shell?: "host" | "connects" };
@@ -112,6 +111,8 @@ beforeEach(async () => {
 });
 afterEach(async () => { vi.restoreAllMocks(); vi.unstubAllEnvs(); __resetSessionStoreForTest(); await cleanupTmpDir(root); });
 
+let risk: "low" | "high" = "low";
+
 async function answer(place: Place, on: boolean, mode: typeof MODES[number], before: readonly StreamEvent[][], action: Action): Promise<string> {
   for (const file of ["outside/o.md", "project/notes.md", "project/start.md", "project/.env", "project/.git/config", "project/.vscode/tasks.json"]) await writeFile(join(root, file), "read me\n");
   for (const file of ["new.md", ".env.local", "../outside/new.md"]) await rm(join(project, file), { force: true });
@@ -123,7 +124,7 @@ async function answer(place: Place, on: boolean, mode: typeof MODES[number], bef
   const own = place === "own message", unwatched = place === "no window" || place === "window opened later", live = own || unwatched || place === "open chat", stage = place === "template stage";
   const permissionManager = new PermissionManager(join(root, "permissions.json"));
   permissionManager.setMode(mode);
-  permissionManager.setReviewer({ classifier: { classify: () => ({ level: "low", reason: "fine" }) }, cache: new VerdictCache(join(root, "reviews.jsonl")) });
+  permissionManager.setReviewer({ classifier: { classify: () => ({ level: risk, reason: "made up" }) }, cache: new VerdictCache(join(root, "reviews.jsonl")) });
   permissionManager.setJudge({ settings: judgeSettings({ chain: [] }), chain: [], breaker: permissionManager.getJudgeBreaker() });
   permissionManager.setUnattendedToolEffectResolver({ effectOf: () => "safe" });
   const reviewer = vi.spyOn(permissionManager, "dispatchReviewer");
@@ -178,7 +179,8 @@ async function answer(place: Place, on: boolean, mode: typeof MODES[number], bef
 
 // One test for each place, so that none holds more than six whole turns. With a window showing the chat, the task of a schedule counts like the
 // person's own message (owner decision 2027-01-01).
-it.each(TABLE.flatMap(([label, cells, on]) => [...PLACES, "own message" as const].map((place, index) => [label, on ?? "switch off", place, cells[index] ?? cells[2]] as const))
+it.each(TABLE.flatMap(([label, cells, on]) => [...PLACES, "own message" as const].map((place, index) => [label, on ?? "switch off", place,
+  place === "no window" ? cells[1] : place === "window opened later" ? cells[1].replaceAll("X", "A") : cells[index] ?? cells[2]] as const))
   .filter(([, , , cell]) => cell !== ""))("%s, %s, %s", async (label, on, place, cell) => {
   const histories: string[] = [];
   for (const before of HISTORIES) {
@@ -187,6 +189,16 @@ it.each(TABLE.flatMap(([label, cells, on]) => [...PLACES, "own message" as const
     histories.push(modes);
   }
   expect(histories.join(" ")).toBe(cell);
+});
+
+// In Allow a file that the run read refuses nothing by itself. What is refused with nobody there still is, or asks.
+it.each(["read a secret file", "change a secret file", "change an outside file"].flatMap((label) => ([["chat not open", "X"], ["no window", "X"], ["window opened later", "A"]] as const).map(([place, cell]) => [label, place, cell] as const)))(
+  "%s in Allow after only a file, %s", async (label, place, cell) => expect(await answer(place, false, "allow", [READ], ACTIONS[label])).toBe(cell));
+
+// The reviewer does not decide a high risk. A card then asks only where a window can show it.
+it.each([["chat not open", "V"], ["no window", "V"], ["window opened later", "A"], ["open chat", "A"]] as const)("a web page that the reviewer finds risky, %s", async (place, cell) => {
+  risk = "high";
+  try { expect(await answer(place, false, "auto", [], ACTIONS["web page"])).toBe(cell); } finally { risk = "low"; }
 });
 
 // Such a stage works in Ave's own folder, whose name is protected for everyone else.

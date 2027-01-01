@@ -162,7 +162,7 @@ describe("large session resume", () => {
     const { dir, loop, file, sessions, rows, snapshot, open, source, requests, pending } = await fixture();
     await sessions.saveCheckpointSnapshot(id, 2, [{ role: "user", content: "older" }]);
     const old = readFileSync(snapshot(2));
-    vi.spyOn(sessions, "saveSessionMetadata").mockRejectedValueOnce(new Error("metadata unavailable"));
+    vi.spyOn(sessions, "updateSessionMetadata").mockRejectedValueOnce(new Error("metadata unavailable"));
     await prepareLargeResume(loop, id, new AbortController().signal);
     await prepareLargeResume(loop, id, new AbortController().signal);
     expect(readFileSync(snapshot(2))).toEqual(old);
@@ -279,7 +279,7 @@ describe("large session resume", () => {
 
   it.each([false, true])("recovers only the exact original after interruption before metadata (altered %s)", async (altered) => {
     const { dir, loop, sessions, source, snapshot, rows, pending, intent, requests } = await fixture();
-    vi.spyOn(sessions, "saveSessionMetadata").mockRejectedValueOnce(new Error("metadata unavailable"));
+    vi.spyOn(sessions, "updateSessionMetadata").mockRejectedValueOnce(new Error("metadata unavailable"));
     const stage = recovery.stageArchiveLink;
     const spy = vi.spyOn(recovery, "stageArchiveLink").mockImplementation(async (...args) => {
       if (args[0] === pending) throw new Error("interrupted after publication");

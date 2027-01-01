@@ -599,6 +599,16 @@ describe("PermissionManager — broadcastConfigChanged SOT (round-5 regression g
     expect(broadcast).toHaveBeenCalledTimes(1);
   });
 
+  it("names every change of mode and rules to the policy listener, a change no window shows included", async () => {
+    const changed = vi.fn();
+    pm.setOnPolicyChanged(changed);
+    for (const change of [() => pm.setMode(pm.getMode() === "auto" ? "allow" : "auto"), () => pm.addAlwaysAllowedPersist("read_file"), () => pm.removeRule("read_file", "allow")]) {
+      changed.mockClear();
+      await change();
+      expect(changed).toHaveBeenCalled();
+    }
+  });
+
   it("mutations do not throw when broadcastConfigChanged is not wired (optional contract)", async () => {
     // No setBroadcastConfigChanged call — the optional `?.` chain must silently skip rather than crash early-boot or test setups that don't need the renderer fan-out.
     await expect(pm.addAlwaysAllowedPersist("a")).resolves.toBeUndefined();

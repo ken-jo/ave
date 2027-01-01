@@ -1,6 +1,6 @@
 import { WindowsSearchAdmission, type SearchIndexWork } from "./session-search-admission-win32.js";
 import { lstatSync, readFileSync } from "node:fs";
-import { bindWindowsActiveSession, bindWindowsCheckpointRetirement, bindWindowsDeletionMarker, bindWindowsJournal, bindWindowsSessionAppend, bindWindowsSessionDeletion, bindWindowsSessionTouch, bindWindowsSessionSearch, bindWindowsSearchRepair, bindWindowsSessionWrite, bindWindowsToolResult, hasWindowsSessionOwner, windowsJournalIdentity, withRestoredSessionOwner } from "../shared/ave-home-configuration-access.js";
+import { bindWindowsActiveSession, bindWindowsCheckpointRetirement, bindWindowsDeletionMarker, bindWindowsJournal, bindWindowsMetadataOwner, bindWindowsMetadataWrite, bindWindowsSessionAppend, bindWindowsSessionDeletion, bindWindowsSessionTouch, bindWindowsSessionSearch, bindWindowsSearchRepair, bindWindowsSessionWrite, bindWindowsToolResult, hasWindowsSessionOwner, windowsJournalIdentity, withRestoredSessionOwner } from "../shared/ave-home-configuration-access.js";
 import { publishWindowsIndex, readWindowsSearchIndex, runWindowsIndex, windowsIndexIdle, type SearchOwner } from "./session-search-core-win32.js";
 import { join } from "node:path";
 import { isValidSessionId } from "../shared/session-id.js";
@@ -710,9 +710,28 @@ export class WindowsSessionRepository extends SessionRepository {
     });
   }
 
-  protected override beforeMetadataWrite(path: string): void {
-    // A metadata update must not replace an unreadable sidecar with default scope.
-    readSessionMetadataObject(path);
+  protected override bindMetadataOwner() {
+    return bindWindowsMetadataOwner(this.aveDir);
+  }
+
+  protected override bindMetadataReplacement(sessionId: string, target: string, current: () => boolean) {
+    // Only a changed project generation before grant can request a restage.
+    // Lost ownership, a different file or an uncertain commit must escape.
+    const detached = new Error("Project detached during metadata save");
+    const replace = bindWindowsMetadataWrite(this.aveDir, sessionId, target, () => {
+      this.assertSessionWritable(sessionId);
+      if (!current()) throw detached;
+    });
+    if (!replace) return;
+    return async (body: string) => {
+      try {
+        await replace(body);
+        return true;
+      } catch (error) {
+        if (error === detached) return false;
+        throw error;
+      }
+    };
   }
 
   override countSessionsInProject(projectRoot: string): number {
@@ -732,7 +751,7 @@ export class WindowsSessionRepository extends SessionRepository {
     return count;
   }
 
-  protected override readProjectDetachMetadata(targetPath: string): Record<string, unknown> | null {
+  protected override readMetadataForUpdate(targetPath: string): Record<string, unknown> | null {
     return readSessionMetadataObject(targetPath);
   }
 

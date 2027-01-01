@@ -1,5 +1,5 @@
 import { contentOfCall, floorFromFileReads } from "../shared/turn-content.js";
-import { nobodyToAsk, startedOnCommandLine } from "../shared/turn-start.js";
+import { beganUnseen, nobodyToAsk, startedOnCommandLine } from "../shared/turn-start.js";
 import { decorateToolResult } from "../engine/turn/trust-origin.js";
 import type { ApprovalPort } from "../permissions/approval-gate.js";
 import { prepareWindowsNativeInvocation } from "../permissions/windows-native-invocation.js";
@@ -47,6 +47,7 @@ import { assertIssuedConversationShellRoute, ConversationShellRouteChangedError 
 import { hasVerifiedHostRead, prepareVerifiedShellCommand, requiresVerifiedHostReadDecision, type VerifiedShellCommand } from "../permissions/verified-shell-command.js";
 import { isPowerShellStartupPinned } from "../shared/powershell-startup-policy.js";
 import { withHostCdFaults } from "../shared/shell-execution.js";
+import { takeWaitingShell } from "./waiting-shells.js";
 import { hostShellAnalysisFacts, prepareShellInvocation, preparedShellFacts, bindPreparedShellExecutableReadPaths, disposePreparedShellInvocation, type PreparedShellInvocation } from "./prepared-shell-invocation.js";
 import { resolveHostShellWorkingDirectory } from "../permissions/host-shell-execution-permit.js";
 import { discoverEnclosingRepository } from "../permissions/enclosing-repository-discovery.js";
@@ -1686,7 +1687,7 @@ async function runToolInvocationAttempt(
       get headless() {
         if (hasRemoteApprover()) return false;
         if (permissionContext.headless === true) return true;
-        if (!checkFileAttendance && !checkShellAttendance()) return false;
+        if (!beganUnseen(permissionContext.start) && !checkFileAttendance && !checkShellAttendance()) return false;
         return services.approvalGate?.hasToolApprovalRecipient?.(approvalSessionId) === false;
       },
       rationaleAvailable: rationaleBatchContext !== undefined || rationaleResumeContext !== undefined,
@@ -2610,7 +2611,10 @@ async function runToolInvocationAttempt(
           executionCwd, resolvedCwd: resolveHostShellWorkingDirectory(executionCwd, finalInput.cwd as string | undefined),
           toolUseId: toolUse.id, plan: hostShellExecutionPlan,
           verifiedShellCommand: requiresVerifiedHostReadDecision(verifiedShellCommand) ? undefined : verifiedShellCommand,
-        }, abortSignal);
+        }, abortSignal, disposableShellRouteSelected() ? undefined : takeWaitingShell(sessionId, {
+          cwd: resolveHostShellWorkingDirectory(executionCwd, finalInput.cwd as string | undefined), plan: hostShellExecutionPlan,
+          background: finalInput.run_in_background === true, verified: verifiedShellCommand !== undefined,
+        }));
         invocationPermissionContext.windowsNativeInvocation = preparedShellFacts(preparedShellInvocation).windowsNativeInvocation;
       } catch (error) {
         const msg = `Shell preparation failed: ${errorMessage(error)}`;

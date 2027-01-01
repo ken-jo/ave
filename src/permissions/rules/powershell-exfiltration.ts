@@ -2685,6 +2685,11 @@ const PLAIN_OPTIONS: Readonly<Record<"curl" | "wget", Readonly<Record<"flags" | 
   wget: { flags: ["--quiet"], files: ["--post-file", "--body-file"], data: [], text: ["--method", "--header", "--post-data", "--body-data"], named: [], form: [] },
 };
 
+/** A plain send names its file plainly: no option, no folder, no data stream, and no name that Windows opens as another one. */
+function isPlainFileName(path: string): boolean {
+  return path !== "" && path !== "." && !path.startsWith("-") && !/[^\\/. ][. ]+(?:[\\/]|$)|[\\/]$|(?<!^[A-Za-z]):/u.test(path);
+}
+
 /** One curl or wget that sends a file, in the short form below. Every option that is not in these lists is out. */
 function isPlainTransfer(argv: readonly string[], piped: boolean): boolean {
   const name = argv[0]?.replace(/\.exe$/u, "");
@@ -2693,7 +2698,7 @@ function isPlainTransfer(argv: readonly string[], piped: boolean): boolean {
   let sends = false, address = false;
   const file = (path: string): boolean => {
     sends = true;
-    return path === "-" ? piped && name === "curl" : path !== "" && path !== "." && !path.startsWith("-");
+    return path === "-" ? piped && name === "curl" : isPlainFileName(path);
   };
   for (let index = 1; index < argv.length; index += 1) {
     const word = argv[index] ?? "";
@@ -2733,7 +2738,7 @@ function isPlainWebCmdlet(argv: readonly string[], piped: boolean): boolean {
       if (address || !/^https?:\/\//iu.test(value)) return false;
       address = true;
     } else if (parameter === "-infile") {
-      if (piped || value === "" || value.startsWith("-")) return false;
+      if (piped || !isPlainFileName(value)) return false;
       sends = true;
     }
   }
@@ -2753,8 +2758,8 @@ export function isOnePlainSend(program: ShellStatement): boolean {
   const argvs = commands.map(({ words }) => words.map(word));
   if (argvs.some((argv) => argv.includes(undefined))) return false;
   const [input] = sender.redirects, source = argvs.length === 2 ? argvs[0] : undefined;
-  if (source && (source.length !== 2 || source[0] !== "cat" || source[1]?.startsWith("-") || commands[0]?.redirects.length !== 0)) return false;
-  if (input && (source || sender.redirects.length > 1 || input.effect !== "read" || input.descriptor || input.data || input.fileDescriptor || input.target === undefined || word(input.target) === undefined)) return false;
+  if (source && (source.length !== 2 || source[0] !== "cat" || !isPlainFileName(source[1] ?? "") || commands[0]?.redirects.length !== 0)) return false;
+  if (input && (source || sender.redirects.length > 1 || input.effect !== "read" || input.descriptor || input.data || input.fileDescriptor || input.target === undefined || !isPlainFileName(word(input.target) ?? ""))) return false;
   return isPlainTransfer(argvs.at(-1)?.flatMap((value) => value ?? []) ?? [], source !== undefined || input !== undefined);
 }
 
@@ -2765,7 +2770,7 @@ function isOnePlainPowerShellSend(text: string, stages: readonly { readonly argv
   const argvs = stages.map(({ argv }) => argv.flatMap((value) => value ?? []));
   if (argvs.some((argv, index) => argv.length !== stages[index]?.argv.length)) return false;
   const source = argvs.length === 2 ? argvs[0] : undefined, sender = argvs.at(-1) ?? [];
-  if (source && (source.length !== 2 || source[0]?.toLowerCase() !== "get-content" || source[1]?.startsWith("-"))) return false;
+  if (source && (source.length !== 2 || source[0]?.toLowerCase() !== "get-content" || !isPlainFileName(source[1] ?? ""))) return false;
   const name = sender[0]?.toLowerCase() ?? "";
   return ["invoke-webrequest", "invoke-restmethod", "iwr", "irm"].includes(name) ? isPlainWebCmdlet(sender, source !== undefined)
     : name.endsWith(".exe") && isPlainTransfer([name, ...sender.slice(1)], source !== undefined);

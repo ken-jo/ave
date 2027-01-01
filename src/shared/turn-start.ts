@@ -18,6 +18,9 @@ export interface TurnStart {
 /** The host began the turn, and it counts like the person's own message (owner decisions 2026-12-25 and 2027-01-01). */
 export const wokenForPerson = (start: TurnStart): boolean => start.startedBy === "helper-report" || start.startedBy === "schedule" && start.answers === "person";
 
+/** The task of a schedule whose chat no window showed when it began: it runs as with nobody there, also while its chat is held open. */
+export const beganUnseen = (start: TurnStart | undefined): boolean => start?.startedBy === "schedule" && start.answers === "window";
+
 export const startedOnCommandLine = (start: TurnStart | undefined): boolean => start?.startedBy === "command-line";
 
 /** Whether no card can be shown for this call. */

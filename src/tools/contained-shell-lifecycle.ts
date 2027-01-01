@@ -73,3 +73,11 @@ export function createContainedShellLifecycle(): ContainedShellLifecycle {
     },
   };
 }
+
+/** The waiting shell ended before its go: nothing ran, and the command starts a shell of its own. */
+export class WaitingShellLostError extends Error {
+  constructor() {
+    super("The waiting shell ended before its command");
+    this.name = "WaitingShellLostError";
+  }
+}

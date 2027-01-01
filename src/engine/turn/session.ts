@@ -18,6 +18,7 @@ import { projectBasename, projectRootEquals } from "../../shared/project-identit
 import { createWorkspaceRootRevocationFilter } from "../../permissions/workspace-root-lifecycle.js";
 import { createDlpSafeUuid } from "../../shared/dlp-safe-id.js";
 import { CompressionStatus } from "../../shared/compact-status.js";
+import { endWaitingShell } from "../../tools/waiting-shells.js";
 
 const log = createLogger("ave");
 
@@ -199,6 +200,7 @@ export function revokeWorkspaceRoot(
   if (workspaceRootRemovalOwnsSession(self, removedRoot)) {
     self.revokeProjectWork();
   }
+  endWaitingShell(self.sessionId, "folder");
 
   const retainedSessionDirectories = withLocalityDecision(() => previousSessionDirectories.filter(
     (directory) => !isRevoked(directory),
@@ -279,6 +281,7 @@ export function planWorkspaceRootRevocation(
   return () => {
     const { project, projectRebound, sessionDirectoriesRemoved, turnDirectoriesRemoved } = plan;
     if (plan.ownsSession) self.revokeProjectWork();
+    endWaitingShell(self.sessionId, "folder");
     self.turnAdditionalDirectories = plan.turnDirectories;
     if (project) commitProjectContext(self, project, plan.sessionDirectories);
     else self.sessionAdditionalDirectories = plan.sessionDirectories;
@@ -622,14 +625,14 @@ export async function saveConversationRoute(
 ): Promise<void> {
   if (self.deps.disableSessionPersistence) return;
   const { sessions } = self.deps.memoryManager;
-  const metadata = sessions.loadSessionMetadata(self.sessionId) ?? {
-    sessionKind: self.sessionKind,
-    // As when a chat starts: the default directory is no project of its own.
-    ...(self.sessionProjectIsDefault ? {} : currentProjectContext(self)),
-  };
-  await sessions.saveSessionMetadata(self.sessionId, {
-    ...metadata, ...(self.sessionToolHelp ? { toolHelp: self.sessionToolHelp } : {}), chatRoute, modelPick,
-  });
+  const { sessionId, sessionKind, sessionToolHelp } = self;
+  // As when a chat starts: the default directory is no project of its own.
+  const project = self.sessionProjectIsDefault ? undefined : currentProjectContext(self);
+  await sessions.updateSessionMetadata(sessionId, (current) => ({
+    ...(current ?? { sessionKind, ...project }),
+    ...(!current?.toolHelp && sessionToolHelp ? { toolHelp: sessionToolHelp } : {}),
+    chatRoute, modelPick,
+  }), { projectRoot: project?.projectRoot });
 }
 
 export async function branchFromCheckpoint(self: ConversationLoop, compactNum: number): Promise<{
