@@ -472,8 +472,8 @@ describe("RuleBasedRiskClassifier — disposable guest substrate", () => {
         expect(pending.pipelineRequest?.exfiltration).toEqual({ reason: expect.any(String) });
         expect(pending.reviewer?.route).toBe(mode === "auto" ? "foreground-auto" : undefined);
         const unattended = manager.checkDetailed("bash", "builtin", "shell", null, { ...context, headless: true });
-        expect(unattended).toMatchObject({ decision: "deny", reasonCode: "no-approver", reason: NO_APPROVER_MESSAGE });
-        expect(unattended.reviewer).toBeUndefined();
+        expect(unattended).toMatchObject(mode === "strict" ? { decision: "deny", reasonCode: "no-approver", reason: NO_APPROVER_MESSAGE }
+          : { decision: mode === "allow" ? "allow" : "ask", reasonCode: mode === "allow" ? "allow-mode" : "review-required" });
       }
       return;
     }

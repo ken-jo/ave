@@ -2678,16 +2678,16 @@ export function powerShellDriveMutation(input: PowerShellCommandInput): "alias" 
 
 /** A curl or wget, or a web cmdlet, whose sent files are the ones the path reading names; undefined for a program that sends nothing. An option Ave cannot read may name any file. */
 function knownSender(argv: readonly (string | undefined)[], cmdlet: boolean): boolean | undefined {
-  const name = (argv[0] ?? "").toLowerCase().split(/[\\/]/).at(-1)!;
+  const name = (argv[0] ?? "").toLowerCase().replace(/^.*[\\/]/su, "");
   if (!cmdlet && !/^(?:curl|wget)(?:\.exe)?$/u.test(name)) {
     const { exfiltration, network } = inspectLiteralShellArgvFacts(argv, undefined);
     return argv[0] === undefined || exfiltration !== null || network ? false : undefined;
   }
   const words = argv.filter((word): word is string => word !== undefined && !/[$`]/u.test(word));
   if (words.length !== argv.length) return false;
-  return cmdlet ? words.every((word, index) => index === 0 || !/^[-\u2013-\u2015]/u.test(word) || HTTP_PARAMETER_NAMES.has(word.slice(1).split(":", 1)[0]!.toLowerCase())) : transferFilesAreKnown(words);
+  return cmdlet ? words.every((word, index) => index === 0 || !/^[-\u2013-\u2015]/u.test(word) || HTTP_PARAMETER_NAMES.has(word.slice(1).replace(/:.*$/su, "").toLowerCase())) : transferFilesAreKnown(words);
 }
-const HTTP_PARAMETER_NAMES: ReadonlySet<string> = new Set(POWERSHELL_COMMAND_POLICIES["invoke-webrequest"]!.parameters!.map((parameter) => parameter.replace(/\?$/u, "")));
+const HTTP_PARAMETER_NAMES: ReadonlySet<string> = new Set((POWERSHELL_COMMAND_POLICIES["invoke-webrequest"]?.parameters ?? []).map((parameter) => parameter.replace(/\?$/u, "")));
 
 /** Whether a Bash line sends, and every program in it that does was read exactly. */
 export function sendsKnownFiles(commands: readonly (readonly string[])[]): boolean {
