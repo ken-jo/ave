@@ -157,15 +157,17 @@ async function checkIndependentClose() {
 
 // An isolated copy gets its own pipe name (the image's file identity).
 // Count only this run's processes. Never stop a service found by enumeration.
-async function checkWindowsSharing() {
+async function checkWindowsSharing(recovery = false) {
   const root = process.env.AVE_TEST_TMP_ROOT;
   assert(root && isAbsolute(root), "Set AVE_TEST_TMP_ROOT to a private scratch directory");
   const { DatabaseSync } = await import("node:sqlite");
   const guards: InstanceType<typeof DatabaseSync>[] = [];
+  const systemRoot = process.env.SystemRoot;
+  assert(systemRoot && isAbsolute(systemRoot), "Expected an absolute Windows installation path");
   const scratch = await mkdtemp(join(root, "ave-logon-"));
   const image = join(scratch, "ave-core.exe");
   const clients: CoreProcess[] = [];
-  const system = join(process.env.SystemRoot!, "System32");
+  const system = join(systemRoot, "System32");
   const powershell = async (code: string) => (await promisify(execFile)(
     join(system, "WindowsPowerShell", "v1.0", "powershell.exe"),
     ["-NoProfile", "-NonInteractive", "-Command", code],
@@ -178,6 +180,13 @@ async function checkWindowsSharing() {
     "Where-Object { $_.ExecutablePath -and $_.ExecutablePath.EndsWith($env:AVE_TRIAL_IMAGE.Substring(2),[StringComparison]::OrdinalIgnoreCase) }",
     "ForEach-Object ProcessId",
   ].join(" | "))).split(/\s+/u).filter(Boolean).map(Number);
+  async function drained() {
+    const end = performance.now() + deadlineMs;
+    while ((await pids()).length) {
+      assert(performance.now() < end, "Shared service remained after the last client closed");
+      await delay(100);
+    }
+  }
   function client(home: string, wrongKey = false) {
     const children: ChildProcess[] = [];
     const core = new CoreProcess(image, deadlineMs, (file, args, options) => {
@@ -197,13 +206,17 @@ async function checkWindowsSharing() {
   }
   try {
     await copyFile(resolve(executable), image);
+    if (recovery) {
+      const { checkSessionRecovery } = await import("./lib/windows-session-recovery.js");
+      return await checkSessionRecovery(image, pids, drained);
+    }
     const sid = await powershell("[Security.Principal.WindowsIdentity]::GetCurrent().User.Value");
     assert.match(sid, /^S-1-[0-9-]+$/u);
     async function profile(name: string) {
       const home = join(scratch, name);
       await mkdir(home);
       await promisify(execFile)(join(system, "icacls.exe"), [
-        home, "/inheritance:r", "/grant:r", "*" + sid + ":(OI)(CI)F", "*S-1-5-18:(OI)(CI)F",
+        home, "/inheritance:r", "/grant:r", `*${sid}:(OI)(CI)F`, "*S-1-5-18:(OI)(CI)F",
       ], { windowsHide: true });
       await mkdir(join(home, "sessions"));
       return client(home);
@@ -211,14 +224,14 @@ async function checkWindowsSharing() {
     function identity(dir: string) {
       const info = windowsHandleMetadata(dir);
       assert(info);
-      return info.volumeSerial + ":" + info.fileId;
+      return `${info.volumeSerial}:${info.fileId}`;
     }
-    async function prepare({ core, home }: ReturnType<typeof client>, body: string) {
+    async function prepare({ core, home }: ReturnType<typeof client>, body: string, expected: "ready" | "refused" = "ready") {
       const transaction = randomBytes(16).toString("hex");
       const message = ["active-v1", sid, identity(home), identity(join(home, "sessions")), "",
         Buffer.byteLength(body), createHash("sha256").update(body).digest("base64"), body].join("\n");
       const reply = await core.windowsConfiguration(core.epoch, { operation: "prepare", transaction, message, deadlineMs });
-      assert.equal(reply.status, "ready");
+      assert.equal(reply.status, expected);
       return transaction;
     }
     const grant = (core: CoreProcess, epoch: number, transaction: string) =>
@@ -258,6 +271,7 @@ async function checkWindowsSharing() {
     const intruder = client(first.home);
     await intruder.core.start();
     await assert.rejects(intruder.core.windowsProfile(1, "reserve"), { code: "core-internal" });
+    await prepare(intruder, document("unowned"), "refused");
     await intruder.core.shutdown();
     await first.core.windowsProfile(2, "resume");
     await first.core.windowsProfile(2, "confirm");
@@ -278,12 +292,8 @@ async function checkWindowsSharing() {
     assert.equal(survivor.core.epoch, 1);
     assert.deepEqual((await pids()).sort(), [service, survivor.children[0].pid].sort());
     await survivor.core.shutdown();
-    const end = performance.now() + deadlineMs;
-    while ((await pids()).length) {
-      assert(performance.now() < end, "Shared service remained after the last client closed");
-      await delay(100);
-    }
-    return { profiles: 2, services: 1, refusedKey: true, refusedWriters: 2, refusedGrants: 2, restoredEpoch: 2, survivors: 1, residual: 0 };
+    await drained();
+    return { profiles: 2, services: 1, refusedKey: true, refusedWriters: 2, refusedWrite: true, refusedGrants: 2, restoredEpoch: 2, survivors: 1, residual: 0 };
   } finally {
     await Promise.allSettled(clients.map(core => core.shutdown()));
     for (const reader of guards) reader.close();
@@ -292,6 +302,11 @@ async function checkWindowsSharing() {
 }
 
 async function main() {
+  if (process.argv[3] === "--windows-recovery") {
+    assert.equal(process.platform, "win32");
+    console.log(JSON.stringify({ protocol: CORE_PROTOCOL_VERSION, recovery: await checkWindowsSharing(true) }));
+    return;
+  }
   if (process.argv[3] === "--windows-sharing") {
     assert.equal(process.platform, "win32");
     console.log(JSON.stringify({ protocol: CORE_PROTOCOL_VERSION, sharing: await checkWindowsSharing() }));
@@ -306,6 +321,6 @@ async function main() {
 }
 
 void main().catch(error => {
-  console.error(error);
+  console.error(process.argv[3] === "--windows-recovery" ? "Windows session recovery check failed" : error);
   process.exitCode = 1;
 });

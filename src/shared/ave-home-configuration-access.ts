@@ -213,17 +213,24 @@ function bindSessionAuthority(home: string) {
 /** Runs a whole save again after its core was lost and replaced. Every identity
  * is bound afresh and the last request is never sent twice: a save that did
  * land is seen on disk. */
-export async function withRestoredSessionOwner<T>(home: string, run: () => Promise<T>): Promise<T> {
+export async function withRestoredSessionOwner<T>(home: string, id: string, run: () => Promise<T>): Promise<T> {
   const core = windowsQueryCore();
   if (!core || home !== aveHome()) return run();
-  if (!core.ownsProfile) await core.profileRestored();
-  const epoch = core.profileEpoch;
-  try {
-    return await run();
-  } catch (error) {
-    if ((core.ownsProfile && core.profileEpoch === epoch) || !await core.profileRestored()) throw error;
-    return run();
-  }
+  if (!isValidSessionId(id)) throw new Error("Invalid session destination");
+  // Reserve the turn before waiting. The file lock alone orders individual
+  // attempts, so an interrupted older save could otherwise retry last.
+  return withInProcessFileQueue(join(home, "sessions", `${id}.jsonl`), async () => {
+    if (!core.ownsProfile && !await core.profileRestored()) throw new Error("Session owner unavailable");
+    const current = () => core === windowsQueryCore() && home === aveHome() && core.ownsProfile;
+    if (!current()) throw new Error("Session owner changed");
+    const epoch = core.profileEpoch;
+    try {
+      return await run();
+    } catch (error) {
+      if ((core.ownsProfile && core.profileEpoch === epoch) || !await core.profileRestored() || !current()) throw error;
+      return run();
+    }
+  });
 }
 
 /** Whether the Rust core is the only writer of this home's conversations. */
@@ -306,7 +313,7 @@ function withSessionOwnerLock<T>(path: string, current: () => void, write: (pare
   });
 }
 
-export function bindWindowsSearchRepair(home: string) {
+export function bindWindowsSearchRepair(home: string, prior = "") {
   const authority = bindSessionAuthority(home);
   if (!authority) return;
   const { seal, current, publish } = sessionPublisher(authority);
@@ -315,11 +322,11 @@ export function bindWindowsSearchRepair(home: string) {
     current();
     const directory = journalDirectory(sessions);
     if (!directory) throw new Error("Unverified search repair directory");
-    // A concurrent publication invalidates the empty destination proof.
-    // Never retry by overwriting a different owner's recovery information.
+    // An empty proof only creates. A named marker can become a full
+    // rebuild only while it is the exact file we inspected.
     const body = "true\n";
     const hash = createHash("sha256").update(body).digest("base64");
-    const message = ["search-repair-v1", seal.sid, seal.rootIdentity, directory, "", String(body.length), hash, body].join("\n");
+    const message = ["search-repair-v1", seal.sid, seal.rootIdentity, directory, prior, String(body.length), hash, body].join("\n");
     await publish(join(sessions, ".search-repair.json"), body, () => message);
     return true;
   };
@@ -370,8 +377,8 @@ export function bindWindowsDeletionMarker(home: string, sessionId: string) {
   const sessions = join(home, "sessions");
   const parent = journalDirectory(sessions);
   if (!parent) throw new Error("Unverified session deletion directory");
-  const marker = join(sessions, "." + sessionId + ".deleted");
-  const transcript = join(sessions, sessionId + ".jsonl");
+  const marker = join(sessions, `.${sessionId}.deleted`);
+  const transcript = join(sessions, `${sessionId}.jsonl`);
   let expected = regularIdentity(marker);
   const update = async (operation: "mark" | "clear") => {
     current();
@@ -616,6 +623,7 @@ export function bindWindowsJournal(home: string, id: string, writable: () => voi
   if (!parent) throw new Error("Missing journal root");
   const fields = () => [seal.sid, seal.rootIdentity, parent, id, folder, file];
   return {
+    identity: file,
     write(body: string, createOnly: boolean) {
       if (createOnly && file) throw new Error("An earlier journal still needs recovery");
       const size = Buffer.byteLength(body);

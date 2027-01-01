@@ -371,6 +371,22 @@ fn session_replacement(
     fs::write(&marker, br#"{"owed":["a"]}"#)?;
     assert_eq!(replace_configuration(home, &create_marker, || true), b'X');
     assert_eq!(fs::read(&marker)?, br#"{"owed":["a"]}"#);
+    let marker_stamp = {
+        let file = open_absolute(
+            &marker.as_os_str().encode_wide().collect::<Vec<_>>(),
+            super::handles::READ_ONLY,
+            SHARE_ALL,
+            OPEN_REPARSE,
+        )
+        .unwrap();
+        super::replace::stamp(&file).unwrap()
+    };
+    let promote = request(&marker_stamp, true_digest, "true\n");
+    assert_eq!(replace_configuration(home, &promote, || false), b'X');
+    assert_eq!(fs::read(&marker)?, br#"{"owed":["a"]}"#);
+    assert_eq!(replace_configuration(home, &promote, || true), b'C');
+    assert_eq!(fs::read(&marker)?, b"true\n");
+    assert_eq!(replace_configuration(home, &promote, || true), b'X');
     crate::faults::move_fixture_entry(&marker, &path.join("saved-intent"))?;
 
     let touch = |before: &str, mode: &str| {

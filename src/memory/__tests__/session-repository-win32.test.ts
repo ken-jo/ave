@@ -237,6 +237,28 @@ describe("SessionRepository", () => {
       expect(existsSync(join(dir, "search", "index.db"))).toBe(false);
     });
 
+    it.runIf(process.platform === "win32")("publishes a full repair marker through the owner before rebuilding a named legacy marker", async () => {
+      const marker = join(dir, "sessions", ".search-repair.json");
+      writeFileSync(marker, JSON.stringify({ owed: [id] }));
+      const operations: string[] = [];
+      vi.spyOn(core, "replaceConfiguration").mockImplementation(async (message, grant) => {
+        const [kind, , , , proof, , , body] = message.split("\n");
+        expect(proof).toBeTruthy();
+        expect(body).toBe("true");
+        grant();
+        operations.push(kind ?? "");
+        writeFileSync(marker, "true\n");
+        return "C";
+      });
+      vi.spyOn(core, "updateSessionIndex").mockImplementation(async request => {
+        operations.push(JSON.parse(request).op);
+        expect(readFileSync(marker, "utf8")).toBe("true\n");
+        return "ok";
+      });
+      await repository.verifyOrRebuildSearchIndex();
+      expect(operations).toEqual(["search-repair-v1", "begin", "seal", "commit", "clear"]);
+    });
+
     it.runIf(process.platform === "win32")("splits large projections on scalar boundaries and clears only after commit", async () => {
       const sessionId = "aaaaaaaa-1111-2222-3333-444444444444";
       const content = "x".repeat(384 * 1024 - 1) + "🙂".repeat(500000);
@@ -431,6 +453,66 @@ describe("SessionRepository", () => {
       expect(JSON.stringify(repository.loadSession(id))).not.toContain("half an answer");
       expect(kinds).toEqual(mode === "loaded" ? ["journal-folded-v1"] : ["journal-retire-v1", "journal-retire-v1", "journal-aside-v1"]);
       expect(existsSync(previous)).toBe(mode !== "loaded");
+    });
+
+    it.runIf(process.platform === "win32")("keeps the folded answer recoverable if saving the next input failed", async () => {
+      const path = turnInflightPath(join(dir, "sessions"), id);
+      const previous = join(dir, "sessions", id, "turn-inflight.previous.json");
+      writeFileSync(target, `${JSON.stringify(first)}\n`);
+      await writeTurnInflightRecord(path, { v: 1, startedAt: 10, partial: { messageId: "p", content: "earlier partial", updatedAt: 11 } });
+      const loaded = repository.loadSession(id) ?? [];
+      expect(JSON.stringify(loaded)).toContain("earlier partial");
+      const settle = vi.spyOn(core, "settleJournal").mockImplementation(async (message, check) => {
+        check();
+        if (message.startsWith("journal-retire-v1")) return "retained";
+        renameSync(path, previous);
+        return "retired";
+      });
+      const write = mockSessionWrites().mockRejectedValue(new Error("disk full"));
+      await expect(repository.saveSession(id, [...loaded, second], "before-journal")).rejects.toThrow("disk full");
+      await expect(repository.beginTurnJournal(id, 50)).rejects.toThrow("needs recovery");
+      expect(settle.mock.calls.map(([message]) => message.split("\n")[0])).toEqual(["journal-retire-v1"]);
+      expect(write).toHaveBeenCalledOnce();
+      expect(existsSync(previous)).toBe(false);
+      expect(JSON.stringify(repository.loadSession(id))).toContain("earlier partial");
+    });
+
+    it.runIf(process.platform === "win32")("keeps a recovered save ahead of a newer one on the same transcript", async () => {
+      let held = true;
+      let epoch = 1;
+      let failed!: () => void;
+      let release!: () => void;
+      const interrupted = new Promise<void>(resolve => { failed = resolve; });
+      const resumed = new Promise<void>(resolve => { release = resolve; });
+      vi.spyOn(core, "ownsProfile", "get").mockImplementation(() => held);
+      vi.spyOn(core, "profileEpoch", "get").mockImplementation(() => epoch);
+      vi.spyOn(core, "profileRestored").mockImplementation(async () => {
+        failed();
+        await resumed;
+        return true;
+      });
+      const published: string[] = [];
+      mockSessionWrites().mockImplementation(async (message, grant) => {
+        grant();
+        if (epoch === 1) {
+          held = false;
+          throw new Error("lost");
+        }
+        const body = message.split("\n").slice(8).join("\n");
+        published.push(body);
+        writeFileSync(target, body);
+        return "C";
+      });
+      const older = repository.saveSession(id, [first]);
+      await interrupted;
+      held = true;
+      epoch = 2;
+      // The replacement is ready before the sleeping older caller wakes up.
+      const newer = repository.saveSession(id, [first, second]);
+      release();
+      await Promise.all([older, newer]);
+      expect(published.map(body => body.trim().split("\n").length)).toEqual([1, 2]);
+      expect(repository.loadSession(id)).toEqual([first, second]);
     });
 
     it.runIf(process.platform === "win32").each(["absent", "replaced", "lost"])("keeps a journal after %s retirement evidence", async mode => {
@@ -703,7 +785,7 @@ describe("SessionRepository", () => {
           } else {
             expect(fields[5]).toBe("clear");
             expect(fields[6]).not.toBe("");
-            renameSync(marker, marker + ".cleared");
+            renameSync(marker, `${marker}.cleared`);
           }
           return "C";
         }
@@ -740,11 +822,11 @@ describe("SessionRepository", () => {
       await expect(repository.deleteSession(id)).rejects.toThrow("Session owner changed");
       expect(replace).toHaveBeenCalledOnce();
       expect(readFileSync(target, "utf8")).toBe("unchanged");
-      expect(existsSync(join(dir, "sessions", "." + id + ".deleted"))).toBe(false);
+      expect(existsSync(join(dir, "sessions", `.${id}.deleted`))).toBe(false);
     });
 
     it.runIf(process.platform === "win32").each(["recover", "prune"])("retains the exact marker on refused %s until the owner clears it", async phase => {
-      const marker = join(dir, "sessions", "." + id + ".deleted");
+      const marker = join(dir, "sessions", `.${id}.deleted`);
       writeFileSync(marker, "true\n");
       if (phase === "recover") writeFileSync(target, "interrupted");
       let allowed = false;
@@ -755,7 +837,7 @@ describe("SessionRepository", () => {
         expect(Boolean(fields[7])).toBe(phase === "recover");
         if (!allowed) throw new Error("refused");
         grant();
-        renameSync(marker, marker + ".cleared");
+        renameSync(marker, `${marker}.cleared`);
         return "C";
       });
       await repository.pruneSessionDeletionMarkers(new Set([id]));
@@ -878,7 +960,7 @@ describe("SessionRepository", () => {
 
     it.runIf(process.platform === "win32")("leaves the source intact when the search repair grant is withdrawn", async () => {
       const marker = join(dir, "sessions", ".search-repair.json");
-      const saved = JSON.stringify(first) + "\n";
+      const saved = `${JSON.stringify(first)}\n`;
       writeFileSync(target, saved);
       const prepare = vi.spyOn(core, "replaceConfiguration").mockImplementation(async (message, grant) => {
         expect(message.startsWith("search-repair-v1\n")).toBe(true);

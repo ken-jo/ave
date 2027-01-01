@@ -14,7 +14,7 @@ import { MAX_TOOL_RESULT_ARTIFACT_BYTES, MAX_TOOL_OUTPUT_PREVIEW_CHARS, normaliz
 import { isValidSessionId, SESSION_ID_NAMESPACE_KINDS } from "../shared/session-id.js";
 import type { BackgroundShellHandle, BackgroundShellRecovery } from "../shared/shell-tasks.js";
 import { withFileLock } from "../lib/with-file-lock.js";
-import { SYNC_UI_BLOCKING_ATTEMPTS } from "../lib/transient-fs-lock-retry.js";
+import { retryOnFileLock, SYNC_UI_BLOCKING_ATTEMPTS } from "../lib/transient-fs-lock-retry.js";
 import { errorMessage } from "../shared/error-message.js";
 import { syncExistingFile, writeUtf8FileAtomic, replaceUtf8FileAtomicIf, isMissingPathError, syncExistingFileSync } from "../lib/atomic-file.js";
 import { isSessionTaskItem, type SessionTaskItem } from "../shared/session-tasks.js";
@@ -1233,10 +1233,19 @@ export class SessionRepository {
     const path = turnInflightPath(this.sessionsDir, sessionId);
     const before = lstatSync(path, { bigint: true, throwIfNoEntry: false });
     if (!before) return;
-    return () => {
-      const current = lstatSync(path, { bigint: true, throwIfNoEntry: false });
-      if (current && current.dev === before.dev && current.ino === before.ino && current.birthtimeNs === before.birthtimeNs
-        && current.ctimeNs === before.ctimeNs && current.size === before.size) removeTurnInflightRecord(path);
+    return async () => {
+      // The transcript is durable. Cleanup cannot turn it into a failed save,
+      // and a wait for a scanner may let a different journal take its place.
+      try {
+        await retryOnFileLock(async () => {
+          if (this.isTurnJournalLive(sessionId)) return;
+          const current = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+          if (current && current.dev === before.dev && current.ino === before.ino && current.birthtimeNs === before.birthtimeNs
+            && current.ctimeNs === before.ctimeNs && current.size === before.size) removeTurnInflightRecord(path);
+        }, 3);
+      } catch {
+        log.warn({ sessionId }, "Journal retirement unconfirmed after saving the conversation");
+      }
     };
   }
 
@@ -1658,7 +1667,7 @@ export class SessionRepository {
   }
 
   /** The conversations a marker names, or undefined for one that asks for a whole rebuild or cannot be read. */
-  private readOwedMarker(): string[] | undefined {
+  protected readOwedMarker(): string[] | undefined {
     try {
       const marker: unknown = JSON.parse(readFileSync(join(this.sessionsDir, SEARCH_REPAIR_INTENT), "utf8"));
       if (!isRecord(marker) || !Array.isArray(marker.owed) || marker.owed.length === 0) return undefined;
@@ -3136,16 +3145,37 @@ export class SessionRepository {
     else await removeArtifacts();
   }
 
-  async recoverSessionDeletion(sessionId: string): Promise<boolean> {
+  async recoverSessionDeletion(sessionId: string, options?: {
+    reserve(): Promise<boolean>;
+    onContention?: () => void;
+  }): Promise<boolean | undefined> {
     if (!isValidSessionId(sessionId)) throw new Error("Invalid conversation ID");
-    return withFileLock(join(this.sessionsDir, `${sessionId}.jsonl`), async () => {
+    const path = join(this.sessionsDir, `${sessionId}.jsonl`);
+    let acquired = false;
+    const recover = async () => {
+      acquired = true;
+      // Waiting for a live or abandoned lease is not a recovery attempt.
+      // Reserve durably before the first operation on this conversation.
+      if (options && !await options.reserve()) return undefined;
       if (this.hasSessionTranscript(sessionId)) {
         if (!isSuggestionsSession(sessionId)) await this.clearDeletionMarker(sessionId);
         return false;
       }
       await this.removeMarkedSessionArtifacts(sessionId);
       return true;
-    }, { createTarget: false });
+    };
+    if (options?.onContention) {
+      try {
+        return await withFileLock(path, recover, { createTarget: false, retries: 0 });
+      } catch (error) {
+        // Never replay an operation that started, even if the callback
+        // itself encountered a different locked file.
+        if (acquired || (error as NodeJS.ErrnoException)?.code !== "ELOCKED") throw error;
+        options.onContention();
+      }
+    }
+    // Cover a dead writer's ten-second lease without displacing a living writer.
+    return withFileLock(path, recover, { createTarget: false, retries: 26 });
   }
 
   private deletionMarkerPath(sessionId: string): string {
@@ -3173,8 +3203,12 @@ export class SessionRepository {
       if (markDeleted && !owner) syncExistingFileSync(marker);
     } catch (error) {
       if (markDeleted && ((!alreadyMarked && !hadTranscript) || this.hasSessionTranscript(sessionId))) {
-        if (owner) await owner.clear();
-        else unlinkIfPresent(marker);
+        try {
+          if (owner) await owner.clear();
+          else unlinkIfPresent(marker);
+        } catch (cleanupError) {
+          log.warn("Conversation deletion marker remains pending for %s: %s", sessionId, errorMessage(cleanupError));
+        }
       }
       throw error;
     }

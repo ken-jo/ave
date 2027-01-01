@@ -278,6 +278,16 @@ a staged save, verifies the surviving write and resumed profile, rejects
 stale grants and competing writers, and checks for leftover processes.
 This local trial does not establish signed build or release history.
 
+A second manual Windows trial uses the same scratch setting. Build the app's
+native modules and path helper first. Run the stdio command with
+`--windows-recovery` and the matching core image from the checkout root.
+This runs the Electron host in Node mode, without a renderer. It interrupts
+deletion after the marker commit and again after transcript removal. In each
+case only the two directly launched children are killed through their handles.
+A new host checks the committed state, the exact bytes of an unrelated chat,
+marker cleanup and the absence of leftover trial processes. Capture standard
+output as JSON for the review record. The result contains no profile paths.
+
 After building the app, run `node --import tsx scripts/perf/bench-desktop-interaction.mjs`
 for a local streaming turn in a temporary profile. Keep send-to-DOM,
 animation frame and physical display timings distinct.

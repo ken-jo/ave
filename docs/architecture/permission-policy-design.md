@@ -425,6 +425,29 @@ decides. The floor never replays state from another scope: a variable operand,
 or a value assigned outside the body, is declined in every body. A sensitive
 literal still visible in the outer command keeps its own floor.
 
+### Unattended Git Work With a Remote
+
+In Allow mode everyday Git work, a push included, runs without a question also
+when nobody is there, in a run that a schedule started as well. After a page and
+a file, only a run with Allow on the command line goes on with it.
+
+An address that a repository has had since before this conversation counts as its
+own, where its settings are closed to isolated commands. That holds for the
+project's own repository and its linked working trees on every system, and for a
+repository nested in the project on macOS only. Any other address needs a saved
+rule for its host.
+
+On Windows, `git fetch`, `git pull` and a push from a project with a pre-push
+hook do not work yet when nobody is there. Ave refuses them before the remote is
+asked and says so. Other pushes work.
+
+### Unattended Push With a Pre-push Hook
+
+When nobody is there, Ave runs the repository's `pre-push` hook isolated, with
+`git hook run --to-stdin`, before it pushes. That needs Git 2.40 or newer in the
+isolated shell; Ave asks the version first and refuses the push with an older
+one. A push without such a hook does not need it.
+
 ### Checked Repository Reads
 
 A direct native Git command can receive `static-complete` only through the
@@ -1111,7 +1134,10 @@ protected alongside configuration.
 Ordinary writes to existing Git metadata directories remain available.
 macOS denies nested controls with case-insensitive patterns and prevents
 creation of missing `.git` entries. Linux and Windows do not protect nested
-repositories. Linux quarantines newly created controls of the write root's own
+repositories. In the contained Windows shell a missing `.git` at a writable root
+loses its deny when a folder above it, up to an enclosing writable root, has a
+`.git`, so git in a folder of the project finds the project's repository. The
+project's own missing `.git` always stays denied. Linux quarantines newly created controls of the write root's own
 repository after exit.
 
 #### Bare layouts and host Git
