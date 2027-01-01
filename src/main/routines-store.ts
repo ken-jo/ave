@@ -1168,6 +1168,13 @@ export class RoutinesStore {
         // The person allowed the files for the task they saw.
         if (by === "agent" && r.prePrompt !== patch.prePrompt) delete next.changesProjectFiles;
       }
+      if (patch.changesProjectFiles !== undefined) {
+        if (by !== "user" || !canChangeProjectFiles(next.trigger, next.execution) || !next.projectRoot) {
+          throw new Error("RoutinesStore.edit: only the person sets changesProjectFiles, on a scheduled turn in a project");
+        }
+        if (patch.changesProjectFiles) next.changesProjectFiles = true;
+        else delete next.changesProjectFiles;
+      }
       // A new schedule is a new series: the previous cron minute keys and skip markers belong to the old one, and a one-shot given
       // a new time is due again and no longer missed. A re-save that fires at the same times (key order, `{at}` vs a "none" repeat,
       // an offset spelling of the same instant, a padded cron) is not new, so a fired one-shot or a cron minute cannot fire twice.

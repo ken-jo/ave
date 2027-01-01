@@ -246,6 +246,7 @@ export function registerRoutineHandlers(deps: IpcDeps): void {
   const update = commands.command(ROUTINES.update, async ({ id, patch, record }: { id: string; patch: RoutineEditPatch; record?: SecuritySettingsDecision }) => {
     if (!routinesStore) return { ok: false, error: "no-store" };
     if (!hasValidFieldTypes(patch as Record<string, unknown>, true)) return { ok: false, error: "invalid-input" };
+    if (patch.changesProjectFiles !== undefined && typeof patch.changesProjectFiles !== "boolean") return { ok: false, error: "invalid-input" };
     const target = (patch as Record<string, unknown>).targetSessionId;
     if (target !== undefined && target !== null && !isValidSessionId(target)) return { ok: false, error: "invalid-input" };
     if (typeof target === "string") {
@@ -264,7 +265,7 @@ export function registerRoutineHandlers(deps: IpcDeps): void {
   });
   ipcMain.handle(ROUTINES.update, (e, id: unknown, patch: unknown, ownerTyped: unknown) => {
     if (!admitHostRendererSender(e, ROUTINES.update)) return UNAUTHORIZED_FRAME;
-    if (typeof id !== "string" || !isPlainRecord(patch) || "execution" in patch || "attachmentId" in patch || "changesProjectFiles" in patch) return { ok: false, error: "invalid-input" };
+    if (typeof id !== "string" || !isPlainRecord(patch) || "execution" in patch || "attachmentId" in patch) return { ok: false, error: "invalid-input" };
     const record = typeof patch.prePrompt === "string"
       ? ownerTypedRecord(e, ownerTyped, { channel: ROUTINES.update, payload: { id, prompt: patch.prePrompt } }) : undefined;
     return update({ id, patch: patch as RoutineEditPatch, record });

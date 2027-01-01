@@ -202,7 +202,7 @@ describe("checkpointed project file writes", () => {
         for (const live of [false, true]) {
           // With someone here what the switch does not cover asks as before.
           hasToolApprovalRecipient.mockReturnValue(live);
-          for (const permissionContext of [{}, { otherPrincipal: true, floorFromFileReads: true as const }, { otherPrincipal: true, trustOrigin: "agent-message" as const, floorFromFileReads: "schedule" as const }]) {
+          for (const permissionContext of [{}, { otherPrincipal: true, trustOrigin: "file-content" as const }, { otherPrincipal: true, trustOrigin: "agent-message" as const, wokenBySchedule: true as const }]) {
             requestAndWait.mockClear(); execute.mockClear();
             const result = await scheduled(live, tool, input, { permissionContext });
             if (runs) {
@@ -215,12 +215,12 @@ describe("checkpointed project file writes", () => {
         }
       });
 
-      it.each(["off again", "a helper of the run", "web content and a file", "no checkpoint"] as const)("does not hold with %s", async (scenario) => {
+      it.each(["off again", "a helper of the run", "another agent's message", "no checkpoint"] as const)("does not hold with %s", async (scenario) => {
         if (scenario === "off again") holds = false;
         const path = join(project, "notes.md");
         const write = () => scheduled(false, "write_file", { path, content: "changed" }, {
           ...(scenario === "a helper of the run" ? { grantSession: randomUUID() } : {}),
-          ...(scenario === "web content and a file" ? { permissionContext: { otherPrincipal: true } } : {}),
+          ...(scenario === "another agent's message" ? { permissionContext: { otherPrincipal: true, trustOrigin: "agent-message" as const } } : {}),
         });
         const result = scenario === "no checkpoint"
           ? await turnExtensionPolicyContext.run(resolvePolicy(false, sessionId), async () => (await run("write_file", { path, content: "changed" }, { permissionContext: { trustOrigin: "plugin-emitted", headless: true } }))[0])
@@ -248,7 +248,7 @@ describe("checkpointed project file writes", () => {
         const attempt = async (name: string, permissionContext = {}) => (await turn(() => run("write_file", { path: join(project, name), content: "changed" }, { permissionContext: { trustOrigin: "plugin-emitted", headless: true, ...permissionContext } })))[0];
         const inside = await attempt("out/a.md");
         expect(inside.is_error === true, String(inside.content)).toBe(!on);
-        expect((await attempt("out/b.md", { otherPrincipal: true, floorFromFileReads: true })).is_error === true).toBe(!on);
+        expect((await attempt("out/b.md", { otherPrincipal: true, trustOrigin: "file-content" })).is_error === true).toBe(!on);
         expect(await attempt("notes.md")).toMatchObject({ is_error: true, hostRefused: true });
       });
     });

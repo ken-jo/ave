@@ -186,6 +186,17 @@ describe("RoutinesStore v2 — the files switch", () => {
     await expect(store.add({ ...scheduled, trigger: "shutdown", schedule: undefined, changesProjectFiles: true })).rejects.toThrow("changesProjectFiles");
   }));
 
+  it("is turned on and off later by the person only", withRoutinesStore(async ({ store }) => {
+    const { id, projectRoot } = await store.add(scheduled);
+    await expect(store.edit(id, { changesProjectFiles: true }, undefined, undefined, "agent")).rejects.toThrow("only the person");
+    expect(store.changesProjectFiles(id, projectRoot ?? "")).toBe(false);
+    expect((await store.edit(id, { changesProjectFiles: true }))?.changesProjectFiles).toBe(true);
+    expect(store.changesProjectFiles(id, projectRoot ?? "")).toBe(true);
+    expect(await store.edit(id, { changesProjectFiles: false })).not.toHaveProperty("changesProjectFiles");
+    const notice = await store.add({ ...scheduled, execution: "notification-only", notificationTitle: "x" });
+    await expect(store.edit(notice.id, { changesProjectFiles: true })).rejects.toThrow("changesProjectFiles");
+  }));
+
   it("ends when an agent rewrites the task, not when the person does", withRoutinesStore(async ({ store }) => {
     const { id } = await store.add({ ...scheduled, changesProjectFiles: true });
     expect((await store.edit(id, { prePrompt: "by the person" }))?.changesProjectFiles).toBe(true);

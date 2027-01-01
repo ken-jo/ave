@@ -25,6 +25,7 @@ import { useContainerNarrow } from "../../hooks/use-container-narrow.js";
 import { usePaneActions } from "../PaneFrame.js";
 import { AddRoutineModal, InvalidRoutineRow } from "../RoutinePanel.js";
 import { ScheduleItemPopover, routineTitle, type ScheduleItemDraft } from "./ScheduleItemPopover.js";
+import { scheduleProjectName } from "./ScheduleFilesSwitch.js";
 import { AttachWorkflowScheduleDialog } from "./AttachWorkflowScheduleDialog.js";
 import { scheduleReadErrorText, useScheduleData } from "./use-schedule-data.js";
 import { formatMediumDateTime } from "../../../../shared/format-time.js";
@@ -384,6 +385,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
         onDelete={() => startDelete(routine.id)}
         {...(onOpenSession ? { onOpenSession } : {})}
         chats={chats}
+        projectName={scheduleProjectName(routine.projectRoot, project, t)}
       />
     );
   };

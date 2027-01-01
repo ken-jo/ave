@@ -2316,8 +2316,8 @@ export class PermissionManager {
       && (context.readInPersonsTurn === true || this.isUnattendedCommandLineRun(context)
         || (context.headless === true || context.approvalSurface === "unavailable") && context.sessionId !== undefined && approvalConversationRoot(context.sessionId) === context.sessionId)
       && turnExtensionPolicyContext.getStore()?.withholdSessionAuthority !== true && registeredUnattendedStageOf(context.sessionId) === undefined;
-    // The schedule's own task and files never stop the changes that the person's switch on a schedule allows.
-    const mayBeScheduleEdit = category === "write" && (context.floor?.fromFileReads || context.floor?.fromSchedule) === true && scheduleFilesMembership(context) !== undefined;
+    // Nothing a run read, files, pages or extension answers, stops the changes that the person's switch on its schedule allows (owner decision 2027-01-01).
+    const mayBeScheduleEdit = category === "write" && context.onlyReadContent === true && scheduleFilesMembership(context) !== undefined;
     const mayLift = (mayBeAllowedCommand || afterReading || mayBeProjectWork || mayBeProjectEdit || mayBeScheduleEdit) && context.floor?.code === "other-principal" && source === "builtin";
     return withLocalityDecision(() => {
       if (mayLift) {
@@ -2549,7 +2549,7 @@ export class PermissionManager {
       floor = undefined;
     }
     const insideRuleProject = headlessProjectEdit && projectRuleState?.ok ? createProjectMembership(projectRuleState.projectRoot) : undefined;
-    const scheduleFiles = category === "write" && source === "builtin" ? scheduleFilesMembership(context) : undefined;
+    const scheduleFiles = category === "write" && source === "builtin" && !isStagedTurnSource(overlayTriggerOrigin) ? scheduleFilesMembership(context) : undefined;
     let scheduleCovers = scheduleFiles !== undefined && context.fileWritePolicy?.insideProject === true && context.fileWritePolicy.checkpointAvailable === true;
     let headlessEditTargetEligible = (headlessProjectEdit || scheduleFiles !== undefined) && !!context.paths?.length &&
       (context.fileWritePolicy?.insideProject === true || context.fileWritePolicy?.destinationInsideProject === true);

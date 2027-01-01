@@ -200,6 +200,78 @@ describe("work after reading a file", () => {
     await (contacts ? expectAsked() : expectNotAsked());
   });
 
+  // Owner decision 2027-01-01: with the files switch on, a schedule changes project files also after it read outside content.
+  describe.each(["strict", "auto"] as const)("a schedule with its files switch on, in %s mode", (mode) => {
+    const scope = { pluginIds: { mode: "allow" as const, ids: ["lookup-plugin"] }, forcedPluginIds: ["lookup-plugin"], directories: [] };
+    async function scheduled(live: boolean, turns: StreamEvent[][][], { on = true, during }: { on?: boolean; during?: (loop: ConversationLoop) => void } = {}) {
+      const permissionManager = new PermissionManager(join(root, "permissions.json"));
+      permissionManager.setMode(mode);
+      const loop = makeLoop(turns.flat(), { permissionManager, headless: !live });
+      if (during) onSource = () => during(loop);
+      for (const _turn of turns) {
+        await turnExtensionPolicyContext.run({ allowExternalHooks: true, withholdSessionAuthority: true, autonomousHostCommands: true, scheduleFiles: { sessionId: loop.sessionId, projectRoot: project, holds: () => on } },
+          () => turn(loop, "tidy the notes", live ? { inputOrigin: "agent-message", routineScope: scope } : { inputOrigin: "plugin-emitted" }));
+      }
+    }
+    /** The open chat asks for what the run reads, as before; here only the changes count. */
+    const askedToWrite = () => requestAndWait.mock.calls.filter(([{ toolName }]) => toolName.startsWith("write_")).length;
+    const expectChanged = async () => {
+      expect(askedToWrite()).toBe(0);
+      expect(await written()).toBe("written");
+    };
+    const to = (path: string) => call("write_file", { path, content: "written" });
+
+    describe.each([["in its open chat", true], ["with nobody there", false]] as const)("%s", (_place, live) => {
+      // With nobody there only an extension tool declared read-only runs.
+      const OUTSIDE = ["web_fetch", "mcp_lookup", ...(live ? ["plugin_lookup"] : [])];
+      it.each([
+        ["nothing", []], ["a file", [READ]],
+        ...OUTSIDE.flatMap((source): [string, StreamEvent[][]][] => [
+          [source, [call(source)]], [`${source}, then a file`, [call(source), READ]], [`a file, then ${source}`, [READ, call(source)]],
+        ]),
+      ] as [string, StreamEvent[][]][])("changes a project file after %s", async (name, rounds) => {
+        const ran = vi.fn();
+        onSource = ran;
+        await scheduled(live, [[...rounds, WRITE, END]]);
+        await expectChanged();
+        // With nobody there a page or an extension after a file may be refused; before one it has run.
+        if (OUTSIDE.some((source) => name.startsWith(source))) expect(ran).toHaveBeenCalledOnce();
+      });
+
+      it.each(OUTSIDE)("changes a project file in the run after one that read %s", async (source) => {
+        const ran = vi.fn();
+        onSource = ran;
+        await scheduled(live, [[call(source), READ, END], [READ, WRITE, END]]);
+        await expectChanged();
+        expect(ran).toHaveBeenCalledOnce();
+      });
+
+      it.each([".env", ".vscode/tasks.json", "../outside.md"])("keeps the answer for %s after a page and a file", async (path) => {
+        await mkdir(join(project, ".vscode"), { recursive: true });
+        await scheduled(live, [[call("web_fetch"), READ, to(path), END]]);
+        expect(await readFile(join(project, path), "utf8").catch(() => null)).toBeNull();
+        expect(askedToWrite()).toBe(live ? 1 : 0);
+      });
+
+      it("keeps the answer for a write that is no file edit", async () => {
+        const ran = vi.fn();
+        onSource = ran;
+        await scheduled(live, [[call("web_fetch"), READ, call("write_probe"), END]]);
+        expect(ran).toHaveBeenCalledTimes(live ? 2 : 1);
+        expect(askedToWrite()).toBe(live ? 1 : 0);
+      });
+
+      it.each([
+        ["with the switch off", { on: false }, [READ]],
+        ["once an app's message joined", { during: (loop: ConversationLoop) => loop.queueGuidance(formatAppMessageEnvelope("write a file", "app:cards")) }, [call("local_probe"), READ]],
+      ] as const)("does not change a project file %s", async (_name, options, rounds) => {
+        await scheduled(live, [[...rounds, WRITE, END]], options);
+        expect(await written()).toBeNull();
+        expect(askedToWrite()).toBe(live ? 1 : 0);
+      });
+    });
+  });
+
   it("still asks when a turn with web content was resumed twice", async () => {
     const loop = makeLoop([call("web_fetch"), END, END, READ, WRITE, END]);
     await turn(loop, "look it up", userKeyboardTurn());

@@ -174,6 +174,8 @@ export interface RoutineEditPatch {
   schedule?: RoutineSchedule;
   /** A chat to connect (or relink) to; null unlinks, so runs open a new chat again. */
   targetSessionId?: string | null;
+  /** The files switch: the person's own answer, never an agent's. */
+  changesProjectFiles?: boolean;
 }
 
 /** One projected future fire for the schedule grids. */

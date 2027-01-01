@@ -156,17 +156,19 @@ export function floorComesFromFileReads(turn: Pick<Parameters<typeof onlyFileRea
 }
 
 /**
- * Rule "Files of a schedule" (same file): whether the task of the schedule that woke this conversation, and what the turn's own file reads
- * returned, is all that another principal has in the turn. Any page, extension answer, agent message or staged text ends it.
+ * Rule "Files of a schedule" (same file): whether the task of its schedule woke this conversation and no other agent, app or suggestion speaks in
+ * the turn. What the run reads, files, pages or extension answers, does not count.
  */
-export function floorComesFromSchedule(turn: Parameters<typeof floorComesFromFileReads>[0] & {
-  /** A schedule woke the conversation with its task. */
+export function onlyScheduleSpeaks(turn: {
   wokenBySchedule: boolean;
   /** Another agent's message joined the turn. */
   agentMessageJoined: boolean;
+  approvalReasonPrefix: string | undefined;
+  stagedOrigin: string | null;
+  taintReasons: ReadonlySet<MemoryCaptureTaintReason>;
 }): boolean {
-  return turn.wokenBySchedule && turn.startTrustOrigin === "agent-message" && turn.trustOrigin === "agent-message" && !turn.agentMessageJoined
-    && floorComesFromFileReads({ ...turn, startTrustOrigin: "llm-tool-arg", trustOrigin: "file-content" });
+  return turn.wokenBySchedule && !turn.agentMessageJoined && turn.approvalReasonPrefix === undefined && !isStagedTurnSource(turn.stagedOrigin)
+    && [...turn.taintReasons].every((reason) => reason === "non-keyboard-origin" || reason === "external-tool-result");
 }
 
 const MEMORY_CONTENT_TOOLS = new Set(["memory_search", "memory_read"]);

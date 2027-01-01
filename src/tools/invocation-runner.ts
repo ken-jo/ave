@@ -3366,7 +3366,8 @@ async function runToolInvocationAttempt(
         && !isRemoteConnection(invocationPermissionContext.remoteControllerAuthority) && !isOwnComputerJob(invocationPermissionContext.remoteControllerAuthority),
       floorCode: invocationPermissionContext.floor?.code,
     };
-    const onlyReadContent = isOnlyReadContent(readContent);
+    // The task of the schedule that woke the conversation is the person's, so only what the run read stands against its calls.
+    const onlyReadContent = isOnlyReadContent(invocationPermissionContext.wokenBySchedule ? { ...readContent, trustOrigin: "file-content" } : readContent);
     const taintedProjectRead = !brokeredFileRouteSelected && isTaintedProjectReadExempt({
       ...readContent, toolName: tool.name, source, category: invocationCategory, onlyFileReads: invocationPermissionContext.onlyFileReads === true,
       targetsClear: () => {
