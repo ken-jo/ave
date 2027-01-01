@@ -1,5 +1,5 @@
 import { keepsIsolatedCommands, onlyFileReads, onlyReadContent, readInPersonsTurn, type TurnContent } from "../shared/turn-content.js";
-import { nobodyToAsk, startedOnCommandLine, type TurnStart } from "../shared/turn-start.js";
+import { beganUnseen, nobodyToAsk, startedOnCommandLine, type TurnStart } from "../shared/turn-start.js";
 import { hostFolderHoldsNoRepository, hostPathIsAbsent } from "./new-repository.js";
 import { recordPolicyExplanation } from "./decision-pipeline.js";
 import { windowsQueryCore, type WindowsQueryCore } from "../main/windows-paths/query-core.js";
@@ -2304,6 +2304,15 @@ export class PermissionManager {
     overlayTriggerOrigin: string | null | undefined,
     context: PermissionCheckContext,
   ): PreparedPermission {
+    // The task of a schedule that no window showed at the start is decided as with nobody there. A window that shows the chat by now takes the
+    // card for what would be refused, and for a review that needs a person.
+    if (beganUnseen(context.start) && !nobodyToAsk(context)) {
+      const unseen = this.evaluatePermission(toolName, source, category, overlayTriggerOrigin, { ...context, headless: true, reportUnattendedDenials: false });
+      const decision = decidePermission(unseen.pipelineRequest);
+      if (decision.reviewRequired) return this.capturePermission({ ...unseen.pipelineRequest, headless: false }, context);
+      if (["allow", "sandbox-auto"].includes(decision.outcome)) return unseen;
+      context = { ...context, floor: context.floor ?? { code: "other-principal", reason: "No window showed this chat when the schedule started." } };
+    }
     // Rule "Reading in Allow mode": what the turn read itself asks and refuses nothing there. Dropped before the other floors are found, so each
     // of them still applies. In a template stage only native shells and the file tools follow the chat mode.
     if (context.floor?.fromFileReads && this.modeFor(context) === "allow" && (!registeredUnattendedStageOf(context.sessionId)
