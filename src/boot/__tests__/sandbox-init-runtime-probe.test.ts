@@ -83,17 +83,22 @@ vi.mock("../../permissions/os-sandbox.js", async () => {
   };
 });
 
-import { initSandboxGate } from "../steps/sandbox-init.js";
+import { _resetAveHomePrivacyForTest, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
+import { initSandboxGate, startMacIsolationProofsAtBoot } from "../steps/sandbox-init.js";
 import { requiresUnsandboxedShellAsk } from "../../permissions/host-shell-execution-plan.js";
 import {
   __resetActiveSandboxCapabilityForTest,
+  __resetContainerShellSubstrateForTest,
+  __resetMacExtensionPlanForTest,
   __resetSandboxBootOutcomeForTest,
   __resetSandboxRequestedAtBootForTest,
   detectSandboxCapability,
   getHostShellExecutionPlan,
   getContainerShellInfo,
+  getContainerShellSubstrate,
   getExtensionHolderReadiness,
   getLinuxHolderSupport,
+  getMacHolderCapability,
   getSandboxBootOutcome,
   isPluginWorkerConfinementRequestedAtBoot,
   isShellSandboxRequestedAtBoot,
@@ -312,6 +317,79 @@ describe("the two macOS proofs", () => {
     expect(holderStart).toHaveBeenCalledOnce();
     expect(onWait).toHaveBeenCalledOnce();
     expect(getSandboxBootOutcome()).toMatchObject({ action: "degrade" });
+  });
+});
+
+describe("macOS proofs that begin before the gate", () => {
+  const begin = (context = harness.context(true), signal = new AbortController().signal) =>
+    startMacIsolationProofsAtBoot(context.settingsService, signal);
+  const gate = (proofs: Awaited<ReturnType<typeof begin>>, context = harness.context(true)) =>
+    initSandboxGate(context, undefined, undefined, undefined, proofs);
+  const holderStart = async () => vi.mocked((await import("../../permissions/seatbelt-holder-boot.js")).startSeatbeltHolderBootServices);
+
+  beforeEach(async () => {
+    setProcessPlatform("darwin");
+    __resetContainerShellSubstrateForTest();
+    __resetMacExtensionPlanForTest();
+    (await holderStart()).mockClear();
+  });
+  afterEach(() => { _resetAveHomePrivacyForTest(); });
+
+  it("publish nothing before the gate, which waits for them and runs neither again", async () => {
+    const canary = deferred<SandboxContainerShellSupport>();
+    h.detectMacShell.mockImplementationOnce((_resources, _signal, onLaunched) => { onLaunched?.(); return canary.promise; });
+    const proofs = await begin();
+    const holder = await holderStart();
+    await vi.waitFor(() => expect(holder).toHaveBeenCalledOnce());
+    expect(getMacHolderCapability()).toBeUndefined();
+    expect(getContainerShellSubstrate("darwin")).toBeUndefined();
+    const boot = gate(proofs);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(sandboxGateEvents()).toEqual([]);
+    expect(getContainerShellSubstrate("darwin")).toBeUndefined();
+    canary.resolve({ state: "available" });
+    await boot;
+    expect(getContainerShellSubstrate("darwin")).toEqual({ state: "available" });
+    expect(getMacHolderCapability()).toEqual({ state: "unavailable", reason: "binary-missing" });
+    expect(h.detectMacShell).toHaveBeenCalledOnce();
+    expect(holder).toHaveBeenCalledOnce();
+  });
+
+  it("end a forced start as before when the shell proof failed", async () => {
+    vi.stubEnv("AVE_SANDBOX_ENABLED", "1");
+    h.detectMacShell.mockResolvedValue({ state: "unavailable", reason: "shell-start-failed" });
+    await expect(gate(await begin(harness.context(false)), harness.context(false))).rejects.toThrow(/container shell unavailable/);
+    expect(getSandboxBootOutcome()).toMatchObject({ action: "abort", reason: "abort-explicit-cannot-activate" });
+  });
+
+  it("keep an error until the gate asks for it", async () => {
+    h.detectMacShell.mockRejectedValue(new Error("cancelled"));
+    const proofs = await begin();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await gate(proofs);
+    expect(getSandboxBootOutcome()).toMatchObject({ action: "degrade" });
+  });
+
+  it("do not begin when nothing is to be confined or the Ave folder is not protected", async () => {
+    expect(await begin(harness.context(false))).toBeUndefined();
+    setAveHomePrivacyAtBoot({ enforcement: "none", home: "/private-state", failedPath: "/private-state", category: "read-back-failed", reason: "test" });
+    expect(await begin()).toBeUndefined();
+    expect(h.detectMacShell).not.toHaveBeenCalled();
+    expect(await holderStart()).not.toHaveBeenCalled();
+  });
+
+  it("run the shell proof at the gate when only then the shell is to be confined", async () => {
+    const proofs = await begin(harness.context(false, true));
+    expect(proofs).toMatchObject({ shell: false, holder: true });
+    await gate(proofs, harness.context(true, true));
+    expect(h.detectMacShell).toHaveBeenCalledOnce();
+    expect(await holderStart()).toHaveBeenCalledOnce();
+    expect(getContainerShellSubstrate("darwin")).toEqual({ state: "available" });
+  });
+
+  it("publish no shell result when the shell is no longer to be confined", async () => {
+    await gate(await begin(harness.context(true, true)), harness.context(false, true));
+    expect(getContainerShellSubstrate("darwin")).toBeUndefined();
   });
 });
 
