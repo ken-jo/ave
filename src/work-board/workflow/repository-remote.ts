@@ -223,7 +223,8 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
     for (const [key, value] of entries) await read(["config", "--file", copy, key, value], "The settings of the repository could not be written.");
     // The new file waits where no isolated command can write: in the private folder, or for a project on another disk in the repository's hooks folder.
     const sameDisk = lstatSync(own).dev === lstatSync(common).dev;
-    const staged = sameDisk ? holdDir(own) : lstatSync(join(common, "hooks"), { throwIfNoEntry: false })?.isSymbolicLink() ? folder : folder.ensure("hooks");
+    if (!sameDisk && lstatSync(join(common, "hooks"), { throwIfNoEntry: false })?.isSymbolicLink()) refuse("The project is on another disk than Ave's own folder and its .git/hooks is a link, so Ave has no safe place for the new settings file.");
+    const staged = sameDisk ? holdDir(own) : folder.ensure("hooks");
     const changed = "The settings of the repository changed meanwhile.";
     const put = async (content: Buffer, over: string | undefined): Promise<{ whole: boolean; version: string | undefined }> => {
       const { fd, id } = staged.createFile("config.ave", { replace: true });
@@ -291,7 +292,12 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
       const name = from === "HEAD" ? current : from.startsWith("refs/heads/") ? from.slice("refs/heads/".length) : undefined;
       return name === undefined || !to.startsWith("refs/heads/") ? [] : [{ name, to }];
     });
-    if (upstreams.length > 0) await writeSettings(repository, upstreams.flatMap(({ name, to }) => [[`branch.${name}.remote`, remote], [`branch.${name}.merge`, to]] as const));
+    try {
+      if (upstreams.length > 0) await writeSettings(repository, upstreams.flatMap(({ name, to }) => [[`branch.${name}.remote`, remote], [`branch.${name}.merge`, to]] as const));
+    } catch (error) {
+      if (!(error instanceof Refusal || error instanceof OwnedFsError)) throw error;
+      return { ok: false, output: `${output}\nThe push went through, but the upstream was not set. ${error instanceof Refusal ? error.message : "The repository changed while Ave worked with it."}` };
+    }
     for (const { name, to } of upstreams) output += `\nbranch '${name}' set up to track '${remote}/${to.slice("refs/heads/".length)}'.`;
     return { ok: true, output };
   }
