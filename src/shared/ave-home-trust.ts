@@ -9,7 +9,7 @@
  */
 import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync, rmdirSync, statSync, unlinkSync, writeFileSync, type Stats, type WriteFileOptions } from "node:fs";
 import { isMemoryNoteFilename } from "./memory-note-name.js";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { isMissingPathError, setAtomicWriteGuard, type AsyncAtomicWriteTicket, type AtomicWriteTicket } from "../lib/atomic-file.js";
@@ -19,7 +19,7 @@ import { AveHomeConfigurationNotOwnerError, isAveHomeConfigurationOwner, readAve
 import { check, runChecksAsync, runChecksSync, type Checks } from "./sync-async-checks.js";
 import { readWindowsBootDacls, readWindowsDacls, windowsOwnerRules, type WindowsDaclFacts } from "./windows-path-facts.js";
 import { isWindowsWorkspaceForeignWriter, WINDOWS_WORKSPACE_TRUSTED_WRITERS } from "./windows-home-boundary.js";
-import { withAveHomeAuthorityLock } from "./ave-home-authority.js";
+import { bindAveHomeFilesSync, withAveHomeAuthorityLock } from "./ave-home-authority.js";
 import { isWindowsPathKindHelperUnavailable, RESTART, windowsPathKindHelperUnavailable } from "./windows-paths/path-kind-errors.js";
 import { isPendingAgentsMdEdit } from "./agents-md-contract.js";
 
@@ -1429,7 +1429,12 @@ async function approveWithAgentsRefresh(
   return withAveHomeAuthorityLock(agents.path, () => retryOnFileLock(async () => approveReviewRows(snapshotId, keys, refresh)), { createTarget: false });
 }
 
-/** Delete one item of the served snapshot after the user confirmed (D4①), through no-follow removal: a link is removed, never followed. */
+/** Where a damaged item goes when the user removes it. The leading dot keeps the copy out of the covered folders. */
+function damagedCopyPath(row: AveHomeTrustRow): string {
+  return join(dirname(row.path), `.${basename(row.path)}.damaged-${(row.hash ?? "").slice(0, 12)}.bak`);
+}
+
+/** Delete one item of the served snapshot after the user confirmed (D4①), or set a damaged one aside, through no-follow removal: a link is removed, never followed. */
 export function removeAveHomeTrustItem(snapshotId: string, key: string): Promise<void> {
   const { trust, rows } = reviewTarget(snapshotId);
   if (!isAveHomeConfigurationOwner()) throw new AveHomeConfigurationNotOwnerError();
@@ -1437,7 +1442,9 @@ export function removeAveHomeTrustItem(snapshotId: string, key: string): Promise
   if (row === undefined) throw new AveHomeTrustReviewError("stale", "The review changed. Reopen it and try again.");
   if (row.scope === "home") throw new AveHomeTrustReviewError("not-approvable", "The Ave folder itself is never removed; repair its permissions.");
   assertAveHomeRootWritable(trust.home, row.path);
-  removeNoFollow(row.path, trust.home);
+  // A rename moves the name itself, so a link put here meanwhile is moved, never followed.
+  if (row.damaged) bindAveHomeFilesSync(row.path).rename(row.path, damagedCopyPath(row));
+  else removeNoFollow(row.path, trust.home);
   reviewSnapshot = undefined;
   const manifestKey = foldKey(row.key);
   if (trust.manifest.entries[manifestKey] === undefined) return Promise.resolve();

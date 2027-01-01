@@ -775,6 +775,8 @@ export class PermissionManager {
   private readonly unpersistedRestrictions: PermissionRule[] = [];
   // Unread deny rules fail admission closed for every tool category.
   private rulesLoadError: PermissionRulesFileCorruptError | undefined;
+  // The file could not be read at start, so its saved mode is still to come. A mode chosen meanwhile wins.
+  private savedModeUnread = false;
   private readonly projectRuleScopes: ProjectRuleScopes;
   private mode: ExecutionMode = "strict";
   // "Allow always" grants keyed by pattern → highest granted {@link GrantTier}. Was a flat `Set<string>` (category-blind). The Map structurally enforces the "1 grant, highest tier" invariant so a re-grant can only widen coverage (monotone), never desynchronize.
@@ -1091,6 +1093,7 @@ export class PermissionManager {
   // Settings
 
   setMode(mode: ExecutionMode): void {
+    this.savedModeUnread = false;
     if (this.mode === mode) return;
     this.modeGeneration += 1;
     this.mode = mode;
@@ -1569,6 +1572,8 @@ export class PermissionManager {
 
   // load a project's rule file before a synchronous decision names it in `context.projectRulesCwd`. Idempotent; a corrupt file is recorded and every decision for that project fails closed to an ask.
   async ensureProjectRulesLoaded(projectCwd: string): Promise<void> {
+    // Unread user rules refuse every call, so each call looks again: the next good read, or the file's removal, ends the refusal.
+    if (this.rulesLoadError) await this.refreshUserRulesIfChanged();
     await this.projectRuleScopes.ensureLoaded(projectCwd);
   }
 
@@ -1850,6 +1855,7 @@ export class PermissionManager {
       // Boot continues so the user can fix the policy; admission denies until the unread rules can be loaded.
       console.error(`[permission] ${error.message}`);
       this.rulesLoadError = error;
+      this.savedModeUnread = true;
       this.policyGeneration += 1;
       return;
     }
@@ -1884,7 +1890,7 @@ export class PermissionManager {
     await this.userRulesRefresh;
   }
 
-  // The mode is not reloaded: a session-scoped mode deliberately differs from the file, and durable changes write both.
+  // The mode is not reloaded once it was read: a session-scoped mode deliberately differs from the file, and durable changes write both.
   private async reloadUserRules(): Promise<void> {
     const policyVersion = capturePersistedPolicyVersion(this.permissionsFilePath, { withheld: true });
     let file: Awaited<ReturnType<typeof readPermissionsFile>>;
@@ -1901,6 +1907,8 @@ export class PermissionManager {
     this.rules = this.baseRules.map((rule) => ({ ...rule }));
     this.alwaysAllowed.clear();
     if (file) this.mergeFileRules(file);
+    if (this.savedModeUnread && file?.mode) this.setMode(file.mode);
+    this.savedModeUnread = false;
     for (const rule of this.unpersistedRestrictions) {
       if (!this.rules.some((r) => sameRule(r, rule) && !r.source)) this.rules.unshift({ ...rule });
     }

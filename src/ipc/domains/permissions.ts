@@ -54,6 +54,7 @@ import { approveAveHomeTrustItems, AveHomeTrustReviewError, getAveHomeTrustRevie
 import { approveHomeTrustAndRefreshAgents } from "../../main/seed-ave-home-docs.js";
 import { AveHomeConfigurationNotOwnerError } from "../../shared/ave-home-configuration-access.js";
 import { isDamagedAveHomeInput } from "../../plugins/registry.js";
+import { isDamagedRulesFile } from "../../permissions/rules/rule-files.js";
 import { envForcedValueForSettingsPath, resolveEnvBackedBoolean } from "../../shared/env-backed-settings.js";
 import {
   HOME_FOLDER_REFUSED,
@@ -634,7 +635,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
   }, admitAppWindow);
 
   handleRead(PERMISSIONS.homeTrustReview, async () => {
-    const review = getAveHomeTrustReview(isDamagedAveHomeInput);
+    const review = getAveHomeTrustReview((key, bytes) => isDamagedAveHomeInput(key, bytes) || isDamagedRulesFile(key, bytes));
     if (review === undefined) return null;
     // Report the available isolation independently of what a later extension start is allowed to do.
     const extensionsConfined = getWindowsSandboxSubstrate()?.extensions === "mxc" || detectPluginWorkerSandboxCapability().kind !== "none";
