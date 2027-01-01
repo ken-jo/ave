@@ -1,3 +1,5 @@
+import { readFiles } from "../../__tests__/support/turn-content.js";
+import { COMMAND_LINE } from "../../__tests__/support/turn-start.js";
 import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { EventEmitter } from "node:events";
 import { ApprovalGate } from "../../permissions/approval-gate.js";
@@ -202,7 +204,7 @@ describe("checkpointed project file writes", () => {
         for (const live of [false, true]) {
           // With someone here what the switch does not cover asks as before.
           hasToolApprovalRecipient.mockReturnValue(live);
-          for (const permissionContext of [{}, { otherPrincipal: true, trustOrigin: "file-content" as const }, { otherPrincipal: true, trustOrigin: "agent-message" as const, wokenBySchedule: true as const }]) {
+          for (const permissionContext of [{}, { otherPrincipal: true, trustOrigin: "file-content" as const, content: readFiles({ speaks: "run" }) }, { otherPrincipal: true, trustOrigin: "agent-message" as const, content: readFiles({ speaks: "schedule", files: false }) }]) {
             requestAndWait.mockClear(); execute.mockClear();
             const result = await scheduled(live, tool, input, { permissionContext });
             if (runs) {
@@ -248,7 +250,7 @@ describe("checkpointed project file writes", () => {
         const attempt = async (name: string, permissionContext = {}) => (await turn(() => run("write_file", { path: join(project, name), content: "changed" }, { permissionContext: { trustOrigin: "plugin-emitted", headless: true, ...permissionContext } })))[0];
         const inside = await attempt("out/a.md");
         expect(inside.is_error === true, String(inside.content)).toBe(!on);
-        expect((await attempt("out/b.md", { otherPrincipal: true, trustOrigin: "file-content" })).is_error === true).toBe(!on);
+        expect((await attempt("out/b.md", { otherPrincipal: true, trustOrigin: "file-content", content: readFiles({ speaks: "run" }) })).is_error === true).toBe(!on);
         expect(await attempt("notes.md")).toMatchObject({ is_error: true, hostRefused: true });
       });
     });
@@ -769,7 +771,7 @@ describe("checkpointed project file writes", () => {
     });
     const path = join(project, "notes.txt");
     const [result] = await run("write_file", { path, content: "reviewed" }, {
-      permissionContext: { trustOrigin: "user-keyboard", ownerUnattended: true, approvalSurface: "interactive" },
+      permissionContext: { trustOrigin: "user-keyboard", start: COMMAND_LINE, approvalSurface: "interactive" },
     });
     expect(requestAndWait).not.toHaveBeenCalled();
     if (live) {
