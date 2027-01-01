@@ -3557,11 +3557,10 @@ async function runPosixContainerShell(input: {
       const run = launch.start(label, async grant => {
         const decision = await authorize(() => {
           assertLaunchAvailable();
-          const sent = grant();
-          if (sent) startLimit();
-          return sent;
+          return grant();
         });
         routeChanged = decision === "route-changed";
+        if (decision === "start") startLimit();
         return decision === "start";
       }, () => {
         routeChanged = authorizeShellStart(input.plan) === "route-changed";
