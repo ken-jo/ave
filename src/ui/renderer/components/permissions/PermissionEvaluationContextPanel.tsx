@@ -3,20 +3,36 @@ import { useTranslation } from "../../../../i18n/react.js";
 import { t } from "../../../../i18n/runtime.js";
 import { categoryLabel, ReviewRow } from "./PermissionDecisionCard.js";
 import { displayHostPath, revealHiddenCharacters } from "../../../../shared/display-safe-text.js";
+import { normalizeExecutionMode, type ExecutionModeDisplay } from "../../../../shared/permission-mode.js";
+import { SOURCE_BADGE } from "../../constants.js";
+import { trustOriginLabel } from "../../utils/trust-origin-label.js";
+
+const MODE_LABEL_KEYS: Record<ExecutionModeDisplay, string> = {
+  strict: "permissionModeBadge.labelStrict",
+  auto: "permissionModeBadge.labelAuto",
+  allow: "permissionModeBadge.labelAllow",
+  unknown: "permissionModeBadge.labelUnknown",
+};
+
+/** The mode as the mode picker names it. */
+function modeLabel(policyMode: string): string {
+  return t(MODE_LABEL_KEYS[normalizeExecutionMode(policyMode)]);
+}
 
 // One path per line: a hidden character or a line break inside a path is spelled, so a row is always one whole path.
 function formatList(values: readonly string[], emptyText: string): string {
   return values.length > 0 ? values.map((value) => revealHiddenCharacters(value, { lineBreaks: true })).join("\n") : emptyText;
 }
 
+/** The limits a shell command runs under, as one sentence: the mode, the working folder and how many folders it may reach. */
 export function formatEvaluationLimits(context?: PermissionEvaluationContext): string {
   if (!context) return t("permissionEvaluationContextPanel.noContext");
-  return [
-    `policy=${context.policyMode}`,
-    `headless=${context.headless ? "yes" : "no"}`,
-    `cwd=${displayHostPath(context.executionCwd)}`,
-    `allowedDirectories=${context.allowedDirectories.length}`,
-  ].join(" · ");
+  const limits = t("permissionEvaluationContextPanel.limits", {
+    mode: modeLabel(context.policyMode),
+    cwd: displayHostPath(context.executionCwd),
+    count: context.allowedDirectories.length,
+  });
+  return context.headless ? `${limits} · ${t("permissionEvaluationContextPanel.unattended")}` : limits;
 }
 
 export function PermissionEvaluationContextPanel({
@@ -26,16 +42,9 @@ export function PermissionEvaluationContextPanel({
 }) {
   const { t } = useTranslation();
 
-  if (!context) {
-    return (
-      <section
-        className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-micro"
-        data-testid="permission-evaluation-context-missing"
-      >
-        {t("permissionEvaluationContextPanel.missingPayload")}
-      </section>
-    );
-  }
+  // A request made outside the tool pipeline carries no such record. There is nothing to read and nothing to do about
+  // it, so the card shows no section; the limits row says it once.
+  if (!context) return null;
 
   return (
     <details
@@ -47,10 +56,10 @@ export function PermissionEvaluationContextPanel({
       </summary>
       <div className="border-t">
         <ReviewRow label={t("permissionEvaluationContextPanel.labelPolicy")}>
-          {context.policyMode} · {context.headless ? "headless" : "foreground"} · {context.version}
+          {modeLabel(context.policyMode)} · {t(context.headless ? "permissionEvaluationContextPanel.unattended" : "permissionEvaluationContextPanel.attended")}
         </ReviewRow>
         <ReviewRow label={t("permissionEvaluationContextPanel.labelSource")}>
-          {context.source} · {categoryLabel(context.category)} · {context.trustOrigin}
+          {SOURCE_BADGE[context.source] ?? context.source} · {categoryLabel(context.category)} · {trustOriginLabel(context.trustOrigin)}
         </ReviewRow>
         <ReviewRow label={t("permissionEvaluationContextPanel.labelWorkingDir")}>
           <pre className="max-h-24 overflow-auto whitespace-pre-wrap break-all font-mono text-dense">
@@ -70,9 +79,8 @@ export function PermissionEvaluationContextPanel({
         <ReviewRow label={t("permissionEvaluationContextPanel.labelReviewerInput")}>
           <pre className="max-h-24 overflow-auto whitespace-pre-wrap break-all font-mono text-dense">
             {[
-              `framework=${context.reviewerFrameworkVersion}`,
-              `pathFields=${context.pathFields.join(", ") || "(none)"}`,
-              `sensitive=${context.sensitivePathsAdjacent.join(", ") || "(none)"}`,
+              t("permissionEvaluationContextPanel.reviewerPathFields", { fields: context.pathFields.join(", ") || t("permissionEvaluationContextPanel.none") }),
+              t("permissionEvaluationContextPanel.reviewerSensitive", { paths: context.sensitivePathsAdjacent.join(", ") || t("permissionEvaluationContextPanel.none") }),
             ].join("\n")}
           </pre>
         </ReviewRow>

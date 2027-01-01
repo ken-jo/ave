@@ -181,9 +181,16 @@ function protectedPathReason(entry: string | undefined, translate: typeof t): st
   return translate("toolApprovalDialog.reasonProtectedPath", { entry: revealHiddenCharacters(protectedEntryName(entry, translate), { lineBreaks: true }) });
 }
 
+/** Where an extension's host-mediated effect lands: the method, and its target when it names one. */
+function pluginEffectPlace(args: unknown): string {
+  const fields = typeof args === "object" && args !== null ? args as { methodPath?: unknown; target?: unknown } : {};
+  const method = typeof fields.methodPath === "string" ? fields.methodPath : "";
+  return typeof fields.target === "string" && fields.target ? `${method} → ${fields.target}` : method;
+}
+
 /** The host's reason for asking, worded from its code. A protected entry is a list name (`.git`) or one of two host namespaces. */
 function approvalAskReason(
-  request: Pick<ApprovalRequest, "reason" | "reasonCode" | "reasonDetail" | "target" | "targetAbsent" | "shellReasons" | "executionCwd">,
+  request: Pick<ApprovalRequest, "reason" | "reasonCode" | "reasonDetail" | "target" | "targetAbsent" | "shellReasons" | "executionCwd" | "sourcePluginId" | "approvalScope" | "args">,
   translate: typeof t,
 ): string | null {
   const shellReason = request.shellReasons?.[0];
@@ -217,6 +224,15 @@ function approvalAskReason(
         : translate("toolApprovalDialog.reasonCriticalDelete", { path: revealHiddenCharacters(displayHostPath(root), { lineBreaks: true }) });
     }
     case "protected-path": return protectedPathReason(request.reasonDetail?.protectedEntry, translate);
+    // An extension's one-off operation and its host-mediated effect: the host text is an English audit literal.
+    case "plugin-operation": return translate("toolApprovalDialog.reasonPluginOperation", {
+      plugin: revealHiddenCharacters(request.sourcePluginId ?? "", { lineBreaks: true }),
+      operation: revealHiddenCharacters(request.approvalScope?.replace(/^operation:/u, "") ?? "", { lineBreaks: true }),
+    });
+    case "plugin-effect": return translate("toolApprovalDialog.reasonPluginEffect", {
+      plugin: revealHiddenCharacters(request.sourcePluginId ?? "", { lineBreaks: true }),
+      where: revealHiddenCharacters(pluginEffectPlace(request.args), { lineBreaks: true }),
+    });
     // No code, or one that belongs to another card (a user-owned surface's decision): the host's reason text stands.
     default: return null;
   }
@@ -1808,11 +1824,14 @@ function approvalSandboxSummary(request: ApprovalRequest): ReviewBasisRow | null
     cap?.confines &&
     !(cap.confines.filesystem && cap.confines.process && cap.confines.network)
   ) {
-    value = t("toolApprovalDialog.sandboxNetworkOnly", {
-      net: cap.confines.network ? "✓" : "✗",
-      fs: cap.confines.filesystem ? "✓" : "✗",
-      proc: cap.confines.process ? "✓" : "✗",
-    });
+    // Said in words from the same three marks: what the isolation blocks and what it leaves open.
+    const parts = [
+      [cap.confines.network, t("toolApprovalDialog.sandboxPartNetwork")],
+      [cap.confines.filesystem, t("toolApprovalDialog.sandboxPartFiles")],
+      [cap.confines.process, t("toolApprovalDialog.sandboxPartProcess")],
+    ] as const;
+    const named = (confined: boolean) => parts.filter(([on]) => on === confined).map(([, name]) => name).join(", ") || t("toolApprovalDialog.sandboxPartNone");
+    value = t("toolApprovalDialog.sandboxNetworkOnly", { blocked: named(true), open: named(false) });
   } else {
     value = t("toolApprovalDialog.sandboxActive");
   }

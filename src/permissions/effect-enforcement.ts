@@ -638,6 +638,8 @@ export async function gateMutatingEffect(params: {
       ...(params.target !== undefined ? { target: params.target } : {}),
     },
     reason: `Plugin "${params.pluginId}" is about to perform a host-mediated ${params.effect}: ${where}`,
+    // Display data only: the card words this code in the person's language; the English text above is for the audit rows.
+    reasonCode: "plugin-effect",
     source: "plugin",
     sourcePluginId: params.pluginId,
     approvalScope: key,

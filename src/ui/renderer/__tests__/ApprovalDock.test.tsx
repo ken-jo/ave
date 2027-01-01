@@ -1316,11 +1316,12 @@ describe("ApprovalDock", () => {
     );
 
     await waitFor(() => {
-      expect(document.body.textContent).toContain("검증 환경 / 샌드박스 평가");
-      expect(document.body.textContent).toContain("permission-evaluation-context/v1");
-      expect(document.body.textContent).toContain(PERMISSION_REVIEWER_FRAMEWORK_VERSION);
+      expect(document.body.textContent).toContain("실행 위치와 허용 범위");
       expect(document.body.textContent).toContain("C:\\Users\\example\\workspace\\ave-project\\ave");
     });
+    // The card says these in words; the format and framework versions are constants of the build and are not on it.
+    expect(document.body.textContent).not.toContain("permission-evaluation-context/v1");
+    expect(document.body.textContent).not.toMatch(/policy=|headless=|framework=|pathFields=/);
   });
 
   it("renders out-of-allowed-dir in the same non-modal frame as every other kind", async () => {

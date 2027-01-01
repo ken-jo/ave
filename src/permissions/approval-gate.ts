@@ -175,6 +175,10 @@ const APPROVAL_REASON_CODES = ["protected-path", "project-escape", "secret-read"
 const WORDED_ASK_REASON_CODES = ["shell-approval", "network-approval", "external-tool", "exfiltration-guardrail", "manual-rerun", "automation-paused",
   "review-required", "reviewer-human-required", "rule-analysis-ask", "rule-ask", "sandbox-unavailable", "critical-delete", "destination-rule-ask"] as const;
 
+// Codes a request made outside the tool pipeline carries for its card alone: an extension's one-off operation and its host-mediated
+// effect. Display data: the card words them in the user's language; no decision, hook input or saved rule reads them.
+const HOST_CARD_REASON_CODES = ["plugin-operation", "plugin-effect"] as const;
+
 // The stages that also ask for a shell command; `shellReasons` says what they found.
 const SHELL_REASON_CODES = ["protected-path", "project-escape", "secret-read"] as const;
 
@@ -2313,7 +2317,7 @@ export class ApprovalGate implements ApprovalPort {
       ...(destinationRuleAsk ? { reasonCode: "destination-rule-ask" } :
         requestedReasonCode !== undefined && requestedReasonCode !== "destination-rule-ask" && (userOwnedSurface !== undefined
         ? requestedSurfaceReviewFallback !== true
-        : [...APPROVAL_REASON_CODES, ...WORDED_ASK_REASON_CODES].some((code) => code === requestedReasonCode))
+        : [...APPROVAL_REASON_CODES, ...WORDED_ASK_REASON_CODES, ...HOST_CARD_REASON_CODES].some((code) => code === requestedReasonCode))
         ? { reasonCode: requestedReasonCode } : {}),
       ...(executionPlanAudit === undefined
         ? {}

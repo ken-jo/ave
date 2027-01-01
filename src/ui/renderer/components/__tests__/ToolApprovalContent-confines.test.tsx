@@ -153,11 +153,11 @@ describe("ToolApprovalContent sandbox confines label", () => {
       }),
     );
     expect(summary).toBeTruthy();
-    // KO: "⚠ OS 격리 부분적 … [net:✓ fs:✓ proc:✗]"
+    // Said in words from the three marks: what is blocked and what is left open.
     expect(summary?.textContent).toContain("OS 격리 부분적");
-    expect(summary?.textContent).toContain("net:✓");
-    expect(summary?.textContent).toContain("fs:✓");
-    expect(summary?.textContent).toContain("proc:✗");
+    expect(summary?.textContent).toContain("막힌 것: 네트워크, 파일.");
+    expect(summary?.textContent).toContain("막히지 않은 것: 다른 프로그램 실행.");
+    expect(summary?.textContent).not.toMatch(/net:|fs:|proc:/);
     // It must NOT print the blanket "OS 격리 활성" full-isolation label.
     expect(summary?.textContent).not.toContain("OS 격리 활성");
   });

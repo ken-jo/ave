@@ -98,7 +98,7 @@ describe("explicit host execution approval", () => {
     });
     const { container } = renderApproval({ ...request(true), executionCwd, evaluationContext }, () => undefined);
     expect(container.querySelector('[data-testid="tool-approval-execution-cwd"]')?.textContent).toContain("D:\\work\\project");
-    expect(formatEvaluationLimits(evaluationContext)).toContain("cwd=D:\\work\\project");
+    expect(formatEvaluationLimits(evaluationContext)).toBe("자동 검토 모드 · 작업 폴더 D:\\work\\project · 허용 폴더 1개");
   });
 
   it("does not derive the host execution warning from model-provided arguments", () => {

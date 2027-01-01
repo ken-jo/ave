@@ -162,6 +162,30 @@ describe("ApprovalGate", () => {
     expect(card?.reasonCode).toBe("other-principal");
   });
 
+  // An extension's one-off operation and its host-mediated effect carry a code for their card alone: display data, read by no decision.
+  it.each(["plugin-operation", "plugin-effect"])("sends the %s reason code to the renderer", async (reasonCode) => {
+    const wc = makeMockWebContents();
+    const gate = new ApprovalGate(testSurface(wc), undefined, 1_000);
+    void gate.requestAndWait(makeRequest({
+      id: `host-card-${reasonCode}`, toolName: "write_file", reasonCode, forceExplicit: true,
+      reason: "Plugin 'acme' requests one execution of 'export'",
+    })).catch(() => undefined);
+    const card = sentApprovalCards<ApprovalRequest>(wc).at(-1);
+    expect(card?.reasonCode).toBe(reasonCode);
+    // The English text stays in the request for the audit rows.
+    expect(card?.reason).toBe("Plugin 'acme' requests one execution of 'export'");
+  });
+
+  // A code nobody words is not sent: the card then shows the reason the request carries.
+  it("does not send a reason code the card does not word", async () => {
+    const wc = makeMockWebContents();
+    const gate = new ApprovalGate(testSurface(wc), undefined, 1_000);
+    void gate.requestAndWait(makeRequest({ id: "unworded-code", toolName: "write_file", reasonCode: "not-a-worded-code", forceExplicit: true, reason: "A hook asks for this." })).catch(() => undefined);
+    const card = sentApprovalCards<ApprovalRequest>(wc).at(-1);
+    expect(card?.reasonCode).toBeUndefined();
+    expect(card?.reason).toBe("A hook asks for this.");
+  });
+
   // A specific no-sandbox cause is already a localized sentence the card shows; only the generic English fallback is worded.
   it.each([
     ["shellExecution.denyUnenforceableAsk", false], ["shellExecution.denyPathUnenforceableAsk", false], ["shellExecution.gitBashHostApproval", false], [undefined, true],
