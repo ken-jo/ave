@@ -53,15 +53,20 @@ function itemFor(child: ChildCall, part: FileBatchPart): Record<string, unknown>
 
 /** Capture only reversible bindings, before any child can run or its arguments can be rewritten. */
 export function makeFileBatchPart(parent: ToolCallBlock, index: number, child: ChildCall): FileBatchPart {
-  const items = parent.name === "shell" ? [parent.input] : parent.input.items;
-  check(Array.isArray(items) && items.length <= MAX_TOOL_CALLS_PER_ROUND && isValidToolUseId(parent.id));
-  const item: unknown = items[index];
-  check(isPlainRecord(item));
-  const part: FileBatchPart = { id: parent.id, name: parent.name, index, count: items.length, keys: Object.keys(item) };
-  if (Array.isArray(item.edits)) part.nestedKeys = item.edits.map(edit => Object.keys(edit));
-  else if (isPlainRecord(item.selection)) part.nestedKeys = [Object.keys(item.selection)];
-  if (JSON.stringify(itemFor(child, part)) !== JSON.stringify(item)) throw new Error("file-batch:unrecoverable-input");
-  return part;
+  try {
+    const items = parent.name === "shell" ? [parent.input] : parent.input.items;
+    check(Array.isArray(items) && items.length <= MAX_TOOL_CALLS_PER_ROUND && isValidToolUseId(parent.id));
+    const item: unknown = items[index];
+    check(isPlainRecord(item));
+    const part: FileBatchPart = { id: parent.id, name: parent.name, index, count: items.length, keys: Object.keys(item) };
+    if (Array.isArray(item.edits)) part.nestedKeys = item.edits.map(edit => Object.keys(edit));
+    else if (isPlainRecord(item.selection)) part.nestedKeys = [Object.keys(item.selection)];
+    check(JSON.stringify(itemFor(child, part)) === JSON.stringify(item));
+    return part;
+  } catch (cause) {
+    // The model reads this text, so it says what happened and what to do instead of naming the check.
+    throw new Error(`This ${parent.name} call could not be recorded as written, so nothing ran. Send it again with only the fields it needs.`, { cause });
+  }
 }
 
 /** The journal pairs children individually. Only the provider sees one result per original call. */
