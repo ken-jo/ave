@@ -2698,13 +2698,10 @@ and has no safe directory-tree ownership contract for removing created
 directories without removing unrelated later files. Their transfer journal does
 not supply that rewind contract.
 
-For an attended Auto request with host-provided user intent, a checkpoint-backed
-write that reaches the ordinary file decision also goes through scope review.
-LOW and MEDIUM still run without a card and require the checkpoint. An explicit
-scope conflict follows the HIGH flow. With review disabled or unavailable,
-the ordinary human fallback applies. The host records only the presence of user
-intent in the policy request. Review uses a masked summary retaining both ends
-within 500 characters. A restriction in the omitted middle may be lost.
+A checkpoint-backed project write runs in Auto as in Default, without scope
+review (owner answer 2027-01-01). Where a write does reach the reviewer, review
+uses a masked summary retaining both ends within 500 characters. A restriction
+in the omitted middle may be lost.
 
 An unavailable checkpoint does not itself force a human card: it leaves the
 ordinary default-mode approval and auto-review reviewer routing unchanged.

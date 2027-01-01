@@ -263,9 +263,3 @@ export function applyPatchChunks(original: string, chunks: readonly PatchChunk[]
   const joined = lines.join(separator);
   return { ok: true, content: endsWithNewline && lines.length > 0 ? `${joined}${separator}` : joined };
 }
-
-/** Whether a patch takes a file away from its place: it deletes one, or moves one elsewhere. */
-export function patchTakesFileAway(text: unknown): boolean {
-  const patch = typeof text === "string" ? parsePatchEnvelope(text) : undefined;
-  return patch?.ok === true && patch.operations.some((operation) => operation.kind === "delete" || operation.kind === "update" && operation.moveTo !== null);
-}

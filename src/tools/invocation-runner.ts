@@ -6,7 +6,6 @@ import { observeRefusedShellCommand } from "./agent-terminal-observation.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { commitTerminalRow, type TerminalDenialLifecycle, type TerminalDenyKind } from "./invocation-ledger.js";
 import { unansweredNotice, unansweredRefusal } from "./headless-denial-notice.js";
-import { patchTakesFileAway } from "../shared/patch-envelope.js";
 import { isDirectRuleAsk, isNoApproverDenial, isProjectFileEdit, otherPrincipalFloor, permissionFloorCode } from "../permissions/decision-pipeline.js";
 import { mcpIsolationCardFact } from "./pipeline/mcp-isolation-card-fact.js";
 import { approvalCardRuleVerdict, classifyApprovalRuleVerdict } from "./pipeline/approval-memory-skip.js";
@@ -2959,10 +2958,11 @@ async function runToolInvocationAttempt(
       ? []
       : extractTargetFilePaths(tool, finalInput, executionCwd);
     const pathEffect = requiredTier(invocationCategory);
-    // The one condition for a folder search with nobody here to check each file it opens: a template stage, or a command-line Allow run that read
-    // something. The seal below and the file check of the authorization both follow it; Windows refuses one without the other.
+    // The one condition for a folder search with nobody here to check each file it opens: a template stage, a command-line Allow run, or any
+    // run that read something. The seal below and the file check of the authorization both follow it; Windows refuses one without the other.
     const checksSearchedFiles = canonicalFileTool?.name === "grep_files" && (registeredUnattendedStageOf(sessionId) !== undefined
-      || !brokeredFileRouteSelected && invocationPermissionContext.commandLineAllow === true && invocationPermissionContext.trustOrigin === "file-content");
+      || !brokeredFileRouteSelected && (invocationPermissionContext.headless === true || invocationPermissionContext.approvalSurface === "unavailable")
+        && (invocationPermissionContext.commandLineAllow === true || invocationPermissionContext.trustOrigin === "file-content" && !isOwnComputerJob(invocationPermissionContext.remoteControllerAuthority)));
     const nativeFileWrite = isCanonicalFileTool(tool) && invocationCategory === "write" && !brokeredFileRouteSelected;
     const initialPathJudgment = () => withLocalityDecision(() => {
       const expected = targetFilePaths.map((path) => resolveFileTarget(path));
@@ -3380,8 +3380,7 @@ async function runToolInvocationAttempt(
     const authorization = await authorizeToolInvocation({
       hostTerminalReapproval: hostTerminalReapproval !== undefined,
       ...(taintedProjectRead ? { taintedProjectRead: true as const } : {}),
-      // A patch that deletes or moves a file is no edit here: after content from outside it is refused, as delete_file and move_file are.
-      ...(onlyReadContent && !(tool.name === "apply_patch" && patchTakesFileAway(finalInput.patch)) ? { onlyReadContent: true as const } : {}),
+      ...(onlyReadContent ? { onlyReadContent: true as const } : {}),
       ...(checksSearchedFiles ? { checksSearchedFiles: true as const } : {}),
       pluginRuntimeInstance: generationLease?.generation.state.runtime.instance,
       directoryAuthorization,

@@ -7,6 +7,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { changesServer } from "../../permissions/rules/shell-prefix-values.js";
 import { ConversationLoop } from "../conversation-loop.js";
 import type { LLMProvider, StreamEvent } from "../llm/types.js";
@@ -347,7 +348,8 @@ describe("work after reading a file", () => {
       ])("gives the answer of Allow mode to a text that hides a part: %s", async (command) => {
         await mkdir(join(project, "sub"));
         for (const before of [[], [call("web_fetch"), READ]]) expect(await ran(command, { before }), `${before.length}`).toBe(true);
-        expect(await ran(command, { options: nobody(false) })).toBe(false);
+        // Without the flag only everyday git goes on.
+        expect(await ran(command, { options: nobody(false) })).toBe(command.startsWith("git"));
       });
 
       it.runIf(shell === "bash").each([
@@ -528,7 +530,7 @@ describe("work after reading a file", () => {
 
       it.runIf(shell === "powershell").each([
         "git status; $x", "git $args", "git @args", "git status > out.txt", "git status | node x.js", "if ($true) { git status }", "& { git status }", "$x = git status", "curl http://127.0.0.1:4567/",
-        "git status; rm -r sub", "git status; Remove-Item sub -Recurse", "git status; bash x.sh", "git status; Invoke-Expression 'git status'", "git --% status", "git status &", "Set-Alias git npm; git publish",
+        "git status; rm -r sub", "git status; Remove-Item sub -Recurse", "git status; zsh x.sh", "git status; Invoke-Expression 'git status'", "git --% status", "git status &", "Set-Alias git npm; git publish",
         "function git { npm publish }; git status", "$env:PATH = 'x'; git status", "git status && git push", "Set-Location ..; git status",
       ])("leaves other PowerShell text as it is: %s", async (command) => {
         expect(await ran(command)).toBe(false);
@@ -543,7 +545,7 @@ describe("work after reading a file", () => {
       );
 
       it.runIf(shell === "powershell")("keeps a PowerShell line of literal words refused without the flag and beside a rule it cannot check", async () => {
-        for (const mode of ["strict", "auto", "allow"] as const) expect(await ran("git commit -m x", { mode, options: nobody(false) }), mode).toBe(false);
+        for (const mode of ["strict", "auto", "allow"] as const) expect(await ran("gh pr merge 1", { mode, options: nobody(false) }), mode).toBe(false);
         for (const rule of ["deny", "ask"] as const) expect(await ran("git commit -m x", { rule }), rule).toBe(false);
       });
 
@@ -568,6 +570,20 @@ describe("work after reading a file", () => {
       it.runIf(shell === "bash")("refuses a text whose program a rule cannot check", async () => {
         expect(await ran("X=npm; $X test")).toBe(true);
         for (const rule of ["deny", "ask"] as const) expect(await ran("X=npm; $X test", { rule }), rule).toBe(false);
+      });
+
+      // Owner answer 2027-01-01. The commands that need the server or the repository's settings have their own route.
+      it("runs everyday git of the repository in Allow without Allow on the command line", async () => {
+        execFileSync("git", ["init", "-q", project]);
+        for (const command of ["git add notes.md", `git add notes.md ${and} git commit -m x`, `git checkout -b f ${and} git merge main`, 
+          // The isolation on Windows and PowerShell cannot make a repository.
+          ...shell === "bash" && process.platform !== "win32" ? ["git init sub"] : []]) {
+          for (const before of [[], [READ]]) expect(await ran(command, { before, options: nobody(false) }), command).toBe(true);
+          expect(await ran(command, { before: [call("web_fetch"), READ], options: nobody(false) }), command).toBe(false);
+          for (const mode of ["strict", "auto"] as const) expect(await ran(command, { mode, options: nobody(false) }), `${mode} ${command}`).toBe(false);
+        }
+        for (const command of ["git push origin main", "git push --force origin main", "git fetch origin", "git pull", "git config core.hooksPath x", "git reset --hard", "git clean -fd",
+          "git branch -D f", `git add notes.md ${and} npm test`, `git -C ../outside add o.md`]) expect(await ran(command, { options: nobody(false) }), command).toBe(false);
       });
 
       it("stays refused without Allow on the command line, for a rule and without isolation", async () => {
@@ -608,21 +624,21 @@ describe("work after reading a file", () => {
         }
       });
 
-      it.each(["npm test", "python x.py", "node -e 'run()'", "python3 -c 'run()'", ...shell === "bash" ? ["mv x.py y.py", "cp x.py y.py", "cd . && npm test"] : []])("runs what Default runs there: %s", async (command) => {
+      it.each(["npm test", "python x.py", "node -e 'run()'", "python3 -c 'run()'", ...shell === "bash" ? ["mv x.py y.py", "cp x.py y.py", "cd . && npm test", "bash x.sh", "bash -c 'npm test'", "npm test &"] : []])("runs what Default runs there: %s", async (command) => {
         for (const mode of ["strict", "allow"] as const) expect(await cards(mode, MIXED, command), mode).toBe("runs");
       });
 
       it.each([
         "node ../x.js", "node .env", "node .git/config", "mkdir out", "npm publish", "docker build .", "git push origin main", "terraform destroy -auto-approve",
-        ...shell === "bash" ? ["rm -rf sub", "echo x > out.txt", "mv x.py ../y.py", "mv *.py sub", "npm test && mkdir out", "npm test > out.txt", "for i in 1; do npm test; done", "bash x.sh"] : [],
+        ...shell === "bash" ? ["rm -rf sub", "echo x > out.txt", "mv x.py ../y.py", "mv *.py sub", "npm test && mkdir out", "npm test > out.txt", "for i in 1; do npm test; done", "zsh -c 'npm test'"] : [],
       ])("keeps the card that Default gives there: %s", async (command) => {
         for (const mode of ["strict", "allow"] as const) expect(await cards(mode, MIXED, command), mode).toBe("card");
       });
 
-      it("keeps rules, background starts, other principals, a missing person and a missing isolation as they are", async () => {
+      it("keeps rules, other principals, a missing person and a missing isolation as they are", async () => {
         expect(await cards("allow", MIXED, "npm test", { rule: "deny" })).toBe("refused");
         expect(await cards("allow", MIXED, "npm test", { rule: "ask" })).toBe("card");
-        expect(await cards("allow", MIXED, "npm test", { background: true })).toBe("card");
+        expect(await cards("allow", MIXED, "npm test", { background: true })).toBe("runs");
         expect(await cards("allow", MIXED, "npm test", { options: { inputOrigin: "agent-message" } })).toBe("card");
         expect(await cards("allow", MIXED, "npm test", { overrides: { approvalSurface: "unavailable" } })).toBe("refused");
         vi.mocked(sandboxCapability.getHostShellExecutionPlan).mockImplementation(() =>
@@ -690,11 +706,13 @@ describe("work after reading a file", () => {
       const registry = new ToolRegistry();
       registry.register(createWebFetchTool(transport as unknown as typeof fetch));
       registry.register(new ReadFileTool());
-      registry.register(new WriteFileTool());
+      // A file edit runs after web content too, so a change of another kind shows what the turn holds.
+      const change = vi.fn(async () => ({ output: "changed", isError: false }));
+      registry.register(createDynamicTool({ name: "write_probe", description: "Changes", source: "builtin", category: "write", jsonSchema: { type: "object", properties: {} }, execute: change }));
       const hookRunner = new HookRunner();
       if (kind === "feedback") hookRunner.registerPostHook("note", ({ toolName }) =>
         toolName === "web_fetch" ? { feedback: "extension text" } : undefined);
-      const loop = makeAllowing([READ, call("web_fetch", { url }), WRITE, END], {
+      const loop = makeAllowing([READ, call("web_fetch", { url }), CHANGE, END], {
         approvalSurface: "unavailable", toolRegistry: registry, hookRunner,
       });
       await turn(loop, "update the notes", { inputOrigin: "user-keyboard", unattendedAuthority: issueUnattendedTurnAuthority() });
@@ -702,7 +720,7 @@ describe("work after reading a file", () => {
       expect(String(result?.content)).toMatch(/non-public address/);
       if (kind === "literal") expect(result?.content).toContain("No request was sent. Changing the URL spelling cannot grant access.");
       expect(transport).toHaveBeenCalledTimes(kind === "redirect" ? 1 : 0);
-      expect(await written()).toBe(kind === "literal" ? "written" : null);
+      expect(change).toHaveBeenCalledTimes(kind === "literal" ? 1 : 0);
     });
 
     it.each(["unavailable", "feedback", "loaded", "lookalike"] as const)("keeps file-only provenance only for a clean skill refusal: %s", async kind => {
@@ -763,7 +781,8 @@ describe("work after reading a file", () => {
     });
     let content = "";
     /** Whether the call ran; a refusal must be the one that nobody can approve, and no card may show. */
-    const ran = async ([name, input]: Call, { before = [WEB, READ], options = commandLine(), mode = "allow", rule, helper, joins, deps = {} }: {
+    const ran = async ([name, input]: Call, { before = [WEB, READ], options = commandLine(), mode = "allow", rule, helper, joins, card = false, deps = {} }: {
+      card?: boolean;
       joins?: (loop: ConversationLoop) => string;
       before?: readonly StreamEvent[][]; options?: (sessionId: string) => RunTurnOptions; mode?: "strict" | "auto" | "allow"; rule?: { pattern: string; action: "deny" | "ask" }; helper?: boolean; deps?: Record<string, unknown>;
     } = {}): Promise<boolean> => {
@@ -779,7 +798,7 @@ describe("work after reading a file", () => {
       if (rule) loop.deps.permissionManager?.setRules([rule]);
       await turn(loop, "do it", options(loop.sessionId));
       if (joins) expect(queued).toEqual(["queued"]);
-      expect(requestAndWait).not.toHaveBeenCalled();
+      expect(requestAndWait.mock.calls.filter(([request]) => request.toolName === name), `${name} ${JSON.stringify(input)}`).toHaveLength(card ? 1 : 0);
       const result = loop.getHistory().getMessages().findLast((row) => row.role === "tool_result" && row.toolName === name);
       if (result?.role !== "tool_result") throw new Error("the call has no result");
       content = String(result.content);
@@ -802,7 +821,9 @@ describe("work after reading a file", () => {
       for (const before of [[call(source), READ], [READ, call(source)]]) {
         for (const tool of inside(".")) expect(await ran(tool, { before }), tool[0]).toBe(true);
         for (const path of ["../outside/o.md", ".env", ".ave/notes.md"]) for (const tool of [["read_file", { path }], ["write_file", { path, content: "changed" }]] as const) expect(await ran(tool, { before }), path).toBe(false);
-        expect(await ran(inside(".")[4], { before, options: commandLine(false) })).toBe(false);
+        // A saved Allow with nobody here answers alike, for the same files.
+        expect(await ran(inside(".")[4], { before, options: commandLine(false) })).toBe(true);
+        for (const path of ["../outside/o.md", ".env", ".git/config"]) expect(await ran(["write_file", { path, content: "changed" }], { before, options: commandLine(false) }), path).toBe(false);
       }
     });
 
@@ -824,26 +845,61 @@ describe("work after reading a file", () => {
     });
 
     // On Windows the search refuses a file check that comes without the seal that proves which file was opened.
-    it("gives a folder search its file check and its seal together, and neither where nothing was read", async () => {
+    it("gives a folder search its file check and its seal together, whatever was read before", async () => {
       const execute = vi.spyOn(GrepFilesTool.prototype, "execute");
       onTestFinished(() => execute.mockRestore());
-      for (const [before, checked] of [[[], false], [[WEB], false], [[READ], true], [[WEB, READ], true], [[READ, WEB], true]] as const) {
+      for (const before of HISTORIES) {
         execute.mockClear();
         expect(await ran(["grep_files", { pattern: "read", path: "." }], { before })).toBe(true);
         const context = execute.mock.calls[0]?.[1];
-        expect([context?.authorizeGrepCandidate !== undefined, context?.fileTargetSeal?.assertOpenedRead !== undefined], `${before.length}`).toEqual([checked, checked]);
+        expect([context?.authorizeGrepCandidate !== undefined, context?.fileTargetSeal?.assertOpenedRead !== undefined], `${before.length}`).toEqual([true, true]);
       }
     });
 
-    it("deletes through a patch only what can be restored, and nothing after a page and a file", async () => {
-      const patch: Call = ["apply_patch", { patch: "*** Begin Patch\n*** Delete File: notes.md\n*** End Patch" }];
-      const mixed: Call = ["apply_patch", { patch: "*** Begin Patch\n*** Add File: out.md\n+new\n*** Delete File: notes.md\n*** End Patch" }];
-      const moved: Call = ["apply_patch", { patch: "*** Begin Patch\n*** Update File: notes.md\n*** Move to: out.md\n@@\n-read me\n+changed\n*** End Patch" }];
-      expect(await ran(patch, { before: [READ] })).toBe(true);
-      for (const before of [[WEB, READ], [READ, WEB]]) for (const tool of [patch, mixed, moved, ["delete_file", { path: "notes.md" }]] as const) expect(await ran(tool, { before }), tool[0]).toBe(false);
+    // Owner answer 2027-01-01: such a run reads plain files outside the project, never a secret one.
+    it("refuses a secret file to every reader, also before anything was read", async () => {
+      await writeFile(join(root, "outside", ".env"), "read me\n");
+      for (const before of [[], [READ]]) {
+        for (const path of [".env", "../outside/.env", join(root, "outside", ".env")]) for (const name of ["read_file", "grep_files"]) expect(await ran([name, { path, pattern: "read" }], { before }), `${name} ${path}`).toBe(false);
+        for (const path of [".", join(root, "outside")]) {
+          expect(await ran(["grep_files", { pattern: "read", path }], { before })).toBe(true);
+          expect(content).not.toContain(".env");
+        }
+        expect(await ran(["read_file", { path: join(root, "outside", "o.md") }], { before })).toBe(true);
+      }
+      expect(await ran(["read_file", { path: ".env" }], { before: [], options: commandLine(false) })).toBe(true);
+    });
+
+    const away: readonly Call[] = [
+      ["delete_file", { path: "notes.md" }], ["copy_path", { sourcePath: "notes.md", destinationPath: "out.md" }],
+      ["apply_patch", { patch: "*** Begin Patch\n*** Delete File: notes.md\n*** End Patch" }],
+      ["apply_patch", { patch: "*** Begin Patch\n*** Add File: out.md\n+new\n*** Delete File: notes.md\n*** End Patch" }],
+      ["apply_patch", { patch: "*** Begin Patch\n*** Update File: notes.md\n*** Move to: out.md\n@@\n-read me\n+changed\n*** End Patch" }],
+    ];
+    // Owner answers 2027-01-01: in Allow a restorable change in the project does not ask after content from outside, with a person here too.
+    it.each(["web_fetch", "plugin_lookup", "mcp_lookup", "agent_spawn"])("changes, deletes and copies in the project in Allow with a person here after %s and a file", async (source) => {
+      const person = { deps: { approvalSurface: undefined }, options: userKeyboardTurn };
+      for (const before of [[call(source), READ], [READ, call(source)]]) {
+        for (const tool of [...inside(".").slice(4), ...away]) {
+          expect(await ran(tool, { ...person, before }), tool[0]).toBe(true);
+          await ran(tool, { ...person, before, mode: "strict", card: true });
+        }
+        for (const path of ["../outside/o.md", ".env", ".git/config"]) {
+          await ran(["write_file", { path, content: "changed" }], { ...person, before, card: true });
+          await ran(["copy_path", { sourcePath: path, destinationPath: "out.md" }], { ...person, before, card: true });
+        }
+      }
+      await ran(inside(".")[4], { ...person, card: true, options: () => ({ inputOrigin: "agent-message" }) });
       const available = vi.spyOn(codeCheckpoints, "isCodeCheckpointAvailable").mockResolvedValue(false);
       onTestFinished(() => available.mockRestore());
-      expect(await ran(inside(".")[4])).toBe(false);
+      for (const tool of [inside(".")[4], away[0]]) await ran(tool, { ...person, card: true });
+    });
+
+    it("deletes and copies only what can be restored, whatever was read before", async () => {
+      for (const before of [[READ], [WEB, READ], [READ, WEB]]) for (const tool of away) expect(await ran(tool, { before }), tool[0]).toBe(true);
+      const available = vi.spyOn(codeCheckpoints, "isCodeCheckpointAvailable").mockResolvedValue(false);
+      onTestFinished(() => available.mockRestore());
+      for (const tool of [inside(".")[4], ...away]) expect(await ran(tool), tool[0]).toBe(false);
     });
 
     const refused: readonly Call[] = [
@@ -866,19 +922,36 @@ describe("work after reading a file", () => {
       }
     });
 
-    it.each<[string, Parameters<typeof ran>[1]]>([
-      ["a stored Allow alone", { options: commandLine(false) }],
-      ["another mode", { mode: "strict" }],
-      ["a routine", { deps: { headless: true }, options: () => ({ inputOrigin: "plugin-emitted" }) }],
-      ["a phone", { options: (id) => ({ inputOrigin: "tailnet-surface", remoteControllerAuthority: remoteConnectionFixture({ phone: true }).in(id) }) }],
-    ])("refuses with %s", async (_name, run) => {
-      for (const tool of inside(".")) expect(await ran(tool, run), tool[0]).toBe(false);
+    // Owner answer 2027-01-01: reading project files goes on after the first one, with nobody here in any mode.
+    it.each(["strict", "auto", "allow"] as const)("keeps reading the project without Allow on the command line in %s, and nothing else", async (mode) => {
+      for (const before of [[READ], [WEB, READ]]) {
+        const run = { before, mode, options: commandLine(false) };
+        for (const tool of inside(".").slice(0, 4)) expect(await ran(tool, run), tool[0]).toBe(true);
+        expect(content).toContain(join(project, "notes.md"));
+        expect(content).not.toContain(".env");
+        if (mode !== "allow" || before.length > 1) for (const path of ["../outside/o.md", ".env", ".ave/notes.md", "link/o.md"]) expect(await ran(["read_file", { path }], run), path).toBe(false);
+        if (mode !== "allow") expect(await ran(inside(".")[4], run)).toBe(false);
+      }
     });
 
-    it("refuses in a sub-agent and in a template stage of such a run", async () => {
+    it("refuses with a phone", async () => {
+      // A phone is no connection of the owner's own computer, so it reads on no further either.
+      for (const tool of inside(".")) expect(await ran(tool, { options: (id) => ({ inputOrigin: "tailnet-surface", remoteControllerAuthority: remoteConnectionFixture({ phone: true }).in(id) }) }), tool[0]).toBe(false);
+    });
+
+    it("lets a routine read on, and change restorable files in Allow only", async () => {
+      const routine = { deps: { headless: true }, options: (): RunTurnOptions => ({ inputOrigin: "plugin-emitted" }) };
+      for (const [index, tool] of inside(".").entries()) {
+        expect(await ran(tool, routine), tool[0]).toBe(true);
+        for (const mode of ["strict", "auto"] as const) expect(await ran(tool, { ...routine, mode }), `${mode} ${tool[0]}`).toBe(index < 4);
+      }
+      for (const path of ["../outside/o.md", ".env", ".git/config"]) expect(await ran(["write_file", { path, content: "changed" }], routine), path).toBe(false);
+    });
+
+    it("refuses edits in a sub-agent, and everything in a template stage of such a run", async () => {
       const inherited = { allowExternalHooks: true, ownerUnattended: true, commandLineAllow: true as const };
       await turnExtensionPolicyContext.run(inherited, async () => {
-        for (const tool of inside(".")) expect(await ran(tool, { helper: true, options: () => ({ inputOrigin: "llm-tool-arg" }) }), tool[0]).toBe(false);
+        for (const [index, tool] of inside(".").entries()) expect(await ran(tool, { helper: true, options: () => ({ inputOrigin: "llm-tool-arg" }) }), tool[0]).toBe(index < 4);
       });
       await turnExtensionPolicyContext.run({ ...inherited, withholdSessionAuthority: true }, async () => {
         for (const tool of inside(".")) expect(await ran(tool, { options: () => ({ inputOrigin: "llm-tool-arg" }) }), tool[0]).toBe(false);
