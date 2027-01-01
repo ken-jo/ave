@@ -7,7 +7,6 @@ import type { ApprovalDecisionExtras } from "../../hooks/use-approval.js";
 import type { ReviewerSuggestion } from "../../hooks/use-permission-signals.js";
 import type { ApprovalChoice, ApprovalRequest } from "../../types.js";
 import type { UserApprovalVerdict } from "../../../../shared/permissions-events.js";
-import { Button } from "../../../../components/ui/button.js";
 import { Badge } from "../../../../components/ui/badge.js";
 import { useOnboardingBlocker } from "../../../../components/ui/modal-presence.js";
 import { approvalAction } from "./approval-action.js";
@@ -112,11 +111,6 @@ export interface ApprovalDockProps {
   ) => void | Promise<void>;
   onOpenPermanentDeny?: (request: ApprovalRequest, verdict: UserApprovalVerdict) => void;
   interactionLocked?: boolean;
-  /**
-   * Stops the running turn. The card stands where the message field and its Stop button are, so while a turn runs the
-   * card carries Stop itself, at a fixed place in its header: the person can stop at any time, not only after answering.
-   */
-  onStop?: () => void;
   /** The window's held reviewer suggestion, drawn as a band inside the card. A card is the only place it appears, so a suggestion raised while none is up waits for the next one. */
   reviewerSuggestion?: ReviewerSuggestion | null;
 }
@@ -349,7 +343,6 @@ export const ApprovalDock = memo(function ApprovalDock({
   onDecide,
   onOpenPermanentDeny,
   interactionLocked = false,
-  onStop,
   reviewerSuggestion = null,
 }: ApprovalDockProps) {
   const { t } = useTranslation();
@@ -562,11 +555,6 @@ export const ApprovalDock = memo(function ApprovalDock({
         <h2 id={titleId} className="min-w-0 flex-1 truncate text-body-sm font-semibold">
           {title}
         </h2>
-        {onStop ? (
-          <Button type="button" variant="outline" size="sm" className="shrink-0" onClick={onStop} data-testid="approval-dock-stop">
-            {t("approvalDock.stop")}
-          </Button>
-        ) : null}
         {remaining > 0 ? (
           <Badge
             variant="outline"

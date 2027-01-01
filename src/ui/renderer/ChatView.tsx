@@ -1268,7 +1268,6 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
         onDecide={handleApprovalDecision}
         onOpenPermanentDeny={approvals.openPermanentDeny}
         interactionLocked={approvalHead !== null && approvals.lockedRequestId === approvalHead.id}
-        {...(streaming ? { onStop: () => { void onAbort(); } } : {})}
         reviewerSuggestion={approvals.reviewerSuggestion}
       />
       </div>
