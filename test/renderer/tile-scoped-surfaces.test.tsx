@@ -937,7 +937,8 @@ describe("a turn parked on an approval, with two tiles", () => {
     // On the card: the window's own words. In the details: the conversation's name, and no id.
     expect(card.querySelector('[data-testid="approval-conversation"]')?.textContent).toContain("어느 타일에도 열려 있지 않은 대화");
     await waitFor(() => expect(card.querySelector('[data-testid="approval-conversation-id"]')?.textContent).toBe("“분기 회의록 정리”"));
-    expect(api.chatSessionHistory).toHaveBeenCalledWith("closed-chat-session");
+    // Each read is a whole transcript: one request, one read.
+    expect(vi.mocked(api.chatSessionHistory).mock.calls.filter(([sessionId]) => sessionId === "closed-chat-session")).toHaveLength(1);
     expect(card.textContent).not.toContain("closed-chat-session");
   });
 

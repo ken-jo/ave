@@ -148,6 +148,13 @@ describe("ToolApprovalContent out-of-allowed-dir — one frame, one decision row
     expect(screen.queryByTestId("approval-replaces-file")?.textContent ?? null).toBe(says ? "Replaces the file if one is there." : null);
   });
 
+  it("says it on an ordinary card of a move inside the project too", () => {
+    renderCard(makeRequest({ kind: "tool", outOfAllowedDir: undefined, toolName: "move_file", toolCategory: "write", source: "builtin",
+      reason: "file change", args: { sourcePath: "a.md", destinationPath: "b.md", overwrite: true }, approvalMemory: transfer("C:\\work\\a.md", "C:\\work\\b.md", true) }));
+    expect(screen.getByTestId("approval-replaces-file")).toHaveTextContent("기존 파일이 있으면 덮어씁니다.");
+    expect(screen.getByTestId("approval-impact-summary")).toContainElement(screen.getByTestId("approval-replaces-file"));
+  });
+
   it("leaves an extension's tool named like a builtin with the general sentence", () => {
     renderCard(makeRequest({ toolName: "delete_file", toolCategory: "write", source: "plugin" }));
     expect(screen.getByTestId("approval-impact-summary")).toHaveTextContent("프로젝트 밖의 폴더에 파일을 쓰려고 합니다.");

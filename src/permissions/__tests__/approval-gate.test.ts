@@ -2135,6 +2135,29 @@ describe("same-card policy mutation evidence", () => {
   });
 });
 
+describe("display facts of an outside-folder card", () => {
+  // The runner lists every path of a file tool's call that lies outside and remembers a transfer's source and destination;
+  // the card's sentence needs both as the runner made them. The gate masks the arguments and the purpose only.
+  it("hands the list of outside paths and the transfer's remembered paths to the card unchanged", async () => {
+    const wc = makeMockWebContents();
+    const gate = new ApprovalGate(testSurface(wc));
+    const outOfAllowedDir = { candidatePath: "/outside/a.txt", outsidePaths: ["/outside/a.txt", "/elsewhere/b.txt"], suggestedParent: "/outside", currentAllowed: ["/project"], adjacencyWarnings: [] };
+    const approvalMemory = { kind: "key" as const, key: "source:/outside/a.txt:destination:/elsewhere/b.txt", scope: { kind: "transfer" as const, sourcePath: "/outside/a.txt", destinationPath: "/elsewhere/b.txt", overwrite: true } };
+    const pending = gate.requestAndWait(makeRequest({
+      id: "move-both", kind: "out-of-allowed-dir", toolName: "move_file", toolCategory: "write",
+      args: { sourcePath: "/outside/a.txt", destinationPath: "/elsewhere/b.txt", overwrite: true }, outOfAllowedDir, approvalMemory,
+    }));
+    try {
+      const sent = sentApprovalCards<ApprovalRequest>(wc)[0];
+      expect(sent?.outOfAllowedDir).toEqual(outOfAllowedDir);
+      expect(sent?.approvalMemory).toEqual(approvalMemory);
+    } finally {
+      gate.disposeAll();
+      await pending;
+    }
+  });
+});
+
 describe("host-owned ordinary card cancellation", () => {
   it.each([
     ["tool", "caller-abort"],
