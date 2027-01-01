@@ -6,7 +6,8 @@ import { analyzeShell, staticShellWord, type ShellCommand, type ShellRedirect, t
 import { commandLeaf } from "../../shared/shell-effective-command.js";
 import { resolveShellFilesystemPath } from "../../shared/shell-filesystem-path.js";
 import { isReadOnlyShellLeaf, selectsExecutionTarget } from "../reviewer/host-risk-inspector.js";
-import { createPermissionPathEvidence, createProjectMembership, protectedControlEntryFor, type PermissionPathEvidence } from "../sensitive-paths.js";
+import { createPermissionPathEvidence, createProjectMembership, protectedControlEntryFor } from "../sensitive-paths.js";
+import { isPlainProjectPath } from "../touches.js";
 import { ENVIRONMENT_SELECTORS } from "./git-readonly-argv.js";
 import { canonicalPowerShellName } from "./powershell-command-policy.js";
 import { proveStaticArgv } from "./shell-argument-grammar.js";
@@ -747,13 +748,6 @@ export function onlyRunsAndTransfers(plan: WorkPlan, dialect: WorkDialect): bool
 
 export function hasTransfer(plan: WorkPlan, dialect: WorkDialect): boolean {
   return !every(plan, command => command.unknown || command.argv.length === 0 || !isTransfer(command.argv, dialect));
-}
-
-/** An operand inside the project that is neither secret nor protected, by every spelling it resolved to. */
-export function isPlainProjectPath(path: PermissionPathEvidence, contains: (path: string) => boolean): boolean {
-  return path.secret === null && !path.protectedControl && !path.projectEscape &&
-    [path.lexical, path.canonical, path.runtimePath ?? path.canonical].every(spelling =>
-      contains(spelling) && protectedControlEntryFor(spelling) === undefined);
 }
 
 /** Every place in an argument where a path may start: after `=`, `:`, `,`, `;`, `@` or `file:`. The command's own path reading covers option letters. Web addresses hold none. */
