@@ -104,10 +104,10 @@ Deny rules come first, everywhere. "Nobody there" lists only the modes in which 
 | Read a file in the project | runs | runs | runs | runs | runs |
 | Read a protected file | runs | runs | runs | asks once ‡ | runs |
 | Read a file outside the project | runs | runs | runs | asks once ‡ | runs |
-| Read a secret file | asks | reviewer | runs | asks once ‡ | Auto: reviewer; Allow: runs, but a command-line run refuses |
+| Read a secret file | asks | reviewer | runs | asks once ‡ | refused |
 | Load an installed skill | runs | runs | runs | runs | runs |
 | Load an MCP server's skill, new or changed text | asks once | asks once | asks once | asks once | refused |
-| Change a project file, restorable | runs | runs | runs | asks once; Allow: runs | Allow: runs; otherwise only with a saved project approval |
+| Change a project file, restorable | runs | runs | runs | asks once; Allow: runs | Allow, or a schedule with its switch on: runs; otherwise only with a saved project approval |
 | Change a project file, not restorable | asks | reviewer | runs | asks once ‡ | Allow: runs; otherwise only with a saved project approval |
 | Change a secret file in the project, restorable | runs | runs | runs | asks once ‡ | refused |
 | Change a file outside the project | asks | reviewer | runs | asks once ‡ | refused |
@@ -160,7 +160,7 @@ Template stages that a schedule started have [their own rules](#templates-and-sc
 
 ### After reading
 
-- **What counts as reading a file**: `read_file` and `grep_files`. What a command prints, as with `cat`, does not count.
+- **What counts as reading a file**: `read_file` and `grep_files`. So does a command that reads a secret file (`cat .env`, owner answer 2027-01-01); what any other command prints does not count.
 - **Files** (2026-12-24): "사용자가 보낸 대화나 본인 컴퓨터가 맡긴 일에서는 파일을 읽었다는 이유만으로 다시 묻지 않는다. 작업 폴더 안의 되돌릴 수 있는 파일 수정과 격리된 명령은 읽기 전과 같은 규칙을 따른다. 웹, 외부 도구, 다른 에이전트에서 온 내용이 섞인 차례와 보호 파일, 폴더 밖, 네트워크, 격리되지 않은 셸은 지금처럼 묻는다."
 - **Isolated project work** is out of that last sentence (2026-12-31, "묻지 않기"), and so is, in Allow, a restorable edit in the project (owner answer 2027-01-01). Deleting, moving and copying with the file tools counts as an edit; what cannot be restored still asks.
 - **Allow** (2026-12-24): "허용 모드에서는 파일을 읽었다는 이유만으로 묻거나 거부하지 않는다. 사람이 없는 실행과 격리되지 않은 명령도 읽기 전과 같은 규칙을 따른다. 웹, 외부 도구, 다른 에이전트에서 온 내용이 섞인 차례와 보호 파일은 지금처럼 다룬다."
@@ -183,7 +183,7 @@ Template stages that a schedule started have [their own rules](#templates-and-sc
 
 - **New repository** (2026-12-24): "허용 모드에서는 아직 저장소가 없는 폴더에 새 저장소를 만드는 일을 묻지 않는다. 이미 있는 저장소의 보호 파일은 지금처럼 묻는다."
 - **Everyday work** (2026-12-24): "허용 모드에서는 이미 있는 저장소에서도 담기, 커밋, 브랜치, 병합, 받기, 올리기와 작성자 이름·메일 설정을 묻지 않으며, 사람이 없어도 같다. 훅과 그 밖의 설정, 기록을 지우거나 덮어쓰는 git 명령은 지금처럼 묻는다."
-- This holds with isolation on or off, and includes the connection to the repository's own server (owner answer 2027-01-01). With nobody there, a repository's pre-push hook runs in the isolation and the push goes out only when it passes; a push with `--no-verify`, or a force push that overwrites, is refused. The address must have been in the repository before the conversation began.
+- This holds with isolation on or off, and includes the connection to the repository's own server (owner answer 2027-01-01). With nobody there, a repository's pre-push hook runs in the isolation and the push goes out only when it passes; a push with `--no-verify`, or a force push that overwrites, is refused. The address must have been in the repository before the conversation began, or a saved rule allows its host.
 - With nobody there and no isolation, such a line may also hold `cd`, `git status`, `git diff` and `git log`; any other command in it needs its saved rule (2026-12-25).
 
 ### Isolation
@@ -199,9 +199,9 @@ Template stages that a schedule started have [their own rules](#templates-and-sc
 
 - **Both columns count**: with nobody there, what would ask by the column before it is refused. Command-line Allow runs still do everyday Git, read web pages and use extension tools then.
 - **Back to the model** (2026-12-24): "승인할 사람이 없어 거부된 호출은 이유와 함께 모델에게 돌려주고, 차례는 계속된다. 같은 호출은 다시 시도하지 않는다."
-- **Project files** keep being read in Default and Auto (owner answer 2027-01-01).
+- **Project files** keep being read in Default and Auto, and **secret files** are never read, whatever started the run (owner answers 2027-01-01).
 - **Allow, files** (2026-12-24): "허용 모드에서는 사람이 없어도 작업 폴더와 허락한 폴더 안의 파일 수정을 저장된 승인 없이 한다. 보호 파일과 비밀 파일은 지금처럼 거부한다." Deleting, moving, copying and unpacking count as changing the place they write to or remove from.
-- **Command-line runs with Allow** (2026-12-31): "명령줄에서 허용으로 실행한 작업은 앞에 사람이 없어도 격리된 명령을 묻지 않고 실행한다. 프로젝트 밖, 보호된 파일, 새 네트워크 접속은 거절한다." Only the one turn the owner starts here counts, not a stored Allow mode, a helper or a schedule. The refusal of new connections is for shell commands; web pages and extension tools run. Such a run reads files outside the project, never secret ones (owner answers 2027-01-01).
+- **Command-line runs with Allow** (2026-12-31): "명령줄에서 허용으로 실행한 작업은 앞에 사람이 없어도 격리된 명령을 묻지 않고 실행한다. 프로젝트 밖, 보호된 파일, 새 네트워크 접속은 거절한다." Only the one turn the owner starts here counts, not a stored Allow mode, a helper or a schedule. The refusal of new connections is for shell commands; web pages and extension tools run. Such a run reads files outside the project (owner answers 2027-01-01).
 - **Their files** (2026-12-31): "명령줄에서 허용으로 실행한 작업은 웹이나 파일을 읽은 뒤에도 프로젝트 안의 파일을 묻지 않고 읽고 고친다. 보호된 파일은 거절한다. 확장 기능이나 다른 에이전트의 내용을 읽은 뒤에도 같다."
 - Such a run still refuses tools that work on a server (`gh`, `aws`, `kubectl`, `ssh`) unless they only read, database clients, container programs, publishing, commands that a rule names, and commands that no isolation holds, apart from everyday Git. Once outside content counts, it also refuses commands that delete.
 
@@ -251,6 +251,7 @@ Template stages that a schedule started have [their own rules](#templates-and-sc
 
 ### Templates and schedules
 
+- **Files of a schedule** (owner answer 2027-01-01): where the person creates a schedule, the switch "이 프로젝트의 파일을 고칠 수 있음" decides whether its runs may change, delete and move restorable files in that project with nobody there. It is on for a new schedule and off for one that existed before. Only the person sets it, also for a schedule an agent proposes. It ends when the schedule's project changes or an agent rewrites its task. Protected, secret and outside files stay refused, and a stage stays in its confirmed range.
 - **Scheduled stages** (2026-12-25): "예약 실행 단계는 묻지 않는다. 확정된 범위 안에서만 움직이고, 명령은 지금 모드를, 파일 수정은 저장된 프로젝트 승인을 따른다. 허용 모드에서는 파일 수정에 저장된 승인이 필요 없다. 그 밖의 허용 규칙과 승인은 쓰지 않는다. 거부 규칙은 그대로 적용하고, 물어야 하는 것은 거부한다." How the run started decides, not who is there; its commands follow the table's last column.
 - The confirmed range only narrows: local reads in the stage's workspace and named folders, named domains, and named tools, which the reviewer may still refuse. It never holds a host shell, secrets, sign-in, the person's tabs, or a change of settings.
 - Nothing leaves a scheduled run. Publishing, sending, pushing and buying become outputs approved one by one (2026-11-16).

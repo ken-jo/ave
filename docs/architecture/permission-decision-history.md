@@ -15,6 +15,9 @@ Given by card on the cases the rewrite left open.
 | Auto, person there: a restorable edit in the project | Runs, as in Default. |
 | Allow, after web content: the file tools delete, move or copy in the project | Runs like an edit; what cannot be restored and protected files keep asking. |
 | A marketplace MCP server starts without isolation | Said at installation, not asked afterwards; required isolation without a proof still does not start. |
+| Schedule, nobody there: files in its project | A switch where the person creates it, on for new schedules, off for existing ones. On: restorable edits, deletes and moves run. Protected, secret and outside stay refused. |
+| Nobody there: a secret file is read | Never, whatever started the run. |
+| A command reads a secret file, as `cat .env` | Counts like `read_file` on it. |
 | "This conversation" on the card for missing isolation, then another command | Covers the later commands of the conversation; dangerous deletions, protected files and deny rules keep applying. |
 
 ## Collisions settled on 2027-01-01
@@ -69,6 +72,7 @@ The newer owner decision wins. What the code does was read as evidence only.
 | 2026-11-25 | The session answer on the card for missing isolation "never satisfies an ordinary ask" | owner answer 2027-01-01 |
 | 2026-12-06 | With nobody there, a project file is read only as long as the turn read nothing | owner answer 2027-01-01 |
 | 2026-12-27 | Auto: "reviewer for attended requests with user intent" on a restorable project edit | owner answer 2027-01-01 |
+| 2026-12-25 | "파일 수정은 저장된 프로젝트 승인을 따른다", for a schedule whose switch is on; the sentence itself stays | owner answer 2027-01-01 |
 | 2026-12-31 | `copy_path`, `move_file` and `delete_file` "are refused there", after outside content in command-line Allow runs | owner answer 2027-01-01 |
 | 2026-12-31 | "프로젝트 밖 … 거절한다", for reading files with the file tools; the sentence itself stays | owner answer 2027-01-01 |
 | 2026-12-31 | "`git push` … always refused" in command-line Allow runs | owner answer 2027-01-01 |
@@ -92,11 +96,11 @@ The newer owner decision wins. What the code does was read as evidence only.
 | 2026-12-10 to 2026-12-13 | App control, unattended failure report, work in the project folder, one grant for site and fetch, enclosing repository. |
 | 2026-12-17 to 2026-12-23 | Approved folders, page scripts, browser code mode, MCP routes, Windows programs, extension dependencies, paired computers. |
 | 2026-12-24 to 2026-12-31 | Allow mode, work after reading, project programs, command-line runs, addresses the person wrote. |
-| 2027-01-01 | Drive roots, skills, ten answers by card, refusals for form before the card, this rewrite. |
+| 2027-01-01 | Drive roots, skills, thirteen answers by card, refusals for form before the card, this rewrite. |
 
 ## Where the code differs
 
-Checked against commit `9b4270bb9a` and the open changes for the owner answers of 2027-01-01 (#1526, #1527 and the one that follows). What those close is left out.
+Checked against commit `9b4270bb9a` and the open changes for the owner answers of 2027-01-01 (#1526, #1527 and those that follow). What those close is left out.
 
 1. PowerShell in isolation: an unquoted `*.ts` as a path asks, code with `:`, `<` or `>` is refused, and `-Recurse` listings and method calls are refused only after the card. The change for Windows after 0.17.4 closes this.
 2. A marketplace MCP server without isolation still asks at each start, and its page does not say so beforehand.
