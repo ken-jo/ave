@@ -215,7 +215,8 @@ describe("a helper asks where the turn that started or continued it would ask it
         await helpersEnd();
       }
       expect([gone, file("new.txt"), old].map(text)).toEqual([null, "new", "new"]);
-      expect(asked).toEqual(expected);
+      // Owner answer 2027-01-01: the person's own turn goes on in Allow with what can be restored. A helper keeps the card, as for isolated project work.
+      expect(asked).toEqual(who === "the conversation itself" && mode === "allow" ? [] : expected);
     });
   });
 });

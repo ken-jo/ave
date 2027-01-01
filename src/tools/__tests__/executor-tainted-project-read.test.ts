@@ -139,8 +139,9 @@ describe("tainted project read", () => {
     expect(requestAndWait).toHaveBeenCalledWith(expect.objectContaining(ONE_TIME));
   });
 
-  it("keeps the no-approver denial on a headless project read", async () => {
-    expect((await run("read_file", { path: join(project, "README.md") }, { permissionContext: { ...TAINTED, headless: true } }))[0])
+  it("goes on reading the project with nobody there, and refuses a file outside", async () => {
+    expect((await run("read_file", { path: join(project, "README.md") }, { permissionContext: { ...TAINTED, headless: true } }))[0].is_error).not.toBe(true);
+    expect((await run("read_file", { path: join(root, "outside.txt") }, { permissionContext: { ...TAINTED, headless: true } }))[0])
       .toMatchObject({ is_error: true });
     expect(requestAndWait).not.toHaveBeenCalled();
   });
