@@ -85,7 +85,7 @@ describe("POSIX container filesystem ranking", () => {
     expect(readable(rank(`${bundle}/Contents`, deny(bundle, "user-deny")).readonly)).toBe(false);
   });
 
-  it("renders read and write denies strictly inside the runtime bundle grant", () => {
+  it("renders the read deny strictly inside the runtime bundle grant, where no write is allowed", () => {
     const runtime = posixExecutableReadRoot("/work/Ave.app/Contents/MacOS/Ave", "darwin");
     const blocked = `${runtime}/Frameworks/Private`;
     const policy = model([deny(blocked, "user-deny")], read(runtime));
@@ -93,7 +93,8 @@ describe("POSIX container filesystem ranking", () => {
     const rules = buildSeatbeltShellProfile({ model: policy, grants, lookups, unixSocketRoots: [], proxyPort: 12345 }).split("\n");
     const allowRule = rules.indexOf(`(allow file-read* (subpath "${runtime}"))`);
     const denyRule = rules.findIndex((rule) => rule.startsWith("(deny ") && rule.includes(`(subpath "${blocked}")`)
-      && rule.includes(" file-read* ") && rule.includes(" file-write* "));
+      && rule.includes(" file-read* "));
+    expect(rules.filter((rule) => rule.startsWith("(allow ") && rule.includes("file-write*") && !rule.includes("/dev/null"))).toEqual([]);
     expect(allowRule).toBeGreaterThanOrEqual(0);
     expect(denyRule).toBeGreaterThan(allowRule);
   });

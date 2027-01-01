@@ -230,7 +230,17 @@ function genericHomeForms(mode: "text" | "path"): readonly HomeForm[] {
     [`${slash}home${slash}`, "[home]", homeRoot],
   ];
   const forms = (name: string, opened = ""): HomeForm[] =>
-    roots.map(([prefix, marker, root, keep]) => ({ literal: new RegExp(opened + prefix + name, "giu"), marker, root, keep }));
+    roots.map(([prefix, marker, root, keep]) => {
+      // Compiling every form takes over 20 ms, and a start logs few lines that hold a root word.
+      let literal: RegExp | undefined;
+      return {
+        get literal() {
+          literal ??= new RegExp(opened + prefix + name, "giu");
+          return literal;
+        },
+        marker, root, keep,
+      };
+    });
   return mode === "path"
     ? forms(joined(`(?=${separator}|[?#"'\\x60]|$)`))
     : [...forms(joined(`(?=${separator}|["'\\x60])`), QUOTE_OPENED), ...forms(`${nameUnit(percent("20"))}+`)];
@@ -315,12 +325,13 @@ function keptRoot(text: string, match: RegExpExecArray | RegExpMatchArray, keep:
 }
 
 function replaceLiteralHomes(text: string, forms: readonly HomeForm[]): string {
-  for (const { literal, marker, keep, root } of forms) {
+  for (const form of forms) {
+    const { marker, keep, root } = form;
     if (root && !root.test(text)) continue;
     let copied = 0;
     let pieces: string[] | undefined;
     let insideJson: boolean | undefined;
-    for (const match of text.matchAll(literal)) {
+    for (const match of text.matchAll(form.literal)) {
       let start = match.index;
       const end = start + match[0].length;
       if (text.charCodeAt(start - 1) === 92 && ESCAPABLE_INITIAL.has(text.charCodeAt(start))) {

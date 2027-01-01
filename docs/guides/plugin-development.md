@@ -28,9 +28,14 @@ Ave 0.15.0 introduced protocol 5, host-validated loopback OAuth state and declar
 worker control modes. Ave 0.16.0 adds device-code authorization to protocol 5. Extensions using `authDeviceCode.authorize`, `authDeviceCode.fetch`
 or `authDeviceCode.clear` should vendor the contract from `v0.16.0` and declare
 `minAppVersion: "0.16.0"` in the manifest and marketplace package descriptor.
-Ave 0.17.0 continues to serve protocol 5 and adds `runtimeDependencies` and
+Ave 0.17.0 adds `runtimeDependencies` and
 `publishWorkerOutput`. Extensions using either should vendor the contract from
 `v0.17.0` and declare `minAppVersion: "0.17.0"` in both places.
+Ave 0.17.4 continues to serve protocol 5 and adds the `destructiveHint` annotation
+and the `worker-not-launchable` error. Extensions that write `destructiveHint`
+should vendor the contract from `v0.17.4` and declare `minAppVersion: "0.17.4"` in
+both places, because earlier versions refuse the manifest. Extensions that use
+nothing new keep their own minimum.
 The [device authorization design](../design/oauth-device-code-dpop-30.md)
 describes the configuration and credential handling.
 

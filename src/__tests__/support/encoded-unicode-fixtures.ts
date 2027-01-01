@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, it } from "vitest";
+import { afterAll, beforeAll } from "vitest";
 import { PermissionManager, type PermissionRule } from "../../permissions/permission-manager.js";
 import { encodedPowerShellExecutionReason } from "../../permissions/rules/powershell-encoded-command.js";
 import { proveLiteralPowerShell } from "../../permissions/rules/powershell-exfiltration.js";
@@ -14,8 +14,8 @@ import { withCurrentShellRuleVersion } from "../../shared/shell-rule-version.js"
 export const PAYLOAD = Buffer.from("Write-Output PROBE_OK", "utf16le").toString("base64");
 export const DIALECTS = ["bash", "powershell"] as const;
 export const POSITIONS = ["head", "middle", "tail"] as const;
-type Dialect = typeof DIALECTS[number];
-type Position = typeof POSITIONS[number];
+export type Dialect = typeof DIALECTS[number];
+export type Position = typeof POSITIONS[number];
 const ASSIGNED_SEPARATOR_OR_OTHER_RE = /^(?:\p{Z}|\p{C})$/u;
 const UNASSIGNED_RE = /^\p{Cn}$/u;
 export const assignedRejectedCodePoints = Array.from({ length: 0x110000 }, (_, point) => point)
@@ -72,7 +72,7 @@ function lexicalRejection(dialect: Dialect, option: string): { failure: string |
   return { failure: null, key: `${launcher} | ${proof.reason}` };
 }
 
-function splitCodePointChunks(chunks: number, points: readonly number[] = assignedRejectedCodePoints): readonly { chunk: number; points: readonly number[] }[] {
+export function splitCodePointChunks(chunks: number, points: readonly number[] = assignedRejectedCodePoints): readonly { chunk: number; points: readonly number[] }[] {
   const size = Math.ceil(points.length / chunks);
   return Array.from({ length: chunks }, (_, index) => ({
     chunk: index + 1,
@@ -157,13 +157,4 @@ export function createEncodedUnicodeFixture() {
   }
 
   return { checkCommand, traceCommand, assertExhaustiveDecisionRejection, get manager() { return manager; }, get cwd() { return cwd; } };
-}
-
-export function testEncodedUnicodeChunk(dialect: Dialect, position: Position, index: number) {
-  const { assertExhaustiveDecisionRejection } = createEncodedUnicodeFixture();
-  const chunks = splitCodePointChunks(6);
-  const { chunk, points } = chunks[index - 1];
-  it(`rejects every assigned code point through exact-rule and checkDetailed decision layers (${dialect}, ${position}, chunk ${chunk}/6)`, () => {
-    assertExhaustiveDecisionRejection(dialect, position, points);
-  });
 }

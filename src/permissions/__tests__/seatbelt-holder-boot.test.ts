@@ -114,6 +114,21 @@ describe.runIf(NATIVE)("macOS holder boot sequence", () => {
     });
   });
 
+  it("starts no watcher once the boot it belongs to has ended", async () => {
+    const ended = new AbortController();
+    const publish = vi.fn();
+    // The boot ends while the sweep, the last step before the watcher, asks for the instance lock.
+    Object.defineProperty(lock, "held", { configurable: true, get: () => { ended.abort(new Error("boot ended")); return true; } });
+    try {
+      await expect(runSeatbeltHolderBootSequence({ resourcePath: RESOURCES, home, publish, signal: ended.signal })).rejects.toThrow("boot ended");
+    } finally {
+      Object.defineProperty(lock, "held", { configurable: true, writable: true, value: true });
+      __resetHolderBootSweepForTest();
+      __resetSeatbeltHolderBootGateForTest();
+    }
+    expect(publish).not.toHaveBeenCalled();
+  });
+
   it("runs the boot sweep once, only with the instance lock, and holds every holder start until the sequence ends", async () => {
     const helper = verifyHolderSweepHelper(RESOURCES);
     lock.held = false;

@@ -217,8 +217,7 @@ export interface LoadedSkill extends SkillComponentFields {
   resources: readonly SkillResourceRef[];
 }
 
-// Bind approval to body plus bundled names and sizes shown in the fence; resource bytes require separate reads.
-// Keep flat-body and bundled-digest encodings in separate key spaces while preserving existing flat approvals.
+// The exact text of a skill: a card for a server skill and a stored lesson bind it.
 export function skillApprovalMaterial(skill: Pick<LoadedSkill, "body" | "resources" | "mcpOwner">): string {
   if (skill.mcpOwner) return `${skill.mcpOwner.fingerprint}|${sha256Hex(skill.body)}`;
   if (skill.resources.length === 0) return skill.body;
