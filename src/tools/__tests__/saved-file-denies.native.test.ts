@@ -8,8 +8,8 @@ import { closedByName, closedForReading, savedFileDenies } from "../../permissio
 import { withLocalityDecision } from "../../shared/local-path-io.js";
 import { DECOMPOSED, FILES, MAC, requiredIsolation, withProject, write } from "./support/closed-file-project.js";
 
-/** The Linux container takes no project folder with a bracket in its name, with or without a rule. */
-const BRACKETS = MAC ? "ave-[id]-" : "ave-id-";
+/** A relative rule also holds in a folder with brackets in its name. */
+const BRACKETS = "ave-[id]-";
 const SUB: readonly string[] = ["sub/secret.txt", "sub/other.md", "sub/deep/secret.txt"];
 
 /** The rule's body, and the files of the project it closes. */
