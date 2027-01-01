@@ -148,7 +148,7 @@ export function createRoutineScheduleTool(store: RoutinesStore, deps: RoutineSch
       const input = (rawInput ?? {}) as Record<string, unknown>;
       const project = parseAction(input.action) === "add" && input.execution === "llm-session" && ctx.sessionId ? deps.projectRootForSession(ctx.sessionId)?.trim() : undefined;
       if (!project) return undefined;
-      return resolveAuthorizedWorkspaceProject(project).project?.isDefault ? t("sidebar.defaultProject") : basename(project);
+      return resolveAuthorizedWorkspaceProject(project).project?.isDefault ? t("be_routineSchedule.defaultProject") : basename(project);
     },
     jsonSchema: {
       type: "object",
