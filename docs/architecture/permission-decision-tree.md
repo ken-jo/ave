@@ -191,7 +191,7 @@ Template stages that a schedule started have [their own rules](#templates-and-sc
 - **`git init` and `git clone`, isolation on, a person there**: where the isolation can create the repository, the table's row holds. Where it cannot (Windows, and PowerShell on any system), the isolated command is refused with that reason; the model then asks to run it outside, and that request gets the answer of the same row.
 - **Git Bash on Windows** asks for Git in every mode, commits in Allow too.
 - **Enclosing repository** (2026-12-13): in a project without its own repository, isolated Git may read the repository around it and write its history, not its settings or hooks. A switch, on at first, ends that.
-- **Linked worktree** (2026-12-06): on Windows an isolated command may read the repository such a project belongs to; a commit there cannot run in isolation.
+- **Linked worktree** (2026-12-06; 2027-01-01, "확인되면 열기"): when the project is a linked worktree, and it and its main repository name each other, checked again right before each start, an isolated command on macOS and Linux can commit there. It may write four folders of that repository: the worktree's own Git folder, `objects`, `refs/heads` and `logs/refs/heads`. As in the project's own repository, it can also move or delete branches there and delete stored commits. Hooks, settings, `packed-refs`, other worktrees and the main checkout's files stay closed, and any doubt keeps all four closed. On Windows an isolated command may only read that repository, and a commit there cannot run in isolation.
 - With nobody there and no isolation, such a line may also hold `cd`, `git status`, `git diff` and `git log`; any other command in it needs its saved rule (2026-12-25).
 
 ### Isolation

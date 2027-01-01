@@ -13,6 +13,7 @@ import { isShellExecutionAnalysisLimit } from "./shell-path-policy.js";
 import { buildHostShellChildEnv, buildSafeChildEnv, isolatedShellNpmEnv, captureSandboxEnvironmentBaseline, FORWARD_ENV_KEYS, overlaySandboxChildEnv } from "./safe-env.js";
 import { collectShellExecutableReadPaths } from "./shell-executable-read-paths.js";
 import { createShellCwdProbe, type ShellCwdProbe } from "./shell-cwd-probe.js";
+import type { WaitingPosixShell } from "./mxc-posix-shell-launch.js";
 
 export interface ShellInvocationIdentity {
   readonly command: string;
@@ -22,6 +23,16 @@ export interface ShellInvocationIdentity {
   readonly toolUseId?: string;
   readonly plan: HostShellExecutionPlan;
   readonly verifiedShellCommand?: VerifiedShellCommand;
+}
+
+/** A home made before its command, and the shell that waits with it. */
+export interface ReservedShell {
+  readonly home: SandboxProcessHome;
+  readonly temporary: string;
+  /** Undefined if it could not start. */
+  readonly ready: Promise<WaitingPosixShell | undefined>;
+  /** End the shell if the command does not run in it. */
+  release(): void;
 }
 
 declare const preparedShellBrand: unique symbol;
@@ -42,13 +53,24 @@ interface PreparedState {
   readonly wrapperBaseline: Readonly<NodeJS.ProcessEnv>;
   readonly facts: Readonly<ShellExecutionFacts>;
   readonly home?: SandboxProcessHome;
+  readonly temporary?: string;
+  readonly waiting?: ReservedShell;
   readonly hostHome?: string;
   executableReadPaths?: readonly string[];
   phase: "prepared" | "claimed" | "spawned" | "disposed";
 }
 const issued = new WeakMap<PreparedShellInvocation, PreparedState>();
 
-export function prepareShellInvocation(identity: ShellInvocationIdentity, signal?: AbortSignal): PreparedShellInvocation {
+export function prepareShellInvocation(identity: ShellInvocationIdentity, signal?: AbortSignal, waiting?: ReservedShell): PreparedShellInvocation {
+  try { return prepare(identity, signal, waiting); }
+  catch (error) {
+    waiting?.release();
+    waiting?.home.cleanup();
+    throw error;
+  }
+}
+
+function prepare(identity: ShellInvocationIdentity, signal: AbortSignal | undefined, waiting: ReservedShell | undefined): PreparedShellInvocation {
   signal?.throwIfAborted();
   const verifiedIdentity = { command: identity.command, dialect: "bash" as const, cwd: identity.resolvedCwd };
   const verified = verifiedShellExecution(identity.verifiedShellCommand, verifiedIdentity);
@@ -73,11 +95,12 @@ export function prepareShellInvocation(identity: ShellInvocationIdentity, signal
   const safe = shellEnvForChild(shell, identity.plan.mode === "plain" ? buildHostShellChildEnv() : buildSafeChildEnv());
   const hostHome = getPolicyHome(safe);
   let home: SandboxProcessHome | undefined;
+  let temporary: string | undefined;
   try {
     if (identity.plan.mode === "os-sandbox") {
-      home = createSandboxProcessHome();
+      home = waiting?.home ?? createSandboxProcessHome();
       // The profile may already own a temp root. Atomically create our own directory rather than trusting any existing entry at a fixed name.
-      const temporary = mkdtempSync(join(home.path, "shell-tmp-"));
+      temporary = waiting?.temporary ?? mkdtempSync(join(home.path, "shell-tmp-"));
       Object.assign(safe, home.env, isolatedShellNpmEnv(), { TMPDIR: temporary, TMP: temporary, TEMP: temporary });
     }
     // Bash initializes PWD from its actual cwd. Pin the same initial value for analysis and the final inner shell, independently of the parent's alias.
@@ -98,13 +121,29 @@ export function prepareShellInvocation(identity: ShellInvocationIdentity, signal
     issued.set(handle, {
       identity: Object.freeze({ ...identity }), shell, interpreterStamp, nativeBashImage, argv, executionCommand, verifiedExecutable: verified?.executable, probedArgv, cwdProbe, environment, wrapperBaseline,
       facts: Object.freeze({ dialect: "bash", environment, ...capabilities, windowsNativeInvocation }),
-      home, hostHome, phase: "prepared",
+      home, temporary, waiting, hostHome, phase: "prepared",
     });
     return handle;
   } catch (error) {
-    home?.cleanup();
+    if (waiting === undefined) home?.cleanup();
     throw error;
   }
+}
+
+/** Hand over the home of a preparation that ran no command; the caller owns its removal from now on. */
+export function releaseShellHome(handle: PreparedShellInvocation): Pick<ReservedShell, "home" | "temporary"> {
+  const state = stateOf(handle);
+  if (state.phase !== "prepared" || state.home === undefined || state.temporary === undefined) throw new Error("Shell preparation has no home to hand over");
+  state.phase = "disposed";
+  return { home: state.home, temporary: state.temporary };
+}
+
+/** The shell that waits with this invocation's home, if one does. */
+export function preparedWaitingShell(handle: PreparedShellInvocation): ReservedShell | undefined { return stateOf(handle).waiting; }
+
+function removeHome(state: PreparedState): void | Promise<void> {
+  state.waiting?.release();
+  return state.home?.cleanup();
 }
 
 function stateOf(handle: PreparedShellInvocation): PreparedState {
@@ -208,7 +247,7 @@ export function disposePreparedShellInvocation(handle: PreparedShellInvocation |
   const state = issued.get(handle);
   if (!state || state.phase !== "prepared") return;
   state.phase = "disposed";
-  state.home?.cleanup();
+  void removeHome(state);
 }
 
 /** Claim once, synchronously before wrapper/native effects. The helper retaining this cleanup owns pending preparation even if its caller settles or cancels. */
@@ -220,7 +259,7 @@ export function claimPreparedShellInvocation(handle: PreparedShellInvocation): (
   return () => {
     if (state.phase !== "claimed") return;
     state.phase = "disposed";
-    return state.home?.cleanup();
+    return removeHome(state);
   };
 }
 
@@ -252,6 +291,6 @@ export function transferPreparedShellInvocation(handle: PreparedShellInvocation)
   return () => {
     if (state.phase !== "spawned") return;
     state.phase = "disposed";
-    return state.home?.cleanup();
+    return removeHome(state);
   };
 }

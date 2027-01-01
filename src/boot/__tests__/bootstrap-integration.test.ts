@@ -116,6 +116,7 @@ vi.mock("../conversation.js", () => ({
       setUnattendedToolEffectResolver: vi.fn(),
       setBroadcastUserApprovalHit: vi.fn(),
       setBroadcastConfigChanged: vi.fn(),
+      setOnPolicyChanged: vi.fn(),
       // Every reviewer rewire must apply the settings read fence.
       setBlockReadsOutsideWorkingDirectories: vi.fn(),
       beginReviewerReconfiguration: vi.fn(() => Object.freeze({})),

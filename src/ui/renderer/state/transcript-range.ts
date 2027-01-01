@@ -95,7 +95,10 @@ export function* offscreenControls(
     if (trigger.kind === "user") yield sentMessageControls({ view, key: identity }, trigger.text);
     if (!classes.size && !active) continue;
     const prompt = trigger.kind === "user" ? trigger.text : trigger.kind === "imported_trigger" ? trigger.prompt : undefined;
-    if (active && trigger.kind === "user" && !classes.size) yield [childControl(view, identity, "active-start", 0, undefined, prompt)];
+    const shown = [...classes.values()];
+    // Text of a running turn without steps keeps the start line; see renderTurn.
+    const startLine = shown.length ? shown.includes("live") && !shown.includes("intermediate") : trigger.kind === "user";
+    if (active && startLine) yield [childControl(view, identity, "active-start", 0, undefined, prompt)];
     let grouped = false;
     for (let i = 0; i < entries.length; i++) {
       const entry = entries[i];
