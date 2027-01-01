@@ -3,7 +3,12 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createRoutineConversationLoop, type RoutineConversationLoopDeps } from "../../boot/conversation.js";
+import { makeSubagentLoopDeps, patchLoopProvider } from "../../engine/__tests__/support/subagent-loop-fixtures.js";
+import { ConversationLoop } from "../../engine/conversation-loop.js";
+import { MemoryManager } from "../../memory/memory-manager.js";
+import { RoutineEngine } from "../../routines/routine-engine.js";
 import { detectNativePosixShellSupport, initializeRequiredPosixShell } from "../../__tests__/support/native-sandbox.js";
 import { COMMAND_LINE_ALLOW } from "../../__tests__/support/turn-start.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
@@ -44,6 +49,10 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("s
   });
   afterEach(async () => { withdraw(); try { await resetOsSandbox(); } finally { if (project !== "") await cleanupTmpDir(project); project = ""; } });
 
+  const put = (file: string, text: string): void => {
+    mkdirSync(dirname(join(project, file)), { recursive: true });
+    writeFileSync(join(project, file), text);
+  };
   const inScript = (script: string, nobodyThere = true) => {
     writeFileSync(join(project, "try.sh"), `${script}\n`);
     return new BashTool().execute({ command: "sh ./try.sh", timeoutSeconds: 30 }, {
@@ -146,7 +155,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("s
       ["src/index.js", "exports.add = (a, b) => a + b;\n"], ["test/fixtures/server.pem", KEY.privateKey],
       ["test/a.test.js", `require("node:test")("adds, with a key of its own", () => { require("node:crypto").createPrivateKey(require("node:fs").readFileSync(__dirname + "/fixtures/server.pem")); if (require("../src").add(1, 2) !== 3) throw new Error("sum"); });\n`],
       ["package.json", JSON.stringify({ name: "x", version: "1.0.0", scripts: { test: "node --test test/", build: "cp -r src dist", pack: "mkdir out && cp -r . out/copy" } })],
-    ] as const) { mkdirSync(dirname(join(project, file)), { recursive: true }); writeFileSync(join(project, file), text); }
+    ] as const) put(file, text);
     git("add", "."); git("commit", "-qm", "first");
     writeFileSync(join(project, "src/index.js"), "exports.add = (a, b) => b + a;\n");
     for (const command of ["npm test", "npm run build && cat dist/index.js", "git status --short", "git commit -a -m second"]) {
@@ -158,5 +167,49 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("s
     expect(copied.output).toMatch(/(?:Not read|읽지 않음): .*\.env\.local/u);
     expect(existsSync(join(project, "out/copy/src/index.js"))).toBe(true);
     expect(existsSync(join(project, "out/copy/test/server.pem"))).toBe(true);
+  }, 120_000);
+
+  it.each(["allow", "auto"] as const)("holds in a schedule that the app's own engine runs, in %s", async mode => {
+    execFileSync("git", ["init", "-q"], { cwd: project });
+    for (const key of ["name", "email"]) execFileSync("git", ["config", `user.${key}`, "alice@example.invalid"], { cwd: project });
+    put(".gitignore", "*\n!/a.txt\n");
+    execFileSync("git", ["add", "a.txt"], { cwd: project });
+    const root = `${project}-schedule`;
+    const memory = new MemoryManager({ aveDir: join(root, "memory") });
+    memory.load();
+    const manager = new PermissionManager(join(root, "permissions.json"));
+    manager.setMode(mode);
+    const registry = new ToolRegistry();
+    registry.register(new BashTool());
+    vi.spyOn(ConversationLoop.prototype, "getSessionExecutionCwd").mockReturnValue(project);
+    // A schedule runs no scripts or tests with nobody there (schedule-permission-grid.test.ts), but it searches and commits.
+    const commands = [`grep -r ${MARK} .`, ...(mode === "allow" ? ["git commit -a -m nightly"] : [])], results: string[] = [];
+    let round = 0;
+    patchLoopProvider({ vendor: "openai", async *streamTurn({ messages }) {
+      if (round > 0) results.push(JSON.stringify(messages.findLast(message => message.role === "tool_result")));
+      const command = commands[round++];
+      if (command === undefined) {
+        yield { type: "text_delta", text: "<summary>Done</summary>" };
+        yield { type: "message_complete", stopReason: "end_turn" };
+        return;
+      }
+      yield { type: "tool_call", id: `call-${round}`, name: "bash", input: { command } };
+      yield { type: "message_complete", stopReason: "tool_use" };
+    } });
+    try {
+      const deps = { ...makeSubagentLoopDeps(registry, { memoryManager: memory, permissionManager: manager, approvalGate: new ApprovalGate(null) as never }),
+        pluginRuntime: { listPluginCards: () => [], isPluginEnabled: () => true, listPluginIds: () => [] } } as unknown as RoutineConversationLoopDeps;
+      const engine = new RoutineEngine({ createConversationLoop: routine => createRoutineConversationLoop(deps, { scope: routine.scope }) });
+      await engine.runRoutine({ id: "nightly", trigger: "schedule", prePrompt: "Look for the word" });
+      const [search = "", commit = ""] = results;
+      expect(search).toContain(`a.txt:${MARK}`);
+      for (const file of CLOSED) expect(search, file).not.toContain(`./${file}:${MARK}`);
+      expect(search).toMatch(/(?:Not read|읽지 않음): [^"]*\.env/u);
+      if (mode === "allow") expect(commit).toContain("nightly");
+    } finally {
+      vi.restoreAllMocks();
+      memory.sessions.closeSearchIndex();
+      await cleanupTmpDir(root);
+    }
   }, 120_000);
 });
