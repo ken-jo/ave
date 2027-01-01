@@ -2990,7 +2990,8 @@ export class PermissionManager {
     const shellRestricted = ruleScopes.flat().some(rule => rule.action !== "allow" && /^(?:Bash|PowerShell)\(/u.test(rule.pattern));
     const commandLineTextStaysHere = (): boolean => {
       const program = toolName === "bash" ? parsed?.analysis.ok ? parsed.analysis.program : undefined : shownPlan;
-      if (program === undefined) return false;
+      // Ave has no plan of a cmdlet, nor of a program with a grammar of its own behind a pipe (on Windows `curl.exe` is one). The plain form of a send is read completely.
+      if (program === undefined) return sendsProjectFile;
       const text = readCommandLineText(program);
       // After content from outside and a file read a person gets a card for a deletion; the project's own programs go on (owner decision 2026-12-31).
       return !text.actsElsewhere && !(shellRestricted && text.handsOnShellText) && !(context.floorSetAside && text.commands.some(discardsFiles))
@@ -2998,7 +2999,7 @@ export class PermissionManager {
     };
     const commandLineWork = isolatedRootCommand && headlessShellExecution && this.isUnattendedCommandLineRun(context) &&
       // PowerShell shows no commands inside its blocks, so only a text whose every command Ave reads counts there.
-      (shownPlan === undefined ? toolName === "bash" : staysInProject(shownPlan)) &&
+      (shownPlan === undefined ? toolName === "bash" || sendsProjectFile : staysInProject(shownPlan)) &&
       // On Windows a path such as `/etc/passwd` has no place to compare with the project; it is outside in every form of a command.
       shellPaths?.unmappedFile !== true && commandLineTextStaysHere();
     // Isolated project work: unknown programs, and files moved or copied, inside the project (owner decisions 2026-12-25 and 2026-12-31).
