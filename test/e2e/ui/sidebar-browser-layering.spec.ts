@@ -79,9 +79,11 @@ test("sidebar overlay and rail tooltip stay above an embedded page", async ({ br
     expect(geometry.overlaps).toBe(true);
     expect(geometry.hit).toBe(true);
     await page.screenshot({ path: testInfo.outputPath("sidebar-overlay-over-page.png") });
+    const composer = page.locator('[data-composer-surface="main"] [data-testid="composer-textarea"]');
+    await expect(composer).toBeHidden();
     await action.click();
     // The click must reach the sidebar row, which opens its conversation, and not the page beneath it.
-    await expect(page.locator('[data-composer-surface="main"] [data-testid="composer-textarea"]')).toBeVisible();
+    await expect(composer).toBeVisible();
     expect(await pagePresses()).toBe(0);
   } finally {
     if (context) await teardownSeededElectron(context, { terminate: true });

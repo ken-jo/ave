@@ -1031,7 +1031,6 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
                   </Label>
                   <NativeSelect
                     id={formIds.transport}
-                    size="sm"
                     className="w-full"
                     value={form.transport}
                     onChange={(e) =>
@@ -1051,7 +1050,6 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
                   </Label>
                   <NativeSelect
                     id={formIds.auth}
-                    size="sm"
                     className="w-full"
                     value={form.auth}
                     onChange={(e) =>

@@ -568,23 +568,6 @@
     transition: height var(--motion-fast) var(--motion-ease-standard);
   }
   /* A ghost pressable is flat until hovered, then raised; pressing still sinks. */
-  /* A finger needs 44px (docs/DESIGN.md, Controls). The box stays what the size ladder says; the target grows around
-     it, so nothing moves. Declared in this layer so that a positioning utility on the element still wins. */
-  @media (pointer: coarse) {
-    .ave-hit {
-      position: relative;
-    }
-    .ave-hit::after {
-      content: "";
-      position: absolute;
-      top: 50%;
-      left: 50%;
-      width: max(100%, 44px);
-      height: max(100%, 44px);
-      transform: translate(-50%, -50%);
-    }
-  }
-
   .ave-press-ghost {
     --plate-top: transparent;
     --plate-bottom: transparent;

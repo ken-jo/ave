@@ -178,7 +178,6 @@ function SwitchSelect({ view, label, disabled, onChange, testId }: {
     : view.effective ? t("gitMarketplace.updates.switch.defaultOn") : t("gitMarketplace.updates.switch.defaultOff");
   return (
     <NativeSelect
-      size="sm"
       aria-label={label}
       value={view.lockedByPolicy ? (view.effective ? "on" : "off") : (view.override ?? "default")}
       disabled={disabled || view.lockedByPolicy}

@@ -3,7 +3,7 @@
  * may use, its stored data, and what the agent of the owning conversation may open here. Every value is the host's own;
  * the page supplies none of it.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { NativeSelect } from "../../../components/ui/native-select.js";
 import { Button } from "../../../components/ui/button.js";
 import { useTranslation } from "../../../i18n/react.js";
@@ -11,6 +11,7 @@ import { BROWSER_SITE_DECISIONS, BROWSER_SITE_PERMISSIONS, browserWorkspaceUrl, 
 import { useBrowserWorkspaceSnapshot } from "../preview/browser-page-status.js";
 
 export function BrowserSiteInfo({ api, tabId, chrome }: { api: BrowserWorkspaceApi; tabId: string; chrome: "background" | "card" }) {
+  const permissionIdPrefix = useId();
   const { t } = useTranslation();
   const snapshot = useBrowserWorkspaceSnapshot();
   const tab = snapshot?.tabs.find((candidate) => candidate.tabId === tabId);
@@ -44,8 +45,8 @@ export function BrowserSiteInfo({ api, tabId, chrome }: { api: BrowserWorkspaceA
       <p data-testid="browser-site-info-connection" data-secure={secure}>{t(secure ? "browserSiteInfo.secure" : "browserSiteInfo.notSecure")}</p>
       <div className="grid grid-cols-2 gap-1">
         {BROWSER_SITE_PERMISSIONS.filter((permission) => permission !== "fullscreen" || snapshot.capabilities.fullscreen).map((permission) => (
-          <label htmlFor={`browser-site-permission-${permission}`} key={permission} className="flex items-center justify-between gap-2">{t(`browserWorkspace.permission.${permission}`)}
-            <NativeSelect id={`browser-site-permission-${permission}`} size="sm" aria-label={t(`browserWorkspace.permission.${permission}`)} value={decision(permission)} data-testid={`browser-site-info-permission-${permission}`}
+          <label htmlFor={`${permissionIdPrefix}-${permission}`} key={permission} className="flex items-center justify-between gap-2">{t(`browserWorkspace.permission.${permission}`)}
+            <NativeSelect id={`${permissionIdPrefix}-${permission}`} size="sm" aria-label={t(`browserWorkspace.permission.${permission}`)} value={decision(permission)} data-testid={`browser-site-info-permission-${permission}`}
               onChange={(event) => { void api.setSitePermission({ ...target, origin, permission, decision: event.target.value as BrowserSiteDecision }).then((result) => setFailed(!result.ok)); }}>
               {BROWSER_SITE_DECISIONS.map((option) => <option key={option} value={option}>{t(`browserWorkspace.decision.${option}`)}</option>)}
             </NativeSelect>

@@ -154,7 +154,6 @@ export function PricingOverridesSection() {
               className="grid grid-cols-[minmax(0,9rem)_minmax(0,1fr)_minmax(0,6rem)_minmax(0,6rem)_auto] items-center gap-2"
             >
               <NativeSelect
-                size="sm"
                 value={row.vendor}
                 disabled={disabled}
                 onChange={(e) => editRow(index, { vendor: e.target.value })}

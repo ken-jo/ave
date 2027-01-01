@@ -396,7 +396,6 @@ export function PluginConfigSchemaForm({
                 data-setting-id={settingId}
                 disabled={hasMissingRequiredSecrets}
                 aria-disabled={waiting}
-                size="sm"
                 className="w-full has-[select[aria-disabled=true]]:opacity-50"
                 value={(value ?? prop.default ?? "") as string | number}
                 onChange={(e) => {

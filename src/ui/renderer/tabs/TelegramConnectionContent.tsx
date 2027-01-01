@@ -402,7 +402,6 @@ export function TelegramConnectionContent({ api, onCompleted }: TelegramConnecti
                   <span>{t("telegramConnection.approvalDurationLabel")}</span>
                   <NativeSelect
                     data-settings-transient="approval-duration-draft"
-                    size="sm"
                     value={duration}
                     disabled={busy}
                     onChange={(event) => setDuration(event.target.value as TelegramApprovalDurationPreset)}

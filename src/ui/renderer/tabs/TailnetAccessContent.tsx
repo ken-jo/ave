@@ -388,7 +388,6 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
                 <NativeSelect
                   id={invitationDurationId}
                   data-settings-transient="invitation-and-share-draft"
-                  size="sm"
                   value={invitationDuration}
                   disabled={busy !== null}
                   onChange={(event) => setInvitationDuration(event.target.value as TailnetInvitationDurationPreset)}
@@ -465,7 +464,6 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
                 <NativeSelect
                   id={sharePermissionId}
                   data-settings-transient="invitation-and-share-draft"
-                  size="sm"
                   value={sharePermission}
                   disabled={busy !== null}
                   onChange={(event) => {
@@ -484,7 +482,6 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
                 <NativeSelect
                   id={shareDurationId}
                   data-settings-transient="invitation-and-share-draft"
-                  size="sm"
                   value={shareDuration}
                   disabled={busy !== null}
                   onChange={(event) => setShareDuration(event.target.value as TailnetShareDurationPreset)}

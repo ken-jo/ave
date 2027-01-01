@@ -12,10 +12,10 @@ import { cn } from "../../lib/utils.js";
  * a ring would ride the plate's shadow transition.
  *
  * The call site passes `variant` and `size` and nothing that changes the box (docs/DESIGN.md, Controls;
- * scripts/check-control-tokens.mjs). For a finger the target grows to 44px around the box without moving it (`ave-hit`).
+ * scripts/check-control-tokens.mjs).
  */
 const buttonVariants = cva(
-  "ave-hit inline-flex items-center justify-center whitespace-nowrap rounded-md text-body-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50 aria-disabled:opacity-50",
+  "inline-flex items-center justify-center whitespace-nowrap rounded-md text-body-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50 aria-disabled:opacity-50",
   {
     variants: {
       variant: {

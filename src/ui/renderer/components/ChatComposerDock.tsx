@@ -509,6 +509,7 @@ export function ChatComposerDock({
                 subscriptionRuntimePolicy={subscriptionRuntimePolicy}
                 subscriptionUnavailableProvider={subscriptionUnavailableProvider}
                 subscriptionPendingProvider={subscriptionPendingProvider}
+                hasModelCell={Boolean(inputStatusRow)}
               />
             </div>
           ) : null}
@@ -667,6 +668,8 @@ interface ComposerApiKeyChipProps {
   subscriptionRuntimePolicy?: SubscriptionRuntimeUiPolicy;
   onOpenSettings: (tab?: string) => void;
   subscriptionUnavailableProvider?: string;
+  /** The composer has a model cell of its own in its status row: it asks for the model there, so no chip repeats it. */
+  hasModelCell?: boolean;
 }
 
 /** Names what is missing before a message can be sent (`chatSetup`) and leads to where it is set right. */
@@ -677,6 +680,7 @@ export function ComposerApiKeyChip({
   subscriptionUnavailableProvider,
   subscriptionRuntimePolicy,
   subscriptionPendingProvider,
+  hasModelCell = false,
 }: ComposerApiKeyChipProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -694,6 +698,7 @@ export function ComposerApiKeyChip({
   const subscriptionIssue = subscriptionUnavailable || subscriptionPending;
   const chipClass = "inline-flex items-center gap-1.5 rounded-full border border-border-subtle bg-secondary px-2.5 py-1 text-dense text-secondary-foreground transition-colors hover:bg-muted";
   if (setup === "model" && !subscriptionIssue) {
+    if (hasModelCell) return null;
     return (
       <button
         type="button"

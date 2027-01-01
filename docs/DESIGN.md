@@ -897,8 +897,7 @@ not be drawn with the same value.
     `NativeSelect`, never a raw `<select>`. `scripts/check-control-tokens.mjs` fails `bun run build` on the rest.
   - A raw `<button>` is for what is not a command button: a row of a list, tree or menu, a tab, an option, a swatch.
   - A pointer target is at least 24 by 24 CSS px (WCAG 2.2 target size): `sm` and `icon-sm` keep that floor in px at
-    every font size. For a finger (`pointer: coarse`) the target of a button grows to 44px around its box without
-    moving it (`.ave-hit`). Korean wraps between words (`:lang(ko)`
+    every font size. Korean wraps between words (`:lang(ko)`
     sets `word-break: keep-all`); a label that may wrap takes `break-keep`.
 - Token/component ownership:
   - Shared primitives own focus, disabled state, base radius, and control structure.

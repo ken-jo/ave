@@ -263,7 +263,6 @@ export function DiagnosticsSection({ defaultDateFrom, defaultDateTo }: Diagnosti
         actions={
           <div className="flex items-center gap-2">
             <NativeSelect
-              size="sm"
               className="w-28"
               data-settings-transient="true"
               aria-label={t("diagnosticsTab.logLevel")}

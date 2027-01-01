@@ -91,7 +91,6 @@ export function AccessibilitySignalsSettings() {
               <div className="flex shrink-0 flex-wrap items-center gap-3">
               <NativeSelect
                 data-setting-id={`system.${ACCESSIBILITY_SIGNAL_SETTING_KEYS[id]}`}
-                size="sm"
                 value={modes?.[id] ?? ""}
                 disabled={modes === null || saving}
                 aria-label={t("accessibilitySignals.modeAriaLabel", { signal: label })}
@@ -108,6 +107,7 @@ export function AccessibilitySignalsSettings() {
               <Button
                 type="button"
                 variant="outline"
+                className="gap-1.5"
                 aria-label={t("accessibilitySignals.playAriaLabel", { signal: label })}
                 data-testid={`accessibility-signal-play:${id}`}
                 onClick={() => handlePreview(id)}
