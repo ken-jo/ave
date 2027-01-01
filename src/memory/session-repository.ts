@@ -78,7 +78,7 @@ import {
 } from "./session-turn-journal.js";
 
 import { isSuggestionsSession } from "../shared/suggestions-session.js";
-import { openFeatureNamespace, preparePrivateFileDirectory } from "../main/storage/feature-namespace.js";
+import { openFeatureNamespace, preparePrivateFileDirectory, reportTranscriptRecovery } from "../main/storage/feature-namespace.js";
 import { platformHost } from "../main/platform-host.js";
 
 const log = createLogger("memory");
@@ -101,25 +101,45 @@ function* transcriptRows(bytes: Buffer, tail?: { torn: boolean }): Generator<unk
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   for (let start = 0; start < bytes.length;) {
     const next = bytes.indexOf(0x0a, start);
-    const line = decoder.decode(bytes.subarray(start, next < 0 ? bytes.length : next));
+    // A crash can split the last UTF-8 code point. The fatal decoder still
+    // rejects bad bytes anywhere else, including the rest of this same row.
+    const finalAppend = tail && next < 0;
+    const line = decoder.decode(bytes.subarray(start, next < 0 ? bytes.length : next), { stream: finalAppend });
     start = next < 0 ? bytes.length : next + 1;
-    if (!line.trim()) continue;
+    if (!line.trim()) {
+      if (finalAppend) decoder.decode();
+      continue;
+    }
+    let row: unknown;
     try {
-      yield JSON.parse(line);
+      row = JSON.parse(line);
     } catch (error) {
-      // Only an unterminated final object can be a crashed append. Never
-      // discard a complete row, a schema failure or an interior gap.
-      if (!tail || next >= 0 || !(error instanceof SyntaxError)
+      if (!finalAppend || !(error instanceof SyntaxError)
         || !line.trimStart().startsWith("{") || line.trimEnd().endsWith("}")) throw error;
       tail.torn = true;
+      return;
     }
+    // Do not accept stray partial bytes following an otherwise complete row.
+    if (finalAppend) decoder.decode();
+    yield row;
   }
+}
+
+// The ordinary loader and the backup decision must agree on every skipped row.
+// Older tool calls only carried an id. Attachment policy still runs on restore.
+function isTranscriptMessage(row: unknown): boolean {
+  if (!isRecord(row)) return false;
+  if (row.role === "user") return typeof row.content === "string" || Array.isArray(row.content);
+  if (typeof row.content !== "string") return false;
+  if (row.role === "tool_result") return typeof row.toolUseId === "string" && row.toolUseId.length > 0;
+  return row.role === "assistant" && (row.toolCalls == null || (Array.isArray(row.toolCalls)
+    && row.toolCalls.every(call => isRecord(call) && typeof call.id === "string" && call.id.length > 0)));
 }
 
 function needsSalvage(bytes: Buffer): boolean {
   try {
     for (const row of transcriptRows(bytes)) {
-      if (!isRecord(row)) return true;
+      if (isScheduleRunRecord(row) ? !storedSchedule(row) : !isTranscriptMessage(row)) return true;
     }
     return false;
   } catch (error) {
@@ -142,13 +162,7 @@ function readChildTranscript(bytes: Buffer, messages?: unknown[]) {
         records.push(record);
         continue;
       }
-      if (!isRecord(row) || typeof row.role !== "string" || !["assistant", "user", "tool_result"].includes(row.role)
-        || (row.role === "tool_result" && (typeof row.toolUseId !== "string" || !row.toolUseId))
-        || (row.role === "assistant" && row.toolCalls != null && (!Array.isArray(row.toolCalls)
-          || row.toolCalls.some(call => !isRecord(call) || typeof call.id !== "string" || !call.id)))
-        || !(typeof row.content === "string" || (row.role === "user" && Array.isArray(row.content)))) {
-        throw new TypeError();
-      }
+      if (!isTranscriptMessage(row)) throw new TypeError();
       hasMessage = true;
       messages?.push(row);
     }
@@ -1405,7 +1419,10 @@ export class SessionRepository {
     const path = join(this.sessionsDir, id, "original.damaged-jsonl");
     const saved = await preserveRecoveryCopy(path, bytes, target =>
       preparePrivateFileDirectory(target, () => this.assertSessionWritable(id)));
-    if (saved) log.warn({ sessionId: id }, "Saved a recovery copy of a damaged transcript");
+    if (saved) {
+      reportTranscriptRecovery();
+      log.warn({ sessionId: id }, "Saved a recovery copy of a damaged transcript");
+    }
   }
 
   protected async writeSessionTranscriptLocked(sessionId: string, targetPath: string, messages: unknown[], schedules?: ScheduleRunRecord[], archiveNumber?: number): Promise<void> {
@@ -2313,10 +2330,13 @@ export class SessionRepository {
 
   private decodeSession(sessionId: string, raw: string, readMetadata?: MetadataReader) {
     const messages: unknown[] = [];
+    const child = sessionId.startsWith("sub-");
     for (const line of parseJsonlLines(raw)) {
       try {
         const row: unknown = JSON.parse(line);
-        if (!isScheduleRunRecord(row)) messages.push(row);
+        if (isScheduleRunRecord(row)) continue;
+        if (child || isTranscriptMessage(row)) messages.push(row);
+        else log.warn({ sessionId }, "skipping invalid session message");
       } catch {
         log.warn({ sessionId }, "skipping malformed session line");
       }

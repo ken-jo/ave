@@ -3,6 +3,9 @@ import { appendFileSync, closeSync, existsSync, fsyncSync, linkSync, mkdirSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getUsageRange, getUsageSummary } from "../../engine/usage-stats.js";
+import { estimateMessagesTokens } from "../../engine/auto-compact.js";
+import type { GenericMessage } from "../../engine/llm/types.js";
+import { scheduleRunKey } from "../../shared/routines-types.js";
 import { normalizeSessionMetadata, SessionRepository } from "../session-repository.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { syncExistingFile, writeFileAtomic, type syncExistingFileSync, writeUtf8FileAtomic, writeUtf8FileAtomicSync } from "../../lib/atomic-file.js";
@@ -99,6 +102,61 @@ describe("SessionRepository", () => {
     vi.mocked(writeUtf8FileAtomic).mockImplementation(actual.writeUtf8FileAtomic);
     repository.closeSearchIndex();
     await cleanupTmpDir(dir);
+  });
+
+  it.each([
+    "{}", "bad JSON\n{}", 'null\n{"role":"user"}\n{"role":"unexpected","content":"unknown"}',
+    '{"role":"assistant","content":"","toolCalls":[null]}\n{"role":"tool_result","content":"orphan"}',
+    '{"kind":"schedule-run"}',
+  ])(
+    "continues a main session past non-message rows and preserves their exact bytes (%s)", async (invalid) => {
+      const id = "aaaaaaaa-1111-2222-3333-444444444444";
+      const path = join(dir, "sessions", `${id}.jsonl`);
+      const copy = join(dir, "sessions", id, "original.damaged-jsonl");
+      const question = { role: "user", content: [{ type: "text", text: "saved" }] };
+      const answer = { role: "assistant", content: "reply" };
+      const original = Buffer.from(`${JSON.stringify(question)}\r\n${invalid}\r\n${JSON.stringify(answer)}\r\n`);
+      writeFileSync(path, original);
+      const rows = repository.loadSession(id) as GenericMessage[];
+      const next: GenericMessage = { role: "user", content: "continue" };
+      expect(estimateMessagesTokens([...rows, next])).toBeGreaterThan(0);
+      expect(rows).toMatchObject([question, answer]);
+      expect(existsSync(copy)).toBe(false);
+      await repository.appendSessionProgress(id, [...rows, next]);
+      expect(readFileSync(copy)).toEqual(original);
+      expect(repository.loadSession(id)).toMatchObject([question, answer, next]);
+    },
+  );
+
+  it("keeps legacy tool pairs, compact boundaries, and valid schedule rows without a damage copy", async () => {
+    const id = "aaaaaaaa-1111-2222-3333-444444444444";
+    const path = join(dir, "sessions", `${id}.jsonl`);
+    const run = { routineId: "daily", firedAt: "2026-01-01T00:00:00Z", status: "done" };
+    const schedule = { kind: "schedule-run", id: scheduleRunKey(run.routineId, run.firedAt), title: "Daily", recordedAt: 1234, run };
+    const messages = [
+      { role: "user", content: "summary", meta: { compactBoundary: true } },
+      { role: "assistant", content: "", toolCalls: [{ id: "call" }] },
+      { role: "tool_result", toolUseId: "call", content: "done" },
+    ];
+    writeFileSync(path, [...messages, schedule].map((row) => JSON.stringify(row)).join("\n"));
+    const rows = repository.loadSession(id) ?? [];
+    expect(rows).toMatchObject(messages);
+    await repository.saveSession(id, [...rows, { role: "user", content: "next" }]);
+    expect(existsSync(join(dir, "sessions", id, "original.damaged-jsonl"))).toBe(false);
+    expect(readFileSync(path, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line))).toContainEqual(schedule);
+  });
+
+  it.each([1, 2])("saves and reopens after a Korean character is cut after %i bytes", async count => {
+    const id = "aaaaaaaa-1111-2222-3333-444444444444";
+    const path = join(dir, "sessions", `${id}.jsonl`);
+    const prefix = Buffer.from('{"role":"user","content":"기존 질문"}\n{"role":"assistant","content":"');
+    const original = Buffer.concat([prefix, Buffer.from("한").subarray(0, count)]);
+    writeFileSync(path, original);
+    const rows = repository.loadSession(id) ?? [];
+    expect(rows).toHaveLength(1);
+    await repository.saveSession(id, [...rows, { role: "assistant", content: "이어서 작성" }]);
+    expect(repository.loadSession(id)).toMatchObject([{ content: "기존 질문" }, { content: "이어서 작성" }]);
+    expect(readFileSync(join(dir, "sessions", id, "original.damaged-jsonl"))).toEqual(original);
   });
 
   it("preserves the exact damaged original through repair and removes it on deletion", async () => {
