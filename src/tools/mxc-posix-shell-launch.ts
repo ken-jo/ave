@@ -259,7 +259,7 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
     const held = await holdMxcLinuxPlaceholders(lookups, (current) => rankPosixContainerRows(model, "bubblewrap", current));
     lifecycle.defer(() => held.release());
     return {
-      lookups, listener, held, assertClosedPlaces: closedPlacesRemain(saved.rows), newRepositories, grants: held.grants, narrowedWriteRoots: mandatory.narrowedWriteRoots,
+      lookups, listener, held, assertClosedPlaces: closedPlacesRemain(saved.rows), heldFolders: saved.held, newRepositories, grants: held.grants, narrowedWriteRoots: mandatory.narrowedWriteRoots,
       writeRoots: saved.allowWrite, enclosing: undefined, linked: linkedWrites, unheldRules: saved.unheld,
       // The sweep removes the closed names that were absent before the command.
       gitControlSnapshot: mandatory.gitControlSnapshot && { ...mandatory.gitControlSnapshot,
@@ -338,7 +338,7 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
       }
       const { request, grants } = projected ?? seatbeltBaseline();
       return {
-        lookups, listener, held: undefined, assertClosedPlaces: undefined, newRepositories, grants, narrowedWriteRoots, writeRoots: mandatory.allowWrite,
+        lookups, listener, held: undefined, assertClosedPlaces: undefined, heldFolders: locked, newRepositories, grants, narrowedWriteRoots, writeRoots: mandatory.allowWrite,
         gitControlSnapshot: undefined, enclosing, linked, request, environment: undefined,
         unheldRules: fileDenies.filter(deny => !heldRules.includes(deny)).map(deny => deny.rule),
       };
@@ -384,7 +384,7 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
       composition = await composeMac();
     }
   }
-  const { lookups, listener, held, newRepositories, grants, narrowedWriteRoots, enclosing, linked, request, environment, assertClosedPlaces, ...composed } = composition;
+  const { lookups, listener, held, newRepositories, grants, narrowedWriteRoots, enclosing, linked, request, environment, assertClosedPlaces, heldFolders, ...composed } = composition;
   // A shell that only waits writes nothing: the host keeps its own Git writes until a command runs.
   if (enclosing !== undefined && !waits) lifecycle.defer(holdSandboxGitWrites([enclosing.root, ...enclosing.rows.writableRoots]));
   if (waiting !== undefined) {
@@ -416,6 +416,7 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
     return {
       fromWaiting: true,
       carvedReadLimitedAt: grants.carvedReadLimitedAt,
+      heldFolders,
       proxyPort: listener.port,
       narrowedWriteRoots,
       unheldRules: [...new Set(composed.unheldRules)],
@@ -507,6 +508,7 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
       },
     },
     carvedReadLimitedAt: grants.carvedReadLimitedAt,
+    heldFolders,
     proxyPort: listener.port,
     narrowedWriteRoots,
     /** Saved rules this start could not hold. */

@@ -3225,7 +3225,11 @@ paths with it, and the composers of the isolation turn the same list into rows, 
   the rule is saved, with the reason; so is, on Linux, a pattern with `**` that begins at the root of the disk.
 - The isolation is wider in one point: what is closed for reading cannot be changed or moved there, since under another name it would be open.
   A closed file is known by its path, so the folders above it keep their place while a command runs: none can be moved, removed or replaced, from the
-  file up to the write folder. Both systems find them by the same look-up when the command starts; folders without a closed file can be moved as ever.
+  file up to the write folder. They follow from the closed
+  paths found when the command starts; on macOS each name in the write folders is asked of the rule itself, so the form of a rule does not matter. Folders
+  without a closed file can be moved as ever. A folder that cannot be listed is held too. A refused move names the rule and the closed file.
+  Not held: a folder in the shared temporary folders, which hold what all programs of this computer leave there, and a folder whose first closed file another
+  program makes while the command runs. The file itself is closed there by its name.
   For a path that does not exist yet, the folders it names cannot be created. A file's name and size stay visible.
 - The run's own `HOME` and temp folder and `/dev` are not the person's files and stay open under every rule. A rule on a folder above the
   system's program folders leaves those open; a rule on one of them, or inside one, holds. Programs installed elsewhere are closed by such a rule.
@@ -3241,6 +3245,8 @@ paths with it, and the composers of the isolation turn the same list into rows, 
 - Extensions, their workers and MCP servers start with the closed files closed, by the rules of every known project. One fails to start, naming
   the rule, only when a rule closes its program or its whole folder. A rule saved while one runs holds from its next start. The rules of every
   registered project, and of each project that has rules of its own, are read before the first one starts with the app; rules that cannot be read stop the start.
+- A look-up ends after ten seconds. What was listed until then is kept, so the next command goes on from there. Until all is listed, macOS holds every folder in
+  that write folder, and Linux does not run the command; macOS says once which folder and which rule took the time.
 - The look-up is made once for a start and is no part of the decision, so files that come and go never void it. Reading the saved rules again moves the
   decision's epoch only when their content changed; a call refused for that names the part that did.
 - What the person closed is a required part of every start of an isolated command and of every holder, so a new way to start one does not compile without it.

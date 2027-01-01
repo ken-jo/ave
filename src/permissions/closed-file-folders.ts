@@ -1,62 +1,121 @@
 import { posix } from "node:path";
-import { lookUpPattern, newLookUpRound } from "./kept-pattern-look-up.js";
+import { baseAllowedDirectories } from "./base-allowed-directories.js";
+import { lookThrough, newLookUpRound } from "./kept-pattern-look-up.js";
 import { atOrUnder } from "./mxc-posix.js";
-import { denyCovers, type IsolatedFileDeny } from "./rules/scoped-rule-matcher.js";
+import { denyCovers, denyNames, denyReaches, type IsolatedFileDeny } from "./rules/scoped-rule-matcher.js";
+import { resolvePathForPolicy } from "./sensitive-paths.js";
+import { withLocalityDecision } from "../shared/local-path-io.js";
 
 /** More folders than this would outgrow the profile. */
 const MAX_LOCKED_FOLDERS = 400;
+
+/** What keeps a folder in its place: a saved rule and the closed path, which is a folder where not every closed file below is known. */
+export interface HeldBy { readonly rule: string; readonly path: string }
 
 /** Folders that must keep their name while a command runs, since a closed file is known by its path. */
 export interface LockedFolders {
   readonly folders: readonly string[];
   /** Folders in which every folder keeps its name, as too many hold a closed file or they could not all be looked at. */
   readonly wholly: readonly string[];
+  /** Write folders that could not be looked through in time, each with a rule that asks for it. */
+  readonly unfinished: readonly HeldBy[];
+  /** What holds this folder, if something does: a closed path holds itself. */
+  readonly heldBy: (folder: string) => HeldBy | undefined;
 }
 
-/**
- * The folders above every file that a saved pattern closes now, up to each write folder. A rule that names its path has its folders
- * from its own words. All paths are given as the disk keeps them.
- */
-export async function foldersOfClosedFiles(denies: readonly IsolatedFileDeny[], writes: readonly string[], signal: AbortSignal): Promise<LockedFolders> {
-  // The folders by the entry of a write folder they lie in, which is given up as a whole when there are too many.
-  const entries = new Map<string, Set<string>>(), wholly: string[] = [];
-  const patterns = denies.filter(deny => deny.pattern), round = newLookUpRound();
-  for (const root of patterns.length === 0 ? [] : new Set(writes)) {
-    try {
-      for (const deny of patterns) {
-        // The shared temporary folders are write folders of every command; a rule about the project has nothing to find there.
-        const pattern = patternBelow(deny.path, root);
-        for (const path of pattern === undefined ? [] : await lookUpPattern(pattern, [root], signal, round)) {
-          if (!denyCovers(deny, path)) continue;
-          const above: string[] = [];
-          for (let folder = posix.dirname(path); folder !== root && atOrUnder(folder, root, false); folder = posix.dirname(folder)) above.push(folder);
-          const entry = above.at(-1);
-          if (entry !== undefined) {
-            const inside = entries.get(entry) ?? new Set<string>();
-            for (const folder of above) inside.add(folder);
-            entries.set(entry, inside);
-          }
-        }
-      }
-    } catch (error) {
-      signal.throwIfAborted();
-      if (!(error instanceof DOMException && error.name === "TimeoutError")) throw error;
-      wholly.push(root);
-    }
+export interface ClosedPath extends HeldBy { readonly root: string }
+
+/** The write folders to look through: the shared temporary folders hold what all programs of this computer leave there. */
+function withoutSharedTemporaryFolders(writes: Iterable<string>): readonly string[] {
+  const shared = withLocalityDecision(() => new Set(baseAllowedDirectories().map(path => resolvePathForPolicy(path))));
+  return [...new Set(writes)].filter(path => !shared.has(path));
+}
+
+/** The folders above these closed paths, up to the write folder each was found in. */
+export function foldersAbove(closed: Iterable<ClosedPath>, unfinished: readonly HeldBy[], named: readonly ClosedPath[] = []): LockedFolders {
+  const above = ({ root, path }: ClosedPath) => {
+    const folders: string[] = [];
+    for (let folder = posix.dirname(path); folder !== root && atOrUnder(folder, root, false); folder = posix.dirname(folder)) folders.push(folder);
+    return folders;
+  };
+  const reasons = new Map<string, HeldBy>(), wholes = new Map(unfinished.map(each => [each.path, each]));
+  const reasonFor = (folders: readonly string[], { rule, path }: HeldBy) => {
+    for (const folder of folders) if (!reasons.has(folder)) reasons.set(folder, { rule, path });
+  };
+  // By the entry of a write folder they lie in, which is given up as a whole when there are too many.
+  const entries = new Map<string, Set<string>>();
+  for (const each of closed) {
+    const folders = above(each), entry = folders.at(-1);
+    reasonFor([each.path, ...folders], each);
+    if (entry === undefined) continue;
+    const inside = entries.get(entry) ?? new Set<string>();
+    for (const folder of folders) inside.add(folder);
+    entries.set(entry, inside);
   }
+  // The profile has the folders of these from the rule's own words.
+  for (const each of named) reasonFor([each.path, ...above(each)], each);
   let count = 0;
   const folders: string[] = [];
   for (const [entry, inside] of [...entries].sort(([, a], [, b]) => a.size - b.size)) {
     count += inside.size;
     if (count <= MAX_LOCKED_FOLDERS) folders.push(...inside);
-    else { folders.push(entry); wholly.push(entry); }
+    else {
+      folders.push(entry);
+      wholes.set(entry, { rule: reasons.get(entry)?.rule ?? "", path: entry });
+    }
   }
-  return { folders: folders.sort(), wholly };
+  return {
+    folders: folders.sort(), wholly: [...wholes.keys()], unfinished,
+    heldBy: folder => reasons.get(folder) ?? [...wholes].find(([whole]) => folder !== whole && atOrUnder(folder, whole, false))?.[1],
+  };
 }
 
-/** Where a pattern can meet a write folder: as it is below it, by its last name alone when it begins above it, and nowhere when they lie apart. */
-function patternBelow(pattern: string, root: string): string | undefined {
-  const base = posix.dirname(`${pattern.slice(0, pattern.search(/[*?]/u))}x`);
-  if (atOrUnder(base, root, false)) return pattern;
-  return atOrUnder(root, base, false) ? `${root}/**/${posix.basename(pattern)}` : undefined;
+/** Every path in these folders that a rule closes by its own name, as the file tools judge it. What lies in a closed folder is closed with it. */
+function* closedIn(
+  folders: Iterable<readonly [folder: string, names: readonly string[] | undefined]>, denies: readonly IsolatedFileDeny[], root: string,
+): Generator<undefined, readonly ClosedPath[], undefined> {
+  const found: ClosedPath[] = [];
+  const closedFolders = denies.map(deny => ({ deny, closes: denyNames(deny), closed: new Map<string, boolean>() }));
+  let seen = 0;
+  for (const [folder, names] of folders) {
+    for (const { deny, closes, closed } of closedFolders) {
+      const isClosed = (at: string): boolean => {
+        if (at === root || !atOrUnder(at, root, false)) return false;
+        const known = closed.get(at) ?? (isClosed(posix.dirname(at)) || closes(at));
+        closed.set(at, known);
+        return known;
+      };
+      if (isClosed(folder)) continue;
+      // A folder that cannot be listed may hold a closed file, and who knows its name can open it.
+      if (names === undefined) found.push({ root, rule: deny.rule, path: posix.join(folder, "*") });
+      for (const name of names ?? []) {
+        if (closes(posix.join(folder, name))) found.push({ root, rule: deny.rule, path: posix.join(folder, name) });
+        if (++seen % 256 === 0) yield;
+      }
+    }
+  }
+  return found;
+}
+
+/**
+ * The folders above every path that is closed now, up to each write folder. Which paths those are is asked of the rule itself, name by name,
+ * so that no form of a rule is read in two ways. All paths are given as the disk keeps them.
+ */
+export async function foldersOfClosedFiles(denies: readonly IsolatedFileDeny[], writes: readonly string[], signal: AbortSignal): Promise<LockedFolders> {
+  const closed: ClosedPath[] = [], unfinished: HeldBy[] = [], round = newLookUpRound();
+  const roots = [...new Set(writes)];
+  for (const root of withoutSharedTemporaryFolders(roots)) {
+    // A rule that closes the whole write folder leaves no name in it open.
+    const patterns = denies.filter(deny => deny.pattern && denyReaches(deny, root) && !denyCovers(deny, root));
+    if (patterns.length === 0) continue;
+    try {
+      closed.push(...await lookThrough(root, JSON.stringify(patterns.map(({ rule, path }) => [rule, path])), signal, round, folders => closedIn(folders, patterns, root)));
+    } catch (error) {
+      signal.throwIfAborted();
+      if (!(error instanceof DOMException && error.name === "TimeoutError")) throw error;
+      unfinished.push({ rule: patterns[0]?.rule ?? "", path: root });
+    }
+  }
+  const named = roots.flatMap(root => denies.filter(deny => !deny.pattern && atOrUnder(deny.path, root, false)).map(({ rule, path }) => ({ root, rule, path })));
+  return foldersAbove(closed, unfinished, named);
 }

@@ -1,6 +1,7 @@
 import { existsSync, readdirSync } from "node:fs";
 import { posix } from "node:path";
 import { t } from "../i18n/index.js";
+import { foldersAbove, type ClosedPath, type LockedFolders } from "./closed-file-folders.js";
 import { lookUpPattern, newLookUpRound } from "./kept-pattern-look-up.js";
 import { atOrUnder, canonicalPath, type PosixPolicyLookups } from "./mxc-posix.js";
 import { policyFloorRow, type PolicyFloorRow } from "./policy-model.js";
@@ -36,9 +37,9 @@ export async function heldLinuxFileDenies(input: {
   readonly floorPierces: readonly string[];
   readonly lookups: PosixPolicyLookups;
   readonly signal: AbortSignal;
-}): Promise<{ allowRead: readonly string[]; allowWrite: readonly string[]; floorPierces: readonly string[]; rows: readonly PolicyFloorRow[]; unheld: readonly string[]; mounts: number }> {
+}): Promise<{ allowRead: readonly string[]; allowWrite: readonly string[]; floorPierces: readonly string[]; rows: readonly PolicyFloorRow[]; unheld: readonly string[]; mounts: number; held: LockedFolders | undefined }> {
   const { denies, lookups } = input;
-  if (denies.length === 0) return { allowRead: input.allowRead, allowWrite: input.allowWrite, floorPierces: input.floorPierces, rows: [], unheld: [], mounts: 0 };
+  if (denies.length === 0) return { allowRead: input.allowRead, allowWrite: input.allowWrite, floorPierces: input.floorPierces, rows: [], unheld: [], mounts: 0, held: undefined };
   const physical = (path: string) => canonicalPath(path, true, lookups);
   const own = input.own.map(physical);
   const isOwn = (path: string) => own.some(root => atOrUnder(path, root, false));
@@ -47,7 +48,7 @@ export async function heldLinuxFileDenies(input: {
   const readable = (paths: readonly string[]) => paths.filter(path => !closes("read", path));
   const writes = readable(input.allowWrite);
   const rows: PolicyFloorRow[] = [];
-  const unheld: string[] = [];
+  const unheld: string[] = [], closed: ClosedPath[] = [];
   const mounts = new Set<string>();
   const round = newLookUpRound();
   // The run's own folders are new at every start, and no rule is about them.
@@ -72,6 +73,7 @@ export async function heldLinuxFileDenies(input: {
     const needed = new Set(mounts);
     for (const path of topmost) {
       needed.add(path);
+      for (const root of roots) if (atOrUnder(path, root, false)) closed.push({ root, path, rule: deny.rule });
       for (let above = posix.dirname(path); above !== "/" && !roots.has(above); above = posix.dirname(above)) needed.add(above);
     }
     if (needed.size > MAX_RULE_MOUNTS) {
@@ -87,7 +89,7 @@ export async function heldLinuxFileDenies(input: {
   return {
     allowRead: [...readable(input.allowRead), ...writes.filter(path => closes("edit", path)), ...open],
     allowWrite: writes.filter(path => !closes("edit", path)),
-    floorPierces: readable(input.floorPierces), rows, unheld, mounts: mounts.size,
+    floorPierces: readable(input.floorPierces), rows, unheld, mounts: mounts.size, held: foldersAbove(closed, []),
   };
 }
 

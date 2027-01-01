@@ -116,7 +116,7 @@ function fixture(
     const releaseBoundary = changedAtRelease ?? availabilityReleaseBoundary;
     return {
       fromWaiting: false, waits: undefined,
-      proxyPort: 43115, unheldRules: [], narrowedWriteRoots: [], carvedReadLimitedAt: undefined, holdsHostGit: false,
+      proxyPort: 43115, unheldRules: [], narrowedWriteRoots: [], carvedReadLimitedAt: undefined, heldFolders: undefined, holdsHostGit: false,
       retryStop: async () => false,
       spendsPermitAtGrant: releaseBoundary === "grant", checkBackend: () => {},
       start: (_label, authorize, authorizeEnvironmentRelease) => {

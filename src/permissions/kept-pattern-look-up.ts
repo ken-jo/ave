@@ -5,12 +5,12 @@ import { expandReadDenyGlobLinuxSteps, finishInTurns, type GlobWalkListings } fr
 /** A look-up that takes longer fails, and its caller says what follows. */
 const LOOK_UP_MS = 10_000;
 
-interface KeptLookUp { readonly folders: ReadonlyMap<string, string>; readonly paths: readonly string[] }
+interface KeptLookUp { readonly folders: ReadonlyMap<string, string>; readonly result: unknown }
 const keptLookUps = new Map<string, KeptLookUp>();
 const MAX_KEPT_LOOK_UPS = 32;
 /** What each folder held, so that after a change only the changed folders are listed again. */
 const keptListings = new Map<string, { readonly stamp: string; readonly listing: Listing }>();
-const MAX_KEPT_LISTINGS = 50_000;
+const MAX_KEPT_LISTINGS = 200_000;
 /** A change so close to the look-up could carry the same time as the state it read. */
 const SETTLED_NS = 50_000_000n;
 
@@ -66,36 +66,74 @@ class WalkListings extends Map<string, Listing> {
   }
 }
 
-/** The paths a saved pattern names now. The result is kept as long as no folder it was read from has changed. */
-export async function lookUpPattern(pattern: string, grants: readonly string[], signal: AbortSignal, round: LookUpRound): Promise<readonly string[]> {
-  // Everything at any depth is closed with the entries of the first folder. The lookup reads `[` as a class of characters; in a
-  // saved rule it is part of a name.
-  const literal = pattern.replace(/\/\*\*\/\*$/u, "/*").replaceAll("[", "[[]");
-  const wildcard = pattern.search(/[*?]/u);
-  const walkFromRoot = posix.dirname(`${pattern.slice(0, wildcard)}x`) === "/";
-  const limit = AbortSignal.any([signal, AbortSignal.timeout(LOOK_UP_MS)]);
-  const key = JSON.stringify([literal, grants]);
-  const kept = keptLookUps.get(key);
-  if (kept !== undefined && await finishInTurns(unchanged(kept, round), limit)) return kept.paths;
-  keptLookUps.delete(key);
-  const unlistable = new Set<string>();
-  const listings = new WalkListings(round);
-  const found = await finishInTurns(expandReadDenyGlobLinuxSteps(literal, grants, unlistable, { walkFromRoot, listings }), limit);
-  // What could not be listed may hold a match: it is closed whole.
-  const paths = [...new Set([...found, ...unlistable])];
+/** Notes what was listed, also when the time ran out: the next look-up goes on from there. Returns the folders, or nothing when one changed just now. */
+function* keepListings(listings: WalkListings, round: LookUpRound): Generator<undefined, ReadonlyMap<string, string> | undefined, undefined> {
   const folders = new Map<string, string>();
-  let settled = true;
+  let settled = true, seen = 0, pruned = false;
   for (const path of listings.folders) {
+    if (++seen % 256 === 0) yield;
     const stamp = folderStamp(path), listing = round.listings.get(path);
     if (stamp === undefined || stamp.changed > round.started - SETTLED_NS) { settled = false; continue; }
     folders.set(path, stamp.text);
     if (listing === undefined || keptListings.get(path)?.stamp === stamp.text) continue;
-    if (keptListings.size >= MAX_KEPT_LISTINGS) keptListings.clear();
+    if (keptListings.size >= MAX_KEPT_LISTINGS) {
+      if (!pruned) for (const other of keptListings.keys()) if (!listings.folders.has(other)) keptListings.delete(other);
+      pruned = true;
+      if (keptListings.size >= MAX_KEPT_LISTINGS) continue;
+    }
     keptListings.set(path, { stamp: stamp.text, listing });
   }
-  if (settled && folders.size > 0) {
-    if (keptLookUps.size >= MAX_KEPT_LOOK_UPS) keptLookUps.delete(keptLookUps.keys().next().value ?? "");
-    keptLookUps.set(key, { folders, paths });
+  return settled && folders.size > 0 ? folders : undefined;
+}
+
+/** One walk, or its kept result as long as no folder it was read from has changed. */
+async function look<T>(key: string, signal: AbortSignal, round: LookUpRound, walk: (listings: WalkListings) => Generator<undefined, T, undefined>): Promise<T> {
+  const limit = AbortSignal.any([signal, AbortSignal.timeout(LOOK_UP_MS)]);
+  const kept = keptLookUps.get(key);
+  if (kept !== undefined && await finishInTurns(unchanged(kept, round), limit)) return kept.result as T;
+  keptLookUps.delete(key);
+  const listings = new WalkListings(round);
+  let result: T;
+  try { result = await finishInTurns(walk(listings), limit); }
+  catch (error) {
+    if (!signal.aborted) await finishInTurns(keepListings(listings, round), signal);
+    throw error;
   }
-  return paths;
+  const folders = await finishInTurns(keepListings(listings, round), signal);
+  if (folders !== undefined) {
+    if (keptLookUps.size >= MAX_KEPT_LOOK_UPS) keptLookUps.delete(keptLookUps.keys().next().value ?? "");
+    keptLookUps.set(key, { folders, result });
+  }
+  return result;
+}
+
+/** The names in each folder at and below `root`, read by `read`. A folder whose names could not be read has none to give. `key` stands for what `read` does. */
+export async function lookThrough<T>(
+  root: string, key: string, signal: AbortSignal, round: LookUpRound,
+  read: (folders: Iterable<readonly [folder: string, names: readonly string[] | undefined]>) => Generator<undefined, T, undefined>,
+): Promise<T> {
+  return look(JSON.stringify(["through", root, key]), signal, round, function* (listings) {
+    // A pattern that no name can match: the walk is wanted, not its result.
+    yield* expandReadDenyGlobLinuxSteps(`${root}/**/*.`, [root], new Set(), { anchor: root, listings });
+    return yield* read((function* () {
+      for (const folder of listings.folders) {
+        const listing = round.listings.get(folder);
+        if (listing !== undefined) yield [folder, Array.isArray(listing) ? listing.map(entry => entry.name) : undefined] as const;
+      }
+    })());
+  });
+}
+
+/** The paths a saved pattern names now. */
+export async function lookUpPattern(pattern: string, grants: readonly string[], signal: AbortSignal, round: LookUpRound): Promise<readonly string[]> {
+  // Everything at any depth is closed with the entries of the first folder. The lookup reads `[` as a class of characters; in a
+  // saved rule it is part of a name.
+  const literal = pattern.replace(/\/\*\*\/\*$/u, "/*").replaceAll("[", "[[]");
+  const walkFromRoot = posix.dirname(`${pattern.slice(0, pattern.search(/[*?]/u))}x`) === "/";
+  return look(JSON.stringify([literal, grants]), signal, round, function* (listings) {
+    const unlistable = new Set<string>();
+    const found = yield* expandReadDenyGlobLinuxSteps(literal, grants, unlistable, { walkFromRoot, listings });
+    // What could not be listed may hold a match: it is closed whole.
+    return [...new Set([...found, ...unlistable])];
+  });
 }
