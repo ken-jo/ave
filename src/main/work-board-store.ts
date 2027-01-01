@@ -7,7 +7,7 @@ import { createLogger } from "../lib/logger.js";
 import {
   openFeatureNamespace,
   quarantineAuthorityJson,
-  readJsonFileOrEmpty,
+  readStoredJson,
 } from "./storage/feature-namespace.js";
 import { repeatsKey, rewriteKeepingBytes, WorkBoardWriteRefusal } from "./storage/rewrite-keeping-bytes.js";
 import { createDirStorage, workBoardProposalsPath, writeWorkBoardProposals, type WorkBoardStorage } from "../work-board/storage.js";
@@ -288,6 +288,12 @@ function isValidRecord(r: unknown): r is WorkItem {
 }
 
 // Drop malformed disk rows without poisoning the whole read; content caps belong to intake rather than a second drifting definition.
+function validProposals(raw: unknown): boolean {
+  const file = raw as Partial<ProposalsFile> | null;
+  if (file?.version !== undefined && file.version !== PROPOSALS_VERSION) throw new Error("Unsupported proposals version");
+  return file?.version === PROPOSALS_VERSION && Array.isArray(file.proposals) && file.proposals.every(isValidProposal);
+}
+
 function isValidProposal(r: unknown): r is WorkProposal {
   if (!r || typeof r !== "object") return false;
   const x = r as Record<string, unknown>;
@@ -2189,18 +2195,18 @@ export class WorkBoardStore {
 
   // Read `proposals.json`, dropping rows that are past their expiry and rows that do not parse. Expiry is a read-time sweep rather than a timer: a
   // stale proposal still stops being shown.
-  private async readProposals(nowMs: number, options?: { quarantineCorrupt?: boolean }): Promise<ProposalsFile> {
-    const raw = await readJsonFileOrEmpty<ProposalsFile>(
+  private async readProposals(nowMs: number): Promise<ProposalsFile> {
+    const raw = await readStoredJson<ProposalsFile>(
       this.proposalsPath(),
       () => ({ version: PROPOSALS_VERSION, proposals: [] }),
       (parsed) => {
         const file = parsed as ProposalsFile;
-        if (!Array.isArray(file.proposals)) {
+        if (!Array.isArray(file?.proposals)) {
           return { version: PROPOSALS_VERSION, proposals: [] };
         }
         return { version: PROPOSALS_VERSION, proposals: file.proposals.filter(isValidProposal) };
       },
-      options,
+      { validate: validProposals },
     );
     return {
       version: PROPOSALS_VERSION,
@@ -2209,14 +2215,14 @@ export class WorkBoardStore {
   }
 
   private async writeProposals(file: ProposalsFile): Promise<void> {
-    await writeWorkBoardProposals(this.filePath, file);
+    await writeWorkBoardProposals(this.filePath, file, validProposals);
     this.proposalsChanged.emit();
   }
 
   // Every proposal still showable right now, newest update first.
   async listProposals(): Promise<WorkProposalListResult> {
     const nowMs = this.now();
-    const file = await this.readProposals(nowMs, { quarantineCorrupt: false });
+    const file = await this.readProposals(nowMs);
     const live = file.proposals
       .filter((p) => isLiveProposal(p, nowMs))
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
