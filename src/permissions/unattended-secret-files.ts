@@ -78,9 +78,9 @@ export function isClosedSecretFile(path: string, project: string): boolean {
 }
 
 /** What the result of a command says about secret files that its programs were refused. */
-export function closedSecretNotices(output: string, cwd: string, project: string, failed: boolean): readonly string[] {
+export function closedSecretNotices(output: string, cwd: string, project: string, failed: boolean, translated: boolean): readonly string[] {
   return withLocalityDecision(() => {
-    const named = [...new Set(refusedPaths(output, cwd).filter(path => isClosedSecretFile(path, project)).map(path => shownPath(path, cwd)))];
+    const named = [...new Set(refusedPaths(output, cwd, translated).filter(path => isClosedSecretFile(path, project)).map(path => shownPath(path, cwd)))];
     if (named.length > 0) return [t("sandboxPolicy.secretFilesClosed", { paths: named.join(", ") })];
     // Many programs say only that a setting is missing. Name the files that could have held it.
     const near = failed ? closedNamesIn(cwd, project) : [];

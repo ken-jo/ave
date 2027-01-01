@@ -222,25 +222,39 @@ export function denyCovers(deny: IsolatedFileDeny, path: string): boolean {
 
 const REFUSED_ACCESS = /permission denied|operation not permitted|read-only file system|access (?:is denied|to the path)|\bE(?:ACCES|PERM|ROFS)\b/iu;
 
+/** `cat: key.txt: <reason>`, as programs report in every language. */
+const PROGRAM_ERROR = /^[^\s:][^:]*: .+: \D[^:]*$/u;
+
+/** Whether a command that failed may have told the reason in another language than English, by the locale it ran with. */
+export function mayTellTranslated(failed: boolean, env: Readonly<Record<string, string | undefined>>): boolean {
+  const locale = env.LC_ALL || env.LC_MESSAGES || env.LANG || "C";
+  return failed && !/^(?:C|POSIX|en)(?:[_.@-]|$)/iu.test(locale);
+}
+
 /** The saved rules behind the refusals a command's output names with their paths. */
-export function rulesBehindRefusals(output: string, cwd: string, denies: SavedFileDenies | undefined): readonly string[] {
+export function rulesBehindRefusals(output: string, cwd: string, denies: SavedFileDenies | undefined, translated: boolean): readonly string[] {
   if (denies === undefined) return [];
   return withLocalityDecision(() => {
     const judges = [closedByName(denies, "read"), closedByName(denies, "edit")].filter(judge => judge !== undefined);
-    return [...new Set(refusedPaths(output, cwd).flatMap(path =>
+    return [...new Set(refusedPaths(output, cwd, translated).flatMap(path =>
       judges.map(judge => judge(path) ?? judge(resolvePathForPolicy(path))).filter(rule => rule !== undefined)))];
   });
 }
 
-/** What may be a path in the lines of an output that say an access was refused. */
-export function refusedPaths(output: string, cwd: string): readonly string[] {
-  const lines = output.split(/\r?\n/u).filter(line => REFUSED_ACCESS.test(line)).slice(0, MAX_REFUSAL_LINES);
-  if (lines.length === 0) return [];
-  const words = new Set(lines.flatMap(line => [
+/** What may be a path in the lines of an output that say an access was refused. Of a translated error only what exists: it may also say that a file is missing. */
+export function refusedPaths(output: string, cwd: string, translated: boolean): readonly string[] {
+  const all = output.split(/\r?\n/u);
+  const pathsOf = (told: (line: string) => boolean) => {
+    const words = new Set(all.filter(told).slice(0, MAX_REFUSAL_LINES).flatMap(line => [
       ...[...line.matchAll(/'([^']+)'|"([^"]+)"|`([^`]+)`/gu)].map(match => match[1] ?? match[2] ?? match[3] ?? ""),
       ...line.split(/:\s+|\s+/u), ...line.split(/:\s+/u),
     ].map(word => word.replace(/^['"`(]+|['"`),:;]+$/gu, "")).filter(word => word !== "" && !/[\0]/u.test(word))));
-  return withLocalityDecision(() => [...words].map(word => resolveToolPathForPermission(word, cwd)));
+    return [...words].map(word => resolveToolPathForPermission(word, cwd));
+  };
+  return withLocalityDecision(() => [
+    ...pathsOf(line => REFUSED_ACCESS.test(line)),
+    ...(translated ? pathsOf(line => !REFUSED_ACCESS.test(line) && PROGRAM_ERROR.test(line)).filter(path => localFs.exists(admitLocalRoute(path).verdict)) : []),
+  ]);
 }
 
 // One precedence calculation across the existing global and project stores.

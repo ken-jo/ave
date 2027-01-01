@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { foldersOfClosedFiles } from "../closed-file-folders.js";
 import { PermissionManager } from "../permission-manager.js";
 import { assertExtensionFoldersOpen, bindExtensionFileDenies, closedByName, closedForReading, extensionFileDenies, isolatedFileDenies,
-  rulesBehindRefusals, savedFileDenies, savedRulesNotHeldReason } from "../rules/scoped-rule-matcher.js";
+  mayTellTranslated, rulesBehindRefusals, savedFileDenies, savedRulesNotHeldReason } from "../rules/scoped-rule-matcher.js";
 
 let root: string;
 let project: string;
@@ -108,10 +108,20 @@ it("stops an extension only for its program or its whole folder", () => {
 
 it("finds the rule behind a refusal only where the output names the path", () => {
   const denies = deny("Read(key.txt)", "Edit(locked/**)");
-  expect(rulesBehindRefusals("cat: key.txt: Operation not permitted", project, denies)).toEqual(["Read(key.txt)"]);
-  expect(rulesBehindRefusals(`/bin/sh: ${project}/locked/a: Permission denied`, project, denies)).toEqual(["Edit(locked/**)"]);
-  expect(rulesBehindRefusals("Error: EACCES: permission denied, open 'key.txt'", project, denies)).toEqual(["Read(key.txt)"]);
-  expect(rulesBehindRefusals("cat: open.txt: Operation not permitted\nkey.txt", project, denies)).toEqual([]);
+  expect(rulesBehindRefusals("cat: key.txt: Operation not permitted", project, denies, false)).toEqual(["Read(key.txt)"]);
+  expect(rulesBehindRefusals(`/bin/sh: ${project}/locked/a: Permission denied`, project, denies, false)).toEqual(["Edit(locked/**)"]);
+  expect(rulesBehindRefusals("Error: EACCES: permission denied, open 'key.txt'", project, denies, false)).toEqual(["Read(key.txt)"]);
+  expect(rulesBehindRefusals("cat: open.txt: Operation not permitted\nkey.txt", project, denies, false)).toEqual([]);
+  // The same refusal as a program tells it in Korean.
+  writeFileSync(join(project, "key.txt"), "");
+  const korean = "cat: key.txt: 명령을 허용하지 않음";
+  expect(rulesBehindRefusals(korean, project, denies, true)).toEqual(["Read(key.txt)"]);
+  expect(rulesBehindRefusals(korean, project, denies, false)).toEqual([]);
+  expect(rulesBehindRefusals("key.txt\ncat: open.txt: 명령을 허용하지 않음", project, denies, true)).toEqual([]);
+  rmSync(join(project, "key.txt"));
+  expect(rulesBehindRefusals("cat: key.txt: 그런 파일이나 디렉터리가 없습니다", project, denies, true)).toEqual([]);
+  expect([{ LANG: "ko_KR.UTF-8" }, { LANG: "ko_KR.UTF-8", LC_ALL: "C" }, { LANG: "en_US.UTF-8" }, {}].map(env => mayTellTranslated(true, env))).toEqual([true, false, false, false]);
+  expect(mayTellTranslated(false, { LANG: "ko_KR.UTF-8" })).toBe(false);
 });
 
 it.runIf(process.platform === "darwin")("means one file by a composed and a decomposed name", () => {

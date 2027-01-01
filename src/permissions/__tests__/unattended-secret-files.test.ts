@@ -69,11 +69,12 @@ describe.skipIf(process.platform === "win32")("secret files that are closed whil
 
   it("names a refused file, and otherwise the .env files beside a command that failed", () => {
     put(".env", "A=1"); put(".env.example", "A="); put("open.txt", "open");
-    const say = (output: string, failed = true) => closedSecretNotices(output, project, project, failed).join("\n");
+    const say = (output: string, failed = true, translated = false) => closedSecretNotices(output, project, project, failed, translated).join("\n");
     expect(say("cat: .env: Operation not permitted", false)).toContain(" .env.");
     expect(say("SETTING is missing")).toContain(".env");
     expect(say("SETTING is missing")).not.toContain(".env.example");
     expect(say("SETTING is missing", false)).toBe("");
+    expect(say("cat: .env: 명령을 허용하지 않음", true, true)).toBe(say("cat: .env: Operation not permitted"));
     rmSync(join(project, ".env"));
     expect(say("cat: open.txt: Operation not permitted")).toBe("");
   });
