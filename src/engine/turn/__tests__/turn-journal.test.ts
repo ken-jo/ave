@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConversationHistory } from "../../conversation-history.js";
 import { MemoryManager } from "../../../memory/memory-manager.js";
 import { turnInflightPath } from "../../../memory/session-turn-journal.js";
-import { TurnJournal, interruptRunningTurnsForExit, isHostExitAbort, registerRunningTurn } from "../turn-journal.js";
+import { TurnJournal, interruptRunningTurnsForExit, isHostExitAbort, onlyReadsFiles, registerRunningTurn } from "../turn-journal.js";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 
 vi.mock("node:fs", async (importOriginal) => {
@@ -128,6 +128,57 @@ describe("TurnJournal partial snapshots", () => {
     expect(store.sessions.clearTurnJournal).toHaveBeenCalledWith(SESSION);
     expect(store.sessions.appendSessionProgress.mock.invocationCallOrder.at(-1)).toBeLessThan(store.sessions.endTurnJournal.mock.invocationCallOrder[0]);
     expect(store.sessions.endTurnJournal.mock.invocationCallOrder[0]).toBeLessThan(store.sessions.clearTurnJournal.mock.invocationCallOrder[0]);
+  });
+});
+
+describe("TurnJournal rounds that only read files", () => {
+  const round = (...names: string[]) => ({
+    role: "assistant" as const, content: "", toolCalls: names.map((name, index) => ({ id: `call-${index}`, name, input: {} })),
+  });
+  const openJournal = async () => {
+    const store = fakeStore();
+    const history = new ConversationHistory();
+    const rows: number[] = [];
+    store.sessions.appendSessionProgress.mockImplementation((async (_session: string, read: () => unknown[]) => {
+      rows.push(read().length);
+      return "appended";
+    }) as never);
+    const journal = new TurnJournal(store as never, SESSION, history);
+    await journal.begin();
+    return { history, journal, rows };
+  };
+
+  it("writes the calls with their first result, and everything before settled resolves", async () => {
+    vi.useFakeTimers();
+    const { history, journal, rows } = await openJournal();
+    history.append(round("read_file", "grep_files"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(rows).toEqual([]);
+    history.append({ role: "tool_result", toolUseId: "call-0", toolName: "read_file", content: "text" });
+    await vi.advanceTimersByTimeAsync(0);
+    // The first write already holds both rows; the second finds nothing new.
+    expect(rows).toEqual([2, 2]);
+    history.append(round("read_file"));
+    await journal.settled();
+    expect(rows.at(-1)).toBe(3);
+  });
+
+  it("does not keep the calls of a slow read in memory, nor past the end of the turn", async () => {
+    vi.useFakeTimers();
+    const { history, journal, rows } = await openJournal();
+    history.append(round("read_document"));
+    await vi.advanceTimersByTimeAsync(250);
+    expect(rows).toEqual([1]);
+    history.append(round("read_file"));
+    await journal.end();
+    expect(rows).toEqual([1, 2, 2]);
+  });
+
+  it.each([["bash"], ["write_file"], ["read_file", "bash"], ["mcp_reader"]])("writes %s before it runs", async (...names) => {
+    const { history, rows } = await openJournal();
+    history.append(round(...names));
+    await vi.waitFor(() => expect(rows).toEqual([1]), { timeout: 100, interval: 1 });
+    expect(onlyReadsFiles(round(...names).toolCalls)).toBe(false);
   });
 });
 

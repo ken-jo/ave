@@ -1,4 +1,5 @@
-import { isAbsolute, sep } from "node:path";
+import { statSync } from "node:fs";
+import { basename, isAbsolute, sep } from "node:path";
 import { SHELL_BUILTINS } from "../../shared/shell-command-names.js";
 import { expandShellTildePaths } from "../../shared/home-tilde.js";
 import { analyzeShell, staticShellWord, type ShellCommand, type ShellRedirect, type ShellStatement } from "../../shared/shell-analysis.js";
@@ -478,6 +479,33 @@ export function readCommandLineText(program: ShellStatement | WorkPlan): Command
   };
   visit(program, 0, undefined, true);
   return { commands, handedOn, actsElsewhere: elsewhere, handsOnShellText: handsOn };
+}
+
+/** Print names or their own words, never what a file holds. */
+const PRINTS_NAMES = new Set(["ls", "pwd", "cd", "echo", "printf", "true", "false", ":", "find", "basename", "dirname", "stat"]);
+/** Read the files they name or a pipe, and no folder. */
+const READS_FILES = new Set(["cat", "head", "tail", "wc", "nl", "cut", "sort", "uniq", "tr", "sed"]);
+const SEARCHES_TEXT = new Set(["grep", "egrep", "fgrep", "rg"]);
+
+/**
+ * Whether every command surely reads nothing but the files it names: what is not certain is not. A search counts where each place it
+ * searches is a file of `paths`, or a pipe; with a folder, or with nothing named, it may read files that nobody saw.
+ */
+export function readsOnlyNamedFiles(command: string, paths: readonly { canonical: string; runtimePath?: string }[]): boolean {
+  const isFile = (word: string): boolean => {
+    const named = paths.map((path) => path.runtimePath ?? path.canonical).filter((path) => basename(path) === basename(word));
+    return word !== "" && named.length > 0 && named.every((path) => { try { return statSync(path).isFile(); } catch { return false; } });
+  };
+  const analysis = analyzeShell(command);
+  return analysis.ok && readCommandLineText(analysis.program).commands.every(([name = "", ...args]) => {
+    if (PRINTS_NAMES.has(name) || READS_FILES.has(name)) return true;
+    if (name === "git") return args.length > 0 && ["status", "ls-files", "rev-parse"].includes(args[0] ?? "");
+    if (!SEARCHES_TEXT.has(name)) return false;
+    // Only letters that take no value: after any other option the pattern and the files cannot be told apart.
+    const options = args.filter((word) => word.startsWith("-")), [, ...places] = args.filter((word) => !word.startsWith("-"));
+    if (!options.every((word) => (name === "rg" ? /^-[FHchilnoqsvwx]+$/u : /^-[EFHchilnoqrRsvwx]+$/u).test(word))) return false;
+    return places.length > 0 ? places.every(isFile) : name !== "rg" && !options.some((word) => /r/iu.test(word));
+  });
 }
 
 const GIT_WITH_SERVER_OR_SETTINGS = new Set(["clone", "config", "fetch", "ls-remote", "pull", "push", "remote", "submodule"]);

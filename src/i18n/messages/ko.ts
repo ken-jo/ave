@@ -759,7 +759,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_compactBuiltin.instructions": "작업 또는 재개 시 후속 지시입니다.",
   "be_compactBuiltin.sourceTools": "새 실행에 허용할 도구 이름입니다. 생략 시 프로필의 도구 목록을 쓰고, 목록이 없으면 부모 범위를 따릅니다.",
   "be_compactBuiltin.resumeId": "agent_list 또는 미완료 결과의 ID로 중단된 에이전트를 재개합니다. 기록과 최초 도구 범위가 유지됩니다. 실행 중인 에이전트에는 agent_guide로 지시하세요.",
-  "be_compactBuiltin.skillLoad": "스킬 사용 전에 해당 SKILL.md를 불러와 지침을 따르세요. 첨부 파일은 skill_read로 읽으세요. 이전 결과가 보이면 재사용하고 사라지면 다시 불러오세요. 최초 로드와 내용 변경 후에는 사용자 승인이 필요합니다.",
+  "be_compactBuiltin.skillLoad": "스킬 사용 전에 해당 SKILL.md를 불러와 지침을 따르세요. 첨부 파일은 skill_read로 읽으세요. 이전 결과가 보이면 재사용하고 사라지면 다시 불러오세요. MCP 서버의 스킬은 사용자 승인이 필요합니다.",
   "be_compactBuiltin.skillServer": "호스트가 지정한 MCP 서버 ID입니다. skillName 대신 uri와 함께 쓰세요. 목록 밖 스킬도 지원합니다.",
   "be_compactBuiltin.skillUri": "MCP SKILL.md URI입니다. 목록에 없으면 skills/get으로 확인하세요.",
   "be_compactBuiltin.skillName": "스킬의 frontmatter name과 일치하는 파일 또는 디렉터리 이름입니다.",
@@ -1490,9 +1490,8 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_skillLoad.serverIdDescription": "MCP 스킬을 제공하는 호스트 지정 서버 ID입니다. skillName 대신 uri와 함께 사용하며 목록에 없는 스킬도 지원합니다.",
   "be_skillLoad.uriDescription": "MCP 스킬의 SKILL.md 리소스 URI입니다. 목록에 없으면 skills/get으로 확인합니다.",
   "be_skillLoad.mcpApprovalReason": "신뢰하지 않는 스킬 지시가 이 컴퓨터에서 코드 실행을 요청할 수 있습니다. MCP 서버 '{server}'의 스킬 '{uri}' 사용에 동의하시겠습니까? 이 스킬과 정확한 파일 다이제스트에만 동의하며 일반 도구 권한은 계속 적용됩니다. 스킬의 훅과 권한 부여 선언은 무시합니다. 승인 전에는 꺼져 있고 파일 목록이나 내용이 바뀌면 동의가 취소됩니다.",
-  "be_skillLoad.toolDescription": "이름으로 skill 의 지시(SKILL.md 본문)를 읽습니다. 시스템 프롬프트에는 skill 이름과 설명만 있으므로, skill 을 사용하기 전에 이 도구로 읽고 반환된 지시를 따르세요. 결과는 본문과 번들 파일 목록을 담은 <ave-skill name base> 블록입니다(번들 파일은 skill_read 로 하나씩 가져옵니다). 결과는 이 대화에 남습니다: 이전 결과가 아직 보이면 같은 skill 을 다시 읽지 말고, 보이지 않으면(예: 압축 후) 다시 읽으세요. skill 을 처음 읽을 때와 내용이 바뀐 뒤 읽을 때는 사용자 승인을 요청합니다.",
+  "be_skillLoad.toolDescription": "이름으로 skill 의 지시(SKILL.md 본문)를 읽습니다. 시스템 프롬프트에는 skill 이름과 설명만 있으므로, skill 을 사용하기 전에 이 도구로 읽고 반환된 지시를 따르세요. 결과는 본문과 번들 파일 목록을 담은 <ave-skill name base> 블록입니다(번들 파일은 skill_read 로 하나씩 가져옵니다). 결과는 이 대화에 남습니다: 이전 결과가 아직 보이면 같은 skill 을 다시 읽지 말고, 보이지 않으면(예: 압축 후) 다시 읽으세요. MCP 서버의 skill 은 처음 읽을 때와 내용이 바뀐 뒤 읽을 때 사용자 승인을 요청합니다.",
   "be_skillLoad.skillNameDescription": "읽을 skill 이름 (파일/디렉터리명과 frontmatter name 이 일치해야 함).",
-  "be_skillLoad.approvalReason": "skill '{name}' 을 이 대화로 읽어 어시스턴트가 그 지시를 따르게 합니다. 승인 기록은 영구 저장되며 현재 본문과 번들 파일 목록에 바인딩됩니다 — 둘 중 하나라도 변경되면 다시 확인합니다.",
 
   // be_skillRead
   "be_skillRead.toolDescription": "이 대화에서 skill_load 로 이미 읽은 skill 의 번들 리소스 파일 하나를 읽습니다. skill_load 결과에 번들 파일 목록(references/, assets/ 등)이 표시되며, 번들 전체를 컨텍스트에 싣는 대신 필요할 때 이 도구로 하나씩 가져옵니다. 먼저 skill_load 를 호출해야 합니다 — 읽지 않은 skill 의 파일은 읽을 수 없습니다. { skillName, path, content, bytes } 를 반환합니다.",
@@ -1531,7 +1530,7 @@ export const ko: Record<MessageCatalogKey, string> = {
 
   // be_subagentRunner
   "be_subagentRunner.modeSkillsRecommendation": "이 작업에는 다음 skill 이 유용합니다: {skills}.",
-  "be_subagentRunner.modeSkillsLoadHint": "필요하면 skill_load 로 로드하세요 (첫 로드 시 사용자 승인 도크가 표시됩니다).",
+  "be_subagentRunner.modeSkillsLoadHint": "필요하면 skill_load 로 로드하세요.",
 
   // be_systemPromptBuilder
   "be_systemPromptBuilder.appMessageOriginNotDirectInput": "이 turn 의 텍스트는 사용자가 입력한 것이 아닙니다. MCP App 의 UI 가 `ui/message` 로 보낸 것이고, 사용자는 대화에 들어오는 것만 확인해 주었습니다. (source={source})",
@@ -6771,6 +6770,12 @@ export const ko: Record<MessageCatalogKey, string> = {
   "releaseNotes.keepChatBody": "계속하기·수정·다시 시도가 시작되지 못해도 대화가 그대로 남습니다. 작은 모델로 바꿔도 앞 대화가 요약에 더 많이 남습니다.",
   "releaseNotes.autoMemoryTitle": "알아서 정리하는 메모리",
   "releaseNotes.autoMemoryBody": "Ave가 겹치거나 오래된 메모리를 정리합니다. 정리된 메모리는 메모리 패널에서 복원할 수 있습니다.",
+  "releaseNotes.proxyTitle": "한곳에서 설정하는 프록시",
+  "releaseNotes.proxyBody": "설정 → 프록시에 주소를 입력하면 모델, 웹 페이지, 업데이트, 마켓플레이스와 Ave가 시작하는 프로그램에 적용됩니다.",
+  "releaseNotes.ownComputersTitle": "내 컴퓨터끼리 일 맡기기",
+  "releaseNotes.ownComputersBody": "설정 → 연결에서 Tailscale이나 ngrok으로 다른 내 컴퓨터를 연결하고, 허락한 폴더에서 할 일을 보냅니다.",
+  "releaseNotes.shareLinkTitle": "링크로 공유하기",
+  "releaseNotes.shareLinkBody": "만든 HTML 페이지, 이미지, Markdown을 ngrok 링크로 공유합니다. 여섯 자리 번호가 필요한 비공개 링크도 만들 수 있습니다.",
 
   "gettingStarted.approvalsTitle": "승인 카드",
   "gettingStarted.approvalsBody": "에이전트에게 허락이 필요하면 무엇을 하려는지 보여 주는 카드가 뜨고 응답을 기다립니다. 모든 카드에는 “이 카드가 왜 보이나요?” 안내가 있습니다.",

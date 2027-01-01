@@ -258,6 +258,8 @@ export function runSeatbeltHolderBootSequence(deps: SeatbeltHolderBootDependenci
       return { proof };
     }
     await runHolderBootSweep(proof.helper, deps.home);
+    // A boot that ended meanwhile has already stopped its watcher; do not start one behind it.
+    deps.signal?.throwIfAborted();
     const watcher = startHolderWatcher(proof.helper, { home: deps.home, onUnavailable: () => deps.publish({ ready: false, reason: "watcher-unavailable" }) });
     deps.publish({ ready: true });
     return { proof, watcher };

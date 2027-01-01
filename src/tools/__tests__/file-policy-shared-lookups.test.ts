@@ -47,7 +47,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 
 import { getRuntimeSensitiveKeyPaths, allowKeyMaterialInspection, isSensitivePath } from "../../permissions/sensitive-paths.js";
-import { admitLocalPath, admitLocalRoute, localFs, withLiveLookups, withLocalityDecision, withLookupsSharedOnce, withSharedLookups } from "../../shared/local-path-io.js";
+import { admitLocalPath, admitLocalRoute, localFs, posixRealpath, withLiveLookups, withLocalityDecision, withLookupsSharedOnce, withSharedLookups } from "../../shared/local-path-io.js";
 import { createFilePathPolicy, createStageWorkspacesSkip } from "../file-access-policy.js";
 import { GlobFilesTool, GrepFilesTool, ListFilesTool } from "../file-tools.js";
 import { createInvocationContext } from "../pipeline/invocation-context.js";
@@ -393,5 +393,37 @@ describe("folders of a tool call with shared lookups", () => {
     const after = folders(true).answer;
     expect(after).toEqual(folders(false).answer);
     expect(after).not.toEqual(before);
+  });
+});
+
+describe.runIf(process.platform !== "win32")("realpath readings of one shared decision", () => {
+  const resolved = (path: string): string => {
+    try { return posixRealpath(path); }
+    catch (error) { return (error as NodeJS.ErrnoException).code ?? "unknown"; }
+  };
+
+  it("reads a path once, takes an absent folder's answer for what is below it, and reads again in the next decision", () => {
+    probe.shared = true;
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "ave-shared-realpath-")));
+    try {
+      mkdirSync(join(root, "one"));
+      mkdirSync(join(root, "two"));
+      writeFileSync(join(root, "file"), "");
+      symlinkSync(join(root, "one"), join(root, "link"));
+      const paths = ["link", "gone", "gone/a/b", "gone-too", "file", "file/below"].map(name => join(root, name));
+      withSharedLookups(() => {
+        const first = paths.map(resolved);
+        expect(first).toEqual([join(root, "one"), "ENOENT", "ENOENT", "ENOENT", join(root, "file"), "ENOTDIR"]);
+        rmSync(join(root, "link"));
+        symlinkSync(join(root, "two"), join(root, "link"));
+        mkdirSync(join(root, "gone/a/b"), { recursive: true });
+        expect(paths.map(resolved)).toEqual(first);
+        // Never read before, yet below a folder this decision found absent.
+        expect(resolved(join(root, "gone/a"))).toBe("ENOENT");
+      });
+      for (const read of [() => paths.map(resolved), () => withSharedLookups(() => paths.map(resolved))]) {
+        expect(read().slice(0, 3)).toEqual([join(root, "two"), join(root, "gone"), join(root, "gone/a/b")]);
+      }
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });

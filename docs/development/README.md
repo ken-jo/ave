@@ -315,11 +315,9 @@ applies to schemas, applied to instruction bytes:
    8 entries of 48 characters where the skill record is built, so every
    consumer inherits the same cap.
 4. **Read on demand** — the model calls `skill_load({skillName})` (category
-   `read`) before acting on a skill. First read is approval-gated with a sha256
-   binding over the skill's approval **material** (TOCTOU-safe,
-   `src/tools/skill-load.ts`) — the body for a flat skill, and the body plus the
-   resource manifest for a skill carrying bundled files, so adding or resizing a
-   bundled file re-prompts. The body is the **tool_result**: an
+   `read`) before acting on a skill. An installed skill loads without a card:
+   its installation was the question. A skill from an MCP server asks on its first
+   read and after its content changed (`src/tools/skill-load.ts`). The body is the **tool_result**: an
    `<ave-skill name base>` block (fence-neutralized) holding SKILL.md and the
    bundled-file manifest (`renderSkillReadResult`, `src/main/skill-overlay.ts`).
    The transcript shows the step as "Read skill · <name>".
@@ -465,14 +463,16 @@ shared semantic extension of the reactive
 `tool_search`/`skill_load` scorer — never an in-place re-order of the resident
 catalog. This is shared future work with the tool side, not a gap in this policy.
 
-#### 4. Bodies Stay Out Of The Prompt And Gated
+#### 4. Bodies Stay Out Of The Prompt
 
 Load-bearing:
 
-- First `skill_load` is approval-gated with a sha256 hash binding over the
-  approval material (body, plus the resource manifest for a bundled skill).
-  Bundled approvals live in their own record-key namespace (`<name>#bundled`),
-  so the two material encodings can never be confused for one another.
+- An installed skill loads without a card, in every mode and with nobody there,
+  also after its text changed. The rule is the row "file read" of the
+  [permission decision tree](../architecture/permission-decision-tree.md).
+  A skill from an MCP server was never installed and its text is the server's to
+  change: its card binds the exact text and files
+  ([MCP skill resources](../architecture/mcp-skills-resources.md)).
 - Bodies reach the model only as the `skill_load` tool_result inside a fenced
   `<ave-skill>` block; they are never part of the system prompt.
 - A plugin skill is loadable only while its plugin generation is active
@@ -488,8 +488,8 @@ on auto-compact; compaction does not shrink the active catalog.
 ### Security invariants
 
 - Catalog scoping never invokes a Tool and never loads a body.
-- A skill body loads only via `skill_load` with a matching sha256 hash over its
-  approval material and, for plugin skills, an active generation lease.
+- A skill body loads only via `skill_load`: for plugin skills with an active
+  generation lease, for MCP skills with consent to its exact text and files.
 - A bundled resource is readable only via `skill_read`, only for a path the
   manifest listed, and only under the same bundle root the catalog resolved — the
   containment check is a single chokepoint (`isBundleRoot` + `isSafeResourcePath`),

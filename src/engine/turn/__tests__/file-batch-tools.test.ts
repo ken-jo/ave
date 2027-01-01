@@ -111,10 +111,21 @@ describe("file batch resolution before dispatch", () => {
 
   it("points misplaced page options to the nested field without executing another reader", () => {
     const selection = { kind: "page", page: 1 };
-    expect(() => resolve("read", [{ ...page, selection, includeImage: false }])).toThrow(/Omit includeImage.*inside selection.*mode=document/);
+    const misplaced = /Omit includeImage.*inside selection.*mode=document/;
+    expect(() => resolve("read", [{ ...page, selection, includeImage: true }])).toThrow(misplaced);
+    expect(() => resolve("read", [{ ...page, selection: { ...selection, includeImage: true }, includeImage: false }])).toThrow(misplaced);
     expect(resolve("read", [{ ...page, selection }])[0]).toMatchObject({ name: "read_document",
       input: { selection: { includeImage: false } } });
     expect(() => resolve("read", [{ ...page, selection: { kind: "sheet", rowCount: 100, columnCount: 20 } }])).toThrow(/500 cells/);
+  });
+
+  it("takes a misplaced includeImage that asks for no image", () => {
+    const selection = { kind: "page", page: 1 };
+    const item = { ...page, selection, includeImage: false };
+    expect(resolve("read", [item])).toEqual(resolve("read", [{ ...page, selection }]));
+    const { selection: _selection, ...whole } = item;
+    expect(resolve("read", [whole])).toEqual(resolve("read", [(({ includeImage: _image, ...rest }) => rest)(whole)]));
+    expect(item).toHaveProperty("includeImage", false);
   });
 
   it("limits a call to one possible visual result, including rendered pages", () => {

@@ -1,5 +1,5 @@
 // Skill bodies are neutralized, fenced tool data, never user messages or trusted system-prompt additions.
-// Content-bound approval covers editable seeded skills; selector allowlists and store traversal checks constrain access.
+// Only an MCP server's skill asks, once per text; selector allowlists and store traversal checks constrain access.
 import { randomUUID } from "node:crypto";
 import { t } from "../i18n/index.js";
 import { createDynamicTool, type Tool } from "./base.js";
@@ -29,25 +29,13 @@ export interface SkillLoadEvent {
   sessionId: string;
 }
 
-// Namespace bundled approval records so digest material cannot collide with flat bodies; retain legacy flat keys.
-function approvalRecordKey(skill: {
-  name: string;
-  approvalKey?: string;
-  resources: readonly { path: string; bytes: number }[];
-  mcpOwner?: LoadedSkill["mcpOwner"];
-}): string {
-  const base = skill.approvalKey ?? skill.name;
-  if (skill.mcpOwner) return `${base}#mcp-execution`;
-  return skill.resources.length === 0 ? base : `${base}#bundled`;
-}
-
 export interface SkillLoadToolDeps {
   store: SkillStore;
   /** Per-conversation registry of read skills — authorizes `skill_read`. */
   overlay: SkillOverlay;
-  /** Persistent allowlist for user-authored skills. */
+  /** Answers to the cards of server skills, bound to the exact text. */
   approvals: SkillApprovalsStore;
-  // First-use approval gate is constructed before tool registration and needs no late binding.
+  // The gate for the card of an MCP server's skill is constructed before tool registration and needs no late binding.
   approvalGate: Pick<ApprovalPort, "requestAndWait">;
   emit: (event: SkillLoadEvent) => void;
   /** Exact generation lease held while the materialized body is read and registered. */
@@ -70,7 +58,7 @@ export function createSkillLoadTool(deps: SkillLoadToolDeps): Tool {
     // A skill body comes from a plugin, an MCP server or a user folder, not from Ave, as skill_read's resources do: memory writes and
     // capture stop for the turn (owner decision 2026-12-21).
     externalContentResult: true,
-    // Read-only tool results still require content-bound approval on first load and whenever body or bundle changes.
+    // A read for the permission pipeline; an MCP server's skill also asks for each new text inside the tool.
     category: SKILL_LOAD_CATEGORY,
     isReadOnly: () => true,
     jsonSchema: {
@@ -104,7 +92,9 @@ export function createSkillLoadTool(deps: SkillLoadToolDeps): Tool {
       const skillName = typeof a.serverId === "string" && typeof a.uri === "string" ? mcpSkillSelector(a.serverId, a.uri)
         : typeof a.skillName === "string" ? a.skillName.trim() : "";
       const unattended = unattendedApprovalDenial();
-      if (unattended) return markHostRefusal({ output: JSON.stringify({ reasonCode: unattended, error: t("reasonCodes.unattended-approval-denied") }), isError: true });
+      const refusedUnattended = () => markHostRefusal({ output: JSON.stringify({ reasonCode: unattended, error: t("reasonCodes.unattended-approval-denied") }), isError: true });
+      // A server's skill needs the person's answer to its card.
+      if (unattended && parseMcpSkillSelector(skillName)) return refusedUnattended();
       if (parseMcpSkillSelector(skillName) && (ctx.headless === true || turnExtensionPolicyContext.getStore()?.headless === true)) {
         return markHostRefusal({ output: JSON.stringify({ error: "MCP skills require an interactive conversation" }), isError: true });
       }
@@ -162,28 +152,29 @@ export function createSkillLoadTool(deps: SkillLoadToolDeps): Tool {
       }
 
       try {
-      // Editable skill bodies and bundled names/sizes must match approved material; any change requires approval again.
-      const alreadyApproved = skill.localOrigin !== undefined || await deps.approvals.isApproved(
-        approvalRecordKey(skill),
-        skillApprovalMaterial(skill),
-      );
-      if (!alreadyApproved) {
+      // An installed skill loads without asking, also after its text changed: its installation was the question (the row "file read" of
+      // docs/architecture/permission-decision-tree.md, owner decision 2027-01-01). A server's skill was never installed and its text
+      // is the server's to change, so its card binds the exact text.
+      const skillOwner = skill.mcpOwner;
+      const approvalKey = `${skill.approvalKey ?? skill.name}#mcp-execution`;
+      const asks = skillOwner !== undefined && !await deps.approvals.isApproved(approvalKey, skillApprovalMaterial(skill));
+      if (asks) {
         if (!invocationCurrent()) return interrupted();
         const requestId = randomUUID();
         const decision = await deps.approvalGate.requestAndWait({
           id: requestId,
           category: "tool",
           toolName: "skill_load",
-          // Remote activation is an explicit code-execution opt-in; local loads keep their existing choices.
+          // Remote activation is an explicit code-execution opt-in.
           toolCategory: SKILL_LOAD_CATEGORY,
           // Attribute approval to the loading session; preserve rejection of missing identity after the user's decision.
           ...(typeof ctx.metadata?.sessionId === "string" && ctx.metadata.sessionId
             ? { sessionId: ctx.metadata.sessionId }
             : {}),
           remoteControllerAuthority, remoteControllerOrigin, abortSignal,
-          args: { skillName: skill.name, ...(skill.mcpOwner ? { serverId: skill.mcpOwner.serverId, uri: skill.mcpOwner.entry.uri, codeExecutionOptIn: true, manifestDigest: skill.mcpOwner.fingerprint } : {}) },
-          reason: skill.mcpOwner ? t("be_skillLoad.mcpApprovalReason", { server: skill.mcpOwner.serverId, uri: skill.mcpOwner.entry.uri }) : t("be_skillLoad.approvalReason", { name: skill.name }),
-          ...(skill.mcpOwner ? { forceExplicit: true, allowedChoices: ["allow-once", "deny-once"] as const, durableApprovalRecordAllowed: false } : {}),
+          args: { skillName: skill.name, serverId: skillOwner.serverId, uri: skillOwner.entry.uri, codeExecutionOptIn: true, manifestDigest: skillOwner.fingerprint },
+          reason: t("be_skillLoad.mcpApprovalReason", { server: skillOwner.serverId, uri: skillOwner.entry.uri }),
+          forceExplicit: true, allowedChoices: ["allow-once", "deny-once"], durableApprovalRecordAllowed: false,
           source: "builtin",
           createdAt: Date.now(),
         });
@@ -194,7 +185,7 @@ export function createSkillLoadTool(deps: SkillLoadToolDeps): Tool {
         } catch (error) {
           return { output: JSON.stringify({ error: errorMessage(error) }), isError: true };
         }
-        if (admitted?.decision !== "allow" || (skill.mcpOwner && admitted.choice !== "allow-once")) {
+        if (admitted?.decision !== "allow" || admitted.choice !== "allow-once") {
           const reason = hostApprovalDenialReason(decision)
             ?? (admitted?.decision === "deny" ? "user denied skill load" : "approval rejected by host");
           if (isHostApprovalRejectedDecision(decision) && reason === NO_APPROVER_MESSAGE) return UNANSWERED_ACTIVATION;
@@ -213,13 +204,12 @@ export function createSkillLoadTool(deps: SkillLoadToolDeps): Tool {
           isError: true,
         };
       }
-      const skillOwner = skill.mcpOwner;
       const skillCurrent = () => skill.localOrigin ? deps.store.isLocalSkillCurrent(skill, ctx.cwd) : !skillOwner || deps.store.isMcpSkillCurrent(skillOwner);
-      const skillChanged = () => ({ output: JSON.stringify({ error: "Skill changed during approval; reload and approve it again" }), isError: true });
-      if (!alreadyApproved) {
+      const skillChanged = () => ({ output: JSON.stringify({ error: "The skill changed while it was loading, so it was not loaded. Load it again to read its current text." }), isError: true });
+      if (asks) {
         if (!skillCurrent()) return skillChanged();
         try {
-          await deps.approvals.approve(approvalRecordKey(skill), skillApprovalMaterial(skill), {
+          await deps.approvals.approve(approvalKey, skillApprovalMaterial(skill), {
             refresh: async () => invocationCurrent() && await refreshController(),
             isCurrent: () => invocationCurrent() && skillCurrent(),
           });

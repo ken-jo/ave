@@ -34,9 +34,9 @@ describe("released plugin guidance", () => {
   it("declares protocol 5 and the minimum app versions in both locales", () => {
     const plugins = [...docsSource.matchAll(/^  plugins: \{[\s\S]*?^  \},?$/gmu)].map(match => match[0]);
     expect(plugins).toHaveLength(2);
-    expect(plugins[0]).toContain("Ave 0.17.0은 호스트 프로토콜 5를 사용합니다.");
+    expect(plugins[0]).toContain("Ave 0.17.4는 호스트 프로토콜 5를 사용합니다.");
     expect(plugins[0]).toContain("0.17.0에서 추가된 기능을 사용하는 플러그인은 최소 앱 버전 0.17.0을, 기기 코드 인증까지만 사용하는 플러그인은 0.16.0");
-    expect(plugins[1]).toContain("Ave 0.17.0 serves host protocol 5.");
+    expect(plugins[1]).toContain("Ave 0.17.4 serves host protocol 5.");
     expect(plugins[1]).toContain("declare minimum app version 0.17.0. A plugin that needs nothing newer than device-code authentication declares 0.16.0");
   });
 });

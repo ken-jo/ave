@@ -2539,6 +2539,16 @@ function someTraversalStage(parsed: ParsedPowerShellCommand, predicate: (stage: 
   return false;
 }
 
+/** Hand on or count what a listing names, and open no file. */
+const KEEPS_NAMES = new Set(["get-childitem", "where-object", "foreach-object", "sort-object", "select-object", "measure-object", "group-object", "format-table", "format-list", "out-string"]);
+
+/** Whether the command walks the subfolders and may open what it finds: a search of a folder, like `grep -r`. What has no name is unread and asks by itself. */
+export function mayOpenListedSubfolders(input: PowerShellCommandInput): boolean {
+  const parsed = asPowerShellCommand(input);
+  if (parsed.analysisLimited || parsed.syntax.pipelines === null) return false;
+  return someTraversalStage(parsed, (stage) => stage.name === "get-childitem" && stageDefinitelyTraverses(stage)) && someTraversalStage(parsed, ({ name }) => name !== undefined && !KEEPS_NAMES.has(name));
+}
+
 /** Definite: some command element certainly walks a tree (the host block's rule). Unparsed input is undecided, not definite. */
 export function definitelyTraversesPowerShellRecursively(input: PowerShellCommandInput): boolean {
   const parsed = asPowerShellCommand(input);
