@@ -106,6 +106,9 @@ Checked against commit `9b4270bb9a` and the open changes for the owner answers o
 2. A marketplace MCP server without isolation still asks at each start, and its page does not say so beforehand.
 3. "This conversation" on the card for missing isolation does not yet cover a later command that would ask by itself.
 4. With a person there, `git config user.name` is refused in isolation until the command asks to run outside it.
+5. With nobody there, an isolated command that reads a protected file or one outside the project is refused, while `read_file` runs. With a person there, `cat` of a protected file runs after a file read, where `read_file` asks.
+6. `read_file` and `cat` ask once for a path outside the project that is written with `..`, while the full path runs.
+7. Windows, until the change named in 1: scripts started through `cmd` and `powershell -File`, redirects and some cmdlets that edit, and `$env:TEMP` do not get the answers of the tree yet.
 
 ## No rule yet
 

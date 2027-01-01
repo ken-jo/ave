@@ -103,13 +103,13 @@ Deny rules come first, everywhere. "Nobody there" lists only the modes in which 
 |---|---|---|---|---|---|
 | Read a file in the project | runs | runs | runs | runs | runs |
 | Read a protected file | runs | runs | runs | asks once ‡ | runs |
-| Read a file outside the project | runs | runs | runs | asks once ‡ | runs |
+| Read a file outside the project, with a file tool or a command that only reads | runs | runs | runs | asks once ‡ | runs |
 | Read a secret file | asks | reviewer | runs | asks once ‡ | refused |
 | Load an installed skill | runs | runs | runs | runs | runs |
 | Load an MCP server's skill, new or changed text | asks once | asks once | asks once | asks once | refused |
 | Change a project file, restorable | runs | runs | runs | asks once; Allow: runs | Allow, or a schedule with its switch on: runs; otherwise only with a saved project approval |
 | Change a project file, not restorable | asks | reviewer | runs | asks once ‡ | Allow: runs; otherwise only with a saved project approval |
-| Change a secret file in the project, restorable | runs | runs | runs | asks once ‡ | refused |
+| Change a secret file in the project with a file tool, restorable (a command keeps no original: next rows) | runs | runs | runs | asks once ‡ | refused |
 | Change a file outside the project | asks | reviewer | runs | asks once ‡ | refused |
 | Change a protected file, a dangerous deletion, a link that leads out | asks once | asks once | asks once | asks once | refused |
 | Delete or move by a pattern (`rm *.txt`) | asks once | asks once | asks once | asks once | refused |
@@ -117,10 +117,11 @@ Deny rules come first, everywhere. "Nobody there" lists only the modes in which 
 | `sudo`, `su`, `doas`, `eval`, or code from the network piped into a shell | refused | refused | refused | refused | refused |
 | Isolated project work: reading, editing, builds, tests, scripts | runs | runs | runs | runs | Default: read-only commands; Auto and Allow: also other commands Ave knows; command-line Allow runs and jobs from the owner's computer: runs |
 | Isolated command of any other kind | asks | reviewer | runs | asks once | refused; command-line Allow runs: [see there](#nobody-there) |
-| The same with a secret file, or a path outside the project or unreadable | asks | reviewer | runs | asks once ‡ | refused |
+| The same with a secret file, a path outside the project (unless it only reads there), or a path Ave cannot make out | asks | reviewer | runs | asks once ‡ | refused |
 | New connection of an isolated command | asks | reviewer | runs | asks once ‡ | refused |
 | Everyday Git work, a new repository | asks once | asks once | runs | asks once | Allow: runs |
 | Git that deletes or overwrites history, or changes hooks or other settings | asks once | asks once | asks once | asks once | refused |
+| Git Bash on Windows, any command, `git commit` too (exceptions in [Isolation](#isolation)) | asks once | asks once | asks once | asks once | only with a saved rule |
 | Host shell, proven to only read | runs | runs | runs | asks once ‡ | only with a saved rule |
 | Host shell, anything else | asks | reviewer | runs | asks once ‡ | only with a saved rule |
 | Command too long or complex to judge | asks once | asks once | asks once | asks once | refused |
@@ -156,6 +157,9 @@ Template stages that a schedule started have [their own rules](#templates-and-sc
 - **File patterns** (2026-12-25): `ls *.txt`처럼 폴더가 분명한 파일 패턴은 그 폴더의 파일로 본다. 읽기는 모드의 평소 답을 따르고, 지금 묻는 삭제·이동·덮어쓰기는 계속 묻는다. 보호된 이름과 맞을 수 있으면 그 이름처럼 다룬다. A pattern in the folder part (`cat fak*/x`) is an unknown path.
 - **Same place, same answer**: a path is judged by the place it reaches. A spelling that names no local drive asks once.
 - **A saved project approval** covers exactly the files it names. With nobody there, instruction files such as `AGENTS.md` are never changed.
+- **Reading by command**: a command that only reads (`cat`, `Get-Content`) gets the answer of `read_file` for the same place, apart from secret files, which the table names. On the host shell with nobody there it still needs its saved rule.
+- **Device paths on Windows**: reading a local drive through a spelling such as `\\.\C:` or `\\localhost\C$` asks once, and the file tools refuse to write through one.
+- **Changing a secret file** by command asks as the table says for isolated commands and the host shell, also inside the project: a command keeps no original. Only the file tools do.
 - **The person's own read deny** beats anything Ave would open for a program; the start then fails and names the rule.
 
 ### After reading
@@ -184,13 +188,17 @@ Template stages that a schedule started have [their own rules](#templates-and-sc
 - **New repository** (2026-12-24): "허용 모드에서는 아직 저장소가 없는 폴더에 새 저장소를 만드는 일을 묻지 않는다. 이미 있는 저장소의 보호 파일은 지금처럼 묻는다."
 - **Everyday work** (2026-12-24): "허용 모드에서는 이미 있는 저장소에서도 담기, 커밋, 브랜치, 병합, 받기, 올리기와 작성자 이름·메일 설정을 묻지 않으며, 사람이 없어도 같다. 훅과 그 밖의 설정, 기록을 지우거나 덮어쓰는 git 명령은 지금처럼 묻는다."
 - This holds with isolation on or off, and includes the connection to the repository's own server (owner answer 2027-01-01). With nobody there, a repository's pre-push hook runs in the isolation and the push goes out only when it passes; a push with `--no-verify`, or a force push that overwrites, is refused. The address must have been in the repository before the conversation began, or a saved rule allows its host.
+- **`git init` and `git clone`, isolation on, a person there**: where the isolation can create the repository, the table's row holds. Where it cannot (Windows, and PowerShell on any system), the isolated command is refused with that reason; the model then asks to run it outside, and that request gets the answer of the same row.
+- **Git Bash on Windows** asks for Git in every mode, commits in Allow too.
+- **Enclosing repository** (2026-12-13): in a project without its own repository, isolated Git may read the repository around it and write its history, not its settings or hooks. A switch, on at first, ends that.
+- **Linked worktree** (2026-12-06): on Windows an isolated command may read the repository such a project belongs to; a commit there cannot run in isolation.
 - With nobody there and no isolation, such a line may also hold `cd`, `git status`, `git diff` and `git log`; any other command in it needs its saved rule (2026-12-25).
 
 ### Isolation
 
 - Isolation is on by default. A stored "off" stays off. Each launch is proven anew; an unproven one names its cause and never becomes a silent host run.
 - **Not proven**: the card offers this time, or this conversation if nothing else asks once. "This conversation" covers its later commands too; dangerous deletions, protected files and deny rules keep applying (owner answer 2027-01-01). A saved rule that matches the command exactly replaces the card while a person is there.
-- **Git Bash on Windows** is never isolated, so no rule on isolated work applies to it. Its card offers the command for this conversation or as a saved project rule (2026-12-03: “승인 후 실행”, “정확+접두사”). Such a rule also works with nobody there.
+- **Git Bash on Windows** is never isolated, so no rule on isolated work applies to it, and every command is approved in every mode, except a plain `pwd` or `echo` and Git reads that Ave has verified. Its card offers the command for this conversation or as a saved project rule (2026-12-03: “승인 후 실행”, “정확+접두사”). Such a rule also works with nobody there.
 - **Over the person's remote connection** (2026-12-24): “다만 사용자가 원격 연결로 연 대화에서는 그 대화를 연 컴퓨터에 카드가 뜨고, 컴퓨터 앞에 있을 때와 같게 이번 명령 한 번 또는 이번 대화 동안 허용할 수 있다.”
 - **Off for one conversation**: on macOS and Linux the person at this computer can choose that. It answers no card and passes to no helper.
 - While Ave's own folder cannot be proven private, or its content waits for the person's review, nothing saved stands in for isolation.
@@ -229,7 +237,7 @@ Template stages that a schedule started have [their own rules](#templates-and-sc
 - **Starts without isolation**: each card is for one start. On Windows, where the container itself cannot hold a program, the person at this computer may also trust its exact definition (2026-12-03). Required isolation without a proof never starts.
 - **An approved folder** (2026-12-17, "승인한 폴더만 허용 (권장)") gives one extension reading in that one folder, until withdrawn.
 - **Ave's own background features on Windows** (2026-11-25) run without isolation; a switch, on at first, ends that.
-- **Document engine** (2026-11-28): installed like any app, it runs without isolation and gets only copies.
+- **Document engine** (2026-11-28): installed like any app, it runs without isolation, Windows included, and gets only copies.
 
 ### Remote people and computers
 
