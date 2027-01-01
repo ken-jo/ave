@@ -1,6 +1,7 @@
 // Persist source as idempotency identity and enforce its length at the tool boundary.
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 
+import { t } from "../../i18n/index.js";
 import { createRoutineScheduleTool } from "../routine-schedule.js";
 import {
   MAX_CRON_EXPR_LENGTH,
@@ -10,11 +11,49 @@ import {
 import { futureIso, tempRoutinesStore } from "../../main/__tests__/routines-fixture.js";
 import { toolExecutionContext as ctx } from "./tool-context-fixture.js";
 
+// The name of the project comes from the saved settings of the real home; here it is handed in, so that the test reads no home.
+const workspaceProject = vi.hoisted(() => vi.fn(() => ({ project: null as { isDefault: boolean } | null, authorized: false })));
+vi.mock("../../main/project-root-authorization.js", async (original) => ({
+  ...await original<typeof import("../../main/project-root-authorization.js")>(), resolveAuthorizedWorkspaceProject: workspaceProject,
+}));
+
 // A conversation in a project, as every routine_schedule call needs.
 const ANY_PROJECT = { projectRootForSession: () => "/work/project", chatForSession: () => undefined, removeRoutine: async () => false };
 const chatCtx = () => ({ ...ctx(), metadata: { sessionId: "chat" } });
 
 
+
+describe("routine_schedule tool — the files switch", () => {
+  const input = { execution: "llm-session", schedule: { at: futureIso() }, prePrompt: "Tidy the notes" };
+
+  it("offers it only for a new turn in a project", async () => {
+    const { store, cleanup } = tempRoutinesStore();
+    try {
+      const tool = createRoutineScheduleTool(store, ANY_PROJECT);
+      const offered = (raw: unknown) => tool.scheduleFilesProject?.(raw, { sessionId: "chat" });
+      expect(offered(input)).toBe("project");
+      workspaceProject.mockReturnValueOnce({ project: { isDefault: true }, authorized: true });
+      expect(offered(input)).toBe(t("be_routineSchedule.defaultProject"));
+      expect(offered({ ...input, execution: "notification-only" })).toBeUndefined();
+      expect(offered({ action: "update", routineId: "r1", prePrompt: "x" })).toBeUndefined();
+      expect(tool.scheduleFilesProject?.(input, {})).toBeUndefined();
+    } finally { await cleanup(); }
+  });
+
+  it("is on only by the person's answer, never by the model's input", async () => {
+    const { store, cleanup } = tempRoutinesStore();
+    try {
+      const tool = createRoutineScheduleTool(store, ANY_PROJECT);
+      const answered = { ...ctx(), metadata: { sessionId: "chat", scheduleFilesOn: true } };
+      expect((await tool.execute(input, chatCtx())).isError).toBe(false);
+      expect((await tool.execute(input, answered)).isError).toBe(false);
+      expect(store.list().map((r) => r.changesProjectFiles)).toEqual([undefined, true]);
+      const own = await tool.execute({ ...input, changesProjectFiles: true }, chatCtx());
+      expect(own.isError).toBe(true);
+      expect(store.list()).toHaveLength(2);
+    } finally { await cleanup(); }
+  });
+});
 
 describe("routine_schedule tool — source marker", () => {
   it("keeps plugin template attribution on an approval-gated schedule", async () => {
@@ -211,13 +250,14 @@ describe("routine_schedule tool — 대화에 연결 and this chat's items", () 
   it("updates an item connected to this chat, and refuses any other item", async () => {
     const { store, cleanup } = tempRoutinesStore();
     try {
-      const mine = await store.add({ trigger: "schedule", execution: "llm-session", prePrompt: "old", schedule: daily, targetSessionId: CHAT, projectRoot: "/work/project", createdBy: "user" } as never);
+      const mine = await store.add({ changesProjectFiles: true, trigger: "schedule", execution: "llm-session", prePrompt: "old", schedule: daily, targetSessionId: CHAT, projectRoot: "/work/project", createdBy: "user" } as never);
       const theirs = await store.add({ trigger: "schedule", execution: "llm-session", prePrompt: "theirs", schedule: daily, targetSessionId: OTHER, projectRoot: "/work/project", createdBy: "user" } as never);
       const unlinked = await store.add({ trigger: "schedule", execution: "llm-session", prePrompt: "free", schedule: daily, projectRoot: "/work/project", createdBy: "user" } as never);
       const tool = createRoutineScheduleTool(store, deps());
       const ok = await tool.execute({ action: "update", routineId: mine.id, prePrompt: "new", title: "Build" }, from(CHILD));
       expect(ok.isError).toBe(false);
       expect(store.list().find((r) => r.id === mine.id)).toMatchObject({ prePrompt: "new", title: "Build", targetSessionId: CHAT });
+      expect(store.list().find((r) => r.id === mine.id)).not.toHaveProperty("changesProjectFiles");
       for (const id of [theirs.id, unlinked.id, "no-such-item"]) {
         const refused = await tool.execute({ action: "update", routineId: id, prePrompt: "hijack" }, from(CHAT));
         expect(refused.isError).toBe(true);

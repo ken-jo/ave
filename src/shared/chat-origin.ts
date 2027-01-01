@@ -102,6 +102,11 @@ export function isRemoteConnection(authority: RemoteControllerAuthority | undefi
   return authority?.kind === "tailnet-controller" && authority.remoteConnection === true && authority.pairedShare !== undefined;
 }
 
+/** The owner over their own connection, at a paired computer or a paired phone: isolated work in the project has the same answer as here. */
+export function isOwnersConnection(authority: RemoteControllerAuthority | undefined): boolean {
+  return authority?.kind === "tailnet-controller" && authority.pairedShare !== undefined;
+}
+
 /** Input origins of a remote user; none of them counts without its bound authority. */
 /** A job from another of the owner's computers: it reaches the permitted folder and nothing else on this computer. */
 export function isOwnComputerJob(authority: RemoteControllerAuthority | undefined): boolean {

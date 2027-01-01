@@ -506,9 +506,10 @@ describe("permission manager pipeline integration", () => {
     expect(check(alias, false)).toMatchObject({ decision: "allow", reasonCode: "read-only-shell", pipelineRequest: { headless: false } });
     expect(check(alias, true)).toMatchObject({ decision: "allow", reasonCode: "read-only-shell" });
     expect(check(approved, true)).toMatchObject({ decision: "allow", reasonCode: "read-only-shell" });
-    expect(check(otherAlias, true)).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
-    expect(check(outside, true)).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
-    expect(check(join(alias, "escape"), true)).toMatchObject({ decision: "deny" });
+    // A command that only reads gets the answer of read_file outside the project.
+    expect(check(otherAlias, true)).toMatchObject({ decision: "allow", reasonCode: "read-only-shell" });
+    expect(check(outside, true)).toMatchObject({ decision: "allow", reasonCode: "read-only-shell" });
+    expect(check(join(alias, "escape"), true)).toMatchObject({ decision: "allow", reasonCode: "read-only-shell" });
   });
 
   it("runs a restorable project write without the reviewer in every mode, and keeps explicit rules", () => {
@@ -659,9 +660,10 @@ describe("permission manager pipeline integration", () => {
   it("keeps scoped escapes forced while credential URL guardrails follow modes", async () => {
     await manager.ensureProjectRulesLoaded(directory);
     manager.setMode("allow");
+    symlinkSync(join(directory, ".."), join(directory, "leads-out"), "junction");
     const escaped = manager.checkDetailed("write_file", "builtin", "write", undefined, {
       projectRulesCwd: directory,
-      ruleSubject: { kind: "edit", cwd: directory, paths: ["../outside"] },
+      ruleSubject: { kind: "edit", cwd: directory, paths: ["leads-out/outside"] },
     });
     expect(escaped).toMatchObject({ decision: "ask", forceModal: true, reasonCode: "project-escape" });
     const network = (url: string) => manager.checkDetailed("web_fetch", "builtin", "network", undefined, {

@@ -12,6 +12,8 @@ export interface TurnExtensionPolicy {
   readonly autonomousHostCommands?: true;
   /** Session whose scheduled routine can look up standing project approvals across origins. */
   readonly routineProjectApprovalSessionId?: string;
+  /** The person's switch on the schedule that started this turn. It holds for that session only, so a helper of the run does not have it. */
+  readonly scheduleFiles?: { readonly sessionId: string; readonly projectRoot: string; readonly holds: () => boolean };
   /** Host-minted interim policy for a stage started by a schedule. */
   readonly unattendedStage?: true;
   readonly ownerUnattended?: boolean;
@@ -60,6 +62,7 @@ export function resolveTurnExtensionPolicy(
     ...(inherited?.autonomousHostCommands ? { autonomousHostCommands: true as const } : {}),
     ...(inherited?.routineProjectApprovalSessionId !== undefined
       ? { routineProjectApprovalSessionId: inherited.routineProjectApprovalSessionId } : {}),
+    ...(inherited?.scheduleFiles !== undefined ? { scheduleFiles: inherited.scheduleFiles } : {}),
     ...(inherited?.unattendedStage ? { unattendedStage: true as const } : {}),
     // A turn started inside a scheduled wake (the woken turn itself, or a child it runs) keeps the host-set withhold.
     ...(inherited?.withholdSessionAuthority === true ? { withholdSessionAuthority: true } : {}),

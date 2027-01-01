@@ -79,7 +79,7 @@ describe("startup authority follows the selected protected installation", () => 
     manager.setRules([withCurrentShellRuleVersion({ pattern: `PowerShell(${command})`, action: "allow" })]);
     expect(buildShellRuleApproval("powershell", command, cwd, { allow: true, deny: true }).exactRule).toBeNull();
     expect(checkShellPermission(manager, cwd, "startup-path", command, "powershell", false)).toMatchObject({ decision: "allow", reasonCode: "allow-mode", pipelineRequest: { secretRead: true } });
-    expect(checkShellPermission(manager, cwd, "startup-path", command, "powershell", false, true)).toMatchObject({ decision: "allow", reasonCode: "allow-mode", pipelineRequest: { secretRead: true } });
+    expect(checkShellPermission(manager, cwd, "startup-path", command, "powershell", false, true)).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
   });
   it("keeps unpinned upload rules on mode approval while retaining credential-store admission", () => {
     setProcessPlatform("win32");

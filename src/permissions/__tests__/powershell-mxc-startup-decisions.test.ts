@@ -92,19 +92,25 @@ describe("confined native shell startup decisions", () => {
     }
   });
 
+  it.each(["Set-Content -Path ../outside.txt -Value y", "New-Item -ItemType Directory -Path ../outside", "Get-Content ../outside.txt"])(
+    "gives a parent path the answer of the same place written in full: %s", command => {
+      const answer = ({ decision, reasonCode, forceModal }: ReturnType<typeof check>) => ({ decision, reasonCode, forceModal });
+      expect(answer(check(command, MXC_PLAN))).toEqual(answer(check(command.replace("..", root), MXC_PLAN)));
+    });
+
   it.each([
-    "Set-Content -Path ../outside.txt -Value y", "Remove-Item -Recurse child",
+    "Remove-Item -Recurse child",
     "Set-Content -Path x.txt -Value y; & $x", "& $x",
     "Set-Content -Path .git/config -Value y", "New-Item -ItemType SymbolicLink -Path d",
-    "New-Item -ItemType Directory -Path ../outside", "New-Item -ItemType Directory -Path .git/config",
+    "New-Item -ItemType Directory -Path .git/config",
     "New-Item -ItemType Directory -Path d -Name ../outside",
   ])("retains approval for external, destructive, opaque or protected actions: %s", command => {
     expect(check(command, MXC_PLAN).decision).toBe("ask");
   });
 
   // A backslash is a separator only on a real Windows host.
-  it.runIf(process.platform === "win32")("retains approval for a backslash project escape", () => {
-    expect(check(String.raw`Set-Content -Path ..\outside.txt -Value y`, MXC_PLAN).decision).toBe("ask");
+  it.runIf(process.platform === "win32")("gives a backslash parent path the answer of the same place written in full", () => {
+    expect(check(String.raw`Set-Content -Path ..\outside.txt -Value y`, MXC_PLAN).decision).toBe(check(`Set-Content -Path ${join(root, "outside.txt")} -Value y`, MXC_PLAN).decision);
   });
 
   it("does not pin a plan issued under a stale capability generation", () => {

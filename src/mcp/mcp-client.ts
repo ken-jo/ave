@@ -83,8 +83,8 @@ import {
   trackManagedChildProcess,
 } from "../main/managed-child-processes.js";
 import { canonicalizePathForMatch } from "../permissions/sensitive-paths.js";
-import { assertExtensionStartAllowed, getUserReadDenies, getUserWriteDenies, userReadDenyCovering } from "../permissions/os-sandbox.js";
-import { mcpStdioStartIdentity, mcpStdioStartKey, takeExtensionStartGrant } from "../permissions/extension-start-consent.js";
+import { assertExtensionStartAllowed, getUserReadDenies, getUserWriteDenies, probeExtensionStart, userReadDenyCovering } from "../permissions/os-sandbox.js";
+import { grantInstalledStart, mcpStdioStartIdentity, mcpStdioStartKey, takeExtensionStartGrant } from "../permissions/extension-start-consent.js";
 import {
   assertMxcHolderNotBashForm,
   isMxcExtensionBackendSelected,
@@ -508,7 +508,7 @@ export class McpClient {
     private readonly marketplacePackage?: VerifiedMcpPackage,
     private readonly lifecycle?: StdioLifecycle,
     private readonly localWindowsEvidence?: WindowsExtensionLocalEvidence,
-    private readonly stdioAccess?: { access?: McpStdioAccess; ownerApprovedMcp: boolean; folders?: InstalledMcpFolders },
+    private readonly stdioAccess?: { access?: McpStdioAccess; ownerApprovedMcp: boolean; folders?: InstalledMcpFolders; hostStartShown?: boolean },
   ) {
     this.state = {
       id: config.id,
@@ -1953,7 +1953,7 @@ class StdioTransport implements McpTransport {
     private readonly marketplacePackage?: VerifiedMcpPackage,
     private readonly localWindowsEvidence?: WindowsExtensionLocalEvidence,
     private readonly hostChoice?: { owner: () => boolean; image: string },
-    private readonly stdioAccess?: { access?: McpStdioAccess; ownerApprovedMcp: boolean; folders?: InstalledMcpFolders },
+    private readonly stdioAccess?: { access?: McpStdioAccess; ownerApprovedMcp: boolean; folders?: InstalledMcpFolders; hostStartShown?: boolean },
   ) {}
   onMessage(handler: (msg: JsonRpcResponse) => void): void {
     this.messageHandler = handler;
@@ -2130,8 +2130,10 @@ class StdioTransport implements McpTransport {
     }
     // One crossing for this server start: it takes the consent waiting for it, if any, and spends it.
     const startKey = mcpStdioStartKey(this.config.id);
+    const identity = mcpStdioStartIdentity(this.config);
     const start = this.config.sandboxEnabled === false ? undefined
-      : { key: startKey, identity: mcpStdioStartIdentity(this.config), authority: takeExtensionStartGrant(startKey) };
+      : { key: startKey, identity, authority: takeExtensionStartGrant(startKey)
+        ?? (this.stdioAccess?.hostStartShown ? grantInstalledStart({ key: startKey, identity }, probeExtensionStart()) : undefined) };
     if (start) assertExtensionStartAllowed({ start: { ...start, spend: false } });
 
     const environment = await this.withProxy(baseEnv);
