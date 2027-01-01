@@ -2890,12 +2890,12 @@ function findShellPathPolicyViolationInDecision(
           unresolvedEvidence ??= { kind: "dynamic-path", reason: "Shell path policy: unresolved redirect target", candidate: raw };
           return true;
         }
+      }, unreadCommand(words, at) {
+        judgeStarted(words.map((word) => staticShellWord(word)), words, at ?? cwd);
       }, command(event) {
       commandWritesOnly = event.faultWritesOnly === true;
       const {node, effective} = event;
       if (targetProof) targetProof.gitWorkOnly &&= runsAsPlainGit(event, facts.environment);
-      // The walk stops at `xargs` and `watch`.
-      if (effective.unsupported) judgeStarted(effective.words.map((word) => staticShellWord(word)), effective.words, event.cwd ?? cwd);
       const nativeRoles = matchesWindowsNativeBashEvent(native, event) ? native : undefined;
       const bodies = evidence && !nativeRoles?.directoryListing && !argumentView?.literalBodiesAlreadyInspected
         ? literalShellBodies(event.argv, event.dialect, effective.words.map(word => word.source.raw)) : [];
