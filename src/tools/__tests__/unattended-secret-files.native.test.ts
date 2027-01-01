@@ -144,7 +144,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("s
     for (const file of ["server.pem", "sub/tls.key"]) rmSync(join(project, file));
     const held = await inScript("cat keys/0.pem keys/399.pem; cat public.pem; echo end");
     expect(held.output).not.toContain("PRIVATE KEY");
-    expect(held.output).toMatch(/PUBLIC KEY[^]*end/u);
+    expect(held.output).toMatch(/PUBLIC KEY[\s\S]*end/u);
     for (let index = 400; index < 1001; index++) put(`keys/${index}.pem`, KEY.privateKey);
     expect(await inScript("echo started")).toMatchObject({ isError: true, output: expect.stringContaining(t("sandboxPolicy.tooManySecretFiles")) });
   });
