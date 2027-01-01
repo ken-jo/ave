@@ -43,6 +43,7 @@ describe("ToolApprovalContent conversation attribution", () => {
     render(
       <ToolApprovalContent
         conversationLabel="분기 회의록 정리"
+        conversationTitle="분기 회의록 정리"
         open
         request={makeRequest({ sessionId: "side-chat-7f21" })}
         onDecide={vi.fn()}
@@ -113,10 +114,23 @@ describe("ToolApprovalContent conversation attribution", () => {
     expect(screen.getByTestId("approval-conversation-id")).toHaveTextContent("“분기 회의록 정리”");
   });
 
+  it("leaves a surface's own words for itself without quotation marks", () => {
+    render(
+      <ToolApprovalContent
+        conversationLabel="사이드 채팅"
+        open
+        request={makeRequest({ sessionId: "side-chat-7f21" })}
+        onDecide={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("approval-conversation-id").textContent).toBe("사이드 채팅");
+  });
+
   it("spells out a hidden character in the conversation's name, as in the other names on the card", () => {
     render(
       <ToolApprovalContent
         conversationLabel={"report\u202Etxt.exe"}
+        conversationTitle={"report\u202Etxt.exe"}
         open
         request={makeRequest({ sessionId: "conv-a" })}
         onDecide={vi.fn()}

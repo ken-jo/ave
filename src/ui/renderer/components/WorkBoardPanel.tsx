@@ -2480,6 +2480,7 @@ export function WorkBoardPanel({
           <ApprovalDock
             queue={dialogQueue}
             conversationLabel={dialogItem?.title ?? t("workBoard.panelTitle")}
+            {...(dialogItem?.title === undefined ? {} : { conversationTitle: dialogItem.title })}
             proposedChoice={approvalSurfaceValue.proposal?.requestId === dialogHead.id ? approvalSurfaceValue.proposal.choice : null}
             onDecide={decideHead(dialogHead)}
             onOpenPermanentDeny={approvalSurfaceValue.openPermanentDeny}

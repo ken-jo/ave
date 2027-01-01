@@ -568,8 +568,8 @@ export function ToolApprovalContent({
   /** What the card calls the conversation that raised it; the surface's own name for itself (a tile's title,
    * "Side chat", "no conversation"). */
   conversationLabel: string;
-  /** The conversation's title, where the label is something else (the message that caused the request). The review details
-   * name the conversation by it; an id is no name a person knows a conversation by. */
+  /** The title of the conversation or work item that asked, from a surface that has one. The review details name it by this,
+   * in quotation marks; without it they repeat the label. An id is no name a person knows a conversation by. */
   conversationTitle?: string;
   /** Show the action heading when the content has no titled frame. */
   actionTitleVisible?: boolean;
@@ -1407,10 +1407,13 @@ export function ToolApprovalContent({
                   {/* The conversation by the name the person knows it by, as on the other cards; its id is not a name. */}
                   {tHook("approvalAttribution.rowConversation")}:{" "}
                   <span className="text-foreground" data-testid="approval-conversation-id">
-                    {/* A name is quoted and its hidden characters are spelled out, as the other names on the card are; a run stage's line is no name. */}
+                    {/* A title is a name: quoted, its hidden characters spelled out, as the other names on the card are. A run stage's
+                        line and a surface's own words for itself ("Side chat", "not open in any tile") are the app's text, not a name. */}
                     {!request.sessionId ? tHook("approvalAttribution.unattributed")
                       : stageAgentLabel !== undefined ? revealHiddenCharacters(stageAgentLabel, { lineBreaks: true })
-                        : tHook("approvalAttribution.conversationNamed", { title: revealHiddenCharacters(conversationTitle ?? conversationLabel, { lineBreaks: true }) })}
+                        : conversationTitle !== undefined
+                          ? tHook("approvalAttribution.conversationNamed", { title: revealHiddenCharacters(conversationTitle, { lineBreaks: true }) })
+                          : revealHiddenCharacters(conversationLabel, { lineBreaks: true })}
                   </span>
                 </p>
                 {reviewOutcome?.reason === "homeFolderRefused" && (decisionModel.variant !== "path-grant" || reviewOutcome.action === "deny") ? (

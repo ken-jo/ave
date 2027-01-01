@@ -96,7 +96,7 @@ export interface ApprovalDockProps {
   queue: readonly ApprovalRequest[];
   /** What the card calls the conversation that asked; the tile's title, not its id. */
   conversationLabel: string;
-  /** The conversation's title, where the label is the message that caused the request; the review details name the conversation by it. */
+  /** The title of the conversation or work item that asked, when the surface has one; the review details name it by this. */
   conversationTitle?: string;
   /** Return to the conversation while another surface covers its pane. */
   onOpenConversation?: () => void;
@@ -635,6 +635,7 @@ export function ApprovalRequestStatus({ queue }: Pick<ApprovalDockProps, "queue"
 export function ApprovalLaneCard({
   queue,
   conversationLabel,
+  conversationTitle,
   proposedChoice = null,
   onDecide,
   onOpenPermanentDeny,
@@ -689,6 +690,7 @@ export function ApprovalLaneCard({
         open
         request={request}
         conversationLabel={conversationLabel}
+        {...(conversationTitle === undefined ? {} : { conversationTitle })}
         pendingCount={queue.length}
         onDecide={(choice, pattern, extras) => {
           if (interactionLocked) return;
