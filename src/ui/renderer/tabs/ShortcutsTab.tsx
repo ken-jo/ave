@@ -272,7 +272,7 @@ export function ShortcutsTab() {
                           <span className="min-w-0 truncate text-body-sm">{label}</span>
                           {conflict ? (
                             <span
-                              className="shrink-0 rounded border border-warning-fill bg-warning-wash px-1 text-tiny text-foreground"
+                              className="shrink-0 rounded border border-warning-fill bg-warning-wash px-1 text-tiny text-foreground [&>svg]:text-warning-fill"
                               data-testid={`shortcuts:conflict-${row.id}`}
                             >
                               {t("shortcutsTab.conflict")}

@@ -837,7 +837,7 @@ export function WorkApprovalStack({
   if (state.status === "error") {
     return (
       <div className="space-y-2">
-        <section data-testid="work-approvals-error" role="alert" className="rounded-md border border-destructive-fill p-3 text-micro text-foreground">
+        <section data-testid="work-approvals-error" role="alert" className="rounded-md border border-destructive-fill p-3 text-micro text-foreground [&>svg]:text-destructive-fill">
           {formatIpcError(state.error, undefined)}
         </section>
         {parkedTools}

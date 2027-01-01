@@ -679,7 +679,7 @@ function ProjectRootsBrowser({
         <div
           role="alert"
           data-testid="chat-side-panel-op-error"
-          className="flex items-start gap-1 rounded-md border border-destructive-fill bg-destructive-wash px-2 py-1 text-dense text-foreground"
+          className="flex items-start gap-1 rounded-md border border-destructive-fill bg-destructive-wash px-2 py-1 text-dense text-foreground [&>svg]:text-destructive-fill"
         >
           <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{opError}</span>
           {opErrorOffersEditorSetting ? (

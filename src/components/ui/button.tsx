@@ -21,8 +21,8 @@ const buttonVariants = cva(
         outline: "ave-press text-foreground",
         secondary: "ave-press text-secondary-foreground",
         ghost: "ave-press ave-press-ghost hover:text-accent-foreground",
-        danger: "ave-press border border-destructive-fill text-foreground",
-        caution: "ave-press border border-warning-fill text-foreground",
+        danger: "ave-press border border-destructive-fill text-foreground [&>svg]:text-destructive-fill",
+        caution: "ave-press border border-warning-fill text-foreground [&>svg]:text-warning-fill",
         link: "text-primary underline-offset-4 hover:underline",
       },
       // One ladder of three heights, in rem so it follows the font-size setting (docs/DESIGN.md, Controls). The icon sizes are the

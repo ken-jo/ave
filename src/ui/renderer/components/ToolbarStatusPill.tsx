@@ -13,21 +13,12 @@ export type ToolbarStatusPillTone = "info" | "muted" | "success" | "warning" | "
 /** Full class strings per tone rather than an interpolated token name: the stylesheet build scans source text for
  * utilities, and a name assembled at runtime is not there to be found. */
 const TONE_CLASS: Record<ToolbarStatusPillTone, string> = {
-  info: "text-foreground border-info-fill bg-info-wash hover:bg-info-wash",
+  info: "text-foreground [&>svg]:text-info-fill border-info-fill bg-info-wash hover:bg-info-wash",
   muted: "text-muted-foreground border-border bg-muted/(--opacity-medium)",
-  success: "text-foreground border-success-fill bg-success-wash hover:bg-success-wash",
-  warning: "text-foreground border-warning-fill bg-warning-wash hover:bg-warning-wash",
+  success: "text-foreground [&>svg]:text-success-fill border-success-fill bg-success-wash hover:bg-success-wash",
+  warning: "text-foreground [&>svg]:text-warning-fill border-warning-fill bg-warning-wash hover:bg-warning-wash",
   destructive:
-    "text-foreground border-destructive-fill bg-destructive-wash hover:bg-destructive-wash",
-};
-
-/** The pill's words are ink; its icon is the mark that carries the meaning (docs/DESIGN.md, Meaning colours). */
-const TONE_MARK_CLASS: Record<ToolbarStatusPillTone, string> = {
-  info: "text-info-fill",
-  muted: "",
-  success: "text-success-fill",
-  warning: "text-warning-fill",
-  destructive: "text-destructive-fill",
+    "text-foreground [&>svg]:text-destructive-fill border-destructive-fill bg-destructive-wash hover:bg-destructive-wash",
 };
 
 /** Use aria-disabled to keep tooltip progress reachable by pointer and keyboard; explicitly suppress hover tint for inert
@@ -110,7 +101,7 @@ export function ToolbarStatusPill({
       aria-label={ariaLabel}
       data-testid={testId}
     >
-      {busy ? <Loader size={12} icon={Icon} /> : <Icon className={`h-3 w-3 ${TONE_MARK_CLASS[tone]}`} />}
+      {busy ? <Loader size={12} icon={Icon} /> : <Icon className="h-3 w-3" />}
       {!iconOnly && <><span>{label}</span>{trailing}</>}
     </Button>
   );

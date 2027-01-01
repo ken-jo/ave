@@ -62,7 +62,7 @@ export function SourceBadges({ badges, testId }: { badges: readonly SourceBadge[
         <Badge
           key={badge}
           variant="outline"
-          className={cn("h-5 whitespace-nowrap px-1.5 text-tiny", WARNING_BADGES.has(badge) && "border-warning-fill text-foreground")}
+          className={cn("h-5 whitespace-nowrap px-1.5 text-tiny", WARNING_BADGES.has(badge) && "border-warning-fill text-foreground [&>svg]:text-warning-fill")}
           title={badgeTooltip(t, badge)}
           data-testid={testId ? `${testId}:${badge}` : undefined}
         >

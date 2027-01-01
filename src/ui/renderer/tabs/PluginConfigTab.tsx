@@ -59,7 +59,7 @@ function HomePrivacyDoctorEntry({ subscribeToSettings }: { subscribeToSettings?:
 
   return (
     <section aria-labelledby="home-privacy-doctor-title" data-testid="ave-home-permissions-unverified"
-      className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-dense text-foreground">
+      className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-dense text-foreground [&>svg]:text-warning-fill">
       <h3 id="home-privacy-doctor-title" className="font-semibold">{t("pluginConfigTab.homePrivacyDoctorTitle")}</h3>
       <p className="break-all">{error.path}</p>
       <p>{homePrivacyReasonText(error)}</p>
@@ -974,7 +974,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
           role="alert"
           data-testid="plugin-config:registry-unreadable"
           data-state={registryState}
-          className="space-y-0.5 rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-dense text-foreground"
+          className="space-y-0.5 rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-dense text-foreground [&>svg]:text-warning-fill"
         >
           <p className="font-medium">{t("pluginConfigTab.registryUnreadableTitle")}</p>
           <p>
@@ -1022,7 +1022,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                       {p.loadStatus === "loaded" && (
                         <span
                           data-testid={`plugin-config:row-status:${p.id}`}
-                          className="inline-block rounded-full bg-success-wash px-1.5 py-px text-tiny font-medium text-foreground"
+                          className="inline-block rounded-full bg-success-wash px-1.5 py-px text-tiny font-medium text-foreground [&>svg]:text-success-fill"
                         >
                           {t("pluginConfigTab.statusLoaded")}
                         </span>
@@ -1030,7 +1030,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                       {p.loadStatus === "preparing" && (
                         <span
                           data-testid={`plugin-config:row-status:${p.id}`}
-                          className="inline-block rounded-full bg-warning-wash px-1.5 py-px text-tiny font-medium text-foreground"
+                          className="inline-block rounded-full bg-warning-wash px-1.5 py-px text-tiny font-medium text-foreground [&>svg]:text-warning-fill"
                         >
                           {t(p.restarting ? "pluginConfigTab.statusRestarting" : "pluginConfigTab.statusPreparing")}
                         </span>
@@ -1038,7 +1038,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                       {p.loadStatus === "failed" && (
                         <span
                           data-testid={`plugin-config:row-status:${p.id}`}
-                          className="inline-block rounded-full bg-destructive-wash px-1.5 py-px text-tiny font-medium text-foreground"
+                          className="inline-block rounded-full bg-destructive-wash px-1.5 py-px text-tiny font-medium text-foreground [&>svg]:text-destructive-fill"
                         >
                           {t("pluginConfigTab.statusFailed")}
                         </span>
@@ -1046,7 +1046,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                       {(p.stopping || p.enableKept) && (
                         <span
                           data-testid={`plugin-config:row-status:${p.id}`}
-                          className="inline-block rounded-full bg-warning-wash px-1.5 py-px text-tiny font-medium text-foreground"
+                          className="inline-block rounded-full bg-warning-wash px-1.5 py-px text-tiny font-medium text-foreground [&>svg]:text-warning-fill"
                         >
                           {t("pluginConfigTab.statusStopping")}
                         </span>
@@ -1066,7 +1066,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                           quiet for the happy-path. Click → detail panel handles login flow. */}
                       {p.auth && isRuntimeCallablePlugin(p) && authStatuses.get(p.id)?.kind === "unauthed" && (
                         <span
-                          className="inline-block rounded-full bg-destructive-wash px-1.5 py-px text-tiny font-medium text-foreground"
+                          className="inline-block rounded-full bg-destructive-wash px-1.5 py-px text-tiny font-medium text-foreground [&>svg]:text-destructive-fill"
                           title={t("pluginConfigTab.unauthTitle")}
                         >
                           🔒 {t("pluginConfigTab.statusUnauthed")}
@@ -1100,7 +1100,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                       {selectedPluginStopping ? (
                         <span
                           data-testid={`plugin-config:detail-status:${selectedPlugin.id}`}
-                          className="inline-block rounded-full bg-warning-wash px-1.5 py-px text-tiny font-medium text-foreground"
+                          className="inline-block rounded-full bg-warning-wash px-1.5 py-px text-tiny font-medium text-foreground [&>svg]:text-warning-fill"
                         >
                           {/* Mounted only while stopping, so a screen reader announces the change. */}
                           <span role="status" data-testid={`plugin-config:stopping:${selectedPlugin.id}`}>
@@ -1111,14 +1111,14 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                         selectedPlugin.loadStatus === "loaded" ? (
                           <span
                             data-testid={`plugin-config:detail-status:${selectedPlugin.id}`}
-                            className="inline-block rounded-full bg-success-wash px-1.5 py-px text-tiny font-medium text-foreground"
+                            className="inline-block rounded-full bg-success-wash px-1.5 py-px text-tiny font-medium text-foreground [&>svg]:text-success-fill"
                           >
                             {t("pluginConfigTab.statusLoaded")}
                           </span>
                         ) : selectedPlugin.loadStatus === "preparing" || selectedPlugin.enableKept ? (
                           <span
                             data-testid={`plugin-config:detail-status:${selectedPlugin.id}`}
-                            className="inline-block rounded-full bg-warning-wash px-1.5 py-px text-tiny font-medium text-foreground"
+                            className="inline-block rounded-full bg-warning-wash px-1.5 py-px text-tiny font-medium text-foreground [&>svg]:text-warning-fill"
                           >
                             {t(selectedPlugin.enableKept
                               ? "pluginConfigTab.statusStopping"
@@ -1127,7 +1127,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                         ) : selectedPlugin.loadStatus === "failed" ? (
                           <span
                             data-testid={`plugin-config:detail-status:${selectedPlugin.id}`}
-                            className="inline-block rounded-full bg-destructive-wash px-1.5 py-px text-tiny font-medium text-foreground"
+                            className="inline-block rounded-full bg-destructive-wash px-1.5 py-px text-tiny font-medium text-foreground [&>svg]:text-destructive-fill"
                           >
                             {t("pluginConfigTab.statusFailed")}
                           </span>
@@ -1229,7 +1229,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                     data-testid={`plugin-config:lifecycle-quarantined:${selectedPlugin.id}`}
                     data-grants-retained={String(selectedPlugin.lifecycleQuarantined.grantsRetained)}
                     role="status"
-                    className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-dense text-foreground"
+                    className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-dense text-foreground [&>svg]:text-warning-fill"
                   >
                     {t("pluginConfigTab.doctorLifecycleQuarantined")}
                     {selectedPlugin.lifecycleQuarantined.grantsRetained ? ` ${t("pluginConfigTab.doctorLifecycleQuarantinedGrants")}` : ""}
@@ -1240,7 +1240,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                   <p
                     data-testid={`plugin-config:ended-at-stop-limit:${selectedPlugin.id}`}
                     role="status"
-                    className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-dense text-foreground"
+                    className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-dense text-foreground [&>svg]:text-warning-fill"
                   >
                     {t("pluginConfigTab.endedAtStopLimit")}
                     {selectedPlugin.loadStatus === "failed" ? ` ${t("pluginConfigTab.endedAtStopLimitSwitch")}` : ""}

@@ -665,7 +665,7 @@ export function UpdatesCard({ api, onReview, onShowSources, onSwitch, onOpenPlug
             </div>
           )}
           {!running && discovery?.result === "error" && (
-            <p className="rounded-md border border-destructive-fill bg-destructive-wash px-3 py-2 text-micro text-foreground" data-testid="git-marketplace:updates:failed">
+            <p className="rounded-md border border-destructive-fill bg-destructive-wash px-3 py-2 text-micro text-foreground [&>svg]:text-destructive-fill" data-testid="git-marketplace:updates:failed">
               {t("gitMarketplace.updates.error")}
             </p>
           )}

@@ -445,6 +445,33 @@ it is declared. Text on the fill uses `signal-foreground` (4.5:1 against the fil
 text colour has to clear the material at 4.5:1, so on dark glass it is near-white beside the
 near-white glass statuses: there the words and the graphic, not the hue, carry "needs you".
 
+### Meaning colours: danger, caution, success, information
+
+One rule for the four, and the same shape the signal already has. A meaning is shown by a **mark** and a **tint**; its
+**words are ink**.
+
+| Part | Token | What it paints | Floor |
+|---|---|---|---|
+| mark | `destructive-fill`, `warning-fill`, `success-fill`, `info-fill` | the icon, the dot, the 1px line or edge bar | 3:1 on every ground and on its own tint |
+| tint | `destructive-wash`, `warning-wash`, `success-wash`, `info-wash` | the ground of a chip, a note or a row that carries the meaning | ink 7:1 and muted text 4.5:1 on it |
+| words | `foreground`, `muted-foreground` | every word, on the tint or beside the mark | as all text |
+
+- **Why.** A colour that must be read as text is darkened until it is (or comes from the palette already dark), and a
+  darkened yellow is brown; a tint made of that brown is beige. Colours solved to one contrast floor also end at one
+  luminance, where red and green are one colour to a red-green colour-blind eye.
+- **Derivation, not values** (`statusMarks` in `resolve-theme.ts`): only the hue comes from the scheme's palette.
+  Lightness and chroma are solved: the mark starts light and vivid and darkens only to 3:1; caution is held to amber
+  (OKLCH hue 80 to 92) whatever the palette's yellow leans to; each mark after the first moves further from the ground
+  until it is 0.08 (OKLab, the least of normal, protanope and deuteranope) from the marks placed before it and from the
+  signal, where its lightness allows. The tint takes a ground's lightness and enough chroma to read as its hue.
+- **Never by colour alone.** A mark is an icon or a dot beside a word, or an edge around words; the word is always there.
+- **Few colours.** Where no meaning is carried there is no colour: a developer control, a neutral count, the asking and
+  the reviewing permission mode are ink. The mode that allows everything carries the caution mark.
+- **The text-capable colours** (`destructive`, `warning`, `success`, `info`) remain for the filled destructive button and
+  its ink, and for what is not yet moved; new code does not write words in them.
+- **Glass:** on the window material a mark takes the status colour already solved for it; tints are not drawn there.
+- **Plugins** keep the projected status colours; the mark and tint are not part of the plugin contract.
+
 ## Workbench model
 
 Benchmarked against the VS Code workbench (`code.visualstudio.com/api/references/theme-color`,

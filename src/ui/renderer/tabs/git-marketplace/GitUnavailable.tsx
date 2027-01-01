@@ -49,7 +49,7 @@ export function GitUnavailable({ api, onReady }: GitUnavailableProps) {
 
   return (
     <div className="space-y-2" data-testid="git-runtime:missing">
-      <div className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-micro text-foreground">{text}</div>
+      <div className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-micro text-foreground [&>svg]:text-warning-fill">{text}</div>
       <Button size="sm" variant="outline" disabled={checking} onClick={() => void refresh()} data-testid="git-runtime:check-again">
         {t("gitMarketplace.git.checkAgain")}
       </Button>

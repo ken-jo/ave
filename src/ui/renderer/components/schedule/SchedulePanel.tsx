@@ -115,12 +115,12 @@ const SCHEDULED_EDGE = "border-dashed border-border-strong bg-background text-fo
 function statusClass(status: EntryStatus): string {
   switch (status) {
     case "done": return "border-transparent bg-muted text-foreground";
-    case "failed": return "border-destructive-fill bg-destructive-wash text-foreground";
+    case "failed": return "border-destructive-fill bg-destructive-wash text-foreground [&>svg]:text-destructive-fill";
     case "needs-you": return "border-transparent bg-signal-wash text-foreground";
-    case "skipped": return "border-warning-fill bg-background text-foreground";
+    case "skipped": return "border-warning-fill bg-background text-foreground [&>svg]:text-warning-fill";
     case "running": return "border-border bg-background text-foreground";
     case "paused": return "border-dashed border-border-strong bg-muted text-muted-foreground";
-    case "missed": return "border-dotted border-warning-fill bg-background text-foreground";
+    case "missed": return "border-dotted border-warning-fill bg-background text-foreground [&>svg]:text-warning-fill";
     case "orphaned": return "border-dotted border-border-strong bg-muted text-muted-foreground line-through";
     default: return SCHEDULED_EDGE;
   }
@@ -585,7 +585,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
                   <span className="flex min-w-0 items-center gap-1">
                     <span className="min-w-0 truncate font-semibold">{routineTitle(e.routine)}</span>
                     {e.routine.targetSessionId && (
-                      <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-info-wash px-1 text-tiny font-medium text-foreground">
+                      <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-info-wash px-1 text-tiny font-medium text-foreground [&>svg]:text-info-fill">
                         <AlarmClock className="h-3 w-3" aria-hidden="true" />{t("schedulePanel.connectedBadge")}
                       </span>
                     )}

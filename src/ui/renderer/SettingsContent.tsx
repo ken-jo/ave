@@ -590,11 +590,11 @@ export function SettingsContent({
           isNarrow ? "px-4" : "px-8",
         )}
       >
-        {s.loadError && <div role="alert" className="mb-3 rounded-md border border-destructive-fill p-3 text-body-sm text-foreground">{s.loadError} <Button size="sm" variant="outline" onClick={retrySettingsLoad}>{t("settingsEditor.retry")}</Button></div>}
+        {s.loadError && <div role="alert" className="mb-3 rounded-md border border-destructive-fill p-3 text-body-sm text-foreground [&>svg]:text-destructive-fill">{s.loadError} <Button size="sm" variant="outline" onClick={retrySettingsLoad}>{t("settingsEditor.retry")}</Button></div>}
         {s.lastSaveError && (
           <div
             role="alert"
-            className="mb-3 flex items-start justify-between gap-2 rounded-md border border-destructive-fill bg-destructive-wash px-3 py-2 text-micro text-foreground"
+            className="mb-3 flex items-start justify-between gap-2 rounded-md border border-destructive-fill bg-destructive-wash px-3 py-2 text-micro text-foreground [&>svg]:text-destructive-fill"
             data-testid="settings-save-error"
           >
             <div className="min-w-0">

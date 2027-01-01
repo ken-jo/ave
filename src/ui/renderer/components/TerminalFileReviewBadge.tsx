@@ -11,7 +11,7 @@ export function TerminalFileReviewBadge({ tabId, onOpen }: { tabId: string; onOp
   const failure = !refreshFailed ? undefined
     : changed > 0 ? t("terminalFileReview.staleCount", { count: changed }) : t("terminalFileReview.unknownCount");
   return <button type="button"
-    className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-1.5 py-0.5 text-micro ${refreshFailed ? "border-border text-foreground" : "border-warning-fill text-foreground"}`}
+    className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-1.5 py-0.5 text-micro ${refreshFailed ? "border-border text-foreground [&>svg]:text-warning-fill" : "border-warning-fill text-foreground"}`}
     data-testid="terminal-tab-file-review-badge"
     title={refreshFailed ? t("terminalFileReview.refreshFailed") : undefined}
     aria-label={failure}

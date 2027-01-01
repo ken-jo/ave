@@ -89,7 +89,7 @@ export function SandboxStatusBadge({
               role="status"
               tabIndex={0}
               data-testid={testId}
-              className={warning ? "border-warning-fill text-foreground" : "text-muted-foreground"}
+              className={warning ? "border-warning-fill text-foreground [&>svg]:text-warning-fill" : "text-muted-foreground"}
               aria-description={details}
             >
               {warning && labelKey !== "sandboxStatus.checking" && (

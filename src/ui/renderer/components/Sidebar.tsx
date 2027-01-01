@@ -541,7 +541,7 @@ function FailedPluginNavItem({
   });
   const trailingSlot = (
     <span
-      className="rounded-full bg-destructive-wash px-1.5 py-px text-tiny font-medium text-foreground"
+      className="rounded-full bg-destructive-wash px-1.5 py-px text-tiny font-medium text-foreground [&>svg]:text-destructive-fill"
       aria-label={t("sidebar.pluginDoctorRequiredAriaLabel")}
     >
       {t("sidebar.pluginDoctorBadge")}

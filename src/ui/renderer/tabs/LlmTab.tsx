@@ -1874,7 +1874,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
       {subscription.props.apiChatError ? (
         <p
           role="alert"
-          className="rounded-md border border-destructive-fill bg-destructive-wash px-3 py-2 text-micro text-foreground"
+          className="rounded-md border border-destructive-fill bg-destructive-wash px-3 py-2 text-micro text-foreground [&>svg]:text-destructive-fill"
           data-testid="llm-tab:connections-error"
         >
           {t(ERROR_MESSAGE_KEYS[subscription.props.apiChatError])}
@@ -1966,7 +1966,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
                 {saveFailedRowIds.includes(row.id) ? (
                   <p
                     role="alert"
-                    className="rounded-md border border-destructive-fill bg-destructive-wash px-3 py-2 text-micro text-foreground"
+                    className="rounded-md border border-destructive-fill bg-destructive-wash px-3 py-2 text-micro text-foreground [&>svg]:text-destructive-fill"
                     data-testid={`llm-tab:connection-save-failed:${row.id}`}
                   >
                     {t("llmTab.connectionSaveFailed")}

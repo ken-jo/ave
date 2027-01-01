@@ -250,7 +250,7 @@ export function DiagnosticsSection({ defaultDateFrom, defaultDateTo }: Diagnosti
           {exportMsg && <span className="text-dense text-muted-foreground">{exportMsg}</span>}
         </div>
         {exportErr && (
-          <div className="rounded-md border border-destructive-fill bg-destructive-wash px-3 py-2 text-micro text-foreground">
+          <div className="rounded-md border border-destructive-fill bg-destructive-wash px-3 py-2 text-micro text-foreground [&>svg]:text-destructive-fill">
             {exportErr}
           </div>
         )}
@@ -309,7 +309,7 @@ export function DiagnosticsSection({ defaultDateFrom, defaultDateTo }: Diagnosti
         }
       >
         {crashErr && (
-          <div className="rounded-md border border-destructive-fill bg-destructive-wash px-3 py-2 text-micro text-foreground">
+          <div className="rounded-md border border-destructive-fill bg-destructive-wash px-3 py-2 text-micro text-foreground [&>svg]:text-destructive-fill">
             {crashErr}
           </div>
         )}

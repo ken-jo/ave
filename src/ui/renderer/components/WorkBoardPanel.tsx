@@ -203,7 +203,7 @@ const PRIORITY_OPTIONS: readonly WorkItemPriority[] = ["high", "medium", "low"];
 /** The priority badge is flat (docs/DESIGN.md, Depth): a tint or nothing, never an edge, except P1, whose danger lives in its
  * own 1px edge and label in the destructive colour (a tint under the label would take it below 4.5:1). */
 const PRIORITY_CHIP_TONE: Record<WorkItemPriority, string> = {
-  high: "border-destructive-fill text-foreground",
+  high: "border-destructive-fill text-foreground [&>svg]:text-destructive-fill",
   medium: "border-transparent bg-muted text-foreground",
   low: "border-transparent text-muted-foreground",
 };
@@ -287,7 +287,7 @@ function RunIndicator({ run, item }: { run: WorkItemRunState | undefined; item?:
       case "done":
         return (
           <span
-            className="inline-flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-tiny font-medium leading-none tabular-nums border border-success-fill bg-success-wash text-foreground"
+            className="inline-flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-tiny font-medium leading-none tabular-nums border border-success-fill bg-success-wash text-foreground [&>svg]:text-success-fill"
             data-testid="work-board-run-done"
           >
             <CheckCircle2 className="h-3 w-3" />
@@ -297,7 +297,7 @@ function RunIndicator({ run, item }: { run: WorkItemRunState | undefined; item?:
       case "denied":
         return (
           <span
-            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-tiny font-medium leading-none border border-destructive-fill bg-destructive-wash text-foreground"
+            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-tiny font-medium leading-none border border-destructive-fill bg-destructive-wash text-foreground [&>svg]:text-destructive-fill"
             data-testid="work-board-run-denied"
           >
             <XCircle className="h-3 w-3" />
@@ -307,7 +307,7 @@ function RunIndicator({ run, item }: { run: WorkItemRunState | undefined; item?:
       case "error":
         return (
           <span
-            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-tiny font-medium leading-none border border-destructive-fill bg-destructive-wash text-foreground"
+            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-tiny font-medium leading-none border border-destructive-fill bg-destructive-wash text-foreground [&>svg]:text-destructive-fill"
             title={run.reason}
             data-testid="work-board-run-error"
           >
@@ -601,7 +601,7 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
                 data-testid="work-board-live-row"
               >
                 {overdue && (
-                  <Badge variant="outline" className="shrink-0 border-destructive-fill text-foreground">
+                  <Badge variant="outline" className="shrink-0 border-destructive-fill text-foreground [&>svg]:text-destructive-fill">
                     {t("workBoard.overdueBadge")}
                   </Badge>
                 )}
@@ -634,13 +634,13 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
               )}
               <div className="mt-2 flex flex-wrap items-center gap-1.5">
                 {overdue && (
-                  <Badge variant="outline" className="border-destructive-fill text-foreground">
+                  <Badge variant="outline" className="border-destructive-fill text-foreground [&>svg]:text-destructive-fill">
                     {t("workBoard.overdueBadge")}
                   </Badge>
                 )}
                 <span className="text-dense text-muted-foreground">{formatDue(item.due_at)}</span>
                 {runMissing ? (
-                  <Badge variant="outline" className="border-destructive-fill text-foreground" title={t("workBoard.runRecordNotFoundHint")} data-testid="work-board-run-not-found">
+                  <Badge variant="outline" className="border-destructive-fill text-foreground [&>svg]:text-destructive-fill" title={t("workBoard.runRecordNotFoundHint")} data-testid="work-board-run-not-found">
                     {t("workBoard.runRecordNotFound")}
                   </Badge>
                 ) : <RunIndicator run={run} item={item} />}
@@ -1756,7 +1756,7 @@ function UnreadableRowCards({ rows, onDelete }: { rows: readonly WorkItemUnreada
     <ul className="flex flex-col gap-2 pb-3" aria-label={t("workBoard.unreadableRowsLabel")} data-testid="work-board-unreadable-rows">
       {rows.map((row) => (
         <li key={`${row.position}-${row.hash}`} className="rounded-lg border border-destructive-fill bg-destructive-wash p-3 text-body-sm" data-testid="work-board-unreadable-row">
-          <Badge variant="outline" className="mb-1.5 border-destructive-fill text-foreground">{t("workBoard.unreadableRowBadge")}</Badge>
+          <Badge variant="outline" className="mb-1.5 border-destructive-fill text-foreground [&>svg]:text-destructive-fill">{t("workBoard.unreadableRowBadge")}</Badge>
           <p>{row.id === undefined ? t("workBoard.unreadableRowNoId") : t("workBoard.unreadableRow", { id: row.id })}</p>
           <Button
             size="sm" variant="outline" className="mt-2" data-testid="work-board-unreadable-row-delete"
@@ -1778,7 +1778,7 @@ function UnreadableRunCards({ runs, onDiscard }: { runs: readonly WorkItemUnread
     <ul className="flex flex-col gap-2 pb-3" aria-label={t("workBoard.unreadableRunsLabel")} data-testid="work-board-unreadable-runs">
       {runs.map((run) => (
         <li key={`${run.position}-${run.hash}`} className="rounded-lg border border-destructive-fill bg-destructive-wash p-3 text-body-sm" data-testid="work-board-unreadable-run">
-          <Badge variant="outline" className="mb-1.5 border-destructive-fill text-foreground">{t("workBoard.unreadableRunBadge")}</Badge>
+          <Badge variant="outline" className="mb-1.5 border-destructive-fill text-foreground [&>svg]:text-destructive-fill">{t("workBoard.unreadableRunBadge")}</Badge>
           <p>{run.itemId === undefined ? t("workBoard.unreadableRunNoRow") : t("workBoard.unreadableRun", { id: run.itemId })}</p>
           <Button
             size="sm" variant="outline" className="mt-2" data-testid="work-board-unreadable-run-discard"

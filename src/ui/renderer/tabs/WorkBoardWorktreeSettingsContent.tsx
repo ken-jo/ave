@@ -123,7 +123,7 @@ export function WorkBoardWorktreeSettingsContent({
                   <p
                     role="note"
                     data-testid="work-board-worktree-include-caution"
-                    className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-dense text-foreground"
+                    className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-dense text-foreground [&>svg]:text-warning-fill"
                   >
                     {t("workBoard.worktreeIncludeFilesCaution")}
                   </p>

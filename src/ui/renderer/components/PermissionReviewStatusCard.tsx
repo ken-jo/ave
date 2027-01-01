@@ -25,18 +25,18 @@ function statusLabel(entry: PermissionReviewEntry): string {
 
 function toneClass(entry: PermissionReviewEntry): string {
   if (entry.status === "reviewing") {
-    return "border-info-fill bg-info-wash text-foreground";
+    return "border-info-fill bg-info-wash text-foreground [&>svg]:text-info-fill";
   }
   if (entry.status === "auto_approved") {
-    return "border-success-fill bg-success-wash text-foreground";
+    return "border-success-fill bg-success-wash text-foreground [&>svg]:text-success-fill";
   }
   if (
     entry.status === "failed" ||
     entry.verdictLevel === "high"
   ) {
-    return "border-destructive-fill bg-destructive-wash text-foreground";
+    return "border-destructive-fill bg-destructive-wash text-foreground [&>svg]:text-destructive-fill";
   }
-  return "border-warning-fill bg-warning-wash text-foreground";
+  return "border-warning-fill bg-warning-wash text-foreground [&>svg]:text-warning-fill";
 }
 
 function StatusIcon({ entry }: { entry: PermissionReviewEntry }) {

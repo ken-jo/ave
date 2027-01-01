@@ -1579,7 +1579,7 @@ export function ToolApprovalContent({
 
             {isUnsupportedElicitationForm && (
               <div
-                className="mt-3 rounded-md border border-destructive-fill bg-destructive-wash p-3 text-micro text-foreground"
+                className="mt-3 rounded-md border border-destructive-fill bg-destructive-wash p-3 text-micro text-foreground [&>svg]:text-destructive-fill"
                 data-testid="mcp-elicitation-unsupported"
               >
                 Requested form schema is not supported.

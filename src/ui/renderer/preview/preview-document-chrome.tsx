@@ -136,7 +136,7 @@ export function PreviewDocumentLiveStrip({ status, summary, ts, error, label, so
     <div role={interrupted ? "alert" : "status"} data-testid={`${source}-preview-live-strip`}
       className={cn("flex min-w-0 shrink-0 items-center gap-2 rounded-md bg-agent/(--opacity-subtle) px-2.5 text-dense text-agent",
         source === "browser" ? "h-7 whitespace-nowrap" : "py-1.5",
-        interrupted && "bg-destructive-wash text-foreground")}>
+        interrupted && "bg-destructive-wash text-foreground [&>svg]:text-destructive-fill")}>
       {status && !error ? <span aria-hidden="true" className={cn("h-1.5 w-1.5 shrink-0 rounded-full bg-current", status === "reconciling" && "ave-working-pulse")} /> : null}
       <span data-testid={`${source}-observation-status`} title={source === "browser" ? statusText : undefined}
         className={cn("min-w-0", !interrupted && "shrink-0 font-medium", source === "browser" && interrupted && "truncate")}>{statusText}</span>

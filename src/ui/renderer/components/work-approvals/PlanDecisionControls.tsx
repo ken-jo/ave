@@ -205,7 +205,7 @@ export function PlanDecisionControls({ api, itemId, runId, planHash, stale, onDe
   if (gone) {
     return (
       <div className="space-y-2" data-testid={`${p}-gone`}>
-        <p role="alert" className="rounded-md border border-destructive-fill p-2 text-dense text-foreground" data-testid={`${p}-decision-error`}>
+        <p role="alert" className="rounded-md border border-destructive-fill p-2 text-dense text-foreground [&>svg]:text-destructive-fill" data-testid={`${p}-decision-error`}>
           {error} {t("workApprovals.planNothingRan")}
         </p>
         <div className="flex justify-end">

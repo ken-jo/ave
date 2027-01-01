@@ -25,7 +25,7 @@ export function QueueNotice({
   const Icon = paused ? Pause : TriangleAlert;
   return (
     <div
-      className="m-2 flex min-w-0 items-start gap-2 rounded border border-warning-fill bg-warning-wash px-2 py-1 text-micro text-foreground"
+      className="m-2 flex min-w-0 items-start gap-2 rounded border border-warning-fill bg-warning-wash px-2 py-1 text-micro text-foreground [&>svg]:text-warning-fill"
       data-testid="message-queue-notice"
     >
       <Icon className="mt-1 size-3 shrink-0 text-warning-fill" aria-hidden="true" />

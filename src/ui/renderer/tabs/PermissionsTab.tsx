@@ -612,7 +612,7 @@ export function PermissionsTab({
         <div
           role="alert"
           data-testid={`permissions-load-error-${scope}`}
-          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive-fill bg-destructive-wash px-3 py-2 text-body-sm text-foreground"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive-fill bg-destructive-wash px-3 py-2 text-body-sm text-foreground [&>svg]:text-destructive-fill"
         >
           <span className="min-w-0 break-words">{t("permissionsTab.errorLoadFailed")}</span>
           <Button type="button" variant="outline" onClick={() => void fetchAll()}>
@@ -1238,7 +1238,7 @@ export function PermissionsTab({
           {sandboxCapability && !sandboxCapability.available ? (
             <p
               data-testid="os-sandbox-unavailable"
-              className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-dense text-foreground"
+              className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-dense text-foreground [&>svg]:text-warning-fill"
             >
               {t("permissionsTab.osSandboxUnavailable", { platform: sandboxCapability.platform })}
             </p>
@@ -1248,7 +1248,7 @@ export function PermissionsTab({
             <p
               role="alert"
               data-testid="os-sandbox-windows-homes-unavailable"
-              className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-dense text-foreground"
+              className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-dense text-foreground [&>svg]:text-warning-fill"
             >
               {t("permissionsTab.osSandboxWindowsMxcReasonRuntimeRootUnproved")}
             </p>
@@ -1288,7 +1288,7 @@ export function PermissionsTab({
           {sandboxDegraded && sandboxBoot ? (
             <div
               data-testid="os-sandbox-boot-degraded"
-              className="space-y-1 rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-dense text-foreground"
+              className="space-y-1 rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-dense text-foreground [&>svg]:text-warning-fill"
             >
               <p className="font-medium">{t("permissionsTab.osSandboxBootDegradedHeading")}</p>
               <p>{t("permissionsTab.osSandboxBootDegradedBody")}</p>
@@ -1386,7 +1386,7 @@ export function PermissionsTab({
             <div
               data-testid="os-sandbox-windows-home-privacy-error"
               role="alert"
-              className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-dense text-foreground"
+              className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-dense text-foreground [&>svg]:text-warning-fill"
             >
               {withHomePrivacyFix(t("permissionsTab.osSandboxWindowsHomePrivacyError", {
                 path: windowsHomePrivacyError.path,
@@ -1483,7 +1483,7 @@ export function PermissionsTab({
         {panelLoad.hooks === "ready" && quarantinedHooks.length > 0 && (
           <div
             data-testid="hook-quarantine-notice"
-            className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-body-sm text-foreground"
+            className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-body-sm text-foreground [&>svg]:text-warning-fill"
           >
             <div className="flex items-start gap-2">
               <Badge variant="secondary" className="mt-0.5 text-tiny text-warning">
@@ -1685,7 +1685,7 @@ export function PermissionsTab({
             {ownerAwayError ? <p role="alert" id="owner-away-error" data-testid="owner-away-error" className="text-micro text-destructive">{ownerAwayError}</p> : null}
           </div>
           {policyManaged && (
-            <p className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-dense text-foreground">
+            <p className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-dense text-foreground [&>svg]:text-warning-fill">
               {policyAdminReason
                 ? t("permissionsTab.invalidAdminPolicy", { reason: policyAdminReason })
                 : (policySource === "admin" || policySource === "merged") && policyAdminPath
@@ -1922,7 +1922,7 @@ export function PermissionsTab({
           {pendingDirectoryWarning && pendingDirectoryWarning.path === newDirectory.trim() && (
             <div
               data-testid="directory-warning-confirmation"
-              className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-body-sm text-foreground"
+              className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-body-sm text-foreground [&>svg]:text-warning-fill"
             >
               <p className="font-medium">{t("permissionsTab.directoryWarningTitle")}</p>
               <p className="mt-1">{t("permissionsTab.directoryWarningBody")}</p>

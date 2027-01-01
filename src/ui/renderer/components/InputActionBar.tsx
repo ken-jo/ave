@@ -422,7 +422,7 @@ export function ComposerStatusRow({
           type="button"
           onClick={onOpenApprovalQueue}
           data-testid="iab-status-pending"
-          className="min-w-5 truncate rounded-full border border-warning-fill px-1.5 tabular-nums text-foreground transition-opacity duration-(--motion-fast) ease-standard hover:opacity-80 focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none"
+          className="min-w-5 truncate rounded-full border border-warning-fill px-1.5 tabular-nums text-foreground [&>svg]:text-warning-fill transition-opacity duration-(--motion-fast) ease-standard hover:opacity-80 focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none"
           title={t("permissionModeBadge.queueButtonLabel", {
             pendingText: t("permissionModeBadge.pendingTextCount", { count: pendingApprovals }),
           })}
@@ -434,7 +434,7 @@ export function ComposerStatusRow({
       ) : (
         <span
           data-testid="iab-status-pending"
-          className="min-w-5 truncate rounded-full border border-warning-fill px-1.5 tabular-nums text-foreground"
+          className="min-w-5 truncate rounded-full border border-warning-fill px-1.5 tabular-nums text-foreground [&>svg]:text-warning-fill"
           title={t("permissionModeBadge.pendingTextCount", { count: pendingApprovals })}
         >
           <span data-testid="permission-pending-badge">
@@ -446,7 +446,7 @@ export function ComposerStatusRow({
       {isHostRoute ? (
         <button
           type="button"
-          className="shrink-0 rounded-full border border-warning-fill px-1.5 text-caption text-foreground focus-visible:ring-1"
+          className="shrink-0 rounded-full border border-warning-fill px-1.5 text-caption text-foreground [&>svg]:text-warning-fill focus-visible:ring-1"
           data-testid="composer-host-commands"
           aria-describedby={restoreError === undefined ? undefined : routeErrorId}
           title={t("inputActionBar.conversationIsolationRestore")}

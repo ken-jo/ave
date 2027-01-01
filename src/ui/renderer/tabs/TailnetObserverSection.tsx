@@ -547,7 +547,7 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
           ) : null}
           {serveOutput !== null ? (
             <pre
-              className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded-md border border-destructive-fill bg-destructive-wash px-3 py-2 text-dense text-foreground"
+              className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded-md border border-destructive-fill bg-destructive-wash px-3 py-2 text-dense text-foreground [&>svg]:text-destructive-fill"
               data-testid="tailnet-observer-serve-output"
             >
               {serveOutput}

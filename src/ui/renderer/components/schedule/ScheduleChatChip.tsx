@@ -186,10 +186,10 @@ export function ScheduleChatChip({ api, sessionId, refreshKey, onOpenRoutine }: 
     : one ? t("schedulePanel.chip", { when: chipSchedule(one) })
     : t("schedulePanel.chipCount", { count: String(shown.length) });
   const needsYouTone = anyNeedsYou && !anyRunning;
-  const tone = anyFailed && !anyRunning ? "border-destructive-fill text-foreground"
+  const tone = anyFailed && !anyRunning ? "border-destructive-fill text-foreground [&>svg]:text-destructive-fill"
     : needsYouTone ? "border-transparent bg-signal-wash text-foreground"
     : allPaused && !anyRunning ? "border-border text-muted-foreground"
-    : "border-info-fill bg-info-wash text-foreground";
+    : "border-info-fill bg-info-wash text-foreground [&>svg]:text-info-fill";
   const latest = shown.flatMap((routine) => routine.runs?.at(-1) ?? []).sort((a, b) => b.firedAt.localeCompare(a.firedAt))[0];
   const dot = !anyRunning && !anyFailed && !anyNeedsYou
     ? latest?.status === "done" ? "bg-success-fill" : latest?.status === "skipped" ? "bg-warning-fill" : undefined
@@ -382,7 +382,7 @@ export function ScheduleToolResultLine({ name, input, result, failed, onOpenRout
     ...(at ? [t("schedulePanel.chipNext", { when: formatMediumDateTime(at, locale) })] : []),
   ];
   return (
-    <div className="mx-3 my-1 flex min-w-0 items-center gap-2 rounded-md border border-info-fill bg-info-wash px-2 py-1 text-micro text-foreground">
+    <div className="mx-3 my-1 flex min-w-0 items-center gap-2 rounded-md border border-info-fill bg-info-wash px-2 py-1 text-micro text-foreground [&>svg]:text-info-fill">
       <AlarmClock className="h-3.5 w-3.5 shrink-0" aria-hidden />
       <span className="min-w-0 flex-1 truncate" data-testid="schedule-tool-line">{parts.join(" · ")}</span>
       {onOpenRoutine ? (

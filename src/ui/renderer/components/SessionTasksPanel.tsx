@@ -29,7 +29,7 @@ const STATUS_BADGE: Record<SessionTaskStatus, { labelKey: string; cls: string; d
   },
   completed: {
     labelKey: "sessionTasksPanel.statusCompleted",
-    cls: "bg-success-wash text-foreground",
+    cls: "bg-success-wash text-foreground [&>svg]:text-success-fill",
     dot: "bg-success-fill",
   },
 };

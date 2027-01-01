@@ -141,7 +141,7 @@ function AssistantCardImpl({
             isRestoredNotice
               ? "mb-2 flex items-center gap-1.5 rounded border-b border-border/(--opacity-light) pb-2 text-dense font-semibold uppercase tracking-wider text-muted-foreground"
               : isSystemNotice
-                ? "mb-2 flex items-center gap-1.5 rounded border-b border-destructive-fill pb-2 text-dense font-semibold uppercase tracking-wider text-foreground"
+                ? "mb-2 flex items-center gap-1.5 rounded border-b border-destructive-fill pb-2 text-dense font-semibold uppercase tracking-wider text-foreground [&>svg]:text-destructive-fill"
                 : "mb-2 flex items-center gap-1.5 rounded pb-2 text-dense font-semibold uppercase tracking-wider text-muted-foreground"
           }
         >
@@ -163,7 +163,7 @@ function AssistantCardImpl({
             <span
               data-testid="assistant-interrupted-badge"
               data-interrupted-by={entry.interruptedBy ?? "user"}
-              className="rounded-full border border-warning-fill bg-warning-wash px-1.5 py-px text-tiny font-medium normal-case tracking-normal text-foreground"
+              className="rounded-full border border-warning-fill bg-warning-wash px-1.5 py-px text-tiny font-medium normal-case tracking-normal text-foreground [&>svg]:text-warning-fill"
             >
               {entry.interruptedBy === "host-exit"
                 ? t("assistantCard.interruptedByHostExitBadge")

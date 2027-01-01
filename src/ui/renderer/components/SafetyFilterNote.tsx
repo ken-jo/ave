@@ -17,7 +17,7 @@ function statusKey(mark: SafetyFilterMark): string {
 /** What the filter says about a result, in the place of "Done". */
 export function SafetyFilterBadge({ mark }: { mark: SafetyFilterMark }) {
   const { t } = useTranslation();
-  return <Badge variant="outline" className="min-w-0 border-warning-fill px-1 py-0 text-tiny text-foreground" data-testid="safety-filter-status">{t(statusKey(mark))}</Badge>;
+  return <Badge variant="outline" className="min-w-0 border-warning-fill px-1 py-0 text-tiny text-foreground [&>svg]:text-warning-fill" data-testid="safety-filter-status">{t(statusKey(mark))}</Badge>;
 }
 
 /** The most serious mark among a group's results, for its closed header. */

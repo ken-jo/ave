@@ -578,7 +578,7 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, onOpenModel
               {isUpdatePlan(reviewPlan) && (
                 <>
                   {reviewPlan.historyRewritten && (
-                    <div className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-micro text-foreground" data-testid="git-marketplace:rewritten">
+                    <div className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-micro text-foreground [&>svg]:text-warning-fill" data-testid="git-marketplace:rewritten">
                       {t("gitMarketplace.review.rewritten", { candidate: shortSha(reviewPlan.historyRewritten.candidate), pinned: reviewPlan.historyRewritten.pinned ? shortSha(reviewPlan.historyRewritten.pinned) : "—" })}
                     </div>
                   )}

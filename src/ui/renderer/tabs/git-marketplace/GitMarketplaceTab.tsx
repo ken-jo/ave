@@ -67,14 +67,14 @@ function stateTone(entry: CatalogEntryView): string {
     case "install":
       return "bg-primary text-primary-foreground";
     case "update":
-      return "bg-info-wash text-foreground";
+      return "bg-info-wash text-foreground [&>svg]:text-info-fill";
     case "installed":
     case "unbound":
-      return "bg-success-wash text-foreground";
+      return "bg-success-wash text-foreground [&>svg]:text-success-fill";
     case "requires-app":
     case "installed-elsewhere":
     case "source-removed":
-      return "bg-warning-wash text-foreground";
+      return "bg-warning-wash text-foreground [&>svg]:text-warning-fill";
     default:
       return "bg-muted text-muted-foreground";
   }

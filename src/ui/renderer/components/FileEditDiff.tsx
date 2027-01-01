@@ -112,7 +112,7 @@ export function FileEditDiff({ data: toolData, review, source, control }: {
         <span className="ml-auto flex shrink-0 items-center gap-2 text-tiny text-muted-foreground @max-[22rem]:ml-8 @max-[22rem]:basis-full">
           {totals.added > 0 && (
             <span
-              className="rounded bg-success-wash px-1 font-semibold text-foreground"
+              className="rounded bg-success-wash px-1 font-semibold text-foreground [&>svg]:text-success-fill"
               aria-label={t("fileEditDiff.addedLinesAriaLabel", {
                 count: String(totals.added),
               })}
@@ -122,7 +122,7 @@ export function FileEditDiff({ data: toolData, review, source, control }: {
           )}
           {totals.removed > 0 && (
             <span
-              className="rounded bg-destructive-wash px-1 font-semibold text-foreground"
+              className="rounded bg-destructive-wash px-1 font-semibold text-foreground [&>svg]:text-destructive-fill"
               aria-label={t("fileEditDiff.removedLinesAriaLabel", {
                 count: String(totals.removed),
               })}

@@ -51,8 +51,8 @@ export function riskLevelKoLabel(level: RiskLevel): string {
 }
 
 export function levelBadgeClass(level: RiskLevel) {
-  if (level === "high") return "border-destructive-fill bg-destructive-wash text-foreground";
-  if (level === "medium") return "border-warning-fill bg-warning-wash text-foreground";
+  if (level === "high") return "border-destructive-fill bg-destructive-wash text-foreground [&>svg]:text-destructive-fill";
+  if (level === "medium") return "border-warning-fill bg-warning-wash text-foreground [&>svg]:text-warning-fill";
   return "border-primary text-primary";
 }
 

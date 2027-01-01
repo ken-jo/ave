@@ -20,5 +20,5 @@ export function RestartRequiredRow({ pending }: { pending: boolean }) {
 /** Marks the specific startup value that differs from main's boot snapshot. */
 export function RestartRequiredChip({ pending }: { pending: boolean }) {
   const { t } = useTranslation();
-  return pending ? <span className="inline-flex rounded border border-warning-fill px-1.5 py-0.5 text-micro text-foreground" data-testid="setting-restart-chip">{t("settingsRestart.required")}</span> : null;
+  return pending ? <span className="inline-flex rounded border border-warning-fill px-1.5 py-0.5 text-micro text-foreground [&>svg]:text-warning-fill" data-testid="setting-restart-chip">{t("settingsRestart.required")}</span> : null;
 }

@@ -74,11 +74,11 @@ const ACTIVITY_PREVIEW_LIMIT = 5;
 function statusClass(status: ToolActivityItem["status"]): string {
   switch (status) {
     case "running":
-      return "bg-warning-wash text-foreground";
+      return "bg-warning-wash text-foreground [&>svg]:text-warning-fill";
     case "error":
-      return "bg-destructive-wash text-foreground";
+      return "bg-destructive-wash text-foreground [&>svg]:text-destructive-fill";
     case "done":
-      return "bg-success-wash text-foreground";
+      return "bg-success-wash text-foreground [&>svg]:text-success-fill";
     default:
       return "bg-muted text-muted-foreground";
   }
@@ -93,9 +93,9 @@ function statusLabel(status: ToolActivityItem["status"], t: ReturnType<typeof us
 function operationClass(operation: FileChangeOperation): string {
   switch (operation) {
     case "create":
-      return "bg-success-wash text-foreground";
+      return "bg-success-wash text-foreground [&>svg]:text-success-fill";
     case "delete":
-      return "bg-destructive-wash text-foreground";
+      return "bg-destructive-wash text-foreground [&>svg]:text-destructive-fill";
     default:
       return "bg-primary/(--opacity-faint) text-primary";
   }
