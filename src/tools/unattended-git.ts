@@ -64,7 +64,7 @@ export async function runUnattendedGitLine(line: UnattendedGitLine, run: Unatten
         tell(result.output);
         code = result.ok ? 0 : 1;
         if (!result.ok || result.merge === undefined || at.step.kind !== "fetch") return result.ok;
-        const merged = await isolated(isolatedGitCommand([result.merge], run.dialect), folder);
+        const merged = await isolated(isolatedGitCommand([["pull", ...at.step.merge ?? [], ".", result.merge]], run.dialect), folder);
         tell(merged.output);
         return merged.ok;
       }
