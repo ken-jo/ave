@@ -6064,6 +6064,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "sandboxPolicy.watchedQuarantineRestoreFailed": "Ave 가 격리된 경로를 복원하지 못했습니다. 격리 위치에 그대로 있으며 아무것도 삭제하지 않았습니다.",
   "sandboxPolicy.watchedQuarantineUnreadable": "Ave 가 격리 목록을 읽지 못했습니다.",
   "sandboxPolicy.placeholderLeftovers": "이전 Ave 버전이 다음 보호 경로에 빈 자리표시 항목을 남겼습니다. Ave 는 지우지 않았습니다. 각 항목을 확인하고 쓰지 않으면 삭제하세요:\n{paths}",
+  "sandboxPolicy.closedFileGone": "실행하지 않았습니다. 명령을 시작하는 동안, 명령에 닫아 둔 {path} 파일이 삭제되었습니다. 다시 실행하세요.",
   "sandboxPolicy.savedRuleNotHeld": "실행하지 않았습니다. 저장된 규칙 {rule}의 패턴에 맞는 곳이 너무 많아 격리에서 지킬 수 없습니다. Read(private/**)처럼 폴더 자체를 닫거나 더 아래 폴더에서 시작하는 패턴으로 바꾸세요.",
   "sandboxPolicy.savedRuleStopsExtension": "시작하지 않았습니다. 저장된 규칙 {rule} 때문에 꼭 필요한 {path}을(를) 읽을 수 없습니다.",
   "sandboxPolicy.savedRuleRefused": "저장된 규칙 {rule} 때문에 거부되었습니다.",

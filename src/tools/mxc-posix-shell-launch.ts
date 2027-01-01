@@ -19,7 +19,7 @@ import { UnheldWriteRootError } from "../permissions/macos-sandbox-wrap.js";
 import { buildSeatbeltShellRequest } from "../permissions/mxc-macos.js";
 import { seatbeltHoldsFileDeny } from "../permissions/seatbelt-profile.js";
 import { denyCovers, isolatedFileDenies, type SavedFileDenies } from "../permissions/rules/scoped-rule-matcher.js";
-import { heldLinuxFileDenies } from "../permissions/linux-saved-file-denies.js";
+import { closedPlacesRemain, heldLinuxFileDenies } from "../permissions/linux-saved-file-denies.js";
 import { buildBubblewrapShellRequest, linuxContainerPolicyModel, projectLinuxSavedSessionDenies } from "../permissions/mxc-linux.js";
 import { ContainerPlaceholderChangedError, holdMxcLinuxPlaceholders, takeMxcLinuxPlaceholderRecoveryNotice } from "../permissions/mxc-linux-placeholders.js";
 import { atOrUnder, gitExclusions, posixPathFoldsCase, posixPolicyLookups, rankPosixContainerRows, type PosixPolicyLookups } from "../permissions/mxc-posix.js";
@@ -259,7 +259,7 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
     const held = await holdMxcLinuxPlaceholders(lookups, (current) => rankPosixContainerRows(model, "bubblewrap", current));
     lifecycle.defer(() => held.release());
     return {
-      lookups, listener, held, newRepositories, grants: held.grants, narrowedWriteRoots: mandatory.narrowedWriteRoots,
+      lookups, listener, held, assertClosedPlaces: closedPlacesRemain(saved.rows), newRepositories, grants: held.grants, narrowedWriteRoots: mandatory.narrowedWriteRoots,
       writeRoots: saved.allowWrite, enclosing: undefined, linked: linkedWrites, unheldRules: saved.unheld,
       // The sweep removes the closed names that were absent before the command.
       gitControlSnapshot: mandatory.gitControlSnapshot && { ...mandatory.gitControlSnapshot,
@@ -338,7 +338,7 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
       }
       const { request, grants } = projected ?? seatbeltBaseline();
       return {
-        lookups, listener, held: undefined, newRepositories, grants, narrowedWriteRoots, writeRoots: mandatory.allowWrite,
+        lookups, listener, held: undefined, assertClosedPlaces: undefined, newRepositories, grants, narrowedWriteRoots, writeRoots: mandatory.allowWrite,
         gitControlSnapshot: undefined, enclosing, linked, request, environment: undefined,
         unheldRules: fileDenies.filter(deny => !heldRules.includes(deny)).map(deny => deny.rule),
       };
@@ -384,7 +384,7 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
       composition = await composeMac();
     }
   }
-  const { lookups, listener, held, newRepositories, grants, narrowedWriteRoots, enclosing, linked, request, environment, ...composed } = composition;
+  const { lookups, listener, held, newRepositories, grants, narrowedWriteRoots, enclosing, linked, request, environment, assertClosedPlaces, ...composed } = composition;
   // A shell that only waits writes nothing: the host keeps its own Git writes until a command runs.
   if (enclosing !== undefined && !waits) lifecycle.defer(holdSandboxGitWrites([enclosing.root, ...enclosing.rows.writableRoots]));
   if (waiting !== undefined) {
@@ -533,6 +533,7 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
         assertShellRuntimeRoot(runtimeRoot);
         programs.validate();
         held.validate();
+        assertClosedPlaces?.();
         const releaseGit = cleanupGit === undefined ? undefined : holdSandboxGitWrites(writeRoots);
         let environmentReleaseFailure: { error: unknown } | undefined;
         const authorizeEnvironment = (pid: number): boolean => {
