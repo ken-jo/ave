@@ -1285,7 +1285,7 @@ describe("SubscriptionRuntimeService", () => {
       const session = {
         provider: "grok-build" as const,
         streamTurn: (_text: string, _signal?: AbortSignal, _attachments?: unknown, onToolAnnounced?: (id: string, tool: string, answerComplete: boolean) => void) => {
-          announce = (id, _tool, last = false) => onToolAnnounced?.(id, `ave-host-tools__${HOST_TOOL.name}`, last);
+          announce = (id, tool = `ave-host-tools__${HOST_TOOL.name}`, last = false) => onToolAnnounced?.(id, tool, last);
           started.resolve();
           return { [Symbol.asyncIterator]: () => ({ next: () => pending }) };
         },
@@ -1396,6 +1396,14 @@ describe("SubscriptionRuntimeService", () => {
       call("1", "a"); retry(); call("2", "a");
       complete();
       expect(await read(iterator)).toEqual(["a", "message_complete"]);
+    }));
+
+    it.runIf(provider === "grok-build")("does not trust the reported end of an answer that names an unknown tool", () => severalCalls(async ({ iterator, call, announce }) => {
+      announce("1", "other_name"); announce("2", undefined, true);
+      call("1", "a", false); call("2", "b", false);
+      const events: StreamEvent[] = [];
+      for (let next = await iterator.next(); !next.done; next = await iterator.next()) events.push(next.value);
+      expect(events).toMatchObject([{ input: { path: "a" } }, { input: { path: "b" } }, { type: "message_complete", callsMayBeMissing: true }]);
     }));
 
     it.runIf(provider === "grok-build")("takes the end that Grok Build reports", () => severalCalls(async ({ iterator, call, announce }) => {

@@ -1209,8 +1209,13 @@ describe("ConversationLoop queryLoop", () => {
         { type: "tool_call", id: "one", name: "noop", input: {} }, { type: "tool_call", id: "two", name: "noop", input: {} },
         { type: "message_complete", stopReason: "tool_use", callsMayBeMissing: true },
       ],
+      [
+        { type: "tool_call", id: "three", name: "noop", input: {}, invalidInput: { raw: "", rawChars: 0, reason: "not-run" } },
+        { type: "message_complete", stopReason: "tool_use", callsMayBeMissing: true },
+      ],
       [{ type: "text_delta", text: "done" }, { type: "message_complete", stopReason: "end_turn" }],
     ]);
+    const sent = vi.spyOn(provider, "streamTurn");
     const loop = new ConversationLoop(makeBasicConversationLoopDeps({ toolRegistry }));
     (loop as { provider: LLMProvider | null }).provider = provider;
 
@@ -1220,10 +1225,11 @@ describe("ConversationLoop queryLoop", () => {
     expect(loop.getHistory().getMessages()).toContainEqual(expect.objectContaining({ role: "assistant", content: dropped }));
 
     await loop.runTurn("again", {}, undefined, { ...userKeyboardTurn() });
+    expect(JSON.stringify(sent.mock.calls[1])).toContain(dropped);
     expect(execute).toHaveBeenCalledTimes(2);
     const note = t("be_conversationLoop.toolCallsMayBeMissing");
     const results = loop.getHistory().getMessages().flatMap((m) => m.role === "tool_result" ? [m.content] : []);
-    expect(results.map((content) => content.includes(note))).toEqual([false, true]);
+    expect(results.map((content) => content.includes(note))).toEqual([true, false, true]);
   });
 
   it("never runs a call the provider marked as unknown, and ends the turn when such calls keep coming", async () => {

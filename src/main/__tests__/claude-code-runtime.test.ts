@@ -459,10 +459,11 @@ describe("CLI conversation boundary", () => {
   });
 
   it("waits for the end of the answer while the next call is still being written", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const h = await conversation([TOOL]); const done = collect(h.runtime.streamTurn("x")); const child = await arrivalBeforeCompletion(h.started, done);
     child.send(init([HOST_TOOL])); child.send(start("m")); child.send(answerOf("m", use("a")));
     void h.bridge.invoke("read_project_file", { path: "a" }, "a").catch(() => undefined);
-    await new Promise((resolve) => setTimeout(resolve, 400));
+    await vi.advanceTimersByTimeAsync(2_000);
     expect(child.kill).not.toHaveBeenCalled();
     child.send(answerOf("m", use("b")));
     void h.bridge.invoke("read_project_file", { path: "b" }, "b").catch(() => undefined);

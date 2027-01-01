@@ -967,7 +967,7 @@ export const en = {
   "be_conversationLoop.endedAfterRepeatedRefusals": "I stopped here: the same {name} call was refused {count} times because nobody could approve it. What I did before stands; the refused step is still open and needs a person or a saved rule.",
   "be_conversationLoop.toolRoundLimitExceeded": "(Tool execution round limit exceeded)",
   "be_conversationLoop.endedAfterUnusableCalls": "I stopped here: {count} times in a row I asked for a tool that does not exist or sent arguments that could not be read, so nothing ran. What I did before stands. Send a new message to go on.",
-  "be_conversationLoop.toolCallNotRun": "Not run: this call did not reach Ave whole or not in time. Its arguments may be at most 128 KB. Send it again if it is still needed.",
+  "be_conversationLoop.toolCallNotRun": "Not run: this call did not reach Ave whole, or not in time. Send it again if it is still needed. Shorten the arguments only if they are longer than 128 KB.",
   "be_conversationLoop.toolCallsDropped": "[Ave: the answer broke off. These tool calls did not run: {names}.]",
   "be_conversationLoop.toolCallsMayBeMissing": "[Ave: later tool calls of the same answer may be missing. What has no result here did not run.]",
   "be_conversationLoop.toolCallOverLimit": "Not run: over the limit for one answer.",

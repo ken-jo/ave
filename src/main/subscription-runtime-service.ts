@@ -1015,6 +1015,7 @@ class BridgedAcpSubscriptionTextSession implements SubscriptionTextSession {
     let transportFailed = false;
     // Grok Build starts the calls after the whole answer and says so. Without that sign, the quiet time ends the answer.
     let answerComplete = false;
+    let allNamed = true;
     const round = new SubscriptionCallRound({
       endsByQuiet: true,
       blocked: () => aborted || transportFailed || this.isUnsafeHostRequest() || this.stopped,
@@ -1028,7 +1029,10 @@ class BridgedAcpSubscriptionTextSession implements SubscriptionTextSession {
       // The program writes the name, so it may only pick one of the offered tools.
       const name = this.bridge.hostToolName(tool) ?? this.bridge.hostToolName(tool.slice(tool.lastIndexOf("__") + 2));
       if (name) round.announce(id, name);
-      answerComplete = complete;
+      // A call under a name Ave does not know could be one of Ave's tools, so this answer ends by the quiet time.
+      allNamed &&= name !== undefined;
+      answerComplete = complete && allNamed;
+      if (complete) allNamed = true;
       endIfHeld();
     };
     const onAbort = () => {

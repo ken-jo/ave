@@ -1809,6 +1809,13 @@ export async function queryLoop(
         });
       }
 
+      // On the first result of the round, whichever way it comes: a round may have only refused calls.
+      let missingNote = callsMayBeMissing ? `\n\n${t("be_conversationLoop.toolCallsMayBeMissing")}` : "";
+      const withMissingNote = (content: string): string => {
+        const noted = content + missingNote;
+        missingNote = "";
+        return noted;
+      };
       // Malformed argument calls receive per-call errors without reaching execution.
       // Persisted results preserve replay pairing even though intercepted errors have no live tool card.
       for (const tc of pendingToolCallsCapped) {
@@ -1827,7 +1834,7 @@ export async function queryLoop(
           role: "tool_result",
           toolUseId: tc.id,
           toolName: tc.name,
-          content,
+          content: withMissingNote(content),
           isError: true,
         }));
         allToolCalls.push({ name: tc.name, input: {}, result: content });
@@ -1844,7 +1851,7 @@ export async function queryLoop(
         const content = callRefusals.get(tc.id);
         if (content === undefined) continue;
         noteFirstBrowserResult(tc.name, self.history.appendToolResult({
-          role: "tool_result", toolUseId: tc.id, toolName: tc.name, content, isError: true,
+          role: "tool_result", toolUseId: tc.id, toolName: tc.name, content: withMissingNote(content), isError: true,
         }));
         allToolCalls.push({ name: tc.name, input: tc.input, result: content });
         refusedToolCalls += 1;
@@ -2111,8 +2118,7 @@ export async function queryLoop(
           ? { ...withPointer, directoryInstructions: directoryInstructions.attached }
           : withPointer;
         const misfit = tr.is_error === true && tr.refusedBeforeRun !== true ? misfits.get(tr.tool_use_id) : undefined;
-        const notes = [misfit, callsMayBeMissing && tr.tool_use_id === toolUsesForExecutor.at(-1)?.id ? t("be_conversationLoop.toolCallsMayBeMissing") : undefined];
-        const content = [tr.content, ...notes.filter((note) => note !== undefined)].join("\n\n");
+        const content = withMissingNote(misfit === undefined ? tr.content : `${tr.content}\n\n${misfit}`);
         noteFirstBrowserResult(toolUse?.name, self.history.appendToolResult({
           role: "tool_result",
           toolUseId: tr.tool_use_id,
