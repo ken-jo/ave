@@ -2967,8 +2967,8 @@ export class PermissionManager {
       sessionId: context.sessionId,
       tool: { name: toolName, source, kind: source === "mcp" && !mediatedConnection ? "mcp" : context.fileWritePolicy ? "file-write" : effectKind, readOnlyHint: context.mcpReadOnlyHint },
       ...(context.ownExtensionPage ? { ownExtensionPage: true as const } : {}),
-      // "새 네트워크 접속은 거절한다": Allow answers no connection of a command there, a rule or a grant still does.
-      mode: context.commandLineAllow && toolName === "sandbox_network" && approvalUnavailable ? "strict" : this.modeFor(context),
+      // "새 네트워크 접속은 거절한다", and no reader opens a secret file there: Allow does not answer for either, a rule or a grant still does.
+      mode: context.commandLineAllow && (toolName === "sandbox_network" || category === "read" && secretRead) && approvalUnavailable ? "strict" : this.modeFor(context),
       rationaleAvailable: !unattended && context.rationaleAvailable === true,
       ...(unattended ? {
         unattended, unattendedEffect: context.unattendedInvokedEffect,

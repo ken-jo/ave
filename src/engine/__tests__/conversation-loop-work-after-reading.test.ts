@@ -767,15 +767,29 @@ describe("work after reading a file", () => {
     });
 
     // On Windows the search refuses a file check that comes without the seal that proves which file was opened.
-    it("gives a folder search its file check and its seal together, and neither where nothing was read", async () => {
+    it("gives a folder search its file check and its seal together, whatever was read before", async () => {
       const execute = vi.spyOn(GrepFilesTool.prototype, "execute");
       onTestFinished(() => execute.mockRestore());
-      for (const [before, checked] of [[[], false], [[WEB], false], [[READ], true], [[WEB, READ], true], [[READ, WEB], true]] as const) {
+      for (const before of HISTORIES) {
         execute.mockClear();
         expect(await ran(["grep_files", { pattern: "read", path: "." }], { before })).toBe(true);
         const context = execute.mock.calls[0]?.[1];
-        expect([context?.authorizeGrepCandidate !== undefined, context?.fileTargetSeal?.assertOpenedRead !== undefined], `${before.length}`).toEqual([checked, checked]);
+        expect([context?.authorizeGrepCandidate !== undefined, context?.fileTargetSeal?.assertOpenedRead !== undefined], `${before.length}`).toEqual([true, true]);
       }
+    });
+
+    // Owner answer 2027-01-01: such a run reads plain files outside the project, never a secret one.
+    it("refuses a secret file to every reader, also before anything was read", async () => {
+      await writeFile(join(root, "outside", ".env"), "read me\n");
+      for (const before of [[], [READ]]) {
+        for (const path of [".env", "../outside/.env", join(root, "outside", ".env")]) for (const name of ["read_file", "grep_files"]) expect(await ran([name, { path, pattern: "read" }], { before }), `${name} ${path}`).toBe(false);
+        for (const path of [".", join(root, "outside")]) {
+          expect(await ran(["grep_files", { pattern: "read", path }], { before })).toBe(true);
+          expect(content).not.toContain(".env");
+        }
+        expect(await ran(["read_file", { path: join(root, "outside", "o.md") }], { before })).toBe(true);
+      }
+      expect(await ran(["read_file", { path: ".env" }], { before: [], options: commandLine(false) })).toBe(true);
     });
 
     it("deletes through a patch only what can be restored, and nothing after a page and a file", async () => {
