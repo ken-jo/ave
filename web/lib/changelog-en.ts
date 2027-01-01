@@ -47,10 +47,10 @@ const EN: Record<string, EnBlock[]> = {
           ]
         },
         {
-          title: "Ave now refreshes memory summaries while you are away, by default",
+          title: "Ave now tidies memory while you are away",
           points: [
-            "Only when saved memories changed, they are sent to your memory model to write new summaries. This can add model calls.",
-            "The memories themselves stay, and you can undo a change in the memory panel. Turn it off in Settings → Chat; if you had turned it off, it stays off."
+            "The update switches this on once, also if it was off before. Only when saved memories changed, they are sent to the model you set, which writes a new profile and new summaries. This can add model calls.",
+            "The memories themselves stay, and you can undo a change in the memory panel. If you do not want it, switch it off in Settings → Agent setup; it then stays off."
           ]
         }
       ]
@@ -168,7 +168,7 @@ const EN: Record<string, EnBlock[]> = {
         {
           title: "One proxy setting",
           points: [
-            "The proxy in Settings → Connections applies to models, web pages, updates, the marketplace and the programs Ave starts. This is the fix announced in the 0.17.0 notes."
+            "The address you enter in Settings → Proxy applies to models, web pages, updates, the marketplace and the programs Ave starts. This is the fix announced in the 0.17.0 notes."
           ]
         },
         {
@@ -240,7 +240,7 @@ const EN: Record<string, EnBlock[]> = {
         {
           title: "The marketplace problems named in the 0.17.2 notes",
           points: [
-            "A provider chosen before 0.15 or the removal of your only skill no longer pauses installs, and finished updates are no longer counted.",
+            "When a provider chosen before 0.15 cannot be confirmed, only that item is unavailable; everything else can be installed. Removing your only skill or agent no longer pauses installs, and finished updates are no longer counted.",
             "An extension you switched off stays off after an update."
           ]
         },
