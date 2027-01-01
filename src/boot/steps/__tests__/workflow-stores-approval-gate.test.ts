@@ -1,3 +1,4 @@
+import { SkillStore } from "../../../main/skill-store.js";
 import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { createBootHostFixture, createDesktopHostFixture } from "../../../__tests__/support/host-runtime.js";
 import { CHANNELS } from "../../../contract/app-contract.js";
@@ -127,7 +128,7 @@ describe("setupWorkflowStores — tool and idle-scheduler wiring", () => {
     expect(store.sessions.loadSession).not.toHaveBeenCalled();
     ctx.idleScheduler?.stop();
   });
-  it("registers skill_load and routes its first-use modal to ctx.approvalGate", async () => {
+  it("registers skill_load, which reads an installed skill without asking", async () => {
     const { ctx, registry, probe } = makeCtx();
 
     await setupWorkflowStores(ctx, []);
@@ -139,9 +140,7 @@ describe("setupWorkflowStores — tool and idle-scheduler wiring", () => {
 
     expect(result.isError).toBe(false);
     expect(result.output.startsWith('<ave-skill name="demo"')).toBe(true);
-    expect(probe.requests).toHaveLength(1);
-    expect(probe.requests[0]?.toolName).toBe("skill_load");
-    expect(probe.requests[0]?.args).toEqual({ skillName: "demo" });
+    expect(probe.requests).toEqual([]);
     ctx.idleScheduler?.stop();
   });
 
@@ -155,7 +154,7 @@ describe("setupWorkflowStores — tool and idle-scheduler wiring", () => {
     ctx.idleScheduler?.stop();
   });
 
-  it("blocks the skill body when the user denies at that same gate", async () => {
+  it("asks for a server's skill at ctx.approvalGate and keeps a denied body out", async () => {
     const registry = new ToolRegistry();
     const ctx = {
       host: createBootHostFixture(),
@@ -167,8 +166,10 @@ describe("setupWorkflowStores — tool and idle-scheduler wiring", () => {
 
     await setupWorkflowStores(ctx, []);
 
+    const load = vi.spyOn(SkillStore.prototype, "load").mockResolvedValue({ name: "demo", description: "", body: "demo body", resources: [], frontmatter: {},
+      mcpOwner: { serverId: "server", fingerprint: "f", entry: { uri: "skill://server/SKILL.md" } } } as never);
     const tool = registry.findByName("skill_load");
-    const result = await tool!.execute({ skillName: "demo" }, toolCtx("sess-deny"));
+    const result = await tool!.execute({ serverId: "server", uri: "skill://server/SKILL.md" }, toolCtx("sess-deny")).finally(() => load.mockRestore());
 
     expect(result.isError).toBe(true);
     expect(result.output).toContain("user denied skill load");
