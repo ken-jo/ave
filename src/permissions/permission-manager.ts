@@ -2524,9 +2524,9 @@ export class PermissionManager {
       inspectHostFiles: !activeBrokerGuest,
       keyMaterialByName: unattended !== undefined && source === "builtin" && toolName === "grep_files",
     });
-    // Rule "Tainted project read": only an attended read, a job from the user's own computer, or a run started on the command line with Allow lifts the floor; a protected name keeps it even though reads elsewhere skip that floor.
+    // Rule "Tainted project read", also with nobody here (owner answer 2027-01-01); a protected name keeps the floor even though reads elsewhere skip it.
     if (context.taintedProjectRead && category === "read" && floor?.code === "other-principal" && floor === context.floor && !context.secretRead &&
-      (!headless || isOwnComputerJob(context.remoteControllerAuthority) || this.isUnattendedCommandLineRun(context)) && unattended === undefined && !isStagedTurnSource(overlayTriggerOrigin ?? null) && context.paths !== undefined && context.paths.length > 0 &&
+      (!headless || turnPolicy?.withholdSessionAuthority !== true) && unattended === undefined && !isStagedTurnSource(overlayTriggerOrigin ?? null) && context.paths !== undefined && context.paths.length > 0 &&
       context.paths.every((path) => {
         const evidence = withoutOwnStageFloor(evidenceForPath(path), path.runtimePath);
         return path.effect === "read" && !evidence.admissionDenial && !evidence.projectEscape && !evidence.protectedControl && evidence.secret === null &&

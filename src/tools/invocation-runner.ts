@@ -2959,10 +2959,11 @@ async function runToolInvocationAttempt(
       ? []
       : extractTargetFilePaths(tool, finalInput, executionCwd);
     const pathEffect = requiredTier(invocationCategory);
-    // The one condition for a folder search with nobody here to check each file it opens: a template stage, or a command-line Allow run that read
+    // The one condition for a folder search with nobody here to check each file it opens: a template stage, or any run that read
     // something. The seal below and the file check of the authorization both follow it; Windows refuses one without the other.
     const checksSearchedFiles = canonicalFileTool?.name === "grep_files" && (registeredUnattendedStageOf(sessionId) !== undefined
-      || !brokeredFileRouteSelected && invocationPermissionContext.commandLineAllow === true && invocationPermissionContext.trustOrigin === "file-content");
+      || !brokeredFileRouteSelected && (invocationPermissionContext.headless === true || invocationPermissionContext.approvalSurface === "unavailable")
+        && invocationPermissionContext.trustOrigin === "file-content" && !isOwnComputerJob(invocationPermissionContext.remoteControllerAuthority));
     const nativeFileWrite = isCanonicalFileTool(tool) && invocationCategory === "write" && !brokeredFileRouteSelected;
     const initialPathJudgment = () => withLocalityDecision(() => {
       const expected = targetFilePaths.map((path) => resolveFileTarget(path));

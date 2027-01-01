@@ -809,19 +809,30 @@ describe("work after reading a file", () => {
       }
     });
 
+    // Owner answer 2027-01-01: reading project files goes on after the first one, with nobody here in any mode.
+    it.each(["strict", "auto", "allow"] as const)("keeps reading the project without Allow on the command line in %s, and nothing else", async (mode) => {
+      for (const before of [[READ], [WEB, READ]]) {
+        const run = { before, mode, options: commandLine(false) };
+        for (const tool of inside(".").slice(0, 4)) expect(await ran(tool, run), tool[0]).toBe(true);
+        expect(content).toContain(join(project, "notes.md"));
+        expect(content).not.toContain(".env");
+        if (mode !== "allow" || before.length > 1) for (const path of ["../outside/o.md", ".env", ".ave/notes.md", "link/o.md"]) expect(await ran(["read_file", { path }], run), path).toBe(false);
+        if (mode !== "allow") expect(await ran(inside(".")[4], run)).toBe(false);
+      }
+    });
+
     it.each<[string, Parameters<typeof ran>[1]]>([
-      ["a stored Allow alone", { options: commandLine(false) }],
-      ["another mode", { mode: "strict" }],
       ["a routine", { deps: { headless: true }, options: () => ({ inputOrigin: "plugin-emitted" }) }],
       ["a phone", { options: (id) => ({ inputOrigin: "tailnet-surface", remoteControllerAuthority: remoteConnectionFixture({ phone: true }).in(id) }) }],
     ])("refuses with %s", async (_name, run) => {
-      for (const tool of inside(".")) expect(await ran(tool, run), tool[0]).toBe(false);
+      // A phone is no connection of the owner's own computer, so it reads on no further either.
+      for (const tool of inside(".").slice(_name === "a phone" ? 0 : 4)) expect(await ran(tool, run), tool[0]).toBe(false);
     });
 
-    it("refuses in a sub-agent and in a template stage of such a run", async () => {
+    it("refuses edits in a sub-agent, and everything in a template stage of such a run", async () => {
       const inherited = { allowExternalHooks: true, ownerUnattended: true, commandLineAllow: true as const };
       await turnExtensionPolicyContext.run(inherited, async () => {
-        for (const tool of inside(".")) expect(await ran(tool, { helper: true, options: () => ({ inputOrigin: "llm-tool-arg" }) }), tool[0]).toBe(false);
+        for (const [index, tool] of inside(".").entries()) expect(await ran(tool, { helper: true, options: () => ({ inputOrigin: "llm-tool-arg" }) }), tool[0]).toBe(index < 4);
       });
       await turnExtensionPolicyContext.run({ ...inherited, withholdSessionAuthority: true }, async () => {
         for (const tool of inside(".")) expect(await ran(tool, { options: () => ({ inputOrigin: "llm-tool-arg" }) }), tool[0]).toBe(false);
