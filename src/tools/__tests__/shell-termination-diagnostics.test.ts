@@ -50,7 +50,7 @@ const containerLaunch = vi.hoisted(() => ({
   child: undefined as undefined | import("node:child_process").ChildProcess & { stdout: import("node:stream").PassThrough; stderr: import("node:stream").PassThrough },
   // Runs once the launch is prepared: after the permit is consumed, before the supervisor starts.
   prepared: undefined as undefined | (() => void),
-  input: undefined as undefined | { readonly egressToken: string; readonly timeoutMs: number },
+  input: undefined as undefined | { readonly egressToken: string; readonly timeoutMs: number; readonly startTimeoutMs?: number },
   pid: undefined as undefined | number,
   // Linux has no grant: its host check runs inside the start.
   release: undefined as undefined | (() => boolean),
@@ -566,6 +566,13 @@ describe.each(["darwin", "linux"] as const)("%s container shell completion", (pl
       await vi.waitFor(() => expect(manager.list("card-session", null)).toMatchObject([{ status: "failed" }]));
     });
 
+    it("ends a start that hangs at the plain limit, with a person there", async () => {
+      const { pending, input } = await start();
+      expect(input.startTimeoutMs).toBe(limitMs);
+      await vi.advanceTimersByTimeAsync(limitMs);
+      expect((await value(pending)).output).toContain(t("sandboxPolicy.containerShellTimedOut", { seconds: limitMs / 1_000 }));
+    });
+
     it("gives a command that runs with nobody there its plain limit", async () => {
       const { pending, input } = await start({ headless: true });
       expect(input.timeoutMs).toBe(limitMs);
@@ -586,7 +593,9 @@ describe.each(["darwin", "linux"] as const)("%s container shell completion", (pl
     const commandRoute = { kind: "contained", backend: "seatbelt" } as const;
     const commands = captureTerminalCommands(identity.sessionId);
 
-    expect((await runAdmittedAgentWork({ ...identity, commandRoute }, () => run({ ...outcome, code: null }))).isError).toBe(true);
+    const result = await runAdmittedAgentWork({ ...identity, commandRoute }, () => run({ ...outcome, code: null }));
+    expect(result.isError).toBe(true);
+    if ("startFailed" in outcome) expect(result.output).toContain(t("sandboxPolicy.containerShellStartFailed"));
     const route = reason === undefined ? commandRoute : { kind: "not-run", reason, selectedRoute: commandRoute };
     await vi.waitFor(() => expect(commands()).toMatchObject([
       { status: reason === undefined ? "failed" : "not-run", exitCode: null, route },

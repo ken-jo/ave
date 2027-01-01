@@ -3517,7 +3517,7 @@ async function runPosixContainerShell(input: {
         ...(input.enclosingRepository === undefined ? {} : { enclosingRepository: input.enclosingRepository }),
         ...(input.newRepositories === undefined ? {} : { newRepositories: input.newRepositories }),
         ...withIsolatedRead(read, input.isolatedRead), allowWrite: writePaths, denyRead: read.denyRead,
-        env: input.env, timeoutMs: containerLimitBehindQuestions(timeoutMs, !nobodyToAsk(context)),
+        env: input.env, startTimeoutMs: timeoutMs, timeoutMs: containerLimitBehindQuestions(timeoutMs, !nobodyToAsk(context)),
         backgroundable: input.background !== undefined,
         ...(backgroundShellId !== undefined && isValidSessionId(sessionId)
           ? { backgroundHandle: { sessionId, shellId: backgroundShellId } } : {}),

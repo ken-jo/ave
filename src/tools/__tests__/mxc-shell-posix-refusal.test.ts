@@ -108,7 +108,7 @@ afterEach(async () => {
   }
 });
 
-const prepare = (options: { backgroundable?: boolean; cwdIdentity?: ReturnType<typeof captureShellWorkingDirectoryIdentity> } = {}) =>
+const prepare = (options: { timeoutMs?: number; startTimeoutMs?: number; backgroundable?: boolean; cwdIdentity?: ReturnType<typeof captureShellWorkingDirectoryIdentity> } = {}) =>
   prepareMxcPosixShellLaunch({
     cwd, egressToken: invocation.token, commandLine: "printf control", env: { PATH: "/usr/bin:/bin" },
     allowRead: [cwd], allowWrite: [cwd], denyRead: [], floorPierces: [], timeoutMs: 0,
@@ -340,6 +340,14 @@ describe("POSIX container launch requests and refusals", () => {
     const launch = await prepare();
     harness.startSupervisor.mockImplementation(() => { throw new Error("Container supervisor refused startup"); });
     expect(() => launch.start("test:refusal", authorize, () => true)).toThrow("Container supervisor refused startup");
+  });
+
+  posixIt("gives a fresh start the limit up to its go beside the command's own", async () => {
+    const launch = await prepare({ timeoutMs: 905_000, startTimeoutMs: 5_000 });
+    harness.startSupervisor.mockImplementation(() => { throw new Error("stop here"); });
+    expect(() => launch.start("test:limits", authorize, () => true)).toThrow("stop here");
+    expect(harness.startSupervisor.mock.lastCall?.[1]).toBe(905_000);
+    expect(harness.startSupervisor.mock.lastCall?.at(-1)).toBe(5_000);
   });
 
   posixIt("refuses when its runtime root is lost before start", async () => {

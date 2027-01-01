@@ -2495,6 +2495,24 @@ describe("builtin shell — Windows MXC containers", () => {
     }
   });
 
+  it("ends a container that never runs its command at the plain limit, with a person there", async () => {
+    bootMxcShells();
+    const command = captureCommandLaunch();
+    const launcher = runningLauncher([], command);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      const execution = runWithEffectGateContext({ headless: false, toolName: "powershell", sessionId: "main" }, () => executePowerShell(context("ps-mxc-hangs")));
+      await launcher.started;
+      await vi.advanceTimersByTimeAsync(7_000);
+      expect(command.revoked()).toBe(true);
+      await launcher.killed;
+      launcher.exit(1);
+      expect((await execution).output).toContain("timed out after 7 seconds");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([1, 20])("does not count a wait of %i minutes for a person, and ends after the working time alone", async (minutes) => {
     bootMxcShells();
     const command = captureCommandLaunch();
