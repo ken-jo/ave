@@ -25,7 +25,7 @@ import { rowIdentity } from "../state/transcript-view.js";
 import { entryRenderRevision } from "./transcript-revision-reference.js";
 import { TerminalObservationCommands, useTerminalObservation } from "../components/TerminalObservationContent.js";
 import { BrowserToolPageLines, browserPageTrail } from "../components/BrowserToolPageLine.js";
-import { AssistantCard, StoppedMark } from "../components/AssistantCard.js";
+import { AssistantCard } from "../components/AssistantCard.js";
 import { GuideReplyShownContext } from "../onboarding/GuideShownMark.js";
 import type { ViewModeState } from "../components/ViewModeBanner.js";
 import { TurnActionBar, TurnActionBarPlace } from "../components/TurnActionBar.js";
@@ -946,7 +946,6 @@ export function TranscriptRenderer({
                 entry={entry}
                 isStarred={!!isEntryStarred(idx)}
                 enterId={`entry:${idx}`}
-                hasActionBar
               />
               {active ? <TurnActionBarPlace>{status}</TurnActionBarPlace> : null}
             </div>
@@ -980,7 +979,6 @@ export function TranscriptRenderer({
             entry={entry}
             isStarred={!!isEntryStarred(idx)}
             enterId={`entry:${idx}`}
-            hasActionBar
           />
           {/* Suppress mutating TurnActionBar actions in view-mode / when the
               source omits the action callbacks. */}
@@ -991,7 +989,6 @@ export function TranscriptRenderer({
             isStarred={!!isEntryStarred(idx)}
             copyText={assistantCopyText(entry)}
             actions={barActions}
-            mark={<StoppedMark entry={entry} />}
           />
         </div>
       );

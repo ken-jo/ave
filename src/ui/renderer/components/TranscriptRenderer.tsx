@@ -30,7 +30,7 @@ import { formatHhMm } from "../../../shared/format-time.js";
 import { TerminalObservationCommands, useTerminalObservation } from "./TerminalObservationContent.js";
 import { BrowserToolPageLines, browserPageTrail } from "./BrowserToolPageLine.js";
 import { SafetyFilterSummary } from "./SafetyFilterNote.js";
-import { AssistantCard, StoppedMark } from "./AssistantCard.js";
+import { AssistantCard } from "./AssistantCard.js";
 import { transcriptCopy } from "./TranscriptCopy.js";
 import { SentMessageBody } from "./SentMessageBody.js";
 import { sentMessageControls } from "../utils/sent-message.js";
@@ -1109,7 +1109,6 @@ function renderTurn({
                 entry={entry}
                 isStarred={!!stars?.has(idx)}
                 enterId={`entry:${idx}`}
-                hasActionBar
               />
               {turn.active ? <TurnActionBarPlace>{status}</TurnActionBarPlace> : null}
             </div>
@@ -1134,7 +1133,6 @@ function renderTurn({
             entry={entry}
             isStarred={!!stars?.has(idx)}
             enterId={`entry:${idx}`}
-            hasActionBar
           />
           {/* Suppress mutating TurnActionBar actions in view-mode / when the
               source omits the action callbacks. */}
@@ -1144,7 +1142,6 @@ function renderTurn({
             vendor={hasSubscriptionUsage ? undefined : summaryVendor ?? activeVendor}
             isStarred={!!stars?.has(idx)}
             copyText={assistantCopyText(entry)}
-            mark={<StoppedMark entry={entry} />}
             index={idx}
             actions={canMutate ? { onRetry: canRetry ? onRetryEffort : undefined, onFork, onToggleStar } : undefined}
           />

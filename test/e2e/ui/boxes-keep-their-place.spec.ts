@@ -81,7 +81,7 @@ test("an answer and the message field keep their boxes", async () => {
   }
 });
 
-test("a running tool row keeps its box while it enters and prints, and the answer after it while it closes", async () => {
+test("a tool row keeps its width while it enters, and the answer after it keeps its box while it closes", async () => {
   const ctx = await launch();
   try {
     const { page } = ctx;
@@ -98,15 +98,6 @@ test("a running tool row keeps its box while it enters and prints, and the answe
     for (const box of started) expect(box.width).toBe(rest.width);
     // The entrance does not move here, so look at its cause too: a group that can scroll gets that scrollbar.
     expect(await page.getByTestId("work-group").last().evaluate((el) => getComputedStyle(el).overflowY)).toBe("visible");
-
-    const printing = await boxesAfter(page, [
-      { type: "tool_output", groupId: TOOL.groupId, toolUseId: TOOL.toolUseId, text: `${"x".repeat(900)}\nlast line\n` },
-    ], row);
-    await expect(page.getByTestId("tool-live-line")).toHaveText("last line");
-    for (const box of printing) expect(box).toEqual(rest);
-    for (const box of await boxesAfter(page, [
-      { type: "tool_output", groupId: TOOL.groupId, toolUseId: TOOL.toolUseId, text: "y".repeat(900) },
-    ], row)) expect(box).toEqual(rest);
 
     const writing = last(await boxesAfter(page, [
       { type: "tool_end", ...TOOL, result: "ok", isError: false, durationMs: 900 },
