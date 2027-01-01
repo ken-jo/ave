@@ -197,6 +197,20 @@ function resolveItem(name: string, item: unknown, available: Available): Invocat
 }
 
 /**
+ * The only place that changes what the model wrote. Its result is what runs and what the history records.
+ * Beside the selection includeImage is misplaced, but false only states the default. It may not contradict the selection.
+ */
+export function tidyFileBatch(name: string, input: Input): Input {
+  if (name !== "read" || !isPlainRecord(input) || !Array.isArray(input.items)) return input;
+  return { ...input, items: input.items.map((item: unknown) => {
+    if (!isPlainRecord(item) || item.mode !== "document" || item.includeImage !== false
+      || (isPlainRecord(item.selection) && item.selection.includeImage === true)) return item;
+    const { includeImage: _misplaced, ...rest } = item;
+    return rest;
+  }) };
+}
+
+/**
  * Return all calls in order. Each still needs its own authorization. Reads change nothing, so a wrong item beside others is returned as refused.
  * Any other tool throws on one wrong item before any call is made.
  */

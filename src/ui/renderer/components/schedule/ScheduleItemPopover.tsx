@@ -13,6 +13,7 @@ import { formatMediumDateTime } from "../../../../shared/format-time.js";
 import type { RepeatKind, RoutineEditPatch, RoutineRecord, RoutineRepeat, RoutineRun } from "../../../../shared/routines-types.js";
 import { isValidCronExpression } from "../../../../routines/cron-evaluator.js";
 import { describeSchedule } from "../RoutinePanel.js";
+import { ScheduleFilesSwitch } from "./ScheduleFilesSwitch.js";
 import { ChatLinkField, type ChatChoice } from "./chat-link.js";
 import { reasonText } from "../../hooks/use-work-board-run.js";
 
@@ -63,6 +64,8 @@ export interface ScheduleItemPopoverProps {
   onDraftChange?: (draft: ScheduleItemDraft) => void;
   /** The project's chats a scheduled turn can be connected to. */
   chats?: readonly ChatChoice[];
+  /** The item's project as the person knows it, for the files switch. */
+  projectName?: string;
 }
 
 /** The popover's editable fields, as the user typed them. */
@@ -76,6 +79,7 @@ export interface ScheduleItemDraft {
   cron?: string;
   /** The connected chat's session id; "" runs in a new chat. */
   chat?: string;
+  changesProjectFiles?: boolean;
 }
 
 export function ScheduleItemPopover(props: ScheduleItemPopoverProps) {
@@ -94,6 +98,7 @@ export function ScheduleItemPopover(props: ScheduleItemPopoverProps) {
     intervalMinutes: repeat?.kind === "interval" ? String(Math.round(repeat.intervalMs / 60_000)) : "60",
     cron: repeat?.kind === "cron" ? repeat.expression : "",
     chat: routine.targetSessionId ?? "",
+    changesProjectFiles: routine.changesProjectFiles === true,
   };
   type FormKey = keyof typeof initial;
   // Only what the user typed is held here. Every other field follows the latest record, so a refresh after the item fires
@@ -117,6 +122,7 @@ export function ScheduleItemPopover(props: ScheduleItemPopoverProps) {
       else patch.notificationTitle = form.text.trim();
     }
     if (changed("chat")) patch.targetSessionId = form.chat === "" ? null : form.chat;
+    if (changed("changesProjectFiles")) patch.changesProjectFiles = form.changesProjectFiles;
     const scheduleChanged = (["date", "time", "repeat", "intervalMinutes", "cron"] as const).some(changed);
     if (scheduled && scheduleChanged) {
       if (form.repeat === "cron") {
@@ -169,7 +175,7 @@ export function ScheduleItemPopover(props: ScheduleItemPopoverProps) {
   ) : null;
 
   return (
-    <div className="flex max-h-[min(80vh,640px)] flex-col gap-3 overflow-y-auto text-body-sm" data-testid="schedule-item-popover">
+    <div className="flex max-h-[min(80vh,640px,calc(var(--radix-popover-content-available-height,100vh)-2.25rem))] flex-col gap-3 overflow-y-auto text-body-sm" data-testid="schedule-item-popover">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <div className="truncate font-semibold">{routineTitle(routine)}</div>
@@ -277,6 +283,10 @@ export function ScheduleItemPopover(props: ScheduleItemPopoverProps) {
             </div>
           </div>
         ))}
+
+        {connectable && props.projectName !== undefined && (
+          <ScheduleFilesSwitch project={props.projectName} checked={form.changesProjectFiles} disabled={completed} onChange={(on) => set("changesProjectFiles", on)} />
+        )}
       </fieldset>
       {completed && openChat}
 

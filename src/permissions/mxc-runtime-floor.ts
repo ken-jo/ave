@@ -87,11 +87,13 @@ export function currentCacheHome(): string {
 
 /** `path` with its deepest existing ancestor resolved, so the result is canonical wherever it can be. Throws what the
  * filesystem raised for anything but an absent entry. */
-export function canonicalWhereItExists(path: string, flavor: typeof posixPath = posixPath): string {
+export function canonicalWhereItExists(
+  path: string, flavor: typeof posixPath = posixPath, realpath: (path: string) => string = realpathSync.native,
+): string {
   const missing: string[] = [];
   for (let current = path; ; current = flavor.dirname(current)) {
     try {
-      return flavor.join(realpathSync.native(current), ...missing);
+      return flavor.join(realpath(current), ...missing);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT" || flavor.dirname(current) === current) throw error;
       missing.unshift(flavor.basename(current));

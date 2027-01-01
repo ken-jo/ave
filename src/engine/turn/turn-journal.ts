@@ -4,12 +4,22 @@ import { HostExitAbortError } from "../../shared/host-exit-abort.js";
 import { createDlpSafeUuid } from "../../shared/dlp-safe-id.js";
 import { createLogger } from "../../lib/logger.js";
 import type { MemoryManager } from "../../memory/memory-manager.js";
+import { FILE_BATCH_READERS } from "../../shared/file-batch-targets.js";
 import { MAX_TURN_PARTIAL_CHARS } from "../../memory/session-turn-journal.js";
 import type { ConversationHistory, StoredMessage } from "../conversation-history.js";
 
 const log = createLogger("turn-journal");
 
 const DEFAULT_PARTIAL_INTERVAL_MS = 1_000;
+/** How long a round that only reads files may wait for its results, to be written with them. */
+const READ_ROUND_WAIT_MS = 250;
+/** Host tools that change nothing, by the names a stored call carries. */
+const FILE_READER_TOOLS: ReadonlySet<string> = new Set(Object.values(FILE_BATCH_READERS));
+
+/** A round whose calls change nothing leaves no effect to account for after a crash, so its row need not be on disk before they run. */
+export function onlyReadsFiles(calls: readonly { name: string }[] | undefined): boolean {
+  return calls !== undefined && calls.length > 0 && calls.every((call) => FILE_READER_TOOLS.has(call.name));
+}
 
 type JournalStore = { sessions: Pick<
   MemoryManager["sessions"],
@@ -30,6 +40,8 @@ export class TurnJournal {
   private roundRowId: string | undefined;
   private pendingPartial: (() => { content: string; thought?: string }) | undefined;
   private partialTimer: ReturnType<typeof setTimeout> | undefined;
+  private readRoundTimer: ReturnType<typeof setTimeout> | undefined;
+  private waitingReadRound: (() => void) | undefined;
   private lastPartialWriteAt = Number.NEGATIVE_INFINITY;
   private lastWrittenPartialId: string | undefined;
 
@@ -79,12 +91,31 @@ export class TurnJournal {
   private onAppend(message: StoredMessage): void {
     const endedRoundId = message.role === "assistant" ? this.roundEnded() : undefined;
     // Persist replacement rows before clearing partials or a crash can lose both copies.
-    this.chain = this.chain.then(async () => {
-      const persisted = await this.syncRows();
-      if (persisted && endedRoundId !== undefined && message.meta.messageId !== endedRoundId) {
-        await this.clearPartialIfStill(endedRoundId);
-      }
-    });
+    const write = () => {
+      this.chain = this.chain.then(async () => {
+        const persisted = await this.syncRows();
+        if (persisted && endedRoundId !== undefined && message.meta.messageId !== endedRoundId) {
+          await this.clearPartialIfStill(endedRoundId);
+        }
+      });
+    };
+    this.writeReadRound();
+    if (message.role !== "assistant" || !onlyReadsFiles(message.toolCalls)) {
+      write();
+      return;
+    }
+    // One append then holds the calls and their first result. A read that waits for a person does not keep the row in memory.
+    this.waitingReadRound = write;
+    this.readRoundTimer = setTimeout(() => this.writeReadRound(), READ_ROUND_WAIT_MS);
+    this.readRoundTimer.unref?.();
+  }
+
+  private writeReadRound(): void {
+    const write = this.waitingReadRound;
+    clearTimeout(this.readRoundTimer);
+    this.readRoundTimer = undefined;
+    this.waitingReadRound = undefined;
+    write?.();
   }
 
   private async clearPartialIfStill(roundId: string): Promise<void> {
@@ -124,6 +155,7 @@ export class TurnJournal {
       updatedAt: this.lastPartialWriteAt,
     };
     // Serialize snapshots with row appends so superseded data reaches disk in order.
+    this.writeReadRound();
     this.chain = this.chain.then(async () => {
       if (!this.open) return;
       try {
@@ -148,6 +180,7 @@ export class TurnJournal {
   }
 
   async settled(): Promise<void> {
+    this.writeReadRound();
     await this.chain;
   }
 
@@ -156,6 +189,7 @@ export class TurnJournal {
     if (!this.open) return;
     this.history.setAppendObserver(undefined);
     this.roundEnded();
+    this.writeReadRound();
     await this.chain;
     const persisted = await this.syncRows();
     this.open = false;

@@ -506,40 +506,23 @@ describe("permission manager pipeline integration", () => {
     expect(check(alias, false)).toMatchObject({ decision: "allow", reasonCode: "read-only-shell", pipelineRequest: { headless: false } });
     expect(check(alias, true)).toMatchObject({ decision: "allow", reasonCode: "read-only-shell" });
     expect(check(approved, true)).toMatchObject({ decision: "allow", reasonCode: "read-only-shell" });
-    expect(check(otherAlias, true)).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
-    expect(check(outside, true)).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
-    expect(check(join(alias, "escape"), true)).toMatchObject({ decision: "deny" });
+    // A command that only reads gets the answer of read_file outside the project.
+    expect(check(otherAlias, true)).toMatchObject({ decision: "allow", reasonCode: "read-only-shell" });
+    expect(check(outside, true)).toMatchObject({ decision: "allow", reasonCode: "read-only-shell" });
+    expect(check(join(alias, "escape"), true)).toMatchObject({ decision: "allow", reasonCode: "read-only-shell" });
   });
 
-  it.each([
-    ["low", "fresh", "allow"], ["medium", "fresh", "allow"], ["high", "fresh", "ask"],
-    ["high", "unavailable", "ask"], ["low", "error", "ask"],
-  ] as const)("reviews checkpoint-backed scope with a %s %s result", (level, outcome, decision) => {
-    manager.setMode("auto");
-    const pending = manager.checkDetailed("write_file", "builtin", "write", undefined, {
-      userIntent: "Only change the draft.",
-      fileWritePolicy: { insideProject: true, checkpointAvailable: true, directoryApproved: false },
-    });
-    expect(pending.reviewer?.route).toBe("foreground-auto");
-    expect(JSON.stringify(pending.pipelineRequest)).not.toContain("Only change the draft.");
-    const result = manager.resolveReviewedPermission(pending, {
-      verdict: { level, reason: "Scoped review" }, outcome, cacheReason: "miss-not-found",
-      judge: { judged: false, skip: "judge-off" },
-    });
-    expect(result.decision).toBe(decision);
-    if (decision === "allow") expect(result.requiresCodeCheckpoint).toBe(true);
-  });
-
-  it("preserves checkpoint routes and explicit rules outside attended auto scope review", () => {
-    const context = { userIntent: "Change the draft.", fileWritePolicy: { insideProject: true, checkpointAvailable: true, directoryApproved: false } };
+  it("runs a restorable project write without the reviewer in every mode, and keeps explicit rules", () => {
+    const context = { fileWritePolicy: { insideProject: true, checkpointAvailable: true, directoryApproved: false } };
     const check = (overrides: PermissionCheckContext = {}) => manager.checkDetailed("write_file", "builtin", "write", undefined, { ...context, ...overrides });
-    for (const mode of ["strict", "allow"] as const) {
+    for (const mode of ["strict", "allow", "auto"] as const) {
       manager.setMode(mode);
-      expect(check()).toMatchObject({ decision: "allow", requiresCodeCheckpoint: true });
+      const result = check();
+      expect(result).toMatchObject({ decision: "allow", requiresCodeCheckpoint: true });
+      expect(result.reviewer).toBeUndefined();
     }
     manager.setMode("auto");
     expect(check({ headless: true })).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
-    expect(check({ userIntent: "  " })).toMatchObject({ decision: "allow", requiresCodeCheckpoint: true });
     for (const action of ["deny", "ask", "allow"] as const) {
       manager.setRules([{ pattern: "write_file", action }]);
       const result = check();
@@ -677,9 +660,10 @@ describe("permission manager pipeline integration", () => {
   it("keeps scoped escapes forced while credential URL guardrails follow modes", async () => {
     await manager.ensureProjectRulesLoaded(directory);
     manager.setMode("allow");
+    symlinkSync(join(directory, ".."), join(directory, "leads-out"), "junction");
     const escaped = manager.checkDetailed("write_file", "builtin", "write", undefined, {
       projectRulesCwd: directory,
-      ruleSubject: { kind: "edit", cwd: directory, paths: ["../outside"] },
+      ruleSubject: { kind: "edit", cwd: directory, paths: ["leads-out/outside"] },
     });
     expect(escaped).toMatchObject({ decision: "ask", forceModal: true, reasonCode: "project-escape" });
     const network = (url: string) => manager.checkDetailed("web_fetch", "builtin", "network", undefined, {

@@ -17,6 +17,13 @@ describe("what a refusal without an approver says", () => {
     expect(text).toContain("The turn goes on");
   });
 
+  it("names the files switch of a schedule for a file edit, not a rule that Settings cannot save", () => {
+    const text = unansweredRefusal("Nobody can approve this request; do not retry.", { pipelineRequest: { tool: { name: "write_file", source: "builtin", kind: "write" }, mode: "strict", headless: true,
+      fileWrite: { insideProject: true, checkpointAvailable: true } } });
+    expect(text).toContain("Can change files in this project");
+    expect(text).not.toContain("saved rule");
+  });
+
   it("explains an unverified contained command without obscuring stricter reasons", () => {
     const shell = { sandboxed: true, headlessExecution: true, readOnlyProven: false, unproven: true, destructive: false } as const;
     const request: PermissionDecisionRequest = {

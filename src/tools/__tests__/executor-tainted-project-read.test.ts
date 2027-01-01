@@ -67,9 +67,9 @@ describe("tainted project read", () => {
       sessionId, executionCwd: project, permissionContext: TAINTED, ...opts,
     }));
 
-  it.each([["the owner over a remote connection", false, 0], ["a phone", true, 1]] as const)("asks %s as often as it should", async (_who, phone, cards) => {
+  it.each([["over a remote connection", false], ["from a phone", true]] as const)("reads on without a card for the owner %s", async (_who, phone) => {
     await run("read_file", { path: "src/main.ts" }, { permissionContext: { ...TAINTED, remoteControllerAuthority: remoteConnectionFixture({ phone }).in(sessionId) } });
-    expect(requestAndWait).toHaveBeenCalledTimes(cards);
+    expect(requestAndWait).not.toHaveBeenCalled();
   });
 
   it("reads, greps and lists inside the project without a card", async () => {
@@ -139,8 +139,9 @@ describe("tainted project read", () => {
     expect(requestAndWait).toHaveBeenCalledWith(expect.objectContaining(ONE_TIME));
   });
 
-  it("keeps the no-approver denial on a headless project read", async () => {
-    expect((await run("read_file", { path: join(project, "README.md") }, { permissionContext: { ...TAINTED, headless: true } }))[0])
+  it("goes on reading the project with nobody there, and refuses a file outside", async () => {
+    expect((await run("read_file", { path: join(project, "README.md") }, { permissionContext: { ...TAINTED, headless: true } }))[0].is_error).not.toBe(true);
+    expect((await run("read_file", { path: join(root, "outside.txt") }, { permissionContext: { ...TAINTED, headless: true } }))[0])
       .toMatchObject({ is_error: true });
     expect(requestAndWait).not.toHaveBeenCalled();
   });

@@ -70,6 +70,8 @@ export interface ToolResult {
   refusedBeforeRun?: true;
   /** A helper's answer that holds nothing but what files gave, or nothing of the helper at all. Set for builtin tools only. */
   onlyFileReads?: true;
+  /** The command read a secret file, so its output counts like the content of a file (owner answer 2027-01-01). */
+  readSecretFile?: true;
   /** How often this exact call was refused for want of an approver since something could last change in this turn. */
   unansweredRefusals?: number;
   uiPayload?: McpUiPayload;
@@ -130,6 +132,8 @@ export interface ToolPermissionContext {
   readInPersonsTurn?: true;
   /** Host provenance, whoever started the turn: only its own file reads make it another principal's (rule "Reading in Allow mode"). */
   floorFromFileReads?: true;
+  /** Host provenance: the schedule's own task woke this conversation, and no other agent's message joined it (rule "Files of a schedule"). */
+  wokenBySchedule?: true;
   /** The turn learns that a command contacted a host or ran without isolation, so its output can be another principal's. */
   onOtherCommandContent?: () => void;
   admissionDenial?: PermissionDecisionRequest["admissionDenial"];
@@ -173,6 +177,8 @@ export interface ToolPermissionContext {
   guestPathIsAbsent?: (path: string) => boolean;
   /** Filled by the check: the control folders of new repositories that this one isolated command may create. */
   newRepositories?: { controls: readonly string[] };
+  /** Filled by the check: how Ave runs this one line of everyday git work that nobody watches, its remote parts outside the isolation. */
+  unattendedGit?: Partial<import("./unattended-git-line.js").UnattendedGitWork>;
   /** Host-derived app identity and optional opaque one-shot grant. Never copied into tool metadata. */
   pluginOperation?: PluginOperationInvocationContext;
   /** The installed extension whose own page makes this call; bound by the host, never by the page. */

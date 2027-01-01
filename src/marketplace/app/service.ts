@@ -158,8 +158,8 @@ type HeldPlan = { policyDigest: string; folder: CapturedFolder | null } & (
   /** Execution reuses these reviewed bytes without another download. */
   | { kind: "plugin"; plan: PluginInstallPlan; switchSource: boolean; installed: InstallIdentity; staged?: StagedPluginArtifact; dependencyReview?: string; backgroundReview?: string }
   | { kind: "content"; plan: ContentPlan; switchSource: boolean; adopt: boolean; installed: InstallIdentity; staged?: StagedContent }
-  | { kind: "mcp"; resolved: ResolvedMcpServer; switchSource: boolean; installed: InstallIdentity; shownBefore: McpInstallPress["shownBefore"] }
-  | { kind: "mcp-unbound"; name: string; runtime: McpRuntimeSpec; shownBefore: McpInstallPress["shownBefore"] }
+  | { kind: "mcp"; resolved: ResolvedMcpServer; switchSource: boolean; installed: InstallIdentity; shownBefore: McpInstallPress["shownBefore"]; hostStartShown: boolean }
+  | { kind: "mcp-unbound"; name: string; runtime: McpRuntimeSpec; shownBefore: McpInstallPress["shownBefore"]; hostStartShown: boolean }
 );
 
 function heldTarget(held: HeldPlan): InstallTarget {
@@ -178,7 +178,7 @@ function heldTarget(held: HeldPlan): InstallTarget {
 /** Binds the press to the definition the plan holds as the execution starts. */
 function mcpPress(held: HeldPlan): McpInstallPress | undefined {
   if (held.kind !== "mcp" && held.kind !== "mcp-unbound") return undefined;
-  return structuredClone({ definition: held.kind === "mcp" ? held.resolved.runtime : held.runtime, shownBefore: held.shownBefore });
+  return structuredClone({ definition: held.kind === "mcp" ? held.resolved.runtime : held.runtime, shownBefore: held.shownBefore, hostStartShown: held.hostStartShown });
 }
 
 type InstallTarget = Omit<BoundInstall, "sourceId"> & { sourceId: string | null };
@@ -1650,7 +1650,7 @@ export class MarketplaceService implements RetirementEntryLookup {
       const resolved = captured?.kind === "legacy" ? await resolve(captured.access) : await this.repositoryAccess(row.sourceId, resolve);
       this.options.installers.mcp.admit(row.name, resolved.runtime, forPress);
       const review = await this.options.installers.mcp.review(row.name, resolved.runtime, row.sourceId);
-      held = { kind: "mcp", resolved, switchSource, policyDigest, folder: captured, installed: installIdentity(installed), shownBefore: review.shownBefore };
+      held = { kind: "mcp", resolved, switchSource, policyDigest, folder: captured, installed: installIdentity(installed), shownBefore: review.shownBefore, hostStartShown: review.isolation === "asks" && review.approves };
       mcp = mcpInstallReviewView(resolved.runtime, review);
     } else {
       held = { kind: "content", plan: base as ContentPlan, switchSource, adopt, policyDigest, folder: captured, installed: installIdentity(installed) };
@@ -2136,7 +2136,7 @@ export class MarketplaceService implements RetirementEntryLookup {
     assertMcpRuntimePinned(name, runtime);
     this.options.installers.mcp.admit(name, runtime, true);
     const review = await this.options.installers.mcp.review(name, runtime, null);
-    const ticket = this.plans.issue({ kind: "mcp-unbound", name, runtime, shownBefore: review.shownBefore, policyDigest: this.options.policy.digest, folder: null }, `unbound:mcp:${name}`);
+    const ticket = this.plans.issue({ kind: "mcp-unbound", name, runtime, shownBefore: review.shownBefore, hostStartShown: review.isolation === "asks" && review.approves, policyDigest: this.options.policy.digest, folder: null }, `unbound:mcp:${name}`);
     return {
       planId: ticket.id,
       expiresAt: ticket.expiresAt,

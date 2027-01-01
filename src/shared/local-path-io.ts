@@ -25,7 +25,7 @@ class Decision {
   readonly drives = new Map<string, DriveIdentity>();
   failure?: { error: unknown; drive: string };
   readonly memos = new Map<object, Map<string, unknown>>();
-  /** What `withSharedLookups` read in this decision, by lookup and exact path. A failed lookup is an answer too. */
+  /** What `withSharedLookups` read in this decision, by lookup and exact path. "Nothing there" is an answer too. */
   readings = new Map<string, { value: unknown } | { error: unknown }>();
   sharesLookups = false;
   // A decision opened by a single lookup outside any running decision; it serves only the synchronous run that opened it.
@@ -148,7 +148,8 @@ function withLookupSharing<T>(shares: boolean, fn: () => T): T {
 
 /**
  * Runs `fn` with each lstat, readlink, realpath and existence lookup of a path made once: a repeat within the same decision
- * gets the first answer or the first error. Every rule still runs in full, and nothing read here outlives the decision.
+ * gets the first answer, or that nothing is there. A lookup that failed otherwise is made again by the next asker. Every
+ * rule still runs in full, and nothing read here outlives the decision.
  */
 export function withSharedLookups<T>(fn: () => T): T {
   return withLookupSharing(true, fn);
@@ -177,16 +178,45 @@ export function withLiveLookups<T>(fn: () => T): T {
 function lookup<T>(name: string, verdict: LocalPathVerdict, route: boolean, read: (path: string) => T): T {
   const path = use(verdict, route);
   const decision = verdict.decision as Decision;
-  if (!decision.sharesLookups) return read(path);
+  return decision.sharesLookups ? sharedReading(decision, name, path, read) : read(path);
+}
+
+/** POSIX only: the reading that found a folder above `path` absent, which is the answer for everything below it too. */
+function absentAbove(decision: Decision, path: string): { error: unknown } | undefined {
+  if (process.platform === "win32") return undefined;
+  for (let end = path.lastIndexOf("/"); end > 0; end = path.lastIndexOf("/", end - 1)) {
+    const above = decision.readings.get(`realpath\0${path.slice(0, end)}`);
+    if (above !== undefined) return "error" in above && (above.error as NodeJS.ErrnoException).code === "ENOENT" ? above : undefined;
+  }
+  return undefined;
+}
+
+function sharedReading<T>(decision: Decision, name: string, path: string, read: (path: string) => T): T {
   const key = `${name}\0${path}`;
   let reading = decision.readings.get(key);
   if (reading === undefined) {
-    try { reading = { value: read(path) }; }
-    catch (error) { reading = { error }; }
+    reading = name === "realpath" ? absentAbove(decision, path) : undefined;
+    if (reading === undefined) {
+      try { reading = { value: read(path) }; }
+      catch (error) {
+        const { code } = error as NodeJS.ErrnoException;
+        // A circle of links proves that nothing is behind it, as a missing entry does.
+        if (code !== "ENOENT" && code !== "ENOTDIR" && code !== "ELOOP") throw error;
+        reading = { error };
+      }
+    }
     decision.readings.set(key, reading);
   }
   if ("error" in reading) throw reading.error;
   return reading.value as T;
+}
+
+/**
+ * The native realpath of a POSIX path, for the container policy builders that hold no verdict. Inside `withSharedLookups`
+ * it is the same one reading that `localFs.realpathNative` gives for the path.
+ */
+export function posixRealpath(path: string): string {
+  return active?.sharesLookups ? sharedReading(active, "realpath", path, (spelled) => realpathSync.native(spelled)) : realpathSync.native(path);
 }
 
 function currentDecision(): Decision {

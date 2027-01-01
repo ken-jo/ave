@@ -25,6 +25,7 @@ import { useContainerNarrow } from "../../hooks/use-container-narrow.js";
 import { usePaneActions } from "../PaneFrame.js";
 import { AddRoutineModal, InvalidRoutineRow } from "../RoutinePanel.js";
 import { ScheduleItemPopover, routineTitle, type ScheduleItemDraft } from "./ScheduleItemPopover.js";
+import { scheduleProjectName } from "./ScheduleFilesSwitch.js";
 import { AttachWorkflowScheduleDialog } from "./AttachWorkflowScheduleDialog.js";
 import { scheduleReadErrorText, useScheduleData } from "./use-schedule-data.js";
 import { formatMediumDateTime } from "../../../../shared/format-time.js";
@@ -384,6 +385,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
         onDelete={() => startDelete(routine.id)}
         {...(onOpenSession ? { onOpenSession } : {})}
         chats={chats}
+        projectName={scheduleProjectName(routine.projectRoot, project, t)}
       />
     );
   };
@@ -759,12 +761,12 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
           api={api}
           {...(create.template ? { template: create.template } : {})}
           {...(create.at ? { initialAt: create.at } : {})}
-          {...(projectRoot ? { projectRoot } : {})}
+          {...(project ? { project } : {})}
           onClose={() => setCreate(null)}
           onAdded={() => { setCreate(null); void refresh(); }}
         />
       )}</HoldWhileClosing>
-      <HoldWhileClosing>{attachment && <AttachWorkflowScheduleDialog api={api} routine={attachment.routine} onClose={() => setAttachment(null)}
+      <HoldWhileClosing>{attachment && <AttachWorkflowScheduleDialog api={api} project={project} routine={attachment.routine} onClose={() => setAttachment(null)}
         onAttached={() => { setAttachment(null); void refresh(); }} />}</HoldWhileClosing>
     </div>
   );

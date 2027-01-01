@@ -3,7 +3,8 @@ import { createFileTools } from "../../../tools/file-tools.js";
 import { toolInputErrors } from "../../../tools/input-schema.js";
 import { createReadToolResultChunkTool } from "../../../tools/tool-result-chunk.js";
 import type { ToolSchema } from "../../llm/types.js";
-import { FILE_BATCH_NAMES, FILE_BATCH_TARGETS, fileBatchSchemas, resolveFileBatch } from "../file-batch-tools.js";
+import { makeFileBatchPart, restoreFileBatches } from "../../file-batch-wire.js";
+import { FILE_BATCH_NAMES, FILE_BATCH_TARGETS, fileBatchSchemas, resolveFileBatch, tidyFileBatch } from "../file-batch-tools.js";
 
 const definitions = [...createFileTools(), createReadToolResultChunkTool()].map(tool => ({
   name: tool.name, description: tool.description, inputSchema: tool.toJsonSchema() as ToolSchema["inputSchema"],
@@ -18,7 +19,19 @@ const image = { mode: "image", path: "chart.png" };
 const page = { mode: "document", path: "sample.pdf", selection: { kind: "page", includeImage: true } };
 const change = { oldText: "one", newText: "two" };
 const transfer = { sourcePath: "source", destinationPath: "destination" };
-const resolve = (name: string, items: unknown[], available = all) => resolveFileBatch(name, { items }, available);
+const resolve = (name: string, items: unknown[], available = all) => resolveFileBatch(name, tidyFileBatch(name, { items }), available);
+// What the next request shows the model of a call, from the history record alone.
+function replayed(name: string, item: Record<string, unknown>): string {
+  const input = tidyFileBatch(name, { items: [item] });
+  const [call] = resolveFileBatch(name, input, all);
+  const fileBatch = makeFileBatchPart({ id: "parent", name, input }, 0, call);
+  const [request] = restoreFileBatches([
+    { role: "assistant", content: "", toolCalls: [{ ...call, id: "parent", fileBatch }] },
+    { role: "tool_result", toolUseId: "parent", toolName: call.name, content: "text" },
+  ], ({ id }) => ({ role: "tool_result", toolUseId: id, content: "text" }));
+  assert(request.role === "assistant");
+  return JSON.stringify(request.toolCalls?.[0]?.input);
+}
 
 describe("file batch definitions", () => {
   it("projects the active builtins without mutating them or replacing archive extraction", () => {
@@ -111,10 +124,56 @@ describe("file batch resolution before dispatch", () => {
 
   it("points misplaced page options to the nested field without executing another reader", () => {
     const selection = { kind: "page", page: 1 };
-    expect(() => resolve("read", [{ ...page, selection, includeImage: false }])).toThrow(/Omit includeImage.*inside selection.*mode=document/);
+    const misplaced = /Omit includeImage.*inside selection.*mode=document/;
+    expect(() => resolve("read", [{ ...page, selection, includeImage: true }])).toThrow(misplaced);
+    expect(() => resolve("read", [{ ...page, selection: { ...selection, includeImage: true }, includeImage: false }])).toThrow(misplaced);
     expect(resolve("read", [{ ...page, selection }])[0]).toMatchObject({ name: "read_document",
       input: { selection: { includeImage: false } } });
     expect(() => resolve("read", [{ ...page, selection: { kind: "sheet", rowCount: 100, columnCount: 20 } }])).toThrow(/500 cells/);
+  });
+
+  it("takes a misplaced includeImage that asks for no image", () => {
+    const selection = { kind: "page", page: 1 };
+    const item = { ...page, selection, includeImage: false };
+    expect(resolve("read", [item])).toEqual(resolve("read", [{ ...page, selection }]));
+    const { selection: _selection, ...whole } = item;
+    expect(resolve("read", [whole])).toEqual(resolve("read", [(({ includeImage: _image, ...rest }) => rest)(whole)]));
+    expect(item).toHaveProperty("includeImage", false);
+  });
+
+  it("records every field of every tool as it runs", () => {
+    const samples: Record<string, Record<string, unknown>[]> = {
+      read: [{ ...file, offset: 0, limit: 5 }, { ...result, offset: 0, maxChars: 500, query: "x" }, { ...image, maxDimension: 512, maxBytes: 65536 },
+        { ...page, selection: { kind: "page", page: 1, textOffset: 0, includeImage: false } },
+        { ...page, selection: { kind: "sheet", sheet: 0, rowOffset: 0, columnOffset: 0, rowCount: 5, columnCount: 5 } },
+        { ...page, selection: { kind: "info", sheetOffset: 0 } },
+        { mode: "entries", path: ".", depth: 1, limit: 5, includeMtime: false }, { mode: "glob", pattern: "*", path: ".", limit: 5 },
+        { mode: "grep", pattern: "x", path: ".", include: "*.ts", type: "ts", limit: 5, offset: 0, caseSensitive: true, context: 1, contextBefore: 1,
+          contextAfter: 1, multiline: false, outputMode: "content" }],
+      write: [{ path: "a", content: "" }], open: [{ path: "a" }], move: [{ ...transfer, overwrite: false }], delete: [{ path: "a" }], copy: [transfer],
+      edit: [{ path: "a", edits: [{ ...change, replaceAll: false }] }, { path: "a", edits: [change, { ...change, replaceAll: true }] }],
+    };
+    for (const tool of fileBatchSchemas(all)) {
+      const fields = (tool.inputSchema.properties.items as unknown as { items: { properties: object } }).items.properties;
+      expect([...new Set(samples[tool.name].flatMap(item => Object.keys(item)))].sort(), tool.name).toEqual(Object.keys(fields).sort());
+      for (const sample of samples[tool.name]) {
+        for (const item of [sample, Object.fromEntries(Object.entries(sample).reverse())]) {
+          expect(replayed(tool.name, item)).toBe(JSON.stringify({ items: [item] }));
+        }
+      }
+    }
+  });
+
+  it("records a read without the misplaced includeImage it ran without", () => {
+    const { selection: _selection, ...whole } = page;
+    for (const item of [{ ...page, selection: { kind: "page", page: 1 } }, whole]) {
+      expect(replayed("read", { ...item, includeImage: false })).toBe(JSON.stringify({ items: [item] }));
+    }
+  });
+
+  it("tells the model in words when a call cannot be recorded", () => {
+    const parent = { id: "parent", name: "read", input: { items: [{ ...file, limit: 5 }] } };
+    expect(() => makeFileBatchPart(parent, 0, { name: "read_file", input: { path: file.path } })).toThrow(/^This read call could not be recorded as written, so nothing ran/);
   });
 
   it("limits a call to one possible visual result, including rendered pages", () => {

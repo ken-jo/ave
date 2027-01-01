@@ -118,7 +118,7 @@ interface WorkflowTemplateDraft extends WorkflowTemplateDraftInput {
 }
 export interface ScheduleAttachmentInput extends TemplateVersionPin { scheduleId: string }
 /** The pin and scope shown on the local card, plus a new schedule or the routine to reattach. */
-export type ScheduleAttachmentRequest = TemplateVersionPin & { expectedScope: TemplateScope } & (
+export type ScheduleAttachmentRequest = TemplateVersionPin & { expectedScope: TemplateScope; /** The files switch on the card. */ changesProjectFiles?: boolean } & (
   | { scheduleId: string }
   | { schedule: import("./routines-types.js").RoutineSchedule }
 );

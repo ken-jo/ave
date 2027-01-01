@@ -1,4 +1,5 @@
-import { isAbsolute, sep } from "node:path";
+import { statSync } from "node:fs";
+import { basename, isAbsolute, sep } from "node:path";
 import { SHELL_BUILTINS } from "../../shared/shell-command-names.js";
 import { expandShellTildePaths } from "../../shared/home-tilde.js";
 import { analyzeShell, staticShellWord, type ShellCommand, type ShellRedirect, type ShellStatement } from "../../shared/shell-analysis.js";
@@ -302,17 +303,51 @@ function gitActsElsewhere(argv: readonly string[]): boolean {
 
 /** What stands on a command's standard input: nothing, a text, or something Ave does not read. */
 type Input = { text: string } | "unread" | undefined;
+
+function inputAfter(redirects: readonly ShellRedirect[], input: Input): Input {
+  for (const { effect, data, fileDescriptor = 0 } of redirects) {
+    if (effect !== "read" || fileDescriptor !== 0) continue;
+    const text = data && staticShellWord(data);
+    input = text === undefined ? "unread" : { text };
+  }
+  return input;
+}
+
+/** What a statement gives the next one in a pipe, where its words show that: `echo`, `printf` and a plain `cat`. */
+function printedBy(statement: ShellStatement, input: Input): Input {
+  if (statement.kind === "subshell") return printedBy(statement.body, input);
+  if (statement.kind === "sequence") {
+    const parts = statement.statements.map(part => printedBy(part, input));
+    return parts.every(part => typeof part === "object") ? { text: parts.map(({ text }) => text).join("") } : "unread";
+  }
+  if (statement.kind !== "command" || statement.redirects.some(({ effect }) => effect !== "read")) return "unread";
+  const [name, ...args] = statement.words.map(staticShellWord);
+  if (name === undefined || !args.every((word): word is string => word !== undefined)) return "unread";
+  if (name === "cat") return args.length === 0 ? inputAfter(statement.redirects, input) ?? "unread" : "unread";
+  if (name === "echo") {
+    const words = args[0] === "-n" ? args.slice(1) : args;
+    return words[0]?.startsWith("-") || words.some(word => word.includes("\\")) ? "unread" : { text: `${words.join(" ")}\n` };
+  }
+  if (name !== "printf") return "unread";
+  const [format = "", ...values] = args;
+  const text = /^%s(?:\\n)?$/u.test(format) ? values.join("\n") : values.length === 0 && !format.includes("%") ? format.replaceAll("\\n", "\n") : undefined;
+  return text === undefined || text.includes("\\") ? "unread" : { text };
+}
+
+/** The input of each part of a pipeline. */
+function pipedInputs(parts: readonly ShellStatement[], input: Input): readonly Input[] {
+  const inputs = [input];
+  for (const part of parts.slice(0, -1)) inputs.push(printedBy(part, inputs.at(-1)));
+  return inputs;
+}
+
 interface StartedCommand { argv: readonly string[]; input: Input; sets: readonly (readonly [name: string, value: string])[] }
 
 /** Every command that the statement shows, also in a loop, a subshell or a substitution. A word it does not show is empty. */
 function commandsIn(node: unknown, input: Input, found: StartedCommand[]): void {
   if (typeof node !== "object" || node === null) return;
   const redirects = "redirects" in node ? node.redirects as readonly ShellRedirect[] : [];
-  for (const { effect, data, fileDescriptor = 0 } of redirects) {
-    if (effect !== "read" || fileDescriptor !== 0) continue;
-    const text = data && staticShellWord(data);
-    input = text === undefined ? "unread" : { text };
-  }
+  input = inputAfter(redirects, input);
   if ("kind" in node && node.kind === "command") {
     const { words, assignments } = node as ShellCommand;
     found.push({ input, argv: words.map(word => word.parts.some(part => part.kind === "substitution" && part.process) ? "/dev/fd/63" : staticShellWord(word) ?? ""),
@@ -321,7 +356,9 @@ function commandsIn(node: unknown, input: Input, found: StartedCommand[]): void 
   // A form without a grammar here, such as `case`, may hold any command.
   if ("kind" in node && node.kind === "unsupported") found.push({ argv: ["bash"], input: "unread", sets: [] });
   if ("kind" in node && node.kind === "pipeline") {
-    (node as Extract<ShellStatement, { kind: "pipeline" }>).statements.forEach((part, index) => { commandsIn(part, index > 0 ? "unread" : input, found); });
+    const { statements } = node as Extract<ShellStatement, { kind: "pipeline" }>;
+    const inputs = pipedInputs(statements, input);
+    statements.forEach((part, index) => { commandsIn(part, inputs[index], found); });
     return;
   }
   for (const part of Object.values(node)) commandsIn(part, input, found);
@@ -337,9 +374,9 @@ function commandsOf(plan: WorkPlan, input: Input, found: StartedCommand[]): void
 const STANDARD_INPUT = /^(?:\/dev\/stdin|\/dev\/fd\/\d+|\/proc\/self\/fd\/\d+)$/u;
 const OTHER_SHELLS = new Set(["pwsh", "powershell", "pwsh-preview", "cmd", "busybox"]);
 
-/** The text that a shell is given to run, "unread" where Ave does not see it, or undefined where it runs a script file. */
-function textForShell([name = "", ...args]: readonly string[], input: Input): Input {
-  const read = (word: string | undefined) => STANDARD_INPUT.test(word ?? "") ? word === "/dev/stdin" || word === "/dev/fd/0" ? input : "unread" : undefined;
+/** The text that a shell is given to run, "unread" where Ave does not see it, "none" where nothing in the call gives it one, or undefined where it runs a script file. */
+function textForShell([name = "", ...args]: readonly string[], input: Input): Input | "none" {
+  const read = (word: string | undefined) => STANDARD_INPUT.test(word ?? "") ? word === "/dev/stdin" || word === "/dev/fd/0" ? input ?? "none" : "unread" : undefined;
   if (name === "eval" || name === "trap") {
     const words = args[0] === "--" ? args.slice(1) : args;
     if (name === "trap" && (words.length < 2 || words[0] === "-" || /^-[lp]/u.test(words[0] ?? ""))) return undefined;
@@ -349,17 +386,31 @@ function textForShell([name = "", ...args]: readonly string[], input: Input): In
   if (name === "source" || name === ".") return read(args[0]);
   if (!SHELLS.includes(name)) return undefined;
   if (OTHER_SHELLS.has(name)) return input !== undefined && readsCode(args, SHELL, true).asks ? "unread" : undefined;
-  let code = false, stdin = false, at = 0;
+  let code = false, stdin = false, letters = false, at = 0;
   for (; at < args.length; at += 1) {
     const word = args[at] ?? "";
     if (word === "--" || word === "-") { at += 1; break; }
-    if (word.startsWith("--")) { if (["--rcfile", "--init-file"].includes(word)) at += 1; else if (word === "--command") code = true; continue; }
+    if (word.startsWith("--")) {
+      // A shell takes its long options in front of the letters only; anywhere else Ave cannot place them.
+      if (letters) return "unread";
+      if (word === "--version" || word === "--help") return undefined;
+      if (["--rcfile", "--init-file"].includes(word)) at += 1;
+      else if (word === "--command") code = true;
+      else if (word.startsWith("--command=")) return { text: word.slice("--command=".length) };
+      continue;
+    }
     if (!/^[-+]./u.test(word)) break;
+    letters = true;
     if (word.startsWith("-")) { code ||= word.includes("c"); stdin ||= word.includes("s"); }
     at += [...word.slice(1)].filter(letter => letter === "o" || letter === "O").length;
   }
   if (code) return args[at] ? { text: args[at] ?? "" } : "unread";
-  return stdin || at >= args.length ? input : read(args[at]);
+  return stdin || at >= args.length ? input ?? "none" : read(args[at]);
+}
+
+/** The standard input that the commands of a shell's text find: what the shell found itself, unless that was the text. */
+function inputBehind(text: Input, input: Input): Input {
+  return text === input ? "unread" : input;
 }
 
 /** Shell text that a program other than a shell is told to run. */
@@ -376,7 +427,7 @@ function textForRunner([name = "", ...args]: readonly string[]): string | undefi
 export interface CommandLineText {
   /** Every command the text starts, also behind wrappers and runners and in the shell text it hands on. */
   commands: readonly (readonly string[])[];
-  /** The ones that stand in handed-on shell text. */
+  /** The ones that stand in handed-on shell text; words that may only be arguments are not in it. */
   handedOn: readonly (readonly string[])[];
   /** Acts on a server, publishes, reaches an engine outside the isolation, or hands on shell text that Ave cannot read. */
   actsElsewhere: boolean;
@@ -388,14 +439,14 @@ export interface CommandLineText {
 export function readCommandLineText(program: ShellStatement | WorkPlan): CommandLineText {
   const commands: (readonly string[])[] = [], handedOn: (readonly string[])[] = [];
   let elsewhere = false, handsOn = false;
-  const visit = (statement: ShellStatement | WorkPlan, depth: number): void => {
+  const visit = (statement: ShellStatement | WorkPlan, depth: number, standard: Input, runs: boolean): void => {
     const found: StartedCommand[] = [];
-    if (!("source" in statement)) commandsOf(statement, undefined, found);
-    else commandsIn(statement, undefined, found);
+    if (!("source" in statement)) commandsOf(statement, standard, found);
+    else commandsIn(statement, standard, found);
     // A text that may be none is judged only where it reads as one.
-    const visitText = (text: string, certain: boolean): void => {
+    const visitText = (text: string, certain: boolean, rest: Input, run = certain): void => {
       const analysis = depth < MAX_STARTS ? analyzeShell(text) : undefined;
-      if (analysis?.ok) visit(analysis.program, depth + 1);
+      if (analysis?.ok) visit(analysis.program, depth + 1, rest, runs && run);
       else if (certain) elsewhere = true;
     };
     for (const { argv, input, sets } of found) {
@@ -404,29 +455,79 @@ export function readCommandLineText(program: ShellStatement | WorkPlan): Command
       if (starts.length > MAX_STARTS || [...sets, ...argv.flatMap(word => { const [, name, value] = /^(\w+)=(.*)$/su.exec(word) ?? []; return name ? [[name, value ?? ""] as const] : []; })]
         .some(([name, value]) => GIT_SETTING_VARIABLE.test(name) && value !== "/dev/null")) elsewhere = true;
       handsOn ||= packageText.length > 0;
-      for (const text of packageText) visitText(text, true);
+      for (const text of packageText) visitText(text, true, input);
       for (const started of starts) {
         const [name = "", ...args] = started;
         commands.push(started);
-        if (depth > 0) handedOn.push(started);
+        if (runs && (depth > 0 || argv[0] === "find" && started !== argv)) handedOn.push(started);
         elsewhere ||= actsElsewhere(started);
-        const text = textForShell(started, input);
+        const given = textForShell(started, input);
+        const text = given === "none" ? undefined : given;
         const own = textForRunner(started);
         handsOn ||= name === "eval" || SHELLS.includes(name) && (text !== undefined || OTHER_SHELLS.has(name) && readsCode(args, SHELL, true).asks)
           || TEXT_WRAPPERS.has(name) && args.some(word => word === "" || /\s/u.test(word));
         if (text === "unread") elsewhere = true;
-        else if (typeof text === "object") visitText(text.text, true);
-        else if (carriesCommand(name)) for (const word of args) if (/\s/u.test(word)) visitText(word, false);
-        if (own !== undefined) visitText(own, true);
+        else if (typeof text === "object") visitText(text.text, true, inputBehind(text, input));
+        else if (carriesCommand(name)) {
+          const given = wrappedTexts(name, args);
+          for (const text of given) visitText(text, false, input, true);
+          if (given.length === 0) for (const word of args) if (/\s/u.test(word)) visitText(word, false, input);
+        }
+        if (own !== undefined) visitText(own, true, input);
       }
     }
   };
-  visit(program, 0);
+  visit(program, 0, undefined, true);
   return { commands, handedOn, actsElsewhere: elsewhere, handsOnShellText: handsOn };
+}
+
+/** Print names or their own words, never what a file holds. */
+const PRINTS_NAMES = new Set(["ls", "pwd", "cd", "echo", "printf", "true", "false", ":", "find", "basename", "dirname", "stat"]);
+/** Read the files they name or a pipe, and no folder. */
+const READS_FILES = new Set(["cat", "head", "tail", "wc", "nl", "cut", "sort", "uniq", "tr", "sed"]);
+const SEARCHES_TEXT = new Set(["grep", "egrep", "fgrep", "rg"]);
+
+/**
+ * Whether every command surely reads nothing but the files it names: what is not certain is not. A search counts where each place it
+ * searches is a file of `paths`, or a pipe; with a folder, or with nothing named, it may read files that nobody saw.
+ */
+export function readsOnlyNamedFiles(command: string, paths: readonly { canonical: string; runtimePath?: string }[]): boolean {
+  const isFile = (word: string): boolean => {
+    const named = paths.map((path) => path.runtimePath ?? path.canonical).filter((path) => basename(path) === basename(word));
+    return word !== "" && named.length > 0 && named.every((path) => { try { return statSync(path).isFile(); } catch { return false; } });
+  };
+  const analysis = analyzeShell(command);
+  return analysis.ok && readCommandLineText(analysis.program).commands.every(([name = "", ...args]) => {
+    if (PRINTS_NAMES.has(name) || READS_FILES.has(name)) return true;
+    if (name === "git") return args.length > 0 && ["status", "ls-files", "rev-parse"].includes(args[0] ?? "");
+    if (!SEARCHES_TEXT.has(name)) return false;
+    // Only letters that take no value: after any other option the pattern and the files cannot be told apart.
+    const options = args.filter((word) => word.startsWith("-")), [, ...places] = args.filter((word) => !word.startsWith("-"));
+    if (!options.every((word) => (name === "rg" ? /^-[FHchilnoqsvwx]+$/u : /^-[EFHchilnoqrRsvwx]+$/u).test(word))) return false;
+    return places.length > 0 ? places.every(isFile) : name !== "rg" && !options.some((word) => /r/iu.test(word));
+  });
+}
+
+const GIT_WITH_SERVER_OR_SETTINGS = new Set(["clone", "config", "fetch", "ls-remote", "pull", "push", "remote", "submodule"]);
+
+/** The git commands of the text neither speak to a server nor change the repository's settings. */
+export function isLocalGit(program: ShellStatement | WorkPlan): boolean {
+  return readCommandLineText(program).commands.every(argv => argv[0] !== "git" || !GIT_WITH_SERVER_OR_SETTINGS.has(stripGlobalOptions(argv)[1] ?? ""));
 }
 
 // They take a command as one text.
 const TEXT_WRAPPERS = new Set(["su", "script", "sg", "runuser", "parallel", "flock", "watch"]);
+
+/** The texts that the wrapper itself splits and runs: `flock f -c 'text'`, `env -S 'text' word`. */
+function wrappedTexts(name: string, args: readonly string[]): string[] {
+  if (name === "env") {
+    const at = args.findIndex(word => /^(?:-[A-Za-z]*S|--split-string(?:=|$))/u.test(word));
+    if (at < 0) return [];
+    const own = (args[at] ?? "").replace(/^(?:-[A-Za-z]*?S|--split-string=?)/u, "");
+    return [[...own ? [own] : [], ...args.slice(at + 1)].join(" ")];
+  }
+  return TEXT_WRAPPERS.has(name) ? args.filter(word => /\s/u.test(word)).map(word => word.replace(/^(?:--(?:session-)?command=|-[A-Za-z]*?c(?=\S))/u, "")) : [];
+}
 
 /** Deletes or overwrites files, or discards work, as the command itself says. */
 export function discardsFiles(argv: readonly string[]): boolean {
@@ -511,10 +612,12 @@ function losesWork(argv: readonly string[]): boolean {
 export function planWorkCommand(
   argv: readonly string[], raw: readonly string[], dialect: WorkDialect, stdin: boolean,
   targets: readonly string[] = [], assignments: readonly (readonly [name: string, value: string])[] = [], reads = false, input: readonly string[] = [],
+  standard: Input = stdin ? "unread" : undefined,
 ): WorkCommand | undefined {
   if (assignments.some(([name, value]) => STARTUP_VARIABLE.test(name) || ENVIRONMENT_SELECTORS.test(name) || selectsExecutionTarget(`${name}=${value}`))) return undefined;
   const command: WorkCommand = { kind: "command", argv, unknown: false, targets, values: assignments.map(([, value]) => value) };
   if (argv.length === 0) return command;
+  if (SHELLS.includes(plainName(argv[0] ?? ""))) return planShellCommand(argv, command, standard);
   if (losesWork(argv) && !isPlainTransfer(argv, dialect)) return undefined;
   const proof = proveStaticArgv(argv, dialect, raw);
   if (proof.kind === "static-complete") {
@@ -551,6 +654,24 @@ export function planShownCommand(argv: readonly string[], raw: readonly string[]
     code: argv.filter((_word, index) => shell.length === 0 && read.at.includes(index)) };
 }
 
+// Ave reads Bash text, which these run alike.
+const SCRIPT_SHELLS = new Set(["sh", "bash", "dash"]);
+
+/** A script run through a shell counts like the script itself, and shell text like the commands in it (owner answer 2027-01-01). */
+function planShellCommand(argv: readonly string[], command: WorkCommand, input: Input): WorkCommand | undefined {
+  const [head = "", ...args] = argv;
+  const name = plainName(head);
+  if (!SCRIPT_SHELLS.has(name)) return undefined;
+  const text = textForShell([name, ...args], input);
+  if (text === undefined) return { ...command, unknown: true };
+  // Neither a script nor a text that Ave can read: the card stays.
+  if (text === "unread" || text === "none") return undefined;
+  const analysis = analyzeShell(text.text);
+  const plan = analysis.ok ? planBashWork(analysis.program, inputBehind(text, input)) : undefined;
+  const place = text === input ? -1 : args.indexOf(text.text);
+  return plan && { ...command, unknown: true, shell: [plan], operands: args.filter((_word, index) => index !== place) };
+}
+
 /** A command that has a path grammar was judged only where it stands in the call itself, so inside a text it asks. */
 function planShellText(text: string): WorkPlan | undefined {
   const analysis = analyzeShell(text);
@@ -558,7 +679,7 @@ function planShellText(text: string): WorkPlan | undefined {
   return plan && every(plan, ({ unknown, prints, enters, argv }) => unknown || prints === true || enters !== undefined || argv.length === 0) ? plan : undefined;
 }
 
-function planBashCommand(command: ShellCommand, piped: boolean): WorkCommand | undefined {
+function planBashCommand(command: ShellCommand, before: Input): WorkCommand | undefined {
   const argv = command.words.map(staticShellWord);
   if (command.testForm || !argv.every((word): word is string => word !== undefined)) return undefined;
   // The owner keeps the question for a transfer that names its files by a pattern; `{a,b}` reads as separate words here.
@@ -569,8 +690,8 @@ function planBashCommand(command: ShellCommand, piped: boolean): WorkCommand | u
     if (text === undefined || elements || append) return undefined;
     assignments.push([name, text]);
   }
-  const targets: string[] = [], input: string[] = [];
-  let stdin = piped;
+  const targets: string[] = [], input: string[] = typeof before === "object" ? [before.text] : [];
+  let stdin = before !== undefined;
   for (const { effect, target, data, descriptor } of command.redirects) {
     if (effect === "read") stdin = true;
     const text = data && staticShellWord(data);
@@ -583,20 +704,26 @@ function planBashCommand(command: ShellCommand, piped: boolean): WorkCommand | u
   }
   // A read this shell runs without a card alone (`tail -20`), though its options have no grammar here.
   const reads = isReadOnlyShellLeaf(commandLeaf(command), { ignoreRedirects: true });
-  return planWorkCommand(argv, command.words.map(word => word.source.raw), "bash", stdin, targets, assignments, reads, input);
+  return planWorkCommand(argv, command.words.map(word => word.source.raw), "bash", stdin, targets, assignments, reads, input, inputAfter(command.redirects, before));
 }
 
-/** Undefined when any part asks by itself or was not read. Subshells, loops, background starts and functions are not planned. */
-export function planBashWork(statement: ShellStatement, piped = false): WorkPlan | undefined {
+/** Undefined when any part asks by itself or was not read. Subshells, loops and functions are not planned. */
+export function planBashWork(statement: ShellStatement, input?: Input): WorkPlan | undefined {
   switch (statement.kind) {
-    case "command": return planBashCommand(statement, piped);
+    case "command": return planBashCommand(statement, input);
     case "sequence": case "pipeline": {
-      const parts = statement.statements.map((part, index) => planBashWork(part, piped || statement.kind === "pipeline" && index > 0));
+      const inputs = statement.kind === "pipeline" ? pipedInputs(statement.statements, input) : [];
+      const parts = statement.statements.map((part, index) => planBashWork(part, statement.kind === "pipeline" ? inputs[index] : input));
       return parts.every((part): part is WorkPlan => part !== undefined) ? { kind: statement.kind, parts } : undefined;
     }
     case "and": case "or": {
-      const left = planBashWork(statement.left, piped), right = left && planBashWork(statement.right, piped);
+      const left = planBashWork(statement.left, input), right = left && planBashWork(statement.right, input);
       return left && right ? { kind: statement.kind, left, right } : undefined;
+    }
+    case "background": {
+      // Like a pipeline of one: a `cd` in it changes no folder for what follows.
+      const body = planBashWork(statement.body, input);
+      return body && { kind: "pipeline", parts: [body] };
     }
     default: return undefined;
   }
@@ -676,33 +803,36 @@ export function workStaysInProject(plan: WorkPlan, start: string, project: strin
   };
   interface After { done: readonly string[]; any: readonly string[] }
   const union = (left: readonly string[], right: readonly string[]) => [...new Set([...left, ...right])];
-  const command = ({ argv, unknown, operands = argv.slice(1), code = [], shell = [], enters, prints, targets, values }: WorkCommand, folders: readonly string[]): After | undefined => {
+  // Inside handed-on text no other reading judged the paths, so each end of a group of option letters may start one.
+  const joined = (word: string): string[] => /^-[^-]/u.test(word) ? [...word.slice(2)].map((_letter, at) => word.slice(at + 2)) : [];
+  const command = ({ argv, unknown, operands = argv.slice(1), code = [], shell = [], enters, prints, targets, values }: WorkCommand, folders: readonly string[], text: boolean): After | undefined => {
     const [head = ""] = argv;
     // The command's own path reading judged a known command from one folder; judge it again where there may be another.
-    const words = unknown ? [...(/[\\/]/u.test(head) ? [head] : []), ...operands] : prints || enters !== undefined || folders.length === 1 ? [] : operands;
+    const own = unknown ? [...(/[\\/]/u.test(head) ? [head] : []), ...operands] : prints || enters !== undefined || folders.length === 1 && !text ? [] : operands;
+    const words = text ? [...own, ...own.flatMap(joined)] : own;
     const stays = folders.every(folder => [...words, ...values].every(word => possiblePaths(word).every(path => locate(path, folder) !== undefined))
       && targets.every(target => target === "/dev/null" || locate(target, folder, "write") !== undefined));
     if (!stays || code.some(text => filesNamedIn(text).some(word => folders.some(folder => isKept(evidenceFor, word, folder))))) return undefined;
-    if (!shell.every(text => visit(text, folders) !== undefined)) return undefined;
+    if (!shell.every(part => visit(part, folders, true) !== undefined)) return undefined;
     if (enters === undefined) return { done: folders, any: folders };
     const entered = folders.map(folder => locate(enters, folder));
     if (!entered.every((folder): folder is string => folder !== undefined)) return undefined;
     return { done: [...new Set(entered)], any: union(folders, entered) };
   };
-  const visit = (node: WorkPlan, folders: readonly string[]): After | undefined => {
-    if (node.kind === "command") return command(node, folders);
-    if (node.kind === "pipeline") return node.parts.every(part => visit(part, folders) !== undefined) ? { done: folders, any: folders } : undefined;
+  const visit = (node: WorkPlan, folders: readonly string[], text = false): After | undefined => {
+    if (node.kind === "command") return command(node, folders, text);
+    if (node.kind === "pipeline") return node.parts.every(part => visit(part, folders, text) !== undefined) ? { done: folders, any: folders } : undefined;
     if (node.kind === "sequence") {
       let after: After = { done: folders, any: folders };
       for (const part of node.parts) {
-        const next = visit(part, after.any);
+        const next = visit(part, after.any, text);
         if (next === undefined || next.any.length > 8) return undefined;
         after = next;
       }
       return after;
     }
-    const left = visit(node.left, folders);
-    const right = left && visit(node.right, node.kind === "and" ? left.done : left.any);
+    const left = visit(node.left, folders, text);
+    const right = left && visit(node.right, node.kind === "and" ? left.done : left.any, text);
     return left && right && { done: node.kind === "and" ? right.done : union(left.done, right.done), any: union(left.any, right.any) };
   };
   return contains(start) && visit(plan, [start]) !== undefined;

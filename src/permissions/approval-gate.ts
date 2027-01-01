@@ -408,6 +408,8 @@ export interface ApprovalRequest {
   targetAbsent?: true;
   userOwnedSurface?: UserOwnedSurface;
   userOwnedSurfaceReviewFallback?: true;
+  /** The card of a schedule an agent proposes: the project whose files its runs may change when the person leaves the switch on. */
+  scheduleFiles?: { readonly project: string };
   // Display-only projection of the host terminal's current-turn provenance; never an approval capability.
   hostTerminalAfterExternalContent?: true;
   // Host-derived: boot refused the home folder, so no remembered answer can be saved and the card answers once with a notice.
@@ -601,6 +603,8 @@ function approvalLogChoice(value: unknown): ApprovalChoice | undefined {
 
 export interface ApprovalDecision {
   browserSiteChoice?: BrowserSiteChoice;
+  /** The files switch on a schedule's card. Only with an allow for a request that offered it. */
+  scheduleFilesOn?: boolean;
   requestId: string;
   choice: ApprovalChoice;
   /** Host refusal before delivery. Renderer responses cannot set host rejection provenance. */
@@ -1075,6 +1079,7 @@ interface PendingEntry {
   projectDelivery?: { project: WorkBoardApprovalProject; recipient: SurfaceRef | null };
   exactSaveTransition?: ApprovalPolicyTransition & { scope: string };
   browserSite?: string;
+  scheduleFiles?: true;
   userOwnedSurface?: UserOwnedSurface;
   userOwnedSurfaceReviewFallback?: true;
   ruleSaveTransition?: ApprovalPolicyTransition;
@@ -1436,6 +1441,13 @@ export class ApprovalGate implements ApprovalPort {
   private readonly exactSaveTokens = new WeakMap<object, { requestId: string; entry: PendingEntry; before: string }>();
   private readonly stagedAllowSaves = new WeakMap<ApprovalDecision, { save: StagedAllowSave; entry: PendingEntry }>();
   private readonly approvedBrowserSites = new WeakMap<ApprovalDecision, { sessionId: string; origin: string; choice: BrowserSiteChoice }>();
+
+  private readonly scheduleFilesAnswers = new WeakSet<ApprovalDecision>();
+
+  /** Whether the person at the card left the files switch on. Ave's own window only, once; any other answer is off. */
+  consumeScheduleFilesAnswer(decision: ApprovalDecision): boolean {
+    return this.scheduleFilesAnswers.delete(decision);
+  }
 
   consumeBrowserSiteChoice(decision: ApprovalDecision, sessionId: string, origin: string): BrowserSiteChoice | undefined {
     const receipt = this.approvedBrowserSites.get(decision);
@@ -2549,6 +2561,7 @@ export class ApprovalGate implements ApprovalPort {
         ...(defersAllowSaves ? { defersAllowSaves: true as const } : {}),
         ...(projectDelivery === undefined ? {} : { projectDelivery }),
         ...(fullReq.browserSite === undefined ? {} : { browserSite: fullReq.browserSite }),
+        ...(fullReq.scheduleFiles === undefined ? {} : { scheduleFiles: true as const }),
         ...(userOwnedSurface === undefined ? {} : { userOwnedSurface }),
         ...(userOwnedSurface !== undefined && requestedSurfaceReviewFallback === true ? { userOwnedSurfaceReviewFallback: true as const } : {}),
         resolve: settle,
@@ -2959,6 +2972,13 @@ export class ApprovalGate implements ApprovalPort {
       entry.resolve(rejected);
       return rejected;
     }
+    if (decision.scheduleFilesOn !== undefined && (entry.scheduleFiles === undefined || !decision.choice.startsWith("allow") || typeof decision.scheduleFilesOn !== "boolean")) {
+      clearTimeout(entry.timer);
+      this.pending.delete(requestId);
+      const rejected = markHostApprovalRejectedDecision({ requestId, choice: "deny-once" });
+      entry.resolve(rejected);
+      return rejected;
+    }
     if ((decision.userOwnedSurfaceChoice !== undefined &&
       (entry.userOwnedSurface === undefined || entry.userOwnedSurfaceReviewFallback === true || decision.choice !== "allow-once" || !isUserOwnedSurfaceChoice(decision.userOwnedSurfaceChoice))) ||
       (entry.userOwnedSurface !== undefined && entry.userOwnedSurfaceReviewFallback !== true && decision.choice === "allow-once" && !isUserOwnedSurfaceChoice(decision.userOwnedSurfaceChoice))) {
@@ -3137,6 +3157,7 @@ export class ApprovalGate implements ApprovalPort {
     if (nativeRenderer && entry.browserSite !== undefined && entry.sessionId !== undefined && resolvedDecision.choice === "allow-once" && isBrowserSiteChoice(resolvedDecision.browserSiteChoice)) {
       this.approvedBrowserSites.set(resolvedDecision, { sessionId: entry.sessionId, origin: entry.browserSite, choice: resolvedDecision.browserSiteChoice });
     }
+    if (nativeRenderer && entry.scheduleFiles && resolvedDecision.scheduleFilesOn === true) this.scheduleFilesAnswers.add(resolvedDecision);
     if (nativeRenderer && entry.stagedAllowSave !== undefined && resolvedDecision.choice.startsWith("allow")) {
       this.stagedAllowSaves.set(resolvedDecision, { save: entry.stagedAllowSave, entry });
     }

@@ -228,16 +228,19 @@ describe.skipIf(process.platform !== "win32")("native shell path aliases", () =>
     }
   });
 
-  it("keeps an actual parent traversal outside the project on the escape floor", () => {
+  it("gives a parent path outside the project the answer of the same place written in full", () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "shell-option-escape-")));
     roots.push(root);
-    const command = "sort '-o..\\outside.txt' input.txt";
     const manager = new PermissionManager(join(root, "permissions.json"));
     for (const mode of ["strict", "auto", "allow"] as const) {
       manager.setMode(mode);
-      expect(manager.checkDetailed("bash", "builtin", "shell", undefined, {
-        ruleSubject: { kind: "shell", dialect: "bash", command, cwd: root }, shellExecution: { runsSandboxed: true },
-      })).toMatchObject({ decision: "ask", forceModal: true, reasonCode: "project-escape" });
+      const answer = (target: string) => {
+        const { decision, reasonCode, forceModal } = manager.checkDetailed("bash", "builtin", "shell", undefined, {
+          ruleSubject: { kind: "shell", dialect: "bash", command: `sort '-o${target}' input.txt`, cwd: root }, shellExecution: { runsSandboxed: true },
+        });
+        return { decision, reasonCode, forceModal };
+      };
+      expect(answer("..\\outside.txt")).toEqual(answer(join(root, "..", "outside.txt")));
     }
   });
 

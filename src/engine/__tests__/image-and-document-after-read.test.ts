@@ -112,19 +112,21 @@ describe("an image or document after a file read", () => {
         expectAsked(tool);
       });
 
-      it("still asks once in a turn that another agent or a phone guides, or that holds other content", async () => {
+      it("still asks once in a turn that another agent guides or that holds other content, and not in one from the owner's phone", async () => {
         const path = `${extension === "png" ? "shot" : "table"}.${extension}`;
         const phone = remoteConnectionFixture({ phone: true }).in(sessionId);
         for (const [context, options] of [
           [{ ...OWN_READS, trustOrigin: "agent-message", onlyFileReads: undefined }, {}],
           [{ ...OWN_READS, onlyFileReads: undefined }, {}],
           [OWN_READS, { approvalReasonPrefix: "A remote agent asked for this." }],
-          [{ ...OWN_READS, remoteControllerAuthority: phone }, {}],
         ] as const) {
           requestAndWait.mockClear();
           await run(tool, { path }, context, options);
           expectAsked(tool);
         }
+        requestAndWait.mockClear();
+        await run(tool, { path }, { ...OWN_READS, remoteControllerAuthority: phone });
+        expect(requestAndWait).not.toHaveBeenCalled();
       });
 
       it("runs in the folder of a job from the user's own computer with nobody there, and is refused elsewhere", async () => {
@@ -138,6 +140,22 @@ describe("an image or document after a file read", () => {
         }
         expect(requestAndWait).not.toHaveBeenCalled();
         expect(looked).not.toHaveBeenCalled();
+      });
+
+      it("opens in the project for the schedule's own run, in its open chat as with nobody there, and no other file", async () => {
+        const name = `${extension === "png" ? "shot" : "table"}.${extension}`;
+        for (const headless of [false, true]) {
+          const schedule = { ...OWN_READS, onlyFileReads: undefined, headless, wokenBySchedule: true, trustOrigin: headless ? "file-content" : "agent-message" } as const;
+          const open = (path: string) => turnExtensionPolicyContext.run({ allowExternalHooks: true, headless, withholdSessionAuthority: true }, () => run(tool, { path }, schedule));
+          looked.mockClear();
+          await open(name);
+          expectRan(tool);
+          looked.mockClear();
+          for (const path of [join("..", name), ".env"]) await open(path);
+          expect(requestAndWait).toHaveBeenCalledTimes(headless ? 0 : 2);
+          expect(looked).not.toHaveBeenCalled();
+          requestAndWait.mockClear();
+        }
       });
 
       it("stays refused in a scheduled job with nobody there", async () => {
@@ -157,13 +175,19 @@ describe("an image or document after a file read", () => {
         expect(looked).not.toHaveBeenCalled();
       });
 
-      it("stays refused by a deny rule and with nobody there", async () => {
+      it("stays refused by a deny rule", async () => {
         const path = `${extension === "png" ? "shot" : "table"}.${extension}`;
-        expect(await run(tool, { path }, { ...OWN_READS, headless: true })).toMatchObject({ is_error: true });
         manager.setRules([{ pattern: tool, action: "deny" }]);
         expect(await run(tool, { path })).toMatchObject({ is_error: true });
         expect(requestAndWait).not.toHaveBeenCalled();
         expect(looked).not.toHaveBeenCalled();
+      });
+
+      it("goes on in the project with nobody there, and not outside", async () => {
+        const name = `${extension === "png" ? "shot" : "table"}.${extension}`;
+        expect((await run(tool, { path: name }, { ...OWN_READS, headless: true })).is_error).not.toBe(true);
+        expect(await run(tool, { path: join("..", name) }, { ...OWN_READS, headless: true })).toMatchObject({ is_error: true });
+        expect(requestAndWait).not.toHaveBeenCalled();
       });
     });
   });

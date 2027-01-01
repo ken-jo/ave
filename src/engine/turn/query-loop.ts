@@ -4,6 +4,7 @@ import type { ApprovalPort } from "../../permissions/approval-gate.js";
 import { isPluginStartAwaitingAnswer } from "../../permissions/extension-start-consent.js";
 import { MODEL_CALL_FUNCTION_IDS } from "../telemetry/model-call-ids.js";
 import { browserHandbacks } from "../browser-handbacks.js";
+import { conversationBegan } from "../conversation-history.js";
 import { execTurnRequested } from "../../main/exec-mode.js";
 import { isBrowserToolName } from "../../shared/browser-tools.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
@@ -64,12 +65,12 @@ import { withoutRepeatedTail } from "./repeated-tail.js";
 import { vendorSupportsLengthContinuation } from "../llm/vendor-capabilities.js";
 import { rejectedToolNameFromError, withoutDroppedTools } from "../llm/rejected-tool-schema.js";
 import { createToolResultCheck, shownResultTexts, wakeSafetyFilter } from "../safety-filter.js";
-import { earlierTurnsMayHoldOutsideContent, nextToolTrustOrigin, type conversationAnswersHold, type floorComesFromFileReads, type onlyFileReadsAddedContent, otherPrincipalOf, rationaleProvenanceFor, roundTookExternalContent, toolResultProducerIn, turnTookMemoryContent } from "./trust-origin.js";
+import { earlierTurnsMayHoldOutsideContent, nextToolTrustOrigin, type conversationAnswersHold, type floorComesFromFileReads, type onlyFileReadsAddedContent, type onlyScheduleSpeaks, otherPrincipalOf, rationaleProvenanceFor, roundTookExternalContent, toolResultProducerIn, turnTookMemoryContent } from "./trust-origin.js";
 import { compactRearmGrowth, contextBudgetForCurrentRuntime, requestPressure, routePrefixChecksThinking, warnUnstatedReasoningOnce, type PreviousCompactionTurn } from "./compaction.js";
 import { apiRouteIdentity } from "./provider.js";
 import { dropToolResultImages, countRequestImages, applyRequestImageBound } from "../auto-compact.js";
 import { promptCacheLifetimeMs, writtenPromptCacheTtl } from "../llm/vercel/prompt-cache.js";
-import { isHostExitAbort } from "./turn-journal.js";
+import { isHostExitAbort, onlyReadsFiles } from "./turn-journal.js";
 import { HOST_EXIT_INTERRUPTION } from "../../memory/session-turn-journal.js";
 import { GUIDE_JOINED_MAX_CHARS, mergeGuidanceApprovalReasonPrefixes } from "./guidance-limits.js";
 import { isStagedTurnSource, parseStagedEnvelope } from "../../shared/staged-origins.js";
@@ -185,6 +186,8 @@ export async function queryLoop(
       conversationAnswersHold?: (current: Pick<Parameters<typeof conversationAnswersHold>[0], "trustOrigin" | "approvalReasonPrefix" | "stagedOrigin">) => boolean;
       /** Rule "Reading in Allow mode": the run-turn facts of {@link floorComesFromFileReads} joined with the loop's current ones. */
       floorComesFromFileReads?: (current: Pick<Parameters<typeof floorComesFromFileReads>[0], "trustOrigin" | "approvalReasonPrefix" | "stagedOrigin" | "tookExternalContent">) => boolean;
+      /** Rule "Files of a schedule": {@link onlyScheduleSpeaks} joined with the loop's current facts. */
+      onlyScheduleSpeaks?: (current: Pick<Parameters<typeof onlyScheduleSpeaks>[0], "approvalReasonPrefix" | "stagedOrigin" | "agentMessageJoined">) => boolean;
       /** True once this turn took in external tool output; memory tools then name that reason (owner decision 2026-12-21). */
       isMemoryExternalToolResult?: () => boolean;
       /** Set while the conversation may still move up to the model for hard tasks. */
@@ -537,7 +540,7 @@ export async function queryLoop(
     const noteFirstBrowserResult = (toolName: string | undefined, result: { meta: { messageId: string } }) => {
       if (toolName && isBrowserToolName(toolName)) firstBrowserResultId ??= result.meta.messageId;
     };
-    if ((bounds.spawnDepth ?? 0) === 0) self.deps.permissionManager?.beginPermissionTurn(effectiveSessionId);
+    if ((bounds.spawnDepth ?? 0) === 0) self.deps.permissionManager?.beginPermissionTurn(effectiveSessionId, conversationBegan(self.history.getMessages()));
     let activeA2ACausalContext =
       isA2AAgentCausalContext(bounds.a2aCausalContext)
       && bounds.a2aCausalContext.recipientChildSessionId === effectiveSessionId
@@ -1670,8 +1673,9 @@ export async function queryLoop(
       });
       continuationCarryText = "";
       continuationCarryThought = "";
-      // Flush calls before tool execution so recovery can show interrupted work with unknown results.
-      if (roundJournal && persistedToolCalls.length > 0) await roundJournal.settled();
+      // Flush calls before tool execution so recovery can show interrupted work with unknown results. A round that only reads files
+      // has no such work: its calls are written with their results, which the next request waits for.
+      if (roundJournal && persistedToolCalls.length > 0 && !onlyReadsFiles(persistedToolCalls)) await roundJournal.settled();
 
       if (thoughtContent.length > 0) {
         self.tracer.step("REASONING_ACCUMULATE", { round: roundIndex, thoughtLen: thoughtContent.length });
@@ -2177,6 +2181,8 @@ export async function queryLoop(
             ...(bounds.onlyFileReadsAddedContent?.({ trustOrigin: toolTrustOrigin, approvalReasonPrefix: activeApprovalReasonPrefix, stagedOrigin, tookOtherContent: false })
               ? { readInPersonsTurn: true as const } : {}),
             ...(isFloorFromFileReads() ? { floorFromFileReads: true as const } : {}),
+            ...(bounds.onlyScheduleSpeaks?.({ approvalReasonPrefix: activeApprovalReasonPrefix, stagedOrigin, agentMessageJoined: activeA2ACausalContext !== undefined })
+              ? { wokenBySchedule: true as const } : {}),
             onOtherCommandContent,
             ...(bounds.remoteControllerAuthority
               ? { remoteControllerAuthority: bounds.remoteControllerAuthority }

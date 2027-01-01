@@ -453,14 +453,8 @@ describe("AST shell matcher", () => {
       .toMatchObject({ decision: "deny", pattern: ask[0], analysisComplete: false });
   });
 
-  it("keeps literal wrapper arguments under explicit visible restrictions", () => {
+  it("sees a denied program behind busybox", () => {
     const set = rules({ deny: ["Bash(rm *)"] });
-    for (const command of [
-      "env -S 'rm -rf x'",
-      "su -c 'rm x'",
-    ]) {
-      expect(evaluateShellRules(command, set).decision, command).toBeNull();
-    }
     expect(evaluateShellRules("busybox rm -rf x", set).decision).toBe("deny");
     expect(evaluateShellRules("env A=1 busybox rm x", set).decision).toBe("deny");
   });
@@ -546,6 +540,26 @@ describe("the fixed text given to a nested shell (owner decision 2026-12-25)", (
 
   it.each(written)("a deny rule judges it: %s", (command) => {
     expect(evaluateShellRules(command, rules({ deny: ["Bash(rm *)"] }))).toMatchObject({ decision: "deny", pattern: "Bash(rm *)" });
+  });
+
+  // The whole list: a wrapper that moves from one side to the other shows here.
+  it.each([
+    ["runs", [
+      "su -c 'rm x'", "su u -c 'rm x'", "su --command='rm x'", "sg g 'rm x'", "sg g -c 'rm x'", "runuser -c 'rm x' u", "runuser -u u -- rm x",
+      "script -c 'rm x' out", "script -qc 'rm x'", "script -q out rm x", "parallel 'rm x' ::: 1", "parallel 'rm {}' ::: 1", "parallel rm ::: x",
+      "flock f -c 'rm x'", "flock f 'rm x'", "flock f rm x", "watch 'rm x'", "watch -n 1 'rm x'", "watch rm x",
+      "env -S 'rm x'", "env -S'rm x'", "env -iS 'rm x'", "env --split-string='rm x'", "env -S rm x", "env A=1 rm x",
+      "timeout 5 rm x", "nohup rm x", "nice rm x", "time rm x", "stdbuf -o0 rm x", "setsid rm x", "sudo rm x", "doas rm x", "exec rm x", "command rm x", "busybox rm x",
+      "xargs rm x", "xargs sh -c 'rm x'", "find . -exec rm x ';'", "find . -exec sh -c 'rm x' ';'", "eval 'rm x'", "trap 'rm x' EXIT", "npx -c 'rm x'",
+      "git bisect run rm x", "git rebase -x 'rm x' main", "git submodule foreach 'rm x'",
+    ]],
+    ["does not run", [
+      "bash x.sh 'rm x'", "bash x.sh -c 'rm x'", "timeout 5 'rm x'", "nohup 'rm x'", "nice 'rm x'", "sudo 'rm x'", "xargs 'rm x'", "env A='rm x' true", "env 'rm x'",
+      "node x.js 'rm x'", "git commit -m 'rm x'", "echo 'rm x'", "find . -name 'rm x'",
+    ]],
+  ] as const)("a wrapper %s the text that a deny rule names", (kind, commands) => {
+    const answers = commands.map((command) => [command, evaluateShellRules(command, rules({ deny: ["Bash(rm *)"] })).decision]);
+    expect(answers).toEqual(commands.map((command) => [command, kind === "runs" ? "deny" : null]));
   });
 
   it("leaves other text, and text that no shell runs, alone", () => {
