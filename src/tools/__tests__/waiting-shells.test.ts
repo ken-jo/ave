@@ -39,7 +39,7 @@ const keep = (sessionId: string, cwd = "/work/a", route = () => undefined as nev
 const take = (sessionId: string, change: Partial<Parameters<typeof takeWaitingShell>[1]> = {}) =>
   takeWaitingShell(sessionId, { cwd: "/work/a", plan: CONTAINED as unknown as HostShellExecutionPlan, background: false, verified: false, ...change });
 /** Let the request go out first, then the shell start. */
-const started = async (): Promise<void> => { await vi.advanceTimersByTimeAsync(100); };
+const started = async (): Promise<void> => { await vi.advanceTimersByTimeAsync(500); };
 const live = (): number => harness.starts.filter(({ lifecycle }) => !lifecycle.signal.aborted).length;
 
 beforeEach(() => {
@@ -188,11 +188,24 @@ describe("shells that wait for their command", () => {
 
   it("gives its place back when it cannot start, and the command gets no error", async () => {
     harness.start.mockRejectedValueOnce(new Error("no container"));
-    const slow = deferred<void>();
-    harness.start.mockImplementationOnce(async () => { await slow.promise; throw new Error("no container"); });
     keep("a");
     await started();
     expect(take("a")).toBeUndefined();
+    keep("a");
+    await started();
+    expect(take("a")).toBeDefined();
+  });
+
+  it("does not start any more once a quick answer's command came first", async () => {
+    keep("a");
+    expect(take("a")).toBeUndefined();
+    await started();
+    expect(harness.starts).toHaveLength(0);
+  });
+
+  it("tells a command that took a shell which then could not start", async () => {
+    const slow = deferred<void>();
+    harness.start.mockImplementationOnce(async () => { await slow.promise; throw new Error("no container"); });
     keep("a");
     await started();
     const taken = take("a");

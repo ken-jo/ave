@@ -46,10 +46,7 @@ interface PreparePosixShellInput extends Pick<PrepareMxcShellLaunchInput, "comma
   readonly egressToken?: string;
   /** A shell that waits inside its own rules. It runs this command if the rules worked out now are the same text. */
   readonly waiting?: WaitingPosixShell;
-  /**
-   * The programs this command names, among `allowRead`. A waiting shell cannot know them, and needs no line for them: the
-   * read policy keeps only paths no deny covers, and those the container's "/" opens already.
-   */
+  /** The programs this command names, among `allowRead`. A waiting shell has no line for them; it serves only if its rules open each. */
   readonly programReads?: readonly string[];
   readonly project?: string;
   readonly enclosingRepository?: EnclosingRepositoryGrant;
@@ -288,12 +285,19 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
       };
     }));
   };
+  // A folder carved out or withheld for want of rows can close a program that its own line would open.
+  const opensPrograms = (grants: Pick<ReturnType<typeof buildSeatbeltShellRequest>["grants"], "readonly" | "readwrite" | "denied">, lookups: PosixPolicyLookups): boolean =>
+    (input.programReads ?? []).filter(path => input.allowRead.includes(path)).every(path => {
+      const program = lookups.canonical(path);
+      const under = (root: string): boolean => atOrUnder(program, root, lookups.foldsCase);
+      return [...grants.readonly, ...grants.readwrite].some(under) && !grants.denied.some(under);
+    });
   // The rules are worked out now, for this command. Only if they are the waiting shell's, to the letter, may it run it.
   let waiting = linux ? undefined : input.waiting;
   let composition = programs === undefined ? await composeMac(waiting) : await composeLinux(programs);
   if (waiting !== undefined) {
     const same = cwdIdentity !== undefined && sameShellWorkingDirectoryIdentity(cwdIdentity, waiting.cwdIdentity)
-      && requestRules(composition.request) === waiting.rules;
+      && requestRules(composition.request) === waiting.rules && opensPrograms(composition.grants, composition.lookups);
     try {
       if (!same) throw new WaitingShellLostError();
       await egress.adoptProxy(waiting.proxy);

@@ -29,6 +29,7 @@ export interface ShellInvocationIdentity {
 export interface ReservedShell {
   readonly home: SandboxProcessHome;
   readonly temporary: string;
+  /** Undefined if it could not start. */
   readonly ready: Promise<WaitingPosixShell | undefined>;
   /** End the shell if the command does not run in it. */
   release(): void;

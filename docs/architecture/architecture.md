@@ -4470,15 +4470,16 @@ carries only its path and SHA-256, and the supervisor refuses altered bytes.
 Each invocation keeps the isolated HOME and temp allocation used by the wrap.
 The host removes request staging after the supervisor exits.
 
-When a model request goes out in a turn that offers Bash, one macOS shell
+Shortly after a model request goes out in a turn that offers Bash, one macOS shell
 starts ahead inside the rules an ordinary command would get, and waits for its
 command. Until the go it runs only the supervisor's folder check and its wait:
 no profile or rc file and nothing of the project. Its proxy address drops every
 connection until the go, and for good after the shell ends. At the command, the
 host works out that command's request afresh with the waiting shell's home and
-address and compares the two as text, without command and limit. The programs
-the command names are left out of the comparison: the read policy keeps only
-paths no deny covers, and the container's `/` read already opens those. If the
+address and compares the two as text, without command and limit. The read lines
+of the programs the command names are left out of that text, since a waiting
+shell cannot know them; each such program must be open under the rules just
+worked out, or the shells count as different. If the
 texts and the working folder's identity match, the command travels with the
 grant over the control channel, after every check an ordinary start makes at
 that point. Any difference or doubt ends the waiting shell, and the command

@@ -343,14 +343,14 @@ describe.skipIf(process.platform === "win32")("isolated background Bash", () => 
   });
 
   describe("with a shell that waits", () => {
-    const reserve = (ready: Promise<unknown>) => {
+    const reserve = () => {
       const release = vi.fn();
-      waiting.reserved = { ready, release };
+      waiting.reserved = { ready: Promise.resolve({ made: "up" }), release };
       return release;
     };
 
     it("starts a shell of the command's own, once and with one block, when the waiting one is lost at the go", async () => {
-      reserve(Promise.resolve({ made: "up" }));
+      reserve();
       const run = fixture(undefined, undefined, undefined, "grant");
       const ordinary = vi.mocked(prepareMxcPosixShellLaunch).getMockImplementation();
       vi.mocked(prepareMxcPosixShellLaunch).mockImplementationOnce(async (input, lifecycle) => {
@@ -371,7 +371,7 @@ describe.skipIf(process.platform === "win32")("isolated background Bash", () => 
     });
 
     it("gives the waiting shell back unused for a background start", async () => {
-      const release = reserve(Promise.resolve({ made: "up" }));
+      const release = reserve();
       const run = fixture();
       const start = run.start(true);
       await run.started.promise;

@@ -453,7 +453,7 @@ describe("a macOS shell that waits for its command", () => {
     });
     return started;
   }
-  const command = (waiting: Awaited<ReturnType<typeof startWaitingPosixShell>>, options: { allowRead?: string[]; allowWrite?: string[]; programReads?: string[] } = {}) =>
+  const command = (waiting: Awaited<ReturnType<typeof startWaitingPosixShell>>, options: { allowRead?: string[]; allowWrite?: string[]; denyRead?: string[]; programReads?: string[] } = {}) =>
     prepareMxcPosixShellLaunch({
       ...waitInput(), egressToken: invocation.token, commandLine: "exec /bin/bash -c ls", timeoutMs: 5000, backgroundable: true, waiting, ...options,
     }, lifecycle);
@@ -520,6 +520,27 @@ describe("a macOS shell that waits for its command", () => {
     const waiting = await startWaitingPosixShell(waitInput(), waitingLife);
     const launch = await command(waiting, { allowRead: [cwd, "/bin/cat", "/bin/bash"], programReads: ["/bin/cat"] });
     expect(launch.fromWaiting).toBe(true);
+  });
+
+  posixIt("is not for a command whose program its rules do not open, though the command's own line would", async () => {
+    supervisors();
+    const closed = join(root, "closed");
+    const program = join(closed, "tools", "program");
+    mkdirSync(join(closed, "tools"), { recursive: true });
+    writeFileSync(program, "");
+    const rules = { ...waitInput(), denyRead: [closed] };
+    const waiting = await startWaitingPosixShell(rules, waitingLife);
+    const launch = await command(waiting, { denyRead: [closed], allowRead: [cwd, program, "/bin/bash"], programReads: [program] });
+    expect(launch.fromWaiting).toBe(false);
+  });
+
+  posixIt.each([["unattended", true], ["attended", false]] as const)("holds an unattended command to its own rules: a shell started %s", async (mode, fits) => {
+    supervisors();
+    const unattended = launchSession("unattended");
+    const starting = mode === "unattended" ? unattended : createAveHomeBoundarySnapshot("shell-attended");
+    const waiting = await starting.run(() => startWaitingPosixShell(waitInput(), waitingLife));
+    const launch = await unattended.run(() => command(waiting));
+    expect(launch.fromWaiting).toBe(fits);
   });
 
   posixIt("starts the command as ever when the waiting shell ended before the take-over, with the one relay it has", async () => {

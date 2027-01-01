@@ -127,7 +127,7 @@ import { createAveHomeBoundarySnapshot } from "../permissions/ave-home-boundary-
 import { openEgressInvocation, type ShellEgressContext } from "../permissions/egress-invocations.js";
 import { isWindowsPathAtOrUnder, mayIndicateMxcShellStartupFailure, mxcLauncherBackendCause, MXC_BASH_UNAVAILABLE_MESSAGE, MxcProtectedReadCoverageError, type MxcProtectedReadScan, parseMxcLauncherBackendError, powerShellMxcCommandLine } from "../permissions/mxc-windows.js";
 import { recheckWindowsContainerBackendAfterShellFailure, type WindowsBackendObservation } from "../permissions/windows-confinement-evidence.js";
-import { prepareMxcPosixShellLaunch, type WaitingPosixShell } from "./mxc-posix-shell-launch.js";
+import { prepareMxcPosixShellLaunch } from "./mxc-posix-shell-launch.js";
 import { isReleasableCommand } from "../permissions/mxc-extension-protocol.js";
 import { MxcCwdChangedError } from "../permissions/mxc-shell-supervisor-client.js";
 import { isSeatbeltProfileTooLarge } from "../permissions/seatbelt-profile.js";
@@ -3371,15 +3371,14 @@ interface PosixBackgroundOptions {
   headless: boolean;
 }
 
-/** The shell that waits for this command, once it stands. One-time permits, background starts and new repositories keep their own start. */
-async function waitingShellFor(
-  reserved: ReservedShell | undefined, serves: boolean, signal: AbortSignal | undefined,
-): Promise<WaitingPosixShell | undefined> {
-  if (reserved === undefined) return undefined;
-  if (!serves) {
-    reserved.release();
-    return undefined;
-  }
+/** Why a command cannot run in the shell that waits for it. These keep a start of their own. */
+function waitingShellMisfit(input: Parameters<typeof runPosixContainerShell>[0]): string | undefined {
+  return input.spawnAuthorization !== undefined ? "one-time permit" : input.background?.start ? "background" : input.newRepositories?.length
+    ? "new repository" : isReleasableCommand(input.commandLine) ? undefined : "too long";
+}
+
+/** A shell already on its way holds the warm supervisor, so that waiting for it is quicker than a start from cold. */
+async function standingShell(reserved: ReservedShell, signal: AbortSignal | undefined) {
   signal?.addEventListener("abort", reserved.release, { once: true });
   try { return await reserved.ready; }
   finally { signal?.removeEventListener("abort", reserved.release); }
@@ -3440,8 +3439,12 @@ async function runPosixContainerShell(input: {
     let launchAvailabilityFailure: unknown;
     try {
       input.signal?.throwIfAborted();
-      const waiting = await waitingShellFor(input.waiting, input.spawnAuthorization === undefined && input.background?.start !== true
-        && !input.newRepositories?.length && isReleasableCommand(input.commandLine), input.signal);
+      const misfit = input.waiting === undefined ? undefined : waitingShellMisfit(input);
+      if (misfit !== undefined) {
+        shellTaskLog.debug({ reason: misfit }, "waiting shell not used");
+        input.waiting?.release();
+      }
+      const waiting = misfit === undefined && input.waiting !== undefined ? await standingShell(input.waiting, input.signal) : undefined;
       input.signal?.throwIfAborted();
       const writePaths = [...input.writePaths, input.homePath];
       const boundary = createAveHomeBoundarySnapshot(input.sessionId);

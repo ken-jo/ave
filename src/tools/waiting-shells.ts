@@ -19,8 +19,11 @@ import {
 const log = createLogger("waiting-shells");
 /** For all open conversations together; a conversation has one at most. */
 const MAX_WAITING_SHELLS = 2;
-/** The request leaves first: working out the rules keeps the main thread busy for some 50 ms. */
-const START_DELAY_MS = 30;
+/**
+ * Working out the rules keeps the main thread busy for some 50 ms. The request leaves first, and an answer that comes
+ * sooner than this has its command start as ever, with nothing in its way.
+ */
+const START_DELAY_MS = 150;
 
 /** One waiting shell, from its request until its command's go or its end. A command that asks for approval holds its seat. */
 interface Seat {
@@ -99,7 +102,7 @@ export function keepShellWaiting(request: WaitingShellRequest): void {
   // A shell that dies while it waits frees its place.
   seat.lifecycle.onRevoke(() => end(sessionId, seat, "ended"));
   const failed = (error: unknown): undefined => {
-    log.debug({ err: error }, "no shell waits for the next command");
+    if (!seat.lifecycle.signal.aborted) log.debug({ err: error }, "no shell waits for the next command");
     end(sessionId, seat, "start");
     seat.lifecycle.revoke();
     return undefined;
@@ -143,16 +146,20 @@ async function start(request: WaitingShellRequest, prepared: PreparedShellInvoca
   }, lifecycle));
 }
 
-/** Hand the conversation's waiting shell and its home to an ordinary command in the same folder. Undefined: today's path. */
+/**
+ * Hand the conversation's waiting shell and its home to an ordinary command in the same folder. Undefined: today's path, also
+ * for a command that comes before its shell began to start, which then does not start at all.
+ */
 export function takeWaitingShell(sessionId: string | undefined, command: {
   readonly cwd: string; readonly plan: HostShellExecutionPlan; readonly background: boolean; readonly verified: boolean;
 }): ReservedShell | undefined {
   if (process.platform !== "darwin") return undefined;
   const seat = sessionId === undefined ? undefined : seats.get(sessionId);
   const reason = seat === undefined ? "none" : seat.taken ? "taken" : command.background ? "background" : command.verified ? "verified"
-    : !runsInMacContainer(command.plan) ? "route" : command.cwd !== seat.cwd ? "folder" : "not-started";
-  if (reason !== "not-started" || seat?.prepared === undefined || seat.ready === undefined) {
+    : !runsInMacContainer(command.plan) ? "route" : command.cwd !== seat.cwd ? "folder" : seat.ready === undefined ? "not started" : undefined;
+  if (sessionId === undefined || reason !== undefined || seat?.prepared === undefined || seat.ready === undefined) {
     log.debug({ reason }, "command without a waiting shell");
+    if (sessionId !== undefined && seat !== undefined && reason === "not started") end(sessionId, seat, reason);
     return undefined;
   }
   seat.taken = true;
