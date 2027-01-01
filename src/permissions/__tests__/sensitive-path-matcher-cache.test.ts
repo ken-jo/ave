@@ -188,7 +188,7 @@ describe("shared Ave home index for sensitive checks", () => {
     expect(isSensitivePath(join(vaultA, "token"), "read")).toBeNull();
   });
 
-  it("keeps no row that the decision had looked up before the row was swapped for a link", () => {
+  it("builds the kept list from its own lookups", () => {
     const home = relocatedHome();
     const vault = join(root, "vault");
     put(join(vault, "token"));
@@ -199,7 +199,9 @@ describe("shared Ave home index for sensitive checks", () => {
       linkFolder(vault, join(home, "secrets"));
       isSensitivePath(join(vault, "token"), "read");
     });
+    const realpaths = vi.spyOn(localFs, "realpathNative");
     expect(isSensitivePath(join(vault, "token"), "read")).toBe("ave-home:secrets");
+    expect(realpaths.mock.calls.length).toBeLessThan(20);
   });
 
   it.runIf(process.platform === "win32")("follows a row's link by 8.3 name when the folder's long name changes", ({ skip }) => {
@@ -214,6 +216,56 @@ describe("shared Ave home index for sensitive checks", () => {
     renameSync(before, after);
     expect(existsSync(alias)).toBe(true);
     expect(isSensitivePath(join(after, "token"), "read")).toBe("ave-home:secrets");
+  });
+
+  it.runIf(process.platform === "win32").each(["a linked row", "the home"])("follows %s whose folder gets a long name after one of the 8.3 kind", (which) => {
+    const before = join(root, "ALONGF~1");
+    const after = join(root, "a long folder");
+    mkdirSync(join(before, "secrets"), { recursive: true });
+    const home = which === "the home" ? before : relocatedHome();
+    if (which === "the home") vi.stubEnv("AVE_HOME", home);
+    else linkFolder(join(before, "secrets"), join(home, "secrets"));
+    expect(isSensitivePath(join(before, "secrets", "k"), "read")).toBe("ave-home:secrets");
+    renameSync(before, after);
+    // Where the volume gives the same 8.3 name again, the spelling asked before still opens the folder.
+    if (existsSync(before)) expect(isSensitivePath(join(after, "secrets", "k"), "read")).toBe("ave-home:secrets");
+  });
+
+  it("keeps nothing from a build in which a lookup failed, and keeps the next good one", () => {
+    const realHome = join(root, "real-home");
+    const vault = join(root, "vault");
+    const file = put(join(root, "project", "a.ts"));
+    mkdirSync(realHome);
+    mkdirSync(vault);
+    linkFolder(vault, join(realHome, "secrets"));
+    const native = localFs.realpathNative.bind(localFs);
+    const lstat = localFs.lstatBigint.bind(localFs);
+    for (const method of ["realpathNative", "lstatBigint"] as const) {
+      let failed = true;
+      // Each lookup of the first check fails once, through a home that no earlier check has seen.
+      for (let at = 0; failed; at++) {
+        const home = join(root, `home-${method}-${at}`);
+        linkFolder(realHome, home);
+        vi.stubEnv("AVE_HOME", home);
+        let asked = 0;
+        failed = false;
+        const maybeFail = (): void => {
+          if (asked++ !== at) return;
+          failed = true;
+          throw Object.assign(new Error("lookup failed"), { code: "EPERM" });
+        };
+        const spy = method === "realpathNative"
+          ? vi.spyOn(localFs, method).mockImplementation((path) => { maybeFail(); return native(path); })
+          : vi.spyOn(localFs, method).mockImplementation((path) => { maybeFail(); return lstat(path); });
+        try { isSensitivePath(file, "read"); } catch { /* A check may refuse on a failed lookup. */ }
+        spy.mockRestore();
+        expect({ method, at, verdict: isSensitivePath(join(vault, "k"), "read") }).toEqual({ method, at, verdict: "ave-home:secrets" });
+        const realpaths = vi.spyOn(localFs, "realpathNative");
+        isSensitivePath(file, "read");
+        expect({ method, at, kept: realpaths.mock.calls.length < 20 }).toEqual({ method, at, kept: true });
+        realpaths.mockRestore();
+      }
+    }
   });
 
   it("picks up a protected row created after the index was built", () => {
