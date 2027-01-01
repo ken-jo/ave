@@ -1,5 +1,5 @@
 import { writeFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { configureHostResources } from "../../main/host-resources.js";
@@ -375,6 +375,90 @@ describe("native file-tool code checkpoints", () => {
     expect(await restoreCodeCheckpoint(sessionId, "first")).toEqual({ ok: true });
     expect((await readFile(file)).equals(original)).toBe(true);
     expect(await restoreCodeCheckpoint(sessionId, "first")).toEqual({ ok: true });
+  });
+
+  describe("after the app was killed during a change", () => {
+    type Move = readonly [from: string, to: string];
+    type KillPoint = "original saved" | "ledger written" | "file moved";
+    const at = (name: string) => join(root, name);
+    const contents = () => Promise.all(["a", "b", "c", "y", "z"].map(async (name) => [name, await readFile(at(name), "utf8").catch(() => null)]))
+      .then((entries) => Object.fromEntries(entries.filter(([, content]) => content !== null)) as Record<string, string>);
+
+    /** Runs the moves of one message in a process of its own, which ends itself within the last one. */
+    function killedWithin(messageId: string, moves: readonly Move[], point: KillPoint) {
+      const checkpoints = new URL("../code-checkpoints.ts", import.meta.url).href;
+      const resources = new URL("../../main/host-resources.ts", import.meta.url).href;
+      const child = spawnSync(process.env.AVE_TEST_NODE_EXEC_PATH ?? process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+        import { readFileSync, renameSync, writeSync } from "node:fs";
+        const { checkpointFileMutation, withCodeCheckpoint } = await import(${JSON.stringify(checkpoints)});
+        const { configureHostResources } = await import(${JSON.stringify(resources)});
+        configureHostResources({ resourcePath: ${JSON.stringify(resolve("resources"))}, isPackaged: false });
+        const moves = ${JSON.stringify(moves.map(([from, to]) => [at(from), at(to)]))};
+        const end = (point) => {
+          if (point !== ${JSON.stringify(point)}) return;
+          writeSync(1, point);
+          process.kill(process.pid, "SIGKILL");
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+        };
+        await withCodeCheckpoint(${JSON.stringify({ sessionId, messageId })}, async () => {
+          for (const [index, [from, to]] of moves.entries()) {
+            const last = index === moves.length - 1;
+            // The original of the first path is stored before the content of the second one is asked for.
+            const target = { path: to, get content() { if (last) end("original saved"); return readFileSync(from, "utf8"); } };
+            await checkpointFileMutation([{ path: from, content: null }, target], async () => {
+              if (last) end("ledger written");
+              renameSync(from, to);
+              if (last) end("file moved");
+            });
+          }
+        });
+      `], { cwd: resolve("."), env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, encoding: "utf8", timeout: 30_000 });
+      expect(child.stdout, child.stderr).toBe(point);
+      expect(child.status).not.toBe(0);
+    }
+
+    beforeEach(async () => { await writeFile(at("a"), "A"); await writeFile(at("z"), "Z"); });
+
+    it.each<KillPoint>(["original saved", "ledger written", "file moved"])("undoes every move of the message: %s", async (point) => {
+      killedWithin("cut", [["z", "y"], ["a", "b"]], point);
+      expect(await contents()).toEqual(point === "file moved" ? { b: "A", y: "Z" } : { a: "A", y: "Z" });
+      expect(await restoreCodeCheckpoint(sessionId, "cut")).toEqual({ ok: true });
+      expect(await contents()).toEqual({ a: "A", z: "Z" });
+      expect(await restoreCodeCheckpoint(sessionId, "cut")).toEqual({ ok: true });
+    });
+
+    it("undoes a file that had already moved once in the message", async () => {
+      killedWithin("cut", [["a", "b"], ["b", "c"]], "ledger written");
+      expect(await contents()).toEqual({ b: "A", z: "Z" });
+      expect(await restoreCodeCheckpoint(sessionId, "cut")).toEqual({ ok: true });
+      expect(await contents()).toEqual({ a: "A", z: "Z" });
+    });
+
+    it("undoes an earlier message, also when the move was tried again", async () => {
+      await turn("earlier", async () => { await read(at("a")); await write("A2", at("a")); });
+      killedWithin("cut", [["a", "b"]], "ledger written");
+      await turn("again", () => checkpointFileMutation([{ path: at("a"), content: null }, { path: at("c"), copyFrom: at("a") }],
+        () => fsPromises.rename(at("a"), at("c"))));
+      expect(await contents()).toEqual({ c: "A2", z: "Z" });
+      expect(await restoreCodeCheckpoint(sessionId, "earlier")).toEqual({ ok: true });
+      expect(await contents()).toEqual({ a: "A", z: "Z" });
+    });
+
+    it.each(["a", "b", "y"])("still refuses, and changes nothing, when someone wrote %s since", async (name) => {
+      killedWithin("cut", [["z", "y"], ["a", "b"]], "ledger written");
+      await writeFile(at(name), "someone else's");
+      const before = await contents();
+      expect(await restoreCodeCheckpoint(sessionId, "cut")).toEqual({ ok: false, error: "code-restore-conflict", conflictingFiles: [at(name)] });
+      expect(await contents()).toEqual(before);
+    });
+
+    it("still refuses when someone changed the file before the next message did", async () => {
+      killedWithin("cut", [["a", "b"]], "ledger written");
+      await writeFile(at("a"), "someone else's");
+      await turn("next", async () => { await read(at("a")); await write("A3", at("a")); });
+      expect(await restoreCodeCheckpoint(sessionId, "cut")).toEqual({ ok: false, error: "code-restore-conflict", conflictingFiles: [at("a")] });
+      expect(await contents()).toEqual({ a: "A3", z: "Z" });
+    });
   });
 
   it("refuses a mutation when an external write lands during checkpoint admission", async () => {

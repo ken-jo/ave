@@ -1310,6 +1310,14 @@ export async function decideTurnChange(
   });
 }
 
+/**
+ * Whether a recorded change can have left this content behind. The ledger is written before the file, so an app that ended
+ * between the two leaves the content from before the change.
+ */
+function canLeave(change: StoredChange, content: string | null): boolean {
+  return content === change.afterHash || content === change.beforeHash;
+}
+
 export async function restoreCodeCheckpoint(
   sessionId: string,
   messageId: string,
@@ -1327,52 +1335,53 @@ export async function restoreCodeCheckpoint(
       const suffix = turns.slice(index).filter((turn) => turn.sessionId === sessionId);
       if (suffix.some((turn) => turn.unavailable) || [...inFlight].some((active) => active.dir === namespace.dir
         && active.sessionId === sessionId)) return { ok: false, error: "code-checkpoint-unavailable" };
-      const plan = new Map<string, StoredChange>();
+      const plan = new Map<string, { first: StoredChange; last: StoredChange }>();
       const conflicts = new Set<string>();
       for (const change of suffix.flatMap((turn) => turn.changes)) {
         const previous = plan.get(change.path);
-        if (previous && previous.afterHash !== change.beforeHash) conflicts.add(change.path);
-        plan.set(change.path, previous ? { ...previous, afterHash: change.afterHash } : { ...change });
+        if (previous && !canLeave(previous.last, change.beforeHash)) conflicts.add(change.path);
+        plan.set(change.path, { first: previous?.first ?? change, last: change });
       }
-      const present = new Set<string>();
-      for (const [path, change] of plan) {
-        if (accessDenied(path)) return { ok: false, error: "code-restore-conflict", conflictingFiles: [path] };
+      /** What the path holds now, or undefined when its last change cannot have left that. */
+      const leftContent = async (path: string, last: StoredChange): Promise<string | null | undefined> => {
         const file = await snapshot(path).catch(() => undefined);
-        const parent = change.before === null ? true : await lstat(dirname(path)).then((info) => info.isDirectory(), () => false);
-        if (!file || !parent || hash(file.bytes) !== change.afterHash) conflicts.add(path);
-        else if (file.bytes !== null) present.add(path);
+        const current = file && hash(file.bytes);
+        return current !== undefined && canLeave(last, current) ? current : undefined;
+      };
+      const found = new Map<string, string | null>();
+      for (const [path, { first, last }] of plan) {
+        if (accessDenied(path)) return { ok: false, error: "code-restore-conflict", conflictingFiles: [path] };
+        const current = await leftContent(path, last);
+        const parent = first.before === null ? true : await lstat(dirname(path)).then((info) => info.isDirectory(), () => false);
+        if (current === undefined || !parent) conflicts.add(path);
+        else found.set(path, current);
       }
       if (conflicts.size) return { ok: false, error: "code-restore-conflict", conflictingFiles: [...conflicts].sort() };
-      const changed = new Set([...plan].filter(([, change]) =>
-        change.beforeHash !== change.afterHash,
-      ).map(([path]) => path));
+      const changed = new Set([...plan].filter(([path, { first }]) => found.get(path) !== first.beforeHash).map(([path]) => path));
       // Stage all replacements before mutation; missing parent directories are external changes and must cause refusal.
       const staged = new Map<string, string>();
       try {
-        for (const [path, change] of plan) {
-          if (change.before === null || !changed.has(path)) continue;
+        for (const [path, { first }] of plan) {
+          if (first.before === null || !changed.has(path)) continue;
           const temporary = join(dirname(path), `.ave-restore-${randomUUID()}`);
           const handle = await open(temporary, "wx", 0o600);
           staged.set(path, temporary);
           try {
-            await handle.writeFile(Buffer.from((await hydrate(change)).before!, "base64"));
-            await handle.chmod(change.mode);
+            await handle.writeFile(Buffer.from((await hydrate(first)).before!, "base64"));
+            await handle.chmod(first.mode);
             await handle.sync();
           } finally { await handle.close(); }
         }
         // Recheck all files after staging, before the first destructive operation.
-        for (const [path, change] of plan) {
-          if (accessDenied(path)) conflicts.add(path);
-          const file = await snapshot(path).catch(() => undefined);
-          if (!file || hash(file.bytes) !== change.afterHash) conflicts.add(path);
+        for (const [path, { last }] of plan) {
+          if (accessDenied(path) || await leftContent(path, last) !== found.get(path)) conflicts.add(path);
         }
         if (conflicts.size) return { ok: false, error: "code-restore-conflict", conflictingFiles: [...conflicts].sort() };
         // A scanner briefly holding a target on Windows must not leave a partial restore.
-        for (const [path, change] of plan) {
+        for (const [path, { first }] of plan) {
           if (!changed.has(path)) continue;
-          if (change.before === null) {
-            if (present.has(path)) await retryOnFileLock(() => unlink(path));
-          } else await renameFile(staged.get(path)!, path);
+          if (first.before === null) await retryOnFileLock(() => unlink(path));
+          else await renameFile(staged.get(path)!, path);
         }
         // Guard the restored baseline on repeat calls; later points are not forward-restore authority.
         for (const turn of suffix) {
@@ -1381,10 +1390,7 @@ export async function restoreCodeCheckpoint(
           // Kept marks described changes that no longer exist.
           delete turn.kept;
         }
-        turns[index].changes = [...plan.values()].map((change) => ({
-          ...change,
-          afterHash: change.beforeHash,
-        }));
+        turns[index].changes = [...plan.values()].map(({ first }) => ({ ...first, afterHash: first.beforeHash }));
         await save(turns);
         return { ok: true };
       } finally {
