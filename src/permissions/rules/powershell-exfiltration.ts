@@ -2123,7 +2123,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     if (effect === "write" && !binding.dynamic && uncRelative !== undefined
       && (!isUncPath(cwd) || win32.isAbsolute(uncRelative) || uncRelative === ".." || uncRelative.startsWith("..\\"))) {
       // A parsed external share write has a known boundary even when the share is unavailable locally.
-      paths.push({ ...evidenceForPath({ lexical: value, canonical: resolvePathForPolicy(value), effect }), projectEscape: true,
+      paths.push({ ...evidenceForPath({ lexical: value, canonical: resolvePathForPolicy(value), effect }), projectEscape: true, parentPathOnly: undefined,
         ...(deleting ? { deleteIntent: true as const } : {}) });
       return;
     }
@@ -2144,7 +2144,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
         const network = error instanceof Error && "code" in error && error.code === "ENETWORKSHAREPATH";
         if (network && (effect === "write" || deleting)) {
           const target = absolute ? value : win32.resolve(base, value);
-          paths.push({ ...evidenceForPath({ lexical: target, canonical: resolvePathForPolicy(target), effect }), projectEscape: true,
+          paths.push({ ...evidenceForPath({ lexical: target, canonical: resolvePathForPolicy(target), effect }), projectEscape: true, parentPathOnly: undefined,
             ...(deleting ? { deleteIntent: true as const } : {}) });
           return;
         }

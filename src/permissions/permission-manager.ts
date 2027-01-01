@@ -125,6 +125,7 @@ import {
   canonicalizePathForMatch,
   caseFoldForMatch,
   protectedControlEntryFor,
+  escapesThroughLink,
 } from "./sensitive-paths.js";
 import { validateSandboxPath } from "../sandbox/path-validator.js";
 import { boundStageWorkspace, isOwnStageWorkspacePath, isStageWorkspacesPath } from "./stage-workspace-binding.js";
@@ -2557,7 +2558,7 @@ export class PermissionManager {
       (!headless || turnPolicy?.withholdSessionAuthority !== true) && unattended === undefined && !isStagedTurnSource(overlayTriggerOrigin ?? null) && context.paths !== undefined && context.paths.length > 0 &&
       context.paths.every((path) => {
         const evidence = withoutOwnStageFloor(evidenceForPath(path), path.runtimePath);
-        return path.effect === "read" && !evidence.admissionDenial && !evidence.projectEscape && !evidence.protectedControl && evidence.secret === null &&
+        return path.effect === "read" && !evidence.admissionDenial && !escapesThroughLink(evidence) && !evidence.protectedControl && evidence.secret === null &&
           ![path.lexical, path.canonical, path.runtimePath ?? path.canonical].some((spelling) => protectedControlEntryFor(spelling) !== undefined);
       })) {
       floor = undefined;
@@ -2569,7 +2570,7 @@ export class PermissionManager {
     for (const path of context.paths ?? []) {
       const evidence = withoutOwnStageFloor(evidenceForPath(path), path.runtimePath);
       if (evidence.admissionDenial) admissionDenial ??= { code: "credential-store", reason: evidence.admissionDenial };
-      if (evidence.projectEscape) floor ??= { code: "project-escape", reason: "The target escapes the project boundary." };
+      if (escapesThroughLink(evidence)) floor ??= { code: "project-escape", reason: "The target escapes the project boundary." };
       if (evidence.protectedControl) floor ??= { code: "protected-path", reason: evidence.protectedControl };
       secretRead ||= path.effect === "read" && evidence.secret !== null;
       notePathFacts(evidence);
@@ -2577,7 +2578,7 @@ export class PermissionManager {
         // The source of a copy and an archive are only read: the answer for a read decides about it. A secret one is refused.
         headlessEditTargetEligible = path.effect === "read"
           || path.effect === "write" && path.runtimePath !== undefined && evidence.secret === null &&
-          !evidence.protectedControl && !evidence.projectEscape &&
+          !evidence.protectedControl && !escapesThroughLink(evidence) &&
           [path.lexical, path.runtimePath].every(spelling =>
             ![AGENTS_DOC_NAME, "agents.custom.md", "AGENTS.md.merged"].some(name =>
               spelling.split(/[\\/]/u).at(-1)?.toLowerCase() === name.toLowerCase()));
@@ -2723,7 +2724,7 @@ export class PermissionManager {
         : [projectRulesCwd ?? ruleSubject?.cwd ?? process.cwd()];
       const criticalDelete = evidence.deleteIntent ? criticalDeleteTargetFor(evidence, deleteRoots, { inspectHostFiles: !brokerGuestRoute }) : undefined;
       if (criticalDelete) floor ??= { code: "critical-delete", reason: criticalDelete, target: criticalDelete };
-      if (evidence.projectEscape || (headlessGitBashFloor && analysisCwd !== undefined &&
+      if (escapesThroughLink(evidence) || (headlessGitBashFloor && analysisCwd !== undefined &&
         !validateSandboxPath(evidence.runtimePath ?? evidence.canonical, analysisCwd, shellAllowedDirectories).allowed)) {
         floor ??= { code: "project-escape", reason: "The shell target escapes the project boundary." };
       }
