@@ -295,12 +295,19 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
     }
     let output = "";
     if (updates.length > 0) {
+      // What follows the push is isolated work. An isolation that cannot read or start a git command with these names is found before anything leaves.
+      const names = updates.map(({ to }) => to.startsWith("refs/heads/") ? `refs/remotes/${remote}/${to.slice("refs/heads/".length)}` : to);
+      let asking: Ran = { ok: true, output: "", started: false }, told = "";
+      for (let from = 0; asking.ok && from < names.length; from += 100) {
+        asking = await host.runIsolatedGit([["--version"], ...names.slice(from, from + 100).map(name => ["check-ref-format", name])]);
+        told += asking.output;
+      }
+      if (!asking.ok) return { ok: false, output: `${asking.output.trimEnd()}\nGit could not be run in isolation, which a push needs. Nothing was pushed.`.trimStart() };
       if (hasHook(repository, "pre-push")) {
         const { folder, own: isolatedFinds } = repository.hooks;
-        // The isolated shell may find another git than Ave does, so that one is asked.
-        const asking = await host.runIsolatedGit([["--version"]]);
-        const version = /^git version ((\d+)\.(\d+)\S*)/mu.exec(asking.output);
-        if (!asking.ok || version === null) return { ok: false, output: `${asking.output.trimEnd()}\nThe pre-push hook could not be started. Nothing was pushed.`.trimStart() };
+        // The isolated shell may find another git than Ave does, so its version counts.
+        const version = /^git version ((\d+)\.(\d+)\S*)/mu.exec(told);
+        if (version === null) return { ok: false, output: `${told.trimEnd()}\nThe pre-push hook could not be started. Nothing was pushed.`.trimStart() };
         if (Number(version[2]) < 2 || Number(version[2]) === 2 && Number(version[3]) < 40) return { ok: false, output: `Pushing with nobody there needs Git 2.40 or newer for a project with a pre-push hook. The isolated shell finds ${version[1]}. Nothing was pushed.` };
         const list = join(mkdtempSync(join(host.privateFolder, "hook-")), "updates");
         writeFileSync(list, updates.map(({ from, id, to, old }) => `${from} ${id} ${to} ${old}\n`).join(""));

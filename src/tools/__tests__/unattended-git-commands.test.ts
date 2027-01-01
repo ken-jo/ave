@@ -10,7 +10,9 @@ import { configureHostResources } from "../../main/host-resources.js";
 import { resolveShell } from "../../lib/shell-resolver.js";
 import { toForwardSlashes } from "../../permissions/sandbox-path-spelling.js";
 import { createSandboxWriteTest } from "../../permissions/sandbox-write-policy.js";
+import * as powerShellInstallation from "../../shared/powershell-executable.js";
 import * as powerShellStartup from "../../shared/powershell-startup-policy.js";
+import { win32SystemBinary } from "../../shared/windows-system-path.js";
 import { findShellPathPolicyViolation } from "../shell-path-policy.js";
 import { captureShellWorkingDirectoryIdentity } from "../../permissions/shell-working-directory-identity.js";
 import { checkedShellFolders, findPowerShellCommandPathViolation, unattendedGitPartContext } from "../shell-tools.js";
@@ -50,6 +52,8 @@ const fetch = (over: Partial<Extract<UnattendedGitStep, { kind: "fetch" }>> = {}
 beforeEach(() => {
   // The shell tool checks a command only on a launch it has pinned. Here the check is called without that launch.
   vi.spyOn(powerShellStartup, "isPowerShellStartupPinned").mockReturnValue(true);
+  // A CI machine runs as administrator, where Ave trusts no installation.
+  if (windows) vi.spyOn(powerShellInstallation, "resolveTrustedPowerShellExecutable").mockReturnValue({ executable: win32SystemBinary("WindowsPowerShell/v1.0/powershell.exe"), kind: "windows-powershell" });
   configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
   root = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-git-commands-")));
   project = join(root, "project");
@@ -92,10 +96,19 @@ describe.each(SHELLS)("the commands Ave builds for git in %s", (dialect) => {
 
   it("keep a push that arrived a push when the refs of the project cannot be moved", async () => {
     git(project, "remote", "add", "origin", "ssh://git@example.test/remote.git");
-    const pushed = await run(dialect, push(), { execute: async () => ({ output: "the isolation did not start", isError: true }) });
+    const real = execute(dialect);
+    const pushed = await run(dialect, push(), { execute: async (command, folder, readable) => command.includes("update-ref") ? { output: "the isolation did not start", isError: true } : real(command, folder, readable) });
     expect(pushed).toMatchObject({ isError: false, metadata: { returncode: 0 } });
     expect(pushed.output).toMatch(/^To ssh:[\s\S]*The push arrived at the remote, so do not push again\. Only the remote-tracking refs of the project could not be moved\.\nthe isolation did not start$/u);
     expect(git(remote, "rev-parse", "refs/heads/main")).toBe(git(project, "rev-parse", "HEAD"));
+  });
+
+  it("push nothing when the isolated half of the push could not run", async () => {
+    git(project, "remote", "add", "origin", "ssh://git@example.test/remote.git");
+    const pushed = await run(dialect, push(), { execute: async () => ({ output: "the isolation did not start", isError: true }) });
+    expect(pushed).toMatchObject({ isError: true });
+    expect(pushed.output).toContain("the isolation did not start");
+    expect(git(remote, "for-each-ref")).toBe("");
   });
 
   it.runIf(!windows).each(["ssh://git@example.test/a/remote.git", "git@example.test:a/remote.git", "work-alias:remote.git"])("pass the check of the shell tool and do their work: %s", async (address) => {
@@ -157,7 +170,7 @@ describe.each(SHELLS)("the commands Ave builds for git in %s", (dialect) => {
     const failed = await run(dialect, push());
     expect(failed).toMatchObject({ isError: true, output: expect.stringMatching(/^no\nThe pre-push hook could not be started or did not pass\. Nothing was pushed\.$/u) });
     expect(await run(dialect, push(), { execute: async () => ({ output: "refused here", isError: true }) }))
-      .toMatchObject({ isError: true, output: "refused here\nThe pre-push hook could not be started. Nothing was pushed." });
+      .toMatchObject({ isError: true, output: "refused here\nGit could not be run in isolation, which a push needs. Nothing was pushed." });
     hook("#!/no/such/program\n");
     expect((await run(dialect, push())).output).toMatch(/The pre-push hook could not be started or did not pass\. Nothing was pushed\.$/u);
     // What git itself answers: 2.36 to 2.39, before 2.36, and without the hook.

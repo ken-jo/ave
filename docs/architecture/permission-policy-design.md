@@ -448,6 +448,10 @@ When nobody is there, Ave runs the repository's `pre-push` hook isolated, with
 isolated shell; Ave asks the version first and refuses the push with an older
 one. A push without such a hook does not need it.
 
+Every such push ends with an isolated step that moves the project's
+remote-tracking refs. Before anything is pushed, Ave runs a harmless Git command
+with the same names in the same isolation. If that fails, nothing is pushed.
+
 ### Checked Repository Reads
 
 A direct native Git command can receive `static-complete` only through the
