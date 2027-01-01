@@ -66,6 +66,7 @@ const EN: Record<string, EnBlock[]> = {
           title: "Project work in the isolated shell no longer asks",
           points: [
             "In Default and Auto review, builds, tests and scripts run in the isolated shell without a card.",
+            "In the isolated PowerShell, sorting, filtering, counting, tables and blocks no longer ask either.",
             "Writing outside the project, protected files and new network connections still ask."
           ]
         },
@@ -86,7 +87,8 @@ const EN: Record<string, EnBlock[]> = {
           title: "A command-line Allow run works without a person",
           points: [
             "A run started with `--exec-approve=allow` runs commands in the isolated shell and reads and edits the files of its project, also after it read web pages or files.",
-            "Anything outside the project, protected files and new network connections are refused."
+            "Anything outside the project, protected files and new network connections are refused.",
+            "In a run without a person, deleting or moving files outside the project and copying or unpacking to a place outside it are refused, like writing."
           ]
         },
         {
