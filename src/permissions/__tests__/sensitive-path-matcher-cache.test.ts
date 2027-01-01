@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
@@ -17,7 +17,7 @@ withSourceHostResources();
 let root: string;
 
 beforeEach(() => {
-  root = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-sensitive-cache-")));
+  root = realpathSync(mkdtempSync(join(tmpdir(), "ave-sensitive-cache-")));
 });
 
 afterEach(() => {
@@ -31,8 +31,6 @@ function put(path: string, body = "x"): string {
   writeFileSync(path, body);
   return path;
 }
-
-const linkFolder = (target: string, at: string): void => { symlinkSync(target, at, "junction"); };
 
 // A relocated Ave home has no literal `.ave` segment, so only the resolved application rows protect it.
 function relocatedHome(): string {
@@ -58,7 +56,7 @@ function expectSameVerdicts(paths: readonly string[]): void {
   }
 }
 
-describe("shared Ave home index for sensitive checks", () => {
+describe.skipIf(process.platform === "win32")("shared Ave home index for sensitive checks", () => {
   it("resolves the protected Ave home rows once, not on every check", () => {
     const home = relocatedHome();
     const file = put(join(root, "project", "src", "index.ts"));
@@ -112,7 +110,7 @@ describe("shared Ave home index for sensitive checks", () => {
     expectSameVerdicts(cases);
   });
 
-  it.skipIf(process.platform === "win32")("does not carry rows folded for one platform into a check under another", () => {
+  it("does not carry rows folded for one platform into a check under another", () => {
     const home = join(root, "Profile");
     mkdirSync(join(home, "Secrets"), { recursive: true });
     vi.stubEnv("AVE_HOME", home);
@@ -135,7 +133,7 @@ describe("shared Ave home index for sensitive checks", () => {
       const home = join(base, "profile");
       mkdirSync(join(base, "금고"), { recursive: true });
       mkdirSync(home, { recursive: true });
-      linkFolder(join(base, "금고"), join(home, "secrets"));
+      symlinkSync(join(base, "금고"), join(home, "secrets"));
       return home;
     }],
   ])("costs no more than an unshared check for %s", (_label, makeHome) => {
@@ -160,12 +158,12 @@ describe("shared Ave home index for sensitive checks", () => {
     const vaultB = join(root, "vault-b");
     put(join(vaultA, "token"));
     put(join(vaultB, "token"));
-    linkFolder(vaultA, join(home, "secrets"));
+    symlinkSync(vaultA, join(home, "secrets"));
     expect(isSensitivePath(join(vaultA, "token"), "read")).toBe("ave-home:secrets");
     expect(isSensitivePath(join(vaultB, "token"), "read")).toBeNull();
 
     unlinkSync(join(home, "secrets"));
-    linkFolder(vaultB, join(home, "secrets"));
+    symlinkSync(vaultB, join(home, "secrets"));
     expect(isSensitivePath(join(vaultB, "token"), "read")).toBe("ave-home:secrets");
     expect(isAdmissionDeniedPath(join(vaultB, "token"), "read")).toBe("ave-home:secrets");
     expect(isSensitivePath(join(vaultA, "token"), "read")).toBeNull();
@@ -178,11 +176,9 @@ describe("shared Ave home index for sensitive checks", () => {
     const vaultB = join(root, "vault-b");
     put(join(vaultA, "token"));
     put(join(vaultB, "token"));
-    linkFolder(vaultA, join(home, "keys"));
+    symlinkSync(vaultA, join(home, "keys"));
     expect(isSensitivePath(join(vaultA, "token"), "read")).toBe("ave-home:keys");
-    linkFolder(vaultB, join(home, "keys.next"));
-    // Windows renames no folder link over another.
-    if (process.platform === "win32") unlinkSync(join(home, "keys"));
+    symlinkSync(vaultB, join(home, "keys.next"));
     renameSync(join(home, "keys.next"), join(home, "keys"));
     expect(isSensitivePath(join(vaultB, "token"), "read")).toBe("ave-home:keys");
     expect(isSensitivePath(join(vaultA, "token"), "read")).toBeNull();
@@ -196,39 +192,12 @@ describe("shared Ave home index for sensitive checks", () => {
     withSharedLookups(() => {
       canonicalizePathForMatch(join(canonicalizePathForMatch(home), "secrets"));
       renameSync(join(home, "secrets"), join(root, "away"));
-      linkFolder(vault, join(home, "secrets"));
+      symlinkSync(vault, join(home, "secrets"));
       isSensitivePath(join(vault, "token"), "read");
     });
     const realpaths = vi.spyOn(localFs, "realpathNative");
     expect(isSensitivePath(join(vault, "token"), "read")).toBe("ave-home:secrets");
     expect(realpaths.mock.calls.length).toBeLessThan(20);
-  });
-
-  it.runIf(process.platform === "win32")("follows a row's link by 8.3 name when the folder's long name changes", ({ skip }) => {
-    const home = relocatedHome();
-    const before = join(root, "vault folder one");
-    const after = join(root, "vault folder two");
-    put(join(before, "token"));
-    const alias = join(root, "VAULTF~1");
-    skip(!existsSync(alias), "This volume gives no 8.3 names");
-    linkFolder(alias, join(home, "secrets"));
-    expect(isSensitivePath(join(before, "token"), "read")).toBe("ave-home:secrets");
-    renameSync(before, after);
-    expect(existsSync(alias)).toBe(true);
-    expect(isSensitivePath(join(after, "token"), "read")).toBe("ave-home:secrets");
-  });
-
-  it.runIf(process.platform === "win32").each(["a linked row", "the home"])("follows %s whose folder gets a long name after one of the 8.3 kind", (which) => {
-    const before = join(root, "ALONGF~1");
-    const after = join(root, "a long folder");
-    mkdirSync(join(before, "secrets"), { recursive: true });
-    const home = which === "the home" ? before : relocatedHome();
-    if (which === "the home") vi.stubEnv("AVE_HOME", home);
-    else linkFolder(join(before, "secrets"), join(home, "secrets"));
-    expect(isSensitivePath(join(before, "secrets", "k"), "read")).toBe("ave-home:secrets");
-    renameSync(before, after);
-    // Where the volume gives the same 8.3 name again, the spelling asked before still opens the folder.
-    if (existsSync(before)) expect(isSensitivePath(join(after, "secrets", "k"), "read")).toBe("ave-home:secrets");
   });
 
   it("keeps nothing from a build in which a lookup failed, and keeps the next good one", () => {
@@ -237,7 +206,7 @@ describe("shared Ave home index for sensitive checks", () => {
     const file = put(join(root, "project", "a.ts"));
     mkdirSync(realHome);
     mkdirSync(vault);
-    linkFolder(vault, join(realHome, "secrets"));
+    symlinkSync(vault, join(realHome, "secrets"));
     const native = localFs.realpathNative.bind(localFs);
     const lstat = localFs.lstatBigint.bind(localFs);
     for (const method of ["realpathNative", "lstatBigint"] as const) {
@@ -245,7 +214,7 @@ describe("shared Ave home index for sensitive checks", () => {
       // Each lookup of the first check fails once, through a home that no earlier check has seen.
       for (let at = 0; failed; at++) {
         const home = join(root, `home-${method}-${at}`);
-        linkFolder(realHome, home);
+        symlinkSync(realHome, home);
         vi.stubEnv("AVE_HOME", home);
         let asked = 0;
         failed = false;
@@ -268,12 +237,58 @@ describe("shared Ave home index for sensitive checks", () => {
     }
   });
 
+  it("takes the unshared route for a home whose list differs from its routes twice in a row", () => {
+    const home = relocatedHome();
+    const other = join(root, "other-path");
+    const file = put(join(root, "project", "a.ts"));
+    mkdirSync(join(home, "secrets"));
+    // One folder under two paths, as with a volume mounted twice: resolution answers with the other one.
+    const native = localFs.realpathNative.bind(localFs);
+    vi.spyOn(localFs, "realpathNative").mockImplementation((path) => native(path).replace(home, other));
+    const entries = vi.spyOn(localFs, "lstatBigint");
+    const reads = (): number => {
+      entries.mockClear();
+      expect(isSensitivePath(file, "read")).toBeNull();
+      return entries.mock.calls.length;
+    };
+    const first = reads();
+    expect(reads()).toBe(first);
+    expect(reads()).toBeLessThan(first / 2);
+    const secret = canonicalizePathForMatch(join(home, "secrets", "k"));
+    expect(isSensitivePath(secret, "read")).toBe("ave-home:secrets");
+    expectSameVerdicts([secret, file]);
+  });
+
+  it("does not count two differing lists with a good one between them", () => {
+    const home = relocatedHome();
+    const vault = join(root, "vault");
+    const file = put(join(root, "project", "a.ts"));
+    mkdirSync(vault);
+    const native = localFs.realpathNative.bind(localFs);
+    for (const row of ["secrets", "keys"]) {
+      // A new link makes the next check build the list again.
+      symlinkSync(vault, join(home, row));
+      const spy = vi.spyOn(localFs, "realpathNative").mockImplementation((path) => {
+        const reached = native(path);
+        if (reached === vault) throw Object.assign(new Error("lookup failed"), { code: "EPERM" });
+        return reached;
+      });
+      isSensitivePath(file, "read");
+      spy.mockRestore();
+      isSensitivePath(file, "read");
+      const realpaths = vi.spyOn(localFs, "realpathNative");
+      isSensitivePath(file, "read");
+      expect({ row, kept: realpaths.mock.calls.length < 20 }).toEqual({ row, kept: true });
+      realpaths.mockRestore();
+    }
+  });
+
   it("picks up a protected row created after the index was built", () => {
     const home = relocatedHome();
     const outside = join(root, "outside");
     put(join(outside, "token"));
     expect(isSensitivePath(join(outside, "token"), "read")).toBeNull();
-    linkFolder(outside, join(home, "secrets"));
+    symlinkSync(outside, join(home, "secrets"));
     expect(isSensitivePath(join(outside, "token"), "read")).toBe("ave-home:secrets");
   });
 
@@ -283,12 +298,12 @@ describe("shared Ave home index for sensitive checks", () => {
     mkdirSync(join(homeA, "secrets"), { recursive: true });
     mkdirSync(join(homeB, "secrets"), { recursive: true });
     const link = join(root, "home-link");
-    linkFolder(homeA, link);
+    symlinkSync(homeA, link);
     vi.stubEnv("AVE_HOME", link);
     expect(isSensitivePath(join(homeA, "secrets", "k"), "read")).toBe("ave-home:secrets");
     expect(isSensitivePath(join(homeB, "secrets", "k"), "read")).toBeNull();
     unlinkSync(link);
-    linkFolder(homeB, link);
+    symlinkSync(homeB, link);
     expect(isSensitivePath(join(homeB, "secrets", "k"), "read")).toBe("ave-home:secrets");
     expect(isSensitivePath(join(homeA, "secrets", "k"), "read")).toBeNull();
   });
