@@ -64,6 +64,8 @@ The newer owner decision wins. What the code does was read as evidence only.
 | 2026-12-04 | "A background start takes the same walk as a foreground one" (as far as later text made it ask) | owner answer 2027-01-01 |
 | 2026-12-07 | "A tainted turn … denies" for edits with nobody there | in Allow by the sentences of 2026-12-24 and 2026-12-31 and the owner answer 2027-01-01 |
 | 2026-12-11 | "Everything else keeps its card: …" | the table of the tree |
+| 2026-12-11 | A schedule asks as before also in an open chat | "내 메시지와 똑같이" (2027-01-01) |
+| 2026-12-31 | With nobody there a new connection of an isolated command is refused in every mode; for command-line runs the sentence stays | "모드대로 하기" (2027-01-01) |
 | 2026-12-24 | "웹, 외부 도구, 다른 에이전트에서 온 내용이 섞인 차례 … 지금처럼 묻는다", for isolated project work; the sentence itself stays | "묻지 않기" (2026-12-31) |
 | 2026-12-24 | the same words, for restorable edits in Allow | owner answer 2027-01-01 |
 | 2026-12-24 | the same words, for the project files of a schedule whose switch is on | owner answer 2027-01-01, "웹을 읽은 뒤에도 고치기" |
