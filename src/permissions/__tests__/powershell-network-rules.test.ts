@@ -270,6 +270,8 @@ describe("PowerShell deny and ask rules meet every spelling of the command name"
     // Win32 strips trailing dots from a program name.
     ["PowerShell(git push *)", "git. push --force"],
     ["PowerShell(git push *)", "git.exe. push --force"],
+    // The options of git itself stand before its sub-command.
+    ...["-C sub", "-c a=b", "--git-dir x/.git", "--git-dir=x/.git", "--attr-source HEAD", "-C sub -c a=b --no-pager"].map((options) => ["PowerShell(git push *)", `git ${options} push origin`]),
     ["PowerShell(remove-item *)", "Microsoft.PowerShell.Management\\Remove-Item x"],
   ])("deny %s refuses %s, sandboxed or not, over any allow", (deny, command) => {
     manager.setRules(([{ pattern: "PowerShell(git *)", action: "allow" }, { pattern: "PowerShell(remove-item *)", action: "allow" }, { pattern: deny, action: "deny" }] satisfies PermissionRule[]).map(withCurrentShellRuleVersion));
@@ -287,6 +289,11 @@ describe("PowerShell deny and ask rules meet every spelling of the command name"
     manager.setRules(([{ pattern: deny, action: "deny" }] satisfies PermissionRule[]).map(withCurrentShellRuleVersion));
     expect(powershell(command, true)).toMatchObject({ decision: "deny" });
     expect(powershell(command, false)).toMatchObject({ decision: "deny" });
+  });
+
+  it.each(["git -C $d push", "if (1) { git -C sub push }", "git -c $pair push origin"])("deny git push refuses %s by its name", (command) => {
+    manager.setRules(([{ pattern: "PowerShell(git push *)", action: "deny" }] satisfies PermissionRule[]).map(withCurrentShellRuleVersion));
+    for (const isolated of [true, false]) expect(powershell(command, isolated).reason).toContain("PowerShell(git push *)");
   });
 
   it("keeps an allow literal: a pathed or .exe spelling is not the allowed command", () => {

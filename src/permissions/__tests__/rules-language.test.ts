@@ -463,6 +463,9 @@ describe("AST shell matcher", () => {
     const set = rules({ deny: ["Bash(git push *)"], ask: ["Bash(kubectl delete *)"] });
     expect(evaluateShellRules("git -C . push origin", set).decision).toBe("deny");
     expect(evaluateShellRules("git -c core.x=1 --no-pager push", set).decision).toBe("deny");
+    for (const options of ["--git-dir x/.git", "--git-dir=x/.git", "--config-env a=B", "--attr-source HEAD", '-C "$d"']) {
+      expect(evaluateShellRules(`git ${options} push`, set).decision, options).toBe("deny");
+    }
     expect(evaluateShellRules("kubectl -n prod delete pod x", set).decision).toBe("ask");
     expect(evaluateShellRules("git -C . status", set).decision).toBeNull();
   });
