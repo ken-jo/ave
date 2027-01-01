@@ -2726,6 +2726,8 @@ export class PermissionManager {
       secretRead ||= evidence.effect === "read" && evidence.secret !== null;
       notePathFacts(evidence);
     }
+    // Owner answer 2027-01-01: with nobody there a secret file is never read, whatever started the run and whatever rule or mode would allow it.
+    if (category === "read" && secretRead && approvalUnavailable) admissionDenial ??= { code: "no-approver", reason: NO_APPROVER_MESSAGE };
     if (shellAnalysisLimited) {
       floor ??= { code: "shell-analysis-limit", reason: context.shellUnresolvedOperand ? SHELL_UNRESOLVED_OPERAND_REASON : SHELL_ANALYSIS_LIMIT_REASON };
     }
@@ -2996,8 +2998,8 @@ export class PermissionManager {
       sessionId: context.sessionId,
       tool: { name: toolName, source, kind: source === "mcp" && !mediatedConnection ? "mcp" : context.fileWritePolicy ? "file-write" : effectKind, readOnlyHint: context.mcpReadOnlyHint },
       ...(context.ownExtensionPage ? { ownExtensionPage: true as const } : {}),
-      // "새 네트워크 접속은 거절한다", and no reader opens a secret file there: Allow does not answer for either, a rule or a grant still does.
-      mode: context.commandLineAllow && (toolName === "sandbox_network" || category === "read" && secretRead) && approvalUnavailable ? "strict" : this.modeFor(context),
+      // "새 네트워크 접속은 거절한다": Allow does not answer for it there, a rule or a grant still does.
+      mode: context.commandLineAllow && toolName === "sandbox_network" && approvalUnavailable ? "strict" : this.modeFor(context),
       rationaleAvailable: !unattended && context.rationaleAvailable === true,
       ...(unattended ? {
         unattended, unattendedEffect: context.unattendedInvokedEffect,

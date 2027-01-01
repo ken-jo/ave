@@ -620,6 +620,23 @@ describe("work after reading a file", () => {
       };
       const MIXED = [call("web_fetch"), READ];
 
+      // Owner answer 2027-01-01: a command that reads a secret file counts like the file tool on it; any other command still does not count.
+      it("asks for the next web request once a command read a secret file after a page", async () => {
+        const show = (path: string) => `${shell === "bash" ? "cat" : "Get-Content"} ${path}`;
+        const webCards = async (steps: readonly StreamEvent[][]) => {
+          requestAndWait.mockClear();
+          const loop = makeLoop([...steps, call("web_fetch"), END]);
+          loop.deps.permissionManager?.setMode("allow");
+          loop.deps.toolRegistry.register(shell === "bash" ? new BashTool() : new PowerShellTool());
+          await turn(loop, "run it", userKeyboardTurn());
+          return requestAndWait.mock.calls.filter(([{ toolName }]) => toolName === "web_fetch").length;
+        };
+        expect(await webCards([call("web_fetch"), call(shell, { command: show(".env") })])).toBe(1);
+        expect(await webCards([call("web_fetch"), call(shell, { command: `${show(".env")}; exit 1` })])).toBe(1);
+        expect(await webCards([call("web_fetch"), call(shell, { command: show("notes.md") })])).toBe(0);
+        expect(await webCards([call(shell, { command: show(".env") })])).toBe(0);
+      });
+
       it("goes on reading the project in isolation, with nobody here too, and asks for any other file", async () => {
         const reads = shell === "bash" ? ["ls", "pwd", "cat notes.md", "rg x .", "cat notes.md | head -5"] : ["Get-ChildItem"];
         const others = ["../outside/o.md", ".env", ".git/config", join(root, "outside", "o.md")].map((path) => `${shell === "bash" ? "cat" : "Get-Content"} ${path}`);
@@ -814,7 +831,7 @@ describe("work after reading a file", () => {
     const ran = async ([name, input]: Call, { before = [WEB, READ], options = commandLine(), mode = "allow", rule, helper, joins, card = false, deps = {} }: {
       card?: boolean;
       joins?: (loop: ConversationLoop) => string;
-      before?: readonly StreamEvent[][]; options?: (sessionId: string) => RunTurnOptions; mode?: "strict" | "auto" | "allow"; rule?: { pattern: string; action: "deny" | "ask" }; helper?: boolean; deps?: Record<string, unknown>;
+      before?: readonly StreamEvent[][]; options?: (sessionId: string) => RunTurnOptions; mode?: "strict" | "auto" | "allow"; rule?: { pattern: string; action: "deny" | "ask" | "allow" }; helper?: boolean; deps?: Record<string, unknown>;
     } = {}): Promise<boolean> => {
       requestAndWait.mockClear();
       await writeFile(join(project, "notes.md"), "read me\n");
@@ -886,7 +903,7 @@ describe("work after reading a file", () => {
       }
     });
 
-    // Owner answer 2027-01-01: such a run reads plain files outside the project, never a secret one.
+    // Owner answers 2027-01-01: a run with nobody here reads plain files outside the project, never a secret one, whatever started it.
     it("refuses a secret file to every reader, also before anything was read", async () => {
       await writeFile(join(root, "outside", ".env"), "read me\n");
       for (const before of [[], [READ]]) {
@@ -897,7 +914,14 @@ describe("work after reading a file", () => {
         }
         expect(await ran(["read_file", { path: join(root, "outside", "o.md") }], { before })).toBe(true);
       }
-      expect(await ran(["read_file", { path: ".env" }], { before: [], options: commandLine(false) })).toBe(true);
+      for (const options of [commandLine(false), (): RunTurnOptions => ({ inputOrigin: "plugin-emitted" })]) for (const before of [[], [READ]]) {
+        for (const name of ["read_file", "grep_files"]) expect(await ran([name, { path: ".env", pattern: "read" }], { before, options }), name).toBe(false);
+        expect(await ran(["read_file", { path: ".env" }], { before, options, rule: { pattern: "read_file", action: "allow" } })).toBe(false);
+        expect(await ran(["grep_files", { pattern: "read", path: "." }], { before, options })).toBe(true);
+        expect(content).not.toContain(".env");
+      }
+      // With a person here Allow reads it as before.
+      expect(await ran(["read_file", { path: ".env" }], { before: [], deps: { approvalSurface: undefined }, options: userKeyboardTurn })).toBe(true);
     });
 
     const away: readonly Call[] = [
