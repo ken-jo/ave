@@ -215,6 +215,8 @@ export function nextToolTrustOrigin(
   let next = current;
   for (const result of toolResults) {
     if (!result.is_error) successful.add(result.tool_use_id);
+    // A command that fails may still have printed the secret.
+    if (result.readSecretFile) next = "file-content";
     // A failed script can still contain completed reads. Only their host evidence survives the error.
     const evidence = hostRunResults.get(result);
     if (!evidence || evidence.use.id !== result.tool_use_id || !toolUses.includes(evidence.use)) continue;
