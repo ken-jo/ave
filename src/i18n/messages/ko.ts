@@ -6769,6 +6769,12 @@ export const ko: Record<MessageCatalogKey, string> = {
   "releaseNotes.keepChatBody": "계속하기·수정·다시 시도가 시작되지 못해도 대화가 그대로 남습니다. 작은 모델로 바꿔도 앞 대화가 요약에 더 많이 남습니다.",
   "releaseNotes.autoMemoryTitle": "알아서 정리하는 메모리",
   "releaseNotes.autoMemoryBody": "Ave가 겹치거나 오래된 메모리를 정리합니다. 정리된 메모리는 메모리 패널에서 복원할 수 있습니다.",
+  "releaseNotes.proxyTitle": "한곳에서 설정하는 프록시",
+  "releaseNotes.proxyBody": "설정 → 프록시에 주소를 입력하면 모델, 웹 페이지, 업데이트, 마켓플레이스와 Ave가 시작하는 프로그램에 적용됩니다.",
+  "releaseNotes.ownComputersTitle": "내 컴퓨터끼리 일 맡기기",
+  "releaseNotes.ownComputersBody": "설정 → 연결에서 Tailscale이나 ngrok으로 다른 내 컴퓨터를 연결하고, 허락한 폴더에서 할 일을 보냅니다.",
+  "releaseNotes.shareLinkTitle": "링크로 공유하기",
+  "releaseNotes.shareLinkBody": "만든 HTML 페이지, 이미지, Markdown을 ngrok 링크로 공유합니다. 여섯 자리 번호가 필요한 비공개 링크도 만들 수 있습니다.",
 
   "gettingStarted.approvalsTitle": "승인 카드",
   "gettingStarted.approvalsBody": "에이전트에게 허락이 필요하면 무엇을 하려는지 보여 주는 카드가 뜨고 응답을 기다립니다. 모든 카드에는 “이 카드가 왜 보이나요?” 안내가 있습니다.",

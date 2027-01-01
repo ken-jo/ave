@@ -6767,6 +6767,12 @@ export const en = {
   "releaseNotes.keepChatBody": "A Continue, Edit or Retry that never starts leaves the chat as it was. Switching to a smaller model keeps more of a long chat.",
   "releaseNotes.autoMemoryTitle": "Memory that tidies itself",
   "releaseNotes.autoMemoryBody": "Ave merges duplicate memories and retires stale ones. You can restore them in the memory panel.",
+  "releaseNotes.proxyTitle": "One proxy setting",
+  "releaseNotes.proxyBody": "Enter an address in Settings → Proxy and it applies to models, web pages, updates, the marketplace and the programs Ave starts.",
+  "releaseNotes.ownComputersTitle": "Work on another of your computers",
+  "releaseNotes.ownComputersBody": "Connect it over Tailscale or ngrok in Settings → Connections and send it work for the folders you allowed.",
+  "releaseNotes.shareLinkTitle": "Share through a link",
+  "releaseNotes.shareLinkBody": "Share an HTML page, a picture or Markdown you made through ngrok. A private link asks for a six-digit number.",
 
   "gettingStarted.approvalsTitle": "Approval cards",
   "gettingStarted.approvalsBody": "When the agent needs your OK, a card shows what it wants to do and waits for you. Every card has a “Why am I seeing this?” section.",
