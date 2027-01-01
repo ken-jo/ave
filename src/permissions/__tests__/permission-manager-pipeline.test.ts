@@ -748,6 +748,14 @@ describe("permission manager pipeline integration", () => {
     });
   });
 
+  it("names the rule and the word that refuse a text for PowerShell or cmd", async () => {
+    await manager.addRulePersist({ pattern: "Bash(rm *)", action: "deny" }, { kind: "user" });
+    manager.setMode("allow");
+    const answer = (command: string) => manager.checkDetailed("bash", "builtin", "shell", undefined, { ruleSubject: { kind: "shell", dialect: "bash", command, cwd: directory }, shellExecution: { runsSandboxed: true } });
+    expect(answer("cmd /c 'del a.txt'")).toMatchObject({ decision: "deny", reasonCode: "rule-deny", reason: expect.stringMatching(/Bash\(rm \*\).*"del"/u) });
+    expect(answer("cmd /c 'type a.txt'")).toMatchObject({ decision: "allow" });
+  });
+
   it.each(["strict", "auto", "allow"] as const)("routes an upload guardrail without forcing a card in %s", mode => {
     manager.setMode(mode);
     const context: PermissionCheckContext = {

@@ -12,6 +12,7 @@ import { isDestructiveShellArgv, noReusableRuleReason, MAX_LITERAL_COMMAND_LENGT
 import { errorMessage } from "../../shared/error-message.js";
 import { readCommandLineText } from "./project-work.js";
 import { literalRuleWord, type RuleSpecifier } from "./rule-specifier.js";
+import { canonicalPowerShellName } from "./powershell-command-policy.js";
 import { literalShellWord } from "./shell-exfiltration.js";
 import { inspectShellCommand, shellScanOrdinaryAsk, shellScanProofBlocker } from "./literal-shell-inspection.js";
 import { encodedPowerShellExecutionReason } from "./powershell-encoded-command.js";
@@ -332,16 +333,31 @@ export type ShellRuleEvaluation = {
   analysisComplete: boolean;
   reason: string;
 } & (
-  | { decision: "deny"; pattern: string; askMatch?: never }
+  | { decision: "deny"; pattern: string; /** What in a text for another shell may start the denied command. */ maybe?: string; askMatch?: never }
   | { decision: "ask"; askMatch: string }
   | { decision: "allow"; patterns: readonly string[]; askMatch?: never }
   | { decision: null; askMatch?: never }
 );
 
+// What starts a program without naming it: `& $x`, `. (…)`, `iex`, `%X% …`, or a name broken by an escape.
+const STARTS_UNNAMED = /(?:&|(?:^|[\s;{(|])\.)\s*[$(]|(?<![\w-])(?:iex|invoke-expression)(?![\w-])|(?:^|[&|(]|(?:^|\s)\/{1,2}[ck])\s*@?%[^%\s]+%|\w[`^]+\w/iu;
+
+/** What in a text for PowerShell or cmd may be the command that a deny rule names, or undefined where it cannot be. */
+function mayStartDenied(text: string, tokens: readonly (string | undefined)[]): string | undefined {
+  const unnamed = STARTS_UNNAMED.exec(text)?.[0].trim();
+  if (unnamed) return unnamed;
+  const same = (word: string) => canonicalPowerShellName(baseProgram(word)).toLowerCase();
+  const [head, ...rest] = tokens, words = text.split(/[^\w.:\\/~@-]+/u).filter(Boolean);
+  const names = words.filter((word) => head !== undefined && [word, word.split("/")[0] ?? ""].some((name) => same(name) === same(head)));
+  // `git push *` needs a `push` too, or a word that the text leaves open.
+  const open = names.some((name) => /^[^|;&\n]*[$(%]/u.test(text.slice(text.indexOf(name) + name.length)));
+  return open || rest.every((token) => token === undefined || token.startsWith("-") || words.includes(token)) ? names[0] : undefined;
+}
+
 /** The commands that the line hands on, in shell text or behind a carrier such as `npx`, as the judgement of project work reads them.
  * For deny rules only (owner decision 2026-12-25); ask and allow rules judge the command as written. */
-function handedOnCommands(program: ShellStatement): readonly ShellRuleCommand[] {
-  return readCommandLineText(program).carried.map((argv) => ({ argv, rawWords: argv, raw: argv.join(" "), allowBlockers: [] }));
+function handedOnCommands({ carried }: ReturnType<typeof readCommandLineText>): readonly ShellRuleCommand[] {
+  return carried.map((argv) => ({ argv, rawWords: argv, raw: argv.join(" "), allowBlockers: [] }));
 }
 
 export function evaluateShellRules(input: ShellCommandInput, rules: ShellRuleSet, cwd?: string): ShellRuleEvaluation {
@@ -377,8 +393,13 @@ export function evaluateShellRules(input: ShellCommandInput, rules: ShellRuleSet
       });
     });
     const analysisComplete = shape.ok && shape.hidden.length === 0;
-    const deny = rules.deny.length > 0 ? matching(rules.deny, [...visible, ...(parsed.analysis.ok ? handedOnCommands(parsed.analysis.program) : [])]) : undefined;
+    const read = rules.deny.length > 0 && parsed.analysis.ok ? readCommandLineText(parsed.analysis.program) : undefined;
+    const deny = rules.deny.length > 0 ? matching(rules.deny, [...visible, ...(read ? handedOnCommands(read) : [])]) : undefined;
     if (deny) return { decision: "deny", analysisComplete, pattern: deny.pattern, reason: `deny rule ${deny.pattern}` };
+    for (const text of read?.otherShellTexts ?? []) for (const rule of rules.deny) {
+      const word = mayStartDenied(text, rule.spec.tokens.map((raw) => literalRuleWord(raw, "bash")));
+      if (word !== undefined) return { decision: "deny", analysisComplete, pattern: rule.pattern, maybe: word, reason: `deny rule ${rule.pattern}` };
+    }
     const ask = matching(rules.ask, visible);
     if (ask) return { decision: "ask", analysisComplete, askMatch: ask.pattern, reason: `ask rule ${ask.pattern}` };
     if (!analysisComplete) {

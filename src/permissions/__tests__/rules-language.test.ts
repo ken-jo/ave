@@ -598,6 +598,17 @@ describe("the fixed text given to a nested shell (owner decision 2026-12-25)", (
     }
   });
 
+  it("refuses a text for PowerShell or cmd only where a word of it may be the denied command", () => {
+    const answer = (command: string, pattern: string) => evaluateShellRules(command, rules({ deny: [pattern] }));
+    for (const command of ["pwsh -c 'rm x'", "timeout 5 pwsh -c 'rm x'", "powershell -Command 'cd a; Remove-Item x'", "powershell 'rm x'", "cmd /c 'rm x'", "cmd //c 'cd a && /bin/rm.exe x'", "pwsh -c 'dir | % { rm $_ }'",
+      "pwsh -c '& $x a'", "pwsh -c '& (gcm r*) x'", "pwsh -c '. $x'", "pwsh -c 'iex $x'", "pwsh -c 'Invoke-Expression $x'", "pwsh -c 'r`m x'", "cmd /c 'r^m x'", "cmd /c '%X% a'", "cmd /c %X%", "pwsh -c rm -f x", "pwsh -c 'rm -f x'", "cmd /c rm /f x", "powershell rm -f x"]) expect(answer(command, "Bash(rm *)").decision, command).toBe("deny");
+    for (const command of ["powershell -Command 'Get-ChildItem src'", "pwsh -NoProfile -c 'npm test'", "cmd //c 'npm run build'", "pwsh -c 'dir | % { $_.Name }'", "pwsh -c '(Get-Content a.txt).Length'", "pwsh -c '$a = 1; $a + 1'", "pwsh -File 'my rm.ps1' rm", "cmd /c 'echo %PATH%'"]) expect(answer(command, "Bash(rm *)").decision, command).toBeNull();
+    expect(answer("pwsh -c 'git push origin'", "Bash(git push *)").decision).toBe("deny");
+    expect(answer("pwsh -c 'git $verb'", "Bash(git push *)").decision).toBe("deny");
+    expect(answer("pwsh -c 'git status'", "Bash(git push *)").decision).toBeNull();
+    expect(answer("pwsh -c 'rm x'", "Bash(rm *)")).toMatchObject({ maybe: "rm", pattern: "Bash(rm *)" });
+  });
+
   it("gives ask and allow rules nothing", () => {
     for (const command of ["bash -c 'npm test'", "sh -c 'npm test'", "bash -c 'npm test && echo x'", "npm test; bash -c 'npm test'", "sh <<'EOF'\nnpm test\nEOF"]) {
       for (const deny of [[], ["Bash(rm *)"]]) expect(evaluateShellRules(command, rules({ allow: ["Bash(npm test)", "Bash(npm *)", "Bash(echo *)"], deny })).decision, command).toBeNull();

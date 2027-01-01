@@ -139,6 +139,11 @@ function startsOf(argv: readonly string[], start: number): number[] {
   return [...after(verbs), ...after(["run"]).filter(index => program(index, new Set())), ...wordsAfterOptions(argv, start + 1).filter(index => program(index, MANAGER_WORDS))];
 }
 
+/** `pwsh -File a.ps1 words`: the words belong to the script. Behind `-c`, or behind a command, `-f` is an option of that command. */
+function runsScriptFile(args: readonly string[]): boolean {
+  return args[0]?.startsWith("-") === true && /^-f/iu.test(args.find(word => /^-(?:f(?:ile)?|c\w*)$/iu.test(word)) ?? "");
+}
+
 /** The place of the command behind a wrapper such as `timeout` or `env`, or behind `find -exec`. */
 function wrappedStarts(argv: readonly string[], start: number): number[] {
   const name = plainName(argv[start] ?? "");
@@ -150,8 +155,8 @@ function wrappedStarts(argv: readonly string[], start: number): number[] {
     return verb < 0 ? [] : [placeBehindOptions(argv, verb + 1, "euw", ["--env", "--env-file", "--user", "--workdir", "--detach-keys"]) + 1].filter(at => at < argv.length);
   }
   if (name === "arch") return [placeBehindOptions(argv, start + 1, "", ["-arch", "-d", "-e"])].filter(at => at < argv.length);
-  // A shell of this family runs a script or a text, never one of its words. `cmd /c` and `powershell -Command` run theirs.
-  if (!carriesCommand(name) || name === "ssh" || SHELLS.includes(name) && !OTHER_SHELLS.has(name)) return [];
+  // A shell runs a script or a text, never one of its words. Only `cmd /c` and `powershell -Command` run theirs.
+  if (!carriesCommand(name) || name === "ssh" || SHELLS.includes(name) && (!OTHER_SHELLS.has(name) || runsScriptFile(argv.slice(start + 1)))) return [];
   if (!hasWrapperGrammar(name)) return wordsAfterOptions(argv, start + 1, /^(?:[\d.]+[smhd]?$|\w+=|\/{1,2}[A-Za-z]$)/u);
   const { index, code, candidateRange } = wrapperCommand(argv, 1, start);
   const found = index < argv.length && code === undefined ? [index] : [];
@@ -485,6 +490,8 @@ export interface CommandLineText {
   actsElsewhere: boolean;
   /** Hands shell text to another shell: `bash -c`, `eval`, `npx -c`, a shell that reads its standard input. */
   handsOnShellText: boolean;
+  /** Text for PowerShell or cmd, which this reader does not take apart: `pwsh -c '…'`, `cmd /c "…"`. */
+  otherShellTexts: readonly string[];
 }
 
 /** The commands that a program starts from its own language: `sed` with `e`, `sqlite3` with `.shell`. The path reading knows the same programs. */
@@ -495,6 +502,7 @@ function languageTexts(argv: readonly string[]): string[] {
 /** What a command shows of the work it starts, for a run where nobody can answer: Bash text, or the plan of a PowerShell text that Ave reads completely. */
 export function readCommandLineText(program: ShellStatement | WorkPlan): CommandLineText {
   const commands: (readonly string[])[] = [], handedOn: (readonly string[])[] = [], carried: (readonly string[])[] = [];
+  const otherShellTexts: string[] = [];
   let elsewhere = false, handsOn = false;
   const visit = (statement: ShellStatement | WorkPlan, depth: number, standard: Input, runs: boolean): void => {
     const found: StartedCommand[] = [];
@@ -517,6 +525,8 @@ export function readCommandLineText(program: ShellStatement | WorkPlan): Command
         if (runs && (depth > 0 || parameters || find >= 0 && index >= find)) handedOn.push(started);
         if (runs && (depth > 0 || parameters || index > 0)) carried.push(started);
         elsewhere ||= actsElsewhere(started);
+        // Words without quotes are read as a command of their own, and a script file is not read.
+        if (OTHER_SHELLS.has(name) && name !== "busybox" && args.some(word => /[\s`^%]/u.test(word)) && !runsScriptFile(args)) otherShellTexts.push(args.join(" "));
         const given = textForShell(started, input);
         const text = given === "none" ? undefined : given;
         const own = textForRunner(started), call = packageCall(started)?.text;
@@ -545,7 +555,7 @@ export function readCommandLineText(program: ShellStatement | WorkPlan): Command
     }
   };
   visit(program, 0, undefined, true);
-  return { commands, handedOn, carried, actsElsewhere: elsewhere, handsOnShellText: handsOn };
+  return { commands, handedOn, carried, actsElsewhere: elsewhere, handsOnShellText: handsOn, otherShellTexts };
 }
 
 /** Print names or their own words, never what a file holds. */
