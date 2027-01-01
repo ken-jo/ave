@@ -664,9 +664,9 @@ it.each(["{Enter}", "[Space]"])("guides a refused pointer attachment to keyboard
   });
   const scope = { kind: "project", projectRoot: project.projectRoot } as const;
   const template = { id: "report", name: "Report", scope, currentVersion: 2, createdAt: at(3, 9), updatedAt: at(4, 9) };
-  const pin = { templateId: template.id, version: 2, graphHash: "a".repeat(64), stages: [] };
+  const pin = { templateId: template.id, version: 2, graphHash: "a".repeat(64) };
   api.listWorkflowTemplates = vi.fn(async () => ({ ok: true as const, value: [template] }));
-  api.getWorkflowTemplate = vi.fn(async () => ({ ok: true as const, value: { template, versions: [pin] } })) as unknown as AveApi["getWorkflowTemplate"];
+  api.getWorkflowTemplate = vi.fn(async () => ({ ok: true as const, value: { template, versions: [{ ...pin, stages: [] }] } })) as unknown as AveApi["getWorkflowTemplate"];
   const attach = vi.fn<AveApi["attachWorkflowTemplateSchedule"]>()
     .mockResolvedValueOnce({ ok: false, error: "user-keyboard-required" })
     .mockResolvedValueOnce({ ok: false, error: "scope-changed" });
