@@ -1,4 +1,4 @@
-import { floorFromFileReads, onlyFileReads, onlyReadContent, readInPersonsTurn } from "../../../shared/turn-content.js";
+import { contentOfCall, floorFromFileReads, onlyFileReads, onlyReadContent, readInPersonsTurn, type TurnContent } from "../../../shared/turn-content.js";
 import type { RemoteControllerAuthority } from "../../../shared/chat-origin.js";
 import { issueUnattendedTurnAuthority } from "../../../shared/authorization-required.js";
 import { turnExtensionPolicyContext, type TurnExtensionPolicy } from "../../../shared/turn-extension-policy.js";
@@ -229,6 +229,22 @@ describe("the record of what is in a turn", () => {
     ["a schedule's task that another agent sent on", { ...woken, taintReasons: ["a2a-causal-context"] }, "others", []],
     ["a schedule's task in a chat the person watches", { ...woken, wokenForPerson: true, trustOrigin: "file-content", start: { startedBy: "schedule", answers: "person" } }, "person", ALL],
   ])("with %s", (_name, change, speaks, holds) => expect(facts(change)).toEqual([speaks, ...holds]));
+
+  it("leaves a call of a script only that files were read, and a call outside a turn too", async () => {
+    const content = turnContent({ ...typed });
+    let seen: TurnContent | undefined;
+    await new RunTrustCell("file-content").replay({ id: "call", name: "read_file", input: {} }, { permissionContext: { trustOrigin: "file-content", content } }, async (use, step) => {
+      seen = step.permissionContext.content;
+      return { tool_use_id: use.id, content: "bytes", durationMs: 1 };
+    });
+    const call = { trustOrigin: "file-content", approvalReasonPrefix: undefined, stagedOrigin: null };
+    for (const record of [seen, contentOfCall(undefined, call)]) {
+      expect([onlyFileReads, readInPersonsTurn, floorFromFileReads, onlyReadContent].map((holds) => holds(record))).toEqual([false, false, false, true]);
+    }
+    for (const other of [{ trustOrigin: "agent-message" }, { approvalReasonPrefix: "A remote agent asked for this." }, { stagedOrigin: "app:cards" }, { remoteControllerAuthority: stranger }]) {
+      expect(onlyReadContent(contentOfCall(content, { ...call, ...other }))).toBe(false);
+    }
+  });
 });
 
 describe("the record of a turn's start", () => {

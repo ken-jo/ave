@@ -1,14 +1,14 @@
-import type { TurnContent } from "../../shared/turn-content.js";
+import { contentOfCall, type TurnContent } from "../../shared/turn-content.js";
 import type { ChatInputOrigin } from "../../shared/chat-origin.js";
 import { boundedReviewIntent } from "../../permissions/reviewer/review-intent.js";
 import { raceWithTimeout } from "../../shared/abortable-deadline.js";
 import { containerHolderStopMs } from "../../shared/tool-timeout-policy.js";
-import { isOwnComputerJob, isOwnersConnection, isRemoteConnection, isRemoteUserOrigin, isUserKeyboardOrigin, type RemoteControllerAuthority } from "../../shared/chat-origin.js";
+import { isOwnComputerJob, isOwnersConnection, isRemoteUserOrigin, isUserKeyboardOrigin, type RemoteControllerAuthority } from "../../shared/chat-origin.js";
 import { isIssuedUnattendedTurnAuthority, type ApprovalSurface } from "../../shared/authorization-required.js";
 import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import { nobodyToAsk, startedOnCommandLine, type TurnStart } from "../../shared/turn-start.js";
 import type { RunTurnOptions } from "./types.js";
-import { isStagedTurnSource, parseStagedEnvelope, stagedOriginForInput } from "../../shared/staged-origins.js";
+import { parseStagedEnvelope, stagedOriginForInput } from "../../shared/staged-origins.js";
 import type { MemoryCaptureTaintReason } from "../../memory/memory-capture-service.js";
 import { MCP_RESOURCE_FENCE_OPEN } from "../../shared/mcp-resource-bounds.js";
 import type { ToolTrustOrigin } from "../../tools/types.js";
@@ -104,18 +104,9 @@ export function otherPrincipalOf(origin: ToolTrustOrigin, approvalReasonPrefix?:
   return origin === "file-content" || origin === "agent-message" || approvalReasonPrefix !== undefined;
 }
 
-/**
- * Whether what the person allowed for the conversation still holds in this turn, whatever files, pages or extensions it read (owner decision
- * 2026-12-24). Not in a turn another agent, a phone or a job started, nor once an agent's message is in it.
- */
-export function conversationAnswersHold(turn: PersonsTurn & {
-  trustOrigin: ToolTrustOrigin;
-}): boolean {
-  const afar = turn.remoteControllerAuthority;
-  return (isHelpersTurn(turn) || isPersonsTurn(turn)) && (afar === undefined || isRemoteConnection(afar)) && turn.trustOrigin !== "agent-message";
-}
-
-interface PersonsTurn {
+/** The one place that says whose words are in a turn and what came in (docs/architecture/permission-decision-tree.md). */
+export function turnContent(turn: {
+  start: TurnStart;
   inputOrigin: ChatInputOrigin;
   keyboardVerified: boolean;
   /** A run under owner-away or routine authority, or the turn of a sub-agent that is not itself such a job. */
@@ -128,24 +119,6 @@ interface PersonsTurn {
   remoteControllerAuthority: RemoteControllerAuthority | undefined;
   approvalReasonPrefix: string | undefined;
   stagedOrigin: string | null;
-}
-
-function isHelpersTurn(turn: PersonsTurn): boolean {
-  return turn.helper && turn.inputOrigin === "llm-tool-arg" && turn.remoteControllerAuthority === undefined
-    && turn.approvalReasonPrefix === undefined && !isStagedTurnSource(turn.stagedOrigin);
-}
-
-function isPersonsTurn(turn: PersonsTurn): boolean {
-  // The user wrote the job on another of their computers, or sent the turn over their own connection; any other remote controller keeps the floor.
-  const ownComputer = isOwnComputerJob(turn.remoteControllerAuthority) || isOwnersConnection(turn.remoteControllerAuthority);
-  // A queued message is the user's own and carries no fresh keyboard proof.
-  return (turn.keyboardVerified || turn.inputOrigin === "queue-auto" || ownComputer || turn.wokenForPerson === true) && !turn.delegated && (turn.remoteControllerAuthority === undefined || ownComputer)
-    && turn.approvalReasonPrefix === undefined && !isStagedTurnSource(turn.stagedOrigin);
-}
-
-/** The one place that says whose words are in a turn and what came in (docs/architecture/permission-decision-tree.md). */
-export function turnContent(turn: PersonsTurn & {
-  start: TurnStart;
   startTrustOrigin: ToolTrustOrigin;
   trustOrigin: ToolTrustOrigin;
   /** Why memory is held, without a report that holds only what files gave. A web or extension call marks it even when the host refused the call, so that reason does not count here. */
@@ -153,15 +126,16 @@ export function turnContent(turn: PersonsTurn & {
   /** Another agent's message joined the turn. */
   agentMessageJoined: boolean;
 } & Pick<TurnContent, "external" | "commands" | "before">): TurnContent {
-  const handedIn = turn.startTrustOrigin === "file-content" || [...turn.taintReasons].some((reason) => reason !== "external-tool-result" && reason !== "non-keyboard-origin");
-  const others = turn.agentMessageJoined || turn.approvalReasonPrefix !== undefined || isStagedTurnSource(turn.stagedOrigin);
   const afar = turn.remoteControllerAuthority;
-  return Object.freeze({
-    speaks: others ? "others" : turn.start.startedBy === "schedule" && turn.start.answers !== "person" && !handedIn ? "schedule"
-      : turn.trustOrigin === "agent-message" ? "others" : isHelpersTurn(turn) || isPersonsTurn(turn) ? "person"
-        : afar !== undefined && !isOwnersConnection(afar) && !isOwnComputerJob(afar) ? "remote" : "run",
-    files: turn.trustOrigin === "file-content", handedIn, external: turn.external, commands: turn.commands, before: turn.before,
-  });
+  const helps = turn.helper && turn.inputOrigin === "llm-tool-arg" && afar === undefined;
+  // A queued message carries no fresh keyboard proof. The user also wrote a job on another of their computers and what came over their own connection.
+  const sent = !turn.delegated && (afar === undefined ? turn.keyboardVerified || turn.inputOrigin === "queue-auto" || turn.wokenForPerson === true
+    : isOwnComputerJob(afar) || isOwnersConnection(afar));
+  const brought = [...turn.taintReasons].some((reason) => reason !== "external-tool-result" && reason !== "non-keyboard-origin");
+  return contentOfCall({
+    speaks: turn.agentMessageJoined ? "others" : turn.start.startedBy === "schedule" && turn.start.answers !== "person" && !brought ? "schedule" : helps || sent ? "person" : "run",
+    files: false, handedIn: brought || turn.startTrustOrigin === "file-content", external: turn.external, commands: turn.commands, before: turn.before,
+  }, turn);
 }
 
 const MEMORY_CONTENT_TOOLS = new Set(["memory_search", "memory_read"]);
@@ -266,7 +240,7 @@ export class RunTrustCell {
         ...base,
         ...(base.conversationAnswers && { conversationAnswers: { ...base.conversationAnswers, onlyFileReads: false, fileContent: trustOrigin === "file-content" ? "other" as const : undefined } }),
         trustOrigin,
-        ...(base.content && { content: { ...base.content, files: trustOrigin === "file-content", before: "external" as const, ...(trustOrigin === "agent-message" && base.content.speaks !== "schedule" ? { speaks: "others" as const } : {}) } }),
+        ...(base.content && { content: { ...base.content, before: "external" as const } }),
         // The caller already decided the initial principal. Derive new evidence only after an inner advance.
         otherPrincipal: base.otherPrincipal === true || options.approvalReasonPrefix !== undefined ||
           (trustOrigin !== base.trustOrigin && otherPrincipalOf(trustOrigin)),

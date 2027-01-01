@@ -117,9 +117,9 @@ describe("an image or document after a file read", () => {
         const path = `${extension === "png" ? "shot" : "table"}.${extension}`;
         const phone = remoteConnectionFixture({ phone: true }).in(sessionId);
         for (const [context, options] of [
-          [{ ...OWN_READS, trustOrigin: "agent-message", content: readFiles({ speaks: "others", files: false }) }, {}],
+          [{ ...OWN_READS, trustOrigin: "agent-message" }, {}],
           [{ ...OWN_READS, content: readFiles({ external: true }) }, {}],
-          [{ ...OWN_READS, content: readFiles({ speaks: "others" }) }, { approvalReasonPrefix: "A remote agent asked for this." }],
+          [OWN_READS, { approvalReasonPrefix: "A remote agent asked for this." }],
         ] as const) {
           requestAndWait.mockClear();
           await run(tool, { path }, context, options);

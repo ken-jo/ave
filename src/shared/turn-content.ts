@@ -1,3 +1,6 @@
+import { isOwnComputerJob, isOwnersConnection, type RemoteControllerAuthority } from "./chat-origin.js";
+import { isStagedTurnSource } from "./staged-origins.js";
+
 /**
  * Whose words are in a turn and what came in, as it stands before one call. `turnContent` (engine/turn/trust-origin.ts) makes it anew for each step.
  * Memory capture does not read it: it counts more as foreign on purpose.
@@ -17,6 +20,17 @@ export interface TurnContent {
   /** The same two kinds, taken in by the turn that this one resumes or helps. */
   readonly before: "nothing" | "commands" | "external";
 }
+
+/** The record as it holds for one call, which carries its own origin. A call outside a turn, such as a denied one that is run again, has only that origin. */
+export const contentOfCall = (content: TurnContent | undefined, call: {
+  trustOrigin: string; approvalReasonPrefix: string | undefined; stagedOrigin: string | null | undefined; remoteControllerAuthority?: RemoteControllerAuthority | undefined;
+}): TurnContent => Object.freeze({
+  ...(content ?? { handedIn: false, external: false, commands: false, before: "external" }),
+  files: call.trustOrigin === "file-content",
+  speaks: call.approvalReasonPrefix !== undefined || isStagedTurnSource(call.stagedOrigin ?? null) ? "others"
+    : call.remoteControllerAuthority !== undefined && !isOwnersConnection(call.remoteControllerAuthority) && !isOwnComputerJob(call.remoteControllerAuthority) ? "remote"
+      : call.trustOrigin === "agent-message" && content?.speaks !== "schedule" ? "others" : content?.speaks ?? "run",
+});
 
 /** Rule "Project work" (docs/architecture/permission-decision-tree.md): the person's own turn read files, whatever else came in. */
 export const readInPersonsTurn = (content: TurnContent | undefined): boolean => content?.files === true && isPersonsOwn(content);

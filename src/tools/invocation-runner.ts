@@ -1,4 +1,4 @@
-import { floorFromFileReads } from "../shared/turn-content.js";
+import { contentOfCall, floorFromFileReads } from "../shared/turn-content.js";
 import { nobodyToAsk, startedOnCommandLine } from "../shared/turn-start.js";
 import { decorateToolResult } from "../engine/turn/trust-origin.js";
 import type { ApprovalPort } from "../permissions/approval-gate.js";
@@ -1680,6 +1680,7 @@ async function runToolInvocationAttempt(
       services.approvalGate?.hasRemoteToolApprovalRecipient?.(sessionId, permissionContext.remoteControllerAuthority) === true;
     const invocationPermissionContext: ToolPermissionContext = {
       ...permissionContext,
+      content: contentOfCall(permissionContext.content, { ...permissionContext, approvalReasonPrefix, stagedOrigin: overlayTriggerOrigin }),
       get approvalSurface() { return hasRemoteApprover() ? "interactive" : permissionContext.approvalSurface; },
       get headless() {
         if (hasRemoteApprover()) return false;
