@@ -44,6 +44,7 @@ import { isWindowsNetworkOrDevicePath, localDriveAlias, modelShellPath, withoutS
 import {
   admitLocalPath, admitLocalRoute, admitRouteAncestor, captureDriveLocality, decisionMemo, failedLocalityDrive, isLocalityFailure, type LocalFilesystemFacts, localFs, matcherMemo,
   type LocalRoute, openLocalityDecision, rethrowLocalityFailure, unprovenLookup, withLiveLookups, withLocalityDecision,
+  withLookupsSharedOnce,
 } from "../shared/local-path-io.js";
 import { isWindowsPathKindHelperUnavailable } from "../main/windows-paths/path-kind-launcher.js";
 import { projectLocalWindowsFilesystemPath } from "../shared/shell-filesystem-path.js";
@@ -787,6 +788,12 @@ export function createProjectMembership(projectRoot: string, canonicalize: (path
     }
     return within(target, realRoot);
   });
+}
+
+/** Paths judged from a folder below the project, without the escape of those that stay inside the project. */
+export function keepProjectEscapes(paths: readonly PermissionPathEvidence[], projectRoot: string): PermissionPathEvidence[] {
+  const inProject = createProjectMembership(projectRoot, canonicalizePathForMatch);
+  return paths.map((path) => path.projectEscape && inProject(path.canonical) ? { ...path, projectEscape: false } : path);
 }
 
 /** Reuse matcher roots according to the platform's memo lifetime while retaining every lexical and canonical target. */
@@ -1711,7 +1718,10 @@ function createPathSensitivityMatcher(
     }
     if (nameOnly) return null;
     // A relocated application root need not contain a literal namespace segment.
-    state.application ??= buildApplicationIndex();
+    // The rows share their parents, so each parent is looked up once per build. Builds that compare a witness with a fresh
+    // read stay live: a folder listing's own canonicalizer, and off Windows the rows kept beyond the decision.
+    state.application ??= process.platform === "win32" && matchingCanonicalize === canonicalizePathForMatch
+      ? withLookupsSharedOnce(buildApplicationIndex) : buildApplicationIndex();
     const application = state.application;
     const parent = foldedPath.slice(0, foldedPath.lastIndexOf("/"));
     const directories = applicationAt(application, parent);

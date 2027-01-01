@@ -18,6 +18,9 @@ import { codexExecutableFixture, NATIVE_LOCATION_WAIT, normalizeFixtureAncestorP
 import { createPrivateDirectory } from "../codex-executable-location.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { deferred } from "../../__tests__/support/deferred.js";
+import { MADE_UP_PID, withoutRealSignals } from "../../__tests__/support/made-up-child.js";
+
+withoutRealSignals();
 
 vi.mock("node:child_process", async (importOriginal) =>
   (await import("../../__tests__/support/native-executable.js")).fakeFixtureAcl(await importOriginal()));
@@ -38,6 +41,7 @@ class FakeAppServer extends EventEmitter {
   readonly stdout = new PassThrough();
   readonly stderr = new PassThrough();
   readonly requests: RpcRequest[] = [];
+  readonly pid = MADE_UP_PID;
   killed = false;
   exitCode: number | null = null;
   private input = "";

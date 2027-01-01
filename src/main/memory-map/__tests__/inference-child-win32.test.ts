@@ -21,6 +21,9 @@ import { MODEL_FILES } from '../model-manifest.js';
 import { windowsSubstrateFor } from '../../../boot/steps/windows-sandbox-plan.js';
 import { __resetWindowsSandboxSubstrateForTest, getExtensionBackendPlan, setWindowsSandboxSubstrate } from '../../../permissions/sandbox-capability.js';
 import { publishWindowsExtensionBootLauncher } from '../../../permissions/windows-extension-start-integrity.js';
+import { MADE_UP_PID, withoutRealSignals } from "../../../__tests__/support/made-up-child.js";
+
+withoutRealSignals();
 
 const proof = vi.hoisted(() => ({ root: vi.fn(), launcher: vi.fn() }));
 vi.mock('../../../permissions/mxc-runtime-root.js', async original => ({
@@ -115,7 +118,7 @@ function serveReply(beforeWrite?: (received: number) => void | Promise<void>) {
     },
   });
   const child = Object.assign(new EventEmitter(), {
-    stdin, stdout, stderr: new PassThrough(), exitCode: null, signalCode: null, kill: vi.fn(),
+    pid: MADE_UP_PID, stdin, stdout, stderr: new PassThrough(), exitCode: null, signalCode: null, kill: vi.fn(),
   });
   child.kill.mockImplementation(() => { queueMicrotask(() => child.emit("exit", 0, null)); return true; });
   spawnHost.mockReturnValue(child);
@@ -412,7 +415,7 @@ it.each([
   const onExitConfirmed = vi.fn();
   createHome.mockReturnValue({ env: {}, cleanup });
   child.kill.mockImplementation(() => { stopped.resolve(); return true; });
-  spawnHost.mockReturnValue(Object.assign(child, { pid: 123 }));
+  spawnHost.mockReturnValue(Object.assign(child, { pid: MADE_UP_PID }));
   const controller = new AbortController();
   const reply = vi.fn();
   const result = runInferenceChild(folder, TASK, controller.signal, undefined, undefined, undefined,

@@ -364,9 +364,11 @@ async function runRipgrep(
 
 /** The piped streams of a search child, which a child spawned with pipes always has; one without them is stopped. */
 function pipedStreams(child: ChildProcess): { stdin: Writable | null; stdout: Readable; stderr: Readable } {
-  if (child.stdout === null || child.stderr === null) {
-    void forceKillManagedChildProcess(child, "grep-files-stop");
-    throw new Error("grep_files: ripgrep was started without output pipes.");
+  // With no descriptor left Node returns a child without streams or a pid and reports the failed start later.
+  if (!child.stdout || !child.stderr) {
+    child.once("error", () => {});
+    if (child.pid !== undefined) void forceKillManagedChildProcess(child, "grep-files-stop");
+    throw new Error("grep_files could not start ripgrep: its pipes could not be opened (too many open files?).");
   }
   return { stdin: child.stdin, stdout: child.stdout, stderr: child.stderr };
 }

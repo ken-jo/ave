@@ -20,6 +20,7 @@ import {
   trackManagedChildProcess,
 } from "./managed-child-processes.js";
 import { spawnWindowsJobProcess } from "./windows-job-launcher.js";
+import { killChild } from "../shared/process-signal.js";
 
 const log = createLogger("ngrok-tunnel");
 const LABEL = "ngrok-tunnel";
@@ -116,7 +117,7 @@ function launch(program: NgrokProgram, port: number): ChildProcess {
   assertManagedChildProcessAdmissionOpen(LABEL);
   const child = spawnWindowsJobProcess(program.executable, args, options);
   // Ending the launcher ends its job, and with it ngrok.
-  trackManagedChildProcess(child, { label: LABEL, cooperativeStop: () => { child.kill(); } });
+  trackManagedChildProcess(child, { label: LABEL, cooperativeStop: () => { killChild(child); } });
   return child;
 }
 

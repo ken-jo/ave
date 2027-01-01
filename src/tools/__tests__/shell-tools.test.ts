@@ -25,6 +25,7 @@ import { shellQuote } from "../../lib/shell-resolver.js";
 import { __resetManagedChildProcessesForTest } from "../../main/managed-child-processes.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { win32SystemBinary } from "../../shared/windows-system-path.js";
+import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import * as powerShellExecutable from "../../shared/powershell-executable.js";
 import type { ToolExecutionContext } from "../base.js";
 import { ToolRegistry } from "../registry.js";
@@ -47,6 +48,9 @@ import {
   _spawnPowerShellForTest,
 } from "../shell-tools.js";
 import { ShellOutputTail } from "../shell-output-tail.js";
+import { MADE_UP_PID, withoutRealSignals } from "../../__tests__/support/made-up-child.js";
+
+withoutRealSignals();
 
 withSourceHostResources();
 
@@ -1227,6 +1231,13 @@ describe("powershell installation resolution", () => {
 });
 
 describe("background shells", () => {
+  /** A made-up child has no tree, so Windows would start taskkill for nobody; the direct kill is what is asked about here. */
+  function withoutTaskkill(onTestFinished: (restore: () => void) => void): void {
+    const host = process.platform;
+    setProcessPlatform("linux");
+    onTestFinished(() => { setProcessPlatform(host); });
+  }
+
   function fakeChild(): {
     child: import("node:child_process").ChildProcess;
     stdout: EventEmitter;
@@ -1239,7 +1250,7 @@ describe("background shells", () => {
     const stderr = new EventEmitter();
     const emitter = new EventEmitter() as unknown as import("node:child_process").ChildProcess;
     const kill = vi.fn(() => true);
-    Object.assign(emitter, { stdout, stderr, kill, exitCode: null });
+    Object.assign(emitter, { pid: MADE_UP_PID, stdout, stderr, kill, exitCode: null });
     return {
       child: emitter,
       stdout,
@@ -1298,11 +1309,12 @@ describe("background shells", () => {
       expect(r?.output).toContain("ENOENT");
     });
 
-    it("kill terminates the process tree and marks the shell killed", () => {
+    it("kill terminates the process tree and marks the shell killed", async ({ onTestFinished }) => {
+      withoutTaskkill(onTestFinished);
       const f = fakeChild();
       const id = backgroundShellManager.register({ sessionId: "s1", command: "x", child: f.child, startedAt: "t" });
       const r = backgroundShellManager.kill("s1", id);
-      expect(f.kill).toHaveBeenCalledWith("SIGKILL");
+      await vi.waitFor(() => { expect(f.kill).toHaveBeenCalledWith("SIGKILL"); });
       expect(r?.status).toBe("killed");
     });
 
@@ -1385,14 +1397,15 @@ describe("background shells", () => {
       expect(backgroundShellManager.read("s1", id)?.output).toBe("끝");
     });
 
-    it("disposeSession kills running shells of that session only", () => {
+    it("disposeSession kills running shells of that session only", async ({ onTestFinished }) => {
+      withoutTaskkill(onTestFinished);
       const a = fakeChild();
       const b = fakeChild();
       backgroundShellManager.register({ sessionId: "s1", command: "a", child: a.child, startedAt: "t" });
       backgroundShellManager.register({ sessionId: "s2", command: "b", child: b.child, startedAt: "t" });
       const disposed = backgroundShellManager.disposeSession("s1");
       expect(disposed).toBe(1);
-      expect(a.kill).toHaveBeenCalledWith("SIGKILL");
+      await vi.waitFor(() => { expect(a.kill).toHaveBeenCalledWith("SIGKILL"); });
       expect(b.kill).not.toHaveBeenCalled();
       expect(backgroundShellManager._size()).toBe(1);
     });
@@ -1448,13 +1461,14 @@ describe("background shells", () => {
       expect(res.isError).toBe(true);
     });
 
-    it("bash_kill terminates the owning session's shell", async () => {
+    it("bash_kill terminates the owning session's shell", async ({ onTestFinished }) => {
+      withoutTaskkill(onTestFinished);
       const f = fakeChild();
       const id = backgroundShellManager.register({ sessionId: "s1", command: "x", child: f.child, startedAt: "t" });
       const tool = createBashKillTool();
       const res = await tool.execute({ shellId: id }, ctx("s1"));
       expect(res.isError).toBe(false);
-      expect(f.kill).toHaveBeenCalledWith("SIGKILL");
+      await vi.waitFor(() => { expect(f.kill).toHaveBeenCalledWith("SIGKILL"); });
       expect(JSON.parse(res.output).status).toBe("killed");
     });
 

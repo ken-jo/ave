@@ -21,6 +21,10 @@ import type { AcpSubscriptionMcpServerConfig } from "../acp-subscription-runtime
 import { MAX_SUBSCRIPTION_ATTACHMENT_BYTES } from "../subscription-attachment-input.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { collectAsyncIterable } from "../../__tests__/test-helpers.js";
+import { MADE_UP_PID, withoutRealSignals } from "../../__tests__/support/made-up-child.js";
+
+withoutRealSignals();
+vi.mock("../managed-child-processes.js", async original => (await import("../../__tests__/support/made-up-child.js")).withDirectTreeKill(await original()));
 
 interface RpcMessage {
   jsonrpc?: unknown;
@@ -39,8 +43,8 @@ class FakeAcpAgent extends EventEmitter {
   readonly stdout = new PassThrough();
   readonly stderr = new PassThrough();
   readonly requests: RpcMessage[] = [];
-  pid = -1;
   exitCode: number | null = null;
+  readonly pid = MADE_UP_PID;
   killed = false;
   private input = "";
 

@@ -50,8 +50,8 @@ describe("container route call sites", () => {
     ];
     const route = files.map(file => readFileSync(file, "utf8")).join("\n");
     expect(route).not.toMatch(/(?:\bexecFile\b|\bps\b|\bpgrep\b|mxc-exec-mac|\bprocess\.kill\b|\bdetached\s*:)/u);
-    expect(route.match(/\b\w+\.kill\s*\([^)]*\)/gu)).toEqual(['child.kill("SIGKILL")']);
-    expect(route).toMatch(/if \(result\.cleanupUnverified[^\n]*\) \{\s*child\.kill\("SIGKILL"\);/u);
+    expect(route.match(/\b\w+\.kill\s*\([^)]*\)|\b(?:killChild|signalProcess\w*)\s*\([^)]*\)/gu)).toEqual(['killChild(child, "SIGKILL")']);
+    expect(route).toMatch(/if \(result\.cleanupUnverified[^\n]*\) \{\s*killChild\(child, "SIGKILL"\);/u);
   });
 
   it("limits the route selector to startup, holder selection and filter proof", () => {

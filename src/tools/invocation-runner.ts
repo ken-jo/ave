@@ -123,6 +123,8 @@ import {
   buildRuntimeAllowedDirectories,
   directoryKey,
   isFilesystemRootPath,
+  localFilesystemRootKey,
+  writesFilesystemRoot,
   isPathAllowed,
   pickClosestParent,
   validateDirectoryAddition,
@@ -259,6 +261,8 @@ function containedDynamicPathReason({ reason, candidate }: ShellPathPolicyViolat
  * budget the enumeration would otherwise eat.
  */
 const DENIAL_GUIDANCE_DIRECTORY_LIMIT = 8;
+/** Paths one shell call may ask for. Real commands name a few; this only ends a check that never settles. */
+const MAX_PATH_QUESTIONS_PER_CALL = 64;
 
 /**
  * Rule id stamped on the Layer 1 audit row for a read admitted outside the
@@ -2639,6 +2643,40 @@ async function runToolInvocationAttempt(
     // directory prompts. The exact one-shot grant and broker protocol schema
     // validate the guest request at execution time.
     let verifiedTraversalRequired: string | undefined;
+    const refuseShellPath = async (violation: ShellPathPolicyViolation): Promise<ToolResult> => {
+      const msg = t("be_executor.shellPathPolicyBlock", { name: toolUse.name, reason: violation.reason })
+        + buildPolicyDenialGuidance({
+          rule: `shell-path-policy/${violation.kind}`,
+          operand: violation.candidate ?? violation.path,
+          retry: "never",
+          // Only a boundary verdict is about scope. A recursive-traversal or
+          // dynamic-path refusal is about the command's shape, and naming
+          // directories there sends the model to re-target instead of to
+          // rewrite.
+          alternative: violation.kind === "sandbox-boundary"
+            ? "retarget-under-authorized-directory"
+            : violation.kind === "sensitive-path"
+              ? "path-never-readable"
+              : "restructure-command",
+          allowedDirectories: invocationAllowedScope.directories,
+          readsUnfenced: !blockReadsOutsideWorkingDirectories,
+        });
+      const durationMs = Date.now() - startTime;
+      const blockedPermission: PermissionCheckResult = {
+        decision: "deny", provenance: RULE_PROVENANCE,
+        reason: violation.reason,
+        denyReasons: [
+          { reason: "shell-path-policy", source: "directory-policy" },
+        ],
+      };
+      emitToolStart(callbacks, toolUse.name, finalInput, meta);
+      callbacks?.onToolEnd?.(toolUse.name, msg, true, meta, undefined, durationMs);
+      await auditCurrentToolCall(sessionId, toolUse.name, source, trust, finalInput, msg, true, startTime, blockedPermission, Infinity, invocationPermissionContext, invocationCategory, executionCwd);
+      return withHostShellExecutionPlan({ tool_use_id: toolUse.id, content: msg, is_error: true, hostRefused: true, durationMs });
+    };
+    // Each path is asked for or granted once per call, and a call has a last question.
+    const answeredPaths = new Set<string>();
+    const answeredRoots = new Set<string>();
     if (canonicalBrokerLifecycleTool === undefined && hasShellCommandArgument(finalInput) && !brokeredHostShellRouteSelected()) {
       while (true) {
         let shellPathViolation: ShellPathPolicyViolation | null = null;
@@ -2653,7 +2691,7 @@ async function runToolInvocationAttempt(
                 && blockReadsOutsideWorkingDirectories && !jobFolderOnly
                 ? await discoverEnclosingRepository(executionCwd, resolvedCwd, abortSignal) : undefined;
               shellPathViolation = await findPowerShellCommandPathViolation(commands, resolvedCwd, executionCwd,
-                invocationRuntimeAllowedDirectories, blockReadsOutsideWorkingDirectories, enclosing?.root);
+                invocationRuntimeAllowedDirectories, blockReadsOutsideWorkingDirectories, enclosing?.root, answeredRoots);
             }
           } else if (isPowerShellStartupPinned() && !isWindowsContainerShell(hostShellExecutionPlan)) {
             const commands = extractShellCommands(finalInput);
@@ -2661,7 +2699,7 @@ async function runToolInvocationAttempt(
             if (first !== undefined) {
               shellPathViolation = await findPowerShellCommandPathViolation(
                 commands.length === 1 ? first : commands, resolvedCwd, executionCwd,
-                invocationRuntimeAllowedDirectories, blockReadsOutsideWorkingDirectories,
+                invocationRuntimeAllowedDirectories, blockReadsOutsideWorkingDirectories, undefined, answeredRoots,
               );
             }
           } else if (hostShellExecutionPlan !== undefined && !isWindowsContainerShell(hostShellExecutionPlan) && typeof finalInput.command === "string") {
@@ -2670,7 +2708,8 @@ async function runToolInvocationAttempt(
             if (preCardPowerShellParse !== undefined) {
               const { ast, command } = preCardPowerShellParse;
               shellPathViolation = withLocalityDecision(() => findPowerShellAstPathViolationInDecision(
-                ast, resolvedCwd, executionCwd, invocationRuntimeAllowedDirectories, blockReadsOutsideWorkingDirectories, command));
+                ast, resolvedCwd, executionCwd, invocationRuntimeAllowedDirectories, blockReadsOutsideWorkingDirectories, command,
+                undefined, undefined, undefined, answeredRoots));
             }
           } else if (hostShellExecutionPlan !== undefined && isWindowsContainerShell(hostShellExecutionPlan) && typeof finalInput.command === "string"
             && invocationPermissionContext.disposableSubstrate === undefined && invocationPermissionContext.headless !== true && !ownerAwayTurn
@@ -2722,7 +2761,7 @@ async function runToolInvocationAttempt(
           // The user's own host terminal is an unsandboxed host shell with no ask of its own before the command runs.
           shellPathViolation = shellPathPolicyViolation(
             pathPolicyInput, executionCwd, invocationRuntimeAllowedDirectories, blockReadsOutsideWorkingDirectories,
-            enclosing === undefined || facts === undefined ? facts : { ...facts, enclosingReadRoot: enclosing.root },
+            facts === undefined ? facts : { ...facts, answeredRoots, ...(enclosing === undefined ? {} : { enclosingReadRoot: enclosing.root }) },
           );
         }
         if (!shellPathViolation) break;
@@ -2774,6 +2813,15 @@ async function runToolInvocationAttempt(
         if (shellPathViolation.kind === "sandbox-boundary" && shellPathViolation.path) {
           const realPath = resolvePathForPolicy(shellPathViolation.path);
           const canonicalPath = caseFoldForMatch(foldCanonicalPathSeparators(realPath));
+          const named = shellPathViolation.candidate ?? shellPathViolation.path;
+          const isRoot = isFilesystemRootPath(canonicalPath);
+          const spent = answeredPaths.has(canonicalPath)
+            ? `${named} was already allowed for this command, but it still does not resolve to a place inside an allowed folder. Use a plain path, or keep text that is not a path out of this argument.`
+            : answeredPaths.size >= MAX_PATH_QUESTIONS_PER_CALL
+              ? `this command names too many folders outside the allowed ones; ${named} was not asked for. Split the command.`
+              : isRoot && jobFolderOnly ? shellPathViolation.reason : undefined;
+          if (spent !== undefined) return await refuseShellPath({ kind: "sandbox-boundary", reason: spent, candidate: named });
+          answeredPaths.add(canonicalPath);
           const dirLayerResult: PermissionCheckResult = {
             decision: "ask", provenance: RULE_PROVENANCE,
             reason: `out-of-allowed-dir: ${shellPathViolation.path} (not in additionalDirectories)`,
@@ -2795,6 +2843,14 @@ async function runToolInvocationAttempt(
             permissionResult = resolution.permissionResult;
             directoryAuthorization = { permission: resolution.permissionResult, humanApproved: resolution.humanApproved,
               ...(resolution.pendingRationale ? { pendingRationale: true, requestHumanApproval: resolution.requestHumanApproval } : {}) };
+          }
+          if (isRoot) {
+            // No folder scope may hold a root, so the answer covers reading it and starting in it, for this call, and records no grant.
+            const localRoot = localFilesystemRootKey(realPath);
+            if (localRoot !== undefined && (shellPathViolation.outsideWrite === true
+              || writesFilesystemRoot(localRoot, resolution.permissionResult?.pipelineRequest?.paths ?? []))) return await refuseShellPath(shellPathViolation);
+            if (localRoot !== undefined) answeredRoots.add(localRoot);
+            continue;
           }
            if (isWindows) {
              const prepare = () => prepareApprovedDirectories([resolution.approvedDirectory, ...(resolution.permissionResult?.pipelineRequest?.paths ?? []).map(path => path.canonical)]);
@@ -2818,35 +2874,7 @@ async function runToolInvocationAttempt(
           continue;
         }
 
-        const msg = t("be_executor.shellPathPolicyBlock", { name: toolUse.name, reason: shellPathViolation.reason })
-          + buildPolicyDenialGuidance({
-            rule: `shell-path-policy/${shellPathViolation.kind}`,
-            operand: shellPathViolation.candidate ?? shellPathViolation.path,
-            retry: "never",
-            // Only a boundary verdict is about scope. A recursive-traversal or
-            // dynamic-path refusal is about the command's shape, and naming
-            // directories there sends the model to re-target instead of to
-            // rewrite.
-            alternative: shellPathViolation.kind === "sandbox-boundary"
-              ? "retarget-under-authorized-directory"
-              : shellPathViolation.kind === "sensitive-path"
-                ? "path-never-readable"
-                : "restructure-command",
-            allowedDirectories: invocationAllowedScope.directories,
-            readsUnfenced: !blockReadsOutsideWorkingDirectories,
-          });
-        const durationMs = Date.now() - startTime;
-        const blockedPermission: PermissionCheckResult = {
-          decision: "deny", provenance: RULE_PROVENANCE,
-          reason: shellPathViolation.reason,
-          denyReasons: [
-            { reason: "shell-path-policy", source: "directory-policy" },
-          ],
-        };
-        emitToolStart(callbacks, toolUse.name, finalInput, meta);
-        callbacks?.onToolEnd?.(toolUse.name, msg, true, meta, undefined, durationMs);
-        await auditCurrentToolCall(sessionId, toolUse.name, source, trust, finalInput, msg, true, startTime, blockedPermission, Infinity, invocationPermissionContext, invocationCategory, executionCwd);
-        return withHostShellExecutionPlan({ tool_use_id: toolUse.id, content: msg, is_error: true, hostRefused: true, durationMs });
+        return await refuseShellPath(shellPathViolation);
       }
     }
 
@@ -3578,6 +3606,7 @@ async function runToolInvocationAttempt(
       ...(preCardPowerShellParse !== undefined ? { preCardPowerShellParse } : {}),
       verifiedShellCommand,
       invocationRuntimeAllowedDirectories,
+      answeredRoots,
       supportsA2AParentDelivery,
       spawnDepth,
       stageSubAgents,

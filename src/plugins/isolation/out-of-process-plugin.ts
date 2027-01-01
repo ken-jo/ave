@@ -92,6 +92,7 @@ import { nativePluginChildFactoryBudgetMs, nativePluginChildStopBudgetMs, plugin
 import { MxcProcessContractError } from "../../permissions/mxc-extension-errors.js";
 import { assertConfiguredLauncherEnvironment } from "../../permissions/launcher-environment.js";
 import { resolvePosixHolderLaunch } from "../../sandbox/wrap-bundled-command.js";
+import { killChild } from "../../shared/process-signal.js";
 
 const log = createLogger("out-of-process-plugin");
 
@@ -505,12 +506,12 @@ export async function spawnConfinedPluginChild(
       },
     });
     if (processLaunch && confinement !== "macos-sandbox" && confinement !== "linux-bubblewrap") {
-      child.kill("SIGKILL");
+      killChild(child, "SIGKILL");
       throw new ProcessEntryUnconfinedError();
     }
     const pipe = referenceStdio ? child.stdio[PLUGIN_CHILD_INPUT_FD] : child.stdin;
     if (!child.stdout || !(pipe instanceof Writable)) {
-      child.kill("SIGKILL");
+      killChild(child, "SIGKILL");
       throw new Error(`[out-of-process-plugin] ${spec.pluginId}: child has no pipes`);
     }
     // Diagnostics only. The child rebinds everything except the framer to stderr precisely so a stray plugin `console.log` lands here instead of corrupting the protocol.

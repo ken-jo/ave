@@ -27,6 +27,9 @@ import * as featureNamespace from "../../../main/storage/feature-namespace.js";
 import { removeRoutineWithRuns, RoutinesStore } from "../../../main/routines-store.js";
 import { TEST_OWNER, futureIso } from "../../../main/__tests__/routines-fixture.js";
 import { withRoutinesStore } from "../../../main/__tests__/support/routines-store.js";
+import { MADE_UP_PID, withoutRealSignals } from "../../../__tests__/support/made-up-child.js";
+
+withoutRealSignals();
 
 const handlers = new Map<string, (...args: unknown[]) => unknown>();
 vi.mock("electron", () => ({
@@ -442,7 +445,7 @@ describe("ave:chat:sessionDelete", () => {
     const { activity, deleteSession, remove } = await setup(DELETED);
     const verdict = deferred<WindowsHoldVerdict>();
     const stop = vi.fn(() => { verdict.resolve({ kind: "unconfirmed" }); return verdict.promise; });
-    const child = Object.assign(new EventEmitter(), { pid: 123, exitCode: null, signalCode: null }) as unknown as ChildProcess;
+    const child = Object.assign(new EventEmitter(), { pid: MADE_UP_PID, exitCode: null, signalCode: null }) as unknown as ChildProcess;
     backgroundShellManager.register({ child, sessionId: DELETED, command: "work", startedAt: "t", held: { stop, verdict: verdict.promise } });
     try {
       await expect(remove()).resolves.toEqual({ ok: false, error: "shell-cleanup-unproven" });
@@ -477,7 +480,7 @@ describe("ave:chat:sessionDelete", () => {
       return verdict.promise;
     });
     const launcher = Object.assign(new EventEmitter(), {
-      pid: 123, exitCode: null, signalCode: null, stdout: new PassThrough(), stderr: new PassThrough(),
+      pid: MADE_UP_PID, exitCode: null, signalCode: null, stdout: new PassThrough(), stderr: new PassThrough(),
     });
     vi.mocked(spawn).mockReturnValueOnce(launcher as unknown as ChildProcess);
     const handoff = vi.spyOn(await import("../../../permissions/host-shell-execution-permit.js"), "withHostShellExecutionHandoff").mockImplementationOnce(async (_authorization, launch) => launch({
