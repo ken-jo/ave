@@ -126,7 +126,22 @@ marketplace updates.
 
 Review the [hosted acceptance checklist](../references/production-release-checklist.md#release-rehearsal)
 before relying on this path. A real release starts with review and merge of
-the version PR. The protected tag then builds its own installer artifacts.
+the version PR. Merge it only after the decision to publish. The protected tag
+then builds its own installer artifacts.
+
+## Show the release on the website
+
+The website lists only published releases: its build asks GitHub for the newest
+one that is no draft and no pre-release. Publishing does not deploy the site, so
+run Web Deploy after it:
+
+```bash
+gh api repos/ken-jo/ave/dispatches -f event_type=deploy-web
+```
+
+Then check that the home page and the changelog, in Korean and in English, name
+the new version. Do the same after a release was withdrawn. If GitHub gives no
+answer, the build fails and the live site stays as it is; run it again.
 
 ## Verify a published release
 

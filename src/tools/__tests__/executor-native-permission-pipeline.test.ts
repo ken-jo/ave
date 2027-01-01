@@ -1,3 +1,4 @@
+import { COMMAND_LINE } from "../../__tests__/support/turn-start.js";
 import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { NO_APPROVER_MESSAGE } from "../../permissions/decision-pipeline.js";
 import { trackInvocationCorrelations, collectPermissionEvents } from "../../__tests__/support/permission-events.js";
@@ -1187,7 +1188,7 @@ describe("native invocation permission evidence", () => {
     const realExecutor = new ToolExecutor(registry, hookRunner, manager, undefined, gate, hooks, undefined, () => lifecycle);
     const execute = vi.spyOn(writeTool, "execute");
     const options = { sessionId, executionCwd: project, permissionContext: { trustOrigin: "llm-tool-arg" as const,
-      ...(change === "owner-away-no-approver" ? { ownerUnattended: true, approvalSurface: "unavailable" as const } : {}),
+      ...(change === "owner-away-no-approver" ? { start: COMMAND_LINE, approvalSurface: "unavailable" as const } : {}),
       additionalDirectories: [], getAdditionalDirectories: () => directories,
       onSessionDirectoryGrant: (directory: string) => { directories = [...new Set([...directories, directory])]; } } };
     const initial = await realExecutor.executeConversationBatch([{ id: "outside-folder-resume", name: "write_file", input: { path, content: "approved exact effect" } }], { ...options, rationaleRuntime: coordinator });

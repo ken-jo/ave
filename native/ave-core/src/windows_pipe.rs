@@ -11,6 +11,7 @@ use std::os::windows::{
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows_sys::Win32::{
     Foundation::*,
@@ -312,6 +313,7 @@ fn event() -> io::Result<OwnedHandle> {
 }
 
 struct Peer {
+    write_failed: AtomicBool,
     _endpoint: Arc<Endpoint>,
     process: OwnedHandle,
     pid: u32,
@@ -360,6 +362,7 @@ impl Connection {
             pipe,
             event: event()?,
             peer: Arc::new(Peer {
+                write_failed: AtomicBool::new(false),
                 _endpoint: endpoint,
                 process,
                 pid,
@@ -416,7 +419,7 @@ impl Connection {
                     } else {
                         io::Error::last_os_error()
                     };
-                    // Cancel just this read and reap it even if completion
+                    // Cancel just this operation and reap it even if completion
                     // raced the timeout. The caller must retire this channel.
                     unsafe {
                         CancelIoEx(handle, &raw const operation);
@@ -431,6 +434,22 @@ impl Connection {
         // borrowed byte buffer can move or be freed before the result.
         check(unsafe { GetOverlappedResult(handle, &raw const operation, &mut count, 1) })?;
         Ok(count as usize)
+    }
+
+    fn write_timeout(&mut self, bytes: &[u8], timeout_ms: u32) -> io::Result<usize> {
+        if self.peer.write_failed.load(Ordering::Acquire) {
+            return Err(ErrorKind::BrokenPipe.into());
+        }
+        // SAFETY: transfer reaps cancellation before releasing this slice.
+        let result = self.transfer(bytes.len(), timeout_ms, |h, len, op| unsafe {
+            WriteFile(h, bytes.as_ptr(), len, null_mut(), op)
+        });
+        // Cancellation can race the delivery of a frame prefix. Even a
+        // BufWriter flushing during drop must never retry it on this channel.
+        if result.is_err() {
+            self.peer.write_failed.store(true, Ordering::Release);
+        }
+        result
     }
 
     pub(crate) fn read_timeout(&mut self, bytes: &mut [u8], timeout_ms: u32) -> io::Result<usize> {
@@ -452,10 +471,9 @@ impl Read for Connection {
 
 impl Write for Connection {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        // SAFETY: transfer retains the immutable slice through completion.
-        self.transfer(bytes.len(), INFINITE, |h, len, op| unsafe {
-            WriteFile(h, bytes.as_ptr(), len, null_mut(), op)
-        })
+        // An idle client may wait indefinitely for its next request, but
+        // an active frame must make progress within the write budget.
+        self.write_timeout(bytes, 15_000)
     }
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
@@ -614,6 +632,17 @@ mod tests {
             thread::sleep(Duration::from_millis(20));
             connection.write_all(b"request")?;
             reply.join().unwrap();
+            // The server waits for this process and never reads again.
+            let mut second = connection.try_clone()?;
+            let block = vec![0; 1024 * 1024];
+            assert_eq!(
+                connection.write_timeout(&block, 20).unwrap_err().kind(),
+                ErrorKind::TimedOut
+            );
+            assert_eq!(
+                second.write(b"x").unwrap_err().kind(),
+                ErrorKind::BrokenPipe
+            );
             return Ok(());
         }
         let mut listener = Listener::bind()?;

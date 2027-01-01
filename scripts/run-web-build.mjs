@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { guardedNodeOptions } from "./lib/document-consumer-node-options.mjs";
+import { publishedRelease } from "./lib/published-release.mjs";
 import { checkExport, finishNotFound } from "./lib/web-export.mjs";
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
@@ -11,10 +12,15 @@ const next = resolve(web, "node_modules/next/dist/bin/next");
 // The site's own SITE_ORIGIN is the one source; the link graph is checked against it.
 const siteOrigin = /^export const SITE_ORIGIN = "([^"]+)";$/m.exec(readFileSync(resolve(web, "lib/i18n.ts"), "utf8"))?.[1];
 if (!siteOrigin) throw new Error('web/lib/i18n.ts must declare the origin exactly as `export const SITE_ORIGIN = "…";`');
+const repository = /github\.com\/([^/]+\/[^/]+?)(?:\.git)?$/u.exec(JSON.parse(readFileSync(resolve(root, "package.json"), "utf8")).repository.url)?.[1];
+if (!repository) throw new Error("package.json `repository.url` must name the GitHub repository");
+const release = await publishedRelease({ repository, token: process.env.GITHUB_TOKEN });
+console.log(`web build: the newest published release is ${release}`);
 const result = spawnSync(process.execPath, [next, "build", "--webpack"], {
   cwd: web,
   env: {
     ...process.env,
+    AVE_PUBLISHED_RELEASE: release,
     NODE_OPTIONS: guardedNodeOptions(process.env.NODE_OPTIONS),
   },
   stdio: "inherit",
