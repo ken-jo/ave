@@ -1295,11 +1295,11 @@ function SessionResumeDivider({ rowKey, preambleChars }: { rowKey?: string; prea
       data-testid="session-resume-divider"
       className="flex items-center gap-2 py-2 my-2"
     >
-      <span className="h-px flex-1 bg-success-wash" />
+      <span className="h-px flex-1 bg-success-fill" />
       <span className="text-tiny text-success/(--opacity-emphatic) font-medium">
         {t("sessionResumeDivider.resumeLabel", { preambleChars })}
       </span>
-      <span className="h-px flex-1 bg-success-wash" />
+      <span className="h-px flex-1 bg-success-fill" />
     </div>
   );
 }
@@ -1480,7 +1480,7 @@ const STATUS_VARIANTS: Record<CompactStatus, Variant> = {
   },
   content_truncated: {
     label: "checkpointDivider.statusContentTruncated",
-    lineCls: "bg-warning-wash",
+    lineCls: "bg-warning-fill",
     textCls: "text-warning/(--opacity-near)",
   },
   noop: {
@@ -1490,7 +1490,7 @@ const STATUS_VARIANTS: Record<CompactStatus, Variant> = {
   },
   reduced_insufficient_forced: {
     label: "checkpointDivider.statusReducedInsufficient",
-    lineCls: "bg-destructive-wash",
+    lineCls: "bg-destructive-fill",
     textCls: "text-destructive/(--opacity-near)",
   },
 };

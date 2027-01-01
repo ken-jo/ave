@@ -13,12 +13,12 @@ export type ToolbarStatusPillTone = "info" | "muted" | "success" | "warning" | "
 /** Full class strings per tone rather than an interpolated token name: the stylesheet build scans source text for
  * utilities, and a name assembled at runtime is not there to be found. */
 const TONE_CLASS: Record<ToolbarStatusPillTone, string> = {
-  info: "text-foreground [&>svg]:text-info-fill border-info-fill bg-info-wash hover:bg-info-wash",
+  info: "text-foreground [&>svg]:text-info-fill border-info-fill bg-info-wash hover:bg-accent",
   muted: "text-muted-foreground border-border bg-muted/(--opacity-medium)",
-  success: "text-foreground [&>svg]:text-success-fill border-success-fill bg-success-wash hover:bg-success-wash",
-  warning: "text-foreground [&>svg]:text-warning-fill border-warning-fill bg-warning-wash hover:bg-warning-wash",
+  success: "text-foreground [&>svg]:text-success-fill border-success-fill bg-success-wash hover:bg-accent",
+  warning: "text-foreground [&>svg]:text-warning-fill border-warning-fill bg-warning-wash hover:bg-accent",
   destructive:
-    "text-foreground [&>svg]:text-destructive-fill border-destructive-fill bg-destructive-wash hover:bg-destructive-wash",
+    "text-foreground [&>svg]:text-destructive-fill border-destructive-fill bg-destructive-wash hover:bg-accent",
 };
 
 /** Use aria-disabled to keep tooltip progress reachable by pointer and keyboard; explicitly suppress hover tint for inert

@@ -685,7 +685,7 @@ function ProjectRootsBrowser({
           {opErrorOffersEditorSetting ? (
             <button
               type="button"
-              className="shrink-0 rounded px-1 underline hover:bg-destructive-wash"
+              className="shrink-0 rounded px-1 underline hover:bg-accent"
               data-testid="file-action-open-settings"
               onClick={() => requestSettingsSection(EDITOR_COMMAND_SETTINGS_PATH)}
             >
@@ -694,7 +694,7 @@ function ProjectRootsBrowser({
           ) : null}
           <button
             type="button"
-            className="shrink-0 rounded p-0.5 hover:bg-destructive-wash"
+            className="shrink-0 rounded p-0.5 hover:bg-accent"
             aria-label={t("common.close")}
             data-testid="chat-side-panel-op-error-dismiss"
             onClick={() => setOpError(null)}

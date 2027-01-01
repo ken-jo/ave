@@ -64,7 +64,7 @@ describe("input primitives are recessed", () => {
       </div>,
     );
     for (const field of [container.querySelector("input"), container.querySelector("textarea"), container.querySelector("select"), container.querySelector("[data-slot='select-trigger']")]) {
-      expect(classes(field), field?.tagName).toEqual(expect.arrayContaining(["aria-invalid:outline", "aria-invalid:outline-destructive"]));
+      expect(classes(field), field?.tagName).toEqual(expect.arrayContaining(["aria-invalid:outline", "aria-invalid:outline-destructive-fill"]));
     }
   });
 
@@ -141,10 +141,10 @@ describe("buttons press", () => {
     }
   });
 
-  it("draws danger and caution on the press plate with their own 1px edge and label in the state colour", () => {
+  it("draws danger and caution on the press plate with their own 1px edge in the mark colour and the label in ink", () => {
     for (const [variant, colour] of [["danger", "destructive"], ["caution", "warning"]] as const) {
       const { cls, depth, role } = variantClasses(variant);
-      expect(cls, variant).toEqual(expect.arrayContaining(["ave-press", "border", `border-${colour}`, `text-${colour}`]));
+      expect(cls, variant).toEqual(expect.arrayContaining(["ave-press", "border", `border-${colour}-fill`, "text-foreground"]));
       expect(cls.filter((token) => /^hover:bg-/.test(token)), variant).toEqual([]);
       expect(depth, variant).toBe("raise");
       expect(role, variant).toBe("control");

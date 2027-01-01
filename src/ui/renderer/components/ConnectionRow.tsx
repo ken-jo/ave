@@ -116,7 +116,7 @@ export function ConnectionRow({
                 <span
                   className={cn(
                     "inline-flex items-center gap-1.5 text-dense",
-                    state === "attention" ? "text-destructive" : "text-muted-foreground",
+                    state === "attention" ? "text-foreground" : "text-muted-foreground",
                   )}
                   data-state={state}
                   data-testid={`${testId}:state`}

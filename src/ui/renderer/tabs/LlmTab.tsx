@@ -20,7 +20,7 @@ import {
 import { Slider } from "../../../components/ui/slider.js";
 import { Switch } from "../../../components/ui/switch.js";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../../components/ui/tooltip.js";
-import { ChevronDown, ChevronUp, Plus, RefreshCw, Store } from "lucide-react";
+import { ChevronDown, ChevronUp, CircleAlert, Plus, RefreshCw, Store } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -1798,11 +1798,12 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
     const text = parts.join(" · ");
     return (
       <span
-        className={state?.status === "error" ? "text-destructive" : undefined}
         title={text}
         data-provider-sync-status={state?.status ?? "none"}
         data-testid={`llm-tab:connection-subline:${row.id}`}
       >
+        {/* A failed sync is told by the mark before the line; the words stay ink. */}
+        {state?.status === "error" ? <CircleAlert className="mr-1 inline-block size-3 align-[-0.125em] text-destructive-fill" aria-hidden="true" /> : null}
         {text}
       </span>
     );

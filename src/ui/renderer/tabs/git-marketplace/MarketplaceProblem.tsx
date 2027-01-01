@@ -116,7 +116,7 @@ export function MarketplaceProblem(props: MarketplaceProblemProps) {
         </p>
       )}
       <p className="flex gap-2">
-        {allowable ? <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" /> : !policy && <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />}
+        {allowable ? <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning-fill" aria-hidden="true" /> : !policy && <AlertCircle className="mt-0.5 size-4 shrink-0 text-destructive-fill" aria-hidden="true" />}
         <span className="break-words">{text}</span>
       </p>
       {risk !== null && (
