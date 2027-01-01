@@ -286,7 +286,7 @@ describe("work after reading a file", () => {
     beforeEach(async () => {
       vi.spyOn(sandboxCapability, "getHostShellExecutionPlan").mockImplementation(() =>
         buildIssuedHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, activeCapability: mxcShellCapability(), shellSubstrate: "mxc" }));
-      vi.spyOn(BashTool.prototype, "execute").mockImplementation(async () => ({ output: "ok", isError: false }));
+      for (const tool of [BashTool, PowerShellTool]) vi.spyOn(tool.prototype, "execute").mockImplementation(async () => ({ output: "ok", isError: false }));
       for (const folder of ["outside", "project/.git"]) await mkdir(join(root, folder), { recursive: true });
       for (const file of ["outside/o.md", "project/.git/config", "project/.env", "project/server.pem"]) await writeFile(join(root, file), "read me\n");
     });
@@ -297,7 +297,7 @@ describe("work after reading a file", () => {
       const permissionManager = new PermissionManager(join(root, "permissions.json"));
       permissionManager.setMode(mode);
       const loop = makeLoop([...before, call(name, input), END], { permissionManager, headless: !live });
-      for (const tool of [new BashTool(), new ListFilesTool(), new GlobFilesTool(), new GrepFilesTool()]) loop.deps.toolRegistry.register(tool);
+      for (const tool of [new BashTool(), new PowerShellTool(), new ListFilesTool(), new GlobFilesTool(), new GrepFilesTool()]) loop.deps.toolRegistry.register(tool);
       if (during) onSource = () => during(loop);
       await turnExtensionPolicyContext.run({
         allowExternalHooks: true, ...(connected ? { withholdSessionAuthority: true, autonomousHostCommands: true } : {}), ...(live ? {} : { routineProjectApprovalSessionId: loop.sessionId }),
@@ -337,6 +337,12 @@ describe("work after reading a file", () => {
         for (const connected of [true, false]) for (const before of [[READ], MIXED]) expect(await answer(before, tool, { live: false, connected, on: false }), `${connected} ${before.length}`).toBe("refused");
         expect(await answer(MIXED, tool, { live: false, on: true })).toBe("refused");
       });
+    });
+
+    it.each([["bash", "ls", "grep -r x ."], ["powershell", "Get-ChildItem -Recurse", "Get-ChildItem -Recurse | Select-String x"]])("lists the folder in %s, and stops at a search of files nobody named", async (shell, list, search) => {
+      expect(await answer(MIXED, [shell, { command: list }], { live: true })).toBe("runs");
+      expect(await answer(MIXED, [shell, { command: search }], { live: true })).toBe("card");
+      expect(await answer(MIXED, [shell, { command: search }], { live: false })).toBe("refused");
     });
 
     it.each(SHOWN)("still asks where another agent or an app speaks in the turn: %s", async (_name, tool) => {
@@ -679,6 +685,14 @@ describe("work after reading a file", () => {
         });
       });
 
+      // Everyday git work goes on after content from outside, and so does a listing of the subfolders; neither takes a search of them along.
+      it.runIf(shell === "powershell" && process.platform === "win32").each([
+        ["git status", true], ["Get-ChildItem -Recurse", true],
+        ["Get-ChildItem -Recurse; git status", false], ["git status; Get-ChildItem -Recurse | Select-String x", false], ["git push; Get-ChildItem -Recurse | Select-String x", false],
+      ])("joins git with the subfolders after a page and a file: %s runs %s", async (command, runs) => {
+        expect(await ran(command, { before: [call("web_fetch"), READ] })).toBe(runs);
+      });
+
       it.runIf(shell === "powershell").each([
         "git status; $x", "git $args", "git @args", "git status > out.txt", "git status | node x.js", "if ($true) { git status }", "& { git status }", "$x = git status", "curl http://127.0.0.1:4567/",
         "git status; rm -r sub", "git status; Remove-Item sub -Recurse", "git status; zsh x.sh", "git status; Invoke-Expression 'git status'", "git --% status", "git status &", "Set-Alias git npm; git publish",
@@ -813,12 +827,12 @@ describe("work after reading a file", () => {
 
       // Each command takes one whole turn. What mode, history and a missing person change is the same for all of them, so one of each kind shows it.
       const SHOW = shell === "bash" ? "cat" : "Get-Content", LIST = shell === "bash" ? "ls" : "Get-ChildItem";
-      it.each([LIST, ...shell === "bash" ? ["pwd", "cat notes.md", "cat notes.md | head -5", "rg x notes.md", "rg -n x notes.md", "grep -rn x notes.md", "cat notes.md | grep read"] : []])(
+      it.each([LIST, ...shell === "bash" ? ["pwd", "cat notes.md", "cat notes.md | head -5", "rg x notes.md", "rg -n x notes.md", "grep -rn x notes.md", "cat notes.md | grep read"] : ["Get-ChildItem -Recurse", "ls -Recurse -Name"]])(
         "goes on reading the project in isolation: %s", async (command) => { expect(await cards("strict", MIXED, command)).toBe("runs"); });
 
       it.each(["../outside/o.md", ".env", ".git/config", "<root>/outside/o.md"].map((path) => `${SHOW} ${path}`).concat(
         // A search of a folder may read a file that nobody saw.
-        shell === "bash" ? ["grep -r x .", "grep -rn x", "rg --hidden x", "rg x", "rg x .", "rg x notes.md .", "rg -A 3 notes.md", "cat notes.md; grep -rn x"] : []))(
+        shell === "bash" ? ["grep -r x .", "grep -rn x", "rg --hidden x", "rg x", "rg x .", "rg x notes.md .", "rg -A 3 notes.md", "cat notes.md; grep -rn x"] : ["gci -r | sls x", "Get-ChildItem -Recurse -Filter *.md | ForEach-Object { Get-Content $_.FullName }"]))(
         "asks before it reads any other file: %s", async (command) => { expect(await cards("strict", MIXED, command.replace("<root>", root.replaceAll("\\", "/")))).toBe("card"); });
 
       it.each((["strict", "allow"] as const).flatMap((mode) => (["page, file", "file, extension"] as const).flatMap((history) => (["person", "nobody"] as const).map((who) => [mode, history, who] as const))))(
@@ -826,6 +840,7 @@ describe("work after reading a file", () => {
           const before = history === "page, file" ? MIXED : [READ, call("plugin_lookup")], more = who === "nobody" ? { overrides: { approvalSurface: "unavailable" } } : {};
           expect(await cards(mode, before, LIST, more)).toBe("runs");
           expect(await cards(mode, before, `${SHOW} ../outside/o.md`, more)).toBe(who === "nobody" ? "refused" : "card");
+          if (shell === "powershell") expect(await cards(mode, before, "Get-ChildItem -Recurse | Select-String x", more)).toBe(who === "nobody" ? "refused" : "card");
         });
 
       it("asks for the same read in a turn that another agent started", async () => {
