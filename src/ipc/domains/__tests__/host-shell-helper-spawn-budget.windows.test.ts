@@ -68,8 +68,10 @@ const activeDecision = new AsyncLocalStorage<AdmissionDecision>();
 let launchesByDecision: Record<string, Record<string, number>> = {};
 
 function recordLaunch(verb: string): void {
-  const byVerb = launchesByDecision[activeDecision.getStore() ?? "unattributed"] ??= {};
+  const decision = activeDecision.getStore() ?? "unattributed";
+  const byVerb = launchesByDecision[decision] ?? {};
   byVerb[verb] = (byVerb[verb] ?? 0) + 1;
+  launchesByDecision[decision] = byVerb;
 }
 
 function trackDecision<Receiver, Args extends unknown[], Result>(decision: AdmissionDecision, run: (this: Receiver, ...args: Args) => Result) {
