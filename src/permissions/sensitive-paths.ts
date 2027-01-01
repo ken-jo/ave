@@ -710,13 +710,13 @@ export function createProtectedNameTest(): (name: string) => boolean {
 }
 
 export function protectedControlEntryFor(path: string, canonicalize: (path: string) => string = canonicalizePathForMatch, options: { inspectHostFiles?: boolean } = {}): string | undefined {
-  const opened = windowsOpensAs(path);
-  return protectedEntryAsWritten(path, canonicalize, options) ?? (opened === path ? undefined : protectedEntryAsWritten(opened, canonicalize, options));
+  // Only the name as it is written proves a device or share name to be a path of a local drive; the name without its end does not.
+  const local = withoutStreamSuffixes(localDriveAlias(path) ?? path), opened = windowsOpensAs(local);
+  return protectedEntryAsNamed(local, canonicalize, options) ?? (opened === local ? undefined : protectedEntryAsNamed(opened, canonicalize, options));
 }
 
-function protectedEntryAsWritten(path: string, canonicalize: (path: string) => string, options: { inspectHostFiles?: boolean }): string | undefined {
+function protectedEntryAsNamed(local: string, canonicalize: (path: string) => string, options: { inspectHostFiles?: boolean }): string | undefined {
   return withLocalityDecision(() => {
-    const local = withoutStreamSuffixes(localDriveAlias(path) ?? path);
     const normalized = normalizePath(local).normalize("NFC").toLowerCase().replace(/\/+$/u, "");
     const segments = normalized.split("/").filter(Boolean);
     const entry = PROTECTED_ROOT_ENTRIES.find((entry) => {
