@@ -73,7 +73,7 @@ interface HostGitResult { code: number; stdout: string; stderr: string }
  * that one path and never as a pattern; an argument list carries none. `deadline` is a `performance.now()` timestamp for preflight and launch.
  * `bytes`: git runs in the C locale, so a pattern it is given matches a name byte for byte; in the host's own locale, one whose
  * characters the name's bytes are not would match no part of it. */
-interface HostGitCall { stdin?: string; holdPreparedRef?: (signal: AbortSignal) => Promise<void>; signal?: AbortSignal;
+export interface HostGitCall { stdin?: string; holdPreparedRef?: (signal: AbortSignal) => Promise<void>; signal?: AbortSignal;
   refreshLaunch?: () => Promise<boolean>; canLaunch?: () => boolean;
   [WORKFLOW_PUSH]?: true; drivers?: readonly string[]; isolated?: boolean; exact?: boolean | "latin1"; bytes?: boolean;
   staging?: { index: string; alternate: string }; objectDirectory?: string; stdinFd?: number;
@@ -490,8 +490,9 @@ function removeScratch(scratch: string, attempt = 0): void {
   }
 }
 
-const REMOTE_NAME = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/u;
-const COMMIT_ID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
+export const REMOTE_NAME = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/u;
+export const COMMIT_ID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
+export const SIGN_IN_FAILURE = /authentication failed|could not read (?:username|password)|permission denied|could not read from remote|terminal prompts disabled|refusing to prompt for credentials|cannot prompt|unable to get (?:username|password)|\b(?:401|403)\b/iu;
 const REWRITE_KEYS = "^url\\..*\\.(insteadof|pushinsteadof)$";
 const REWRITE_KEY = new RegExp(REWRITE_KEYS, "u");
 
@@ -506,12 +507,12 @@ export function isWorkflowPush(decl: RequestedOutputDecl): boolean {
   return decl.owner === "host" && decl.ownerId === "host:git" && decl.toolName === "git_push";
 }
 
-function pushDeadline(): HostGitCall {
-  return { [WORKFLOW_PUSH]: true, exact: true, bytes: true, requiresFloor: true,
-    deadline: performance.now() + TOOL_TIMEOUT_POLICY.stageWorkspaceGitMs };
+/** A call that may reach a remote: the user's own sign-in, https and ssh only, no prompt, and a git whose hooks the host switched off for certain. */
+export function remoteGitCall(timeoutMs: number = TOOL_TIMEOUT_POLICY.stageWorkspaceGitMs): HostGitCall {
+  return { [WORKFLOW_PUSH]: true, exact: true, bytes: true, requiresFloor: true, deadline: performance.now() + timeoutMs };
 }
 
-function withoutUrlSecrets(url: string): string {
+export function withoutUrlSecrets(url: string): string {
   // Keep the original spelling. Git compares rewrite prefixes against that exact spelling.
   return url.replace(/^([a-z][a-z0-9+.-]*:\/\/)([^/@?#]*)@/iu, (_match, scheme: string, userInfo: string) =>
     scheme.toLowerCase() === "ssh://" ? `${scheme}${userInfo.split(":", 1)[0]}@` : scheme);
@@ -537,11 +538,11 @@ function pushRefOf(runId: string): string {
   return `refs/heads/${runBranch(runId)}`;
 }
 
-async function readPushUrl(git: HostGit, cwd: string, remote: string, call: HostGitCall): Promise<
+export async function readRemoteUrl(git: HostGit, cwd: string, remote: string, call: HostGitCall, use: "push" | "fetch" = "push"): Promise<
   { url: string } | { code: PushRemoteCode }
 > {
   try {
-    const resolved = await git.run(cwd, ["remote", "get-url", "--push", "--all", remote], call);
+    const resolved = await git.run(cwd, ["remote", "get-url", ...use === "push" ? ["--push"] : [], "--all", remote], call);
     if (resolved.code !== 0) {
       const listed = await git.run(cwd, ["remote"], call);
       return { code: listed.code === 0 && listed.stderr === "" && !listed.stdout.split("\n").includes(remote)
@@ -603,9 +604,9 @@ export async function configuredWorkflowPush(git: HostGit, cwd: string, runId: s
   const refused = { code: "remote-not-configured" } as const;
   if (!isPlainRecord(raw) || !hasExactKeys(raw, ["remote"]) || typeof raw.remote !== "string" || !REMOTE_NAME.test(raw.remote)) return refused;
   const { remote } = raw;
-  const call = pushDeadline();
+  const call = remoteGitCall();
   try {
-    const resolved = await readPushUrl(git, cwd, remote, call);
+    const resolved = await readRemoteUrl(git, cwd, remote, call);
     if ("code" in resolved) return resolved.code === "output-remote-local-unsupported" ? { code: resolved.code } : refused;
     const { url } = resolved;
     const ref = pushRefOf(runId);
@@ -615,7 +616,7 @@ export async function configuredWorkflowPush(git: HostGit, cwd: string, runId: s
   } catch { return refused; }
 }
 
-function pushHost(url: string): string {
+export function pushHost(url: string): string {
   if (url.includes("://")) {
     try { return new URL(url).hostname; } catch { return ""; }
   }
@@ -641,7 +642,7 @@ export async function executeWorkflowPush(
   const binding = workflowPushBinding(runId, args);
   if ("code" in binding) return failure(binding.code);
   const { remote, url, ref, sha } = binding;
-  const call = pushDeadline();
+  const call = remoteGitCall();
   let outcome = failure("push-ref-changed");
   let lockSignal: AbortSignal | undefined;
   try {
@@ -653,7 +654,7 @@ export async function executeWorkflowPush(
         const lockedCall = { ...call, signal };
         try {
           if (await readPushCommit(git, cwd, ref, lockedCall) !== sha) return;
-          const resolved = await readPushUrl(git, cwd, remote, lockedCall);
+          const resolved = await readRemoteUrl(git, cwd, remote, lockedCall);
           if ("code" in resolved) { outcome = failure(resolved.code); return; }
           if (resolved.url !== url) { outcome = failure("push-url-changed"); return; }
           if (!await pushConfigMatches(git, cwd, url, lockedCall)) {
@@ -665,7 +666,7 @@ export async function executeWorkflowPush(
           const pushed = await git.run(cwd, ["push", "--porcelain", "--no-follow-tags", "--recurse-submodules=no", "--no-signed", url, `${sha}:${ref}`],
             { ...lockedCall, signal: AbortSignal.any([signal, authority]), refreshLaunch: refreshAuthority, canLaunch: canExecute });
           // Only known diagnostic phrases are retained. A credential helper can write arbitrary secrets to either pipe.
-          const authMessage = pushed.stderr.match(/authentication failed|could not read (?:username|password)|permission denied|could not read from remote|terminal prompts disabled|refusing to prompt for credentials|cannot prompt|unable to get (?:username|password)|\b(?:401|403)\b/iu)?.[0];
+          const authMessage = pushed.stderr.match(SIGN_IN_FAILURE)?.[0];
           const exit = pushed.code === 0 ? "ok"
             : authMessage ? { code: "push-authentication", message: authMessage }
               : /non-fast-forward|fetch first/iu.test(pushed.stdout) ? "push-non-fast-forward" : "push-failed";
@@ -678,7 +679,7 @@ export async function executeWorkflowPush(
       },
     });
     if (locked.code !== 0 && outcome.detail === "push-ref-changed") {
-      const resolved = await readPushUrl(git, cwd, remote, call);
+      const resolved = await readRemoteUrl(git, cwd, remote, call);
       if ("code" in resolved) return failure(resolved.code);
     }
   } catch { /* The ref was not verified, or the outcome was already classified by the attempt. */ }

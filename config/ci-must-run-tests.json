@@ -105,6 +105,8 @@
       "src/tools/__tests__/powershell-pre-card-parse.integration.test.ts",
       "src/tools/__tests__/bash-sandbox-home.native.test.ts",
       "src/tools/__tests__/command-line-allow.native.test.ts",
+      "src/tools/__tests__/unattended-git.native.test.ts",
+      "src/tools/__tests__/unattended-git-killed-host.test.ts",
       "src/tools/__tests__/browser-tools.test.ts",
       "src/tools/__tests__/document-tools-runtime.test.ts",
       "src/tools/__tests__/file-tools.test.ts",
