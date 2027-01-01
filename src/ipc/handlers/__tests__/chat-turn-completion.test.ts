@@ -1,5 +1,5 @@
 import { receivedKeyboardIntent } from "../../../__tests__/support/user-keyboard-turn.js";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createConversationActivityCoordinator } from "../../../engine/conversation-activity-coordinator.js";
 import type { IpcDeps } from "../../types.js";
 import { deferTurnCompletion } from "../chat-stream.js";
@@ -102,9 +102,22 @@ describe("chat turn completion ordering", () => {
     expect(completedEvents(f.sink)).toHaveLength(2);
   });
 
-  it("keeps the completed result and releases the lease when the resume marker fails", async () => {
-    const error = new Error("post-turn storage failed");
-    const f = fixture(vi.fn(async () => { throw error; }));
+  it.each([
+    ["project", "Could not update the project metadata after a completed turn"],
+    ["resume", "Could not record the active conversation after a completed turn"],
+  ])("keeps the result and releases the lease when %s storage fails", async (stage, message) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    onTestFinished(() => { warn.mockRestore(); });
+    const write = async (part: string) => {
+      if (part === stage) throw new Error("private storage details");
+    };
+    const f = fixture(vi.fn(() => write("resume")));
+    const updateSessionMetadata = vi.fn(() => write("project"));
+    Object.assign(f.deps.memoryManager.sessions, { updateSessionMetadata });
+    Object.assign(f.deps.conversationLoop, {
+      getSessionProjectIsDefault: () => false,
+      getSessionProjectContext: () => ({ projectName: "selected" }),
+    });
 
     await expect(handleChatSend(f.deps, {
       input: "first",
@@ -112,7 +125,9 @@ describe("chat turn completion ordering", () => {
       userActivation: true,
     }, f.context)).resolves.toEqual(completedTurn);
 
-    expect(f.deps.memoryManager.sessions.markMainActiveResume).toHaveBeenCalledWith("session-completion");
+    expect(warn.mock.calls).toEqual([[`[chat] ${message}`]]);
+    expect(updateSessionMetadata).toHaveBeenCalledTimes(1);
+    expect(f.deps.memoryManager.sessions.markMainActiveResume).toHaveBeenCalledExactlyOnceWith("session-completion");
     expect(f.runTurn).toHaveBeenCalledTimes(1);
 
     expect(completedEvents(f.sink)).toHaveLength(1);
