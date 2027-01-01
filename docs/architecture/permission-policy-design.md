@@ -425,6 +425,29 @@ decides. The floor never replays state from another scope: a variable operand,
 or a value assigned outside the body, is declined in every body. A sensitive
 literal still visible in the outer command keeps its own floor.
 
+### Unattended Git Work With a Remote
+
+In Allow mode everyday Git work, a push included, runs without a question also
+when nobody is there, in a run that a schedule started as well. After a page and
+a file, only a run with Allow on the command line goes on with it.
+
+An address that a repository has had since before this conversation counts as its
+own, where its settings are closed to isolated commands. That holds for the
+project's own repository and its linked working trees on every system, and for a
+repository nested in the project on macOS only. Any other address needs a saved
+rule for its host.
+
+On Windows, `git fetch`, `git pull` and a push from a project with a pre-push
+hook do not work yet when nobody is there. Ave refuses them before the remote is
+asked and says so. Other pushes work.
+
+### Unattended Push With a Pre-push Hook
+
+When nobody is there, Ave runs the repository's `pre-push` hook isolated, with
+`git hook run --to-stdin`, before it pushes. That needs Git 2.40 or newer in the
+isolated shell; Ave asks the version first and refuses the push with an older
+one. A push without such a hook does not need it.
+
 ### Checked Repository Reads
 
 A direct native Git command can receive `static-complete` only through the
@@ -1111,7 +1134,10 @@ protected alongside configuration.
 Ordinary writes to existing Git metadata directories remain available.
 macOS denies nested controls with case-insensitive patterns and prevents
 creation of missing `.git` entries. Linux and Windows do not protect nested
-repositories. Linux quarantines newly created controls of the write root's own
+repositories. In the contained Windows shell a missing `.git` at a writable root
+loses its deny when a folder above it, up to an enclosing writable root, has a
+`.git`, so git in a folder of the project finds the project's repository. The
+project's own missing `.git` always stays denied. Linux quarantines newly created controls of the write root's own
 repository after exit.
 
 #### Bare layouts and host Git
@@ -3156,6 +3182,10 @@ extension included (`copy.exe`), before the extension-stripped verb. Bare `copy`
   A contained agent can recursively delete the enclosing repository’s refs, index and objects. This can lose unpushed commits and leave the repository unusable. The `.git` directory, config bytes, hooks directory, and configured `core.hooksPath` target survive unchanged. `git config --file <gitdir>/config -l` succeeds and returns the original entries. `git status` exits 128 because the repository is unusable until its refs and HEAD are restored, for example by re-cloning or restoring from a remote. This matches the reference behavior. Turning off **Include enclosing repository** removes this exposure.
 
 **Linked worktree git directories (rule `realhome-linked-gitdir`, owner decision 2026-12-06).** When an approved root of a Windows container PowerShell launch is a linked git worktree, the launch also gets read-only grants for exactly two directories: the worktree's gitdir (`<common>/worktrees/<name>`) and the common dir (`<common>`). The grants are given only when, comparing real paths, the root's `.git` gitfile names `<common>/worktrees/<name>`, that directory's `gitdir` file names the same root's `.git`, its `commondir` resolves to `<common>`, and `<common>` has a git directory's shape (a `HEAD` file and `objects` and `refs` directories). A drive root, a home directory (the account's profile or any other home the path policy anchors on, also by its real path) or anything above it is never granted as `<common>`. A symbolic link, junction or other reparse point anywhere along that chain, or a share or device spelling, refuses both grants. They are derived from the approved roots each time a launch is planned, never stored, and so last only as long as the root's approval. The project root is not widened; a common dir already at or under an approved root gets no nested grant; the read floor, the user's read denies and the Ave home boundary still win over both grants. Git writes into either directory (an index refresh, a commit) stay denied. The macOS and Linux container shells read from `/` and need no such grant.
+
+**Commits in a linked worktree (owner decision 2027-01-01).** On macOS and Linux a contained shell whose write root passes the same check also writes the worktree's gitdir, `<common>/objects`, `<common>/refs/heads` and `<common>/logs/refs/heads` ([linked-worktree-gitdir.ts](../../src/permissions/linked-worktree-gitdir.ts)). A log folder that does not exist gets no grant. If one of the folders or `objects/info` is a link, or a user's deny covers one of the folders, none is opened. A user's deny inside them holds there. A shell held to its folder gets none either. The check and the identity of each folder are repeated right before the start; a difference refuses the start. Inside these folders `config.worktree`, `commondir`, `gitdir`, `hooks`, `modules` and `objects/info/alternates` stay closed: macOS denies the names, and Linux takes away a name that appears during the command. A branch that stands in `packed-refs` cannot be deleted, and Git says so.
+
+**Git's own clean-up in a contained shell.** Git detaches the clean-up it starts after a commit. The isolation ends it with the command, and the `maintenance.lock` it leaves stops every later clean-up of the repository. On macOS and Linux a contained shell therefore gets `gc.autoDetach` and `maintenance.autoDetach` set to `false`.
 
 ### Extension background effects
 

@@ -2523,13 +2523,13 @@ function unresolvedOperand(argument: PowerShellTraversalArgument): boolean {
   return argument.kind === "dynamic" || (argument.kind === "literal" && /[*?[]/.test(argument.value));
 }
 
-function someTraversalStage(parsed: ParsedPowerShellCommand, predicate: (stage: TraversalStage) => boolean): boolean {
+function someTraversalStage(parsed: ParsedPowerShellCommand, predicate: (stage: TraversalStage, place: number) => boolean): boolean {
   const pending = [...parsed.syntax.pipelines!];
   while (pending.length > 0) {
     const pipeline = pending.pop()!;
     for (let stageIndex = 0; stageIndex < pipeline.stages.length; stageIndex += 1) {
       const stage = traversalStage(pipeline, stageIndex);
-      if (stage !== null && predicate(stage)) return true;
+      if (stage !== null && predicate(stage, stageIndex)) return true;
       for (const token of pipeline.stages[stageIndex]!.tokens) {
         if (token.kind === "group") pending.push(...token.body);
         else for (const body of token.nested) pending.push(...body);
@@ -2537,6 +2537,41 @@ function someTraversalStage(parsed: ParsedPowerShellCommand, predicate: (stage: 
     }
   }
   return false;
+}
+
+/** Hand on or count what a listing names, and open no file. */
+const KEEPS_NAMES = new Set(["get-childitem", "where-object", "foreach-object", "sort-object", "select-object", "measure-object", "group-object", "format-table", "format-list", "out-string"]);
+
+/** Whether the command walks the subfolders and may open what it finds: a search of a folder, like `grep -r`. What has no name is unread and asks by itself. */
+export function mayOpenListedSubfolders(input: PowerShellCommandInput): boolean {
+  const parsed = asPowerShellCommand(input);
+  if (parsed.analysisLimited || parsed.syntax.pipelines === null) return false;
+  return someTraversalStage(parsed, (stage) => stage.name === "get-childitem" && stageDefinitelyTraverses(stage)) && someTraversalStage(parsed, ({ name }) => name !== undefined && !KEEPS_NAMES.has(name));
+}
+
+// The Bash check (bash-ast-validator.ts) refuses these too; the last three run a pipe's text in PowerShell's own way.
+const ESCALATORS = new Set(["sudo", "su", "doas"]);
+const PIPED_SHELLS = new Set(["sh", "bash", "dash", "zsh", "ksh", "fish", "powershell", "pwsh", "invoke-expression"]);
+
+/** Why a program is refused as in Bash: it raises rights, or it is a shell that runs what a pipe hands it. */
+export function refusedPowerShellProgram(name: string, piped: boolean, args: readonly { kind: string; name?: string }[]): string | undefined {
+  const program = canonicalName(name).replace(/\.exe$/u, "");
+  if (ESCALATORS.has(program)) return "raising rights is not allowed";
+  return piped && PIPED_SHELLS.has(program) && !args.some((argument) => argument.kind === "parameter" && /^[a-z]*c/iu.test(argument.name ?? ""))
+    ? "running text from a pipe is not allowed" : undefined;
+}
+
+/** The same answer from the text alone, for the place before any card. */
+export function powerShellProgramRefusal(input: PowerShellCommandInput): string | undefined {
+  const parsed = asPowerShellCommand(input);
+  const pipelines = parsed.syntax.pipelines ?? parsed.syntax.permissionPipelines;
+  if (parsed.analysisLimited || pipelines === undefined) return undefined;
+  let reason: string | undefined;
+  someTraversalStage({ ...parsed, syntax: { pipelines } }, ({ name, args }, place) => {
+    reason = refusedPowerShellProgram(name ?? "", place > 0, args);
+    return reason !== undefined;
+  });
+  return reason;
 }
 
 /** Definite: some command element certainly walks a tree (the host block's rule). Unparsed input is undecided, not definite. */

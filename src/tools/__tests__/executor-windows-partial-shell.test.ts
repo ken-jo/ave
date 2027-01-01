@@ -724,7 +724,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     ])("refuses %s before the card whether or not the parser answers", async (command) => {
       const { content, cards, executed } = await answerWithoutParser(command);
       expect({ cards, executed }).toEqual({ cards: 0, executed: 0 });
-      expect(content).toMatch(/dynamic (?:path )?argument is not allowed: \$.*Use a literal/su);
+      expect(content).toMatch(command.endsWith("| iex") ? /running text from a pipe is not allowed/u : /dynamic (?:path )?argument is not allowed: \$.*Use a literal/su);
     });
 
     it.each([

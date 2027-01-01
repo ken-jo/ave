@@ -281,6 +281,8 @@ export async function initSandboxGate(
     if (monitor) {
       const { backgroundShellManager } = await import("../../tools/shell-tools.js");
       monitor.on("resume", backgroundShellManager.reconcileContainedShells);
+      const { bindWaitingShellPower } = await import("../../tools/waiting-shells.js");
+      bindWaitingShellPower(monitor);
     }
   }
 

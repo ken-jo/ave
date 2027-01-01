@@ -32,6 +32,7 @@ import { hookChainFromDispatch } from "./pipeline/audit-entries.js";
 import { runScriptHook, scriptHookRefusal } from "./invocation-services.js";
 import { HookInputMutationRequest, attachHookControlContext, hookInfluenceContext } from "../hooks/hook-influence.js";
 import { canReadVerifiedShellPaths } from "./shell-path-policy.js";
+import { powerShellProgramRefusal } from "../permissions/rules/powershell-exfiltration.js";
 import type { VerifiedReadPath } from "../permissions/rules/verified-read-inputs.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { hostTerminalApprovalFacts } from "./pipeline/host-terminal-approval.js";
@@ -44,6 +45,7 @@ import { assertIssuedConversationShellRoute, ConversationShellRouteChangedError 
 import { hasVerifiedHostRead, prepareVerifiedShellCommand, requiresVerifiedHostReadDecision, type VerifiedShellCommand } from "../permissions/verified-shell-command.js";
 import { isPowerShellStartupPinned } from "../shared/powershell-startup-policy.js";
 import { withHostCdFaults } from "../shared/shell-execution.js";
+import { takeWaitingShell } from "./waiting-shells.js";
 import { hostShellAnalysisFacts, prepareShellInvocation, preparedShellFacts, bindPreparedShellExecutableReadPaths, disposePreparedShellInvocation, type PreparedShellInvocation } from "./prepared-shell-invocation.js";
 import { resolveHostShellWorkingDirectory } from "../permissions/host-shell-execution-permit.js";
 import { discoverEnclosingRepository } from "../permissions/enclosing-repository-discovery.js";
@@ -1696,6 +1698,7 @@ async function runToolInvocationAttempt(
       disposableSubstrate,
       get disposableShellRoute() { return disposableShellRouteSelected(); },
       newRepositories: { controls: [] },
+      unattendedGit: {},
       guestCwd: isBrokerGuestRoutePlan(executionRoutePlan) ? executionRoutePlan.cwd : undefined,
       ...(permissionStoreError === undefined ? {} : { permissionStoreError }),
     };
@@ -2607,7 +2610,10 @@ async function runToolInvocationAttempt(
           executionCwd, resolvedCwd: resolveHostShellWorkingDirectory(executionCwd, finalInput.cwd as string | undefined),
           toolUseId: toolUse.id, plan: hostShellExecutionPlan,
           verifiedShellCommand: requiresVerifiedHostReadDecision(verifiedShellCommand) ? undefined : verifiedShellCommand,
-        }, abortSignal);
+        }, abortSignal, disposableShellRouteSelected() ? undefined : takeWaitingShell(sessionId, {
+          cwd: resolveHostShellWorkingDirectory(executionCwd, finalInput.cwd as string | undefined), plan: hostShellExecutionPlan,
+          background: finalInput.run_in_background === true, verified: verifiedShellCommand !== undefined,
+        }));
         invocationPermissionContext.windowsNativeInvocation = preparedShellFacts(preparedShellInvocation).windowsNativeInvocation;
       } catch (error) {
         const msg = `Shell preparation failed: ${errorMessage(error)}`;
@@ -2901,6 +2907,10 @@ async function runToolInvocationAttempt(
       await auditCurrentToolCall(sessionId, toolUse.name, source, trust, finalInput, msg, true, startTime, { decision: "deny", reason: auditReason, provenance: RULE_PROVENANCE }, Infinity, invocationPermissionContext, invocationCategory, executionCwd);
       return withHostShellExecutionPlan({ tool_use_id: toolUse.id, content: msg, is_error: true, hostRefused: true, durationMs });
     };
+    if (isCanonicalPowerShellTool(tool) && typeof finalInput.command === "string") {
+      const refusal = powerShellProgramRefusal(finalInput.command);
+      if (refusal !== undefined) return await denyStructuralShellCommand(`PowerShell command blocked: ${refusal}`, refusal);
+    }
     if (
       isCanonicalPowerShellTool(tool) &&
       executionRoutePlan?.route === "disposable-container" &&
