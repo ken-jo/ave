@@ -1,3 +1,4 @@
+import { COMMAND_LINE } from "../../../__tests__/support/turn-start.js";
 import { t } from "../../../i18n/index.js";
 import { STAGE_REPORT_FAILURE_TOOL } from "../../../shared/workflow-template-types.js";
 import { emptyStageEnvelope } from "../../../work-board/workflow/__tests__/stage-fixtures.js";
@@ -337,7 +338,7 @@ it("refuses a headless proposal with a named reason and no confirmable draft", a
 it("refuses a proposal when the owner is unattended", async () => {
   await withTemplateProposal(async ({ path, propose }) => {
     const result = await runWithEffectGateContext({
-      toolName: proposalToolName, headless: false, sessionId: reportSessionId, permissionContext: { ownerUnattended: true },
+      toolName: proposalToolName, headless: false, sessionId: reportSessionId, permissionContext: { start: COMMAND_LINE },
     }, () => propose(reportDraft));
     expect(result.isError).toBe(true);
     expect(JSON.parse(result.output)).toEqual({ error: "human-confirmation-unavailable" });

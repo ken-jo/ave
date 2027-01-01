@@ -1,3 +1,4 @@
+import { COMMAND_LINE } from "../../__tests__/support/turn-start.js";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -2181,7 +2182,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
   it.each<{ kind: string; policy?: Omit<TurnExtensionPolicy, "allowExternalHooks"> }>([
     { kind: "headless", policy: { headless: true } },
     { kind: "remote", policy: { remoteControllerAuthority: { kind: "tailnet-controller", actorId: "tailnet:fixture" } } },
-    { kind: "unattended owner", policy: { ownerUnattended: true } },
+    { kind: "unattended owner", policy: { start: COMMAND_LINE } },
     { kind: "scheduled stage", policy: { unattendedStage: true } },
     { kind: "permission floor", policy: { floor: { code: "other-principal", reason: "Fixture floor" } } },
     { kind: "withheld authority", policy: { withholdSessionAuthority: true } },
