@@ -130,11 +130,24 @@ function makeMainLoop() {
   };
 }
 
+async function updateSessionMetadata(
+  this: {
+    loadSessionMetadata(id: string): Record<string, unknown> | null;
+    saveSessionMetadata(id: string, metadata: Record<string, unknown>): Promise<void>;
+  },
+  id: string,
+  update: (current: Record<string, unknown> | null) => Record<string, unknown> | undefined,
+) {
+  const next = update(this.loadSessionMetadata(id));
+  if (next !== undefined) await this.saveSessionMetadata(id, next);
+}
+
 function makeSideChatStore(existing?: Record<string, unknown>) {
   return {
     sessions: {
       loadSessionMetadata: vi.fn((_sessionId: string): Record<string, unknown> | null => existing ?? null),
       saveSessionMetadata: vi.fn(async (_sessionId: string, _metadata: Record<string, unknown>) => {}),
+      updateSessionMetadata,
       findPaneSession: vi.fn((_tabId: string): string | undefined => undefined),
       loadSession: vi.fn((_sessionId: string): unknown[] | null => null),
       hasSessionTranscript: vi.fn((_sessionId: string) => false),
@@ -912,6 +925,7 @@ function makePaneStore(files: Record<string, unknown[]>, paneOf: Record<string, 
     sessions: {
       loadSessionMetadata: vi.fn((id: string) => metadata.get(id) ?? null),
       saveSessionMetadata: vi.fn(async (id: string, next: Record<string, unknown>) => { metadata.set(id, next); }),
+      updateSessionMetadata,
       findPaneSession: vi.fn((tabId: string) => [...metadata.entries()]
         .find(([id, row]) => row.paneTabId === tabId && row.archivedAt === undefined && id in files)?.[0]),
       loadSession: vi.fn((id: string) => files[id] ?? null),

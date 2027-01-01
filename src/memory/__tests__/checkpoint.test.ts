@@ -703,7 +703,7 @@ describe("pruneCheckpointsDiscardedByRewind", () => {
     await mm.sessions.saveSessionMetadata(SESSION_A, { checkpoints: [makeCheckpoint({ compactNum: 1 })] });
     await mm.sessions.saveCheckpointSnapshot(SESSION_A, 1, [question("original")]);
     await mm.sessions.saveCheckpointSnapshot(SESSION_A, 2, [question("other")]);
-    const save = vi.spyOn(mm.sessions, "saveSessionMetadata").mockRejectedValueOnce(new Error("disk full"));
+    const save = vi.spyOn(mm.sessions, "updateSessionMetadata").mockRejectedValueOnce(new Error("disk full"));
     try {
       await expect(mm.sessions.pruneCheckpointsDiscardedByRewind(SESSION_A, [boundary(1)])).rejects.toThrow("disk full");
     } finally { save.mockRestore(); }

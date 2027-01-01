@@ -31,6 +31,7 @@ export function makeConversationLoopMemoryManager(
   messages: GenericMessage[] | null = [],
   sessionId = "abe633f3-a47a-4758-874e-abe9160daf36",
 ): ConversationLoopDeps["memoryManager"] {
+  type Sessions = ConversationLoopDeps["memoryManager"]["sessions"];
   const sessions: Record<string, GenericMessage[]> = messages === null ? {} : { [sessionId]: messages };
   return {
     ...makePromptMemorySource(),
@@ -43,7 +44,12 @@ export function makeConversationLoopMemoryManager(
         sessions[id] = msgs;
       }),
       saveSessionMetadata: vi.fn(),
-      appendCheckpoint: vi.fn((_meta: unknown, cp: unknown) => ({ checkpoints: [cp],
+      async updateSessionMetadata(this: Sessions, ...[id, edit, options]: Parameters<Sessions["updateSessionMetadata"]>) {
+        const next = edit(this.loadSessionMetadata(id));
+        if (next !== undefined) await this.saveSessionMetadata(id, next, options?.hint);
+      },
+      appendCheckpoint: vi.fn<Sessions["appendCheckpoint"]>((meta, cp) => ({
+        ...meta, checkpoints: [...(meta.checkpoints ?? []), cp],
       })),
       saveCheckpointSnapshot: vi.fn(),
       keepTranscriptTitle: vi.fn(),

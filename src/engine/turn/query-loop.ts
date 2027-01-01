@@ -1010,7 +1010,7 @@ export async function queryLoop(
       });
       // Flush completed rows before assembling the next provider request.
       const roundJournal = self.activeTurnJournal;
-      if (roundJournal) await roundJournal.settled();
+      if (roundJournal) await roundJournal.settledUnlessOnlyRead();
       while (browserHandbacks.deliveryPending) await browserHandbacks.deliveryPending;
       let requestForRound = assembleRoundRequest();
       self.lastRoundInputProjection = projectRound(requestForRound.messages);
@@ -1676,7 +1676,8 @@ export async function queryLoop(
       continuationCarryText = "";
       continuationCarryThought = "";
       // Flush calls before tool execution so recovery can show interrupted work with unknown results. A round that only reads files
-      // has no such work: its calls are written with their results, which the next request waits for.
+      // has no such work: its calls are written with their results, beside the next request. This wait holds a change back until
+      // the rows of every read before it are on disk as well.
       if (roundJournal && persistedToolCalls.length > 0 && !onlyReadsFiles(persistedToolCalls)) await roundJournal.settled();
 
       if (thoughtContent.length > 0) {
@@ -2129,7 +2130,7 @@ export async function queryLoop(
           onToolResult: async (result) => {
             pendingToolResult = pendingToolResult.then(() => appendToolResult(result));
             await pendingToolResult;
-            await self.activeTurnJournal?.settled();
+            await self.activeTurnJournal?.settledUnlessOnlyRead();
           },
           callbacks: {
             onToolStart: (name, input, meta) => {
