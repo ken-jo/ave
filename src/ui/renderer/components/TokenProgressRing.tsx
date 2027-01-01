@@ -59,10 +59,10 @@ export function TokenProgressRing({
 
   const strokeColor =
     pct < 50
-      ? "hsl(var(--success))"
+      ? "hsl(var(--success-fill))"
       : pct < 80
-        ? "hsl(var(--warning))"
-        : "hsl(var(--destructive))";
+        ? "hsl(var(--warning-fill))"
+        : "hsl(var(--destructive-fill))";
 
   const ring = (
     // A readout, not a command: no plate (docs/DESIGN.md, Depth: no convex without a press), the dense box as its target.

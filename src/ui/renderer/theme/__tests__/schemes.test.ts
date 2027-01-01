@@ -400,6 +400,8 @@ describe("curated color schemes", () => {
       const meanings = ["warning", "destructive", "success", "info"] as const;
       const marks = meanings.map((name) => [name, rgbHex(tokens[`${name}-fill`])] as const);
       for (const [name, mark] of marks) {
+        // A mark is told by its hue: it is never moved so far that it washes out to a grey or a near white.
+        expect(hexToOklch(mark).c, `${name} mark chroma`).toBeGreaterThanOrEqual(0.05);
         expect(contrastRatio(mark, rgbHex(tokens[`${name}-wash`])), `${name} mark on its tint`).toBeGreaterThanOrEqual(3);
         // The Signal rule's own floor: 0.06 from every status, also for a red-green deficient viewer.
         expect(statusDistance(mark, rgbHex(tokens.signal)), `${name} vs signal`).toBeGreaterThanOrEqual(SIGNAL_MIN_CVD_DISTANCE);

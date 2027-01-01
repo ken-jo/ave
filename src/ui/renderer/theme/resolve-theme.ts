@@ -252,11 +252,14 @@ function statusMarks(sources: Readonly<Record<(typeof MEANINGS)[number], string>
     // deficient eye. Each mark after the first moves further from the ground until it is told apart from those placed.
     const nearest = (hex: string) => Math.min(...placed.map((other) => statusDistance(hex, other)));
     let mark = at(l), distance = nearest(mark);
+    // Toward the ground first: where the contrast allows it, the mark keeps its chroma there, and away from the ground
+    // a light mark in a dark scheme washes out to near white.
     for (let moved = 0.005; distance < STATUS_MARK_DISTANCE && moved <= MARK_REACH; moved += 0.005) {
-      const candidate = at(l + (dark ? moved : -moved));
-      if (!clears(candidate)) continue;
-      const found = nearest(candidate);
-      if (found > distance) [mark, distance] = [candidate, found];
+      for (const candidate of [at(l + (dark ? -moved : moved)), at(l + (dark ? moved : -moved))]) {
+        if (!clears(candidate)) continue;
+        const found = nearest(candidate);
+        if (found > distance) [mark, distance] = [candidate, found];
+      }
     }
     placed.push(mark);
     out[`${name}-fill`] = mark;

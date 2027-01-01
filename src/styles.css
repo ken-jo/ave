@@ -505,7 +505,8 @@
     background-color: var(--ave-mark);
     vertical-align: 0.06em;
   }
-  :is(.ave-mark-destructive, .ave-mark-warning, .ave-mark-success, .ave-mark-info):has(> svg)::before {
+  :is(.ave-mark-destructive, .ave-mark-warning, .ave-mark-success, .ave-mark-info):has(> svg)::before,
+  :is(.ave-mark-destructive, .ave-mark-warning, .ave-mark-success, .ave-mark-info):empty::before {
     content: none;
   }
   /* Words inside a tinted element need no second mark: the tint and its edge are the mark. */

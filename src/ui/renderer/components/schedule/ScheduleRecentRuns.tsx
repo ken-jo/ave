@@ -28,7 +28,7 @@ export function scheduleRunLabel(run: RoutineRun): string {
 export function ScheduleRunIcon({ status }: { status: RoutineRunDisplay | "running" }) {
   if (status === "running") return <Loader icon={LoaderCircle} className="text-info-fill" />;
   const Icon = { done: Check, "needs-you": CircleDot, failed: AlertCircle, skipped: SkipForward }[status];
-  const tone = { done: "ave-mark-success", "needs-you": "text-signal", failed: "ave-mark-destructive", skipped: "ave-mark-warning" }[status];
+  const tone = { done: "text-success-fill", "needs-you": "text-signal", failed: "text-destructive-fill", skipped: "text-warning-fill" }[status];
   return <Icon className={`h-3.5 w-3.5 shrink-0 ${tone}`} aria-hidden />;
 }
 

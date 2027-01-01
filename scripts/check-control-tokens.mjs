@@ -8,7 +8,8 @@
 //     `bg-warning-wash` and the line is `border-warning-fill`, each solved per scheme;
 //   - a line in the text-capable colour (`border-warning`): the line is the mark, `border-warning-fill`;
 //   - a solid ground in the text-capable colour without its ink (`bg-destructive` with no `text-destructive-foreground`
-//     in the same class list): a dot or a bar is the mark, `bg-destructive-fill`.
+//     in the same class list): a dot or a bar is the mark, `bg-destructive-fill`;
+//   - a glyph or a graphic in the text-capable colour (`stroke-warning`, `hsl(var(--warning))` in code): the mark again.
 // The scan covers what styles.css's `@source "./**/*.{ts,tsx,html}"` feeds Tailwind, plus `@apply` in stylesheets. A
 // missing scan root fails closed rather than reporting a clean tree.
 import { readFileSync } from "node:fs";
@@ -27,6 +28,13 @@ const AT_A_STRENGTH = new RegExp(`${LEFT}((?:[\\w\\[\\]=&>-]+:)*)(${PAINT})-(${M
 const TEXT_COLOUR_LINE = new RegExp(`${LEFT}((?:[\\w\\[\\]=&>-]+:)*)(border(?:-[trblxyse])?|ring|outline|divide)-(${MEANING})(?![\\w/-])`, "g");
 const SOLID_GROUND = new RegExp(`${LEFT}((?:[\\w\\[\\]=&>-]+:)*)bg-(${MEANING})(?![\\w/-])`, "g");
 const CLASS_LIST = /(["'`])((?:(?!\1)[^\n\\]|\\.)*)\1/g;
+
+// A graphic drawn in code (an svg stroke, a canvas, an inline style) reads the custom property itself: the text-capable
+// colour is not a graphic's colour either.
+const VAR_IN_CODE = new RegExp(`var\\(--(${MEANING})\\)`, "g");
+const GLYPH_PAINT = new RegExp(`${LEFT}((?:[\\w\\[\\]=&>-]+:)*)(fill|stroke)-(${MEANING})(?![\\w/-])`, "g");
+// The theme layer defines and projects the custom properties; it names them by right.
+const THEME_FILE = /^src\/ui\/renderer\/(?:theme\/|components\/mcp-app-host-context\.ts$)/;
 
 const TEST_FILE = /\.(?:test|spec)\.tsx?$/;
 
@@ -74,6 +82,10 @@ for (const dir of SCAN_DIRS) {
       for (const m of line.matchAll(COLOURED_WORD)) violations.push(`${at}  ${m[0]} (words are ink: ave-mark-${m[2]} for the words, text-${m[2]}-fill for an icon)`);
       for (const m of line.matchAll(AT_A_STRENGTH)) violations.push(`${at}  ${m[0]} (no strengths: bg-${m[3]}-wash for a tint, border-${m[3]}-fill for a line)`);
       for (const m of line.matchAll(TEXT_COLOUR_LINE)) violations.push(`${at}  ${m[0]} (a line is the mark: ${m[2]}-${m[3]}-fill)`);
+      for (const m of line.matchAll(GLYPH_PAINT)) violations.push(`${at}  ${m[0]} (a glyph is the mark: ${m[2]}-${m[3]}-fill)`);
+      if (!p.endsWith(".css") && !THEME_FILE.test(rel)) {
+        for (const m of line.matchAll(VAR_IN_CODE)) violations.push(`${at}  ${m[0]} (a graphic is the mark: var(--${m[1]}-fill))`);
+      }
       // A solid ground keeps its pair: the class list that names it also names its ink.
       const lists = p.endsWith(".css") ? [line] : [...line.matchAll(CLASS_LIST)].map((m) => m[2]);
       for (const list of lists) {

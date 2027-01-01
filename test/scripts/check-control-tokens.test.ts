@@ -83,6 +83,19 @@ describe("check-control-tokens", () => {
     expect(result.stderr).not.toContain("Dot.tsx:2");
   });
 
+  it("rejects a glyph or a graphic in the text-capable colour, in a class or read in code, outside the theme layer", () => {
+    const root = createRoot({
+      "src/ui/renderer/Ring.tsx": `const stroke = pct < 80 ? "hsl(var(--warning))" : "hsl(var(--destructive-fill))";\nexport const cls = "stroke-success";\n`,
+      "src/ui/renderer/theme/host-theme-tokens.ts": `export const source = "hsl(var(--warning))";\n`,
+    });
+    const result = runGateScript(SCRIPT, root);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("src/ui/renderer/Ring.tsx:1  var(--warning) (a graphic is the mark: var(--warning-fill))");
+    expect(result.stderr).toContain("src/ui/renderer/Ring.tsx:2  stroke-success");
+    expect(result.stderr).not.toContain("destructive-fill) (");
+    expect(result.stderr).not.toContain("host-theme-tokens.ts");
+  });
+
   it("reads a stylesheet only through @apply, and leaves custom properties and test files alone", () => {
     const root = createRoot({
       "src/styles.css": `.a { color: hsl(var(--warning)); --color-warning: hsl(var(--warning)); }\n/* text-warning in a comment */\n.b { @apply text-warning; }\n`,
