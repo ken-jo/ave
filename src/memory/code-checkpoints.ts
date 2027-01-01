@@ -56,9 +56,17 @@ const StoredChangeSchema = ChangeSchema.omit({ before: true }).extend({
   storageBytes: z.number().int().min(0).max(CODE_CHECKPOINT_POLICY.maxStorageBytes),
   addedLines: z.number().int().min(0).max(CODE_CHECKPOINT_POLICY.maxFileBytes).optional(),
   removedLines: z.number().int().min(0).max(CODE_CHECKPOINT_POLICY.maxFileBytes).optional(),
+  /** Present while a step that takes the file from this content to `afterHash` is not known to be finished. */
+  from: HashSchema.optional(),
 });
 const StoredTurnSchema = TurnSchema.extend({ changes: z.array(StoredChangeSchema) });
-const IndexSchema = z.object({ version: z.literal(2), turns: z.array(StoredTurnSchema) });
+const STAGED_NAME_PATTERN = /^\.ave-restore-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const IndexSchema = z.object({
+  version: z.literal(2),
+  turns: z.array(StoredTurnSchema),
+  /** Replacement files written beside their targets; listed before they exist, so one left by an ended app is removed. */
+  staged: z.array(z.string().refine((path) => isAbsolute(path) && STAGED_NAME_PATTERN.test(basename(path)))).optional(),
+});
 type Change = z.infer<typeof ChangeSchema>;
 type StoredChange = z.infer<typeof StoredChangeSchema>;
 type Turn = z.infer<typeof StoredTurnSchema>;
@@ -77,19 +85,91 @@ const liveChildren = new Map<string, number>();
 /** Those of {@link liveChildren} whose edits no turn records. */
 const unrecordedChildren = new Map<string, number>();
 const pendingUnavailable = new Map<string, DeferredSession>();
-/** Line counts of edits already made, kept until the next ledger write: display data that is not worth a durable write of its own. */
-const pendingCounts = new Map<string, { dir: string; addedLines: number; removedLines: number }>();
-const countsKey = (turn: TurnIdentity, change: StoredChange): string =>
+/**
+ * Steps known to be finished since the last ledger write, with their line counts. They reach the disk with the next write;
+ * after an app that ended before it, the file itself tells whether the step happened.
+ */
+const finishedSteps = new Map<string, { dir: string; addedLines?: number; removedLines?: number }>();
+/** The staged files of this process, with the ledger directory that lists them. */
+const stagedFiles = new Map<string, string>();
+const stepKey = (turn: TurnIdentity, change: StoredChange): string =>
   JSON.stringify([namespace.dir, turn.sessionId, turn.messageId, change.path, change.before, change.beforeHash, change.afterHash]);
-function applyPendingCounts(turns: Turn[]): Turn[] {
-  if (pendingCounts.size === 0) return turns;
+
+/** Records that the file is about to go from what the change describes now to `to`. Save the ledger before touching the file. */
+function beginStep(change: StoredChange, to: string | null): void {
+  change.from = change.afterHash;
+  change.afterHash = to;
+  // The recorded counts described the old content; the review recomputes them from the files.
+  delete change.addedLines;
+  delete change.removedLines;
+}
+
+function finishStep(turn: TurnIdentity, change: StoredChange): void {
+  delete change.from;
+  finishedSteps.set(stepKey(turn, change), { dir: namespace.dir });
+}
+
+/**
+ * Closes every open step. One that no running code finished was cut off, and the file tells what became of it: its result
+ * means it happened, the content from before means it did not. With anything else in the file the step stays open and undo refuses.
+ */
+async function settleSteps(turns: Turn[]): Promise<boolean> {
+  let settled = false;
   for (const turn of turns) {
     for (const change of turn.changes) {
-      const counts = pendingCounts.get(countsKey(turn, change));
-      if (counts) { change.addedLines = counts.addedLines; change.removedLines = counts.removedLines; }
+      const finished = finishedSteps.get(stepKey(turn, change));
+      if (finished) {
+        delete change.from;
+        if (finished.addedLines !== undefined) change.addedLines = finished.addedLines;
+        if (finished.removedLines !== undefined) change.removedLines = finished.removedLines;
+      }
+      if (change.from === undefined) continue;
+      const file = await snapshot(change.path).catch(() => undefined);
+      const current = file && hash(file.bytes);
+      if (current === undefined || (current !== change.from && current !== change.afterHash)) continue;
+      change.afterHash = current;
+      delete change.from;
+      settled = true;
     }
   }
-  return turns;
+  return settled;
+}
+
+/**
+ * At an ordinary quit: a person's edit outside a turn has no later ledger write that would record it as finished.
+ * Bounded, because a file change stuck in the system holds the queue and the steps of the quit after this one must still
+ * run. A mark that is not saved is settled from the file at the next use.
+ */
+export async function saveFinishedCheckpointSteps(waitMs = 1_000): Promise<void> {
+  if (finishedSteps.size === 0) return;
+  const saved = exclusive(async () => { await save(await load()); })
+    .catch((error: unknown) => log.warn("finished checkpoint steps were not saved: %s", (error as Error).message));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<"timed-out">((done) => { timer = setTimeout(() => done("timed-out"), waitMs); });
+  if (await Promise.race([saved, limit]) === "timed-out") log.warn("finished checkpoint steps were not saved within %d ms", waitMs);
+  clearTimeout(timer);
+}
+
+function stagedPathFor(path: string): string {
+  const staged = join(dirname(path), `.ave-restore-${randomUUID()}`);
+  stagedFiles.set(staged, namespace.dir);
+  return staged;
+}
+
+/** Removes the listed staged files that no running code owns. One that cannot be removed stays listed for the next start. */
+async function removeLeftStagedFiles(listed: readonly string[]): Promise<boolean> {
+  let removed = false;
+  for (const path of listed) {
+    if (stagedFiles.has(path)) continue;
+    try {
+      if ((await lstat(path)).isFile()) { await unlink(path); removed = true; }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      stagedFiles.set(path, namespace.dir);
+      log.warn("a staged copy could not be removed: %s", (error as Error).message);
+    }
+  }
+  return removed;
 }
 export function _pendingUnavailableCountForTest(sessionId: string): number {
   return pendingUnavailable.get(childKey(sessionId))?.turns.size ?? 0;
@@ -247,7 +327,16 @@ async function loadLedger(readOnly = false): Promise<Turn[]> {
     await quarantineLedger();
     return [];
   }
-  if (!Array.isArray(index.data)) return applyPendingCounts(index.data.turns);
+  if (!Array.isArray(index.data)) {
+    const settled = await settleSteps(index.data.turns);
+    if (readOnly) return index.data.turns;
+    const removed = await removeLeftStagedFiles(index.data.staged ?? []);
+    // Keep the answer: the same file may hold something else the next time it is looked at.
+    if (settled || removed) {
+      await save(index.data.turns).catch((error: unknown) => log.warn("settled checkpoint steps were not saved: %s", (error as Error).message));
+    }
+    return index.data.turns;
+  }
   const turns: Turn[] = [];
   const images: string[] = [];
   try {
@@ -364,9 +453,10 @@ async function save(turns: Turn[], retained?: Turn): Promise<void> {
     turns.splice(victim.oldest, 1);
   }
   await verifyNamespace();
-  await namespace.writeJson(FILE_NAME, { version: 2, turns });
+  const staged = [...stagedFiles].filter(([, dir]) => dir === namespace.dir).map(([path]) => path);
+  await namespace.writeJson(FILE_NAME, { version: 2, turns, ...(staged.length > 0 ? { staged } : {}) });
   for (const [key, pending] of pendingUnavailable) if (pending.dir === namespace.dir) pendingUnavailable.delete(key);
-  for (const [key, pending] of pendingCounts) if (pending.dir === namespace.dir) pendingCounts.delete(key);
+  for (const [key, step] of finishedSteps) if (step.dir === namespace.dir) finishedSteps.delete(key);
   await sweepImages(turns).catch((error: unknown) => log.warn("checkpoint image cleanup failed: %s", (error as Error).message));
 }
 
@@ -726,7 +816,7 @@ async function checkpointMutation<T>(
             });
             targetSeals.set(path, targetSeal);
           }
-          change = { path, ...await storeImage(before.bytes), mode: before.mode, afterHash: hash(after) };
+          change = { path, ...await storeImage(before.bytes), mode: before.mode, afterHash: hash(after), from: hash(before.bytes) };
           changes.push(change);
         }
         if (tracksEffects) effectPaths.set(effect.path, change);
@@ -804,6 +894,10 @@ async function checkpointMutation<T>(
       return undefined;
     });
     const affected = new Set<StoredChange>();
+    const runStep = async (recordEffect: RecordCheckpointEffect): Promise<T> => {
+      try { return await run(recordEffect); }
+      finally { for (const change of changes) finishStep(turn, change); }
+    };
     let postEffectSeal = seal;
     let effectLocalityFailed = false;
     const recordEffect: RecordCheckpointEffect = (path, options) => {
@@ -856,7 +950,7 @@ async function checkpointMutation<T>(
           else change.removedLines = previousRemoved;
           continue;
         }
-        pendingCounts.set(countsKey(turn, change), { dir: namespace.dir, addedLines: counts.added, removedLines: counts.removed });
+        finishedSteps.set(stepKey(turn, change), { dir: namespace.dir, addedLines: counts.added, removedLines: counts.removed });
       }
     };
     if (!isWindows) {
@@ -872,7 +966,7 @@ async function checkpointMutation<T>(
         await save(turns, turn);
       };
       try {
-        const result = await runUntracked();
+        const result = await runStep(() => {});
         if (result && typeof result === "object" && "isError" in result && result.isError === true) {
           await removeUnchangedPosix();
         }
@@ -887,7 +981,7 @@ async function checkpointMutation<T>(
     }
     let recordCounts = false;
     try {
-      const result = await run(recordEffect);
+      const result = await runStep(recordEffect);
       const failed = Boolean(result && typeof result === "object" && "isError" in result && result.isError === true);
       if (failed || (tracksEffects && affected.size < changes.length)) await removeUnchanged(failed && !effectLocalityFailed);
       recordCounts = !effectLocalityFailed;
@@ -1072,41 +1166,39 @@ async function applyUserFileWrites(
     }
   };
   for (const write of writes) await check(write);
-  const staged = new Map<string, string>();
+  const staged = new Map(writes.filter((write) => write.next !== null).map((write) => [write.path, stagedPathFor(write.path)] as const));
   try {
-    for (const write of writes) {
-      if (write.next === null) continue;
-      const temporary = join(dirname(write.path), `.ave-restore-${randomUUID()}`);
-      const handle = await open(temporary, "wx", 0o600);
-      staged.set(write.path, temporary);
-      try {
-        await handle.writeFile(write.next);
-        await handle.chmod(write.mode);
-        await handle.sync();
-      } finally { await handle.close(); }
-    }
-    // Recheck after staging, before the first destructive operation.
-    for (const write of writes) await check(write);
-    // Write ahead: the ledger describes the new content before the file holds it, so a crash in between
-    // leaves a mismatch that review and rewind refuse, never a checkpoint that silently describes other bytes.
-    const moved: Array<{ change: StoredChange; afterHash: string | null; addedLines?: number; removedLines?: number }> = [];
+    // Write ahead: the ledger names the step and the staged files before either touches the folder. If the app ends in
+    // between, the next use of the ledger sees from the file whether the step happened and removes what was staged.
+    const moved: Array<{ turn: Turn; change: StoredChange; afterHash: string | null; addedLines?: number; removedLines?: number }> = [];
     for (const write of writes) {
       const nextHash = hash(write.next);
       for (const sessionId of new Set(turns.map((turn) => turn.sessionId))) {
         const last = turns.filter((turn) => turn.sessionId === sessionId && !turn.consumed)
-          .flatMap((turn) => turn.changes).filter((change) => change.path === write.path).at(-1);
-        if (!last || last.afterHash !== write.expectedHash) continue;
-        moved.push({ change: last, afterHash: last.afterHash, addedLines: last.addedLines, removedLines: last.removedLines });
-        last.afterHash = nextHash;
-        // The recorded counts described the old content; the review recomputes them from the files.
-        delete last.addedLines;
-        delete last.removedLines;
+          .flatMap((turn) => turn.changes.map((change) => ({ turn, change }))).filter(({ change }) => change.path === write.path).at(-1);
+        if (!last || last.change.afterHash !== write.expectedHash) continue;
+        const { change } = last;
+        moved.push({ ...last, afterHash: change.afterHash, addedLines: change.addedLines, removedLines: change.removedLines });
+        beginStep(change, nextHash);
       }
     }
+    // A file that no message changed is not worth a ledger write on every save: its staged copy stays if the app is killed here.
     if (moved.length > 0) await save(turns);
     try {
       for (const write of writes) {
-        // Saving the ledger took time. The file, the person's grant and the conversation are judged again here, at the
+        const temporary = staged.get(write.path);
+        if (write.next === null || temporary === undefined) continue;
+        const handle = await open(temporary, "wx", 0o600);
+        try {
+          await handle.writeFile(write.next);
+          await handle.chmod(write.mode);
+          await handle.sync();
+        } finally { await handle.close(); }
+      }
+      // Recheck after staging, before the first destructive operation.
+      for (const write of writes) await check(write);
+      for (const write of writes) {
+        // Staging took time. The file, the person's grant and the conversation are judged again here, at the
         // effect itself: a file another program saved meanwhile is not overwritten, and a grant withdrawn meanwhile is
         // not used. The effect is attempted once; a failure is reported, never retried against this now-old check.
         // What remains is the instant between this check and the rename: the platform has no compare-and-swap for a
@@ -1119,15 +1211,18 @@ async function applyUserFileWrites(
         if (accessDenied(write.path)) throw new TurnReviewReadError("turn-review-write-denied");
         if (temporary !== undefined) {
           await renameFileOnce(temporary, write.path);
+          stagedFiles.delete(temporary);
           effects.applied += 1;
         } else if (write.expectedHash !== null) {
           await unlink(write.path);
           effects.applied += 1;
         }
       }
+      for (const { turn, change } of moved) finishStep(turn, change);
     } catch (error) {
       // Describe again whatever is on disk now: each capture keeps the hash its file really has.
       for (const entry of moved) {
+        delete entry.change.from;
         const current = await snapshot(entry.change.path).catch(() => undefined);
         if (current && hash(current.bytes) === entry.change.afterHash) continue;
         entry.change.afterHash = entry.afterHash;
@@ -1156,8 +1251,8 @@ async function applyUserFileWrites(
     }
   } finally {
     for (const temporary of staged.values()) {
-      await unlink(temporary).catch((error: NodeJS.ErrnoException) => {
-        if (error.code === "ENOENT") return;
+      await unlink(temporary).then(() => { stagedFiles.delete(temporary); }, (error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") { stagedFiles.delete(temporary); return; }
         // A staged copy that cannot be removed is left in its folder and named in the log. Once a file was replaced
         // the answer must still say so, so this never becomes the outcome then.
         if (effects.applied === 0) throw error;
@@ -1327,69 +1422,86 @@ export async function restoreCodeCheckpoint(
       const suffix = turns.slice(index).filter((turn) => turn.sessionId === sessionId);
       if (suffix.some((turn) => turn.unavailable) || [...inFlight].some((active) => active.dir === namespace.dir
         && active.sessionId === sessionId)) return { ok: false, error: "code-checkpoint-unavailable" };
-      const plan = new Map<string, StoredChange>();
+      const plan = new Map<string, { first: StoredChange; last: StoredChange }>();
       const conflicts = new Set<string>();
       for (const change of suffix.flatMap((turn) => turn.changes)) {
         const previous = plan.get(change.path);
-        if (previous && previous.afterHash !== change.beforeHash) conflicts.add(change.path);
-        plan.set(change.path, previous ? { ...previous, afterHash: change.afterHash } : { ...change });
+        if (previous && previous.last.afterHash !== change.beforeHash) conflicts.add(change.path);
+        plan.set(change.path, { first: previous?.first ?? change, last: change });
       }
-      const present = new Set<string>();
-      for (const [path, change] of plan) {
-        if (accessDenied(path)) return { ok: false, error: "code-restore-conflict", conflictingFiles: [path] };
+      const holdsResult = async (path: string, afterHash: string | null): Promise<boolean> => {
         const file = await snapshot(path).catch(() => undefined);
-        const parent = change.before === null ? true : await lstat(dirname(path)).then((info) => info.isDirectory(), () => false);
-        if (!file || !parent || hash(file.bytes) !== change.afterHash) conflicts.add(path);
-        else if (file.bytes !== null) present.add(path);
+        return file !== undefined && hash(file.bytes) === afterHash;
+      };
+      const expected = new Map<string, string | null>();
+      for (const [path, { first, last }] of plan) {
+        if (accessDenied(path)) return { ok: false, error: "code-restore-conflict", conflictingFiles: [path] };
+        const parent = first.before === null ? true : await lstat(dirname(path)).then((info) => info.isDirectory(), () => false);
+        if (!parent || !await holdsResult(path, last.afterHash)) conflicts.add(path);
+        expected.set(path, last.afterHash);
       }
       if (conflicts.size) return { ok: false, error: "code-restore-conflict", conflictingFiles: [...conflicts].sort() };
-      const changed = new Set([...plan].filter(([, change]) =>
-        change.beforeHash !== change.afterHash,
-      ).map(([path]) => path));
-      // Stage all replacements before mutation; missing parent directories are external changes and must cause refusal.
-      const staged = new Map<string, string>();
+      const changed = new Map([...plan].filter(([, { first, last }]) => first.beforeHash !== last.afterHash));
+      // Read every original before anything is written: one that is damaged stops the undo here.
+      const originals = new Map<string, { bytes: Buffer; mode: number; temporary: string }>();
+      for (const [path, { first }] of changed) {
+        const { before, mode } = await hydrate(first);
+        if (before !== null) originals.set(path, { bytes: Buffer.from(before, "base64"), mode, temporary: stagedPathFor(path) });
+      }
+      const target = turns[index];
+      const restored = [...plan.values()].map(({ first }) => ({ ...first, afterHash: first.beforeHash }));
+      const undone = new Set<string>();
+      const described = new Map([...changed].map(([path, { last }]) => [path, { ...last }] as const));
       try {
-        for (const [path, change] of plan) {
-          if (change.before === null || !changed.has(path)) continue;
-          const temporary = join(dirname(path), `.ave-restore-${randomUUID()}`);
+        // The undo is a step of each file like any other: one that is cut off is settled file by file and can be run again.
+        for (const { first, last } of changed.values()) beginStep(last, first.beforeHash);
+        if (changed.size > 0) await save(turns);
+        // Stage all replacements before mutation; missing parent directories are external changes and must cause refusal.
+        for (const { bytes, mode, temporary } of originals.values()) {
           const handle = await open(temporary, "wx", 0o600);
-          staged.set(path, temporary);
           try {
-            await handle.writeFile(Buffer.from((await hydrate(change)).before!, "base64"));
-            await handle.chmod(change.mode);
+            await handle.writeFile(bytes);
+            await handle.chmod(mode);
             await handle.sync();
           } finally { await handle.close(); }
         }
         // Recheck all files after staging, before the first destructive operation.
-        for (const [path, change] of plan) {
-          if (accessDenied(path)) conflicts.add(path);
-          const file = await snapshot(path).catch(() => undefined);
-          if (!file || hash(file.bytes) !== change.afterHash) conflicts.add(path);
+        for (const [path, afterHash] of expected) {
+          if (accessDenied(path) || !await holdsResult(path, afterHash)) conflicts.add(path);
         }
         if (conflicts.size) return { ok: false, error: "code-restore-conflict", conflictingFiles: [...conflicts].sort() };
         // A scanner briefly holding a target on Windows must not leave a partial restore.
-        for (const [path, change] of plan) {
-          if (!changed.has(path)) continue;
-          if (change.before === null) {
-            if (present.has(path)) await retryOnFileLock(() => unlink(path));
-          } else await renameFile(staged.get(path)!, path);
+        for (const path of changed.keys()) {
+          const original = originals.get(path);
+          if (original === undefined) await retryOnFileLock(() => unlink(path));
+          else {
+            await renameFile(original.temporary, path);
+            stagedFiles.delete(original.temporary);
+          }
+          undone.add(path);
         }
         // Guard the restored baseline on repeat calls; later points are not forward-restore authority.
         for (const turn of suffix) {
           turn.changes = [];
-          turn.consumed = turn !== turns[index];
+          turn.consumed = turn !== target;
           // Kept marks described changes that no longer exist.
           delete turn.kept;
         }
-        turns[index].changes = [...plan.values()].map((change) => ({
-          ...change,
-          afterHash: change.beforeHash,
-        }));
+        target.changes = restored;
         await save(turns);
         return { ok: true };
       } finally {
-        for (const temporary of staged.values()) {
+        for (const { temporary } of originals.values()) {
           await unlink(temporary).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
+          stagedFiles.delete(temporary);
+        }
+        if (undone.size < changed.size) {
+          // Stopped part-way: the files that were not reached are described as before.
+          for (const [path, { last }] of changed) {
+            delete last.from;
+            if (!undone.has(path)) Object.assign(last, described.get(path));
+          }
+          await save(turns).catch((error: unknown) => log.warn("a stopped undo was not recorded: %s", (error as Error).message));
         }
       }
     } catch { return { ok: false, error: "code-restore-failed" }; }

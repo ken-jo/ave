@@ -78,6 +78,8 @@ const RAW_IMPORTERS: Readonly<Record<string, readonly string[]>> = {
   "src/tools/prepared-shell-invocation.ts": ["createSandboxProcessHome"],
   "src/tools/shell-egress-admission.ts": ["releaseEgressInvocation"],
   "src/tools/shell-tools.ts": ["createSandboxProcessHome"],
+  // A private folder for one git step; no child lives in it longer than the step.
+  "src/tools/unattended-git.ts": ["createSandboxProcessHome"],
 };
 
 function sourceFiles(): string[] {

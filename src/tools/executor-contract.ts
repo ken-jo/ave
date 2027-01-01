@@ -168,6 +168,8 @@ export interface ToolPermissionContext {
   guestPathIsAbsent?: (path: string) => boolean;
   /** Filled by the check: the control folders of new repositories that this one isolated command may create. */
   newRepositories?: { controls: readonly string[] };
+  /** Filled by the check: how Ave runs this one line of everyday git work that nobody watches, its remote parts outside the isolation. */
+  unattendedGit?: Partial<import("./unattended-git-line.js").UnattendedGitWork>;
   /** Host-derived app identity and optional opaque one-shot grant. Never copied into tool metadata. */
   pluginOperation?: PluginOperationInvocationContext;
   /** The installed extension whose own page makes this call; bound by the host, never by the page. */
