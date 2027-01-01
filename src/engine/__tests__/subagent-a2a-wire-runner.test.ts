@@ -495,6 +495,40 @@ describe("SubAgentRunner A2A wire security contract", () => {
     ).toMatchObject({ taskState: "TASK_STATE_CANCELED" });
   });
 
+  it.each(["agent", "parent", "turn"])("reports an unstarted continuation only before the wire turn begins (%s failure)", async (failure) => {
+    const origin = "2eb454b8-ed84-4261-8f58-4f486ee05f13";
+    const resumeId = makeResumeId(origin);
+    const { project, handlerId } = makeBinding();
+    await saveWaitingMetadata(resumeId, origin, {
+      projectRoot: project.root, a2aWireHandlerId: handlerId, a2aWireInternalOrigin: origin,
+    });
+    vi.spyOn(ConversationLoop.prototype, "getSessionProjectRoot").mockReturnValue(project.root);
+    // A provider can fail with the exact same message before producing any output.
+    const error = new Error("sub-agent resume: agent mailbox read failed");
+    const turn = vi.spyOn(ConversationLoop.prototype, "runTurn").mockRejectedValue(error);
+    const runner = new SubAgentRunner({
+      parentDeps: buildLoopDeps(toolRegistry),
+      toolRegistry,
+      subAgentMemoryManager: store,
+      agentMessageBus: { peekRecipientMailbox: async () => {
+        if (failure === "agent") throw error;
+        return [];
+      } } as never,
+      parentDirectiveMailbox: { peek: async () => {
+        if (failure === "parent") throw error;
+        return [];
+      } } as never,
+    });
+    const result = await runner.resumeFromA2AWire({ resumeId, messageText: "continue" }, { handlerId });
+    expect(result.ok).toBe(false);
+    expect(turn).toHaveBeenCalledTimes(failure === "turn" ? 1 : 0);
+    const snapshot = runner.getA2AWireRunSnapshot(resumeId, { handlerId });
+    expect(snapshot?.taskState).toBe("TASK_STATE_FAILED");
+    const evidence = failure === "turn" ? undefined : true;
+    expect(result.continuationNotStarted).toBe(evidence);
+    expect(snapshot?.continuationNotStarted).toBe(evidence);
+  });
+
   it("cancels a wire resume when its project is removed during mailbox I/O", async () => {
     const originSessionId = "2eb454b8-ed84-4261-8f58-4f486ee05f13";
     const resumeId = makeResumeId(originSessionId);

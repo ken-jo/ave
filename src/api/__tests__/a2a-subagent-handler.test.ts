@@ -1735,6 +1735,36 @@ describe("A2ASubAgentHandler", () => {
     },
   );
 
+  it.each([true, false])("limits the failed continuation notice to host evidence (before turn: %s)", async (beforeTurn) => {
+    const { handler, runner } = makeHarness();
+    runner.spawnFromA2AWire.mockImplementation(async (_request, _binding, callbacks) => {
+      await callbacks.onDurablyLinked({ childSessionId: TASK_ID });
+      return waitingResult();
+    });
+    runner.resumeFromA2AWire.mockResolvedValue({
+      ok: false, childSessionId: TASK_ID, entries: [], turnCount: 0, toolCallCount: 0,
+      summary: "sub-agent resume: agent mailbox read failed", error: "private detail",
+      ...(beforeTurn ? { continuationNotStarted: true as const } : {}),
+    });
+    const waiting = taskFrom(await handler.handle(A2AJsonRpcMethod.SEND_MESSAGE, {
+      message: userMessage("wire-start"),
+    }));
+    const request = { message: userMessage("wire-retry", {
+      taskId: TASK_ID, contextId: waiting.contextId, parts: [{ text: "continue" }],
+    }) };
+    const failed = taskFrom(await handler.handle(A2AJsonRpcMethod.SEND_MESSAGE, request));
+    expect(failed.status).toMatchObject({
+      state: A2ATaskState.FAILED,
+      message: { parts: [{ text: beforeTurn
+        ? "Task failed. This continuation did not start. Earlier work may have run."
+        : "Task failed." }] },
+    });
+    expect(JSON.stringify(failed)).not.toMatch(/mailbox|private detail|continuationNotStarted/);
+    const replay = taskFrom(await handler.handle(A2AJsonRpcMethod.SEND_MESSAGE, request));
+    expect(replay.status).toEqual(failed.status);
+    expect(runner.resumeFromA2AWire).toHaveBeenCalledTimes(1);
+  });
+
   it("terminalizes an unexpected resume throw without exposing its detail", async () => {
     const { handler, runner, store } = makeHarness();
     runner.spawnFromA2AWire.mockImplementation(async (_request, _binding, callbacks) => {

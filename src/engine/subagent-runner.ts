@@ -282,6 +282,8 @@ export interface SubAgentActivityUpdate {
 }
 
 export interface SubAgentSpawnResult {
+  /** Host evidence for the current wire continuation only. Never inferred from text or counts. */
+  continuationNotStarted?: true;
   summary: string;
   toolCallCount: number;
   turnCount: number;
@@ -390,6 +392,7 @@ export interface A2AWireRunSnapshot {
   title: string;
   taskState: A2AProjectedTaskState;
   updatedAt?: string;
+  continuationNotStarted?: true;
   summary?: string;
   error?: string;
   stopReason?: TurnStopReason;
@@ -598,6 +601,7 @@ interface TrackedSubAgentRun {
   toolCallCount: number;
   turnCount: number;
   entries: ChatEntry[];
+  continuationNotStarted?: true;
   summary?: string;
   error?: string;
   stopReason?: import("./turn/types.js").TurnStopReason;
@@ -2597,6 +2601,7 @@ export class SubAgentRunner {
       entries: result.entries,
       stopReason: result.stopReason,
       suspension: result.suspension,
+      ...(result.continuationNotStarted ? { continuationNotStarted: true } : {}),
     };
     if (status === "error") {
       patch.error = result.error ?? result.summary;
@@ -3790,6 +3795,7 @@ export class SubAgentRunner {
         title: trackedRun.title,
         taskState: trackedRun.taskState,
         updatedAt: trackedRun.updatedAt,
+        ...(trackedRun.continuationNotStarted ? { continuationNotStarted: true } : {}),
         ...(trackedRun.summary !== undefined ? { summary: trackedRun.summary } : {}),
         ...(trackedRun.error !== undefined ? { error: trackedRun.error } : {}),
         ...(trackedRun.stopReason !== undefined ? { stopReason: trackedRun.stopReason } : {}),
@@ -4223,7 +4229,7 @@ export class SubAgentRunner {
     const finishReadFailure = (message: string, resumeRefusal?: "invalid") => {
       if (cancellation.signal.aborted) return finishAuthorizedFailure(message);
       const extra = resumeRefusal ? { resumeRefusal } : undefined;
-      if (executionPolicy) return finishAuthorizedFailure(message, extra);
+      if (executionPolicy) return finishAuthorizedFailure(message, { ...extra, continuationNotStarted: true });
       unregisterResumeChild();
       if (this.trackedRuns.get(resumeId) === trackedRun) {
         if (priorTrackedRun) this.attachTrackedRunChildAlias(priorTrackedRun);
