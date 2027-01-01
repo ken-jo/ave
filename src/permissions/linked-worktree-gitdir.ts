@@ -164,6 +164,59 @@ export function linkedWorktreeGitReads(roots: readonly string[],
   return reads;
 }
 
+/** What a commit in linked worktrees writes in their main repositories. */
+export interface LinkedWorktreeGitWrites {
+  readonly paths: readonly string[];
+  readonly repositories: readonly { readonly gitdir: string; readonly common: string }[];
+  /** Throws when a worktree, its main repository or one of the folders is no longer what was admitted. */
+  verify(): void;
+}
+
+const REQUIRED_COMMIT_FOLDERS = ["objects", "refs/heads"] as const;
+/** Absent until the first log of a branch is written, and where logs are switched off. */
+const BRANCH_LOG_FOLDER = "logs/refs/heads";
+
+function commitFolders(root: string): { readonly folders: readonly string[]; readonly identity: string; readonly gitdir: string; readonly common: string } | undefined {
+  const verdict = validateLinkedWorktreeGitdir(root);
+  if (!verdict.ok) return undefined;
+  const { gitdir, common } = verdict;
+  try {
+    return withLocalityDecision(() => {
+      const names = [...REQUIRED_COMMIT_FOLDERS, BRANCH_LOG_FOLDER].map((name) => join(common, name));
+      const folders = [gitdir, ...names.filter((path, index) => index < REQUIRED_COMMIT_FOLDERS.length || localFs.lstat(admitLocalPath(path)) !== undefined)];
+      const identity = folders.map((path) => {
+        const real = canonicalWithoutLinks(path, "common-not-git");
+        const entry = localFs.lstat(admitLocalPath(real));
+        if (entry?.isDirectory() !== true) throw new Refused("common-not-git");
+        return [real, String(entry.dev), String(entry.ino)];
+      });
+      return { folders: identity.map(([real = ""]) => real), identity: JSON.stringify(identity), gitdir, common };
+    });
+  } catch { return undefined; }
+}
+
+/**
+ * Write grants for a commit in the linked worktrees among `roots` whose main repository lies outside all of them (owner decision
+ * 2027-01-01). One folder that is a link, missing or not `admitted` keeps all folders of that worktree closed.
+ */
+export function linkedWorktreeGitWrites(roots: readonly string[], admitted: (path: string) => boolean): LinkedWorktreeGitWrites | undefined {
+  const approved = withLocalityDecision(() => roots.flatMap((root) => [root, tryNativeRealpath(root) ?? root]));
+  const worktrees = [...new Set(roots)].flatMap((root) => {
+    const found = commitFolders(root);
+    return found === undefined || approved.some((covering) => atOrUnder(found.common, covering)) || !found.folders.every(admitted) ? [] : [{ root, ...found }];
+  });
+  if (worktrees.length === 0) return undefined;
+  return {
+    paths: [...new Set(worktrees.flatMap(({ folders }) => folders))],
+    repositories: worktrees,
+    verify() {
+      for (const { root, identity } of worktrees) {
+        if (commitFolders(root)?.identity !== identity) throw new Error("The linked worktree or its main repository changed before the command started");
+      }
+    },
+  };
+}
+
 export function readWorktreeGitfile(root: string): string {
   return readPathFile(join(root, ".git"), root, "gitdir: ", "gitfile-unreadable");
 }

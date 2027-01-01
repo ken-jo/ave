@@ -13,6 +13,7 @@ import { discoverEnclosingRepository, enclosingRepositoryEnvironment, enclosingR
 import { currentAveHomeBoundarySnapshot } from "../permissions/ave-home-boundary-snapshot.js";
 import { unattendedShellProfileOf } from "../permissions/unattended-lane-registry.js";
 import { seatbeltLocalPortsEnabled } from "../permissions/seatbelt-local-ports.js";
+import { linkedWorktreeGitWrites, type LinkedWorktreeGitWrites } from "../permissions/linked-worktree-gitdir.js";
 import { UnheldWriteRootError } from "../permissions/macos-sandbox-wrap.js";
 import { buildSeatbeltShellRequest } from "../permissions/mxc-macos.js";
 import { buildBubblewrapShellRequest, linuxContainerPolicyModel, projectLinuxSavedSessionDenies } from "../permissions/mxc-linux.js";
@@ -22,12 +23,14 @@ import { requireLinuxShellLaunchReadiness } from "../permissions/mxc-linux-launc
 import { mxcRuntimeRootsArea, requireMxcContainerStartRoot } from "../permissions/mxc-runtime-root.js";
 import { MxcCwdChangedError, stageMxcShellRequest, startMxcShellSupervisor, writeMxcShellRequest, type MxcShellRunAuthorizer } from "../permissions/mxc-shell-supervisor-client.js";
 import { captureShellWorkingDirectoryIdentity, type ShellWorkingDirectoryIdentity } from "../permissions/shell-working-directory-identity.js";
+import { canonicalizePathForMatch } from "../permissions/sensitive-paths.js";
 import { policyFloorRow } from "../permissions/policy-model.js";
 import { detectMxcShellCapability } from "../permissions/sandbox-capability.js";
 import { prepareSandboxBareRepositoryCleanup } from "../permissions/sandbox-bare-repository-cleanup.js";
-import { buildMandatorySandboxWritePolicy, buildSeatbeltSandboxWritePolicy, restrictSandboxGitControlSnapshot } from "../permissions/sandbox-write-policy.js";
+import { buildMandatorySandboxWritePolicy, buildSeatbeltSandboxWritePolicy, GIT_CONTROL_ENTRIES, gitEntryIdentity, restrictSandboxGitControlSnapshot } from "../permissions/sandbox-write-policy.js";
 import { startMxcLinuxShell } from "../sandbox/linux-container-shell.js";
 import { errorMessage } from "../shared/error-message.js";
+import { expandLeadingTilde } from "../shared/home-tilde.js";
 import { holdSandboxGitWrites } from "../shared/host-git.js";
 import { withLiveLookups, withSharedLookups } from "../shared/local-path-io.js";
 import { getPolicyHome } from "../shared/policy-home.js";
@@ -54,6 +57,16 @@ interface PreparePosixShellInput extends Pick<PrepareMxcShellLaunchInput, "egres
 
 function assertShellRuntimeRoot(expected: string): void {
   if (requireMxcContainerStartRoot() !== expected) throw new Error("Container runtime root changed before shell launch");
+}
+
+/** Git detaches its own clean-up after a commit. The isolation ends it with the command, and the lock it leaves stops every later clean-up. */
+function withForegroundGitCleanUp(env: Readonly<Record<string, string>>): Record<string, string> {
+  const given = Number(env.GIT_CONFIG_COUNT ?? 0);
+  // Git itself reports a count it cannot read.
+  if (!Number.isSafeInteger(given) || given < 0) return { ...env };
+  const settings = ["gc.autoDetach", "maintenance.autoDetach"].flatMap((key, index) =>
+    [[`GIT_CONFIG_KEY_${given + index}`, key], [`GIT_CONFIG_VALUE_${given + index}`, "false"]]);
+  return { ...env, ...Object.fromEntries(settings), GIT_CONFIG_COUNT: String(given + settings.length / 2) };
 }
 
 export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, lifecycle: ContainedShellLifecycle) {
@@ -94,6 +107,18 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
     allowRead: ["/", ...input.allowRead.filter(admittedPath)], denyRead: [...input.denyRead, runtimeArea], userDenyRead: getUserReadDenies(),
     lookups: posixPolicyLookups(hostHome, false),
   });
+  // A commit in a linked worktree writes in its main repository. A shell held to its folder gets nothing around it, and a user's deny in that repository keeps it closed.
+  const linkedWrites = ((): LinkedWorktreeGitWrites | undefined => {
+    if (unattendedShellProfileOf(currentAveHomeBoundarySnapshot()?.sessionId) !== undefined) return undefined;
+    const denies = [...getUserWriteDenies(), ...getUserReadDenies()], denied = userReadDenyCovering(denies);
+    const literals = denies.map(entry => canonicalizePathForMatch(typeof entry === "string" ? expandLeadingTilde(entry) : entry.path));
+    return linkedWorktreeGitWrites(input.allowWrite, path => admittedPath(path) && denied(path) === undefined && !literals.some(deny => atOrUnder(deny, path, true)));
+  })();
+  const linkedControls = [...new Set((linkedWrites?.repositories ?? []).flatMap(({ gitdir, common }) => [
+    ...[...GIT_CONTROL_ENTRIES, "modules", "ave.id"].map(name => join(gitdir, name)),
+    ...GIT_CONTROL_ENTRIES.filter(name => name.startsWith("objects/")).map(name => join(common, name)),
+  ]))];
+  const linkedRows = (paths: readonly string[]) => paths.map(path => policyFloorRow(path, "ro", "protected-name", true));
   // Only what is still absent, lies in a write root and is under no write deny of the user's.
   const absentRepositories = (allowWrite: readonly string[], lookups: PosixPolicyLookups): string[] => {
     const userWriteDenied = userReadDenyCovering(getUserWriteDenies());
@@ -119,9 +144,9 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
       denyRead, userDenyRead, lookups, grants: [...allowRead, ...mandatory.allowWrite, ...input.floorPierces], signal: lifecycle.signal,
     });
     const model = linuxContainerPolicyModel({
-      allowRead: input.allowRead.filter(admittedPath), allowWrite: mandatory.allowWrite,
+      allowRead: input.allowRead.filter(admittedPath), allowWrite: [...mandatory.allowWrite, ...linkedWrites?.paths ?? []],
       denyRead: reads.denyRead, userDenyRead: reads.userDenyRead, floorPierces: input.floorPierces,
-      derivedRows: [...reads.rows, ...mandatory.literalRows], closedGitContainers: mandatory.closedGitContainers,
+      derivedRows: [...reads.rows, ...mandatory.literalRows, ...linkedRows(linkedControls.filter(path => gitEntryIdentity(path) !== undefined))], closedGitContainers: mandatory.closedGitContainers,
       programs: linuxPrograms, runtimeRoot,
     });
     const newRepositories = absentRepositories(mandatory.allowWrite, lookups);
@@ -132,8 +157,12 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
     lifecycle.defer(() => held.release());
     return {
       lookups, listener, held, newRepositories, grants: held.grants, narrowedWriteRoots: mandatory.narrowedWriteRoots,
-      writeRoots: mandatory.allowWrite, gitControlSnapshot: mandatory.gitControlSnapshot, enclosing: undefined,
-      ...buildBubblewrapShellRequest({ ...input, env, grants: held.grants, lookups, helper: linuxPrograms.helper, proxyUrl: listener.url }),
+      writeRoots: [...mandatory.allowWrite, ...linkedWrites?.paths ?? []], enclosing: undefined, linked: linkedWrites,
+      // The sweep removes the closed names that were absent before the command.
+      gitControlSnapshot: mandatory.gitControlSnapshot && { ...mandatory.gitControlSnapshot,
+        roots: new Map([...mandatory.gitControlSnapshot.roots, ...(linkedWrites?.paths ?? []).map(path => [path, gitEntryIdentity(path)] as const)]),
+        absent: new Set([...mandatory.gitControlSnapshot.absent, ...linkedControls.filter(path => gitEntryIdentity(path) === undefined)]) },
+      ...buildBubblewrapShellRequest({ ...input, env: withForegroundGitCleanUp(env), grants: held.grants, lookups, helper: linuxPrograms.helper, proxyUrl: listener.url }),
     };
   };
   const composeMac = async () => {
@@ -153,25 +182,27 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
       const protectedFloor = getProtectedReadDenyFloor().filter(path => !userDenyRead.includes(path));
       let allowWrite: readonly string[] = mandatory.allowWrite;
       let narrowedWriteRoots: readonly { readonly root: string; readonly reason: string; readonly link?: string }[] = mandatory.narrowedWriteRoots;
+      let linked = linkedWrites;
       const seatbeltModel = (enclosing?: EnclosingRepositoryGrant) => shellPolicyModel({
         allowRead: enclosing === undefined ? allowRead : [...allowRead, enclosing.root],
-        allowWrite: enclosing === undefined ? allowWrite : [...allowWrite, ...enclosing.rows.writableRoots],
+        allowWrite: [...allowWrite, ...linked?.paths ?? [], ...enclosing?.rows.writableRoots ?? []],
         denyRead, userDenyRead, protectedFloor, denyWrite: [], floorPierces: input.floorPierces,
-      }, [...mandatory.literalRows, ...mandatory.patternRows,
+      }, [...mandatory.literalRows, ...mandatory.patternRows, ...linkedRows(linked === undefined ? [] : linkedControls),
         ...[...sensitive, ...(enclosing === undefined ? [] : getUserWriteDenies())].map(entry =>
         policyFloorRow(typeof entry === "string" ? entry : entry.path, "ro", "protected-name", typeof entry !== "string"))], true);
       const lookups = { ...spelled, foldsCase: [hostHome, input.cwd, ...mandatory.allowWrite].every(path => posixPathFoldsCase(spelled.canonical(path))) };
       const newRepositories = absentRepositories(allowWrite, lookups);
       const seatbeltRequest = (overlay?: EnclosingRepositoryGrant) => buildSeatbeltShellRequest({
-        ...input, env: overlay === undefined ? env : enclosingRepositoryEnvironment(env, overlay),
+        ...input, env: withForegroundGitCleanUp(overlay === undefined ? env : enclosingRepositoryEnvironment(env, overlay)),
         model: seatbeltModel(overlay), lookups, proxyUrl: listener.url, allowLocalPorts: seatbeltLocalPortsEnabled(),
-        routingPins: mandatory.routingPins, closedGitContainers: mandatory.closedGitContainers, enclosingRepository: overlay, newRepositories,
+        routingPins: [...mandatory.routingPins, ...linked?.paths ?? []], closedGitContainers: mandatory.closedGitContainers, enclosingRepository: overlay, newRepositories,
       });
       // A write root the profile cannot hold loses its write grant, and the command result names it. Its deny rows stay.
       const seatbeltBaseline = (): ReturnType<typeof seatbeltRequest> => {
         try { return seatbeltRequest(); }
         catch (error) {
           if (!(error instanceof UnheldWriteRootError)) throw error;
+          if (linked !== undefined) { linked = undefined; return seatbeltBaseline(); }
           const withheld = allowWrite.filter(root => error.roots.some(unheld => atOrUnder(unheld, lookups.canonical(root), lookups.foldsCase)));
           if (withheld.length === 0) throw error;
           allowWrite = allowWrite.filter(root => !withheld.includes(root));
@@ -201,11 +232,11 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
       const { request, grants } = projected ?? seatbeltBaseline();
       return {
         lookups, listener, held: undefined, newRepositories, grants, narrowedWriteRoots, writeRoots: mandatory.allowWrite,
-        gitControlSnapshot: undefined, enclosing, request, environment: undefined,
+        gitControlSnapshot: undefined, enclosing, linked, request, environment: undefined,
       };
     }));
   };
-  const { lookups, listener, held, newRepositories, grants, narrowedWriteRoots, enclosing, request, environment, ...composed } =
+  const { lookups, listener, held, newRepositories, grants, narrowedWriteRoots, enclosing, linked, request, environment, ...composed } =
     programs === undefined ? await composeMac() : await composeLinux(programs);
   if (enclosing !== undefined) lifecycle.defer(holdSandboxGitWrites([enclosing.root, ...enclosing.rows.writableRoots]));
   const { finishMxcBackgroundShell, recordMxcBackgroundShell, retryMxcBackgroundShellStop } =
@@ -254,6 +285,7 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
       if (egress.active) throw new Error("Container shell launch already started");
       assertAdmission();
       enclosing?.verify();
+      linked?.verify();
       egress.activate();
       const revoke = (): void => lifecycle.revoke();
       if (programs !== undefined && held !== undefined) {
@@ -329,6 +361,7 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
           return authorize(() => {
             assertAdmission();
             enclosing?.verify();
+            linked?.verify();
             return grant();
           });
         }, () => { requestHandedOff = true; });
