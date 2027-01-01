@@ -665,7 +665,7 @@ describe("work after reading a file", () => {
       });
 
       it("goes on reading the project in isolation, with nobody here too, and asks for any other file", async () => {
-        const reads = shell === "bash" ? ["ls", "pwd", "cat notes.md", "rg x .", "cat notes.md | head -5"] : ["Get-ChildItem"];
+        const reads = shell === "bash" ? ["ls", "pwd", "cat notes.md", "rg x .", "cat notes.md | head -5"] : ["Get-ChildItem", "Get-ChildItem -Recurse", "gci -r", "ls -Recurse", "dir -Recurse -File -Filter *.md", "Get-ChildItem -Depth 2"];
         const others = ["../outside/o.md", ".env", ".git/config", join(root, "outside", "o.md").replaceAll("\\", "/")].map((path) => `${shell === "bash" ? "cat" : "Get-Content"} ${path}`);
         for (const mode of ["strict", "allow"] as const) for (const before of [MIXED, [READ, call("plugin_lookup")]]) {
           for (const command of reads) {

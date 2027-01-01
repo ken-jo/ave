@@ -819,17 +819,18 @@ describe("powershell tool", () => {
       );
     });
 
-    it("blocks recursive filesystem traversal before shell execution", () => {
-      expect(validatePowerShellAst(ast([{ name: "Get-ChildItem", arguments: [psLiteral("Get-ChildItem"), psParameter("Recurse"), psLiteral(".")] }]))).toContain(
-        "recursive shell filesystem traversal",
-      );
-      expect(validatePowerShellAst(ast([{ name: "dir", arguments: [psLiteral("dir"), psParameter("r"), psLiteral(".")] }]))).toContain(
-        "recursive shell filesystem traversal",
-      );
+    const confined = (summary: PowerShellAstSummary) => findPowerShellAstPathViolation(summary, process.cwd(), process.cwd(), [], true)?.reason ?? null;
+
+    it("blocks a recursive listing before shell execution where reading keeps to the working folders", () => {
+      for (const [name, parameter] of [["Get-ChildItem", "Recurse"], ["dir", "r"]] as const) {
+        const summary = ast([{ name, arguments: [psLiteral(name), psParameter(parameter), psLiteral(".")] }]);
+        expect(confined(summary)).toContain("recursive shell filesystem traversal");
+        expect(validatePowerShellAst(summary)).toBeNull();
+      }
     });
 
     const listing = (...parameters: PowerShellArgument[]) =>
-      validatePowerShellAst(ast([{ name: "Get-ChildItem", arguments: [psLiteral("Get-ChildItem"), psLiteral("."), ...parameters] }]));
+      confined(ast([{ name: "Get-ChildItem", arguments: [psLiteral("Get-ChildItem"), psLiteral("."), ...parameters] }]));
 
     it.each([
       ["-r", [psParameter("r")]],
@@ -934,9 +935,14 @@ describe("powershell tool", () => {
         ["Compress-Archive *.txt a.zip", [command("Compress-Archive", psLiteral("*.txt"), psLiteral("a.zip"))]],
       ] as const)("refuses %s with the decision's reason", (_, commands) => {
         const summary = ast([...commands]);
-        expect(refusal(summary)).toBe(POWERSHELL_RECURSIVE_TRAVERSAL_REFUSAL);
-        expect(findPowerShellAstPathViolation(summary, process.cwd(), process.cwd(), [], false))
+        expect(findPowerShellAstPathViolation(summary, process.cwd(), process.cwd(), [], true))
           .toEqual({ kind: "dynamic-path", reason: POWERSHELL_RECURSIVE_TRAVERSAL_REFUSAL });
+        // Like `find` and `ls -R`, a listing is refused only where reading keeps to the working folders.
+        const lists = /^(?:get-childitem|gci|dir|ls)$/iu.test(commands[0].name);
+        const open = findPowerShellAstPathViolation(summary, process.cwd(), process.cwd(), [], false);
+        expect(refusal(summary)).toBe(lists ? null : POWERSHELL_RECURSIVE_TRAVERSAL_REFUSAL);
+        if (lists) expect(open?.reason).not.toBe(POWERSHELL_RECURSIVE_TRAVERSAL_REFUSAL);
+        else expect(open).toEqual({ kind: "dynamic-path", reason: POWERSHELL_RECURSIVE_TRAVERSAL_REFUSAL });
       });
 
       it("keeps a literal -Recurse:$false non-traversal", () => {
@@ -1090,7 +1096,7 @@ describe("powershell tool", () => {
     it("gates the Get- spelling PowerShell retries for a bare unresolved name", () => {
       expect(validatePowerShellAst(ast([{ name: "WmiObject", arguments: [psLiteral("WmiObject"), psLiteral("Win32_Process")] }])))
         .toBe("WMI command invocation is not allowed");
-      expect(validatePowerShellAst(ast([{ name: "ChildItem", arguments: [psLiteral("ChildItem"), psLiteral("x"), psParameter("Recurse")] }])))
+      expect(confined(ast([{ name: "ChildItem", arguments: [psLiteral("ChildItem"), psLiteral("x"), psParameter("Recurse")] }])))
         .toContain("recursive shell filesystem traversal");
       expect(validatePowerShellAst(ast([{ name: "Item", arguments: [psLiteral("Item"), psDynamic("($HOME + '/.ssh')")] }])))
         .toContain("dynamic path argument");
