@@ -150,8 +150,8 @@ function wrappedStarts(argv: readonly string[], start: number): number[] {
     return verb < 0 ? [] : [placeBehindOptions(argv, verb + 1, "euw", ["--env", "--env-file", "--user", "--workdir", "--detach-keys"]) + 1].filter(at => at < argv.length);
   }
   if (name === "arch") return [placeBehindOptions(argv, start + 1, "", ["-arch", "-d", "-e"])].filter(at => at < argv.length);
-  // A shell runs a script or a text, never one of its words.
-  if (!carriesCommand(name) || name === "ssh" || SHELLS.includes(name)) return [];
+  // A shell of this family runs a script or a text, never one of its words. `cmd /c` and `powershell -Command` run theirs.
+  if (!carriesCommand(name) || name === "ssh" || SHELLS.includes(name) && !OTHER_SHELLS.has(name)) return [];
   if (!hasWrapperGrammar(name)) return wordsAfterOptions(argv, start + 1, /^(?:[\d.]+[smhd]?$|\w+=)/u);
   const { index, code, candidateRange } = wrapperCommand(argv, 1, start);
   const found = index < argv.length && code === undefined ? [index] : [];
@@ -512,7 +512,7 @@ export function readCommandLineText(program: ShellStatement | WorkPlan): Command
       for (const [index, started] of starts.entries()) {
         const [name = "", ...args] = started;
         commands.push(started);
-        if (runs && (depth > 0 || find >= 0 && index > find)) handedOn.push(started);
+        if (runs && (depth > 0 || find >= 0 && index >= find)) handedOn.push(started);
         if (runs && (depth > 0 || index > 0)) carried.push(started);
         elsewhere ||= actsElsewhere(started);
         const given = textForShell(started, input);
