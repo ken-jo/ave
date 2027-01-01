@@ -181,6 +181,9 @@ function resolveItem(name: string, item: unknown, available: Available): Invocat
   if (name === "read") {
     const { mode, ...fields } = item;
     if (typeof mode !== "string" || !Object.hasOwn(READERS, mode)) throw new Error("Choose an available read mode.");
+    // Beside the selection the field is misplaced, but false only states the default. It may not contradict the selection.
+    if (mode === "document" && fields.includeImage === false
+      && !(isPlainRecord(fields.selection) && fields.selection.includeImage === true)) delete fields.includeImage;
     return canonical(READERS[mode as keyof typeof READERS], fields, available);
   }
   if (name === "edit") {
