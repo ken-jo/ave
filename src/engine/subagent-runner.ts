@@ -315,6 +315,14 @@ export interface SubAgentSpawnResult {
   onlyFileReads?: true;
 }
 
+// A failed attempt can leave the child waiting. Only a successful terminal commit
+// closes that wait. Keep this evidence local to the result, outside its wire shape.
+const terminalResumeFailures = new WeakSet<SubAgentSpawnResult>();
+
+export function isTerminalResumeFailure(result: SubAgentSpawnResult): boolean {
+  return terminalResumeFailures.has(result);
+}
+
 /** SOT for "can this persisted child be resumed": the resume gate in `resumeWithPolicy` accepts only INPUT_REQUIRED, and it consumes this same predicate. `agent_list` advertises resumability through
  * it too, so the two can never drift. (They did once: agent_list offered SUBMITTED/WORKING ids the gate then rejected, and the error path's retry guidance turned that into a guided infinite retry.) */
 export function isResumableSubAgentTaskState(
@@ -4201,6 +4209,7 @@ export class SubAgentRunner {
         // The in-memory terminal latch prevents a same-process retry.
       }
       if (persisted) {
+        if (isA2ATerminalTaskState(taskState)) terminalResumeFailures.add(result);
         await this.cleanupTerminalChildSession(resumeId, taskState);
       }
       this.finalizeRun(trackedRun, result);
@@ -4516,6 +4525,7 @@ export class SubAgentRunner {
         this.deps.subAgentMemoryManager.sessions, resumeId, expected, metadataForResult(next),
       );
       durableTaskState = projectSubAgentResultState(next);
+      if (!next.ok && isA2ATerminalTaskState(durableTaskState)) terminalResumeFailures.add(next);
       durableResult = next;
     };
 
