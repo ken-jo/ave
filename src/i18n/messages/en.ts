@@ -6063,6 +6063,7 @@ export const en = {
   "sandboxPolicy.watchedQuarantineRestoreFailed": "Ave could not restore the quarantined path. It stays in quarantine; nothing was deleted.",
   "sandboxPolicy.watchedQuarantineUnreadable": "Ave could not read its quarantine list.",
   "sandboxPolicy.placeholderLeftovers": "An earlier Ave version left empty placeholder entries at these protected paths. Ave did not remove them; check each one and delete it if you do not use it:\n{paths}",
+  "sandboxPolicy.closedFileGone": "Not run: {path}, which is closed for commands, was deleted while the command was starting. Run the command again.",
   "sandboxPolicy.savedRuleNotHeld": "Not run: the isolation cannot hold the saved rule {rule}, as its pattern finds more places than a command can start with. Close the folder itself instead, such as Read(private/**), or begin the pattern further down.",
   "sandboxPolicy.savedRuleStopsExtension": "Not started: the saved rule {rule} closes {path}, which it needs.",
   "sandboxPolicy.tooManySecretFiles": "Too many secret files in this project to keep them closed while nobody is there. Run the command in a folder further down, or in a conversation with a person.",

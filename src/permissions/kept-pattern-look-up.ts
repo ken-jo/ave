@@ -25,7 +25,7 @@ export interface LookUpRound {
 }
 export const newLookUpRound = (): LookUpRound => ({ started: BigInt(Date.now()) * 1_000_000n, stamps: new Map(), listings: new Map() });
 
-/** The time of the last change of a folder's entries, which no program can set back. */
+/** The time of the last change of a folder's entries. On macOS and Linux no program can set it back. */
 function folderStamp(path: string): { text: string; changed: bigint } | undefined {
   const info = lstatSync(path, { bigint: true, throwIfNoEntry: false });
   return info?.isDirectory() ? { text: `${info.dev}:${info.ino}:${info.ctimeNs}`, changed: info.ctimeNs } : undefined;

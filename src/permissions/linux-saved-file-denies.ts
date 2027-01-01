@@ -1,5 +1,6 @@
-import { readdirSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { posix } from "node:path";
+import { t } from "../i18n/index.js";
 import { lookUpPattern, newLookUpRound } from "./kept-pattern-look-up.js";
 import { atOrUnder, canonicalPath, type PosixPolicyLookups } from "./mxc-posix.js";
 import { policyFloorRow, type PolicyFloorRow } from "./policy-model.js";
@@ -9,6 +10,18 @@ import { denyCovers, type IsolatedFileDeny } from "./rules/scoped-rule-matcher.j
 const SYSTEM_FOLDERS = ["/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/etc", "/dev", "/proc", "/sys", "/run"];
 /** The container itself stops near 2,900. Each mount makes the next one slower: 200 add 0.1 seconds to a start, 1,000 add 1.1 seconds. */
 export const MAX_RULE_MOUNTS = 1_000;
+
+/**
+ * The closed places that exist when the rules are ranked; an absent one is held by a placeholder. Call the result right before the start:
+ * the launcher cannot mount over a file that was deleted since.
+ */
+export function closedPlacesRemain(rows: readonly PolicyFloorRow[]): () => void {
+  const present = rows.map(row => row.path).filter(path => existsSync(path));
+  return () => {
+    const gone = present.find(path => !existsSync(path));
+    if (gone !== undefined) throw new Error(t("sandboxPolicy.closedFileGone", { path: gone }));
+  };
+}
 
 /**
  * The person's saved rules as container rows. The container masks real paths, so a pattern is looked up when the command starts: a

@@ -3,8 +3,10 @@ import { tmpdir } from "node:os";
 import { syncBuiltinESMExports } from "node:module";
 import { basename, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { heldLinuxFileDenies, placesBeyondLinuxLimit } from "../linux-saved-file-denies.js";
+import { t } from "../../i18n/index.js";
+import { closedPlacesRemain, heldLinuxFileDenies, placesBeyondLinuxLimit } from "../linux-saved-file-denies.js";
 import { posixPolicyLookups } from "../mxc-posix.js";
+import { policyFloorRow } from "../policy-model.js";
 import { isolatedFileDenies, savedFileDenies } from "../rules/scoped-rule-matcher.js";
 
 let project: string;
@@ -91,6 +93,18 @@ it.runIf(process.platform !== "win32")("reads no folder again for the next start
     syncBuiltinESMExports();
     for (const home of homes) rmSync(home, { recursive: true, force: true });
   }
+});
+
+it("refuses the start with the file's name when a closed file was deleted since the rules were ranked", () => {
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), "closed-gone-")));
+  try {
+    const [file, absent] = [join(folder, "key.txt"), join(folder, "never.txt")];
+    writeFileSync(file, "");
+    const remain = closedPlacesRemain([file, absent].map(path => policyFloorRow(path, "denied", "user-deny", true)));
+    expect(remain).not.toThrow();
+    rmSync(file);
+    expect(remain).toThrow(t("sandboxPolicy.closedFileGone", { path: file }));
+  } finally { rmSync(folder, { recursive: true, force: true }); }
 });
 
 it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)("closes a folder it may not list as a whole", async () => {
