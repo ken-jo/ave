@@ -1,3 +1,4 @@
+import { nobodyToAsk, startedOnCommandLine } from "../shared/turn-start.js";
 import { BASH_COMMAND_HELP } from "./bash-help.js";
 import { onDemandBuiltins } from "./on-demand-builtins.js";
 import { MAX_OUTPUT_CHARS, ShellOutputTail } from "./shell-output-tail.js";
@@ -2581,7 +2582,7 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
         input.timeoutSeconds, prepared, ctx.abortSignal, outputCapture,
         outputProgress, sessionId, hostSpawnAuthorization, hostShellPlan,
         backgroundable ? { start: startInBackground,
-          headless: ctx.headless === true || currentEffectGateContext()?.permissionContext?.ownerUnattended === true } : undefined,
+          headless: ctx.headless === true || startedOnCommandLine(currentEffectGateContext()?.permissionContext?.start) } : undefined,
         ctx.cwd, enclosingRepository, ctx.newRepositories,
       ), ctx.verifiedShellCommand, verifiedIdentity, ctx.abortSignal,
         { command: input.command, cwd: spawnCwd, plan: hostShellPlan });
@@ -3161,13 +3162,12 @@ function ambientShellEgressContext(): ShellEgressContext {
   return {
     sessionId: gate?.sessionId,
     headless: gate?.headless === true,
-    ownerUnattended: gate?.permissionContext?.ownerUnattended === true,
     toolApprovalWait: captureToolApprovalWait(),
     onNoApprover: captureEffectNoApprover(),
     permissionContext: gate?.permissionContext,
     onNetworkContact: gate?.onNetworkContact,
     workspaceRoot: currentToolExecutionCwd(),
-    approvalSurface: gate !== undefined && !gate.headless && gate.approvalSurface !== "unavailable" ? "interactive" : "unavailable",
+    approvalSurface: gate !== undefined && !nobodyToAsk(gate) ? "interactive" : "unavailable",
   };
 }
 

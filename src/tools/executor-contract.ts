@@ -143,10 +143,7 @@ export interface ToolPermissionContext {
   paths?: PermissionCheckContext["paths"];
   secretRead?: boolean;
   headless?: boolean;
-  // Native --exec uses headless review but honors the local owner's explicit rules and durable grants first.
-  ownerUnattended?: boolean;
-  /** Host provenance: the owner's own run that the command line started with Allow. */
-  commandLineAllow?: true;
+  start?: PermissionCheckContext["start"];
   /** Host-owned UI capability, independent of routine/headless tool scope. */
   approvalSurface?: ApprovalSurface;
   /** Host panel calls retain their execution session but deliver cards through the main-window lane. */

@@ -1,5 +1,6 @@
 // Owner decision 2026-12-31: a run started with Allow on the command line runs isolated commands with nobody here, and code in a command counts like a
 // script file. The real executor and the real container decide what such a command reaches.
+import { COMMAND_LINE, COMMAND_LINE_ALLOW } from "../../__tests__/support/turn-start.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -54,7 +55,7 @@ it.runIf(process.platform === "darwin" || process.platform === "linux")("keeps a
       const registry = new ToolRegistry();
       registry.register(new BashTool());
       const permissionContext: ToolPermissionContext = { trustOrigin: "llm-tool-arg",
-        ...(person.startsWith("at-the-desk") ? {} : { ownerUnattended: true, approvalSurface: "unavailable", ...(person === "nobody" ? { commandLineAllow: true as const } : {}) }) };
+        ...(person.startsWith("at-the-desk") ? {} : { start: person === "nobody" ? COMMAND_LINE_ALLOW : COMMAND_LINE, approvalSurface: "unavailable" }) };
       try {
         const [result] = await new ToolExecutor(registry, undefined, manager, undefined, gate, undefined)
           .executeAll([{ id: "call", name: "bash", input: { command } }], { sessionId: "cli-allow", executionCwd: project, permissionContext });

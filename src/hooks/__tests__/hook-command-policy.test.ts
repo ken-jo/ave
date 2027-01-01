@@ -1,3 +1,4 @@
+import { COMMAND_LINE } from "../../__tests__/support/turn-start.js";
 import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
 vi.mock("../../shared/windows-path-facts.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
@@ -908,7 +909,7 @@ describe("hook command permission admission", () => {
   it("uses a normal owner-away card after a high verdict", async () => {
     const p = policy("allow-once");
     const classify = reviewPolicy(p, "high");
-    const result = await turnExtensionPolicyContext.run(resolveTurnExtensionPolicy(undefined, false, { ownerUnattended: true }),
+    const result = await turnExtensionPolicyContext.run(resolveTurnExtensionPolicy(undefined, false, { start: COMMAND_LINE }),
       () => runOneHookScript(hook, payload, { authorizeCommand: p.authorizeCommand }));
     expect(result.decision, result.reason).toBe("allow");
     expect(classify).toHaveBeenCalledOnce();

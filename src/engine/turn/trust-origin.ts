@@ -3,6 +3,10 @@ import { boundedReviewIntent } from "../../permissions/reviewer/review-intent.js
 import { raceWithTimeout } from "../../shared/abortable-deadline.js";
 import { containerHolderStopMs } from "../../shared/tool-timeout-policy.js";
 import { isOwnComputerJob, isOwnersConnection, isRemoteConnection, isRemoteUserOrigin, isUntaintedToolTrustOrigin, isUserKeyboardOrigin, type RemoteControllerAuthority } from "../../shared/chat-origin.js";
+import { isIssuedUnattendedTurnAuthority, type ApprovalSurface } from "../../shared/authorization-required.js";
+import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
+import { nobodyToAsk, startedOnCommandLine, type TurnStart } from "../../shared/turn-start.js";
+import type { RunTurnOptions } from "./types.js";
 import { isStagedTurnSource, parseStagedEnvelope, stagedOriginForInput } from "../../shared/staged-origins.js";
 import type { MemoryCaptureTaintReason } from "../../memory/memory-capture-service.js";
 import { MCP_RESOURCE_FENCE_OPEN } from "../../shared/mcp-resource-bounds.js";
@@ -50,6 +54,23 @@ export function turnStartToolTrustOrigin(
   attachments: readonly unknown[],
 ): ToolTrustOrigin {
   return attachments.length > 0 ? "file-content" : initialToolTrustOrigin(inputOrigin, turnInput);
+}
+
+/** The one place that says who started a turn and who can answer in it, from what its starter handed in. `runTurn` refuses a starter whose proof does not hold. */
+export function turnStartOf({ sessionId, subagent, host, options }: {
+  sessionId: string; subagent: boolean; host: { headless?: boolean; approvalSurface?: ApprovalSurface };
+  options: Pick<RunTurnOptions, "unattendedAuthority" | "routineScope" | "watchedSchedule"> | undefined;
+}): TurnStart {
+  const around = turnExtensionPolicyContext.getStore();
+  const commandLine = options?.unattendedAuthority !== undefined || subagent && startedOnCommandLine(around?.start);
+  // Only the host's wake of an open chat gives a scope; a run with nobody there is named by its session.
+  const schedule = options?.routineScope !== undefined || around?.routineProjectApprovalSessionId === sessionId;
+  return Object.freeze({
+    startedBy: commandLine ? "command-line" : schedule ? "schedule" : "message",
+    answers: commandLine || around?.withholdSessionAuthority === true ? "window" : nobodyToAsk(host) ? "nobody"
+      : schedule && options?.watchedSchedule !== true ? "window" : "person",
+    ...(isIssuedUnattendedTurnAuthority(options?.unattendedAuthority) && options.unattendedAuthority.commandLineAllow ? { commandLineAllow: true as const } : {}),
+  });
 }
 
 export function rationaleProvenanceFor(

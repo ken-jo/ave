@@ -1,3 +1,4 @@
+import { nobodyToAsk, startedOnCommandLine, type TurnStart } from "../../shared/turn-start.js";
 import { reasonToLeave, refusesImages, type StuckWatch } from "../orchestrator.js";
 import type { LeaveReason } from "../../shared/orchestrator.js";
 import type { ApprovalPort } from "../../permissions/approval-gate.js";
@@ -159,8 +160,7 @@ export async function queryLoop(
       stageSubAgents?: true;
       approvalReasonPrefix?: string;
       remoteControllerAuthority?: import("../../shared/chat-origin.js").RemoteControllerAuthority;
-      ownerUnattended?: boolean;
-      commandLineAllow?: true;
+      start: TurnStart;
       a2aCausalContext?: A2AAgentCausalContext;
       inputOrigin: ChatInputOrigin;
       toolTrustOrigin: ToolTrustOrigin;
@@ -530,8 +530,8 @@ export async function queryLoop(
     // a pause longer than five minutes. Headless and exec runs, unattended stages, routines and sub-agents keep five
     // minutes: nobody comes back to them after a pause.
     const extendedPromptCache = self.deps.settingsService.get("chat").promptCacheExtendedTtl
-      && self.sessionKind === "main" && self.deps.headless !== true && self.deps.approvalSurface !== "unavailable"
-      && !bounds.ownerUnattended && !execTurnRequested(process.argv);
+      && self.sessionKind === "main" && !nobodyToAsk(self.deps)
+      && !startedOnCommandLine(bounds.start) && !execTurnRequested(process.argv);
     let firstBrowserResultId: string | undefined;
     wakeSafetyFilter(self.deps);
     // Tool result rows stay built inside history.appendToolResult (the host-terminal chokepoint);
@@ -2166,8 +2166,7 @@ export async function queryLoop(
           executionCwd: self.getSessionExecutionCwd(),
           permissionContext: {
             headless: self.deps.headless,
-            ...(bounds.ownerUnattended ? { ownerUnattended: true } : {}),
-            ...(bounds.commandLineAllow ? { commandLineAllow: true as const } : {}),
+            start: bounds.start,
             approvalSurface: self.deps.approvalSurface,
             allowedPluginIds: new Set(scope.activePluginIds),
             projectDirectories: self.deps.getAdditionalDirectories?.() ?? self.deps.additionalDirectories ?? [],

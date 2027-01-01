@@ -1,3 +1,4 @@
+import { COMMAND_LINE } from "../../__tests__/support/turn-start.js";
 import { trackInvocationCorrelations, collectPermissionEvents } from "../../__tests__/support/permission-events.js";
 import { reviewerJudgeOutcomeForTest } from "../../__tests__/support/reviewer-judge.js";
 import { lstatSync, mkdtempSync, realpathSync } from "node:fs";
@@ -385,7 +386,7 @@ describe("recorded guest commands with this computer's own isolation switched of
     const manager = new PermissionManager(join(root, "permissions.json"));
     manager.setMode("allow");
     const [result] = await new ToolExecutor(registry, undefined, manager).executeAll([{ id: "recorded", name: "bash", input: { command } }], {
-      sessionId: "recorded", executionCwd: root, permissionContext: { approvalSurface: "unavailable", headless: true, ownerUnattended: true,
+      sessionId: "recorded", executionCwd: root, permissionContext: { approvalSurface: "unavailable", headless: true, start: COMMAND_LINE,
         ...(afterRead ? { trustOrigin: "file-content", floor: { code: "other-principal", reason: "read", fromFileReads: true } } : { trustOrigin: "llm-tool-arg" }) },
     });
     return { result, ran: broker.execute.mock.calls.some(([, operation]) => operation === "shell.run") };

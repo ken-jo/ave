@@ -1,3 +1,4 @@
+import { nobodyToAsk } from "../../shared/turn-start.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 import { routeInput } from "../../core/route-input.js";
 import { markCodeCheckpointUnavailable, withCodeCheckpoint } from "../../memory/code-checkpoints.js";
@@ -203,6 +204,8 @@ async function runTurnInSpan(
     );
     }
     const inputOrigin: ChatInputOrigin = options.inputOrigin;
+    const start = turnExtensionPolicyContext.getStore()?.start;
+    if (!start) throw new Error("runTurn requires the record of the turn's start");
     const isRemoteControllerTurn = options.remoteControllerAuthority !== undefined;
     if (!isRemoteControllerBoundToSession(options.remoteControllerAuthority, effectiveSessionId) || (isRemoteUserOrigin(inputOrigin) && !isRemoteControllerTurn)) {
       throw new Error("Remote controller authentication or session binding is unavailable");
@@ -240,7 +243,7 @@ async function runTurnInSpan(
     // What the conversation's helpers read counts like its own file reads (owner decision 2026-12-25).
     const reportsOnlyFileReads = options.reportsOnlyFileReads === true;
     // Such a report, and the task of a schedule in a chat that the person has open (owner decision 2027-01-01), count like the person's own message.
-    const wokenForPerson = (reportsOnlyFileReads || options.watchedSchedule === true) && inputOrigin === "agent-message";
+    const wokenForPerson = (reportsOnlyFileReads || start.startedBy === "schedule" && start.answers === "person") && inputOrigin === "agent-message";
     const toolTrustOrigin = turnStartToolTrustOrigin(wokenForPerson ? "llm-tool-arg" : permissionInputOrigin, turnInput, attachmentParts);
     const reportTrustOrigin = reportsOnlyFileReads && isUntaintedToolTrustOrigin(toolTrustOrigin) ? "file-content" : toolTrustOrigin;
     let lifecycleProvenance: { toolTrustOrigin: ChatInputOrigin; overlayTriggerOrigin: string | null; approvalReasonPrefix?: string; fromFileReads?: boolean } = {
@@ -276,7 +279,7 @@ async function runTurnInSpan(
     }
     const turnSignal = ac.signal;
     if (!turnSignal.aborted) self.notifyTurnActivated();
-    const noApprover = self.deps.headless === true || self.deps.approvalSurface === "unavailable";
+    const noApprover = nobodyToAsk(self.deps);
     const skillProject = self.deps.skillMemory ? self.getSessionProjectContext().projectRoot : undefined;
     const scheduledOwnerEvidence = skillProject && !options.remoteControllerAuthority && !userKeyboardVerified
       && self.sessionKind !== "subagent" && !turnExtensionPolicyContext.getStore()?.unattendedStage
@@ -867,8 +870,7 @@ async function runTurnInSpan(
           stageSubAgents: options?.stageSubAgents,
           approvalReasonPrefix: options?.approvalReasonPrefix,
           remoteControllerAuthority: options?.remoteControllerAuthority,
-          ownerUnattended: turnExtensionPolicyContext.getStore()?.ownerUnattended === true,
-          ...(turnExtensionPolicyContext.getStore()?.commandLineAllow ? { commandLineAllow: true as const } : {}),
+          start,
           inputOrigin,
           a2aCausalContext: options?.a2aCausalContext,
           toolTrustOrigin: helpedFileContent ? "file-content" : reportTrustOrigin,
@@ -889,8 +891,7 @@ async function runTurnInSpan(
           }),
           onlyScheduleSpeaks: (current) => onlyScheduleSpeaks({
             ...current, taintReasons: memoryCaptureTaint,
-            // Only the host's wake of an open chat gives a scope; a run with nobody there is named by its session.
-            wokenBySchedule: options.routineScope !== undefined && !options.watchedSchedule || turnExtensionPolicyContext.getStore()?.routineProjectApprovalSessionId === effectiveSessionId,
+            wokenBySchedule: start.startedBy === "schedule" && start.answers !== "person",
           }),
           ...(stuckWatch ? { stuckWatch } : {}),
           ...(mayMoveUp(self) ? { leaveEasy: (reason: LeaveReason) => leaveEasy(self, turnUserMessage.meta.messageId, reason, turnSignal) } : {}),

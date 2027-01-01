@@ -1,3 +1,4 @@
+import { COMMAND_LINE } from "../../__tests__/support/turn-start.js";
 import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { EventEmitter } from "node:events";
 import { ApprovalGate } from "../../permissions/approval-gate.js";
@@ -769,7 +770,7 @@ describe("checkpointed project file writes", () => {
     });
     const path = join(project, "notes.txt");
     const [result] = await run("write_file", { path, content: "reviewed" }, {
-      permissionContext: { trustOrigin: "user-keyboard", ownerUnattended: true, approvalSurface: "interactive" },
+      permissionContext: { trustOrigin: "user-keyboard", start: COMMAND_LINE, approvalSurface: "interactive" },
     });
     expect(requestAndWait).not.toHaveBeenCalled();
     if (live) {

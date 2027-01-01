@@ -1,3 +1,4 @@
+import { startedOnCommandLine } from "../shared/turn-start.js";
 import type { ApprovalPort } from "../permissions/approval-gate.js";
 import { HEADLESS_HOST_RULE_REASON_CODE, HEADLESS_HOST_RULE_REQUIRED_CODE, isDirectRuleAsk, isNoApproverDenial, isProjectFileEdit, otherPrincipalFloor, permissionFloorCode, RULE_ASK_NO_APPROVER_CODE } from "../permissions/decision-pipeline.js";
 import type { CommandRoute } from "../shared/agent-observation.js";
@@ -39,7 +40,7 @@ import { preparedShellFacts, type PreparedShellInvocation } from "./prepared-she
 import { isCanonicalTerminalRunTool, terminalCommandScopeOf, type HostTerminalCommandScope } from "./terminal-run.js";
 import { scopedRuleSubjectFor } from "./pipeline/scoped-rule-subject.js";
 import { approvalCacheKeyIdentity, canonicalStringify, captureApprovalWorkingDirectory, getUserApprovalGeneration, lookupUserDecision, recordApproval } from "../permissions/user-approval-store.js";
-import { sessionAuthorityWithheld, turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
+import { ownerAway, sessionAuthorityWithheld, turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import { approvalCardRuleVerdict, classifyApprovalRuleVerdict } from "./pipeline/approval-memory-skip.js";
 import { createPluginReadjudicationBasis } from "../permissions/plugin-readjudication-evidence.js";
 import { hostTerminalApprovalFacts } from "./pipeline/host-terminal-approval.js";
@@ -395,8 +396,7 @@ export async function authorizeToolInvocation(
     const approvalScope = approvalMemory?.kind === "key" ? approvalMemory.scope : undefined;
     const turnPolicy = turnExtensionPolicyContext.getStore();
     if (fileWritePolicy?.insideProject && scopedRuleSubject?.kind === "edit" && isProjectFileEdit(tool) &&
-        (invocationPermissionContext.headless || invocationPermissionContext.ownerUnattended ||
-          turnPolicy?.withholdSessionAuthority || registeredUnattendedStageOf(sessionId)) &&
+        (invocationPermissionContext.headless || ownerAway(invocationPermissionContext.start) || registeredUnattendedStageOf(sessionId)) &&
         (approvalScope?.kind === "path" || approvalScope?.kind === "paths" && tool.name === "apply_patch")) {
       try {
         const generation = getUserApprovalGeneration();
@@ -1060,7 +1060,7 @@ export async function authorizeToolInvocation(
                   ),
                 }),
           category: "tool" as const,
-          ownerUnattended: invocationPermissionContext.ownerUnattended === true,
+          ownerUnattended: startedOnCommandLine(invocationPermissionContext.start),
           toolName: toolUse.name,
           toolCategory: invocationCategory,
           // Attribute the modal and every audit row to the conversation whose

@@ -1,3 +1,6 @@
+import { issueUnattendedTurnAuthority } from "../../../shared/authorization-required.js";
+import { turnExtensionPolicyContext, type TurnExtensionPolicy } from "../../../shared/turn-extension-policy.js";
+import { COMMAND_LINE, COMMAND_LINE_ALLOW, MESSAGE } from "../../../__tests__/support/turn-start.js";
 import { remoteConnectionFixture } from "../../../__tests__/support/remote-connection.js";
 import { describe, expect, it } from "vitest";
 import { deferred } from "../../../__tests__/support/deferred.js";
@@ -10,6 +13,7 @@ import {
   summarizePermissionUserIntent,
   onlyFileReadsAddedContent,
   onlyScheduleSpeaks,
+  turnStartOf,
 } from "../trust-origin.js";
 
 describe("surface-user trust origin", () => {
@@ -236,5 +240,28 @@ describe("onlyFileReadsAddedContent", () => {
     ["external tool output, saved memory or an open command", { tookOtherContent: true }],
   ])("does not hold with %s", (_name, change) => {
     expect(onlyFileReadsAddedContent({ ...turn, ...change } as typeof turn)).toBe(false);
+  });
+});
+
+describe("the record of a turn's start", () => {
+  const scope = { pluginIds: { mode: "deny-all" as const }, forcedPluginIds: [], directories: [] };
+  const held = { withholdSessionAuthority: true } as const;
+  const SCHEDULE = { startedBy: "schedule", answers: "window" };
+  it.each<[string, Partial<Parameters<typeof turnStartOf>[0]>, Partial<TurnExtensionPolicy>, object]>([
+    ["a message", {}, {}, MESSAGE],
+    ["a message where the host has no place to ask", { host: { approvalSurface: "unavailable" } }, {}, { ...MESSAGE, answers: "nobody" }],
+    ["a command-line run", { options: { unattendedAuthority: issueUnattendedTurnAuthority() }, host: { approvalSurface: "unavailable" } }, {}, COMMAND_LINE],
+    ["a command-line run with Allow", { options: { unattendedAuthority: issueUnattendedTurnAuthority({ commandLineAllow: true }) } }, {}, COMMAND_LINE_ALLOW],
+    ["an authority that the host did not issue", { options: { unattendedAuthority: { kind: "native-exec", commandLineAllow: true } } }, {}, COMMAND_LINE],
+    ["a helper of a command-line run with Allow", { subagent: true }, { start: COMMAND_LINE_ALLOW }, COMMAND_LINE],
+    ["a chat's own turn inside such a run", {}, { start: COMMAND_LINE_ALLOW }, MESSAGE],
+    ["a schedule whose chat a window shows", { options: { routineScope: scope, watchedSchedule: true } }, {}, { ...SCHEDULE, answers: "person" }],
+    ["a schedule whose chat no window shows", { options: { routineScope: scope } }, held, SCHEDULE],
+    ["a schedule with nobody there", { host: { headless: true } }, { routineProjectApprovalSessionId: "chat" }, { ...SCHEDULE, answers: "nobody" }],
+    ["a helper of a schedule", { subagent: true }, { ...held, routineProjectApprovalSessionId: "another" }, { ...SCHEDULE, startedBy: "message" }],
+  ])("for %s", (_name, turn, around, expected) => {
+    const start = turnExtensionPolicyContext.run({ allowExternalHooks: true, ...around }, () => turnStartOf({ sessionId: "chat", subagent: false, host: {}, options: undefined, ...turn }));
+    expect(start).toEqual(expected);
+    expect(Object.isFrozen(start)).toBe(true);
   });
 });
