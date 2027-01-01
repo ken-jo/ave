@@ -3340,6 +3340,7 @@ function finalizationFault(label: string, settle: (result: SpawnResult) => void,
 }
 
 const MXC_SHELL_LABEL = "tool:powershell:mxc";
+const POWERSHELL_INSTALLATION_UNAVAILABLE = "trusted system installation is unavailable";
 
 function mxcSpawnFailure(details: string): ToolExecutionResult {
   return { output: `PowerShell spawn failed: ${details}`, isError: true, metadata: { sandboxed: false, sandboxAttempted: true, isolation: "unavailable" } };
@@ -4604,6 +4605,11 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
       return { output: "Verified shell commands require a native host execution route.", isError: true };
     }
     if (ctx.unattendedGit !== undefined && !disposableExecution && hostShellPlan.mode === "os-sandbox") {
+      if (isWindowsContainerShell(hostShellPlan)) {
+        // The isolated steps of the line need this installation, as when Ave runs as administrator. Without it the remote is not asked.
+        await adoptOfferedWindowsInstallation(ctx.abortSignal);
+        if (resolveTrustedPowerShellExecutable() === null) return mxcSpawnFailure(POWERSHELL_INSTALLATION_UNAVAILABLE);
+      }
       return runUnattendedGitLine(ctx.unattendedGit.line, unattendedGitRun(ctx, ctx.unattendedGit, resolvedCwd, input.timeoutSeconds, "powershell",
         (command, cwd, partContext) => this.executeTyped({ ...input, command, cwd }, partContext)));
     }
@@ -6270,7 +6276,7 @@ async function spawnPowerShellInMxc(
   const systemExecutable = win32SystemBinary("WindowsPowerShell/v1.0/powershell.exe");
   if (installation === null || installation.kind !== "windows-powershell"
     || installation.assertStillValid === undefined || win32Path.normalize(installation.executable).toLowerCase() !== systemExecutable.toLowerCase()) {
-    return mxcSpawnFailure("trusted system installation is unavailable");
+    return mxcSpawnFailure(POWERSHELL_INSTALLATION_UNAVAILABLE);
   }
   const assertInterpreter = installation.assertStillValid;
   const interpreterWriteRoots = [requestedCwd, ...writePaths];

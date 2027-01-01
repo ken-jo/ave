@@ -119,6 +119,8 @@ vi.mock("../../permissions/sandbox-process-home.js", async (importOriginal) => {
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { offerWindowsInstallationAdoption } from "../../shared/verified-executable.js";
 import { unattendedGitPartContext, _setPreCardParseBudgetForTest, BashTool, parsePowerShellAstBeforeCard, PowerShellTool } from "../shell-tools.js";
+import * as unattendedGit from "../unattended-git.js";
+import type { UnattendedGitStep } from "../../work-board/workflow/repository-remote.js";
 import { runWithAgentObservationInvocation, runWithAgentObservationTurn } from "../agent-observation-context.js";
 import { setAgentTerminalObservationSink, type AgentTerminalObservationSink } from "../agent-terminal-observation.js";
 import { MAX_POWERSHELL_PARSER_RESPONSE_BYTES } from "../powershell-parser-response.js";
@@ -1584,6 +1586,22 @@ describe("builtin shell — Windows MXC containers", () => {
       expect(installationMock.resolve).toHaveBeenCalled();
       expect(adopt).not.toHaveBeenCalled();
     });
+  });
+
+  it.each<UnattendedGitStep>([
+    { kind: "push", remote: "origin", refs: ["HEAD:refs/heads/main"], flags: [], upstream: false, dryRun: false, skipsHook: false },
+    { kind: "fetch", remote: "origin", refs: [], flags: [], all: false },
+    { kind: "fetch", remote: "origin", refs: ["main"], flags: [], all: false, merge: ["--no-rebase"] },
+  ])("asks no remote for an unattended git line without a trusted installation: %o", async (step) => {
+    bootMxcShells();
+    const line = vi.spyOn(unattendedGit, "runUnattendedGitLine").mockResolvedValue({ output: "asked", isError: false });
+    const start = () => executePowerShell({ ...context("git-line-image"), unattendedGit: { line: { kind: "remote", folders: [], step }, runBegan: undefined, addressRule: async () => "allow" } });
+    expect(await start()).toMatchObject({ output: "asked" });
+    line.mockClear();
+    installationMock.resolve.mockReturnValue(null);
+    expect(await start()).toMatchObject({ isError: true, output: "PowerShell spawn failed: trusted system installation is unavailable" });
+    expect(line).not.toHaveBeenCalled();
+    expect(childProcessMock.spawn).not.toHaveBeenCalled();
   });
 
   it("refuses an untrusted image before preparing either parser or caller container", async () => {
