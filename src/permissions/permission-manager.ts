@@ -742,6 +742,12 @@ function unattendedLaneDecidesMode(request: PermissionDecisionRequest | undefine
   return request?.unattended !== undefined && !isNativeShellRequest(request.tool) && !request.fileWrite?.headlessEdit;
 }
 
+/** A word of the command, quoted in a refusal: one line, cut when long. */
+function unreadWord(written: string): string {
+  const line = written.replace(/\s+/gu, " ").trim();
+  return line.length > 80 ? `${line.slice(0, 79)}…` : line || "a part of it";
+}
+
 export class PermissionManager {
   private unattendedEffects?: ToolEffectResolver;
 
@@ -2838,7 +2844,9 @@ export class PermissionManager {
     const networkRule = context.unattendedNetworkRule;
     if (deny || shellDeny?.pattern !== undefined || scopedRules?.decision === "deny" || networkRule?.decision === "deny") rules.deny = deny?.pattern ?? shellDeny?.pattern ?? scopedRules?.pattern ?? networkRule?.pattern ?? "Deny rule matched";
     if (rules.deny === undefined && shellDeny?.analysisRefused) {
-      admissionDenial ??= { code: "shell-analysis-limit", reason: "Shell analysis could not check saved deny rules for this command." };
+      admissionDenial ??= { code: "shell-analysis-limit", reason: shellDeny.undecided === undefined
+        ? "Shell analysis could not check saved deny rules for this command."
+        : `Shell analysis could not read ${unreadWord(shellDeny.undecided.word)}, so it could not check the saved deny rule ${shellDeny.undecided.pattern} for this command.` };
     }
     if (admissionDenial === undefined && rules.deny === undefined) {
       const shellRuleScopes = ruleScopes.map(scope => scope.filter(rule => rule.action !== "deny"));

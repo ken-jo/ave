@@ -375,7 +375,7 @@ export function shellDenyOnBoundedPrefix(input: {
   parsedPowerShell?: ParsedPowerShellCommand | undefined;
   analysisLimited?: boolean;
   ruleScopes: ReadonlyArray<readonly PermissionRule[]>;
-}): { pattern?: string; unreadable?: true; analysisRefused?: true } {
+}): { pattern?: string; unreadable?: true; analysisRefused?: true; undecided?: { word: string; pattern: string } } {
   const { command, dialect, cwd, parsed, parsedPowerShell, ruleScopes } = input;
   if (dialect === "bash" && command.length > SHELL_FLOOR_INPUT_LIMIT + SHELL_LITERAL_DATA_LIMIT) return {};
   const denies = ruleScopes.map((scope) => scope.filter((rule) => rule.action === "deny"));
@@ -396,9 +396,11 @@ export function shellDenyOnBoundedPrefix(input: {
   if (parsedCommand.analysisLimited || parsedCommand.syntax.pipelines === null) return { analysisRefused: true };
   const evaluated = evaluatePowerShellSubject({ command: parsedCommand, cwd, exactAllowOnly: false }, ...denies);
   if (evaluated.decision === "deny") return { pattern: evaluated.pattern };
-  const started = powerShellStartedCommands(parsedCommand)?.flatMap(restrictedForms) ?? [];
-  const nested = powerShellDenies.find((rule) => started.some((argv) => matchesPowerShellRule(rule.restriction, argv)));
+  const started = (powerShellStartedCommands(parsedCommand) ?? []).map(({ words, unread }) => ({ forms: restrictedForms(words), unread }));
+  const nested = powerShellDenies.find((rule) => started.some(({ forms }) => forms.some((argv) => matchesPowerShellRule(rule.restriction, argv))));
   if (nested) return { pattern: nested.pattern };
-  if (powerShellDenies.some((rule) => started.some((argv) => mayMatchPowerShellRule(rule.restriction, argv)))) return { analysisRefused: true };
+  for (const rule of powerShellDenies) for (const { forms, unread } of started) {
+    if (forms.some((argv) => mayMatchPowerShellRule(rule.restriction, argv))) return { analysisRefused: true, undecided: { word: unread ?? "", pattern: rule.pattern } };
+  }
   return evaluated.analysisComplete ? {} : { unreadable: true };
 }

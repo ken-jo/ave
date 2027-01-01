@@ -296,6 +296,13 @@ describe("PowerShell deny and ask rules meet every spelling of the command name"
     for (const isolated of [true, false]) expect(powershell(command, isolated).reason).toContain("PowerShell(git push *)");
   });
 
+  it.each([["git $x push", "$x"], ["git.exe (Get-Verb a) origin", "(Get-Verb a)"], ["foreach ($p in 1) { & $p push }", "$p"], ["iex $line", "$line"],
+    ["Start-Process git $words", "$words"]])("%s is refused with the unread word and the rule", (command, word) => {
+    manager.setRules(([{ pattern: "PowerShell(git push *)", action: "deny" }] satisfies PermissionRule[]).map(withCurrentShellRuleVersion));
+    for (const isolated of [true, false]) expect(powershell(command, isolated)).toMatchObject({ decision: "deny",
+      reason: `Shell analysis could not read ${word}, so it could not check the saved deny rule PowerShell(git push *) for this command.` });
+  });
+
   it("keeps an allow literal: a pathed or .exe spelling is not the allowed command", () => {
     manager.setRules(([{ pattern: "PowerShell(git status)", action: "allow" }, { pattern: "PowerShell(gci src)", action: "allow" }] satisfies PermissionRule[]).map(withCurrentShellRuleVersion));
     expect(powershell("git status", false)).toMatchObject(ORDINARY_ASK);

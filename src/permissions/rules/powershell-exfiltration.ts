@@ -1628,16 +1628,21 @@ const STARTS_ITS_ARGUMENT = new Set(["invoke-expression", "start-process", "powe
 
 const MAX_STARTED_TEXTS = 8;
 
+/** A command the text starts: a word Ave cannot read is null, and `unread` is that word as written. */
+export interface StartedCommand { readonly words: readonly (string | null)[]; readonly unread?: string }
+
+const unreadStart = (written: string): StartedCommand => ({ words: [null], unread: written });
+
 /** The commands that a command of literal words starts from a fixed text it gets: `iex 'x'`, `pwsh -Command x`, `cmd /c x`, `bash -c x`, `Start-Process x y`. */
-function startedFromWords(name: string, argv: readonly string[], depth: number): (string | null)[][] {
+function startedFromWords(name: string, argv: readonly string[], depth: number): StartedCommand[] {
   const args = argv.slice(1);
   const after = (option: RegExp): string[] | undefined => {
     const at = args.findIndex((word) => option.test(word));
     return at < 0 ? undefined : args.slice(at + 1);
   };
-  const text = (command: string): (string | null)[][] => depth >= MAX_STARTED_TEXTS ? [[null]] : powerShellStartedCommands(parsePowerShellCommand(command), depth + 1) ?? [[null]];
-  const command = (words: readonly string[]): (string | null)[][] => words.length === 0 ? [] : [[...words],
-    ...depth >= MAX_STARTED_TEXTS ? [[null]] : startedFromWords(canonicalName(words[0] ?? "").replace(/\.exe$/u, ""), words, depth + 1)];
+  const text = (command: string): StartedCommand[] => (depth >= MAX_STARTED_TEXTS ? undefined : powerShellStartedCommands(parsePowerShellCommand(command), depth + 1)) ?? [unreadStart(command)];
+  const command = (words: readonly string[]): StartedCommand[] => words.length === 0 ? [] : [{ words },
+    ...depth >= MAX_STARTED_TEXTS ? [unreadStart(words.join(" "))] : startedFromWords(canonicalName(words[0] ?? "").replace(/\.exe$/u, ""), words, depth + 1)];
   if (name === "invoke-expression") return args.length === 0 ? [] : text((after(/^-c/iu) ?? args).join(" "));
   if (name === "powershell" || name === "pwsh") {
     const encoded = after(/^-e(?:c|nc.*)?$/iu)?.[0];
@@ -1658,29 +1663,31 @@ function startedFromWords(name: string, argv: readonly string[], depth: number):
   if (!SHELLS.includes(name) && name !== "wsl") return [];
   const words = name === "wsl" ? args.filter((word) => word !== "-e" && word !== "--exec" && word !== "--") : [...argv];
   const analysis = analyzeShell(words.map(shellQuote).join(" "));
-  return [...name === "wsl" && words.length > 0 ? [words] : [], ...analysis.ok ? readCommandLineText(analysis.program).handedOn.map((found) => [...found]) : [[null]]];
+  return [...name === "wsl" && words.length > 0 ? [{ words }] : [],
+    ...analysis.ok ? readCommandLineText(analysis.program).handedOn.map((found) => ({ words: found, unread: words.join(" ") })) : [unreadStart(words.join(" "))]];
 }
 
 /**
  * Every command the text starts, nested ones included, without its call operator. A word Ave cannot read is null; a null first word is a program it
  * cannot name. A bare `$x`, a value or a method call is no command. Undefined when the text itself cannot be read.
  */
-export function powerShellStartedCommands(parsed: ParsedPowerShellCommand, depth = 0): (string | null)[][] | undefined {
+export function powerShellStartedCommands(parsed: ParsedPowerShellCommand, depth = 0): StartedCommand[] | undefined {
   if (parsed.analysisLimited || parsed.syntax.pipelines === null) return undefined;
-  const started: (string | null)[][] = [];
+  const started: StartedCommand[] = [];
   // The reader takes the `&` of `$a = & $x` for a background sign and leaves `$x` alone, so there a word it cannot read may be the program.
   const split = parsed.facts.get("unproven-background") === true;
   const visit = (pipelines: readonly PsPipeline[]): void => {
     for (const pipeline of pipelines) for (const [index, { tokens: all }] of pipeline.stages.entries()) {
       // An assignment in front (`$a = & $x`) is not part of the command.
       const command = stageCommand(pipeline, index);
-      if (command === null) started.push([null]);
+      if (command === null) started.push(unreadStart(all.map((token) => token.raw).join(" ")));
       const tokens = command?.tokens ?? [];
       const called = tokens[0]?.raw === "&" || tokens[0]?.raw === ".";
       const words = called ? tokens.slice(1) : tokens;
       const argv = words.map((token) => literalWordValue(token) ?? null);
       if (argv.length > 0 && (called || split && index === 0 && argv[0] === null || typeof argv[0] === "string" && words[0]?.kind === "word" && !words[0].quoted)) {
-        started.push(argv);
+        const missing = words[argv.indexOf(null)]?.raw;
+        started.push(missing === undefined ? { words: argv } : { words: argv, unread: missing });
         const name = canonicalName(argv[0] ?? "").replace(/\.exe$/u, "");
         // `pwsh -File x.ps1 $a` names its program; `iex $x` and `$x | iex` do not.
         const named = argv.findIndex((word, index) => index > 1 && word !== null && /^-f(?:ile(?:path)?)?$/iu.test(argv[index - 1] ?? ""));
@@ -1688,7 +1695,7 @@ export function powerShellStartedCommands(parsed: ParsedPowerShellCommand, depth
         // `'text' | iex` hands on the text.
         const before = index > 0 ? pipeline.stages[index - 1]?.tokens : undefined;
         const piped = before?.length === 1 && before[0]?.kind === "word" && before[0].quoted ? literalWordValue(before[0]) : undefined;
-        if (STARTS_ITS_ARGUMENT.has(name) && (unread > 0 && (named < 0 || unread < named) || name === "invoke-expression" && argv.length === 1 && piped === undefined)) started.push([null]);
+        if (STARTS_ITS_ARGUMENT.has(name) && (unread > 0 && (named < 0 || unread < named) || name === "invoke-expression" && argv.length === 1 && piped === undefined)) started.push(unreadStart(missing ?? words[0]?.raw ?? name));
         else if (argv.every((word) => word !== null)) started.push(...startedFromWords(name, name === "invoke-expression" && argv.length === 1 ? [...argv, piped ?? ""] : argv, depth));
       }
       for (const token of all) {
