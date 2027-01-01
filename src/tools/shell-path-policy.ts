@@ -430,6 +430,8 @@ interface OperandSlotClassification {
   operandEffect?: PathEffect;
   /** Program roles that require exact expansion even when they contain no literal file effect. */
   programIndices?: ReadonlySet<number>;
+  /** Values of a transfer option that may name a file, with the option and where the value starts in the word. */
+  transferValues?: ReadonlyMap<number, { option: string; start: number }>;
   /** Fixed child command boundary owned by an execution wrapper. */
   childCommandIndex?: number;
   /** Proven option position disables automatic transfer configuration. */
@@ -1017,6 +1019,14 @@ function transferStructuredPaths(verb: string, option: string, value: string): s
   return ambiguousTransferPath();
 }
 
+/** The written start of a value already makes the rest data, whatever a variable adds: curl looks for `@` and a file name only before it. */
+function startsAsTransferData(option: string, start: string): boolean {
+  if (["-b", "--cookie"].includes(option)) return start.includes("=");
+  if (option === "--url-query" && start.startsWith("+")) return true;
+  if (["--data-urlencode", "--url-query"].includes(option)) return /^[^@=]*=/u.test(start);
+  return ["-d", "--data", "--data-ascii", "--data-binary", "--json", "-H", "--header", "--proxy-header"].includes(option) && /^[^@]/u.test(start);
+}
+
 const CURL_OWN_NAME_OPTIONS = new Set(["-O", "--remote-name", "--remote-name-all", "-J", "--remote-header-name"]);
 
 /** The file name curl takes from a URL, or undefined when the text does not show one. */
@@ -1030,6 +1040,7 @@ function curlUrlFileName(url: string): string | undefined {
 function classifyTransferOperandSlots(argv: readonly string[], verb: string, table: ShellOptionTable): OperandSlotClassification {
   const nonPathIndices = new Set<number>();
   const programIndices = new Set<number>();
+  const transferValues = new Map<number, { option: string; start: number }>();
   const extraCandidates: ShellPathCandidate[] = [];
   let optionsEnded = false;
   let defaultConfigDisabled = verb === "curl" && (argv[1] === "-q" || argv[1] === "--disable");
@@ -1121,7 +1132,10 @@ function classifyTransferOperandSlots(argv: readonly string[], verb: string, tab
       const paths = config ? [configPath] : fileFormat ? [value.slice(1)] : role === "path" || role === "writePath" ? [value] : role === "structured" ? transferStructuredPaths(verb, option, value) : [];
       nonPathIndices.add(i);
       nonPathIndices.add(valueIndex);
-      if (role === "structured") programIndices.add(valueIndex);
+      if (role === "structured") {
+        programIndices.add(valueIndex);
+        transferValues.set(valueIndex, { option, start: attached === undefined ? 0 : token.length - attached.length });
+      }
       extraCandidates.push(...paths.map(path => ({
         value: path, index: valueIndex,
         ...(config || fileFormat ? { effect: "read" as const, refuseAfterCheck: true } : writeOut || fileOutput ? { effect: "write" as const } : {}),
@@ -1132,7 +1146,7 @@ function classifyTransferOperandSlots(argv: readonly string[], verb: string, tab
     }
   }
   endTransfer();
-  return { nonPathIndices, programIndices, extraCandidates, nestedCommands: [], dynamicExecution: null, defaultConfigDisabled };
+  return { nonPathIndices, programIndices, transferValues, extraCandidates, nestedCommands: [], dynamicExecution: null, defaultConfigDisabled };
 }
 
 // Classify non-path argv slots and embedded file references; -- ends options.
@@ -3014,6 +3028,7 @@ function findShellPathPolicyViolationInDecision(
       }
       const unknowns = argv.flatMap((argument, index) => argument === undefined && !dataOnly
         && !(["curl", "wget"].includes(verb) && isQuotedRemoteUrl(words[index]!))
+        && !isTransferData(words[index], projectedSlots.transferValues?.get(index))
         && (verb === "curl" || projectedSlots.programIndices?.has(index) || !projectedSlots.nonPathIndices.has(index) || projectedSlots.extraCandidates.some((path) => path.index === index)) ? [index] : []);
       for (const unknown of unknowns) {
         if (isUnknownWriteTarget(verb, unknown, argv, knownArgv, projectedSlots, words[unknown])) onUnknownWrite?.(`${POSSIBLY_PROTECTED_WRITE}${words[unknown]?.source.raw ?? "unresolved operand"}`);
@@ -3222,6 +3237,13 @@ export function validateShellCommandPathPolicy(
 }
 
 /** Program roles and recursive admission are shared by structural and path checks. */
+function isTransferData(word: ShellWord | undefined, value: { option: string; start: number } | undefined): boolean {
+  if (word === undefined || value === undefined || !shellWordHasSingleField(word)) return false;
+  const unknown = word.parts.findIndex((part) => part.kind !== "literal");
+  const written = word.parts.slice(0, unknown).map((part) => part.kind === "literal" ? part.value : "").join("");
+  return startsAsTransferData(value.option, written.slice(value.start));
+}
+
 export function inspectEmbeddedShellPrograms(event: ShellCommandEvent, suppliedSlots?: OperandSlotClassification): void {
   const view = projectCommandPolicyView(event, suppliedSlots);
   if (view.unsupported) decline(view.unsupported.reason, view.unsupported.word);
@@ -3237,7 +3259,7 @@ export function inspectEmbeddedShellPrograms(event: ShellCommandEvent, suppliedS
   ): void => {
     if (slots.dynamicExecution) decline(slots.dynamicExecution);
     const unknownProgram = argv.findIndex((argument, index) =>
-      argument === undefined && slots.programIndices?.has(index));
+      argument === undefined && slots.programIndices?.has(index) && !isTransferData(words[index], slots.transferValues?.get(index)));
     if (unknownProgram >= 0) decline("unresolved embedded program", words[unknownProgram]);
     // Leave unresolved non-program operands to the path gate without guessing arity or roles.
     if (argv.some((argument) => argument === undefined)) {

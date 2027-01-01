@@ -3,8 +3,9 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { beforeAll, describe, it } from "vitest";
+import { afterAll, beforeAll, describe, it } from "vitest";
 import { BashAstValidator } from "../bash-ast-validator.js";
+import { validateShellCommandPathPolicy } from "../../tools/shell-path-policy.js";
 import { configureHostResources } from "../host-resources.js";
 
 function makeInput(command: string): Record<string, unknown> {
@@ -119,6 +120,29 @@ describe("BashAstValidator — 정상 명령어 allow", () => {
   it("npm run build → allow", decisionCase(validator, "npm run build", "allow"));
 
   it("echo hello world → allow (no TTY escape)", decisionCase(validator, "echo hello world", "allow"));
+});
+
+// A value whose written start settles that it is data holds neither a program nor a file, whatever its variable adds.
+describe("values that curl sends", () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "curl-values-")));
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+  const passes = (value: string): readonly boolean[] => {
+    const command = `curl ${value} https://example.test/`;
+    return [new BashAstValidator().validate("bash", { command, cwd: root }).decision === "allow", validateShellCommandPathPolicy(command, root, root, [], false) === null];
+  };
+
+  it.each([
+    '--data-urlencode "token=$token"', '--data-urlencode="token=$token"', '--data-urlencode "=$x"', '--url-query "q=$x"', '--url-query "+$x"',
+    '-d "a=$x"', '-d"a=$x"', '-sSd "a=$x"', '--data "a=$x"', '--data-ascii "a=$x"', '--data-binary "a=$x"', `--json "{\\"a\\":\\"$x\\"}"`,
+    '-H "Authorization: Bearer $token"', '--proxy-header "A: $x"', '-b "sid=$x"',
+  ])("are data: %s", (value) => { assert.deepEqual(passes(value), [true, true]); });
+
+  it.each([
+    '--data-urlencode "$x"', '--data-urlencode "name$x"', '--data-urlencode "name@$x"', '--data-urlencode "a@b=$x"', '--data-urlencode "$n=$x"', '--data-urlencode="@$x"', '--url-query "$x"',
+    '--data "$x"', '--data "@$x"', '--json "$x"', '-H "$h"', '-H "@$h"', '-b "$x"', '-b "sid$x"', '-F "a=$x"', '-w "$x"', '--cert "$x"',
+    // Unquoted, the variable may become further options.
+    "--data-urlencode token=$token", "-d a=$x",
+  ])("may name a file or an option: %s", (value) => { assert.deepEqual(passes(value), [false, false]); });
 });
 
 describe("BashAstValidator — uv run fixed child programs", () => {
