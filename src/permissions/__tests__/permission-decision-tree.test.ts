@@ -7,7 +7,7 @@ const lines = tree.split("\n");
 
 // Who asks when: action, then Default, Auto, Allow, outside content and a file, nobody there. A changed cell needs an owner decision.
 const ANSWERS = [
-  ["Read a file in the project", "runs", "runs", "runs", "runs", "runs"],
+  ["Read a file in the project, also by a [schedule](#templates-and-schedules)", "runs", "runs", "runs", "runs", "runs"],
   ["Read a protected file", "runs", "runs", "runs", "asks once ‡", "runs"],
   ["Read a file outside the project, with a file tool or a command that only reads", "runs", "runs", "runs", "asks once ‡", "runs"],
   ["Read a secret file", "asks", "reviewer", "runs", "asks once ‡", "refused"],
