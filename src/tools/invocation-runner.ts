@@ -1671,7 +1671,7 @@ async function runToolInvocationAttempt(
           : undefined;
     const ownerAwayTurn = permissionContext.ownerUnattended === true ||
       turnExtensionPolicyContext.getStore()?.withholdSessionAuthority === true;
-    const checkFileAttendance = ownerAwayTurn && isProjectFileEdit({ name: tool.name, source });
+    const checkFileAttendance = ownerAwayTurn && canonicalFileTool !== undefined && invocationCategory === "write";
     const checkShellAttendance = () => hostShellToolName !== undefined && !disposableShellRouteSelected() &&
       (hostShellExecutionPlan?.mode === "plain" || ownerAwayTurn);
     const approvalSessionId = permissionContext.unattributedApproval ? undefined : sessionId;
@@ -1837,6 +1837,8 @@ async function runToolInvocationAttempt(
     };
     const changedTargetReason = t("be_executor.fileTargetChanged");
     let directoryAuthorization: AuthorizationStageContext["directoryAuthorization"];
+    // With nobody there: a copy or an unpacked archive whose destination is in the project reads its source where read_file may.
+    let readsIntoProject = false;
     const directoryApprovalSignal = (approvalSignal?: AbortSignal) =>
       approvalSignal && abortSignal ? AbortSignal.any([approvalSignal, abortSignal]) : approvalSignal ?? abortSignal;
     const directoryGrantGuard = (signal?: AbortSignal) =>
@@ -1909,7 +1911,7 @@ async function runToolInvocationAttempt(
                     allowedDirectories: invocationRuntimeAllowedDirectories } : {}),
             } } : {
             ruleSubject: scopedRuleSubjectFor(tool, finalInput, executionCwd, canonicalTargets),
-            fileWritePolicy: { insideProject: false, checkpointAvailable: false, directoryApproved: false },
+            fileWritePolicy: { insideProject: false, destinationInsideProject: readsIntoProject, checkpointAvailable: false, directoryApproved: false },
           }),
           ...(approvalReasonPrefix || invocationPermissionContext.otherPrincipal ? { floor: otherPrincipalFloor("This action requires the user's approval.", approvalReasonPrefix ? undefined : invocationPermissionContext.floorFromFileReads) } : {}),
       });
@@ -3071,14 +3073,17 @@ async function runToolInvocationAttempt(
       });
     });
     // A guest's file has no host target. With nobody here to ask, an edit is judged by the guest path it spells.
-    const guestFolder = brokeredFileRouteSelected && invocationPermissionContext.headless === true && isProjectFileEdit({ name: tool.name, source })
+    const guestFolder = brokeredFileRouteSelected && invocationPermissionContext.headless === true && canonicalFileTool !== undefined && invocationCategory === "write"
       ? brokeredFileCapability : undefined;
-    let guestEditPaths: readonly string[] = [];
+    let guestTargets: { path: string; effect: "read" | "write" }[] = [];
     if (guestFolder !== undefined) {
       const { resolveBrokeredWorkloadPath } = await import("../workload/runtime.js");
-      try { guestEditPaths = declaredPaths.map((path) => resolveBrokeredWorkloadPath(guestFolder, path)); }
+      try {
+        guestTargets = declaredPaths.map((declared) => ({ path: resolveBrokeredWorkloadPath(guestFolder, declared),
+          effect: canonicalFilePathEffect(tool, finalInput, resolveToolPathForPermission(declared, executionCwd), executionCwd) }));
+      }
       catch { return await denyUnresolvedFileTargets("Cannot resolve write target"); }
-      invocationPermissionContext.paths = guestEditPaths.map((path) => ({ lexical: path, canonical: path, runtimePath: path, effect: "write" as const }));
+      invocationPermissionContext.paths = guestTargets.map(({ path, effect }) => ({ lexical: path, canonical: path, runtimePath: path, effect }));
     }
     if (canonicalFileTool?.name === "delete_file") {
       const criticalTarget = canonicalTargets.map((target) => criticalDeleteTargetFor({ lexical: target.filePath, canonical: target.canonicalPath }, [executionCwd])).find((target) => target !== undefined);
@@ -3176,10 +3181,16 @@ async function runToolInvocationAttempt(
       // letter. The matching form stays on the membership test above.
       : insideProject ? await isCodeCheckpointAvailable(await Promise.all(canonicalTargets.map((target) => checkpointMutationIdentity(target.filePath)))) : undefined;
     const fileWritePolicy = isCanonicalFileTool(tool) && invocationCategory === "write" ? {
-      insideProject: insideProject || guestFolder !== undefined && guestEditPaths.length > 0
-        && guestEditPaths.every((path) => path.startsWith(`${guestFolder.workload.cwd.replace(/\/$/u, "")}/`)),
+      insideProject: insideProject || guestFolder !== undefined && guestTargets.length > 0
+        && guestTargets.every(({ path, effect }) => effect === "read" || path.startsWith(`${guestFolder.workload.cwd.replace(/\/$/u, "")}/`)),
+      destinationInsideProject: !insideProject && nativeFileWrite && (tool.name === "copy_path" || tool.name === "extract_archive") && areProjectWriteTargetsInside(
+        canonicalTargets.filter((target) => canonicalFilePathEffect(tool, finalInput, target.filePath, executionCwd) === "write"),
+        [executionCwd, ...(permissionContext.projectDirectories ?? [])].map((root) => caseFoldForMatch(foldCanonicalPathSeparators(resolveToolPathForPermission(root, executionCwd)))),
+        projectRoots, unsealedRuleSubject?.kind === "edit" ? unsealedRuleSubject.paths : undefined),
       checkpointAvailable, directoryApproved: false,
     } : undefined;
+
+    readsIntoProject = fileWritePolicy?.destinationInsideProject === true && !blockReadsOutsideWorkingDirectories;
 
     // A saved Edit scope grants only the sealed file targets of this call.
     // It never becomes a session directory grant or widens a plugin's scope.
