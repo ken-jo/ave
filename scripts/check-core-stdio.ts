@@ -164,6 +164,8 @@ async function checkWindowsSharing(recovery = false) {
   const guards: InstanceType<typeof DatabaseSync>[] = [];
   const systemRoot = process.env.SystemRoot;
   assert(systemRoot && isAbsolute(systemRoot), "Expected an absolute Windows installation path");
+  // Both checks can run first in a fresh CI home, before Vitest creates this root.
+  await mkdir(root, { recursive: true });
   const scratch = await mkdtemp(join(root, "ave-logon-"));
   const image = join(scratch, "ave-core.exe");
   const clients: CoreProcess[] = [];
