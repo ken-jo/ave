@@ -46,7 +46,7 @@ describe("git's ssh", () => {
   const WINDOWS = "C:\\Windows\\System32\\OpenSSH";
   const HOST = `${GIT}\\ucrt64\\bin;${GIT}\\usr\\bin;${WINDOWS}`;
   const WITHIN = `C:/Program Files/Git/ucrt64/libexec/git-core;${HOST}`;
-  const files = new Set([`${GIT}\\usr\\bin\\ssh.exe`, `${GIT}\\usr\\bin\\msys-2.0.dll`, `${WINDOWS}\\ssh.exe`, "D:\\own\\ssh"]);
+  const files = new Set([`${GIT}\\usr\\bin\\ssh.exe`, `${GIT}\\usr\\bin\\msys-2.0.dll`, `${WINDOWS}\\ssh.exe`, "D:\\own\\ssh"].map(file => file.toLowerCase()));
   const needsRuntime = (host: string) => (path: string): boolean => findsSshOfGitRuntime(path, host, file => files.has(file));
   const path = (value: string, sid = SID): string => line("def_param", { scope: "command", param: "PATH", value }, sid);
   const ssh = (program: string, service: string, shell = false, sid = SID): string => line("child_start",
@@ -77,6 +77,17 @@ describe("git's ssh", () => {
   it("is found below the Git whose cmd folder alone is on the PATH", () => {
     const within = `C:/Program Files/Git/ucrt64/libexec/git-core;${GIT}\\ucrt64\\bin;${GIT}\\usr\\bin;C:\\Users\\made-up\\bin;${GIT}\\cmd`;
     expect(needsRuntime(`${WINDOWS};${GIT}\\cmd`)(within)).toBe(true);
+  });
+
+  it("is looked up once, in each folder once, however long the record is", () => {
+    const many = (text: string, count: number): string[] => Array.from({ length: count }, () => text);
+    const asked: string[] = [];
+    const lookup = (gitPath: string): boolean => findsSshOfGitRuntime(gitPath, `${WINDOWS};${GIT}\\cmd`, file => { asked.push(file); return false; });
+    const long = path(many(`${WINDOWS};${WINDOWS.toUpperCase()}\\`, 500).join(";"));
+    expect(gitFailedWithoutSh(trace(long, ...many(trace(ssh("ssh", "receive"), exit(128)), 500)), lookup)).toBeUndefined();
+    expect(asked).toHaveLength(2);
+    expect(gitFailedWithoutSh(trace(path(WITHIN), ssh("ssh", "receive"), exit(128), path(HOST), ssh("ssh", "receive"), exit(128)), lookup)).toBeUndefined();
+    expect(asked).toHaveLength(2);
   });
 
   it("is looked for in no folder that the run alone names", () => {

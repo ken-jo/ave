@@ -22,14 +22,15 @@ type Child = { needsSh: GitWithoutSh | undefined; remote: boolean; ssh: boolean;
 /** Whether the bare `ssh` git looks for is a program of Git's sh runtime. `gitPath` comes from the run, so no folder is looked at
  * that neither `hostPath` names nor the Git installation in it adds. Anything else before the first ssh leaves the answer open: false. */
 export function findsSshOfGitRuntime(gitPath: string, hostPath: string, isFile: (path: string) => boolean): boolean {
-  const folders = (path: string): string[] => path.split(";").filter(Boolean).map(folder => win32.normalize(folder).replace(/\\+$/u, ""));
+  const folders = (path: string): string[] => path.split(";").filter(Boolean).map(folder => win32.normalize(folder).replace(/\\+$/u, "").toLowerCase());
   const known = new Set(folders(hostPath).flatMap(folder => {
-    const root = /^(.+)\\(?:cmd|(?:ucrt64|mingw64|clangarm64)\\bin)$/iu.exec(folder)?.[1];
+    const root = /^(.+)\\(?:cmd|(?:ucrt64|mingw64|clangarm64)\\bin)$/u.exec(folder)?.[1];
     return root === undefined ? [folder] : [folder, `${root}\\usr\\bin`,
       ...["ucrt64", "mingw64", "clangarm64"].flatMap(prefix => [`${root}\\${prefix}\\bin`, `${root}\\${prefix}\\libexec\\git-core`])];
-  }).map(folder => folder.toLowerCase()));
-  for (const folder of folders(gitPath)) {
-    if (!/^[a-z]:\\/iu.test(folder) || !known.has(folder.toLowerCase())) return false;
+  }));
+  // Each folder once: the run writes this PATH and could repeat one without end.
+  for (const folder of new Set(folders(gitPath))) {
+    if (!/^[a-z]:\\/u.test(folder) || !known.has(folder)) return false;
     if (isFile(`${folder}\\ssh.exe`)) return isFile(`${folder}\\msys-2.0.dll`);
     if (isFile(`${folder}\\ssh`)) return false;
   }
@@ -43,6 +44,7 @@ export function gitFailedWithoutSh(trace: string, sshNeedsRuntime: (gitPath: str
   let found: GitWithoutSh | undefined;
   const children = new Map<string, Map<number, Child>>();
   const paths = new Map<string, string>();
+  const sshPaths = new Set<string>();
   for (const line of trace.split("\n")) {
     if (!/^\{"event":"(?:child_start|child_exit|cmd_name|def_param|exit)"/u.test(line)) continue;
     let event: Record<string, unknown>;
@@ -70,14 +72,16 @@ export function gitFailedWithoutSh(trace: string, sshNeedsRuntime: (gitPath: str
         // Git gives up on a silent other side without waiting for its exit code.
         if (child.remote && child.remoteStarted === undefined && (child.code === undefined || child.code === SH_NOT_STARTED)) return "proven";
         const gitPath = paths.get(sid);
-        if (child.ssh && gitPath !== undefined && (child.code === undefined || child.code === SH_NOT_STARTED) && sshNeedsRuntime(gitPath)) return "ssh";
+        if (child.ssh && gitPath !== undefined && (child.code === undefined || child.code === SH_NOT_STARTED)) sshPaths.add(gitPath);
         if (child.needsSh === undefined || child.code !== SH_NOT_STARTED) continue;
         if (child.needsSh === "proven") return "proven";
         found = "probable";
       }
+      children.delete(sid); // A process ends once.
     }
   }
-  return found;
+  const [sshPath] = sshPaths;
+  return sshPaths.size === 1 && sshPath !== undefined && sshNeedsRuntime(sshPath) ? "ssh" : found;
 }
 
 /** Reads the record of a failed command while the run's folder still exists. Only the answer leaves it: it holds arguments and addresses. */
