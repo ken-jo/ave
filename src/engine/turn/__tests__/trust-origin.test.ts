@@ -9,6 +9,7 @@ import {
   rationaleProvenanceFor,
   summarizePermissionUserIntent,
   onlyFileReadsAddedContent,
+  onlyScheduleSpeaks,
 } from "../trust-origin.js";
 
 describe("surface-user trust origin", () => {
@@ -51,6 +52,23 @@ describe("surface-user trust origin", () => {
     )).toBeUndefined();
   });
 
+});
+
+describe("a turn that a schedule woke", () => {
+  const woken: Parameters<typeof onlyScheduleSpeaks>[0] = {
+    wokenBySchedule: true, approvalReasonPrefix: undefined, stagedOrigin: null, agentMessageJoined: false,
+    taintReasons: new Set(["non-keyboard-origin", "external-tool-result"]),
+  };
+
+  it("holds only the schedule's task, whatever the run read", () => expect(onlyScheduleSpeaks(woken)).toBe(true));
+
+  it.each<[string, Partial<typeof woken>]>([
+    ["another agent's message", { agentMessageJoined: true }],
+    ["another agent's message at its start", { taintReasons: new Set(["non-keyboard-origin", "a2a-causal-context"]) }],
+    ["staged text", { stagedOrigin: "app:cards" }],
+    ["a remote agent's request", { approvalReasonPrefix: "A remote agent asked for this." }],
+    ["a turn no schedule woke", { wokenBySchedule: false }],
+  ])("does not with %s", (_name, change) => expect(onlyScheduleSpeaks({ ...woken, ...change })).toBe(false));
 });
 
 describe("run trust", () => {
@@ -203,7 +221,7 @@ describe("onlyFileReadsAddedContent", () => {
   it("holds for a turn the owner sent over their remote connection", () => {
     const sent = { ...turn, inputOrigin: "tailnet-surface" as const, keyboardVerified: false };
     expect(onlyFileReadsAddedContent({ ...sent, remoteControllerAuthority: remoteConnectionFixture().authority })).toBe(true);
-    expect(onlyFileReadsAddedContent({ ...sent, remoteControllerAuthority: remoteConnectionFixture({ phone: true }).authority })).toBe(false);
+    expect(onlyFileReadsAddedContent({ ...sent, remoteControllerAuthority: remoteConnectionFixture({ phone: true }).authority })).toBe(true);
   });
 
   it.each<[string, Partial<typeof turn> | Record<string, unknown>]>([

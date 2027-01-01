@@ -1712,7 +1712,7 @@ const everydayGitWith = (verb: string, flags: readonly string[], short: GitOptio
 // Commands whose first operand is another repository.
 const GIT_REMOTE_COMMANDS: Readonly<Record<string, GitOptionTable>> = {
   clone: GIT_CLONE_OPTIONS,
-  fetch: everydayGitWith("fetch", ["force", "prune", "no-recurse-submodules", "update-shallow", "no-write-fetch-head"], { f: "force", p: "prune" }),
+  fetch: everydayGitWith("fetch", ["force", "prune", "no-prune", "no-prune-tags", "no-recurse-submodules", "update-shallow", "no-write-fetch-head"], { f: "force", p: "prune" }),
   pull: everydayGitWith("pull", ["force", "prune", "rebase"], { f: "force", p: "prune", r: "rebase" }),
   push: everydayGitWith("push", ["force", "force-with-lease", "delete", "mirror", "prune"], { f: "force", d: "delete" }),
   "ls-remote": { values: ["sort"], flags: ["heads", "branches", "tags", "refs", "quiet", "exit-code", "symref"], short: { h: "heads", b: "branches", t: "tags", q: "quiet" } },
@@ -2769,7 +2769,7 @@ function findShellPathPolicyViolationInDecision(
           const lexical = isAbsolute(path) ? path : win32.resolve(cwd ?? sandboxRoot, path);
           // A share or device spelling can pass outside the sandbox's folder rules, so it escapes. Its evidence comes from the
           // spelling and the lexical identity it reaches, as for native tools; nothing past the share is opened.
-          evidence.push({ ...evidenceForPath!({ lexical, canonical: canonicalize(lexical), effect }), projectEscape: true,
+          evidence.push({ ...evidenceForPath!({ lexical, canonical: canonicalize(lexical), effect }), projectEscape: true, parentPathOnly: undefined,
             ...(deleting ? { deleteIntent: true as const } : {}) });
           return;
         }

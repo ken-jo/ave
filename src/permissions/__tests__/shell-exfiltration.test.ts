@@ -488,7 +488,7 @@ describe("file input to literal socket redirects", () => {
         for (const headless of [false, true]) expect(manager.checkDetailed("bash", "builtin", "shell", null, { ...context, headless }))
           .toMatchObject(process.platform === "win32"
             ? headless ? { decision: "deny", reasonCode: "no-approver" } : { decision: "ask", forceModal: true, reasonCode: "protected-path" }
-            : { decision: "allow", reasonCode: "rule-allow" });
+            : headless && command.includes(".ssh") ? { decision: "deny", reasonCode: "no-approver" } : { decision: "allow", reasonCode: "rule-allow" });
       } finally { rmSync(directory, { recursive: true, force: true }); }
     });
   }

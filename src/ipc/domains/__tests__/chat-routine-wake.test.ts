@@ -59,7 +59,7 @@ async function setup(activeTurn = false) {
   return wakeRoutineChat;
 }
 
-const turn = { input: "check the build", displayText: "Scheduled prompt · Build", scope: { pluginIds: { mode: "deny-all" as const }, forcedPluginIds: [], directories: [] } };
+const turn = { withheld: wake, input: "check the build", displayText: "Scheduled prompt · Build", scope: { pluginIds: { mode: "deny-all" as const }, forcedPluginIds: [], directories: [] } };
 
 afterEach(async () => {
   refusal = undefined;
@@ -67,23 +67,22 @@ afterEach(async () => {
 });
 
 describe("waking a chat for a connected schedule", () => {
-  // This checks the withheld context reaches runStreamedTurn; that ConversationLoop.runTurn keeps it for the turn's tool calls is
-  // engine/__tests__/scheduled-wake-authority.test.ts.
-  it("runs a host-submitted, non-keyboard turn in the tile that holds the chat, with the withheld context reaching runStreamedTurn", async () => {
+  it("runs a host-submitted turn that counts like the person's own message in a tile that a window shows", async () => {
     const wakeRoutineChat = await setup();
-    expect(await wake(() => wakeRoutineChat(SESSION, turn))).toEqual({ status: "ran" });
+    expect(await wakeRoutineChat(SESSION, turn)).toEqual({ status: "ran" });
     expect(streamed).toEqual([{
       input: "check the build",
-      options: { settingsService: expect.anything(), inputOrigin: "agent-message", displayText: "Scheduled prompt · Build", hostSubmitted: true, routineScope: turn.scope },
-      withheld: true,
+      options: { settingsService: expect.anything(), inputOrigin: "agent-message", displayText: "Scheduled prompt · Build", hostSubmitted: true, routineScope: turn.scope, watchedSchedule: true },
+      withheld: false,
     }]);
   });
 
-  it("runs in an idle main conversation that has no window, instead of skipping it as busy forever", async () => {
+  // That ConversationLoop.runTurn keeps the withheld context for the turn's tool calls is engine/__tests__/scheduled-wake-authority.test.ts.
+  it("runs without the chat's answers in an idle main conversation that has no window, instead of skipping it as busy forever", async () => {
     const wakeRoutineChat = await setup();
     (await import("../../../main/app-state.js")).resetMainWindowsForTests();
-    expect(await wake(() => wakeRoutineChat(SESSION, turn))).toEqual({ status: "ran" });
-    expect(streamed).toHaveLength(1);
+    expect(await wakeRoutineChat(SESSION, turn)).toEqual({ status: "ran" });
+    expect(streamed).toEqual([expect.objectContaining({ withheld: true, options: expect.not.objectContaining({ watchedSchedule: true }) })]);
   });
 
   it.each([

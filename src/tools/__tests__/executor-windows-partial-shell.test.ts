@@ -1739,7 +1739,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       expect(harness.cards).toHaveLength(1);
       expect(harness.execute).toHaveBeenCalledTimes(2);
       // One excluded part keeps the whole command once-only.
-      for (const command of ["sort -r && eval echo hi", "sort -r; $CMD hi", "sort -r && sort ../x", "sort -r | cat ~/.ssh/id_rsa",
+      for (const command of ["sort -r && eval echo hi", "sort -r; $CMD hi", "sort -r | cat ~/.ssh/id_rsa",
         "sort -r && rm -rf sub", "sort -r; sort $(echo x)"]) {
         expect((await harness.run("compound", command))?.is_error, command).toBe(true);
         expect(harness.cards.at(-1)?.shellRule?.conversationAllowed, command).toBeUndefined();
@@ -1762,8 +1762,8 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       expect((await harness.run("runtime", "echo $HOME"))?.is_error).toBeUndefined();
       expect(harness.cards).toHaveLength(1);
       expect(harness.execute).toHaveBeenCalledTimes(2);
-      // Code-running builtins, hidden commands, unproven paths, a project escape and a secret keep the once-only card.
-      for (const command of ["eval echo hi", "$CMD hi", "sort $(echo ../x)", "sort $" + "{X:-../y}", "sort $PWD/../x", "cat $HOME/.ssh/id_rsa"]) {
+      // Code-running builtins, hidden commands, unproven paths and a secret keep the once-only card.
+      for (const command of ["eval echo hi", "$CMD hi", "sort $(echo ../x)", "sort $" + "{X:-../y}", "cat $HOME/.ssh/id_rsa"]) {
         expect((await harness.run("runtime", command))?.is_error, command).toBe(true);
         expect(harness.cards.at(-1)?.shellRule?.conversationAllowed, command).toBeUndefined();
       }
@@ -2229,17 +2229,16 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       await partialRun(pm, later.gate, registry, { command: "echo later-host", host: true });
       expect(later.cards()).toHaveLength(0);
       expect(execute).toHaveBeenCalledTimes(3);
-      // A command no rule covers keeps the floor's card.
+      // The yes also covers a command that no rule names.
       await partialRun(pm, later.gate, registry, { command: "printf uncovered" });
-      expect(later.cards()).toHaveLength(1);
-      expect(defined(later.cards()[0], "approval card").allowedChoices).toEqual(["allow-once", "deny-once"]);
-      expect(execute).toHaveBeenCalledTimes(3);
+      expect(later.cards()).toHaveLength(0);
+      expect(execute).toHaveBeenCalledTimes(4);
 
       // Another conversation asks again.
       const other = cardGate("deny-once");
       await partialRun(pm, other.gate, registry, { sessionId: "partial-shell-other", host });
       expect(other.cards()).toHaveLength(1);
-      expect(execute).toHaveBeenCalledTimes(3);
+      expect(execute).toHaveBeenCalledTimes(4);
     });
 
   // Nobody can answer the ask, so a headless run is denied whatever rule or mode covers the command.

@@ -682,7 +682,7 @@ describe("file native tools", () => {
       const { rows, header, metadata } = await found(pattern);
       expect([...rows].sort()).toEqual([...expected].sort());
       expect(rows).toHaveLength(new Set(rows).size);
-      expect(header).toBe(`${join(workDir, "braces")}\t${pattern}`);
+      expect(header).toBe(`${join(workDir, "braces")}\t${pattern}${expected.length === 0 ? "\tno matches" : ""}`);
       expect(metadata).toMatchObject({ pattern, matchCount: expected.length });
     });
 

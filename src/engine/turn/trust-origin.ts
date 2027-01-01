@@ -2,7 +2,7 @@ import type { ChatInputOrigin } from "../../shared/chat-origin.js";
 import { boundedReviewIntent } from "../../permissions/reviewer/review-intent.js";
 import { raceWithTimeout } from "../../shared/abortable-deadline.js";
 import { containerHolderStopMs } from "../../shared/tool-timeout-policy.js";
-import { isOwnComputerJob, isRemoteConnection, isRemoteUserOrigin, isUntaintedToolTrustOrigin, isUserKeyboardOrigin, type RemoteControllerAuthority } from "../../shared/chat-origin.js";
+import { isOwnComputerJob, isOwnersConnection, isRemoteConnection, isRemoteUserOrigin, isUntaintedToolTrustOrigin, isUserKeyboardOrigin, type RemoteControllerAuthority } from "../../shared/chat-origin.js";
 import { isStagedTurnSource, parseStagedEnvelope, stagedOriginForInput } from "../../shared/staged-origins.js";
 import type { MemoryCaptureTaintReason } from "../../memory/memory-capture-service.js";
 import { MCP_RESOURCE_FENCE_OPEN } from "../../shared/mcp-resource-bounds.js";
@@ -108,7 +108,8 @@ export function onlyFileReadsAddedContent(turn: PersonsTurn & {
 export function conversationAnswersHold(turn: PersonsTurn & {
   trustOrigin: ToolTrustOrigin;
 }): boolean {
-  return (isHelpersTurn(turn) || isPersonsTurn(turn)) && !isOwnComputerJob(turn.remoteControllerAuthority) && turn.trustOrigin !== "agent-message";
+  const afar = turn.remoteControllerAuthority;
+  return (isHelpersTurn(turn) || isPersonsTurn(turn)) && (afar === undefined || isRemoteConnection(afar)) && turn.trustOrigin !== "agent-message";
 }
 
 interface PersonsTurn {
@@ -118,8 +119,9 @@ interface PersonsTurn {
   delegated: boolean;
   /** A sub-agent that such a turn started works for the same conversation. */
   helper: boolean;
-  /** The host woke the conversation with the report of its own helper, which took in nothing but files (owner decision 2026-12-25). */
-  wokenByHelper?: boolean;
+  /** The host woke the conversation with the report of its own helper, which took in nothing but files (owner decision 2026-12-25), or with the
+   * task of a schedule whose chat a window showed at the start (owner decision 2027-01-01). */
+  wokenForPerson?: boolean;
   remoteControllerAuthority: RemoteControllerAuthority | undefined;
   approvalReasonPrefix: string | undefined;
   stagedOrigin: string | null;
@@ -131,10 +133,10 @@ function isHelpersTurn(turn: PersonsTurn): boolean {
 }
 
 function isPersonsTurn(turn: PersonsTurn): boolean {
-  // The user wrote the job on another of their computers, or sent the turn over their remote connection; any other remote controller keeps the floor.
-  const ownComputer = isOwnComputerJob(turn.remoteControllerAuthority) || isRemoteConnection(turn.remoteControllerAuthority);
+  // The user wrote the job on another of their computers, or sent the turn over their own connection; any other remote controller keeps the floor.
+  const ownComputer = isOwnComputerJob(turn.remoteControllerAuthority) || isOwnersConnection(turn.remoteControllerAuthority);
   // A queued message is the user's own and carries no fresh keyboard proof.
-  return (turn.keyboardVerified || turn.inputOrigin === "queue-auto" || ownComputer || turn.wokenByHelper === true) && !turn.delegated && (turn.remoteControllerAuthority === undefined || ownComputer)
+  return (turn.keyboardVerified || turn.inputOrigin === "queue-auto" || ownComputer || turn.wokenForPerson === true) && !turn.delegated && (turn.remoteControllerAuthority === undefined || ownComputer)
     && turn.approvalReasonPrefix === undefined && !isStagedTurnSource(turn.stagedOrigin);
 }
 
@@ -152,6 +154,22 @@ export function floorComesFromFileReads(turn: Pick<Parameters<typeof onlyFileRea
   return turn.trustOrigin === "file-content" && !otherPrincipalOf(turn.startTrustOrigin, turn.approvalReasonPrefix)
     && !isStagedTurnSource(turn.stagedOrigin) && !turn.resumesOtherInput && !turn.tookExternalContent
     // The memory rule marks a web or extension call the host refused too; `tookExternalContent` counts only those that ran.
+    && [...turn.taintReasons].every((reason) => reason === "non-keyboard-origin" || reason === "external-tool-result");
+}
+
+/**
+ * Rule "Files of a schedule" (same file): whether the task of its schedule woke this conversation and no other agent, app or suggestion speaks in
+ * the turn. What the run reads, files, pages or extension answers, does not count.
+ */
+export function onlyScheduleSpeaks(turn: {
+  wokenBySchedule: boolean;
+  /** Another agent's message joined the turn. */
+  agentMessageJoined: boolean;
+  approvalReasonPrefix: string | undefined;
+  stagedOrigin: string | null;
+  taintReasons: ReadonlySet<MemoryCaptureTaintReason>;
+}): boolean {
+  return turn.wokenBySchedule && !turn.agentMessageJoined && turn.approvalReasonPrefix === undefined && !isStagedTurnSource(turn.stagedOrigin)
     && [...turn.taintReasons].every((reason) => reason === "non-keyboard-origin" || reason === "external-tool-result");
 }
 
@@ -214,6 +232,8 @@ export function nextToolTrustOrigin(
   let next = current;
   for (const result of toolResults) {
     if (!result.is_error) successful.add(result.tool_use_id);
+    // A command that fails may still have printed the secret.
+    if (result.readSecretFile) next = "file-content";
     // A failed script can still contain completed reads. Only their host evidence survives the error.
     const evidence = hostRunResults.get(result);
     if (!evidence || evidence.use.id !== result.tool_use_id || !toolUses.includes(evidence.use)) continue;

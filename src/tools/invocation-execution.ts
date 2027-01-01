@@ -217,6 +217,8 @@ export interface ExecutionStageContext {
   permissionResult: PermissionCheckResult | undefined;
   /** The person's standing answer this action rests on; undefined when the policy decided it. */
   humanApproved: StandingAnswer | undefined;
+  /** The person's own answer on the card, for the tool that offered the files switch. */
+  scheduleFilesOn?: boolean;
   approvedPolicyEpoch?: string;
   permissionRecheckResult?: PermissionCheckResult;
   replayRootBinding?: ReplayRootBinding;
@@ -1143,6 +1145,7 @@ export async function executeAuthorizedToolInvocation(
       // 를 ToolGroupCard 옆에 join 할 때 키로 사용. agent_spawn 이 emit 하는
       // 라이프사이클 이벤트에 함께 실어 보냄.
       toolUseId: toolUse.id,
+      ...(context.scheduleFilesOn ? { scheduleFilesOn: true } : {}),
       ...(captureOutput ? { toolOutputCaptureFactory: captureOutput } : {}),
       ...(liveOutputRelay ? { [TOOL_OUTPUT_PROGRESS_METADATA_KEY]: liveOutputRelay } : {}),
       trustOrigin: invocationPermissionContext.trustOrigin,
@@ -1534,9 +1537,9 @@ export async function executeAuthorizedToolInvocation(
     };
     if (!await refreshRemoteControllerBoundToSession(invocationPermissionContext.remoteControllerAuthority, sessionId)) throw new Error("remote-controller-revoked");
     if (context.refreshApprovedInvocation && !await context.refreshApprovedInvocation()) throw new Error("Approval authority expired");
-    // Rule "Work after reading" lets the command start; a host it then contacts is decided with the floor of the turn.
+    // Whatever lets a command start after outside content, a host it then contacts is decided with the floor of the turn.
     const liftedFloor = invocationPermissionContext.onlyFileReads
-      || (permissionResult?.pipelineRequest?.shellConversationGranted || permissionResult?.pipelineRequest?.shell?.projectWork) && invocationPermissionContext.trustOrigin === "file-content"
+      || permissionResult?.pipelineRequest?.shell !== undefined && invocationPermissionContext.otherPrincipal
       ? otherPrincipalFloor("This principal requires local approval for the action.", invocationPermissionContext.floorFromFileReads) : undefined;
     // Only a contained start keeps outside content away until a network contact reports it.
     if (commandRoute !== undefined && commandRoute.kind !== "contained") invocationPermissionContext.onOtherCommandContent?.();
@@ -2216,6 +2219,7 @@ export async function executeAuthorizedToolInvocation(
     ...(uiPayload && { uiPayload }),
     ...(rawResult !== undefined && { rawResult }),
     ...(onlyFileReads && { onlyFileReads: true }),
+    ...(!hostRefused && source === "builtin" && permissionResult.pipelineRequest?.tool.kind === "shell" && permissionResult.pipelineRequest.secretRead && { readSecretFile: true }),
     ...(image && { image }),
     ...(outputArtifact ? { outputArtifact } : {}),
     durationMs,

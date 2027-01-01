@@ -54,7 +54,7 @@ function insideEnvelope(request: PermissionDecisionRequest, entry: UnattendedSta
   }
   const paths = request.paths ?? [];
   const writes = kind === "file-write" || source === "builtin" && kind === "write";
-  if ((writes || paths.some(path => path.effect === "write")) && !request.fileWrite?.checkpointAvailable) {
+  if ((writes || paths.some(path => path.effect === "write")) && !request.fileWrite?.checkpointAvailable && !request.onlyMakesFolders) {
     return { inside: false, why: "Write has no checkpoint." };
   }
   if (writes && source === "builtin" && !paths.some(path => path.effect === "write")) {
@@ -120,7 +120,7 @@ export function decideUnattended(request: PermissionDecisionRequest): Permission
     return { ...write, requiresCodeCheckpoint: true };
   }
 
-  const checkpoint = request.paths?.some(path => path.effect === "write") || request.tool.kind === "file-write";
+  const checkpoint = !request.onlyMakesFolders && request.paths?.some(path => path.effect === "write") || request.tool.kind === "file-write";
   const decision: PermissionPipelineDecision = {
     outcome: shell ? "sandbox-auto" : "allow",
     reasonCode: "unattended-envelope",

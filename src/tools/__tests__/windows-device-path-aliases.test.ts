@@ -551,7 +551,9 @@ describe.runIf(process.platform === "win32")("Windows device and share aliases o
         reviewer: { status: "success", level: "low", breakerOpen: false } } satisfies PermissionDecisionRequest;
       expect({ label, ...decidePermission(passing) }).toMatchObject(mode === "headless"
         ? { label, outcome: "deny", reasonCode: "no-approver" } : { label, outcome: "ask-forced", reasonCode: "project-escape" });
-      expect({ label, ...decidePermission({ ...passing, floor: undefined }) }).toMatchObject({ label, outcome: "allow", reasonCode: "rule-allow" });
+      // Ave cannot tell whether such a file is a secret one, so nobody there means no.
+      expect({ label, ...decidePermission({ ...passing, floor: undefined }) }).toMatchObject(mode === "headless"
+        ? { label, outcome: "deny", reasonCode: "no-approver" } : { label, outcome: "allow", reasonCode: "rule-allow" });
     }
   });
 

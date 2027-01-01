@@ -183,6 +183,7 @@ it("attaches a schedule with the exact pin and removes a routine created for a r
     const version = await h.confirm([stageOf("a", { envelope: emptyStageEnvelope() })]);
     const pin = h.pinOf(version);
     const request = { ...base, kind: "schedule-attachment", input: { ...pin, expectedScope: { kind: "all" }, schedule: { repeat: { kind: "cron", expression: "0 9 * * *" } } } } as const;
+    expect(parseTailnetWorkDecision({ ...request, input: { ...request.input, changesProjectFiles: true } })).toBeNull();
     await expect(decide({ ...request, input: { ...request.input, graphHash: staleHash } })).resolves.toEqual({ ok: false, error: "graph-hash-mismatch" });
     expect(routines.list()).toEqual([]);
     const result = await decide(request);

@@ -169,7 +169,7 @@ describe("collectFiles skip path", () => {
   it("retains the parent as the header for a file root excluded by the pattern", async () => {
     const path = join(base, "src", "main.ts");
     const result = await new GlobFilesTool().execute({ path, pattern: "*.txt" }, { cwd: base, extraAllowedDirectories: [], metadata: {} });
-    expect(result.output).toBe(`${join(base, "src")}\t*.txt`);
+    expect(result.output).toBe(`${join(base, "src")}\t*.txt\tno matches`);
     expect(result.metadata?.matchCount).toBe(0);
   });
 

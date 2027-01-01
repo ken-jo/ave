@@ -12,8 +12,9 @@ import { toForwardSlashes } from "../../permissions/sandbox-path-spelling.js";
 import { createSandboxWriteTest } from "../../permissions/sandbox-write-policy.js";
 import * as powerShellStartup from "../../shared/powershell-startup-policy.js";
 import { findShellPathPolicyViolation } from "../shell-path-policy.js";
-import { checkedShellFolders, findPowerShellCommandPathViolation } from "../shell-tools.js";
-import type { ToolExecutionResult } from "../types.js";
+import { captureShellWorkingDirectoryIdentity } from "../../permissions/shell-working-directory-identity.js";
+import { checkedShellFolders, findPowerShellCommandPathViolation, unattendedGitPartContext } from "../shell-tools.js";
+import type { ToolExecutionContext, ToolExecutionResult } from "../types.js";
 import { runUnattendedGitLine, type UnattendedGitRun } from "../unattended-git.js";
 import type { UnattendedGitStep } from "../../work-board/workflow/repository-remote.js";
 
@@ -97,7 +98,9 @@ describe.each(SHELLS)("the commands Ave builds for git in %s", (dialect) => {
       git(project, "commit", "-q", "--allow-empty", "-m", message);
       const pushed = await run(dialect, push({ refs: ["HEAD:refs/heads/main", "HEAD:refs/heads/unmapped"], upstream: true }), over);
       expect(pushed, pushed.output).toMatchObject({ isError: false });
-      expect(pushed.output).not.toContain("not updated");
+      // The answer first: it names what stopped the refs.
+      expect(pushed.output).not.toContain("could not be moved");
+      expect(git(project, "rev-parse", "refs/remotes/origin/main"), pushed.output).toBe(git(project, "rev-parse", "HEAD"));
     }
     const head = git(project, "rev-parse", "HEAD");
     expect(git(remote, "for-each-ref", "--format=%(refname) %(objectname)")).toBe(`refs/heads/main ${head}\nrefs/heads/unmapped ${head}`);
@@ -142,7 +145,7 @@ describe.each(SHELLS)("the commands Ave builds for git in %s", (dialect) => {
     expect(throughShell()).toEqual([]);
   });
 
-  it("bring what was fetched into the project, also nothing, what is gone, and into a shallow one", async () => {
+  it("bring what was fetched into the project, also nothing, and into a shallow one", async () => {
     git(project, "remote", "add", "origin", "ssh://git@example.test/remote.git");
     for (const name of ["a", "b", "c"]) git(project, "commit", "-q", "--allow-empty", "-m", name);
     git(project, "push", "-q", "origin", "HEAD:main", "HEAD:old");
@@ -161,15 +164,12 @@ describe.each(SHELLS)("the commands Ave builds for git in %s", (dialect) => {
     git(project, "clone", "-q", "--depth", "1", `file://${toForwardSlashes(remote).replace(/^(?!\/)/u, "/")}`, shallow);
     git(shallow, "remote", "set-url", "origin", "ssh://git@example.test/remote.git");
     const tip = theirs("new.txt", ":old");
-    git(root, "config", "--global", "fetch.prune", "true");
     await fetched(shallow);
     expect(git(shallow, "rev-list", "--count", "origin/main")).toBe("2");
-    // What only the project knows is not the remote's to remove.
-    git(project, "tag", "mine");
     git(project, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
     await fetched(project);
-    expect(git(project, "for-each-ref", "--format=%(refname) %(objectname)", "refs/remotes", "refs/tags").split("\n"))
-      .toEqual([`refs/remotes/origin/HEAD ${tip}`, `refs/remotes/origin/main ${tip}`, `refs/tags/mine ${git(project, "rev-parse", "HEAD")}`]);
+    expect(git(project, "for-each-ref", "--format=%(refname) %(objectname)", "refs/remotes").split("\n"))
+      .toEqual([`refs/remotes/origin/HEAD ${tip}`, `refs/remotes/origin/main ${tip}`, `refs/remotes/origin/old ${git(project, "rev-parse", "HEAD")}`]);
     await fetched(project, { refs: ["main"] });
     expect(git(project, "rev-parse", "FETCH_HEAD")).toBe(tip);
     await fetched(project, { refs: ["main"] });
@@ -187,9 +187,8 @@ describe.each(SHELLS)("the commands Ave builds for git in %s", (dialect) => {
       expect(lines.map(line => line.split("\t").at(-1)).sort(), cwd).toEqual(["branch 'main'", ...cwd === shallow ? [] : ["branch 'side'"], "tag 'one'"].map(what => `${what} of ssh://example.test/remote`));
       for (const line of lines) git(cwd, "cat-file", "-e", line.split("\t")[0] ?? "");
     }
-    // Pruning takes nothing away that the remote still has or never had.
     expect(git(project, "for-each-ref", "--format=%(refname)", "refs/remotes", "refs/tags").split("\n"))
-      .toEqual(["refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/remotes/origin/side", "refs/tags/mine", "refs/tags/one"]);
+      .toEqual(["refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/remotes/origin/old", "refs/remotes/origin/side", "refs/tags/one"]);
     expect(git(project, "fsck", "--connectivity-only")).toBe("");
     expect(throughShell()).toEqual([]);
   });
@@ -212,7 +211,6 @@ describe.each(SHELLS)("the commands Ave builds for git in %s", (dialect) => {
   });
 
   it.each(["the person's settings", "the project's settings"])("change only the refs the remote changed, also where others change meanwhile and %s prune", async (where) => {
-    const inProject = where === "the project's settings";
     git(project, "remote", "add", "origin", "ssh://git@example.test/remote.git");
     git(project, "commit", "-q", "--allow-empty", "-m", "second");
     const [first, second] = [git(project, "rev-parse", "HEAD^"), git(project, "rev-parse", "HEAD")];
@@ -220,7 +218,7 @@ describe.each(SHELLS)("the commands Ave builds for git in %s", (dialect) => {
     git(project, "config", "--add", "remote.origin.fetch", "+refs/heads/forced:refs/mine/forced");
     git(project, "config", "--add", "remote.origin.fetch", "+refs/tags/moved:refs/tags/moved");
     git(project, "fetch", "-q");
-    for (const key of ["fetch.prune", "fetch.pruneTags"]) git(project, "config", ...inProject ? [] : ["--global"], key, "true");
+    for (const key of ["fetch.prune", "fetch.pruneTags"]) git(project, "config", ...where === "the project's settings" ? [] : ["--global"], key, "true");
     const tip = theirs("new.txt", ":gone", ":back", "HEAD:refs/tags/new", "HEAD:refs/tags/same", `+${first}:forced`, `+${first}:refs/tags/moved`, "HEAD:kept");
     const before = execute(dialect);
     const result = await run(dialect, fetch(), {
@@ -234,11 +232,10 @@ describe.each(SHELLS)("the commands Ave builds for git in %s", (dialect) => {
       execute: async (...command) => { if (built.length === 0) git(project, "tag", "late"); return before(...command); },
     });
     expect(result, result.output).toMatchObject({ isError: false });
-    expect(result.output).toContain(`left as it is: refs/remotes/origin/kept${inProject ? "" : ", refs/remotes/origin/back"}\n`.trimEnd());
+    expect(result.output).toContain("left as it is: refs/remotes/origin/kept");
     expect(Object.fromEntries(git(project, "for-each-ref", "--format=%(refname) %(objectname)", "refs/remotes", "refs/tags", "refs/mine").split("\n")
       .filter(line => !line.includes("/origin/HEAD ")).map(line => line.split(" ")))).toEqual({
-      // Ave follows the person's wish to prune, not the project's.
-      ...inProject ? { "refs/remotes/origin/gone": second } : {},
+      "refs/remotes/origin/gone": second,
       "refs/mine/forced": first, "refs/remotes/origin/back": first, "refs/remotes/origin/forced": first, "refs/remotes/origin/kept": first, "refs/remotes/origin/main": tip,
       "refs/tags/early": second, "refs/tags/late": second, "refs/tags/moved": first, "refs/tags/new": tip, "refs/tags/same": tip,
     });
@@ -249,6 +246,32 @@ describe.each(SHELLS)("the commands Ave builds for git in %s", (dialect) => {
     expect(readFileSync(noted, "utf8")).toBe(text);
     expect(git(project, "rev-parse", "origin/main")).toBe(tip);
     expect(throughShell()).toEqual([]);
+  });
+
+  it.each([
+    ["the person's settings", "--global", "fetch.prune", "fetch.pruneTags"],
+    ["the project's settings", "--local", "fetch.prune", "fetch.pruneTags"],
+    ["the remote's settings", "--local", "remote.origin.prune", "remote.origin.pruneTags"],
+  ])("delete no ref of the project in a fetch or a pull when %s ask for it", async (_name, scope, ...keys) => {
+    git(project, "remote", "add", "origin", "ssh://git@example.test/remote.git");
+    git(project, "push", "-q", "origin", "HEAD:main", "HEAD:gone");
+    git(project, "remote", "add", "other", "ssh://git@other.test/remote.git");
+    for (const name of ["refs/remotes/origin/mine", "refs/remotes/other/main", "refs/heads/side", "refs/tags/mine"]) git(project, "update-ref", name, "HEAD");
+    const other = join(root, "other");
+    git(root, "clone", "-q", remote, other);
+    git(other, "commit", "-q", "--allow-empty", "-m", "theirs");
+    git(other, "tag", "theirs");
+    git(other, "push", "-q", "origin", "HEAD:main", "theirs", ":gone");
+    for (const key of keys) git(project, "config", scope, key, "true");
+    const names = (): string[] => git(project, "for-each-ref", "--format=%(refname)").split("\n");
+    const before = names();
+    for (const step of [fetch(), fetch({ flags: ["--tags"] }), fetch({ refs: ["main"] }), fetch({ merge: ["--no-rebase"], refs: ["main"] })]) {
+      const fetched = await run(dialect, step);
+      expect(fetched, fetched.output).toMatchObject({ isError: false });
+      expect(fetched.output).not.toContain("deleted");
+      expect(names()).toEqual(expect.arrayContaining(before));
+    }
+    expect(git(project, "rev-parse", "origin/main", "theirs", "HEAD").split("\n")).toEqual(Array(3).fill(git(other, "rev-parse", "HEAD")));
   });
 
   it.runIf(!windows)("say why the hook stopped the push, and claim no more than is known", async () => {
@@ -292,6 +315,23 @@ describe.each(SHELLS)("the commands Ave builds for git in %s", (dialect) => {
     const fetched = await run(dialect, fetch({ refs: ["main"] }), { execute: (command, folder) => without(command, folder) });
     expect(fetched.output).toMatch(/outside[\s\S]*What was fetched could not be brought into the project/u);
   });
+});
+
+it("starts a part with the identity of its own folder and no other proof of the line", () => {
+  const identity = captureShellWorkingDirectoryIdentity(project);
+  const ofLine = { windowsNativeInvocation: {}, verifiedHostRead: true, hostShellExecutionPermit: {}, verifiedShellCommand: {}, preparedShellInvocation: {}, preCardPowerShellParse: {}, unattendedGit: {} };
+  const line = { cwd: project, extraAllowedDirectories: [], metadata: {}, windowsContainerShellCwd: identity, ...ofLine } as unknown as ToolExecutionContext;
+  const none = Object.fromEntries(Object.keys(ofLine).map(key => [key, undefined]));
+  expect(unattendedGitPartContext(line, project, project)).toMatchObject({ ...none, windowsContainerShellCwd: identity });
+  expect(unattendedGitPartContext(line, project, join(project, "sub", "..")).windowsContainerShellCwd).toBe(identity);
+  // An admission without a usable proof stays one.
+  expect(unattendedGitPartContext({ ...line, windowsContainerShellCwd: null }, project, project).windowsContainerShellCwd).toBeNull();
+  mkdirSync(join(project, "sub"));
+  expect(unattendedGitPartContext(line, project, join(project, "sub"))).toMatchObject({ ...none, windowsContainerShellCwd: undefined });
+  // Leave to read a private folder is for the one part it was issued to.
+  const [grant, other] = [{ folder: root }, { folder: root }];
+  expect(unattendedGitPartContext({ ...line, privateRead: other }, project, project, grant).privateRead).toBe(grant);
+  expect(unattendedGitPartContext({ ...line, privateRead: other }, project, project)).toMatchObject({ privateRead: undefined });
 });
 
 // Settings of an earlier conversation: the time they were written says nothing here, only who can write them.

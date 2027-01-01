@@ -37,6 +37,8 @@ export interface PermissionDecisionRequest {
   unattendedEffect?: ToolEffectEvidence;
   unattendedInputSummary?: string;
   unattendedCommand?: readonly string[];
+  /** The command only makes folders, so there is no file for a checkpoint to keep. */
+  onlyMakesFolders?: true;
   unattendedNetwork?: { host: string; port: number; sandboxed: boolean; connection?: true };
   rationaleAvailable?: boolean;
   sessionId?: string;
@@ -48,7 +50,7 @@ export interface PermissionDecisionRequest {
   paths?: readonly { lexical: string; canonical: string; runtimePath?: string; effect: "read" | "write" }[];
   admissionDenial?: { code: string; reason: string };
   /** A critical-delete floor names the root it deletes in target; its reason may be a sentence. */
-  floor?: { code: PermissionFloorCode; reason: string; target?: string; /** Set on an other-principal floor that only the turn's own file reads raised. */ fromFileReads?: true };
+  floor?: { code: PermissionFloorCode; reason: string; target?: string; /** Set on an other-principal floor that only the turn's own file reads raised. */ fromFileReads?: true; };
   shellAnalysisLimited?: true;
   // The floor is sandbox-unavailable with no other floor behind it, so its card may offer "This session".
   floorSessionEligible?: true;
@@ -72,7 +74,7 @@ export interface PermissionDecisionRequest {
   secretRead?: boolean;
   // Display-only: what the path evidence matched, for the card's reason line. No stage reads it.
   pathFacts?: { protectedEntry?: string; secretPattern?: string; deletedRoot?: string };
-  fileWrite?: { insideProject: boolean; checkpointAvailable: boolean; directoryApproved?: boolean; headlessEdit?: { targetEligible: boolean; projectGrant?: string; approvalGeneration?: string } };
+  fileWrite?: { insideProject: boolean; checkpointAvailable: boolean; directoryApproved?: boolean; headlessEdit?: { targetEligible: boolean; projectGrant?: string; approvalGeneration?: string; /** The grant is the files switch of a schedule: only what a checkpoint can restore. */ restorable?: true } };
   shell?: { sandboxed: boolean; readOnlyProven: boolean; unproven: boolean; destructive: boolean; escalated?: boolean; /** Rule "Project programs". */ projectWork?: true; /** A path the command uses could not be read from its text. */ unresolvedPath?: true; ordinaryHost?: true; verifiedHostRead?: true; headlessTargetBlocked?: true; headlessExecution?: true; /** Allow mode: nothing but everyday git work and new repositories. */ gitWorkOnly?: true };
   reviewer?: { level?: "low" | "medium" | "high"; status: "success" | "error" | "abort"; breakerOpen?: boolean };
   manualRerun?: boolean;
@@ -264,7 +266,8 @@ function renderDecision(request: PermissionDecisionRequest, code: string): Permi
     case "sandboxed-shell": return { outcome: "sandbox-auto", reasonCode: code, reason: "The sandbox confines this shell action." };
     case "restorable-write": return { outcome: "allow", reasonCode: "project-write", reason: "The project write can be restored." };
     case "project-write": return { outcome: "allow", reasonCode: code, reason: "Allow mode edits files in the working and allowed folders." };
-    case "standing-project-write-grant": return { outcome: "allow", reasonCode: code, reason: required(request.fileWrite?.headlessEdit?.projectGrant) };
+    case "standing-project-write-grant": return { outcome: "allow", reasonCode: code, reason: required(request.fileWrite?.headlessEdit?.projectGrant),
+      ...(request.fileWrite?.headlessEdit?.restorable ? { requiresCodeCheckpoint: true as const } : {}) };
     case "admission-denied":
       if (request.admissionDenial) return { outcome: "deny", reasonCode: request.admissionDenial.code, reason: request.admissionDenial.reason };
       break;
@@ -368,10 +371,13 @@ export function decidePermission(request: PermissionDecisionRequest): Permission
     }
     if (request.floor.code === "sandbox-unavailable" && request.floorSessionEligible && request.rules?.floorSession !== undefined &&
       request.rules.ask === undefined && request.ruleAnalysisAsk === undefined && !request.manualRerun && !request.exfiltration) {
-      // The grant answers only this floor: the ordinary stages still decide without a reviewer, and anything short of their allow keeps the floor's card.
+      // The grant answers only this floor: the ordinary stages still decide without a reviewer, and a secret, a destructive command or a surface of the person keeps the floor's card.
       const { floor: _floor, floorSessionEligible: _eligible, reviewer: _reviewer, ...ordinary } = request;
       const decided = decidePermission(ordinary);
-      if (decided.outcome === "allow") return { outcome: "allow", reasonCode: "floor-session-allow", reason: request.rules.floorSession };
+      // Owner answer 2027-01-01: the yes for the conversation covers its later commands, so the mode's own card does not stand again. Leaving the folders keeps its own card.
+      const coveredCommand = decided.outcome === "ask" && request.tool.kind === "shell" && request.userOwnedSurface === undefined
+        && request.shell?.destructive === false && !request.shell.escalated && !request.secretRead && request.automationPause === undefined;
+      if (decided.outcome === "allow" || coveredCommand) return { outcome: "allow", reasonCode: "floor-session-allow", reason: request.rules.floorSession };
       if (decided.outcome === "deny") return decided;
     }
     return { outcome: "ask-forced", reasonCode: request.floor.code, reason: request.floor.reason };

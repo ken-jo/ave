@@ -31,6 +31,7 @@ import {
   isSensitivePath,
   protectedControlEntryFor,
   resolvePathForPolicy,
+  escapesThroughLink,
 } from "../sensitive-paths.js";
 import { isPathAllowed } from "../allowed-directories.js";
 import {
@@ -1429,7 +1430,7 @@ function isProvenPowerShellRead(command: string, cwd: string | undefined, allowe
   return !facts.unproven && facts.credentialStore === null && facts.unknownProtectedWrite === undefined && facts.evidenceLimitExceeded === undefined
     && isInsideAllowed(caseFoldForMatch(canonicalizePathForMatch(cwd)), allowed)
     && facts.paths.every((path) => path.effect === "read" && path.secret === null && path.admissionDenial === null
-      && path.protectedControl === undefined && !path.projectEscape && !isSensitivePath(path.canonical, "read") && protectedControlEntryFor(path.canonical) === undefined
+      && path.protectedControl === undefined && !escapesThroughLink(path) && !isSensitivePath(path.canonical, "read") && protectedControlEntryFor(path.canonical) === undefined
       && isInsideAllowed(caseFoldForMatch(foldCanonicalPathSeparators(path.canonical)), allowed));
 }
 

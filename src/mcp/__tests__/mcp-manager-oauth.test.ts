@@ -151,7 +151,7 @@ describe.runIf(process.platform === "win32")("sign-in for a selected server", ()
 
   it.each(["upgrade", "restart"] as const)("publishes a reviewed OAuth approval only after sign-in and connection on %s", async (scenario) => {
     const { id } = config;
-    const approve = () => {};
+    const approve = () => ({ hostStartShown: false });
     if (scenario === "upgrade") {
       await owner.addConfig({ id, transport: "stdio", command: process.execPath }, { replaceExisting: false, approve });
       expect(governance.getApproval(id)?.transport).toBe("stdio");
@@ -175,7 +175,7 @@ describe.runIf(process.platform === "win32")("sign-in for a selected server", ()
   });
 
   it.each(["unapproved", "edited", "denied"])("refuses sign-in before any interaction when the selection is %s", async (scenario) => {
-    await owner.addConfig(config, { replaceExisting: false, ...(scenario === "unapproved" ? {} : { approve: () => {} }) });
+    await owner.addConfig(config, { replaceExisting: false, ...(scenario === "unapproved" ? {} : { approve: () => ({ hostStartShown: false }) }) });
     if (scenario === "edited") {
       const selection = JSON.parse(await readFile(path, "utf8"));
       selection.servers[0].url = "https://changed.example.test/mcp";

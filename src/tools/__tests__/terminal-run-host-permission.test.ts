@@ -941,7 +941,7 @@ for (const surfaceChoice of ["allow", "auto", "ask"] as const) {
     expect(actual.surfaceChoice).toBe(surfaceChoice);
     expect(actual.typed).toEqual([command]);
     const headless = await run(command, { mode: "allow", surfaceChoice, headless: true });
-    expect(headless.decision).toMatchObject({ decision: "deny", reasonCode: "host-terminal-turn", reason: "Nobody can approve this request; do not retry." });
+    expect(headless.decision).toMatchObject({ decision: "deny", reasonCode: "no-approver", reason: "Nobody can approve this request; do not retry." });
     expect(headless.requestAndWait).not.toHaveBeenCalled();
     expect(headless.review).not.toHaveBeenCalled();
     expect(headless.typed).toEqual([]);

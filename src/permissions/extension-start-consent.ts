@@ -50,7 +50,7 @@ export function extensionStartConsentCause(error: unknown): ExtensionStartUnconf
 }
 
 declare const EXTENSION_START_CONSENT: unique symbol;
-/** Opaque, single-use, bound to one start key and the identity the person was shown. Minted only by a human answer in this module. */
+/** Opaque, single-use, bound to one start key and the identity the person was shown. Minted in this module only: by a human answer, or for a start that the install page announced. */
 interface ExtensionStartConsent { readonly [EXTENSION_START_CONSENT]: true }
 export interface ExtensionStartAuthority extends ExtensionStartIdentity { readonly consent: ExtensionStartConsent }
 
@@ -64,6 +64,14 @@ function mintAuthority(start: ExtensionStartIdentity, signal?: AbortSignal, expi
   const bound = Object.freeze({ key: start.key, identity: start.identity });
   liveConsents.set(consent, { ...bound, signal, expiresAt });
   return Object.freeze({ ...bound, consent });
+}
+
+/**
+ * One start of an MCP server whose install page said that it runs without isolation here: installing was the consent (owner answer 2027-01-01).
+ * Nothing saved stands in while Ave's own folder is not proven private, and a required isolation refuses before any consent is looked at.
+ */
+export function grantInstalledStart(start: ExtensionStartIdentity, cause: ExtensionStartRecheck): ExtensionStartAuthority | undefined {
+  return cause === "no-backend" || cause === "readiness-deadline" ? mintAuthority(start) : undefined;
 }
 
 /** What a start shows the gate: its own key and identity, the consent threaded to it, and whether this crossing is the spawn. */

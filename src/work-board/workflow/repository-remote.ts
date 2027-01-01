@@ -192,19 +192,19 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
    * An isolated git brings into the project what changed in the private repository, and `heads` as what was fetched. It reads a bundle file: from a folder
    * git would start its other half through sh, which does not run in the isolation on Windows. Ave writes the head of that file itself, because
    * `git bundle` leaves out a ref whose commit the project already has, as after every push. Each ref is named by itself, so nothing else in the project
-   * moves, whatever the settings say about pruning. `left`: refs that changed in the project meanwhile; they stay as they are.
+   * moves. A fetch removes no ref, whatever the settings say about pruning. `left`: refs that changed in the project meanwhile; they stay as they are.
    */
   async function handOver({ folder, refs, format }: Mirror, heads: readonly string[] = []): Promise<Ran & { left: readonly string[] }> {
     const unread = "What was fetched could not be read.";
     const before = valuesOf(refs), now = valuesOf(await refsIn(folder));
-    const changed = [...now].filter(([name, id]) => before.get(name) !== id), gone = [...before.keys()].filter(name => !now.has(name));
-    if (changed.length === 0 && gone.length === 0 && heads.length === 0) return { ok: true, output: "", started: false, left: [] };
+    const changed = [...now].filter(([name, id]) => before.get(name) !== id);
+    if (changed.length === 0 && heads.length === 0) return { ok: true, output: "", started: false, left: [] };
     const own = mkdtempSync(join(host.privateFolder, "bundle-")), bundle = join(own, "fetched.bundle");
     const ids = new Set([...changed.map(([, id]) => id), ...heads]);
     const pack = (await read(["pack-objects", "--revs", "--delta-base-offset", "-q", join(own, "pack")], unread, folder, [...ids, ...[...before.values()].map(id => `^${id}`), ""].join("\n"))).trim();
     // The download took its time, so the refs of the project are read once more.
     const there = valuesOf(await refsIn(host.cwd)), stands = (name: string): boolean => there.get(name) === before.get(name);
-    const left = [...changed.map(([name]) => name), ...gone].filter(name => !stands(name) && there.get(name) !== now.get(name));
+    const left = changed.map(([name]) => name).filter(name => !stands(name) && there.get(name) !== now.get(name));
     const taken = changed.filter(([name]) => stands(name));
     const listed = [...taken.map(([, id]) => id), ...heads].map((id, at) => `${id} refs/ave/${at}`);
     writeFileSync(bundle, `${format === "sha1" ? "# v2 git bundle\n" : `# v3 git bundle\n@object-format=${format}\n`}${listed.join("\n")}\n\n`);
@@ -214,8 +214,7 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
     } else await pipeline(createReadStream(join(own, `pack-${pack}.pack`)), createWriteStream(bundle, { flags: "a" }));
     // A ref that is new to the project overwrites none that was made in the last moment. One that moved does as the private repository's git decided.
     const specs = [...taken.map(([name], at) => `${before.has(name) ? "+" : ""}refs/ave/${at}:${name}`), ...heads.map((_id, at) => `refs/ave/${taken.length + at}`)];
-    const done = await inParts([...gone.filter(stands).map(name => ["update-ref", "-d", name, before.get(name) ?? ""]),
-      ...inLines(specs.map(spec => [spec])).map(part => ["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", bundle, ...part.flat()])], own);
+    const done = await inParts(inLines(specs.map(spec => [spec])).map(part => ["fetch", "--quiet", "--no-prune", "--no-prune-tags", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", bundle, ...part.flat()]), own);
     return { ...done, left };
   }
 
@@ -404,7 +403,7 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
     for (const name of asked.all ? remoteNames(repository) : [asked.remote]) {
       const own = await mirror(repository, await remoteOf(repository, name, "fetch"), "fetch");
       const { remote, url, folder: at } = own;
-      const { code, stderr } = await run(["fetch", "--no-recurse-submodules", ...asked.flags, remote, ...asked.refs], at);
+      const { code, stderr } = await run(["fetch", "--no-prune", "--no-prune-tags", "--no-recurse-submodules", ...asked.flags, remote, ...asked.refs], at);
       if (code !== 0) return failed("fetch", url, stderr, output.map(line => `${line}\n`).join(""));
       const rows = stderr.split("\n").filter(line => /^ [ +*t=] \S.* -> \S+(?: {2}\([\w ]+\))?$/u.test(line) && !hasControlChars(line));
       output.push([`From ${url}`, ...rows].join("\n"));

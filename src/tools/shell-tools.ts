@@ -4063,12 +4063,20 @@ function interactiveHint(command: string, output: string): string | null {
   return null;
 }
 
-/** Each isolated part is a call of its own, so it passes every check of this tool again; nothing prepared for the whole line serves it. */
+/** A part starts with no proof made for the line: those name the line's text. Only the identity of a folder serves a part too, when it runs in the line's folder; elsewhere its own is taken at its start. */
+export function unattendedGitPartContext(ctx: ToolExecutionContext, lineCwd: string, folder: string, privateRead?: PrivateReadGrant): ToolExecutionContext {
+  return { ...ctx, unattendedGit: undefined, preparedShellInvocation: undefined, verifiedShellCommand: undefined, preCardPowerShellParse: undefined,
+    windowsNativeInvocation: undefined, verifiedHostRead: undefined, hostShellExecutionPermit: undefined,
+    windowsContainerShellCwd: canonicalizePathForMatch(folder) === canonicalizePathForMatch(lineCwd) ? ctx.windowsContainerShellCwd : undefined,
+    // For this one part alone: nothing comes from the line or another part.
+    privateRead };
+}
+
+/** Each isolated part is a call of its own, so it passes every check of this tool again. */
 function unattendedGitRun(
   ctx: ToolExecutionContext, work: UnattendedGitRun["work"], cwd: string, timeoutSeconds: number, dialect: "bash" | "powershell",
   execute: (command: string, cwd: string, ctx: ToolExecutionContext) => Promise<ToolExecutionResult>,
 ): UnattendedGitRun {
-  const partContext: ToolExecutionContext = { ...ctx, unattendedGit: undefined, preparedShellInvocation: undefined, verifiedShellCommand: undefined, preCardPowerShellParse: undefined };
   // A folder the command was sent to is a write root of that command alone: an earlier one may have written its settings from the folder above.
   const roots = [ctx.cwd, ...ctx.extraAllowedDirectories];
   const written = deriveSandboxWritePaths({ allowedDirectories: isPathAllowed(canonicalizePathForMatch(cwd), { directories: roots.map(path => canonicalizePathForMatch(path)) }) ? roots : [cwd, ...roots] }, boundarySessionOf(ctx));
@@ -4076,7 +4084,7 @@ function unattendedGitRun(
     cwd, dialect, work: { runBegan: work.runBegan, addressRule: work.addressRule }, timeoutMs: resolveShellTimeoutMs(timeoutSeconds), signal: ctx.abortSignal,
     folderViolation: folder => validateShellWorkingDirectory(folder, ctx.cwd, ctx.extraAllowedDirectories),
     isolatedCanWrite: createSandboxWriteTest(written),
-    execute: (command, folder, privateRead) => execute(command, folder, privateRead === undefined ? partContext : { ...partContext, privateRead }),
+    execute: (command, folder, privateRead) => execute(command, folder, unattendedGitPartContext(ctx, cwd, folder, privateRead)),
   };
 }
 

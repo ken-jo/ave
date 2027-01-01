@@ -96,7 +96,7 @@ import { PermissionManager, requiredTier, type PermissionCheckContext, type Perm
 import { registeredUnattendedStageOf, reportUnattendedDenial, unattendedStageOf } from "../permissions/unattended-lane-registry.js";
 import {
   isRemoteControllerBoundToSession,
-  isRemoteConnection,
+  isOwnersConnection, isRemoteConnection,
   isRemoteUserOrigin,
   isOwnComputerJob,
   remoteControllerOriginOf,
@@ -2959,11 +2959,10 @@ async function runToolInvocationAttempt(
       ? []
       : extractTargetFilePaths(tool, finalInput, executionCwd);
     const pathEffect = requiredTier(invocationCategory);
-    // The one condition for a folder search with nobody here to check each file it opens: a template stage, a command-line Allow run, or any
-    // run that read something. The seal below and the file check of the authorization both follow it; Windows refuses one without the other.
+    // The one condition for a folder search with nobody here to check each file it opens: a template stage, or any run
+    // without a person, which never reads a secret file. The seal below and the file check of the authorization both follow it; Windows refuses one without the other.
     const checksSearchedFiles = canonicalFileTool?.name === "grep_files" && (registeredUnattendedStageOf(sessionId) !== undefined
-      || !brokeredFileRouteSelected && (invocationPermissionContext.headless === true || invocationPermissionContext.approvalSurface === "unavailable")
-        && (invocationPermissionContext.commandLineAllow === true || invocationPermissionContext.trustOrigin === "file-content" && !isOwnComputerJob(invocationPermissionContext.remoteControllerAuthority)));
+      || !brokeredFileRouteSelected && (invocationPermissionContext.headless === true || invocationPermissionContext.approvalSurface === "unavailable"));
     const nativeFileWrite = isCanonicalFileTool(tool) && invocationCategory === "write" && !brokeredFileRouteSelected;
     const initialPathJudgment = () => withLocalityDecision(() => {
       const expected = targetFilePaths.map((path) => resolveFileTarget(path));
@@ -3360,16 +3359,18 @@ async function runToolInvocationAttempt(
       sensitivePathsAdjacent: sensitivePathPattern ? [sensitivePathPattern] : [],
     });
 
+    const wokenBySchedule = invocationPermissionContext.wokenBySchedule === true;
     const readContent = {
-      trustOrigin: invocationPermissionContext.trustOrigin, approvalReasonPrefix, overlayTriggerOrigin,
-      // The owner over their remote connection reads as at this computer, and a job from their own computer reads on in its folder.
+      // The task of a schedule is the person's, so only what its run read stands against its calls.
+      trustOrigin: wokenBySchedule ? "file-content" as const : invocationPermissionContext.trustOrigin, approvalReasonPrefix, overlayTriggerOrigin,
+      // The owner over their own connection reads as at this computer, and a job from their own computer reads on in its folder.
       remoteController: invocationPermissionContext.remoteControllerAuthority !== undefined
-        && !isRemoteConnection(invocationPermissionContext.remoteControllerAuthority) && !isOwnComputerJob(invocationPermissionContext.remoteControllerAuthority),
+        && !isOwnersConnection(invocationPermissionContext.remoteControllerAuthority) && !isOwnComputerJob(invocationPermissionContext.remoteControllerAuthority),
       floorCode: invocationPermissionContext.floor?.code,
     };
     const onlyReadContent = isOnlyReadContent(readContent);
     const taintedProjectRead = !brokeredFileRouteSelected && isTaintedProjectReadExempt({
-      ...readContent, toolName: tool.name, source, category: invocationCategory, onlyFileReads: invocationPermissionContext.onlyFileReads === true,
+      ...readContent, toolName: tool.name, source, category: invocationCategory, onlyFileReads: wokenBySchedule || invocationPermissionContext.onlyFileReads === true,
       targetsClear: () => {
         const rawProjectRoots = [executionCwd, ...(permissionContext.projectDirectories ?? [])];
         const lexicalProjectRoots = rawProjectRoots.map((root) => caseFoldForMatch(foldCanonicalPathSeparators(resolveToolPathForPermission(root, executionCwd))));
@@ -3590,6 +3591,7 @@ async function runToolInvocationAttempt(
       withHostShellExecutionPlan,
       permissionResult,
       humanApproved: authorization.humanApproved,
+      scheduleFilesOn: authorization.scheduleFilesOn,
       approvedPolicyEpoch: authorization.approvedPolicyEpoch,
       permissionRecheckResult: authorization.permissionRecheckResult,
       checkCurrentPermission: authorization.checkCurrentPermission,
