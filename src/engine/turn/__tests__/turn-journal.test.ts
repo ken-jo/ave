@@ -84,7 +84,7 @@ describe("TurnJournal partial snapshots", () => {
     const store = {
       sessions: {
         appendSessionProgress: vi.fn(async () => { order.push("append"); return "appended" as const; }),
-        beginTurnJournal: vi.fn(),
+        beginTurnJournal: vi.fn(async () => {}),
         writeTurnPartial: vi.fn((_s: string, _t: number, partial: unknown) => { order.push(partial ? "snapshot" : "clear"); }),
         endTurnJournal: vi.fn(),
         clearTurnJournal: vi.fn(),
@@ -288,6 +288,93 @@ describe("TurnJournal rounds that only read files", () => {
     history.append(round(...names));
     await vi.waitFor(() => expect(rows).toEqual([1]), { timeout: 100, interval: 1 });
     expect(onlyReadsFiles(round(...names).toolCalls)).toBe(false);
+  });
+});
+
+describe("what a request and a change wait for", () => {
+  const answer = (...names: string[]) => ({
+    role: "assistant" as const, content: "", toolCalls: names.map((name, index) => ({ id: `call-${index}`, name, input: {} })),
+  });
+  const result = (toolName: string) => ({ role: "tool_result" as const, toolUseId: "call-0", toolName, content: "text" });
+  const settledNow = async (waiting: Promise<void>): Promise<boolean> => {
+    let done = false;
+    void waiting.then(() => { done = true; });
+    await new Promise((resolve) => setImmediate(resolve));
+    return done;
+  };
+  const held = () => {
+    const store = fakeStore();
+    const history = new ConversationHistory();
+    const order: string[] = [];
+    const mark = deferred<void>();
+    const append = deferred<"appended">();
+    store.sessions.beginTurnJournal.mockImplementation((async () => { await mark.promise; order.push("mark"); }) as never);
+    store.sessions.appendSessionProgress.mockImplementation((async (_session: string, read: () => unknown[]) => {
+      const rows = read().length;
+      await append.promise;
+      order.push(`rows ${rows}`);
+      return "appended";
+    }) as never);
+    return { store, history, order, mark, append, journal: new TurnJournal(store as never, SESSION, history) };
+  };
+
+  it("sends the next request while the rows of a read are written, and holds a change until the mark and all rows are", async () => {
+    const { history, order, mark, append, journal } = held();
+    journal.begin();
+    for (let round = 0; round < 3; round += 1) {
+      history.append(answer("read_file"));
+      history.append(result("read_file"));
+      expect(await settledNow(journal.settledUnlessOnlyRead())).toBe(true);
+    }
+    expect(order).toEqual([]);
+    history.append(answer("write_file"));
+    const change = journal.settled();
+    expect(await settledNow(change)).toBe(false);
+    mark.resolve();
+    expect(await settledNow(change)).toBe(false);
+    expect(order).toEqual(["mark"]);
+    append.resolve("appended");
+    await change;
+    expect(order[0]).toBe("mark");
+    expect(order.at(-1)).toBe("rows 7");
+  });
+
+  it.each(["bash", "write_file", "web_fetch", "move_file"])("holds the next request until the result of %s is written", async (name) => {
+    const { history, mark, append, journal } = held();
+    mark.resolve();
+    journal.begin();
+    for (const names of [[name], ["read_file", name]]) {
+      history.append(answer(...names));
+      history.append(result(name));
+      expect(await settledNow(journal.settledUnlessOnlyRead())).toBe(false);
+    }
+    append.resolve("appended");
+    await journal.settledUnlessOnlyRead();
+  });
+
+  it("holds the next request for what a person wrote after a read", async () => {
+    const { history, mark, append, journal } = held();
+    mark.resolve();
+    journal.begin();
+    history.append(answer("read_file"));
+    history.append(result("read_file"));
+    expect(await settledNow(journal.settledUnlessOnlyRead())).toBe(true);
+    history.append({ role: "user", content: "and this too" });
+    expect(await settledNow(journal.settledUnlessOnlyRead())).toBe(false);
+    append.resolve("appended");
+    await journal.settledUnlessOnlyRead();
+  });
+
+  it("writes nothing more and closes once when the mark could not be written", async () => {
+    const { store, history, journal } = held();
+    store.sessions.beginTurnJournal.mockImplementation((async () => { throw new Error("full"); }) as never);
+    journal.begin();
+    history.append(answer("read_file"));
+    await journal.settled();
+    history.append(result("read_file"));
+    await journal.end();
+    expect(store.sessions.appendSessionProgress).not.toHaveBeenCalled();
+    expect(store.sessions.endTurnJournal).not.toHaveBeenCalled();
   });
 });
 
