@@ -56,7 +56,7 @@ export function PermissionEvaluationContextPanel({
       </summary>
       <div className="border-t">
         <ReviewRow label={t("permissionEvaluationContextPanel.labelPolicy")}>
-          {modeLabel(context.policyMode)} · {t(context.headless ? "permissionEvaluationContextPanel.unattended" : "permissionEvaluationContextPanel.attended")}
+          {t("permissionEvaluationContextPanel.mode", { mode: modeLabel(context.policyMode) })} · {t(context.headless ? "permissionEvaluationContextPanel.unattended" : "permissionEvaluationContextPanel.attended")}
         </ReviewRow>
         <ReviewRow label={t("permissionEvaluationContextPanel.labelSource")}>
           {SOURCE_BADGE[context.source] ?? context.source} · {categoryLabel(context.category)} · {trustOriginLabel(context.trustOrigin)}

@@ -4888,6 +4888,7 @@ export const en = {
   // permissionEvaluationContextPanel
   "permissionEvaluationContextPanel.noContext": "No working folder or allowed folders recorded",
   "permissionEvaluationContextPanel.limits": "{mode} mode · working folder {cwd} · allowed folders: {count}",
+  "permissionEvaluationContextPanel.mode": "{mode} mode",
   "permissionEvaluationContextPanel.attended": "running while you watch",
   "permissionEvaluationContextPanel.unattended": "running unattended",
   "permissionEvaluationContextPanel.reviewerPathFields": "Inputs read as paths: {fields}",

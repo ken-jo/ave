@@ -4890,6 +4890,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   // permissionEvaluationContextPanel
   "permissionEvaluationContextPanel.noContext": "작업 위치와 허용 폴더 정보 없음",
   "permissionEvaluationContextPanel.limits": "{mode} 모드 · 작업 폴더 {cwd} · 허용 폴더 {count}개",
+  "permissionEvaluationContextPanel.mode": "{mode} 모드",
   "permissionEvaluationContextPanel.attended": "내가 보는 동안 실행",
   "permissionEvaluationContextPanel.unattended": "사람 없이 실행",
   "permissionEvaluationContextPanel.reviewerPathFields": "경로로 읽은 입력 항목: {fields}",
