@@ -23,7 +23,7 @@ export function readStableRegularFileUtf8(
   try {
     let seen: BigIntStats;
     try {
-      // Looked at before it is opened: Windows has no flag that keeps an open from following a link.
+      // Check the file before opening it.
       seen = lstatSync(filePath, { bigint: true });
       if (!seen.isFile()) throw new Error(`${label} path is not a stable regular file`);
       fd = openSync(filePath, flags);
