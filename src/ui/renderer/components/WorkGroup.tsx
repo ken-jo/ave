@@ -1,7 +1,7 @@
 import { transcriptRow } from "../hooks/use-transcript-interactions.js";
 import { Loader } from "../../../components/ui/loader.js";
 import { type TranscriptControl, useExpansion } from "../state/transcript-view.js";
-import { Children, memo, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Children, memo, useContext, useEffect, useRef } from "react";
 import { ResumeInProgressContext } from "./transcript-log-context.js";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { debugLog, isDebugStreamEnabled } from "../../../lib/debug-stream.js";
@@ -33,68 +33,20 @@ interface WorkGroupProps {
    * choice takes effect again.
    */
   forceOpen?: boolean;
-  /**
-   * The turn this group belongs to is the newest one. When its work ends in front of the person, folding it must not
-   * move the answer they have begun to read: it folds at once where the view can follow (the scroll position takes up
-   * what the fold removes), and otherwise stays as it was until the next message starts a new turn or the person folds it.
-   */
-  latest?: boolean;
-}
-
-/** The nearest ancestor that scrolls its content vertically. */
-function scrollerOf(node: HTMLElement): HTMLElement | null {
-  for (let el = node.parentElement; el; el = el.parentElement) {
-    const overflow = getComputedStyle(el).overflowY;
-    if ((overflow === "auto" || overflow === "scroll") && el.scrollHeight > el.clientHeight) return el;
-  }
-  return null;
 }
 
 // Monotonic per-instance id so multiple WorkGroups in one turn can be distinguished in the debug logs without relying on
 // React internals.
 let __wgInstanceCounter = 0;
 
-function WorkGroupImpl({ control, stepCount, streaming, children, turnDurationMs, completed = false, progressLabel, forceOpen = false, latest = false }: WorkGroupProps) {
+function WorkGroupImpl({ control, stepCount, streaming, children, turnDurationMs, completed = false, progressLabel, forceOpen = false }: WorkGroupProps) {
   // Live work starts open. Settled work uses the view's saved choice, including on remount.
   const { locale, t } = useTranslation();
   const debugStreamEnabled = isDebugStreamEnabled();
   const { open, toggle } = useExpansion(control, streaming);
   const prevStreaming = useRef(streaming);
   const hasChildren = Children.count(children) > 0;
-  // What the group looked like while it ran, so the moment it ends can keep it: state derived from the props, settled in the
-  // same render the turn ends in, so no frame shows the group folded.
-  const [phase, setPhase] = useState({ streaming, open, held: false });
-  const endedOpen = phase.streaming && !streaming && phase.open;
-  if (phase.streaming !== streaming || (streaming && phase.open !== open)) {
-    setPhase({ streaming, open: streaming ? open : phase.open, held: endedOpen });
-  }
-  const held = latest && !streaming && (phase.streaming !== streaming ? endedOpen : phase.held);
-  const displayOpen = forceOpen || open || held;
-  const rowRef = useRef<HTMLDivElement | null>(null);
-  // The group's lower edge before a fold that the view is to follow; the answer begins there.
-  const follow = useRef<{ scroller: HTMLElement; bottom: number } | null>(null);
-  // Before the first paint after the turn ended: decide whether the fold can happen without moving the answer.
-  useLayoutEffect(() => {
-    if (!held || forceOpen || open) return;
-    const row = rowRef.current;
-    const lost = row?.querySelector<HTMLElement>(":scope > [data-work-body]")?.getBoundingClientRect().height ?? 0;
-    const scroller = row ? scrollerOf(row) : null;
-    // Nothing is laid out or nothing would be removed: folding moves nothing.
-    if (!row || lost <= 0) { setPhase((current) => ({ ...current, held: false })); return; }
-    // The view can take up what the fold removes: fold now and keep the lower edge where it is.
-    if (scroller && scroller.scrollTop >= lost) {
-      follow.current = { scroller, bottom: row.getBoundingClientRect().bottom };
-      setPhase((current) => ({ ...current, held: false }));
-    }
-    // Otherwise (a short conversation) the group stays as it was.
-  }, [held, forceOpen, open]);
-  useLayoutEffect(() => {
-    const kept = follow.current;
-    if (!kept || displayOpen) return;
-    follow.current = null;
-    const row = rowRef.current;
-    if (row) kept.scroller.scrollTop += row.getBoundingClientRect().bottom - kept.bottom;
-  }, [displayOpen]);
+  const displayOpen = forceOpen || open;
   const completedDuration =
     completed && turnDurationMs !== undefined && turnDurationMs >= 0
       ? formatDuration(
@@ -155,7 +107,7 @@ function WorkGroupImpl({ control, stepCount, streaming, children, turnDurationMs
 
   if (resuming && !hasChildren) return null;
   return (
-    <div ref={(node) => { rowRef.current = node; transcriptRow(control)(node); }} data-transcript-row={control.key} className="min-w-0 w-full max-w-full overflow-x-clip text-micro text-muted-foreground" data-testid="work-group" {...(wgId !== null ? { "data-wg-id": wgId } : {})}>
+    <div ref={transcriptRow(control)} data-transcript-row={control.key} className="min-w-0 w-full max-w-full overflow-x-clip text-micro text-muted-foreground" data-testid="work-group" {...(wgId !== null ? { "data-wg-id": wgId } : {})}>
       <button
         type="button"
         className="flex max-w-full min-w-0 items-center gap-1.5 px-1 py-1 enabled:hover:opacity-80 disabled:cursor-default"
@@ -165,12 +117,6 @@ function WorkGroupImpl({ control, stepCount, streaming, children, turnDurationMs
           if (!hasChildren) return;
           if (debugStreamEnabled) {
             debugLog("WG", "click-toggle", { wgId, prevOpen: open });
-          }
-          // A group kept open after its turn folds on the first press: the hold ends, and a saved "open" with it.
-          if (held) {
-            setPhase((current) => ({ ...current, held: false }));
-            if (open) toggle();
-            return;
           }
           toggle();
         }}
@@ -201,7 +147,7 @@ function WorkGroupImpl({ control, stepCount, streaming, children, turnDurationMs
         )}
       </button>
       {displayOpen && hasChildren && (
-        <div className="min-w-0 space-y-1.5 pl-1 pt-1 text-foreground" data-work-body="">
+        <div className="min-w-0 space-y-1.5 pl-1 pt-1 text-foreground">
           {children}
         </div>
       )}
@@ -217,6 +163,5 @@ export const WorkGroup = memo(WorkGroupImpl, (prev, next) => (
   prev.completed === next.completed &&
   prev.progressLabel === next.progressLabel &&
   prev.revision === next.revision &&
-  prev.forceOpen === next.forceOpen &&
-  prev.latest === next.latest
+  prev.forceOpen === next.forceOpen
 ));

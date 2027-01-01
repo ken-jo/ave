@@ -1071,7 +1071,6 @@ function renderTurn({
                 : hasCleanFinalResponse
             )}
             progressLabel={groupIsActiveTurn ? progressLabel : undefined}
-            latest={last}
             revision={JSON.stringify([currentSessionId, processingDisplayLevel, searchHighlight, groupSearchRevision, groupRevisions])}
             forceOpen={workGroupsForceOpen || groupHasPermissionReview || groupHasCurrentSearchMatch}
           >
