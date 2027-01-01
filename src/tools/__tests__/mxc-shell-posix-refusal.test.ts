@@ -588,8 +588,8 @@ describe("a macOS shell that waits for its command", () => {
     expect(launch.fromWaiting).toBe(false);
     const run = launch.start("test:waiting", authorize, () => true);
     await vi.waitFor(() => expect(started[1]?.granted).toEqual([undefined]));
-    // An ordinary start keeps the line of the command's program.
-    expect(JSON.parse(started[1]?.request ?? "").filesystem.readonlyPaths).toContain("/bin/cat");
+    // An ordinary start keeps the line of the command's program, under its resolved path (on Linux /bin is often a link).
+    expect(JSON.parse(started[1]?.request ?? "").filesystem.readonlyPaths).toContain(realpathSync("/bin/cat"));
     started[1]?.exit();
     await run.completion;
   });
