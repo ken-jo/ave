@@ -1308,6 +1308,77 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
     });
   });
 
+  it.each([
+    ["spawn", "interrupted"], ["spawn", "end_turn"],
+    ["resume", "interrupted"], ["resume", "end_turn"],
+  ] as const)("records a local %s outcome after project removal (%s)", async (entry, stopReason) => {
+    const root = join(tmpHome, "child-project");
+    mkdirSync(root);
+    const originSessionId = "2eb454b8-ed84-4261-8f58-4f486ee05f13";
+    const { runner, subStore, toolRegistry } = makeNoopRunner();
+    const input = {
+      title: "local child", instructions: "work", originSessionId, projectRoot: root,
+      toolScope: exactToolScope(["noop"]), maxRounds: 1,
+    };
+    const start = async () => {
+      const restore = patchProvider(waitingSpawnProvider());
+      return runner.spawn(input).finally(restore);
+    };
+    const waiting = entry === "resume" ? await start() : undefined;
+    if (waiting) expect(waiting.incomplete).toBe(true);
+
+    const restore = patchProvider(cleanSpawnProvider());
+    const run = vi.spyOn(ConversationLoop.prototype, "runTurn").mockImplementationOnce(
+      async (_input, _callbacks, _signal, options) => {
+        const id = options?.sessionIdOverride;
+        if (!id) throw new Error("missing child session");
+        if (!waiting) await subStore.sessions.saveSession(id, [{ role: "user", content: "work" }]);
+        expect(subStore.sessions.loadSessionMetadata(id)).toMatchObject({
+          projectRoot: root, subAgentTaskState: waiting ? "TASK_STATE_WORKING" : "TASK_STATE_SUBMITTED",
+        });
+        expect(await runner.detachSessionsFromProject(root)).toBe(1);
+        if (stopReason === "interrupted") runner.revokeWorkspaceRoot(root);
+        return { text: "answer", toolCalls: [], route: "default", stopReason };
+      },
+    );
+    const result = await (waiting
+      ? runner.resume(waiting.childSessionId, "finish", input.title, undefined, originSessionId)
+      : runner.spawn(input)).finally(restore);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject(stopReason === "interrupted"
+      ? { ok: false, stopReason }
+      : { ok: true, stopReason, summary: "answer" });
+    expect(subStore.sessions.loadSessionMetadata(result.childSessionId)).toMatchObject({
+      originSessionId, projectRoot: undefined, projectName: undefined,
+      subAgentTaskState: stopReason === "interrupted" ? "TASK_STATE_CANCELED" : "TASK_STATE_COMPLETED",
+    });
+    expect(makeRunner(toolRegistry, subStore).isSubAgentOriginActive(originSessionId)).toBe(false);
+  });
+
+  it("rejects a replacement project when saving a local child outcome", async () => {
+    const root = join(tmpHome, "original");
+    const replacement = join(tmpHome, "replacement");
+    mkdirSync(root);
+    mkdirSync(replacement);
+    const { runner, subStore } = makeNoopRunner();
+    const restore = patchProvider(cleanSpawnProvider());
+    vi.spyOn(ConversationLoop.prototype, "runTurn").mockImplementationOnce(
+      async (_input, _callbacks, _signal, options) => {
+        const id = options?.sessionIdOverride;
+        if (!id) throw new Error("missing child session");
+        await subStore.sessions.updateSessionMetadata(id, current => ({ ...current, projectRoot: replacement }), { projectRoot: replacement });
+        return { text: "answer", toolCalls: [], route: "default", stopReason: "end_turn" };
+      },
+    );
+    const result = await runner.spawn({
+      title: "child", instructions: "work", projectRoot: root, toolScope: exactToolScope(["noop"]),
+    }).finally(restore);
+    expect(result.ok).toBe(false);
+    expect(subStore.sessions.loadSessionMetadata(result.childSessionId)).toMatchObject({
+      projectRoot: replacement, subAgentTaskState: "TASK_STATE_SUBMITTED",
+    });
+  });
+
   it("keeps a generic waiting child resumable on the fallback after workspace removal", async () => {
     const removedRoot = join(tmpHome, "resume-removed-root");
     const fallbackRoot = join(tmpHome, "resume-fallback-root");

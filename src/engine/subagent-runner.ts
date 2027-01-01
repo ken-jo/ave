@@ -674,7 +674,12 @@ async function persistChildTransition(
       if (patch.subAgentTaskState === A2ATaskState.CANCELED) return undefined;
       throw new ChildAlreadyCanceled("sub-agent run interrupted");
     }
-    if (current.projectRoot !== prior.projectRoot
+    // Removal can detach a local child between its last tool and this write.
+    // Record the outcome without restoring a root or authorizing another turn.
+    const localEndAfterDetach = prior.a2aWireHandlerId === undefined
+      && prior.projectRoot !== undefined && current.projectRoot === undefined
+      && (isA2ATerminalTaskState(patch.subAgentTaskState) || isResumableSubAgentTaskState(patch.subAgentTaskState));
+    if ((current.projectRoot !== prior.projectRoot && !localEndAfterDetach)
       || current.subAgentTaskState !== prior.subAgentTaskState
       || current.subAgentSuspensionReason !== prior.subAgentSuspensionReason
       || current.subAgentSuspensionPrompt !== prior.subAgentSuspensionPrompt
