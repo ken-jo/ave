@@ -676,6 +676,50 @@ describe("prepareMxcShellLaunch", () => {
       await lifecycle.dispose();
     }
   });
+  describe.runIf(process.platform === "win32")("a change between preparation and release", () => {
+    const pattern = `${WS}\\**\\*.pem`;
+    const changes: ReadonlyArray<readonly [string, { denyRead?: string[]; denyWrite?: string[] }, () => void, string?]> = [
+      ["a missing denied name appears", { denyWrite: [`${WS}\\.envrc`] }, () => onDrive(`${WS}\\.envrc`, "file")],
+      ["a new file matches a closed pattern", { denyRead: [pattern] }, () => onDrive(`${WS}\\keys\\new.pem`, "file")],
+      ["a new link matches a closed pattern", { denyRead: [pattern] },
+        () => onDrive(`${WS}\\keys\\linked.pem`, "link", String.raw`C:\elsewhere`), "Windows sandbox obligations cannot be enforced"],
+      ["the user closes a folder", {}, () => h.userDenies.mockReturnValue([`${WS}\\keys`])],
+      ["a folder above the grant is replaced", {}, () => h.replaced.add(winPath.dirname(WS).toLowerCase())],
+    ];
+    const prepare = async (piped: boolean, denies: { denyRead?: string[]; denyWrite?: string[] }, lifecycle: ReturnType<typeof createContainedShellLifecycle>) => {
+      relay();
+      onDrive(`${WS}\\keys`);
+      onDrive(String.raw`C:\elsewhere`);
+      return prepareMxcShellLaunch({ ...INPUT, ...(piped ? { commandLine: "x".repeat(25_000) } : {}),
+        filesystem: { ...INPUT.filesystem, ...denies } }, lifecycle);
+    };
+    afterEach(() => { h.userDenies.mockReturnValue([]); });
+
+    it.each(changes)("refuses each policy write of a piped launch when %s", async (_name, denies, change, refusal = "Target identity changed") => {
+      const pipe = vi.spyOn(policyPipe, "openMxcPolicyPipe").mockResolvedValue({ bindChild: () => {}, release: async () => {} });
+      const lifecycle = createContainedShellLifecycle();
+      try {
+        const launch = await prepare(true, denies, lifecycle);
+        launch.activate();
+        const admission = pipe.mock.calls[0]?.[2];
+        if (typeof admission !== "object") throw new Error("missing policy admission");
+        expect(() => admission.assertBeforeRelease?.()).not.toThrow();
+        change();
+        expect(() => admission.assertBeforeRelease?.()).toThrow(refusal);
+        expect(() => admission.assertBeforeRelease?.()).toThrow(refusal);
+      } finally { await lifecycle.dispose(); }
+    });
+
+    it.each(changes)("refuses activation of an inline launch when %s", async (_name, denies, change, refusal = "Target identity changed") => {
+      const lifecycle = createContainedShellLifecycle();
+      try {
+        const launch = await prepare(false, denies, lifecycle);
+        expect(launch.argv[1]).toBe("--config-base64");
+        change();
+        expect(() => launch.activate()).toThrow(refusal);
+      } finally { await lifecycle.dispose(); }
+    });
+  });
   it.runIf(process.platform === "win32")("refuses activation of an inline launch when a granted directory is replaced at the same path", async () => {
     relay();
     const read = String.raw`C:\work\reading`;
