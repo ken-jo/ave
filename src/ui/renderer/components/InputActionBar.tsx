@@ -216,7 +216,7 @@ export function InputActionBar({
         className="ml-auto flex shrink-0 flex-nowrap items-center gap-1.5 overflow-hidden pr-2"
         data-testid="iab-trailing"
       >
-        {trailingSlot ? <span className="inline-flex shrink-0 empty:hidden" data-testid="iab-status-ring">{trailingSlot}</span> : null}
+        {trailingSlot ? <span className="mr-1.5 inline-flex shrink-0 empty:hidden" data-testid="iab-status-ring">{trailingSlot}</span> : null}
         <TurnControlButton
           isBusy={isBusy}
           hasDraft={hasDraft}

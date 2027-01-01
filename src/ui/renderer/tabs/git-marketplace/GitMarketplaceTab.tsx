@@ -493,17 +493,17 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
               {catalog?.syncedAt ? ` · ${t("gitMarketplace.synced", { time: relativeTime(catalog.syncedAt, locale) })}` : ""}
             </p>
           ) : (
-            <Button size="sm" variant="ghost" className="mr-auto" onClick={() => setView("browse")}>
+            <Button variant="ghost" className="mr-auto" onClick={() => setView("browse")}>
               ← {t("gitMarketplace.backToBrowse")}
             </Button>
           )}
-          <Button size="sm" variant={view === "sources" ? "secondary" : "outline"} onClick={() => setView(view === "sources" ? "browse" : "sources")} data-testid="git-marketplace:open-sources">
+          <Button variant={view === "sources" ? "secondary" : "outline"} onClick={() => setView(view === "sources" ? "browse" : "sources")} data-testid="git-marketplace:open-sources">
             {t("gitMarketplace.sources.title")}
           </Button>
-          <Button size="sm" variant={view === "local" ? "secondary" : "outline"} onClick={() => setView("local")}>{t("pluginStudio.localDevelopment")}</Button>
+          <Button variant={view === "local" ? "secondary" : "outline"} onClick={() => setView("local")}>{t("pluginStudio.localDevelopment")}</Button>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button size="sm" data-testid="git-marketplace:add-menu">{t("gitMarketplace.addMenu")}</Button>
+              <Button data-testid="git-marketplace:add-menu">{t("gitMarketplace.addMenu")}</Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
               <DropdownMenuItem onSelect={() => setAddOpen("marketplace")}>{t("gitMarketplace.addMarketplace")}</DropdownMenuItem>

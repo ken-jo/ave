@@ -290,7 +290,7 @@ function SessionRow({
               void onTogglePin();
             }}
             className={[
-              "absolute inset-0 items-center justify-center rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              "absolute -inset-1.75 items-center justify-center rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
               isPinned ? "flex text-primary" : "hidden group-hover:flex group-focus-within:flex",
             ].join(" ")}
             aria-label={pinLabel}
@@ -421,7 +421,7 @@ function SessionRow({
             event.stopPropagation();
             onOpenMenu(event);
           }}
-          className="mr-1 hidden shrink-0 rounded p-1 hover:bg-muted-foreground/(--opacity-subtle) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover:flex group-focus-within:flex"
+          className="mr-0.5 hidden size-7 shrink-0 items-center justify-center rounded-md hover:bg-muted-foreground/(--opacity-subtle) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover:flex group-focus-within:flex"
           aria-label={t("sidebar.conversationMenu")}
           title={t("sidebar.conversationMenu")}
           data-testid={`sidebar-session-menu-${session.id}`}

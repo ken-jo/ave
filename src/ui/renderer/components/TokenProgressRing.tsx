@@ -65,11 +65,12 @@ export function TokenProgressRing({
         : "hsl(var(--destructive))";
 
   const ring = (
-    // A peer of the command and attach buttons beside it: the same outline plate and box, the ring drawn at icon size.
+    // A readout, not a command: no plate (docs/DESIGN.md, Depth: no convex without a press), the dense box as its target.
     <Button
       type="button"
-      variant="outline"
-      size="icon"
+      variant="ghost"
+      size="icon-sm"
+      className="text-muted-foreground"
       data-testid="token-progress-ring"
       title={t("tokenProgressRing.projectedInputTitle")}
       aria-label={t("tokenProgressRing.projectedInputAriaLabel", { pct: String(pct) })}
