@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { detectNativePosixShellSupport, initializeRequiredPosixShell } from "../../__tests__/support/native-sandbox.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { resetOsSandbox } from "../../permissions/os-sandbox.js";
@@ -38,12 +38,12 @@ describe.runIf(posix)("an isolated command in a linked worktree", () => {
     if (!available && process.env.AVE_REQUIRE_SANDBOX_CASES === "1") {
       throw new Error(`AVE_REQUIRE_SANDBOX_CASES=1 but the ${platform} native shell detector refused the route: ${JSON.stringify(support)}`);
     }
-    if (available) await initializeRequiredPosixShell({ allowedDomains: [] });
   });
-  afterAll(async () => { if (available) await resetOsSandbox(); });
 
-  beforeEach((test) => {
+  beforeEach(async (test) => {
     if (!available) test.skip("The native confinement route is unavailable");
+    // Linux sets its runtime folder up anew for every test.
+    await initializeRequiredPosixShell({ allowedDomains: [] });
     root = realpathSync(mkdtempSync(join(tmpdir(), "ave-linked-worktree-")));
     main = join(root, "main");
     store = join(main, ".git");
@@ -59,7 +59,9 @@ describe.runIf(posix)("an isolated command in a linked worktree", () => {
     git(main, "worktree", "add", "-q", "-b", "topic", project);
     git(main, "worktree", "add", "-q", "-b", "side", other);
   });
-  afterEach(async () => { if (root !== "") await cleanupTmpDir(root); root = ""; });
+  afterEach(async () => {
+    try { if (available) await resetOsSandbox(); } finally { if (root !== "") await cleanupTmpDir(root); root = ""; }
+  });
 
   it("commits, amends and makes branches while another worktree is open", async () => {
     const trunk = git(main, "rev-parse", "trunk"), side = git(other, "rev-parse", "side");
@@ -163,9 +165,9 @@ describe.runIf(posix)("an isolated command in a linked worktree", () => {
         await denyWrite(denied);
         expect(await commit(), denied).toMatchObject({ isError: true });
       }
-      // One closed branch stays as it is, also by a pattern that begins above the folder, and the others go on.
+      // One closed branch stays as it is, also by a pattern that begins above the folder, and the others go on. Linux holds paths only.
       const trunk = join(store, "refs", "heads", "trunk"), before = readFileSync(trunk, "utf8");
-      for (const denied of [trunk, join(main, "**", "trunk"), "**/trunk"]) {
+      for (const denied of [trunk, ...(process.platform === "darwin" ? [join(main, "**", "trunk"), "**/trunk"] : [])]) {
         await denyWrite(denied);
         expect(await inScript(`printf x > '${trunk}'`), denied).toMatchObject({ isError: true });
         expect(await inScript("git branch -f trunk HEAD"), denied).toMatchObject({ isError: true });
