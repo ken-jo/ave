@@ -25,6 +25,7 @@ interface StageRegistration {
   entry: UnattendedStageEntry;
   stageSessionId: string;
   prove?: () => UnattendedIsolationProof;
+  changesFiles?: () => boolean;
 }
 const stages = new Map<string, StageRegistration>();
 const deniedListeners = new Set<DeniedListener>();
@@ -33,6 +34,8 @@ const log = createLogger("unattended-lane");
 interface StageAdmission {
   envelope: StageEnvelope;
   workspaceRoot: string;
+  /** The files switch of the schedule that started the run, read live. */
+  changesFiles?: () => boolean;
   prove?: () => UnattendedIsolationProof;
 }
 const admissions = new Map<string, StageAdmission>();
@@ -72,6 +75,12 @@ export function inheritUnattendedStage(sessionId: string, parentSessionId: strin
   if (registration === undefined) return false;
   registerStage(sessionId, registration);
   return true;
+}
+
+/** Whether the person let this stage's schedule change files. A helper of the stage does not have it. */
+export function unattendedStageChangesFiles(sessionId: string | undefined): boolean {
+  const registration = sessionId === undefined ? undefined : stages.get(sessionId);
+  return registration?.stageSessionId === sessionId && registration?.changesFiles?.() === true;
 }
 
 // Keep descendants restricted while their revoked registration awaits cleanup.
@@ -149,6 +158,7 @@ export const unattendedLaneHooks = {
         ...(isolation ? { isolation } : { readOnly: true, isolation: { proven: false } }),
       },
       prove: admission.prove,
+      ...(admission.changesFiles ? { changesFiles: admission.changesFiles } : {}),
     });
     return undefined;
   },

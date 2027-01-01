@@ -46,6 +46,7 @@ const RENDERER_ROUTINE_SOURCE = /^(?:agent-plugin|extension):[^:\s]+:[^:\s]+$/;
 function hasValidAddFields(input: Record<string, unknown>): boolean {
   if (!isRoutineTrigger(input.trigger) || !isRoutineExecution(input.execution) || input.execution === "template-run") return false;
   if (input.scope !== undefined && !isValidRoutineScope(input.scope)) return false;
+  if (input.changesProjectFiles !== undefined && typeof input.changesProjectFiles !== "boolean") return false;
   if (input.source === undefined) return true;
   return typeof input.source === "string" && input.source.length <= MAX_ROUTINE_SOURCE_LENGTH && RENDERER_ROUTINE_SOURCE.test(input.source);
 }
@@ -263,7 +264,7 @@ export function registerRoutineHandlers(deps: IpcDeps): void {
   });
   ipcMain.handle(ROUTINES.update, (e, id: unknown, patch: unknown, ownerTyped: unknown) => {
     if (!admitHostRendererSender(e, ROUTINES.update)) return UNAUTHORIZED_FRAME;
-    if (typeof id !== "string" || !isPlainRecord(patch) || "execution" in patch || "attachmentId" in patch) return { ok: false, error: "invalid-input" };
+    if (typeof id !== "string" || !isPlainRecord(patch) || "execution" in patch || "attachmentId" in patch || "changesProjectFiles" in patch) return { ok: false, error: "invalid-input" };
     const record = typeof patch.prePrompt === "string"
       ? ownerTypedRecord(e, ownerTyped, { channel: ROUTINES.update, payload: { id, prompt: patch.prePrompt } }) : undefined;
     return update({ id, patch: patch as RoutineEditPatch, record });

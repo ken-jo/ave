@@ -723,15 +723,18 @@ it("reattaching from project A to B moves the schedule and calendar entry and pr
     authorized: true, project: { projectRoot, projectName: projectRoot, isDefault: false },
   });
   const versionA = await f.confirm(undefined, "read", scopeA);
-  const request = { ...newScheduleRequest(versionA), expectedScope: scopeA };
+  const request = { ...newScheduleRequest(versionA), expectedScope: scopeA, changesProjectFiles: true };
   authoriseProject(scopeA.projectRoot);
   expect(await invokeWithWorkBoardTestKey(handler, WORK_BOARD.templateAttachSchedule, f.event, request)).toMatchObject({ ok: true });
   const [routine] = f.routines.list();
+  expect(f.routines.changesProjectFiles(routine.id, scopeA.projectRoot)).toBe(true);
   const versionB = await f.confirm(versionA.templateId, "read", scopeB);
   authoriseProject(scopeB.projectRoot);
   expect(await invokeWithWorkBoardTestKey(handler, WORK_BOARD.templateAttachSchedule, f.event, {
     templateId: versionB.templateId, version: versionB.version, graphHash: versionB.graphHash, expectedScope: scopeB, scheduleId: routine.id,
   })).toMatchObject({ ok: true });
+  // The switch was for project A. It ends with it.
+  expect([scopeA, scopeB].map(({ projectRoot }) => f.routines.changesProjectFiles(routine.id, projectRoot))).toEqual([false, false]);
   const time = Date.parse(request.schedule.at);
   const range = { from: new Date(time - 60_000).toISOString(), to: new Date(time + 60_000).toISOString() };
   const schedulePanel = (projectRoot: string) => handler(ROUTINES.list)(f.event, { projectRoot });

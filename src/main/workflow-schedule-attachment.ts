@@ -40,7 +40,7 @@ export async function attachWorkflowSchedule(
     try {
       requireTemplate(routines.list().some(routine => routine.id === id && routine.execution === "template-run"), "routine-not-found");
       return await routines.writeTemplateAttachment(id, approvedScope, () =>
-        store.attachSchedule({ templateId, version, graphHash, scheduleId: id }, proof, approvedScope, { requireCurrent: true, effects }));
+        store.attachSchedule({ templateId, version, graphHash, scheduleId: id }, proof, approvedScope, { requireCurrent: true, effects }), request.changesProjectFiles === true);
     } catch (error) {
       if (created) {
         try { await remove(); }

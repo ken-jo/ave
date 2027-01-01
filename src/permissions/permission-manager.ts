@@ -68,7 +68,7 @@ import { PERMISSION_REVIEWER_FRAMEWORK_VERSION } from "../shared/permission-revi
 import type { ApprovalMemory, UserApprovalHitPayload, UserApprovalVerdict } from "../shared/permissions-events.js";
 import { decidePermission, isProjectFileEdit, policyDecision, policyEvidence, EXACT_HOST_RULE_REASON_CODE, GIT_BASH_HOST_RULE_REASON_CODE, HEADLESS_HOST_RULE_REASON_CODE, IN_PROJECT_READ_ONLY_REASON_CODE, NO_APPROVER_MESSAGE, SANDBOX_UNAVAILABLE_REASON, SHELL_ANALYSIS_LIMIT_REASON, SHELL_UNRESOLVED_OPERAND_REASON, SHELL_CONVERSATION_REASON_CODE, VERIFIED_HOST_READ_REASON_CODE, type PermissionDecisionRequest, type PermissionPipelineDecision } from "./decision-pipeline.js";
 import { isNativeShellRequest } from "./headless-decisions.js";
-import { registeredUnattendedStageOf, reportUnattendedDenial, unattendedStageOf } from "./unattended-lane-registry.js";
+import { registeredUnattendedStageOf, reportUnattendedDenial, unattendedStageOf, unattendedStageChangesFiles } from "./unattended-lane-registry.js";
 import { unattendedGenerationTool } from "./unattended-lane.js";
 import type { ToolEffectEvidence, ToolEffectResolver } from "./tool-effect-evidence.js";
 import { exactShellRuleFor } from "./rules/shell-rule-approval.js";
@@ -2316,12 +2316,15 @@ export class PermissionManager {
       && (context.readInPersonsTurn === true || this.isUnattendedCommandLineRun(context)
         || (context.headless === true || context.approvalSurface === "unavailable") && context.sessionId !== undefined && approvalConversationRoot(context.sessionId) === context.sessionId)
       && turnExtensionPolicyContext.getStore()?.withholdSessionAuthority !== true && registeredUnattendedStageOf(context.sessionId) === undefined;
-    const mayLift = (mayBeAllowedCommand || afterReading || mayBeProjectWork || mayBeProjectEdit) && context.floor?.code === "other-principal" && source === "builtin";
+    // Files alone never stop the changes that the person's switch on a schedule allows.
+    const mayBeScheduleEdit = category === "write" && context.floor?.fromFileReads === true && scheduleFilesMembership(context) !== undefined;
+    const mayLift = (mayBeAllowedCommand || afterReading || mayBeProjectWork || mayBeProjectEdit || mayBeScheduleEdit) && context.floor?.code === "other-principal" && source === "builtin";
     return withLocalityDecision(() => {
       if (mayLift) {
         const before = this.evaluatePermissionInDecision(toolName, source, category, overlayTriggerOrigin, { ...context, floor: undefined, floorSetAside: true, reportUnattendedDenials: false });
         if (mayBeAllowedCommand && before.pipelineRequest?.shellConversationGranted || mayBeProjectWork && before.pipelineRequest?.shell?.projectWork && this.runsAfterOutsideContent(before.pipelineRequest, context) || afterReading && this.isWorkAfterReading(before.pipelineRequest, category, context)
-          || mayBeProjectEdit && this.isRestorableProjectEdit(before.pipelineRequest, context)) return before;
+          || mayBeProjectEdit && this.isRestorableProjectEdit(before.pipelineRequest, context)
+          || mayBeScheduleEdit && before.pipelineRequest?.fileWrite?.headlessEdit?.restorable && this.isRestorableProjectEdit(before.pipelineRequest, context)) return before;
         // Outside the project the floor stays, so the person answers and no reviewer; the card may be answered for the conversation.
         if (category === "write" && context.fileWritePolicy?.insideProject === false && context.onlyFileReads && context.conversationAnswers !== undefined
           && this.asksOnlyAfterReading(before.pipelineRequest, context)) context = { ...context, conversationOffered: true };
@@ -2546,7 +2549,9 @@ export class PermissionManager {
       floor = undefined;
     }
     const insideRuleProject = headlessProjectEdit && projectRuleState?.ok ? createProjectMembership(projectRuleState.projectRoot) : undefined;
-    let headlessEditTargetEligible = headlessProjectEdit && !!context.paths?.length &&
+    const scheduleFiles = category === "write" && source === "builtin" ? scheduleFilesMembership(context) : undefined;
+    let scheduleCovers = scheduleFiles !== undefined && context.fileWritePolicy?.insideProject === true && context.fileWritePolicy.checkpointAvailable === true;
+    let headlessEditTargetEligible = (headlessProjectEdit || scheduleFiles !== undefined) && !!context.paths?.length &&
       (context.fileWritePolicy?.insideProject === true || context.fileWritePolicy?.destinationInsideProject === true);
     let insideGrantScope = insideRuleProject !== undefined;
     for (const path of context.paths ?? []) {
@@ -2565,6 +2570,7 @@ export class PermissionManager {
             ![AGENTS_DOC_NAME, "agents.custom.md", "AGENTS.md.merged"].some(name =>
               spelling.split(/[\\/]/u).at(-1)?.toLowerCase() === name.toLowerCase()));
       }
+      if (scheduleCovers && scheduleFiles && path.effect === "write") scheduleCovers = path.runtimePath !== undefined && scheduleFiles(path.lexical) && scheduleFiles(path.runtimePath);
       if (insideRuleProject && insideGrantScope) {
         insideGrantScope = path.runtimePath !== undefined && insideRuleProject(path.lexical) && insideRuleProject(path.runtimePath);
       }
@@ -2745,6 +2751,7 @@ export class PermissionManager {
     const rules: NonNullable<PermissionDecisionRequest["rules"]> = {};
     let ruleAnalysisAsk: string | undefined;
     let standingProjectGrant: string | undefined;
+    let scheduleGrant = false;
     let standingApprovalGeneration: string | undefined;
     let savedHostProof: Pick<ShellAllowRuleAuthorization, "cwdIdentity" | "persistedPolicyVersions"> | undefined;
     let exactHostRuleProof: Pick<ShellAllowRuleAuthorization, "cwdIdentity" | "persistedPolicyVersions" | "gitBashExecutable"> | undefined;
@@ -2832,6 +2839,10 @@ export class PermissionManager {
             if (savedEdit.decision === "allow") standingProjectGrant = savedEdit.pattern ?? "A saved project rule covers this file.";
           }
         }
+      }
+      if (standingProjectGrant === undefined && scheduleCovers && headlessEditTargetEligible && !floor && !secretRead && !exfiltration && rules.ask === undefined) {
+        standingProjectGrant = "The person lets this schedule change files in its project.";
+        scheduleGrant = true;
       }
       if (!unattended) {
         const allow = matchingRule("allow");
@@ -3010,7 +3021,8 @@ export class PermissionManager {
       ...(context.fileWritePolicy || headlessProjectEdit ? { fileWrite: {
         insideProject: context.fileWritePolicy?.insideProject === true, checkpointAvailable: context.fileWritePolicy?.checkpointAvailable === true,
         directoryApproved: context.fileWritePolicy?.directoryApproved,
-        ...(headlessProjectEdit ? { headlessEdit: { targetEligible: headlessEditTargetEligible, projectGrant: standingProjectGrant,
+        ...(headlessProjectEdit || scheduleGrant ? { headlessEdit: { targetEligible: headlessEditTargetEligible, projectGrant: standingProjectGrant,
+          ...(scheduleGrant ? { restorable: true as const } : {}),
           ...(standingApprovalGeneration === undefined ? {} : { approvalGeneration: standingApprovalGeneration }),
         } } : {}) } } : {}),
       ...(category === "shell" ? { shell: { sandboxed: shellExecution.runsSandboxed, readOnlyProven, ...(containedProjectWork ? { projectWork: true as const } : {}), unproven: shellAnalysisLimited || ruleProofLimited && !commandLineWork || unresolvedPath || !hostBoundWriteTargets && !readOnlyProven && !containedProjectWork && !isolatedGitWork && (shellSignals?.outcome === "unproven" || shellSignals?.outcome === "visible-floor" && shellSignals.ordinaryAsk !== undefined || Boolean(shellShape?.ok ? shellShape.ordinaryAsk : shellShape?.reason)), destructive: shellDestructive, escalated: context.shellEscalated, ...(unresolvedPath ? { unresolvedPath: true as const } : {}), ...(headlessTargetBlocked ? { headlessTargetBlocked: true as const } : {}), ...(headlessShellExecution ? { headlessExecution: true as const } : {}), ...(ordinaryHost ? { ordinaryHost: true as const } : {}), ...(gitWorkOnly ? { gitWorkOnly: true as const } : {}), ...(verifiedHostRead ? { verifiedHostRead: true as const } : {}) } } : {}),
@@ -3617,6 +3629,14 @@ export function normalizeTier(tier: unknown): GrantTier {
 }
 
 // Monotone merge — the higher-ranked of two tiers (undefined = take `b`).
+/** The places the person's switch on a schedule covers for this call, or undefined where it does not hold. Read live: turning it off ends it. */
+function scheduleFilesMembership(context: PermissionCheckContext): ((path: string) => boolean) | undefined {
+  // A stage works in its own folder, and its confirmed range already limits every path.
+  if (registeredUnattendedStageOf(context.sessionId) !== undefined) return unattendedStageChangesFiles(context.sessionId) ? () => true : undefined;
+  const granted = turnExtensionPolicyContext.getStore()?.scheduleFiles;
+  return granted !== undefined && granted.sessionId === context.sessionId && granted.holds() ? createProjectMembership(granted.projectRoot) : undefined;
+}
+
 function maxTier(a: GrantTier | undefined, b: GrantTier): GrantTier {
   if (a === undefined) return b;
   return tierRank(a) >= tierRank(b) ? a : b;

@@ -22,6 +22,7 @@ import type { ExecuteOptions } from "../executor-contract.js";
 import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
 import { resolveTurnExtensionPolicy, turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import { RoutineEngine } from "../../routines/routine-engine.js";
+import { activateUnattendedAdmission, endUnattendedStage, unattendedLaneHooks } from "../../permissions/unattended-lane-registry.js";
 
 // Windows path admission pins through the shipped path-kind helper; boot configures its resources first.
 beforeAll(() => configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false }));
@@ -157,6 +158,99 @@ describe("checkpointed project file writes", () => {
       expect(result.is_error === true, result.content).toBe(!runs);
       expect(execute).toHaveBeenCalledTimes(runs ? 1 : 0);
       expect(requestAndWait).not.toHaveBeenCalled();
+    });
+
+    // Owner answer 2027-01-01: the switch on a schedule lets its runs change restorable files in its project, whether or not someone is here.
+    describe("the files switch of a schedule", () => {
+      const files = ["notes.md", ".env", ".vscode/tasks.json", "AGENTS.md", "../extra/o.md", "../outside/o.md"];
+      let holds: boolean;
+      beforeEach(async () => {
+        holds = true;
+        for (const folder of [join(root, "extra"), join(root, "outside"), join(project, ".vscode")]) await mkdir(folder);
+        for (const file of files) await writeFile(join(project, file), "kept");
+      });
+      const scheduled = (live: boolean, name: string, input: Record<string, unknown>, options: {
+        permissionContext?: Partial<NonNullable<ExecuteOptions["permissionContext"]>>; grantSession?: string; web?: boolean;
+      } = {}) => turnExtensionPolicyContext.run(resolvePolicy(live, options.grantSession ?? sessionId), async () => (await turn(() => run(name, input, {
+        permissionContext: { trustOrigin: "plugin-emitted", headless: !live, additionalDirectories: [join(root, "extra")], projectDirectories: [join(root, "extra")], ...options.permissionContext },
+      })))[0]);
+      const resolvePolicy = (live: boolean, grantSession: string) => ({
+        allowExternalHooks: true, headless: !live, ...(live ? { withholdSessionAuthority: true, autonomousHostCommands: true as const } : {}),
+        scheduleFiles: { sessionId: grantSession, projectRoot: project, holds: () => holds },
+      });
+      const tools = { write_file: WriteFileTool, delete_file: DeleteFileTool, move_file: MoveFileTool, copy_path: CopyPathTool, extract_archive: ExtractArchiveTool };
+
+      it.each([
+        ["write", "write_file", ["new.md"], true],
+        ["delete", "delete_file", ["notes.md"], true],
+        ["move", "move_file", ["notes.md", "moved.md"], true],
+        ["copy", "copy_path", ["notes.md", "copy.md"], true],
+        ["unpack, which cannot be undone", "extract_archive", ["notes.md", "out"], false],
+        ["write a secret file", "write_file", [".env"], false],
+        ["write a protected file", "write_file", [".vscode/tasks.json"], false],
+        ["write AGENTS.md", "write_file", ["AGENTS.md"], false],
+        ["copy a secret file", "copy_path", [".env", "copy.md"], false],
+        ["write in another folder of the conversation", "write_file", ["../extra/new.md"], false],
+        ["move out of the project", "move_file", ["notes.md", "../outside/new.md"], false],
+        ["move in from outside", "move_file", ["../outside/o.md", "new.md"], false],
+      ] as const)("%s", async (_name, tool, spelled, runs) => {
+        const [path, destinationPath] = spelled.map((name) => join(project, name));
+        const input = tool === "write_file" ? { path, content: "changed" } : destinationPath === undefined ? { path }
+          : tool === "extract_archive" ? { archivePath: path, destinationPath } : { sourcePath: path, destinationPath };
+        const execute = vi.spyOn(tools[tool].prototype, "execute").mockResolvedValue({ output: "ok", isError: false });
+        const check = vi.spyOn(manager, "checkDetailed");
+        for (const live of [false, true]) {
+          // With someone here what the switch does not cover asks as before.
+          hasToolApprovalRecipient.mockReturnValue(live);
+          for (const permissionContext of [{}, { otherPrincipal: true, floorFromFileReads: true as const }]) {
+            requestAndWait.mockClear(); execute.mockClear();
+            const result = await scheduled(live, tool, input, { permissionContext });
+            if (runs) {
+              expect(result.is_error, String(result.content)).toBeFalsy();
+              expect(check.mock.results.at(-1)?.value).toMatchObject({ reasonCode: "standing-project-write-grant", requiresCodeCheckpoint: true });
+              expect(requestAndWait).not.toHaveBeenCalled();
+            } else if (live) expect(requestAndWait.mock.calls.length + (result.is_error ? 1 : 0)).toBeGreaterThan(0);
+            else expect(result).toMatchObject({ is_error: true, hostRefused: true });
+          }
+        }
+      });
+
+      it.each(["off again", "a helper of the run", "web content and a file", "no checkpoint"] as const)("does not hold with %s", async (scenario) => {
+        if (scenario === "off again") holds = false;
+        const path = join(project, "notes.md");
+        const write = () => scheduled(false, "write_file", { path, content: "changed" }, {
+          ...(scenario === "a helper of the run" ? { grantSession: randomUUID() } : {}),
+          ...(scenario === "web content and a file" ? { permissionContext: { otherPrincipal: true } } : {}),
+        });
+        const result = scenario === "no checkpoint"
+          ? await turnExtensionPolicyContext.run(resolvePolicy(false, sessionId), async () => (await run("write_file", { path, content: "changed" }, { permissionContext: { trustOrigin: "plugin-emitted", headless: true } }))[0])
+          : await write();
+        expect(result).toMatchObject({ is_error: true, hostRefused: true });
+        expect(await readFile(path, "utf8")).toBe("kept");
+      });
+
+      it("can undo what a run changed", async () => {
+        const path = join(project, "new.md");
+        expect((await scheduled(false, "write_file", { path, content: "changed" })).is_error).toBeFalsy();
+        expect(await readFile(path, "utf8")).toBe("changed");
+        expect(await restoreCodeCheckpoint(sessionId, "turn", { cwd: project, extraAllowedDirectories: [] })).toEqual({ ok: true });
+        await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
+      });
+
+      it.each([true, false])("lets a template stage edit in its range (switch %s)", async (on) => {
+        const envelope = { tools: ["write_file"], writePaths: ["out/**"], readRoots: [], network: [], commands: [], mcpReadOnlyTools: [], mcpGenerationTools: [], pluginGenerationTools: [], outputs: [], budget: { rounds: 1, minutes: 1, costUsd: 0 } };
+        const release = activateUnattendedAdmission("run", "stage", {
+          envelope, workspaceRoot: project, prove: () => ({ proven: true, profile: {} as never }), changesFiles: () => on,
+        });
+        onTestFinished(() => { endUnattendedStage(sessionId); release(); });
+        manager.setUnattendedToolEffectResolver({ effectOf: () => "safe" });
+        expect(unattendedLaneHooks.sessionLinked({ runKey: "run", stageId: "stage", sessionId, envelope, workspaceRoot: project })).toBeUndefined();
+        const attempt = async (name: string, permissionContext = {}) => (await turn(() => run("write_file", { path: join(project, name), content: "changed" }, { permissionContext: { trustOrigin: "plugin-emitted", headless: true, ...permissionContext } })))[0];
+        const inside = await attempt("out/a.md");
+        expect(inside.is_error === true, String(inside.content)).toBe(!on);
+        expect((await attempt("out/b.md", { otherPrincipal: true, floorFromFileReads: true })).is_error === true).toBe(!on);
+        expect(await attempt("notes.md")).toMatchObject({ is_error: true, hostRefused: true });
+      });
     });
 
     it("reads the source of a copy where read_file may read", async () => {

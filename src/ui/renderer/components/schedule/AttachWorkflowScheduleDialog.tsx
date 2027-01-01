@@ -7,6 +7,8 @@ import { t } from "../../../../i18n/runtime.js";
 import type { RoutineRecord } from "../../../../shared/routines-types.js";
 import type { WorkflowTemplate, WorkflowTemplateRecord } from "../../../../shared/workflow-template-types.js";
 import type { AveApi } from "../../types.js";
+import { pathBasename } from "../../utils/insights-project-groups.js";
+import { ScheduleFilesSwitch } from "./ScheduleFilesSwitch.js";
 
 interface AttachWorkflowScheduleDialogProps {
   api: AveApi;
@@ -50,6 +52,9 @@ export function AttachWorkflowScheduleDialog({ api, routine, onClose, onAttached
 
   const template = record?.template.id === id ? record.template : undefined;
   const pin = template && record?.versions.find(version => version.version === template.currentVersion);
+  const writes = pin?.stages.some(stage => (stage.envelope?.writePaths.length ?? 0) > 0) ?? false;
+  const filesProject = writes && template?.scope.kind === "project" ? pathBasename(template.scope.projectRoot) : undefined;
+  const [changesProjectFiles, setChangesProjectFiles] = useState(true);
   const submit = async () => {
     if (!template || !pin || saving) return;
     const date = new Date(at);
@@ -62,6 +67,7 @@ export function AttachWorkflowScheduleDialog({ api, routine, onClose, onAttached
     try {
       const result = await api.attachWorkflowTemplateSchedule({
         templateId: pin.templateId, version: pin.version, graphHash: pin.graphHash, expectedScope: template.scope,
+        ...(filesProject !== undefined && changesProjectFiles ? { changesProjectFiles: true } : {}),
         ...(routine ? { scheduleId: routine.id } : { schedule: { at: date.toISOString(), repeat: { kind: repeat } } }),
       });
       if (result.ok) onAttached();
@@ -101,6 +107,7 @@ export function AttachWorkflowScheduleDialog({ api, routine, onClose, onAttached
           <div className="grid gap-1 text-body-sm">
             <p>{t("workflowSchedule.version", { version: pin.version })}</p>
             <p className="break-words">{template.scope.kind === "project" ? template.scope.projectRoot : t("workflowSchedule.noProject")}</p>
+            {!writes && <p>{t("workflowSchedule.readsOnly")}</p>}
           </div>
         )}
         {!routine && (
@@ -119,6 +126,9 @@ export function AttachWorkflowScheduleDialog({ api, routine, onClose, onAttached
               </NativeSelect>
             </label>
           </>
+        )}
+        {filesProject !== undefined && (
+          <ScheduleFilesSwitch project={filesProject} checked={changesProjectFiles} onChange={setChangesProjectFiles} disabled={saving} />
         )}
         {error && <p role="alert" className="text-micro text-destructive">{error}</p>}
         <DialogFooter>

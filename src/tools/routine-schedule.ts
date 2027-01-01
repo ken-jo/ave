@@ -1,5 +1,6 @@
 import { onDemandBuiltins } from "./on-demand-builtins.js";
 import { isRoutinePanelRequest } from "../shared/routine-panel-request.js";
+import { basename } from "node:path";
 // Persist future-triggered routines across restarts; calendar-event lookup belongs to plugins.
 import { t } from "../i18n/index.js";
 import { createDynamicTool, type Tool } from "./base.js";
@@ -142,6 +143,11 @@ export function createRoutineScheduleTool(store: RoutinesStore, deps: RoutineSch
     source: "builtin",
     category: "write",
     approvalCacheKey: routineScheduleApprovalCacheKey,
+    scheduleFilesProject: (rawInput, ctx) => {
+      const input = (rawInput ?? {}) as Record<string, unknown>;
+      const project = parseAction(input.action) === "add" && input.execution === "llm-session" && ctx.sessionId ? deps.projectRootForSession(ctx.sessionId)?.trim() : undefined;
+      return project ? basename(project) : undefined;
+    },
     jsonSchema: {
       type: "object",
       properties: {
@@ -204,6 +210,7 @@ export function createRoutineScheduleTool(store: RoutinesStore, deps: RoutineSch
       const a = (rawInput ?? {}) as Record<string, unknown>;
       const action = parseAction(a.action);
       if (!action) return errorResult("action must be 'add', 'update' or 'remove'");
+      if (Object.hasOwn(a, "changesProjectFiles")) return errorResult("only the person can let a schedule change files, on the card");
       if (a.execution === "template-run" || Object.hasOwn(a, "attachmentId") || Object.hasOwn(a, "templateId") || Object.hasOwn(a, "graphHash")) {
         return errorResult(t("reasonCodes.template-schedule-local-approval"));
       }
@@ -245,7 +252,7 @@ export function createRoutineScheduleTool(store: RoutinesStore, deps: RoutineSch
         }
         if (Object.keys(patch).length === 0) return errorResult("update needs title, prePrompt or schedule");
         try {
-          const updated = await store.edit(record.id, patch);
+          const updated = await store.edit(record.id, patch, undefined, undefined, "agent");
           if (!updated) return errorResult("the schedule item could not be updated");
           return { output: JSON.stringify({ routineId: updated.id, schedule: updated.schedule }), isError: false };
         } catch (err) {
@@ -364,6 +371,8 @@ export function createRoutineScheduleTool(store: RoutinesStore, deps: RoutineSch
           ...(targetSessionId !== undefined ? { targetSessionId } : {}),
           projectRoot,
           createdBy: "agent",
+          // The person's answer on the card, never the model's input. Without a card the switch stays off.
+          ...(execution === "llm-session" && ctx?.metadata?.scheduleFilesOn === true ? { changesProjectFiles: true } : {}),
         });
         return {
           output: JSON.stringify({ routineId: record.id, schedule: record.schedule, ...(targetSessionId ? { connectedToThisChat: true } : {}) }),

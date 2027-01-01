@@ -116,14 +116,18 @@ export async function wireRoutinesScheduler(ctx: BootContext): Promise<void> {
       fanOutToAllWindows(appWindows(), PERMISSIONS.configChanged, {});
     }
   };
+  const projectFilesOf = ({ id, projectRoot, changesProjectFiles }: RoutineRecord) => changesProjectFiles && projectRoot !== undefined
+    ? { projectRoot, holds: () => routinesStore.changesProjectFiles(id, projectRoot) } : undefined;
   const wakeConnected = (routine: RoutineRecord, targetSessionId: string, firedAt: string, title: string): Promise<RunResult> => {
     const inherited = turnExtensionPolicyContext.getStore();
+    const projectFiles = projectFilesOf(routine);
     return turnExtensionPolicyContext.run(Object.freeze({
       ...inherited,
       allowExternalHooks: inherited?.allowExternalHooks ?? true,
       remoteControllerAuthority: undefined,
       withholdSessionAuthority: true,
       autonomousHostCommands: true,
+      ...(projectFiles ? { scheduleFiles: Object.freeze({ ...projectFiles, sessionId: targetSessionId }) } : {}),
     }), async (): Promise<RunResult> => {
       const prompt = routine.prePrompt ?? "";
       const displayText = t("be_boot.routineWakeNote", { title, prompt });
@@ -144,6 +148,7 @@ export async function wireRoutinesScheduler(ctx: BootContext): Promise<void> {
         firedAt,
         targetSessionId,
         displayText,
+        ...(projectFiles ? { projectFiles } : {}),
       });
     });
   };
@@ -198,6 +203,7 @@ export async function wireRoutinesScheduler(ctx: BootContext): Promise<void> {
         initial.chatId = target;
       }
       if (target !== undefined) return runConnected(routine, target, firedAt, title);
+      const projectFiles = projectFilesOf(routine);
       return routineEngine.runRoutine({
         id: routine.id,
         trigger: routine.trigger,
@@ -205,6 +211,7 @@ export async function wireRoutinesScheduler(ctx: BootContext): Promise<void> {
         title: routine.title,
         scope: routine.scope,
         firedAt,
+        ...(projectFiles ? { projectFiles } : {}),
       });
     };
     const captured = captureRoutineRun(() => ownerEvidence ? runWithScheduledSkillEvidence(ownerEvidence, run) : run());

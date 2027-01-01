@@ -37,7 +37,8 @@ type WorkflowEngineExtensions = Pick<
  * is the board store's covered run file. Every stage works in its own folder under the home's `worktrees`, bound to its session.
  * A run's "Allow for this run" grants and its stage sessions' reviewer
  * breakers are held by the permission manager and end as the run tells it. */
-export function workflowEngineExtensions(store: WorkBoardStore, templates: Pick<WorkflowTemplateStore, "getAttachment" | "resolveVersion">, permissionManager: PermissionManager, outputAdapter: GovernedOutputAdapter, effects: ToolEffectResolver | null = null, seedPatterns?: StageWorkspaceOptions["seedPatterns"]): WorkflowEngineExtensions {
+export function workflowEngineExtensions(store: WorkBoardStore, templates: Pick<WorkflowTemplateStore, "getAttachment" | "resolveVersion">, permissionManager: PermissionManager, outputAdapter: GovernedOutputAdapter, effects: ToolEffectResolver | null = null, seedPatterns?: StageWorkspaceOptions["seedPatterns"],
+  scheduleChangesFiles: (scheduleId: string, projectRoot: string) => boolean = () => false): WorkflowEngineExtensions {
   const runs = boardRunState(store);
   // A run's output folder lives as long as its item. A record can go while its row is still listed (a later run superseded it and the
   // row's history let it go): that run's output stays until the row goes. A board that cannot be read removes nothing.
@@ -132,6 +133,9 @@ export function workflowEngineExtensions(store: WorkBoardStore, templates: Pick<
             ok: true,
             activate: () => activateUnattendedAdmission(runKey, stageId, { envelope, workspaceRoot }),
           };
+          const attachment = await templates.getAttachment(run.runStartedBy.attachmentId);
+          const scope = attachment?.approvedScope;
+          const changesFiles = attachment && scope?.kind === "project" ? () => scheduleChangesFiles(attachment.scheduleId, scope.projectRoot) : undefined;
           // A pending container start check holds the proof (tree U3); past the bound its blocked plan proves nothing.
           await waitForShellRouteSettled(signal);
           let toolchainRoots: readonly string[] | undefined;
@@ -163,7 +167,7 @@ export function workflowEngineExtensions(store: WorkBoardStore, templates: Pick<
             ok: true,
             toolchainReadRoots: proof.profile.toolchainReadRoots,
             activate: () => activateUnattendedAdmission(runKey, stageId, {
-              envelope, workspaceRoot, prove,
+              envelope, workspaceRoot, prove, ...(changesFiles ? { changesFiles } : {}),
             }),
           };
         } catch {

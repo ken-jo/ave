@@ -26,7 +26,7 @@ export function decideHeadlessProjectWrite(request: PermissionDecisionRequest): 
     if (checkpointed) return checkpointed;
     return edit.projectGrant === undefined
       ? { outcome: "allow", reasonCode: "project-write", reason: "Allow mode edits files in the working and allowed folders." }
-      : { outcome: "allow", reasonCode: "standing-project-write-grant", reason: edit.projectGrant };
+      : { outcome: "allow", reasonCode: "standing-project-write-grant", reason: edit.projectGrant, ...(edit.restorable ? { requiresCodeCheckpoint: true as const } : {}) };
   }
   return { outcome: "deny", reasonCode: "no-approver", reason: NO_APPROVER_MESSAGE };
 }

@@ -6,6 +6,8 @@ import { Input } from "../../../components/ui/input.js";
 import { Label } from "../../../components/ui/label.js";
 import { NativeSelect, NativeSelectOption } from "../../../components/ui/native-select.js";
 import { ChatLinkField, useProjectChats } from "./schedule/chat-link.js";
+import { ScheduleFilesSwitch } from "./schedule/ScheduleFilesSwitch.js";
+import { pathBasename } from "../utils/insights-project-groups.js";
 import { INPUT_ATTESTATION_REFUSED } from "../../../shared/chat-origin.js";
 import { formatIpcError } from "../format-ipc-error.js";
 import { Textarea } from "../../../components/ui/textarea.js";
@@ -126,6 +128,8 @@ export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: sl
   // Optional: the chat the item enters when it fires. Only a scheduled turn has a chat to enter.
   const chats = useProjectChats(api, projectRoot);
   const [targetSessionId, setTargetSessionId] = useState("");
+  const filesProject = trigger === "schedule" && execution === "llm-session" ? pathBasename(projectRoot) : undefined;
+  const [changesProjectFiles, setChangesProjectFiles] = useState(true);
   const connects = trigger === "schedule" && execution === "llm-session" && targetSessionId !== "";
 
   useEffect(() => {
@@ -225,6 +229,7 @@ export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: sl
       ...(template ? { source: packageRoutineSource(template) } : {}),
       ...(title.trim() ? { title: title.trim() } : {}),
       ...(connects ? { targetSessionId } : {}),
+      ...(filesProject !== undefined && changesProjectFiles ? { changesProjectFiles: true } : {}),
       ...(execution === "llm-session"
         ? {
             prePrompt: prePrompt.trim(),
@@ -531,6 +536,10 @@ export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: sl
 
             {trigger === "schedule" && (
               <ChatLinkField value={targetSessionId} onChange={setTargetSessionId} chats={chats} disabled={execution !== "llm-session"} />
+            )}
+
+            {filesProject !== undefined && (
+              <ScheduleFilesSwitch project={filesProject} checked={changesProjectFiles} onChange={setChangesProjectFiles} disabled={submitting} />
             )}
 
             {error && <p className="text-body-sm text-destructive">{error}</p>}

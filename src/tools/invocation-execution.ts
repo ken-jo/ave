@@ -217,6 +217,8 @@ export interface ExecutionStageContext {
   permissionResult: PermissionCheckResult | undefined;
   /** The person's standing answer this action rests on; undefined when the policy decided it. */
   humanApproved: StandingAnswer | undefined;
+  /** The person's own answer on the card, for the tool that offered the files switch. */
+  scheduleFilesOn?: boolean;
   approvedPolicyEpoch?: string;
   permissionRecheckResult?: PermissionCheckResult;
   replayRootBinding?: ReplayRootBinding;
@@ -1137,6 +1139,7 @@ export async function executeAuthorizedToolInvocation(
       // 를 ToolGroupCard 옆에 join 할 때 키로 사용. agent_spawn 이 emit 하는
       // 라이프사이클 이벤트에 함께 실어 보냄.
       toolUseId: toolUse.id,
+      ...(context.scheduleFilesOn ? { scheduleFilesOn: true } : {}),
       ...(captureOutput ? { toolOutputCaptureFactory: captureOutput } : {}),
       ...(liveOutputRelay ? { [TOOL_OUTPUT_PROGRESS_METADATA_KEY]: liveOutputRelay } : {}),
       trustOrigin: invocationPermissionContext.trustOrigin,

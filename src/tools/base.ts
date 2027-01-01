@@ -170,6 +170,8 @@ export interface Tool {
   /** Optional user-approval cache identity for authority-sensitive tools. The executor prefixes this with `tool.name:` before handing it to the permission manager. Tools that declare this opt out of bare tool-name "allow always" reuse because
    * their arguments carry permission scope. This key scopes policy (deny rules, reviewer cache). It never widens a remembered user decision: those stay on exact-argument identity unless the tool ALSO opts in through {@link approvalMemoryScope}. */
   approvalCacheKey?(input: unknown, ctx?: Pick<ToolExecutionContext, "cwd">): string | undefined;
+  /** Builtins only. The project whose files the person may give to the schedule this call proposes; its card then has the switch. */
+  scheduleFilesProject?(input: unknown, ctx: ToolPolicyContext): string | undefined;
   /** Opt-in to target-wide remembered decisions. Return the target a remembered allow/deny should cover for this input, or `undefined` to keep exact-argument identity. Return a scope only when nothing outside it
    * changes what the user consented to; arguments that differ inside the scope are still re-reviewed unless an explicit external-tool scope covers every argument. May await target observation before sealing the invocation's identity. */
   approvalMemoryScope?(input: unknown, ctx?: Pick<ToolExecutionContext, "cwd"> & ToolPolicyContext): ApprovalMemoryScope | undefined | Promise<ApprovalMemoryScope | undefined>;
@@ -329,6 +331,8 @@ export interface DynamicToolSpec {
   approvalCacheKey?: (input: unknown, ctx?: Pick<ToolExecutionContext, "cwd">) => string | undefined;
   /** See {@link Tool.approvalMemoryScope}. */
   approvalMemoryScope?: Tool["approvalMemoryScope"];
+  /** See {@link Tool.scheduleFilesProject}. */
+  scheduleFilesProject?: Tool["scheduleFilesProject"];
   /** See {@link Tool.offeredInSession}. */
   offeredInSession?: Tool["offeredInSession"];
   /** See {@link Tool.guidance}. */
@@ -378,6 +382,7 @@ export function createDynamicTool(spec: DynamicToolSpec): Tool {
     pathFields: spec.pathFields,
     version: spec.version ?? "1.0.0",
     approvalCacheKey: spec.approvalCacheKey,
+    ...(spec.scheduleFilesProject ? { scheduleFilesProject: spec.scheduleFilesProject } : {}),
     ...(spec.approvalMemoryScope === undefined
       ? {}
       : { approvalMemoryScope: spec.approvalMemoryScope }),

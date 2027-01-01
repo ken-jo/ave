@@ -3589,6 +3589,7 @@ async function runToolInvocationAttempt(
       withHostShellExecutionPlan,
       permissionResult,
       humanApproved: authorization.humanApproved,
+      scheduleFilesOn: authorization.scheduleFilesOn,
       approvedPolicyEpoch: authorization.approvedPolicyEpoch,
       permissionRecheckResult: authorization.permissionRecheckResult,
       checkCurrentPermission: authorization.checkCurrentPermission,
