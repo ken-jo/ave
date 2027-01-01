@@ -10,6 +10,7 @@ import { isReadOnlyShellLeaf, selectsExecutionTarget } from "../reviewer/host-ri
 import { createPermissionPathEvidence, createProjectMembership, protectedControlEntryFor } from "../sensitive-paths.js";
 import { isPlainProjectPath } from "../touches.js";
 import { ENVIRONMENT_SELECTORS } from "./git-readonly-argv.js";
+import { readCommandLineFloor } from "./command-line-floor.js";
 import { canonicalPowerShellName } from "./powershell-command-policy.js";
 import { proveStaticArgv } from "./shell-argument-grammar.js";
 import { hasWrapperGrammar, stripGlobalOptions, wrapperCommand } from "./shell-prefix-policy.js";
@@ -186,7 +187,7 @@ function wrappedStarts(argv: readonly string[], start: number, parameters: Set<n
 
 /** From `start` to where the command ends: `find` ends the one it runs with a `;` or `{} +`. */
 function commandFrom(words: readonly string[], start: number): string[] {
-  const find = words.findIndex((word) => plainName(word) === "find");
+  const find = words.findIndex((word) => /find/iu.test(word) && plainName(word) === "find");
   const end = find < 0 || start <= find ? -1 : words.findIndex((word, at) => at > start && (word === ";" || word === "+" && words[at - 1] === "{}"));
   return [plainName(words[start] ?? ""), ...words.slice(start + 1, end < 0 ? undefined : end)];
 }
@@ -199,7 +200,7 @@ export function startsDirectly(argv: readonly string[]): string[][] {
 /** The command and, behind each runner in it, the command that it starts, every one under its plain name. With `wrappers`, also the command behind a wrapper. */
 function startedCommands(argv: readonly string[], wrappers = false): string[][] {
   // `-mpipx` is `-m pipx`.
-  const words = argv.some(word => RUNS_MODULE.has(plainName(word))) ? argv.flatMap(word => /^-m\w/u.test(word) ? ["-m", word.slice(2)] : [word]) : argv;
+  const words = argv.some(word => /^-m\w/u.test(word)) && argv.some(word => RUNS_MODULE.has(plainName(word))) ? argv.flatMap(word => /^-m\w/u.test(word) ? ["-m", word.slice(2)] : [word]) : argv;
   const starts = new Set([0]), parameters = new Set<number>();
   for (const start of starts) {
     if (starts.size > MAX_STARTS) break;
@@ -527,28 +528,41 @@ function languageTexts(argv: readonly string[]): string[] {
   return LANGUAGE_PROGRAMS.has(argv[0] ?? "") ? literalShellBodies(argv, "bash").map((body) => body.text) : [];
 }
 
-/** What a command shows of the work it starts, for a run where nobody can answer: Bash text, or the plan of a PowerShell text that Ave reads completely. */
-export function readCommandLineText(program: ShellStatement | WorkPlan): CommandLineText {
+/** The reading by the grammar of each runner and shell. */
+function readStartedCommands(program: ShellStatement | WorkPlan): CommandLineText {
   const commands: (readonly string[])[] = [], handedOn: (readonly string[])[] = [], carried: (readonly string[])[] = [];
   const otherShellTexts: string[] = [];
   // `unshown`: the programs and the shell texts that the line does not show.
   let elsewhere = false, handsOn = false, unshown = 0;
+  // The same text in the same place says the same, however many parameters lead to it: it is read once. Kept is what it adds to `unshown`.
+  const read = new Map<string, number>(), handed = new Map<string, readonly (readonly string[])[]>();
   const visit = (statement: ShellStatement | WorkPlan, depth: number, standard: Input, runs: boolean): void => {
     const found: StartedCommand[] = [], functions = new Set<string>();
     if (!("source" in statement)) commandsOf(statement, standard, found);
     else commandsIn(statement, standard, found, functions);
     // A program or a text that the line does not show may be one of the parameters it has: those of a shell text, of `set --` or of a function.
     const shown = unshown;
-    const addParameters = (words: readonly string[], input: Input): void => { words.forEach((_, at) => { found.push({ argv: words.slice(at), input, sets: [], parameters: true }); }); };
+    const addParameters = (words: readonly string[], input: Input): void => {
+      // The starts of one line hand on the ends of the same words.
+      const place = JSON.stringify([runs, input ?? null]), before = handed.get(place) ?? [];
+      if (before.some((known) => known.length >= words.length && words.every((word, at) => word === known[known.length - words.length + at]))) return;
+      handed.set(place, [...before, words]);
+      words.forEach((_, at) => { found.push({ argv: words.slice(at), input, sets: [], parameters: true }); });
+    };
     const inLine = found.filter(({ argv }) => argv[0] === "set" || functions.has(argv[0] ?? ""));
     // A text that may be none is judged only where it reads as one.
     const visitText = (text: string, certain: boolean, rest: Input, run = certain): void => {
+      const place = JSON.stringify([depth, runs && run, certain, rest ?? null, text]), known = read.get(place), before = unshown;
+      if (known !== undefined) { unshown += known; return; }
+      read.set(place, 0);
       const analysis = depth < MAX_STARTS ? analyzeShell(text) : undefined;
       if (analysis?.ok) visit(analysis.program, depth + 1, rest, runs && run);
       else if (certain) elsewhere = true;
+      read.set(place, unshown - before);
     };
     for (const { argv, input, sets, parameters } of found) {
-      const starts = startedCommands(argv, true);
+      // Each word behind a parameter is pushed as a start of its own, so the wrappers need not be followed from every one of them.
+      const starts = startedCommands(argv, !parameters);
       if (starts.length > MAX_STARTS || [...sets, ...argv.flatMap(word => { const [, name, value] = /^(\w+)=(.*)$/su.exec(word) ?? []; return name ? [[name, value ?? ""] as const] : []; })]
         .some(([name, value]) => GIT_SETTING_VARIABLE.test(name) && value !== "/dev/null")) elsewhere = true;
       const find = starts.findIndex(([name]) => name === "find");
@@ -590,6 +604,48 @@ export function readCommandLineText(program: ShellStatement | WorkPlan): Command
   };
   visit(program, 0, undefined, true);
   return { commands, handedOn, carried, actsElsewhere: elsewhere, handsOnShellText: handsOn, otherShellTexts };
+}
+
+const DATA_RUNNERS = new Set(["flock", "runuser", "timeout", "nice", "nohup", "stdbuf", "setsid", "time", "caffeinate"]);
+const FILE_SHELLS = new Set(["sh", "bash", "dash", "zsh", "ksh"]);
+
+/** For a whole line that is one command of fixed words, whether it keeps them as data: a message for `git commit`, a pattern for a search,
+ * printed text, or the words of a script file. Every other line, also one that only looks harmless, is read in both ways below. */
+function keepsItsWords(program: ShellStatement | WorkPlan): boolean {
+  let node = "source" in program ? program : undefined;
+  while (node?.kind === "sequence" && node.statements.length === 1) node = node.statements[0];
+  if (node?.kind !== "command" || node.assignments.length > 0 || node.redirects.length > 0) return false;
+  const argv = node.words.flatMap((word) => staticShellWord(word) ?? []), spaced = (word: string) => /\s/u.test(word);
+  if (argv.length !== node.words.length) return false;
+  let start = 0;
+  while (DATA_RUNNERS.has(plainName(argv[start] ?? ""))) {
+    const { index, code, ordinaryAsk, candidateRange } = wrapperCommand(argv, 1, start);
+    const own = argv.slice(start, index);
+    // `runuser` without `-u` gives the words to a shell.
+    if (index >= argv.length || code || ordinaryAsk || candidateRange || own.some(spaced) || plainName(own[0] ?? "") === "runuser" && !own.includes("-u")) return false;
+    start = index;
+  }
+  const name = plainName(argv[start] ?? ""), args = argv.slice(start + 1);
+  if (name === "echo" || name === "printf") return true;
+  if (SEARCHES_TEXT.has(name)) {
+    const first = args.findIndex((word) => !/^-[EFPivwxclLnshHoqRr]+$/u.test(word)), pattern = args[first] === "-e" ? first + 1 : first;
+    return first >= 0 && (pattern > first || !args[first]?.startsWith("-")) && args.every((word, at) => at === pattern || !spaced(word) && !word.startsWith("--"));
+  }
+  if (name === "git") return args[0] === "commit" && args.every((word, at) => /^(?:-[aqsnv]*[mF]|--message|--file)$/u.test(args[at - 1] ?? "") || /^--(?:message|file)=/u.test(word)
+    || !spaced(word) && (!word.startsWith("-") || /^(?:-[aqsnv]*[mF]?|--message|--file|--amend|--no-edit|--signoff|--allow-empty|--all|--quiet)$/u.test(word)));
+  if (!FILE_SHELLS.has(name)) return false;
+  const file = args.find((word) => !/^-[euvx]+$/u.test(word)) ?? "";
+  return /^[\w.~/][\w.~/-]*$/u.test(file) && /[./]/u.test(file) && !/^\/(?:dev|proc)\//u.test(file) && !carriesCommand(plainName(file));
+}
+
+/** What a command shows of the work it starts, for a run where nobody can answer: Bash text, or the plan of a PowerShell text that Ave reads completely.
+ * Two readings together, so that whatever either of them finds is judged. Neither replaces the other. */
+export function readCommandLineText(program: ShellStatement | WorkPlan): CommandLineText {
+  const read = readStartedCommands(program);
+  if (keepsItsWords(program)) return read;
+  const held = readCommandLineFloor(program);
+  return { commands: [...read.commands, ...held.commands], handedOn: [...read.handedOn, ...held.handedOn], carried: [...read.carried, ...held.handedOn],
+    actsElsewhere: read.actsElsewhere || held.actsElsewhere, handsOnShellText: read.handsOnShellText || held.handsOnShellText, otherShellTexts: read.otherShellTexts };
 }
 
 /** Print names or their own words, never what a file holds. */
