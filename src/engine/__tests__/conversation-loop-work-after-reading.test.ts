@@ -664,11 +664,20 @@ describe("work after reading a file", () => {
         expect(await webCards([call(shell, { command: show(".env") })])).toBe(0);
       });
 
+      // A search of a folder may read a file that nobody saw.
+      it.runIf(shell === "bash").each([
+        ...["rg x notes.md", "rg -n x notes.md", "grep -rn x notes.md", "cat notes.md | grep read"].map((command) => [command, "runs", "runs"] as const),
+        ...["grep -r x .", "grep -rn x", "rg --hidden x", "rg x", "rg x .", "rg x notes.md .", "rg -A 3 notes.md", "cat notes.md; grep -rn x"].map((command) => [command, "card", "refused"] as const),
+      ])("goes on with a search only where it names its files: %s", async (command, person, nobody) => {
+        for (const mode of ["strict", "allow"] as const) {
+          expect(await cards(mode, MIXED, command), mode).toBe(person);
+          expect(await cards(mode, MIXED, command, { overrides: { approvalSurface: "unavailable" } }), `nobody ${mode}`).toBe(nobody);
+        }
+      });
+
       it("goes on reading the project in isolation, with nobody here too, and asks for any other file", async () => {
-        const reads = shell === "bash" ? ["ls", "pwd", "cat notes.md", "cat notes.md | head -5", "rg x notes.md", "rg -n x notes.md", "grep -rn x notes.md", "cat notes.md | grep read"] : ["Get-ChildItem"];
+        const reads = shell === "bash" ? ["ls", "pwd", "cat notes.md", "cat notes.md | head -5"] : ["Get-ChildItem"];
         const others = ["../outside/o.md", ".env", ".git/config", join(root, "outside", "o.md").replaceAll("\\", "/")].map((path) => `${shell === "bash" ? "cat" : "Get-Content"} ${path}`);
-        // A search of a folder may read a file that nobody saw.
-        if (shell === "bash") others.push("grep -r x .", "grep -rn x", "rg --hidden x", "rg x", "rg x .", "rg x notes.md .", "rg -A 3 notes.md", "cat notes.md; grep -rn x");
         for (const mode of ["strict", "allow"] as const) for (const before of [MIXED, [READ, call("plugin_lookup")]]) {
           for (const command of reads) {
             expect(await cards(mode, before, command), `${mode} ${command}`).toBe("runs");
