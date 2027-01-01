@@ -665,7 +665,7 @@ describe("work after reading a file", () => {
       });
 
       it("goes on reading the project in isolation, with nobody here too, and asks for any other file", async () => {
-        const reads = shell === "bash" ? ["ls", "pwd", "cat notes.md", "cat notes.md | head -5", "rg x notes.md", "rg -n x notes.md", "grep -rn x notes.md", "cat notes.md | grep read"] : ["Get-ChildItem", "Get-ChildItem -Recurse", "gci -r", "ls -Recurse", "dir -Recurse -File -Filter *.md", "Get-ChildItem -Depth 2"];
+        const reads = shell === "bash" ? ["ls", "pwd", "cat notes.md", "cat notes.md | head -5", "rg x notes.md", "rg -n x notes.md", "grep -rn x notes.md", "cat notes.md | grep read"] : ["Get-ChildItem", "Get-ChildItem -Recurse", "gci -r", "ls -Recurse", "ls -Recurse -Name", "ls -Recurse -Depth 1", "dir -Recurse -File -Filter *.md", "Get-ChildItem -Depth 2"];
         const others = ["../outside/o.md", ".env", ".git/config", join(root, "outside", "o.md").replaceAll("\\", "/")].map((path) => `${shell === "bash" ? "cat" : "Get-Content"} ${path}`);
         // A search of a folder may read a file that nobody saw.
         if (shell === "bash") others.push("grep -r x .", "grep -rn x", "rg --hidden x", "rg x", "rg x .", "rg x notes.md .", "rg -A 3 notes.md", "cat notes.md; grep -rn x");

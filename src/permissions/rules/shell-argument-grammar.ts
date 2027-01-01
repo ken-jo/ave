@@ -31,7 +31,7 @@ const NATIVE_GRAMMARS: Readonly<Record<string, ArgumentGrammar>> = Object.freeze
   tail: { flags: ["-q", "-v", "-f", "-F"], values: ["-n", "-c", "--lines", "--bytes"] },
   base64: { flags: ["-d", "-D", "-i", "--decode", "--ignore-garbage"], values: ["-w", "--wrap"] },
   base32: { flags: ["-d", "--decode", "--ignore-garbage"], values: ["-w", "--wrap"] },
-  ls: { flags: ["-a", "-A", "-l", "-h", "-R", "-L", "-P", "-d", "-t", "-r", "-S", "-1", "-Recurse", "--all", "--recursive"], values: ["--sort"], optionalValues: ["--color"] },
+  ls: { flags: ["-a", "-A", "-l", "-h", "-R", "-L", "-P", "-d", "-t", "-r", "-S", "-1", "--all", "--recursive"], values: ["--sort"], optionalValues: ["--color"] },
   grep: { flags: ["-i", "-v", "-n", "-l", "-L", "-r", "-R", "-h", "-H", "-q", "-F", "-E", "-P", "-w", "-x", "--recursive", "--dereference-recursive"], values: ["-e", "-f", "-m", "-A", "-B", "-C", "--regexp", "--file"], required: [["#0", "-e", "--regexp", "-f", "--file"]] },
   rg: { flags: ["-i", "-s", "-S", "-v", "-n", "-l", "-L", "-q", "-F", "-w", "-x", "-u", "--files", "--hidden", "--follow", "--no-ignore", "--line-number", "--files-with-matches"], values: ["-r", "-e", "-f", "-g", "-t", "-T", "-m", "-A", "-B", "-C", "--glob", "--iglob", "--type", "--regexp", "--file"], required: [["#0", "-e", "--regexp", "-f", "--file", "--files"]] },
   sort: { flags: ["-r", "-n", "-u", "-f", "-b", "-h"], values: ["-k", "-t", "-o"], changesState: true },
@@ -168,10 +168,10 @@ export function proveStaticArgv(argv: readonly (string | undefined)[], dialect: 
         const grammar = Object.hasOwn(POWERSHELL_GRAMMARS, psName) ? POWERSHELL_GRAMMARS[psName] : undefined;
         if (grammar !== undefined) {
           // Across editions an alias may instead resolve to a known native program.
-          // Both grammars must prove the same argv; detection keeps the alias union.
+          // Both grammars must prove the same argv; detection keeps the alias union. A native `ls` only reads, whatever its switches.
           let nativeChangesState = false;
           const aliasName = name?.toLowerCase();
-          if (aliasName !== undefined && psName !== aliasName
+          if (aliasName !== undefined && aliasName !== "ls" && psName !== aliasName
             && (Object.hasOwn(NATIVE_GRAMMARS, aliasName) || POWERSHELL_COMMAND_POLICIES[`${aliasName}.exe`]?.native !== undefined)) {
             const nativeGrammar = NATIVE_GRAMMARS[aliasName];
             if (nativeGrammar === undefined || !matchesOptions(at + 1, nativeGrammar)) return UNPROVEN;
