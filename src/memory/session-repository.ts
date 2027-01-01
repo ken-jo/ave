@@ -1,3 +1,4 @@
+import { preserveRecoveryCopy } from "../lib/recovery-copy.js";
 import { isValidStoredRun } from "../routines/run-shape.js";
 import { mergeScheduleRunRecords, scheduleRunKey, type RoutineRun, type ScheduleRunRecord } from "../shared/routines-types.js";
 import { hash } from "node:crypto";
@@ -1389,30 +1390,12 @@ export class SessionRepository {
     return { replace: lines => writeUtf8FileAtomic(targetPath, lines, undefined, SYNC_UI_BLOCKING_ATTEMPTS) };
   }
 
-  // The session artifact directory already follows deleteSessionArtifacts.
-  // One exclusive, durable copy is enough. A different damaged original
-  // must not silently replace it or be lost to a second repair.
+  // The existing per-session artifact directory follows conversation deletion.
   private async keepDamagedOriginal(id: string, bytes: Buffer): Promise<void> {
     const path = join(this.sessionsDir, id, "original.damaged-jsonl");
-    await preparePrivateFileDirectory(path);
-    this.assertSessionWritable(id);
-    const existing = lstatSync(path, { throwIfNoEntry: false });
-    if (existing) {
-      if (!existing.isFile() || existing.nlink !== 1 || existing.size !== bytes.length || !(await readFile(path)).equals(bytes)) {
-        throw new Error("An earlier damaged transcript must be recovered first");
-      }
-      await syncExistingFile(path);
-    } else {
-      const file = await open(path, "wx", 0o600);
-      try {
-        await file.writeFile(bytes);
-        await file.sync();
-      } finally {
-        await file.close();
-      }
-    }
-    syncDirectorySync(join(this.sessionsDir, id));
-    log.warn({ sessionId: id }, "Preserved the unreadable transcript in original.damaged-jsonl");
+    const saved = await preserveRecoveryCopy(path, bytes, target =>
+      preparePrivateFileDirectory(target, () => this.assertSessionWritable(id)));
+    if (saved) log.warn({ sessionId: id }, "Saved a recovery copy of a damaged transcript");
   }
 
   protected async writeSessionTranscriptLocked(sessionId: string, targetPath: string, messages: unknown[], schedules?: ScheduleRunRecord[], archiveNumber?: number): Promise<void> {
@@ -2859,6 +2842,7 @@ export class SessionRepository {
         }
       }
 
+      if (projectRoot === undefined && plans.length === 0) return;
       await this.withSearchSourceChange(async () => {
         // Keep root intent active through partial I/O failure so retry can repair metadata and the complete index.
         for (const { sessionId, targetPath, version, normalized, next, marker } of plans) {
@@ -2883,7 +2867,7 @@ export class SessionRepository {
       });
     });
 
-    this.repairAllSessionSearchRowsForProjectDetach();
+    if (projectRoot !== undefined || detachedCount > 0) this.repairAllSessionSearchRowsForProjectDetach();
     return detachedCount;
   }
 
