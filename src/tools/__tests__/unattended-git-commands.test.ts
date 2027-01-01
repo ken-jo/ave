@@ -99,7 +99,7 @@ describe.each(SHELLS)("the commands Ave builds for git in %s", (dialect) => {
       const pushed = await run(dialect, push({ refs: ["HEAD:refs/heads/main", "HEAD:refs/heads/unmapped"], upstream: true }), over);
       expect(pushed, pushed.output).toMatchObject({ isError: false });
       // The answer first: it names what stopped the refs.
-      expect(pushed.output).not.toContain("could not be moved");
+      expect(pushed.output).not.toContain("could not all be moved");
       expect(git(project, "rev-parse", "refs/remotes/origin/main"), pushed.output).toBe(git(project, "rev-parse", "HEAD"));
     }
     const head = git(project, "rev-parse", "HEAD");
@@ -111,7 +111,7 @@ describe.each(SHELLS)("the commands Ave builds for git in %s", (dialect) => {
     git(project, "remote", "add", "origin", "ssh://git@example.test/remote.git");
     const pushed = await run(dialect, push(), { execute: async () => ({ output: "the isolation did not start", isError: true }) });
     expect(pushed).toMatchObject({ isError: false, metadata: { returncode: 0 } });
-    expect(pushed.output).toMatch(/^To ssh:[\s\S]*The push arrived at the remote, so do not push again\. Only the remote-tracking refs of the project could not be moved\.\nthe isolation did not start$/u);
+    expect(pushed.output).toMatch(/^To ssh:[\s\S]*The push arrived at the remote, so do not push again\. Only the remote-tracking refs of the project could not all be moved\.\nthe isolation did not start\nNot moved: refs\/remotes\/origin\/main$/u);
     expect(git(remote, "rev-parse", "refs/heads/main")).toBe(git(project, "rev-parse", "HEAD"));
   });
 
@@ -274,6 +274,21 @@ describe.each(SHELLS)("the commands Ave builds for git in %s", (dialect) => {
     expect(git(project, "rev-parse", "origin/main", "theirs", "HEAD").split("\n")).toEqual(Array(3).fill(git(other, "rev-parse", "HEAD")));
   });
 
+  it.each([["merge", "--no-rebase"], ["rebase", undefined]])("%s the commit that was fetched, wherever its name points by then", async (verb, flag) => {
+    git(project, "remote", "add", "origin", "ssh://git@example.test/remote.git");
+    git(project, "push", "-q", "-u", "origin", "HEAD:main");
+    git(project, "config", "pull.rebase", "true");
+    const tip = theirs("theirs.txt"), other = git(project, "commit-tree", "-m", "another", "HEAD^{tree}"), really = execute(dialect);
+    git(project, "commit", "-q", "--allow-empty", "-m", "ours");
+    const pulled = await run(dialect, fetch({ merge: flag === undefined ? [] : [flag] }), {
+      execute: async (...command) => { if (command[0].includes(`git ${verb}`) || command[0].includes(`'${verb}'`)) git(project, "update-ref", "refs/remotes/origin/main", other); return really(...command); },
+    });
+    expect(pulled, pulled.output).toMatchObject({ isError: false });
+    expect(git(project, "rev-parse", "origin/main")).toBe(other);
+    expect(git(project, "rev-list", "HEAD").split("\n")).toContain(tip);
+    expect(git(project, "rev-list", "HEAD").split("\n")).not.toContain(other);
+  });
+
   it("move no branch that changed in the last moment or that is in use, and name what is in the way", async () => {
     git(project, "remote", "add", "origin", "ssh://git@example.test/remote.git");
     git(project, "push", "-q", "origin", "HEAD:main", "HEAD:old");
@@ -282,14 +297,15 @@ describe.each(SHELLS)("the commands Ave builds for git in %s", (dialect) => {
     git(project, "branch", "held");
     theirs("new.txt", ":old");
     const last = git(project, "commit-tree", "-p", "HEAD", "-m", "last moment", "HEAD^{tree}"), really = execute(dialect);
-    const late = await run(dialect, fetch({ refs: ["main:side"] }), {
+    const late = await run(dialect, fetch({ refs: ["main:early", "main:side"] }), {
       execute: async (...command) => { git(project, "update-ref", "refs/heads/side", last); return really(...command); },
     });
-    expect(late).toMatchObject({ isError: true, output: expect.stringContaining("cannot lock ref 'refs/heads/side'") });
+    expect(late).toMatchObject({ isError: true, output: expect.stringMatching(/cannot lock ref 'refs\/heads\/side'[\s\S]*\nMoved: refs\/heads\/early\nNot moved: refs\/heads\/side, refs\/remotes\/origin\/main\n/u) });
+    expect(late.output).not.toContain("->");
     expect(git(project, "rev-parse", "side")).toBe(last);
     // Checked out in another working tree, then only held by a bisect there.
     git(project, "worktree", "add", "-q", "tree", "held");
-    const inUse = { isError: true, output: expect.stringContaining("refusing to fetch into refs/heads/held") };
+    const inUse = { isError: true, output: expect.stringMatching(/^From \S+\nrefusing to fetch into refs\/heads\/held: .*\nNot moved: refs\/heads\/held, refs\/remotes\/origin\/main\n/u) };
     expect(await run(dialect, fetch({ refs: ["main:held"] }))).toMatchObject(inUse);
     git(join(project, "tree"), "bisect", "start");
     git(join(project, "tree"), "checkout", "-q", "--detach");
@@ -340,7 +356,7 @@ describe.each(SHELLS)("the commands Ave builds for git in %s", (dialect) => {
     const without = execute(dialect);
     git(project, "push", "-q", "origin", "HEAD:main");
     const fetched = await run(dialect, fetch({ refs: ["main"] }), { execute: (command, folder) => without(command, folder) });
-    expect(fetched.output).toMatch(/outside[\s\S]*What was fetched could not be brought into the project/u);
+    expect(fetched.output).toMatch(/outside[\s\S]*What was fetched could not all be brought into the project/u);
   });
 });
 

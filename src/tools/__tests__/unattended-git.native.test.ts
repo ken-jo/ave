@@ -153,7 +153,7 @@ process.exit(require("node:child_process").spawnSync("git", [service.slice(4), $
     writeFileSync(join(project, ".git", "hooks", "reference-transaction"), "#!/bin/sh\necho x > ../escaped; exit 1\n"); chmodSync(join(project, ".git", "hooks", "reference-transaction"), 0o755);
     writeFileSync(join(other, "d.txt"), "theirs\n");
     git(other, "pull", "-q"); git(other, "add", "-A"); git(other, "commit", "-qm", "more"); git(other, "push", "-q");
-    await refused("git fetch origin", /could not be brought into the project/u);
+    await refused("git fetch origin", /could not all be brought into the project/u);
     expect(existsSync(join(root, "escaped"))).toBe(false);
     execFileSync("rm", [join(project, ".git", "hooks", "reference-transaction")]);
 
