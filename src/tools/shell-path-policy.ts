@@ -30,7 +30,7 @@ import { CURL_OPTION_TABLE, WGET_OPTION_TABLE, WGETRC_COMMAND_TABLE, type ShellO
 import { shellFloorParserBudgetExceeded } from "../permissions/rules/shell-floor-policy.js";
 import { MAX_SHELL_ANALYSIS_TOKENS } from "../shared/shell-analysis-limits.js";
 import { POWERSHELL_COMMAND_POLICIES } from "../permissions/rules/powershell-command-policy.js";
-import { codeArgumentPlaces, codeNamesKeptFile } from "../permissions/rules/project-work.js";
+import { codeArgumentPlaces, codeNamesKeptFile, startsDirectly } from "../permissions/rules/project-work.js";
 import { wrapperCommand, wrapperOptions } from "../permissions/rules/shell-prefix-policy.js";
 import { shellQuote } from "../lib/shell-resolver.js";
 
@@ -2720,6 +2720,22 @@ function findShellPathPolicyViolationInDecision(
   // Operands of a command on a host fault path continued past its starting directory: only writes are checked.
   let enteredRoot: string | null = null;
   let commandWritesOnly = false;
+  // A command behind a runner that this walk does not open deletes and changes protected files like one that stands alone.
+  // `docker exec` works on the files of its container, and the words behind `sudo` and its kind are read below.
+  const judgeStarted = (argv: readonly (string | undefined)[], words: readonly ShellWord[], folder: string): void => {
+    const runner = commandName(argv[0] ?? "");
+    if (!evidence || runner === "docker" || PRIVILEGE_ESCALATION_COMMANDS.has(runner)) return;
+    const raw = (index: number): string => words[index]?.source.raw ?? "";
+    const shown = new Set(argv.flatMap((value, index) => value === undefined ? [raw(index)] : []));
+    for (const started of startsDirectly(argv.map((value, index) => value ?? raw(index)))) {
+      const text = started.map((word) => shown.has(word) ? word : shellQuote(word)).join(" ");
+      const nested = inspectPosixShellPermissionPaths(text, folder, facts, undefined, { tokens: literalBudget.tokens, depth: literalBudget.depth + 1 }, inspectPowerShellBody, undefined, observeDirectory);
+      if (nested.unproven?.kind === "analysis-limit") throw new ShellExecutionError("Shell analysis total token limit exceeded");
+      evidence.push(...nested.paths.filter((path) => path.deleteIntent || path.effect === "write" && path.protectedControl && !nested.gitWorkOnly));
+      if (nested.deletesDriveRoot && targetProof) targetProof.deletesDriveRoot = true;
+      if (nested.unknownProtectedWrite) onUnknownWrite?.(nested.unknownProtectedWrite);
+    }
+  };
   const checkPath = (path: string, label: string, cwd: string | null, effect: PathEffect, deleting = false, role?: "directory" | "git-revision"): void => {
     if (commandWritesOnly && (effect !== "write" || role === "directory")) return;
     if (evidence && role === "directory") effect = "read";
@@ -2878,6 +2894,8 @@ function findShellPathPolicyViolationInDecision(
       commandWritesOnly = event.faultWritesOnly === true;
       const {node, effective} = event;
       if (targetProof) targetProof.gitWorkOnly &&= runsAsPlainGit(event, facts.environment);
+      // The walk stops at `xargs` and `watch`.
+      if (effective.unsupported) judgeStarted(effective.words.map((word) => staticShellWord(word)), effective.words, event.cwd ?? cwd);
       const nativeRoles = matchesWindowsNativeBashEvent(native, event) ? native : undefined;
       const bodies = evidence && !nativeRoles?.directoryListing && !argumentView?.literalBodiesAlreadyInspected
         ? literalShellBodies(event.argv, event.dialect, effective.words.map(word => word.source.raw)) : [];
@@ -2916,6 +2934,7 @@ function findShellPathPolicyViolationInDecision(
       const argv = view.argv.map(asRead);
       const knownArgv = view.knownArgv.map(asRead);
       if (evidence && slots.unknownWriteTarget) onUnknownWrite?.(slots.unknownWriteTarget);
+      if (evidence && !event.functionCall) judgeStarted(argv, words, projectedCwd ?? cwd);
       if (view.unsupported) decline(view.unsupported.reason, view.unsupported.word);
       const head = argv[0];
       if (head === undefined) {
