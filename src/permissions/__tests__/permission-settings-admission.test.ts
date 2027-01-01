@@ -9,7 +9,8 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
 import { AveHomeConfigurationUntrustedError, ensureAveHomePrivate, _resetAveHomePrivacyForTest } from "../../shared/ave-home.js";
-import { admitLocalRoute } from "../../shared/local-path-io.js";
+import { canonicalizePathForMatch } from "../sensitive-paths.js";
+import { withLocalityDecision } from "../../shared/local-path-io.js";
 import { setWindowsDriveQueryForTest } from "../../shared/windows-drive-locality.js";
 import { migrateAveHomeConfiguration } from "../../shared/ave-home-configuration.js";
 import { createPermissionManager } from "../../boot/conversation.js";
@@ -300,13 +301,15 @@ describe("how often one call reads the permission settings", () => {
   it.runIf(process.platform === "win32")("answers that the settings could not be read when a drive query fails during the reading", async () => {
     const manager = await createPermissionManager();
     const before = manager.getPolicyEpoch();
-    setWindowsDriveQueryForTest(() => { throw new Error("drive query failed"); });
+    const failure = new Error("drive query failed");
+    const read = vi.fn(() => canonicalizePathForMatch("Q:\\settings.json"));
+    setWindowsDriveQueryForTest(() => { throw failure; });
     try {
-      vi.mocked(readPermissionSettings).mockImplementationOnce(() => {
-        admitLocalRoute("C:\\settings.json");
-        throw new Error("the failed query did not stop the reading");
-      });
+      // The failure ends the whole decision, even where the reading itself caught it.
+      expect(() => withLocalityDecision(() => { try { read(); } catch { /* as the manager does */ } })).toThrow(failure);
+      vi.mocked(readPermissionSettings).mockImplementationOnce(read as never);
       expect(manager.getPolicyEpoch()).not.toBe(before);
+      expect(read.mock.results.map(({ type, value }) => [type, value])).toEqual([["throw", failure], ["throw", failure]]);
     } finally {
       setWindowsDriveQueryForTest();
     }
