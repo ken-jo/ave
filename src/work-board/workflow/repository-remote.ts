@@ -33,7 +33,7 @@ export interface UnattendedGitHost {
   /** Runs the hook in the isolation. That command alone may read the folder of `list`. */
   runPrePush(hook: PrePushHook): Promise<Ran>;
   /** Runs git commands as one isolated command in the repository, the next only after the one before succeeded. It alone may read `folder`. */
-  runIsolatedGit(commands: readonly (readonly string[])[], folder: string): Promise<Ran>;
+  runIsolatedGit(commands: readonly (readonly string[])[], folder?: string): Promise<Ran>;
 }
 
 /** `merge`: what a pull has to merge now. */
