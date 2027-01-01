@@ -2290,8 +2290,9 @@ export const en = {
 
   // composer
   "composer.defaultPlaceholder": "Type your question... (Cmd/Ctrl+V to paste from clipboard)",
-  "composer.attachLimitPasteBlocked": "Attachment limit of {max} reached — clipboard paste was blocked",
-  "composer.attachLimitWarning": "⚠ Attachment limit of {max} reached — to add more, delete a [...#N] marker from the textarea",
+  "composer.attachLimitHint": "To add more, remove one file marker from the input",
+  "composer.attachLimitPasteBlocked": "Up to {max} attachments. The paste stopped partway",
+  "composer.attachLimitWarning": "Up to {max} attachments. To add more, remove one file marker from the input",
   "composer.resourceMentionHint": "Enter attaches the resource · Esc closes",
   "composer.resourceMentionTemplateHint": "Enter opens the template form · Esc closes",
   "composer.resourceMentionTemplateBadge": "template",

@@ -1076,9 +1076,10 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       {isFull ? (
         <div
           data-testid="composer-limit-warning"
-          className="mt-1 text-caption text-foreground"
+          // Under the counter, on its inset. The counter already says the box is full; this line says what to do about it.
+          className="mt-1 px-3 text-caption text-foreground"
         >
-          {t("composer.attachLimitWarning", { max: ATTACH_MAX_COUNT })}
+          {t("composer.attachLimitHint")}
         </div>
       ) : null}
       <InlineSlashMenu

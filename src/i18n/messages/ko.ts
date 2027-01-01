@@ -2292,8 +2292,9 @@ export const ko: Record<MessageCatalogKey, string> = {
 
   // composer
   "composer.defaultPlaceholder": "질문을 입력하세요... (Cmd/Ctrl+V 로 클립보드 붙여넣기)",
-  "composer.attachLimitPasteBlocked": "첨부 {max}개 한도 — 클립보드 paste 가 중간에 차단됨",
-  "composer.attachLimitWarning": "⚠ 첨부 {max}개 한도 — 더 추가하려면 textarea 의 [...#N] 마커를 지워주세요",
+  "composer.attachLimitHint": "더 넣으려면 입력란에서 파일 표시 하나를 지우세요",
+  "composer.attachLimitPasteBlocked": "첨부는 {max}개까지입니다. 붙여 넣던 것이 도중에 멈췄습니다",
+  "composer.attachLimitWarning": "첨부는 {max}개까지입니다. 더 넣으려면 입력란에서 파일 표시 하나를 지우세요",
   "composer.resourceMentionHint": "Enter 로 리소스 첨부 · Esc 로 닫기",
   "composer.resourceMentionTemplateHint": "Enter 로 템플릿 양식 열기 · Esc 로 닫기",
   "composer.resourceMentionTemplateBadge": "템플릿",
