@@ -2495,7 +2495,7 @@ describe("builtin shell — Windows MXC containers", () => {
     }
   });
 
-  it.each(["the working time", "the 15 minutes"])("does not count the wait for a person, and ends after %s alone", async (ending) => {
+  it.each([1, 20])("does not count a wait of %i minutes for a person, and ends after the working time alone", async (minutes) => {
     bootMxcShells();
     const command = captureCommandLaunch();
     const launcher = runningLauncher([], command);
@@ -2504,18 +2504,16 @@ describe("builtin shell — Windows MXC containers", () => {
       const execution = runWithEffectGateContext({ headless: false, toolName: "powershell", sessionId: "main" }, () => executePowerShell(context("ps-mxc-card")));
       await launcher.started;
       const launch = mxcLaunchMock.prepare.mock.lastCall?.[0] as PrepareMxcShellLaunchInput;
-      expect(launch.timeoutMs).toBe(7_000 + TOOL_TIMEOUT_POLICY.commandQuestionEndMs);
+      expect(launch.timeoutMs).toBe(7_000 + TOOL_TIMEOUT_POLICY.commandQuestionWaitMs);
       const owner = egressInvocationOwner(launch.egressToken);
       if (owner?.kind !== "shell") throw new Error("No shell invocation");
       const answered = deferred<void>();
       const asked = owner.context.toolApprovalWait?.(() => answered.promise);
       owner.context.onUnanswered?.("github.com");
-      if (ending === "the working time") {
-        await vi.advanceTimersByTimeAsync(60_000);
-        answered.resolve();
-        await asked;
-        await vi.advanceTimersByTimeAsync(6_999);
-      } else await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.commandQuestionEndMs - 1);
+      await vi.advanceTimersByTimeAsync(minutes * 60_000);
+      answered.resolve();
+      await asked;
+      await vi.advanceTimersByTimeAsync(6_999);
       expect(command.revoked()).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
       expect(command.revoked()).toBe(true);
@@ -2523,7 +2521,7 @@ describe("builtin shell — Windows MXC containers", () => {
       launcher.exit(1);
       const { output } = await execution;
       expect(output).toContain(t("sandboxPolicy.connectionUnanswered", { host: "github.com" }));
-      expect(output).toContain(ending === "the working time" ? "timed out after 7 seconds" : t("sandboxPolicy.commandQuestionEnd", { minutes: 15 }));
+      expect(output).toContain("timed out after 7 seconds");
     } finally {
       vi.useRealTimers();
     }

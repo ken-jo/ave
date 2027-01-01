@@ -1,16 +1,21 @@
-/** Counts working time. It stands still while a person is asked, and so does every clock it belongs to. */
+/**
+ * Counts working time. It stands still while a person is asked, and so does every clock it belongs to.
+ * Time under a card never counts as working time. A command waits for answers at most 15 minutes in all; after that it asks nothing more and works on to its own limit.
+ */
 export interface WorkClock {
   /** A person is being asked until the returned function is called. Overlapping questions count once. */
   pause(): () => void;
-  /** Call `onEnd` once `limitMs` of working time have passed. */
-  limit(limitMs: number, onEnd: () => void, questionEndMs?: number): WorkLimit;
+  /** Call `onEnd` once `limitMs` of working time have passed. `waitMs` bounds the time that all questions of this clock may take together. */
+  limit(limitMs: number, onEnd: () => void, waitMs?: number): WorkLimit;
+  /** How long a person may still be asked; unbounded for work without a limit. */
+  waitLeftMs(): number;
   /** From now on a question stops this clock alone: the work outlives the call that it came from. */
   detach(): void;
 }
 
 interface WorkLimit {
-  /** `question`: the hard end that the first question set, not the working time. */
-  readonly endedBy: "work" | "question" | undefined;
+  /** The working time is used up, and that ended the work. */
+  readonly reached: boolean;
   stop(): void;
 }
 
@@ -20,53 +25,50 @@ interface Countdown { hold(): void; resume(): void }
 export function createWorkClock(parent?: WorkClock): WorkClock {
   const countdowns = new Set<Countdown>();
   let questions = 0;
+  let askedSince = 0;
+  let askedMs = 0;
+  let mayAskMs = Infinity;
   let outer = parent;
   let resumeOuter: (() => void) | undefined;
-  const limit: WorkClock["limit"] = (limitMs, onEnd, questionEndMs) => {
-    const startedAt = performance.now();
+  const limit: WorkClock["limit"] = (limitMs, onEnd, waitMs) => {
+    if (waitMs !== undefined) mayAskMs = waitMs;
     let remainingMs = limitMs;
-    let resumedAt = startedAt;
+    let resumedAt = performance.now();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let hardEnd: ReturnType<typeof setTimeout> | undefined;
-    let endedBy: WorkLimit["endedBy"];
+    let reached = false;
     const stop = (): void => {
       countdowns.delete(countdown);
       clearTimeout(timer);
-      clearTimeout(hardEnd);
     };
-    const end = (by: "work" | "question"): void => {
+    const end = (): void => {
       if (!countdowns.has(countdown)) return;
       stop();
-      endedBy = by;
+      reached = true;
       onEnd();
     };
     const countdown: Countdown = {
       hold() {
         clearTimeout(timer);
-        const now = performance.now();
-        remainingMs -= now - resumedAt;
-        if (remainingMs <= 0) return end("work");
-        if (questionEndMs === undefined || hardEnd !== undefined) return;
-        // A card never shortens a command below its own limit; 15 minutes after the first card is the end of the waiting, not of the work.
-        // Past both, the command ends, also when no card is open and working time is left.
-        const ownEndMs = startedAt + limitMs - now;
-        hardEnd = setTimeout(() => end(ownEndMs > questionEndMs ? "work" : "question"), Math.max(questionEndMs, ownEndMs));
+        remainingMs -= performance.now() - resumedAt;
+        if (remainingMs <= 0) end();
       },
       resume() {
         resumedAt = performance.now();
-        timer = setTimeout(() => end("work"), remainingMs);
+        timer = setTimeout(end, remainingMs);
       },
     };
     countdowns.add(countdown);
     countdown.resume();
     if (questions > 0) countdown.hold();
-    return { get endedBy() { return endedBy; }, stop };
+    return { get reached() { return reached; }, stop };
   };
   return {
     limit,
+    waitLeftMs: () => Math.max(0, mayAskMs - askedMs - (questions > 0 ? performance.now() - askedSince : 0)),
     pause() {
       questions += 1;
       if (questions === 1) {
+        askedSince = performance.now();
         resumeOuter = outer?.pause();
         for (const countdown of countdowns) countdown.hold();
       }
@@ -76,6 +78,7 @@ export function createWorkClock(parent?: WorkClock): WorkClock {
         asked = false;
         questions -= 1;
         if (questions > 0) return;
+        askedMs += performance.now() - askedSince;
         for (const countdown of countdowns) countdown.resume();
         resumeOuter?.();
         resumeOuter = undefined;

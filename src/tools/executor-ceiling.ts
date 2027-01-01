@@ -53,7 +53,7 @@ const callClocks = new AsyncLocalStorage<WorkClock>();
 
 // Host-only waiter; capture it before crossing an asynchronous transport boundary.
 export type ToolApprovalWait = <T>(wait: () => Promise<T>) => Promise<T>;
-const issuedApprovalWaiters = new WeakSet<ToolApprovalWait>();
+const issuedApprovalWaiters = new WeakMap<ToolApprovalWait, WorkClock | undefined>();
 
 function issueApprovalWait(clock: WorkClock | undefined): ToolApprovalWait {
   const waiter = async <T>(wait: () => Promise<T>): Promise<T> => {
@@ -64,7 +64,7 @@ function issueApprovalWait(clock: WorkClock | undefined): ToolApprovalWait {
       resume?.();
     }
   };
-  issuedApprovalWaiters.add(waiter);
+  issuedApprovalWaiters.set(waiter, clock);
   return waiter;
 }
 
@@ -80,6 +80,11 @@ export function openCommandClock(): { readonly clock: WorkClock; readonly approv
 
 export function isIssuedToolApprovalWait(value: unknown): value is ToolApprovalWait {
   return typeof value === "function" && issuedApprovalWaiters.has(value as ToolApprovalWait);
+}
+
+/** How long this question may stay open beside the card's own end. */
+export function approvalWaitLeftMs(wait: ToolApprovalWait | undefined): number {
+  return (wait && issuedApprovalWaiters.get(wait))?.waitLeftMs() ?? Infinity;
 }
 
 // Human waiting consumes no execution time. Other invocations keep their own timers.

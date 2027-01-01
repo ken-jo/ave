@@ -660,10 +660,6 @@ function unansweredNotices(host: string | undefined): string[] {
   return host === undefined ? [] : [t("sandboxPolicy.connectionUnanswered", { host })];
 }
 
-function questionEndNotice(): string {
-  return t("sandboxPolicy.commandQuestionEnd", { minutes: TOOL_TIMEOUT_POLICY.commandQuestionEndMs / 60_000 });
-}
-
 /** Own the deadline and cancellation subscription until the child settles. */
 function watchShellLifetime(
   child: ChildProcess,
@@ -701,14 +697,13 @@ function watchShellLifetime(
     if (aborted) return;
     timedOut = true;
     stop();
-  }, TOOL_TIMEOUT_POLICY.commandQuestionEndMs);
+  }, TOOL_TIMEOUT_POLICY.commandQuestionWaitMs);
   signal?.addEventListener("abort", cancel, { once: true });
   if (signal?.aborted) cancel();
   return {
     stopped,
     get termination() { return termination; },
     get timedOut() { return timedOut; },
-    get endedByQuestion() { return limit.endedBy === "question"; },
     get aborted() { return aborted; },
     releaseSignal(): void { signal?.removeEventListener("abort", cancel); },
     dispose(): void {
@@ -3555,7 +3550,7 @@ async function runPosixContainerShell(input: {
       // Counts from the moment the command may run. The container's own limit only stands behind it.
       const startLimit = (): void => {
         if (timeoutMs === 0) return;
-        limit = commandClock.clock.limit(timeoutMs, () => lifecycle.revoke(), TOOL_TIMEOUT_POLICY.commandQuestionEndMs);
+        limit = commandClock.clock.limit(timeoutMs, () => lifecycle.revoke(), TOOL_TIMEOUT_POLICY.commandQuestionWaitMs);
         lifecycle.onRevoke(limit.stop);
       };
       const run = launch.start(label, async grant => {
@@ -3659,9 +3654,8 @@ async function runPosixContainerShell(input: {
       const nativeEnd = await completion;
       limit?.stop();
       // The clock ends the command by stopping it, which the container reports as a cancellation.
-      const exit = nativeEnd.cancelled && limit?.endedBy !== undefined ? { ...nativeEnd, cancelled: false, timedOut: true } : nativeEnd;
-      const timeoutNotice = limit?.endedBy === "question" ? questionEndNotice()
-        : t("sandboxPolicy.containerShellTimedOut", { seconds: timeoutMs / 1000 });
+      const exit = nativeEnd.cancelled && limit?.reached === true ? { ...nativeEnd, cancelled: false, timedOut: true } : nativeEnd;
+      const timeoutNotice = t("sandboxPolicy.containerShellTimedOut", { seconds: timeoutMs / 1000 });
       nativeSettled = true;
       collector.finishBackground();
       if ("environmentReleaseFailure" in exit && exit.environmentReleaseFailure !== undefined) {
@@ -6788,7 +6782,7 @@ async function spawnPowerShellInMxc(
               [...policyNotices, ...unansweredNotices(unansweredHost), ...[gitNote, runtimeNote, shNote].filter(note => note !== undefined)], exitCode);
             completed = {
               output: watch.timedOut
-                ? `${watch.endedByQuestion ? questionEndNotice() : `PowerShell command timed out after ${resolveShellTimeoutMs(timeoutSeconds) / 1000} seconds.`} ${TERMINAL_TAB_HINT}\n${text}`
+                ? `PowerShell command timed out after ${resolveShellTimeoutMs(timeoutSeconds) / 1000} seconds. ${TERMINAL_TAB_HINT}\n${text}`
                 : backendCause + text,
               isError: watch.aborted || watch.timedOut || code !== 0,
               metadata: { ...artifactMetadata, ...metadata },

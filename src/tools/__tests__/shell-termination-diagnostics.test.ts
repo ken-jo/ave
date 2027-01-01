@@ -16,7 +16,7 @@ import { ConversationShellRouteChangedError } from "../../permissions/host-shell
 import { getHostShellExecutionPlanAuditProjection } from "../../permissions/host-shell-execution-plan.js";
 import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { makeMockWebContents, sentApprovalCards } from "../../__tests__/test-helpers.js";
-import { ApprovalGate, type ApprovalRequest } from "../../permissions/approval-gate.js";
+import { approvalFailureKind, ApprovalGate, type ApprovalRequest } from "../../permissions/approval-gate.js";
 import { runWithEffectGateContext } from "../../permissions/effect-enforcement.js";
 import { egressInvocationAbortSignal, egressInvocationOwner } from "../../permissions/egress-invocations.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
@@ -404,12 +404,12 @@ describe.each(["darwin", "linux"] as const)("%s container shell completion", (pl
     afterEach(() => { containerLaunch.pid = undefined; });
 
     /** Start the command as the executor does, and let its container run it. */
-    async function start(options: { headless?: boolean; signal?: AbortSignal; sessionId?: string } = {}) {
+    async function start({ limitMs: ownMs = limitMs, ...options }: { headless?: boolean; signal?: AbortSignal; sessionId?: string; limitMs?: number } = {}) {
       const sessionId = options.sessionId ?? "card-session";
       const pending = runWithCeiling((abortSignal) => runWithEffectGateContext({ headless: options.headless === true, toolName: "bash", sessionId },
-        () => new BashTool().execute({ command: "echo ready", timeoutSeconds: limitMs / 1_000 }, {
+        () => new BashTool().execute({ command: "echo ready", timeoutSeconds: ownMs / 1_000 }, {
           cwd: process.cwd(), extraAllowedDirectories: [], metadata: { sessionId }, abortSignal, hostShellExecutionPlan: getHostShellExecutionPlan(),
-        })), limitMs + TOOL_TIMEOUT_POLICY.shellCeilingGraceMs, options.signal, "bash");
+        })), ownMs + TOOL_TIMEOUT_POLICY.shellCeilingGraceMs, options.signal, "bash");
       await vi.waitFor(() => expect(containerLaunch.settle).toBeTypeOf("function"));
       if (platform === "darwin") expect(await containerLaunch.authorize?.(() => true)).toBe(true);
       else expect(containerLaunch.release?.()).toBe(true);
@@ -440,7 +440,7 @@ describe.each(["darwin", "linux"] as const)("%s container shell completion", (pl
 
     it("counts neither of two cards, and reports the limit as the working time that it is", async () => {
       const { pending, card, input, ended } = await start();
-      expect(input.timeoutMs).toBe(limitMs + TOOL_TIMEOUT_POLICY.commandQuestionEndMs);
+      expect(input.timeoutMs).toBe(limitMs + TOOL_TIMEOUT_POLICY.commandQuestionWaitMs);
       for (const id of ["first", "second"]) {
         const asked = card(id);
         await vi.advanceTimersByTimeAsync(limitMs * 5);
@@ -466,23 +466,47 @@ describe.each(["darwin", "linux"] as const)("%s container shell completion", (pl
       expect(vi.getTimerCount()).toBe(0);
     });
 
-    it("ends the command and its card 15 minutes after the first one when a card has no end of its own", async () => {
-      const { pending, card } = await start();
-      const asked = gateWithoutEnd(card);
-      await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.commandQuestionEndMs - 1);
-      expect(gate.pendingCount).toBe(1);
+    it("refuses an open card once 15 minutes of waiting are used up, and lets the command work on to its own limit", async () => {
+      gate = new ApprovalGate(testSurface(surface), undefined, 0);
+      const { pending, card, ended } = await start();
+      const first = card("first");
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      answer("first");
+      expect((await first).choice).toBe("allow-once");
+      await vi.advanceTimersByTimeAsync(1_000);
+      const open = [card("endless"), card("beside it")];
+      await vi.advanceTimersByTimeAsync(10 * 60_000 - 1);
+      expect(gate.pendingCount).toBe(2);
       await vi.advanceTimersByTimeAsync(1);
-      expect((await asked).choice).toBe("deny-once");
       expect(gate.pendingCount).toBe(0);
+      for (const decision of await Promise.all(open)) {
+        expect(decision.choice).toBe("deny-once");
+        expect(approvalFailureKind(decision)).toBe("expired");
+      }
+      await vi.advanceTimersByTimeAsync(limitMs - 1_001);
+      expect(ended.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
       const result = await value(pending);
       expect(result.metadata).toMatchObject({ timedOut: true });
-      expect(result.output).toContain(t("sandboxPolicy.commandQuestionEnd", { minutes: 15 }));
-      expect(result.output).not.toContain(t("sandboxPolicy.containerShellTimedOut", { seconds: limitMs / 1_000 }));
+      expect(result.output).toContain(t("sandboxPolicy.containerShellTimedOut", { seconds: limitMs / 1_000 }));
     });
-    function gateWithoutEnd(card: (id: string) => ReturnType<ApprovalGate["requestAndWait"]>) {
-      gate = new ApprovalGate(testSurface(surface), undefined, 0);
-      return card("endless");
-    }
+
+    it("still asks about a second host 19 minutes after a card that was answered in 5 seconds", async () => {
+      const { pending, card } = await start({ limitMs: 60 * 60_000 });
+      await vi.advanceTimersByTimeAsync(60_000);
+      const first = card("first");
+      await vi.advanceTimersByTimeAsync(5_000);
+      answer("first");
+      await first;
+      await vi.advanceTimersByTimeAsync(19 * 60_000);
+      const second = card("second");
+      await vi.advanceTimersByTimeAsync(4 * 60_000);
+      expect(gate.pendingCount).toBe(1);
+      answer("second");
+      expect((await second).choice).toBe("allow-once");
+      containerLaunch.settle?.(exited);
+      expect((await value(pending)).isError).toBe(false);
+    });
 
     it("stops at once when the person stops the command during a card", async () => {
       const turn = new AbortController();

@@ -6065,7 +6065,6 @@ export const ko: Record<MessageCatalogKey, string> = {
   "sandboxPolicy.containerWriteWithheldLink": "샌드박스가 {root} 의 쓰기 권한을 보류했습니다. 보호되는 이름 {link} 이(가) 심볼릭 링크라 샌드박스가 그 자리를 지킬 수 없습니다. 다시 쓰려면 링크를 실제 폴더나 파일로 바꾸세요.",
   "sandboxPolicy.containerShellCancelled": "셸 명령을 취소했습니다.",
   "sandboxPolicy.containerShellTimedOut": "셸 명령이 {seconds}초 후 시간 초과되었습니다.",
-  "sandboxPolicy.commandQuestionEnd": "연결을 묻는 첫 질문이 뜬 뒤 {minutes}분이 지나 명령을 끝냈습니다. 답을 기다릴 수 있는 시간은 여기까지입니다.",
   "sandboxPolicy.connectionUnanswered": "{host} 연결을 묻는 질문에 아무도 답하지 않았습니다.",
   "sandboxPolicy.containerShellNoExitCode": "셸이 신호를 받았거나 시작 전에 끝나 종료 코드를 보고하지 않았습니다.",
   "sandboxPolicy.absentGitMarker": "Ave: 이 폴더는 git 저장소가 아니며, 격리된 셸은 상위 폴더에서 저장소를 찾을 수 없습니다. 여기서 `git init` 또는 `git clone`은 승인 후 샌드박스 밖에서 실행됩니다.",
