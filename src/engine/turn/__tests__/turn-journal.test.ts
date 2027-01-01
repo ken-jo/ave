@@ -230,31 +230,43 @@ describe("TurnJournal rounds that only read files", () => {
     expect(store.sessions.appendSessionProgress).toHaveBeenCalledTimes(2);
   });
 
-  it("retains successful, denied and cancelled siblings and the partial sidecar on interruption", async () => {
+  it.each([3, 32])("retains %i mixed results and the partial sidecar on interruption", async (count) => {
     const dir = mkdtempSync(join(tmpdir(), "ave-journal-interrupted-"));
     const mm = new MemoryManager({ aveDir: dir });
     const history = new ConversationHistory();
     try {
-      history.append({ role: "user", content: "three reads" });
+      history.append({ role: "user", content: `read ${count} files` });
       await mm.sessions.saveSession(SESSION, history.getMessages());
       const journal = new TurnJournal(mm, SESSION, history, { partialIntervalMs: 0 });
       await journal.begin();
-      history.append(round("read_file", "read_file", "read_file"));
-      history.appendToolResult({ ...result(1), content: "denied", isError: true });
-      history.appendToolResult(result(0));
-      history.appendToolResult({ ...result(2), content: "stopped", isError: true, meta: { toolDisplay: { cancelled: true } } });
+      const progress = vi.spyOn(mm.sessions, "appendSessionProgress");
+      history.append(round(...Array(count).fill("read_file")));
+      const results = Array.from({ length: count }, (_, i) => {
+        if (i % 3 === 1) return { ...result(i), content: "denied", isError: true };
+        if (i % 3 === 2) return { ...result(i), content: "stopped", isError: true, meta: { toolDisplay: { cancelled: true } } };
+        return result(i);
+      });
+      const order = count === 3 ? [1, 0, 2] : [...results.keys()].reverse();
+      const waits = order.map((i) => {
+        history.appendToolResult(results[i]);
+        return journal.settled();
+      });
       vi.useFakeTimers();
       journal.notePartial(() => ({ content: "partial response" }));
       vi.advanceTimersByTime(0);
       vi.useRealTimers();
-      await journal.settled();
+      await Promise.all([...waits, journal.settled()]);
+      expect(progress).toHaveBeenCalledTimes(1);
       mm.sessions.endTurnJournal(SESSION);
-      expect(mm.sessions.loadSession(SESSION)?.slice(2)).toMatchObject([
-        { toolUseId: "call-0", content: "result-0" },
-        { toolUseId: "call-1", content: "denied", isError: true },
-        { toolUseId: "call-2", content: "stopped", isError: true, meta: { toolDisplay: { cancelled: true } } },
+      const recovered = mm.sessions.loadSession(SESSION)?.slice(2);
+      expect(recovered).toMatchObject([
+        ...results,
         { content: "partial response", meta: { interruptedBy: "host-exit" } },
       ]);
+      for (let i = 0; i < count; i++) {
+        if (i % 3 === 0) expect(recovered?.[i]).not.toMatchObject({ isError: true });
+        if (i % 3 === 1) expect(recovered?.[i]).not.toMatchObject({ meta: { toolDisplay: { cancelled: true } } });
+      }
     } finally {
       await cleanupTmpDir(dir);
     }
