@@ -266,6 +266,12 @@ for (;;) if (seen() > first) { fs.appendFileSync(target, line); process.exit(); 
       writeFileSync(config, readFileSync(config, "utf8").replaceAll(/\[remote "origin"\]\n\turl = ssh:\/\/git@elsewhere.*\n.*\n/gu, ""));
     }
 
+    // With the project on another disk the new settings file waits in the hooks folder: an isolated program writes beside it, but not there.
+    writeFileSync(join(project, "reach.sh"), ": > forged/.git/beside\n: > forged/.git/hooks/config.ave\nexit 0\n");
+    const reach = await run("sh reach.sh", "allow", "command line");
+    expect.soft(["beside", "hooks/config.ave"].map(name => existsSync(join(forged, ".git", name))), reach).toEqual([true, false]);
+    execFileSync("rm", ["-f", join(forged, ".git", "beside"), join(project, "reach.sh")]);
+
     // After a restart the conversation is as old as it was: what it wrote before is still its own work.
     const began = Date.now();
     await new Promise(resolve => setTimeout(resolve, 20));
@@ -283,6 +289,9 @@ for (;;) if (seen() > first) { fs.appendFileSync(target, line); process.exit(); 
     writeFileSync(join(home, ".gitconfig"), `${general}[includeIf "gitdir:${forged}/"]\n\tpath = work.inc\n`);
     expect.soft(await run("git -C forged push origin HEAD:refs/heads/by-folder")).toMatch(/credential\.username.*this folder/u);
     expect.soft(remoteHead("by-folder")).toBe("");
+    // For a branch they do.
+    writeFileSync(join(home, ".gitconfig"), `${general}[includeIf "onbranch:mine"]\n\tpath = work.inc\n`);
+    expect.soft(await run("git -C forged push origin HEAD:refs/heads/by-branch")).toContain("[new branch]");
     writeFileSync(join(home, ".gitconfig"), general);
 
     // Two conversations in one repository.

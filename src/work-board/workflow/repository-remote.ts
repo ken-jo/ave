@@ -152,11 +152,6 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
     const entries = settings.filter(({ own, key }) => own && wanted.has(key));
     writeFileSync(join(control, "config"), [readFileSync(join(control, "config"), "utf8"), // A commit graph or an index over the packs says again what the objects say, and an isolated command could have written it.
       "[core]\n\tlogAllRefUpdates = false\n\tcommitGraph = false\n\tmultiPackIndex = false\n[pack]\n\tuseBitmaps = false", ...entries.map(configLine), configLine({ key: `remote.${remote}.followremotehead`, value: "never" })].join("\n"));
-    // Settings the person keeps for some folders only (`includeIf "gitdir:"`) do not reach the private repository.
-    const persons = (from: readonly Setting[]): Setting[] => from.filter(({ own, key }) => !own && DECIDES_FOR_GIT.test(key) && !/^include/u.test(key));
-    const here = persons(settings), there = persons(await readSettings(folder));
-    const missed = here.find(({ key, value }, at) => there[at]?.key !== key || there[at].value !== value) ?? there[here.length];
-    if (missed) refuse(`The user's git settings give ${shownKey(missed.key)} for this folder only. Ave cannot follow that when nobody is there.`);
     writeFileSync(join(control, "objects", "info", "alternates"), `${join(common, "objects")}\n`);
     const shallow = holdDir(common).readFile("shallow")?.toString("latin1").split("\n").filter(id => COMMIT_ID.test(id)) ?? [];
     if (shallow.length > 0) writeFileSync(join(control, "shallow"), `${shallow.join("\n")}\n`);
@@ -167,6 +162,11 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
     await read(["update-ref", "--stdin"], unread, folder, refs.join(""));
     const head = current === undefined ? await read(["rev-parse", "--verify", "--quiet", "HEAD"], unread) : "";
     await read(current === undefined ? ["update-ref", "--no-deref", "HEAD", head] : ["symbolic-ref", "HEAD", `refs/heads/${current}`], unread, folder);
+    // Settings the person keeps for some folders only (`includeIf "gitdir:"`) do not reach the private repository. Those for a branch do, now that HEAD is set.
+    const persons = (from: readonly Setting[]): Setting[] => from.filter(({ own, key }) => !own && DECIDES_FOR_GIT.test(key) && !/^include/u.test(key));
+    const here = persons(settings), there = persons(await readSettings(folder));
+    const missed = here.find(({ key, value }, at) => there[at]?.key !== key || there[at].value !== value) ?? there[here.length];
+    if (missed) refuse(`The user's git settings give ${shownKey(missed.key)} for this folder only. Ave cannot follow that when nobody is there.`);
     const found = await readRemoteUrl(host.git, folder, remote, remoteGitCall(host.timeoutMs), use);
     if (!("url" in found)) return refuse("The remote has no single https or ssh address.");
     const rule = await host.addressRule(pushHost(found.url));
@@ -221,15 +221,28 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
     const own = mkdtempSync(join(host.privateFolder, "settings-")), copy = join(own, "config");
     writeFileSync(copy, text);
     for (const [key, value] of entries) await read(["config", "--file", copy, key, value], "The settings of the repository could not be written.");
-    // The new file waits where no isolated command can write. Only a project on another disk needs it beside the real one.
-    const staged = lstatSync(own).dev === lstatSync(common).dev ? holdDir(own) : folder;
-    const { fd, id } = staged.createFile("config.ave", { replace: true }), written = readFileSync(copy);
-    try { writeFileSync(fd, written); fchmodSync(fd, was.mode & 0o777); } finally { closeSync(fd); }
-    await folder.replaceFileFrom("config", staged, "config.ave", id, () => { if (folder.fileVersion("config") !== version) refuse("The settings of the repository changed meanwhile."); });
+    // The new file waits where no isolated command can write: in the private folder, or for a project on another disk in the repository's hooks folder.
+    const sameDisk = lstatSync(own).dev === lstatSync(common).dev;
+    const staged = sameDisk ? holdDir(own) : lstatSync(join(common, "hooks"), { throwIfNoEntry: false })?.isSymbolicLink() ? folder : folder.ensure("hooks");
+    const changed = "The settings of the repository changed meanwhile.";
+    const put = async (content: Buffer, over: string | undefined): Promise<{ whole: boolean; version: string | undefined }> => {
+      const { fd, id } = staged.createFile("config.ave", { replace: true });
+      try {
+        try { writeFileSync(fd, content); fchmodSync(fd, was.mode & 0o777); } finally { closeSync(fd); }
+        await folder.replaceFileFrom("config", staged, "config.ave", id, () => { if (folder.fileVersion("config") !== over) refuse(changed); });
+      } finally { await staged.remove("config.ave"); }
+      const now = folder.fileVersion("config");
+      return { whole: folder.readFile("config")?.equals(content) === true, version: now };
+    };
+    const done = await put(readFileSync(copy), version);
+    if (!done.whole) {
+      // In the private folder nobody could reach the new file, so what stands there now was written later and is not Ave's to undo.
+      if (sameDisk) refuse(changed);
+      const back = await put(text, done.version).catch(() => undefined);
+      refuse(`Another program changed the new settings file of the repository while Ave put it in place. ${back?.whole ? "Ave put the old settings back." : "Ave could not put the old settings back, so look at .git/config."}`);
+    }
     // Only what Ave wrote is remembered as its own. A later write changes the version.
-    const after = folder.fileVersion("config");
-    if (folder.readFile("config")?.equals(written) !== true) refuse("The settings of the repository changed meanwhile.");
-    if (stood && after !== undefined) writtenByAve.set(path, after);
+    if (stood && done.version !== undefined) writtenByAve.set(path, done.version);
   }
 
   async function push(asked: Extract<UnattendedGitStep, { kind: "push" }>): Promise<UnattendedGitResult> {
