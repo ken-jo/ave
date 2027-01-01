@@ -306,6 +306,25 @@ function withSessionOwnerLock<T>(path: string, current: () => void, write: (pare
   });
 }
 
+export function bindWindowsSearchRepair(home: string) {
+  const authority = bindSessionAuthority(home);
+  if (!authority) return;
+  const { seal, current, publish } = sessionPublisher(authority);
+  const sessions = join(home, "sessions");
+  return async () => {
+    current();
+    const directory = journalDirectory(sessions);
+    if (!directory) throw new Error("Unverified search repair directory");
+    // A concurrent publication invalidates the empty destination proof.
+    // Never retry by overwriting a different owner's recovery information.
+    const body = "true\n";
+    const hash = createHash("sha256").update(body).digest("base64");
+    const message = ["search-repair-v1", seal.sid, seal.rootIdentity, directory, "", String(body.length), hash, body].join("\n");
+    await publish(join(sessions, ".search-repair.json"), body, () => message);
+    return true;
+  };
+}
+
 export function bindWindowsActiveSession(home: string, target: string) {
   const authority = bindSessionAuthority(home);
   if (!authority) return;
@@ -339,6 +358,34 @@ export function writeArchiveMarker(path: string, marker: ArchiveMarker, write?: 
 
 function markerFields(marker: ArchiveMarker) {
   return [marker.archive.source, marker.archive.copy, marker.archive.end, marker.start, marker.length, marker.seal];
+}
+
+/** Keep cleanup on the same owner, including a refusal after the intent landed.
+ * A replaced marker belongs to another operation and cannot be rolled back. */
+export function bindWindowsDeletionMarker(home: string, sessionId: string) {
+  const scope = bindSessionOwner(home, sessionId, () => {});
+  if (!scope) return;
+  const { seal, current, publish } = scope;
+  current();
+  const sessions = join(home, "sessions");
+  const parent = journalDirectory(sessions);
+  if (!parent) throw new Error("Unverified session deletion directory");
+  const marker = join(sessions, "." + sessionId + ".deleted");
+  const transcript = join(sessions, sessionId + ".jsonl");
+  let expected = regularIdentity(marker);
+  const update = async (operation: "mark" | "clear") => {
+    current();
+    if (operation === "clear" && !expected) return;
+    const message = ["session-marker-v1", seal.sid, seal.rootIdentity, parent, sessionId,
+      operation, expected, regularIdentity(transcript)].join("\n");
+    await publish(marker, operation === "mark" ? "true\n" : "", () => message);
+    if (operation === "mark") {
+      current();
+      expected = regularIdentity(marker);
+      if (!expected) throw new Error("Missing session deletion marker");
+    }
+  };
+  return { mark: () => update("mark"), clear: () => update("clear") };
 }
 
 /** A missing file is a precondition, never permission to remove an entry

@@ -1,8 +1,12 @@
 // node --import tsx scripts/check-core-stdio.ts <local cargo build of ave-core>
 import { strict as assert } from "node:assert";
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { resolve } from "node:path";
+import { createHash, randomBytes } from "node:crypto";
+import { copyFile, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { isAbsolute, join, resolve } from "node:path";
+import { promisify } from "node:util";
+import { windowsHandleMetadata } from "../src/shared/verified-file-identity.js";
 import { Duplex } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { CoreProcess } from "../src/main/core-process.js";
@@ -151,7 +155,148 @@ async function checkIndependentClose() {
   }
 }
 
+// An isolated copy gets its own pipe name (the image's file identity).
+// Count only this run's processes. Never stop a service found by enumeration.
+async function checkWindowsSharing() {
+  const root = process.env.AVE_TEST_TMP_ROOT;
+  assert(root && isAbsolute(root), "Set AVE_TEST_TMP_ROOT to a private scratch directory");
+  const { DatabaseSync } = await import("node:sqlite");
+  const guards: InstanceType<typeof DatabaseSync>[] = [];
+  const scratch = await mkdtemp(join(root, "ave-logon-"));
+  const image = join(scratch, "ave-core.exe");
+  const clients: CoreProcess[] = [];
+  const system = join(process.env.SystemRoot!, "System32");
+  const powershell = async (code: string) => (await promisify(execFile)(
+    join(system, "WindowsPowerShell", "v1.0", "powershell.exe"),
+    ["-NoProfile", "-NonInteractive", "-Command", code],
+    { windowsHide: true, timeout: 15000, env: { ...process.env, AVE_TRIAL_IMAGE: image } },
+  )).stdout.trim();
+  // The service starts through GLOBALROOT, while relays use a drive letter.
+  // Match the same unique scratch directory and include both forms.
+  const pids = async () => (await powershell([
+    "$ErrorActionPreference='Stop'; Get-CimInstance Win32_Process -Filter \"Name='ave-core.exe'\"",
+    "Where-Object { $_.ExecutablePath -and $_.ExecutablePath.EndsWith($env:AVE_TRIAL_IMAGE.Substring(2),[StringComparison]::OrdinalIgnoreCase) }",
+    "ForEach-Object ProcessId",
+  ].join(" | "))).split(/\s+/u).filter(Boolean).map(Number);
+  function client(home: string, wrongKey = false) {
+    const children: ChildProcess[] = [];
+    const core = new CoreProcess(image, deadlineMs, (file, args, options) => {
+      assert.deepEqual(args, ["--shared-stdio"]);
+      const child = spawn(file, args, options);
+      children.push(child);
+      const owner = child.stdio[3];
+      assert(owner instanceof Duplex);
+      if (wrongKey) {
+        const write = owner.write.bind(owner);
+        owner.write = () => write(Buffer.alloc(32));
+      }
+      return child;
+    }, Buffer.from(home, "utf16le").toString("hex"), true);
+    clients.push(core);
+    return { core, children, home, target: join(home, "sessions", ".active-session.json") };
+  }
+  try {
+    await copyFile(resolve(executable), image);
+    const sid = await powershell("[Security.Principal.WindowsIdentity]::GetCurrent().User.Value");
+    assert.match(sid, /^S-1-[0-9-]+$/u);
+    async function profile(name: string) {
+      const home = join(scratch, name);
+      await mkdir(home);
+      await promisify(execFile)(join(system, "icacls.exe"), [
+        home, "/inheritance:r", "/grant:r", "*" + sid + ":(OI)(CI)F", "*S-1-5-18:(OI)(CI)F",
+      ], { windowsHide: true });
+      await mkdir(join(home, "sessions"));
+      return client(home);
+    }
+    function identity(dir: string) {
+      const info = windowsHandleMetadata(dir);
+      assert(info);
+      return info.volumeSerial + ":" + info.fileId;
+    }
+    async function prepare({ core, home }: ReturnType<typeof client>, body: string) {
+      const transaction = randomBytes(16).toString("hex");
+      const message = ["active-v1", sid, identity(home), identity(join(home, "sessions")), "",
+        Buffer.byteLength(body), createHash("sha256").update(body).digest("base64"), body].join("\n");
+      const reply = await core.windowsConfiguration(core.epoch, { operation: "prepare", transaction, message, deadlineMs });
+      assert.equal(reply.status, "ready");
+      return transaction;
+    }
+    const grant = (core: CoreProcess, epoch: number, transaction: string) =>
+      core.windowsConfiguration(epoch, { operation: "grant", transaction, deadlineMs });
+    const first = await profile("first");
+    const survivor = await profile("survivor");
+    await Promise.all([first, survivor].map(async ({ core, home }) => {
+      await core.start();
+      await core.windowsProfile(1, "reserve");
+      // Match the host's read guard across a relay loss. A fresh exclusive
+      // reservation must fail while the original owner can still resume.
+      const reader = new DatabaseSync(join(home, "host-runtime", "instance.sqlite"), { readOnly: true });
+      guards.push(reader);
+      reader.exec("BEGIN; SELECT count(*) FROM sqlite_schema");
+      await core.windowsProfile(1, "confirm");
+    }));
+    const elected = await pids();
+    const relays = [first.children[0].pid, survivor.children[0].pid];
+    assert.equal(elected.length, 3);
+    for (const relay of relays) assert(relay && elected.includes(relay));
+    const service = elected.find(pid => !relays.includes(pid));
+    assert(service);
+    const invalid = client(first.home, true);
+    await assert.rejects(invalid.core.start(), { code: "peer-lost" });
+    const document = (updatedAt: string) => JSON.stringify({ mainActiveMode: "fresh", mainActiveSessionId: null, updatedAt });
+    const pending = await prepare(first, document("interrupted"));
+    const independent = document("survivor");
+    const commit = await prepare(survivor, independent);
+    const child = first.children[0];
+    assert(child.stdin);
+    child.stdin.cork();
+    const rejected = assert.rejects(first.core.ping(), { code: "peer-lost" });
+    assert(child.kill());
+    await rejected;
+    await waitUntil(() => first.core.state === "ready" && first.core.epoch === 2);
+    await assert.rejects(grant(first.core, 1, pending), { code: "channel-closed" });
+    const intruder = client(first.home);
+    await intruder.core.start();
+    await assert.rejects(intruder.core.windowsProfile(1, "reserve"), { code: "core-internal" });
+    await intruder.core.shutdown();
+    await first.core.windowsProfile(2, "resume");
+    await first.core.windowsProfile(2, "confirm");
+    assert.equal((await grant(first.core, 2, pending)).status, "refused");
+    assert.equal((await grant(survivor.core, 1, pending)).status, "refused");
+    await assert.rejects(readFile(first.target), { code: "ENOENT" });
+    assert.equal((await grant(survivor.core, 1, commit)).status, "C");
+    const contender = client(survivor.home);
+    await contender.core.start();
+    await assert.rejects(contender.core.windowsProfile(1, "reserve"), { code: "core-internal" });
+    await contender.core.shutdown();
+    assert.equal(await readFile(survivor.target, "utf8"), independent);
+    const recovered = document("reconnected");
+    assert.equal((await grant(first.core, 2, await prepare(first, recovered))).status, "C");
+    assert.equal(await readFile(first.target, "utf8"), recovered);
+    await first.core.shutdown();
+    await survivor.core.ping();
+    assert.equal(survivor.core.epoch, 1);
+    assert.deepEqual((await pids()).sort(), [service, survivor.children[0].pid].sort());
+    await survivor.core.shutdown();
+    const end = performance.now() + deadlineMs;
+    while ((await pids()).length) {
+      assert(performance.now() < end, "Shared service remained after the last client closed");
+      await delay(100);
+    }
+    return { profiles: 2, services: 1, refusedKey: true, refusedWriters: 2, refusedGrants: 2, restoredEpoch: 2, survivors: 1, residual: 0 };
+  } finally {
+    await Promise.allSettled(clients.map(core => core.shutdown()));
+    for (const reader of guards) reader.close();
+    await rm(scratch, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
+  }
+}
+
 async function main() {
+  if (process.argv[3] === "--windows-sharing") {
+    assert.equal(process.platform, "win32");
+    console.log(JSON.stringify({ protocol: CORE_PROTOCOL_VERSION, sharing: await checkWindowsSharing() }));
+    return;
+  }
   if (process.platform === "win32") await checkIndependentClose();
   await run("wrong-key");
   await run("replacement-refused");

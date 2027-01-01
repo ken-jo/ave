@@ -1,6 +1,6 @@
 import { WindowsSearchAdmission, type SearchIndexWork } from "./session-search-admission-win32.js";
 import { lstatSync, readFileSync } from "node:fs";
-import { bindWindowsActiveSession, bindWindowsCheckpointRetirement, bindWindowsJournal, bindWindowsSessionAppend, bindWindowsSessionDeletion, bindWindowsSessionTouch, bindWindowsSessionSearch, bindWindowsSessionWrite, bindWindowsToolResult, hasWindowsSessionOwner, windowsJournalIdentity, withRestoredSessionOwner } from "../shared/ave-home-configuration-access.js";
+import { bindWindowsActiveSession, bindWindowsCheckpointRetirement, bindWindowsDeletionMarker, bindWindowsJournal, bindWindowsSessionAppend, bindWindowsSessionDeletion, bindWindowsSessionTouch, bindWindowsSessionSearch, bindWindowsSearchRepair, bindWindowsSessionWrite, bindWindowsToolResult, hasWindowsSessionOwner, windowsJournalIdentity, withRestoredSessionOwner } from "../shared/ave-home-configuration-access.js";
 import { publishWindowsIndex, readWindowsSearchIndex, runWindowsIndex, windowsIndexIdle, type SearchOwner } from "./session-search-core-win32.js";
 import { join } from "node:path";
 import { isValidSessionId } from "../shared/session-id.js";
@@ -361,6 +361,10 @@ export class WindowsSessionRepository extends SessionRepository {
     });
   }
 
+  protected override prepareDeletionMarker(sessionId: string) {
+    return bindWindowsDeletionMarker(this.aveDir, sessionId);
+  }
+
   protected override prepareSessionDeletion(sessionId: string) {
     return bindWindowsSessionDeletion(this.aveDir, sessionId);
   }
@@ -567,6 +571,11 @@ export class WindowsSessionRepository extends SessionRepository {
       this.searchIndex.close();
       pending.clear();
     }
+  }
+
+  protected override publishSearchRepair(): Promise<boolean> {
+    const publish = bindWindowsSearchRepair(this.aveDir);
+    return publish ? publish() : super.publishSearchRepair();
   }
 
   private persistSearchRepairIntent(): Promise<void> | undefined {

@@ -82,7 +82,12 @@ The host projects admitted session rows. The profile owner validates and
 applies those rows in an isolated database, checks the sealed transaction
 and publishes the index. Each batch has an unpredictable token and
 ordered parts. A matching single row can skip database replacement.
-Marker cleanup requires a matching file identity following publication.
+Before the first source mutation the profile owner creates a durable
+search repair marker if none exists. Creation cannot replace an existing
+record of outstanding rows. Marker cleanup requires a matching file
+identity following publication. For session deletion, the owner verifies
+the transcript and deletion marker together before and after the grant.
+The host awaits cleanup while retaining the scheduling lock.
 A failed or ambiguous operation cannot be retried against the legacy
 writer. Host responsibilities include projection, original-history reads
 and metadata normalization. This trial does not authorize a default
@@ -265,6 +270,14 @@ bun run test:vitest -- src/core-protocol src/main/__tests__/core-stdio-transport
 When `CARGO_TARGET_DIR` is set, use the binary under that directory.
 The runner times initialization, a ping round trip and the shutdown
 receipt separately. It never accepts an endpoint from the renderer.
+On Windows, set `AVE_TEST_TMP_ROOT` to a private local scratch directory
+and append `--windows-sharing` to the stdio command for a separate trial.
+Use Node 24. The trial copies the image, opens two profiles with SQLite read
+guards and checks that two relays share one service. It drops a relay during
+a staged save, verifies the surviving write and resumed profile, rejects
+stale grants and competing writers, and checks for leftover processes.
+This local trial does not establish signed build or release history.
+
 After building the app, run `node --import tsx scripts/perf/bench-desktop-interaction.mjs`
 for a local streaming turn in a temporary profile. Keep send-to-DOM,
 animation frame and physical display timings distinct.

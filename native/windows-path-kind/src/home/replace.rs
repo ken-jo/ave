@@ -388,6 +388,10 @@ fn replace(
         require(chunks.is_none())?;
         return super::archive_publish::publish(home_hex.ok_or(REFUSED)?, message, grant);
     }
+    if message.starts_with("session-marker-v1\n") {
+        require(chunks.is_none())?;
+        return super::session_delete::update_marker(home_hex.ok_or(REFUSED)?, message, grant);
+    }
     if message.starts_with("session-delete-v1\n") {
         require(chunks.is_none())?;
         return super::session_delete::retire_session(home_hex.ok_or(REFUSED)?, message, grant);
@@ -400,12 +404,13 @@ fn replace(
         require(chunks.is_none())?;
         return touch(home_hex.ok_or(REFUSED)?, message, grant);
     }
-    let active = message.starts_with("active-v1\n");
+    let repair = message.starts_with("search-repair-v1\n");
+    let fixed = repair || message.starts_with("active-v1\n");
     let streamed_journal = message.starts_with("journal-stream-v1\n");
     let stream = streamed_journal || message.starts_with("session-stream-v1\n");
     require(stream == chunks.is_some())?;
     let journal = streamed_journal || message.starts_with("journal-v1\n");
-    let session = stream || message.starts_with("session-v1\n") || journal || active;
+    let session = stream || message.starts_with("session-v1\n") || journal || fixed;
     let mut journal_proof = None;
     let session_name;
     let (
@@ -425,7 +430,7 @@ fn replace(
         let home = home_hex.ok_or(REFUSED)?;
         let count = if journal {
             10
-        } else if active {
+        } else if fixed {
             8
         } else if session {
             9
@@ -435,7 +440,9 @@ fn replace(
         let mut fields = message.splitn(count, '\n').skip(1);
         let mut next = || fields.next().ok_or(REFUSED);
         let (sid, root) = (next()?, next()?);
-        let (directory, name) = if active {
+        let (directory, name) = if repair {
+            (next()?, ".search-repair.json")
+        } else if fixed {
             (next()?, ".active-session.json")
         } else if session {
             let (sessions, id) = (next()?, next()?);
@@ -464,7 +471,10 @@ fn replace(
         } else {
             let body = next()?;
             validate_body(message, body, length, hash)?;
-            require(if session && !journal && !active {
+            require(if repair {
+                // Creation only. A pending recovery from another write must survive.
+                target.is_empty() && body == "true\n"
+            } else if session && !journal && !fixed {
                 body.ends_with('\n')
             } else {
                 body.trim().starts_with('{') && body.trim().ends_with('}')
@@ -544,7 +554,7 @@ fn replace(
         .as_ref()
         .map_or(boundary, |folder| &folder.handle);
     let (target_stamp, archive) = match target_stamp.split_once('@') {
-        Some((stamp, number)) if session && !journal && !active && !stamp.is_empty() => (
+        Some((stamp, number)) if session && !journal && !fixed && !stamp.is_empty() => (
             stamp,
             Some(ArchivePair::pin(directory, name, number, &creation)?),
         ),

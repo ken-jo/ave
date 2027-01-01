@@ -3101,14 +3101,24 @@ export class SessionRepository {
     this.isSessionDeletionPending = isPending;
   }
 
-  pruneSessionDeletionMarkers(referencedIds: ReadonlySet<string>, sessionId?: string): void {
+  protected prepareDeletionMarker(_sessionId: string): { mark(): Promise<void>; clear(): Promise<void> } | undefined {
+    return undefined;
+  }
+
+  private async clearDeletionMarker(sessionId: string): Promise<void> {
+    const owner = this.prepareDeletionMarker(sessionId);
+    if (owner) await owner.clear();
+    else unlinkIfPresent(this.deletionMarkerPath(sessionId));
+  }
+
+  async pruneSessionDeletionMarkers(referencedIds: ReadonlySet<string>, sessionId?: string): Promise<void> {
     const candidates = sessionId === undefined ? readdirSync(this.sessionsDir)
       .filter((name) => name.startsWith(".") && name.endsWith(".deleted"))
       .map((name) => name.slice(1, -".deleted".length)) : [sessionId];
     for (const id of candidates) {
       if (!isValidSessionId(id) || referencedIds.has(id)) continue;
       try {
-        unlinkIfPresent(this.deletionMarkerPath(id));
+        await this.clearDeletionMarker(id);
       } catch (error) {
         log.warn("Conversation deletion marker could not be pruned for %s: %s", id, errorMessage(error));
       }
@@ -3130,7 +3140,7 @@ export class SessionRepository {
     if (!isValidSessionId(sessionId)) throw new Error("Invalid conversation ID");
     return withFileLock(join(this.sessionsDir, `${sessionId}.jsonl`), async () => {
       if (this.hasSessionTranscript(sessionId)) {
-        if (!isSuggestionsSession(sessionId)) unlinkIfPresent(this.deletionMarkerPath(sessionId));
+        if (!isSuggestionsSession(sessionId)) await this.clearDeletionMarker(sessionId);
         return false;
       }
       await this.removeMarkedSessionArtifacts(sessionId);
@@ -3148,7 +3158,9 @@ export class SessionRepository {
     const marker = this.deletionMarkerPath(sessionId);
     const hadTranscript = this.hasSessionTranscript(sessionId);
     const alreadyMarked = markDeleted && statPathIfPresent(marker) !== null;
-    if (markDeleted) {
+    const owner = markDeleted ? this.prepareDeletionMarker(sessionId) : undefined;
+    if (owner) await owner.mark();
+    else if (markDeleted) {
       // Stage the marker before unlinking. It blocks writes once the transcript is gone.
       const namespace = openFeatureNamespace("sessions", this.aveDir, { role: "ordinary" });
       if (!await namespace.writeExistingJson(basename(marker), true)) {
@@ -3157,9 +3169,13 @@ export class SessionRepository {
     }
     try {
       await this.deleteSessionArtifacts(sessionId);
-      if (markDeleted) syncExistingFileSync(marker);
+      // A bound deletion flushes the pinned marker after the transcript commit point.
+      if (markDeleted && !owner) syncExistingFileSync(marker);
     } catch (error) {
-      if (markDeleted && ((!alreadyMarked && !hadTranscript) || this.hasSessionTranscript(sessionId))) unlinkIfPresent(marker);
+      if (markDeleted && ((!alreadyMarked && !hadTranscript) || this.hasSessionTranscript(sessionId))) {
+        if (owner) await owner.clear();
+        else unlinkIfPresent(marker);
+      }
       throw error;
     }
   }

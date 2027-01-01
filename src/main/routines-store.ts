@@ -670,7 +670,7 @@ export class RoutinesStore {
       || this.hasChatTranscript?.(chatId) === false) throw new Error("chat-not-found");
   }
 
-  async pruneChatDeletionMarkers(prune: (referencedIds: ReadonlySet<string>) => void): Promise<void> {
+  async pruneChatDeletionMarkers(prune: (referencedIds: ReadonlySet<string>) => void | Promise<void>): Promise<void> {
     try {
       await withInProcessFileQueue(this.filePath, async () => {
         const file = await readFileOrEmpty(this.filePath);
@@ -684,7 +684,7 @@ export class RoutinesStore {
           referencedIds.add(run.owningChatId);
           if (run.sessionId) referencedIds.add(run.sessionId);
         }
-        prune(referencedIds);
+        await prune(referencedIds);
       });
     } catch (error) {
       log.warn("Conversation deletion markers could not be pruned: %s", errorMessage(error));

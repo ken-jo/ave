@@ -399,6 +399,16 @@ describe("RoutinesStore — 대화에 연결", () => {
     expect(recover.mock.calls).toEqual([[SESSION], [otherChat], [SESSION], [SESSION]]);
   }));
 
+  it("waits for the marker owner before releasing the schedule queue", withRoutinesStore(async ({ store }) => {
+    const order: string[] = [];
+    await store.pruneChatDeletionMarkers(async () => {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      order.push("retired");
+    });
+    order.push("released");
+    expect(order).toEqual(["retired", "released"]);
+  }));
+
   it("prunes old tombstones and keeps each kind of live reference protected from reuse", withRoutinesStore(async ({ store, dir }) => {
     const deliveryChat = "2c5f39cb-3fb2-42e3-994f-1127e4ddb538";
     const unfinishedChat = "3c5f39cb-3fb2-42e3-994f-1127e4ddb538";
