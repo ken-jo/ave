@@ -2214,6 +2214,7 @@ jobs:
           src/tools/__tests__/bash-sandbox-home.native.test.ts
           src/tools/__tests__/command-line-allow.native.test.ts
           src/tools/__tests__/unattended-git.native.test.ts
+          src/tools/__tests__/person-write-deny.native.test.ts
           src/tools/__tests__/deleted-allowed-folder.native.test.ts
           src/engine/__tests__/typed-own-address.native.test.ts
           src/tools/__tests__/shell-native-termination.test.ts
@@ -2442,6 +2443,7 @@ jobs:
           src/tools/__tests__/bash-sandbox-home.native.test.ts
           src/tools/__tests__/command-line-allow.native.test.ts
           src/tools/__tests__/unattended-git.native.test.ts
+          src/tools/__tests__/person-write-deny.native.test.ts
           src/tools/__tests__/deleted-allowed-folder.native.test.ts
           src/tools/__tests__/shell-native-termination.test.ts
           src/tools/__tests__/host-script-policy.test.ts

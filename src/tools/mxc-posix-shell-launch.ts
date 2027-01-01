@@ -158,7 +158,7 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
         allowWrite: enclosing === undefined ? allowWrite : [...allowWrite, ...enclosing.rows.writableRoots],
         denyRead, userDenyRead, protectedFloor, denyWrite: [], floorPierces: input.floorPierces,
       }, [...mandatory.literalRows, ...mandatory.patternRows,
-        ...[...sensitive, ...(enclosing === undefined ? [] : getUserWriteDenies())].map(entry =>
+        ...[...sensitive, ...getUserWriteDenies()].map(entry =>
         policyFloorRow(typeof entry === "string" ? entry : entry.path, "ro", "protected-name", typeof entry !== "string"))], true);
       const lookups = { ...spelled, foldsCase: [hostHome, input.cwd, ...mandatory.allowWrite].every(path => posixPathFoldsCase(spelled.canonical(path))) };
       const newRepositories = absentRepositories(allowWrite, lookups);
