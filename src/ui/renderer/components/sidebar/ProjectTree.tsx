@@ -398,12 +398,12 @@ function SessionRow({
         </SidebarPreviewTarget>
       )}
         {onToggleExpanded ? (
-          <button type="button" tabIndex={-1} className="mr-1 flex shrink-0 items-center justify-center rounded-sm p-0.5 hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
+          <Button type="button" variant="ghost" size="icon-sm" tabIndex={-1} className="mr-1"
             aria-label={t(expanded ? "sidebar.collapseConversation" : "sidebar.expandConversation", { title: session.title })}
             data-testid={`sidebar-session-toggle-${session.id}`}
             onClick={(event) => { event.stopPropagation(); onToggleExpanded(); }}>
-            {expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-          </button>
+            {expanded ? <ChevronDown /> : <ChevronRight />}
+          </Button>
         ) : null}
       {time ? (
         <span className="ave-sidebar-label shrink-0 pr-1 text-tiny text-muted-foreground group-hover:hidden group-focus-within:hidden">
@@ -414,20 +414,22 @@ function SessionRow({
           opens the same menu, but a right-click is undiscoverable — the button
           is what tells the user the menu exists. Both call one handler. */}
       {onOpenMenu ? (
-        <button
+        <Button
           type="button"
+          variant="ghost"
+          size="icon-sm"
           tabIndex={-1}
           onClick={(event) => {
             event.stopPropagation();
             onOpenMenu(event);
           }}
-          className="mr-0.5 hidden size-7 shrink-0 items-center justify-center rounded-md hover:bg-muted-foreground/(--opacity-subtle) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover:flex group-focus-within:flex"
+          className="mr-0.5 hidden hover:bg-muted-foreground/(--opacity-subtle) group-hover:flex group-focus-within:flex"
           aria-label={t("sidebar.conversationMenu")}
           title={t("sidebar.conversationMenu")}
           data-testid={`sidebar-session-menu-${session.id}`}
         >
-          <MoreHorizontal className="h-3.5 w-3.5" />
-        </button>
+          <MoreHorizontal />
+        </Button>
       ) : null}
       </div>
     </div>
@@ -1184,36 +1186,40 @@ export function ProjectTree({
             )}
           </button>
         )}
-        <button
+        <Button
           type="button"
+          variant="ghost"
+          size="icon-sm"
           tabIndex={-1}
           onClick={(event) => {
             event.stopPropagation();
             newChatIn(project);
           }}
-          className="hidden shrink-0 rounded p-1 hover:bg-muted-foreground/(--opacity-subtle) focus-visible:outline-none group-hover:flex group-focus-within:flex"
+          className="hidden hover:bg-muted-foreground/(--opacity-subtle) group-hover:flex group-focus-within:flex"
           aria-label={t("sidebar.newProjectChat", { project: name })}
           title={t("sidebar.newProjectChat", { project: name })}
           data-new-chat-launcher=""
           data-testid={`sidebar-project-new-${testId}`}
         >
-          <Plus className="h-3.5 w-3.5" />
-        </button>
-        <button
+          <Plus />
+        </Button>
+        <Button
           type="button"
+          variant="ghost"
+          size="icon-sm"
           tabIndex={-1}
           onClick={(event) => {
             event.stopPropagation();
             openNativeContextMenu(event, "project", projectMenuHandlers(project));
           }}
-          className="mr-1 hidden shrink-0 rounded p-1 hover:bg-muted-foreground/(--opacity-subtle) focus-visible:outline-none group-hover:flex group-focus-within:flex"
+          className="mr-1 hidden hover:bg-muted-foreground/(--opacity-subtle) group-hover:flex group-focus-within:flex"
           aria-label={t("sidebar.projectMenu")}
           title={t("sidebar.projectMenu")}
           data-new-chat-launcher=""
           data-testid={`sidebar-project-menu-${testId}`}
         >
-          <MoreHorizontal className="h-3.5 w-3.5" />
-        </button>
+          <MoreHorizontal />
+        </Button>
       </div>
     );
   };

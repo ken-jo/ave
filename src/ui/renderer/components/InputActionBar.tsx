@@ -111,6 +111,16 @@ function attachButtonLabel(
   return t("inputActionBar.attachDisabledLimit");
 }
 
+/**
+ * What to do when every attachment slot is taken, beside the attach button it explains. One line in a row that is always
+ * there, so its coming moves nothing; cut with an ellipsis, whole on hover and to a screen reader.
+ */
+export function AttachLimitHint() {
+  const { t } = useTranslation();
+  const hint = t("composer.attachLimitHint");
+  return <span data-testid="composer-limit-warning" className="min-w-0 max-w-[45%] shrink truncate text-caption text-foreground" title={hint}>{hint}</span>;
+}
+
 const PERMISSION_LABEL_KEYS: Record<ExecutionModeDisplay, string> = {
   strict: "permissionModeBadge.labelStrict",
   auto: "permissionModeBadge.labelAuto",
@@ -218,12 +228,7 @@ export function InputActionBar({
         )}
       </div>
 
-      {/* One line in the row that is always there, so its coming moves nothing; cut with an ellipsis, whole on hover and to a screen reader. */}
-      {attachLimitReached ? (
-        <span data-testid="composer-limit-warning" className="min-w-0 max-w-[45%] shrink truncate text-caption text-foreground" title={t("composer.attachLimitHint")}>
-          {t("composer.attachLimitHint")}
-        </span>
-      ) : null}
+      {attachLimitReached ? <AttachLimitHint /> : null}
 
       {statusSlot}
 

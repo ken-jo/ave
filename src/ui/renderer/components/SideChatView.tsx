@@ -14,7 +14,7 @@ import { Composer, ComposerFrame, captureComposerKeyboardIntent, composerDropZon
 import { BoundSurfaceChip, type BoundSurface } from "./BoundSurfaceChip.js";
 import { registerComposerTarget } from "../preview/composer-targets.js";
 import { ComposerApiKeyChip, ComposerVisionUnsupportedHint, resolveComposerRuntimeGates } from "./ChatComposerDock.js";
-import { AttachButton, ComposerShellTasksHelp, TurnControlButton } from "./InputActionBar.js";
+import { AttachButton, AttachLimitHint, ComposerShellTasksHelp, TurnControlButton } from "./InputActionBar.js";
 import { MessageQueuePanel } from "./MessageQueuePanel.js";
 import { GuideReplyShownContext } from "../onboarding/GuideShownMark.js";
 import { useSideChat } from "../hooks/use-side-chat.js";
@@ -777,6 +777,7 @@ function SideChatSession({
                 runtimeImageAttachmentProvider ?? runtimeFileAttachmentProvider
               }
             />
+            {attachmentSlotsFull(attachments) ? <AttachLimitHint /> : null}
             <div className="ml-auto flex shrink-0 items-center gap-1.5">
               {sessionId && <ComposerShellTasksHelp api={shellTasksApi} sessionId={sessionId} composerRef={composerRef} />}
               <TurnControlButton
