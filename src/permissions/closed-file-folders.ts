@@ -1,5 +1,5 @@
 import { posix } from "node:path";
-import { lookUpPattern, type FolderStamps } from "./kept-pattern-look-up.js";
+import { lookUpPattern, newLookUpRound } from "./kept-pattern-look-up.js";
 import { atOrUnder } from "./mxc-posix.js";
 import { denyCovers, type IsolatedFileDeny } from "./rules/scoped-rule-matcher.js";
 
@@ -20,11 +20,11 @@ export interface LockedFolders {
 export async function foldersOfClosedFiles(denies: readonly IsolatedFileDeny[], writes: readonly string[], signal: AbortSignal): Promise<LockedFolders> {
   // The folders by the entry of a write folder they lie in, which is given up as a whole when there are too many.
   const entries = new Map<string, Set<string>>(), wholly: string[] = [];
-  const patterns = denies.filter(deny => deny.pattern), seenNow: FolderStamps = new Map();
+  const patterns = denies.filter(deny => deny.pattern), round = newLookUpRound();
   for (const root of patterns.length === 0 ? [] : new Set(writes)) {
     try {
       for (const deny of patterns) {
-        for (const path of await lookUpPattern(patternBelow(deny.path, root), [root], signal, seenNow)) {
+        for (const path of await lookUpPattern(patternBelow(deny.path, root), [root], signal, round)) {
           if (!denyCovers(deny, path)) continue;
           const above: string[] = [];
           for (let folder = posix.dirname(path); folder !== root && atOrUnder(folder, root, false); folder = posix.dirname(folder)) above.push(folder);
