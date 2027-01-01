@@ -32,6 +32,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameS
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, win32 } from "node:path";
 import { getLocale, setLocale, t } from "../../i18n/index.js";
+import { runWithEffectGateContext } from "../../permissions/effect-enforcement.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { withTemporaryPolicyHome } from "../../__tests__/support/temporary-policy-home.js";
 import { captureTerminalCommands } from "../../__tests__/support/terminal-observation.js";
@@ -118,7 +119,9 @@ vi.mock("../../permissions/sandbox-process-home.js", async (importOriginal) => {
 
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { offerWindowsInstallationAdoption } from "../../shared/verified-executable.js";
-import { _setPreCardParseBudgetForTest, BashTool, parsePowerShellAstBeforeCard, PowerShellTool } from "../shell-tools.js";
+import { unattendedGitPartContext, _setPreCardParseBudgetForTest, BashTool, parsePowerShellAstBeforeCard, PowerShellTool } from "../shell-tools.js";
+import * as unattendedGit from "../unattended-git.js";
+import type { UnattendedGitStep } from "../../work-board/workflow/repository-remote.js";
 import { runWithAgentObservationInvocation, runWithAgentObservationTurn } from "../agent-observation-context.js";
 import { setAgentTerminalObservationSink, type AgentTerminalObservationSink } from "../agent-terminal-observation.js";
 import { MAX_POWERSHELL_PARSER_RESPONSE_BYTES } from "../powershell-parser-response.js";
@@ -325,6 +328,27 @@ describe("builtin shell — Windows MXC containers", () => {
       }
     },
   );
+
+  it.runIf(ORIGINAL_PLATFORM === "win32")("starts a part of a git line in a subfolder with that folder's identity", async () => {
+    bootMxcShells();
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-git-part-")));
+    const sub = join(root, "sub");
+    mkdirSync(sub);
+    try {
+      const identity = captureShellWorkingDirectoryIdentity(root);
+      if (identity === undefined) throw new Error("Fixture folder was not admitted");
+      const line = { ...context("mxc-git-part"), cwd: root, windowsContainerShellCwd: identity };
+      const start = (folder: string, ctx: ToolExecutionContext) => new PowerShellTool().execute({ command: "Write-Output hi", timeoutSeconds: 7, cwd: folder }, ctx);
+      // With the identity of the line's folder it is refused.
+      expect(await start(sub, line)).toMatchObject({ isError: true });
+      for (const folder of [sub, root]) {
+        const started = await start(folder, unattendedGitPartContext(line, root, folder));
+        expect(started, `${folder} ${started.output}`).toMatchObject({ isError: false });
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 
   describe("a command launch's path questions", { skip: ORIGINAL_PLATFORM !== "win32" }, () => {
     let root: string;
@@ -1565,6 +1589,22 @@ describe("builtin shell — Windows MXC containers", () => {
     });
   });
 
+  it.each<UnattendedGitStep>([
+    { kind: "push", remote: "origin", refs: ["HEAD:refs/heads/main"], flags: [], upstream: false, dryRun: false, skipsHook: false },
+    { kind: "fetch", remote: "origin", refs: [], flags: [], all: false },
+    { kind: "fetch", remote: "origin", refs: ["main"], flags: [], all: false, merge: ["--no-rebase"] },
+  ])("asks no remote for an unattended git line without a trusted installation: %o", async (step) => {
+    bootMxcShells();
+    const line = vi.spyOn(unattendedGit, "runUnattendedGitLine").mockResolvedValue({ output: "asked", isError: false });
+    const start = () => executePowerShell({ ...context("git-line-image"), unattendedGit: { line: { kind: "remote", folders: [], step }, runBegan: undefined, addressRule: async () => "allow" } });
+    expect(await start()).toMatchObject({ output: "asked" });
+    line.mockClear();
+    installationMock.resolve.mockReturnValue(null);
+    expect(await start()).toMatchObject({ isError: true, output: "PowerShell spawn failed: trusted system installation is unavailable" });
+    expect(line).not.toHaveBeenCalled();
+    expect(childProcessMock.spawn).not.toHaveBeenCalled();
+  });
+
   it("refuses an untrusted image before preparing either parser or caller container", async () => {
     bootMxcShells();
     installationMock.resolve.mockReturnValue(null);
@@ -1779,6 +1819,27 @@ describe("builtin shell — Windows MXC containers", () => {
     ])("says nothing about %s", async (_case, output) => {
       expect(await output()).not.toContain(note("|").split("|")[1]);
     });
+  });
+
+  it.each([
+    ["with somebody there", false, "sandboxPolicy.gitShThroughBash"],
+    ["with nobody there", true, "sandboxPolicy.gitShNobodyThere"],
+  ] as const)("says beside git's own output that sh is probably missing for a hook, %s, and nothing else of git's record", async (_case, headless, key) => {
+    bootMxcShells();
+    childProcessMock.spawn.mockImplementation((_command: string, args: readonly string[]) => {
+      if (args.includes(PARSER_REQUEST)) return fakeChild(PARSED, 0);
+      const env = (mxcLaunchMock.prepare.mock.lastCall?.[0] as PrepareMxcShellLaunchInput | undefined)?.env;
+      writeFileSync(env?.GIT_TRACE2_EVENT ?? "", [
+        { event: "child_start", sid: "one", child_id: 0, child_class: "hook", argv: ["C:/made-up-secret/pre-commit"] },
+        { event: "child_exit", sid: "one", child_id: 0, code: 66 }, { event: "exit", sid: "one", code: 1 },
+      ].map(event => JSON.stringify(event)).join("\n"));
+      return fakeChild("git said this", 1);
+    });
+    const result = await runWithEffectGateContext({ headless, toolName: "powershell", sessionId: "main" }, () => executePowerShell(context("ps-mxc-no-sh")));
+    expect(result.output).toContain("git said this");
+    expect(result.output).toContain(`${t("sandboxPolicy.gitProbablyNeedsSh")} ${t(key)}`);
+    expect(JSON.stringify(result)).not.toContain("made-up-secret");
+    expect(result.output.includes("Bash")).toBe(!headless);
   });
 
   it("reports a launch that cannot be prepared as unsandboxed and spawns nothing", async () => {
