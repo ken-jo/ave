@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { PermissionManager } from "../permission-manager.js";
 import { assertExtensionFoldersOpen, bindExtensionFileDenies, closedByName, closedForReading, extensionFileDenies, isolatedFileDenies,
-  rulesBehindRefusals, savedFileDenies } from "../rules/scoped-rule-matcher.js";
+  rulesBehindRefusals, savedFileDenies, savedRulesNotHeldReason } from "../rules/scoped-rule-matcher.js";
 
 let root: string;
 let project: string;
@@ -125,4 +125,9 @@ describe("a command without isolation", () => {
   it.runIf(process.platform !== "win32")("is left to the isolation when it runs in one", async () => {
     expect((await decide("cat key.txt", "Read(key.txt)", true)).reason ?? "").not.toContain("saved rule");
   });
+});
+
+it("puts the rule into its messages as it is written", () => {
+  expect(savedRulesNotHeldReason(["Read(**/*.md)"])).toMatch(/[^{]Read\(\*\*\/\*\.md\)[^}]/u);
+  expect(() => assertExtensionFoldersOpen(isolatedFileDenies(deny("Read(**)")), [join(project, "run.js")])).toThrow(/[^{]Read\(\*\*\)[^}].*run\.js(?!\})/u);
 });
