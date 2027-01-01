@@ -121,6 +121,7 @@ export async function runStreamedTurn(
     /** Host-issued unattended lane for a windowless one-shot turn; never from chat input. */
     unattendedAuthority?: UnattendedTurnAuthority;
     routineScope?: RunTurnOptions["routineScope"];
+    watchedSchedule?: true;
     displayText?: string;
     resumesInterruptedTurn?: true;
     replay?: NonNullable<RunTurnOptions["replay"]> & { replacesMessageId: string };
@@ -437,6 +438,7 @@ export async function runStreamedTurn(
         : {}),
       ...(options.rolePrompt ? { rolePrompt: options.rolePrompt } : {}),
       ...(options.routineScope ? { routineScope: options.routineScope } : {}),
+      ...(options.watchedSchedule ? { watchedSchedule: true as const } : {}),
       ...(options.turnScopedPluginIds ? { turnScopedPluginIds: options.turnScopedPluginIds } : {}),
       ...(options.initialGuidance ? { initialGuidance: options.initialGuidance } : {}),
       ...(options.initialGuidanceDisplayText !== undefined ? { initialGuidanceDisplayText: options.initialGuidanceDisplayText } : {}),

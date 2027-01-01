@@ -3363,8 +3363,10 @@ async function runToolInvocationAttempt(
       sensitivePathsAdjacent: sensitivePathPattern ? [sensitivePathPattern] : [],
     });
 
+    const wokenBySchedule = invocationPermissionContext.wokenBySchedule === true;
     const readContent = {
-      trustOrigin: invocationPermissionContext.trustOrigin, approvalReasonPrefix, overlayTriggerOrigin,
+      // The task of a schedule is the person's, so only what its run read stands against its calls.
+      trustOrigin: wokenBySchedule ? "file-content" as const : invocationPermissionContext.trustOrigin, approvalReasonPrefix, overlayTriggerOrigin,
       // The owner over their own connection reads as at this computer, and a job from their own computer reads on in its folder.
       remoteController: invocationPermissionContext.remoteControllerAuthority !== undefined
         && !isOwnersConnection(invocationPermissionContext.remoteControllerAuthority) && !isOwnComputerJob(invocationPermissionContext.remoteControllerAuthority),
@@ -3372,7 +3374,7 @@ async function runToolInvocationAttempt(
     };
     const onlyReadContent = isOnlyReadContent(readContent);
     const taintedProjectRead = !brokeredFileRouteSelected && isTaintedProjectReadExempt({
-      ...readContent, toolName: tool.name, source, category: invocationCategory, onlyFileReads: invocationPermissionContext.onlyFileReads === true,
+      ...readContent, toolName: tool.name, source, category: invocationCategory, onlyFileReads: wokenBySchedule || invocationPermissionContext.onlyFileReads === true,
       targetsClear: () => {
         const rawProjectRoots = [executionCwd, ...(permissionContext.projectDirectories ?? [])];
         const lexicalProjectRoots = rawProjectRoots.map((root) => caseFoldForMatch(foldCanonicalPathSeparators(resolveToolPathForPermission(root, executionCwd))));
@@ -3593,6 +3595,7 @@ async function runToolInvocationAttempt(
       withHostShellExecutionPlan,
       permissionResult,
       humanApproved: authorization.humanApproved,
+      scheduleFilesOn: authorization.scheduleFilesOn,
       approvedPolicyEpoch: authorization.approvedPolicyEpoch,
       permissionRecheckResult: authorization.permissionRecheckResult,
       checkCurrentPermission: authorization.checkCurrentPermission,

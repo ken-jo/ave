@@ -162,6 +162,49 @@ describe("RoutinesStore v2 — basic persistence", () => {
   }));
 });
 
+describe("RoutinesStore v2 — the files switch", () => {
+  const scheduled = { ...TEST_OWNER, trigger: "schedule" as const, execution: "llm-session" as const, prePrompt: "tidy", schedule: { at: futureIso() } };
+
+  it("is off unless it was set, and holds live for the project it was given for", withRoutinesStore(async ({ store, dir }) => {
+    const off = await store.add(scheduled);
+    const on = await store.add({ ...scheduled, changesProjectFiles: true });
+    expect(off).not.toHaveProperty("changesProjectFiles");
+    expect(on.changesProjectFiles).toBe(true);
+    const root = scheduled.projectRoot;
+    const reloaded = new RoutinesStore(join(dir, "routines.json"));
+    await reloaded.load();
+    expect([off.id, on.id].map((id) => reloaded.changesProjectFiles(id, root))).toEqual([false, true]);
+    expect(reloaded.changesProjectFiles(on.id, `${root}-other`)).toBe(false);
+    await store.markFired(on.id);
+    expect(store.changesProjectFiles(on.id, root)).toBe(true);
+    await store.remove(on.id);
+    expect(store.changesProjectFiles(on.id, root)).toBe(false);
+  }));
+
+  it("refuses it where no scheduled turn runs", withRoutinesStore(async ({ store }) => {
+    await expect(store.add({ ...scheduled, execution: "notification-only", notificationTitle: "x", changesProjectFiles: true })).rejects.toThrow("changesProjectFiles");
+    await expect(store.add({ ...scheduled, trigger: "shutdown", schedule: undefined, changesProjectFiles: true })).rejects.toThrow("changesProjectFiles");
+  }));
+
+  it("is turned on and off later by the person only", withRoutinesStore(async ({ store }) => {
+    const { id, projectRoot } = await store.add(scheduled);
+    await expect(store.edit(id, { changesProjectFiles: true }, undefined, undefined, "agent")).rejects.toThrow("only the person");
+    expect(store.changesProjectFiles(id, projectRoot ?? "")).toBe(false);
+    expect((await store.edit(id, { changesProjectFiles: true }))?.changesProjectFiles).toBe(true);
+    expect(store.changesProjectFiles(id, projectRoot ?? "")).toBe(true);
+    expect(await store.edit(id, { changesProjectFiles: false })).not.toHaveProperty("changesProjectFiles");
+    const notice = await store.add({ ...scheduled, execution: "notification-only", notificationTitle: "x" });
+    await expect(store.edit(notice.id, { changesProjectFiles: true })).rejects.toThrow("changesProjectFiles");
+  }));
+
+  it("ends when an agent rewrites the task, not when the person does", withRoutinesStore(async ({ store }) => {
+    const { id } = await store.add({ ...scheduled, changesProjectFiles: true });
+    expect((await store.edit(id, { prePrompt: "by the person" }))?.changesProjectFiles).toBe(true);
+    expect((await store.edit(id, { title: "New title", prePrompt: "by the person" }, undefined, undefined, "agent"))?.changesProjectFiles).toBe(true);
+    expect(await store.edit(id, { prePrompt: "by an agent" }, undefined, undefined, "agent")).not.toHaveProperty("changesProjectFiles");
+  }));
+});
+
 describe("RoutinesStore v2 — cap enforcement", () => {
   it("rejects after the 50-record cap is reached", withRoutinesStore(async ({ store }) => {
     for (let i = 0; i < MAX_PERSISTED_ROUTINES; i++) {
