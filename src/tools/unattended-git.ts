@@ -1,4 +1,4 @@
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { shellQuote } from "../lib/shell-resolver.js";
 import { createSandboxProcessHome } from "../permissions/sandbox-process-home.js";
 import { createHostGit } from "../work-board/workflow/host-git.js";
@@ -23,16 +23,15 @@ export interface UnattendedGitRun {
 export async function runUnattendedGitLine(line: UnattendedGitLine, run: UnattendedGitRun): Promise<ToolExecutionResult> {
   const git = createHostGit({ timeoutMs: run.timeoutMs });
   const output: string[] = [];
-  const quote = run.dialect === "bash" ? shellQuote : quotePowerShell;
   let cwd = run.cwd, code = 0, stopped: ToolExecutionResult | undefined;
   const tell = (text: string): void => { if (text.trim() !== "") output.push(text.trimEnd()); };
-  const isolated = async (command: string, folder = cwd, readable?: string): Promise<{ ok: boolean; output: string }> => {
+  const isolated = async (command: string, folder = cwd, readable?: string): Promise<{ ok: boolean; output: string; started: boolean }> => {
     const result = await run.execute(command, folder, readable);
     const returned = result.metadata?.returncode;
     // Without an exit code of its own the part was refused or cut short, so nothing after it may run.
     if (typeof returned !== "number" || result.metadata?.timedOut === true || result.metadata?.aborted === true) stopped = result;
     code = typeof returned === "number" ? returned : 1;
-    return { ok: stopped === undefined && code === 0, output: result.output === "(no output)" ? "" : result.output };
+    return { ok: stopped === undefined && code === 0, output: result.output === "(no output)" ? "" : result.output, started: typeof returned === "number" };
   };
 
   const part = async (at: UnattendedGitLine): Promise<boolean> => {
@@ -60,12 +59,12 @@ export async function runUnattendedGitLine(line: UnattendedGitLine, run: Unatten
         const result = violation !== null ? { ok: false, output: violation } : await runUnattendedGitStep({
           git, cwd: folder, privateFolder: home.path, ...run.work,
           runIsolatedGit: (commands, readable) => isolated(isolatedGitCommand(commands, run.dialect), folder, readable), timeoutMs: run.timeoutMs, ...(run.signal ? { signal: run.signal } : {}), isolatedCanWrite: run.isolatedCanWrite,
-          runPrePush: hook => isolated(prePushCommand(hook, run.dialect), folder),
+          runPrePush: hook => isolated(prePushCommand(hook, run.dialect), folder, dirname(hook.list)),
         }, at.step).finally(() => home.cleanup());
         tell(result.output);
         code = result.ok ? 0 : 1;
         if (!result.ok || result.merge === undefined || at.step.kind !== "fetch") return result.ok;
-        const merged = await isolated(["git pull", ...at.step.merge ?? [], ".", quote(result.merge)].join(" "), folder);
+        const merged = await isolated(isolatedGitCommand([["pull", ...at.step.merge ?? [], ".", result.merge]], run.dialect), folder);
         tell(merged.output);
         return merged.ok;
       }
@@ -81,10 +80,7 @@ function isolatedGitCommand(commands: readonly (readonly string[])[], dialect: U
   return dialect === "bash" ? texts.join(" && ") : texts.map(text => `${text}; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }`).join("; ");
 }
 
-/** `git hook run` starts the hook as a push does, and fails when the isolation cannot find or start it. */
-export function prePushCommand({ folder, remote, url, updates }: PrePushHook, dialect: UnattendedGitRun["dialect"]): string {
-  const quote = dialect === "bash" ? shellQuote : quotePowerShell;
-  const hook = (list: string) => `git ${folder === undefined ? "" : `-c ${quote(`core.hooksPath=${folder}`)} `}hook run ${list} pre-push ${quote("--")} ${quote(remote)} ${quote(url)}`;
-  if (dialect === "bash") return `${hook("--to-stdin=/dev/stdin")} <<'AVE_PUSH'\n${updates.join("\n")}\nAVE_PUSH`;
-  return `$list = New-TemporaryFile; [IO.File]::WriteAllText($list.FullName, ${quote(`${updates.join("\n")}\n`)}); ${hook('"--to-stdin=$($list.FullName)"')}; exit $LASTEXITCODE`;
+/** `git hook run` starts the hook as a push does, and fails when the isolation cannot find or start it. Every word is literal, so the checks of the shell tools can read it. */
+function prePushCommand({ folder, remote, url, list }: PrePushHook, dialect: UnattendedGitRun["dialect"]): string {
+  return isolatedGitCommand([[...folder === undefined ? [] : ["-c", `core.hooksPath=${folder}`], "hook", "run", "--to-stdin", list, "pre-push", "--", remote, url]], dialect);
 }

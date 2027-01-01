@@ -1712,7 +1712,7 @@ const everydayGitWith = (verb: string, flags: readonly string[], short: GitOptio
 // Commands whose first operand is another repository.
 const GIT_REMOTE_COMMANDS: Readonly<Record<string, GitOptionTable>> = {
   clone: GIT_CLONE_OPTIONS,
-  fetch: everydayGitWith("fetch", ["force", "prune"], { f: "force", p: "prune" }),
+  fetch: everydayGitWith("fetch", ["force", "prune", "no-recurse-submodules", "update-shallow", "no-write-fetch-head"], { f: "force", p: "prune" }),
   pull: everydayGitWith("pull", ["force", "prune", "rebase"], { f: "force", p: "prune", r: "rebase" }),
   push: everydayGitWith("push", ["force", "force-with-lease", "delete", "mirror", "prune"], { f: "force", d: "delete" }),
   "ls-remote": { values: ["sort"], flags: ["heads", "branches", "tags", "refs", "quiet", "exit-code", "symref"], short: { h: "heads", b: "branches", t: "tags", q: "quiet" } },
@@ -1722,14 +1722,19 @@ const GIT_REMOTE_SUBCOMMANDS: Readonly<Record<string, GitOptionTable>> = {
   add: { values: ["track", "master"], flags: ["fetch", "tags", "no-tags", "mirror"], short: { t: "track", m: "master", f: "fetch" } },
   "set-url": { values: [], flags: ["push", "add"], short: {} },
 };
+// The address a hook is told, also by an ssh name without a user. Two letters at least, so no drive.
+const HOOK_ADDRESS = /^(?:[\w.-]+@)?[a-z0-9][\w.-]+:([\w./~-]+)$/i;
 const SSH_REPOSITORY = /^[\w.][\w.-]*@[a-z0-9][a-z0-9.-]*:([\w./~-]+)$/i;
 
 /** Whether `argv[index]` is a repository on another computer (`user@host:path`) where git reads one. Anywhere else the spelling can name a file stream. */
 export function isGitSshRepository(argv: readonly (string | undefined)[], index: number): boolean {
-  const path = SSH_REPOSITORY.exec(argv[index] ?? "")?.[1];
-  if (path === undefined || !keepsItsSegments(path) || !/^git(?:\.exe)?$/i.test(stripCommandPath(argv[0] ?? ""))) return false;
-  const start = gitSubcommandIndex(argv);
+  const start = /^git(?:\.exe)?$/i.test(stripCommandPath(argv[0] ?? "")) ? gitSubcommandIndex(argv) : -1;
   if (start < 0 || index <= start) return false;
+  // `git hook run <hook> -- <remote> <address>`, as a push starts its hook.
+  const toHook = argv[start] === "hook" && argv[start + 1] === "run" && argv[index - 2] === "--";
+  const path = (toHook ? HOOK_ADDRESS : SSH_REPOSITORY).exec(argv[index] ?? "")?.[1];
+  if (path === undefined || !keepsItsSegments(path)) return false;
+  if (toHook) return true;
   const remote = argv[start] === "remote";
   const table = remote ? GIT_REMOTE_SUBCOMMANDS[argv[start + 1] ?? ""] : GIT_REMOTE_COMMANDS[argv[start] ?? ""];
   if (table === undefined) return false;

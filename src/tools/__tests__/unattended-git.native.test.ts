@@ -95,7 +95,7 @@ process.exit(require("node:child_process").spawnSync("git", [service.slice(4), $
     writeFileSync(join(project, "stop"), "");
     const held = await run("git commit -am second && git push && git branch after-push");
     expect(held).toContain("the hook ran");
-    expect(held).toContain("nothing was pushed");
+    expect(held).toContain("The pre-push hook ran and did not pass. Nothing was pushed.");
     expect(remoteHead()).toBe(before);
     expect(git(project, "branch", "--list", "after-push")).toBe("");
     const head = git(project, "rev-parse", "HEAD");
@@ -108,9 +108,9 @@ process.exit(require("node:child_process").spawnSync("git", [service.slice(4), $
     // A hooks folder the user set for every repository counts too, and one that cannot start stops the push.
     hook(join(home, "hooks"), "echo the hook of the user; exit 3");
     git(project, "config", "--global", "core.hooksPath", join(home, "hooks"));
-    await refused("git push origin HEAD:refs/heads/elsewhere", /the hook of the user\n[\s\S]*nothing was pushed/u);
+    await refused("git push origin HEAD:refs/heads/elsewhere", /the hook of the user\n[\s\S]*ran and did not pass\. Nothing was pushed/u);
     writeFileSync(join(home, "hooks", "pre-push"), "#!/no/such/program\n");
-    await refused("git push origin HEAD:refs/heads/elsewhere", /nothing was pushed/u);
+    await refused("git push origin HEAD:refs/heads/elsewhere", /could not be started\. Nothing was pushed/u);
     git(project, "config", "--global", "--unset", "core.hooksPath");
 
     // Nothing is overwritten or deleted, however it is written.

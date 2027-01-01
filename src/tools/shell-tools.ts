@@ -2487,7 +2487,7 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
       input.command,
       resolvedCwd,
       ctx.cwd,
-      ctx.extraAllowedDirectories,
+      checkedShellFolders(ctx),
       ctx.blockReadsOutsideWorkingDirectories === true,
       { ...preparedShellFacts(prepared), enclosingReadRoot: enclosingRepository?.root, answeredRoots: ctx.answeredRoots },
     ));
@@ -3378,6 +3378,11 @@ interface PosixBackgroundOptions {
 }
 
 /** The one command that fetches from Ave's private repository reads that folder, which every other isolated command is denied. */
+/** The folders beside the project that a command's text may name. The isolation still keeps the one private folder of this command read-only. */
+export function checkedShellFolders({ extraAllowedDirectories, isolatedRead }: Pick<ToolExecutionContext, "extraAllowedDirectories" | "isolatedRead">): readonly string[] {
+  return isolatedRead === undefined ? extraAllowedDirectories : [...extraAllowedDirectories, isolatedRead];
+}
+
 function withIsolatedRead({ allowRead, floorPierces }: Pick<ReturnType<typeof getBuiltinShellReadPolicy>, "allowRead" | "floorPierces">, folder: string | undefined) {
   return folder === undefined ? { allowRead, floorPierces } : { allowRead: [...allowRead, folder], floorPierces: [...floorPierces, folder] };
 }
@@ -4728,7 +4733,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
       protectedReadPayload?.resolvedAst ?? commandAst,
       policyCwd,
       ctx.cwd,
-      ctx.extraAllowedDirectories,
+      checkedShellFolders(ctx),
       ctx.blockReadsOutsideWorkingDirectories === true,
       input.command,
       hostShellPlan.mode === "os-sandbox" && hostShellPlan.platform === "win32"

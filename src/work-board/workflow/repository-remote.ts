@@ -12,10 +12,11 @@ export type UnattendedGitStep =
   | { kind: "fetch"; remote?: string; refs: readonly string[]; flags: readonly string[]; all: boolean; merge?: readonly string[] }
   | { kind: "author"; key: "user.name" | "user.email"; value: string };
 
-/** What a repository's pre-push hook is given. `folder`: the hooks folder, when the isolated git would not find it by itself. */
-export interface PrePushHook { folder?: string; remote: string; url: string; updates: readonly string[] }
+/** What a repository's pre-push hook is given. `folder`: the hooks folder, when the isolated git would not find it by itself. `list`: the file with what the push updates, in a private folder. */
+export interface PrePushHook { folder?: string; remote: string; url: string; list: string }
 
-interface Ran { ok: boolean; output: string }
+/** `started`: false when the isolation or Ave refused the command, so that nothing of it ran. */
+interface Ran { ok: boolean; output: string; started: boolean }
 export interface UnattendedGitHost {
   git: HostGit;
   cwd: string;
@@ -29,7 +30,7 @@ export interface UnattendedGitHost {
   addressRule(host: string): Promise<"allow" | "refuse" | undefined>;
   /** Whether an isolated command of this conversation may have written the file. */
   isolatedCanWrite(path: string): boolean;
-  /** Runs the hook in the isolation. */
+  /** Runs the hook in the isolation. That command alone may read the folder of `list`. */
   runPrePush(hook: PrePushHook): Promise<Ran>;
   /** Runs git commands as one isolated command in the repository, the next only after the one before succeeded. It alone may read `folder`. */
   runIsolatedGit(commands: readonly (readonly string[])[], folder: string): Promise<Ran>;
@@ -189,7 +190,7 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
     const fetch = ["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--update-shallow"];
     const commands = [...(specs.size > 0 ? [[...fetch, "--no-write-fetch-head", folder, ...specs]] : []),
       ...(heads.length > 0 ? [[...fetch, folder, ...heads.map((_id, at) => `refs/ave/fetched-${at}`)]] : [])];
-    return commands.length === 0 ? { ok: true, output: "" } : host.runIsolatedGit(commands, folder);
+    return commands.length === 0 ? { ok: true, output: "", started: false } : host.runIsolatedGit(commands, folder);
   }
 
   /**
@@ -275,9 +276,11 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
     if (updates.length > 0) {
       if (hasHook(repository, "pre-push")) {
         const { folder, own: isolatedFinds } = repository.hooks;
-        const hook = await host.runPrePush({ ...(isolatedFinds ? {} : { folder }), remote, url, updates: updates.map(({ from, id, to, old }) => `${from} ${id} ${to} ${old}`) });
+        const list = join(mkdtempSync(join(host.privateFolder, "hook-")), "updates");
+        writeFileSync(list, updates.map(({ from, id, to, old }) => `${from} ${id} ${to} ${old}\n`).join(""));
+        const hook = await host.runPrePush({ ...(isolatedFinds ? {} : { folder }), remote, url, list });
         output = hook.output.trim() === "" ? "" : `${hook.output.trimEnd()}\n`;
-        if (!hook.ok) return { ok: false, output: `${output}The pre-push hook did not pass, so nothing was pushed.` };
+        if (!hook.ok) return { ok: false, output: `${output}${hookFailure(hook, join(folder, "pre-push"))} Nothing was pushed.` };
       }
       const sent = await run(["push", ...fixed, "--no-follow-tags", ...asked.flags.filter(flag => flag === "--atomic"), remote, ...updates.map(({ id, to }) => `${id}:${to}`)], at);
       const answer = pushRows(sent.stdout).map(row => ({ ...row, from: updates.find(({ to }) => to === row.to)?.from ?? row.from }));
@@ -342,6 +345,13 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
     if (error instanceof OwnedFsError) return { ok: false, output: "The repository changed while Ave worked with it." };
     throw error;
   }
+}
+
+/** Why the push stopped at its hook: only a hook that ran can have refused it. */
+function hookFailure({ started, output }: Ran, file: string): string {
+  const shell = process.platform === "win32" && existsSync(file) && /^#!.*\b(?:ba|da|z)?sh\b/u.test(readFileSync(file, "latin1").split("\n", 1)[0] ?? "");
+  if (started && shell) return "The pre-push hook is written for sh, which does not run in the isolation on Windows, so the hook could not be started.";
+  return started && !/^(?:error|fatal): (?:cannot (?:run|spawn|exec)|unable to (?:create|start)) /mu.test(output) ? "The pre-push hook ran and did not pass." : "The pre-push hook could not be started.";
 }
 
 const versionAt = (path: string): string | undefined => holdDir(dirname(path)).fileVersion(basename(path));

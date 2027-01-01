@@ -36,7 +36,7 @@ const config = (): string => readFileSync(join(project, ".git", "config"), "utf8
 const plant = (path: string): void => appendFileSync(path, "[core]\n\tfsmonitor = planted\n");
 const run = (step: UnattendedGitStep) => runUnattendedGitStep({
   git: createHostGit(), cwd: project, privateFolder, timeoutMs: 20_000, runBegan: Date.now(), addressRule: async () => "allow", isolatedCanWrite: () => false,
-  runPrePush: async () => ({ ok: false, output: "" }), runIsolatedGit: async () => ({ ok: true, output: "" }),
+  runPrePush: async () => ({ ok: false, output: "", started: true }), runIsolatedGit: async () => ({ ok: true, output: "", started: true }),
 }, step);
 const setName = () => run({ kind: "author", key: "user.name", value: "Alice Example" });
 

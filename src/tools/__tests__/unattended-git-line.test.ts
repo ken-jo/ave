@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { inspectPowerShellPermissionPaths } from "../../permissions/rules/powershell-exfiltration.js";
 import { analyzeShell } from "../../shared/shell-analysis.js";
 import type { ToolExecutionResult } from "../types.js";
-import { prePushCommand, runUnattendedGitLine } from "../unattended-git.js";
+import { runUnattendedGitLine } from "../unattended-git.js";
 import { PIPED_POWERSHELL_GIT_PUSH, pipesGitPush, readUnattendedGitLine, readUnattendedPowerShellGitLine, type UnattendedGitLine } from "../unattended-git-line.js";
 
 const parsed = (command: string) => {
@@ -75,11 +75,5 @@ describe("a line of git work that nobody watches", () => {
     expect(await run("git add a && git push", () => ({ isError: true, metadata: { returncode: 3 } }))).toMatchObject({ output: "git add a", isError: true, metadata: { returncode: 3 } });
     expect(await run("git add a; git push || git status", () => ({ isError: true, metadata: {} }))).toMatchObject({ output: "git add a", isError: true });
     expect(ran).toHaveLength(1);
-  });
-
-  it("gives a hook its list and its arguments as plain words in both shells", () => {
-    const hook = { folder: "/h's", remote: "origin", url: "ssh://x.test/a b", updates: ["$(a) 1 b 2"] };
-    expect(prePushCommand(hook, "bash")).toBe("git -c 'core.hooksPath=/h'\\''s' hook run --to-stdin=/dev/stdin pre-push '--' 'origin' 'ssh://x.test/a b' <<'AVE_PUSH'\n$(a) 1 b 2\nAVE_PUSH");
-    expect(prePushCommand(hook, "powershell")).toContain("WriteAllText($list.FullName, '$(a) 1 b 2\n'); git -c 'core.hooksPath=/h''s' hook run \"--to-stdin=$($list.FullName)\" pre-push '--' 'origin' 'ssh://x.test/a b'; exit $LASTEXITCODE");
   });
 });
