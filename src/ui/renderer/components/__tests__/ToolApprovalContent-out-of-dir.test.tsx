@@ -60,7 +60,9 @@ describe("ToolApprovalContent out-of-allowed-dir — one frame, one decision row
     renderCard();
     expect(screen.getByTestId("approval-tool-identity").textContent).toContain("read_file");
     expect(screen.getByTestId("approval-impact-summary").textContent)
-      .toContain("허용된 디렉터리 밖을 읽으려 합니다");
+      .toContain("프로젝트 밖의 폴더에서 파일을 읽으려고 합니다.");
+    // The sentence names no tool: the tool's id stays behind the details.
+    expect(screen.getByTestId("approval-impact-summary").textContent).not.toContain("read_file");
     expect(screen.getByTestId(TEST_IDS.approvalReviewDetails)).toBeTruthy();
     expect(screen.getByTestId(TEST_IDS.denyButton)).toHaveTextContent("거부");
     // A folder card's one lasting allow is its parent folder, so the middle button names it.
@@ -69,14 +71,15 @@ describe("ToolApprovalContent out-of-allowed-dir — one frame, one decision row
     expect(screen.getByTestId("approval-decision-bar")).toHaveAttribute("data-approval-variant", "path-grant");
   });
 
-  it.each([['ko', '쓰기'], ['en', 'write']] as const)("describes an outside write as a write in %s", async (locale, action) => {
+  it.each([['ko', '쓰려고'], ['en', 'writes a file']] as const)("describes an outside write as a write in %s", async (locale, action) => {
     await loadLocaleMessages(locale);
     setLocale(locale);
     renderCard(makeRequest({ toolName: "write_file", toolCategory: "write", args: { path: TARGET, content: "approved" } }));
     const summary = screen.getByTestId("approval-impact-summary");
     expect(summary).toHaveTextContent(action);
-    expect(summary).toHaveTextContent(locale === "ko" ? "허용된 디렉터리 밖" : "outside the allowed directories");
-    expect(summary).not.toHaveTextContent(locale === "ko" ? "읽으려" : "trying to read");
+    expect(summary).toHaveTextContent(locale === "ko" ? "프로젝트 밖의 폴더" : "outside the project");
+    expect(summary).not.toHaveTextContent(locale === "ko" ? "읽으려" : "reads a file");
+    expect(summary).not.toHaveTextContent("write_file");
   });
 
   // A shell the read-only classifier could not prove is not thereby a write: `ls … 2>&1` and `awk` only read. The card says what is known.

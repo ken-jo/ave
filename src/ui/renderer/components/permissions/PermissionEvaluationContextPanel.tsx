@@ -26,6 +26,12 @@ function formatList(values: readonly string[], emptyText: string): string {
 }
 
 /** The limits a shell command runs under, as one sentence: the mode, the working folder and how many folders it may reach. */
+/** One path per line in the code font, or the sentence that says there is none in the text font. */
+function PathList({ paths, empty }: { paths: readonly string[]; empty: string }) {
+  if (paths.length === 0) return <span>{empty}</span>;
+  return <pre className="max-h-24 overflow-auto whitespace-pre-wrap break-all font-mono text-dense">{formatList(paths, empty)}</pre>;
+}
+
 export function formatEvaluationLimits(context?: PermissionEvaluationContext): string {
   if (!context) return t("permissionEvaluationContextPanel.noContext");
   const limits = t("permissionEvaluationContextPanel.limits", {
@@ -67,24 +73,19 @@ export function PermissionEvaluationContextPanel({
             {revealHiddenCharacters(context.executionCwd, { lineBreaks: true })}
           </pre>
         </ReviewRow>
+        {/* A path is written in the code font; a sentence that says there is none is not. */}
         <ReviewRow label={t("permissionEvaluationContextPanel.labelAllowedPaths")}>
-          <pre className="max-h-24 overflow-auto whitespace-pre-wrap break-all font-mono text-dense">
-            {formatList(context.allowedDirectories, t("permissionEvaluationContextPanel.emptyAllowedPaths"))}
-          </pre>
+          <PathList paths={context.allowedDirectories} empty={t("permissionEvaluationContextPanel.emptyAllowedPaths")} />
         </ReviewRow>
         <ReviewRow label={t("permissionEvaluationContextPanel.labelTargetPaths")}>
-          <pre className="max-h-24 overflow-auto whitespace-pre-wrap break-all font-mono text-dense">
-            {formatList(context.targetFilePaths, t("permissionEvaluationContextPanel.emptyTargetPaths"))}
-          </pre>
+          <PathList paths={context.targetFilePaths} empty={t("permissionEvaluationContextPanel.emptyTargetPaths")} />
         </ReviewRow>
-        <ReviewRow label={t("permissionEvaluationContextPanel.labelReviewerInput")}>
-          <pre className="max-h-24 overflow-auto whitespace-pre-wrap break-all font-mono text-dense">
-            {[
-              t("permissionEvaluationContextPanel.reviewerPathFields", { fields: context.pathFields.join(", ") || t("permissionEvaluationContextPanel.none") }),
-              t("permissionEvaluationContextPanel.reviewerSensitive", { paths: context.sensitivePathsAdjacent.join(", ") || t("permissionEvaluationContextPanel.none") }),
-            ].join("\n")}
-          </pre>
-        </ReviewRow>
+        {/* Shown only when there are some: which input fields the review read as paths helps nobody decide and is not on the card. */}
+        {context.sensitivePathsAdjacent.length > 0 ? (
+          <ReviewRow label={t("permissionEvaluationContextPanel.labelReviewerInput")}>
+            <PathList paths={context.sensitivePathsAdjacent} empty="" />
+          </ReviewRow>
+        ) : null}
       </div>
     </details>
   );

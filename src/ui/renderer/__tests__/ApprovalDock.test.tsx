@@ -203,7 +203,7 @@ describe("ApprovalDock", () => {
       />,
     );
     await waitFor(() => {
-      expect(document.body.textContent).toContain("sample-plugin의 sample_plugin_decide_approval_with_host을(를) 사용해도 될까요?");
+      expect(document.body.textContent).toContain("sample-plugin의 'sample_plugin_decide_approval_with_host' 도구를 사용해도 될까요?");
       expect(document.body.textContent).toContain("sample_plugin_decide_approval_with_host");
       expect(document.body.textContent).toContain("sample-plugin");
       expect(document.body.textContent).toContain("agent_external_api_call");

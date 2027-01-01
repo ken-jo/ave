@@ -162,6 +162,17 @@ describe("ToolApprovalContent sandbox confines label", () => {
     expect(summary?.textContent).not.toContain("OS 격리 활성");
   });
 
+  it("never says a part is blocked when the host says anything but exactly that", () => {
+    const { summary } = renderSandboxSummary(
+      makeRequest({
+        kind: "os-sandbox", confidence: "verified", platform: "win32", reason: "mixed",
+        confines: { filesystem: "partial" as unknown as boolean, process: false, network: true },
+      }),
+    );
+    expect(summary?.textContent).toContain("막힌 것: 네트워크, 파일: 일부만.");
+    expect(summary?.textContent).toContain("막히지 않은 것: 다른 프로그램 실행.");
+  });
+
   it("shows full-isolation active for a mac/linux full-confine the sandbox runtime", () => {
     const { summary } = renderSandboxSummary(
       makeRequest({

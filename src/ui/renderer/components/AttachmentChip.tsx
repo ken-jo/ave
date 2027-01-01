@@ -290,7 +290,7 @@ export function AttachmentChipCollapsed({
         >
           <StackVisual layers={total} />
           <span
-            className={`max-w-full truncate text-tiny font-mono ${badgeClass(slotsUsed)}`}
+            className={`max-w-full truncate text-tiny tabular-nums ${badgeClass(slotsUsed)}`}
             data-testid="chip-count-badge"
           >
             {isFull

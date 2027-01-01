@@ -7,6 +7,7 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type RefObject,
+  type ReactNode,
 } from "react";
 import {
   isSessionOnlyApprovalMemoryScope,
@@ -180,6 +181,12 @@ function protectedEntryName(entry: string, translate: typeof t): string {
 function protectedPathReason(entry: string | undefined, translate: typeof t): string {
   if (entry === undefined) return translate("toolApprovalDialog.reasonProtectedPathGeneric");
   return translate("toolApprovalDialog.reasonProtectedPath", { entry: revealHiddenCharacters(protectedEntryName(entry, translate), { lineBreaks: true }) });
+}
+
+/** A translated sentence with one path in it: the words in the text font, the path in the code font. */
+function sentenceWithPath(translate: typeof t, key: string, path: string): ReactNode {
+  const [before, after = ""] = translate(key, { path: "\u0000" }).split("\u0000");
+  return <>{before}<code className="font-mono">{path}</code>{after}</>;
 }
 
 /** An extension's host-mediated effect: its kind, and where it lands (the method, and its target when it names one). */
@@ -1132,9 +1139,12 @@ export function ToolApprovalContent({
   const categoryImpact = approvalActionSummary(request, tHook);
   const specificReviewerReason = request.reviewerVerdict?.reason.trim() ?? "";
   // A coded reason is worded below in the user's language; its host text is an English literal kept for audit rows and tool results.
-  const specificHostReason = request.reasonCode || isShellAnalysisLimit ? "" : request.reason.trim();
   const askReason = approvalAskReason(request, tHook) ?? (isShellAnalysisLimit
     ? revealHiddenCharacters(request.reason, { lineBreaks: true }) : null);
+  // An extension's card code that came without the names its sentence needs is not worded: the main line then shows the reason the
+  // request carries, as for a request with no code, and not only the general category.
+  const unwordedCardCode = (request.reasonCode === "plugin-operation" || request.reasonCode === "plugin-effect") && askReason === null;
+  const specificHostReason = (request.reasonCode && !unwordedCardCode) || isShellAnalysisLimit ? "" : request.reason.trim();
   const otherShellReasons = (request.shellReasons ?? []).map((reason) => shellAskReasonText(reason, request.executionCwd, tHook))
     .filter((line) => line !== askReason);
   const shownSecretPattern = request.reasonDetail?.secretPattern
@@ -1184,7 +1194,7 @@ export function ToolApprovalContent({
 
   return (
     <div
-      className={`flex min-h-0 ${scrollWhenShort ? "" : "overflow-hidden "}min-w-0 ${help.scrollDock ? "flex-none" : "flex-1"} flex-col outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${narrowLaneScroll ? "@max-[14rem]:flex-none" : ""}`}
+      className={`flex min-h-0 ${scrollWhenShort ? "" : "overflow-hidden "}min-w-0 ${help.scrollDock ? "flex-none" : "flex-1"} flex-col outline-none ${narrowLaneScroll ? "@max-[14rem]:flex-none" : ""}`}
       data-testid="tool-approval-panel"
       data-pending-count={pendingCount}
       data-approval-request-id={request.id}
@@ -1270,17 +1280,16 @@ export function ToolApprovalContent({
                       allow-always shows the parent folder before the press. */}
                   {isOutOfDir ? (
                     <p
-                      className="mt-0.5 break-all font-mono text-dense"
+                      className="mt-0.5 break-all text-dense"
                       data-testid="approval-decision-target"
                     >
-                      {/* Each line states a consequence of a choice the person has not made yet, never a verdict. */}
+                      {/* Each line states a consequence of a choice the person has not made yet, never a verdict. The sentence is in the
+                          text font; only the path in it is in the code font. */}
                       {decisionIndex === 0
                         ? tHook("dockedApprovalCard.ifDenied")
                         : decisionIndex === 1 && allowOutcome?.subject.kind === "folder"
-                          ? tHook("dockedApprovalCard.ifFolderAllowed", {
-                              path: revealHiddenCharacters(displayHostPath(allowOutcome.subject.path), { lineBreaks: true }),
-                            })
-                          : tHook("dockedApprovalCard.ifAllowedOnce", { path: shownCandidatePath })}
+                          ? sentenceWithPath(tHook, "dockedApprovalCard.ifFolderAllowed", revealHiddenCharacters(displayHostPath(allowOutcome.subject.path), { lineBreaks: true }))
+                          : sentenceWithPath(tHook, "dockedApprovalCard.ifAllowedOnce", shownCandidatePath)}
                     </p>
                   ) : null}
                   {/* The host's own reason for asking stays on the card whatever the purpose or reviewer text says. */}
@@ -1390,10 +1399,11 @@ export function ToolApprovalContent({
                   <code className="font-mono" data-testid="approval-tool-identity">{sourceToolToken(request)}</code>
                 </p>
                 <p className="break-all text-tiny text-muted-foreground">
+                  {/* The conversation by the name the person knows it by, as on the other cards; its id is not a name. */}
                   {tHook("approvalAttribution.rowConversation")}:{" "}
-                  <code className="font-mono" data-testid="approval-conversation-id">
-                    {request.sessionId ?? tHook("approvalAttribution.unattributed")}
-                  </code>
+                  <span className="text-foreground" data-testid="approval-conversation-id">
+                    {request.sessionId ? surfaceLabel : tHook("approvalAttribution.unattributed")}
+                  </span>
                 </p>
                 {reviewOutcome?.reason === "homeFolderRefused" && (decisionModel.variant !== "path-grant" || reviewOutcome.action === "deny") ? (
                   <p className="break-words text-tiny text-muted-foreground">{choiceOutcomeText(tHook, reviewOutcome, "hint")}</p>
@@ -1854,8 +1864,13 @@ function approvalSandboxSummary(request: ApprovalRequest): ReviewBasisRow | null
       [cap.confines.filesystem, t("toolApprovalDialog.sandboxPartFiles")],
       [cap.confines.process, t("toolApprovalDialog.sandboxPartProcess")],
     ] as const;
-    const named = (confined: boolean) => parts.filter(([on]) => on === confined).map(([, name]) => name).join(", ") || t("toolApprovalDialog.sandboxPartNone");
-    value = t("toolApprovalDialog.sandboxNetworkOnly", { blocked: named(true), open: named(false) });
+    // A part is blocked only when the host says exactly that. Anything else that is not "open" is named as partly blocked, so the
+    // sentence can never claim more isolation than there is.
+    const blocked = parts.filter(([on]) => (on as unknown) !== false)
+      .map(([on, name]) => (on as unknown) === true ? name : t("toolApprovalDialog.sandboxPartPartly", { name }));
+    const open = parts.filter(([on]) => (on as unknown) === false).map(([, name]) => name);
+    const listed = (names: readonly string[]) => names.join(", ") || t("toolApprovalDialog.sandboxPartNone");
+    value = t("toolApprovalDialog.sandboxNetworkOnly", { blocked: listed(blocked), open: listed(open) });
   } else {
     value = t("toolApprovalDialog.sandboxActive");
   }

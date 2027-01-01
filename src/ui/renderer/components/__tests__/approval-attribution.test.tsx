@@ -39,7 +39,7 @@ describe("ToolApprovalContent conversation attribution", () => {
     expect(screen.getByTestId("approval-conversation")).not.toHaveTextContent("side-chat-7f21");
   });
 
-  it("keeps the raw session id where a reviewer looks for it: the review details", () => {
+  it("names the conversation by its title in the review details too, never by its id", () => {
     render(
       <ToolApprovalContent
         conversationLabel="분기 회의록 정리"
@@ -52,7 +52,8 @@ describe("ToolApprovalContent conversation attribution", () => {
     const details = screen.getByTestId("approval-review-details");
     const id = screen.getByTestId("approval-conversation-id");
     expect(details.contains(id)).toBe(true);
-    expect(id).toHaveTextContent("side-chat-7f21");
+    expect(id).toHaveTextContent("분기 회의록 정리");
+    expect(id).not.toHaveTextContent("side-chat-7f21");
   });
 
   it("distinguishes two conversations asking for the same tool", () => {

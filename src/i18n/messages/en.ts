@@ -2547,9 +2547,9 @@ export const en = {
   "devToolsPanel.sliderDescription": "Description: The slider position sets the compact trigger threshold (absolute token count). Setting it low lets you reproduce SUMMARIZED / CONTENT_TRUNCATED / FORCED scenarios with a short conversation. Changes are applied to the engine immediately via IPC.",
 
   // dockedApprovalCard
-  "dockedApprovalCard.headline": "'{toolName}' is trying to read outside the allowed directories",
-  "dockedApprovalCard.headlineWrite": "'{toolName}' is trying to write outside the allowed directories",
-  "dockedApprovalCard.headlineShell": "'{toolName}' is trying to use a path outside the allowed directories. Ave cannot confirm it only reads",
+  "dockedApprovalCard.headline": "This reads a file from a folder outside the project.",
+  "dockedApprovalCard.headlineWrite": "This writes a file to a folder outside the project.",
+  "dockedApprovalCard.headlineShell": "This command uses a path outside the project. Ave cannot confirm it only reads.",
   "dockedApprovalCard.ifDenied": "If denied: the tool gets no access to this path.",
   "dockedApprovalCard.ifFolderAllowed": "If you allow this folder: {path}",
   "dockedApprovalCard.ifAllowedOnce": "If you allow once: {path}",
@@ -2640,7 +2640,7 @@ export const en = {
   // egressApprovalCard
   "egressApprovalCard.dockTitle": "Approve Network Access",
   "egressApprovalCard.title": "Allow this network connection?",
-  "egressApprovalCard.body": "A sandboxed {tool} command is waiting for your approval to connect to this host:",
+  "egressApprovalCard.body": "An isolated command wants to connect to this address:",
   "egressApprovalCard.conversation": "Conversation: {conversation}",
   "egressApprovalCard.revokeHint": "You can revoke saved grants in Settings → Permissions → Network.",
   "egressApprovalCard.invalid": "This network request is incomplete and can only be denied.",
@@ -4897,9 +4897,6 @@ export const en = {
   "permissionEvaluationContextPanel.mode": "{mode} mode",
   "permissionEvaluationContextPanel.attended": "running while you watch",
   "permissionEvaluationContextPanel.unattended": "running unattended",
-  "permissionEvaluationContextPanel.reviewerPathFields": "Inputs read as paths: {fields}",
-  "permissionEvaluationContextPanel.reviewerSensitive": "Protected paths nearby: {paths}",
-  "permissionEvaluationContextPanel.none": "none",
   "permissionEvaluationContextPanel.title": "Where it runs and what it may reach",
   "permissionEvaluationContextPanel.labelPolicy": "Policy",
   "permissionEvaluationContextPanel.labelSource": "Source",
@@ -4908,7 +4905,7 @@ export const en = {
   "permissionEvaluationContextPanel.emptyAllowedPaths": "No allowed paths",
   "permissionEvaluationContextPanel.labelTargetPaths": "Target Paths",
   "permissionEvaluationContextPanel.emptyTargetPaths": "No target paths",
-  "permissionEvaluationContextPanel.labelReviewerInput": "What the review used",
+  "permissionEvaluationContextPanel.labelReviewerInput": "Protected paths nearby",
 
   // permissionJudge
   "permissionJudge.pausedConsecutive": "Automatic approval paused after 3 consecutive classifier blocks. Review this action; approving it resumes automatic approval.",
@@ -7692,6 +7689,7 @@ export const en = {
   "toolApprovalDialog.sandboxPartFiles": "files",
   "toolApprovalDialog.sandboxPartProcess": "starting other programs",
   "toolApprovalDialog.sandboxPartNone": "none",
+  "toolApprovalDialog.sandboxPartPartly": "{name}: partly",
   "toolApprovalDialog.rowSandbox": "Security isolation",
   "toolApprovalDialog.hiddenCharactersWarning": "This path contains hidden or reordering characters. They are shown as ⟨U+…⟩ codes so the name you read is the name that is used.",
   "toolApprovalDialog.changeShowAll": "Show all {count} lines",
