@@ -44,7 +44,8 @@ async function executor(mode: "strict" | "auto" | "allow", rules: readonly strin
   return async (name: string, input: Record<string, unknown>, headless = false) => {
     const [result] = await tools.executeConversationTools([{ id: `${name}-call`, name, input }],
       { executionCwd: project, sessionId: "saved-denies", permissionContext: userPermissionContext({ headless }) });
-    return result!;
+    if (result === undefined) throw new Error("no result");
+    return result;
   };
 }
 

@@ -53,7 +53,7 @@ describe("the one list of saved file denies", () => {
     expect(isolatedFileDenies(denies).map(({ rule, access }) => [rule, access])).toEqual([["Read(private/**)", "read"], ["Edit(locked/**)", "edit"]]);
     expect(closedForReading(denies)?.(join(project, "private/a"))).toBe("Read(private/**)");
     expect(closedForReading(denies)?.(join(project, "locked/a"))).toBeUndefined();
-    expect(closedByName(denies!, "edit")?.(join(project, "locked/a"))).toBe("Edit(locked/**)");
+    expect(closedByName(denies ?? { root: project, read: [], edit: [] }, "edit")?.(join(project, "locked/a"))).toBe("Edit(locked/**)");
   });
 
   it("takes a rule saved after the first call", async () => {
