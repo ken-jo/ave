@@ -33,10 +33,12 @@ import { withLiveLookups, withSharedLookups } from "../shared/local-path-io.js";
 import { getPolicyHome } from "../shared/policy-home.js";
 import type { BackgroundShellHandle } from "../shared/shell-tasks.js";
 import type { ContainedShellLifecycle } from "./contained-shell-lifecycle.js";
+import type { MxcFilesystemGrants } from "../permissions/mxc-windows.js";
+import { claimPrivateRead, heldPrivateRead } from "../permissions/sandbox-home-registry.js";
 import { containerShellEnvironment, shellPolicyModel, type PrepareMxcShellLaunchInput } from "./mxc-shell-launch.js";
 import { openShellEgressAdmission } from "./shell-egress-admission.js";
 
-interface PreparePosixShellInput extends Pick<PrepareMxcShellLaunchInput, "egressToken" | "commandLine" | "cwd" | "env" | "timeoutMs"> {
+interface PreparePosixShellInput extends Pick<PrepareMxcShellLaunchInput, "privateRead" | "egressToken" | "commandLine" | "cwd" | "env" | "timeoutMs"> {
   readonly project?: string;
   readonly enclosingRepository?: EnclosingRepositoryGrant;
   /** Control folders (`.git`) the permission check found absent, which this command may create. */
@@ -56,7 +58,17 @@ function assertShellRuntimeRoot(expected: string): void {
   if (requireMxcContainerStartRoot() !== expected) throw new Error("Container runtime root changed before shell launch");
 }
 
-export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, lifecycle: ContainedShellLifecycle) {
+/** The whole folder can be read and nothing in it written: the nearest row is a read, and no other row begins below it. */
+function readsOnly({ readonly, readwrite, denied }: Pick<MxcFilesystemGrants, "readonly" | "readwrite" | "denied">, folder: string, foldsCase: boolean): boolean {
+  const nearest = (rows: readonly string[]) => Math.max(-1, ...rows.filter(row => atOrUnder(folder, row, foldsCase)).map(row => row.length));
+  return nearest(readonly) > Math.max(nearest(readwrite), nearest(denied)) && ![...readwrite, ...denied].some(row => atOrUnder(row, folder, foldsCase));
+}
+
+export async function prepareMxcPosixShellLaunch(asked: PreparePosixShellInput, lifecycle: ContainedShellLifecycle) {
+  if (asked.privateRead !== undefined) claimPrivateRead(asked.privateRead);
+  const privateFolder = asked.privateRead === undefined ? undefined : heldPrivateRead(asked.privateRead).folder;
+  const input = privateFolder === undefined ? asked
+    : { ...asked, allowRead: [...asked.allowRead, privateFolder], floorPierces: [...asked.floorPierces, privateFolder] };
   const linux = process.platform === "linux";
   const linuxReadiness = linux ? requireLinuxShellLaunchReadiness() : undefined;
   const capability = linuxReadiness?.capability ?? detectMxcShellCapability();
@@ -76,7 +88,10 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
       return verifiedExit ? "quarantine" : "until-quit";
     },
   });
-  const { assertAdmission } = egress;
+  const assertAdmission = (): void => {
+    egress.assertAdmission();
+    if (input.privateRead !== undefined) heldPrivateRead(input.privateRead);
+  };
   assertAdmission();
   // The directory the grants are ranked for: staging, the supervisor and the workload each compare it again.
   // macOS only: the Linux route keeps its own launch checks.
@@ -207,6 +222,9 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
   };
   const { lookups, listener, held, newRepositories, grants, narrowedWriteRoots, enclosing, request, environment, ...composed } =
     programs === undefined ? await composeMac() : await composeLinux(programs);
+  if (privateFolder !== undefined && !readsOnly(grants, lookups.canonical(privateFolder), lookups.foldsCase)) {
+    throw new Error("Private folder cannot be granted to this command");
+  }
   if (enclosing !== undefined) lifecycle.defer(holdSandboxGitWrites([enclosing.root, ...enclosing.rows.writableRoots]));
   const { finishMxcBackgroundShell, recordMxcBackgroundShell, retryMxcBackgroundShellStop } =
     await import("../permissions/mxc-background-shell-marker.js");

@@ -28,19 +28,36 @@ const hook = (text: string): void => {
   chmodSync(file, 0o755);
 };
 
+/** The programs that git started through a shell in the isolated commands. The hooks are the person's own. */
+const throughShell = (): unknown[] => {
+  const started = readFileSync(join(root, "trace"), "utf8").split("\n").filter(line => line.includes('"child_start"')).map(line => JSON.parse(line) as { use_shell: boolean; child_class?: string; argv: string[] });
+  expect(started.length).toBeGreaterThan(0);
+  return started.filter(child => child.use_shell && child.child_class !== "hook").map(({ argv }) => argv);
+};
+/** A commit at the remote that the project does not have. */
+const theirs = (name: string, ...more: string[]): string => {
+  const other = join(root, "other");
+  if (!existsSync(other)) git(root, "clone", "-q", remote, other);
+  writeFileSync(join(other, name), `${name}\n`);
+  git(other, "add", name);
+  git(other, "commit", "-q", "-m", name);
+  git(other, "push", "-q", "origin", "HEAD:main", ...more);
+  return git(other, "rev-parse", "HEAD");
+};
+
 /** What a shell tool does with the command, without the isolation: the check of its text, then the run. */
-const execute = (dialect: UnattendedGitRun["dialect"]): UnattendedGitRun["execute"] => async (command, folder, readable): Promise<ToolExecutionResult> => {
+const execute = (dialect: UnattendedGitRun["dialect"]): UnattendedGitRun["execute"] => async (command, folder, privateRead): Promise<ToolExecutionResult> => {
   built.push(command);
-  const folders = checkedShellFolders({ extraAllowedDirectories: [], ...(readable === undefined ? {} : { isolatedRead: readable }) });
+  const folders = checkedShellFolders({ extraAllowedDirectories: [], ...(privateRead === undefined ? {} : { privateRead }) });
   const violation = dialect === "bash" ? findShellPathPolicyViolation(command, folder, project, folders, true)
     : await findPowerShellCommandPathViolation(command, folder, project, folders, true);
   if (violation) return { output: violation.reason, isError: true };
   const [program, args] = dialect === "bash" ? [windows ? resolveShell().cmd : "bash", ["-c", command]] as const : ["powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command]] as const;
-  const { status, stdout, stderr } = spawnSync(program, args, { cwd: folder, encoding: "utf8" });
+  const { status, stdout, stderr } = spawnSync(program, args, { cwd: folder, encoding: "utf8", env: { ...process.env, GIT_TRACE2_EVENT: join(root, "trace") } });
   return { output: `${stdout}${stderr}`, isError: status !== 0, metadata: { returncode: status ?? 1 } };
 };
 const run = (dialect: UnattendedGitRun["dialect"], step: UnattendedGitStep, over: Partial<UnattendedGitRun> = {}): Promise<ToolExecutionResult> =>
-  runUnattendedGitLine({ kind: "remote", folders: [], step }, { cwd: project, dialect, timeoutMs: 60_000, signal: undefined, folderViolation: () => null, isolatedCanWrite: () => false,
+  runUnattendedGitLine({ kind: "remote", folders: [], step }, { cwd: project, dialect, timeoutMs: 60_000, signal: undefined, folderViolation: () => null, isolatedCanWrite: createSandboxWriteTest([project]),
     work: { runBegan: undefined, addressRule: async () => "allow" }, execute: execute(dialect), ...over });
 const push = (over: Partial<Extract<UnattendedGitStep, { kind: "push" }>> = {}): UnattendedGitStep =>
   ({ kind: "push", remote: "origin", refs: ["HEAD:refs/heads/main"], flags: [], upstream: false, dryRun: false, skipsHook: false, ...over });
@@ -95,9 +112,11 @@ describe.each(SHELLS)("the commands Ave builds for git in %s", (dialect) => {
     expect(git(remote, "rev-parse", "refs/heads/main")).toBe(git(project, "rev-parse", "HEAD"));
   });
 
-  it.runIf(!windows).each(["ssh://git@example.test/a/remote.git", "git@example.test:a/remote.git", "work-alias:remote.git"])("pass the check of the shell tool and do their work: %s", async (address) => {
+  it.each(["ssh://git@example.test/a/remote.git", "git@example.test:a/remote.git", "work-alias:remote.git"])("pass the check of the shell tool and do their work: %s", async (address) => {
     git(project, "remote", "add", "origin", address);
-    hook("#!/bin/sh\ncat > hook-input\necho \"$1 $2\" >> hook-input\n");
+    // On Windows a hook for sh is refused, so this one is for a program of its own.
+    hook(windows ? `#!/usr/bin/node\nrequire("node:fs").writeFileSync("hook-input", require("node:fs").readFileSync(0, "utf8") + process.argv.slice(2).join(" ") + "\\n");\n`
+      : "#!/bin/sh\ncat > hook-input\necho \"$1 $2\" >> hook-input\n");
     const pushed = await run(dialect, push({ upstream: true }));
     expect(pushed, pushed.output).toMatchObject({ isError: false });
     const head = git(project, "rev-parse", "HEAD");
@@ -119,7 +138,77 @@ describe.each(SHELLS)("the commands Ave builds for git in %s", (dialect) => {
     expect(fetched, fetched.output).toMatchObject({ isError: false });
     expect(git(project, "rev-parse", "v1")).toBe(git(other, "rev-parse", "HEAD"));
     // A hook, what was pushed, what was pulled and its merge.
-    expect(built.map(command => /^git '(?:-c' '[^']*' ')?(\w+)'/u.exec(command)?.[1])).toEqual(expect.arrayContaining(["hook", "fetch", "pull"]));
+    expect(built.map(command => /^git '(?:-c' '[^']*' ')?(\w+)'/u.exec(command)?.[1])).toEqual(expect.arrayContaining(["hook", "fetch", "merge"]));
+    expect(throughShell()).toEqual([]);
+  });
+
+  it("bring what was fetched into the project, also nothing, what is gone, and into a shallow one", async () => {
+    git(project, "remote", "add", "origin", "ssh://git@example.test/remote.git");
+    for (const name of ["a", "b", "c"]) git(project, "commit", "-q", "--allow-empty", "-m", name);
+    git(project, "push", "-q", "origin", "HEAD:main", "HEAD:old");
+    // Housekeeping is due each time.
+    for (const key of ["gc.autoDetach", "maintenance.autoDetach"]) git(root, "config", "--global", key, "false");
+    git(root, "config", "--global", "gc.auto", "1");
+    const fetched = async (cwd: string, over: Partial<Extract<UnattendedGitStep, { kind: "fetch" }>> = {}): Promise<void> => {
+      const result = await run(dialect, fetch(over), { cwd });
+      expect(result, result.output).toMatchObject({ isError: false });
+      expect(result.output).not.toContain("FETCH_HEAD was not written");
+    };
+    await fetched(project);
+    expect(git(project, "rev-parse", "origin/old")).toBe(git(project, "rev-parse", "HEAD"));
+    await fetched(project);
+    const shallow = join(project, "shallow");
+    git(project, "clone", "-q", "--depth", "1", `file://${toForwardSlashes(remote).replace(/^(?!\/)/u, "/")}`, shallow);
+    git(shallow, "remote", "set-url", "origin", "ssh://git@example.test/remote.git");
+    const tip = theirs("new.txt", ":old");
+    git(root, "config", "--global", "fetch.prune", "true");
+    await fetched(shallow);
+    expect(git(shallow, "rev-list", "--count", "origin/main")).toBe("2");
+    // What only the project knows is not the remote's to remove.
+    git(project, "tag", "mine");
+    git(project, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+    await fetched(project);
+    expect(git(project, "for-each-ref", "--format=%(refname) %(objectname)", "refs/remotes", "refs/tags").split("\n"))
+      .toEqual([`refs/remotes/origin/HEAD ${tip}`, `refs/remotes/origin/main ${tip}`, `refs/tags/mine ${git(project, "rev-parse", "HEAD")}`]);
+    await fetched(project, { refs: ["main"] });
+    expect(git(project, "rev-parse", "FETCH_HEAD")).toBe(tip);
+    await fetched(project, { refs: ["main"] });
+    expect(readFileSync(join(project, ".git", "FETCH_HEAD"), "utf8")).toBe(`${tip}\t\tbranch 'main' of ssh://example.test/remote\n`);
+    // Without a name it lists everything fetched, and the project has each object. A linked working tree and a nested repository have a file of their own, and
+    // the shallow one asks for one branch only.
+    git(project, "worktree", "add", "-q", "--detach", "tree");
+    const other = join(root, "other");
+    git(other, "tag", "-a", "-m", "one", "one");
+    git(other, "commit", "-q", "--allow-empty", "-m", "beside");
+    git(other, "push", "-q", "origin", "HEAD:side", "one");
+    for (const cwd of [project, join(project, "tree"), shallow]) {
+      await fetched(cwd, { flags: ["--tags"] });
+      const lines = readFileSync(git(cwd, "rev-parse", "--path-format=absolute", "--git-path", "FETCH_HEAD"), "utf8").trimEnd().split("\n");
+      expect(lines.map(line => line.split("\t").at(-1)).sort(), cwd).toEqual(["branch 'main'", ...cwd === shallow ? [] : ["branch 'side'"], "tag 'one'"].map(what => `${what} of ssh://example.test/remote`));
+      for (const line of lines) git(cwd, "cat-file", "-e", line.split("\t")[0] ?? "");
+    }
+    // Pruning takes nothing away that the remote still has or never had.
+    expect(git(project, "for-each-ref", "--format=%(refname)", "refs/remotes", "refs/tags").split("\n"))
+      .toEqual(["refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/remotes/origin/side", "refs/tags/mine", "refs/tags/one"]);
+    expect(git(project, "fsck", "--connectivity-only")).toBe("");
+    expect(throughShell()).toEqual([]);
+  });
+
+  it.each([
+    ["nothing", [], [], "refused"], ["--no-rebase", [], ["--no-rebase"], "merged"], ["--ff-only over a rebase", [["pull.rebase", "true"]], ["--ff-only"], "refused"],
+    ["pull.rebase", [["pull.rebase", "true"]], [], "rebased"], ["pull.rebase=merges", [["pull.rebase", "merges"]], [], "rebased"], ["pull.rebase=false", [["pull.rebase", "false"]], [], "merged"],
+    ["the branch over pull.rebase", [["pull.rebase", "true"], ["branch.main.rebase", "false"]], [], "merged"], ["pull.ff=only", [["pull.ff", "only"]], [], "refused"], ["a rebase by hand", [["pull.rebase", "interactive"]], [], "refused"],
+  ] as const)("end a pull as git pull does, with the choice in %s", async (_name, settings, merge, end) => {
+    git(project, "remote", "add", "origin", "ssh://git@example.test/remote.git");
+    git(project, "push", "-q", "-u", "origin", "HEAD:main");
+    const tip = theirs("theirs.txt");
+    git(project, "commit", "-q", "--allow-empty", "-m", "ours");
+    const ours = git(project, "rev-parse", "HEAD");
+    for (const [key, value] of settings) git(root, "config", "--global", key, value);
+    const pulled = await run(dialect, fetch({ merge }));
+    expect(pulled, pulled.output).toMatchObject({ isError: end === "refused" });
+    expect(git(project, "log", "-1", "--format=%P|%s")).toBe({ refused: `${git(project, "rev-parse", `${ours}^`)}|ours`, merged: `${ours} ${tip}|Merge remote-tracking branch 'origin/main'`, rebased: `${tip}|ours` }[end]);
+    expect(throughShell()).toEqual([]);
   });
 
   it.runIf(!windows)("say why the hook stopped the push, and claim no more than is known", async () => {
@@ -156,7 +245,7 @@ describe.each(SHELLS)("the commands Ave builds for git in %s", (dialect) => {
     expect(await older("2.34.1")).toMatchObject({ isError: false });
   });
 
-  it.runIf(!windows)("are refused the private folder without the one-call read", async () => {
+  it("are refused the private folder without the one-call read", async () => {
     git(project, "remote", "add", "origin", "ssh://git@example.test/remote.git");
     const without = execute(dialect);
     git(project, "push", "-q", "origin", "HEAD:main");

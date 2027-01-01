@@ -185,6 +185,8 @@ process.exit(require("node:child_process").spawnSync("git", [service.slice(4), $
       const pushed = await run(`git -C ${name} push origin HEAD:refs/heads/from-${name} && git -C ${name} fetch origin`);
       expect(remoteHead(`from-${name}`), pushed).toBe(git(join(project, name), "rev-parse", "HEAD"));
       expect(git(join(project, name), "rev-parse", "origin/main"), pushed).toBe(remoteHead());
+      const fetchHead = readFileSync(git(join(project, name), "rev-parse", "--path-format=absolute", "--git-path", "FETCH_HEAD"), "utf8");
+      expect(fetchHead.replaceAll("not-for-merge", ""), pushed).toContain(`${remoteHead()}\t\tbranch 'main' of ssh://example.test/remote\n`);
     }
 
     // An address that this run wrote is a new connection; the same repository counts in the next run.
