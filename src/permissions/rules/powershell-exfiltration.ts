@@ -36,7 +36,7 @@ import {
   type PowerShellTraversalValue,
 } from "../../shared/powershell-recursive-traversal.js";
 
-import { createPermissionPathEvidence, keepProjectEscapes, PROTECTED_ROOT_ENTRIES, resolvePathForPolicy, SENSITIVE_PATH_ENTRIES, SENSITIVE_PATH_PATTERNS, type PermissionPathEvidence } from "../sensitive-paths.js";
+import { createKeyMaterialPathMatcher, createPermissionPathEvidence, keepProjectEscapes, PROTECTED_ROOT_ENTRIES, resolvePathForPolicy, SENSITIVE_PATH_ENTRIES, SENSITIVE_PATH_PATTERNS, type PermissionPathEvidence } from "../sensitive-paths.js";
 import { aveHome } from "../../shared/ave-home.js";
 import { isPowerShellFilesystemSyntax, localDriveAlias, modelShellPath, powerShellProviderPathReadings } from "../../shared/shell-native-path.js";
 import { resolveShellFilesystemPath } from "../../shared/shell-filesystem-path.js";
@@ -983,7 +983,7 @@ function keepsListing({ tokens }: PsCommand, place: number, listed = true): bool
  */
 function planPowerShellCode(pipelines: readonly PsPipeline[]): CodePlan | undefined {
   const parts: WorkPlan[] = [];
-  const read = new Set<PsCommand>();
+  const read = new Set<PsCommand>(), keyMaterial = createKeyMaterialPathMatcher();
   const expression = (tokens: readonly PsToken[], listed: boolean): boolean => tokens.every((token, index) => {
     if (token.kind === "group") return body(token, listed);
     if (token.reason !== undefined || !token.nested.every(nested => statements(nested, listed))) return false;
@@ -1003,8 +1003,9 @@ function planPowerShellCode(pipelines: readonly PsPipeline[]): CodePlan | undefi
       (token.quoted ? readableQuote(token.raw) : /^(?:[\w.,*?-]+|-\w+:(?:\w+|\$true|\$false))$/iu.test(token.raw)) &&
       (name !== "foreach-object" || /^-?\w+(?::\w+)?$/u.test(token.text) && !ACTING_MEMBER.test(token.text.replace(/^-\w+:/u, ""))));
   /** A reading command with lists, patterns or listed files among its words. */
-  const reads = (command: PsCommand, listed: boolean): WorkPlan | undefined => {
+  const reads = (command: PsCommand, listed: boolean): ReturnType<typeof planWorkCommand> => {
     const argv: string[] = [], operands: string[] = [];
+    let filtered = false;
     for (const [index, token] of command.tokens.entries()) {
       const previous = command.tokens[index - 1];
       const option = previous?.kind === "word" && !previous.quoted ? previous.raw.toLowerCase() : "";
@@ -1021,11 +1022,13 @@ function planPowerShellCode(pipelines: readonly PsPipeline[]): CodePlan | undefi
       }
       if (token.raw === "," && index > 1) continue;
       const list = option === "," || option.endsWith(",");
+      if (!list) filtered = /^-(?:include|exclude|filter|pattern|replace)$/u.test(option);
       const value = literalWordValue(token);
       const flag = /^(-\w+):\$(?:true|false)$/iu.exec(token.raw)?.[1];
       if (flag) argv.push(flag);
       else if (listed && !token.quoted && LISTED_FILE.test(token.raw)) argv.push(".");
-      else if (value === undefined && !/^[\w.*?/\\-]+$/u.test(token.raw)) return undefined;
+      // A wildcard path keeps its card; the endings of a listing are no path.
+      else if (/[*?[]/u.test(value ?? token.raw) ? !filtered || value === undefined && !/^[\w.*?-]+$/u.test(token.raw) : value === undefined) return undefined;
       else {
         const word = value ?? token.raw;
         if (option !== "-pattern" && /^[^\\/]*:(?![\\/])/u.test(word)) return undefined;
@@ -1068,8 +1071,9 @@ function planPowerShellCode(pipelines: readonly PsPipeline[]): CodePlan | undefi
     if (!plan || nested && "enters" in plan) return false;
     if (!literal) read.add(command);
     // `*.env` finds `.env`, `*.pem` any key.
-    const endings = command.tokens.flatMap(token => token.kind === "word" && /^\*?\.\w+$/u.test(token.text) ? [token.text.replace("*", ""), `"${token.text.replace("*", "x")}"`] : []);
-    parts.push({ ...plan, code: [...plan.code ?? [], ...endings] });
+    const endings = command.tokens.flatMap(token => token.kind === "word" && /^\*?\.\w+$/u.test(token.text) ? [token.text.replace("*", "")] : []);
+    if (endings.some(ending => keyMaterial(`x${ending}`))) return false;
+    parts.push({ ...plan, code: [...plan.code ?? [], ...endings, ...endings.map(ending => `"x${ending}"`)] });
     return true;
   };
   const statements = (body: readonly PsPipeline[], outer: boolean): boolean => body.every(pipeline => {
