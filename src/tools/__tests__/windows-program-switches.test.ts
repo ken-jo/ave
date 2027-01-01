@@ -82,7 +82,10 @@ describe.runIf(process.platform === "win32")("switches of Windows programs in Po
 
     it.each([[">nul powershell -enc AAAA"], ["2>nul node /temp/x.js"], ["src\\tool.exe/temp/x"], ["./tool/temp/x"],
       ["\"C:\\a b\\node.exe\"/temp/x"], ["no\"de\"/temp/x"], ["if 1==1 node/temp/x.js"], ["if exist a node/temp/x.js"], ["start node/temp/x.js"], ["call node/temp/x.js"],
-      ["cmd /cnode/temp/x.js"], ["cmd /s /c node/temp/x.js"], ["cmd.exe/d/s/c node/temp/x.js"], ["C:/a/node.exe/temp/x"]])("keeps %s", (text) => expect(check(["cmd", "/c", text])).not.toBeNull());
+      ["cmd /cnode/temp/x.js"], ["cmd /s /c node/temp/x.js"], ["cmd.exe/d/s/c node/temp/x.js"], ["C:/a/node.exe/temp/x"],
+      // cmd starts the whole path when that file exists.
+      ["C:\\Windows\\System32\\WindowsPowerShell\\v1.0/powershell -enc AAAA"], ["tools\\bin/powershell -enc AAAA"], ["C:\\Windows\\System32/taskkill /im node.exe"],
+      ["tools\\findstr/i word a.txt"], ["\"findstr/i\" word a.txt"], ["cmd /c \"C:\\a b\\node.exe\"/temp/x"], ["\"C:\\a b\"\\node/temp/x"], ["\"tasklist/v\""]])("keeps %s", (text) => expect(check(["cmd", "/c", text])).not.toBeNull());
   });
 
   describe("words that are names for a native program", () => {

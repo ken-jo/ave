@@ -60,9 +60,12 @@ export function isWindowsProgramSwitch(argv: readonly (string | undefined)[], in
   return index > 0 && Object.hasOwn(table, name) && table[name]?.test(argv[index] ?? "") === true;
 }
 
-const COMMAND_IN_CMD_TEXT = /(^|[&|\r\n])((?:[\s@(,;=]|call\s|\d?[<>]{1,2}&?\s*[^\s&|()<>"]+\s|cmd(?:\.(?:exe|com))?(?:\s*\/[a-z](?=[\s/]))+\s)*)(?!(?:[a-z]:|\.+)\/)((?:"[^"]*"|[^\s"&|()<>,;=/])+)(?=\/)|"[^"]*"/giu;
+const CMD_LEAD = String.raw`(^|[&|\r\n])((?:[\s@(,;=]|call\s|\d?[<>]{1,2}&?\s*[^\s&|()<>"]+\s|cmd(?:\.(?:exe|com))?(?:\s*/[a-z](?=[\s/]))+\s)*)`;
+const COMMAND_IN_CMD_TEXT = new RegExp(String.raw`${CMD_LEAD}((?!\.+/)(?:"[^"/\\:]*"|[^\s"&|()<>,;=/\\:])+)(?=/)|"[^"]*"`, "giu");
+const SPACED_PROGRAM_WITH_SLASH = new RegExp(String.raw`${CMD_LEAD}(?=[^\s"&|()<>,;=]*"[^"]*\s)(?:"[^"/]*"|[^\s"&|()<>,;=/])*(?:/|"[^"/]*/)`, "iu");
 
-/** Text for cmd with a space where cmd ends a program's name: `node/temp/x.js` starts `node` with `/temp/x.js`. A name after a drive (`C:/a/b.exe`) stays. */
+/** Text for cmd with a space where cmd ends a program's name: `node/temp/x.js` starts `node` with `/temp/x.js`. A path stays as it is:
+ * cmd starts all of `C:\bin/tool` when that file exists, and `C:\bin` when not. */
 export function separateCmdPrograms(text: string): string {
   return text.replace(COMMAND_IN_CMD_TEXT, (found, before: string | undefined, lead: string, name: string) =>
     before === undefined ? found : `${before}${lead.replace(/cmd(?:\.(?:exe|com))?(?=\/)/giu, "$& ")}${name} `);
@@ -72,11 +75,11 @@ export function separateCmdPrograms(text: string): string {
 export function cmdTextCommands(text: string): string[][] | undefined {
   if (/[%^]/u.test(text)) return undefined;
   const commands = separateCmdPrograms(text).replaceAll('"', "").split(/[&|()\r\n]+/u);
-  // Behind a redirect in front, the program is not the first word.
-  if (commands.some((command) => /^[\s@,;=]*\d?[<>]/u.test(command))) return undefined;
-  return commands.map(separateCmdPrograms)
+  // Behind a redirect in front, the program is not the first word. A quoted program name with a space and a slash may end at either.
+  if (SPACED_PROGRAM_WITH_SLASH.test(text) || commands.some((command) => /^[\s@,;=]*\d?[<>]/u.test(command))) return undefined;
+  return commands
     // cmd needs no space behind its own commands: `type..\x`, `dir/b`.
-    .map((command) => command.replace(/(^|[\s@])(type|copy|move|ren|rename|del|erase|dir|md|mkdir|rd|rmdir|cd|chdir|pushd|echo|call|start|mklink)(?=[.\\:])/giu, "$1$2 ")
+    .map((command) => command.replace(/(^|[\s@])(type|copy|move|ren|rename|del|erase|dir|md|mkdir|rd|rmdir|cd|chdir|pushd|echo|call|start|mklink)(?=[.\\/:])/giu, "$1$2 ")
       .split(/[\s<>,;=+]+/u).map((word, index) => index === 0 ? word.replace(/^@+/u, "") : word).filter(Boolean))
     .filter((words) => words.length > 0);
 }
