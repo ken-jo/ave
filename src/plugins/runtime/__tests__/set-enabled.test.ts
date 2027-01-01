@@ -79,12 +79,16 @@ describe("PluginRuntime — active/inactive toggle (#1176)", () => {
   let registryPath: string;
   let manifestPath: string;
 
+  // A lock folder can be released while the tree is walked. An entry that is gone needs no more cleanup; any other error is reported.
   async function makeTreeWritable(path: string): Promise<void> {
-    const info = await lstat(path).catch(() => undefined);
-    if (!info?.isDirectory()) return;
-    await chmod(path, 0o700);
-    for (const entry of await readdir(path, { withFileTypes: true })) {
-      if (entry.isDirectory()) await makeTreeWritable(join(path, entry.name));
+    try {
+      if (!(await lstat(path)).isDirectory()) return;
+      await chmod(path, 0o700);
+      for (const entry of await readdir(path, { withFileTypes: true })) {
+        if (entry.isDirectory()) await makeTreeWritable(join(path, entry.name));
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
   }
 
