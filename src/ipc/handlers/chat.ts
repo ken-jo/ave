@@ -376,13 +376,19 @@ export async function markMainActiveAfterTurn(
             projectRoot: typeof conversationLoop.getSessionProjectRoot === "function" ? conversationLoop.getSessionProjectRoot() ?? undefined : undefined,
             projectName: typeof conversationLoop.getSessionProjectName === "function" ? conversationLoop.getSessionProjectName() ?? undefined : undefined,
           };
-      if (project.projectRoot || project.projectName) {
-        const existing = memoryManager.sessions.loadSessionMetadata(conversationLoop.getSessionId()) ?? {};
-        await memoryManager.sessions.saveSessionMetadata(conversationLoop.getSessionId(), {
-          ...existing,
-          sessionKind: "main",
-          ...project,
-        });
+      const { projectRoot, projectName } = project;
+      if (projectRoot || projectName) {
+        await memoryManager.sessions.updateSessionMetadata(conversationLoop.getSessionId(), (current) => {
+          if (current?.sessionKind === "main"
+            && (!projectRoot || projectRoot === current.projectRoot)
+            && (!projectName || projectName === current.projectName)) return undefined;
+          return {
+            ...current,
+            sessionKind: "main",
+            ...(projectRoot ? { projectRoot } : {}),
+            ...(projectName ? { projectName } : {}),
+          };
+        }, { projectRoot });
       }
     }
     await memoryManager.sessions.markMainActiveResume(conversationLoop.getSessionId());

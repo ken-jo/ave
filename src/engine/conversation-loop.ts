@@ -676,11 +676,12 @@ export class ConversationLoop {
   /** Whether the next sub-agents of this conversation get their model by their task. Those that run keep theirs. */
   async pickSubAgentModels(byTask: boolean): Promise<void> {
     const { sessions } = this.deps.memoryManager;
-    await sessions.saveSessionMetadata(this.sessionId, {
-      ...(sessions.loadSessionMetadata(this.sessionId) ?? { sessionKind: this.sessionKind }),
-      ...(this.sessionToolHelp ? { toolHelp: this.sessionToolHelp } : {}),
+    const { sessionId, sessionKind, sessionToolHelp } = this;
+    await sessions.updateSessionMetadata(sessionId, (current) => ({
+      ...(current ?? { sessionKind }),
+      ...(!current?.toolHelp && sessionToolHelp ? { toolHelp: sessionToolHelp } : {}),
       subAgentsOnHard: byTask ? undefined : true,
-    });
+    }));
     this.#notifyModelPick();
   }
 

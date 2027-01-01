@@ -221,6 +221,7 @@ async function registerWithGroups(
       markMainActiveFresh: vi.fn(async () => undefined),
       markMainActiveResume: vi.fn(async () => undefined),
       saveSessionMetadata: vi.fn(async () => undefined),
+      updateSessionMetadata: vi.fn(async () => undefined),
       loadSessionMetadata: vi.fn((_id: string) => null),
       saveSession: vi.fn(async () => undefined),
       pruneCheckpointsDiscardedByRewind: vi.fn(async () => undefined),

@@ -671,12 +671,13 @@ async function runTurnInSpan(
     if (self.sessionToolHelp && !self.deps.disableSessionPersistence && self.history.length === 0
       && self.sessionKind === "main" && effectiveSessionId === self.sessionId) {
       const { sessions } = self.deps.memoryManager;
-      const metadata = sessions.loadSessionMetadata(effectiveSessionId);
-      if (!metadata?.toolHelp) {
-        await sessions.saveSessionMetadata(effectiveSessionId, {
-          ...(self.sessionProjectIsDefault ? {} : self.getSessionProjectContext()),
-          ...metadata, sessionKind: "main", toolHelp: self.sessionToolHelp,
-        }, "before-journal");
+      if (!sessions.loadSessionMetadata(effectiveSessionId)?.toolHelp) {
+        const toolHelp = self.sessionToolHelp;
+        const project = self.sessionProjectIsDefault ? undefined : self.getSessionProjectContext();
+        await sessions.updateSessionMetadata(effectiveSessionId, (current) => {
+          if (current?.toolHelp) return undefined;
+          return { ...project, ...current, sessionKind: "main", toolHelp };
+        }, { projectRoot: project?.projectRoot, hint: "before-journal" });
       }
     }
     // The prompt gate can still refuse or be cancelled. Only now may replay revoke the old rows' quote evidence.
