@@ -570,7 +570,7 @@ describe("the fixed text given to a nested shell (owner decision 2026-12-25)", (
       "xargs rm x", "xargs sh -c 'rm x'", "find . -exec rm x ';'", "find . -exec sh -c 'rm x' ';'", "eval 'rm x'", "trap 'rm x' EXIT", "npx -c 'rm x'",
       "git bisect run rm x", "git rebase -x 'rm x' main", "git submodule foreach 'rm x'",
       // The text of a package runner, behind any wrapper.
-      "npx -c 'rm x'", "timeout 60 npx -c 'rm x'", "env npx --call 'rm x'", "sudo npm exec -c 'rm x'", "nice npx -p p -c 'rm x'", "timeout 5 find . -exec rm x ';'", "cmd /c rm x", "timeout 5 powershell -Command rm x", "unshare -p rm x",
+      "npx -c 'rm x'", "timeout 60 npx -c 'rm x'", "env npx --call 'rm x'", "sudo npm exec -c 'rm x'", "nice npx -p p -c 'rm x'", "timeout 5 find . -exec rm x ';'", "cmd /c rm x", "cmd //c rm x", "timeout 5 powershell -Command rm x", "unshare -p rm x",
       // `script` joins the words behind `--` for a shell, `su` hands it the words behind the user.
       "script -q f -- echo 'y; rm x'", "su b -- -c 'rm x'",
       // A program whose own language starts another one.

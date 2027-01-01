@@ -152,7 +152,7 @@ function wrappedStarts(argv: readonly string[], start: number): number[] {
   if (name === "arch") return [placeBehindOptions(argv, start + 1, "", ["-arch", "-d", "-e"])].filter(at => at < argv.length);
   // A shell of this family runs a script or a text, never one of its words. `cmd /c` and `powershell -Command` run theirs.
   if (!carriesCommand(name) || name === "ssh" || SHELLS.includes(name) && !OTHER_SHELLS.has(name)) return [];
-  if (!hasWrapperGrammar(name)) return wordsAfterOptions(argv, start + 1, /^(?:[\d.]+[smhd]?$|\w+=)/u);
+  if (!hasWrapperGrammar(name)) return wordsAfterOptions(argv, start + 1, /^(?:[\d.]+[smhd]?$|\w+=|\/{1,2}[A-Za-z]$)/u);
   const { index, code, candidateRange } = wrapperCommand(argv, 1, start);
   const found = index < argv.length && code === undefined ? [index] : [];
   // Behind an option that Ave does not know every word may be the command, up to one that starts a command itself.
