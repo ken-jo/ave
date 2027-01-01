@@ -222,7 +222,8 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
     const own = mkdtempSync(join(host.privateFolder, "settings-")), copy = join(own, "config");
     writeFileSync(copy, text);
     for (const [key, value] of entries) await read(["config", "--file", copy, key, value], "The settings of the repository could not be written.");
-    // The new file waits where no isolated command can write: in the private folder, or for a project on another disk in the repository's hooks folder.
+    // The new file waits in the private folder, or for a project on another disk in the repository's hooks folder. Isolated commands cannot write to either.
+    // A repository nested in the project is ordinary content on Linux and Windows, settings and hooks alike: there only the comparison below guards the file.
     const sameDisk = lstatSync(own).dev === lstatSync(common).dev;
     if (!sameDisk && lstatSync(join(common, "hooks"), { throwIfNoEntry: false })?.isSymbolicLink()) refuse("The project is on another disk than Ave's own folder and its .git/hooks is a link, so Ave has no safe place for the new settings file.");
     const staged = sameDisk ? holdDir(own) : folder.ensure("hooks");
@@ -276,6 +277,11 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
     if (updates.length > 0) {
       if (hasHook(repository, "pre-push")) {
         const { folder, own: isolatedFinds } = repository.hooks;
+        // The isolated shell may find another git than Ave does, so that one is asked.
+        const asking = await host.runIsolatedGit([["--version"]]);
+        const version = /^git version ((\d+)\.(\d+)\S*)/mu.exec(asking.output);
+        if (!asking.ok || version === null) return { ok: false, output: `${asking.output.trimEnd()}\nThe pre-push hook could not be started. Nothing was pushed.`.trimStart() };
+        if (Number(version[2]) < 2 || Number(version[2]) === 2 && Number(version[3]) < 40) return { ok: false, output: `Pushing with nobody there needs Git 2.40 or newer for a project with a pre-push hook. The isolated shell finds ${version[1]}. Nothing was pushed.` };
         const list = join(mkdtempSync(join(host.privateFolder, "hook-")), "updates");
         writeFileSync(list, updates.map(({ from, id, to, old }) => `${from} ${id} ${to} ${old}\n`).join(""));
         const hook = await host.runPrePush({ ...(isolatedFinds ? {} : { folder }), remote, url, list });
@@ -347,11 +353,11 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
   }
 }
 
-/** Why the push stopped at its hook: only a hook that ran can have refused it. */
-function hookFailure({ started, output }: Ran, file: string): string {
+/** Why the push stopped at its hook. Git reports a hook that it could not start much like one that refused, so only a command that never ran is told apart. */
+function hookFailure({ started }: Ran, file: string): string {
   const shell = process.platform === "win32" && existsSync(file) && /^#!.*\b(?:ba|da|z)?sh\b/u.test(readFileSync(file, "latin1").split("\n", 1)[0] ?? "");
   if (started && shell) return "The pre-push hook is written for sh, which does not run in the isolation on Windows, so the hook could not be started.";
-  return started && !/^(?:error|fatal): (?:cannot (?:run|spawn|exec)|unable to (?:create|start)) /mu.test(output) ? "The pre-push hook ran and did not pass." : "The pre-push hook could not be started.";
+  return started ? "The pre-push hook could not be started or did not pass." : "The pre-push hook could not be started.";
 }
 
 const versionAt = (path: string): string | undefined => holdDir(dirname(path)).fileVersion(basename(path));

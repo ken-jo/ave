@@ -95,7 +95,7 @@ process.exit(require("node:child_process").spawnSync("git", [service.slice(4), $
     writeFileSync(join(project, "stop"), "");
     const held = await run("git commit -am second && git push && git branch after-push");
     expect(held).toContain("the hook ran");
-    expect(held).toContain("The pre-push hook ran and did not pass. Nothing was pushed.");
+    expect(held).toContain("The pre-push hook could not be started or did not pass. Nothing was pushed.");
     expect(remoteHead()).toBe(before);
     expect(git(project, "branch", "--list", "after-push")).toBe("");
     const head = git(project, "rev-parse", "HEAD");
@@ -108,9 +108,9 @@ process.exit(require("node:child_process").spawnSync("git", [service.slice(4), $
     // A hooks folder the user set for every repository counts too, and one that cannot start stops the push.
     hook(join(home, "hooks"), "echo the hook of the user; exit 3");
     git(project, "config", "--global", "core.hooksPath", join(home, "hooks"));
-    await refused("git push origin HEAD:refs/heads/elsewhere", /the hook of the user\n[\s\S]*ran and did not pass\. Nothing was pushed/u);
+    await refused("git push origin HEAD:refs/heads/elsewhere", /the hook of the user\n[\s\S]*could not be started or did not pass\. Nothing was pushed/u);
     writeFileSync(join(home, "hooks", "pre-push"), "#!/no/such/program\n");
-    await refused("git push origin HEAD:refs/heads/elsewhere", /could not be started\. Nothing was pushed/u);
+    await refused("git push origin HEAD:refs/heads/elsewhere", /could not be started or did not pass\. Nothing was pushed/u);
     git(project, "config", "--global", "--unset", "core.hooksPath");
 
     // Nothing is overwritten or deleted, however it is written.
@@ -266,11 +266,12 @@ for (;;) if (seen() > first) { fs.appendFileSync(target, line); process.exit(); 
       writeFileSync(config, readFileSync(config, "utf8").replaceAll(/\[remote "origin"\]\n\turl = ssh:\/\/git@elsewhere.*\n.*\n/gu, ""));
     }
 
-    // With the project on another disk the new settings file waits in the hooks folder: an isolated program writes beside it, but not there.
-    writeFileSync(join(project, "reach.sh"), ": > forged/.git/beside\n: > forged/.git/hooks/config.ave\nexit 0\n");
+    // With the project on another disk the new settings file waits in the hooks folder, which an isolated program cannot write.
+    // Only macOS guards a repository nested in the project too; elsewhere that one is ordinary content, and the comparison after the swap guards the file.
+    writeFileSync(join(project, "reach.sh"), ": > forged/.git/beside\n: > forged/.git/hooks/config.ave\n: > .git/hooks/config.ave\nexit 0\n");
     const reach = await run("sh reach.sh", "allow", "command line");
-    expect.soft(["beside", "hooks/config.ave"].map(name => existsSync(join(forged, ".git", name))), reach).toEqual([true, false]);
-    execFileSync("rm", ["-f", join(forged, ".git", "beside"), join(project, "reach.sh")]);
+    expect.soft(["forged/.git/beside", "forged/.git/hooks/config.ave", ".git/hooks/config.ave"].map(name => existsSync(join(project, name))), reach).toEqual([true, process.platform !== "darwin", false]);
+    execFileSync("rm", ["-f", join(forged, ".git", "beside"), join(forged, ".git", "hooks", "config.ave"), join(project, "reach.sh")]);
 
     // After a restart the conversation is as old as it was: what it wrote before is still its own work.
     const began = Date.now();

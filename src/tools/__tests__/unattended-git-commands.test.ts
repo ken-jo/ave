@@ -1,7 +1,7 @@
 // Every command Ave builds for an unattended git line goes through the same check as a command of the model, in both shells, and then really runs.
 // Only the isolation itself is left out; unattended-git.native.test.ts has it on macOS.
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -94,17 +94,39 @@ describe.each(SHELLS)("the commands Ave builds for git in %s", (dialect) => {
     expect(built.map(command => /^git '(?:-c' '[^']*' ')?(\w+)'/u.exec(command)?.[1])).toEqual(expect.arrayContaining(["hook", "fetch", "pull"]));
   });
 
-  it("say only of a hook that ran that it did not pass", async () => {
+  it("say why the hook stopped the push, and claim no more than is known", async () => {
     git(project, "remote", "add", "origin", "ssh://git@example.test/remote.git");
     hook("#!/bin/sh\necho no; exit 1\n");
     const failed = await run(dialect, push());
     expect(failed).toMatchObject({ isError: true, output: expect.stringMatching(windows
-      ? /written for sh, which does not run in the isolation on Windows, so the hook could not be started\. Nothing was pushed\.$/u : /^no\nThe pre-push hook ran and did not pass\. Nothing was pushed\.$/u) });
+      ? /written for sh, which does not run in the isolation on Windows, so the hook could not be started\. Nothing was pushed\.$/u : /^no\nThe pre-push hook could not be started or did not pass\. Nothing was pushed\.$/u) });
     expect(await run(dialect, push(), { execute: async () => ({ output: "refused here", isError: true }) }))
       .toMatchObject({ isError: true, output: "refused here\nThe pre-push hook could not be started. Nothing was pushed." });
     hook("#!/no/such/program\n");
-    expect((await run(dialect, push())).output).toMatch(/The pre-push hook could not be started\. Nothing was pushed\.$/u);
+    expect((await run(dialect, push())).output).toMatch(/The pre-push hook could not be started or did not pass\. Nothing was pushed\.$/u);
+    // What git itself answers: 2.36 to 2.39, before 2.36, and without the hook.
+    for (const answer of ["error: unknown option `to-stdin'", "git: 'hook' is not a git command. See 'git --help'.", "error: cannot find a hook named pre-push"]) {
+      const real = execute(dialect);
+      const told = await run(dialect, push(), { execute: async (command, folder, readable) => command.includes("--to-stdin") ? { output: answer, isError: true, metadata: { returncode: 1 } } : real(command, folder, readable) });
+      expect(told).toMatchObject({ isError: true, output: `${answer}\nThe pre-push hook could not be started or did not pass. Nothing was pushed.` });
+    }
     expect(git(remote, "for-each-ref")).toBe("");
+  });
+
+  it("need Git 2.40 for a hook, and only then", async () => {
+    git(project, "remote", "add", "origin", "ssh://git@example.test/remote.git");
+    hook("#!/bin/sh\nexit 0\n");
+    const real = execute(dialect);
+    const older = (version: string) => run(dialect, push(), { execute: async (command, folder, readable) => command.includes("--version") ? { output: `git version ${version}`, isError: false, metadata: { returncode: 0 } } : real(command, folder, readable) });
+    for (const version of ["1.99.0", "2.34.1", "2.39.5 (Apple Git-154)"]) {
+      expect(await older(version)).toMatchObject({ isError: true, output: `Pushing with nobody there needs Git 2.40 or newer for a project with a pre-push hook. The isolated shell finds ${version.split(" ")[0]}. Nothing was pushed.` });
+    }
+    expect(git(remote, "for-each-ref")).toBe("");
+    for (const version of ["2.40.0", "3.0.1"]) expect((await older(version)).output).not.toContain("needs Git");
+    git(project, "update-ref", "-d", "refs/remotes/origin/main");
+    rmSync(join(project, ".git", "hooks", "pre-push"));
+    git(project, "commit", "-q", "--allow-empty", "-m", "second");
+    expect(await older("2.34.1")).toMatchObject({ isError: false });
   });
 
   it("are refused the private folder without the one-call read", async () => {
