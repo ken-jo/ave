@@ -1262,36 +1262,39 @@ export function ChatSidePanel({
                   </button>
                   {tab.kind === "terminal" ? <TerminalFileReviewBadge tabId={tab.id} onOpen={() => { setActiveTabId(tab.id); setTerminalChangesTabId(tab.id); }} /> : null}
                   {isEphemeral ? (
-                    <button
+                    <Button
                       type="button"
                       aria-label={t("chatPreviewRail.pinTab")}
                       data-testid="chat-side-panel-pin-tab"
-                      className="ml-0.5 rounded p-0.5 hover:bg-background/(--opacity-muted) focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
+                      variant="ghost" size="icon-sm"
+                      className="ml-0.5"
                       onClick={() => promoteToPinned(tab.id)}
                     >
                       <Pin className="h-3 w-3" />
-                    </button>
+                    </Button>
                   ) : null}
                   {movable ? (
-                    <button
+                    <Button
                       type="button"
                       aria-label={t("mainPanels.moveToMain")}
                       title={t("mainPanels.moveToMain")}
                       data-testid="chat-side-panel-move-to-main"
-                      className="ml-0.5 rounded p-0.5 hover:bg-background/(--opacity-muted) focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
+                      variant="ghost" size="icon-sm"
+                      className="ml-0.5"
                       onClick={() => surfaceMoves!.tabToMain(chatGroupId!, tab.id)}
                     >
                       <PanelLeftOpen className="h-3 w-3" />
-                    </button>
+                    </Button>
                   ) : null}
-                  <button
+                  <Button
                     type="button"
                     aria-label={t("chatPreviewRail.closeTab")}
-                    className="ml-0.5 rounded p-0.5 hover:bg-background/(--opacity-muted) focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
+                    variant="ghost" size="icon-sm"
+                    className="ml-0.5"
                     onClick={() => closeWorkspaceTab(tab.id)}
                   >
                     <X className="h-3 w-3" />
-                  </button>
+                  </Button>
                 </div>
               );
             })}

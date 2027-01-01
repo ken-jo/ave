@@ -87,8 +87,8 @@ export function NotificationBell({ history: suppliedHistory, workApprovals, onOp
                   className="text-micro underline disabled:opacity-50" onClick={() => navigate(action.run)}>{action.label}</button>)}
               </div>
             </div>
-            <button type="button" className="shrink-0 rounded p-1 hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring" data-testid="notification-history-clear"
-              aria-label={t("notificationCenter.clear", { message: notice.message })} onClick={() => history.clear(notice.id)}><X className="h-3.5 w-3.5" aria-hidden="true" /></button>
+            <Button type="button" variant="ghost" size="icon-sm" data-testid="notification-history-clear"
+              aria-label={t("notificationCenter.clear", { message: notice.message })} onClick={() => history.clear(notice.id)}><X aria-hidden="true" /></Button>
           </li>)}
         </ul>
       </section>

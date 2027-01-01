@@ -896,6 +896,11 @@ not be drawn with the same value.
     `whitespace-normal`, `justify-start` or `text-left`), which sets its own padding. A select is the shared
     `NativeSelect`, never a raw `<select>`. `scripts/check-control-tokens.mjs` fails `bun run build` on the rest.
   - A raw `<button>` is for what is not a command button: a row of a list, tree or menu, a tab, an option, a swatch.
+    An icon-only action is `<Button variant="ghost" size="icon-sm">`; the few that stay raw (a key inside a 21px chip,
+    a bar too low for the box) are named in the gate with their reason.
+  - A glyph has one size per button size: 14px in `default`, `lg` and `icon`, 12.25px in `sm` and `icon-sm`. The
+    primitive sets it; a size written on the icon at the call site is not read. A drawing that is not a glyph opts out
+    with `data-own-size`.
   - A pointer target is at least 24 by 24 CSS px (WCAG 2.2 target size): `sm` and `icon-sm` keep that floor in px at
     every font size. Korean wraps between words (`:lang(ko)`
     sets `word-break: keep-all`); a label that may wrap takes `break-keep`.

@@ -116,6 +116,31 @@ describe("check-control-tokens", () => {
     expect(result.stderr).toContain("src/ui/renderer/Bad.tsx:6  <select>");
   });
 
+  it("rejects a raw button that holds only an icon, and lets rows, roles and named files be", () => {
+    const root = createRoot({
+      "src/ui/renderer/Bad.tsx": [
+        `export const a = <button type="button" className="rounded p-0.5" aria-label="x"><X className="h-3 w-3" /></button>;`,
+        `export const b = <button type="button" onClick={() => go()}>`,
+        `  {open ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}`,
+        `</button>;`,
+        "",
+      ].join("\n"),
+      "src/ui/renderer/Good.tsx": [
+        `export const row = <button type="button" className="w-full text-left"><Icon />{label}</button>;`,
+        `export const tab = <button type="button" role="tab"><Icon /></button>;`,
+        "",
+      ].join("\n"),
+      // A file the gate names keeps its raw icon button.
+      "src/ui/renderer/components/McpAppPipPanel.tsx": `export const c = <button type="button"><X /></button>;\n`,
+    });
+    const result = runGateScript(SCRIPT, root);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("src/ui/renderer/Bad.tsx:1  <button> with only an icon");
+    expect(result.stderr).toContain("src/ui/renderer/Bad.tsx:2  <button> with only an icon");
+    expect(result.stderr).not.toContain("Good.tsx");
+    expect(result.stderr).not.toContain("McpAppPipPanel.tsx");
+  });
+
   it("lets a button fill or limit its width, join a pair, wrap as a row, and sit in the window chrome", () => {
     const root = createRoot({
       "src/ui/renderer/Good.tsx": [

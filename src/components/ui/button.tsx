@@ -29,15 +29,17 @@ const buttonVariants = cva(
       },
       // One ladder of three heights, in rem so it follows the font-size setting (docs/DESIGN.md, Controls). The icon sizes are the
       // same boxes, square. The smallest keeps 24 CSS px at every font size: that is the least a pointer target may be.
+      // A glyph has one size per button size, whatever the call site wrote on the icon: 14px in the 28px and taller boxes, 12.25px in
+      // the 24.5px one. A drawing that is not a glyph (a progress ring) opts out with `data-own-size`.
       size: {
         // The labelled command of a page, a dialog or a card; as tall as a field.
-        default: "h-8 px-3",
+        default: "h-8 px-3 [&_svg:not([data-own-size])]:size-4",
         // A control inside a dense row, a toolbar or a tool card.
-        sm: "h-7 min-h-[24px] px-2 text-micro",
+        sm: "h-7 min-h-[24px] px-2 text-micro [&_svg:not([data-own-size])]:size-3.5",
         // The decision row of a card that parks a turn.
-        lg: "h-9 px-4",
-        icon: "size-8 shrink-0 p-0",
-        "icon-sm": "size-7 min-h-[24px] min-w-[24px] shrink-0 p-0",
+        lg: "h-9 px-4 [&_svg:not([data-own-size])]:size-4",
+        icon: "size-8 shrink-0 p-0 [&_svg:not([data-own-size])]:size-4",
+        "icon-sm": "size-7 min-h-[24px] min-w-[24px] shrink-0 p-0 [&_svg:not([data-own-size])]:size-3.5",
       },
     },
     // A link is a word in a line of text: it has no box of its own, whatever size it is given for its type step.

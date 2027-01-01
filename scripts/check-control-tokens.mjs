@@ -6,7 +6,9 @@
 //    a width that fills or limits (`w-full`, `w-auto`, `w-fit`, `min-w-*`, `max-w-*`), the square corner of a joined
 //    pair (`rounded-r-none`), the window chrome's own tokens, and a row whose label wraps (`h-auto` with
 //    `whitespace-normal`, `flex-wrap`, `break-keep`, `justify-start` or `text-left`), which sets its own padding.
-//    A raw `<select>` is the same fault for a field: the shared `NativeSelect` draws it.
+//    A raw `<select>` is the same fault for a field: the shared `NativeSelect` draws it. So is a raw `<button>` that holds
+//    nothing but an icon: it is an icon button, `<Button variant="ghost" size="icon-sm">`. The few that stay raw are
+//    named below with the reason (a row too low for the box, a key on a card's own corner, a handle that is no command).
 //    Only the class text written in the tag is read: a class list kept in a constant is not seen, so keep none.
 //
 // 2. Hold the meaning colours to their roles (docs/DESIGN.md, Meaning colours). Danger, caution, success and information
@@ -60,6 +62,27 @@ const BOX_OWNERS = new Map([
   ["src/ui/renderer/components/permissions/ApprovalDecisionBar.tsx", "the decision row wraps its labels and joins each button to its menu"],
 ]);
 const SELECT_OWNER = "src/components/ui/native-select.tsx";
+// Raw icon-only buttons that stay. Each entry says why; a new one needs a reason here.
+const RAW_ICON_OWNERS = new Map([
+  ["src/ui/renderer/components/McpAppFullscreenPanel.tsx", "a 23px header bar: the 24.5px box would grow it"],
+  ["src/ui/renderer/components/McpAppPipPanel.tsx", "a 23px header bar: the 24.5px box would grow it"],
+  ["src/ui/renderer/components/AttachmentChip.tsx", "the remove key inside a 21px reference chip"],
+  ["src/ui/renderer/components/BoundSurfaceChip.tsx", "the remove key inside a chip"],
+  ["src/ui/renderer/components/SessionGoalPanel.tsx", "the action inside a one-line goal chip"],
+  ["src/ui/renderer/components/MessageQueuePanel.tsx", "the actions and the select box of a 17.5px queue row"],
+  ["src/ui/renderer/components/TerminalChangesView.tsx", "a 27px caption bar: the box would grow it"],
+  ["src/ui/renderer/components/ChatSidePanelWorkspaces.tsx", "the close key of a one-line note"],
+  ["src/ui/renderer/components/sidebar/ProjectTree.tsx", "sidebar row keys, on lines an open change edits; they move with it"],
+  ["src/ui/renderer/components/sidebar/SurfaceRow.tsx", "sidebar row keys, on lines an open change edits; they move with it"],
+  ["src/ui/renderer/components/Sidebar.tsx", "a rail key: the window chrome's own size"],
+  ["src/ui/renderer/preview/AgentBrowserPipLayer.tsx", "the close key on the card's own corner"],
+  ["src/ui/renderer/components/WorkBoardPanel.tsx", "a drag handle, not a command"],
+  ["src/ui/renderer/components/ModelPickerList.tsx", "the star of a picker row: a mark that toggles"],
+  ["src/ui/renderer/components/FileEditDiff.tsx", "a full-height segment of the diff header"],
+]);
+// What an icon-only button holds: one self-closing component, or a choice between two.
+const ICON = String.raw`<[A-Z][\w.]*(?:\s[^<>]*)?\/>`;
+const ONLY_AN_ICON = new RegExp(`^(?:${ICON}|\\{[^{}<>]*\\?\\s*${ICON}\\s*:\\s*${ICON}\\s*\\})$`);
 
 /**
  * The opening tag that starts at `start` (the index of its `<`), or null when it does not close. Comments inside a prop
@@ -113,6 +136,16 @@ function buttonBoxViolations(rel, text) {
   const lineOf = (index) => text.slice(0, index).split("\n").length;
   if (rel !== SELECT_OWNER) {
     for (const m of text.matchAll(/<select(?=[\s>])/g)) found.push(`${rel}:${lineOf(m.index)}  <select> (a field is the shared NativeSelect)`);
+  }
+  if (!rel.startsWith("src/components/ui/") && !RAW_ICON_OWNERS.has(rel)) {
+    for (const m of text.matchAll(/<button(?=[\s>])/g)) {
+      const tag = openingTag(text, m.index);
+      if (!tag || tag.endsWith("/>") || /\srole=/.test(tag)) continue;
+      const from = m.index + tag.length;
+      const to = text.indexOf("</button>", from);
+      if (to === -1) continue;
+      if (ONLY_AN_ICON.test(text.slice(from, to).trim())) found.push(`${rel}:${lineOf(m.index)}  <button> with only an icon (an icon button is <Button variant="ghost" size="icon-sm">)`);
+    }
   }
   if (BOX_OWNERS.has(rel)) return found;
   for (const m of text.matchAll(/<Button(?=[\s>/])/g)) {

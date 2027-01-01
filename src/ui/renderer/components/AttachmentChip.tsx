@@ -1,3 +1,4 @@
+import { Button } from "../../../components/ui/button.js";
 import { useState } from "react";
 import type { TranslateFn } from "../../../i18n/translate.js";
 import { File as FileIcon, ClipboardPaste, Database, Link2, X } from "lucide-react";
@@ -406,8 +407,10 @@ export function AttachmentOverlay({
                 open-in-OS (only picker / redeemed-drop paths are), so it has no
                 open button rather than one that would be refused. */}
             {(att.kind === "image" || (att.kind === "file" && !att.reference)) && onOpenExternal && canOpenInDefaultApp(att.path) ? (
-              <button
+              <Button
                 type="button"
+                variant="outline"
+                size="sm"
                 onClick={() => {
                   setOpenErrors((current) => ({ ...current, [att.path]: null }));
                   void onOpenExternal(att.path).then(
@@ -415,23 +418,25 @@ export function AttachmentOverlay({
                     () => setOpenErrors((current) => ({ ...current, [att.path]: defaultAppOpenErrorKey(undefined) })),
                   );
                 }}
-                className="flex-shrink-0 rounded border border-border px-2 py-1 text-tiny hover:bg-muted"
+                className="shrink-0"
                 title={t("attachmentChip.openExternalTitle")}
               >
                 ↗ {t("attachmentChip.openExternalButton")}
-              </button>
+              </Button>
             ) : null}
             {onRemove ? (
-              <button
+              <Button
                 type="button"
+                variant="outline"
+                size="icon-sm"
                 data-testid="overlay-item-remove"
                 onClick={() => onRemove(att)}
                 aria-label={removeLabel(att, t)}
                 title={removeLabel(att, t)}
-                className="flex h-6 w-6 flex-shrink-0 items-center justify-center rounded border border-border text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="text-muted-foreground hover:text-foreground"
               >
-                <X aria-hidden="true" className="h-3 w-3" />
-              </button>
+                <X aria-hidden="true" />
+              </Button>
             ) : null}
             {(att.kind === "image" || att.kind === "file") && openErrors[att.path] ? (
               <div role="alert" data-testid="overlay-open-error" className="w-full basis-full text-tiny ave-mark-destructive">
