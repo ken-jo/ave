@@ -120,7 +120,7 @@ describe("tainted project read", () => {
   });
 
   it("keeps the one-time card on a name search once another agent's message is in the turn", async () => {
-    await run("glob_files", { pattern: "**/*" }, { permissionContext: { ...TAINTED, trustOrigin: "agent-message", content: readFiles({ speaks: "others", files: false }) } });
+    await run("glob_files", { pattern: "**/*" }, { permissionContext: { ...TAINTED, trustOrigin: "agent-message" } });
     expect(requestAndWait).toHaveBeenCalledOnce();
     expect(requestAndWait).toHaveBeenCalledWith(expect.objectContaining(ONE_TIME));
   });
@@ -168,7 +168,7 @@ describe("tainted project read", () => {
   });
 
   it("keeps the one-time card on a project read in a turn another principal guides", async () => {
-    await run("read_file", { path: join(project, "README.md") }, { approvalReasonPrefix: "A remote agent asked for this.", permissionContext: { ...TAINTED, content: readFiles({ speaks: "others" }) } });
+    await run("read_file", { path: join(project, "README.md") }, { approvalReasonPrefix: "A remote agent asked for this." });
     expect(requestAndWait).toHaveBeenCalledOnce();
     expect(requestAndWait).toHaveBeenCalledWith(expect.objectContaining(ONE_TIME));
   });
