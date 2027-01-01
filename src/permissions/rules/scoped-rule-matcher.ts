@@ -276,6 +276,9 @@ export function ruleClosingFolder(denies: SavedFileDenies | undefined, folder: s
   return isolatedFileDenies(denies).find(deny => deny.access === "read" && withLocalityDecision(() => denyCovers(deny, resolvePathForPolicy(folder))))?.rule;
 }
 
+/** What `ln` says of a file closed on Linux, which is a mount of its own there. Another disk gives the same words, so this alone tells no refusal. */
+const OTHER_MOUNT = /cross-device link|\bEXDEV\b/iu;
+
 /**
  * For a refusal that names no closed path, as `ln` and, on Linux, `mv` name only the new file: the closed files that the failed command names.
  * A word with a variable is compared by what follows it, so this says what is closed and not what refused.
@@ -283,7 +286,7 @@ export function ruleClosingFolder(denies: SavedFileDenies | undefined, folder: s
 export function closedFilesNamedByCommand(
   output: string, command: string, cwd: string, held: LockedFolders | undefined, { failed, translated }: { readonly failed: boolean; readonly translated: boolean },
 ): readonly string[] {
-  if (!failed || held === undefined || !output.split(/\r?\n/u).some(line => REFUSED_ACCESS.test(line) || translated && PROGRAM_ERROR.test(line))) return [];
+  if (!failed || held === undefined || !output.split(/\r?\n/u).some(line => REFUSED_ACCESS.test(line) || OTHER_MOUNT.test(line) || translated && PROGRAM_ERROR.test(line))) return [];
   return withLocalityDecision(() => [...new Set(command.split(/[\s;&|<>()'"]+/u).flatMap(word => {
     const tail = /^.*\$(?:\{[^}]*\}|\w+)(\/.+)$/u.exec(word)?.[1];
     if (word === "" || tail === undefined && /[$`*?]/u.test(word)) return [];

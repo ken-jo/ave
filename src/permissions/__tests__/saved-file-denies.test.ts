@@ -231,6 +231,10 @@ it.skipIf(process.platform === "win32")("names a closed file that only the faile
   const named = [t("sandboxPolicy.closedFileNamed", { rule: "Read(sub/*.txt)", path: join(project, "sub/key.txt") })];
   for (const command of ["mv sub/key.txt new.txt", "d=sub; mv $d/key.txt new.txt", `mv "$\{d}/key.txt" new.txt`, "(cd . && ln ./sub/key.txt new.txt)"]) expect(say(command), command).toEqual(named);
   for (const command of ["mv other/key.txt new.txt", "mv key.txt new.txt", "echo sub key.txt", "mv $d new.txt"]) expect(say(command), command).toEqual([]);
+  const linked = "ln: failed to create hard link 'hard.txt' => 'sub/key.txt': Invalid cross-device link";
+  expect(say("ln $d/key.txt hard.txt", { output: linked })).toEqual(named);
+  expect(say("ln other/key.txt hard.txt", { output: linked.replace("sub/", "other/") })).toEqual([]);
+  expect(rulesBehindRefusals(linked, project, deny("Read(sub/*.txt)"), false)).toEqual([]);
   expect(say("mv sub/key.txt new.txt", { failed: false })).toEqual([]);
   expect(say("mv sub/key.txt new.txt", { output: "mv: no such option" })).toEqual([]);
   expect(ruleClosingFolder(deny("Read(**)"), project)).toBe("Read(**)");
