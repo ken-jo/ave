@@ -569,11 +569,17 @@ describe("the fixed text given to a nested shell (owner decision 2026-12-25)", (
       "timeout 5 rm x", "nohup rm x", "nice rm x", "time rm x", "stdbuf -o0 rm x", "setsid rm x", "sudo rm x", "doas rm x", "exec rm x", "command rm x", "busybox rm x",
       "xargs rm x", "xargs sh -c 'rm x'", "find . -exec rm x ';'", "find . -exec sh -c 'rm x' ';'", "eval 'rm x'", "trap 'rm x' EXIT", "npx -c 'rm x'",
       "git bisect run rm x", "git rebase -x 'rm x' main", "git submodule foreach 'rm x'",
+      // The text of a package runner, behind any wrapper.
+      "npx -c 'rm x'", "timeout 60 npx -c 'rm x'", "env npx --call 'rm x'", "sudo npm exec -c 'rm x'", "nice npx -p p -c 'rm x'", "timeout 5 find . -exec rm x ';'", "unshare -p rm x",
+      // `script` joins the words behind `--` for a shell, `su` hands it the words behind the user.
+      "script -q f -- echo 'y; rm x'", "su b -- -c 'rm x'",
       // A program whose own language starts another one.
       "sqlite3 :memory: '.shell rm x'", "sed -e '1e rm x' f", "timeout 5 sed '1e rm x' f", "find . -exec sed '1e rm x' {} +",
     ]],
     ["does not run", [
       "bash x.sh 'rm x'", "bash x.sh -c 'rm x'", "timeout 5 'rm x'", "nohup 'rm x'", "nice 'rm x'", "sudo 'rm x'", "xargs 'rm x'", "env A='rm x' true", "env 'rm x'",
+      // The words behind a script belong to it, and a package is no command.
+      "bash -x deploy.sh rm x", "bash -e ./ctl.sh rm x", "uv run --with rm python a.py", "npx -p rm tool x", "script -q f echo 'rm x'",
       // The shell takes the text for an option and ends; `command -v` only looks the names up.
       "bash -c '-x; rm x'", "command -v sh -c 'rm x'",
       "sed 's/rm x/y/' f", "sqlite3 a.db 'rm x'",

@@ -77,6 +77,9 @@ const MANAGER_WORDS = new Set(["install", "unlink", "rm", "env", "exec"]);
 const SCRIPT_NAMES = new Set(["install", "format"]);
 const RUNNER_FLAGS = new Set(["-y", "--yes", "-q", "--quiet", "--no-install", "--silent", "--frozen", "--locked", "--offline", "--isolated"]);
 
+/** Their value is a package or a version, no command. */
+const PACKAGE_OPTIONS = new Set(["-p", "--package", "--with", "--from", "--spec", "--python"]);
+
 /** A chain with more starts than this is not read to its end, and asks. */
 const MAX_STARTS = 8;
 
@@ -103,10 +106,11 @@ function remoteText(args: readonly string[]): string {
 }
 
 /** Where the word after `from` may be: behind the options. The word after an unknown option may be its value, so both count. */
-function wordsAfterOptions(argv: readonly string[], from: number, skipped?: RegExp): number[] {
+function wordsAfterOptions(argv: readonly string[], from: number, skipped?: RegExp, valued?: ReadonlySet<string>): number[] {
   const found: number[] = [];
   for (let index = from, mayBeValue = false; index < argv.length; index += 1) {
     const word = argv[index] ?? "";
+    if (valued?.has(word)) { index += 1; continue; }
     if (word.startsWith("-")) { mayBeValue = word !== "--" && !word.includes("=") && !RUNNER_FLAGS.has(word); continue; }
     if (skipped?.test(word)) continue;
     found.push(index);
@@ -119,11 +123,11 @@ function wordsAfterOptions(argv: readonly string[], from: number, skipped?: RegE
 /** The places in `argv` where the runner at `start` starts another program. */
 function startsOf(argv: readonly string[], start: number): number[] {
   const name = plainName(argv[start] ?? "");
-  const after = (verbs: readonly string[]) => argv.flatMap((word, at) => at > start && verbs.includes(word) ? wordsAfterOptions(argv, at + 1) : []);
+  const after = (verbs: readonly string[]) => argv.flatMap((word, at) => at > start && verbs.includes(word) ? wordsAfterOptions(argv, at + 1, undefined, PACKAGE_OPTIONS) : []);
   // With nothing behind it, a bare name is one of the project's scripts.
   const program = (index: number, own: ReadonlySet<string>) => !SCRIPT_NAMES.has(argv[index] ?? "") && !own.has(argv[index] ?? "") && argv.slice(index + 1).some(word => !word.startsWith("-"));
   if (name === "corepack") return wordsAfterOptions(argv, start + 1).filter(index => !MANAGER_WORDS.has(argv[index] ?? ""));
-  if (RUNS_NEXT_WORD.has(name)) return wordsAfterOptions(argv, start + 1);
+  if (RUNS_NEXT_WORD.has(name)) return wordsAfterOptions(argv, start + 1, undefined, PACKAGE_OPTIONS);
   if (RUNS_MODULE.has(name)) {
     const module = argv.indexOf("-m", start + 1);
     // Behind a script's name, `-m` belongs to the script.
@@ -146,7 +150,8 @@ function wrappedStarts(argv: readonly string[], start: number): number[] {
     return verb < 0 ? [] : [placeBehindOptions(argv, verb + 1, "euw", ["--env", "--env-file", "--user", "--workdir", "--detach-keys"]) + 1].filter(at => at < argv.length);
   }
   if (name === "arch") return [placeBehindOptions(argv, start + 1, "", ["-arch", "-d", "-e"])].filter(at => at < argv.length);
-  if (!carriesCommand(name) || name === "ssh") return [];
+  // A shell runs a script or a text, never one of its words.
+  if (!carriesCommand(name) || name === "ssh" || SHELLS.includes(name)) return [];
   if (!hasWrapperGrammar(name)) return wordsAfterOptions(argv, start + 1, /^(?:[\d.]+[smhd]?$|\w+=)/u);
   const { index, code, candidateRange } = wrapperCommand(argv, 1, start);
   const found = index < argv.length && code === undefined ? [index] : [];
@@ -169,7 +174,8 @@ function startedCommands(argv: readonly string[], wrappers = false): string[][] 
     for (const next of [...startsOf(words, start), ...(wrappers ? wrappedStarts(words, start) : [])]) starts.add(next);
   }
   // `find` ends the command it runs with a `;` or `{} +`.
-  const end = plainName(words[0] ?? "") === "find" ? (start: number) => start === 0 ? -1 : words.findIndex((word, at) => at > start && (word === ";" || word === "+" && words[at - 1] === "{}")) : () => -1;
+  const find = words.findIndex((word) => plainName(word) === "find");
+  const end = (start: number) => find < 0 || start <= find ? -1 : words.findIndex((word, at) => at > start && (word === ";" || word === "+" && words[at - 1] === "{}"));
   return [...starts].map(start => [plainName(words[start] ?? ""), ...words.slice(start + 1, end(start) < 0 ? undefined : end(start))]);
 }
 
@@ -221,19 +227,24 @@ function readsCode(words: readonly string[], options: CodeOptions, stdin: boolea
   return { ...found(options.asks === true && stdin), stdin: stdin && options.code !== "" && at.length === 0 };
 }
 
+/** The place of the shell text that a package runner is given (`npx -c`, `npm exec --call`), and the text, empty where there is none to read. */
+function packageCall([name = "", ...args]: readonly string[]): { at: number; text: string } | undefined {
+  const own = args.slice(0, args.includes("--") ? args.indexOf("--") : undefined);
+  const call = ["npx", "pnpx", "bunx"].includes(name) ? readsCode(own, PACKAGE_CALL, false).at[0]
+    : ["npm", "pnpm", "yarn", "bun"].includes(name) && own.some(word => ["exec", "x", "dlx"].includes(word))
+      ? own.flatMap((word, index) => /^(?:-[a-z]*c|--call)$/u.test(word) ? [index + 1] : word.startsWith("--call=") ? [index] : [])[0] : undefined;
+  return call === undefined ? undefined : { at: call, text: args[call]?.replace(/^(?:--call=|-[a-bd-z]*c)/u, "") ?? "" };
+}
+
 /** Shell text or code from the network, for the program or for one it is told to start; the words that hold other code; and the shell text of a package runner. */
 function codeRead(argv: readonly string[], stdin: boolean): CodeRead & { shell: readonly string[] } {
   const at: number[] = [], shell: string[] = [];
-  for (const [name = "", ...args] of startedCommands(argv)) {
-    const own = args.slice(0, args.includes("--") ? args.indexOf("--") : undefined);
-    const call = ["npx", "pnpx", "bunx"].includes(name) ? readsCode(own, PACKAGE_CALL, false).at[0]
-      : ["npm", "pnpm", "yarn", "bun"].includes(name) && own.some(word => ["exec", "x", "dlx"].includes(word))
-        ? own.flatMap((word, index) => /^(?:-[a-z]*c|--call)$/u.test(word) ? [index + 1] : word.startsWith("--call=") ? [index] : [])[0] : undefined;
+  for (const started of startedCommands(argv)) {
+    const call = packageCall(started);
     if (call === undefined) continue;
-    const text = args[call]?.replace(/^(?:--call=|-[a-bd-z]*c)/u, "");
-    if (!text) return { asks: true, at, shell };
-    at.push(argv.length - args.length + call);
-    shell.push(text);
+    if (call.text === "") return { asks: true, at, shell };
+    at.push(argv.length - started.length + 1 + call.at);
+    shell.push(call.text);
   }
   let fromStdin = false;
   for (let index = 0; index < argv.length; index += 1) {
@@ -495,20 +506,22 @@ export function readCommandLineText(program: ShellStatement | WorkPlan): Command
     };
     for (const { argv, input, sets } of found) {
       const starts = startedCommands(argv, true);
-      const packageText = codeRead(argv, false).shell;
       if (starts.length > MAX_STARTS || [...sets, ...argv.flatMap(word => { const [, name, value] = /^(\w+)=(.*)$/su.exec(word) ?? []; return name ? [[name, value ?? ""] as const] : []; })]
         .some(([name, value]) => GIT_SETTING_VARIABLE.test(name) && value !== "/dev/null")) elsewhere = true;
-      handsOn ||= packageText.length > 0;
-      for (const text of packageText) visitText(text, true, input);
-      for (const started of starts) {
+      const find = starts.findIndex(([name]) => name === "find");
+      for (const [index, started] of starts.entries()) {
         const [name = "", ...args] = started;
         commands.push(started);
-        if (runs && (depth > 0 || argv[0] === "find" && started !== argv)) handedOn.push(started);
-        if (runs && (depth > 0 || started !== starts[0])) carried.push(started);
+        if (runs && (depth > 0 || find >= 0 && index > find)) handedOn.push(started);
+        if (runs && (depth > 0 || index > 0)) carried.push(started);
         elsewhere ||= actsElsewhere(started);
         const given = textForShell(started, input);
         const text = given === "none" ? undefined : given;
-        const own = textForRunner(started);
+        const own = textForRunner(started), call = packageCall(started)?.text;
+        if (call) {
+          handsOn = true;
+          visitText(call, true, input);
+        } else if (call === "") elsewhere = true;
         handsOn ||= name === "eval" || SHELLS.includes(name) && (text !== undefined || OTHER_SHELLS.has(name) && readsCode(args, SHELL, true).asks)
           || textWords(name, args).length > 0;
         if (text === "unread") elsewhere = true;
@@ -569,8 +582,9 @@ function textWords(name: string, args: readonly string[]): string[] {
   const words = [name, ...args], mayBeText = (word: string) => word === "" || /\s/u.test(word);
   const found = hasWrapperGrammar(name) ? wrapperCommand(words, 1) : undefined;
   if (found?.code !== undefined) return [words.slice(found.code.range.from, found.code.range.to).join(" ")];
-  // `watch` joins all its words to one text.
-  const settled = found !== undefined && found.candidateRange === undefined && name !== "watch" && !mayBeText(words[found.index] ?? "");
+  // `watch` joins all its words to one text, `script` those behind `--`, and `su` gives a shell the words behind the user.
+  const joins = name === "watch" || name === "script" && args.includes("--") || name === "su" || name === "runuser" && !args.some(word => /^(?:-[a-z]*u|--user)/u.test(word));
+  const settled = found !== undefined && found.candidateRange === undefined && !joins && !mayBeText(words[found.index] ?? "");
   return !settled && TEXT_WRAPPERS.has(name) ? args.filter(mayBeText) : [];
 }
 
