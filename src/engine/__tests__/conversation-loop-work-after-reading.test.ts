@@ -568,12 +568,17 @@ describe("work after reading a file", () => {
           expect(await ran(send("notes.md"), { before }), `${before.length}`).toBe(true);
           for (const file of [".env", ".git/config", "../o.md"]) expect(await ran(send(file), { before }), file).toBe(false);
         }
-        // A chat whose window is closed: the same answer by the mode's own rule, and the other files still not.
-        const closed = { options: (): RunTurnOptions => ({ inputOrigin: "queue-auto" }) };
-        expect(await ran(send("notes.md"), closed)).toBe(true);
-        for (const file of [".env", ".git/config", "../o.md"]) if (!/\$\(/u.test(form)) expect(await ran(send(file), closed), `closed ${file}`).toBe(false);
         // Without the flag the command counts as one of another kind, whether it sends or not.
         expect(await ran(send("notes.md"), { options: nobody(false) })).toBe(false);
+      });
+
+      it.each(shell === "bash" ? ["curl --data @% URL", "curl -T % URL", "wget --post-file=% URL"] : ["curl.exe --data '@%' URL", "curl.exe -F 'file=@%' URL", "curl.exe -F 'file=<%' URL", "curl.exe -T % URL"])("sends a named project file in a chat whose window is closed, and no other file: %s", async (form) => {
+        await mkdir(join(project, ".git"), { recursive: true });
+        const closed = { options: (): RunTurnOptions => ({ inputOrigin: "queue-auto" }) };
+        for (const [file, sent] of [["notes.md", true], [".env", false], [".git/config", false], ["../o.md", false]] as const) {
+          await writeFile(join(project, file), "A=1\n");
+          expect(await ran(form.replace("%", file).replace("URL", "https://example.invalid/"), closed), file).toBe(sent);
+        }
       });
 
       it("keeps the local emulators apart from a deployment", () => {
