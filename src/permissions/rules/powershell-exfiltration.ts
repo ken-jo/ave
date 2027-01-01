@@ -967,9 +967,14 @@ function readableQuote(raw: string): boolean {
   return /^'(?:[^']|'')*'$/u.test(raw) || !/\$(?!\(|(?:_|psitem)(?!\w))/iu.test(raw);
 }
 
-/** Lists files at the start of a pipeline, or keeps and orders some of the files listed before it. */
-function keepsListing(name: string, place: number, listed = true): boolean {
-  return place === 0 ? name === "get-childitem" : listed && (name === "where-object" || name === "sort-object");
+/** Lists files of written endings (`-Include *.ts, *.js`) at the start of a pipeline, or keeps and orders some of those. An open listing may hold a protected file. */
+function keepsListing({ tokens }: PsCommand, place: number, listed = true): boolean {
+  const name = canonicalName(tokens[0]?.raw ?? "");
+  if (place > 0) return listed && (name === "where-object" || name === "sort-object");
+  let at = name === "get-childitem" ? tokens.findIndex(token => /^-(?:include|filter)$/iu.test(token.raw)) + 1 : 0;
+  const ending = (token?: PsToken) => token?.kind === "word" && /^\*\.\w+$/u.test(token.text);
+  while (at > 0 && ending(tokens[at]) && tokens[at + 1]?.raw === ",") at += 2;
+  return at > 0 && ending(tokens[at]);
 }
 
 /**
@@ -1006,7 +1011,7 @@ function planPowerShellCode(pipelines: readonly PsPipeline[]): CodePlan | undefi
       if (token.kind === "group") {
         const files = token.body[0];
         if (token.open !== "(" || token.body.length !== 1 || !files || !body(token, false)) return undefined;
-        if (!files.stages.every((stage, place) => keepsListing(canonicalName(stage.tokens[0]!.raw), place))) return undefined;
+        if (!files.stages.every((stage, place) => keepsListing(stage, place))) return undefined;
         argv.push(".");
         continue;
       }
@@ -1029,7 +1034,7 @@ function planPowerShellCode(pipelines: readonly PsPipeline[]): CodePlan | undefi
       }
     }
     const plan = planWorkCommand(argv, argv, "powershell", false);
-    return plan && { ...plan, operands, code: operands.map(word => `"${word}"`) };
+    return plan && { ...plan, operands };
   };
   const stage = (command: PsCommand, place: number, listed: boolean, computed: boolean, nested: boolean): boolean => {
     const [head] = command.tokens;
@@ -1050,7 +1055,7 @@ function planPowerShellCode(pipelines: readonly PsPipeline[]): CodePlan | undefi
     const name = argv[0] === undefined || argv[0] !== raw[0] ? "" : canonicalName(argv[0]);
     const effects = POWERSHELL_COMMAND_POLICIES[name]?.effects ?? [];
     // `sort` is a program of its own outside Windows.
-    if (name === "" || POWERSHELL_KEYWORDS.has(raw[0]!.toLowerCase()) || effects.includes("network") || raw[0] === "sort" && process.platform !== "win32") return false;
+    if (name === "" || POWERSHELL_KEYWORDS.has(head.raw.toLowerCase()) || effects.includes("network") || raw[0] === "sort" && process.platform !== "win32") return false;
     if (effects.length === 1 && effects[0] === "dispatch" || name === "out-string") {
       read.add(command);
       addCode(command.tokens);
@@ -1062,7 +1067,9 @@ function planPowerShellCode(pipelines: readonly PsPipeline[]): CodePlan | undefi
     const plan = literal ?? (effects.length === 1 && effects[0] === "read" && POWERSHELL_COMMAND_POLICIES[name]?.credential === undefined ? reads(command, listed) : undefined);
     if (!plan || nested && "enters" in plan) return false;
     if (!literal) read.add(command);
-    parts.push(plan);
+    // `*.env` finds `.env`, `*.pem` any key.
+    const endings = command.tokens.flatMap(token => token.kind === "word" && /^\*?\.\w+$/u.test(token.text) ? [token.text.replace("*", ""), `"${token.text.replace("*", "x")}"`] : []);
+    parts.push({ ...plan, code: [...plan.code ?? [], ...endings] });
     return true;
   };
   const statements = (body: readonly PsPipeline[], outer: boolean): boolean => body.every(pipeline => {
@@ -1075,9 +1082,9 @@ function planPowerShellCode(pipelines: readonly PsPipeline[]): CodePlan | undefi
     let listed = outer, computed = false;
     return stages.every((command, place) => {
       if (!stage(command, place, listed, computed, body !== pipelines)) return false;
-      const name = canonicalName(command.tokens[0]!.raw);
-      listed = keepsListing(name, place, listed);
-      computed ||= !listed && read.has(command) && !POWERSHELL_COMMAND_POLICIES[name]?.effects.includes("read");
+      const name = canonicalName(command.tokens[0]?.raw ?? "");
+      listed = keepsListing(command, place, listed);
+      computed ||= !(place > 0 && (name === "where-object" || name === "sort-object")) && read.has(command) && !POWERSHELL_COMMAND_POLICIES[name]?.effects.includes("read");
       return true;
     });
   });

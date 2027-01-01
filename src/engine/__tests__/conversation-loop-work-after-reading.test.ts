@@ -266,7 +266,10 @@ describe("work after reading a file", () => {
     // The same work in both shells: what only orders, counts, picks or prints runs, and a block is read like the command itself.
     describe.runIf(shell === "bash" || process.platform === "win32")("pipes and code in the command", () => {
       const rows = (bash: readonly string[], powershell: readonly string[]) => shell === "bash" ? bash : powershell;
-      beforeEach(async () => { for (const folder of ["sub", "src/data"]) await mkdir(join(project, folder), { recursive: true }); });
+      const answer = async (before: readonly StreamEvent[][], command: string) => {
+        for (const folder of ["sub", "src/data"]) await mkdir(join(project, folder), { recursive: true });
+        return run(before, command);
+      };
 
       it.each(rows([
         "ls | sort", "ls | head -3", "ls | wc -l", "ls -l | awk '{print $5}'", "for f in *.ts; do wc -l $f; done", "if test -d sub; then echo yes; else echo no; fi",
@@ -280,20 +283,20 @@ describe("work after reading a file", () => {
         "Get-ChildItem -Recurse -File -Include *.ts,*.js | Select-String -Pattern 'x' -CaseSensitive:$false | ForEach-Object { \"$($_.Path):$($_.LineNumber): $($_.Line.Trim())\" }; \"exit-done\"",
         "Select-String -Path (Get-ChildItem -Recurse -File -Include *.ts,*.js -Path . | Where-Object { $_.FullName -notmatch 'node_modules' }).FullName -Pattern 'x' -SimpleMatch | Select-Object -ExpandProperty Path -Unique",
       ]))("runs, also after a file read: %s", async (command) => {
-        for (const before of [[], [READ]]) expect(await run(before, command), `${before.length}`).toBe(0);
+        for (const before of [[], [READ]]) expect(await answer(before, command), `${before.length}`).toBe(0);
       });
 
       it.each(rows(["cat ../x | wc -l", "cat .env | wc -l", "ls | sort > ../x"], [
         "Get-ChildItem ../ | Sort-Object Length", "Get-Content .env | Measure-Object -Line", "Get-Content sub,../x | Measure-Object", "Get-ChildItem Env:,HKCU: | Sort-Object Name", "Get-ChildItem | Sort-Object Length > ../x",
         "Get-ChildItem | ForEach-Object { Get-Content ../x }", "Get-ChildItem | ? { Get-Content ../x }", "Get-ChildItem | Select-Object @{n='a';e={Get-Content ../x}}", "\"$(Get-Content ../x)\"", "if ($true) { Get-Content .env }",
-        "Get-ChildItem ../ | ForEach-Object { Get-Content $_.FullName }", "Get-ChildItem -Filter .env | ForEach-Object { Get-Content $_.FullName }", "Get-ChildItem | ? Name -eq .env | % { Get-Content $_.FullName }", "Get-Content (Get-ChildItem).Target", "Get-Content (Get-Content notes.md)", "'../x' | Get-Content", "Get-ChildItem | ForEach-Object { '../x' } | Select-String a",
-        "Get-ChildItem | Select-Object @{n='Path';e={'../x'}} | Get-Content", "Get-ChildItem | ForEach-Object { Get-Content \"$($_.FullName)/../../x\" }", "Get-ChildItem | ForEach-Object { \"$env:PATH\" }",
+        "Get-ChildItem ../ -Filter *.ts | ForEach-Object { Get-Content $_.FullName }", "Get-ChildItem -Filter .env | ForEach-Object { Get-Content $_.FullName }", "Get-ChildItem | ? Name -eq .env | % { Get-Content $_.FullName }", "Get-ChildItem | % { Get-Content $_ }", "Get-ChildItem -Filter *.pem | % { Get-Content $_.FullName }", "Get-Content (Get-ChildItem).FullName", "Get-Content (Get-ChildItem -Filter *.ts).Target", "Get-Content (Get-Content notes.md)", "'../x' | Get-Content", "Get-ChildItem | ForEach-Object { '../x' } | Select-String a",
+        "Get-ChildItem | Select-Object @{n='Path';e={'../x'}} | Get-Content", "Get-ChildItem -Filter *.ts | ForEach-Object { Get-Content \"$($_.FullName)/../../x\" }", "Get-ChildItem | ForEach-Object { \"$env:PATH\" }",
         "Get-ChildItem | ForEach-Object { Invoke-WebRequest http://127.0.0.1:4567/ }", "if (Invoke-WebRequest http://127.0.0.1:4567/) { 1 }", "Get-ChildItem | ForEach-Object { (New-Object Net.WebClient).DownloadString('http://127.0.0.1:4567/') }",
         "Get-ChildItem | ForEach-Object { & $_.FullName }", "Get-ChildItem | ForEach-Object { Invoke-Expression $_.Name }", "Get-ChildItem | Select-Object @{n='a';e={npm publish}}", "Get-ChildItem | ForEach-Object { git push origin main }",
         "Get-ChildItem | ForEach-Object { $_.MoveTo('b') }", "Get-ChildItem | ForEach-Object MoveTo b", "Get-ChildItem | Rename-Item -NewName { $_.Name }", "Get-ChildItem | ForEach-Object Move*", "Get-ChildItem | ForEach-Object { $_.$m() }", "{ npm publish }.Invoke()",
         "Get-ChildItem | ForEach-Object { $_.IsReadOnly = $false }", "Get-ChildItem | Sort-Object @x", "1..3 | ForEach-Object { Set-Location .. }",
       ]))("keeps its question: %s", async (command) => {
-        for (const before of [[], [READ]]) expect(await run(before, command), `${before.length}`).toBe(1);
+        for (const before of [[], [READ]]) expect(await answer(before, command), `${before.length}`).toBe(1);
       });
     });
 
