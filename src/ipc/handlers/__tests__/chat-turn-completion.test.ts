@@ -102,7 +102,7 @@ describe("chat turn completion ordering", () => {
     expect(completedEvents(f.sink)).toHaveLength(2);
   });
 
-  it("publishes completion and releases the lease when post-turn work fails", async () => {
+  it("keeps the completed result and releases the lease when the resume marker fails", async () => {
     const error = new Error("post-turn storage failed");
     const f = fixture(vi.fn(async () => { throw error; }));
 
@@ -110,7 +110,10 @@ describe("chat turn completion ordering", () => {
       input: "first",
       inputOrigin: "user-keyboard",
       userActivation: true,
-    }, f.context)).rejects.toBe(error);
+    }, f.context)).resolves.toEqual(completedTurn);
+
+    expect(f.deps.memoryManager.sessions.markMainActiveResume).toHaveBeenCalledWith("session-completion");
+    expect(f.runTurn).toHaveBeenCalledTimes(1);
 
     expect(completedEvents(f.sink)).toHaveLength(1);
     expect(f.activity.isBusy()).toBe(false);
