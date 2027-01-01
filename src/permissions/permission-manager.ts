@@ -1714,9 +1714,10 @@ export class PermissionManager {
     return evaluateScopedRules(subject, state.projectRoot, this.rules, state.rules);
   }
 
-  /** The saved file denies for one call, asked again at each call so that a new rule holds at once. */
+  /** The saved file denies for one call, asked again at each call so that a new rule holds at once. Rules that cannot be read are an error, never no rules. */
   async savedFileDenies(projectCwd: string): Promise<SavedFileDenies | undefined> {
     await this.refreshUserRulesIfChanged();
+    if (this.rulesLoadError !== undefined) throw this.rulesLoadError;
     await this.projectRuleScopes.ensureLoaded(projectCwd);
     const state = this.projectRuleScopes.stateFor(projectCwd);
     if (!state.ok) throw state.error;
@@ -1726,6 +1727,7 @@ export class PermissionManager {
   /** The saved file denies for a process that serves every project: those given, and those with rules of their own. Rules that cannot be read fail its start. */
   async savedFileDeniesOfProjects(known: readonly string[]): Promise<readonly SavedFileDenies[]> {
     await this.refreshUserRulesIfChanged();
+    if (this.rulesLoadError !== undefined) throw this.rulesLoadError;
     const stored = await listStoredProjectRules(dirname(this.permissionsFilePath));
     if (stored.errors[0] !== undefined) throw new Error(`Permission rules could not be read: ${stored.errors[0].filePath}`);
     const roots = new Set([...known, ...stored.files.map(file => file.projectRoot), ...this.projectRuleScopes.loaded().map(each => each.projectRoot)]);

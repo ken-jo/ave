@@ -1,4 +1,4 @@
-import { lstatSync } from "node:fs";
+import { lstatSync, type BigIntStats } from "node:fs";
 import { posix } from "node:path";
 import { expandReadDenyGlobLinuxSteps, finishInTurns, type GlobWalkListings } from "./linux-read-deny-glob.js";
 
@@ -25,9 +25,10 @@ export interface LookUpRound {
 }
 export const newLookUpRound = (): LookUpRound => ({ started: BigInt(Date.now()) * 1_000_000n, stamps: new Map(), listings: new Map() });
 
-/** The time of the last change of a folder's entries. On macOS and Linux no program can set it back. */
+/** The time of the last change of a folder's entries. On macOS and Linux no program can set it back. None for a folder that cannot be looked at: it is listed anew, and held when that fails too. */
 function folderStamp(path: string): { text: string; changed: bigint } | undefined {
-  const info = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  let info: BigIntStats | undefined;
+  try { info = lstatSync(path, { bigint: true, throwIfNoEntry: false }); } catch { return undefined; }
   return info?.isDirectory() ? { text: `${info.dev}:${info.ino}:${info.ctimeNs}`, changed: info.ctimeNs } : undefined;
 }
 

@@ -1,11 +1,12 @@
-import fs, { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../../i18n/index.js";
 import { foldersOfClosedFiles } from "../closed-file-folders.js";
 import { PermissionManager } from "../permission-manager.js";
+import { projectRulesDirectory } from "../rules/project-rule-files.js";
 import { assertExtensionFoldersOpen, bindExtensionFileDenies, closedByName, closedForReading, extensionFileDenies, isolatedFileDenies,
   heldFolderNotices, mayTellTranslated, rulesBehindRefusals, savedFileDenies, savedRulesNotHeldReason, unfinishedLookUpNotices } from "../rules/scoped-rule-matcher.js";
 
@@ -82,6 +83,21 @@ describe("the one list of saved file denies", () => {
     await new PermissionManager(store).addRulePersist({ pattern: "Read(two.txt)", action: "deny" }, { kind: "user" });
     await manager.savedFileDenies(project);
     expect(manager.getPolicyEpoch()).not.toBe(epoch);
+  });
+
+  it.each(["user", "project"] as const)("gives no answer, and names the file, when the %s rules cannot be read", async scope => {
+    await new PermissionManager(store).addRulePersist({ pattern: "Read(user.txt)", action: "deny" }, { kind: "user" });
+    await new PermissionManager(store).addRulePersist({ pattern: "Read(own.txt)", action: "deny" }, { kind: "project", projectCwd: project });
+    const folder = projectRulesDirectory(dirname(store)), file = scope === "user" ? store : join(folder, fs.readdirSync(folder)[0] ?? "");
+    const running = new PermissionManager(store);
+    expect(await running.savedFileDenies(project)).toBeDefined();
+    writeFileSync(file, "{ not json");
+    // For one that had read them, and for one that starts now.
+    for (const manager of scope === "user" ? [running, new PermissionManager(store)] : [new PermissionManager(store)]) {
+      await expect(manager.savedFileDenies(project)).rejects.toThrow(file);
+      await expect(manager.savedFileDeniesOfProjects([])).rejects.toThrow(file);
+    }
+    await expect(running.savedFileDeniesOfProjects([])).rejects.toThrow(file);
   });
 
   it("gives extensions the rules of every known project in a process that has opened none", async () => {
@@ -205,6 +221,21 @@ it.skipIf(process.platform === "win32")("names the rule and the closed file when
   mkdirSync(join(project, "many/free"));
   expect(heldFolderNotices("mv: rename many/free to many/e: Operation not permitted", project, await held("Read(**/key.txt)"), false))
     .toEqual([t("sandboxPolicy.foldersHeldAsWhole", { rule: "Read(**/key.txt)", path: join(project, "many") })]);
+});
+
+it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)("holds a folder whose names can be listed but not entered, and looks through the rest", async () => {
+  const shut = join(project, "shut");
+  mkdirSync(join(shut, "inner"), { recursive: true });
+  mkdirSync(join(project, "src"));
+  writeFileSync(join(project, "src/a.pem"), "");
+  chmodSync(shut, 0o644);
+  try {
+    const look = (rule: string) => foldersOfClosedFiles(isolatedFileDenies(deny(rule)), [project], new AbortController().signal);
+    for (const rule of ["Read(src/*.pem)", "Read(**/*.pem)"]) for (let start = 0; start < 2; start++) {
+      const { folders } = await look(rule);
+      expect(folders, rule).toEqual(expect.arrayContaining([join(project, "src"), shut, join(shut, "inner")]));
+    }
+  } finally { chmodSync(shut, 0o755); }
 });
 
 it.skipIf(process.platform === "win32")("goes on from where a look-up ran out of time, and says so once", async () => {
