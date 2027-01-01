@@ -128,6 +128,8 @@ export interface McpInstallPress {
   /** What the window showed as the server's earlier definition. */
   /** Null: no earlier server. Undefined: the window could not show it, so nothing is approved. */
   shownBefore: McpRuntimeSpec | null | undefined;
+  /** The window said that the server runs without isolation here, so its later starts need no card. */
+  hostStartShown: boolean;
 }
 
 export interface McpInstallerPort {

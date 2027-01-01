@@ -466,7 +466,7 @@ export interface McpInstallerDeps {
     getConfigs(): Promise<ReadonlyArray<{ id: string }>>;
     getConfigPath(): string;
     /** Saves the config, then connects; a failed connection keeps the config and says why. */
-    addConfig(config: McpServerConfig, transaction?: { replaceExisting?: boolean; afterSave?: () => Promise<void>; packageRevision?: McpPackageRevision; keepIsolation?: "on" | "both"; approve?: (saved: McpServerConfig) => void; requested?: boolean }): Promise<{ connected: boolean; warning?: string }>;
+    addConfig(config: McpServerConfig, transaction?: { replaceExisting?: boolean; afterSave?: () => Promise<void>; packageRevision?: McpPackageRevision; keepIsolation?: "on" | "both"; approve?: (saved: McpServerConfig) => void | { hostStartShown: boolean }; requested?: boolean }): Promise<{ connected: boolean; warning?: string }>;
     /** Resolves to the removed server's isolation choice; Off only while its definition is the `recorded` one. */
     removeConfig(id: string, recorded?: McpServerConfig): Promise<boolean | undefined>;
     /** The governance decision `addConfig` applies, asked before anything is written. */
@@ -506,7 +506,8 @@ async function exists(path: string): Promise<boolean> {
 }
 
 /** `payload`: the folder a package's files were extracted to. */
-type McpApproval = (saved: McpServerConfig, payload?: string) => void;
+/** Returns what the window said about the start; throws when the person did not approve this definition. */
+type McpApproval = (saved: McpServerConfig, payload?: string) => { hostStartShown: boolean };
 
 export class McpInstaller implements McpInstallerPort {
   private queue: Promise<unknown> = Promise.resolve();
@@ -629,6 +630,7 @@ export class McpInstaller implements McpInstallerPort {
       if (userServerFingerprint(definition) !== userServerFingerprint(this.configFor({ name: record.name, runtime: press.definition }, payload))) {
         throw outdated();
       }
+      return { hostStartShown: press.hostStartShown };
     } : undefined;
     const dataDir = this.dataDir(record.name);
     const createdDataDir = !(await exists(dataDir));
