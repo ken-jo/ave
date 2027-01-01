@@ -289,7 +289,7 @@ describe("AST shell matcher", () => {
   it("runner prefixes stay visible to explicit deny and ask rules", () => {
     expect(evaluateShellRules("npx prettier src", rules({ deny: ["Bash(npx prettier *)"] }))).toMatchObject({ decision: "deny", pattern: "Bash(npx prettier *)" });
     expect(evaluateShellRules("npm exec prettier src", rules({ ask: ["Bash(npm exec *)"] }))).toMatchObject({ decision: "ask", askMatch: "Bash(npm exec *)", analysisComplete: true });
-    expect(evaluateShellRules("npx prettier src", rules({ deny: ["Bash(prettier *)"] })).decision).toBeNull();
+    expect(evaluateShellRules("npx prettier src", rules({ deny: ["Bash(prettier *)"] })).decision).toBe("deny");
   });
 
   it("requires positive nonrunner and wrapper proof before allow rules", () => {
@@ -534,6 +534,23 @@ describe("bounded prefix suggestions", () => {
   });
 });
 
+describe("the command behind a carrier", () => {
+  const decide = (command: string) => evaluateShellRules(command, rules({ deny: ["Bash(rm *)"] })).decision;
+  it.each([
+    "npx rm a.ts", "npx -y rm a.ts", "npm exec -- rm a.ts", "uv run rm a.ts", "find . -exec rm {} ';'", "find . -exec rm {} +", "arch -arm64 rm a.ts", "arch -arch x86_64 rm a.ts", "wsl rm /home/example/x",
+    "ssh host 'rm x'", "ssh host rm x", "ssh -p 22 -o A=b me@host 'cd a && rm x'", "ssh -vp 22 host rm x", "docker exec c rm x", "docker exec -it -u root -e A=1 c rm x", "docker -H tcp://h exec c sh -c 'rm x'",
+    "timeout 5 npx rm a.ts", "bash -c 'npx rm a.ts'",
+  ])("is the one a deny rule names: %s", (command) => { expect(decide(command)).toBe("deny"); });
+
+  it.each([
+    "foo rm x", "./tool rm x", "python -c 'rm x'", "flock f git commit -m 'rm x'", "npx eslint rm x", "find . -name rm", "ssh rm ls", "ssh -l rm host ls", "docker exec rm ls x", "docker exec c grep rm x", "docker run rm x", "docker ps", "arch -arm64 grep rm x", "arch -arch x86_64 grep rm x",
+  ])("is not a word that only stands in the line: %s", (command) => { expect(decide(command)).toBeNull(); });
+
+  it("ends where `find` ends it", () => {
+    for (const command of ["find . -exec npm test ';'", "find . -exec npm test ';' -print"]) expect(evaluateShellRules(command, rules({ deny: ["Bash(npm test)"] })).decision, command).toBe("deny");
+  });
+});
+
 describe("the fixed text given to a nested shell (owner decision 2026-12-25)", () => {
   const written = ["bash -c 'rm x'", "sh -c 'rm x'", "sh -lc 'rm x'", "env sh -c 'rm x'", "bash -euo pipefail -c 'rm x'", "bash --rcfile f -c 'rm x'", "eval 'rm x'", "/bin/bash -c 'cd a && rm x'", "timeout 5 sh -c 'rm x'", "sudo -u root bash -c 'rm x'", "xargs -I{} sh -c 'rm {}'", "bash -c \"bash -c 'rm x'\"",
     "if true; then bash -c 'rm x'; fi", "sh <<'EOF'\nrm x\nEOF", "bash -s <<EOF\necho a\nrm x\nEOF", "env sh <<'EOF'\nrm x\nEOF"];
@@ -552,9 +569,14 @@ describe("the fixed text given to a nested shell (owner decision 2026-12-25)", (
       "timeout 5 rm x", "nohup rm x", "nice rm x", "time rm x", "stdbuf -o0 rm x", "setsid rm x", "sudo rm x", "doas rm x", "exec rm x", "command rm x", "busybox rm x",
       "xargs rm x", "xargs sh -c 'rm x'", "find . -exec rm x ';'", "find . -exec sh -c 'rm x' ';'", "eval 'rm x'", "trap 'rm x' EXIT", "npx -c 'rm x'",
       "git bisect run rm x", "git rebase -x 'rm x' main", "git submodule foreach 'rm x'",
+      // A program whose own language starts another one.
+      "sqlite3 :memory: '.shell rm x'", "sed -e '1e rm x' f", "timeout 5 sed '1e rm x' f", "find . -exec sed '1e rm x' {} +",
     ]],
     ["does not run", [
       "bash x.sh 'rm x'", "bash x.sh -c 'rm x'", "timeout 5 'rm x'", "nohup 'rm x'", "nice 'rm x'", "sudo 'rm x'", "xargs 'rm x'", "env A='rm x' true", "env 'rm x'",
+      // The shell takes the text for an option and ends; `command -v` only looks the names up.
+      "bash -c '-x; rm x'", "command -v sh -c 'rm x'",
+      "sed 's/rm x/y/' f", "sqlite3 a.db 'rm x'",
       "node x.js 'rm x'", "git commit -m 'rm x'", "echo 'rm x'", "find . -name 'rm x'",
     ]],
   ] as const)("a wrapper %s the text that a deny rule names", (kind, commands) => {
