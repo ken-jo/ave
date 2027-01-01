@@ -28,7 +28,7 @@ afterEach(async () => {
   child = undefined;
 });
 
-function startWriter(mode: "stream" | "tool-hang", ready: RegExp): { ready: Promise<void>; exited: Promise<NodeJS.Signals | null> } {
+function startWriter(mode: "stream" | "tool-hang" | "mark-held" | "rows-held" | "change-after-reads", ready: RegExp): { ready: Promise<void>; exited: Promise<NodeJS.Signals | null> } {
   home = mkdtempSync(join(tmpdir(), "ave-kill-durability-"));
   const proc = spawn(
     process.env.AVE_TEST_NODE_EXEC_PATH ?? process.execPath,
@@ -121,5 +121,43 @@ describe("SIGKILL mid-turn", () => {
     });
     const entries = historyToEntries(messages.map((m, i) => serializeHistoryMessage(m, i)));
     expect(interruptedTurnOffer(entries)).toBe("resume");
+  }, 90_000);
+
+  it("keeps the question when the mark of the running turn was not written yet", async () => {
+    const writer = startWriter("mark-held", /ROUND 0\n/);
+    await writer.ready;
+    child?.kill("SIGKILL");
+    expect(await writer.exited).toBe("SIGKILL");
+    expect(reopen()).toMatchObject([{ role: "user", content: "kill test question" }]);
+  }, 90_000);
+
+  it("loses only the last read when its rows were not written yet, and tells that the turn was cut off", async () => {
+    const writer = startWriter("rows-held", new RegExp(`ROUND ${TOOL_ROUNDS}\\n`));
+    await writer.ready;
+    child?.kill("SIGKILL");
+    expect(await writer.exited).toBe("SIGKILL");
+    const messages = reopen();
+    expect(messages.map((m) => m.role)).toEqual(["user", ...Array.from({ length: TOOL_ROUNDS - 1 }, () => ["assistant", "tool_result"]).flat(), "assistant"]);
+    for (let round = 0; round < TOOL_ROUNDS - 1; round += 1) {
+      expect(messages[1 + round * 2]).toMatchObject({ toolCalls: [expect.objectContaining({ id: `call-${round}` })] });
+      expect(messages[2 + round * 2]).toMatchObject({ toolUseId: `call-${round}`, content: `work output {"round":${round}}` });
+    }
+    expect(messages.at(-1)).toMatchObject({ meta: { interrupted: true, interruptedBy: "host-exit" } });
+    const entries = historyToEntries(messages.map((m, i) => serializeHistoryMessage(m, i)));
+    expect(interruptedTurnOffer(entries)).toBe("resume");
+  }, 90_000);
+
+  it("has every read and the call itself on disk when a change runs after reads that were slow to write", async () => {
+    const writer = startWriter("change-after-reads", /TOOL_RUNNING\n/);
+    await writer.ready;
+    child?.kill("SIGKILL");
+    expect(await writer.exited).toBe("SIGKILL");
+    const messages = reopen();
+    const results = messages.filter((m) => m.role === "tool_result");
+    expect(results.map((m) => m.toolUseId)).toEqual(Array.from({ length: TOOL_ROUNDS }, (_, round) => `call-${round}`));
+    for (const read of results.slice(0, -1)) expect(read.isError).not.toBe(true);
+    // The change had begun: its call is known and its outcome is said to be unknown.
+    expect(results.at(-1)).toMatchObject({ isError: true, meta: { toolDisplay: { cancelled: true } } });
+    expect(messages.at(-1)).toMatchObject({ meta: { interrupted: true, interruptedBy: "host-exit" } });
   }, 90_000);
 });

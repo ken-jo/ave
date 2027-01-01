@@ -1,5 +1,5 @@
 import { lstatSync, realpathSync, statSync } from "node:fs";
-import { dirname, isAbsolute, relative } from "node:path";
+import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { t } from "../i18n/index.js";
 import { markSandboxHomesUnavailable } from "./sandbox-capability.js";
 
@@ -114,4 +114,45 @@ export function heldIssuedContainerHome(issued: IssuedContainerHome | undefined)
   const live = liveIssuedContainerHome(issued);
   if (live === undefined) throw new Error("Container HOME is no longer the one issued to this launch");
   return live;
+}
+
+/** Leave for ONE isolated command to read ONE folder in a HOME this process issued. The object is the leave: a path, or a copy of the object, is none. */
+export interface PrivateReadGrant { readonly folder: string }
+const privateReads = new WeakMap<PrivateReadGrant, { readonly issued: IssuedContainerHome; readonly identity: DirectoryIdentity; claimed: boolean }>();
+
+/** `folder` is a plain directory directly in `home`, which is issued and held. Anything else is refused. */
+export function issuePrivateRead(home: string, folder: string): PrivateReadGrant {
+  const issued = issuedContainerHome(home);
+  const held = heldIssuedContainerHome(issued);
+  const identity = directoryIdentity(folder, false);
+  if (issued === undefined || held === undefined || identity === undefined
+    || resolve(folder) !== folder || relative(home, dirname(folder)) !== "" || relative(home, folder) === "") {
+    throw new Error("Private folder is not a folder in a container HOME this process holds");
+  }
+  const grant: PrivateReadGrant = Object.freeze({ folder });
+  privateReads.set(grant, { issued, identity, claimed: false });
+  return grant;
+}
+
+/** Spends `grant` for the launch that calls. A launch that fails afterwards has spent it too. */
+export function claimPrivateRead(grant: PrivateReadGrant): void {
+  const entry = privateReads.get(grant);
+  if (entry === undefined || entry.claimed) throw new Error("Private folder was not issued for this command");
+  entry.claimed = true;
+  heldPrivateRead(grant);
+}
+
+/** The resolved folder while its HOME is still held and both are the directories issued. Everything else refuses the launch. */
+export function heldPrivateRead(grant: PrivateReadGrant): { readonly home: string; readonly folder: string } {
+  const entry = privateReads.get(grant);
+  if (entry === undefined || !entry.claimed) throw new Error("Private folder was not issued for this command");
+  if (!liveSandboxProcessHomes.has(entry.issued.home)) throw new Error("Private folder is no longer held by Ave");
+  heldIssuedContainerHome(entry.issued);
+  let folder: string | undefined;
+  try { folder = realpathSync.native(grant.folder); } catch { folder = undefined; }
+  if (folder === undefined || !sameIdentity(directoryIdentity(grant.folder, false), entry.identity)
+    || !sameIdentity(directoryIdentity(folder, false), entry.identity)) {
+    throw new Error("Private folder is no longer the one issued for this command");
+  }
+  return { home: entry.issued.home, folder };
 }

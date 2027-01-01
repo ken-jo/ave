@@ -1085,6 +1085,8 @@ export async function runPreflightGuard(
       tracePreflightGuard(self, "skipped", "little-added", { threshold: preflight, armedAbove: hold.armedAbove, estimated, contextTokensIn });
       return false;
     }
+    // Rows of a read may still be on their way to the disk; none of them may meet a history that was rewritten meanwhile.
+    await self.activeTurnJournal?.settled();
     const triggerSource: Exclude<CompactTriggerSource, "manual"> = forceRecover
       ? "force-recover"
       : forceRateLimit

@@ -109,7 +109,7 @@ const TRANSPORT_FS_OWNER_DIGESTS: Readonly<Record<string, Readonly<Record<string
     "qualify": "b6c4458eb5ee86f099d9c2656804140dc0a8049ac0c3e93df8a8abfbb531728a"
   },
   "claude-code-conversation-runtime.ts": {
-    "sendTurn": "8d2254b8a36f9916e2dc72cfa2da341f1cd3139161275053c1c83091b6f22f61"
+    "sendTurn": "5289669bb7eb242dd73a8dd6f6a5c3f5f1aaa2f4682cdeb443128a1e3a926173"
   },
   "installed-cli.ts": {
     "resolveRunnableFile": "8e822384d88223a443ebfe298673187ab355dab2e83ac98e38660b22d6f1ff3f",

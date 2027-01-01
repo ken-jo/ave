@@ -759,7 +759,7 @@ async function runTurnInSpan(
     // Start append journaling after the baseline flush; snapshot partial streaming text for crash recovery.
     if (!self.deps.disableSessionPersistence) {
       journal = new TurnJournal(self.deps.memoryManager, self.sessionId, self.history);
-      await journal.begin();
+      journal.begin();
       self.activeTurnJournal = journal;
     }
 

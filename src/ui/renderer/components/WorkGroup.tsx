@@ -107,7 +107,7 @@ function WorkGroupImpl({ control, stepCount, streaming, children, turnDurationMs
 
   if (resuming && !hasChildren) return null;
   return (
-    <div ref={transcriptRow(control)} data-transcript-row={control.key} className="min-w-0 w-full max-w-full overflow-x-hidden text-micro text-muted-foreground" data-testid="work-group" {...(wgId !== null ? { "data-wg-id": wgId } : {})}>
+    <div ref={transcriptRow(control)} data-transcript-row={control.key} className="min-w-0 w-full max-w-full overflow-x-clip text-micro text-muted-foreground" data-testid="work-group" {...(wgId !== null ? { "data-wg-id": wgId } : {})}>
       <button
         type="button"
         className="flex max-w-full min-w-0 items-center gap-1.5 px-1 py-1 enabled:hover:opacity-80 disabled:cursor-default"
