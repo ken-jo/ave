@@ -24,15 +24,26 @@ export async function checkWindowsPolicies(core: CoreProcess, workspaceRoot: str
     { reviewer: { status: "success", level: "medium" } },
     { reviewer: { status: "success", level: "high" } },
     { floor: { code: "protected-path", reason: "protected" } },
+    { rules: { allow: "saved" } }, { rules: { remembered: "remembered" } },
   ];
   async function compare(request: Request) {
     const facts = policyEvidence(request, true);
     if (request.unattended) assert.equal(JSON.parse(facts).insideEnvelope, true);
     const codes = (await core.windowsPolicy(epoch, facts)).split(",");
     assert.equal(codes.length, 5);
-    const actual = policyDecision(request, codes[0]);
-    const expected = decidePermission(request);
-    assert.deepEqual(actual, expected, `Policy disagreement at case ${checked} (${codes[0]} vs ${expected.reasonCode})`);
+    const { floor: _floor, floorSessionEligible: _eligible, ...ordinary } = request;
+    const projections: Request[] = [
+      request,
+      { ...request, rules: { ...request.rules, remembered: "remembered" } },
+      { ...request, manualRerun: true },
+      request.unattended ? request : { ...ordinary, mode: request.mode === "auto" ? "strict" : request.mode },
+      { ...request, headless: false },
+    ];
+    for (const [index, projected] of projections.entries()) {
+      const actual = policyDecision(projected, codes[index]);
+      const expected = decidePermission(projected);
+      assert.deepEqual(actual, expected, `Case ${checked}, projection ${index}: ${codes[index]} vs ${expected.reasonCode}`);
+    }
     checked++;
   }
   for (const mode of ["strict", "auto", "allow"] as const) {
@@ -41,6 +52,12 @@ export async function checkWindowsPolicies(core: CoreProcess, workspaceRoot: str
       for (const condition of constraints) {
         for (const tool of [read, network, command]) {
           await compare({ ...base, tool, ...(tool === command ? { shell } : {}), ...condition });
+        }
+        await compare({ ...base, tool: command, shell: { ...shell, sandboxed: true, readOnlyProven: true }, ...condition });
+        await compare({ ...base, tool: { name: "remote", kind: "mcp", source: "mcp", readOnlyHint: true }, ...condition });
+        if (headless) {
+          await compare({ ...base, tool: write, fileWrite: { insideProject: true, checkpointAvailable: true,
+            headlessEdit: { targetEligible: true, projectGrant: "grant", restorable: true } }, ...condition });
         }
         for (const insideProject of [false, true]) {
           for (const checkpointAvailable of [false, true]) {
@@ -89,5 +106,5 @@ export async function checkWindowsPolicies(core: CoreProcess, workspaceRoot: str
   }
   await compare(probe);
   assert.equal(core.epoch, epoch);
-  return checked;
+  return checked * 5;
 }

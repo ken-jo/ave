@@ -1824,6 +1824,13 @@ jobs:
           AVE_BUILD_MINIFIER: esbuild
           AVE_BUILD_WINDOWS_CORE: '1'
         run: node .github/scripts/run-in-job.mjs bun run build
+      - name: Test Windows core modules
+        if: steps.docs-impact.outputs.docs_only != 'true'
+        working-directory: ave
+        timeout-minutes: 3
+        env:
+          AVE_CI_REQUIRE_EMPTY_JOB: '1'
+        run: node .github/scripts/run-in-job.mjs cargo test --locked --release --manifest-path native/ave-core/Cargo.toml --target x86_64-pc-windows-msvc --target-dir build-evidence/windows-core/x64
       - name: Verify Windows core queries
         if: steps.docs-impact.outputs.docs_only != 'true'
         working-directory: ave
@@ -1831,6 +1838,20 @@ jobs:
         env:
           AVE_CI_REQUIRE_EMPTY_JOB: '1'
         run: node .github/scripts/run-in-job.mjs node --import tsx scripts/check-core-stdio.ts build-evidence/windows-core/x64/x86_64-pc-windows-msvc/release/ave-core.exe
+      - name: Compare shared Windows core decisions
+        if: steps.docs-impact.outputs.docs_only != 'true'
+        working-directory: ave
+        timeout-minutes: 3
+        env:
+          AVE_CI_REQUIRE_EMPTY_JOB: '1'
+        run: node .github/scripts/run-in-job.mjs node --import tsx scripts/check-core-stdio.ts build-evidence/windows-core/x64/x86_64-pc-windows-msvc/release/ave-core.exe --windows-sharing
+      - name: Verify Windows core session recovery
+        if: steps.docs-impact.outputs.docs_only != 'true'
+        working-directory: ave
+        timeout-minutes: 3
+        env:
+          AVE_CI_REQUIRE_EMPTY_JOB: '1'
+        run: node .github/scripts/run-in-job.mjs node --import tsx scripts/check-core-stdio.ts build-evidence/windows-core/x64/x86_64-pc-windows-msvc/release/ave-core.exe --windows-recovery
       - name: Smoke test Windows development boot
         if: steps.docs-impact.outputs.docs_only != 'true'
         working-directory: ave
