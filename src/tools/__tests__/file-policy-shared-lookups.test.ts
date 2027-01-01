@@ -267,6 +267,8 @@ it.skipIf(!windows)("looks a protected folder's parent up once per check and see
   probe.shared = false;
   const moved = join(outside, "moved-keys", "deep.txt");
   file(moved);
+  // The first check resolves the protected folders, which are then kept.
+  expect(isSensitivePath(moved)).toBeNull();
   probe.asked.length = 0;
   expect(isSensitivePath(moved)).toBeNull();
   const parent = `realpath ${home}`.toLowerCase();

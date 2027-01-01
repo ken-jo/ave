@@ -1406,9 +1406,8 @@ function applicationPaths(home: string, entries: readonly SensitiveEntry[], cano
 }
 
 /**
- * The resolved Ave home rows, shared by every matcher that resolves with `canonicalizePathForMatch` off Windows, where
- * matcher facts outlive a decision (on Windows they live for one decision, and each check resolves the rows as before).
- * Resolving the rows is most of a check's filesystem work: one realpath walk per row.
+ * The resolved Ave home rows, shared by every matcher that resolves with `canonicalizePathForMatch`. Resolving the rows is
+ * most of a check's filesystem work: one realpath walk per row.
  *
  * Only the rows are shared, never a verdict: each check still resolves its own operand and reads every other root live.
  * The list is reused while the configured home is the same string and every entry the rows' resolution passed through
@@ -1418,9 +1417,10 @@ function applicationPaths(home: string, entries: readonly SensitiveEntry[], cano
  * it retargeted, rebuilds the list, while writes beside the rows do not. Change times are not compared, so no timestamp
  * granularity is relied on. A list is kept only when the walk could vouch for every route, read the same after resolving
  * as before, and spelled every name in ASCII: on a normalization-insensitive volume a rename between Unicode forms keeps
- * the identity but changes the spelling realpath returns. A home whose routes cannot be shared that way (a non-ASCII name,
- * a link the walk cannot vouch for) is remembered as such for its spelling and platform, and its rows are then resolved
- * per check without a witness, as before the list was shared; it is not tried again until the configured home changes.
+ * the identity but changes the spelling realpath returns. So does a rename of an entry reached by its 8.3 name: every name
+ * on a route must be the entry's own. A home whose routes cannot be shared that way (a non-ASCII or 8.3 name, a link the
+ * walk cannot vouch for) is remembered as such for its spelling and platform, and its rows are then resolved per check
+ * without a witness; it is not tried again until the configured home changes.
  *
  * Accepted risk (security review 2026-12-21): a process of the same user that can write the home or its parent may swap a
  * row's directory for a link and rename it back while the list is being built. Identity, type and link target then read
@@ -1439,6 +1439,12 @@ let sharedApplicationRows: {
 const sharedApplicationRowsOwner = {};
 let unshareableApplicationRows: { home: string; platform: NodeJS.Platform } | undefined;
 
+/** Whether the last name of `path`, which is no link, is the entry's own name and not an alias such as an 8.3 name. */
+function spelledByOwnName(path: string): boolean {
+  try { return caseFoldForMatch(basename(localFs.realpathNative(admitLocalRoute(path).verdict))) === caseFoldForMatch(basename(path)); }
+  catch { return false; }
+}
+
 function sharedApplicationPaths(admissionOnly: boolean): ApplicationPath[] {
   const home = aveHome();
   const shared = sharedApplicationRows;
@@ -1454,9 +1460,15 @@ function sharedApplicationPaths(admissionOnly: boolean): ApplicationPath[] {
   sharedApplicationRows = undefined;
   if (NON_ASCII.test(home)) unshareableApplicationRows = { home, platform: process.platform };
   if (unshareableApplicationRows?.home === home && unshareableApplicationRows.platform === process.platform) {
-    const all = applicationPaths(canonicalizePathForMatch(home), SENSITIVE_PATH_ENTRIES, canonicalizePathForMatch);
-    return admissionOnly ? all.filter(path => ADMISSION_ENTRY_SET.has(path.entry)) : all;
+    // These rows serve this decision alone. They share their parents, so each parent is looked up once.
+    return withLookupsSharedOnce(() => applicationPaths(canonicalizePathForMatch(home),
+      admissionOnly ? ADMISSION_PATH_ENTRIES : SENSITIVE_PATH_ENTRIES, canonicalizePathForMatch));
   }
+  // The list outlives the decision, so nothing in it may come from a lookup the decision made before.
+  return withLiveLookups(() => keepApplicationPaths(home, admissionOnly));
+}
+
+function keepApplicationPaths(home: string, admissionOnly: boolean): ApplicationPath[] {
   const readings = new Map<string, ChainEntry | undefined>();
   const read = (path: string): ChainEntry | undefined => {
     if (!readings.has(path)) readings.set(path, readChainEntry(path));
@@ -1473,6 +1485,7 @@ function sharedApplicationPaths(admissionOnly: boolean): ApplicationPath[] {
   const all = applicationPaths(canonicalHome, SENSITIVE_PATH_ENTRIES, canonicalizePathForMatch);
   const admission = all.filter(path => ADMISSION_ENTRY_SET.has(path.entry));
   const witness = [...recorded];
+  vouched &&= witness.every(([path, entry]) => entry === null || entry.link !== undefined || spelledByOwnName(path));
   if (!vouched || witness.some(([path, entry]) => NON_ASCII.test(path) || (entry?.link !== undefined && NON_ASCII.test(entry.link)))) {
     unshareableApplicationRows = { home, platform: process.platform };
   } else if (witness.every(([path, entry]) => sameChainEntry(readChainEntry(path), entry, false))) {
@@ -1626,7 +1639,7 @@ function createPathSensitivityMatcher(
   const buildApplicationIndex = () => {
     const root: ApplicationNode = { children: new Map(), directories: [] };
     const paths = readEvidence?.application
-      ?? (matchingCanonicalize === canonicalizePathForMatch && process.platform !== "win32" ? sharedApplicationPaths(admissionOnly)
+      ?? (matchingCanonicalize === canonicalizePathForMatch ? sharedApplicationPaths(admissionOnly)
         : applicationPaths(matchingCanonicalize(aveHome()), admissionOnly ? ADMISSION_PATH_ENTRIES : SENSITIVE_PATH_ENTRIES, matchingCanonicalize));
     const exact = new Map<string, ApplicationPath[]>();
     const rotations = new Map<string, ApplicationPath[]>();
@@ -1732,10 +1745,7 @@ function createPathSensitivityMatcher(
     }
     if (nameOnly) return null;
     // A relocated application root need not contain a literal namespace segment.
-    // The rows share their parents, so each parent is looked up once per build. Builds that compare a witness with a fresh
-    // read stay live: a folder listing's own canonicalizer, and off Windows the rows kept beyond the decision.
-    state.application ??= process.platform === "win32" && matchingCanonicalize === canonicalizePathForMatch
-      ? withLookupsSharedOnce(buildApplicationIndex) : buildApplicationIndex();
+    state.application ??= buildApplicationIndex();
     const application = state.application;
     const parent = foldedPath.slice(0, foldedPath.lastIndexOf("/"));
     const directories = applicationAt(application, parent);
