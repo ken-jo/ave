@@ -6550,6 +6550,7 @@ export const en = {
   "sidebar.allProjects": "All projects",
   "sidebar.defaultProject": "Default project",
   "sidebar.projectHomeRow": "{name} home",
+  "sidebar.projectHomeShort": "Home",
   "sidebar.railAriaLabel": "Projects and launchers",
   "sidebar.railProjectButton": "Project: {project}",
   "sidebar.railOpensIn": "{label} (opens in {project})",

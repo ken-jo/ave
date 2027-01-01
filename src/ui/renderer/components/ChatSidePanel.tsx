@@ -761,7 +761,7 @@ function WorkspaceLauncherMenu({ onOpen }: { onOpen: (kind: WorkspaceTabKind) =>
           <DropdownMenuTrigger asChild>
             <Button
               type="button"
-              size="icon-xs"
+              size="icon-sm"
               variant="ghost"
               data-testid="chat-side-panel-add-tab"
               aria-label={label}
@@ -1303,7 +1303,7 @@ export function ChatSidePanel({
               <TooltipTrigger asChild>
                 <Button
                   type="button"
-                  size="icon-xs"
+                  size="icon-sm"
                   variant="ghost"
                   data-testid="chat-side-panel-close"
                   aria-label={t("chatPreviewRail.close")}

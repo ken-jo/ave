@@ -107,7 +107,7 @@ export function DevToolsPanel({ api, open, onClose, labelsOn, onToggleLabels }: 
         <Button
           type="button"
           variant="ghost"
-          size="icon-xs"
+          size="icon-sm"
           onClick={onClose}
           aria-label={t("devToolsPanel.closeAriaLabel")}
         >

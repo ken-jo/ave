@@ -833,6 +833,29 @@ not be drawn with the same value.
   - Active/selected: primary or route-specific accent with accessible foreground.
   - Focus: shared ring token, always visible for keyboard users.
   - Empty/loading/error/success: literal operational state, not decorative copy.
+- Controls (one ladder for buttons and fields):
+  - Heights are three rem steps, so they follow the font-size setting. At the default size:
+
+    | Size | Height | Label | Use |
+    |---|---|---|---|
+    | `default` | 28px (`h-8`) | `text-body-sm` | the labelled command of a page, a dialog or a card; every field (`Input`, `NativeSelect`, the select trigger) is this tall |
+    | `sm` | 24.5px (`h-7`) | `text-micro` | a control inside a dense row, a toolbar or a tool card |
+    | `lg` | 31.5px (`h-9`) | `text-body-sm` | the decision row of a card that parks a turn |
+    | `icon`, `icon-sm` | 28px, 24.5px square | — | an icon button beside `default` or `sm` controls |
+
+  - The window chrome is the one px family (`--chrome-icon-button` 24px, `--chrome-control-height` 28px): it sits on the
+    line of the OS window controls and does not scale.
+  - One corner: `rounded-md`. A control inside a menu, a segmented track or a shell-card header takes the concentric
+    corner (`rounded-nested`, `rounded-chrome-control`). Nothing is round but a status dot, a badge and an avatar.
+  - Variants have one use each: `default` the one command of its surface; `outline` every other labelled command;
+    `ghost` icon buttons and actions inside a row or toolbar; `danger` a destructive choice beside others; `destructive`
+    the confirming button of a destructive dialog; `caution` a risky reversible choice; `link` navigation inside text.
+  - A call site passes `variant` and `size` and nothing that changes the box: no height, width, padding, corner or type
+    step in `className`. Width to fill a row (`w-full`, `flex-1`, `min-w-0`) and a floor for a label that may wrap
+    (`h-auto min-h-*` of the ladder) are the exceptions.
+  - A raw `<button>` is for what is not a command button: a row of a list, tree or menu, a tab, an option, a swatch.
+  - A pointer target is at least 24 by 24 CSS px (WCAG 2.2 target size). Korean wraps between words (`:lang(ko)`
+    sets `word-break: keep-all`); a label that may wrap takes `break-keep`.
 - Token/component ownership:
   - Shared primitives own focus, disabled state, base radius, and control structure.
   - Feature components own domain layout and data density.

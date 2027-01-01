@@ -444,7 +444,7 @@ export function FolderView({ projectRoot, onOpenTerminal, onAttachText, onOpenSi
           ) : null}
           {crumbs.tail.flatMap((each, index) => [separator(`s-${each.dir}`), crumb(each, index === crumbs.tail.length - 1)])}
         </nav>
-        <Button type="button" size="icon-xs" variant="ghost" aria-label={t("folderView.refresh")} title={t("folderView.refresh")}
+        <Button type="button" size="icon-sm" variant="ghost" aria-label={t("folderView.refresh")} title={t("folderView.refresh")}
           onClick={() => notifyWorkspaceFilesChanged("manual")} data-testid="folder-refresh" className="shrink-0">
           <RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />
         </Button>

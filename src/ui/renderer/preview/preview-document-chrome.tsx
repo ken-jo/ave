@@ -82,15 +82,15 @@ export function PreviewDocumentHeader({ path, workspaceRoot, copyValue = path, c
       <h3 className="max-w-[45%] shrink truncate text-body-sm font-semibold" title={name}>{name}</h3>
       <span title={path} className="min-w-0 flex-1 truncate font-mono text-dense text-muted-foreground" data-testid="preview-document-path">{parent}</span>
       <div className="ml-auto flex shrink-0 items-center gap-0.5">
-        {canOpenExternal && canOpenInDefaultApp(path) ? <Button type="button" size="icon-xs" variant="ghost"
+        {canOpenExternal && canOpenInDefaultApp(path) ? <Button type="button" size="icon-sm" variant="ghost"
           aria-label={t("chatPreviewRail.openDefaultApp")} title={t("chatPreviewRail.openDefaultApp")}
           onClick={() => void handleOpenExternal()}><ExternalLink aria-hidden="true" className="h-3.5 w-3.5" /></Button> : null}
-        {onReveal && revealLabel ? <Button type="button" size="icon-xs" variant="ghost" aria-label={revealLabel} title={revealLabel}
+        {onReveal && revealLabel ? <Button type="button" size="icon-sm" variant="ghost" aria-label={revealLabel} title={revealLabel}
           onClick={onReveal} data-testid="document-preview-reveal"><FolderOpen aria-hidden="true" className="h-3.5 w-3.5" /></Button> : null}
-        <Button type="button" size="icon-xs" variant="ghost" aria-label={copyLabel} title={copyLabel} onClick={() => copy(copyValue)}>
+        <Button type="button" size="icon-sm" variant="ghost" aria-label={copyLabel} title={copyLabel} onClick={() => copy(copyValue)}>
           {copied ? <Check aria-hidden="true" className="h-3.5 w-3.5" /> : <Copy aria-hidden="true" className="h-3.5 w-3.5" />}
         </Button>
-        {onReload ? <Button type="button" size="icon-xs" variant="ghost" disabled={refreshing}
+        {onReload ? <Button type="button" size="icon-sm" variant="ghost" disabled={refreshing}
           aria-label={t("chatPreviewRail.tableReload")} title={t("chatPreviewRail.tableReload")} onClick={onReload}>
           {refreshing ? <Loader size={14} icon={RefreshCw} /> : <RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />}
         </Button> : null}

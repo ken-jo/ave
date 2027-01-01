@@ -1275,7 +1275,8 @@ export function Sidebar({
             >
               <ProjectMark project={selectedProject} name={shownName} bare />
               <span className="min-w-0 truncate">{shownName}</span>
-              {selectedProject?.isDefault ? (
+              {/* The badge marks a renamed default project; under its stock name the name already says it. */}
+              {selectedProject?.isDefault && shownName !== t("sidebar.defaultProject") ? (
                 <span className="shrink-0 rounded border border-border px-1 text-tiny font-normal text-muted-foreground">{t("sidebar.defaultBadge")}</span>
               ) : null}
               <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -1307,6 +1308,7 @@ export function Sidebar({
             onClick={() => onSelect("project-home")}
             aria-current={activeView === "project-home" ? "page" : undefined}
             aria-keyshortcuts={darwin ? "Meta+0" : "Control+0"}
+            aria-label={t("sidebar.projectHomeRow", { name: shownName })}
             data-testid="sidebar-project-home"
             className={[
               "relative flex w-full items-center gap-2.5 rounded-nested px-2.5 py-1.5 text-body-sm transition-colors",
@@ -1315,7 +1317,7 @@ export function Sidebar({
             ].join(" ")}
           >
             <House className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span className="min-w-0 flex-1 truncate text-left">{t("sidebar.projectHomeRow", { name: shownName })}</span>
+            <span className="min-w-0 flex-1 truncate text-left">{t("sidebar.projectHomeShort")}</span>
             <Kbd size="md" tone="plain">{homeChord}</Kbd>
           </button>
         </PlateList>
@@ -1382,30 +1384,6 @@ export function Sidebar({
             ) : null}
           </div>
         </ScrollArea>
-        {/* The work board and memory stay under the list, outside its scroller (case 18). */}
-        {remote ? null : <>
-        <div className="mx-2 h-px shrink-0 bg-border" aria-hidden="true" />
-        <PlateList selectedId={activeView} className="mx-2 my-1.5 shrink-0 space-y-0.5" plateClassName="rounded-nested" data-testid="sidebar-card-footer">
-          <NavItem
-            viewKey="work-board"
-            label={t(BUILTIN_LABEL_KEYS["work-board"])}
-            icon={<WorkBoardIcon className="h-4 w-4" />}
-            isActive={activeView === "work-board"}
-            onClick={() => onSelect("work-board")}
-            collapsed={false}
-            data-testid="sidebar-card-work-board"
-          />
-          <NavItem
-            viewKey="memory"
-            label={t(BUILTIN_LABEL_KEYS.memory)}
-            icon={<MemoryIcon className="h-4 w-4" />}
-            isActive={activeView === "memory"}
-            onClick={() => onSelect("memory")}
-            collapsed={false}
-            data-testid="sidebar-card-memory"
-          />
-        </PlateList>
-        </>}
       </div>
       ) : null}
     </aside>

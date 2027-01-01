@@ -194,7 +194,7 @@ const UserMessageAction = memo(function UserMessageAction({ index, invoke, label
   dialog?: boolean;
 }) {
   return (
-    <Button type="button" variant="ghost" size="icon-xs" disabled={dialog && use(TranscriptStreamingContext)} aria-haspopup={dialog ? "dialog" : undefined}
+    <Button type="button" variant="ghost" size="icon-sm" disabled={dialog && use(TranscriptStreamingContext)} aria-haspopup={dialog ? "dialog" : undefined}
       className="text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-ring" title={label} onClick={() => void invoke(index)}>
       <Icon className="h-3 w-3" />
     </Button>

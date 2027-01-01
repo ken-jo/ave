@@ -69,7 +69,7 @@ export function TokenProgressRing({
     <Button
       type="button"
       variant="outline"
-      size="icon-sm"
+      size="icon"
       data-testid="token-progress-ring"
       title={t("tokenProgressRing.projectedInputTitle")}
       aria-label={t("tokenProgressRing.projectedInputAriaLabel", { pct: String(pct) })}

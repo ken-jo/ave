@@ -146,8 +146,7 @@ export function SlashPicker({
           <Button
             ref={triggerRef}
             variant={addOpen ? "default" : "outline"}
-            size="icon-sm"
-            className="rounded-full"
+            size="icon"
             aria-label={t("inputActionBar.addActions")}
             data-testid="iab-add-button"
           >
@@ -187,7 +186,7 @@ export function SlashPicker({
         <Button
           ref={triggerRef}
           variant="outline"
-          size="icon-sm"
+          size="icon"
           aria-label={t("slashPicker.ariaLabel", { shortcut: paletteHint })}
           aria-haspopup="menu"
           data-testid={TEST_IDS.slashPickerTrigger}

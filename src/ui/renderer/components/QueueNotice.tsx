@@ -39,7 +39,7 @@ export function QueueNotice({
               <Button
                 type="button"
                 variant="secondary"
-                size="compact"
+                size="sm"
                 onClick={onResume}
                 disabled={resumeDisabled}
                 aria-label={t("messageQueuePanel.resumeAriaLabel")}
@@ -60,7 +60,7 @@ export function QueueNotice({
                   <div>{t("messageQueuePanel.draftRefused", { reason: queueRefusalMessage(draft.error) })}</div>
                   <div className="truncate">{draft.question}</div>
                 </div>
-                <Button type="button" variant="secondary" size="compact" disabled={!canRestoreDraft} onClick={() => onRestoreDraft?.(draft.id)}>
+                <Button type="button" variant="secondary" size="sm" disabled={!canRestoreDraft} onClick={() => onRestoreDraft?.(draft.id)}>
                   {t("messageQueuePanel.restoreDraft")}
                 </Button>
               </li>

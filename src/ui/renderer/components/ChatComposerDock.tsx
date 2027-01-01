@@ -559,6 +559,7 @@ export function ChatComposerDock({
         {workerChoice}
         <InputActionBar
           {...(givesWork ? { sendLabel: t("givenWork.give") } : {})}
+          trailingSlot={ringSlot}
           statusSlot={
             <ComposerStatusRow
               key={currentSessionId}
@@ -613,7 +614,7 @@ export function ChatComposerDock({
           onCancel={onCancel}
         />
           </ComposerFrame>
-          <ComposerSandboxRow statusRow={inputStatusRow} ringSlot={ringSlot}>
+          <ComposerSandboxRow statusRow={inputStatusRow}>
             {currentSessionId && <ComposerShellTasksHelp api={api} sessionId={currentSessionId} composerRef={composerRef} />}
           </ComposerSandboxRow>
         </div>

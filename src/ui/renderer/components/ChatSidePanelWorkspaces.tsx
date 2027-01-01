@@ -632,7 +632,7 @@ function ProjectRootsBrowser({
           <TooltipTrigger asChild>
             <Button
               type="button"
-              size="icon-xs"
+              size="icon-sm"
               variant="ghost"
               data-testid="chat-side-panel-add-root"
               aria-label={t("chatPreviewRail.addProjectRoot")}
@@ -647,7 +647,7 @@ function ProjectRootsBrowser({
           <TooltipTrigger asChild>
             <Button
               type="button"
-              size="icon-xs"
+              size="icon-sm"
               variant="ghost"
               data-testid="chat-side-panel-files-reload"
               aria-label={t("folderView.refresh")}
@@ -662,7 +662,7 @@ function ProjectRootsBrowser({
           <TooltipTrigger asChild>
             <Button
               type="button"
-              size="icon-xs"
+              size="icon-sm"
               variant="ghost"
               data-testid="chat-side-panel-collapse-all"
               aria-label={t("chatPreviewRail.collapseAll")}

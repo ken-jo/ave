@@ -44,6 +44,8 @@ import { OnboardingSurfaceVisibilityContext, useOnboardingBlocker } from "../../
 
 export interface InputActionBarProps {
   statusSlot?: ReactNode;
+  /** The context ring: a readout that sits with the turn control, so the composer keeps one row of controls. */
+  trailingSlot?: ReactNode;
   // Leading; slash/command picker (folds plugins/mcp/skills inside its own categories, so
   // there is no separate plugin grid button: the sidebar already surfaces plugins + marketplace).
   plugins: PluginEntry[];
@@ -115,6 +117,9 @@ const PERMISSION_LABEL_KEYS: Record<ExecutionModeDisplay, string> = {
 };
 
 // Per-mode TEXT color (no pill/outline).
+/** A worded control of the status row: the dense control box (`sm`), flat until hovered, with the shared focus outline. */
+const STATUS_CELL_CLASS = "inline-flex h-7 items-center rounded-md px-1.5 transition-colors duration-(--motion-fast) ease-standard hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring motion-reduce:transition-none";
+
 const PERMISSION_TEXT_COLOR: Record<ExecutionModeDisplay, string> = {
   strict: "text-destructive",
   auto: "text-warning",
@@ -124,6 +129,7 @@ const PERMISSION_TEXT_COLOR: Record<ExecutionModeDisplay, string> = {
 
 export function InputActionBar({
   statusSlot,
+  trailingSlot,
   plugins,
   onSelectPlugin,
   onInsertSlashCommand,
@@ -210,6 +216,7 @@ export function InputActionBar({
         className="ml-auto flex shrink-0 flex-nowrap items-center gap-1.5 overflow-hidden pr-2"
         data-testid="iab-trailing"
       >
+        {trailingSlot ? <span className="inline-flex shrink-0 empty:hidden" data-testid="iab-status-ring">{trailingSlot}</span> : null}
         <TurnControlButton
           isBusy={isBusy}
           hasDraft={hasDraft}
@@ -283,7 +290,7 @@ function TurnControl({ showStop, disabled, onClick, label, disabledReason }: {
       type="button"
       /* Quiet whenever it cannot act: a disabled SOLID button is a near-black disc at 50% opacity, which reads as a broken grey blob rather than "waiting". Inert it borrows the leading cluster's outline treatment, so an idle composer shows one calm row of controls; it goes solid the instant the button can actually do something. */
       variant={disabled ? "outline" : "default"}
-      size="icon-sm"
+      size="icon"
       onClick={onClick}
       disabled={disabled}
       data-testid={showStop ? "composer-cancel-button" : "composer-send-button"}
@@ -292,12 +299,7 @@ function TurnControl({ showStop, disabled, onClick, label, disabledReason }: {
       // Enter sends (or, while busy, takes the action the label names); the opposite busy action stays on the guide.
       aria-keyshortcuts={showStop ? undefined : "Enter"}
       aria-description={disabledReason}
-      className={
-        "rounded-full " +
-        (disabled
-          ? "text-input-bar-action"
-          : "")
-      }
+      className={disabled ? "text-input-bar-action" : undefined}
     >
       {/* Keyed so the send↔stop swap is a crossfade on the SAME button,
           not an instant glyph substitution that reads as two buttons
@@ -340,7 +342,7 @@ export function AttachButton({
   return (
     <Button
       variant="outline"
-      size="icon-sm"
+      size="icon"
       onClick={() => void onAttach()}
       disabled={disabled}
       data-testid="iab-attach-button"
@@ -489,8 +491,7 @@ export function ComposerStatusRow({
   );
 }
 
-export function ComposerSandboxRow({ statusRow, ringSlot, children }: Pick<ComposerStatusRowProps, "statusRow"> & {
-  ringSlot: ReactNode;
+export function ComposerSandboxRow({ statusRow, children }: Pick<ComposerStatusRowProps, "statusRow"> & {
   children?: ReactNode;
 }) {
   return (
@@ -498,7 +499,6 @@ export function ComposerSandboxRow({ statusRow, ringSlot, children }: Pick<Compo
       data-testid="iab-sandbox-row"
       className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 whitespace-nowrap px-3 pt-1 text-caption text-muted-foreground empty:hidden"
     >
-      {ringSlot && <span className="shrink-0 empty:hidden" data-testid="iab-status-ring">{ringSlot}</span>}
       <SandboxStatusBadge
         showAllStates={statusRow.sandboxCapability?.platform === "win32"}
         capability={statusRow.sandboxCapability}
@@ -563,7 +563,7 @@ function PermissionQuickPicker({
           type="button"
           data-testid="iab-status-permission"
           data-mode={permissionMode}
-          className={`shrink-0 transition-opacity duration-(--motion-fast) ease-standard hover:opacity-80 focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none ${PERMISSION_TEXT_COLOR[permissionMode]}`}
+          className={`${STATUS_CELL_CLASS} shrink-0 font-medium ${PERMISSION_TEXT_COLOR[permissionMode]}`}
           title={permissionLabel}
         >
           {permissionLabel}
@@ -909,7 +909,7 @@ function ModelQuickPicker({
           data-testid="iab-status-model"
           aria-label={modelLabel}
           title={modelLabel}
-          className={`inline-flex shrink items-center gap-1 text-left transition-opacity duration-(--motion-fast) ease-standard hover:opacity-80 focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none ${reasoningAvailable ? "min-w-10" : "min-w-4"}`}
+          className={`${STATUS_CELL_CLASS} shrink gap-1 text-left ${reasoningAvailable ? "min-w-10" : "min-w-4"}`}
         >
           <Brain className="h-3 w-3 shrink-0 text-input-bar-placeholder" aria-hidden="true" />
           <span className="min-w-0 truncate">{displayModel}</span>

@@ -1154,6 +1154,11 @@
         "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif
     );
   }
+  /* Korean wraps between words, never inside one (docs/DESIGN.md, Typography); a word longer than its line still breaks. */
+  html:lang(ko) body {
+    word-break: keep-all;
+    overflow-wrap: break-word;
+  }
 
   /* ── Text selection — themed via --selection-bg / --selection-fg ─────── */
   ::selection {
@@ -1302,6 +1307,10 @@
     min-width: 0;
     overflow-wrap: anywhere;
     word-break: break-word;
+  }
+  /* Korean wraps between words, never inside one (docs/DESIGN.md, Typography); a word longer than its line still breaks. */
+  html:lang(ko) .ave-prose :is(p, li, blockquote, dd, figcaption, h1, h2, h3, h4, h5, h6, a, strong, em, th, td, caption):not(:where([class~="not-prose"] *)) {
+    word-break: keep-all;
   }
   .prose.ave-prose :where(td):not(:where([class~="not-prose"] *)),
   .ave-prose :is(td):not(:where([class~="not-prose"] *)) {

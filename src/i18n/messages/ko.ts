@@ -6552,6 +6552,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "sidebar.allProjects": "전체 프로젝트",
   "sidebar.defaultProject": "기본 프로젝트",
   "sidebar.projectHomeRow": "{name} 홈",
+  "sidebar.projectHomeShort": "홈",
   "sidebar.railAriaLabel": "프로젝트와 새로 열기",
   "sidebar.railProjectButton": "프로젝트: {project}",
   "sidebar.railOpensIn": "{label} ({project}에 열림)",

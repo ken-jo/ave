@@ -158,7 +158,7 @@ export function ApprovalDecisionBar({
         type="button"
         size="sm"
         variant="outline"
-        className={`h-auto shrink-0 rounded-l-none border-l-0 px-1 ${buttonSize}`}
+        className={`h-auto w-7 shrink-0 rounded-l-none border-l-0 px-1 ${buttonSize}`}
         aria-label={t(ariaKey)}
         data-testid={testId}
       >
@@ -166,7 +166,7 @@ export function ApprovalDecisionBar({
       </Button>
     </DropdownMenuTrigger>
   );
-  const mainClass = `h-auto min-w-0 flex-1 whitespace-normal [overflow-wrap:anywhere] leading-tight ${compact ? buttonSize : "px-1 py-2 text-dense"}`;
+  const mainClass = `h-auto min-w-0 flex-1 whitespace-normal break-keep [overflow-wrap:anywhere] leading-tight ${compact ? buttonSize : "min-h-9 px-2 py-1.5 text-body-sm"}`;
   return (
     <div className={`min-w-0 space-y-1.5 ${stackWhenNarrow ? "@container" : ""}`} data-testid="approval-decision-bar" data-approval-variant={model.variant} data-selected-choice={state.selected ?? undefined}>
       {showEdit ? (

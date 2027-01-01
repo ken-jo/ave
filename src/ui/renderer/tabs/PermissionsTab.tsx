@@ -615,7 +615,7 @@ export function PermissionsTab({
           className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-3 py-2 text-body-sm text-destructive"
         >
           <span className="min-w-0 break-words">{t("permissionsTab.errorLoadFailed")}</span>
-          <Button type="button" size="sm" variant="outline" onClick={() => void fetchAll()}>
+          <Button type="button" variant="outline" onClick={() => void fetchAll()}>
             {t("permissionsTab.refreshButton")}
           </Button>
         </div>
@@ -1366,7 +1366,7 @@ export function PermissionsTab({
                 </p>
               ) : null}
               <WindowsExtensionStatus substrate={windowsSubstrate} />
-              <Button type="button" size="sm" variant="outline" disabled={extensionTrustStatus === "saving"}
+              <Button type="button" variant="outline" disabled={extensionTrustStatus === "saving"}
                 onClick={async () => {
                   setExtensionTrustStatus("saving");
                   try {
@@ -1555,12 +1555,12 @@ export function PermissionsTab({
             <p className="font-medium">{t("permissionsTab.reviewerModeFaultTitle")}</p>
             <p className="mt-1 text-micro text-muted-foreground">{t("permissionsTab.reviewerModeFaultDescription")}</p>
             <div className="mt-2 flex flex-wrap gap-2">
-              <Button type="button" size="sm" disabled={reviewerRecoveryBusy || modeBusy}
+              <Button type="button" disabled={reviewerRecoveryBusy || modeBusy}
                 data-testid="reviewer-mode-repair-llm"
                 onClick={() => void handleReviewerModeRecovery("llm")}>
                 {t("permissionsTab.reviewerModeRepairLlm")}
               </Button>
-              <Button type="button" size="sm" variant="outline" disabled={reviewerRecoveryBusy || modeBusy}
+              <Button type="button" variant="outline" disabled={reviewerRecoveryBusy || modeBusy}
                 data-testid="reviewer-mode-repair-disabled"
                 onClick={() => void handleReviewerModeRecovery("disabled")}>
                 {t("permissionsTab.reviewerModeRepairDisabled")}
@@ -1829,7 +1829,7 @@ export function PermissionsTab({
                 <SelectItem value="ask">{t("permissionsTab.actionAsk")}</SelectItem>
               </SelectContent>
             </Select>
-            <Button size="sm" className="h-8" data-testid="permissions-rule-add" onClick={() => void handleAddRule()} disabled={rulesBusy || ruleWarningPending || !newPattern.trim()}>
+            <Button data-testid="permissions-rule-add" onClick={() => void handleAddRule()} disabled={rulesBusy || ruleWarningPending || !newPattern.trim()}>
               {t("permissionsTab.addButton")}
             </Button>
           </div>
@@ -1838,8 +1838,8 @@ export function PermissionsTab({
             <div role="alert" data-testid="permissions-rule-warning" className="space-y-2 rounded-md border border-warning p-3 text-body-sm">
               <p>{t(newPattern.trim() === "*" ? "permissionsTab.ruleAllowAllWarning" : "permissionsTab.ruleWildcardWarning")}</p>
               <div className="flex flex-wrap gap-2">
-                <Button size="sm" data-testid="permissions-rule-confirm" disabled={rulesBusy} onClick={() => void handleAddRule(true)}>{t("permissionsTab.ruleWarningConfirm")}</Button>
-                <Button size="sm" variant="outline" disabled={rulesBusy} onClick={() => setRuleWarningPending(false)}>{t("permissionsTab.ruleWarningCancel")}</Button>
+                <Button data-testid="permissions-rule-confirm" disabled={rulesBusy} onClick={() => void handleAddRule(true)}>{t("permissionsTab.ruleWarningConfirm")}</Button>
+                <Button variant="outline" disabled={rulesBusy} onClick={() => setRuleWarningPending(false)}>{t("permissionsTab.ruleWarningCancel")}</Button>
               </div>
             </div>
           ) : null}
@@ -1914,8 +1914,8 @@ export function PermissionsTab({
               }}
               onKeyDown={(e) => { if (e.key === "Enter" && newDirectory.trim()) void handleAddDirectory(); }}
             />
-            <Button type="button" size="sm" variant="outline" className="h-8" disabled={dirsBusy} onClick={() => void handlePickDirectory()} data-testid="permissions-directory-picker">{t("settingsEditor.pickFolder")}</Button>
-            <Button size="sm" className="h-8" onClick={() => void handleAddDirectory()} disabled={dirsBusy || !newDirectory.trim()}>
+            <Button type="button" variant="outline" disabled={dirsBusy} onClick={() => void handlePickDirectory()} data-testid="permissions-directory-picker">{t("settingsEditor.pickFolder")}</Button>
+            <Button onClick={() => void handleAddDirectory()} disabled={dirsBusy || !newDirectory.trim()}>
               {t("permissionsTab.addButton")}
             </Button>
           </div>

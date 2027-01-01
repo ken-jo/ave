@@ -85,12 +85,12 @@ function ImageViewer({ src, alt }: { src: string; alt: string }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="folder-image-viewer">
       <div className="flex shrink-0 items-center gap-1 border-b px-3 py-1 text-dense text-muted-foreground">
-        <Button type="button" size="icon-xs" variant="ghost" aria-label={t("folderView.imageFit")} title={t("folderView.imageFit")}
+        <Button type="button" size="icon-sm" variant="ghost" aria-label={t("folderView.imageFit")} title={t("folderView.imageFit")}
           aria-pressed={zoom === null} onClick={() => setZoom(null)}><Scan aria-hidden="true" className="h-3.5 w-3.5" /></Button>
-        <Button type="button" size="icon-xs" variant="ghost" aria-label={t("folderView.imageZoomOut")} title={t("folderView.imageZoomOut")}
+        <Button type="button" size="icon-sm" variant="ghost" aria-label={t("folderView.imageZoomOut")} title={t("folderView.imageZoomOut")}
           onClick={() => step(1 / 1.25)}><Minus aria-hidden="true" className="h-3.5 w-3.5" /></Button>
         <span className="w-10 text-center tabular-nums" data-testid="folder-image-zoom">{zoom === null ? t("folderView.imageFitShort") : `${Math.round(zoom * 100)}%`}</span>
-        <Button type="button" size="icon-xs" variant="ghost" aria-label={t("folderView.imageZoomIn")} title={t("folderView.imageZoomIn")}
+        <Button type="button" size="icon-sm" variant="ghost" aria-label={t("folderView.imageZoomIn")} title={t("folderView.imageZoomIn")}
           onClick={() => step(1.25)}><Plus aria-hidden="true" className="h-3.5 w-3.5" /></Button>
         {natural ? <span className="ml-auto tabular-nums">{natural.width} × {natural.height}</span> : null}
       </div>

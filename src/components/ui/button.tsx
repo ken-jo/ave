@@ -25,20 +25,19 @@ const buttonVariants = cva(
         caution: "ave-press border border-warning text-warning",
         link: "text-primary underline-offset-4 hover:underline",
       },
+      // One ladder of three heights, in rem so it follows the font-size setting (docs/DESIGN.md, Controls). The icon sizes are the
+      // same boxes, square.
       size: {
-        default: "h-10 px-4 py-2",
-        sm: "h-8 rounded-md px-3 text-micro",
-        compact: "h-6 gap-1 px-2 text-micro",
-        lg: "h-11 rounded-md px-8",
-        icon: "h-10 w-10",
-        "icon-xs": "h-6 w-6 rounded p-0.5",
-        // The composer action row's one control box: command, attach, the context ring, help and send/stop.
-        "icon-sm": "h-[26px] w-[26px] shrink-0 p-0",
+        // The labelled command of a page, a dialog or a card; as tall as a field.
+        default: "h-8 px-3",
+        // A control inside a dense row, a toolbar or a tool card.
+        sm: "h-7 px-2 text-micro",
+        // The decision row of a card that parks a turn.
+        lg: "h-9 px-4",
+        icon: "size-8 shrink-0 p-0",
+        "icon-sm": "size-7 shrink-0 p-0",
       },
     },
-    compoundVariants: [
-      { variant: "secondary", size: "compact", className: "shrink-0 border border-ui-line disabled:border-dashed disabled:opacity-100" },
-    ],
     defaultVariants: {
       variant: "default",
       size: "default",

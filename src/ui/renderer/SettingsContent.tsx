@@ -415,10 +415,10 @@ export function SettingsContent({
         onChange={(event) => { setSearchQuery(event.target.value); setMobileDepth("detail"); }}
         onKeyDown={(event) => { if ((event.key === "ArrowDown" || event.key === "Enter") && filterActive) { event.preventDefault(); focusFirstMatch(); } }}
         aria-label={t("settingsContent.search")} placeholder={t("settingsContent.search")}
-        className="h-auto w-auto min-w-32 flex-1 px-2 py-1.5" />
-      <Button type="button" size="sm" variant={modifiedOnly ? "default" : "outline"} aria-pressed={modifiedOnly}
+        className="w-auto min-w-32 flex-1" />
+      <Button type="button" variant={modifiedOnly ? "default" : "outline"} aria-pressed={modifiedOnly}
         onClick={() => { setModifiedOnly(!modifiedOnly); setMobileDepth("detail"); }}>{t("settingsEditor.modifiedOnly")}</Button>
-      <Button type="button" size="sm" variant="ghost" onClick={() => { setEditorActionFailed(false); void api.openSettingsFile().then((result) => { if (!result.ok) setEditorActionFailed(true); }).catch(() => setEditorActionFailed(true)); }}>{t("settingsEditor.openFile")}</Button>
+      <Button type="button" variant="ghost" onClick={() => { setEditorActionFailed(false); void api.openSettingsFile().then((result) => { if (!result.ok) setEditorActionFailed(true); }).catch(() => setEditorActionFailed(true)); }}>{t("settingsEditor.openFile")}</Button>
       {filterActive && <p ref={filterStatus} role="status" aria-live="polite" className="w-full text-micro text-muted-foreground">{filterCount === 0 ? t(modifiedOnly ? "settingsEditor.noModified" : "settingsContent.searchEmpty") : t("settingsEditor.filteredCount", { count: filterCount })}</p>}
       {editorActionFailed && <p role="alert" className="w-full text-micro text-destructive">{t("settingsEditor.actionFailed")}</p>}
     </div>
