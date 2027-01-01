@@ -15,7 +15,8 @@ function decodeSecret(parsed: unknown): Buffer | null {
 }
 
 const secretStorage = {
-  policy: "preserve",
+  // This credential is replaceable. Never archive even a fragment of an old secret.
+  policy: "cache",
   validate(raw: unknown) {
     if (isRecord(raw) && raw.version !== undefined && raw.version !== 1) throw new Error("Unsupported alert secret version");
     return decodeSecret(raw) !== null;

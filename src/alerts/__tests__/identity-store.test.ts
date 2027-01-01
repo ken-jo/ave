@@ -1,6 +1,6 @@
 /** Persist keyed alert ids and enums only, never dedupe keys. */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHmac } from "node:crypto";
@@ -40,13 +40,12 @@ describe("install secret and alert id", () => {
     expect(second.equals(first)).toBe(true);
   });
 
-  it("replaces a damaged secret file with a fresh secret", async () => {
+  it.each([JSON.stringify({ version: 1, secret: "short" }), '{"version":1,"secret":"incomplete'])("replaces a damaged secret without archiving it", async (original) => {
     const path = join(dir, "install-secret.json");
-    const original = JSON.stringify({ version: 1, secret: "short" });
     await writeFile(path, original);
     const secret = await loadInstallSecret(dir);
     expect(secret.length).toBe(32);
-    expect(await readFile(`${path}.damaged.bak`, "utf8")).toBe(original);
+    expect((await readdir(dir)).filter(name => name.startsWith("install-secret.json.damaged"))).toEqual([]);
     expect(await loadInstallSecret(dir)).toEqual(secret);
   });
 

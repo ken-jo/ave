@@ -170,9 +170,9 @@ describe("NotificationService — body truncation", () => {
       const catalog = locale === "en" ? en : ko;
       for (const key of Object.keys(catalog) as MessageCatalogKey[]) {
         const recovery = key.startsWith("storageRecovery.");
-        const hook = key.startsWith("be_hooks.") && (key.endsWith("Title") || key.endsWith("Body"));
+        const hook = (key.startsWith("be_hooks.") || key.startsWith("be_permissionRules.notice")) && (key.endsWith("Title") || key.endsWith("Body"));
         if (!recovery && !hook && !noticeTemplates[key]) continue;
-        const value = catalog[key];
+        const value = hook ? catalog[key].replace("{name}", "x".repeat(40)) : catalog[key];
         const label = `${locale} ${key}`;
         const title = key.endsWith("Title") || key === "alerts.pluginNotificationIdOnly";
         const preview = title ? capTitle(value) : notificationBodyPreview(value);
