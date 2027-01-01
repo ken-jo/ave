@@ -313,8 +313,6 @@ export interface PermissionCheckContext {
   newRepositories?: { controls: readonly string[] };
   /** Filled by the check: how Ave runs this one line of everyday git work that nobody watches, its remote parts outside the isolation. */
   unattendedGit?: Partial<import("../tools/unattended-git-line.js").UnattendedGitWork>;
-  /** This turn holds the result of a web or extension call. */
-  tookExternalContent?: true;
   // Host-only bound native execution; JSON and terminal callers cannot issue it.
   verifiedShellCommand?: import("./verified-shell-command.js").VerifiedShellCommand;
   // Host-issued per-invocation substrate, sealed before permission evaluation.
@@ -2952,7 +2950,6 @@ export class PermissionManager {
     // Owner answer 2027-01-01: everyday git runs in Allow with nobody here in isolation too. What needs the server or the author's name Ave runs itself, where it can read that part.
     const gitProgram = toolName === "bash" ? parsed?.analysis.ok ? parsed.analysis.program : undefined : shownPlan;
     const isolatedGitWork = isolatedRootCommand && headlessShellExecution && everydayGit.allowed && gitProgram !== undefined
-      && (!context.tookExternalContent || this.isUnattendedCommandLineRun(context))
       && (shellPaths?.gitWorkOnly === true || powerShellPaths?.gitWorkOnly === true) && (isLocalGit(gitProgram) || context.unattendedGit?.line !== undefined);
     const unresolvedPath = !(isolatedGitWork && context.unattendedGit?.line !== undefined) && (shellPaths?.unproven != null && !commandLineWork || powerShellPaths?.unproven === true && !containedProjectWork && !isolatedGitWork);
     const shellDestructive = ruleSubject !== undefined && !commandLineWork && !isolatedGitWork && Boolean((floorInput?.destructive ?? isDestructiveShellText(ruleSubject.command)) || (shellShape?.ok && shellShape.commands.some((leaf) => {

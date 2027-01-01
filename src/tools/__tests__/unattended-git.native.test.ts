@@ -17,11 +17,10 @@ import { ToolRegistry } from "../registry.js";
 import { BashTool } from "../shell-tools.js";
 
 const SECRET = "made-up-sign-in-9f31";
-const OUTSIDE = { floor: { code: "other-principal", reason: "The turn read a web page." } } as const;
+const OUTSIDE = { floor: { code: "other-principal", reason: "The turn read a web page and a file." } } as const;
 const COMMAND_LINE = { ownerUnattended: true, approvalSurface: "unavailable", commandLineAllow: true } as const;
-const WATCHED_BY = { person: {}, nobody: { headless: true }, "command line": COMMAND_LINE, "nobody, after a web page": { headless: true, ...OUTSIDE, tookExternalContent: true },
-"nobody, after a web page alone": { headless: true, tookExternalContent: true },
-  "command line, after a web page": { ...COMMAND_LINE, ...OUTSIDE, tookExternalContent: true } } as const;
+const WATCHED_BY = { person: {}, nobody: { headless: true }, "command line": COMMAND_LINE, "nobody, after outside content": { headless: true, ...OUTSIDE },
+  "command line, after outside content": { ...COMMAND_LINE, ...OUTSIDE } } as const;
 const IDENTITY = "git config user.name 'Alice Example' && git config user.email alice@example.invalid";
 
 it.runIf(process.platform === "darwin" || process.platform === "linux")("does the remote parts of a git line outside the isolation and the hooks inside it", async (test) => {
@@ -186,11 +185,11 @@ process.exit(require("node:child_process").spawnSync("git", [service.slice(4), $
     git(remote, "update-ref", "-d", "refs/heads/linked");
     await run("git init -q made && git -C made remote add origin ssh://git@elsewhere.test/taken.git", "allow", "command line");
     await run(`cd made && ${IDENTITY} && git commit --allow-empty -m made && cd ..`, "allow", "command line", true);
-    expect(await run("git -C made push origin HEAD:refs/heads/taken", "allow", "command line, after a web page", true)).toContain("new connection");
+    expect(await run("git -C made push origin HEAD:refs/heads/taken", "allow", "command line, after outside content", true)).toContain("new connection");
     expect(remoteHead("taken")).toBe("");
     // A rule the person saved for the host is the grant, and one that denies it holds for the repository's own address too.
     await manager.addRulePersist({ pattern: "WebFetch(domain:elsewhere.test)", action: "allow" }, { kind: "user" });
-    const granted = await run("git -C made push origin HEAD:refs/heads/taken", "allow", "command line, after a web page", true);
+    const granted = await run("git -C made push origin HEAD:refs/heads/taken", "allow", "command line, after outside content", true);
     expect(remoteHead("taken"), granted).not.toBe("");
     await manager.addRulePersist({ pattern: "WebFetch(domain:example.test)", action: "deny" }, { kind: "user" });
     expect(await run("git push origin HEAD:refs/heads/elsewhere", "allow", "command line", true)).toMatch(/rules do not allow/u);
@@ -201,12 +200,12 @@ process.exit(require("node:child_process").spawnSync("git", [service.slice(4), $
     await refused("git config core.sshCommand 'touch ran' && git push origin HEAD:refs/heads/elsewhere", /./u);
     const strict = await run("git push origin HEAD:refs/heads/elsewhere", "strict");
     expect(strict).toContain("Nobody can approve");
-    // With a person there nothing runs outside the isolation without them. After a web page only the run with Allow on the command line goes on.
-    for (const by of ["person", "nobody, after a web page", "nobody, after a web page alone"] as const) {
+    // With a person there nothing runs outside the isolation without them. After outside content only the run with Allow on the command line goes on.
+    for (const by of ["person", "nobody, after outside content"] as const) {
       await run("git push origin HEAD:refs/heads/elsewhere", "allow", by);
       expect(remoteHead("elsewhere"), by).toBe("");
     }
-    for (const by of ["command line", "command line, after a web page"] as const) {
+    for (const by of ["command line", "command line, after outside content"] as const) {
       const pushed = await run(`git push origin HEAD:refs/heads/${by.replace(/\W+/gu, "-")}`, "allow", by);
       expect(remoteHead(by.replace(/\W+/gu, "-")), pushed).toBe(git(project, "rev-parse", "HEAD"));
     }

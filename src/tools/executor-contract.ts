@@ -175,8 +175,6 @@ export interface ToolPermissionContext {
   newRepositories?: { controls: readonly string[] };
   /** Filled by the check: how Ave runs this one line of everyday git work that nobody watches, its remote parts outside the isolation. */
   unattendedGit?: Partial<import("./unattended-git-line.js").UnattendedGitWork>;
-  /** This turn holds the result of a web or extension call. */
-  tookExternalContent?: true;
   /** Host-derived app identity and optional opaque one-shot grant. Never copied into tool metadata. */
   pluginOperation?: PluginOperationInvocationContext;
   /** The installed extension whose own page makes this call; bound by the host, never by the page. */

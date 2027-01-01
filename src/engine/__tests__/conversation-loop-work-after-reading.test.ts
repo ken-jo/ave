@@ -576,17 +576,16 @@ describe("work after reading a file", () => {
       it("runs everyday git of the repository in Allow without Allow on the command line", async () => {
         execFileSync("git", ["init", "-q", project]);
         for (const command of ["git add notes.md", `git add notes.md ${and} git commit -m x`, `git checkout -b f ${and} git merge main`, ...shell === "bash" ? ["git init sub"] : []]) {
-          for (const before of [[], [READ]]) expect(await ran(command, { before, options: nobody(false) }), command).toBe(true);
+          for (const before of [[], [READ], [call("web_fetch")]]) expect(await ran(command, { before, options: nobody(false) }), command).toBe(true);
           expect(await ran(command, { before: [call("web_fetch"), READ], options: nobody(false) }), command).toBe(false);
           for (const mode of ["strict", "auto"] as const) expect(await ran(command, { mode, options: nobody(false) }), `${mode} ${command}`).toBe(false);
         }
-        // What needs the server or the author's name, which Ave runs itself. After a page only the run with Allow on the command line goes on.
+        // What needs the server or the author's name, which Ave runs itself. After a page and a file together only the run with Allow on the command line goes on.
         for (const command of ["git push origin main", "git -C sub push", `git add notes.md ${and} git commit -m x ${and} git push`, "git fetch origin", "git pull", "git config user.name Alice"]) {
-          for (const before of [[], [READ]]) expect(await ran(command, { before, options: nobody(false) }), command).toBe(true);
-          for (const before of [[call("web_fetch")], [call("web_fetch"), READ]]) for (const flag of [true, false]) expect(await ran(command, { before, options: nobody(flag) }), `${flag} ${command}`).toBe(flag);
+          for (const before of [[], [READ], [call("web_fetch")]]) expect(await ran(command, { before, options: nobody(false) }), command).toBe(true);
+          for (const before of [[call("web_fetch"), READ], [READ, call("web_fetch")]]) for (const flag of [true, false]) expect(await ran(command, { before, options: nobody(flag) }), `${flag} ${command}`).toBe(flag);
           for (const mode of ["strict", "auto"] as const) expect(await ran(command, { mode, options: nobody(false) }), `${mode} ${command}`).toBe(false);
         }
-        expect(await ran("git add notes.md", { before: [call("web_fetch")], options: nobody(false) })).toBe(false);
         for (const command of ["git push --force origin main", "git push origin :main", "git push | cat", "git config core.hooksPath x", "git reset --hard", "git clean -fd",
           "git branch -D f", `git add notes.md ${and} npm test`, `git -C ../outside add o.md`]) expect(await ran(command, { options: nobody(false) }), command).toBe(false);
       });
