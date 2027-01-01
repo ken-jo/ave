@@ -627,6 +627,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   // approvalAttribution
   "approvalAttribution.extensionSessionRequest": "익스텐션 요청 · {extension}",
   "approvalAttribution.rowConversation": "대화",
+  "approvalAttribution.conversationNamed": "“{title}”",
   "approvalAttribution.unattributed": "대화 없음 (호스트 요청)",
   "approvalAttribution.headlessSession": "어느 타일에도 열려 있지 않은 대화",
   "approvalAttribution.hostRequest": "호스트 요청",
@@ -2551,6 +2552,9 @@ export const ko: Record<MessageCatalogKey, string> = {
   // dockedApprovalCard
   "dockedApprovalCard.headline": "프로젝트 밖의 폴더에서 파일을 읽으려고 합니다.",
   "dockedApprovalCard.headlineWrite": "프로젝트 밖의 폴더에 파일을 쓰려고 합니다.",
+  "dockedApprovalCard.headlineDelete": "프로젝트 밖의 파일을 삭제하려고 합니다.",
+  "dockedApprovalCard.headlineMoveFrom": "프로젝트 밖의 파일을 옮기려고 합니다.",
+  "dockedApprovalCard.headlineMoveTo": "파일을 프로젝트 밖으로 옮기려고 합니다.",
   "dockedApprovalCard.headlineShell": "프로젝트 밖의 경로를 쓰는 명령입니다. 읽기만 하는지 확인할 수 없습니다.",
   "dockedApprovalCard.ifDenied": "거부하면: 도구가 이 경로에 접근하지 못합니다.",
   "dockedApprovalCard.ifFolderAllowed": "이 폴더를 허용하면: {path}",

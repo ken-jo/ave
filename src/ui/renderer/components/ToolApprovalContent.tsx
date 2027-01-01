@@ -64,6 +64,7 @@ import { isRecord } from "../../../shared/is-record.js";
 import { approvalActionSummary } from "../../../shared/approval-action-summary.js";
 import { ApprovalEditDiff, ApprovalWritePreview } from "./permissions/ApprovalEditDiff.js";
 import { approvalAction } from "./permissions/approval-action.js";
+import { builtinOutsidePathHeadline } from "./permissions/builtin-approval-action.js";
 import { TEST_IDS } from "../../../shared/test-ids.js";
 import type { RiskLevel, ToolCategory } from "../../../shared/permission-review-status.js";
 import { commandRouteBackendDetail, commandRouteLabel, shellExecutionEnvironmentFacts, shellExecutionEnvironmentNotices } from "../../../shared/shell-execution-environment.js";
@@ -548,6 +549,7 @@ export function ToolApprovalContent({
   open,
   request,
   conversationLabel,
+  conversationTitle,
   actionTitleVisible = true,
   narrowLaneScroll = false,
   cardScrollRef,
@@ -564,8 +566,11 @@ export function ToolApprovalContent({
   open: boolean;
   request: ApprovalRequest | null;
   /** What the card calls the conversation that raised it; the surface's own name for itself (a tile's title,
-   * "Side chat", "no conversation"). The raw session id is kept for the review details, where an id is useful. */
+   * "Side chat", "no conversation"). */
   conversationLabel: string;
+  /** The conversation's title, where the label is something else (the message that caused the request). The review details
+   * name the conversation by it; an id is no name a person knows a conversation by. */
+  conversationTitle?: string;
   /** Show the action heading when the content has no titled frame. */
   actionTitleVisible?: boolean;
   /** Let a very narrow floating approval scroll as one card when its footer cannot fit. */
@@ -1156,7 +1161,7 @@ export function ToolApprovalContent({
       ? tHook("dockedApprovalCard.headline", { toolName: request.toolName })
       : category === "shell"
         ? tHook("dockedApprovalCard.headlineShell", { toolName: request.toolName })
-        : tHook("dockedApprovalCard.headlineWrite", { toolName: request.toolName })
+        : builtinOutsidePathHeadline(request, tHook) ?? tHook("dockedApprovalCard.headlineWrite", { toolName: request.toolName })
     : !isBoilerplateApprovalReason(specificReviewerReason)
       ? specificReviewerReason
       : !isBoilerplateApprovalReason(specificHostReason)
@@ -1402,7 +1407,10 @@ export function ToolApprovalContent({
                   {/* The conversation by the name the person knows it by, as on the other cards; its id is not a name. */}
                   {tHook("approvalAttribution.rowConversation")}:{" "}
                   <span className="text-foreground" data-testid="approval-conversation-id">
-                    {request.sessionId ? surfaceLabel : tHook("approvalAttribution.unattributed")}
+                    {/* A name is quoted and its hidden characters are spelled out, as the other names on the card are; a run stage's line is no name. */}
+                    {!request.sessionId ? tHook("approvalAttribution.unattributed")
+                      : stageAgentLabel !== undefined ? revealHiddenCharacters(stageAgentLabel, { lineBreaks: true })
+                        : tHook("approvalAttribution.conversationNamed", { title: revealHiddenCharacters(conversationTitle ?? conversationLabel, { lineBreaks: true }) })}
                   </span>
                 </p>
                 {reviewOutcome?.reason === "homeFolderRefused" && (decisionModel.variant !== "path-grant" || reviewOutcome.action === "deny") ? (

@@ -625,6 +625,7 @@ export const en = {
   // approvalAttribution
   "approvalAttribution.extensionSessionRequest": "Extension request · {extension}",
   "approvalAttribution.rowConversation": "Conversation",
+  "approvalAttribution.conversationNamed": "“{title}”",
   "approvalAttribution.unattributed": "No conversation (host request)",
   "approvalAttribution.headlessSession": "Conversation not open in any tile",
   "approvalAttribution.hostRequest": "Host request",
@@ -2549,6 +2550,9 @@ export const en = {
   // dockedApprovalCard
   "dockedApprovalCard.headline": "This reads a file from a folder outside the project.",
   "dockedApprovalCard.headlineWrite": "This writes a file to a folder outside the project.",
+  "dockedApprovalCard.headlineDelete": "This deletes a file outside the project.",
+  "dockedApprovalCard.headlineMoveFrom": "This moves a file that is outside the project.",
+  "dockedApprovalCard.headlineMoveTo": "This moves a file to outside the project.",
   "dockedApprovalCard.headlineShell": "This command uses a path outside the project. Ave cannot confirm it only reads.",
   "dockedApprovalCard.ifDenied": "If denied: the tool gets no access to this path.",
   "dockedApprovalCard.ifFolderAllowed": "If you allow this folder: {path}",

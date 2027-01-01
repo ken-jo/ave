@@ -11,6 +11,8 @@ interface BuiltinAction {
   readonly kind: "command" | "path" | "transfer" | "fields" | "spawn" | "upload" | "questions" | "patch";
   readonly fields: readonly string[];
   readonly context: MessageCatalogKey;
+  /** The sentence of an ask about a path outside the project, where "writes a file" would name another act. A move has one for each side. */
+  readonly outside?: MessageCatalogKey | { readonly source: MessageCatalogKey; readonly destination: MessageCatalogKey };
 }
 
 /** One presentation descriptor per registered builtin; boot-registry coverage rejects missing entries. */
@@ -26,8 +28,10 @@ export const BUILTIN_APPROVAL_ACTIONS = {
   apply_patch: { title: "toolApprovalDialog.patchActionTitle", kind: "patch", fields: ["patch"], context: "toolApprovalDialog.actionContext_file" },
   copy_path: { title: "toolApprovalDialog.copyActionTitle", kind: "transfer", fields: ["sourcePath","destinationPath"], context: "toolApprovalDialog.actionContext_file" },
   extract_archive: { title: "toolApprovalDialog.extractActionTitle", kind: "transfer", fields: ["archivePath","destinationPath"], context: "toolApprovalDialog.actionContext_file" },
-  move_file: { title: "toolApprovalDialog.moveActionTitle", kind: "transfer", fields: ["sourcePath","destinationPath"], context: "toolApprovalDialog.actionContext_file" },
-  delete_file: { title: "toolApprovalDialog.deleteActionTitle", kind: "path", fields: ["path","filePath"], context: "toolApprovalDialog.actionContext_file" },
+  move_file: { title: "toolApprovalDialog.moveActionTitle", kind: "transfer", fields: ["sourcePath","destinationPath"], context: "toolApprovalDialog.actionContext_file",
+    outside: { source: "dockedApprovalCard.headlineMoveFrom", destination: "dockedApprovalCard.headlineMoveTo" } },
+  delete_file: { title: "toolApprovalDialog.deleteActionTitle", kind: "path", fields: ["path","filePath"], context: "toolApprovalDialog.actionContext_file",
+    outside: "dockedApprovalCard.headlineDelete" },
   view_image: { title: "toolApprovalDialog.viewImageActionTitle", kind: "path", fields: ["path","filePath"], context: "toolApprovalDialog.actionContext_file" },
   read_document: { title: "toolApprovalDialog.readDocumentActionTitle", kind: "path", fields: ["path","filePath"], context: "toolApprovalDialog.actionContext_file" },
   open_document: { title: "toolApprovalDialog.openDocumentActionTitle", kind: "path", fields: ["path","filePath"], context: "toolApprovalDialog.actionContext_file" },
@@ -112,6 +116,24 @@ function pathText(path: string): string {
 /** A path the host resolved is shown with one drive-letter spelling across every card. */
 function hostPathText(path: string): string {
   return pathText(displayHostPath(path));
+}
+
+/**
+ * The headline of an ask about a path outside the project, for a builtin whose act the category's sentence would misname:
+ * the card's title says "delete" or "move", so its sentence says the same. Null leaves the category's sentence.
+ * Which side of a move lies outside is read from two paths the host resolved the same way: the path it asks about and the
+ * move's own source and destination (src/tools/__tests__/file-tools.test.ts holds the two spellings together).
+ */
+export function builtinOutsidePathHeadline(request: ApprovalRequest, t: TranslateFn): string | null {
+  if (request.source !== "builtin" || !Object.hasOwn(BUILTIN_APPROVAL_ACTIONS, request.toolName)) return null;
+  const descriptor: BuiltinAction = BUILTIN_APPROVAL_ACTIONS[request.toolName as keyof typeof BUILTIN_APPROVAL_ACTIONS];
+  if (descriptor.outside === undefined) return null;
+  if (typeof descriptor.outside === "string") return t(descriptor.outside);
+  const scope = request.approvalMemory?.kind === "key" ? request.approvalMemory.scope : undefined;
+  const asked = request.outOfAllowedDir?.candidatePath;
+  if (scope?.kind !== "transfer" || !asked) return null;
+  // Each sentence says only what the asked path is: the file to move, or the place it moves to.
+  return asked === scope.sourcePath ? t(descriptor.outside.source) : asked === scope.destinationPath ? t(descriptor.outside.destination) : null;
 }
 
 export function builtinApprovalAction(request: ApprovalRequest, t: TranslateFn): { title: string; primary: string } {

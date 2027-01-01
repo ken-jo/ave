@@ -92,6 +92,32 @@ describe("ToolApprovalContent out-of-allowed-dir — one frame, one decision row
     expect(summary).not.toHaveTextContent(locale === "ko" ? "쓰기" : "write");
   });
 
+  // The title says "delete" or "move"; the sentence under it must say the same act, and for a move which side lies outside.
+  const moveScope = (sourcePath: string, destinationPath: string) =>
+    ({ kind: "key", key: "k", scope: { kind: "transfer", sourcePath, destinationPath, overwrite: false } }) as ApprovalRequest["approvalMemory"];
+  it.each([
+    ["delete_file", undefined, "프로젝트 밖의 파일을 삭제하려고 합니다.", "This deletes a file outside the project."],
+    ["move_file", moveScope(TARGET, "C:\\work\\config.json"), "프로젝트 밖의 파일을 옮기려고 합니다.", "This moves a file that is outside the project."],
+    ["move_file", moveScope("C:\\work\\config.json", TARGET), "파일을 프로젝트 밖으로 옮기려고 합니다.", "This moves a file to outside the project."],
+    ["write_file", undefined, "프로젝트 밖의 폴더에 파일을 쓰려고 합니다.", "This writes a file to a folder outside the project."],
+    // A move whose side the card cannot tell, and an extension's tool of the same name, keep the general sentence.
+    ["move_file", undefined, "프로젝트 밖의 폴더에 파일을 쓰려고 합니다.", "This writes a file to a folder outside the project."],
+  ] as const)("names the act of %s on a path outside the project", async (toolName, approvalMemory, ko, en) => {
+    const request = makeRequest({ toolName, toolCategory: "write", source: "builtin", ...(approvalMemory ? { approvalMemory } : {}) });
+    const { view } = renderCard(request);
+    expect(screen.getByTestId("approval-impact-summary")).toHaveTextContent(ko);
+    view.unmount();
+    await loadLocaleMessages("en");
+    act(() => setLocale("en"));
+    renderCard(request);
+    expect(screen.getByTestId("approval-impact-summary")).toHaveTextContent(en);
+  });
+
+  it("leaves an extension's tool named like a builtin with the general sentence", () => {
+    renderCard(makeRequest({ toolName: "delete_file", toolCategory: "write", source: "plugin" }));
+    expect(screen.getByTestId("approval-impact-summary")).toHaveTextContent("프로젝트 밖의 폴더에 파일을 쓰려고 합니다.");
+  });
+
   it("keeps what will be granted on screen as the selection moves", () => {
     renderCard();
     // Fail-closed default selection is Reject, which grants nothing.

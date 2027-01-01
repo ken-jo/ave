@@ -790,7 +790,7 @@ describe("a turn parked on an approval, with two tiles", () => {
     await waitFor(() => expect(toast()?.textContent).toContain("third-provider"));
   });
 
-  it("calls the conversation by its title on the card, and keeps the id for the review details", async () => {
+  it("calls the conversation by its title on the card and in the review details, never by its id", async () => {
     const { container, emitApproval } = await renderApp({ hasApiKey: true });
     const [, second] = await splitIntoTwoTiles(container);
 
@@ -802,9 +802,10 @@ describe("a turn parked on an approval, with two tiles", () => {
     const label = second!.element.querySelector('[data-testid="approval-conversation"]');
     expect(label?.textContent).not.toContain(`session-${second!.chatGroupId}`);
     expect(label?.textContent?.trim().length).toBeGreaterThan(0);
-    expect(
-      second!.element.querySelector('[data-testid="approval-conversation-id"]')?.textContent,
-    ).toContain(`session-${second!.chatGroupId}`);
+    // The details name it the same way, in quotation marks: an id is no name a person knows a conversation by.
+    const named = second!.element.querySelector('[data-testid="approval-conversation-id"]')?.textContent ?? "";
+    expect(named).not.toContain(`session-${second!.chatGroupId}`);
+    expect(named).toMatch(/^“.+”$/);
   });
 
   it("tells the waiting tile that its queued messages are held by the approval", async () => {

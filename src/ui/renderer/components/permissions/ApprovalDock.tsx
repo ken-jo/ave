@@ -87,9 +87,8 @@ export function CoveredConversationApprovalDock({
   conversation: Parameters<typeof resolveConversationTitle>[0];
 }) {
   const { t } = useTranslation();
-  return <ApprovalDock {...props} conversationLabel={t("approvalAttribution.paneConversation", {
-    title: resolveConversationTitle(conversation, t),
-  })} />;
+  const title = resolveConversationTitle(conversation, t);
+  return <ApprovalDock {...props} conversationLabel={t("approvalAttribution.paneConversation", { title })} conversationTitle={title} />;
 }
 
 export interface ApprovalDockProps {
@@ -97,6 +96,8 @@ export interface ApprovalDockProps {
   queue: readonly ApprovalRequest[];
   /** What the card calls the conversation that asked; the tile's title, not its id. */
   conversationLabel: string;
+  /** The conversation's title, where the label is the message that caused the request; the review details name the conversation by it. */
+  conversationTitle?: string;
   /** Return to the conversation while another surface covers its pane. */
   onOpenConversation?: () => void;
   proposedChoice?: ApprovalChoice | null;
@@ -338,6 +339,7 @@ function focusPendingQuestion(scope: HTMLElement | null): boolean {
 export const ApprovalDock = memo(function ApprovalDock({
   queue,
   conversationLabel,
+  conversationTitle,
   onOpenConversation,
   proposedChoice = null,
   onDecide,
@@ -595,6 +597,7 @@ export const ApprovalDock = memo(function ApprovalDock({
         open
         request={request}
         conversationLabel={conversationLabel}
+        {...(conversationTitle === undefined ? {} : { conversationTitle })}
         pendingCount={queue.length}
         onDecide={decide}
         onOpenPermanentDeny={onOpenPermanentDeny}

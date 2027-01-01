@@ -418,16 +418,18 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
   const approvalTrigger = useMemo(() => sessionApproval
     ? approvalTriggerMessage(approvalEntries, sessionApproval.createdAt) : undefined,
     [sessionApproval, approvalEntries]);
-  const approvalConversationLabel = useMemo(() => {
+  const approvalConversationTitle = useMemo(() => {
     if (approvalHead === null) return "";
-    return approvalTrigger ?? resolveConversationTitle({
+    return resolveConversationTitle({
       sessionId: currentSessionId ?? "",
       title: currentSessionTitle,
       messages: currentSessionTitle ? undefined : entries.flatMap((entry) => entry.kind === "assistant"
         || entry.kind === "user" && entry.injectHint !== "sub-agent" && !entry.resumesInterruptedTurn
         ? [{ role: entry.kind, content: entry.text }] : []),
     }, t);
-  }, [approvalHead, approvalTrigger, currentSessionId, currentSessionTitle, entries, t]);
+  }, [approvalHead, currentSessionId, currentSessionTitle, entries, t]);
+  // On the card the message that caused the request says more than the title of the conversation it stands in; the details name the conversation.
+  const approvalConversationLabel = approvalTrigger ?? approvalConversationTitle;
 
   const dockedPanelWidth = revealedPanelOverlay
     ? Math.min(panelLayout.max, Math.max(panelLayout.min, sidePanelWidth)) : columns.panelWidth;
@@ -1257,6 +1259,7 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
       <ApprovalDock
         queue={pendingApprovals}
         conversationLabel={approvalConversationLabel}
+        conversationTitle={approvalConversationTitle}
         proposedChoice={
           approvalHead !== null && approvals.proposal?.requestId === approvalHead.id
             ? approvals.proposal.choice

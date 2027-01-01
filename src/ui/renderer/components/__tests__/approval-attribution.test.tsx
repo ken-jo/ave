@@ -52,7 +52,8 @@ describe("ToolApprovalContent conversation attribution", () => {
     const details = screen.getByTestId("approval-review-details");
     const id = screen.getByTestId("approval-conversation-id");
     expect(details.contains(id)).toBe(true);
-    expect(id).toHaveTextContent("분기 회의록 정리");
+    // A name stands in quotation marks, so the row reads as "which conversation" and not as part of the sentence.
+    expect(id).toHaveTextContent("“분기 회의록 정리”");
     expect(id).not.toHaveTextContent("side-chat-7f21");
   });
 
@@ -94,5 +95,35 @@ describe("ToolApprovalContent conversation attribution", () => {
     expect(screen.getByTestId("approval-conversation-id")).toHaveTextContent(
       "대화 없음 (호스트 요청)",
     );
+    // The marker is the app's own sentence, no name: it takes no quotation marks.
+    expect(screen.getByTestId("approval-conversation-id").textContent).not.toContain("“");
+  });
+
+  it("names the conversation by its title in the details where the card's label is the message that asked", () => {
+    render(
+      <ToolApprovalContent
+        conversationLabel="테스트를 실행해 주세요."
+        conversationTitle="분기 회의록 정리"
+        open
+        request={makeRequest({ sessionId: "conv-a" })}
+        onDecide={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("approval-conversation")).toHaveTextContent("테스트를 실행해 주세요.");
+    expect(screen.getByTestId("approval-conversation-id")).toHaveTextContent("“분기 회의록 정리”");
+  });
+
+  it("spells out a hidden character in the conversation's name, as in the other names on the card", () => {
+    render(
+      <ToolApprovalContent
+        conversationLabel={"report\u202Etxt.exe"}
+        open
+        request={makeRequest({ sessionId: "conv-a" })}
+        onDecide={vi.fn()}
+      />,
+    );
+    const shown = screen.getByTestId("approval-conversation-id").textContent ?? "";
+    expect(shown).not.toContain("\u202E");
+    expect(shown).toContain("U+202E");
   });
 });
