@@ -4,7 +4,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { configureHostResources } from "../../main/host-resources.js";
 import * as heldFiles from "../../main/browser/browser-download-files.js";
-import fsPromises, { mkdtemp, readFile, writeFile, rm, symlink, link, stat, mkdir, realpath } from "node:fs/promises";
+import fsPromises, { type FileHandle, mkdtemp, open, readFile, writeFile, rm, symlink, link, stat, mkdir, realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash, randomUUID } from "node:crypto";
@@ -379,10 +379,42 @@ describe("native file-tool code checkpoints", () => {
     expect(await restoreCodeCheckpoint(sessionId, "first")).toEqual({ ok: true });
   });
 
+  const at = (name: string) => join(root, name);
+
+  it.runIf(process.platform !== "win32")("forces the original, the ledger and then their folder once before a change, and nothing after it", async () => {
+    await writeFile(at("a"), "old\n");
+    const probe = await open(at("a"));
+    const handles = Object.getPrototypeOf(probe) as FileHandle;
+    await probe.close();
+    const forced: string[] = [];
+    let folder = await stat(root);
+    const sync = handles.sync;
+    const spy = vi.spyOn(handles, "sync").mockImplementation(async function (this: FileHandle) {
+      const info = await this.stat();
+      forced.push(!info.isDirectory() ? "file" : info.ino === folder.ino ? "their folder" : "another folder");
+      return sync.call(this);
+    });
+    try {
+      await turn("first", async () => {
+        await read(at("a"));
+        folder = await stat(join(root, "state/code-checkpoints"));
+        forced.length = 0;
+        await checkpointFileMutation([{ path: at("a"), content: "new\n" }], async () => {
+          expect(forced).toEqual(["file", "file", "their folder"]);
+          await writeFile(at("a"), "new\n");
+        });
+        expect(forced).toHaveLength(3);
+      });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await restoreCodeCheckpoint(sessionId, "first")).toEqual({ ok: true });
+    expect(await readFile(at("a"), "utf8")).toBe("old\n");
+  });
+
   describe("after the app was killed during a change", () => {
     type Move = readonly [from: string, to: string];
     type KillPoint = "original saved" | "ledger written" | "file moved";
-    const at = (name: string) => join(root, name);
     const contents = () => Promise.all(["a", "b", "c", "y", "z"].map(async (name) => [name, await readFile(at(name), "utf8").catch(() => null)]))
       .then((entries) => Object.fromEntries(entries.filter(([, content]) => content !== null)) as Record<string, string>);
 
@@ -460,6 +492,18 @@ describe("native file-tool code checkpoints", () => {
       expect(await restoreCodeCheckpoint(sessionId, "cut")).toEqual({ ok: true });
       expect(await contents()).toEqual({ a: "A", z: "Z" });
       expect(await restoreCodeCheckpoint(sessionId, "cut")).toEqual({ ok: true });
+    });
+
+    it("changed nothing and forgets the original when killed before the ledger names it", async () => {
+      const images = async () => (await fsPromises.readdir(join(root, "state/code-checkpoints"))).filter((name) => name.startsWith("image-"));
+      killedWithin("cut", [["a", "b"]], "original saved");
+      expect(await contents()).toEqual({ a: "A", z: "Z" });
+      expect(await images()).toHaveLength(1);
+      expect(JSON.parse(await readFile(join(root, "state/code-checkpoints/turns.json"), "utf8")).turns).toMatchObject([{ messageId: "cut", changes: [] }]);
+      await turn("next", async () => { await read(at("a")); await write("A2", at("a")); });
+      expect(await images()).toHaveLength(1);
+      expect(await restoreCodeCheckpoint(sessionId, "cut")).toEqual({ ok: true });
+      expect(await contents()).toEqual({ a: "A", z: "Z" });
     });
 
     it("undoes a file that had already moved once in the message", async () => {

@@ -1,8 +1,9 @@
 import { build } from "esbuild";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MxcIntegrityError } from "../../../scripts/lib/mxc-sdk-integrity.mjs";
 import { createPosixSupervisorHarness, stageSeatbeltWire } from "../../__tests__/support/mxc-posix-supervisor-harness.js";
 import { SEATBELT_CLEANUP_WARNINGS, seatbeltCleanupUnverified } from "../mxc-native-process.js";
@@ -11,6 +12,7 @@ import { captureShellWorkingDirectoryIdentity } from "../shell-working-directory
 import PINS from "../mxc-launcher-pins.json" with { type: "json" };
 import { mxcShellLibraryCheck } from "../mxc-shell-supervisor-bootstrap.js";
 import { serveMxcShellSupervisor } from "../mxc-shell-supervisor-service.js";
+import { waitingShellPrelude } from "../../tools/host-shell-cwd-guard.js";
 
 let harness: ReturnType<typeof createPosixSupervisorHarness> | undefined;
 
@@ -228,6 +230,128 @@ describe("macOS shell supervisor working directory check before spawn", () => {
     await served;
     expect(h.frames.at(-1)).toMatchObject({ type: "error", code: "contract" });
     expect(h.spawned).toEqual([]);
+  });
+});
+
+describe("macOS shell that waits for its command", () => {
+  const COMMAND = { commandLine: "printf ran", timeoutMs: 0 } as const;
+  async function waiting(h: ReturnType<typeof createPosixSupervisorHarness>) {
+    h.withholdGrant();
+    const served = serveMxcShellSupervisor(h.supervisor, h.liveness, h.stdout, h.stderr, h.bootstrap, h.onFatal);
+    await h.host.send({ type: "shell-start", ...stageSeatbeltWire(h.directory, { commandLine: "", timeout: 0 }), awaitsCommand: true });
+    await h.waitFor("shell-cwd-verified");
+    const native = h.natives[0];
+    if (native === undefined) throw new Error("the fake SDK spawned nothing");
+    const stdin: Buffer[] = [];
+    native.stdin.on("data", (chunk: Buffer) => stdin.push(chunk));
+    const end = (result = { exitCode: 0, timedOut: false }): void => {
+      native.stdout.end();
+      native.stderr.end();
+      native.resolve(result);
+    };
+    return { served, native, end, stdin: () => Buffer.concat(stdin).toString("utf8") };
+  }
+
+  it.runIf(POSIX_CWD_IDENTITY)(`starts with no command, and writes the released one after the grant${POSIX_ONLY}`, async () => {
+    const h = createPosixSupervisorHarness();
+    harness = h;
+    const { served, native, end, stdin } = await waiting(h);
+    expect(JSON.stringify(h.spawned[0])).not.toContain("printf ran");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(stdin()).toBe("");
+    await h.host.send({ type: "spawn-authorized", command: COMMAND });
+    await h.waitFor("shell-ready");
+    expect(stdin()).toBe("G\nprintf ran\0");
+    expect(native.stdin.writableEnded).toBe(true);
+    end();
+    await served;
+    expect(h.frames.at(-1)).toEqual({ type: "exit", exitCode: 0, timedOut: false });
+  });
+
+  it.runIf(POSIX_CWD_IDENTITY)(`refuses a grant that does not match how the shell was started${POSIX_ONLY}`, async () => {
+    const h = createPosixSupervisorHarness();
+    harness = h;
+    const { served, end, stdin } = await waiting(h);
+    await h.host.send({ type: "spawn-authorized" });
+    await vi.waitFor(() => expect(h.natives[0]?.stdin.writableEnded).toBe(true));
+    end();
+    await served;
+    expect(stdin()).toBe("");
+    expect(h.frames.at(-1)).toMatchObject({ type: "error", code: "contract" });
+    harness.dispose();
+
+    const other = createPosixSupervisorHarness();
+    harness = other;
+    other.withholdGrant();
+    const running = serveMxcShellSupervisor(other.supervisor, other.liveness, other.stdout, other.stderr, other.bootstrap, other.onFatal);
+    await other.host.send({ type: "shell-start", ...stageSeatbeltWire(other.directory) });
+    await other.waitFor("shell-cwd-verified");
+    await other.host.send({ type: "spawn-authorized", command: COMMAND });
+    await vi.waitFor(() => expect(other.natives[0]?.stdin.writableEnded).toBe(true));
+    other.natives[0]?.stdout.end();
+    other.natives[0]?.stderr.end();
+    other.natives[0]?.resolve({ exitCode: 197, timedOut: false });
+    await running;
+    expect(other.frames.at(-1)).toMatchObject({ type: "error", code: "contract" });
+  });
+
+  it("refuses a waiting shell that was staged with a command, and never calls the SDK", async () => {
+    const h = createPosixSupervisorHarness();
+    harness = h;
+    const served = serveMxcShellSupervisor(h.supervisor, h.liveness, h.stdout, h.stderr, h.bootstrap, h.onFatal);
+    await h.host.send({ type: "shell-start", ...stageSeatbeltWire(h.directory), awaitsCommand: true });
+    await served;
+    expect(h.frames.at(-1)).toMatchObject({ type: "error", code: "start-refused" });
+    expect(h.spawned).toEqual([]);
+  });
+
+  it.runIf(POSIX_CWD_IDENTITY)(`counts the command's limit from its release, and reports it as timed out${POSIX_ONLY}`, async () => {
+    const h = createPosixSupervisorHarness();
+    harness = h;
+    const { served, native } = await waiting(h);
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    const released = performance.now();
+    await h.host.send({ type: "spawn-authorized", command: { ...COMMAND, timeoutMs: 80 } });
+    await vi.waitFor(() => expect(native.native.kill).toHaveBeenCalled());
+    expect(performance.now() - released).toBeGreaterThan(70);
+    await served;
+    expect(h.frames.at(-1)).toMatchObject({ type: "exit", timedOut: true });
+  });
+});
+
+describe.runIf(process.platform === "darwin")("the waiting shell's prelude under the real /bin/sh", () => {
+  let directory: string;
+  beforeEach(() => { directory = realpathSync(mkdtempSync(join(tmpdir(), "ave-waiting-shell-"))); });
+  afterEach(() => { rmSync(directory, { recursive: true, force: true }); });
+  async function run(input: string, whenReady?: () => void) {
+    const identity = captureShellWorkingDirectoryIdentity(directory);
+    if (identity === undefined) throw new Error("no identity");
+    const child = spawn("/bin/sh", ["-c", waitingShellPrelude(identity)], { cwd: directory, env: { PATH: "/usr/bin:/bin", HOME: directory, ENV: join(directory, "rc"), BASH_ENV: join(directory, "rc") } });
+    let output = "";
+    child.stdout.on("data", (chunk: Buffer) => { output += chunk.toString(); });
+    const code = new Promise<number | null>((resolve) => child.once("close", resolve));
+    await vi.waitFor(() => expect(output).toBe("R"));
+    whenReady?.();
+    child.stdin.end(input);
+    return { code: await code, output: output.slice(1) };
+  }
+
+  it("runs nothing before the grant: no startup file and no command", async () => {
+    writeFileSync(join(directory, "rc"), "touch started");
+    const before = await run("", () => { expect(readdirSync(directory)).toEqual(["rc"]); });
+    expect(before).toEqual({ code: 197, output: "" });
+    expect(readdirSync(directory)).toEqual(["rc"]);
+  });
+
+  it.each([["no grant", "X\ntouch ran\0"], ["a grant alone", "G\n"], ["a command that was cut off", "G\ntouch ran"]])("runs nothing for %s", async (_name, input) => {
+    expect((await run(input)).code).toBe(197);
+    expect(readdirSync(directory)).toEqual([]);
+  });
+
+  it("runs the command as written, with nothing of the hand-over left to it", async () => {
+    const script = "printf '%s|' \"a  'b'\" \"$aveHostCommand\" \"$aveHostHandoff\"\ncat\nprintf 'é\\n'\n";
+    const quoted = `'${script.replaceAll("'", "'\\''")}'`;
+    expect(await run(`G\nexec /bin/bash -c ${quoted}\0`)).toEqual({ code: 0, output: "a  'b'|||é\n" });
   });
 });
 

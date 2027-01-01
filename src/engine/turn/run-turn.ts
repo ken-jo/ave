@@ -1,5 +1,5 @@
 import { floorFromFileReads, holdsOnlyFiles, type TurnContent } from "../../shared/turn-content.js";
-import { nobodyToAsk, wokenForPerson } from "../../shared/turn-start.js";
+import { beganUnseen, nobodyToAsk, wokenForPerson } from "../../shared/turn-start.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 import { routeInput } from "../../core/route-input.js";
 import { markCodeCheckpointUnavailable, withCodeCheckpoint } from "../../memory/code-checkpoints.js";
@@ -243,7 +243,7 @@ async function runTurnInSpan(
     const permissionInputOrigin: ChatInputOrigin = isRemoteControllerTurn ? "user-keyboard" : inputOrigin;
     // What the conversation's helpers read counts like its own file reads (owner decision 2026-12-25).
     const reportsOnlyFileReads = options.reportsOnlyFileReads === true;
-    const toolTrustOrigin = turnStartToolTrustOrigin(wokenForPerson(start) ? "llm-tool-arg" : permissionInputOrigin, turnInput, attachmentParts);
+    const toolTrustOrigin = turnStartToolTrustOrigin(wokenForPerson(start) || beganUnseen(start) ? "llm-tool-arg" : permissionInputOrigin, turnInput, attachmentParts);
     const reportTrustOrigin = reportsOnlyFileReads && isUntaintedToolTrustOrigin(toolTrustOrigin) ? "file-content" : toolTrustOrigin;
     let lifecycleProvenance: { toolTrustOrigin: ChatInputOrigin; overlayTriggerOrigin: string | null; approvalReasonPrefix?: string; content?: TurnContent } = {
       toolTrustOrigin: reportTrustOrigin, overlayTriggerOrigin: options.originSource ?? null, approvalReasonPrefix: options.approvalReasonPrefix,
@@ -673,12 +673,13 @@ async function runTurnInSpan(
     if (self.sessionToolHelp && !self.deps.disableSessionPersistence && self.history.length === 0
       && self.sessionKind === "main" && effectiveSessionId === self.sessionId) {
       const { sessions } = self.deps.memoryManager;
-      const metadata = sessions.loadSessionMetadata(effectiveSessionId);
-      if (!metadata?.toolHelp) {
-        await sessions.saveSessionMetadata(effectiveSessionId, {
-          ...(self.sessionProjectIsDefault ? {} : self.getSessionProjectContext()),
-          ...metadata, sessionKind: "main", toolHelp: self.sessionToolHelp,
-        }, "before-journal");
+      if (!sessions.loadSessionMetadata(effectiveSessionId)?.toolHelp) {
+        const toolHelp = self.sessionToolHelp;
+        const project = self.sessionProjectIsDefault ? undefined : self.getSessionProjectContext();
+        await sessions.updateSessionMetadata(effectiveSessionId, (current) => {
+          if (current?.toolHelp) return undefined;
+          return { ...project, ...current, sessionKind: "main", toolHelp };
+        }, { projectRoot: project?.projectRoot, hint: "before-journal" });
       }
     }
     // The prompt gate can still refuse or be cancelled. Only now may replay revoke the old rows' quote evidence.
@@ -759,7 +760,7 @@ async function runTurnInSpan(
     // Start append journaling after the baseline flush; snapshot partial streaming text for crash recovery.
     if (!self.deps.disableSessionPersistence) {
       journal = new TurnJournal(self.deps.memoryManager, self.sessionId, self.history);
-      await journal.begin();
+      journal.begin();
       self.activeTurnJournal = journal;
     }
 

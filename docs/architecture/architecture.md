@@ -3235,14 +3235,14 @@ Key boundaries:
   state receives a 4xx without consuming the waiter, and rejection logs omit
   query values. A matching provider error is returned as validated error fields.
   Plugins must use PKCE S256 together with that state. Protocol 4 was never
-  released. Ave 0.15.0 introduced protocol 5, and Ave 0.17.4 continues to
+  released. Ave 0.15.0 introduced protocol 5, and Ave 0.18.0 continues to
   serve it exclusively. Protocol negotiation rejects older contracts before
   activation. Extensions that call the device-code methods introduced in
   0.16.0 declare `requires.hostProtocol: "5"` and
   `requires.minAppVersion: "0.16.0"`. Extensions that declare
   `runtimeDependencies` or call `publishWorkerOutput` declare
   `requires.minAppVersion: "0.17.0"`. Extensions that write `destructiveHint`
-  declare `requires.minAppVersion: "0.17.4"`.
+  declare `requires.minAppVersion: "0.18.0"`.
   The [protocol contract](../design/plugin-hostapi-protocol.md#331-host-validated-loopback-oauth)
   and [author guide](../guides/plugin-development.md#loopback-oauth-with-pkce) own
   the wire and migration details.
@@ -4469,6 +4469,27 @@ file under the container runtime root; the authenticated control channel
 carries only its path and SHA-256, and the supervisor refuses altered bytes.
 Each invocation keeps the isolated HOME and temp allocation used by the wrap.
 The host removes request staging after the supervisor exits.
+
+Right after a model request goes out in a turn that offers Bash, one macOS shell
+starts ahead inside the rules an ordinary command would get, and waits for its
+command. Until the go it runs only the supervisor's folder check and its wait:
+no profile or rc file and nothing of the project. Its proxy address drops every
+connection until the go, and for good after the shell ends. At the command, the
+host works out that command's request afresh with the waiting shell's home and
+address and compares the two as text, without command and limit. The read lines
+of the programs the command names are left out of that text, since a waiting
+shell cannot know them; each such program must be open under the rules just
+worked out, and still lead to the same file at the go, or the shells count as
+different. If the
+texts and the working folder's identity match, the command travels with the
+grant over the control channel, after every check an ordinary start makes at
+that point. Any difference or doubt ends the waiting shell, and the command
+starts its own. A command is never sent twice: only a shell that was sent no
+grant counts as lost. One-time permits, background starts, a new repository's
+`.git`, the fetch that reads Ave's private repository folder, commands over the frame limit, other working folders and commands that
+may read on the host do not use it. A conversation has one waiting shell at
+most and the app two. It ends with the turn, a stop, a change of folder, mode,
+rules, route or sandbox status, sleep, a critical thermal state and quit.
 
 Ave owns the entire Seatbelt profile. Its baseline denies by default and
 allows process creation, same-sandbox signals, sysctl reads, selected

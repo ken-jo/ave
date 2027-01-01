@@ -1,5 +1,5 @@
 import { keepsIsolatedCommands, onlyFileReads, onlyReadContent, readInPersonsTurn, type TurnContent } from "../shared/turn-content.js";
-import { nobodyToAsk, startedOnCommandLine, type TurnStart } from "../shared/turn-start.js";
+import { beganUnseen, nobodyToAsk, startedOnCommandLine, type TurnStart } from "../shared/turn-start.js";
 import { hostFolderHoldsNoRepository, hostPathIsAbsent } from "./new-repository.js";
 import { recordPolicyExplanation } from "./decision-pipeline.js";
 import { windowsQueryCore, type WindowsQueryCore } from "../main/windows-paths/query-core.js";
@@ -140,7 +140,7 @@ import type { ExecutionMode } from "../shared/permission-mode.js";
 import type { ApprovalSurface } from "../shared/authorization-required.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { isLexicallyWithinSandbox } from "../sandbox/path-validator.js";
-import { admitLocalRoute, localFs, rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
+import { admitLocalRoute, isLocalityFailure, localFs, rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
 import { t } from "../i18n/index.js";
 import { windowsDenyUnenforceableAtBoot, windowsObligationsApply } from "./admitted-obligation.js";
 import { createSerialQueue } from "../lib/with-file-lock.js";
@@ -742,6 +742,22 @@ function unattendedLaneDecidesMode(request: PermissionDecisionRequest | undefine
   return request?.unattended !== undefined && !isNativeShellRequest(request.tool) && !request.fileWrite?.headlessEdit;
 }
 
+interface RefreshedPolicy {
+  readonly policy: number;
+  readonly memoryRules: number;
+  readonly modes: number;
+  readonly scopes: ReturnType<ProjectRuleScopes["getRevision"]>;
+  readonly mode: ExecutionMode;
+}
+
+const policyIdentity = (state: RefreshedPolicy): string => `${state.policy + state.modes}:${state.scopes}:${state.mode}`;
+
+const policyContextIdentity = (state: RefreshedPolicy): string =>
+  `${state.policy + state.modes - state.memoryRules}:${state.scopes}:${state.mode}`;
+
+const requestPolicyIdentity = (state: RefreshedPolicy, request: PermissionDecisionRequest | undefined): string =>
+  request?.unattended ? `${state.policy - state.memoryRules}:${state.scopes}` : policyIdentity(state);
+
 export class PermissionManager {
   private unattendedEffects?: ToolEffectResolver;
 
@@ -805,7 +821,13 @@ export class PermissionManager {
   private reviewerDegradedToRule = false;
   // Retained persisted reviewer preference for settings round trips; mode owns routing.
   private blockReadsOutsideWorkingDirectories = false;
-  private policyGeneration = 0;
+  private currentPolicyGeneration = 0;
+  private policyChanged: (() => void) | null = null;
+  private get policyGeneration(): number { return this.currentPolicyGeneration; }
+  private set policyGeneration(generation: number) {
+    this.currentPolicyGeneration = generation;
+    this.policyChanged?.();
+  }
   // How many of those steps only added or dropped a memory-only allow rule of one conversation or one template run (`addSessionRule`,
   // `addRunRule`, `endRun`). Such a step changes nothing but what a fresh rule match returns, so an approval card that was open across it
   // can be judged again instead of refused (`getPolicyContextEpoch`).
@@ -999,6 +1021,11 @@ export class PermissionManager {
     return this.blockReadsOutsideWorkingDirectories;
   }
 
+  /** Called at every change of mode, rules or routes, whether or not a window shows it. */
+  setOnPolicyChanged(fn: () => void): void {
+    this.policyChanged = fn;
+  }
+
   // Wire the permission-config fan-out. Called once at boot; see broadcastConfigChanged for what fires it.
   setBroadcastConfigChanged(fn: () => void): void {
     this.broadcastConfigChanged = fn;
@@ -1064,8 +1091,10 @@ export class PermissionManager {
   // Settings
 
   setMode(mode: ExecutionMode): void {
-    if (this.mode !== mode) this.modeGeneration += 1;
+    if (this.mode === mode) return;
+    this.modeGeneration += 1;
     this.mode = mode;
+    this.policyChanged?.();
   }
 
   getMode(): ExecutionMode {
@@ -1122,26 +1151,40 @@ export class PermissionManager {
 
   // Monotonic host policy identity for sealed rationale revalidation.
   getPolicyEpoch(): string {
-    this.refreshPermissionStoreError();
-    this.refreshReviewerSettingsError();
-    return `${this.policyGeneration + this.modeGeneration}:${this.projectRuleScopes.getRevision()}:${this.mode}`;
+    return policyIdentity(this.refreshedPolicy());
   }
 
   // The policy epoch without the memory-only rule steps. Equal before and after: every change in between was a conversation's or a
   // run's own memory-only allow rule, which a fresh permission check of the pending call reads. Different: something else changed
   // (a setting, a mode, a saved rule, a grant, the reviewer), and an answer given across it is refused.
   getPolicyContextEpoch(): string {
-    // The same refreshes as `getPolicyEpoch`, so the two are read of one state whichever is asked first.
-    this.refreshPermissionStoreError();
-    this.refreshReviewerSettingsError();
-    return `${this.policyGeneration + this.modeGeneration - this.memoryRuleGeneration}:${this.projectRuleScopes.getRevision()}:${this.mode}`;
+    return policyContextIdentity(this.refreshedPolicy());
   }
 
   private requestPolicyEpoch(request: PermissionDecisionRequest | undefined): string {
-    if (!request?.unattended) return this.getPolicyEpoch();
-    this.refreshPermissionStoreError();
-    this.refreshReviewerSettingsError();
-    return `${this.policyGeneration - this.memoryRuleGeneration}:${this.projectRuleScopes.getRevision()}`;
+    return requestPolicyIdentity(this.refreshedPolicy(), request);
+  }
+
+  /** The state every identity is formed from, always read after the settings were asked. */
+  private refreshedPolicy(): RefreshedPolicy {
+    this.refreshSettingsErrors();
+    return {
+      policy: this.policyGeneration, memoryRules: this.memoryRuleGeneration, modes: this.modeGeneration,
+      scopes: this.projectRuleScopes.getRevision(), mode: this.mode,
+    };
+  }
+
+  /** One decision, so that both questions may be answered from one reading of the settings. */
+  private refreshSettingsErrors(): void {
+    try {
+      withLocalityDecision(() => {
+        this.refreshPermissionStoreError();
+        this.refreshReviewerSettingsError();
+      });
+    } catch (error) {
+      // A failed drive query spoils the whole decision. Both questions have recorded by then that the settings could not be read.
+      if (!isLocalityFailure(error)) throw error;
+    }
   }
 
   private refreshReviewerSettingsError(): string | undefined {
@@ -2121,12 +2164,14 @@ export class PermissionManager {
       ...(decision.outcome === "ask-forced" || (request.manualRerun || request.agentBrowser && request.exfiltration !== undefined) && decision.outcome === "ask" ? { forceModal: true } : {}),
       ...(decision.reviewRequired ? { reviewer: { route: request.headless ? "headless" as const : "foreground-auto" as const } } : {}),
     };
-    const policyEpoch = this.requestPolicyEpoch(request);
+    // Both identities of one moment, from one reading of the settings.
+    const policy = this.refreshedPolicy();
+    const policyEpoch = requestPolicyIdentity(policy, request);
+    const policyContextEpoch = unattended ? policyEpoch : policyContextIdentity(policy);
     const kind = request.tool.kind;
     const category = kind === "file-write" ? "write" : kind === "mcp" ? "network" : kind;
     const followsChat = (decision.reviewRequired || request.reviewer !== undefined) &&
       this.reviewFollowsChat(category, request.userOwnedSurface?.choice === "auto");
-    const policyContextEpoch = unattended ? policyEpoch : this.getPolicyContextEpoch();
     if (native) {
       this.nativeStages.set(result, { request, native, contextEpoch: policyContextEpoch });
       recordPolicyExplanation(request, decision.reason, native.attended);
@@ -2304,6 +2349,17 @@ export class PermissionManager {
     overlayTriggerOrigin: string | null | undefined,
     context: PermissionCheckContext,
   ): PreparedPermission {
+    // The task of a schedule that no window showed at the start is decided as with nobody there. A window that shows the chat by now takes the
+    // card for what would be refused, and for a review that needs a person.
+    if (beganUnseen(context.start) && !nobodyToAsk(context)) {
+      const unseen = this.evaluatePermission(toolName, source, category, overlayTriggerOrigin, { ...context, headless: true, reportUnattendedDenials: false });
+      const decision = decidePermission(unseen.pipelineRequest);
+      if (decision.reviewRequired) return this.capturePermission({ ...unseen.pipelineRequest, headless: false }, context);
+      if (["allow", "sandbox-auto"].includes(decision.outcome)) return unseen;
+      // The floor of file reads is no card in Allow, so it does not stand for this one.
+      const floor = context.floor?.fromFileReads ? undefined : context.floor;
+      context = { ...context, floor: floor ?? { code: "other-principal", reason: "No window showed this chat when the schedule started." } };
+    }
     // Rule "Reading in Allow mode": what the turn read itself asks and refuses nothing there. Dropped before the other floors are found, so each
     // of them still applies. In a template stage only native shells and the file tools follow the chat mode.
     if (context.floor?.fromFileReads && this.modeFor(context) === "allow" && (!registeredUnattendedStageOf(context.sessionId)

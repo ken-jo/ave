@@ -378,10 +378,12 @@ async function main() {
       if (sessions.hasSessionTranscript(id)) return;
       await sessions.saveSession(id, []);
       const loop = services.findLoopBySessionId(id);
-      await sessions.saveSessionMetadata(id, {
-        sessionKind: "main", title, ...loop?.getSessionProjectContext(),
-        ...(loop?.sessionToolHelp ? { toolHelp: loop.sessionToolHelp } : {}),
-      });
+      const project = loop?.getSessionProjectContext();
+      const toolHelp = loop?.sessionToolHelp;
+      await sessions.updateSessionMetadata(id, (current) => current ? undefined : {
+        sessionKind: "main", title, ...project,
+        ...(toolHelp ? { toolHelp } : {}),
+      }, { projectRoot: project?.projectRoot });
     },
     environments: createRemoteEnvironments({ appearance: () => services.settingsService.getAll().appearance }),
     createViews: createRemoteEnvironmentViews,

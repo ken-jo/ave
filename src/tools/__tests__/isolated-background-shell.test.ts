@@ -30,12 +30,14 @@ import { MADE_UP_PID, withoutRealSignals } from "../../__tests__/support/made-up
 withoutRealSignals();
 
 const preparedAvailability = vi.hoisted(() => ({ current: true }));
+const waiting = vi.hoisted(() => ({ reserved: undefined as unknown }));
 
 vi.mock("../mxc-posix-shell-launch.js", () => ({ prepareMxcPosixShellLaunch: vi.fn() }));
 vi.mock("../prepared-shell-invocation.js", async importOriginal => {
   const actual = await importOriginal<typeof import("../prepared-shell-invocation.js")>();
   return {
     ...actual,
+    preparedWaitingShell: () => waiting.reserved,
     assertPreparedShellAvailable(handle: Parameters<typeof actual.assertPreparedShellAvailable>[0]) {
       actual.assertPreparedShellAvailable(handle);
       if (!preparedAvailability.current) throw new Error("The selected Bash interpreter changed before launch");
@@ -54,6 +56,7 @@ afterEach(() => {
   __resetContainerShellSubstrateForTest();
   __resetSandboxRequestedAtBootForTest();
   preparedAvailability.current = true;
+  waiting.reserved = undefined;
   vi.clearAllMocks();
 });
 
@@ -112,6 +115,7 @@ function fixture(
     if (release) lifecycle.defer(release);
     const releaseBoundary = changedAtRelease ?? availabilityReleaseBoundary;
     return {
+      fromWaiting: false, waits: undefined,
       proxyPort: 43115, narrowedWriteRoots: [], carvedReadLimitedAt: undefined, holdsHostGit: false,
       retryStop: async () => false,
       spendsPermitAtGrant: releaseBoundary === "grant", checkBackend: () => {},
@@ -209,8 +213,8 @@ describe.skipIf(process.platform === "win32")("isolated background Bash", () => 
     expect(listShellTasks(owner.sessionId)[0]).toMatchObject({ route, backgrounded: true, status: "running" });
     run.controller.abort();
     expect(run.stop).not.toHaveBeenCalled();
-    expect(egressInvocationAbortSignal(setup.egressToken)?.aborted).toBe(false);
-    expect(egressInvocationOwner(setup.egressToken)).toMatchObject({ kind: "shell", context: { sessionId: owner.sessionId } });
+    expect(egressInvocationAbortSignal(setup.egressToken ?? "")?.aborted).toBe(false);
+    expect(egressInvocationOwner(setup.egressToken ?? "")).toMatchObject({ kind: "shell", context: { sessionId: owner.sessionId } });
     const ask = vi.fn(async () => ({ allow: false as const, reason: "denied by owner" }));
     const decide = createEgressAskCallback({
       identityStrength: () => "kernel-channel", ownerOf: egressInvocationOwner, abortSignalOf: egressInvocationAbortSignal,
@@ -228,7 +232,7 @@ describe.skipIf(process.platform === "win32")("isolated background Bash", () => 
     run.completion.resolve({ code: -1, cancelled: true, timedOut: false, cleanupUnverified: false, rejected: false });
     await stopped;
     expect(run.finish).toHaveBeenCalledTimes(1);
-    expect(egressInvocationOwner(setup.egressToken)).toBeUndefined();
+    expect(egressInvocationOwner(setup.egressToken ?? "")).toBeUndefined();
   });
 
   it.each([
@@ -333,8 +337,74 @@ describe.skipIf(process.platform === "win32")("isolated background Bash", () => 
     await vi.waitFor(() => expect(listShellTasks(owner.sessionId)).toEqual([]));
     expect(run.markBackground).not.toHaveBeenCalled();
     expect(run.finish).toHaveBeenCalledExactlyOnceWith({ kind: "not-run", reason: "container-refused" });
-    expect(egressInvocationOwner(setup.egressToken)).toBeUndefined();
+    expect(egressInvocationOwner(setup.egressToken ?? "")).toBeUndefined();
     expect(dispose).toHaveBeenCalledTimes(1);
     expect(existsSync(run.home)).toBe(false);
+  });
+
+  describe("with a shell that waits", () => {
+    const reserve = () => {
+      const release = vi.fn();
+      waiting.reserved = { ready: Promise.resolve({ made: "up" }), release };
+      return release;
+    };
+
+    it("starts a shell of the command's own, once and with one block, when the waiting one is lost at the go", async () => {
+      reserve();
+      const run = fixture(undefined, undefined, undefined, "grant");
+      const ordinary = vi.mocked(prepareMxcPosixShellLaunch).getMockImplementation();
+      vi.mocked(prepareMxcPosixShellLaunch).mockImplementationOnce(async (input, lifecycle) => {
+        const launch = await ordinary?.(input, lifecycle);
+        if (launch === undefined) throw new Error("Expected a launch");
+        const exit = Promise.resolve({ code: -1, rejected: true } as unknown as LinuxContainerShellExit);
+        return { ...launch, fromWaiting: true, start: () => ({
+          child: new ChildProcess() as ReturnType<typeof launch.start>["child"], readiness: Promise.resolve(false), completion: exit, granted: Promise.resolve("lost" as const),
+        }) } as unknown as typeof launch;
+      });
+      const result = await run.start(false);
+      expect(result.isError).toBe(false);
+      const setups = vi.mocked(prepareMxcPosixShellLaunch).mock.calls.map(([input]) => input);
+      expect(setups.map((input) => input.waiting !== undefined)).toEqual([true, false]);
+      expect(run.releaseWorkload).toHaveBeenCalledOnce();
+      expect(run.finish).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: "ran", exitCode: 0 }));
+      for (const { egressToken } of setups) expect(egressInvocationOwner(egressToken ?? "")).toBeUndefined();
+    });
+
+    it("gives the waiting shell back unused for a background start", async () => {
+      const release = reserve();
+      const run = fixture();
+      const start = run.start(true);
+      await run.started.promise;
+      expect(release).toHaveBeenCalled();
+      expect(vi.mocked(prepareMxcPosixShellLaunch).mock.calls[0]?.[0].waiting).toBeUndefined();
+      run.controller.abort();
+      run.ready.resolve(false);
+      run.completion.resolve({ code: -1, cancelled: true, timedOut: false, cleanupUnverified: false, rejected: false });
+      await start;
+    });
+
+    it("starts a shell of the command's own when the waiting one hangs in its start", async () => {
+      const release = vi.fn();
+      waiting.reserved = { release, ready: new Promise(() => {}) };
+      const run = fixture(undefined, undefined, undefined, "grant");
+      const result = await run.start(false);
+      expect(result.isError).toBe(false);
+      expect(release).toHaveBeenCalled();
+      expect(vi.mocked(prepareMxcPosixShellLaunch).mock.calls.map(([input]) => input.waiting)).toEqual([undefined]);
+    });
+
+    it("lets a stop end the wait for a shell that is still starting", async () => {
+      const ready = deferred<undefined>();
+      const asked = deferred<void>();
+      const release = vi.fn();
+      waiting.reserved = { release, get ready() { asked.resolve(); return ready.promise; } };
+      const run = fixture();
+      const start = run.start(false);
+      await asked.promise;
+      run.controller.abort();
+      expect(await start).toMatchObject({ isError: true, metadata: { aborted: true } });
+      expect(release).toHaveBeenCalled();
+      expect(prepareMxcPosixShellLaunch).not.toHaveBeenCalled();
+    });
   });
 });

@@ -116,6 +116,18 @@ describe("sidebar preview cards", () => {
     expect(screen.getByRole("tooltip").textContent).toContain(conversation.message);
     expect(entry.getAttribute("aria-describedby")).toBe(screen.getByRole("tooltip").id);
   });
+  it("cancels a pending hover on an idle wheel burst and still opens on the next hover", () => {
+    vi.useFakeTimers(); entries();
+    const entry = screen.getByText("Conversation");
+    fireEvent.pointerEnter(entry);
+    for (let step = 0; step < 16; step++) fireEvent.wheel(window);
+    act(() => vi.advanceTimersByTime(600));
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    fireEvent.pointerLeave(entry);
+    fireEvent.pointerEnter(entry);
+    act(() => vi.advanceTimersByTime(600));
+    expect(screen.getByRole("tooltip").textContent).toContain("Build review");
+  });
   it("keeps a focused preview during unrelated programmatic scroll and hides on user wheel", () => {
     entries();
     const activity = render(<div data-testid="unrelated-scroll" />);

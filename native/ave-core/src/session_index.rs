@@ -9,7 +9,7 @@ use super::{
 use ave_windows_effects::{SearchStage, valid_session_id};
 use serde::Deserialize;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     ffi::c_int,
     os::windows::ffi::OsStrExt,
     path::Path,
@@ -24,6 +24,7 @@ use std::{
 };
 
 const MAX_CONTENT: usize = 128 * 1024 * 1024;
+const MAX_ROWS: usize = 512;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -45,6 +46,16 @@ enum Mutation {
     Put(Row),
     Remove(Remove),
 }
+
+impl Mutation {
+    fn id(&self) -> &str {
+        match self {
+            Self::Put(row) => &row.session_id,
+            Self::Remove(delete) => &delete.remove,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Remove {
@@ -209,8 +220,7 @@ impl Batch {
         }
         db.exec("BEGIN EXCLUSIVE")?;
         if rebuild {
-            db.exec("CREATE VIRTUAL TABLE sessions_fts USING fts5(sessionId UNINDEXED,content,timestamp UNINDEXED,sessionKind UNINDEXED,routineId UNINDEXED,projectRoot UNINDEXED,title UNINDEXED,tokenize='trigram')")?;
-            db.exec("CREATE TABLE session_search_gaps (sessionId TEXT PRIMARY KEY, sourceRow INTEGER NOT NULL)")?;
+            db.create_tables()?;
         }
         Some(Self {
             db: Some(db),
@@ -224,48 +234,6 @@ impl Batch {
         })
     }
 
-    fn apply(&mut self, change: Mutation) -> Option<()> {
-        let db = self.db.as_ref()?;
-        let id = match &change {
-            Mutation::Put(row) => &row.session_id,
-            Mutation::Remove(delete) => &delete.remove,
-        };
-        if !valid_session_id(id) || !self.seen.insert(id.clone()) {
-            return None;
-        }
-        if !self.rebuild {
-            db.rows("DELETE FROM sessions_fts WHERE sessionId=?", &[id], |_| {
-                Some(())
-            })?;
-            db.rows(
-                "DELETE FROM session_search_gaps WHERE sessionId=?",
-                &[id],
-                |_| Some(()),
-            )?;
-        }
-        let Mutation::Put(row) = change else {
-            return (!self.rebuild && self.part.is_empty()).then_some(());
-        };
-        if !matches!(row.session_kind.as_str(), "main" | "routine" | "subagent")
-            || row.content.len() + self.part.len() > MAX_CONTENT
-            || (row.unavailable && (!row.content.is_empty() || !self.part.is_empty()))
-        {
-            return None;
-        }
-        let content = if self.part.is_empty() {
-            row.content
-        } else {
-            self.part.push_str(&row.content);
-            std::mem::take(&mut self.part)
-        };
-        db.rows("INSERT INTO sessions_fts(sessionId,content,timestamp,sessionKind,routineId,projectRoot,title) VALUES(?,?,?,?,?,?,?)",
-            &[&row.session_id,&content,&row.timestamp,&row.session_kind,row.routine_id.as_deref().unwrap_or(""),row.project_root.as_deref().unwrap_or(""),row.title.as_deref().unwrap_or("")],|_|Some(()))?;
-        if row.unavailable {
-            db.rows("INSERT INTO session_search_gaps(sessionId,sourceRow) VALUES(?,last_insert_rowid())",&[&row.session_id],|_|Some(()))?;
-        }
-        Some(())
-    }
-
     fn seal(&mut self, count: usize) -> Option<()> {
         if !self.part.is_empty() || count != self.seen.len() || (count == 0 && !self.rebuild) {
             return None;
@@ -277,6 +245,109 @@ impl Batch {
         db.exec("COMMIT")?;
         drop(db);
         self.stage.seal()
+    }
+}
+
+impl Database {
+    fn create_tables(&self) -> Option<()> {
+        self.exec("CREATE VIRTUAL TABLE sessions_fts USING fts5(sessionId UNINDEXED,content,timestamp UNINDEXED,sessionKind UNINDEXED,routineId UNINDEXED,projectRoot UNINDEXED,title UNINDEXED,tokenize='trigram')")?;
+        self.exec("CREATE TABLE session_search_gaps (sessionId TEXT PRIMARY KEY, sourceRow INTEGER NOT NULL)")
+    }
+
+    // sessionId is UNINDEXED. Resolve at most one old row per requested id in
+    // a single scan of the private generation. Ambiguity abandons the stage.
+    fn old_rows(&self, ids: &[&str]) -> Option<HashMap<String, i64>> {
+        if ids.len() > MAX_ROWS {
+            return None;
+        }
+        let params = vec!["?"; ids.len()].join(",");
+        let sql = format!("SELECT sessionId,rowid FROM sessions_fts WHERE sessionId IN ({params})");
+        let mut found = HashMap::new();
+        self.rows(&sql, ids, |r| {
+            let id = r.text(0)?;
+            let rowid = r.text(1)?.parse().ok()?;
+            if found.len() >= ids.len() || found.insert(id.to_owned(), rowid).is_some() {
+                return None;
+            }
+            Some(())
+        })?;
+        Some(found)
+    }
+
+    fn apply_rows(
+        &self,
+        rows: Vec<Mutation>,
+        rebuild: bool,
+        seen: &mut HashSet<String>,
+        part: &mut String,
+    ) -> Option<()> {
+        let mut ids = Vec::new();
+        for change in &rows {
+            let id = change.id();
+            if !valid_session_id(id) || !seen.insert(id.to_owned()) {
+                return None;
+            }
+            if !rebuild && rows.len() > 1 {
+                ids.push(id);
+            }
+        }
+        let old = if ids.is_empty() {
+            None
+        } else {
+            Some(self.old_rows(&ids)?)
+        };
+        // Deleting all matches up front would change SQLite's next rowid
+        // whenever a later change deletes the current maximum.
+        for change in rows {
+            let id = change.id();
+            if !rebuild {
+                if let Some(old) = &old {
+                    if let Some(rowid) = old.get(id) {
+                        self.rows(
+                            "DELETE FROM sessions_fts WHERE rowid=? AND sessionId=?",
+                            &[&rowid.to_string(), id],
+                            |_| Some(()),
+                        )?;
+                    }
+                } else {
+                    self.rows("DELETE FROM sessions_fts WHERE sessionId=?", &[id], |_| {
+                        Some(())
+                    })?;
+                }
+                self.rows(
+                    "DELETE FROM session_search_gaps WHERE sessionId=?",
+                    &[id],
+                    |_| Some(()),
+                )?;
+            }
+            match change {
+                Mutation::Put(row) => self.put(row, part)?,
+                Mutation::Remove(_) if rebuild || !part.is_empty() => return None,
+                Mutation::Remove(_) => (),
+            }
+        }
+        Some(())
+    }
+
+    fn put(&self, row: Row, part: &mut String) -> Option<()> {
+        if !matches!(row.session_kind.as_str(), "main" | "routine" | "subagent")
+            || row.content.len() + part.len() > MAX_CONTENT
+            || (row.unavailable && (!row.content.is_empty() || !part.is_empty()))
+        {
+            return None;
+        }
+        let content = if part.is_empty() {
+            row.content
+        } else {
+            part.push_str(&row.content);
+            std::mem::take(part)
+        };
+        self.rows("INSERT INTO sessions_fts(sessionId,content,timestamp,sessionKind,routineId,projectRoot,title) VALUES(?,?,?,?,?,?,?)",
+            &[&row.session_id,&content,&row.timestamp,&row.session_kind,row.routine_id.as_deref().unwrap_or(""),row.project_root.as_deref().unwrap_or(""),row.title.as_deref().unwrap_or("")],|_|Some(()))?;
+        if row.unavailable {
+            self.rows("INSERT INTO session_search_gaps(sessionId,sourceRow) VALUES(?,last_insert_rowid())",&[&row.session_id],|_|Some(()))?;
+        }
+        Some(())
     }
 }
 
@@ -476,13 +547,16 @@ impl IndexWriter {
                         batch.part.push_str(&content);
                     }
                     Command::Rows { rows, .. } => {
-                        if rows.is_empty() || rows.len() > 512 {
+                        if rows.is_empty() || rows.len() > MAX_ROWS {
                             return None;
                         }
                         return self.run(batch.token.clone(), batch.stop.clone(), move || {
-                            for row in rows {
-                                batch.apply(row)?;
-                            }
+                            batch.db.as_ref()?.apply_rows(
+                                rows,
+                                batch.rebuild,
+                                &mut batch.seen,
+                                &mut batch.part,
+                            )?;
                             Some(batch)
                         });
                     }
@@ -504,6 +578,130 @@ impl IndexWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn memory_index() -> Database {
+        let mut db = Database(null_mut());
+        assert_eq!(
+            unsafe { sqlite3_open_v2(c":memory:".as_ptr(), &mut db.0, 6, null()) },
+            0
+        );
+        db.create_tables().unwrap();
+        db
+    }
+
+    fn id(n: usize) -> String {
+        format!("00000000-0000-0000-0000-{n:012}")
+    }
+
+    fn put(n: usize, unavailable: bool) -> Mutation {
+        Mutation::Put(Row {
+            session_id: id(n),
+            content: if unavailable {
+                String::new()
+            } else {
+                format!("text{n}")
+            },
+            timestamp: "1".into(),
+            session_kind: "main".into(),
+            routine_id: None,
+            project_root: None,
+            title: None,
+            unavailable,
+        })
+    }
+
+    fn remove(n: usize) -> Mutation {
+        Mutation::Remove(Remove { remove: id(n) })
+    }
+
+    #[test]
+    fn incremental_changes_keep_single_row_order_and_gap_links() {
+        let run = |single: bool| {
+            let db = memory_index();
+            db.apply_rows(
+                vec![put(1, false), put(2, false), put(3, true), put(4, true)],
+                true,
+                &mut HashSet::new(),
+                &mut String::new(),
+            )
+            .unwrap();
+            let mut seen = HashSet::new();
+            let mut part = String::from("prefix-");
+            let changes = vec![
+                put(3, false),
+                remove(4),
+                put(2, true),
+                put(5, true),
+                remove(6),
+            ];
+            if single {
+                for row in changes {
+                    db.apply_rows(vec![row], false, &mut seen, &mut part)
+                        .unwrap();
+                }
+            } else {
+                db.apply_rows(changes, false, &mut seen, &mut part).unwrap();
+            }
+            assert!(part.is_empty());
+            assert_eq!(
+                db.scalar("SELECT count(*) FROM session_search_gaps")
+                    .unwrap(),
+                "2"
+            );
+            db.scalar(
+                "SELECT group_concat(record) FROM (
+                SELECT f.rowid || ':' || substr(f.sessionId,-1) || ':' || f.content || ':' ||
+                    coalesce(g.sourceRow,'') AS record
+                FROM sessions_fts f LEFT JOIN session_search_gaps g ON g.sessionId=f.sessionId
+                ORDER BY f.rowid)",
+            )
+            .unwrap()
+        };
+        let expected = run(true);
+        assert_eq!(expected, "1:1:text1:,5:3:prefix-text3:,6:2::6,7:5::7");
+        assert_eq!(run(false), expected);
+    }
+
+    #[test]
+    fn duplicate_changes_and_ambiguous_old_rows_are_refused() {
+        let db = memory_index();
+        let apply = |changes, seen: &mut HashSet<String>| {
+            db.apply_rows(changes, false, seen, &mut String::new())
+        };
+        assert!(apply(vec![remove(1), put(1, false)], &mut HashSet::new()).is_none());
+        let mut seen = HashSet::new();
+        apply(vec![put(1, false)], &mut seen).unwrap();
+        assert!(apply(vec![remove(2), remove(1)], &mut seen).is_none());
+        db.exec("INSERT INTO sessions_fts SELECT * FROM sessions_fts LIMIT 1")
+            .unwrap();
+        assert!(apply(vec![put(3, true), remove(1)], &mut HashSet::new()).is_none());
+        assert_eq!(db.scalar("SELECT count(*) FROM sessions_fts").unwrap(), "2");
+    }
+
+    #[test]
+    fn full_command_can_remove_a_whole_index() {
+        let db = memory_index();
+        db.apply_rows(
+            (1..=MAX_ROWS).map(|n| put(n, n % 2 == 0)).collect(),
+            true,
+            &mut HashSet::new(),
+            &mut String::new(),
+        )
+        .unwrap();
+        db.apply_rows(
+            (1..=MAX_ROWS).map(remove).collect(),
+            false,
+            &mut HashSet::new(),
+            &mut String::new(),
+        )
+        .unwrap();
+        for table in ["sessions_fts", "session_search_gaps"] {
+            assert_eq!(
+                db.scalar(&format!("SELECT count(*) FROM {table}")).unwrap(),
+                "0"
+            );
+        }
+    }
 
     #[test]
     fn malformed_or_unauthorized_commands_retire_prior_publication_receipts() {

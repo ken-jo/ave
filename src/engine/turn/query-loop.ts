@@ -27,6 +27,7 @@ import type { CachedChatRequest, GuidanceInjectionSource, PreflightGuardOptions,
 import { isUserTurnMessage, type GenericMessage, type LLMProvider, type LLMVendor, type MessageMeta, type TokenUsage, type TokenUsageByModel, type ToolCallBlock, type ToolSchema } from "../llm/types.js";
 import { selectAssistantWireThinkingBlocks } from "../llm/assistant-wire-content.js";
 import { takeReadPointer } from "../../tools/file-read-state.js";
+import { endWaitingShell, keepShellWaiting } from "../../tools/waiting-shells.js";
 import { claudeThinkingIsAdaptive } from "../llm/thinking-route.js";
 import { setTypedOwnAddresses } from "../../permissions/egress-runtime.js";
 import { typedOwnAddressesIn, typedOwnAddressMeta } from "../typed-own-address.js";
@@ -56,7 +57,7 @@ import type {
 import { CALL_TOOL_NAME, TOOL_SEARCH_TOOL_NAME } from "../../tools/registry.js";
 import { MAX_TOOL_SEARCH_PER_TURN } from "../../shared/tool-exposure-policy.js";
 import { EDIT_TEXT_SCOPE } from "./file-batch-tools.js";
-import { batchSearchWords, isFileBatchSchema, resolveBatchCalls } from "./file-batch-offer.js";
+import { batchSearchWords, isFileBatchSchema, offersBash, resolveBatchCalls } from "./file-batch-offer.js";
 import { offersResultRead, resolveResultReads } from "./result-read.js";
 import { forwardCalls, handleToolSearch, looksUpExtension, type OfferedTools } from "./on-demand-tools.js";
 import { admitApprovalAnswer, approvalFailureKind, type ApprovalFailureKind, type ApprovalRequestInput } from "../../permissions/approval-gate.js";
@@ -134,6 +135,8 @@ export const MAX_STOP_HOOK_CONTINUATIONS = 8;
 const MAX_TOOL_SCHEMA_DROPS_PER_TURN = 5;
 // A few recoverable tool failures do not justify an early progress notification.
 const PROGRESS_NUDGE_TOOL_ERROR_THRESHOLD = 3;
+/** Rounds in a row in which no call could run: an unknown name or arguments that are no object. */
+const UNUSABLE_CALL_ROUND_LIMIT = 5;
 // Retry ineffective compaction only after substantial new growth can produce a different boundary.
 // Images from earlier turns become a placeholder at the turn boundary; inside a turn they stay, so a long screenshot
 // turn compacts before it reaches the smallest documented per-request image limit (Claude: 100 images on models with
@@ -555,6 +558,7 @@ export async function queryLoop(
     // Count progress outside history because compaction must not make a long turn appear short.
     const turnStartedAtMs = Date.now();
     let toolErrorsRun = 0;
+    let unusableCallRounds = 0;
     let toolErrorsAtLastProgressNudge = 0;
     // Continuations and schema retries hold roundIndex; record the last notification to avoid duplicate sends.
     let roundIndexAtLastProgressNudge = -1;
@@ -1006,7 +1010,7 @@ export async function queryLoop(
       });
       // Flush completed rows before assembling the next provider request.
       const roundJournal = self.activeTurnJournal;
-      if (roundJournal) await roundJournal.settled();
+      if (roundJournal) await roundJournal.settledUnlessOnlyRead();
       while (browserHandbacks.deliveryPending) await browserHandbacks.deliveryPending;
       let requestForRound = assembleRoundRequest();
       self.lastRoundInputProjection = projectRound(requestForRound.messages);
@@ -1252,6 +1256,13 @@ export async function queryLoop(
           onRequestStarted: (request) => {
             self.lastCompactionTurn = undefined;
             requestStarted = true;
+            // The answer may run a command: its shell starts while the model works.
+            if (offersBash(toolSchemas) && !bounds.remoteControllerAuthority) {
+              keepShellWaiting({
+                sessionId: effectiveSessionId, cwd: self.getSessionExecutionCwd(), additionalDirectories: self.getTurnAdditionalDirectories(),
+                route: () => self.deps.permissionManager?.selectConversationShellRoute(effectiveSessionId),
+              });
+            }
             // A prefill ends in a partial answer, so repeating it would not be a prefix of the conversation.
             const prefix = self.history.noteRequestSent(requestRows, request.continuationPrefill !== true && !!self.provider);
             self.lastSentSystemPromptSha256 = systemPromptSha256(request.systemPrompt, request.tools);
@@ -1664,7 +1675,8 @@ export async function queryLoop(
       continuationCarryText = "";
       continuationCarryThought = "";
       // Flush calls before tool execution so recovery can show interrupted work with unknown results. A round that only reads files
-      // has no such work: its calls are written with their results, which the next request waits for.
+      // has no such work: its calls are written with their results, beside the next request. This wait holds a change back until
+      // the rows of every read before it are on disk as well.
       if (roundJournal && persistedToolCalls.length > 0 && !onlyReadsFiles(persistedToolCalls)) await roundJournal.settled();
 
       if (thoughtContent.length > 0) {
@@ -1803,7 +1815,9 @@ export async function queryLoop(
         const cutOff = stopReason === "max_tokens" && tc === pendingToolCalls.at(-1);
         const content = cutOff
           ? t("be_conversationLoop.toolCallCutOff")
-          : t("be_conversationLoop.toolCallInvalidArguments", { excerpt: tc.invalidInput.raw });
+          : tc.invalidInput.reason === "unknown-tool"
+            ? t("be_conversationLoop.toolCallUnknownTool", { name: tc.name })
+            : t("be_conversationLoop.toolCallInvalidArguments", { excerpt: tc.invalidInput.raw });
         noteFirstBrowserResult(tc.name, self.history.appendToolResult({
           role: "tool_result",
           toolUseId: tc.id,
@@ -2036,8 +2050,22 @@ export async function queryLoop(
         allToolCalls.push({ name: TOOL_SEARCH_TOOL, input: { query: name }, result: `definition:${name}` });
       }
 
+      const unusable = pendingToolCallsCapped.every((tc) => tc.invalidInput !== undefined
+        || (callRefusals.has(tc.id) ? tc.name === CALL_TOOL_NAME
+          : !toolSchemas.some((tool) => tool.name === tc.name) && !self.deps.toolRegistry.findByName(tc.name)));
+      unusableCallRounds = unusable ? unusableCallRounds + 1 : 0;
+      const keepsMissing = unusableCallRounds >= UNUSABLE_CALL_ROUND_LIMIT;
+      // Nothing was answered, so a headless run and a sub-agent must read this as a failed turn.
+      const endUnusable = () => {
+        const text = t("be_conversationLoop.endedAfterUnusableCalls", { count: UNUSABLE_CALL_ROUND_LIMIT });
+        decide({ kind: "early_exit", branch: "unusable-calls", data: { assistantRoundsRun, toolCalls: allToolCalls.length } });
+        callbacks?.onError?.(text, "stream-error");
+        self.history.append({ role: "assistant", content: text, meta: { systemNotice: "stream-error" } });
+        return withServingIdentity({ text, toolCalls: allToolCalls, usage: turnUsage, stopReason: "stream-error" as const });
+      };
       // A successful lookup or activation alone can still reach the cap finalizer. The assistant budget stays fixed.
       if (toolUsesForExecutor.length === 0) {
+        if (keepsMissing && self.guidanceQueue.length === 0) return endUnusable();
         const deliveredSomething =
           pluginOutcome.activatedPluginIds.length > 0 || lookedUpThisRound;
         if (deliveredSomething) round--;
@@ -2101,7 +2129,7 @@ export async function queryLoop(
           onToolResult: async (result) => {
             pendingToolResult = pendingToolResult.then(() => appendToolResult(result));
             await pendingToolResult;
-            await self.activeTurnJournal?.settled();
+            await self.activeTurnJournal?.settledUnlessOnlyRead();
           },
           callbacks: {
             onToolStart: (name, input, meta) => {
@@ -2441,6 +2469,7 @@ export async function queryLoop(
           ...(refusedToolCalls === attemptedToolCalls && { allToolCallsRefused: true }),
         });
       }
+      if (keepsMissing && self.guidanceQueue.length === 0) return endUnusable();
       const inputRequiredControls = toolResults.flatMap((toolResult) => {
         const toolUse = toolUsesForExecutor.find((candidate) =>
           candidate.id === toolResult.tool_use_id);
@@ -2486,6 +2515,7 @@ export async function queryLoop(
     });
     return withServingIdentity({ text: t("be_conversationLoop.toolRoundLimitExceeded"), toolCalls: allToolCalls, usage: turnUsage, stopReason: "round-cap" });
     } finally {
+      endWaitingShell(effectiveSessionId);
       rollbackPendingGuidance();
       const referenced = new Set(self.history.getMessages().map((message) => message.meta?.outputArtifact?.captureId));
       for (const capture of ownedOutputCaptures) {

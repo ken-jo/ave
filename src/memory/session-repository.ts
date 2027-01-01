@@ -13,8 +13,8 @@ import { deleteHeldResults } from "./held-results.js";
 import { MAX_TOOL_RESULT_ARTIFACT_BYTES, MAX_TOOL_OUTPUT_PREVIEW_CHARS, normalizeToolOutputArtifactInfo, type ToolOutputCapture, type ToolOutputArtifactInfo } from "../shared/tool-output-artifact.js";
 import { isValidSessionId, SESSION_ID_NAMESPACE_KINDS } from "../shared/session-id.js";
 import type { BackgroundShellHandle, BackgroundShellRecovery } from "../shared/shell-tasks.js";
-import { withFileLock } from "../lib/with-file-lock.js";
-import { SYNC_UI_BLOCKING_ATTEMPTS } from "../lib/transient-fs-lock-retry.js";
+import { withFileLock, withInProcessFileQueue } from "../lib/with-file-lock.js";
+import { retryOnFileLock, SYNC_UI_BLOCKING_ATTEMPTS } from "../lib/transient-fs-lock-retry.js";
 import { errorMessage } from "../shared/error-message.js";
 import { syncExistingFile, writeUtf8FileAtomic, replaceUtf8FileAtomicIf, isMissingPathError, syncExistingFileSync } from "../lib/atomic-file.js";
 import { isSessionTaskItem, type SessionTaskItem } from "../shared/session-tasks.js";
@@ -1233,10 +1233,19 @@ export class SessionRepository {
     const path = turnInflightPath(this.sessionsDir, sessionId);
     const before = lstatSync(path, { bigint: true, throwIfNoEntry: false });
     if (!before) return;
-    return () => {
-      const current = lstatSync(path, { bigint: true, throwIfNoEntry: false });
-      if (current && current.dev === before.dev && current.ino === before.ino && current.birthtimeNs === before.birthtimeNs
-        && current.ctimeNs === before.ctimeNs && current.size === before.size) removeTurnInflightRecord(path);
+    return async () => {
+      // The transcript is durable. Cleanup cannot turn it into a failed save,
+      // and a wait for a scanner may let a different journal take its place.
+      try {
+        await retryOnFileLock(async () => {
+          if (this.isTurnJournalLive(sessionId)) return;
+          const current = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+          if (current && current.dev === before.dev && current.ino === before.ino && current.birthtimeNs === before.birthtimeNs
+            && current.ctimeNs === before.ctimeNs && current.size === before.size) removeTurnInflightRecord(path);
+        }, 3);
+      } catch {
+        log.warn({ sessionId }, "Journal retirement unconfirmed after saving the conversation");
+      }
     };
   }
 
@@ -1245,16 +1254,26 @@ export class SessionRepository {
   protected replaceSessionFile(
     path: string,
     body: string,
-    { version, canCommit }: { version?: string; canCommit?: () => boolean } = {},
+    { version, canCommit, metadataId, expectMissing }: { version?: string; canCommit?: () => boolean; metadataId?: string; expectMissing?: boolean } = {},
   ): Promise<boolean> {
-    let checkVersion = version !== undefined;
-    return replaceUtf8FileAtomicIf(path, body, () => {
+    let checkVersion = version !== undefined || expectMissing === true;
+    const stillCurrent = () => {
       const current = fileVersion(path);
       if (checkVersion && current !== version) throw new Error("Session source changed during replacement");
       version = current;
       checkVersion = true;
       return canCommit?.() ?? true;
-    });
+    };
+    if (metadataId !== undefined) {
+      const replace = this.bindMetadataReplacement(metadataId, path, stillCurrent);
+      if (replace) return replace(body);
+    }
+    return replaceUtf8FileAtomicIf(path, body, stillCurrent);
+  }
+
+  protected bindMetadataReplacement(_sessionId: string, _target: string, _current: () => boolean):
+    ((body: string) => Promise<boolean>) | undefined {
+    return undefined;
   }
 
   /** Reconcile only saved result rows. No command output is recovered from the launcher. */
@@ -1429,7 +1448,7 @@ export class SessionRepository {
     return this.writeSessionTranscriptLocked(sessionId, targetPath, messages);
   }
 
-  // Persist the in-flight marker before the first provider call so any later crash remains recoverable.
+  // Written beside the first provider call and on disk before the first change, so a crash during one remains recoverable.
   async beginTurnJournal(sessionId: string, startedAt: number): Promise<void> {
     if (this.requiresLargeResume(sessionId)) throw new Error("Large session resume required before journaling");
     if (!isValidSessionId(sessionId)) {
@@ -1658,7 +1677,7 @@ export class SessionRepository {
   }
 
   /** The conversations a marker names, or undefined for one that asks for a whole rebuild or cannot be read. */
-  private readOwedMarker(): string[] | undefined {
+  protected readOwedMarker(): string[] | undefined {
     try {
       const marker: unknown = JSON.parse(readFileSync(join(this.sessionsDir, SEARCH_REPAIR_INTENT), "utf8"));
       if (!isRecord(marker) || !Array.isArray(marker.owed) || marker.owed.length === 0) return undefined;
@@ -2109,10 +2128,9 @@ export class SessionRepository {
           // Once the transcript is published it must never be replayed. Retain the
           // verified link across crashes or metadata errors until metadata is durable.
           try {
-            const metadata = this.loadSessionMetadata(sessionId) ?? {};
-            await this.saveSessionMetadata(sessionId, {
-              ...this.appendCheckpoint(metadata, boundary), summaryPreamble: boundary.summary ?? undefined,
-            }, "before-journal");
+            await this.updateSessionMetadata(sessionId, metadata => ({
+              ...this.appendCheckpoint(metadata ?? {}, boundary), summaryPreamble: boundary.summary ?? undefined,
+            }), { hint: "before-journal" });
             if (boundary.archivedHistory) await pending?.();
             await deferred?.();
           } catch (error) {
@@ -2326,10 +2344,11 @@ export class SessionRepository {
    * its name does not move to a later message at each compaction. A stored or sub-agent title already names it and is kept. */
   async keepTranscriptTitle(sessionId: string, messagesBefore: readonly unknown[]): Promise<void> {
     if (isSuggestionsSession(sessionId)) return;
-    const metadata = this.loadSessionMetadata(sessionId);
-    if (metadata?.title || metadata?.subAgentTitle) return;
+    const existing = this.loadSessionMetadata(sessionId);
+    if (existing?.title || existing?.subAgentTitle) return;
     const title = transcriptConversationTitle(messagesBefore, t);
-    if (title) await this.updateSessionRowFields(sessionId, { title });
+    if (title) await this.updateSessionMetadata(sessionId, current =>
+      current?.title || current?.subAgentTitle ? undefined : { ...current, title });
   }
 
   // Read-modify-write row fields so whole-sidecar persistence preserves unrelated metadata.
@@ -2340,18 +2359,16 @@ export class SessionRepository {
     if (!isValidSessionId(sessionId)) {
       throw new Error(`updateSessionRowFields: invalid sessionId "${sessionId}"`);
     }
-    const current = this.loadSessionMetadata(sessionId) ?? {};
-    const next: SessionMetadata = { ...current };
-    if (fields.title !== undefined) next.title = fields.title;
-    if (fields.archivedAt !== undefined) {
-      if (fields.archivedAt === null) delete next.archivedAt;
-      else next.archivedAt = fields.archivedAt;
-    }
-    if (fields.unreadSince !== undefined) {
-      if (fields.unreadSince === null) delete next.unreadSince;
-      else next.unreadSince = fields.unreadSince;
-    }
-    await this.saveSessionMetadata(sessionId, next);
+    const { title, archivedAt, unreadSince } = fields;
+    await this.updateSessionMetadata(sessionId, current => {
+      const next: SessionMetadata = { ...current };
+      if (title !== undefined) next.title = title;
+      if (archivedAt === null) delete next.archivedAt;
+      else if (archivedAt !== undefined) next.archivedAt = archivedAt;
+      if (unreadSince === null) delete next.unreadSince;
+      else if (unreadSince !== undefined) next.unreadSince = unreadSince;
+      return next;
+    });
   }
 
   // Task-list updates preserve unrelated metadata; an empty list removes the field.
@@ -2359,11 +2376,8 @@ export class SessionRepository {
     if (!isValidSessionId(sessionId)) {
       throw new Error(`saveSessionTasks: invalid sessionId "${sessionId}"`);
     }
-    const current = this.loadSessionMetadata(sessionId) ?? {};
-    const next: SessionMetadata = { ...current };
-    if (tasks.length === 0) delete next.tasks;
-    else next.tasks = tasks.map((item) => ({ ...item }));
-    await this.saveSessionMetadata(sessionId, next);
+    const snapshot = tasks.length ? tasks.map(item => ({ ...item })) : undefined;
+    await this.updateSessionMetadata(sessionId, current => ({ ...current, tasks: snapshot }));
   }
 
   // Goal updates preserve unrelated metadata; null removes the goal without a tombstone.
@@ -2371,18 +2385,11 @@ export class SessionRepository {
     if (!isValidSessionId(sessionId)) {
       throw new Error(`saveSessionGoal: invalid sessionId "${sessionId}"`);
     }
-    const current = this.loadSessionMetadata(sessionId) ?? {};
-    const next: SessionMetadata = { ...current };
-    if (goal === null) delete next.goal;
-    else next.goal = { ...goal };
-    await this.saveSessionMetadata(sessionId, next);
+    const snapshot = goal ? { ...goal } : undefined;
+    await this.updateSessionMetadata(sessionId, current => ({ ...current, goal: snapshot }));
   }
 
-  async saveSessionMetadata(sessionId: string, metadata: SessionMetadata, hint?: "before-journal"): Promise<void> {
-    if (!isValidSessionId(sessionId)) {
-      throw new Error(`saveSessionMetadata: invalid sessionId "${sessionId}"`);
-    }
-    const targetPath = join(this.sessionsDir, `${sessionId}.meta.json`);
+  private prepareMetadata(metadata: SessionMetadata): SessionMetadata {
     let safe: SessionMetadata = metadata.summaryPreamble !== undefined &&
       metadata.summaryPreamble.length > MAX_SUMMARY_PREAMBLE_CHARS
       ? { ...metadata, summaryPreamble: metadata.summaryPreamble.slice(0, MAX_SUMMARY_PREAMBLE_CHARS) }
@@ -2425,14 +2432,61 @@ export class SessionRepository {
     if (safe.title !== undefined && safe.title.length > MAX_SESSION_TITLE_CHARS) {
       safe = { ...safe, title: safe.title.slice(0, MAX_SESSION_TITLE_CHARS) };
     }
-    // Capture generation before locking so detach/re-add cannot clear a stale writer's guard.
-    const guardedProjectKey = projectRootKey(safe.projectRoot);
-    const capturedRootGeneration = guardedProjectKey
-      ? this.projectRootGeneration(guardedProjectKey)
-      : undefined;
-    await withFileLock(this.sessionMetadataLockPath(sessionId), async () => {
+    return safe;
+  }
+
+  // Use replacement for new sessions. Existing sessions need an edit of the
+  // latest sidecar, including changes from a different window or process.
+  async saveSessionMetadata(sessionId: string, metadata: SessionMetadata, hint?: "before-journal"): Promise<void> {
+    if (!isValidSessionId(sessionId)) throw new Error(`saveSessionMetadata: invalid sessionId "${sessionId}"`);
+    const safe = this.prepareMetadata(metadata);
+    return this.writeMetadata(sessionId, safe, safe.projectRoot, hint);
+  }
+
+  /** The synchronous edit runs once under the metadata lock. Return undefined
+   * to leave the file untouched. Supply projectRoot when adding a binding. */
+  async updateSessionMetadata(
+    sessionId: string,
+    edit: (current: SessionMetadata | null) => SessionMetadata | undefined,
+    options: { projectRoot?: string; hint?: "before-journal" } = {},
+  ): Promise<void> {
+    if (!isValidSessionId(sessionId)) throw new Error(`updateSessionMetadata: invalid sessionId "${sessionId}"`);
+    return this.writeMetadata(sessionId, edit, options.projectRoot, options.hint);
+  }
+
+  private async writeMetadata(
+    sessionId: string,
+    change: SessionMetadata | ((current: SessionMetadata | null) => SessionMetadata | undefined),
+    projectRoot?: string,
+    hint?: "before-journal",
+  ): Promise<void> {
+    const targetPath = join(this.sessionsDir, `${sessionId}.meta.json`);
+    // Detach followed by re-add must still invalidate a binding requested before the lock.
+    const requestedKey = projectRootKey(normalizeMetadataString(projectRoot, MAX_PROJECT_ROOT_CHARS));
+    const requestedGeneration = requestedKey ? this.projectRootGeneration(requestedKey) : undefined;
+    const owner = this.bindMetadataOwner();
+    const save = () => withFileLock(this.sessionMetadataLockPath(sessionId), async () => {
+      owner?.verify();
       this.assertSessionWritable(sessionId);
-      this.beforeMetadataWrite(targetPath);
+      let safe: SessionMetadata;
+      const source = typeof change === "function" ? fileVersion(targetPath) : undefined;
+      // Even fresh-id creation must not replace an unreadable sidecar.
+      const raw = this.readMetadataForUpdate(targetPath);
+      if (typeof change === "function") {
+        const current = raw === null ? null : normalizeSessionMetadata(raw);
+        // Keep fields written by newer clients opaque. toolHelp is a known,
+        // conditional field and must pass normalization even when omitted.
+        const extra = raw && current && Object.fromEntries(Object.entries(raw)
+          .filter(([key]) => key !== "toolHelp" && !Object.hasOwn(current, key)));
+        const next = change(current);
+        if (next === undefined) return;
+        safe = this.prepareMetadata({ ...extra, ...next });
+      } else {
+        safe = change;
+      }
+      const guardedProjectKey = projectRootKey(safe.projectRoot);
+      const capturedRootGeneration = guardedProjectKey === requestedKey ? requestedGeneration
+        : guardedProjectKey ? this.projectRootGeneration(guardedProjectKey) : undefined;
       await this.mutateSessionSearchSource(sessionId, async () => {
         // Detach can start while a locked rename yields, even before this sidecar exists.
         // If the generation moves, restage once with the original generation and detach.
@@ -2468,6 +2522,9 @@ export class SessionRepository {
             this.rememberDetachedWireTerminal(sessionId, safe);
           }
           const committed = await this.replaceSessionFile(targetPath, JSON.stringify(safe, null, 2), {
+            metadataId: sessionId,
+            version: source,
+            expectMissing: typeof change === "function" && source === undefined,
             canCommit: () => shouldDetachProject || !guardedProjectKey
               || capturedRootGeneration === this.projectRootGeneration(guardedProjectKey),
           });
@@ -2476,9 +2533,22 @@ export class SessionRepository {
         this.notePaneSession(sessionId, safe);
       }, hint);
     });
+    if (!owner) return save();
+    // Keep later saves of this sidecar behind the interrupted save without
+    // locking other windows out of unrelated sessions during recovery.
+    return withInProcessFileQueue(targetPath, async () => {
+      // An edit re-reads under lock. Only a replacement depends on the old identity.
+      await owner.ready(typeof change === "function" ? [] : [{ targetPath }]);
+      return save();
+    });
   }
 
-  protected beforeMetadataWrite(_path: string): void {}
+  protected bindMetadataOwner(): {
+    ready(targets: readonly { targetPath: string }[]): Promise<void>;
+    verify(): void;
+  } | undefined {
+    return undefined;
+  }
 
   protected withSearchSourceChange(write: () => Promise<void>): Promise<void> {
     return write();
@@ -2532,7 +2602,7 @@ export class SessionRepository {
     return count;
   }
 
-  protected readProjectDetachMetadata(targetPath: string): Record<string, unknown> | null {
+  protected readMetadataForUpdate(targetPath: string): Record<string, unknown> | null {
     const raw = readUtf8FileIfPresent(targetPath);
     return raw === null ? null : parseSessionMetadataObject(raw);
   }
@@ -2551,6 +2621,8 @@ export class SessionRepository {
       next: Record<string, unknown>;
     };
     const metadataTargets = this.sessionMetadataTargets();
+    const owner = this.bindMetadataOwner();
+    if (owner) await owner.ready(metadataTargets);
 
     let detachedCount = 0;
     const withAllMetadataLocks = async <T>(
@@ -2566,11 +2638,12 @@ export class SessionRepository {
     };
 
     await withAllMetadataLocks(0, async () => {
+      owner?.verify();
       const plans: DetachPlan[] = [];
       // Preflight every candidate while all locks are held before rewriting any metadata.
       for (const { sessionId, targetPath } of metadataTargets) {
         try {
-          const parsed = this.readProjectDetachMetadata(targetPath);
+          const parsed = this.readMetadataForUpdate(targetPath);
           if (parsed === null || !sessionMetadataInProject(parsed, projectRoot)) continue;
           const normalized = normalizeSessionMetadata(parsed);
           const terminalTombstone = this.detachedWireTerminalTombstones.get(sessionId);
@@ -2594,7 +2667,7 @@ export class SessionRepository {
       await this.withSearchSourceChange(async () => {
         // Keep root intent active through partial I/O failure so retry can repair metadata and the complete index.
         for (const { sessionId, targetPath, version, normalized, next } of plans) {
-          await this.replaceSessionFile(targetPath, JSON.stringify(next, null, 2), { version });
+          await this.replaceSessionFile(targetPath, JSON.stringify(next, null, 2), { version, metadataId: sessionId });
           const sessionTombstones = this.detachedProjectRootsBySession.get(sessionId)
             ?? new Set<string>();
           sessionTombstones.add(key);
@@ -3004,10 +3077,6 @@ export class SessionRepository {
     if (!isValidSessionId(sessionId)) {
       throw new Error(`pruneCheckpointsDiscardedByRewind: invalid sessionId "${sessionId}"`);
     }
-    const metadata = this.loadSessionMetadata(sessionId);
-    const checkpoints = metadata?.checkpoints ?? [];
-    if (!metadata || checkpoints.length === 0) return;
-
     const discardedCompactNums = new Set<number>();
     for (const message of discardedMessages) {
       if (!isCompactBoundaryRecord(message)) continue;
@@ -3016,40 +3085,45 @@ export class SessionRepository {
     }
     if (discardedCompactNums.size === 0) return;
 
-    const kept = checkpoints.filter(
-      (checkpoint) =>
-        checkpoint.compactNum === undefined || !discardedCompactNums.has(checkpoint.compactNum),
-    );
-    if (kept.length === checkpoints.length) return;
-
-    // Bind removals to the actual discarded metadata, not every numeric
-    // boundary in the input. Never lose recovery files on metadata failure.
-    const prepare = this.checkpointRetirement(sessionId);
     const removals = new Map<number, () => Promise<void>>();
-    for (const { compactNum } of checkpoints) {
-      if (compactNum === undefined || !discardedCompactNums.has(compactNum)) continue;
-      if (!Number.isSafeInteger(compactNum) || compactNum < 1 || removals.has(compactNum)) {
-        throw new Error("Ambiguous checkpoint identity");
-      }
-      const path = join(this.checkpointsDir, sessionId, `${compactNum}.jsonl`);
-      removals.set(compactNum, prepare?.("snapshot", compactNum) ?? (async () => rmSync(path, { force: true })));
-    }
-
-    // Clear the preamble only when its latest checkpoint disappears; losing older checkpoints leaves it valid.
-    const latestCompactNum = checkpoints
-      .map((checkpoint) => checkpoint.compactNum)
-      .filter((compactNum): compactNum is number => compactNum !== undefined)
-      .reduce<number | undefined>(
-        (highest, compactNum) => (highest === undefined || compactNum > highest ? compactNum : highest),
-        undefined,
+    await this.updateSessionMetadata(sessionId, metadata => {
+      const checkpoints = metadata?.checkpoints;
+      if (!metadata || !checkpoints?.length) return undefined;
+      const kept = checkpoints.filter(
+        (checkpoint) =>
+          checkpoint.compactNum === undefined || !discardedCompactNums.has(checkpoint.compactNum),
       );
-    const latestSurvives =
-      latestCompactNum === undefined || !discardedCompactNums.has(latestCompactNum);
-    const { summaryPreamble: _describedDiscardedTurns, ...withoutPreamble } = metadata;
-    await this.saveSessionMetadata(sessionId, {
-      ...(latestSurvives ? metadata : withoutPreamble),
-      checkpoints: kept.length > 0 ? kept : undefined,
+      if (kept.length === checkpoints.length) return undefined;
+
+      // Bind removals to the actual discarded metadata, not every numeric
+      // boundary in the input. Never lose recovery files on metadata failure.
+      const prepare = this.checkpointRetirement(sessionId);
+      for (const { compactNum } of checkpoints) {
+        if (compactNum === undefined || !discardedCompactNums.has(compactNum)) continue;
+        if (!Number.isSafeInteger(compactNum) || compactNum < 1 || removals.has(compactNum)) {
+          throw new Error("Ambiguous checkpoint identity");
+        }
+        const path = join(this.checkpointsDir, sessionId, `${compactNum}.jsonl`);
+        removals.set(compactNum, prepare?.("snapshot", compactNum) ?? (async () => rmSync(path, { force: true })));
+      }
+
+      // Clear the preamble only when its latest checkpoint disappears; losing older checkpoints leaves it valid.
+      const latestCompactNum = checkpoints
+        .map((checkpoint) => checkpoint.compactNum)
+        .filter((compactNum): compactNum is number => compactNum !== undefined)
+        .reduce<number | undefined>(
+          (highest, compactNum) => (highest === undefined || compactNum > highest ? compactNum : highest),
+          undefined,
+        );
+      const latestSurvives =
+        latestCompactNum === undefined || !discardedCompactNums.has(latestCompactNum);
+      const { summaryPreamble: _describedDiscardedTurns, ...withoutPreamble } = metadata;
+      return {
+        ...(latestSurvives ? metadata : withoutPreamble),
+        checkpoints: kept.length > 0 ? kept : undefined,
+      };
     });
+    if (!removals.size) return;
     await this.withSearchSourceChange(async () => {
       for (const [compactNum, retire] of removals) {
         try {
@@ -3101,14 +3175,24 @@ export class SessionRepository {
     this.isSessionDeletionPending = isPending;
   }
 
-  pruneSessionDeletionMarkers(referencedIds: ReadonlySet<string>, sessionId?: string): void {
+  protected prepareDeletionMarker(_sessionId: string): { mark(): Promise<void>; clear(): Promise<void> } | undefined {
+    return undefined;
+  }
+
+  private async clearDeletionMarker(sessionId: string): Promise<void> {
+    const owner = this.prepareDeletionMarker(sessionId);
+    if (owner) await owner.clear();
+    else unlinkIfPresent(this.deletionMarkerPath(sessionId));
+  }
+
+  async pruneSessionDeletionMarkers(referencedIds: ReadonlySet<string>, sessionId?: string): Promise<void> {
     const candidates = sessionId === undefined ? readdirSync(this.sessionsDir)
       .filter((name) => name.startsWith(".") && name.endsWith(".deleted"))
       .map((name) => name.slice(1, -".deleted".length)) : [sessionId];
     for (const id of candidates) {
       if (!isValidSessionId(id) || referencedIds.has(id)) continue;
       try {
-        unlinkIfPresent(this.deletionMarkerPath(id));
+        await this.clearDeletionMarker(id);
       } catch (error) {
         log.warn("Conversation deletion marker could not be pruned for %s: %s", id, errorMessage(error));
       }
@@ -3126,16 +3210,37 @@ export class SessionRepository {
     else await removeArtifacts();
   }
 
-  async recoverSessionDeletion(sessionId: string): Promise<boolean> {
+  async recoverSessionDeletion(sessionId: string, options?: {
+    reserve(): Promise<boolean>;
+    onContention?: () => void;
+  }): Promise<boolean | undefined> {
     if (!isValidSessionId(sessionId)) throw new Error("Invalid conversation ID");
-    return withFileLock(join(this.sessionsDir, `${sessionId}.jsonl`), async () => {
+    const path = join(this.sessionsDir, `${sessionId}.jsonl`);
+    let acquired = false;
+    const recover = async () => {
+      acquired = true;
+      // Waiting for a live or abandoned lease is not a recovery attempt.
+      // Reserve durably before the first operation on this conversation.
+      if (options && !await options.reserve()) return undefined;
       if (this.hasSessionTranscript(sessionId)) {
-        if (!isSuggestionsSession(sessionId)) unlinkIfPresent(this.deletionMarkerPath(sessionId));
+        if (!isSuggestionsSession(sessionId)) await this.clearDeletionMarker(sessionId);
         return false;
       }
       await this.removeMarkedSessionArtifacts(sessionId);
       return true;
-    }, { createTarget: false });
+    };
+    if (options?.onContention) {
+      try {
+        return await withFileLock(path, recover, { createTarget: false, retries: 0 });
+      } catch (error) {
+        // Never replay an operation that started, even if the callback
+        // itself encountered a different locked file.
+        if (acquired || (error as NodeJS.ErrnoException)?.code !== "ELOCKED") throw error;
+        options.onContention();
+      }
+    }
+    // Cover a dead writer's ten-second lease without displacing a living writer.
+    return withFileLock(path, recover, { createTarget: false, retries: 26 });
   }
 
   private deletionMarkerPath(sessionId: string): string {
@@ -3148,7 +3253,9 @@ export class SessionRepository {
     const marker = this.deletionMarkerPath(sessionId);
     const hadTranscript = this.hasSessionTranscript(sessionId);
     const alreadyMarked = markDeleted && statPathIfPresent(marker) !== null;
-    if (markDeleted) {
+    const owner = markDeleted ? this.prepareDeletionMarker(sessionId) : undefined;
+    if (owner) await owner.mark();
+    else if (markDeleted) {
       // Stage the marker before unlinking. It blocks writes once the transcript is gone.
       const namespace = openFeatureNamespace("sessions", this.aveDir, { role: "ordinary" });
       if (!await namespace.writeExistingJson(basename(marker), true)) {
@@ -3157,9 +3264,17 @@ export class SessionRepository {
     }
     try {
       await this.deleteSessionArtifacts(sessionId);
-      if (markDeleted) syncExistingFileSync(marker);
+      // A bound deletion flushes the pinned marker after the transcript commit point.
+      if (markDeleted && !owner) syncExistingFileSync(marker);
     } catch (error) {
-      if (markDeleted && ((!alreadyMarked && !hadTranscript) || this.hasSessionTranscript(sessionId))) unlinkIfPresent(marker);
+      if (markDeleted && ((!alreadyMarked && !hadTranscript) || this.hasSessionTranscript(sessionId))) {
+        try {
+          if (owner) await owner.clear();
+          else unlinkIfPresent(marker);
+        } catch (cleanupError) {
+          log.warn("Conversation deletion marker remains pending for %s: %s", sessionId, errorMessage(cleanupError));
+        }
+      }
       throw error;
     }
   }

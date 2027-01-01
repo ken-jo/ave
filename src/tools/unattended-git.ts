@@ -1,6 +1,7 @@
 import { dirname, resolve } from "node:path";
 import { shellQuote } from "../lib/shell-resolver.js";
-import { createSandboxProcessHome } from "../permissions/sandbox-process-home.js";
+import { issuePrivateRead, type PrivateReadGrant } from "../permissions/sandbox-home-registry.js";
+import { createPrivateReadHome } from "../permissions/sandbox-process-home.js";
 import { createHostGit } from "../work-board/workflow/host-git.js";
 import { type PrePushHook, runUnattendedGitStep } from "../work-board/workflow/repository-remote.js";
 import type { ToolExecutionResult } from "./types.js";
@@ -14,9 +15,11 @@ export interface UnattendedGitRun {
   /** Why the line may not work in the folder, or null. */
   folderViolation(folder: string): string | null;
   isolatedCanWrite(path: string): boolean;
+  /** Reports that the call contacts a host, as the proxy does for an isolated command. */
+  contacts(): void;
   work: Omit<UnattendedGitWork, "line">;
-  /** Runs one command in the isolation, in the folder. `readable`: a private folder of Ave that this command alone may read. */
-  execute(command: string, folder: string, readable?: string): Promise<ToolExecutionResult>;
+  /** Runs one command in the isolation, in the folder. `privateRead`: leave for this command alone to read a private folder of Ave. */
+  execute(command: string, folder: string, privateRead?: PrivateReadGrant): Promise<ToolExecutionResult>;
 }
 
 /** Runs the parts of the line in the shell's order: a part after `&&` only when the one before succeeded, after `||` only when it failed. */
@@ -25,8 +28,8 @@ export async function runUnattendedGitLine(line: UnattendedGitLine, run: Unatten
   const output: string[] = [];
   let cwd = run.cwd, code = 0, stopped: ToolExecutionResult | undefined;
   const tell = (text: string): void => { if (text.trim() !== "") output.push(text.trimEnd()); };
-  const isolated = async (command: string, folder = cwd, readable?: string): Promise<{ ok: boolean; output: string; started: boolean }> => {
-    const result = await run.execute(command, folder, readable);
+  const isolated = async (command: string, folder = cwd, privateRead?: PrivateReadGrant): Promise<{ ok: boolean; output: string; started: boolean }> => {
+    const result = await run.execute(command, folder, privateRead);
     const returned = result.metadata?.returncode;
     // Without an exit code of its own the part was refused or cut short, so nothing after it may run.
     if (typeof returned !== "number" || result.metadata?.timedOut === true || result.metadata?.aborted === true) stopped = result;
@@ -55,18 +58,18 @@ export async function runUnattendedGitLine(line: UnattendedGitLine, run: Unatten
         const folder = at.folders.reduce((from, next) => resolve(from, next), cwd);
         const violation = run.folderViolation(folder);
         // No isolated command can read or write a home that is not its own.
-        const home = createSandboxProcessHome();
+        const home = createPrivateReadHome();
         const result = violation !== null ? { ok: false, output: violation } : await runUnattendedGitStep({
           git, cwd: folder, privateFolder: home.path, ...run.work,
-          runIsolatedGit: (commands, readable) => isolated(isolatedGitCommand(commands, run.dialect), folder, readable), timeoutMs: run.timeoutMs, ...(run.signal ? { signal: run.signal } : {}), isolatedCanWrite: run.isolatedCanWrite,
-          runPrePush: hook => isolated(prePushCommand(hook, run.dialect), folder, dirname(hook.list)),
+          runIsolatedGit: (commands, readable) => isolated(isolatedGitCommand(commands, run.dialect), folder, readable === undefined ? undefined : issuePrivateRead(home.path, readable)), timeoutMs: run.timeoutMs, ...(run.signal ? { signal: run.signal } : {}), isolatedCanWrite: run.isolatedCanWrite, contacts: run.contacts,
+          runPrePush: hook => isolated(prePushCommand(hook, run.dialect), folder, issuePrivateRead(home.path, dirname(hook.list))),
         }, at.step).finally(() => home.cleanup());
         tell(result.output);
         code = result.ok ? 0 : 1;
         // A push that arrived stays one, even when the isolated step behind it could not run.
         if (result.ok) stopped = undefined;
         if (!result.ok || result.merge === undefined || at.step.kind !== "fetch") return result.ok;
-        const merged = await isolated(isolatedGitCommand([["pull", ...at.step.merge ?? [], ".", result.merge]], run.dialect), folder);
+        const merged = await isolated(isolatedGitCommand([result.merge], run.dialect), folder);
         tell(merged.output);
         return merged.ok;
       }
