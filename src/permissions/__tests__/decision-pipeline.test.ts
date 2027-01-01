@@ -189,7 +189,7 @@ describe("ordered admission, floors and explicit rules", () => {
       expect(decidePermission(evidence)).toMatchObject({ outcome: "allow", reasonCode: "floor-session-allow" });
       // Allow mode answers these by itself, as with isolation.
       const ownAnswer = mode === "allow" ? "allow" : "ask-forced";
-      expect(decidePermission({ ...evidence, shell: { ...evidence.shell!, destructive: true } }).outcome).toBe(ownAnswer);
+      expect(decidePermission({ ...evidence, shell: { ...SAFE_SHELL, sandboxed: false, destructive: true } }).outcome).toBe(ownAnswer);
       expect(decidePermission({ ...evidence, secretRead: true }).outcome).toBe(ownAnswer);
       expect(decidePermission({ ...evidence, rules: { ...evidence.rules, ask: "Ask rule." } }).outcome).toBe("ask-forced");
       expect(decidePermission({ ...evidence, rules: { ...evidence.rules, deny: "Deny rule." } }).outcome).toBe("deny");

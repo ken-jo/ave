@@ -2824,7 +2824,7 @@ export class McpManager {
 
   async addConfig(config: McpServerConfig, transaction?: { replaceExisting?: boolean; requested?: boolean; afterSave?: () => Promise<void>; packageRevision?: McpPackageRevision; keepIsolation?: "on" | "both" | "import";
     /** Approves the definition being saved as Settings does; throws when the person did not approve that one. */
-    approve?: (saved: McpServerConfig) => void | { hostStartShown: boolean } }): Promise<McpConfigMutationResult> {
+    approve?: (saved: McpServerConfig) => { hostStartShown: boolean } }): Promise<McpConfigMutationResult> {
     // IPC type casts do not validate runtime payloads.
     if (!config?.id || typeof config.id !== "string") {
       throw new Error(`[mcp-manager] ${t("be_mcpManager.invalidServerId")}`);
@@ -2898,7 +2898,7 @@ export class McpManager {
         if (!importing && requiresTrust && transaction?.approve && normalizedConfig.sandboxEnabled !== false && this.governance.leavesInstallsToUser()) {
           const shown = transaction.approve(normalizedConfig);
           trust = userServerFingerprint(normalizedConfig);
-          if (shown?.hostStartShown && normalizedConfig.transport === "stdio") trust = trustWithHostStartShown(trust);
+          if (shown.hostStartShown && normalizedConfig.transport === "stdio") trust = trustWithHostStartShown(trust);
         }
         const updated = exists
           ? existing.map((server) => server.id === normalizedId ? normalizedConfig : server)

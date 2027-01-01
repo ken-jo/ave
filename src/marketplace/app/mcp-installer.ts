@@ -466,7 +466,7 @@ export interface McpInstallerDeps {
     getConfigs(): Promise<ReadonlyArray<{ id: string }>>;
     getConfigPath(): string;
     /** Saves the config, then connects; a failed connection keeps the config and says why. */
-    addConfig(config: McpServerConfig, transaction?: { replaceExisting?: boolean; afterSave?: () => Promise<void>; packageRevision?: McpPackageRevision; keepIsolation?: "on" | "both"; approve?: (saved: McpServerConfig) => void | { hostStartShown: boolean }; requested?: boolean }): Promise<{ connected: boolean; warning?: string }>;
+    addConfig(config: McpServerConfig, transaction?: { replaceExisting?: boolean; afterSave?: () => Promise<void>; packageRevision?: McpPackageRevision; keepIsolation?: "on" | "both"; approve?: (saved: McpServerConfig) => { hostStartShown: boolean }; requested?: boolean }): Promise<{ connected: boolean; warning?: string }>;
     /** Resolves to the removed server's isolation choice; Off only while its definition is the `recorded` one. */
     removeConfig(id: string, recorded?: McpServerConfig): Promise<boolean | undefined>;
     /** The governance decision `addConfig` applies, asked before anything is written. */

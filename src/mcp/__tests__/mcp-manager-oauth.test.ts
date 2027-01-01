@@ -175,7 +175,7 @@ describe.runIf(process.platform === "win32")("sign-in for a selected server", ()
   });
 
   it.each(["unapproved", "edited", "denied"])("refuses sign-in before any interaction when the selection is %s", async (scenario) => {
-    await owner.addConfig(config, { replaceExisting: false, ...(scenario === "unapproved" ? {} : { approve: () => {} }) });
+    await owner.addConfig(config, { replaceExisting: false, ...(scenario === "unapproved" ? {} : { approve: () => ({ hostStartShown: false }) }) });
     if (scenario === "edited") {
       const selection = JSON.parse(await readFile(path, "utf8"));
       selection.servers[0].url = "https://changed.example.test/mcp";
