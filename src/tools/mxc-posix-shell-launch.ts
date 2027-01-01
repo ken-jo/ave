@@ -138,13 +138,13 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
   };
   const composeMac = async () => {
     const listener = await egress.openProxy();
+    assertAdmission();
+    const env = containerShellEnvironment(input.env);
     const onRefused = input._onEnclosingRepositoryRefusedForTest;
     const unattended = unattendedShellProfileOf(currentAveHomeBoundarySnapshot()?.sessionId);
     if (unattended) onRefused?.("Unattended shell");
     const candidate = unattended ? undefined
       : input.enclosingRepository ?? await discoverEnclosingRepository(input.project, input.cwd, lifecycle.signal, onRefused);
-    assertAdmission();
-    const env = containerShellEnvironment(input.env);
     // The write policy and the profile are one synchronous decision, so that they name the same few hundred paths from
     // one reading of each.
     return runWithSandboxWritePreflight(lifecycle.signal, () => withSharedLookups(() => {
