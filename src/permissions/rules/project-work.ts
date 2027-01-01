@@ -385,17 +385,25 @@ function textForShell([name = "", ...args]: readonly string[], input: Input): In
   if (name === "source" || name === ".") return read(args[0]);
   if (!SHELLS.includes(name)) return undefined;
   if (OTHER_SHELLS.has(name)) return input !== undefined && readsCode(args, SHELL, true).asks ? "unread" : undefined;
-  let code = false, stdin = false, at = 0;
+  let code = false, stdin = false, letters = false, at = 0;
   for (; at < args.length; at += 1) {
     const word = args[at] ?? "";
     if (word === "--" || word === "-") { at += 1; break; }
-    if (word.startsWith("--")) { if (["--rcfile", "--init-file"].includes(word)) at += 1; else if (word === "--command") code = true; continue; }
+    if (word.startsWith("--")) {
+      // A shell takes its long options in front of the letters only; anywhere else Ave cannot place them.
+      if (letters) return "unread";
+      if (word === "--version" || word === "--help") return undefined;
+      if (["--rcfile", "--init-file"].includes(word)) at += 1;
+      else if (word === "--command") code = true;
+      else if (word.startsWith("--command=")) return { text: word.slice("--command=".length) };
+      continue;
+    }
     if (!/^[-+]./u.test(word)) break;
+    letters = true;
     if (word.startsWith("-")) { code ||= word.includes("c"); stdin ||= word.includes("s"); }
     at += [...word.slice(1)].filter(letter => letter === "o" || letter === "O").length;
   }
   if (code) return args[at] ? { text: args[at] ?? "" } : "unread";
-  if (args.includes("--version") || args.includes("--help")) return undefined;
   return stdin || at >= args.length ? input ?? "none" : read(args[at]);
 }
 
