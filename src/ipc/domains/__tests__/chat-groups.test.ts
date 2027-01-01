@@ -350,6 +350,36 @@ describe("ave:chat:* with chat groups", () => {
     expect(store.list().find(({ id }) => id !== panel?.id)?.targetSessionId).toBe(sessionId);
   });
 
+  it("acknowledges the completed turn once if its project sidecar is unreadable", async () => {
+    const { SessionRepository } = await import("../../../memory/session-repository.js");
+    const home = await mkdtemp(join(tmpdir(), "ave-project-sidecar-"));
+    const sessions = new SessionRepository({ aveDir: home });
+    onTestFinished(async () => {
+      sessions.closeSearchIndex();
+      await rm(home, { recursive: true, force: true });
+    });
+    const { main, invoke, memoryManager } = await registerWithGroups();
+    const id = main.getSessionId();
+    const sidecar = join(home, "sessions", `${id}.meta.json`);
+    await writeFile(sidecar, "{");
+    const update = vi.fn(sessions.updateSessionMetadata.bind(sessions));
+    Object.assign(memoryManager.sessions, { updateSessionMetadata: update });
+    main.hasProvider.mockReturnValue(true);
+    const tool = vi.fn(async () => "Done");
+    Object.assign(main, { runTurn: async () => {
+      const text = await tool();
+      await sessions.saveSession(id, [{ role: "assistant", content: text }]);
+      return { text, toolCalls: [], route: "llm", stopReason: "end_turn" };
+    } });
+    const result = await invoke(CHANNELS.chat.send, { ...KEYBOARD_GESTURE, input: "Run once" }, MAIN_CHAT_GROUP_ID);
+    expect(result).toMatchObject({ text: "Done", stopReason: "end_turn" });
+    expect(tool).toHaveBeenCalledOnce();
+    expect(update).toHaveBeenCalledOnce();
+    expect(memoryManager.sessions.markMainActiveResume).toHaveBeenCalledWith(id);
+    expect(sessions.loadSession(id)).toEqual([{ role: "assistant", content: "Done", meta: { messageId: expect.any(String) } }]);
+    expect(await readFile(sidecar, "utf8")).toBe("{");
+  });
+
   it("marks a queued row typed only with this window's keyboard proof", async () => {
     const { invoke, main } = await registerWithGroups();
     const id = MAIN_CHAT_GROUP_ID;
@@ -616,9 +646,11 @@ describe("ave:chat:* with chat groups", () => {
       ]);
       await invoke(CHANNELS.chat.listCustomCommands, "group-2");
       const tile = groups.get("group-2")!;
+      const before = tile.getHistory().getMessages().slice();
+      expect(before).toHaveLength(2);
       memoryManager.sessions[stage].mockRejectedValueOnce(new Error("write refused"));
       await expect(invoke(CHANNELS.chat.rewindTo, "q1", "group-2")).rejects.toThrow("write refused");
-      expect(tile.getHistory().getMessages().map(row => row.content)).toEqual(["question", "answer"]);
+      expect(tile.getHistory().getMessages()).toEqual(before);
       if (stage === "pruneCheckpointsDiscardedByRewind") expect(memoryManager.sessions.saveSession).not.toHaveBeenCalled();
     });
 
