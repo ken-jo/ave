@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
-import { gitChildTrace, gitFailedWithoutSh, gitShNotStarted, type GitWithoutSh } from "../git-sh-not-started.js";
+import { findsSshOfGitRuntime, gitChildTrace, gitFailedWithoutSh, gitShNotStarted, type GitWithoutSh } from "../git-sh-not-started.js";
 
 // Recorded from git 2.56.0.windows.4: in the container, and on the host where sh runs. Times, files and lines are cut.
 const SID = "20270101T000000.000001Z-H00000000-P00000001";
@@ -38,6 +38,51 @@ describe("what git recorded about the programs it started", () => {
     ["something that is no record", "{\"event\":\"exit\"\n[]\nnull\n"],
   ])("says nothing about %s", (_case, text) => {
     expect(gitFailedWithoutSh(text)).toBeUndefined();
+  });
+});
+
+describe("git's ssh", () => {
+  const GIT = "C:\\Program Files\\Git";
+  const WINDOWS = "C:\\Windows\\System32\\OpenSSH";
+  const HOST = `${GIT}\\ucrt64\\bin;${GIT}\\usr\\bin;${WINDOWS}`;
+  const WITHIN = `C:/Program Files/Git/ucrt64/libexec/git-core;${HOST}`;
+  const files = new Set([`${GIT}\\usr\\bin\\ssh.exe`, `${GIT}\\usr\\bin\\msys-2.0.dll`, `${WINDOWS}\\ssh.exe`, "D:\\own\\ssh"]);
+  const needsRuntime = (host: string) => (path: string): boolean => findsSshOfGitRuntime(path, host, file => files.has(file));
+  const path = (value: string, sid = SID): string => line("def_param", { scope: "command", param: "PATH", value }, sid);
+  const ssh = (program: string, service: string, shell = false, sid = SID): string => line("child_start",
+    { child_id: 0, child_class: "transport/ssh", use_shell: shell, argv: [program, "git@example.test", `git-${service}-pack '/remote.git'`] }, sid);
+
+  it.each<[string, string]>([
+    ["push", trace(path(WITHIN), ssh("ssh", "receive"), exit(128))],
+    ["fetch, clone and ls-remote", trace(path(WITHIN), ssh("ssh", "upload"), exit(128))],
+    ["pull, which starts a fetch", trace(path(WITHIN), line("child_start", { child_id: 0, child_class: "?", use_shell: false, argv: ["git", "fetch"] }),
+      path(`C:/Program Files/Git/ucrt64/libexec/git-core;${WITHIN}`, BELOW), ssh("ssh", "upload", false, BELOW), exit(128, BELOW), ended(128), exit(1))],
+  ])("is named as the cause for %s", (_case, text) => {
+    expect(gitFailedWithoutSh(text, needsRuntime(HOST))).toBe("ssh");
+  });
+
+  it.each<[string, string, string?]>([
+    ["a push that worked", trace(path(WITHIN), ssh("ssh", "receive"), ended(0), exit(0))],
+    ["Windows' OpenSSH that was refused", trace(path(`C:/Program Files/Git/ucrt64/libexec/git-core;${WINDOWS};${HOST}`), ssh("ssh", "receive"), exit(128))],
+    ["an ssh the person named", trace(path(WITHIN), ssh("D:\\own\\wssh.cmd", "receive"), exit(128))],
+    ["an ssh command of the person", trace(path(WITHIN), ssh("ssh", "receive", true), exit(128))],
+    ["an ssh that ended by itself", trace(path(WITHIN), ssh("ssh", "receive"), ended(255), exit(128))],
+    ["a record without git's PATH", trace(ssh("ssh", "receive"), exit(128))],
+    ["a folder first that only the command added", trace(path(`D:\\added;${WITHIN}`), ssh("ssh", "receive"), exit(128))],
+    ["a script named ssh first", trace(path(`D:\\own;${WITHIN}`), ssh("ssh", "receive"), exit(128)), `D:\\own;${HOST}`],
+  ])("is not named for %s", (_case, text, host = HOST) => {
+    expect(gitFailedWithoutSh(text, needsRuntime(host))).toBeUndefined();
+  });
+
+  it("is found below the Git whose cmd folder alone is on the PATH", () => {
+    const within = `C:/Program Files/Git/ucrt64/libexec/git-core;${GIT}\\ucrt64\\bin;${GIT}\\usr\\bin;C:\\Users\\made-up\\bin;${GIT}\\cmd`;
+    expect(needsRuntime(`${WINDOWS};${GIT}\\cmd`)(within)).toBe(true);
+  });
+
+  it("is looked for in no folder that the run alone names", () => {
+    const asked: string[] = [];
+    for (const first of ["\\\\server\\share", "D:\\added", "own"]) findsSshOfGitRuntime(`${first};${WITHIN}`, HOST, file => { asked.push(file); return false; });
+    expect(asked).toEqual([]);
   });
 });
 
