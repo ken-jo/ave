@@ -306,7 +306,7 @@ function withSessionOwnerLock<T>(path: string, current: () => void, write: (pare
   });
 }
 
-export function bindWindowsSearchRepair(home: string) {
+export function bindWindowsSearchRepair(home: string, prior = "") {
   const authority = bindSessionAuthority(home);
   if (!authority) return;
   const { seal, current, publish } = sessionPublisher(authority);
@@ -315,11 +315,11 @@ export function bindWindowsSearchRepair(home: string) {
     current();
     const directory = journalDirectory(sessions);
     if (!directory) throw new Error("Unverified search repair directory");
-    // A concurrent publication invalidates the empty destination proof.
-    // Never retry by overwriting a different owner's recovery information.
+    // An empty proof only creates. A named marker can become a full
+    // rebuild only while it is the exact file we inspected.
     const body = "true\n";
     const hash = createHash("sha256").update(body).digest("base64");
-    const message = ["search-repair-v1", seal.sid, seal.rootIdentity, directory, "", String(body.length), hash, body].join("\n");
+    const message = ["search-repair-v1", seal.sid, seal.rootIdentity, directory, prior, String(body.length), hash, body].join("\n");
     await publish(join(sessions, ".search-repair.json"), body, () => message);
     return true;
   };
@@ -370,8 +370,8 @@ export function bindWindowsDeletionMarker(home: string, sessionId: string) {
   const sessions = join(home, "sessions");
   const parent = journalDirectory(sessions);
   if (!parent) throw new Error("Unverified session deletion directory");
-  const marker = join(sessions, "." + sessionId + ".deleted");
-  const transcript = join(sessions, sessionId + ".jsonl");
+  const marker = join(sessions, `.${sessionId}.deleted`);
+  const transcript = join(sessions, `${sessionId}.jsonl`);
   let expected = regularIdentity(marker);
   const update = async (operation: "mark" | "clear") => {
     current();

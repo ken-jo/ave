@@ -1658,7 +1658,7 @@ export class SessionRepository {
   }
 
   /** The conversations a marker names, or undefined for one that asks for a whole rebuild or cannot be read. */
-  private readOwedMarker(): string[] | undefined {
+  protected readOwedMarker(): string[] | undefined {
     try {
       const marker: unknown = JSON.parse(readFileSync(join(this.sessionsDir, SEARCH_REPAIR_INTENT), "utf8"));
       if (!isRecord(marker) || !Array.isArray(marker.owed) || marker.owed.length === 0) return undefined;
@@ -3145,7 +3145,10 @@ export class SessionRepository {
       }
       await this.removeMarkedSessionArtifacts(sessionId);
       return true;
-    }, { createTarget: false });
+    // On immediate restart the dead writer's lock can still be fresh for
+    // ten seconds. Cover that lease only for pending deletion recovery.
+    // A living writer renewing its lease must still exclude this caller.
+    }, { createTarget: false, retries: 26 });
   }
 
   private deletionMarkerPath(sessionId: string): string {
@@ -3173,8 +3176,12 @@ export class SessionRepository {
       if (markDeleted && !owner) syncExistingFileSync(marker);
     } catch (error) {
       if (markDeleted && ((!alreadyMarked && !hadTranscript) || this.hasSessionTranscript(sessionId))) {
-        if (owner) await owner.clear();
-        else unlinkIfPresent(marker);
+        try {
+          if (owner) await owner.clear();
+          else unlinkIfPresent(marker);
+        } catch (cleanupError) {
+          log.warn("Conversation deletion marker remains pending for %s: %s", sessionId, errorMessage(cleanupError));
+        }
       }
       throw error;
     }

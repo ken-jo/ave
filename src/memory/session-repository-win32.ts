@@ -527,7 +527,11 @@ export class WindowsSessionRepository extends SessionRepository {
   private async publishNativeRows(owner: SearchOwner, current: () => void, rebuild: boolean, owed: string[]): Promise<void> {
     // A crash before the final receipt must force recovery, even if the
     // directory already contained a valid older index when repair began.
-    this.markSearchRepair();
+    const publishing = this.persistSearchRepairIntent(owner);
+    if (publishing) {
+      await publishing;
+      current();
+    }
     if (!rebuild && owed.length === 1) {
       const rows = [...this.pendingProjections(owed)];
       const row = rows[0];
@@ -578,20 +582,26 @@ export class WindowsSessionRepository extends SessionRepository {
     return publish ? publish() : super.publishSearchRepair();
   }
 
-  private persistSearchRepairIntent(): Promise<void> | undefined {
+  private persistSearchRepairIntent(rebuildOwner?: SearchOwner): Promise<void> | undefined {
     // A writer arriving during native retirement must publish its own durable
     // intent before touching a source. It cannot borrow the retiring marker.
-    if (this.removingRepair) return this.removingRepair.then(() => this.persistSearchRepairIntent());
+    if (this.removingRepair) return this.removingRepair.then(() => this.persistSearchRepairIntent(rebuildOwner));
     if (this.publishingRepair) return this.publishingRepair;
+    let promote: (() => Promise<boolean>) | undefined;
     if (this.hasSearchRepairIntent()) {
       // The caller has already counted itself. A pre-existing marker with no other owner means crash recovery.
       if (this.searchSourceWrites + this.livePartialWrites === 1 && !this.pendingSearchWrites.size && !this.liveSearchRecovery.size
         && this.searchIndexState !== "publishing") {
         this.searchIndexState = "stale";
       }
-      return undefined;
+      if (!rebuildOwner) return undefined;
+      const prior = rebuildOwner.repairStamp();
+      if (!prior) throw new Error("Search repair marker disappeared");
+      if (!this.readOwedMarker()) return undefined;
+      promote = bindWindowsSearchRepair(this.aveDir, prior);
+      if (!promote) throw new Error("Search repair owner lost");
     }
-    this.publishingRepair = this.publishSearchRepair().then(written => {
+    this.publishingRepair = (promote ? promote() : this.publishSearchRepair()).then(written => {
       if (!written) throw new Error("Session directory changed before search repair marker publication");
     }).finally(() => { this.publishingRepair = undefined; });
     return this.publishingRepair;

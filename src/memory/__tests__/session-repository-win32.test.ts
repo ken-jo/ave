@@ -237,6 +237,28 @@ describe("SessionRepository", () => {
       expect(existsSync(join(dir, "search", "index.db"))).toBe(false);
     });
 
+    it.runIf(process.platform === "win32")("publishes a full repair marker through the owner before rebuilding a named legacy marker", async () => {
+      const marker = join(dir, "sessions", ".search-repair.json");
+      writeFileSync(marker, JSON.stringify({ owed: [id] }));
+      const operations: string[] = [];
+      vi.spyOn(core, "replaceConfiguration").mockImplementation(async (message, grant) => {
+        const [kind, , , , proof, , , body] = message.split("\n");
+        expect(proof).toBeTruthy();
+        expect(body).toBe("true");
+        grant();
+        operations.push(kind ?? "");
+        writeFileSync(marker, "true\n");
+        return "C";
+      });
+      vi.spyOn(core, "updateSessionIndex").mockImplementation(async request => {
+        operations.push(JSON.parse(request).op);
+        expect(readFileSync(marker, "utf8")).toBe("true\n");
+        return "ok";
+      });
+      await repository.verifyOrRebuildSearchIndex();
+      expect(operations).toEqual(["search-repair-v1", "begin", "seal", "commit", "clear"]);
+    });
+
     it.runIf(process.platform === "win32")("splits large projections on scalar boundaries and clears only after commit", async () => {
       const sessionId = "aaaaaaaa-1111-2222-3333-444444444444";
       const content = "x".repeat(384 * 1024 - 1) + "🙂".repeat(500000);
@@ -703,7 +725,7 @@ describe("SessionRepository", () => {
           } else {
             expect(fields[5]).toBe("clear");
             expect(fields[6]).not.toBe("");
-            renameSync(marker, marker + ".cleared");
+            renameSync(marker, `${marker}.cleared`);
           }
           return "C";
         }
@@ -740,11 +762,11 @@ describe("SessionRepository", () => {
       await expect(repository.deleteSession(id)).rejects.toThrow("Session owner changed");
       expect(replace).toHaveBeenCalledOnce();
       expect(readFileSync(target, "utf8")).toBe("unchanged");
-      expect(existsSync(join(dir, "sessions", "." + id + ".deleted"))).toBe(false);
+      expect(existsSync(join(dir, "sessions", `.${id}.deleted`))).toBe(false);
     });
 
     it.runIf(process.platform === "win32").each(["recover", "prune"])("retains the exact marker on refused %s until the owner clears it", async phase => {
-      const marker = join(dir, "sessions", "." + id + ".deleted");
+      const marker = join(dir, "sessions", `.${id}.deleted`);
       writeFileSync(marker, "true\n");
       if (phase === "recover") writeFileSync(target, "interrupted");
       let allowed = false;
@@ -755,7 +777,7 @@ describe("SessionRepository", () => {
         expect(Boolean(fields[7])).toBe(phase === "recover");
         if (!allowed) throw new Error("refused");
         grant();
-        renameSync(marker, marker + ".cleared");
+        renameSync(marker, `${marker}.cleared`);
         return "C";
       });
       await repository.pruneSessionDeletionMarkers(new Set([id]));
@@ -878,7 +900,7 @@ describe("SessionRepository", () => {
 
     it.runIf(process.platform === "win32")("leaves the source intact when the search repair grant is withdrawn", async () => {
       const marker = join(dir, "sessions", ".search-repair.json");
-      const saved = JSON.stringify(first) + "\n";
+      const saved = `${JSON.stringify(first)}\n`;
       writeFileSync(target, saved);
       const prepare = vi.spyOn(core, "replaceConfiguration").mockImplementation(async (message, grant) => {
         expect(message.startsWith("search-repair-v1\n")).toBe(true);

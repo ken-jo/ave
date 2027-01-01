@@ -472,8 +472,8 @@ fn replace(
             let body = next()?;
             validate_body(message, body, length, hash)?;
             require(if repair {
-                // Creation only. A pending recovery from another write must survive.
-                target.is_empty() && body == "true\n"
+                // A complete rebuild also covers legacy markers naming individual rows.
+                body == "true\n"
             } else if session && !journal && !fixed {
                 body.ends_with('\n')
             } else {
