@@ -195,7 +195,7 @@ function inspect(texts: ReadonlyMap<string, string>) {
   }
 
   for (const [owner, expected] of [
-    ["prepareMxcPosixShellLaunch", ["openShellEgressAdmission", "openProxy", "buildBubblewrapShellRequest", PINS, "mkdtemp"]],
+    ["prepareMxcPosixShellLaunch", ["openShellEgressAdmission", "openProxy", "buildBubblewrapShellRequest", "openProxy", PINS, "mkdtemp"]],
     ["checkBackend", ["assertAdmission", PINS]],
     ["start", ["activate", PINS, "startMxcLinuxShell"]],
   ] as const) {
