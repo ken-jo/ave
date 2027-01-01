@@ -877,18 +877,28 @@ not be drawn with the same value.
     | `lg` | 31.5px (`h-9`) | `text-body-sm` | the decision row of a card that parks a turn |
     | `icon`, `icon-sm` | 28px, 24.5px square | — | an icon button beside `default` or `sm` controls |
 
+  - A button that shares its row with a field is `default`, as tall as the field. A select in a dense row has its own
+    `sm`; there is no smaller text field.
+  - Where it is told apart: in a settings page, a dialog footer and a page header a command is `default`; drawn once per
+    item of a list, or inside a toolbar, a menu or a tool card, it is `sm`.
+
   - The window chrome is the one px family (`--chrome-icon-button` 24px, `--chrome-control-height` 28px): it sits on the
     line of the OS window controls and does not scale.
   - One corner: `rounded-md`. A control inside a menu, a segmented track or a shell-card header takes the concentric
     corner (`rounded-nested`, `rounded-chrome-control`). Nothing is round but a status dot, a badge and an avatar.
   - Variants have one use each: `default` the one command of its surface; `outline` every other labelled command;
     `ghost` icon buttons and actions inside a row or toolbar; `danger` a destructive choice beside others; `destructive`
-    the confirming button of a destructive dialog; `caution` a risky reversible choice; `link` navigation inside text.
-  - A call site passes `variant` and `size` and nothing that changes the box: no height, width, padding, corner or type
-    step in `className`. Width to fill a row (`w-full`, `flex-1`, `min-w-0`) and a floor for a label that may wrap
-    (`h-auto min-h-*` of the ladder) are the exceptions.
+    the confirming button of a destructive dialog; `caution` a risky reversible choice; `link` navigation inside text,
+    a word with no box of its own. A chosen toggle is `outline` with `aria-pressed` beside `ghost` ones.
+  - A call site passes `variant` and `size` and nothing that changes the box: no height, fixed width, padding, corner or
+    type step in `className`. The exceptions: a width that fills or limits (`w-full`, `w-auto`, `flex-1`, `min-w-*`,
+    `max-w-*`), the square corner of a joined pair (`rounded-r-none`), and a row whose label wraps (`h-auto` with
+    `whitespace-normal`, `justify-start` or `text-left`), which sets its own padding. A select is the shared
+    `NativeSelect`, never a raw `<select>`. `scripts/check-control-tokens.mjs` fails `bun run build` on the rest.
   - A raw `<button>` is for what is not a command button: a row of a list, tree or menu, a tab, an option, a swatch.
-  - A pointer target is at least 24 by 24 CSS px (WCAG 2.2 target size). Korean wraps between words (`:lang(ko)`
+  - A pointer target is at least 24 by 24 CSS px (WCAG 2.2 target size): `sm` and `icon-sm` keep that floor in px at
+    every font size. For a finger (`pointer: coarse`) the target of a button grows to 44px around its box without
+    moving it (`.ave-hit`). Korean wraps between words (`:lang(ko)`
     sets `word-break: keep-all`); a label that may wrap takes `break-keep`.
 - Token/component ownership:
   - Shared primitives own focus, disabled state, base radius, and control structure.

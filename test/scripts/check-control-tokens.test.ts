@@ -96,6 +96,43 @@ describe("check-control-tokens", () => {
     expect(result.stderr).not.toContain("host-theme-tokens.ts");
   });
 
+  it("rejects a button that draws its own box and a raw select", () => {
+    const root = createRoot({
+      "src/ui/renderer/Bad.tsx": [
+        `export const a = <Button size="sm" className="h-6 px-2 text-dense gap-1">x</Button>;`,
+        "export const b = <Button",
+        `  variant="ghost"`,
+        `  className={cn("w-7", on && "rounded-full", "hover:py-1")}`,
+        ">y</Button>;",
+        `export const c = <select className="x"><option /></select>;`,
+        "",
+      ].join("\n"),
+    });
+    const result = runGateScript(SCRIPT, root);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("a control draws a box of its own");
+    expect(result.stderr).toContain(`src/ui/renderer/Bad.tsx:1  <Button className="… h-6 px-2 text-dense …">`);
+    expect(result.stderr).toContain(`src/ui/renderer/Bad.tsx:2  <Button className="… w-7 rounded-full py-1 …">`);
+    expect(result.stderr).toContain("src/ui/renderer/Bad.tsx:6  <select>");
+  });
+
+  it("lets a button fill or limit its width, join a pair, wrap as a row, and sit in the window chrome", () => {
+    const root = createRoot({
+      "src/ui/renderer/Good.tsx": [
+        `export const a = <Button className="w-full max-w-[40%] min-w-0 shrink-0 gap-2 rounded-r-none text-muted-foreground">x</Button>;`,
+        `export const b = <Button className="h-auto justify-start px-2 py-1.5 text-body-sm">a row whose label wraps</Button>;`,
+        `export const c = <Button size="icon" className="h-(--chrome-icon-button) w-(--chrome-icon-button) p-0">c</Button>;`,
+        `export const d = <div className="h-6 px-2 rounded-full text-dense" />;`,
+        "",
+      ].join("\n"),
+      "src/components/ui/native-select.tsx": `export const s = <select className="h-8" />;\n`,
+      "src/components/ui/button.tsx": `export const b = <Button className="h-8 px-3" />;\n`,
+    });
+    const result = runGateScript(SCRIPT, root);
+    expect(result.stderr).toBe("");
+    expect(result.status).toBe(0);
+  });
+
   it("reads a stylesheet only through @apply, and leaves custom properties and test files alone", () => {
     const root = createRoot({
       "src/styles.css": `.a { color: hsl(var(--warning)); --color-warning: hsl(var(--warning)); }\n/* text-warning in a comment */\n.b { @apply text-warning; }\n`,

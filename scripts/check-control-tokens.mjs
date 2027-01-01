@@ -1,5 +1,15 @@
 #!/usr/bin/env node
-// Hold the meaning colours to their roles (docs/DESIGN.md, Meaning colours). Danger, caution, success and information
+// Two rules of the controls, checked in the source (docs/DESIGN.md, Controls and Meaning colours).
+//
+// 1. A button's box comes from its `size`, never from the call site. A `<Button>` whose `className` sets a height, a
+//    fixed width, a padding, a corner or a type step draws a size of its own, and the app ends with a dozen. Allowed:
+//    a width that fills or limits (`w-full`, `w-auto`, `w-fit`, `min-w-*`, `max-w-*`), the square corner of a joined
+//    pair (`rounded-r-none`), the window chrome's own tokens, and a row whose label wraps (`h-auto` with
+//    `whitespace-normal`, `flex-wrap`, `break-keep`, `justify-start` or `text-left`), which sets its own padding.
+//    A raw `<select>` is the same fault for a field: the shared `NativeSelect` draws it.
+//    Only the class text written in the tag is read: a class list kept in a constant is not seen, so keep none.
+//
+// 2. Hold the meaning colours to their roles (docs/DESIGN.md, Meaning colours). Danger, caution, success and information
 // are shown by a mark and a tint, and their words are ink. A status colour that has to be read as text is darkened until
 // a yellow is brown, and a tint made of it is beige, so none of these may come back:
 //   - a word written in a meaning colour (`text-warning`): write the words in ink, with `ave-mark-warning` where they
@@ -38,6 +48,86 @@ const THEME_FILE = /^src\/ui\/renderer\/(?:theme\/|components\/mcp-app-host-cont
 
 const TEST_FILE = /\.(?:test|spec)\.tsx?$/;
 
+// The button's box. A token is read without its variant prefixes (`hover:`, `@max-[560px]:`).
+const BOX_TOKEN = /^(?:h-|min-h-|max-h-|size-|w-|p[xytrblse]?-|rounded(?:-|$)|text-(?:tiny|micro|dense|caption|body-sm|body|subhead|title|heading|display|xs|sm|base|lg|xl|[2-9]xl)$)/;
+const BOX_ALLOWED = /^(?:w-full|w-auto|w-fit|h-auto|rounded-[trblse]{1,2}-none)$/;
+const WRAPPING_ROW = /(?:^|[\s"'`])(?:whitespace-normal|flex-wrap|break-keep|justify-start|text-left)(?:$|[\s"'`])/;
+const CHROME_BAND = /--chrome-|\bHEADER_BUTTON_CLASS\b/;
+const CLASS_TOKEN = /(?<=^|[\s"'`])((?:[\w@[\]()=&>.%-]+:)*)([a-z][\w.[\]()%/-]*)(?=$|[\s"'`])/g;
+// Files that draw a box of their own on purpose. Each entry says why; keep the list short.
+const BOX_OWNERS = new Map([
+  ["src/components/ui/button.tsx", "the primitive"],
+  ["src/ui/renderer/components/permissions/ApprovalDecisionBar.tsx", "the decision row wraps its labels and joins each button to its menu"],
+]);
+const SELECT_OWNER = "src/components/ui/native-select.tsx";
+
+/**
+ * The opening tag that starts at `start` (the index of its `<`), or null when it does not close. Comments inside a prop
+ * are skipped: an apostrophe in one is not a string.
+ */
+function openingTag(text, start) {
+  let depth = 0;
+  let quote = null;
+  for (let i = start + 1; i < text.length; i += 1) {
+    const c = text[i];
+    if (quote) {
+      if (c === "\\") i += 1;
+      else if (c === quote) quote = null;
+    } else if (c === "/" && text[i + 1] === "/") i = text.indexOf("\n", i);
+    else if (c === "/" && text[i + 1] === "*") i = text.indexOf("*/", i) + 1;
+    else if (c === '"' || c === "'" || c === "`") quote = c;
+    else if (c === "{") depth += 1;
+    else if (c === "}") depth -= 1;
+    else if (c === ">" && depth === 0 && text[i - 1] !== "=") return text.slice(start, i + 1);
+    // A comment that never ends would send the index back to the start.
+    if (i < start) return null;
+  }
+  return null;
+}
+
+/** The value of the tag's `className` attribute as written, or "" when it has none. */
+function classAttribute(tag) {
+  const at = /\bclassName=/.exec(tag);
+  if (!at) return "";
+  const from = at.index + at[0].length;
+  if (tag[from] === '"') return tag.slice(from, tag.indexOf('"', from + 1) + 1);
+  let depth = 0;
+  let quote = null;
+  for (let i = from; i < tag.length; i += 1) {
+    const c = tag[i];
+    if (quote) {
+      if (c === "\\") i += 1;
+      else if (c === quote) quote = null;
+    } else if (c === '"' || c === "'" || c === "`") quote = c;
+    else if (c === "{") depth += 1;
+    else if (c === "}") {
+      depth -= 1;
+      if (depth === 0) return tag.slice(from, i + 1);
+    }
+  }
+  return tag.slice(from);
+}
+
+function buttonBoxViolations(rel, text) {
+  const found = [];
+  const lineOf = (index) => text.slice(0, index).split("\n").length;
+  if (rel !== SELECT_OWNER) {
+    for (const m of text.matchAll(/<select(?=[\s>])/g)) found.push(`${rel}:${lineOf(m.index)}  <select> (a field is the shared NativeSelect)`);
+  }
+  if (BOX_OWNERS.has(rel)) return found;
+  for (const m of text.matchAll(/<Button(?=[\s>/])/g)) {
+    const tag = openingTag(text, m.index);
+    if (!tag) continue;
+    const value = classAttribute(tag);
+    if (value === "" || CHROME_BAND.test(tag)) continue;
+    const wraps = /(?:^|[\s"'`])h-auto(?:$|[\s"'`])/.test(value) && WRAPPING_ROW.test(value);
+    if (wraps) continue;
+    const box = [...value.matchAll(CLASS_TOKEN)].map((t) => t[2]).filter((t) => BOX_TOKEN.test(t) && !BOX_ALLOWED.test(t) && !/^(?:min|max)-w-/.test(t));
+    if (box.length > 0) found.push(`${rel}:${lineOf(m.index)}  <Button className="… ${[...new Set(box)].join(" ")} …"> (the box comes from size: default, sm, lg, icon, icon-sm)`);
+  }
+  return found;
+}
+
 function parseArgs(argv) {
   const flag = argv.indexOf("--root");
   if (flag === -1) return { root: process.cwd() };
@@ -55,6 +145,7 @@ function toPosix(p) {
 
 const { root } = parseArgs(process.argv.slice(2));
 const violations = [];
+const boxViolations = [];
 let scanned = 0;
 
 for (const dir of SCAN_DIRS) {
@@ -74,6 +165,7 @@ for (const dir of SCAN_DIRS) {
     const rel = toPosix(relative(root, p));
     const text = readFileSync(p, "utf8");
     // A stylesheet reaches the utilities only through `@apply`; its declarations and comments are not classes.
+    if (p.endsWith(".tsx")) boxViolations.push(...buttonBoxViolations(rel, text));
     const lines = p.endsWith(".css")
       ? text.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " ")).split("\n").map((line) => /@apply\s+([^;]*)/.exec(line)?.[1] ?? "")
       : text.split("\n");
@@ -97,12 +189,19 @@ for (const dir of SCAN_DIRS) {
   }
 }
 
+if (boxViolations.length > 0) {
+  console.error(
+    "[control-token-check] FAIL — a control draws a box of its own.\n" +
+      "A button's box comes from its size, and a select is the shared one. See Controls in docs/DESIGN.md.\n",
+  );
+  for (const v of boxViolations) console.error(`  ${v}`);
+}
 if (violations.length > 0) {
   console.error(
     "[control-token-check] FAIL — a meaning colour is used outside its roles.\n" +
       "A meaning is a mark (…-fill) and a tint (…-wash); its words are ink. See Meaning colours in docs/DESIGN.md.\n",
   );
   for (const v of violations) console.error(`  ${v}`);
-  process.exit(1);
 }
+if (violations.length + boxViolations.length > 0) process.exit(1);
 console.log(`[control-token-check] OK files=${scanned}`);
