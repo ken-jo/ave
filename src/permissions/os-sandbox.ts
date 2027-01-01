@@ -1418,7 +1418,7 @@ function withholdUnder(
 
 // readDenyCoversPath over a fixed list: the first entry, in list order, that covers a path. Each entry is canonicalized and compiled once per call of this function instead of once per tested path and ancestor, so a check of P paths against D entries costs D compiles, not P x D x depth.
 function readDenyCovering(denied: readonly FilesystemPathEntry[]): (canonicalPath: string) => string | undefined {
-  // Compiled on first use, as readDenyCoversPath reaches an entry only when no earlier one covered the path.
+  // Compiled on first use. The top folder asks every entry; a folder below asks only those before its parent's answer.
   const matcherOwner = {};
   // Each Windows judgment owns its own ancestor observations, including missing parents.
   const canonicalize = process.platform === "win32" ? createPathCanonicalizer() : canonicalizePathForMatch;

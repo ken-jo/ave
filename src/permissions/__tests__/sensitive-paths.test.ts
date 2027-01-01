@@ -1,7 +1,7 @@
 import { afterEach, describe, it, expect, vi } from "vitest";
 import { chmodSync, closeSync, fstatSync, mkdirSync, openSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { protectedReadDenyMatcher } from "../os-sandbox.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import {
@@ -22,6 +22,8 @@ import {
 import { PermissionTestResources } from "./test-resources.js";
 import { AVE_HOME_PROTECTED_DIRECTORIES } from "../../shared/ave-home.js";
 import { withLocalityDecision } from "../../shared/local-path-io.js";
+import { compileGlobMatcher } from "../../lib/glob-matcher.js";
+import type { FilesystemPathEntry } from "../sandbox-config-types.js";
 
 const resources = new PermissionTestResources();
 
@@ -124,6 +126,45 @@ it.skipIf(process.platform === "win32")("keeps compiled protected-read aliases f
 
 afterEach(async () => {
   await resources.cleanup();
+});
+
+describe("protected read matcher order", () => {
+  it("names the first entry in list order that closes a path or a folder above it, for random lists and paths", () => {
+    let seed = 7;
+    const pick = (count: number): number => {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+      return (seed >>> 8) % count;
+    };
+    const names = ["a", "b", ".git", "c.env", "x y", "[q]"];
+    const path = (wild: boolean): string => ["/ave-made-up", ...Array.from({ length: pick(5) }, () =>
+      wild && pick(4) === 0 ? ["*", "**", "?"][pick(3)] : names[pick(names.length)])].join("/");
+    // The search written plainly: every entry in turn, against the path and each folder above it.
+    const plain = (denied: readonly FilesystemPathEntry[], target: string): string | undefined => {
+      const chain = [canonicalizePathForMatch(target)];
+      while (dirname(chain.at(-1) as string) !== chain.at(-1)) chain.push(dirname(chain.at(-1) as string));
+      const closing = denied.find((entry) => {
+        if (typeof entry !== "string") return chain.includes(canonicalizePathForMatch(entry.path));
+        if (/[[\]]/.test(entry)) return true;
+        const match = compileGlobMatcher(canonicalizePathForMatch(entry));
+        return chain.some((folder) => match(folder) || match(`${folder}/`));
+      });
+      return typeof closing === "object" ? closing.path : closing;
+    };
+    let closed = 0;
+    let open = 0;
+    for (let list = 0; list < 200; list += 1) {
+      const denied = Array.from({ length: pick(7) }, () => pick(3) === 0 ? { path: path(false), literal: true as const } : path(true));
+      const match = protectedReadDenyMatcher(denied);
+      for (let index = 0; index < 10; index += 1) {
+        const target = path(false);
+        const expected = plain(denied, target);
+        expect(match(target), JSON.stringify({ denied, target })).toBe(expected);
+        if (expected === undefined) open += 1;
+        else closed += 1;
+      }
+    }
+    expect(Math.min(open, closed)).toBeGreaterThan(200);
+  });
 });
 
 describe("SENSITIVE_PATH_PATTERNS", () => {
