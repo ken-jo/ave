@@ -746,6 +746,7 @@ it("derives independent receipts for preparation, validation and shard jobs", as
     "windows-script-tests": ["run-script-tests-1"],
     "windows-dev-boot": [
       "build-windows-development-desktop-1",
+      "build-windows-core-tests-1",
       "test-windows-core-modules-1",
       "verify-windows-core-queries-1",
       "compare-shared-windows-core-decisions-1",

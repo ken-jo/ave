@@ -1825,6 +1825,13 @@ jobs:
           AVE_BUILD_MINIFIER: esbuild
           AVE_BUILD_WINDOWS_CORE: '1'
         run: node .github/scripts/run-in-job.mjs bun run build
+      # MSVC can leave vctip.exe alive after linking. Close and verify the
+      # compiler job separately so the test job requires a natural exit.
+      - name: Build Windows core tests
+        if: steps.docs-impact.outputs.docs_only != 'true'
+        working-directory: ave
+        timeout-minutes: 3
+        run: node .github/scripts/run-in-job.mjs cargo test --no-run --locked --release --manifest-path native/ave-core/Cargo.toml --target x86_64-pc-windows-msvc --target-dir build-evidence/windows-core/x64
       - name: Test Windows core modules
         if: steps.docs-impact.outputs.docs_only != 'true'
         working-directory: ave

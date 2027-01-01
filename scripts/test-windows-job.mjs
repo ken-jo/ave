@@ -367,7 +367,12 @@ process.stdout.write(JSON.stringify({ code: result.status, record: result.stderr
   const [leftoverOutput] = await deadline(once(run.child.stdout, 'data'));
   result = await deadline(run.done, STRICT_CLOSE_TIMEOUT_MS);
   assert.equal(result.code, 125);
-  assert.match(result.stderr, /job processes did not exit/);
+  const [timeout, ...images] = result.stderr.trimEnd().split(/\r?\n/u);
+  assert.ok(/^Windows job launcher: \d+ job processes did not exit$/u.test(timeout));
+  const leafName = process.execPath.split(/[\\/]/u).at(-1).toLowerCase();
+  assert.ok(images.some(line => line.toLowerCase() === 'windows job launcher: remaining image ' + leafName));
+  assert.ok(images.length <= 8);
+  assert.ok(images.every(line => /^Windows job launcher: remaining image [a-z0-9._+ -]{1,124}\.exe$/iu.test(line)));
   await gone(Number(leftoverOutput.toString().trim()));
   assert.equal(readFileSync(leftoverReceipt, 'utf8'), `${registered}0`);
   console.log('PASS strict receipt requires natural exit and proves cleanup on failure');
