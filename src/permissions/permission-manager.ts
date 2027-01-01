@@ -2546,9 +2546,9 @@ export class PermissionManager {
       secretRead ||= path.effect === "read" && evidence.secret !== null;
       notePathFacts(evidence);
       if (headlessEditTargetEligible) {
-        // The source of a copy and an archive are only read: the answer for a read decides about it. A secret or protected one is refused.
-        headlessEditTargetEligible = path.effect === "read" ? [path.lexical, path.canonical].every((spelling) => protectedControlEntryFor(spelling) === undefined)
-          : path.effect === "write" && path.runtimePath !== undefined && evidence.secret === null &&
+        // The source of a copy and an archive are only read: the answer for a read decides about it. A secret one is refused.
+        headlessEditTargetEligible = path.effect === "read"
+          || path.effect === "write" && path.runtimePath !== undefined && evidence.secret === null &&
           !evidence.protectedControl && !evidence.projectEscape &&
           [path.lexical, path.runtimePath].every(spelling =>
             ![AGENTS_DOC_NAME, "agents.custom.md", "AGENTS.md.merged"].some(name =>
