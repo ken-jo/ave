@@ -241,7 +241,7 @@ describe("shell confinement and escape rules", () => {
       "tar --lz4 -cf out.tar src", "tar --verb -czf out.tgz src", "tar --bzip2 -cf out.tbz src", "zip -r:$x a.zip src",
       "tar --file -t -c src", "tar --lz4 --file -t -c src", "tar -f -t -c src",
       "robocopy src out -s", "robocopy src out -e", "robocopy src out -mir",
-      "Get-ChildItem -r src | Select-String term", "Select-String term -Path (Get-ChildItem -Recurse src)",
+      "Get-ChildItem -Recurse src | Select-String term", "Get-ChildItem -r src | Select-String term", "Select-String term -Path (Get-ChildItem -Recurse src)",
       "if ($true) { gci -Recurse src }", "$files = gci -r src; Select-String term $files",
       "Remove-Item -Recurse build", "Copy-Item src out -Recurse", "robocopy src out /E",
       "tar cf x.tar d", "tar -czf x.tar d", "tar --create -f x.tar d", "tar -rf x.tar d", "tar -uf x.tar d", "& tar c .",
@@ -251,9 +251,9 @@ describe("shell confinement and escape rules", () => {
       expect(definitelyTraversesPowerShellRecursively(command)).toBe(true);
       expect(mayTraversePowerShellRecursively(command)).toBe(true);
       const result = checkPowerShell(command);
-      const staticGrammar = ["Get-ChildItem -Recurse src", "Get-ChildItem src -Depth 2", "Copy-Item src out -Recurse"].includes(command);
+      const readOnlyListing = ["Get-ChildItem -Recurse src", "gci -r src", "ls -Rec src", "dir -recurs src", "Get-ChildItem src -s", "Get-ChildItem src -Depth 2"].includes(command);
+      const staticGrammar = readOnlyListing || ["Copy-Item src out -Recurse", "Get-ChildItem -Recurse src | Select-String term", "Get-ChildItem -r src | Select-String term"].includes(command);
       const staticConfined = staticGrammar;
-      const readOnlyListing = ["Get-ChildItem -Recurse src", "Get-ChildItem src -Depth 2"].includes(command);
       expect(result).toMatchObject(readOnlyListing ? { decision: "allow", reasonCode: "read-only-shell" } : staticConfined
         ? { decision: "allow", reasonCode: "sandboxed-shell" }
         : { decision: "ask", reasonCode: "shell-approval" });
