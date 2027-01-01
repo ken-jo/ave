@@ -1,9 +1,10 @@
-import { existsSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { foreignFrameEvent, hostFrameEvent } from "../../../__tests__/test-helpers.js";
-import { deleteHeldResults, keepForPerson, readHeldResult, takeShownResults } from "../../../memory/held-results.js";
+import { answerHeldResult, deleteHeldResults, keepForPerson, readHeldResult, takeShownResults } from "../../../memory/held-results.js";
+import * as trust from "../../../shared/ave-home-trust.js";
 import { isSensitivePath } from "../../../permissions/sensitive-paths.js";
 import type { DecisionModelEntry, DecisionModelRef } from "../../../shared/decision-model.js";
 import { SETTINGS } from "../../../shared/ipc-channels.js";
@@ -61,6 +62,21 @@ describe("a result that was held back", () => {
   const body = { sessionId: SESSION, id: ID };
   beforeEach(() => { keepForPerson(SESSION, ID, { toolName: "web_fetch", source: "https://hotel.example", content: "planted", canShow: true }, async () => "a passage"); });
 
+  it("retries the pending index after a locked read without publishing the answer", async () => {
+    await readHeldResult(SESSION, ID);
+    const read = vi.spyOn(trust, "readAveHomeInputSync").mockImplementationOnce(() => {
+      throw Object.assign(new Error("locked"), { code: "EACCES" });
+    });
+    try {
+      await expect(answerHeldResult(SESSION, ID, "shown")).rejects.toThrow("locked");
+    } finally {
+      read.mockRestore();
+    }
+    expect(await readHeldResult(SESSION, ID)).toMatchObject({ canShow: true });
+    expect(await answerHeldResult(SESSION, ID, "kept")).toBe(true);
+    expect((await takeShownResults(SESSION)).results).toEqual([]);
+  });
+
   it("never sends its whole content to the page, and is shown to the model only by the person's own gesture", async () => {
     expect(await call(SETTINGS.heldResult, body)).toEqual({ ok: true, detail: { source: "https://hotel.example", passage: "a passage", canShow: true } });
     expect(await call(SETTINGS.heldResultAnswer, { ...body, answer: "shown" }, hostFrameEvent(), {})).toMatchObject({ ok: false });
@@ -74,6 +90,24 @@ describe("a result that was held back", () => {
     expect((await takeShownResults(SESSION)).results).toEqual([]);
   });
 
+  it("does not offer malformed held content and preserves its bytes before a replacement", async () => {
+    await readHeldResult(SESSION, ID);
+    const [folder = ""] = readdirSync(join(home, "safety-filter"));
+    const path = join(home, "safety-filter", folder, `${ID}.json`);
+    const original = JSON.stringify({ source: "https://hotel.example", toolName: "web_fetch", content: "planted", canShow: "yes" });
+    writeFileSync(path, original);
+    try {
+      expect(await readHeldResult(SESSION, ID)).toBeUndefined();
+      expect(await call(SETTINGS.heldResultAnswer, { ...body, answer: "shown" })).toMatchObject({ ok: false });
+      expect((await takeShownResults(SESSION)).results).toEqual([]);
+      keepForPerson(SESSION, ID, { toolName: "web_fetch", source: "new" }, async () => undefined);
+      expect(await readHeldResult(SESSION, ID)).toEqual({ source: "new" });
+      expect(readFileSync(`${path}.damaged.bak`, "utf8")).toBe(original);
+    } finally {
+      await deleteHeldResults(SESSION);
+    }
+  });
+
   it("is gone for an unknown conversation or a made-up name", async () => {
     expect(await call(SETTINGS.heldResult, { sessionId: "other", id: ID })).toEqual({ ok: false, error: "held-result-gone" });
     expect(await call(SETTINGS.heldResult, { sessionId: SESSION, id: "../../settings" })).toEqual({ ok: false, error: "held-result-gone" });
@@ -85,13 +119,19 @@ describe("a result that was held back", () => {
   });
 
   it("makes room for the newest: fifty are kept for a conversation", async () => {
+    await readHeldResult(SESSION, ID);
+    const [folder = ""] = readdirSync(join(home, "safety-filter"));
+    const oldest = join(home, "safety-filter", folder, `${ID}.json`);
+    utimesSync(oldest, 1, 1);
+    writeFileSync(`${oldest}.damaged.bak`, "damaged");
     const ids = Array.from({ length: 52 }, (_, index) => `22222222-2222-4222-8222-${String(index).padStart(12, "0")}`);
     for (const id of ids) {
       keepForPerson(SESSION, id, { toolName: "web_fetch", source: "https://hotel.example" }, async () => undefined);
       await readHeldResult(SESSION, id);
     }
     expect(await readHeldResult(SESSION, ids[51] ?? "")).toBeDefined();
-    const [folder = ""] = readdirSync(join(home, "safety-filter"));
+    expect(existsSync(oldest)).toBe(false);
+    expect(existsSync(`${oldest}.damaged.bak`)).toBe(false);
     expect(readdirSync(join(home, "safety-filter", folder))).toHaveLength(50);
   });
 

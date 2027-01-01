@@ -1,7 +1,7 @@
 import { hostAlertKinds } from "../host-kinds.js";
 import { ALERT_HOST_PLUGIN_ID, DUE_SOON_KIND_KEY } from "../../shared/alerts-types.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AlertKindDeclaration } from "../../plugins/public-contract.js";
@@ -123,6 +123,19 @@ describe("RegistrationLedger", () => {
     const reloaded = new RegistrationLedger(() => dir);
     await reloaded.load(async () => { throw new Error("the stored ledger is read, not the install list"); });
     expect(reloaded.register("otherfixture")).toBe("update");
+  });
+
+  it("retains known plugins while preserving malformed registrations before the next write", async () => {
+    const path = join(dir, "plugins.json");
+    const original = JSON.stringify({ version: 1, plugins: ["fixturemail", null] });
+    await writeFile(path, original);
+    const ledger = new RegistrationLedger(() => dir);
+    await ledger.load(async () => []);
+    expect(ledger.register("fixturemail")).toBe("update");
+    expect(ledger.register("otherfixture")).toBe("install");
+    await ledger.flush();
+    expect(await readFile(`${path}.damaged.bak`, "utf8")).toBe(original);
+    expect(JSON.parse(await readFile(path, "utf8")).plugins).toEqual(["fixturemail", "otherfixture"]);
   });
 
   it("opens without the install list and seeds from it at the next start", async () => {

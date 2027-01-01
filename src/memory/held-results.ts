@@ -5,8 +5,9 @@ import { createHash } from "node:crypto";
 import { lstat, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { createLogger } from "../lib/logger.js";
-import { openFeatureNamespace } from "../main/storage/feature-namespace.js";
+import { openFeatureNamespace, removeDamageCopy } from "../main/storage/feature-namespace.js";
 import { bindAveHomeFiles } from "../shared/ave-home-authority.js";
+import { isRecord } from "../shared/is-record.js";
 import type { HeldResultDetail } from "../shared/safety-filter.js";
 
 const log = createLogger("held-results");
@@ -22,7 +23,19 @@ export interface HeldRecord extends HeldResultDetail {
 
 const folderOf = (sessionId: string) => createHash("sha256").update(sessionId).digest("hex").slice(0, 32);
 const fileOf = (sessionId: string, id: string) => join(folderOf(sessionId), `${id}.json`);
-const read = (sessionId: string, id: string) => namespace.readJson<HeldRecord | null>(fileOf(sessionId, id), null);
+function validHeldRecord(raw: unknown): raw is HeldRecord {
+  if (!isRecord(raw) || typeof raw.source !== "string" || typeof raw.toolName !== "string"
+    || (raw.passage !== undefined && typeof raw.passage !== "string")
+    || (raw.content !== undefined && typeof raw.content !== "string")) return false;
+  if (raw.canShow !== undefined) return raw.canShow === true && raw.answer === undefined && raw.content !== undefined;
+  return raw.answer === "shown" || ((raw.answer === "kept" || raw.answer === undefined) && raw.content === undefined);
+}
+
+const heldOptions = { validate: validHeldRecord };
+async function read(sessionId: string, id: string): Promise<HeldRecord | null> {
+  const raw = await namespace.readJson<unknown>(fileOf(sessionId, id), null, heldOptions);
+  return validHeldRecord(raw) ? raw : null;
+}
 
 /** Records still being completed. */
 const open = new Map<string, Promise<void>>();
@@ -38,16 +51,19 @@ async function ownFolder(sessionId: string): Promise<string> {
 
 async function write(sessionId: string, id: string, record: HeldRecord): Promise<void> {
   await ownFolder(sessionId);
-  await namespace.writeJson(fileOf(sessionId, id), record);
+  await namespace.writeJson(fileOf(sessionId, id), record, heldOptions);
 }
 
 async function dropOldest(sessionId: string): Promise<void> {
   const folder = await ownFolder(sessionId);
-  const names = await readdir(folder);
+  const names = (await readdir(folder)).filter(name => name.endsWith(".json"));
   if (names.length <= MAX_RECORDS) return;
   const aged = await Promise.all(names.map(async (name) => ({ name, at: (await stat(join(folder, name))).mtimeMs })));
   const files = bindAveHomeFiles(folder);
-  for (const { name } of aged.sort((a, b) => a.at - b.at).slice(0, names.length - MAX_RECORDS)) await files.remove(join(folder, name), { force: true });
+  for (const { name } of aged.sort((a, b) => a.at - b.at).slice(0, names.length - MAX_RECORDS)) {
+    await removeDamageCopy(join(folder, name));
+    await files.remove(join(folder, name), { force: true });
+  }
 }
 
 /** Keeps a result for the person beside the turn, which waits for neither the file nor the passage. */
@@ -74,7 +90,10 @@ function shownIn(sessionId: string): Promise<Set<string>> {
   let ids = shown.get(sessionId);
   if (!ids) {
     ids = (async () => {
-      const names = await readdir(join(namespace.dir, folderOf(sessionId))).catch(() => []);
+      const names = await readdir(join(namespace.dir, folderOf(sessionId))).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return [];
+        throw error;
+      });
       const waiting = new Set<string>();
       for (const name of names) {
         const id = name.slice(0, -".json".length);
@@ -84,6 +103,7 @@ function shownIn(sessionId: string): Promise<Set<string>> {
       return waiting;
     })();
     shown.set(sessionId, ids);
+    void ids.catch(() => { if (shown.get(sessionId) === ids) shown.delete(sessionId); });
   }
   return ids;
 }
@@ -107,7 +127,7 @@ export async function takeShownResults(sessionId: string): Promise<{ results: He
   const taken: { id: string; record: HeldRecord }[] = [];
   for (const id of waiting) {
     const record = await read(sessionId, id);
-    if (record?.content !== undefined) taken.push({ id, record });
+    if (record?.answer === "shown" && record.content !== undefined) taken.push({ id, record });
   }
   return {
     results: taken.map(({ record }) => record),

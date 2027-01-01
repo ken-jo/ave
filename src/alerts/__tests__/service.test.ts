@@ -1,6 +1,7 @@
 import { createAlertMigrationPorts } from "../../__tests__/support/alert-migration.js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import * as homeTrust from "../../shared/ave-home-trust.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { collectPermissionEvents, watchPermissionEvents } from "../../__tests__/support/permission-events.js";
@@ -124,7 +125,7 @@ let dir: string;
 let sharedSettings: AlertSettings;
 const services: AlertsService[] = [];
 
-async function harness(options: { installed?: string[]; beforeSettingsWrite?: () => Promise<void> } = {}): Promise<Harness> {
+async function harness(options: { installed?: string[]; beforeSettingsWrite?: () => Promise<void>; deferLoad?: boolean } = {}): Promise<Harness> {
   const capture = collectPermissionEvents();
   onTestFinished(capture.restore);
   const h = {
@@ -165,7 +166,7 @@ async function harness(options: { installed?: string[]; beforeSettingsWrite?: ()
     now: () => h.clock.now,
   });
   services.push(service);
-  await service.load();
+  if (!options.deferLoad) await service.load();
   return { ...h, service, settings: () => sharedSettings };
 }
 
@@ -193,6 +194,32 @@ afterEach(async () => {
 });
 
 describe("grant and shape", () => {
+  it("retries a shared load after a locked secret or unsupported ledger without replacing either", async () => {
+    const { service } = await harness({ deferLoad: true });
+    const secretPath = join(dir, "install-secret.json");
+    const secret = JSON.stringify({ version: 1, secret: Buffer.alloc(32, 1).toString("base64url") });
+    await writeFile(secretPath, secret);
+    const lock = vi.spyOn(homeTrust, "readAveHomeInputSync").mockImplementationOnce(() => {
+      throw Object.assign(new Error("locked"), { code: "EBUSY" });
+    });
+    try {
+      const first = service.load();
+      expect(service.load()).toBe(first);
+      await expect(first).rejects.toThrow("locked");
+    } finally {
+      lock.mockRestore();
+    }
+    const ledgerPath = join(dir, "plugins.json");
+    const future = JSON.stringify({ version: 2, plugins: [] });
+    await writeFile(ledgerPath, future);
+    await expect(service.load()).rejects.toThrow("Unsupported alert registration ledger version");
+    expect(await readFile(ledgerPath, "utf8")).toBe(future);
+    await writeFile(ledgerPath, JSON.stringify({ version: 1, plugins: [] }));
+    await service.load();
+    await service.register("fixturemail", manifest());
+    expect(await readFile(secretPath, "utf8")).toBe(secret);
+  });
+
   it("refuses a kind the plugin did not declare", async () => {
     const h = await registered();
     expect(await h.service.raise("fixturemail", { kind: "nope", key: "k" })).toEqual({ status: "kind_not_granted", kind: "nope" });

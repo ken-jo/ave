@@ -106,10 +106,14 @@ export class AlertsService {
   /** Every registration and raise must await the one-time identity and ledger load. */
   load(): Promise<void> {
     this.loading ??= (async () => {
-      this.secret = await loadInstallSecret(this.deps.dir());
+      const secret = await loadInstallSecret(this.deps.dir());
       await this.store.load(this.now());
       await this.ledger.load(this.deps.installedPluginIds);
-    })();
+      this.secret = secret;
+    })().catch((error: unknown) => {
+      this.loading = null;
+      throw error;
+    });
     return this.loading;
   }
 

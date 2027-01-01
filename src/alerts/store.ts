@@ -6,7 +6,7 @@ import { createLogger } from "../lib/logger.js";
 import { errorMessage } from "../shared/error-message.js";
 import { isRecord } from "../shared/is-record.js";
 import { isAlertVisibility } from "../shared/alerts-types.js";
-import { readJsonFileOrEmpty, writeJsonAtomic } from "../main/storage/feature-namespace.js";
+import { readStoredJson, writeJsonAtomic } from "../main/storage/feature-namespace.js";
 
 const log = createLogger("alerts");
 
@@ -71,6 +71,17 @@ function hydrateClosed(value: unknown): ClosedAlert | null {
   return { alertId, pluginId, until };
 }
 
+const alertStorage = {
+  policy: "preserve",
+  validate(raw: unknown) {
+    if (!isRecord(raw)) return false;
+    if (raw.version !== undefined && raw.version !== STORE_VERSION) throw new Error("Unsupported alert store version");
+    return raw.version === STORE_VERSION
+      && Array.isArray(raw.open) && raw.open.every((entry) => hydrateOpen(entry) !== null)
+      && Array.isArray(raw.closed) && raw.closed.every((entry) => hydrateClosed(entry) !== null);
+  },
+} as const;
+
 export class AlertStore {
   private readonly openById = new Map<string, OpenAlert>();
   /** Insertion order preserves closing order for cap eviction. */
@@ -81,7 +92,10 @@ export class AlertStore {
   constructor(private readonly dir: () => string) {}
 
   async load(now: number): Promise<void> {
-    const parsed = await readJsonFileOrEmpty<unknown>(join(this.dir(), STORE_FILE), () => null, (value) => value);
+    const parsed = await readStoredJson<unknown>(join(this.dir(), STORE_FILE), () => null, (value) => value, alertStorage);
+    // A later startup step may have failed after an earlier successful read.
+    this.openById.clear();
+    this.closedById.clear();
     if (!isRecord(parsed) || parsed.version !== STORE_VERSION) return;
     for (const raw of Array.isArray(parsed.open) ? parsed.open : []) {
       const entry = hydrateOpen(raw);
@@ -195,7 +209,7 @@ export class AlertStore {
         open: [...this.openById.values()],
         closed: [...this.closedById.values()],
       };
-      return writeJsonAtomic(this.dir(), STORE_FILE, file);
+      return writeJsonAtomic(this.dir(), STORE_FILE, file, alertStorage);
     }).catch((err: unknown) => {
       log.warn(`could not persist open alerts: ${errorMessage(err)}`);
     });

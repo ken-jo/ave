@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { settleMacrotask } from "../../__tests__/test-helpers.js";
+import * as homeTrust from "../../shared/ave-home-trust.js";
 import { GATED_EFFECT_PATHS } from "../../permissions/effect-enforcement.js";
 import {
   backgroundEffectScopeSha256,
@@ -263,6 +264,61 @@ describe("the background consent an install gives", () => {
 });
 
 describe("background effect approvals", () => {
+  it("retries a locked file without restoring grants revoked or pruned while it was locked", async () => {
+    const path = approvalsFile();
+    const subject = (id: string) => backgroundEffectSubject(declaring({ id }), marketplaceEntry({ packagePath: `plugins/${id}` }));
+    const initial = new PluginBackgroundEffectApprovals(path);
+    for (const id of ["keep", "removed", "pruned"]) await initial.approve(subject(id));
+    const before = readFileSync(path);
+    const lock = vi.spyOn(homeTrust, "readAveHomeInputSync").mockImplementation(() => {
+      throw Object.assign(new Error("locked"), { code: "EBUSY" });
+    });
+    const approvals = new PluginBackgroundEffectApprovals(path);
+    try {
+      expect(approvals.isApproved(subject("keep"))).toBe(false);
+      await approvals.retain(new Map([["keep", origin().installedAt], ["removed", origin().installedAt]]));
+      await approvals.revoke("removed");
+      await expect(approvals.approve(subject("new"))).rejects.toThrow("unreadable");
+      expect(readFileSync(path)).toEqual(before);
+    } finally {
+      lock.mockRestore();
+    }
+    expect(approvals.isApproved(subject("keep"))).toBe(true);
+    expect(approvals.isApproved(subject("removed"))).toBe(false);
+    await approvals.approve(subject("new"));
+    const restored = new PluginBackgroundEffectApprovals(path);
+    expect(restored.isApproved(subject("keep"))).toBe(true);
+    expect(restored.isApproved(subject("new"))).toBe(true);
+    expect(restored.isApproved(subject("removed"))).toBe(false);
+    expect(restored.isApproved(subject("pruned"))).toBe(false);
+  });
+
+  it("rejects untrusted or newer approvals and preserves damaged bytes before an explicit fresh grant", async () => {
+    const path = approvalsFile();
+    const subject = backgroundEffectSubject(declaring(), marketplaceEntry());
+    await new PluginBackgroundEffectApprovals(path).approve(subject);
+    const before = readFileSync(path);
+    const refusal = vi.spyOn(homeTrust, "readAveHomeInputSync").mockReturnValue({
+      status: "untrusted", bytes: before, reason: "changed",
+    });
+    const approvals = new PluginBackgroundEffectApprovals(path);
+    try {
+      await expect(approvals.approve(subject)).rejects.toThrow("unreadable");
+      expect(readFileSync(path)).toEqual(before);
+    } finally {
+      refusal.mockRestore();
+    }
+    const future = JSON.stringify({ version: 3, approvals: [] });
+    writeFileSync(path, future);
+    await expect(approvals.approve(subject)).rejects.toThrow("unreadable");
+    expect(readFileSync(path, "utf8")).toBe(future);
+    const damaged = JSON.stringify({ version: 2, approvals: [null] });
+    writeFileSync(path, damaged);
+    await approvals.approve(subject);
+    expect(readFileSync(`${path}.damaged.bak`, "utf8")).toBe(damaged);
+    expect(new PluginBackgroundEffectApprovals(path).isApproved(subject)).toBe(true);
+  });
+
   it("does not grant a staged approval after its binding disappears", async () => {
     const path = approvalsFile();
     const approvals = new PluginBackgroundEffectApprovals(path);
