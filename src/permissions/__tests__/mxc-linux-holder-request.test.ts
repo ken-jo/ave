@@ -116,6 +116,14 @@ describe.runIf(process.platform !== "win32")("Linux holder request", () => {
     await expect(grantsFor({ allowRead: [base] })).rejects.toThrow("read base");
   });
 
+  it("takes as many rows as the saved rules were granted, and no more", () => {
+    const lookups = posixPolicyLookups(home, false);
+    const denied = Array.from({ length: 600 }, (_, index) => join(work, `${index}.key`));
+    const ask = (savedRuleMounts?: number) => build({ lookups: { ...lookups, savedRuleMounts }, grants: { readwrite: [work], readonly: [], denied } }, "offline");
+    expect(() => ask()).toThrow("grant limit");
+    expect(ask(600).filesystem.deniedPaths).toHaveLength(600);
+  });
+
   // The holder twin of confined-plugin-child's wrap-only BASH_ENV and LD_PRELOAD cases (review #764 P3-5): bwrap is
   // spawned with an empty environment, and the request refuses by name any variable that selects startup files,
   // imports functions or steers the loader, before anything is staged or started.

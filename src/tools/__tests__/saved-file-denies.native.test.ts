@@ -191,4 +191,15 @@ describe.runIf(MAC || process.platform === "linux")("saved file denies in the is
       expect(await run("Read", "**/key.txt", "mv src/a src/b && mkdir packages/new && rmdir sub/b 2>/dev/null; ls packages/new src/b")).toMatchObject({ isError: false });
     });
   });
+
+  it("holds a rule that closes hundreds of files", async test => {
+    if (!available) test.skip("The native confinement route is unavailable");
+    await withProject("ave-hundreds-", async (project, run) => {
+      mkdirSync(join(project, "many"));
+      for (let index = 0; index < 600; index++) writeFileSync(join(project, `many/${index}.key`), "closed\n");
+      const shown = await run("Read", "**/*.key", "cat many/0.key many/599.key; cat open.txt; echo end");
+      expect(shown.output).toMatch(/kept\s+end/u);
+      expect(shown.output).not.toContain("closed\n");
+    });
+  });
 });
