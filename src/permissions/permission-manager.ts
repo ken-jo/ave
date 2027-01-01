@@ -257,8 +257,6 @@ export interface PermissionCheckResult {
 }
 
 export interface PermissionCheckContext {
-  /** Already supplied to the reviewer by the host. Only its presence belongs in the decision request. */
-  userIntent?: string;
   windowsNativeInvocation?: WindowsNativeInvocation;
   agentBrowser?: true;
   rationaleAvailable?: boolean;
@@ -2996,7 +2994,6 @@ export class PermissionManager {
       ...(shadowedFloor === undefined ? {} : { competingFloor: shadowedFloor }),
       ...(context.fileWritePolicy || headlessProjectEdit ? { fileWrite: {
         insideProject: context.fileWritePolicy?.insideProject === true, checkpointAvailable: context.fileWritePolicy?.checkpointAvailable === true,
-        ...(context.userIntent?.trim() ? { hasUserIntent: true } : {}),
         directoryApproved: context.fileWritePolicy?.directoryApproved,
         ...(headlessProjectEdit ? { headlessEdit: { targetEligible: headlessEditTargetEligible, projectGrant: standingProjectGrant,
           ...(standingApprovalGeneration === undefined ? {} : { approvalGeneration: standingApprovalGeneration }),
