@@ -97,13 +97,22 @@ function collectScheduleRun(line: string, records: ScheduleRunRecord[]): void {
   else log.warn("Rejected invalid schedule run transcript record");
 }
 
-function* transcriptRows(bytes: Buffer): Generator<unknown> {
+function* transcriptRows(bytes: Buffer, tail?: { torn: boolean }): Generator<unknown> {
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   for (let start = 0; start < bytes.length;) {
     const next = bytes.indexOf(0x0a, start);
     const line = decoder.decode(bytes.subarray(start, next < 0 ? bytes.length : next));
     start = next < 0 ? bytes.length : next + 1;
-    if (line.trim()) yield JSON.parse(line);
+    if (!line.trim()) continue;
+    try {
+      yield JSON.parse(line);
+    } catch (error) {
+      // Only an unterminated final object can be a crashed append. Never
+      // discard a complete row, a schema failure or an interior gap.
+      if (!tail || next >= 0 || !(error instanceof SyntaxError)
+        || !line.trimStart().startsWith("{") || line.trimEnd().endsWith("}")) throw error;
+      tail.torn = true;
+    }
   }
 }
 
@@ -121,11 +130,12 @@ function needsSalvage(bytes: Buffer): boolean {
 
 // Display readers can salvage rows. A child about to resume or replace an
 // unfamiliar transcript must prove the entire file readable before recovery.
-function readChildTranscript(bytes: Buffer, messages?: unknown[]): ScheduleRunRecord[] {
+function readChildTranscript(bytes: Buffer, messages?: unknown[]) {
+  const tail = { torn: false };
   const records: ScheduleRunRecord[] = [];
   let hasMessage = false;
   try {
-    for (const row of transcriptRows(bytes)) {
+    for (const row of transcriptRows(bytes, tail)) {
       if (isScheduleRunRecord(row)) {
         const record = storedSchedule(row);
         if (!record) throw new TypeError();
@@ -146,7 +156,7 @@ function readChildTranscript(bytes: Buffer, messages?: unknown[]): ScheduleRunRe
     throw new SessionTranscriptCorruptError("Invalid child transcript");
   }
   if (!hasMessage) throw new SessionTranscriptCorruptError("Empty child transcript");
-  return records;
+  return { records, torn: tail.torn };
 }
 
 // A replacement already has the previous bytes for the unchanged-file comparison.
@@ -991,7 +1001,7 @@ function parseSessionMetadataObject(raw: string): Record<string, unknown> {
 }
 
 /** Whether stored session metadata belongs to `projectRoot`: the detach and its preview share this. */
-export function sessionMetadataInProject(parsed: Record<string, unknown>, projectRoot: string): boolean {
+function sessionMetadataInProject(parsed: Record<string, unknown>, projectRoot: string): boolean {
   const storedRoot = typeof parsed.projectRoot === "string" ? parsed.projectRoot : undefined;
   return Boolean(storedRoot && projectRootEquals(storedRoot, projectRoot));
 }
@@ -1412,9 +1422,9 @@ export class SessionRepository {
     } catch (error) {
       if (!isMissingPathError(error)) throw error;
     }
-    const records = schedules ?? (!bytes ? [] : sessionId.startsWith("sub-") && !this.ownedTranscript(targetPath)
-      ? readChildTranscript(bytes)
-      : schedulesInBuffer(bytes));
+    const child = bytes && sessionId.startsWith("sub-") && !this.ownedTranscript(targetPath)
+      ? readChildTranscript(bytes) : undefined;
+    const records = schedules ?? child?.records ?? (bytes ? schedulesInBuffer(bytes) : []);
     const lines = `${mergeScheduleRunRecords(prepared.messages, records, (record) => record).map((m) => JSON.stringify(m)).join("\n")}\n`;
     let synced = false;
     if (bytes?.equals(Buffer.from(lines, "utf8"))) {
@@ -1427,7 +1437,7 @@ export class SessionRepository {
       }
     }
     if (!synced) {
-      if (bytes && !sessionId.startsWith("sub-") && !this.ownedTranscript(targetPath) && needsSalvage(bytes)) {
+      if (bytes && (child?.torn || (!sessionId.startsWith("sub-") && !this.ownedTranscript(targetPath) && needsSalvage(bytes)))) {
         await this.keepDamagedOriginal(sessionId, bytes);
       }
       if (!schedules && source !== fileVersion(targetPath)) throw new Error("Transcript changed during save");
@@ -2244,20 +2254,23 @@ export class SessionRepository {
     };
   }
 
-  loadSession(sessionId: string, purpose?: "resume-child"): unknown[] | null {
+  loadSession(sessionId: string): unknown[] | null {
     if (this.isIsolatedChild(sessionId)) return null;
-    if (purpose !== "resume-child") return this.loadSessionWithSource(sessionId)?.messages ?? null;
-    if (!isValidSessionId(sessionId)) return null;
+    return this.loadSessionWithSource(sessionId)?.messages ?? null;
+  }
+
+  async loadChildForResume(sessionId: string): Promise<unknown[] | null> {
+    if (!isValidSessionId(sessionId) || this.isIsolatedChild(sessionId)) return null;
     if (this.isLargeSession(sessionId)) throw new RangeError("Large session requires paged history or verified resume");
     let bytes: Buffer;
     try {
-      bytes = readFileSync(join(this.sessionsDir, `${sessionId}.jsonl`));
+      bytes = await readFile(join(this.sessionsDir, `${sessionId}.jsonl`));
     } catch (error) {
       if (isMissingPathError(error)) return null;
       throw error;
     }
     const messages: unknown[] = [];
-    readChildTranscript(bytes, messages);
+    if (readChildTranscript(bytes, messages).torn) await this.keepDamagedOriginal(sessionId, bytes);
     return this.recoverSessionRows(sessionId, messages).messages;
   }
 

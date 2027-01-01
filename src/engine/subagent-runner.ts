@@ -4293,14 +4293,15 @@ export class SubAgentRunner {
     } catch (error) {
       if (!(error instanceof SessionTranscriptCorruptError)) throw error;
       const message = "sub-agent resume: damaged session history; original preserved";
-      if (executionPolicy || cancellation.signal.aborted) return await finishAuthorizedFailure(message);
+      if (cancellation.signal.aborted) return await finishAuthorizedFailure(message);
+      if (executionPolicy) return await finishAuthorizedFailure(message, { resumeRefusal: "invalid" });
       // No local turn ran. Fail only the attempt so repairing the transcript can resume the same waiting child.
       unregisterResumeChild();
       if (this.trackedRuns.get(resumeId) === trackedRun) {
         if (priorTrackedRun) this.attachTrackedRunChildAlias(priorTrackedRun);
         else this.trackedRuns.delete(resumeId);
       }
-      return finishAttemptFailure(message);
+      return refuseStructurally(message);
     }
     if (!loaded) {
       return await finishAuthorizedFailure(

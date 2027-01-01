@@ -36,6 +36,12 @@ function spawnFailure(error: string, state: "rejected" | "error" = "rejected") {
   };
 }
 
+// Every host refusal must choose guidance explicitly. Never infer it from provider or child text.
+const refusalGuidance = {
+  invalid: () => t("be_agentSpawn.resumeInvalidGuidance"),
+  exhausted: () => t("be_agentSpawn.resumeExhaustedGuidance"),
+} satisfies Record<NonNullable<SubAgentSpawnResult["resumeRefusal"]>, () => string>;
+
 // Authorized turns can fail through deterministic remote rejection; retry guidance must distinguish that from transient failure.
 // Keep the child's resumeId, but reserve resumeRefusal for host decisions made before a turn runs.
 function resumeRanGuidance(error: string): Record<string, unknown> {
@@ -469,32 +475,23 @@ export function createAgentSpawnTool(deps: AgentSpawnToolDeps): Tool {
           // Preserve the same child for authorized resume failures; only transient causes invite identical retries.
           // Host refusals are permanent, while deterministic remote rejection requires changed request conditions.
           const resumeFields = ((): Record<string, unknown> => {
-            switch (result.resumeRefusal) {
-              case "exhausted":
-                return {
-                  resumeRefusal: "exhausted",
-                  resumeGuidance: t("be_agentSpawn.resumeExhaustedGuidance"),
-                };
-              case "invalid":
-                return {
-                  resumeRefusal: "invalid",
-                  resumeGuidance: t("be_agentSpawn.resumeInvalidGuidance"),
-                };
-              case undefined:
-                if (resumeId !== undefined) {
-                  return { resumeId, ...resumeRanGuidance(result.error ?? result.summary) };
-                }
-                // Failed fresh runs never suspended and must not advertise a resumeId; report the child and whether the cause can change.
-                // Exclude host-blocked runs: they never started and are policy refusals, not provider failures.
-                if (result.stopReason === "blocked") return {};
-                return {
-                  ...(linkedChildSessionId ? { childSessionId: linkedChildSessionId } : {}),
-                  freshSpawnFailed: true,
-                  ...(isDeterministicProviderRequestRejection(result.error ?? result.summary)
-                    ? { spawnDeterministicFailure: true, spawnGuidance: t("be_agentSpawn.freshSpawnRejectedGuidance") }
-                    : { spawnGuidance: t("be_agentSpawn.freshSpawnFailedGuidance") }),
-                };
+            const { resumeRefusal } = result;
+            if (resumeRefusal !== undefined) {
+              return { resumeRefusal, resumeGuidance: refusalGuidance[resumeRefusal]() };
             }
+            if (resumeId !== undefined) {
+              return { resumeId, ...resumeRanGuidance(result.error ?? result.summary) };
+            }
+            // Failed fresh runs never suspended and must not advertise a resumeId; report the child and whether the cause can change.
+            // Exclude host-blocked runs: they never started and are policy refusals, not provider failures.
+            if (result.stopReason === "blocked") return {};
+            return {
+              ...(linkedChildSessionId ? { childSessionId: linkedChildSessionId } : {}),
+              freshSpawnFailed: true,
+              ...(isDeterministicProviderRequestRejection(result.error ?? result.summary)
+                ? { spawnDeterministicFailure: true, spawnGuidance: t("be_agentSpawn.freshSpawnRejectedGuidance") }
+                : { spawnGuidance: t("be_agentSpawn.freshSpawnFailedGuidance") }),
+            };
           })();
           return {
             output: JSON.stringify({
