@@ -4470,7 +4470,7 @@ carries only its path and SHA-256, and the supervisor refuses altered bytes.
 Each invocation keeps the isolated HOME and temp allocation used by the wrap.
 The host removes request staging after the supervisor exits.
 
-Shortly after a model request goes out in a turn that offers Bash, one macOS shell
+Right after a model request goes out in a turn that offers Bash, one macOS shell
 starts ahead inside the rules an ordinary command would get, and waits for its
 command. Until the go it runs only the supervisor's folder check and its wait:
 no profile or rc file and nothing of the project. Its proxy address drops every

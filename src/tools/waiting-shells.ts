@@ -20,10 +20,10 @@ const log = createLogger("waiting-shells");
 /** For all open conversations together; a conversation has one at most. */
 const MAX_WAITING_SHELLS = 2;
 /**
- * Working out the rules keeps the main thread busy for some 50 ms. The request leaves first, and an answer that comes
- * sooner than this has its command start as ever, with nothing in its way.
+ * Working out the rules keeps the main thread busy for some 50 ms, the first time for some 100. The request leaves first;
+ * the work then follows at once, so that it is over before an answer's first text comes.
  */
-const START_DELAY_MS = 150;
+const START_DELAY_MS = 30;
 
 /** One waiting shell, from its request until its command's go or its end. A command that asks for approval holds its seat. */
 interface Seat {
@@ -133,7 +133,12 @@ export function keepShellWaiting(request: WaitingShellRequest): void {
   }, START_DELAY_MS);
 }
 
+/** Let what came during the last stretch of work go first. */
+const othersFirst = (): Promise<void> => new Promise((resolve) => { setImmediate(resolve); });
+
 async function start(request: WaitingShellRequest, prepared: PreparedShellInvocation, lifecycle: ContainedShellLifecycle): Promise<WaitingPosixShell> {
+  await othersFirst();
+  lifecycle.signal.throwIfAborted();
   const { sessionId, cwd } = request;
   const { homePath, environment, shell } = preparedShellCommand(prepared);
   if (homePath === undefined) throw new Error("Sandbox shell preparation has no owned HOME");
@@ -143,6 +148,8 @@ async function start(request: WaitingShellRequest, prepared: PreparedShellInvoca
   const read = withSharedLookups(() => getBuiltinShellReadPolicy(
     [cwd, ...writePaths, ...preparedShellExecutableReadPaths(prepared), shell.cmd], getPolicyHome(), homePath, boundary, "mxc",
   ));
+  await othersFirst();
+  lifecycle.signal.throwIfAborted();
   return boundary.run(() => startWaitingPosixShell({
     cwd, project: cwd, env: environment, allowRead: read.allowRead, allowWrite: writePaths, denyRead: read.denyRead, floorPierces: read.floorPierces,
   }, lifecycle));
