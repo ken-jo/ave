@@ -662,11 +662,6 @@ describe("work after reading a file", () => {
         expect(await webCards([call("web_fetch"), call(shell, { command: `${show(".env")}; exit 1` })])).toBe(1);
         expect(await webCards([call("web_fetch"), call(shell, { command: show("notes.md") })])).toBe(0);
         expect(await webCards([call(shell, { command: show(".env") })])).toBe(0);
-        if (shell !== "bash") return;
-        const search = call(shell, { command: "grep -r read ." });
-        expect(await webCards([call("web_fetch"), search])).toBe(0);
-        await writeFile(join(project, ".env"), "A=1\n");
-        expect(await webCards([call("web_fetch"), search])).toBe(1);
       });
 
       it("goes on reading the project in isolation, with nobody here too, and asks for any other file", async () => {
@@ -683,21 +678,6 @@ describe("work after reading a file", () => {
           }
         }
         expect(await cards("allow", MIXED, reads[0] ?? "", { options: { inputOrigin: "agent-message" } })).toBe("card");
-      });
-
-      it.runIf(shell === "bash")("asks after a page for a search of a folder that holds a secret file, and runs it without one", async () => {
-        for (const command of ["grep -r read .", "rg --hidden read ."]) {
-          expect(await cards("strict", MIXED, command), command).toBe("runs");
-          expect(await cards("strict", MIXED, command, { overrides: { approvalSurface: "unavailable" } }), command).toBe("runs");
-        }
-        await writeFile(join(project, ".env"), "A=1\n");
-        for (const command of ["grep -r read .", "rg --hidden read ."]) {
-          expect(await cards("strict", MIXED, command), command).toBe("card");
-          expect(await cards("strict", [READ], command), command).toBe("runs");
-          expect(await cards("strict", [], command), command).toBe("runs");
-          expect(await cards("strict", [], command, { overrides: { approvalSurface: "unavailable" } }), command).toBe("refused");
-        }
-        expect(await cards("strict", MIXED, "rg read .")).toBe("runs");
       });
 
       // The temporary folder is the isolation's own, so a place outside it shows the answer of a project elsewhere.

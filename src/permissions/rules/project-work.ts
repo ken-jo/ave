@@ -340,35 +340,34 @@ function pipedInputs(parts: readonly ShellStatement[], input: Input): readonly I
   return inputs;
 }
 
-interface StartedCommand { argv: readonly string[]; input: Input; /** Stands behind a pipe and reads nothing else as its input. */ piped: boolean; sets: readonly (readonly [name: string, value: string])[] }
+interface StartedCommand { argv: readonly string[]; input: Input; sets: readonly (readonly [name: string, value: string])[] }
 
 /** Every command that the statement shows, also in a loop, a subshell or a substitution. A word it does not show is empty. */
-function commandsIn(node: unknown, input: Input, found: StartedCommand[], piped = false): void {
+function commandsIn(node: unknown, input: Input, found: StartedCommand[]): void {
   if (typeof node !== "object" || node === null) return;
   const redirects = "redirects" in node ? node.redirects as readonly ShellRedirect[] : [];
   input = inputAfter(redirects, input);
-  piped &&= !redirects.some(({ effect, fileDescriptor = 0 }) => effect === "read" && fileDescriptor === 0);
   if ("kind" in node && node.kind === "command") {
     const { words, assignments } = node as ShellCommand;
-    found.push({ input, piped, argv: words.map(word => word.parts.some(part => part.kind === "substitution" && part.process) ? "/dev/fd/63" : staticShellWord(word) ?? ""),
+    found.push({ input, argv: words.map(word => word.parts.some(part => part.kind === "substitution" && part.process) ? "/dev/fd/63" : staticShellWord(word) ?? ""),
       sets: assignments.map(({ name, value }) => [name, staticShellWord(value) ?? ""] as const) });
   }
   // A form without a grammar here, such as `case`, may hold any command.
-  if ("kind" in node && node.kind === "unsupported") found.push({ argv: ["bash"], input: "unread", piped, sets: [] });
+  if ("kind" in node && node.kind === "unsupported") found.push({ argv: ["bash"], input: "unread", sets: [] });
   if ("kind" in node && node.kind === "pipeline") {
     const { statements } = node as Extract<ShellStatement, { kind: "pipeline" }>;
     const inputs = pipedInputs(statements, input);
-    statements.forEach((part, index) => { commandsIn(part, inputs[index], found, piped || index > 0); });
+    statements.forEach((part, index) => { commandsIn(part, inputs[index], found); });
     return;
   }
-  for (const part of Object.values(node)) commandsIn(part, input, found, piped);
+  for (const part of Object.values(node)) commandsIn(part, input, found);
 }
 
 /** The same for a plan, whose every command is already read. */
-function commandsOf(plan: WorkPlan, input: Input, found: StartedCommand[], piped = false): void {
-  if (plan.kind === "command") found.push({ argv: plan.argv, input, piped, sets: [] });
-  else if ("parts" in plan) plan.parts.forEach((part, index) => { commandsOf(part, plan.kind === "pipeline" && index > 0 ? "unread" : input, found, piped || plan.kind === "pipeline" && index > 0); });
-  else for (const part of [plan.left, plan.right]) commandsOf(part, input, found, piped);
+function commandsOf(plan: WorkPlan, input: Input, found: StartedCommand[]): void {
+  if (plan.kind === "command") found.push({ argv: plan.argv, input, sets: [] });
+  else if ("parts" in plan) plan.parts.forEach((part, index) => { commandsOf(part, plan.kind === "pipeline" && index > 0 ? "unread" : input, found); });
+  else for (const part of [plan.left, plan.right]) commandsOf(part, input, found);
 }
 
 const STANDARD_INPUT = /^(?:\/dev\/stdin|\/dev\/fd\/\d+|\/proc\/self\/fd\/\d+)$/u;
@@ -427,8 +426,6 @@ function textForRunner([name = "", ...args]: readonly string[]): string | undefi
 export interface CommandLineText {
   /** Every command the text starts, also behind wrappers and runners and in the shell text it hands on. */
   commands: readonly (readonly string[])[];
-  /** The ones whose own standard input is a pipe. */
-  piped: ReadonlySet<readonly string[]>;
   /** The ones that stand in handed-on shell text; words that may only be arguments are not in it. */
   handedOn: readonly (readonly string[])[];
   /** Acts on a server, publishes, reaches an engine outside the isolation, or hands on shell text that Ave cannot read. */
@@ -439,7 +436,7 @@ export interface CommandLineText {
 
 /** What a command shows of the work it starts, for a run where nobody can answer: Bash text, or the plan of a PowerShell text that Ave reads completely. */
 export function readCommandLineText(program: ShellStatement | WorkPlan): CommandLineText {
-  const commands: (readonly string[])[] = [], handedOn: (readonly string[])[] = [], fed = new Set<readonly string[]>();
+  const commands: (readonly string[])[] = [], handedOn: (readonly string[])[] = [];
   let elsewhere = false, handsOn = false;
   const visit = (statement: ShellStatement | WorkPlan, depth: number, standard: Input, runs: boolean): void => {
     const found: StartedCommand[] = [];
@@ -451,7 +448,7 @@ export function readCommandLineText(program: ShellStatement | WorkPlan): Command
       if (analysis?.ok) visit(analysis.program, depth + 1, rest, runs && run);
       else if (certain) elsewhere = true;
     };
-    for (const { argv, input, piped, sets } of found) {
+    for (const { argv, input, sets } of found) {
       const starts = startedCommands(argv, true);
       const packageText = codeRead(argv, false).shell;
       if (starts.length > MAX_STARTS || [...sets, ...argv.flatMap(word => { const [, name, value] = /^(\w+)=(.*)$/su.exec(word) ?? []; return name ? [[name, value ?? ""] as const] : []; })]
@@ -461,7 +458,6 @@ export function readCommandLineText(program: ShellStatement | WorkPlan): Command
       for (const started of starts) {
         const [name = "", ...args] = started;
         commands.push(started);
-        if (piped && started === starts[0]) fed.add(started);
         if (runs && (depth > 0 || argv[0] === "find" && started !== argv)) handedOn.push(started);
         elsewhere ||= actsElsewhere(started);
         const given = textForShell(started, input);
@@ -481,7 +477,7 @@ export function readCommandLineText(program: ShellStatement | WorkPlan): Command
     }
   };
   visit(program, 0, undefined, true);
-  return { commands, piped: fed, handedOn, actsElsewhere: elsewhere, handsOnShellText: handsOn };
+  return { commands, handedOn, actsElsewhere: elsewhere, handsOnShellText: handsOn };
 }
 
 const GIT_WITH_SERVER_OR_SETTINGS = new Set(["clone", "config", "fetch", "ls-remote", "pull", "push", "remote", "submodule"]);
