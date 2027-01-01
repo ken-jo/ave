@@ -66,7 +66,7 @@ import { isDestructiveShellArgv, noReusableRuleReason, MAX_LITERAL_COMMAND_LENGT
 import { isStagedTurnSource } from "../shared/staged-origins.js";
 import { PERMISSION_REVIEWER_FRAMEWORK_VERSION } from "../shared/permission-reviewer-framework.js";
 import type { ApprovalMemory, UserApprovalHitPayload, UserApprovalVerdict } from "../shared/permissions-events.js";
-import { decidePermission, isProjectFileEdit, policyDecision, policyEvidence, EXACT_HOST_RULE_REASON_CODE, GIT_BASH_HOST_RULE_REASON_CODE, HEADLESS_HOST_RULE_REASON_CODE, IN_PROJECT_READ_ONLY_REASON_CODE, NO_APPROVER_MESSAGE, SANDBOX_UNAVAILABLE_REASON, SHELL_ANALYSIS_LIMIT_REASON, SHELL_UNRESOLVED_OPERAND_REASON, SHELL_CONVERSATION_REASON_CODE, VERIFIED_HOST_READ_REASON_CODE, type PermissionDecisionRequest, type PermissionPipelineDecision } from "./decision-pipeline.js";
+import { decidePermission, isProjectFileChange, isProjectFileEdit, policyDecision, policyEvidence, EXACT_HOST_RULE_REASON_CODE, GIT_BASH_HOST_RULE_REASON_CODE, HEADLESS_HOST_RULE_REASON_CODE, IN_PROJECT_READ_ONLY_REASON_CODE, NO_APPROVER_MESSAGE, SANDBOX_UNAVAILABLE_REASON, SHELL_ANALYSIS_LIMIT_REASON, SHELL_UNRESOLVED_OPERAND_REASON, SHELL_CONVERSATION_REASON_CODE, VERIFIED_HOST_READ_REASON_CODE, type PermissionDecisionRequest, type PermissionPipelineDecision } from "./decision-pipeline.js";
 import { isNativeShellRequest } from "./headless-decisions.js";
 import { registeredUnattendedStageOf, reportUnattendedDenial, unattendedStageOf } from "./unattended-lane-registry.js";
 import { unattendedGenerationTool } from "./unattended-lane.js";
@@ -300,7 +300,7 @@ export interface PermissionCheckContext {
   shellUnresolvedOperand?: true;
   shellEscalated?: boolean;
   // Host-derived native file facts; never accepted from tool arguments.
-  fileWritePolicy?: { insideProject: boolean; checkpointAvailable?: boolean; directoryApproved: boolean; projectApprovalGeneration?: string };
+  fileWritePolicy?: { insideProject: boolean; /** The destination of a copy whose source lies elsewhere. */ destinationInsideProject?: boolean; checkpointAvailable?: boolean; directoryApproved: boolean; projectApprovalGeneration?: string };
   disposableSubstrate?: DisposableSubstrate;
   // Effective guest cwd sealed by the executor; usable only with a live confirmed broker route.
   guestCwd?: string;
@@ -2433,8 +2433,10 @@ export class PermissionManager {
     const headlessOwnerRun = context.headless === true || approvalUnavailable && ownerAwayTurn;
     const nativeShell = isNativeShellRequest({ kind: category, name: toolName, source });
     const headlessShellExecution = headlessOwnerRun && context.nativeToolLaunch === true && nativeShell && !context.disposableShellRoute;
-    const headlessProjectEdit = category === "write" &&
-      isProjectFileEdit({ name: toolName, source }) && (headlessOwnerRun || unattended !== undefined);
+    // A template stage deletes, copies and moves within its confirmed envelope.
+    const headlessProjectEdit = category === "write" && (unattended === undefined
+      ? headlessOwnerRun && isProjectFileChange({ name: toolName, source })
+      : isProjectFileEdit({ name: toolName, source }));
     const headless = approvalUnavailable || headlessShellExecution || headlessProjectEdit;
     let floor = context.floor;
     if (gitBashHost && headless && context.trustOrigin === "agent-message") {
@@ -2535,7 +2537,8 @@ export class PermissionManager {
       floor = undefined;
     }
     const insideRuleProject = headlessProjectEdit && projectRuleState?.ok ? createProjectMembership(projectRuleState.projectRoot) : undefined;
-    let headlessEditTargetEligible = headlessProjectEdit && context.fileWritePolicy?.insideProject === true && !!context.paths?.length;
+    let headlessEditTargetEligible = headlessProjectEdit && !!context.paths?.length &&
+      (context.fileWritePolicy?.insideProject === true || context.fileWritePolicy?.destinationInsideProject === true);
     let insideGrantScope = insideRuleProject !== undefined;
     for (const path of context.paths ?? []) {
       const evidence = withoutOwnStageFloor(evidenceForPath(path), path.runtimePath);
@@ -2545,7 +2548,8 @@ export class PermissionManager {
       secretRead ||= path.effect === "read" && evidence.secret !== null;
       notePathFacts(evidence);
       if (headlessEditTargetEligible) {
-        headlessEditTargetEligible = path.effect === "write" && path.runtimePath !== undefined && evidence.secret === null &&
+        // The source of a copy is only read: the answer for a read decides about it, and a secret one is refused below.
+        headlessEditTargetEligible = path.effect === "read" || path.effect === "write" && path.runtimePath !== undefined && evidence.secret === null &&
           !evidence.protectedControl && !evidence.projectEscape &&
           [path.lexical, path.runtimePath].every(spelling =>
             ![AGENTS_DOC_NAME, "agents.custom.md", "AGENTS.md.merged"].some(name =>

@@ -93,7 +93,7 @@ vi.mock("../image-preparation.js", async (importOriginal) => ({
 import type { Tool, ToolExecutionContext } from "../base.js";
 import { createDynamicTool } from "../base.js";
 import { ToolExecutor } from "../executor.js";
-import { OpenDocumentTool, ReadDocumentTool, ReadFileTool, ViewImageTool, WriteFileTool } from "../file-tools.js";
+import { CopyPathTool, DeleteFileTool, MoveFileTool, OpenDocumentTool, ReadDocumentTool, ReadFileTool, ViewImageTool, WriteFileTool } from "../file-tools.js";
 import { ToolRegistry } from "../registry.js";
 import { BashTool } from "../shell-tools.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
@@ -412,6 +412,23 @@ describe("executor canonical file workload-broker route", () => {
     expect(result?.content).toContain("Execution route unavailable");
     expect(readFileSync(hostPath, "utf8")).toBe("host-original");
     expect(broker.execute).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["delete_file", { path: "/git/a.txt" }, true], ["delete_file", { path: "/tmp/a.txt" }, false],
+    ["move_file", { sourcePath: "/git/a.txt", destinationPath: "b.txt" }, true], ["move_file", { sourcePath: "/etc/a", destinationPath: "b.txt" }, false],
+    ["copy_path", { sourcePath: "/etc/a", destinationPath: "b.txt" }, true], ["copy_path", { sourcePath: "a.txt", destinationPath: "/etc/b" }, false],
+  ] as const)("a run without a person: %s %j in the guest runs: %s", async (name, input, runs) => {
+    broker.execute.mockResolvedValue({ output: "done", isError: false });
+    const registry = new ToolRegistry();
+    for (const tool of [new DeleteFileTool(), new MoveFileTool(), new CopyPathTool()]) registry.register(tool);
+    const manager = new PermissionManager(join(root, "permissions.json"));
+    manager.setMode("allow");
+    const [result] = await new ToolExecutor(registry, undefined, manager).executeAll([{ id: "c", name, input }], {
+      executionCwd: "/git", sessionId: "unattended", permissionContext: { trustOrigin: "user-keyboard", approvalSurface: "unavailable", headless: true, ownerUnattended: true },
+    });
+    expect(result?.is_error === true, result?.content).toBe(!runs);
+    expect(broker.execute).toHaveBeenCalledTimes(runs ? 1 : 0);
   });
 
   it.each([

@@ -114,6 +114,46 @@ describe("checkpointed project file writes", () => {
       await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
     });
 
+    // Owner decisions 2026-12-24 and 2026-12-31: with nobody there, files outside the project, protected and secret ones are refused.
+    it.each([
+      ["delete in the project", "delete_file", ["notes.md"], true],
+      ["delete in a folder handed in", "delete_file", ["../extra/o.md"], true],
+      ["delete outside", "delete_file", ["../outside/o.md"], false],
+      ["delete a secret file", "delete_file", [".env"], false],
+      ["delete a protected file", "delete_file", [".vscode/tasks.json"], false],
+      ["delete AGENTS.md", "delete_file", ["AGENTS.md"], false],
+      ["move in the project", "move_file", ["notes.md", "new.md"], true],
+      ["move to a folder handed in", "move_file", ["notes.md", "../extra/new.md"], true],
+      ["move outside", "move_file", ["notes.md", "../outside/new.md"], false],
+      ["move in from outside", "move_file", ["../outside/o.md", "new.md"], false],
+      ["move a secret file", "move_file", [".env", "new.md"], false],
+      ["copy in the project", "copy_path", ["notes.md", "new.md"], true],
+      ["copy in from outside, which only reads there", "copy_path", ["../outside/o.md", "new.md"], true],
+      ["copy outside", "copy_path", ["notes.md", "../outside/new.md"], false],
+      ["copy over a secret file", "copy_path", ["notes.md", ".env"], false],
+      ["copy a secret file", "copy_path", [".env", "new.md"], false],
+    ] as const)("%s", async (_name, tool, spelled, runs) => {
+      const extra = join(root, "extra");
+      for (const folder of [extra, join(root, "outside"), join(project, ".vscode")]) await mkdir(folder);
+      for (const file of ["notes.md", ".env", ".vscode/tasks.json", "AGENTS.md", "../extra/o.md", "../outside/o.md"]) await writeFile(join(project, file), "kept");
+      const [path, destinationPath] = spelled.map((name) => join(project, name));
+      const input = destinationPath === undefined ? { path } : { sourcePath: path, destinationPath };
+      // The decision is under test; a real move needs a native helper that a checkout may lack.
+      const execute = vi.spyOn({ delete_file: DeleteFileTool, move_file: MoveFileTool, copy_path: CopyPathTool }[tool].prototype, "execute").mockResolvedValue({ output: "done", isError: false });
+      const attempt = async (mode: "strict" | "auto" | "allow") => {
+        manager.setMode(mode);
+        const [answer] = await turn(() => run(tool, input, { permissionContext: { ...context, additionalDirectories: [root], projectDirectories: [extra] } }));
+        return answer;
+      };
+      // Without a saved grant only Allow changes a file.
+      for (const mode of ["strict", "auto"] as const) expect((await attempt(mode)).is_error, mode).toBe(true);
+      expect(execute).not.toHaveBeenCalled();
+      const result = await attempt("allow");
+      expect(result.is_error === true, result.content).toBe(!runs);
+      expect(execute).toHaveBeenCalledTimes(runs ? 1 : 0);
+      expect(requestAndWait).not.toHaveBeenCalled();
+    });
+
     it("writes with a saved project Edit rule", async () => {
       manager.setMode("strict");
       await savedEdit();

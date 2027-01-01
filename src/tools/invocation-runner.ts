@@ -7,7 +7,7 @@ import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { commitTerminalRow, type TerminalDenialLifecycle, type TerminalDenyKind } from "./invocation-ledger.js";
 import { unansweredNotice, unansweredRefusal } from "./headless-denial-notice.js";
 import { patchTakesFileAway } from "../shared/patch-envelope.js";
-import { isDirectRuleAsk, isNoApproverDenial, isProjectFileEdit, otherPrincipalFloor, permissionFloorCode } from "../permissions/decision-pipeline.js";
+import { isDirectRuleAsk, isNoApproverDenial, isProjectFileChange, isProjectFileEdit, otherPrincipalFloor, permissionFloorCode } from "../permissions/decision-pipeline.js";
 import { mcpIsolationCardFact } from "./pipeline/mcp-isolation-card-fact.js";
 import { approvalCardRuleVerdict, classifyApprovalRuleVerdict } from "./pipeline/approval-memory-skip.js";
 import { resolveOwnerPluginSandboxRoot } from "../plugins/plugin-storage-layout.js";
@@ -1671,7 +1671,7 @@ async function runToolInvocationAttempt(
           : undefined;
     const ownerAwayTurn = permissionContext.ownerUnattended === true ||
       turnExtensionPolicyContext.getStore()?.withholdSessionAuthority === true;
-    const checkFileAttendance = ownerAwayTurn && isProjectFileEdit({ name: tool.name, source });
+    const checkFileAttendance = ownerAwayTurn && isProjectFileChange({ name: tool.name, source });
     const checkShellAttendance = () => hostShellToolName !== undefined && !disposableShellRouteSelected() &&
       (hostShellExecutionPlan?.mode === "plain" || ownerAwayTurn);
     const approvalSessionId = permissionContext.unattributedApproval ? undefined : sessionId;
@@ -3071,14 +3071,17 @@ async function runToolInvocationAttempt(
       });
     });
     // A guest's file has no host target. With nobody here to ask, an edit is judged by the guest path it spells.
-    const guestFolder = brokeredFileRouteSelected && invocationPermissionContext.headless === true && isProjectFileEdit({ name: tool.name, source })
+    const guestFolder = brokeredFileRouteSelected && invocationPermissionContext.headless === true && isProjectFileChange({ name: tool.name, source })
       ? brokeredFileCapability : undefined;
-    let guestEditPaths: readonly string[] = [];
+    let guestTargets: { path: string; effect: "read" | "write" }[] = [];
     if (guestFolder !== undefined) {
       const { resolveBrokeredWorkloadPath } = await import("../workload/runtime.js");
-      try { guestEditPaths = declaredPaths.map((path) => resolveBrokeredWorkloadPath(guestFolder, path)); }
+      try {
+        guestTargets = declaredPaths.map((declared) => ({ path: resolveBrokeredWorkloadPath(guestFolder, declared),
+          effect: canonicalFilePathEffect(tool, finalInput, resolveToolPathForPermission(declared, executionCwd), executionCwd) }));
+      }
       catch { return await denyUnresolvedFileTargets("Cannot resolve write target"); }
-      invocationPermissionContext.paths = guestEditPaths.map((path) => ({ lexical: path, canonical: path, runtimePath: path, effect: "write" as const }));
+      invocationPermissionContext.paths = guestTargets.map(({ path, effect }) => ({ lexical: path, canonical: path, runtimePath: path, effect }));
     }
     if (canonicalFileTool?.name === "delete_file") {
       const criticalTarget = canonicalTargets.map((target) => criticalDeleteTargetFor({ lexical: target.filePath, canonical: target.canonicalPath }, [executionCwd])).find((target) => target !== undefined);
@@ -3176,8 +3179,12 @@ async function runToolInvocationAttempt(
       // letter. The matching form stays on the membership test above.
       : insideProject ? await isCodeCheckpointAvailable(await Promise.all(canonicalTargets.map((target) => checkpointMutationIdentity(target.filePath)))) : undefined;
     const fileWritePolicy = isCanonicalFileTool(tool) && invocationCategory === "write" ? {
-      insideProject: insideProject || guestFolder !== undefined && guestEditPaths.length > 0
-        && guestEditPaths.every((path) => path.startsWith(`${guestFolder.workload.cwd.replace(/\/$/u, "")}/`)),
+      insideProject: insideProject || guestFolder !== undefined && guestTargets.length > 0
+        && guestTargets.every(({ path, effect }) => effect === "read" || path.startsWith(`${guestFolder.workload.cwd.replace(/\/$/u, "")}/`)),
+      destinationInsideProject: !insideProject && nativeFileWrite && tool.name === "copy_path" && areProjectWriteTargetsInside(
+        canonicalTargets.filter((target) => canonicalFilePathEffect(tool, finalInput, target.filePath, executionCwd) === "write"),
+        [executionCwd, ...(permissionContext.projectDirectories ?? [])].map((root) => caseFoldForMatch(foldCanonicalPathSeparators(resolveToolPathForPermission(root, executionCwd)))),
+        projectRoots, unsealedRuleSubject?.kind === "edit" ? unsealedRuleSubject.paths : undefined),
       checkpointAvailable, directoryApproved: false,
     } : undefined;
 
