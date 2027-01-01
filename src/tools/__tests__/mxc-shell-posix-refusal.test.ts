@@ -110,7 +110,7 @@ afterEach(async () => {
 });
 
 const prepare = (options: { backgroundable?: boolean; cwdIdentity?: ReturnType<typeof captureShellWorkingDirectoryIdentity> } = {}) =>
-  prepareMxcPosixShellLaunch({
+  prepareMxcPosixShellLaunch({ savedFileDenies: undefined,
     cwd, egressToken: invocation.token, commandLine: "printf control", env: { PATH: "/usr/bin:/bin" },
     allowRead: [cwd], allowWrite: [cwd], denyRead: [], floorPierces: [], timeoutMs: 0,
     ...options,
@@ -232,7 +232,7 @@ describe("POSIX container launch requests and refusals", () => {
     const originalExecPath = process.execPath;
     process.execPath = "/home/example/.bun/bin/bun";
     const onRefused = vi.fn();
-    const stage = () => prepareMxcPosixShellLaunch({ ...input, enclosingRepository, _onEnclosingRepositoryRefusedForTest: onRefused }, lifecycle);
+    const stage = () => prepareMxcPosixShellLaunch({ savedFileDenies: undefined, ...input, enclosingRepository, _onEnclosingRepositoryRefusedForTest: onRefused }, lifecycle);
     const launch = await (session ? session.run(stage) : stage())
       .finally(() => { process.execPath = originalExecPath; });
     const [staging] = readdirSync(runtimeRoot);
@@ -297,7 +297,7 @@ describe("POSIX container launch requests and refusals", () => {
       return { ...lookups, children: (path, limit) => path === root || path.startsWith(`${root}/`) ? lookups.children(path, limit) : [] };
     });
     // The grant inside the denied folder splits the outer one.
-    const launch = await prepareMxcPosixShellLaunch({
+    const launch = await prepareMxcPosixShellLaunch({ savedFileDenies: undefined,
       cwd, egressToken: invocation.token, commandLine: "printf control", env: { PATH: "/usr/bin:/bin" },
       allowRead: [cwd], allowWrite: [cwd, own, other], denyRead: [state], floorPierces: [], timeoutMs: 0,
     }, lifecycle);
@@ -324,7 +324,7 @@ describe("POSIX container launch requests and refusals", () => {
   posixIt("refuses a working directory inside another instance's runtime root", async () => {
     const other = join(runtimeRoot, "..", "fedc4321");
     mkdirSync(other);
-    await expect(prepareMxcPosixShellLaunch({
+    await expect(prepareMxcPosixShellLaunch({ savedFileDenies: undefined,
       cwd: other, egressToken: invocation.token, commandLine: "printf control", env: { PATH: "/usr/bin:/bin" },
       allowRead: [cwd], allowWrite: [cwd], denyRead: [], floorPierces: [], timeoutMs: 0,
     }, lifecycle)).rejects.toThrow("Container shell working directory is inside the sandbox runtime root");
@@ -432,7 +432,7 @@ describe("POSIX container launch requests and refusals", () => {
 describe("a macOS shell that waits for its command", () => {
   let waitingLife: ReturnType<typeof createContainedShellLifecycle>;
   const waitingReads = (): string[] => [cwd, "/bin/bash"];
-  const waitInput = () => ({ cwd, env: { PATH: "/usr/bin:/bin" }, allowRead: waitingReads(), allowWrite: [cwd], denyRead: [], floorPierces: [] });
+  const waitInput = () => ({ savedFileDenies: undefined, cwd, env: { PATH: "/usr/bin:/bin" }, allowRead: waitingReads(), allowWrite: [cwd], denyRead: [], floorPierces: [] });
 
   beforeEach(() => { waitingLife = createContainedShellLifecycle(); });
   afterEach(async () => { expect(await waitingLife.dispose()).toEqual([]); });
@@ -532,7 +532,7 @@ describe("a macOS shell that waits for its command", () => {
     supervisors();
     const under = (patterns: string[]) => {
       const denies = savedFileDenies(cwd, patterns.map(pattern => ({ pattern, action: "deny" as const })));
-      return { ...waitInput(), ...(denies === undefined ? {} : { savedFileDenies: denies }) };
+      return { ...waitInput(), savedFileDenies: denies };
     };
     const waiting = await startWaitingPosixShell(under(waits), waitingLife);
     const launch = await prepareMxcPosixShellLaunch({ ...under(comes), egressToken: invocation.token, commandLine: "exec /bin/bash -c ls",

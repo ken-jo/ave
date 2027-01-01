@@ -1525,10 +1525,10 @@ export async function executeAuthorizedToolInvocation(
     const finalExecutionRouteGrant = finalizeExecutionRouteGrant === undefined
       ? executionRouteGrant
       : await finalizeExecutionRouteGrant();
-    const fileDenies = await services.permissionManager?.savedFileDenies(executionCwd);
-    const ctx: ToolExecutionContext = {
+    // Named in the type, so that a tool never starts without an answer to what the person closed.
+    const ctx: ToolExecutionContext & { savedFileDenies: ToolExecutionContext["savedFileDenies"] } = {
       ...executionContext,
-      ...(fileDenies === undefined ? {} : { savedFileDenies: fileDenies }),
+      savedFileDenies: await services.permissionManager?.savedFileDenies(executionCwd),
       ...(context.fileTargetSeal === undefined ? {} : { fileTargetSeal: context.fileTargetSeal }),
       ...(context.authorizeGrepCandidate === undefined ? {} : { authorizeGrepCandidate: context.authorizeGrepCandidate }),
       ...(context.imageTargetPath === undefined ? {} : { imageTargetPath: context.imageTargetPath }),

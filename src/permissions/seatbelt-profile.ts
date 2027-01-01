@@ -1,3 +1,4 @@
+import type { LockedFolders } from "./closed-file-folders.js";
 import { denyCovers, type IsolatedFileDeny } from "./rules/scoped-rule-matcher.js";
 import type { ClosedGitContainer } from "./sandbox-write-policy.js";
 import type { EnclosingRepositoryGrant } from "./enclosing-repository-discovery.js";
@@ -369,6 +370,8 @@ interface SavedFileDenyInput {
   readonly rules: readonly IsolatedFileDeny[];
   /** The run's own home and temporary folder. */
   readonly own: readonly string[];
+  /** The folders above the files that a pattern closes now. */
+  readonly locked: LockedFolders;
   /** Where a shell starts. */
   readonly shellFolder?: string;
 }
@@ -404,15 +407,15 @@ export function seatbeltHoldsFileDeny(deny: IsolatedFileDeny): boolean {
 
 /**
  * The person's saved rules, above every other rule of the profile. A closed file's name and size stay visible; a file closed for
- * reading cannot be changed or moved either, since under another name it would be open. The folders above a closed path, as far as
- * the rule names them, cannot be moved away.
+ * reading cannot be changed or moved either, since under another name it would be open. The folders above a closed file cannot
+ * be moved away, removed or replaced.
  */
-function savedFileDenyForms({ rules, own, shellFolder }: SavedFileDenyInput, lookups: PosixPolicyLookups): string {
+function savedFileDenyForms({ rules, own, locked, shellFolder }: SavedFileDenyInput, lookups: PosixPolicyLookups): string {
   const kept = [...new Set(own.flatMap(path => [path, canonicalPath(path, true, lookups)])), "/dev"];
   // A program that starts reads the root folder. The shell of macOS keeps the text of a here-document in its working folder.
   const unheld = [pathFilter("literal", "/"), ...(shellFolder === undefined ? [] : storedNames(shellFolder).map(path => regexFilter(`^${escapeSeatbeltRegex(path)}/sh-thd-[0-9]+$`)))];
   const groups = new Map<string, { operations: string; open: readonly string[]; filters: Set<string> }>();
-  const moves = new Set<string>(), named = new Set<string>();
+  const moves = new Set<string>();
   for (const deny of rules) {
     const covered = deny.access === "read" ? SYSTEM_FOLDERS.filter(folder => deny.path.toLowerCase() !== folder.toLowerCase() && denyCovers(deny, folder)) : [];
     const operations = `${deny.access === "read" ? "file-read* file-read-data " : ""}${FILE_WRITE_DENY} file-write-create file-write-unlink`;
@@ -425,17 +428,15 @@ function savedFileDenyForms({ rules, own, shellFolder }: SavedFileDenyInput, loo
     for (let parent = posix.dirname(wildcard === -1 ? deny.path : `${deny.path.slice(0, wildcard)}x`); parent !== "/"; parent = posix.dirname(parent)) {
       for (const path of storedNames(parent)) moves.add(pathFilter("literal", path));
     }
-    // A folder named inside a pattern: moved away, what it holds would match no more.
-    if (wildcard !== -1) for (let end = deny.path.indexOf("/", wildcard); end !== -1; end = deny.path.indexOf("/", end + 1)) {
-      const folder = deny.path.slice(0, end);
-      if (!/[*?]/u.test(posix.basename(folder))) for (const path of storedNames(folder)) named.add(regexFilter(`^${savedPatternBody(path)}$`));
-    }
   }
   const outside = (filters: ReadonlySet<string>, open: readonly string[]) => `(require-all (require-any ${[...filters].join(" ")}) ${
     [...open.map(path => pathFilter("subpath", path)), ...unheld].map(filter => `(require-not ${filter})`).join(" ")})`;
   const forms = [...groups.values()].map(({ operations, open, filters }) => `(deny ${operations} ${outside(filters, open)})\n`);
+  for (const filter of manyPathFilters("literal", locked.folders.flatMap(storedNames), lookups.foldsCase)) moves.add(filter);
+  if (locked.wholly.length > 0) {
+    forms.push(`(deny file-write-unlink (require-all (vnode-type DIRECTORY) ${outside(new Set(locked.wholly.map(root => pathFilter("subpath", root))), kept)}))\n`);
+  }
   if (moves.size > 0) forms.push(`(deny ${MOVE_DENY} ${outside(moves, kept)})\n`);
-  if (named.size > 0) forms.push(`(deny file-write-unlink ${outside(named, kept)})\n`);
   return forms.join("");
 }
 

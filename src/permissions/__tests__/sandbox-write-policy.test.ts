@@ -198,7 +198,7 @@ describe("mandatory sandbox control-file writes", () => {
       }).request.seatbelt.profileOverride : composeSeatbeltHolderLaunch({
         command: "/bin/true", args: [], cwd: project, env: {}, readRoots: [], writeRoots: [project], network: "offline",
         labels: { holder: "dev.ave.holder.itest.btest.h1", boot: "dev.ave.holder.itest.btest.all", instance: "dev.ave.holder.itest.any" },
-      }, { floors, lookups, allowWrite: mandatory.allowWrite, routingPins: mandatory.routingPins }).profile;
+      }, { fileDenies: { rules: [], own: [], locked: { folders: [], wholly: [] } }, floors, lookups, allowWrite: mandatory.allowWrite, routingPins: mandatory.routingPins }).profile;
       for (const link of [bridge, nestedLink, entry]) {
         expect(mandatory.routingPins).toContain(link);
         expect(heldInPlace(profile, link)).toBe(true);

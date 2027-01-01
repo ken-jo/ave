@@ -151,7 +151,7 @@ function fixture(
       ...(seconds === undefined ? {} : { timeoutSeconds: seconds }) });
     const running = runAdmittedAgentWork({ ...owner, commandRoute: route }, () =>
       runWithEffectGateContext({ headless, sessionId: owner.sessionId, toolName: "bash" }, () =>
-        spawnWithSandbox(parsed.command, cwd, [cwd], parsed.timeoutSeconds, prepared, controller.signal, undefined,
+        spawnWithSandbox(parsed.command, cwd, [cwd], parsed.timeoutSeconds, prepared, undefined, controller.signal, undefined,
           undefined, owner.sessionId, undefined, plan, { start: startInBackground, headless })));
     if (availabilityFlipAt === "directory-hold") preparedAvailability.current = false;
     return running;

@@ -101,7 +101,10 @@ export class ProjectRuleScopes {
     // A project's first load changes no decision made so far: nothing is decided for a project before its rules are loaded (`stateFor`
     // throws), and no other project reads them. Only a load that replaces what was already read is a policy change. Without this, a
     // session that starts work in another folder (each stage of a template run has its own) would void every approval card still open.
-    const replaced = this.states.has(location.identity);
+    // Nor does reading the same rules again.
+    const content = (read: ProjectRuleState) => canonicalStringify(read.ok ? read.rules : { error: read.error.message });
+    const before = this.states.get(location.identity);
+    const replaced = before !== undefined && content(before) !== content(state);
     this.states.set(location.identity, state);
     this.policyVersions.set(location.identity, loadedPolicy && policyVersion !== undefined && isPersistedPolicyVersionCurrent(policyVersion) ? policyVersion : undefined);
     if (replaced) this.revision += 1;

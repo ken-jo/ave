@@ -5261,7 +5261,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "permissionsTab.savedApprovalsFile": "저장된 승인 파일(user-approvals.json)",
   "permissionsTab.unifiedRulesTitle": "권한 규칙",
   "permissionsTab.shellOutsideSandbox": "샌드박스 밖에서는 정확히 일치하거나 접두사가 일치하는 허용 규칙을 저장하면 일치하는 명령은 다시 묻지 않고 실행됩니다.",
-  "permissionsTab.unifiedRulesDescription": "프로젝트·사용자 규칙과 정확히 일치하는 영구·세션 승인을 함께 표시합니다. 철회하면 해당 항목의 적용이 중단됩니다.",
+  "permissionsTab.unifiedRulesDescription": "프로젝트·사용자 규칙과 정확히 일치하는 영구·세션 승인을 함께 표시합니다. 철회하면 해당 항목의 적용이 중단됩니다. 파일에 이미 있는 다른 이름(하드 링크)은 규칙으로 막을 수 없습니다.",
   "permissionsTab.unifiedRulesLoadError": "일부 권한 항목을 불러오지 못했습니다. 기존 파일은 덮어쓰지 않았습니다.",
   "permissionsTab.actionAsk": "확인 요청",
   "permissionsTab.scopeProject": "프로젝트",

@@ -106,7 +106,7 @@ it.runIf(hostPlatform === "darwin" || hostPlatform === "linux")("rejects a direc
   const cwd = process.cwd();
   const prepared = prepareSandboxFixture("true", cwd);
   const home = preparedShellCommand(prepared).homePath;
-  const result = await spawnWithSandbox("true", cwd, [cwd], undefined, prepared);
+  const result = await spawnWithSandbox("true", cwd, [cwd], undefined, prepared, undefined);
   expect(result).toMatchObject({
     output: expect.stringContaining("POSIX container shell route is unavailable"),
     isError: true,

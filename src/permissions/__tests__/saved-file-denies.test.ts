@@ -15,7 +15,7 @@ beforeEach(() => {
   store = join(root, "permissions.json");
   mkdirSync(project);
 });
-afterEach(() => { bindExtensionFileDenies(() => []); rmSync(root, { recursive: true, force: true }); });
+afterEach(() => { bindExtensionFileDenies(async () => []); rmSync(root, { recursive: true, force: true }); });
 
 const deny = (...patterns: string[]) => savedFileDenies(project, patterns.map(pattern => ({ pattern, action: "deny" as const })));
 
@@ -63,16 +63,38 @@ describe("the one list of saved file denies", () => {
     expect(isolatedFileDenies(await manager.savedFileDenies(project)).map(each => each.rule)).toEqual(["Read(late.txt)"]);
   });
 
-  it("gives extensions the rules of every open project, and absolute rules without one", async () => {
+  it("moves no decision by reading the same rules again, and moves it when they changed", async () => {
+    await new PermissionManager(store).addRulePersist({ pattern: "WebFetch(domain:example.test)", action: "allow" }, { kind: "user" });
+    await new PermissionManager(store).addRulePersist({ pattern: "Read(one.txt)", action: "deny" }, { kind: "project", projectCwd: project });
+    // Saving into a file this manager has not read leaves it to be read at the next question.
+    const manager = new PermissionManager(store);
+    await manager.addRulePersist({ pattern: "WebFetch(domain:example.test)", action: "allow" }, { kind: "user" });
+    await manager.ensureProjectRulesLoaded(project);
+    const epoch = manager.getPolicyEpoch();
+    await manager.savedFileDenies(project);
+    await manager.savedFileDeniesOfProjects([project]);
+    writeFileSync(join(project, "one.txt"), "");
+    await manager.savedFileDenies(project);
+    expect(manager.getPolicyEpoch()).toBe(epoch);
+    await new PermissionManager(store).addRulePersist({ pattern: "Read(two.txt)", action: "deny" }, { kind: "user" });
+    await manager.savedFileDenies(project);
+    expect(manager.getPolicyEpoch()).not.toBe(epoch);
+  });
+
+  it("gives extensions the rules of every known project in a process that has opened none", async () => {
     const manager = new PermissionManager(store), other = join(root, "other");
     mkdirSync(other);
     await manager.addRulePersist({ pattern: "Read(key.txt)", action: "deny" }, { kind: "user" });
     await manager.addRulePersist({ pattern: `Read(${root}/vault/**)`, action: "deny" }, { kind: "user" });
-    bindExtensionFileDenies(() => manager.savedFileDeniesOfOpenProjects());
-    const paths = () => extensionFileDenies().map(each => each.path).sort();
-    expect(paths()).toEqual([`${root}/vault`]);
-    for (const each of [project, other]) await manager.ensureProjectRulesLoaded(each);
-    expect(paths()).toEqual([`${other}/key.txt`, `${project}/key.txt`, `${root}/vault`].sort());
+    await manager.addRulePersist({ pattern: "Read(**/own.txt)", action: "deny" }, { kind: "project", projectCwd: other });
+    const closed = async (known: string[]) => {
+      const started = new PermissionManager(store);
+      bindExtensionFileDenies(() => started.savedFileDeniesOfProjects(known));
+      return (await extensionFileDenies()).map(each => each.path).sort();
+    };
+    // A project with rules of its own counts although nothing names it.
+    expect(await closed([])).toEqual([`${other}/**/own.txt`, `${other}/key.txt`, `${root}/vault`].sort());
+    expect(await closed([project])).toEqual([`${other}/**/own.txt`, `${other}/key.txt`, `${project}/key.txt`, `${root}/vault`].sort());
   });
 });
 

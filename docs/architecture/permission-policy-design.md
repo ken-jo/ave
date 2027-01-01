@@ -3224,20 +3224,29 @@ paths with it, and the composers of the isolation turn the same list into rows, 
 - A rule on a folder closes what lies in it. `*` and `?` stay within one name, `**` spans folders. `~`, brackets and braces are refused when
   the rule is saved, with the reason; so is, on Linux, a pattern with `**` that begins at the root of the disk.
 - The isolation is wider in one point: what is closed for reading cannot be changed or moved there, since under another name it would be open.
-  The folders above it that the rule names cannot be moved away, and for a path that does not exist yet they cannot be created. A file's name and size stay visible.
+  A closed file is known by its path, so the folders above it keep their place while a command runs: none can be moved, removed or replaced, from the
+  file up to the write folder. Both systems find them by the same look-up when the command starts; folders without a closed file can be moved as ever.
+  For a path that does not exist yet, the folders it names cannot be created. A file's name and size stay visible.
 - The run's own `HOME` and temp folder and `/dev` are not the person's files and stay open under every rule. A rule on a folder above the
   system's program folders leaves those open; a rule on one of them, or inside one, holds. Programs installed elsewhere are closed by such a rule.
 - On macOS a name in composed and in decomposed form is one file, as case is one. Beside one ASCII character `?` takes a run of other characters in
   the isolation, which is wider than in the file tools. The temporary file the system's shell writes for a here-document (`sh-thd-<number>` in the
   folder the command starts in) stays open: that shell takes no other folder for it, and without it `<<` fails in a closed project.
 - macOS holds a pattern by name, so also for files that appear later. Linux holds real paths: a pattern is looked up when the command starts,
-  and the result is kept as long as no folder it was read from has changed. A folder that cannot be listed is closed whole. A rule that needs
+  and the result is kept as long as no folder it was read from has changed (macOS keeps the same look-up, for the folders above the files). A folder that cannot be listed is closed whole. A rule that needs
   more than 1,000 mounts, or ten seconds to look up, refuses the command and names a spelling that works; the settings say so when it is saved.
+  On macOS, with more than 400 such folders, every folder inside the fullest entries of the write folder (often `node_modules`) keeps its place instead;
+  after ten seconds, every folder of that write folder does.
 - A refusal inside an isolated command names the rule when the output names the path.
-- Extensions, their workers and MCP servers start with the closed files closed, by the rules of every open project. One fails to start, naming
-  the rule, only when a rule closes its program or its whole folder. A rule saved while one runs holds from its next start.
+- Extensions, their workers and MCP servers start with the closed files closed, by the rules of every known project. One fails to start, naming
+  the rule, only when a rule closes its program or its whole folder. A rule saved while one runs holds from its next start. The rules of every
+  registered project, and of each project that has rules of its own, are read before the first one starts with the app; rules that cannot be read stop the start.
+- The look-up is made once for a start and is no part of the decision, so files that come and go never void it. Reading the saved rules again moves the
+  decision's epoch only when their content changed; a call refused for that names the part that did.
+- What the person closed is a required part of every start of an isolated command and of every holder, so a new way to start one does not compile without it.
+- On Linux a running extension keeps what was mounted at its start: a file that the host renames over a closed one is open to it until its next start.
 - A command without isolation is refused when it names a file closed for reading, or writes one closed for changing. What its programs open is not held.
-- Not held either: a version stored in Git, and what the person opens or attaches.
+- Not held either: another name (hard link) that a file had before the rule or the command, a folder that a command makes itself and moves, a version stored in Git, and what the person opens or attaches.
 - Windows: the file tools hold these rules, and a command that names a closed file is refused, with isolation or without. What an isolated command's
   programs, extensions and servers open is not held yet.
 

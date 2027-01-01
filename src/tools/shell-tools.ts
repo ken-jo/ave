@@ -2589,11 +2589,11 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
         input.command,
         spawnCwd,
         writePaths,
-        input.timeoutSeconds, prepared, ctx.abortSignal, outputCapture,
+        input.timeoutSeconds, prepared, ctx.savedFileDenies, ctx.abortSignal, outputCapture,
         outputProgress, sessionId, hostSpawnAuthorization, hostShellPlan,
         backgroundable ? { start: startInBackground,
           headless: ctx.headless === true || startedOnCommandLine(currentEffectGateContext()?.permissionContext?.start) } : undefined,
-        ctx.cwd, enclosingRepository, ctx.newRepositories, ctx.isolatedRead, ctx.savedFileDenies,
+        ctx.cwd, enclosingRepository, ctx.newRepositories, ctx.isolatedRead,
       ), ctx.verifiedShellCommand, verifiedIdentity, ctx.abortSignal,
         { command: input.command, cwd: spawnCwd, plan: hostShellPlan });
       if (checked.refused) return checked.result;
@@ -3429,7 +3429,7 @@ async function runPosixContainerShell(input: {
   readonly enclosingRepository?: EnclosingRepositoryGrant;
   readonly newRepositories?: readonly string[];
   readonly isolatedRead?: string;
-  readonly savedFileDenies?: SavedFileDenies;
+  readonly savedFileDenies: SavedFileDenies | undefined;
   readonly homePath: string;
   readonly env: Readonly<Record<string, string>>;
   readonly timeoutSeconds: number | undefined;
@@ -3511,7 +3511,7 @@ async function runPosixContainerShell(input: {
         ...(input.newRepositories === undefined ? {} : { newRepositories: input.newRepositories }),
         ...withIsolatedRead(read, input.isolatedRead), allowWrite: writePaths, denyRead: read.denyRead,
         env: input.env, timeoutMs, ownHome: input.homePath,
-        ...(input.savedFileDenies === undefined ? {} : { savedFileDenies: input.savedFileDenies }),
+        savedFileDenies: input.savedFileDenies,
         backgroundable: input.background !== undefined,
         ...(backgroundShellId !== undefined && isValidSessionId(sessionId)
           ? { backgroundHandle: { sessionId, shellId: backgroundShellId } } : {}),
@@ -3797,6 +3797,7 @@ export async function spawnWithSandbox(
   writePaths: readonly string[],
   requestedTimeoutSeconds: number | undefined,
   prepared: PreparedShellInvocation,
+  savedFileDenies: SavedFileDenies | undefined,
   signal?: AbortSignal,
   outputCaptureFactory?: BoundOutputCaptureFactory,
   progress?: ToolOutputProgressSink,
@@ -3808,7 +3809,6 @@ export async function spawnWithSandbox(
   enclosingRepository?: EnclosingRepositoryGrant,
   newRepositories?: readonly string[],
   isolatedRead?: string,
-  savedFileDenies?: SavedFileDenies,
 ): Promise<SpawnResult> {
   const plan = suppliedPlan ?? getHostShellExecutionPlan();
   const releaseClaim = claimPreparedShellInvocation(prepared);
@@ -3836,7 +3836,7 @@ export async function spawnWithSandbox(
       ...(enclosingRepository === undefined ? {} : { enclosingRepository }),
       ...(newRepositories === undefined ? {} : { newRepositories }),
       ...(isolatedRead === undefined ? {} : { isolatedRead }),
-      ...(savedFileDenies === undefined ? {} : { savedFileDenies }),
+      savedFileDenies,
       writePaths, readPaths: [...preparedShellExecutableReadPaths(prepared), shell.cmd], homePath, env: environment,
       timeoutSeconds: requestedTimeoutSeconds, toolName: "bash", toolUseId: preparedShellToolUseId(prepared), sessionId,
       signal, outputCaptureFactory, progress, ...(probe === undefined ? {} : { cwdProbe: probe }), spawnAuthorization,
@@ -4922,7 +4922,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
         command,
         spawnCwd,
         writePaths,
-        input.timeoutSeconds, hostShellPlan, ctx.abortSignal, outputCapture,
+        input.timeoutSeconds, hostShellPlan, ctx.savedFileDenies, ctx.abortSignal, outputCapture,
         outputProgress,
         typeof ctx.metadata.toolUseId === "string" ? ctx.metadata.toolUseId : undefined,
         runtimeReads, verified, sessionId, hostSpawnAuthorization, ctx.cwd, enclosingRepository, ctx.isolatedRead,
@@ -6208,6 +6208,7 @@ async function spawnPowerShellWithSandbox(
   writePaths: readonly string[],
   timeoutSeconds: number,
   plan: HostShellExecutionPlan,
+  savedFileDenies: SavedFileDenies | undefined,
   signal?: AbortSignal,
   outputCaptureFactory?: BoundOutputCaptureFactory,
   progress?: ToolOutputProgressSink,
@@ -6252,6 +6253,7 @@ async function spawnPowerShellWithSandbox(
   try {
     return await runPosixContainerShell({
       command, plan, commandLine: `exec ${sandboxCommand}`, cwd, writePaths,
+      savedFileDenies,
       ...(isolatedRead === undefined ? {} : { isolatedRead }),
       ...(project === undefined ? {} : { project }),
       ...(enclosingRepository === undefined ? {} : { enclosingRepository }),

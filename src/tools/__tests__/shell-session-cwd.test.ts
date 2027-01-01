@@ -233,7 +233,7 @@ describe.skipIf(process.platform === "win32")("bash session working directory", 
     const command = "cd sub && printf ok";
     const prepared = prepareSandboxFixture(command, root);
     expect(preparedShellCwdProbe(prepared).probe).toBeDefined();
-    const result = await spawnWithSandbox(command, root, [root], SHELL_TIMEOUT_SECONDS, prepared,
+    const result = await spawnWithSandbox(command, root, [root], SHELL_TIMEOUT_SECONDS, prepared, undefined,
       undefined, undefined, undefined, sessionId, undefined, mockPosixShellChild());
     expect(result.output).toBe("ok");
     expect(result.reportedCwd).toBe(join(root, "sub"));

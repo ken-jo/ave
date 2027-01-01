@@ -85,7 +85,7 @@ describe("Bash dialect across execution paths", () => {
     const home = preparedShellCommand(prepared).homePath;
     if (home === undefined) throw new Error("Expected a prepared sandbox HOME");
     expect(existsSync(home)).toBe(true);
-    const result = await spawnWithSandbox(COMMAND, context().cwd, [context().cwd], 15, prepared);
+    const result = await spawnWithSandbox(COMMAND, context().cwd, [context().cwd], 15, prepared, undefined);
     expect(result).toMatchObject({ isError: true, metadata: { isolation: "unavailable" } });
     expect(existsSync(home)).toBe(false);
   });

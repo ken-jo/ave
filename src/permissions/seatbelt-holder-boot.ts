@@ -94,7 +94,7 @@ export async function proveSeatbeltHolderRoute(deps: SeatbeltHolderBootDependenc
   const unproven = (detail: string): SeatbeltHolderRouteProof => ({ state: "unproven", reason: "sweep-unproven", detail });
   try {
     // Both canaries start at this moment in this folder, so one capture of the host's floors serves both.
-    const floors = await captureSeatbeltHolderFloors({ cwd: work, writeRoots: [work] }, deps.signal);
+    const floors = await captureSeatbeltHolderFloors({ cwd: work, writeRoots: [work] }, { rules: [], own: [work] }, deps.signal);
     const start = async (): Promise<{ holder: SeatbeltHolder; job: number }> => {
       const launch = composeSeatbeltHolderLaunch({
         command: "/bin/sh", args: ["-c", CANARY_SCRIPT], cwd: work, env: { PATH: "/usr/bin:/bin" },

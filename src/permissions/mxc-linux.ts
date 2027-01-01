@@ -1,5 +1,5 @@
 import { heldLinuxFileDenies } from "./linux-saved-file-denies.js";
-import { assertSavedRulesHeld, type IsolatedFileDeny } from "./rules/scoped-rule-matcher.js";
+import { assertSavedRulesHeld, type StartFileDenies } from "./rules/scoped-rule-matcher.js";
 import { type ChildProcess, execFile, spawn, type StdioOptions } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { accessSync, constants, realpathSync, statSync } from "node:fs";
@@ -586,7 +586,7 @@ export async function linuxHolderPolicyModel(input: {
   readonly runtimeRoot: string;
   readonly signal?: AbortSignal;
   /** The person's saved rules this start holds, and the start's own folders. */
-  readonly fileDenies?: { readonly rules: readonly IsolatedFileDeny[]; readonly own: readonly string[] };
+  readonly fileDenies: StartFileDenies;
 }): Promise<{ readonly model: PolicyModel; readonly mandatory: ReturnType<typeof buildMandatorySandboxWritePolicy>; readonly savedRuleMounts: number }> {
   const sensitive = getDefaultSensitiveWriteDenyEntries();
   const routingPaths = sensitive.map(entry => typeof entry === "string" ? entry : entry.path);
@@ -598,7 +598,7 @@ export async function linuxHolderPolicyModel(input: {
   // the Ave home and the sandbox private roots (the same set as a macOS holder's floor).
   const denyRead = [...getDefaultSensitiveReadDenyPaths(), ...aveHomeReadBoundaryRoots(), ...appOwnedSandboxPrivateRoots()];
   const saved = await heldLinuxFileDenies({
-    denies: input.fileDenies?.rules ?? [], own: [...(input.fileDenies?.own ?? []), posix.dirname(input.programs.launcher), posix.dirname(input.programs.helper)],
+    denies: input.fileDenies.rules, own: [...input.fileDenies.own, posix.dirname(input.programs.launcher), posix.dirname(input.programs.helper)],
     lookups: input.lookups, signal, allowRead: input.allowRead, allowWrite: mandatory.allowWrite, floorPierces: input.floorPierces,
   });
   assertSavedRulesHeld(saved.unheld);

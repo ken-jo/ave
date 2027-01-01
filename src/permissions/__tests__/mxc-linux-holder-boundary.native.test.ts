@@ -896,7 +896,7 @@ describe.runIf(NATIVE)("native Linux holder row-2 admission", () => {
   describe("the holder callers' adapter (H14)", () => {
     const bundled: MxcBundledHolder[] = [];
     afterEach(async () => { await Promise.allSettled(bundled.splice(0).map(holder => holder.release())); });
-    const closedByPerson = (...rules: string[]): void => bindExtensionFileDenies(() =>
+    const closedByPerson = (...rules: string[]): void => bindExtensionFileDenies(async () =>
       [savedFileDenies(data, rules.map(pattern => ({ pattern, action: "deny" as const })))].filter(denies => denies !== undefined));
     async function bundledHolder(script: string, over: Partial<Parameters<typeof spawnMxcBundledHolder>[0]> = {}): Promise<MxcBundledHolder> {
       const holder = await spawnMxcBundledHolder({
@@ -1091,7 +1091,7 @@ describe.runIf(NATIVE)("native Linux holder row-2 admission", () => {
       if (route === undefined) throw new Error("the holder route was not proven");
       // As boot does (sandbox-init): a watched name held by a live Ave placeholder is vacant for the holder's watch.
       installMxcLinuxWatchedPlaceholderOccupant();
-      const rows = await captureLinuxHolderRows({ readRoots: [], writeRoots: [data], floorPierces: [], longLived: false, route, runtimeRoot: requireMxcContainerStartRoot() });
+      const rows = await captureLinuxHolderRows({ fileDenies: { rules: [], own: [] }, readRoots: [], writeRoots: [data], floorPierces: [], longLived: false, route, runtimeRoot: requireMxcContainerStartRoot() });
       const shell = await holdMxcLinuxPlaceholders(rows.lookups, (lookups) => rankPosixContainerRows(rows.model, "bubblewrap", lookups));
       try {
         expect(existsSync(join(data, ".vscode"))).toBe(true);

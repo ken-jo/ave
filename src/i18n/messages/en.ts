@@ -5259,7 +5259,7 @@ export const en = {
   "permissionsTab.savedApprovalsFile": "Saved approvals file (user-approvals.json)",
   "permissionsTab.unifiedRulesTitle": "Permission rules",
   "permissionsTab.shellOutsideSandbox": "Outside the sandbox, a saved exact or prefix allow rule lets matching commands run without asking.",
-  "permissionsTab.unifiedRulesDescription": "Project and user rules, plus exact persistent and session approvals. Revoke any entry to stop applying it.",
+  "permissionsTab.unifiedRulesDescription": "Project and user rules, plus exact persistent and session approvals. Revoke any entry to stop applying it. A rule cannot close another name (hard link) that a file already has.",
   "permissionsTab.unifiedRulesLoadError": "Some permission entries could not be loaded. Existing files have not been replaced.",
   "permissionsTab.actionAsk": "Ask",
   "permissionsTab.scopeProject": "Project",

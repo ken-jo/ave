@@ -215,7 +215,7 @@ describe.runIf(NATIVE)("macOS holder boundary (native)", () => {
     for (const name of ["closed.txt", "open.txt"]) writeFileSync(join(work, name), name);
     const probe = `cat closed.txt 2>/dev/null || echo refused; echo; cat open.txt; echo; (echo x > "$HOME/own" && cat "$HOME/own"); exec /bin/cat`;
     const start = async (rules: readonly string[]) => {
-      bindExtensionFileDenies(() => [savedFileDenies(work, rules.map(pattern => ({ pattern, action: "deny" as const })))].filter(denies => denies !== undefined));
+      bindExtensionFileDenies(async () => [savedFileDenies(work, rules.map(pattern => ({ pattern, action: "deny" as const })))].filter(denies => denies !== undefined));
       const started = await holder(`{ ${probe.replace("; exec /bin/cat", "")}; } | tr '\\n' ' '; echo; exec /bin/cat`, { allowRead: [work], cwd: work });
       const shown = (await line(started.process.stdout)).replace(/\s+/gu, " ").trim();
       await started.release();
@@ -225,7 +225,7 @@ describe.runIf(NATIVE)("macOS holder boundary (native)", () => {
       expect(await start([])).toBe("closed.txt open.txt x");
       for (const rule of ["Read(closed.txt)", "Read(**/closed.*)"]) expect(await start([rule]), rule).toBe("refused open.txt x");
       for (const rule of ["Read(**)", `Read(${work})`]) await expect(start([rule]), rule).rejects.toThrow(rule);
-    } finally { bindExtensionFileDenies(() => []); }
+    } finally { bindExtensionFileDenies(async () => []); }
   });
 
   it("N3: release ends a setsid writer, a setpgid escape, a nohup loop and a double fork; a live control holder keeps its own", async () => {

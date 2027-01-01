@@ -1,3 +1,4 @@
+import { foldersOfClosedFiles } from "../permissions/closed-file-folders.js";
 import { hostExecutable } from "../main/host-resources.js";
 import { createHash } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
@@ -65,7 +66,8 @@ interface PreparePosixShellInput extends Pick<PrepareMxcShellLaunchInput, "comma
   /** An identity already bound to this cwd, such as the approved directory of a permit; the staged one must equal it. */
   readonly cwdIdentity?: ShellWorkingDirectoryIdentity;
   /** The saved rules that close files for reading or changing, asked for this start. */
-  readonly savedFileDenies?: SavedFileDenies;
+  /** What the person closed. Every start must say it, `undefined` for no rule. */
+  readonly savedFileDenies: SavedFileDenies | undefined;
   /** The HOME Ave made for this run, its temp folder inside: no rule of the person is about it. */
   readonly ownHome?: string;
   readonly backgroundable?: boolean;
@@ -275,6 +277,9 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
     if (unattended) onRefused?.("Unattended shell");
     const candidate = unattended ? undefined
       : input.enclosingRepository ?? await discoverEnclosingRepository(input.project, input.cwd, lifecycle.signal, onRefused);
+    const asStored = posixPolicyLookups(hostHome, false);
+    const locked = await foldersOfClosedFiles(fileDenies, [...input.allowWrite.filter(path => !own.includes(path)), ...linkedWrites?.paths ?? []]
+      .map(path => asStored.canonical(path)), lifecycle.signal);
     // The write policy and the profile are one synchronous decision, so that they name the same few hundred paths from
     // one reading of each.
     return runWithSandboxWritePreflight(lifecycle.signal, () => withSharedLookups(() => {
@@ -297,7 +302,7 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
         ...input, env: withForegroundGitCleanUp(overlay === undefined ? env : enclosingRepositoryEnvironment(env, overlay)),
         model: seatbeltModel(overlay), lookups, proxyUrl: listener.url, allowLocalPorts: seatbeltLocalPortsEnabled(),
         routingPins: [...mandatory.routingPins, ...linked?.paths ?? []], closedGitContainers: mandatory.closedGitContainers, enclosingRepository: overlay, newRepositories,
-        ...(heldRules.length === 0 ? {} : { fileDenies: { rules: heldRules, own } }),
+        ...(heldRules.length === 0 ? {} : { fileDenies: { rules: heldRules, own, locked } }),
       });
       // A write root the profile cannot hold loses its write grant, and the command result names it. Its deny rows stay.
       const seatbeltBaseline = (): ReturnType<typeof seatbeltRequest> => {

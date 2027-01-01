@@ -1,14 +1,12 @@
-import { lstatSync, readdirSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { posix } from "node:path";
-import { expandReadDenyGlobLinuxSteps, finishInTurns, type GlobWalkListings } from "./linux-read-deny-glob.js";
+import { lookUpPattern, type FolderStamps } from "./kept-pattern-look-up.js";
 import { atOrUnder, canonicalPath, type PosixPolicyLookups } from "./mxc-posix.js";
 import { policyFloorRow, type PolicyFloorRow } from "./policy-model.js";
 import { denyCovers, type IsolatedFileDeny } from "./rules/scoped-rule-matcher.js";
 
 /** What a program needs to start, and what the container mounts itself. A rule on a folder above leaves these open. */
 const SYSTEM_FOLDERS = ["/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/etc", "/dev", "/proc", "/sys", "/run"];
-/** A rule that takes longer to look up, or needs more mounts, is not held and the command is refused. */
-const LOOK_UP_MS = 10_000;
 /** The container itself stops near 2,900. Each mount makes the next one slower: 200 add 0.1 seconds to a start, 1,000 add 1.1 seconds. */
 const MAX_RULE_MOUNTS = 1_000;
 
@@ -38,12 +36,13 @@ export async function heldLinuxFileDenies(input: {
   const rows: PolicyFloorRow[] = [];
   const unheld: string[] = [];
   const mounts = new Set<string>();
+  const seenNow: FolderStamps = new Map();
   // The run's own folders are new at every start, and no rule is about them.
   const searched = writes.filter(path => !isOwn(physical(path)));
   const roots = new Set(writes.map(physical));
   for (const deny of denies) {
     let paths: readonly string[];
-    try { paths = deny.path === "/" ? readdirSync("/").map(name => `/${name}`) : deny.pattern ? await matching(deny.path, searched, input.signal) : [deny.path]; }
+    try { paths = deny.path === "/" ? readdirSync("/").map(name => `/${name}`) : deny.pattern ? await lookUpPattern(deny.path, searched, input.signal, seenNow) : [deny.path]; }
     catch {
       input.signal.throwIfAborted();
       unheld.push(deny.rule);
@@ -79,63 +78,11 @@ export async function heldLinuxFileDenies(input: {
   };
 }
 
-interface KeptLookUp { readonly folders: ReadonlyMap<string, string>; readonly paths: readonly string[] }
-const keptLookUps = new Map<string, KeptLookUp>();
-const MAX_KEPT_LOOK_UPS = 32;
-/** A change so close to the look-up could carry the same time as the state it read. */
-const SETTLED_NS = 50_000_000n;
-
-/** The time of the last change of a folder's entries, which no program can set back. */
-function folderStamp(path: string): { text: string; changed: bigint } | undefined {
-  const info = lstatSync(path, { bigint: true, throwIfNoEntry: false });
-  return info?.isDirectory() ? { text: `${info.dev}:${info.ino}:${info.ctimeNs}`, changed: info.ctimeNs } : undefined;
-}
-
-function* unchanged(kept: KeptLookUp): Generator<undefined, boolean, undefined> {
-  let seen = 0;
-  for (const [path, stamp] of kept.folders) {
-    if (folderStamp(path)?.text !== stamp) return false;
-    if (++seen % 256 === 0) yield;
-  }
-  return true;
-}
-
-/** The paths a pattern names now. The result is kept as long as no folder it was read from has changed. */
-async function matching(pattern: string, grants: readonly string[], signal: AbortSignal): Promise<readonly string[]> {
-  // Everything at any depth is closed with the entries of the first folder. The lookup reads `[` as a class of characters; in a
-  // saved rule it is part of a name.
-  const literal = pattern.replace(/\/\*\*\/\*$/u, "/*").replaceAll("[", "[[]");
-  const wildcard = pattern.search(/[*?]/u);
-  const walkFromRoot = posix.dirname(`${pattern.slice(0, wildcard)}x`) === "/";
-  const limit = AbortSignal.any([signal, AbortSignal.timeout(LOOK_UP_MS)]);
-  const key = JSON.stringify([literal, grants]);
-  const kept = keptLookUps.get(key);
-  if (kept !== undefined && await finishInTurns(unchanged(kept), limit)) return kept.paths;
-  keptLookUps.delete(key);
-  const started = BigInt(Date.now()) * 1_000_000n;
-  const unlistable = new Set<string>();
-  const listings: GlobWalkListings = new Map();
-  const found = await finishInTurns(expandReadDenyGlobLinuxSteps(literal, grants, unlistable, { walkFromRoot, listings }), limit);
-  // What could not be listed may hold a match: it is closed whole.
-  const paths = [...new Set([...found, ...unlistable])];
-  const folders = new Map<string, string>();
-  for (const path of listings.keys()) {
-    const stamp = folderStamp(path);
-    if (stamp === undefined || stamp.changed > started - SETTLED_NS) return paths;
-    folders.set(path, stamp.text);
-  }
-  if (folders.size > 0) {
-    if (keptLookUps.size >= MAX_KEPT_LOOK_UPS) keptLookUps.delete(keptLookUps.keys().next().value ?? "");
-    keptLookUps.set(key, { folders, paths });
-  }
-  return paths;
-}
-
 /** How many places a rule finds in a project now, when that is more than a start can hold. */
 export async function placesBeyondLinuxLimit(denies: readonly IsolatedFileDeny[], project: string, lookups: PosixPolicyLookups): Promise<number | undefined> {
   const signal = new AbortController().signal;
   const held = await heldLinuxFileDenies({ denies, own: [], allowRead: [project], allowWrite: [project], floorPierces: [], lookups, signal });
   if (held.unheld.length === 0) return undefined;
-  const found = await Promise.all(denies.filter(deny => deny.pattern).map(deny => matching(deny.path, [project], signal).catch(() => [])));
+  const found = await Promise.all(denies.filter(deny => deny.pattern).map(deny => lookUpPattern(deny.path, [project], signal, new Map()).catch(() => [])));
   return found.reduce((sum, paths) => sum + paths.length, 0);
 }
