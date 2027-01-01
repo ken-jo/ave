@@ -1,5 +1,5 @@
 import { writeFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { configureHostResources } from "../../main/host-resources.js";
@@ -7,8 +7,8 @@ import * as heldFiles from "../../main/browser/browser-download-files.js";
 import fsPromises, { mkdtemp, readFile, writeFile, rm, symlink, link, stat, mkdir, realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
-import { randomUUID } from "node:crypto";
-import { checkpointFileMutation, isCodeCheckpointAvailable, markCodeCheckpointUnavailable, restoreCodeCheckpoint as restoreWithPolicy, withCodeCheckpoint, withRequiredCodeCheckpoint } from "../code-checkpoints.js";
+import { createHash, randomUUID } from "node:crypto";
+import { checkpointFileMutation, getTurnChangeReview, isCodeCheckpointAvailable, markCodeCheckpointUnavailable, restoreCodeCheckpoint as restoreWithPolicy, saveFinishedCheckpointSteps, saveUserFileEdit, withCodeCheckpoint, withRequiredCodeCheckpoint } from "../code-checkpoints.js";
 import { CODE_CHECKPOINT_POLICY } from "../../shared/code-rewind.js";
 import { ApplyPatchTool, DeleteFileTool, EditFileTool, MoveFileTool, MultiEditTool, ReadFileTool, WriteFileTool } from "../../tools/file-tools.js";
 import type { ToolExecutionContext } from "../../tools/types.js";
@@ -259,8 +259,9 @@ describe("native file-tool code checkpoints", () => {
       await withRequiredCodeCheckpoint(() => checkpointFileMutation([{ path: file, content: "first" }], () => writeFile(file, "first")));
       const ledger = join(root, "state/code-checkpoints/turns.json");
       const originalLedger = JSON.parse(await readFile(ledger, "utf8"));
-      // The first edit's line counts wait for the next ledger write, which here is the rollback.
+      // That the first edit is finished, and its line counts, wait for the next ledger write, which here is the rollback.
       Object.assign(originalLedger.turns[0].changes[0], { addedLines: 1, removedLines: 1 });
+      delete originalLedger.turns[0].changes[0].from;
       const rename = fsPromises.rename;
       const failure = new Error("ledger write failed");
       let failed = false;
@@ -286,8 +287,9 @@ describe("native file-tool code checkpoints", () => {
       await withRequiredCodeCheckpoint(() => checkpointFileMutation([{ path: file, content: "first" }], () => writeFile(file, "first")));
       const ledger = join(root, "state/code-checkpoints/turns.json");
       const originalLedger = JSON.parse(await readFile(ledger, "utf8"));
-      // The first edit's line counts wait for the next ledger write, which here is the rollback.
+      // That the first edit is finished, and its line counts, wait for the next ledger write, which here is the rollback.
       Object.assign(originalLedger.turns[0].changes[0], { addedLines: 1, removedLines: 1 });
+      delete originalLedger.turns[0].changes[0].from;
       const rename = fsPromises.rename;
       const failure = new Error("ledger directory sync failed");
       let failed = false;
@@ -375,6 +377,246 @@ describe("native file-tool code checkpoints", () => {
     expect(await restoreCodeCheckpoint(sessionId, "first")).toEqual({ ok: true });
     expect((await readFile(file)).equals(original)).toBe(true);
     expect(await restoreCodeCheckpoint(sessionId, "first")).toEqual({ ok: true });
+  });
+
+  describe("after the app was killed during a change", () => {
+    type Move = readonly [from: string, to: string];
+    type KillPoint = "original saved" | "ledger written" | "file moved";
+    const at = (name: string) => join(root, name);
+    const contents = () => Promise.all(["a", "b", "c", "y", "z"].map(async (name) => [name, await readFile(at(name), "utf8").catch(() => null)]))
+      .then((entries) => Object.fromEntries(entries.filter(([, content]) => content !== null)) as Record<string, string>);
+
+    /** Runs the script in a process of its own, which must call `end(point)` and so kill itself there. */
+    function killedAt(point: string, script: string) {
+      const checkpoints = new URL("../code-checkpoints.ts", import.meta.url).href;
+      const resources = new URL("../../main/host-resources.ts", import.meta.url).href;
+      const child = spawnSync(process.env.AVE_TEST_NODE_EXEC_PATH ?? process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+        import fsPromises from "node:fs/promises";
+        import { readFileSync, renameSync, writeSync } from "node:fs";
+        import { syncBuiltinESMExports } from "node:module";
+        const { checkpointFileMutation, decideTurnChange, restoreCodeCheckpoint, saveUserFileEdit, withCodeCheckpoint } = await import(${JSON.stringify(checkpoints)});
+        const { configureHostResources } = await import(${JSON.stringify(resources)});
+        configureHostResources({ resourcePath: ${JSON.stringify(resolve("resources"))}, isPackaged: false });
+        const end = (point) => {
+          if (point !== ${JSON.stringify(point)}) return;
+          writeSync(1, point);
+          process.kill(process.pid, "SIGKILL");
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+        };
+        ${script}
+      `], { cwd: resolve("."), env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, encoding: "utf8", timeout: 30_000 });
+      expect(child.stdout, child.stderr).toBe(point);
+      expect(child.status).not.toBe(0);
+    }
+
+    /** The moves of one message; the process ends within the last one. */
+    function killedWithin(messageId: string, moves: readonly Move[], point: KillPoint) {
+      killedAt(point, `
+        const moves = ${JSON.stringify(moves.map(([from, to]) => [at(from), at(to)]))};
+        await withCodeCheckpoint(${JSON.stringify({ sessionId, messageId })}, async () => {
+          for (const [index, [from, to]] of moves.entries()) {
+            const last = index === moves.length - 1;
+            // The original of the first path is stored before the content of the second one is asked for.
+            const target = { path: to, get content() { if (last) end("original saved"); return readFileSync(from, "utf8"); } };
+            await checkpointFileMutation([{ path: from, content: null }, target], async () => {
+              if (last) end("ledger written");
+              renameSync(from, to);
+              if (last) end("file moved");
+            });
+          }
+        });
+      `);
+    }
+
+    /** A message that wrote `a` twice and moved `z` to `y`; its undo ends after `a` and `z` are back and before `y` is removed. */
+    async function killedWithinUndo(messageId: string) {
+      await turn(messageId, async () => {
+        await read(at("a")); await write("A2", at("a")); await write("A3", at("a"));
+        await checkpointFileMutation([{ path: at("z"), content: null }, { path: at("y"), copyFrom: at("z") }], () => fsPromises.rename(at("z"), at("y")));
+      });
+      killedAt("between two files", `
+        const unlink = fsPromises.unlink;
+        fsPromises.unlink = async (path) => { if (path === ${JSON.stringify(at("y"))}) end("between two files"); return unlink(path); };
+        syncBuiltinESMExports();
+        console.error(await restoreCodeCheckpoint(${JSON.stringify(sessionId)}, ${JSON.stringify(messageId)}, ${JSON.stringify(ctx)}));
+      `);
+      expect(await contents()).toEqual({ a: "A", y: "Z", z: "Z" });
+    }
+
+    /** The next use of the ledger, by any conversation. */
+    const nextUse = () => withCodeCheckpoint({ sessionId: randomUUID(), messageId: "other" }, async () => {});
+    const staged = async () => (await fsPromises.readdir(root)).filter((name) => name.startsWith(".ave-restore-"));
+    const endBeforeReplacing = (name: string) => `
+      const rename = fsPromises.rename;
+      fsPromises.rename = async (from, to) => { if (to === ${JSON.stringify(at(name))}) end("before replacing"); return rename(from, to); };
+      syncBuiltinESMExports();
+    `;
+
+    beforeEach(async () => { await writeFile(at("a"), "A"); await writeFile(at("z"), "Z"); });
+
+    it.each<KillPoint>(["original saved", "ledger written", "file moved"])("undoes every move of the message: %s", async (point) => {
+      killedWithin("cut", [["z", "y"], ["a", "b"]], point);
+      expect(await contents()).toEqual(point === "file moved" ? { b: "A", y: "Z" } : { a: "A", y: "Z" });
+      expect(await restoreCodeCheckpoint(sessionId, "cut")).toEqual({ ok: true });
+      expect(await contents()).toEqual({ a: "A", z: "Z" });
+      expect(await restoreCodeCheckpoint(sessionId, "cut")).toEqual({ ok: true });
+    });
+
+    it("undoes a file that had already moved once in the message", async () => {
+      killedWithin("cut", [["a", "b"], ["b", "c"]], "ledger written");
+      expect(await contents()).toEqual({ b: "A", z: "Z" });
+      expect(await restoreCodeCheckpoint(sessionId, "cut")).toEqual({ ok: true });
+      expect(await contents()).toEqual({ a: "A", z: "Z" });
+    });
+
+    it("undoes an earlier message, also when the move was tried again", async () => {
+      await turn("earlier", async () => { await read(at("a")); await write("A2", at("a")); });
+      killedWithin("cut", [["a", "b"]], "ledger written");
+      await turn("again", () => checkpointFileMutation([{ path: at("a"), content: null }, { path: at("c"), copyFrom: at("a") }],
+        () => fsPromises.rename(at("a"), at("c"))));
+      expect(await contents()).toEqual({ c: "A2", z: "Z" });
+      expect(await restoreCodeCheckpoint(sessionId, "earlier")).toEqual({ ok: true });
+      expect(await contents()).toEqual({ a: "A", z: "Z" });
+    });
+
+    it.each(["a", "b", "y"])("still refuses, and changes nothing, when someone wrote %s since", async (name) => {
+      killedWithin("cut", [["z", "y"], ["a", "b"]], "ledger written");
+      await writeFile(at(name), "someone else's");
+      const before = await contents();
+      expect(await restoreCodeCheckpoint(sessionId, "cut")).toEqual({ ok: false, error: "code-restore-conflict", conflictingFiles: [at(name)] });
+      expect(await contents()).toEqual(before);
+    });
+
+    it("finishes an undo that was cut off between two files", async () => {
+      await killedWithinUndo("message");
+      expect(await restoreCodeCheckpoint(sessionId, "message")).toEqual({ ok: true });
+      expect(await contents()).toEqual({ a: "A", z: "Z" });
+    });
+
+    it.each(["a", "y"])("does not finish it when someone wrote %s in between", async (name) => {
+      await killedWithinUndo("message");
+      await writeFile(at(name), "someone else's");
+      const before = await contents();
+      expect(await restoreCodeCheckpoint(sessionId, "message")).toEqual({ ok: false, error: "code-restore-conflict", conflictingFiles: [at(name)] });
+      expect(await contents()).toEqual(before);
+    });
+
+    it("removes what a cut-off undo had staged, and nothing else, and then finishes the undo", async () => {
+      await turn("message", async () => { await read(at("a")); await write("A2", at("a")); await read(at("z")); await write("Z2", at("z")); });
+      killedAt("before replacing", `${endBeforeReplacing("a")}
+        console.error(await restoreCodeCheckpoint(${JSON.stringify(sessionId)}, "message", ${JSON.stringify(ctx)}));
+      `);
+      expect(await staged()).toHaveLength(2);
+      const unlisted = `.ave-restore-${randomUUID()}`;
+      await writeFile(at(unlisted), "not listed");
+      await nextUse();
+      expect(await staged()).toEqual([unlisted]);
+      expect(await contents()).toEqual({ a: "A2", z: "Z2" });
+      expect(await restoreCodeCheckpoint(sessionId, "message")).toEqual({ ok: true });
+      expect(await contents()).toEqual({ a: "A", z: "Z" });
+      expect(await staged()).toEqual([unlisted]);
+    });
+
+    it("undoes an earlier message after a cut-off undo and a new message", async () => {
+      await killedWithinUndo("message");
+      await turn("next", async () => { await read(at("a")); await write("A4", at("a")); });
+      expect(await restoreCodeCheckpoint(sessionId, "message")).toEqual({ ok: true });
+      expect(await contents()).toEqual({ a: "A", z: "Z" });
+    });
+
+    it.each([
+      ["the person's own edit", (path: string, before: string) => `await saveUserFileEdit(${JSON.stringify(path)}, ${JSON.stringify(createHash("sha256").update(before).digest("hex"))}, Buffer.from("mine"), () => false)`],
+      ["an undo in the change review", () => `await decideTurnChange(${JSON.stringify(sessionId)}, "message", () => (${JSON.stringify(ctx)}), { action: "undo", scope: "turn" })`],
+    ])("reviews and undoes the message after %s was cut off", async (_name, action) => {
+      await turn("message", async () => { await read(at("a")); await write("A2", at("a")); });
+      killedAt("before replacing", `${endBeforeReplacing("a")} console.error(${action(at("a"), "A2")});`);
+      expect(await staged()).toHaveLength(1);
+      expect(await getTurnChangeReview(sessionId, "message", () => ctx)).toMatchObject({ ok: true, review: { files: [{ added: 1, removed: 1 }] } });
+      expect(await restoreCodeCheckpoint(sessionId, "message")).toEqual({ ok: true });
+      expect(await contents()).toEqual({ a: "A", z: "Z" });
+      expect(await staged()).toEqual([]);
+    });
+
+    it("decides once what became of a cut-off change", async () => {
+      await turn("earlier", async () => { await read(at("a")); await write("A2", at("a")); });
+      killedWithin("cut", [["a", "b"]], "file moved");
+      await nextUse();
+      await fsPromises.rename(at("b"), at("a"));
+      expect(await restoreCodeCheckpoint(sessionId, "earlier")).toEqual({ ok: false, error: "code-restore-conflict", conflictingFiles: [at("a"), at("b")] });
+      expect(await contents()).toEqual({ a: "A2", z: "Z" });
+    });
+
+    it("still refuses when someone changed the file before the next message did", async () => {
+      killedWithin("cut", [["a", "b"]], "ledger written");
+      await writeFile(at("a"), "someone else's");
+      await turn("next", async () => { await read(at("a")); await write("A3", at("a")); });
+      expect(await restoreCodeCheckpoint(sessionId, "cut")).toEqual({ ok: false, error: "code-restore-conflict", conflictingFiles: [at("a")] });
+      expect(await contents()).toEqual({ a: "A3", z: "Z" });
+    });
+  });
+
+  const openSteps = async () => (JSON.parse(await readFile(join(root, "state/code-checkpoints/turns.json"), "utf8")) as { turns: { changes: object[] }[] })
+    .turns.flatMap((entry) => entry.changes).filter((change) => "from" in change).length;
+
+  it("records its steps as finished when the turn ends, also an aborted one", async () => {
+    await writeFile(file, "A");
+    await turn("ended", async () => { await read(); await write("B"); expect(await openSteps()).toBe(1); });
+    expect(await openSteps()).toBe(0);
+    await expect(turn("aborted", async () => { await read(); await write("C"); throw new Error("stopped"); })).rejects.toThrow("stopped");
+    expect(await openSteps()).toBe(0);
+  });
+
+  it("records a person's edit as finished at an ordinary quit", async () => {
+    await writeFile(file, "A");
+    await turn("message", async () => { await read(); await write("B"); });
+    expect(await saveUserFileEdit(file, createHash("sha256").update("B").digest("hex"), Buffer.from("mine"), () => false)).toMatchObject({ ok: true });
+    expect(await openSteps()).toBe(1);
+    await saveFinishedCheckpointSteps();
+    expect(await openSteps()).toBe(0);
+  });
+
+  it("does not hold up a quit behind a change that is stuck", async () => {
+    await writeFile(file, "A");
+    await turn("message", async () => { await read(); await write("B"); });
+    let release = () => {};
+    const stuck = new Promise<void>((done) => { release = done; });
+    const stuckPath = join(root, "stuck.txt");
+
+    // Nothing is waiting to be saved: the quit does not join the queue at all.
+    let entered = () => {};
+    const running = new Promise<void>((done) => { entered = done; });
+    const change = turn("running", () => checkpointFileMutation([{ path: stuckPath, content: "new" }], async () => { entered(); await stuck; await writeFile(stuckPath, "new"); }));
+    await running;
+    await saveFinishedCheckpointSteps(60_000);
+    release();
+    await change;
+
+    // A finished edit waits behind a change whose file cannot be looked at: the quit goes on after its limit.
+    expect(await saveUserFileEdit(file, createHash("sha256").update("B").digest("hex"), Buffer.from("mine"), () => false)).toMatchObject({ ok: true });
+    let releaseLook = () => {};
+    const look = new Promise<void>((done) => { releaseLook = done; });
+    const lstat = fsPromises.lstat;
+    const spy = vi.spyOn(fsPromises, "lstat").mockImplementation((async (...args: Parameters<typeof lstat>) => {
+      if (args[0] === stuckPath) await look;
+      return lstat(...args);
+    }) as typeof lstat);
+    syncBuiltinESMExports();
+    try {
+      const waiting = saveUserFileEdit(stuckPath, createHash("sha256").update("new").digest("hex"), Buffer.from("later"), () => false);
+      await saveFinishedCheckpointSteps(50);
+      expect(await openSteps()).toBe(1);
+      releaseLook();
+      expect(await waiting).toMatchObject({ ok: true });
+    } finally { releaseLook(); spy.mockRestore(); syncBuiltinESMExports(); }
+  });
+
+  it("refuses when someone put back the content from before a finished change", async () => {
+    await writeFile(file, "A");
+    await turn("first", async () => { await read(); await write("B"); });
+    await turn("second", async () => { await read(); await write("C"); });
+    await writeFile(file, "B");
+    expect(await restoreCodeCheckpoint(sessionId, "first")).toEqual({ ok: false, error: "code-restore-conflict", conflictingFiles: [file] });
+    expect(await readFile(file, "utf8")).toBe("B");
   });
 
   it("refuses a mutation when an external write lands during checkpoint admission", async () => {
