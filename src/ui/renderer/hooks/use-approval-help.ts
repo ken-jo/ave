@@ -106,6 +106,8 @@ export function useApprovalHelp(
       setOpenFor(requestId);
     } else if (tip.request(APPROVAL_HELP_SCENARIO_ID)) {
       candidate.current = { requestId, owner: blockerOwner };
+      // The answer to the claim comes after the first paint. Opening only then would push the card's content down.
+      if (controls?.expectsGrant?.(APPROVAL_HELP_SCENARIO_ID)) setOpenFor(requestId);
     }
   });
 
