@@ -162,6 +162,35 @@ describe("SessionRepository", () => {
       }
     });
 
+    it.runIf(process.platform === "win32").each(["restored", "same epoch", "changed source", "post grant"])(
+      "prepares metadata once more only after verified pre-grant loss (%s)", async mode => {
+        const { CoreProtocolError } = await import("../../core-protocol/errors.js");
+        const path = join(dir, "sessions", `${id}.meta.json`);
+        writeFileSync(path, '{"title":"old"}');
+        const epoch = vi.spyOn(core, "profileEpoch", "get").mockReturnValue(1);
+        const restored = vi.spyOn(core, "profileRestored").mockImplementation(async () => {
+          if (mode === "changed source") writeFileSync(path, '{"title":"external"}');
+          if (mode !== "same epoch") epoch.mockReturnValue(2);
+          return true;
+        });
+        const save = mockSessionWrites().mockImplementationOnce(async (_message, grant, _signal, _limit, prepare) => {
+          prepare?.();
+          if (mode === "post grant") grant();
+          throw new CoreProtocolError("peer-lost", "fixture");
+        }).mockImplementationOnce(async (message, grant, _signal, _limit, prepare) => {
+          prepare?.();
+          grant();
+          writeFileSync(path, message.split("\n").slice(8).join("\n"));
+          return "C";
+        });
+        const result = repository.saveSessionMetadata(id, { title: "new" });
+        if (mode === "restored") await result;
+        else await expect(result).rejects.toThrow();
+        expect(save).toHaveBeenCalledTimes(mode === "restored" ? 2 : 1);
+        expect(restored).toHaveBeenCalledTimes(mode === "post grant" ? 0 : 1);
+        expect(JSON.parse(readFileSync(path, "utf8")).title).toBe(mode === "restored" ? "new" : mode === "changed source" ? "external" : "old");
+      });
+
     it.runIf(process.platform === "win32").each(["owner lost", "ungranted", "refused", "lost receipt", "changed source", "second link"])(
       "does not fall back or replay a metadata replacement on %s", async phase => {
         const path = join(dir, "sessions", `${id}.meta.json`);

@@ -13,7 +13,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { windowsPeImageDigest } from "./windows-path-kind-image-digest.mjs";
 
-const points = ["session-marker-v1", "session-delete-v1", "metadata-prepared", "metadata-committed"] as const;
+const points = ["session-marker-v1", "session-delete-v1", "metadata-prepared", "metadata-committed", "metadata-stream-prepared", "metadata-stream-committed"] as const;
 const entry = fileURLToPath(import.meta.url);
 const id = "55dbb0d8-97a3-11ed-a8fc-0242ac120002";
 const other = "65dbb0d8-97a3-11ed-a8fc-0242ac120003";
@@ -31,9 +31,14 @@ function checkFiles(home: string, deleted: boolean, marked: boolean) {
   assert.deepEqual(readFileSync(join(sessions, `${other}.jsonl`)), bytes("survivor"));
 }
 
-function checkMetadata(home: string, committed: boolean) {
+function metadataDocument(committed: boolean, stream: boolean) {
+  return { title: committed ? "after" : "before", sessionKind: "main" as const,
+    ...(committed && stream ? { sourceTools: ["가".repeat(360_000)] } : {}) };
+}
+
+function checkMetadata(home: string, point: string) {
   checkFiles(home, false, false);
-  const expected = { title: committed ? "after" : "before", sessionKind: "main" };
+  const expected = metadataDocument(point.endsWith("-committed"), point.startsWith("metadata-stream-"));
   assert.equal(readFileSync(join(home, "sessions", `${id}.meta.json`), "utf8"), JSON.stringify(expected, null, 2));
 }
 
@@ -85,7 +90,7 @@ async function host() {
     if (metadata) {
       await repo.saveSessionMetadata(id, { title: "before" });
       await repo.searchIndexIdle();
-      checkMetadata(home, false);
+      checkMetadata(home, "metadata-prepared");
       // Observe the actual stage before the host can grant it, or the final
       // receipt before the repository can acknowledge the replacement.
       const { CoreProcess } = await import("../../src/main/core-process.js");
@@ -93,18 +98,24 @@ async function host() {
       let transaction: string | undefined;
       CoreProcess.prototype.windowsConfiguration = async function(epoch, params) {
         const result = await send.call(this, epoch, params);
-        if (params.operation === "prepare" && params.message.startsWith("metadata-v1\n")) {
+        if (params.operation === "prepareUpload" && params.message.startsWith("metadata-stream-v1\n")) {
+          assert.equal(result.status, "uploading");
+          transaction = params.transaction;
+          return result;
+        }
+        if ((params.operation === "prepare" && params.message.startsWith("metadata-v1\n"))
+          || (params.operation === "sealTranscript" && transaction && transaction === params.transaction)) {
           assert.equal(result.status, "ready");
           transaction = params.transaction;
-          if (point !== "metadata-prepared") return result;
+          if (!point.endsWith("-prepared")) return result;
         } else if (params.operation === "grant" && transaction && transaction === params.transaction) {
           assert.equal(result.status, "C");
         } else return result;
-        checkMetadata(home, point === "metadata-committed");
+        checkMetadata(home, point);
         process.send?.("paused");
         return new Promise<never>(() => {});
       };
-      await repo.saveSessionMetadata(id, { title: "after" });
+      await repo.saveSessionMetadata(id, metadataDocument(true, point.startsWith("metadata-stream-")));
       throw new Error("Missing metadata replacement");
     }
     // Pause after the actual commit receipt but before repository cleanup.
@@ -125,8 +136,8 @@ async function host() {
   }
   assert.equal(stage, "recover");
   if (metadata) {
-    checkMetadata(home, point === "metadata-committed");
-    assert.equal(repo.loadSessionMetadata(id)?.title, point === "metadata-committed" ? "after" : "before");
+    checkMetadata(home, point);
+    assert.equal(repo.loadSessionMetadata(id)?.title, point.endsWith("-committed") ? "after" : "before");
     await owner.shutdown();
     process.exit(0);
   }
@@ -194,7 +205,7 @@ export async function checkSessionRecovery(image: string, pids: () => Promise<nu
       await Promise.all([service.closed, app.closed]);
       await drained();
       const verify = (pending: boolean) => point.startsWith("metadata-")
-        ? checkMetadata(home, point === "metadata-committed")
+        ? checkMetadata(home, point)
         : checkFiles(home, point === "session-delete-v1", pending);
       verify(true);
       step = "restart-and-recover";

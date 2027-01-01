@@ -3,6 +3,7 @@ import { isValidSessionId } from "./session-id.js";
 import { check, runChecksAsync, runChecksSync, type Checks } from "./sync-async-checks.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { windowsQueryCore } from "../main/windows-paths/query-core.js";
+import { CoreProtocolError } from "../core-protocol/errors.js";
 import { commitWindowsCoreReplacement, fitsNativePermissionsWrite, type WindowsConfigurationReplacement } from "./ave-home-configuration-rename.js";
 import { getWindowsPathFactsWorkerEntry, readWindowsInspectionConfiguration, renameWindowsConfiguration, withWindowsDesktopPathFacts, withWindowsPathInspection } from "./windows-boot-path-facts.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
@@ -715,7 +716,17 @@ function bindSessionReplacement(home: string, sessionId: string, targetPath: str
     const header = [document.kind + (stream ? "-stream-v1" : "-v1"), seal.sid, seal.rootIdentity, expected.directory, sessionId, expected.target,
       String(bytes), createHash("sha256").update(lines).digest("base64")].join("\n");
     const message = stream ? header : `${header}\n${lines}`;
-    return publish(targetPath, lines, () => message, stream);
+    const write = () => publish(targetPath, lines, () => message, stream);
+    if (document.kind !== "metadata") return write();
+    const epoch = scope.core.profileEpoch;
+    return write().catch(async (error: unknown) => {
+      // withRenameClaim turns any lost post-grant receipt into AVE_RENAME_UNCONFIRMED.
+      // Reprepare only a pre-grant peer loss while the metadata lock is still held.
+      if (!(error instanceof CoreProtocolError) || error.code !== "peer-lost" || epoch === undefined
+        || !await scope.core.profileRestored() || scope.core.profileEpoch === epoch) throw error;
+      verifyUnchanged();
+      await write();
+    });
   };
   return { verifyUnchanged, replace };
 }

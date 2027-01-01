@@ -184,6 +184,9 @@ one file link and verifies the object, size and digest before publication.
 The inline `metadata-v1` form handles up to 1 MiB. The existing upload
 channel carries `metadata-stream-v1` up to 32 MiB. A changed project
 generation can cancel an ungranted stage and prepare a detached binding.
+If the peer disappears before grant, the host can prepare once more
+after the same owner has restored the profile in a new epoch. It rechecks
+the original file identity and project generation under the same lock.
 An uncertain commit or a changed file cannot trigger a local rewrite.
 
 The same service publishes the in-flight journal (up to 32 MiB) and
@@ -292,7 +295,8 @@ native modules and path helper first. Run the stdio command with
 `--windows-recovery` and the matching core image from the checkout root.
 This runs the Electron host in Node mode, without a renderer. It interrupts
 deletion after the marker commit and again after transcript removal.
-It also interrupts metadata replacement before grant and after commit.
+It also interrupts both inline and streamed metadata replacement before
+grant and after commit.
 Each restart checks the exact previous or committed metadata bytes. In each
 case only the two directly launched children are killed through their handles.
 A new host checks the committed state, the exact bytes of an unrelated chat,
