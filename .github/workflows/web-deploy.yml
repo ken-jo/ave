@@ -11,6 +11,7 @@ on:
       - 'web/**'
       - 'CHANGELOG.md'
       - 'scripts/run-web-build.mjs'
+      - 'scripts/lib/published-release.mjs'
       - 'scripts/lib/web-export.mjs'
       - 'scripts/lib/document-consumer-guard.mjs'
       - 'scripts/lib/document-consumer-node-options.mjs'
@@ -94,8 +95,12 @@ jobs:
         working-directory: web
         run: bun install --frozen-lockfile
 
+      # The build asks GitHub for the newest published release and lists nothing
+      # newer; without an answer it fails and the live site stays as it is.
       - name: Build static export
         working-directory: web
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: bun run build
 
       - id: bundle
