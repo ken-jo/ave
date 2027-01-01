@@ -2449,7 +2449,10 @@ export class SessionRepository {
     const capturedRootGeneration = guardedProjectKey
       ? this.projectRootGeneration(guardedProjectKey)
       : undefined;
+    const checkOwner = this.bindMetadataOwner();
     await withFileLock(this.sessionMetadataLockPath(sessionId), async () => {
+      const pending = checkOwner?.(targetPath);
+      if (pending) await pending;
       this.assertSessionWritable(sessionId);
       this.beforeMetadataWrite(targetPath);
       await this.mutateSessionSearchSource(sessionId, async () => {
@@ -2496,6 +2499,10 @@ export class SessionRepository {
         this.notePaneSession(sessionId, safe);
       }, hint);
     });
+  }
+
+  protected bindMetadataOwner(): ((path?: string) => void | Promise<void>) | undefined {
+    return undefined;
   }
 
   protected beforeMetadataWrite(_path: string): void {}
@@ -2571,6 +2578,7 @@ export class SessionRepository {
       next: Record<string, unknown>;
     };
     const metadataTargets = this.sessionMetadataTargets();
+    const checkOwner = this.bindMetadataOwner();
 
     let detachedCount = 0;
     const withAllMetadataLocks = async <T>(
@@ -2611,6 +2619,8 @@ export class SessionRepository {
         }
       }
 
+      const pending = checkOwner?.();
+      if (pending) await pending;
       await this.withSearchSourceChange(async () => {
         // Keep root intent active through partial I/O failure so retry can repair metadata and the complete index.
         for (const { sessionId, targetPath, version, normalized, next } of plans) {

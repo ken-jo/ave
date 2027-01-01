@@ -162,6 +162,75 @@ describe("SessionRepository", () => {
       }
     });
 
+    it.runIf(process.platform === "win32").each(["save", "detach", "generation changed"])(
+      "waits for an already recovering profile before repair and metadata publication (%s)", async mode => {
+        const path = join(dir, "sessions", `${id}.meta.json`);
+        const projectRoot = join(temp, "project");
+        const detached = { sessionKind: "main" as const, title: "keep" };
+        const original = { ...detached, projectRoot, projectName: "project" };
+        if (mode === "detach") writeFileSync(path, JSON.stringify(original));
+        const held = vi.spyOn(core, "ownsProfile", "get").mockReturnValue(false);
+        const epoch = vi.spyOn(core, "profileEpoch", "get").mockReturnValue(1);
+        const restored = vi.spyOn(core, "profileRestored").mockImplementation(async () => {
+          await Promise.resolve();
+          expect(core.replaceConfiguration).not.toHaveBeenCalled();
+          if (mode === "generation changed") repository.allowProjectRoot(projectRoot);
+          epoch.mockReturnValue(2);
+          held.mockReturnValue(true);
+          return true;
+        });
+        mockSessionWrites().mockImplementation(async (message, grant, _signal, _limit, prepare) => {
+          prepare?.();
+          expect(message.split("\n")[4]).toBe(id);
+          grant();
+          writeFileSync(path, message.split("\n").slice(8).join("\n"));
+          return "C";
+        });
+        if (mode === "detach") expect(await repository.detachSessionsFromProject(projectRoot)).toBe(1);
+        else await repository.saveSessionMetadata(id, original, "before-journal");
+        expect(restored).toHaveBeenCalledOnce();
+        expect(vi.mocked(core.replaceConfiguration).mock.calls.map(([message]) => message.split("\n")[0]))
+          .toEqual(["search-repair-v1", "metadata-v1"]);
+        expect(JSON.parse(readFileSync(path, "utf8"))).toEqual(mode === "save" ? original : detached);
+      });
+
+    it.runIf(process.platform === "win32").each(["refused", "old epoch", "core changed", "owner changed", "file changed", "detach file changed"])(
+      "never transfers a pending metadata save across a failed recovery (%s)", async mode => {
+        const path = join(dir, "sessions", `${id}.meta.json`);
+        const projectRoot = join(temp, "project");
+        const original = JSON.stringify({ projectRoot, title: "old" });
+        const external = JSON.stringify({ projectRoot, title: "new" });
+        const changed = mode === "file changed" || mode === "detach file changed";
+        writeFileSync(path, original);
+        if (changed) writeFileSync(join(dir, "sessions", ".search-repair.json"), "true\n");
+        const held = vi.spyOn(core, "ownsProfile", "get").mockReturnValue(false);
+        const epoch = vi.spyOn(core, "profileEpoch", "get").mockReturnValue(1);
+        const other = new windows.WindowsQueryCore("unused", "", dir);
+        vi.spyOn(other, "ownsProfile", "get").mockReturnValue(true);
+        vi.spyOn(other, "profileEpoch", "get").mockReturnValue(2);
+        const send = vi.fn<windows.WindowsQueryCore["replaceConfiguration"]>().mockRejectedValue(new Error("Unexpected publication"));
+        vi.spyOn(core, "replaceConfiguration").mockImplementation(send);
+        vi.spyOn(other, "replaceConfiguration").mockImplementation(send);
+        const restored = vi.spyOn(core, "profileRestored").mockImplementation(async () => {
+          if (mode === "refused") return false;
+          if (mode === "core changed") vi.mocked(windows.windowsQueryCore).mockReturnValue(other);
+          if (mode === "owner changed") setAveHomeConfigurationOwner({ hasSingleInstanceLock: () => true });
+          if (changed) {
+            writeFileSync(`${path}.new`, external);
+            renameSync(`${path}.new`, path);
+          }
+          if (mode !== "old epoch") epoch.mockReturnValue(2);
+          held.mockReturnValue(true);
+          return true;
+        });
+        const save = mode === "detach file changed" ? repository.detachSessionsFromProject(projectRoot)
+          : repository.saveSessionMetadata(id, { title: "replacement" });
+        await expect(save).rejects.toThrow();
+        expect(restored).toHaveBeenCalledOnce();
+        expect(send).not.toHaveBeenCalled();
+        expect(readFileSync(path, "utf8")).toBe(changed ? external : original);
+      });
+
     it.runIf(process.platform === "win32").each(["restored", "same epoch", "changed source", "post grant"])(
       "prepares metadata once more only after verified pre-grant loss (%s)", async mode => {
         const { CoreProtocolError } = await import("../../core-protocol/errors.js");

@@ -193,22 +193,52 @@ function regularIdentity(path: string): string | null {
   return `${file.volumeSerial}:${file.fileId}:${file.changeTime}`;
 }
 
-function bindSessionAuthority(home: string) {
+function captureSessionAuthority(home: string) {
   const core = windowsQueryCore();
   if (!core) return;
   const seal = getWindowsConfigurationWriteSeal();
   const primary = aveHome();
   if (home.toLowerCase() !== primary.toLowerCase() && home.toLowerCase() !== seal?.home.toLowerCase()) return;
-  if (!core.ownsProfile || seal?.kind !== "sealed" || seal.home !== home || home !== primary) throw new Error("Unverified session destination");
+  if (seal?.kind !== "sealed" || seal.home !== home || home !== primary) throw new Error("Unverified session destination");
   const owner = bindOwner();
-  const current = () => {
+  const verifyOwner = () => {
     owner();
     const live = getWindowsConfigurationWriteSeal();
-    if (core !== windowsQueryCore() || !core.ownsProfile || aveHome() !== home || live?.kind !== "sealed" || live.home !== home
+    if (core !== windowsQueryCore() || aveHome() !== home || live?.kind !== "sealed" || live.home !== home
       || live.rootIdentity !== seal.rootIdentity || live.sid !== seal.sid) throw new Error("Session owner changed");
   };
+  const current = () => {
+    verifyOwner();
+    if (!core.ownsProfile) throw new Error("Session owner changed");
+  };
   owner();
-  return { core, seal, current, owner };
+  return { core, seal, current, owner, verifyOwner };
+}
+
+function bindSessionAuthority(home: string) {
+  const scope = captureSessionAuthority(home);
+  if (scope && !scope.core.ownsProfile) throw new Error("Unverified session destination");
+  return scope;
+}
+
+// Capture before queuing. Wait only inside the metadata locks, before the
+// search repair intent or any grant. Detach already versions every sidecar.
+export function bindWindowsMetadataOwner(home: string) {
+  const scope = captureSessionAuthority(home);
+  if (!scope) return;
+  const { core, current, verifyOwner } = scope;
+  return (path?: string) => {
+    verifyOwner();
+    if (core.ownsProfile) return;
+    const epoch = core.profileEpoch;
+    if (epoch === undefined) throw new Error("Session owner unavailable");
+    const original = path && regularIdentity(path);
+    return core.profileRestored().then(restored => {
+      current();
+      if (!restored || core.profileEpoch === undefined || core.profileEpoch === epoch) throw new Error("Session owner unavailable");
+      if (path && original !== regularIdentity(path)) throw new Error("Session source changed during recovery");
+    });
+  };
 }
 
 /** Runs a whole save again after its core was lost and replaced. Every identity
