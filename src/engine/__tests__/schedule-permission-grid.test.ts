@@ -27,13 +27,10 @@ import { ToolRegistry } from "../../tools/registry.js";
 import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
-import { makeBasicConversationLoopDeps, ScriptedTurnProvider } from "./support/conversation-loop-fixtures.js";
+import { makeBasicConversationLoopDeps, ScriptedTurnProvider, toolCallRound as call } from "./support/conversation-loop-fixtures.js";
 
 beforeAll(() => configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false }));
 
-const call = (name: string, input: Record<string, unknown> = {}): StreamEvent[] => [
-  { type: "tool_call", id: randomUUID(), name, input }, { type: "message_complete", stopReason: "tool_use" },
-];
 const END: StreamEvent[] = [{ type: "text_delta", text: "done" }, { type: "message_complete", stopReason: "end_turn" }];
 const READ = call("read_file", { path: "start.md" });
 const HISTORIES = [[], [call("outside_page"), READ]];
