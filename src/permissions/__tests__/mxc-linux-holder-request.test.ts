@@ -119,9 +119,9 @@ describe.runIf(process.platform !== "win32")("Linux holder request", () => {
   it("takes as many rows as the saved rules were granted, and no more", () => {
     const lookups = posixPolicyLookups(home, false);
     const denied = Array.from({ length: 600 }, (_, index) => join(work, `${index}.key`));
-    const ask = (savedRuleMounts?: number) => build({ lookups: { ...lookups, savedRuleMounts }, grants: { readwrite: [work], readonly: [], denied } }, "offline");
+    const ask = (more: { savedRuleMounts?: number } = {}) => build({ lookups: { ...lookups, ...more }, grants: { readwrite: [work], readonly: [], denied, chainFolders: [], ungrantedDenies: [] } }, "offline");
     expect(() => ask()).toThrow("grant limit");
-    expect(ask(600).filesystem.deniedPaths).toHaveLength(600);
+    expect(ask({ savedRuleMounts: 600 }).filesystem.deniedPaths).toHaveLength(600);
   });
 
   // The holder twin of confined-plugin-child's wrap-only BASH_ENV and LD_PRELOAD cases (review #764 P3-5): bwrap is
