@@ -61,7 +61,6 @@ function commitProjectContext(
   { projectRoot, projectName, projectIsDefault }: ReturnType<typeof planProjectContext>,
   directories: string[],
 ): void {
-  if (self.sessionProjectRoot !== projectRoot) endWaitingShell(self.sessionId, "folder");
   self.sessionProjectRoot = projectRoot;
   self.sessionProjectName = projectName;
   self.sessionProjectIsDefault = projectIsDefault;
@@ -201,6 +200,7 @@ export function revokeWorkspaceRoot(
   if (workspaceRootRemovalOwnsSession(self, removedRoot)) {
     self.revokeProjectWork();
   }
+  endWaitingShell(self.sessionId, "folder");
 
   const retainedSessionDirectories = withLocalityDecision(() => previousSessionDirectories.filter(
     (directory) => !isRevoked(directory),
@@ -281,6 +281,7 @@ export function planWorkspaceRootRevocation(
   return () => {
     const { project, projectRebound, sessionDirectoriesRemoved, turnDirectoriesRemoved } = plan;
     if (plan.ownsSession) self.revokeProjectWork();
+    endWaitingShell(self.sessionId, "folder");
     self.turnAdditionalDirectories = plan.turnDirectories;
     if (project) commitProjectContext(self, project, plan.sessionDirectories);
     else self.sessionAdditionalDirectories = plan.sessionDirectories;

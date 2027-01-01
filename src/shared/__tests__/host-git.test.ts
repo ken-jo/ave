@@ -367,7 +367,7 @@ describe("host git starts only where the hold is asked", () => {
       ["macOS contained Bash", containedCheck
         && /^\{\s*const decision = await authorize\(\(\) => \{\s*assertLaunchAvailable\(\);\s*return grant\(\);\s*\}\);/u.test(macosCallback)
         && /startMxcShellSupervisor\([^;]+,\s*async \(grant\) => \{[\s\S]*?return authorize\(\(command\) => \{\s*assertAdmission\(\);\s*enclosing\?\.verify\(\);\s*return grant\(command\);/u.test(bridge)
-        && /used\.go\([^;]+, \(grant\) => authorize\(\(\) => \{\s*assertAdmission\(\);\s*enclosing\?\.verify\(\);\s*egress\.activate\(\);\s*return grant\(\);\s*\}\)/u.test(bridge)
+        && /used\.go\([^;]+, \(grant\) => authorize\(\(\) => \{\s*assertAdmission\(\);\s*enclosing\?\.verify\(\);\s*return grant\(\(\) => \{\s*if \(!samePrograms\(\)\)\s*return false;\s*egress\.activate\(\);\s*return true;\s*\}\);\s*\}\)/u.test(bridge)
         && /const grant = \(command\?: MxcReleasedCommand\): boolean => \{[\s\S]*?void channel\.send\(\{ type: "spawn-authorized", \.\.\.\(command === undefined \? \{\} : \{ command \}\) \}\)\.catch\(handleFailure\);\s*return true;\s*\};\s*void authorize\(grant\)/u.test(macos)],
     ];
     const found = routes.filter(([, checked]) => !checked).map(([route]) => uncheckedLaunch(route));
@@ -473,7 +473,7 @@ describe("host git starts only where the hold is asked", () => {
     expect(bashLaunchProblems(sources)).toEqual(routes.map(uncheckedLaunch));
   });
 
-  it.each(["assertAdmission();", "enclosing?.verify();", "egress.activate();"])("refuses a waiting shell's go without %s", (check) => {
+  it.each(["assertAdmission();", "enclosing?.verify();", "if (!samePrograms()) return false;", "egress.activate();"])("refuses a waiting shell's go without %s", (check) => {
     const sources = tree();
     const bridge = sources.get(POSIX_LAUNCH_BRIDGE) ?? "";
     const go = bridge.indexOf("used.go(");

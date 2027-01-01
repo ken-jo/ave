@@ -15,6 +15,7 @@ import { registerUnattendedStage, endUnattendedStage } from "../../permissions/u
 import { openEgressInvocation } from "../../permissions/egress-invocations.js";
 import { startEgressRelayService, stopEgressRelayService } from "../../permissions/egress-relay/relay.js";
 import * as posixPolicy from "../../permissions/mxc-posix.js";
+import { __resetActiveSandboxCapabilityForTest, setActiveSandboxCapability } from "../../permissions/sandbox-capability.js";
 import { captureShellWorkingDirectoryIdentity } from "../../permissions/shell-working-directory-identity.js";
 import * as policyHome from "../../shared/policy-home.js";
 import * as filesystem from "../../shared/shell-filesystem-path.js";
@@ -532,6 +533,42 @@ describe("a macOS shell that waits for its command", () => {
     const waiting = await startWaitingPosixShell(rules, waitingLife);
     const launch = await command(waiting, { denyRead: [closed], allowRead: [cwd, program, "/bin/bash"], programReads: [program] });
     expect(launch.fromWaiting).toBe(false);
+  });
+
+  posixIt.each([
+    ["a link set to another file", (program: string, other: string) => { unlinkSync(program); symlinkSync(other, program); }],
+    ["another file of the same name", (program: string, other: string) => { unlinkSync(program); renameSync(other, program); }],
+    ["no file at all", (program: string) => { unlinkSync(program); }],
+  ])("loses the command to a start of its own when its program is %s at the go", async (_name, change) => {
+    const started = supervisors();
+    const program = join(cwd, "program");
+    const other = join(cwd, "other");
+    writeFileSync(join(cwd, "first"), "one");
+    symlinkSync(join(cwd, "first"), program);
+    writeFileSync(other, "two");
+    const allowRead = [cwd, program, "/bin/bash"];
+    const launch = await command(await startWaitingPosixShell(waitInput(), waitingLife), { allowRead, programReads: [program] });
+    expect(launch.fromWaiting).toBe(true);
+    change(program, other);
+    const run = launch.start("test:waiting", authorize, () => true);
+    await expect("granted" in run && run.granted).resolves.toBe("lost");
+    await run.completion;
+    expect(started[0]?.granted).toEqual([]);
+  });
+
+  posixIt("ends with a change of the sandbox status that takes its route", async () => {
+    supervisors();
+    const waiting = await startWaitingPosixShell(waitInput(), waitingLife);
+    setActiveSandboxCapability({ kind: "os-sandbox", platform: "darwin", confidence: "verified", reason: "same route",
+      confines: { filesystem: true, process: true, network: true } });
+    expect(waitingLife.signal.aborted).toBe(false);
+    harness.readRoute.mockReturnValue(undefined);
+    __resetActiveSandboxCapabilityForTest();
+    setActiveSandboxCapability({ kind: "none", platform: "darwin", confidence: "verified", reason: "gone",
+      confines: { filesystem: false, process: false, network: false } });
+    expect(waitingLife.signal.aborted).toBe(true);
+    await expect(ask(waiting.proxy.port)).resolves.toBe("");
+    __resetActiveSandboxCapabilityForTest();
   });
 
   posixIt.each([["unattended", true], ["attended", false]] as const)("holds an unattended command to its own rules: a shell started %s", async (mode, fits) => {

@@ -1,6 +1,6 @@
 import { hostExecutable } from "../main/host-resources.js";
 import { createHash } from "node:crypto";
-import { lstatSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { t } from "../i18n/index.js";
@@ -30,6 +30,7 @@ import { startMxcLinuxShell } from "../sandbox/linux-container-shell.js";
 import { errorMessage } from "../shared/error-message.js";
 import type { MxcReleasedCommand } from "../permissions/mxc-extension-protocol.js";
 import { createLogger } from "../lib/logger.js";
+import { shellInterpreterStamp } from "../lib/shell-resolver.js";
 import { holdSandboxGitWrites } from "../shared/host-git.js";
 import { withLiveLookups, withSharedLookups } from "../shared/local-path-io.js";
 import { getPolicyHome } from "../shared/policy-home.js";
@@ -76,11 +77,21 @@ export interface WaitingPosixShell {
   readonly lifecycle: ContainedShellLifecycle;
   /** Ask its recorded processes to end again after an unverified stop. */
   retryStop(): Promise<boolean>;
-  /** Hand it the command once `authorize` grants. `granted` says whether the go was sent; `lost` is a shell that failed before. */
-  go(command: MxcReleasedCommand, authorize: (grant: () => boolean) => Promise<boolean>, handle: BackgroundShellHandle | undefined): WaitingShellRun;
+  /** Hand it the command once `authorize` grants and `fits`, asked last, holds. `granted` says whether the go was sent; `lost` is a shell that failed before. */
+  go(command: MxcReleasedCommand, authorize: (grant: (fits: () => boolean) => boolean) => Promise<boolean>, handle: BackgroundShellHandle | undefined): WaitingShellRun;
 }
 interface WaitingShellRun extends ReturnType<typeof startMxcShellSupervisor> {
   readonly granted: Promise<"sent" | "refused" | "lost">;
+}
+
+/** Where a program's path leads and which file lies there now. A link set elsewhere, or another file of the name, reads differently. */
+function programStamp(path: string): { readonly target: string; readonly file: string } | undefined {
+  try {
+    const target = realpathSync.native(path);
+    return { target, file: shellInterpreterStamp(target) };
+  } catch {
+    return undefined;
+  }
 }
 
 /** A request without what belongs to one command: two equal texts are the same rules, folder, environment and address. */
@@ -118,9 +129,9 @@ export async function startWaitingPosixShell(
           try {
             if (handle !== undefined) await waits.recordHandle(handle);
             outcome = "refused";
-            return await authorize(() => {
+            return await authorize((fits) => {
               outcome = "lost";
-              if (!grant(command)) return false;
+              if (!fits() || !grant(command)) return false;
               outcome = "sent";
               return true;
             });
@@ -286,12 +297,19 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
     }));
   };
   // A folder carved out or withheld for want of rows can close a program that its own line would open.
+  const programReads = linux || input.waiting === undefined ? [] : (input.programReads ?? []).filter(path => input.allowRead.includes(path));
+  const programStamps = programReads.map(programStamp);
   const opensPrograms = (grants: Pick<ReturnType<typeof buildSeatbeltShellRequest>["grants"], "readonly" | "readwrite" | "denied">, lookups: PosixPolicyLookups): boolean =>
-    (input.programReads ?? []).filter(path => input.allowRead.includes(path)).every(path => {
-      const program = lookups.canonical(path);
-      const under = (root: string): boolean => atOrUnder(program, root, lookups.foldsCase);
+    programStamps.every(stamp => {
+      if (stamp === undefined) return false;
+      const under = (root: string): boolean => atOrUnder(stamp.target, root, lookups.foldsCase);
       return [...grants.readonly, ...grants.readwrite].some(under) && !grants.denied.some(under);
     });
+  const samePrograms = (): boolean => programReads.every((path, index) => {
+    const before = programStamps[index];
+    const now = programStamp(path);
+    return before !== undefined && now?.target === before.target && now.file === before.file;
+  });
   // The rules are worked out now, for this command. Only if they are the waiting shell's, to the letter, may it run it.
   let waiting = linux ? undefined : input.waiting;
   let composition = programs === undefined ? await composeMac(waiting) : await composeLinux(programs);
@@ -328,9 +346,12 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
       const run = used.go({ commandLine: input.commandLine, timeoutMs: input.timeoutMs }, (grant) => authorize(() => {
         assertAdmission();
         enclosing?.verify();
-        // Its address refuses every connection up to this moment.
-        egress.activate();
-        return grant();
+        return grant(() => {
+          if (!samePrograms()) return false;
+          // Its address refuses every connection up to this moment.
+          egress.activate();
+          return true;
+        });
       }), input.backgroundHandle);
       lifecycle.jobStarted(run.completion);
       void run.granted.then((outcome) => { if (outcome === "sent") used.lifecycle.onRevoke(() => lifecycle.revoke()); });

@@ -32,7 +32,7 @@ import { bindWaitingShellPower, endWaitingShell, endWaitingShells, keepShellWait
 
 const host = process.platform;
 const CONTAINED = { mode: "os-sandbox", substrate: "mxc", platform: "darwin", requiresExplicitUserApproval: false };
-const power = { onBatteryPower: false, handlers: new Map<string, () => void>(), on(event: string, handler: () => void) { this.handlers.set(event, handler); } };
+const power = { handlers: new Map<string, (state?: unknown) => void>(), on(event: string, handler: (state?: unknown) => void) { this.handlers.set(event, handler); } };
 
 const keep = (sessionId: string, cwd = "/work/a", route = () => undefined as never) =>
   keepShellWaiting({ sessionId, cwd, additionalDirectories: [], route });
@@ -50,10 +50,10 @@ beforeEach(() => {
     harness.starts.push({ lifecycle, cwd: input.cwd });
     return { lifecycle, go: () => ({ granted: Promise.resolve("sent") }) as unknown as ReturnType<WaitingPosixShell["go"]> };
   });
-  power.onBatteryPower = false;
   bindWaitingShellPower(power);
 });
 afterEach(async () => {
+  power.handlers.get("thermal-state-change")?.("nominal");
   endWaitingShells("test");
   await vi.runAllTimersAsync();
   expect(live()).toBe(0);
@@ -101,6 +101,14 @@ describe("shells that wait for their command", () => {
     for (const { lifecycle } of harness.starts) (lifecycle as ContainedShellLifecycle).revoke();
   });
 
+  it("starts again once the computer has cooled down", async () => {
+    power.handlers.get("thermal-state-change")?.("critical");
+    power.handlers.get("thermal-state-change")?.("serious");
+    keep("a");
+    await started();
+    expect(live()).toBe(1);
+  });
+
   it("serves exactly one command", async () => {
     keep("a");
     await started();
@@ -113,7 +121,7 @@ describe("shells that wait for their command", () => {
     ["the turn's end or stop", () => endWaitingShell("a")],
     ["a change of mode or rules", () => endWaitingShells("policy")],
     ["the computer's sleep", () => power.handlers.get("suspend")?.()],
-    ["the change to battery", () => power.handlers.get("on-battery")?.()],
+    ["a critical thermal state", () => power.handlers.get("thermal-state-change")?.("critical")],
   ])("ends with %s, and its home goes", async (_name, ending) => {
     keep("a");
     await started();
@@ -158,7 +166,7 @@ describe("shells that wait for their command", () => {
   });
 
   it.each([
-    ["on battery", () => { power.onBatteryPower = true; }],
+    ["in a critical thermal state", () => { power.handlers.get("thermal-state-change")?.("critical"); }],
     ["while Ave quits", () => { harness.quitting = true; }],
     ["where commands run on the host", () => { harness.plan = { ...CONTAINED, mode: "host" }; }],
     ["where every command asks", () => { harness.plan = { ...CONTAINED, requiresExplicitUserApproval: true }; }],

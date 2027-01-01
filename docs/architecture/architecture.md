@@ -4479,7 +4479,8 @@ host works out that command's request afresh with the waiting shell's home and
 address and compares the two as text, without command and limit. The read lines
 of the programs the command names are left out of that text, since a waiting
 shell cannot know them; each such program must be open under the rules just
-worked out, or the shells count as different. If the
+worked out, and still lead to the same file at the go, or the shells count as
+different. If the
 texts and the working folder's identity match, the command travels with the
 grant over the control channel, after every check an ordinary start makes at
 that point. Any difference or doubt ends the waiting shell, and the command
@@ -4488,8 +4489,7 @@ grant counts as lost. One-time permits, background starts, a new repository's
 `.git`, commands over the frame limit, other working folders and commands that
 may read on the host do not use it. A conversation has one waiting shell at
 most and the app two. It ends with the turn, a stop, a change of folder, mode,
-rules, route or sandbox status, sleep, the change to battery and quit; none
-starts on battery.
+rules, route or sandbox status, sleep, a critical thermal state and quit.
 
 Ave owns the entire Seatbelt profile. Its baseline denies by default and
 allows process creation, same-sandbox signals, sysctl reads, selected

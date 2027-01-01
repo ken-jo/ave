@@ -404,6 +404,18 @@ describe("the shell that waits with a request", () => {
     expect(endWaitingShell).toHaveBeenLastCalledWith(loop.getSessionId());
   });
 
+  it("ends at once when a folder is withdrawn from the conversation", () => {
+    const { loop } = makeHarness();
+    loop.initializeConversation("main", { projectRoot: "/workspace/alpha" });
+    const sessionId = loop.getSessionId();
+    vi.mocked(endWaitingShell).mockClear();
+    loop.revokeWorkspaceRoot("/workspace/alpha");
+    expect(endWaitingShell).toHaveBeenCalledWith(sessionId, "folder");
+    vi.mocked(endWaitingShell).mockClear();
+    loop.planWorkspaceRootRevocation("/workspace/alpha")();
+    expect(endWaitingShell).toHaveBeenCalledWith(sessionId, "folder");
+  });
+
   it("does not start for a turn that has no shell", async () => {
     await turn(false, async function* () { yield { type: "text_delta", text: "So" }; throw new Error("synthetic provider failure"); });
     expect(keepShellWaiting).not.toHaveBeenCalled();

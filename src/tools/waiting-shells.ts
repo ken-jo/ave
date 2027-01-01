@@ -38,7 +38,7 @@ interface Seat {
 }
 
 const seats = new Map<string, Seat>();
-let onBattery: () => boolean = () => false;
+let tooHot = false;
 
 export interface WaitingShellRequest {
   readonly sessionId: string;
@@ -48,11 +48,13 @@ export interface WaitingShellRequest {
   readonly route: () => ConversationShellRouteSelection | undefined;
 }
 
-/** No shell waits on battery, nor through the computer's sleep. */
-export function bindWaitingShellPower(monitor: { onBatteryPower?: boolean; on(event: "suspend" | "on-battery", handler: () => void): unknown }): void {
-  onBattery = () => monitor.onBatteryPower === true;
+/** No shell waits through the computer's sleep, nor while the system calls its heat critical. */
+export function bindWaitingShellPower(monitor: { on(event: "suspend" | "thermal-state-change", handler: (state?: unknown) => void): unknown }): void {
   monitor.on("suspend", () => endWaitingShells("sleep"));
-  monitor.on("on-battery", () => endWaitingShells("battery"));
+  monitor.on("thermal-state-change", (state) => {
+    tooHot = state === "critical";
+    if (tooHot) endWaitingShells("heat");
+  });
 }
 
 /** Whether a command under this plan runs in a macOS container with nothing to ask for it. */
@@ -85,7 +87,7 @@ export function endWaitingShells(reason: string): void {
  * ordinary command would get. It holds no command and no authority; any failure here only costs the head start.
  */
 export function keepShellWaiting(request: WaitingShellRequest): void {
-  if (process.platform !== "darwin" || onBattery() || isAppShutdownStarted()) return;
+  if (process.platform !== "darwin" || tooHot || isAppShutdownStarted()) return;
   const { sessionId, cwd } = request;
   const key = JSON.stringify([cwd, request.additionalDirectories]);
   const current = seats.get(sessionId);
