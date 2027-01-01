@@ -112,6 +112,51 @@ describe("SessionRepository", () => {
     }
   });
 
+  it("edits only known fields and refuses an unreadable sidecar without overwriting it", async () => {
+    const id = "aaaaaaaa-1111-2222-3333-444444444444";
+    const path = join(dir, "sessions", `${id}.meta.json`);
+    const newer = { title: "old", sessionKind: "main", futureSetting: { enabled: true, tags: ["a"] } };
+    writeFileSync(path, JSON.stringify(newer));
+    await repository.updateSessionRowFields(id, { title: "new" });
+    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ ...newer, title: "new" });
+    for (const broken of ["{", "null", "[]"]) {
+      writeFileSync(path, broken);
+      await expect(repository.updateSessionRowFields(id, { title: "replacement" })).rejects.toThrow();
+      expect(readFileSync(path, "utf8")).toBe(broken);
+    }
+  });
+
+  it.each(["set", "clear"])("preserves unrelated metadata when row, task and goal updates overlap (%s)", async mode => {
+    const id = "aaaaaaaa-1111-2222-3333-444444444444";
+    const time = "2026-12-20T00:00:00.000Z";
+    const kept = { sessionKind: "main" as const, toolHelp: "compact-file-batches" as const, projectRoot: dir };
+    const tasks = [{ id: "a", content: "Review", status: "pending" as const }];
+    const goal = { text: "Finish review", status: "running" as const, round: 1, ceiling: 5, createdAt: time, updatedAt: time };
+    const removable = { archivedAt: time, unreadSince: time, tasks, goal };
+    const clear = mode === "clear";
+    await repository.saveSessionMetadata(id, { ...kept, title: "Old", ...(clear ? removable : {}) });
+
+    await Promise.all([
+      repository.updateSessionRowFields(id, { title: "Renamed", archivedAt: clear ? null : time, unreadSince: clear ? null : time }),
+      repository.saveSessionTasks(id, clear ? [] : tasks),
+      repository.saveSessionGoal(id, clear ? null : goal),
+    ]);
+
+    const saved = JSON.parse(readFileSync(join(dir, "sessions", `${id}.meta.json`), "utf8"));
+    expect(saved).toEqual({ ...kept, title: "Renamed", ...(clear ? {} : removable) });
+  });
+
+  it("keeps the first request as the title when an untitled conversation gains tasks during compaction", async () => {
+    const id = "aaaaaaaa-1111-2222-3333-444444444444";
+    const tasks = [{ id: "a", content: "Review", status: "pending" as const }];
+    await Promise.all([
+      repository.keepTranscriptTitle(id, [{ role: "user", content: "First request" }]),
+      repository.saveSessionTasks(id, tasks),
+    ]);
+    await repository.keepTranscriptTitle(id, [{ role: "user", content: "Later request" }]);
+    expect(repository.loadSessionMetadata(id)).toMatchObject({ title: "First request", tasks });
+  });
+
   it("validates the final tool choice and session kind when metadata keys repeat", () => {
     const id = "aaaaaaaa-1111-2222-3333-444444444444";
     const file = join(dir, "sessions", `${id}.meta.json`);

@@ -756,7 +756,7 @@ export class WindowsSessionRepository extends SessionRepository {
     return count;
   }
 
-  protected override readProjectDetachMetadata(targetPath: string): Record<string, unknown> | null {
+  protected override readMetadataForUpdate(targetPath: string): Record<string, unknown> | null {
     return readSessionMetadataObject(targetPath);
   }
 
