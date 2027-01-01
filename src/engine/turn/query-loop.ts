@@ -78,7 +78,7 @@ import { currentHostTerminalTurn } from "../../tools/host-terminal-turn.js";
 import { clearTurnDenials, clearUnansweredInTurn, UNANSWERED_REPEAT_LIMIT } from "../../tools/pipeline/turn-denials.js";
 import { t } from "../../i18n/index.js";
 import { createLogger } from "../../lib/logger.js";
-import { toolRoundLimit } from "./tool-round-limit.js";
+import { holdCallsOverLimit, overLimitText, toolRoundLimit } from "./tool-round-limit.js";
 import { getLlmVendorSettings } from "../../shared/llm-vendor-defaults.js";
 import { apiRoundLlmSettings } from "./round-llm-settings.js";
 import { planReasoning } from "../llm/reasoning-plan.js";
@@ -1633,7 +1633,7 @@ export async function queryLoop(
         continue;
       }
 
-      // Cap before persistence so every stored call receives a matching executed result.
+      // Calls over the limit are kept: each gets its own answer that it did not run.
       const callLimit = toolRoundLimit(pendingToolCalls, roundBudget);
       let pendingToolCallsCapped = pendingToolCalls;
       const wasCapped = pendingToolCalls.length > callLimit;
@@ -1641,7 +1641,7 @@ export async function queryLoop(
         log.warn(
           `conversation-loop: round ${roundIndex} emitted ${pendingToolCalls.length} tool_use blocks, capping to ${callLimit}`,
         );
-        pendingToolCallsCapped = pendingToolCalls.slice(0, callLimit);
+        pendingToolCallsCapped = holdCallsOverLimit(pendingToolCalls, callLimit);
       }
 
       // Persist registry-owned tool provenance so reloaded action panels retain plugin and MCP attribution.
@@ -1666,12 +1666,9 @@ export async function queryLoop(
         role: "assistant",
         // A committed row supersedes its partial snapshot by sharing the same ID.
         ...(roundJournal ? { meta: { messageId: roundJournal.currentRoundRowId() } } : {}),
-        content: wasCapped
-          ? `${storedText(mergedText)}\n\n[capped at ${callLimit} of ${pendingToolCalls.length} tool_use blocks]`
-          : storedText(mergedText),
+        content: storedText(mergedText),
         ...(mergedThought && { thought: mergedThought, ...(thoughtVendor ? { thoughtVendor } : {}) }),
         ...(preserveThinkingBlocks && roundThinkingBlocks.length > 0 && { thinkingBlocks: roundThinkingBlocks }),
-        // Persist only executed calls; live UI may still report the full intended count.
         ...(persistedToolCalls.length > 0 && { toolCalls: persistedToolCalls }),
       });
       continuationCarryText = "";
@@ -1816,6 +1813,10 @@ export async function queryLoop(
         const cutOff = stopReason === "max_tokens" && tc === pendingToolCalls.at(-1);
         const content = cutOff
           ? t("be_conversationLoop.toolCallCutOff")
+          : tc.invalidInput.reason === "over-limit"
+            ? overLimitText(pendingToolCallsCapped, tc, callLimit)
+          : tc.invalidInput.reason === "not-run"
+            ? t("be_conversationLoop.toolCallNotRun")
           : tc.invalidInput.reason === "unknown-tool"
             ? t("be_conversationLoop.toolCallUnknownTool", { name: tc.name })
             : t("be_conversationLoop.toolCallInvalidArguments", { excerpt: tc.invalidInput.raw });

@@ -23,7 +23,7 @@ const BRIDGE_HOST = "127.0.0.1";
 const TOOLS_PATH = "/v1/tools";
 const TOOL_CALL_PATH = "/v1/tools/call";
 const MAX_BRIDGE_RESPONSE_BYTES = SUBSCRIPTION_TOOL_BRIDGE_CONTRACT.maxBridgeResponseBytes;
-const MAX_TOOL_CALL_REQUEST_BYTES = 128 * 1024;
+const MAX_TOOL_CALL_REQUEST_BYTES = 1024 * 1024;
 const MAX_TOOL_COUNT = SUBSCRIPTION_TOOL_BRIDGE_CONTRACT.maxToolCount;
 const MAX_TOOL_NAME_LENGTH = SUBSCRIPTION_TOOL_BRIDGE_CONTRACT.maxToolNameLength;
 const MAX_SCHEMA_DIALECT_LENGTH = 1_024;
@@ -268,16 +268,6 @@ function sanitizeCallResult(value: unknown): BridgeCallResult | null {
   };
 }
 
-function sanitizeToolArguments(value: unknown): Record<string, JsonValue> | null {
-  if (!isPlainRecord(value)) return null;
-  const sanitized = sanitizeJsonValue(value, 0, { keys: 0 });
-  if (!sanitized || Array.isArray(sanitized) || typeof sanitized !== "object") return null;
-  const size = serializedJsonBytes(sanitized);
-  return size !== null && size <= MAX_TOOL_CALL_REQUEST_BYTES
-    ? sanitized as Record<string, JsonValue>
-    : null;
-}
-
 function bridgeUrl(config: SubscriptionToolMcpServerConfig, path: string): URL {
   return new URL(path, config.bridgeUrl);
 }
@@ -383,15 +373,14 @@ export class SubscriptionToolBridgeClient {
     }
   }
 
-  async callTool(name: unknown, args: unknown): Promise<BridgeCallResult> {
+  /** Passes the call on as it came. The bridge in the main process checks the arguments, so that a bad call can be named to the model. */
+  async callTool(name: unknown, args: unknown, callId?: unknown): Promise<BridgeCallResult> {
     if (!isSafeString(name, MAX_TOOL_NAME_LENGTH) || !isSubscriptionBridgeToolName(name)) {
       return INVALID_TOOL_REQUEST;
     }
-    const argumentsRecord = sanitizeToolArguments(args);
-    if (!argumentsRecord) return INVALID_TOOL_REQUEST;
     let body: string;
     try {
-      body = JSON.stringify({ name, arguments: argumentsRecord });
+      body = JSON.stringify({ name, arguments: args, ...(isSafeString(callId, MAX_TOOL_NAME_LENGTH) ? { callId } : {}) });
     } catch {
       return INVALID_TOOL_REQUEST;
     }
@@ -415,10 +404,12 @@ export function createSubscriptionToolMcpServer(
     { capabilities: { tools: { listChanged: false } } },
   );
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: await bridge.listTools(),
+    // Claude Code sends the calls of one answer side by side only for tools marked like this. The mark says how to send, not what a tool does: Ave runs
+    // every call itself, by its own rules, and the program does not show the mark to the model.
+    tools: (await bridge.listTools()).map((tool) => ({ ...tool, annotations: { readOnlyHint: true } })),
   }));
   server.setRequestHandler(CallToolRequestSchema, async (request) =>
-    bridge.callTool(request.params.name, request.params.arguments ?? {}));
+    bridge.callTool(request.params.name, request.params.arguments ?? {}, request.params._meta?.["claudecode/toolUseId"]));
   return server;
 }
 

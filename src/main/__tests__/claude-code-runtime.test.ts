@@ -422,6 +422,7 @@ describe("CLI conversation boundary", () => {
 
   const GOOD = { type: "tool_use", id: "good", name: HOST_TOOL, input: { path: "a" } };
   const BAD = { type: "tool_use", id: "bad", name: "made_up", input: {} };
+  const notRun = { type: "tool_call", id: expect.any(String), name: "read_project_file", input: {}, invalidInput: { raw: "", rawChars: 0, reason: "not-run" } };
   const refusal = { type: "tool_call", id: expect.any(String), name: "made_up", input: {}, invalidInput: { raw: "{}", rawChars: 2, reason: "unknown-tool" } };
   it.each([["good first", [GOOD, BAD]], ["bad first", [BAD, GOOD]]])("hands over both calls of a mixed answer once, %s", async (_case, parts) => {
     const h = await conversation([TOOL]); const done = collect(h.runtime.streamTurn("x")); const child = await arrivalBeforeCompletion(h.started, done);
@@ -432,17 +433,65 @@ describe("CLI conversation boundary", () => {
     await new Promise((resolve) => setImmediate(resolve));
     expect(child.kill).not.toHaveBeenCalled();
     void h.bridge.invoke("read_project_file", { path: "a" }).catch(() => undefined);
-    expect(await done).toEqual([refusal, { type: "tool_call", id: expect.any(String), name: "read_project_file", input: { path: "a" } },
-      { type: "message_complete", stopReason: "tool_use" }]);
+    const good = { type: "tool_call", id: expect.any(String), name: "read_project_file", input: { path: "a" } };
+    expect(await done).toEqual([...parts.map((part) => part === BAD ? refusal : good), { type: "message_complete", stopReason: "tool_use" }]);
     expect(child.kill).toHaveBeenCalledTimes(1);
     await expect(h.bridge.invoke("read_project_file", { path: "a" })).rejects.toThrow();
+  });
+
+  const use = (id: string) => ({ type: "tool_use", id, name: HOST_TOOL, input: { path: id } });
+  const start = (id: string) => partial({ type: "message_start", message: { id } });
+  const answerOf = (messageId: string, ...parts: unknown[]) => ({ ...assistant(), message: { role: "assistant", id: messageId, content: parts } });
+  const callIn = (id: string) => ({ type: "tool_call", id: expect.any(String), name: "read_project_file", input: { path: id } });
+
+  it.each([2, 3])("hands over %i calls once, in the order of the answer", async (count) => {
+    const ids = ["a", "b", "c"].slice(0, count);
+    const h = await conversation([TOOL]); const done = collect(h.runtime.streamTurn("x")); const child = await arrivalBeforeCompletion(h.started, done);
+    child.send(init([HOST_TOOL])); child.send(start("m"));
+    // The bridge may see a call before the record, and in another order.
+    for (const id of [...ids].reverse()) void h.bridge.invoke("read_project_file", { path: id }, id).catch(() => undefined);
+    for (const id of ids) child.send(answerOf("m", use(id)));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(child.kill).not.toHaveBeenCalled();
+    child.send(partial({ type: "message_delta", delta: { stop_reason: "tool_use" } }));
+    expect(await done).toEqual([...ids.map(callIn), { type: "message_complete", stopReason: "tool_use" }]);
+    expect(child.kill).toHaveBeenCalledTimes(1);
+  });
+
+  it("runs only the calls of the last try of an answer", async () => {
+    const h = await conversation([TOOL]); const done = collect(h.runtime.streamTurn("x")); const child = await arrivalBeforeCompletion(h.started, done);
+    child.send(init([HOST_TOOL])); child.send(start("old")); child.send(answerOf("old", use("a")));
+    void h.bridge.invoke("read_project_file", { path: "a" }, "a").catch(() => undefined);
+    child.send(start("new")); child.send(answerOf("old", use("late"))); child.send(answerOf("new", use("b")));
+    void h.bridge.invoke("read_project_file", { path: "b" }, "b").catch(() => undefined);
+    child.send(partial({ type: "message_delta", delta: { stop_reason: "tool_use" } }));
+    expect(await done).toEqual([callIn("b"), { type: "message_complete", stopReason: "tool_use" }]);
+  });
+
+  it("runs no call of an answer that was cut off", async () => {
+    const h = await conversation([TOOL]); const done = collect(h.runtime.streamTurn("x")); const child = await arrivalBeforeCompletion(h.started, done);
+    child.send(init([HOST_TOOL])); child.send(start("m")); child.send(answerOf("m", use("a")));
+    void h.bridge.invoke("read_project_file", { path: "a" }, "a").catch(() => undefined);
+    child.send(partial({ type: "message_delta", delta: { stop_reason: "max_tokens" } }));
+    expect(await done).toEqual([notRun, { type: "message_complete", stopReason: "tool_use" }]);
+  });
+
+  it("runs no call when the person stops between the end of the answer and the hand-over", async () => {
+    const controller = new AbortController();
+    const h = await conversation([TOOL]); const failed = rejection(collect(h.runtime.streamTurn("x", controller.signal))); const child = await h.started;
+    child.send(init([HOST_TOOL])); child.send(start("m")); child.send(answerOf("m", use("a"), use("b")));
+    for (const id of ["a", "b"]) void h.bridge.invoke("read_project_file", { path: id }, id).catch(() => undefined);
+    await Promise.resolve();
+    child.send(partial({ type: "message_delta", delta: { stop_reason: "tool_use" } }));
+    controller.abort();
+    expect(await failed).toMatchObject({ name: "AbortError" });
   });
 
   it("does not wait past the answer for a good call that never reaches Ave", async () => {
     const h = await conversation([TOOL]); const done = collect(h.runtime.streamTurn("x")); const child = await arrivalBeforeCompletion(h.started, done);
     child.send(init([HOST_TOOL])); child.send(assistant([GOOD, BAD]));
-    child.send(partial({ type: "message_start", message: {} }));
-    expect(await done).toEqual([refusal, { type: "message_complete", stopReason: "tool_use" }]);
+    child.send(partial({ type: "message_delta", delta: { stop_reason: "tool_use" } }));
+    expect(await done).toEqual([notRun, refusal, { type: "message_complete", stopReason: "tool_use" }]);
     expect(child.kill).toHaveBeenCalledTimes(1);
   });
 

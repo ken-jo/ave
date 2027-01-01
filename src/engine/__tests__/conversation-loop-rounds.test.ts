@@ -885,7 +885,7 @@ describe("ConversationLoop queryLoop", () => {
     }
   });
 
-  // Cap persisted tool calls with execution; every persisted call must have a matching result.
+  // Every call is stored and has its own result, also when it did not run.
   it.each([
     ["read_file", 5, 262_144, 5],
     ["read_file", 6, 262_144, 6],
@@ -929,16 +929,22 @@ describe("ConversationLoop queryLoop", () => {
     ]);
     await loop.runTurn("process files", undefined, undefined, userKeyboardTurn());
     const rows = loop.getHistory().getMessages();
-    const ids = calls.slice(0, expected).map(call => call.id);
+    const ids = calls.map(call => call.id);
     expect(rows.flatMap(row => row.role === "assistant" ? row.toolCalls?.map(call => call.id) ?? [] : [])).toEqual(ids);
-    expect(rows.flatMap(row => row.role === "tool_result" ? [row.toolUseId] : []).sort()).toEqual(ids.sort());
-    if (expected < count) expect(JSON.stringify(rows)).toContain(`capped at ${expected} of ${count}`);
+    expect(rows.flatMap(row => row.role === "tool_result" ? [row.toolUseId] : []).sort()).toEqual([...ids].sort());
+    // External tools also meet their own limit per minute, which is no part of this one.
+    const notRun = rows.flatMap(row => row.role === "tool_result" && row.isError && kind !== "external" ? [row] : []);
+    expect(notRun.map(row => row.toolUseId)).toEqual(ids.slice(expected));
+    if (expected < count) expect(notRun[0].content).toBe(t("be_conversationLoop.toolCallsOverLimit", {
+      limit: expected, count: count - expected, names: `read_file x${count - expected}`,
+    }));
+    expect(notRun.slice(1).every(row => row.content === t("be_conversationLoop.toolCallOverLimit"))).toBe(true);
   });
 
   it.each([
     { metered: true, expected: 32 },
     { metered: false, expected: BASE_TOOL_CALLS_PER_ROUND },
-  ])("executes and records only the admitted prefix of ordinary calls (metered $metered)", async ({ metered, expected }) => {
+  ])("executes the admitted prefix and names every other call as not run (metered $metered)", async ({ metered, expected }) => {
     const toolRegistry = new ToolRegistry();
     const executed: number[] = [];
     toolRegistry.register(createDynamicTool({
@@ -971,9 +977,11 @@ describe("ConversationLoop queryLoop", () => {
     expect(provider.messages).toHaveLength(2);
     for (const rows of [loop.getHistory().getMessages(), provider.messages[1] ?? []]) {
       expect(rows.flatMap(row => row.role === "assistant" ? row.toolCalls?.map(call => call.id) ?? [] : []))
-        .toEqual(admitted.map(call => call.id));
-      expect(rows.flatMap(row => row.role === "tool_result" ? [[row.toolUseId, row.content, !!row.isError]] : []))
+        .toEqual(calls.map(call => call.id));
+      const results = rows.flatMap(row => row.role === "tool_result" ? [[row.toolUseId, row.content, !!row.isError]] : []);
+      expect(results.filter(([, , isError]) => !isError))
         .toEqual(admitted.map(call => [call.id, `entry-${call.input.index}`, false]));
+      expect(results.filter(([, , isError]) => isError).map(([id]) => id)).toEqual(calls.slice(expected).map(call => call.id));
     }
   });
 
@@ -1424,7 +1432,7 @@ describe("ConversationLoop queryLoop", () => {
       }
       // The round was held to its budget: some reads became recoverable stubs, the rest stayed whole.
       const rows = loop.getHistory().getMessages().filter(
-        (m): m is Extract<GenericMessage, { role: "tool_result" }> => m.role === "tool_result",
+        (m): m is Extract<GenericMessage, { role: "tool_result" }> => m.role === "tool_result" && !m.isError,
       );
       // This provider does not report usage, so admission retains the conservative limit.
       expect(rows).toHaveLength(BASE_TOOL_CALLS_PER_ROUND);

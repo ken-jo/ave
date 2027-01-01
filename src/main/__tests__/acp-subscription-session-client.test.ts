@@ -649,6 +649,19 @@ describe("AcpSubscriptionSessionClient", () => {
     expect(agent.kill).toHaveBeenCalledWith("SIGKILL");
   });
 
+  it("reports only the id and the title of an announced tool call", async () => {
+    const onToolAnnounced = vi.fn();
+    const { client, agent } = createHarness("grok-build", { mcpServers: AVE_BRIDGE_MCP });
+    await client.start();
+    await client.startPrompt({ text: "read", onToolAnnounced });
+    for (const update of [{ toolCallId: "a", title: "ave-host-tools__read", rawInput: { path: "x" } }, { toolCallId: "b" }, { toolCallId: "c", title: "x".repeat(300) }]) {
+      agent.sessionUpdate("session-123", { sessionUpdate: "tool_call", ...update });
+    }
+    agent.sessionUpdate("another-session", { sessionUpdate: "tool_call", toolCallId: "d", title: "read" });
+    await nextTurn();
+    expect(onToolAnnounced.mock.calls).toEqual([["a", "ave-host-tools__read"]]);
+  });
+
   it.each([
     ["without an Ave bridge MCP", undefined],
     ["with the Ave bridge MCP", AVE_BRIDGE_MCP],

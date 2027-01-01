@@ -46,6 +46,7 @@ const TRANSPORT_IMPORTS: Readonly<Record<string, Readonly<Record<string, readonl
   },
   "claude-code-conversation-runtime.ts": {
     "./subscription-event-queue.js": ["SubscriptionEventQueue"],
+    "./subscription-call-round.js": ["SubscriptionCallRound"],
     "./subscription-proxy.js": ["SubscriptionProxyError", "subscriptionProxyEnvironment"],
     "node:child_process": ["ChildProcess", "SpawnOptions"],
     "node:crypto": ["randomUUID"],
@@ -76,6 +77,11 @@ const TRANSPORT_IMPORTS: Readonly<Record<string, Readonly<Record<string, readonl
   },
   "subscription-answer-text.ts": {},
   "subscription-event-queue.ts": { "../engine/llm/types.js": ["StreamEvent"] },
+  "subscription-call-round.ts": {
+    "node:crypto": ["randomUUID"],
+    "../engine/llm/types.js": ["InvalidToolCallInput", "StreamEvent"],
+    "./subscription-tool-bridge.js": ["SubscriptionHostToolCall"],
+  },
   "subscription-service-failure.ts": {
     "../shared/subscription-runtime.js": ["SubscriptionRuntimeErrorCode"],
     "../shared/is-record.js": ["isRecord"],
@@ -109,7 +115,7 @@ const TRANSPORT_FS_OWNER_DIGESTS: Readonly<Record<string, Readonly<Record<string
     "qualify": "b6c4458eb5ee86f099d9c2656804140dc0a8049ac0c3e93df8a8abfbb531728a"
   },
   "claude-code-conversation-runtime.ts": {
-    "sendTurn": "5289669bb7eb242dd73a8dd6f6a5c3f5f1aaa2f4682cdeb443128a1e3a926173"
+    "sendTurn": "5929e437f3062c0d878dc27ad6f4d8c4627fa053c39926fda41bbcb3a1acd8bc"
   },
   "installed-cli.ts": {
     "resolveRunnableFile": "8e822384d88223a443ebfe298673187ab355dab2e83ac98e38660b22d6f1ff3f",

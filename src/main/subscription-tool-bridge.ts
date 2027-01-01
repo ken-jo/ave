@@ -3,7 +3,7 @@ import { hostExecutable } from "./host-resources.js";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { join } from "node:path";
-import type { ToolSchema } from "../engine/llm/types.js";
+import type { InvalidToolCallInput, ToolSchema } from "../engine/llm/types.js";
 import { mainDir } from "./main-paths.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { SUBSCRIPTION_TOOL_BRIDGE_CONTRACT, isSubscriptionBridgeToolName, isSubscriptionToolDescription } from "../shared/subscription-runtime.js";
@@ -14,7 +14,8 @@ const MAX_SOURCE_TOOL_NAME_LENGTH = 256;
 const MAX_REMOTE_TOOL_NAME_LENGTH = SUBSCRIPTION_TOOL_BRIDGE_CONTRACT.maxToolNameLength;
 const MAX_SCHEMA_BYTES = SUBSCRIPTION_TOOL_BRIDGE_CONTRACT.maxSchemaBytes;
 const MAX_ARGUMENT_BYTES = 128 * 1024;
-const MAX_HTTP_BODY_BYTES = 128 * 1024;
+// The child sends a call of any kind; the check of its arguments stands here only.
+const MAX_HTTP_BODY_BYTES = 1024 * 1024;
 const MAX_JSON_DEPTH = SUBSCRIPTION_TOOL_BRIDGE_CONTRACT.maxJsonDepth;
 const MAX_JSON_KEYS = SUBSCRIPTION_TOOL_BRIDGE_CONTRACT.maxJsonKeys;
 const MAX_JSON_ARRAY_ITEMS = SUBSCRIPTION_TOOL_BRIDGE_CONTRACT.maxJsonArrayItems;
@@ -34,6 +35,10 @@ export interface SubscriptionHostToolCall {
   readonly id: string;
   readonly name: string;
   readonly input: Record<string, unknown>;
+  // The program's own id of this call, where it passes one on. It only links the call to the program's stream.
+  readonly programCallId?: string;
+  // The call did not pass the checks here. It never runs; the engine tells the model.
+  readonly invalidInput?: InvalidToolCallInput;
 }
 
 // The consumer must enqueue the normal engine tool call before resolving this promise. Its text is returned only to the remote runtime; it is never
@@ -75,7 +80,8 @@ function isSafeJsonValue(
   state.keys += entries.length;
   if (state.keys > MAX_JSON_KEYS) return false;
   return entries.every(([key, entry]) =>
-    key !== "__proto__"
+    key.length <= MAX_REMOTE_TOOL_NAME_LENGTH
+    && key !== "__proto__"
     && key !== "constructor"
     && key !== "prototype"
     && !CONTROL_CHARACTERS.test(key)
@@ -181,7 +187,7 @@ async function readJsonBody(request: IncomingMessage): Promise<JsonRecord | null
   }
   try {
     const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-    return isPlainRecord(parsed) && isSafeJsonValue(parsed) ? parsed : null;
+    return isPlainRecord(parsed) ? parsed as JsonRecord : null;
   } catch {
     return null;
   }
@@ -194,14 +200,13 @@ function unknownToolResponse(): JsonRecord {
   };
 }
 
-// A one-turn bridge. It accepts at most one host tool request because the normal engine must execute that request and rebuild context/tool schemas
-// before the subscription runtime receives another model turn.
+// A one-turn bridge and the only source of a host tool call. It holds every call of one answer open; the engine runs them and rebuilds context and
+// tool schemas before the subscription runtime receives another model turn. The checks here are the only ones on the way to the engine.
 export class SubscriptionToolBridge {
   private readonly schemas: readonly ToolSchema[];
   private readonly schemasByRemoteName = new Map<string, BridgedToolSchema>();
   private readonly originalToolNames = new Set<string>();
   private handler: SubscriptionHostToolCallHandler | null = null;
-  private accepted = false;
   private stopped = false;
   private mcpServer: Server | null = null;
   private mcpStartingServer: Server | null = null;
@@ -237,40 +242,33 @@ export class SubscriptionToolBridge {
     return this.schemas;
   }
 
+  /** The name Ave uses for a tool, from the name this bridge offers it under. */
+  hostToolName(remoteName: string): string | undefined {
+    return this.schemasByRemoteName.get(remoteName)?.originalName;
+  }
+
   // Set only for the currently active service stream.
   setHandler(handler: SubscriptionHostToolCallHandler | null): void {
     if (this.stopped) return;
     this.handler = handler;
   }
 
-  async invoke(name: unknown, input: unknown): Promise<string> {
-    if (this.stopped || this.accepted) throw new Error("subscription-host-tool-unavailable");
+  async invoke(name: unknown, input: unknown, programCallId?: string): Promise<string> {
+    if (this.stopped) throw new Error("subscription-host-tool-unavailable");
     const schema = isSubscriptionBridgeToolName(name)
       ? this.schemasByRemoteName.get(name)
       : undefined;
-    if (!schema || !isPlainRecord(input) || !isSafeJsonValue(input)) {
-      throw new Error("subscription-host-tool-invalid");
-    }
-    const safeInput = jsonClone(input as JsonRecord);
-    if (!safeInput) {
-      throw new Error("subscription-host-tool-invalid");
-    }
-    let callPayloadBytes: number;
-    try {
-      callPayloadBytes = Buffer.byteLength(JSON.stringify({ name, arguments: safeInput }), "utf8");
-    } catch {
-      throw new Error("subscription-host-tool-invalid");
-    }
-    if (Buffer.byteLength(JSON.stringify(safeInput), "utf8") > MAX_ARGUMENT_BYTES || callPayloadBytes > MAX_HTTP_BODY_BYTES) {
-      throw new Error("subscription-host-tool-invalid");
-    }
+    if (!schema) throw new Error("subscription-host-tool-invalid");
+    const cloned = isPlainRecord(input) && isSafeJsonValue(input) ? jsonClone(input as JsonRecord) : null;
+    const safeInput = cloned && Buffer.byteLength(JSON.stringify({ name, arguments: cloned }), "utf8") <= MAX_ARGUMENT_BYTES ? cloned : null;
     const handler = this.handler;
     if (!handler) throw new Error("subscription-host-tool-unavailable");
-    this.accepted = true;
     return handler(Object.freeze({
       id: `subscription_${randomUUID()}`,
       name: schema.originalName,
-      input: safeInput as Record<string, unknown>,
+      input: (safeInput ?? {}) as Record<string, unknown>,
+      ...(safeInput ? {} : { invalidInput: { raw: "", rawChars: 0, reason: "not-run" as const } }),
+      ...(programCallId === undefined ? {} : { programCallId }),
     }));
   }
 
@@ -401,7 +399,7 @@ export class SubscriptionToolBridge {
       return;
     }
     try {
-      const text = await this.invoke(body.name, body.arguments);
+      const text = await this.invoke(body.name, body.arguments, boundedString(body.callId, MAX_SOURCE_TOOL_NAME_LENGTH) ?? undefined);
       // The engine executes the accepted call and starts a fresh remote model round with the resulting tool_result. Returning an error prevents an external
       // runtime from bypassing that round boundary locally.
       writeJson(response, 200, {

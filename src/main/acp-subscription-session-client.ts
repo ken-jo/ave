@@ -60,6 +60,7 @@ export const ACP_SUBSCRIPTION_IMAGE_ATTACHMENT_LIMITS: SubscriptionImageAttachme
 const MAX_PROMPT_TEXT_BYTES = 512 * 1024;
 const MAX_STREAM_CHUNK_BYTES = 256 * 1024;
 const MAX_SESSION_ID_LENGTH = 512;
+const MAX_ANNOUNCED_TOOL_LENGTH = 256;
 const MAX_RPC_METHOD_LENGTH = 256;
 const MAX_RPC_ID_LENGTH = 512;
 const DEFAULT_REQUEST_TIMEOUT_MS = TOOL_TIMEOUT_POLICY.mcpRequestDefaultMs;
@@ -194,6 +195,8 @@ export interface AcpSubscriptionSessionInfo {
 }
 
 export interface AcpSubscriptionPromptInput {
+  /** Called for each tool call the program announces. Its id and title are the program's words: they may name a call, never run one. */
+  readonly onToolAnnounced?: (id: string, title: string) => void;
   text: string;
   // Original image bytes permitted only after ACP initialize negotiation.
   attachments?: readonly SubscriptionPromptAttachment[];
@@ -227,6 +230,7 @@ interface StartedPrompt {
   abortListener?: () => void;
   cancelTimer?: NodeJS.Timeout;
   cancelling: boolean;
+  readonly onToolAnnounced?: (id: string, title: string) => void;
 }
 
 class AcpRemoteRpcError extends Error {
@@ -395,6 +399,7 @@ export class AcpSubscriptionSessionClient {
       reject: rejectCompletion,
       ...(input.abortSignal ? { abortSignal: input.abortSignal } : {}),
       cancelling: false,
+      ...(input.onToolAnnounced ? { onToolAnnounced: input.onToolAnnounced } : {}),
     };
     if (input.abortSignal) {
       const listener = () => {
@@ -744,11 +749,17 @@ export class AcpSubscriptionSessionClient {
       this.abortTransport(new AcpSubscriptionSessionError("acp-session-invalid-response"));
       return;
     }
+    if (updateType === "tool_call") {
+      const id = boundedString(update.toolCallId, MAX_ANNOUNCED_TOOL_LENGTH);
+      const title = boundedString(update.title, MAX_ANNOUNCED_TOOL_LENGTH);
+      if (id && title && root.sessionId === this.sessionId && this.activePrompt?.cancelling === false) this.activePrompt.onToolAnnounced?.(id, title);
+      return;
+    }
     let eventType: "text_delta" | "reasoning_delta";
     if (updateType === "agent_message_chunk") eventType = "text_delta";
     else if (updateType === "agent_thought_chunk" || updateType === "agent_reasoning_chunk") eventType = "reasoning_delta";
     // Every other update is dropped, also before the session is open. Tool updates carry untrusted content without portable provenance:
-    // only the session-scoped authenticated MCP bridge may emit a validated host tool call.
+    // only the session-scoped authenticated MCP bridge may emit a validated host tool call. The announcement above only names one.
     else return;
     if (root.sessionId !== this.sessionId) {
       this.abortTransport(new AcpSubscriptionSessionError("acp-session-invalid-response"));

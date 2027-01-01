@@ -117,21 +117,26 @@ function isAcceptedPlugin(plugin: unknown): boolean {
     && !DISABLED_BUILT_IN_PLUGINS.has(plugin.name);
 }
 
+const TERMINATION_TOOL = "EndConversation";
 const HOST_TOOL_PREFIX = `mcp__${CLAUDE_CODE_MCP_SERVER_NAME}__`;
 
-// Validates each user-requested print stream. Tool announcements never authorize a host call. Ave supplies complete history on every round, so native
+/** Takes what the stream says about the calls of an answer. The bridge is the source of every call; an announcement alone runs nothing. */
+export interface ClaudeCodeCallNotes {
+  announce(id: string, name: string, refusal?: { raw: string; reason: "unknown-tool" | "non-object"; rawChars: number }): void;
+  settle(id: string): void;
+  restart(): void;
+  end(cut: boolean): void;
+}
+
+// Validates each user-requested print stream. Ave supplies complete history on every round, so native
 // session ids are checked but never resumed.
 export class ClaudeCodeStream {
   private sessionId: string | null = null;
   private result = false;
   private announcedHostTool = false;
-  private hostToolAccepted = false;
-  /** This request named a tool of Ave; the CLI still has to call it. */
-  private awaitsHostCall = false;
-  /** Calls the model got wrong: the CLI can run nothing for them, and the engine answers them. */
-  readonly refusedCalls: { readonly name: string; readonly invalidInput: { raw: string; reason: "unknown-tool" | "non-object"; rawChars: number } }[] = [];
-  /** No good call of the same answer is still to come, so the refused ones need not wait for it. */
-  refusalsDue = false;
+  private callsHandedOver = false;
+  /** The message of the last `message_start`. A record of an abandoned try carries another id. */
+  private messageId: unknown;
   private readonly answer = new SubscriptionAnswerText();
   /** Of the last request only: one print call can send several, and its result adds them up. */
   context: SubscriptionContextReport | undefined;
@@ -140,16 +145,14 @@ export class ClaudeCodeStream {
   stopReason: "end_turn" | "max_tokens" = "end_turn";
   private readonly allowedTools: ReadonlySet<string>;
 
-  constructor(toolNames: readonly string[], private readonly onPlanUsage?: (windows: readonly SubscriptionPlanUsageWindow[]) => void) {
+  constructor(
+    toolNames: readonly string[], private readonly onPlanUsage?: (windows: readonly SubscriptionPlanUsageWindow[]) => void,
+    private readonly calls?: ClaudeCodeCallNotes,
+  ) {
     this.allowedTools = new Set(toolNames);
   }
 
   get initialized(): boolean { return this.sessionId !== null; }
-
-  acceptHostCall(): void {
-    if (!this.initialized || this.result || this.hostToolAccepted) invalid("host-call");
-    this.hostToolAccepted = true;
-  }
 
   accept(event: unknown): readonly SubscriptionAnswerEvent[] {
     if (!isRecord(event) || typeof event.type !== "string") invalid("record");
@@ -190,13 +193,19 @@ export class ClaudeCodeStream {
       if (!isRecord(event.event)) invalid("stream-event");
       // A repeated or continued request starts over; the CLI dropped the block it had not finished.
       if (event.event.type === "message_start") {
-        this.awaitsHostCall = false;
-        this.settleRefusals();
-        if (this.refusalsDue) return [];
+        this.messageId = isRecord(event.event.message) ? event.event.message.id : undefined;
+        this.announcedHostTool = this.callsHandedOver = false;
+        this.calls?.restart();
         this.readContext(event.event.message);
         return this.answer.restart();
       }
-      if (event.event.type === "message_delta") this.settleRefusals();
+      if (event.event.type === "message_delta") {
+        const reason = isRecord(event.event.delta) ? event.event.delta.stop_reason : undefined;
+        if (typeof reason === "string") {
+          this.callsHandedOver = this.announcedHostTool;
+          this.calls?.end(reason !== "tool_use");
+        }
+      }
       if (event.event.type !== "content_block_delta" || !isRecord(event.event.delta)) return [];
       const { type, text, thinking } = event.event.delta;
       if (type === "thinking_delta" && typeof thinking === "string") return this.answer.appendThinking(thinking);
@@ -227,9 +236,13 @@ export class ClaudeCodeStream {
         } else if (part.type === "tool_use") {
           // A request without tools has no one to answer a call.
           if (typeof part.name !== "string" || !part.name || this.allowedTools.size === 0) invalid("assistant-tool");
-          if (!this.isAllowedTool(part.name)) this.refuseCall(part.name, "unknown-tool", part.input);
-          else if (!isRecord(part.input)) this.refuseCall(part.name, "non-object", part.input);
-          else if (this.allowedTools.has(part.name)) this.announcedHostTool = this.awaitsHostCall = true;
+          if (part.name === TERMINATION_TOOL) continue;
+          this.announcedHostTool = true;
+          if (typeof part.id !== "string" || !part.id || event.message.id !== this.messageId) continue;
+          const name = part.name.replace(HOST_TOOL_PREFIX, "");
+          const reason = !this.allowedTools.has(part.name) ? "unknown-tool" : !isRecord(part.input) ? "non-object" : undefined;
+          const raw = reason ? JSON.stringify(part.input) ?? "" : "";
+          this.calls?.announce(part.id, name, reason && { raw, reason, rawChars: raw.length });
         } else if (part.type === "thinking") {
           // The readable summary the service returns for display; it is empty where the service leaves it out.
           if (typeof part.thinking === "string") thinking += part.thinking;
@@ -240,10 +253,12 @@ export class ClaudeCodeStream {
       return [...this.answer.settleThinking(thinking), ...this.answer.settle(text)];
     }
     if (event.type === "result") {
+      // The turn ends with the calls of this answer, not with what the CLI makes of them.
+      if (this.callsHandedOver) return [];
       if (event.permission_denials !== undefined
         && (!Array.isArray(event.permission_denials) || event.permission_denials.length > 0)) invalid("result-permission");
       if (event.subtype !== "success" || event.is_error !== false || typeof event.result !== "string"
-        || (this.announcedHostTool && !this.hostToolAccepted)) throw new ClaudeCodeStreamError("unfinished", `result-${token(event.subtype)}`);
+        || this.announcedHostTool) throw new ClaudeCodeStreamError("unfinished", `result-${token(event.subtype)}`);
       this.result = true;
       const served = this.context && isRecord(event.modelUsage) ? event.modelUsage[this.context.model] : undefined;
       if (this.context && isRecord(served) && isPositiveSafeInteger(served.contextWindow)) {
@@ -258,7 +273,7 @@ export class ClaudeCodeStream {
       // The CLI continues an answer that reached the output limit or was refused, and records its own prompt for that.
       const continuation = event.isSynthetic === true && (event.parent_tool_use_id === undefined || event.parent_tool_use_id === null);
       if (event.message.content.every((part) => isRecord(part) && (part.type === "tool_result" || (continuation && part.type === "text")))) {
-        this.settleRefusals();
+        for (const part of event.message.content) if (isRecord(part) && typeof part.tool_use_id === "string") this.calls?.settle(part.tool_use_id);
         return [];
       }
     }
@@ -288,21 +303,8 @@ export class ClaudeCodeStream {
     };
   }
 
-  private refuseCall(name: string, reason: "unknown-tool" | "non-object", input: unknown): void {
-    const raw = JSON.stringify(input) ?? "";
-    // The name goes into the history, which other providers read too; they take only these characters.
-    this.refusedCalls.push({
-      name: name.replace(HOST_TOOL_PREFIX, "").replace(/[^A-Za-z0-9_-]/gu, "_").slice(0, 64) || "unknown",
-      invalidInput: { raw: raw.slice(0, 200), reason, rawChars: raw.length },
-    });
-  }
-
-  private settleRefusals(): void {
-    if (this.refusedCalls.length > 0 && !this.awaitsHostCall) this.refusalsDue = true;
-  }
-
   private isAllowedTool(name: string): boolean {
     // This termination control cannot be removed while MCP tools remain. It grants no filesystem or process capability.
-    return this.allowedTools.has(name) || (this.allowedTools.size > 0 && name === "EndConversation");
+    return this.allowedTools.has(name) || (this.allowedTools.size > 0 && name === TERMINATION_TOOL);
   }
 }

@@ -1,3 +1,4 @@
+import { t } from "../../i18n/index.js";
 import { BASE_TOOL_CALLS_PER_ROUND, MAX_AGENT_SPAWNS_PER_ROUND, MAX_TOOL_CALLS_PER_ROUND } from "../../shared/subagent-policy.js";
 import { MIN_TOOL_RESULT_TOKENS, TOOL_RESULT_STUB_TOKENS } from "../../shared/tool-result-trim.js";
 import type { TokenUsage, ToolCallBlock } from "../llm/types.js";
@@ -31,4 +32,32 @@ export function toolRoundLimit(calls: readonly ToolCallBlock[], budget: {
     if (i >= capacity && i + 1 - spawns > BASE_TOOL_CALLS_PER_ROUND) return i;
   }
   return limit;
+}
+
+const MAX_HELD_INPUT_CHARS = 500;
+const MAX_NAMES = 10;
+
+/** The calls behind the limit, marked as not run. Long arguments are left out: the model has to send the call again anyway. */
+export function holdCallsOverLimit(calls: readonly ToolCallBlock[], limit: number): ToolCallBlock[] {
+  return calls.map((call, index) => {
+    if (index < limit || call.invalidInput) return call;
+    const rawChars = JSON.stringify(call.input).length;
+    return {
+      ...call,
+      // A batch is put together again from the arguments of all its members.
+      input: call.fileBatch || rawChars <= MAX_HELD_INPUT_CHARS ? call.input : {},
+      invalidInput: { raw: "", rawChars, reason: "over-limit" },
+    };
+  });
+}
+
+/** The first call over the limit names them all; the others stay short, because there can be many. */
+export function overLimitText(calls: readonly ToolCallBlock[], call: ToolCallBlock, limit: number): string {
+  const over = calls.filter(({ invalidInput }) => invalidInput?.reason === "over-limit");
+  if (over[0] !== call) return t("be_conversationLoop.toolCallOverLimit");
+  const counts = new Map<string, number>();
+  for (const { name } of over) counts.set(name, (counts.get(name) ?? 0) + 1);
+  const names = [...counts].slice(0, MAX_NAMES).map(([name, count]) => `${name} x${count}`);
+  if (counts.size > MAX_NAMES) names.push("…");
+  return t("be_conversationLoop.toolCallsOverLimit", { limit, count: over.length, names: names.join(", ") });
 }

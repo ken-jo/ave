@@ -36,6 +36,7 @@ export const CODEX_MAX_RPC_LINE_BYTES = 1_000_000;
 const MAX_INPUT_TEXT_BYTES = 750_000;
 const MAX_STREAM_DELTA_BYTES = 256_000;
 const MAX_IDENTIFIER_LENGTH = 512;
+const MAX_EARLY_CALL_NOTES = 256;
 const MAX_DYNAMIC_TOOL_NAME_LENGTH = 128;
 const MAX_DYNAMIC_TOOL_NAMESPACE_LENGTH = 64;
 const MAX_DYNAMIC_TOOL_RESULT_BYTES = 750_000;
@@ -235,6 +236,12 @@ export interface CodexConversationRuntimeOptions {
   dynamicTools?: ReadonlyArray<CodexConversationDynamicToolDefinition>;
 }
 
+/** `call` is in the order of the answer, `answered` when Codex has a result for a call, `end` when one model answer is complete. */
+export type CodexRawAnswerEvent =
+  | { readonly kind: "call"; readonly callId: string; readonly tool: string; readonly input: string }
+  | { readonly kind: "answered"; readonly callId: string }
+  | { readonly kind: "end" | "other" };
+
 export interface CodexConversationTurnInput {
   text: string;
   // Validated user and retained tool images to stage as localImage inputs.
@@ -327,6 +334,10 @@ export interface CodexConversationCallbacks {
   onServerRequest?: (request: CodexConversationServerRequest) => void;
   // Executes only a known Ave dynamic tool for the active thread and turn.
   onDynamicToolCall?: CodexConversationDynamicToolHandler;
+  // Names a call of the answer, in order. It never executes one.
+  onDynamicToolAnnounced?: (callId: string, tool: string) => void;
+  // Raw events of the active turn. Codex calls them internal, so they may order, name and time the calls of an answer, never run one.
+  onRawEvent?: (event: CodexRawAnswerEvent) => void;
 }
 
 interface ActiveTurn {
@@ -341,6 +352,8 @@ interface ActiveTurn {
   turnId: string | null;
   // ID from the authoritative turn/start response; only it may settle this turn.
   authoritativeTurnId: string | null;
+  /** What the stream said about the calls before the turn was proven; passed on in order, or dropped when it belongs to another turn. */
+  earlyCallNotes: { readonly turnId: string; readonly pass: () => void }[];
   // Latest exact App Server `tokenUsage.last` for this active remote turn.
   latestTokenUsage: CodexConversationTokenUsage | undefined;
   // Bounded start-response race buffer keyed by the provider turn id.
@@ -690,6 +703,14 @@ function projectTurnTokenUsage(
 
 // A reusable App Server conversation transport for subscription-backed Codex chat. It intentionally exposes only Ave-governed dynamic tools, never
 // project-native tools, approval grants, raw reverse-RPC payloads, or arbitrary App Server methods.
+function rawAnswerEvent(value: unknown): CodexRawAnswerEvent {
+  const item = isCodexJsonRecord(value) ? value : null;
+  const callId = boundedIdentifier(item?.call_id);
+  if (item && callId && item.type === "function_call_output") return { kind: "answered", callId };
+  if (!item || !callId || item.type !== "function_call" || typeof item.name !== "string") return { kind: "other" };
+  return { kind: "call", callId, tool: item.name, input: typeof item.arguments === "string" ? item.arguments : "" };
+}
+
 export class CodexConversationRuntime {
   private readonly onPlanUsage: CodexConversationRuntimeOptions["onPlanUsage"];
   private readonly resolveRuntime: () => Promise<{ readonly executable: string }>;
@@ -859,6 +880,7 @@ export class CodexConversationRuntime {
       rejectTurnId,
       turnId: null,
       authoritativeTurnId: null,
+      earlyCallNotes: [],
       latestTokenUsage: undefined,
       pendingTokenUsageByTurnId: new Map<string, CodexConversationTokenUsage>(),
       pendingCompletionByTurnId: new Map<string, PendingTurnCompletion>(),
@@ -1077,7 +1099,7 @@ export class CodexConversationRuntime {
       this.pendingThreadDynamicTools = dynamicTools;
       this.threadStartPromise = this.request("thread/start", {
         ...(model ? { model } : {}),
-        ...(dynamicTools.definitions.length > 0 ? { dynamicTools: dynamicTools.definitions } : {}),
+        ...(dynamicTools.definitions.length > 0 ? { dynamicTools: dynamicTools.definitions, experimentalRawEvents: true } : {}),
         cwd: this.currentWorkspaceDir(),
         environments: NO_NATIVE_ENVIRONMENTS,
         // Native tool restrictions do not describe the separate host tool context.
@@ -1132,6 +1154,7 @@ export class CodexConversationRuntime {
     // Consume only the exact pre-response `last` snapshot. Any provisional or historic notification is discarded once the RPC proves this turn ID.
     active.latestTokenUsage = active.pendingTokenUsageByTurnId.get(turnId);
     active.pendingTokenUsageByTurnId.clear();
+    for (const note of active.earlyCallNotes.splice(0)) if (note.turnId === turnId) note.pass();
     active.resolveTurnId(turnId);
 
     const completion = active.pendingCompletionByTurnId.get(turnId);
@@ -1454,6 +1477,15 @@ export class CodexConversationRuntime {
       this.recordTokenUsageNotification(payload);
       return;
     }
+    if (method === "rawResponseItem/completed" || method === "rawResponse/completed") {
+      const active = this.activeTurn;
+      const turnId = boundedIdentifier(payload.turnId);
+      if (active && turnId && active.threadId === payload.threadId) {
+        const event = method === "rawResponse/completed" ? { kind: "end" } as const : rawAnswerEvent(payload.item);
+        this.noteCalls(active, turnId, () => active.callbacks.onRawEvent?.(event));
+      }
+      return;
+    }
     if (method === "turn/completed") this.completeTurnFromNotification(payload);
   }
 
@@ -1497,7 +1529,14 @@ export class CodexConversationRuntime {
       return false;
     }
     // item/started is descriptive only: it neither binds a provisional ID nor executes a tool. The reverse RPC above waits for authoritative identity.
+    const callId = boundedIdentifier(item.id);
+    if (callId) this.noteCalls(active, turnId, () => active.callbacks.onDynamicToolAnnounced?.(callId, tool));
     return true;
+  }
+
+  private noteCalls(active: ActiveTurn, turnId: string, pass: () => void): void {
+    if (active.authoritativeTurnId === turnId) pass();
+    else if (active.authoritativeTurnId === null && active.earlyCallNotes.length < MAX_EARLY_CALL_NOTES) active.earlyCallNotes.push({ turnId, pass });
   }
 
   private sendBestEffortInterrupt(active: ActiveTurn, turnId: string): void {

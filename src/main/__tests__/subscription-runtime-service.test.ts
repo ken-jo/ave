@@ -13,6 +13,7 @@ import { ClaudeCodeSubscriptionError } from "../claude-code-subscription-client.
 import {
   CodexConversationRuntimeError,
   type CodexConversationRuntime,
+  type CodexRawAnswerEvent,
   type CodexConversationRuntimeOptions,
 } from "../codex-conversation-runtime.js";
 import type { AcpSubscriptionRuntimeRegistry } from "../subscription-runtime-service.js";
@@ -1036,7 +1037,7 @@ describe("SubscriptionRuntimeService", () => {
 
     it("fails the turn when the agent also asks for a capability of its own", () => toolTurn(async ({ iterator, callTool }) => {
       callTool();
-      await expect(iterator.next()).rejects.toMatchObject({ code: "subscription-chat-unavailable" });
+      await expect(iterator.next()).rejects.toMatchObject({ code: "subscription-operation-failed" });
     }, ({ reject, hostRequest }) => { hostRequest(); reject(new Error("closed")); }));
 
     it("delivers no tool call when the transport fails before the round is delivered", () => toolTurn(async ({ iterator, callTool, reject }) => {
@@ -1230,6 +1231,7 @@ describe("SubscriptionRuntimeService", () => {
         name: HOST_TOOL.name,
         input: { path: "README.md" },
       })).then(answered, answered);
+      await vi.waitFor(() => expect(textRuntime.interrupt).toHaveBeenCalled());
       callbacks.onTextDelta?.({ delta: "late text" });
       callbacks.onReasoningDelta?.({ delta: "late reasoning" });
       resolveTurn({ threadId: "thread-1", turnId: "turn-1", status: "interrupted" });
@@ -1255,6 +1257,108 @@ describe("SubscriptionRuntimeService", () => {
       await service.stop();
       setHandler.mockRestore();
     }
+  });
+
+  describe.each(["codex", "grok-build"] as const)("several calls of one answer (%s)", (provider) => {
+    type Turn = {
+      readonly iterator: AsyncIterator<StreamEvent>;
+      readonly call: (id: string, path: unknown, announced?: boolean) => void;
+      readonly announce: (id: string, tool?: string) => void;
+      readonly complete: () => void;
+      readonly controller: AbortController;
+      readonly cancel: ReturnType<typeof vi.fn>;
+    };
+    async function severalCalls(run: (turn: Turn) => Promise<void>) {
+      const started = deferred<void>();
+      let announce: (id: string, tool?: string) => void = () => undefined;
+      let complete: () => void = () => undefined;
+      const cancel = vi.fn(async () => undefined);
+      const pending = new Promise<never>(() => undefined);
+      const session = {
+        provider: "grok-build" as const,
+        streamTurn: (_text: string, _signal?: AbortSignal, _attachments?: unknown, onToolAnnounced?: (id: string, title: string) => void) => {
+          announce = (id) => onToolAnnounced?.(id, `ave-host-tools__${HOST_TOOL.name}`);
+          started.resolve();
+          return { [Symbol.asyncIterator]: () => ({ next: () => pending }) };
+        },
+        cancelActiveTurn: cancel, stop: vi.fn(async () => undefined),
+      };
+      const registry = {
+        getStatus: vi.fn(async () => GROK_CONNECTED), verify: vi.fn(async () => GROK_CONNECTED),
+        openTextSession: vi.fn(async () => session), stopAll: vi.fn(async () => undefined),
+      } as unknown as AcpSubscriptionRuntimeRegistry;
+      const textRuntime = {
+        startTurn: vi.fn((_input: unknown, callbacks: { onDynamicToolAnnounced?: (id: string, tool: string) => void; onRawEvent?: (event: CodexRawAnswerEvent) => void }) => {
+          announce = (id, tool = HOST_TOOL.name) => callbacks.onRawEvent?.({ kind: "call", callId: id, tool, input: "{}" });
+          complete = () => callbacks.onRawEvent?.({ kind: "end" });
+          started.resolve();
+          return pending;
+        }),
+        isTurnActive: vi.fn(() => true), interrupt: cancel, stop: vi.fn(),
+      } as unknown as CodexConversationRuntime;
+      const runtimes = [isolationRuntime(), textRuntime];
+      const setHandler = vi.spyOn(SubscriptionToolBridge.prototype, "setHandler");
+      const service = await runtimeService(registry, { createCodexConversationRuntime: () => nextRuntime(runtimes) });
+      const controller = new AbortController();
+      try {
+        const textSession = await service.openTextSession({ kind: "subscription", provider }, { tools: [HOST_TOOL] });
+        const iterator = textSession.streamTurn("Read.", controller.signal)[Symbol.asyncIterator]();
+        const first = iterator.next();
+        first.catch(() => undefined);
+        await started.promise;
+        const bridge = setHandler.mock.contexts[0] as SubscriptionToolBridge;
+        await run({
+          iterator: { next: vi.fn(() => iterator.next()).mockImplementationOnce(() => first) },
+          call: (id, path, announced = true) => {
+            if (announced) announce(id);
+            void bridge.invoke(HOST_TOOL.name, path === undefined ? "none" : { path }, provider === "codex" ? id : undefined).catch(() => undefined);
+          },
+          announce: (id, tool) => announce(id, tool), complete: () => complete(), controller, cancel,
+        });
+      } finally {
+        await service.stop();
+        setHandler.mockRestore();
+      }
+    }
+    const read = async (iterator: AsyncIterator<StreamEvent>) => {
+      const events: StreamEvent[] = [];
+      for (let next = await iterator.next(); !next.done; next = await iterator.next()) events.push(next.value);
+      return events.map((event) => event.type === "tool_call" ? event.invalidInput?.reason ?? event.input.path : event.type);
+    };
+
+    it.each([1, 2, 3])("hands over %i calls once, in order", (count) => severalCalls(async ({ iterator, call, complete, cancel }) => {
+      const paths = ["a", "b", "c"].slice(0, count);
+      for (const path of paths) call(path, path);
+      complete();
+      expect(await read(iterator)).toEqual([...paths, "message_complete"]);
+      expect(cancel).toHaveBeenCalledTimes(1);
+    }));
+
+    it("names a bad call between two good ones", () => severalCalls(async ({ iterator, call, complete }) => {
+      call("1", "a"); call("2", undefined); call("3", "c");
+      complete();
+      expect(await read(iterator)).toEqual(["a", "not-run", "c", "message_complete"]);
+    }));
+
+    it.runIf(provider === "codex")("keeps the order of the answer and names what Codex would answer itself", () => severalCalls(async ({ iterator, call, announce, complete }) => {
+      announce("1"); announce("2", "made up"); announce("3");
+      complete();
+      call("3", "c", false); call("1", "a", false);
+      expect(await read(iterator)).toEqual(["a", "unknown-tool", "c", "message_complete"]);
+    }));
+
+    it("hands over nothing when the person stops between two calls", () => severalCalls(async ({ iterator, call, complete, controller }) => {
+      call("1", "a");
+      controller.abort();
+      call("2", "b");
+      complete();
+      await expect(iterator.next()).rejects.toMatchObject({ code: "subscription-operation-failed" });
+    }));
+
+    it("runs calls that the program did not announce", () => severalCalls(async ({ iterator, call }) => {
+      call("1", "a", false); call("2", "b", false);
+      expect(await read(iterator)).toEqual(["a", "b", "message_complete"]);
+    }));
   });
 
   it.each(["codex", "claude-code"] as const)(
