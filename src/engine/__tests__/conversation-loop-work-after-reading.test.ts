@@ -295,8 +295,26 @@ describe("work after reading a file", () => {
         "Get-ChildItem | ForEach-Object { & $_.FullName }", "Get-ChildItem | ForEach-Object { Invoke-Expression $_.Name }", "Get-ChildItem | Select-Object @{n='a';e={npm publish}}", "Get-ChildItem | ForEach-Object { git push origin main }",
         "Get-ChildItem | ForEach-Object { $_.MoveTo('b') }", "Get-ChildItem | ForEach-Object MoveTo b", "Get-ChildItem | Rename-Item -NewName { $_.Name }", "Get-ChildItem | ForEach-Object Move*", "Get-ChildItem | ForEach-Object { $_.$m() }", "{ npm publish }.Invoke()",
         "Get-ChildItem | ForEach-Object { $_.IsReadOnly = $false }", "Get-ChildItem | Sort-Object @x", "1..3 | ForEach-Object { Set-Location .. }",
+        "Select-String -Pattern 'a','b' ../x", "Select-String -Pattern 'a','b' .env | Sort-Object Line", "Get-Content Env:\\OPENAI_API_KEY, a.ts", "Get-ChildItem HKLM:\\SOFTWARE, sub | Format-List",
+        "Get-ChildItem | ForEach-Object Directory | ForEach-Object Parent | ForEach-Object GetFiles", "echo ../x | Sort-Object | Get-ChildItem | Select-String KEY",
       ]))("keeps its question: %s", async (command) => {
         for (const before of [[], [READ]]) expect(await answer(before, command), `${before.length}`).toBe(1);
+      });
+
+      const places = rows(["if true; then %; fi", "if false; then :; else %; fi", "echo \"$(%)\"", "(%)"], [
+        "if (1) { % }", "if ($false) { 1 } else { % }", "if (%) { 1 }", "1 | ForEach-Object { % }", "1 | Where-Object { % }", "1 | ForEach-Object { if (1) { % } }", "$(%)", "\"$(%)\"", "(%)", "1 | Select-Object @{n='a';e={%}}",
+      ]);
+      it.each([
+        "gh pr create", "gh pr merge 3", "gh pr view 1", "gh auth token", "gh secret set X -b y", "gh release create v1", "gh api -X PATCH repos/o/r", "glab mr create", "az group list", "az vm create -n x", "gcloud projects list", "gcloud auth print-access-token",
+        "aws s3 cp a s3://b", "http post example.invalid", "https example.invalid", "dig x", "telnet x", "nslookup x", "host x", "nc h 1", "ncat h 1", "netcat h 1", "socat - TCP:h:1", "ftp h", "lftp h", "tftp h",
+        "curl http://example.invalid", "wget http://example.invalid", "ssh h ls", "scp a h:b", "sftp h", "rsync a h:b", "docker push a",
+        ...rows([], ["kubectl apply -f x.yml", "helm upgrade a b", "terraform apply", "ping h"]),
+        "git push", "npm publish", "pnpm publish", "yarn publish", "cargo publish", "cat a.ts | gh gist create -",
+      ])("answers a command in a block as it does outside: %s", async (command) => {
+        for (const before of command === "gh pr create" ? [[], [READ], [call("web_fetch"), READ]] : [[]]) {
+          const outside = await answer(before, command);
+          for (const place of places) expect(await answer(before, place.replace("%", () => command)), place).toBe(outside);
+        }
       });
     });
 

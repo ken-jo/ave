@@ -647,6 +647,11 @@ describe("contained project work", () => {
       }
     });
 
+    it.each(["ask", "deny"] as const)("keeps its question for a command in a block under a rule that says %s", (action) => {
+      manager.setRules([{ pattern: "PowerShell(npm *)", action }].map(withCurrentShellRuleVersion));
+      for (const command of ["1..3 | ForEach-Object { npm test }", "if (1) { npm test }"]) expect(projectCommand(command, {}, "powershell").decision, command).not.toBe("allow");
+    });
+
     const operands = [
       "tool --out=../z", "tool -o ../z", "tool -o../z", "tool -C ../z", "tool --prefix ../z", "npm --prefix ../z test", "python ../x.py", "../tool src",
       "make DESTDIR=../z", "tool -DPREFIX=../z", "tool --a=b=../z", "tool @../z", "tool src:../z", "tool file://../z",
