@@ -161,7 +161,11 @@ export function setSessionContentsLookup(value: SessionContentsLookup | null): v
 // How a connected schedule's turn entered its chat. Installed by the chat IPC domain, which owns the chat groups: "not-open" when no chat
 // tile holds the chat, "busy" when its tile is running or holding a turn, and "ran" after the turn finished there. Host-only: the routine
 // wiring is the one caller, and nothing a model or tool sends reaches it.
-interface RoutineChatWakeTurn { input: string; displayText: string; scope: import("../shared/routines-types.js").RoutineScope }
+interface RoutineChatWakeTurn {
+  input: string; displayText: string; scope: import("../shared/routines-types.js").RoutineScope;
+  /** Runs the turn without the chat's own answers, for a chat that no window shows. */
+  withheld: <T>(run: () => Promise<T>) => Promise<T>;
+}
 export type RoutineChatWakeResult = { status: "not-open" } | { status: "busy" } | { status: "ran" } | { status: "failed"; reason: string };
 type RoutineChatWaker = (sessionId: string, turn: RoutineChatWakeTurn) => Promise<RoutineChatWakeResult>;
 let routineChatWaker: RoutineChatWaker | null = null;

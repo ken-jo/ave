@@ -58,6 +58,8 @@ export function parseTailnetWorkDecision(raw: unknown): TailnetWorkDecisionReque
   }
   if (kind === "schedule-attachment") {
     const parsed = parseScheduleAttachmentRequest(input);
+    // The files switch is shown only in Ave's own windows, so an answer from another device cannot turn it on.
+    if (parsed?.changesProjectFiles !== undefined) return null;
     return parsed && { ...base, kind, input: parsed };
   }
   if (kind === "requested-output") {

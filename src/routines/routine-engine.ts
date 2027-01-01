@@ -43,6 +43,8 @@ export interface Routine {
   targetSessionId?: string;
   /** What the chat shows for the scheduled prompt (its marker), instead of the bare prompt. */
   displayText?: string;
+  /** The files switch of the schedule; `holds` reads it live. */
+  projectFiles?: { projectRoot: string; holds: () => boolean };
 }
 
 export interface RoutineResult {
@@ -374,6 +376,7 @@ export class RoutineEngine {
         const policy = turnExtensionPolicyContext.getStore();
         const result = await (input.trigger === "schedule" ? turnExtensionPolicyContext.run(Object.freeze({
           ...policy, allowExternalHooks: policy?.allowExternalHooks ?? true, routineProjectApprovalSessionId: sessionId,
+          ...(input.projectFiles ? { scheduleFiles: Object.freeze({ ...input.projectFiles, sessionId }) } : {}),
         }), runRoutineTurn) : runRoutineTurn());
         summary = extractSummaryTag(result.text ?? "");
         failureReason = input.targetSessionId ? routineTurnFailure(result) : routineToolsBlocked(result);

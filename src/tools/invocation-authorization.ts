@@ -196,6 +196,8 @@ export interface AuthorizedInvocation {
   outcome: "authorized";
   /** The person's standing answer this action rests on; undefined when the policy decided it. */
   humanApproved: StandingAnswer | undefined;
+  /** The person left the files switch on the card of a proposed schedule on. */
+  scheduleFilesOn: boolean;
   approvedPolicyEpoch?: string;
   permissionRecheckResult?: PermissionCheckResult;
   checkCurrentPermission?: () => PermissionCheckResult;
@@ -301,6 +303,7 @@ export async function authorizeToolInvocation(
     throw new Error("Directory authorization carries no standing answer for this action");
   }
   let personAsked = false;
+  let scheduleFilesOn = false;
   let approvedPolicyEpoch = humanApproved ? services.permissionManager?.getPolicyEpoch() : undefined;
   let permissionRecheckResult: PermissionCheckResult | undefined;
   if (context.directoryAuthorization !== undefined) {
@@ -991,6 +994,7 @@ export async function authorizeToolInvocation(
         const editsFiles = isProjectFileEdit(tool) && approvalMemory?.kind === "key" && !approvalMemory.key.startsWith("apply_patch-delete:");
         const fileAnswerOffered = editsFiles && permissionResult.pipelineRequest?.conversationOffered === true && !isDirectRuleAsk(permissionResult.reasonCode);
         const approvalRequestId = context.cardRequestId ?? randomUUID();
+        const scheduleFilesProject = source === "builtin" ? tool.scheduleFilesProject?.(finalInput, { sessionId }) : undefined;
         const approvalCard = services.permissionManager ? openPendingAnswerCard(services.permissionManager, permissionResult,
           () => checkCurrentPermission?.() ?? { decision: "deny", reason: "Permission manager is unavailable" }, "stale-refused",
           { gate: services.approvalGate, requestId: approvalRequestId, action: cardAction, uses: ["rule-save", ...answerUses] }) : undefined;
@@ -1125,6 +1129,7 @@ export async function authorizeToolInvocation(
               permissionResult.pipelineRequest?.userOwnedSurface?.kind === "host-terminal"
             ? { userOwnedSurfaceReviewFallback: true as const, reasonCode: undefined } : {}),
           evaluationContext,
+          ...(scheduleFilesProject === undefined ? {} : { scheduleFiles: { project: scheduleFilesProject } }),
         };
 
         const permHook = await runScriptHook(
@@ -1365,6 +1370,7 @@ export async function authorizeToolInvocation(
         // Out-of-directory approvals are handled earlier by invocation-runner
         // and retain their explicit reviewed-parent persistence contract.
         humanApproved = surfaceResolution.answer;
+        scheduleFilesOn = scheduleFilesProject !== undefined && services.approvalGate.consumeScheduleFilesAnswer(decision);
         approvedPolicyEpoch = services.permissionManager?.getPolicyEpoch();
         // Without a permission manager no card is judged, so the allow carries no standing answer and reaches no permit.
         if (services.permissionManager ? humanApproved !== undefined : manuallyApproved) permissionResult = answeredPermission({
@@ -1406,6 +1412,7 @@ export async function authorizeToolInvocation(
   return {
     outcome: "authorized",
     humanApproved,
+    scheduleFilesOn,
     approvedPolicyEpoch,
     permissionRecheckResult,
     checkCurrentPermission,

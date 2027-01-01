@@ -67,6 +67,7 @@ import { TEST_IDS } from "../../../shared/test-ids.js";
 import type { RiskLevel, ToolCategory } from "../../../shared/permission-review-status.js";
 import { commandRouteBackendDetail, commandRouteLabel, shellExecutionEnvironmentFacts, shellExecutionEnvironmentNotices } from "../../../shared/shell-execution-environment.js";
 import { terminalCommandLookalikes } from "../../../shared/terminal-command-lookalikes.js";
+import { ScheduleFilesSwitch } from "./schedule/ScheduleFilesSwitch.js";
 import { ApprovalDecisionBar, committedAllowChoice, decisionSlotsDisabled, editedRuleFor, useApprovalDecisionState } from "./permissions/ApprovalDecisionBar.js";
 import { ApprovalHelp } from "./permissions/ApprovalHelp.js";
 import { choiceOutcomeText, describeChoiceOutcome, evidenceScopeText, outsideSandboxText, shellProjectTargetText } from "./permissions/approval-choice-outcome.js";
@@ -521,7 +522,7 @@ export function ToolApprovalContent({
   scrollWhenShort = false,
   keepEvidenceViewport = false,
   pendingCount = 1,
-  onDecide,
+  onDecide: answer,
   onOpenPermanentDeny,
   interactionLocked = false,
   proposedChoice = null,
@@ -568,6 +569,14 @@ export function ToolApprovalContent({
   const [recordingDecision, setRecordingDecision] = useState(false);
   const [recordError, setRecordError] = useState<string | null>(null);
   const [readjudicationRequestId, setReadjudicationRequestId] = useState<string | null>(null);
+  // On for a new schedule; what the person turned off belongs to this card only.
+  const [filesOffRequestId, setFilesOffRequestId] = useState<string | null>(null);
+  const scheduleFilesOn = request?.scheduleFiles !== undefined ? filesOffRequestId !== request.id : undefined;
+  const onDecide = useCallback<typeof answer>((...args) => {
+    const [choice, pattern, extras] = args;
+    if (scheduleFilesOn === undefined || choice.startsWith("deny")) answer(...args);
+    else answer(choice, pattern, { ...extras, scheduleFilesOn });
+  }, [answer, scheduleFilesOn]);
   const activeRequestIdRef = useRef<string | null>(request?.id ?? null);
   const recordingRequestIdRef = useRef<string | null>(null);
   const decisionButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -1617,6 +1626,10 @@ export function ToolApprovalContent({
                   </div>
                 ))}
               </div>
+            ) : null}
+            {request.scheduleFiles ? (
+              <ScheduleFilesSwitch project={request.scheduleFiles.project} checked={scheduleFilesOn === true} disabled={recordingDecision || interactionLocked}
+                onChange={(on) => setFilesOffRequestId(on ? null : request.id)} />
             ) : null}
             {readjudicationOffered ? (
               <div className="min-w-0 space-y-1 rounded-md border p-2" data-testid="approval-readjudication">

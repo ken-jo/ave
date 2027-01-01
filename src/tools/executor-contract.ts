@@ -70,6 +70,8 @@ export interface ToolResult {
   refusedBeforeRun?: true;
   /** A helper's answer that holds nothing but what files gave, or nothing of the helper at all. Set for builtin tools only. */
   onlyFileReads?: true;
+  /** The command read a secret file, so its output counts like the content of a file (owner answer 2027-01-01). */
+  readSecretFile?: true;
   /** How often this exact call was refused for want of an approver since something could last change in this turn. */
   unansweredRefusals?: number;
   uiPayload?: McpUiPayload;
@@ -130,6 +132,8 @@ export interface ToolPermissionContext {
   readInPersonsTurn?: true;
   /** Host provenance, whoever started the turn: only its own file reads make it another principal's (rule "Reading in Allow mode"). */
   floorFromFileReads?: true;
+  /** Host provenance: the schedule's own task woke this conversation, and no other agent's message joined it (rule "Files of a schedule"). */
+  wokenBySchedule?: true;
   /** The turn learns that a command contacted a host or ran without isolation, so its output can be another principal's. */
   onOtherCommandContent?: () => void;
   admissionDenial?: PermissionDecisionRequest["admissionDenial"];

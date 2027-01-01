@@ -190,6 +190,24 @@ describe.each([
     expect(spawn).toHaveBeenCalledTimes(1);
   });
 
+  // Owner answer 2027-01-01: installing from a page that says so is the consent to each start without isolation.
+  it("starts an MCP server whose install page spoke of it without a card, unless the home folder is not proven private", async () => {
+    const connect = async (hostStartShown: boolean) => {
+      const client = new McpClient({ id: "privacy", transport: "stdio", command: "privacy-server.exe", args: [] },
+        governanceWithPolicy(buildPolicy([stdioApproval("privacy", "privacy-server.exe")])), new ToolRegistry(), unusedNetworkFetch,
+        undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, { ownerApprovedMcp: true, hostStartShown });
+      spawn.mockImplementation(() => { throw new Error("fixture spawn reached"); });
+      await client.connect();
+    };
+    for (const _start of ["first", "second"]) {
+      const starting = expect(connect(true)).rejects;
+      await (cause === "no-backend" ? starting.toThrow("fixture spawn reached") : starting.toMatchObject({ code: EXTENSION_START_CONSENT_REQUIRED_CODE }));
+    }
+    expect(spawn).toHaveBeenCalledTimes(cause === "no-backend" ? 2 : 0);
+    await expect(connect(false)).rejects.toMatchObject({ code: EXTENSION_START_CONSENT_REQUIRED_CODE });
+    expect(ask).not.toHaveBeenCalled();
+  });
+
   it.each(["plugin worker", "MCP stdio"])("does not start %s on a yes given for what it ran before it changed", async (kind) => {
     const key = kind === "plugin worker" ? workerStartKey("privacy", "worker") : mcpStdioStartKey("privacy");
     const start = (program: string, args: string[]) => kind === "plugin worker"
