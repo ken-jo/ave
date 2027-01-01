@@ -241,14 +241,14 @@ function approvalAskReason(
     case "plugin-operation": {
       const operation = request.approvalScope?.replace(/^operation:/u, "") ?? "";
       return request.sourcePluginId && operation ? translate("toolApprovalDialog.reasonPluginOperation", {
-        plugin: revealHiddenCharacters(request.sourcePluginId, { lineBreaks: true }),
+        extension: revealHiddenCharacters(request.sourcePluginId, { lineBreaks: true }),
         operation: revealHiddenCharacters(operation, { lineBreaks: true }),
       }) : null;
     }
     case "plugin-effect": {
       const { effect, where } = pluginEffect(request.args);
       return request.sourcePluginId && effect && where ? translate("toolApprovalDialog.reasonPluginEffect", {
-        plugin: revealHiddenCharacters(request.sourcePluginId, { lineBreaks: true }),
+        extension: revealHiddenCharacters(request.sourcePluginId, { lineBreaks: true }),
         effect: revealHiddenCharacters(effect, { lineBreaks: true }),
         where: revealHiddenCharacters(where, { lineBreaks: true }),
       }) : null;

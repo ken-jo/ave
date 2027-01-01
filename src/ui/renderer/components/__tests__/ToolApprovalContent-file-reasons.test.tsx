@@ -72,7 +72,7 @@ describe("an extension's own cards", () => {
       toolName: "acme_export", source: "plugin", sourcePluginId: "acme", approvalScope: "operation:export", reasonCode: "plugin-operation",
       reason: "Plugin 'acme' requests one execution of 'export'", target: undefined, args: { format: "csv" },
     }), vi.fn());
-    expect(screen.getByTestId("approval-ask-reason")).toHaveTextContent(t("toolApprovalDialog.reasonPluginOperation", { plugin: "acme", operation: "export" }));
+    expect(screen.getByTestId("approval-ask-reason")).toHaveTextContent(t("toolApprovalDialog.reasonPluginOperation", { extension: "acme", operation: "export" }));
     expect(screen.getByTestId("tool-approval-card").textContent).not.toContain("requests one execution of");
   });
 
@@ -83,7 +83,7 @@ describe("an extension's own cards", () => {
       args: { effect: "file-write", methodPath: "storage.write", target: "notes/today.md" },
       reason: 'Plugin "acme" is about to perform a host-mediated file-write: storage.write → notes/today.md',
     }), vi.fn());
-    expect(screen.getByTestId("tool-approval-card").textContent).toContain(t("toolApprovalDialog.reasonPluginEffect", { plugin: "acme", effect: "file-write", where: "storage.write → notes/today.md" }));
+    expect(screen.getByTestId("tool-approval-card").textContent).toContain(t("toolApprovalDialog.reasonPluginEffect", { extension: "acme", effect: "file-write", where: "storage.write → notes/today.md" }));
     expect(screen.getByTestId("tool-approval-card").textContent).not.toContain("host-mediated");
   });
 
