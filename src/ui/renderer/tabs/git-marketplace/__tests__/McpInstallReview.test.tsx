@@ -120,12 +120,18 @@ describe("the lines of the window", () => {
     ["off", false, "이 컴퓨터에서 프로그램을 격리하지 않고 실행합니다. 설치한 뒤 설정 → MCP 서버에서 격리를 켤 수 있습니다."],
     ["off", true, "이 컴퓨터에서 프로그램을 격리하지 않고 실행합니다. 설정 → MCP 서버에서 격리를 켤 수 있습니다."],
     ["on", false, "이 컴퓨터에서 프로그램을 격리해서 실행합니다."],
-    ["asks", false, "이 컴퓨터에서 프로그램을 실행합니다. 지금은 격리할 수 없어 시작할 때마다 묻습니다. 설치한 뒤 설정 → MCP 서버에서 바꿀 수 있습니다."],
+    ["asks", false, "이 컴퓨터에서 프로그램을 실행합니다. 지금은 격리할 수 없어 격리 없이 실행합니다. 시작할 때 다시 묻지 않습니다. 설치한 뒤 설정 → MCP 서버에서 바꿀 수 있습니다."],
+    ["asks", true, "이 컴퓨터에서 프로그램을 실행합니다. 지금은 격리할 수 없어 격리 없이 실행합니다. 시작할 때 다시 묻지 않습니다. 설정 → MCP 서버에서 바꿀 수 있습니다."],
     ["blocked", false, "이 컴퓨터에서 프로그램을 실행합니다. 격리가 필요하지만 지금은 쓸 수 없어 시작되지 않습니다."],
     [null, false, "이 주소의 서버에 연결합니다. 이 컴퓨터에서 프로그램을 실행하지 않습니다."],
   ] as const)("says how the server runs: %s, update %s", (isolation, update, sentence) => {
     render(<McpRunSentence review={review(STDIO, { isolation })} update={update} />);
     expect(screen.getByTestId("git-marketplace:mcp-runs").textContent).toBe(sentence);
+  });
+
+  it("says that starts ask where the press approves nothing", () => {
+    render(<McpRunSentence review={review(STDIO, { isolation: "asks", approves: false })} update={false} />);
+    expect(screen.getByTestId("git-marketplace:mcp-runs").textContent).toContain("시작할 때마다 묻습니다");
   });
 
   it("speaks of an approval only where the press gives one", () => {

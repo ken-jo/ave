@@ -255,8 +255,11 @@ describe("scoped permission rules", () => {
     mkdirSync(outside);
     symlinkSync(outside, join(project, "src", "escape"), "junction");
     symlinkSync(join(directory, "absent"), join(project, "src", "dangling"), "junction");
-    for (const path of ["src/escape/new.ts", "../outside/new.ts"]) {
-      expect(evaluate(edit(path), [allow("Edit(**)")]), path).toMatchObject({ floorCode: "project-escape" });
+    expect(evaluate(edit("src/escape/new.ts"), [allow("Edit(**)")])).toMatchObject({ floorCode: "project-escape" });
+    // A path whose own words lead out is the same place written in full: no escape, and no rule of the project covers it.
+    for (const path of ["../outside/new.ts", "src/../../outside/new.ts", join(outside, "new.ts")]) {
+      const result = evaluate(edit(path), [allow("Edit(**)")]);
+      expect([result.floorCode, result.decision], path).toEqual([undefined, undefined]);
     }
     // Unresolvable targets cannot become an approval a human can grant.
     expect(() => evaluate(edit("src/dangling/new.ts"), [allow("Edit(**)")])).toThrow();

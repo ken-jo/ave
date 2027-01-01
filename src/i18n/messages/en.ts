@@ -3431,6 +3431,8 @@ export const en = {
   "gitMarketplace.mcp.runsOpen": "Runs a program on this computer without isolation. After installing, you can turn isolation on in Settings → MCP servers.",
   "gitMarketplace.mcp.runsOpenUpdate": "Runs a program on this computer without isolation. You can turn isolation on in Settings → MCP servers.",
   "gitMarketplace.mcp.runsIsolated": "Runs a program on this computer in isolation.",
+  "gitMarketplace.mcp.runsUnisolated": "Runs a program on this computer. Isolation is not available now, so it runs without isolation. Ave does not ask again when it starts. After installing, you can change this in Settings → MCP servers.",
+  "gitMarketplace.mcp.runsUnisolatedUpdate": "Runs a program on this computer. Isolation is not available now, so it runs without isolation. Ave does not ask again when it starts. You can change this in Settings → MCP servers.",
   "gitMarketplace.mcp.runsAsks": "Runs a program on this computer. Isolation is not available now, so Ave asks at every start. After installing, you can change this in Settings → MCP servers.",
   "gitMarketplace.mcp.runsAsksUpdate": "Runs a program on this computer. Isolation is not available now, so Ave asks at every start. You can change this in Settings → MCP servers.",
   "gitMarketplace.mcp.runsBlocked": "Runs a program on this computer. It needs isolation, which is not available now, so it does not start.",

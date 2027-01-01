@@ -3433,6 +3433,8 @@ export const ko: Record<MessageCatalogKey, string> = {
   "gitMarketplace.mcp.runsOpen": "이 컴퓨터에서 프로그램을 격리하지 않고 실행합니다. 설치한 뒤 설정 → MCP 서버에서 격리를 켤 수 있습니다.",
   "gitMarketplace.mcp.runsOpenUpdate": "이 컴퓨터에서 프로그램을 격리하지 않고 실행합니다. 설정 → MCP 서버에서 격리를 켤 수 있습니다.",
   "gitMarketplace.mcp.runsIsolated": "이 컴퓨터에서 프로그램을 격리해서 실행합니다.",
+  "gitMarketplace.mcp.runsUnisolated": "이 컴퓨터에서 프로그램을 실행합니다. 지금은 격리할 수 없어 격리 없이 실행합니다. 시작할 때 다시 묻지 않습니다. 설치한 뒤 설정 → MCP 서버에서 바꿀 수 있습니다.",
+  "gitMarketplace.mcp.runsUnisolatedUpdate": "이 컴퓨터에서 프로그램을 실행합니다. 지금은 격리할 수 없어 격리 없이 실행합니다. 시작할 때 다시 묻지 않습니다. 설정 → MCP 서버에서 바꿀 수 있습니다.",
   "gitMarketplace.mcp.runsAsks": "이 컴퓨터에서 프로그램을 실행합니다. 지금은 격리할 수 없어 시작할 때마다 묻습니다. 설치한 뒤 설정 → MCP 서버에서 바꿀 수 있습니다.",
   "gitMarketplace.mcp.runsAsksUpdate": "이 컴퓨터에서 프로그램을 실행합니다. 지금은 격리할 수 없어 시작할 때마다 묻습니다. 설정 → MCP 서버에서 바꿀 수 있습니다.",
   "gitMarketplace.mcp.runsBlocked": "이 컴퓨터에서 프로그램을 실행합니다. 격리가 필요하지만 지금은 쓸 수 없어 시작되지 않습니다.",

@@ -255,8 +255,8 @@ describe("stage workspace binding", () => {
       sessionId: STAGE, paths: [{ lexical: leaving, canonical: join(sibling, "notes.txt"), effect: "write" }],
       fileWritePolicy: { insideProject: true, checkpointAvailable: true, directoryApproved: false },
     });
-    // The escape is named first; either way the write is floored.
-    expect(facts.pipelineRequest?.floor?.code).toBe("project-escape");
+    // The other stage's folder is protected, whichever way its path is written.
+    expect(facts.pipelineRequest?.floor?.code).toBe("protected-path");
     // A lexical spelling inside the workspace whose physical target is elsewhere is not carved out either.
     const split = manager.checkDetailed("write_file", "builtin", "write", null, {
       sessionId: STAGE, paths: [{

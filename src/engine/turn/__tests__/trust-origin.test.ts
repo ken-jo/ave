@@ -221,7 +221,7 @@ describe("onlyFileReadsAddedContent", () => {
   it("holds for a turn the owner sent over their remote connection", () => {
     const sent = { ...turn, inputOrigin: "tailnet-surface" as const, keyboardVerified: false };
     expect(onlyFileReadsAddedContent({ ...sent, remoteControllerAuthority: remoteConnectionFixture().authority })).toBe(true);
-    expect(onlyFileReadsAddedContent({ ...sent, remoteControllerAuthority: remoteConnectionFixture({ phone: true }).authority })).toBe(false);
+    expect(onlyFileReadsAddedContent({ ...sent, remoteControllerAuthority: remoteConnectionFixture({ phone: true }).authority })).toBe(true);
   });
 
   it.each<[string, Partial<typeof turn> | Record<string, unknown>]>([

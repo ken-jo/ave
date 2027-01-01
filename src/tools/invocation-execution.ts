@@ -2213,6 +2213,7 @@ export async function executeAuthorizedToolInvocation(
     ...(uiPayload && { uiPayload }),
     ...(rawResult !== undefined && { rawResult }),
     ...(onlyFileReads && { onlyFileReads: true }),
+    ...(!hostRefused && source === "builtin" && permissionResult.pipelineRequest?.tool.kind === "shell" && permissionResult.pipelineRequest.secretRead && { readSecretFile: true }),
     ...(image && { image }),
     ...(outputArtifact ? { outputArtifact } : {}),
     durationMs,

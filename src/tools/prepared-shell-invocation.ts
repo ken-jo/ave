@@ -8,7 +8,8 @@ import { createSandboxProcessHome, type SandboxProcessHome } from "../permission
 import type { HostShellExecutionPlan } from "../permissions/host-shell-execution-plan.js";
 import { isGitBashHostPlan } from "../shared/unsandboxed-shell-ask.js";
 import { assertVerifiedShellExecutableCurrent, verifiedShellEnvironment, verifiedShellExecution, type VerifiedShellCommand } from "../permissions/verified-shell-command.js";
-import { withHostCdFaults, type ShellExecutionFacts } from "../shared/shell-execution.js";
+import { ShellExecutionError, withHostCdFaults, type ShellExecutionFacts } from "../shared/shell-execution.js";
+import { isShellExecutionAnalysisLimit } from "./shell-path-policy.js";
 import { buildHostShellChildEnv, buildSafeChildEnv, isolatedShellNpmEnv, captureSandboxEnvironmentBaseline, FORWARD_ENV_KEYS, overlaySandboxChildEnv } from "./safe-env.js";
 import { collectShellExecutableReadPaths } from "./shell-executable-read-paths.js";
 import { createShellCwdProbe, type ShellCwdProbe } from "./shell-cwd-probe.js";
@@ -143,8 +144,16 @@ export function hostShellAnalysisFacts(handle: PreparedShellInvocation | undefin
 export function bindPreparedShellExecutableReadPaths(handle: PreparedShellInvocation): void {
   const state = stateOf(handle);
   if (state.phase !== "prepared") throw new Error("Shell executable reads must be bound before claim");
+  // A command over the analysis limit gets its card from the permission check; it opens no program folder on its own.
+  const collected = (): readonly string[] => {
+    try { return collectShellExecutableReadPaths(state.executionCommand, state.identity.resolvedCwd, state.facts); }
+    catch (error) {
+      if (error instanceof ShellExecutionError && isShellExecutionAnalysisLimit(error.message)) return [];
+      throw error;
+    }
+  };
   state.executableReadPaths ??= Object.freeze([...new Set([
-    ...collectShellExecutableReadPaths(state.executionCommand, state.identity.resolvedCwd, state.facts),
+    ...collected(),
     ...(state.verifiedExecutable === undefined ? [] : [state.verifiedExecutable]),
   ])]);
 }

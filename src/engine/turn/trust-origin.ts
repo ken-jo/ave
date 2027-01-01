@@ -2,7 +2,7 @@ import type { ChatInputOrigin } from "../../shared/chat-origin.js";
 import { boundedReviewIntent } from "../../permissions/reviewer/review-intent.js";
 import { raceWithTimeout } from "../../shared/abortable-deadline.js";
 import { containerHolderStopMs } from "../../shared/tool-timeout-policy.js";
-import { isOwnComputerJob, isRemoteConnection, isRemoteUserOrigin, isUntaintedToolTrustOrigin, isUserKeyboardOrigin, type RemoteControllerAuthority } from "../../shared/chat-origin.js";
+import { isOwnComputerJob, isOwnersConnection, isRemoteConnection, isRemoteUserOrigin, isUntaintedToolTrustOrigin, isUserKeyboardOrigin, type RemoteControllerAuthority } from "../../shared/chat-origin.js";
 import { isStagedTurnSource, parseStagedEnvelope, stagedOriginForInput } from "../../shared/staged-origins.js";
 import type { MemoryCaptureTaintReason } from "../../memory/memory-capture-service.js";
 import { MCP_RESOURCE_FENCE_OPEN } from "../../shared/mcp-resource-bounds.js";
@@ -108,7 +108,8 @@ export function onlyFileReadsAddedContent(turn: PersonsTurn & {
 export function conversationAnswersHold(turn: PersonsTurn & {
   trustOrigin: ToolTrustOrigin;
 }): boolean {
-  return (isHelpersTurn(turn) || isPersonsTurn(turn)) && !isOwnComputerJob(turn.remoteControllerAuthority) && turn.trustOrigin !== "agent-message";
+  const afar = turn.remoteControllerAuthority;
+  return (isHelpersTurn(turn) || isPersonsTurn(turn)) && (afar === undefined || isRemoteConnection(afar)) && turn.trustOrigin !== "agent-message";
 }
 
 interface PersonsTurn {
@@ -131,8 +132,8 @@ function isHelpersTurn(turn: PersonsTurn): boolean {
 }
 
 function isPersonsTurn(turn: PersonsTurn): boolean {
-  // The user wrote the job on another of their computers, or sent the turn over their remote connection; any other remote controller keeps the floor.
-  const ownComputer = isOwnComputerJob(turn.remoteControllerAuthority) || isRemoteConnection(turn.remoteControllerAuthority);
+  // The user wrote the job on another of their computers, or sent the turn over their own connection; any other remote controller keeps the floor.
+  const ownComputer = isOwnComputerJob(turn.remoteControllerAuthority) || isOwnersConnection(turn.remoteControllerAuthority);
   // A queued message is the user's own and carries no fresh keyboard proof.
   return (turn.keyboardVerified || turn.inputOrigin === "queue-auto" || ownComputer || turn.wokenByHelper === true) && !turn.delegated && (turn.remoteControllerAuthority === undefined || ownComputer)
     && turn.approvalReasonPrefix === undefined && !isStagedTurnSource(turn.stagedOrigin);
@@ -230,6 +231,8 @@ export function nextToolTrustOrigin(
   let next = current;
   for (const result of toolResults) {
     if (!result.is_error) successful.add(result.tool_use_id);
+    // A command that fails may still have printed the secret.
+    if (result.readSecretFile) next = "file-content";
     // A failed script can still contain completed reads. Only their host evidence survives the error.
     const evidence = hostRunResults.get(result);
     if (!evidence || evidence.use.id !== result.tool_use_id || !toolUses.includes(evidence.use)) continue;

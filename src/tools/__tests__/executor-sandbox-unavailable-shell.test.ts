@@ -6,7 +6,7 @@ vi.mock("node:fs", async original => (await import("../../__tests__/support/simu
 
 import { beforeAll, afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { configureHostResources } from "../../main/host-resources.js";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmdirSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -99,6 +99,8 @@ describe.each(PLATFORMS)("host shells when the requested sandbox is unavailable 
     childProcessMock.execFileSync.mockReset();
     vi.restoreAllMocks();
     setProcessPlatform(ORIGINAL_PLATFORM);
+    // Cut the link first: a recursive removal must not walk through it.
+    if (existsSync(join(testRoot, "up"))) unlinkSync(join(testRoot, "up"));
     rmSync(testRoot, { recursive: true, force: true });
   });
 
@@ -169,8 +171,11 @@ describe.each(PLATFORMS)("host shells when the requested sandbox is unavailable 
   it.skipIf(platform === "win32" && ORIGINAL_PLATFORM !== "win32").each([
     { command: "Remove-Item .git/hooks/pre-commit", hidden: "protected-path", level: "high" },
     { command: "Remove-Item ..", hidden: "critical-delete", level: "high" },
-    { command: "Remove-Item ../outside.txt", hidden: "project-escape", level: "medium" },
+    { command: "Remove-Item up/outside.txt", hidden: "project-escape", level: "medium" },
   ])("grades the PowerShell card of $command by its hidden $hidden floor and leaves its choices alone", async ({ command, hidden, level }) => {
+    const [outside, link] = [mkdtempSync(join(tmpdir(), "unavailable-outside-")), join(testRoot, "up")];
+    symlinkSync(outside, link, "junction");
+    onTestFinished(() => rmdirSync(outside));
     const pm = manager("auto", []);
     const check = vi.spyOn(pm, "checkDetailed");
     const { gate, cards } = cardGate("deny-once");
@@ -181,6 +186,23 @@ describe.each(PLATFORMS)("host shells when the requested sandbox is unavailable 
     expect.soft(cards()[0]?.ruleVerdict?.level).toBe(level);
     expect.soft(cards()[0]?.shellReasons).toEqual([{ code: hidden, ...(hidden === "project-escape" ? {} : { names: [expect.stringMatching(/\S/u)] }) }]);
     expect(cards()[0]).toMatchObject({ allowedChoices: ["allow-once", "deny-once"], requireExplicit: true, exactRecordAllowed: false });
+  });
+
+  // Owner answer 2027-01-01: "allow for this conversation" on the no-isolation card covers the later commands of that conversation.
+  it.skipIf(platform === "win32" && ORIGINAL_PLATFORM !== "win32").each((["strict", "auto", "allow"] as const).map(mode => ({ mode })))("asks no more in a conversation allowed in $mode, except for deletions, protected files and deny rules", async ({ mode }) => {
+    const pm = manager(mode, []);
+    const cardsFor = async (session: string, command: string) => {
+      const { gate, cards } = cardGate("deny-once");
+      const [result] = await run(DIALECTS[0], session, command)(pm, gate, probe(DIALECTS[0].create, vi.fn(async () => ({ output: "ok", isError: false }))));
+      return { cards: cards().length, refused: result?.is_error === true };
+    };
+    expect((await cardsFor("covered", "npm test")).cards).toBe(1);
+    pm.addFloorSessionGrant("covered", { code: "sandbox-unavailable" });
+    for (const command of ["npm test", "node x.js > out.txt", "curl https://example.invalid"]) expect(await cardsFor("covered", command), command).toEqual({ cards: 0, refused: false });
+    for (const command of ["echo x > .git/config", "rm -rf ..", "echo x > .git/hooks/pre-commit"]) expect((await cardsFor("covered", command)).cards, command).toBe(1);
+    expect((await cardsFor("another", "npm test")).cards).toBe(1);
+    pm.setRules([{ pattern: "Bash(npm test)", action: "deny", shellRuleVersion: SHELL_RULE_CANONICAL_VERSION }]);
+    expect(await cardsFor("covered", "npm test")).toEqual({ cards: 0, refused: true });
   });
 
   it.each(bypasses)("a headless $dialect.toolName with $label is denied with no approver", async ({ dialect, mode, rules }) => {
