@@ -714,12 +714,12 @@ export function ApprovalLaneCard({
 }
 
 /**
- * How the review details name a conversation that no surface holds: by its title; without one, by when it started, which the
- * host records for a scheduled run; else by nothing, and the card's label stands.
+ * How the review details name a conversation that no surface holds: by its title; without one, by when it started (a
+ * scheduled run's start, or the time of the conversation's first message); else by nothing, and the card's label stands.
  */
 export function unheldConversationName(
   request: Pick<ApprovalRequest, "sessionId">,
-  row: { id: string; title: string; routineFiredAt?: string } | undefined,
+  row: { id: string; title: string; routineFiredAt?: string; startedAt?: number } | undefined,
   t: (key: string, params?: Record<string, string | number>) => string,
   locale: string,
   now = Date.now(),
@@ -727,7 +727,7 @@ export function unheldConversationName(
   if (request.sessionId === undefined || row === undefined) return {};
   const title = row.title.trim();
   if (title && !isIdStandInTitle(row.id, title)) return { conversationTitle: title };
-  const started = row.routineFiredAt === undefined ? Number.NaN : new Date(row.routineFiredAt).getTime();
+  const started = row.routineFiredAt !== undefined ? new Date(row.routineFiredAt).getTime() : row.startedAt ?? Number.NaN;
   if (Number.isNaN(started)) return {};
   const sameDay = new Date(started).toDateString() === new Date(now).toDateString();
   return { conversationStarted: t("approvalAttribution.conversationStarted", {
@@ -741,25 +741,31 @@ export function unheldConversationName(
  * host cannot read the conversation, nothing is named and the card's label stands.
  */
 export function useUnheldConversationName(
-  api: { chatSessionHistory(sessionId: string): Promise<{ ok: boolean; sessionTitle?: string; routineTitle?: string; routineFiredAt?: string; messages: readonly unknown[] }> },
+  api: { chatSessionHistory(sessionId: string): Promise<{
+    ok: boolean; sessionTitle?: string; routineTitle?: string; routineFiredAt?: string; messages: readonly { createdAt?: number }[];
+    historyPage?: { before?: string }; preambleChars?: number;
+  }> },
   request: Pick<ApprovalRequest, "sessionId"> | null,
   listed: { id: string; title: string; routineFiredAt?: string } | undefined,
   t: (key: string, params?: Record<string, string | number>) => string,
   locale: string,
 ): { conversationTitle?: string; conversationStarted?: string } {
   const sessionId = request?.sessionId;
-  const [read, setRead] = useState<{ id: string; title: string; routineFiredAt?: string } | null>(null);
+  const [read, setRead] = useState<{ id: string; title: string; routineFiredAt?: string; startedAt?: number } | null>(null);
   const known = listed !== undefined;
   useEffect(() => {
     if (sessionId === undefined || known) return;
     let current = true;
     api.chatSessionHistory(sessionId).then((history) => {
       if (!current || !history.ok) return;
+      const first = history.messages[0]?.createdAt;
       setRead({
         id: sessionId,
         title: resolveConversationTitle({ sessionId, messages: history.messages, ...(history.sessionTitle ? { title: history.sessionTitle } : {}),
           ...(history.routineTitle ? { routineTitle: history.routineTitle } : {}) }, t),
         ...(history.routineFiredAt ? { routineFiredAt: history.routineFiredAt } : {}),
+        // The first message the host keeps is the conversation's first only when no earlier page and no summary stands before it.
+        ...(!history.historyPage?.before && !history.preambleChars && typeof first === "number" ? { startedAt: first } : {}),
       });
     }, () => { /* The host could not read the conversation: the card's label stands. */ });
     return () => { current = false; };

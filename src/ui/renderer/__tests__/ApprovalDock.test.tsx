@@ -1832,6 +1832,21 @@ describe("unattributed panel approval labels", () => {
     expect(history).toHaveBeenCalledTimes(1);
     expect(history).toHaveBeenCalledWith(id);
     read.unmount();
+    // No title to be had: the time of the first message says when the conversation started, unless earlier messages or a
+    // summary stand before it.
+    const firstAt = new Date(2026, 11, 30, 7, 17).getTime();
+    const untitled = { ok: true, messages: [{ role: "assistant", content: "", createdAt: firstAt }] };
+    const started = render(<UnheldNameProbe id={id} api={{ chatSessionHistory: vi.fn().mockResolvedValue(untitled) }} />);
+    await waitFor(() => expect(name(started).conversationStarted).toMatch(/2026.*7:17에 시작한 대화$/));
+    started.unmount();
+    for (const later of [{ ...untitled, historyPage: { before: "cursor" } }, { ...untitled, preambleChars: 120 }]) {
+      const asked = vi.fn().mockResolvedValue(later);
+      const view = render(<UnheldNameProbe id={id} api={{ chatSessionHistory: asked }} />);
+      await waitFor(() => expect(asked).toHaveBeenCalledTimes(1));
+      await act(async () => { await Promise.resolve(); });
+      expect(name(view)).toEqual({});
+      view.unmount();
+    }
     // A listed conversation is not asked about.
     const unasked = vi.fn();
     const listed = render(<UnheldNameProbe id={id} api={{ chatSessionHistory: unasked }} listed={{ id, title: "결제 모듈 검토" }} />);
