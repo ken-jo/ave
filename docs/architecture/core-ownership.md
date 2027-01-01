@@ -177,6 +177,22 @@ Older clients can still request ordered JSON parts through `prepare`.
 The service verifies each row (up to 32 MiB), total length and digest before
 asking for a grant. Closing the stream before the seal cancels the write.
 
+The same owner replaces session metadata under the metadata lock. The
+host supplies the session identifier, the prior directory and file stamps
+and the original UTF-8 JSON object. Rust derives the metadata name, requires
+one file link and verifies the object, size and digest before publication.
+The inline `metadata-v1` form handles up to 1 MiB. The existing upload
+channel carries `metadata-stream-v1` up to 32 MiB. A changed project
+generation can cancel an ungranted stage and prepare a detached binding.
+When a save or project detach starts during profile recovery, the host
+waits under the metadata locks before publishing any search repair intent.
+It requires the same client, home, application owner and profile identity
+in a new epoch. A sidecar replacement during recovery stops the write.
+If the peer disappears before grant, the host can prepare once more
+after the same owner has restored the profile in a new epoch. It rechecks
+the original file identity and project generation under the same lock.
+An uncertain commit or a changed file cannot trigger a local rewrite.
+
 The same service publishes the in-flight journal (up to 32 MiB) and
 decides whether the committed transcript absorbed the captured journal
 under the same pinned file identities. Missing evidence retains the journal.
@@ -282,7 +298,10 @@ A second manual Windows trial uses the same scratch setting. Build the app's
 native modules and path helper first. Run the stdio command with
 `--windows-recovery` and the matching core image from the checkout root.
 This runs the Electron host in Node mode, without a renderer. It interrupts
-deletion after the marker commit and again after transcript removal. In each
+deletion after the marker commit and again after transcript removal.
+It also interrupts both inline and streamed metadata replacement before
+grant and after commit.
+Each restart checks the exact previous or committed metadata bytes. In each
 case only the two directly launched children are killed through their handles.
 A new host checks the committed state, the exact bytes of an unrelated chat,
 marker cleanup and the absence of leftover trial processes. Capture standard

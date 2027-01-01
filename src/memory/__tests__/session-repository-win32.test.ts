@@ -3,8 +3,8 @@ import fsPromises from "node:fs/promises";
 import { createHash } from "node:crypto";
 import * as windows from "../../main/windows-paths/query-core.js";
 import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
-import { bindWindowsCheckpointRetirement, bindWindowsSessionWrite, setAveHomeConfigurationOwner } from "../../shared/ave-home-configuration-access.js";
-import { _resetAveHomePrivacyForTest, ensureAveHomePrivate, requireAveHomeEffectSeal, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
+import { bindWindowsCheckpointRetirement, bindWindowsMetadataWrite, bindWindowsSessionWrite, setAveHomeConfigurationOwner } from "../../shared/ave-home-configuration-access.js";
+import { _resetAveHomePrivacyForTest, ensureAveHomePrivate, getWindowsConfigurationWriteSeal, requireAveHomeEffectSeal, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
 import { sleep } from "../../shared/abortable-deadline.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { appendFileSync, closeSync, existsSync, fsyncSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
@@ -118,6 +118,224 @@ describe("SessionRepository", () => {
       setAveHomeConfigurationOwner(undefined);
       _resetAveHomePrivacyForTest();
       vi.unstubAllEnvs();
+    });
+
+    it.runIf(process.platform === "win32").each(["inline", "stream"])("binds %s metadata and project detach to the exact sidecar bytes", async mode => {
+      const folder = join(dir, "sessions");
+      const path = join(folder, `${id}.meta.json`);
+      const projectRoot = join(temp, "project");
+      const detached = { sessionKind: "subagent" as const, title: "작업 🙂", sourceTools: [mode === "stream" ? "가".repeat(360_000) : "read"] };
+      const original = { ...detached, projectRoot, projectName: "프로젝트" };
+      const transcript = `${JSON.stringify(first)}\n`;
+      writeFileSync(target, transcript);
+      const seal = getWindowsConfigurationWriteSeal();
+      const directory = windowsHandleMetadata(folder);
+      if (seal?.kind !== "sealed" || !directory) throw new Error("Missing fixture identity");
+      const expected = [original, detached].map(value => JSON.stringify(value, null, 2));
+      const replace = mockSessionWrites().mockImplementation(async (message, grant, _signal, _limit, prepare, upload) => {
+        prepare?.();
+        const previous = windowsHandleMetadata(path, true);
+        const body = expected.shift();
+        if (!body) throw new Error("Unexpected metadata replacement");
+        const header = [mode === "stream" ? "metadata-stream-v1" : "metadata-v1", seal.sid, seal.rootIdentity,
+          `${directory.volumeSerial}:${directory.fileId}`, id,
+          previous ? `${previous.volumeSerial}:${previous.fileId}:${previous.changeTime}` : "",
+          Buffer.byteLength(body), createHash("sha256").update(body).digest("base64")].join("\n");
+        expect(message).toBe(mode === "stream" ? header : `${header}\n${body}`);
+        expect(upload).toBe(mode === "stream" ? body : undefined);
+        grant();
+        writeFileSync(path, upload ?? message.slice(header.length + 1));
+        return "C";
+      });
+      await repository.saveSessionMetadata(id, original);
+      expect(readFileSync(path, "utf8")).toBe(JSON.stringify(original, null, 2));
+      expect(await repository.detachSessionsFromProject(projectRoot)).toBe(1);
+      expect(replace).toHaveBeenCalledTimes(2);
+      expect(readFileSync(path, "utf8")).toBe(JSON.stringify(detached, null, 2));
+      expect(readFileSync(target, "utf8")).toBe(transcript);
+    });
+
+    it.runIf(process.platform === "win32")("rejects a different session, transcript or checkpoint as a metadata destination", () => {
+      const folder = join(dir, "sessions");
+      for (const path of [join(folder, "other.meta.json"), target, join(folder, ".checkpoints", id, "1.jsonl")]) {
+        expect(() => bindWindowsMetadataWrite(dir, id, path, () => {})).toThrow("Unverified session destination");
+      }
+    });
+
+    it.runIf(process.platform === "win32").each(["save", "detach", "generation changed"])(
+      "waits for an already recovering profile before repair and metadata publication (%s)", async mode => {
+        const path = join(dir, "sessions", `${id}.meta.json`);
+        const projectRoot = join(temp, "project");
+        const detached = { sessionKind: "main" as const, title: "keep" };
+        const original = { ...detached, projectRoot, projectName: "project" };
+        if (mode === "detach") writeFileSync(path, JSON.stringify(original));
+        const held = vi.spyOn(core, "ownsProfile", "get").mockReturnValue(false);
+        const epoch = vi.spyOn(core, "profileEpoch", "get").mockReturnValue(1);
+        const restored = vi.spyOn(core, "profileRestored").mockImplementation(async () => {
+          await Promise.resolve();
+          expect(core.replaceConfiguration).not.toHaveBeenCalled();
+          if (mode === "generation changed") repository.allowProjectRoot(projectRoot);
+          epoch.mockReturnValue(2);
+          held.mockReturnValue(true);
+          return true;
+        });
+        mockSessionWrites().mockImplementation(async (message, grant, _signal, _limit, prepare) => {
+          prepare?.();
+          expect(message.split("\n")[4]).toBe(id);
+          grant();
+          writeFileSync(path, message.split("\n").slice(8).join("\n"));
+          return "C";
+        });
+        if (mode === "detach") expect(await repository.detachSessionsFromProject(projectRoot)).toBe(1);
+        else await repository.saveSessionMetadata(id, original, "before-journal");
+        expect(restored).toHaveBeenCalledOnce();
+        expect(vi.mocked(core.replaceConfiguration).mock.calls.map(([message]) => message.split("\n")[0]))
+          .toEqual(["search-repair-v1", "metadata-v1"]);
+        expect(JSON.parse(readFileSync(path, "utf8"))).toEqual(mode === "save" ? original : detached);
+      });
+
+    it.runIf(process.platform === "win32").each(["refused", "old epoch", "core changed", "owner changed", "file changed", "detach file changed"])(
+      "never transfers a pending metadata save across a failed recovery (%s)", async mode => {
+        const path = join(dir, "sessions", `${id}.meta.json`);
+        const projectRoot = join(temp, "project");
+        const original = JSON.stringify({ projectRoot, title: "old" });
+        const external = JSON.stringify({ projectRoot, title: "new" });
+        const changed = mode === "file changed" || mode === "detach file changed";
+        writeFileSync(path, original);
+        if (changed) writeFileSync(join(dir, "sessions", ".search-repair.json"), "true\n");
+        const held = vi.spyOn(core, "ownsProfile", "get").mockReturnValue(false);
+        const epoch = vi.spyOn(core, "profileEpoch", "get").mockReturnValue(1);
+        const other = new windows.WindowsQueryCore("unused", "", dir);
+        vi.spyOn(other, "ownsProfile", "get").mockReturnValue(true);
+        vi.spyOn(other, "profileEpoch", "get").mockReturnValue(2);
+        const send = vi.fn<windows.WindowsQueryCore["replaceConfiguration"]>().mockRejectedValue(new Error("Unexpected publication"));
+        vi.spyOn(core, "replaceConfiguration").mockImplementation(send);
+        vi.spyOn(other, "replaceConfiguration").mockImplementation(send);
+        const restored = vi.spyOn(core, "profileRestored").mockImplementation(async () => {
+          if (mode === "refused") return false;
+          if (mode === "core changed") vi.mocked(windows.windowsQueryCore).mockReturnValue(other);
+          if (mode === "owner changed") setAveHomeConfigurationOwner({ hasSingleInstanceLock: () => true });
+          if (changed) {
+            writeFileSync(`${path}.new`, external);
+            renameSync(`${path}.new`, path);
+          }
+          if (mode !== "old epoch") epoch.mockReturnValue(2);
+          held.mockReturnValue(true);
+          return true;
+        });
+        const save = mode === "detach file changed" ? repository.detachSessionsFromProject(projectRoot)
+          : repository.saveSessionMetadata(id, { title: "replacement" });
+        await expect(save).rejects.toThrow();
+        expect(restored).toHaveBeenCalledOnce();
+        expect(send).not.toHaveBeenCalled();
+        expect(readFileSync(path, "utf8")).toBe(changed ? external : original);
+      });
+
+    it.runIf(process.platform === "win32").each(["restored", "same epoch", "changed source", "post grant"])(
+      "prepares metadata once more only after verified pre-grant loss (%s)", async mode => {
+        const { CoreProtocolError } = await import("../../core-protocol/errors.js");
+        const path = join(dir, "sessions", `${id}.meta.json`);
+        writeFileSync(path, '{"title":"old"}');
+        const epoch = vi.spyOn(core, "profileEpoch", "get").mockReturnValue(1);
+        const restored = vi.spyOn(core, "profileRestored").mockImplementation(async () => {
+          if (mode === "changed source") writeFileSync(path, '{"title":"external"}');
+          if (mode !== "same epoch") epoch.mockReturnValue(2);
+          return true;
+        });
+        const save = mockSessionWrites().mockImplementationOnce(async (_message, grant, _signal, _limit, prepare) => {
+          prepare?.();
+          if (mode === "post grant") grant();
+          throw new CoreProtocolError("peer-lost", "fixture");
+        }).mockImplementationOnce(async (message, grant, _signal, _limit, prepare) => {
+          prepare?.();
+          grant();
+          writeFileSync(path, message.split("\n").slice(8).join("\n"));
+          return "C";
+        });
+        const result = repository.saveSessionMetadata(id, { title: "new" });
+        if (mode === "restored") await result;
+        else await expect(result).rejects.toThrow();
+        expect(save).toHaveBeenCalledTimes(mode === "restored" ? 2 : 1);
+        expect(restored).toHaveBeenCalledTimes(mode === "post grant" ? 0 : 1);
+        expect(JSON.parse(readFileSync(path, "utf8")).title).toBe(mode === "restored" ? "new" : mode === "changed source" ? "external" : "old");
+      });
+
+    it.runIf(process.platform === "win32").each(["owner lost", "ungranted", "refused", "lost receipt", "changed source", "second link"])(
+      "does not fall back or replay a metadata replacement on %s", async phase => {
+        const path = join(dir, "sessions", `${id}.meta.json`);
+        const original = '{"title":"old"}';
+        const external = '{"title":"new"}';
+        writeFileSync(path, original);
+        if (phase === "second link") linkSync(path, `${path}.link`);
+        let granted = false;
+        const replace = mockSessionWrites().mockImplementation(async (_message, grant, _signal, _limit, prepare) => {
+          prepare?.();
+          if (phase === "owner lost") vi.spyOn(core, "ownsProfile", "get").mockReturnValue(false);
+          if (phase === "changed source") {
+            writeFileSync(`${path}.new`, external);
+            renameSync(`${path}.new`, path);
+          }
+          if (phase === "ungranted") return "C";
+          grant();
+          granted = true;
+          if (phase === "refused") return "F";
+          throw Object.assign(new Error("lost"), { code: "EBUSY" });
+        });
+        const save = repository.saveSessionMetadata(id, { title: "replacement" });
+        if (phase === "lost receipt") await expect(save).rejects.toMatchObject({ code: "AVE_RENAME_UNCONFIRMED" });
+        else if (phase === "refused") await expect(save).rejects.toMatchObject({ code: "EIO" });
+        else if (phase === "owner lost") await expect(save).rejects.toThrow("Session owner changed");
+        else if (phase === "changed source") await expect(save).rejects.toThrow("Session source changed during replacement");
+        else await expect(save).rejects.toThrow();
+        expect(granted).toBe(phase === "lost receipt" || phase === "refused");
+        expect(replace).toHaveBeenCalledTimes(phase === "second link" ? 0 : 1);
+        expect(readFileSync(path, "utf8")).toBe(phase === "changed source" ? external : original);
+      },
+    );
+
+    it.runIf(process.platform === "win32")("does not detach a different sidecar installed after the batch was read", async () => {
+      const projectRoot = join(temp, "project");
+      const paths = [id, id.replace("444444444444", "555555555555")].map(name => join(dir, "sessions", `${name}.meta.json`));
+      for (const path of paths) writeFileSync(path, JSON.stringify({ projectRoot, title: "old" }));
+      const external = JSON.stringify({ projectRoot, title: "new" });
+      const replace = mockSessionWrites().mockImplementation(async (message, grant, _signal, _limit, prepare) => {
+        prepare?.();
+        const [kind, , , , session, , , , ...rows] = message.split("\n");
+        expect([kind, session]).toEqual(["metadata-v1", id]);
+        grant();
+        writeFileSync(paths[0], rows.join("\n"));
+        writeFileSync(`${paths[1]}.new`, external);
+        renameSync(`${paths[1]}.new`, paths[1]);
+        return "C";
+      });
+      await expect(repository.detachSessionsFromProject(projectRoot)).rejects.toThrow("Session source changed during replacement");
+      expect(replace).toHaveBeenCalledOnce();
+      expect(JSON.parse(readFileSync(paths[0], "utf8"))).toEqual({ title: "old" });
+      expect(readFileSync(paths[1], "utf8")).toBe(external);
+    });
+
+    it.runIf(process.platform === "win32")("restages metadata without the project when its generation changes at grant", async () => {
+      const path = join(dir, "sessions", `${id}.meta.json`);
+      const projectRoot = join(temp, "project");
+      const sent: unknown[] = [];
+      const replace = mockSessionWrites().mockImplementation(async (message, grant, _signal, _limit, prepare) => {
+        prepare?.();
+        const body = message.split("\n").slice(8).join("\n");
+        sent.push(JSON.parse(body));
+        if (sent.length === 1) {
+          expect(await repository.detachSessionsFromProject(projectRoot)).toBe(0);
+          repository.allowProjectRoot(projectRoot);
+        }
+        grant();
+        writeFileSync(path, body, { flag: "wx" });
+        return "C";
+      });
+      const detached = { title: "keep", sessionKind: "main" as const };
+      const original = { ...detached, projectRoot, projectName: "removed" };
+      await repository.saveSessionMetadata(id, original);
+      expect(replace).toHaveBeenCalledTimes(2);
+      expect(sent).toEqual([original, detached]);
+      expect(JSON.parse(readFileSync(path, "utf8"))).toEqual(detached);
     });
 
     it.runIf(process.platform === "win32")("delegates active state publication without creating an empty target or retrying an uncertain write", async () => {
@@ -735,8 +953,20 @@ describe("SessionRepository", () => {
           retired.push(kind);
           return "C";
         }
-        const [, , , , leaf, previous, , , ...rows] = message.split("\n");
+        const [kind, , , , leaf, previous, length, hash, ...rows] = message.split("\n");
         expect(leaf).toBe(id);
+        if (kind === "metadata-v1") {
+          const body = rows.join("\n");
+          expect(previous).toBe("");
+          expect(length).toBe(String(Buffer.byteLength(body)));
+          expect(hash).toBe(createHash("sha256").update(body).digest("base64"));
+          expect(JSON.parse(body)).toMatchObject({ checkpoints: [{ compactNum: 3 }], summaryPreamble: "summary" });
+          expect(retired).toEqual(["transfer"]);
+          grant();
+          writeFileSync(join(dir, "sessions", `${id}.meta.json`), body, { flag: "wx" });
+          return "C";
+        }
+        expect(kind).toBe("session-v1");
         expect(previous).toMatch(/^0x[\da-f]{16}:0x[\da-f]{32}:0x[\da-f]{16}@3$/u);
         expect(statSync(target).nlink).toBe(2);
         expect(statSync(archive, { bigint: true }).ino).toBe(statSync(target, { bigint: true }).ino);
@@ -756,7 +986,7 @@ describe("SessionRepository", () => {
         id: "test", compactNum: 3, trigger: "auto-compact", triggeredAt: new Date().toISOString(),
         messageCountAtTrigger: count, ctxUsageAtTrigger: 0.9, summary: "summary",
       });
-      expect(replace).toHaveBeenCalledTimes(6);
+      expect(replace).toHaveBeenCalledTimes(7);
       expect(retired).toEqual(["transfer", "pending"]);
       expect(readFileSync(archive, "utf8")).toBe(original);
       expect(statSync(archive).nlink).toBe(1);
