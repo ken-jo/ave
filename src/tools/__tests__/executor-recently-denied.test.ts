@@ -1,3 +1,4 @@
+import { COMMAND_LINE } from "../../__tests__/support/turn-start.js";
 import { remoteConnectionFixture } from "../../__tests__/support/remote-connection.js";
 import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { trackInvocationCorrelations, collectPermissionEvents } from "../../__tests__/support/permission-events.js";
@@ -181,7 +182,7 @@ describe("executor denial history and manual rerun", () => {
     try {
       const pending = current.executor.executeAll([{ id: "caught-nested-write", name: toolName, input: current.input }], {
         sessionId: SESSION_ID, executionCwd: current.root,
-        permissionContext: userPermissionContext(lane === "headless" ? { headless: true } : { headless: false, ownerUnattended: true }),
+        permissionContext: userPermissionContext(lane === "headless" ? { headless: true } : { headless: false, start: COMMAND_LINE }),
       });
       if (lane === "owner-away-skip") {
         await vi.waitFor(() => expect(current.cards).toHaveLength(1));

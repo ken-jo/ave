@@ -1,3 +1,4 @@
+import { COMMAND_LINE } from "../../__tests__/support/turn-start.js";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -76,7 +77,7 @@ const ORDINARY: [Dialect, string][] = [
 describe("deleting the root of a drive", () => {
   it.each(REFUSED)("is refused in every mode, over an allow rule: %s %s", (dialect, command) => {
     for (const mode of MODES) {
-      for (const context of [{}, { shellExecution: { runsSandboxed: true } }, { headless: true }, { ownerUnattended: true }] as Partial<PermissionCheckContext>[]) {
+      for (const context of [{}, { shellExecution: { runsSandboxed: true } }, { headless: true }, { start: COMMAND_LINE }] as Partial<PermissionCheckContext>[]) {
         const result = decide(dialect, command, mode, context);
         expect(result, `${mode} ${JSON.stringify(context)}`).toMatchObject({ decision: "deny", reasonCode: "drive-root-delete", reason: t("shellExecution.driveRootDelete") });
         expect(result.forceModal).toBeUndefined();

@@ -1,5 +1,6 @@
 // Owner decision 2027-01-01: with nobody there, Allow mode pushes, fetches and pulls with the isolation on. The real executor, the real container and a local
 // repository behind a made-up sign-in show which part runs where.
+import { COMMAND_LINE_ALLOW } from "../../__tests__/support/turn-start.js";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
@@ -20,7 +21,7 @@ import { BashTool } from "../shell-tools.js";
 
 const SECRET = "made-up-sign-in-9f31";
 const OUTSIDE = { floor: { code: "other-principal", reason: "The turn read a web page and a file." } } as const;
-const COMMAND_LINE = { ownerUnattended: true, approvalSurface: "unavailable", commandLineAllow: true } as const;
+const COMMAND_LINE = { start: COMMAND_LINE_ALLOW, approvalSurface: "unavailable" } as const;
 const WATCHED_BY = { person: {}, nobody: { headless: true }, "command line": COMMAND_LINE, "nobody, after outside content": { headless: true, ...OUTSIDE },
   "command line, after outside content": { ...COMMAND_LINE, ...OUTSIDE } } as const;
 const IDENTITY = "git config user.name 'Alice Example' && git config user.email alice@example.invalid";
