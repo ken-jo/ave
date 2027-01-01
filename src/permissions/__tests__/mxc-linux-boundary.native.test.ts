@@ -171,6 +171,7 @@ describe.runIf(NATIVE)("native Linux shell container boundary", () => {
   }
 
   it.each(["[id]", "{a,b}", "what?", "all*"])("starts in a folder that is really named %s", async name => {
+    startEgressRelayService({ ask: async () => false });
     const folder = join(work, "app", name), closed = join(folder, "closed");
     mkdirSync(closed, { recursive: true });
     writeFileSync(join(closed, "key.txt"), "closed-word");
