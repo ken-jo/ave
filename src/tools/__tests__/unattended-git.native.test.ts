@@ -17,6 +17,10 @@ import { ToolRegistry } from "../registry.js";
 import { BashTool } from "../shell-tools.js";
 
 const SECRET = "made-up-sign-in-9f31";
+const OUTSIDE = { floor: { code: "other-principal", reason: "The turn read a web page." } } as const;
+const COMMAND_LINE = { ownerUnattended: true, approvalSurface: "unavailable", commandLineAllow: true } as const;
+const WATCHED_BY = { person: {}, nobody: { headless: true }, "command line": COMMAND_LINE, "nobody, after a web page": { headless: true, ...OUTSIDE },
+  "command line, after a web page": { ...COMMAND_LINE, ...OUTSIDE } } as const;
 const IDENTITY = "git config user.name 'Alice Example' && git config user.email alice@example.invalid";
 
 it.runIf(process.platform === "darwin" || process.platform === "linux")("does the remote parts of a git line outside the isolation and the hooks inside it", async (test) => {
@@ -47,17 +51,17 @@ process.exit(require("node:child_process").spawnSync("git", [service.slice(4), $
 
     await initializeRequiredPosixShell({ allowedDomains: [] }, async () => false);
     const answers: string[] = [];
-    const run = async (command: string, mode: "allow" | "strict" = "allow") => {
+    const run = async (command: string, mode: "allow" | "strict" = "allow", by: keyof typeof WATCHED_BY = "nobody") => {
       const gate = new ApprovalGate(null);
       const manager = new PermissionManager(join(root, "permissions.json"));
       manager.setMode(mode);
       const registry = new ToolRegistry();
       registry.register(new BashTool());
-      const permissionContext: ToolPermissionContext = { trustOrigin: "llm-tool-arg", ownerUnattended: true, approvalSurface: "unavailable", commandLineAllow: true };
+      const permissionContext: ToolPermissionContext = { trustOrigin: "llm-tool-arg", ...WATCHED_BY[by] };
       try {
         const [result] = await new ToolExecutor(registry, undefined, manager, undefined, gate, undefined)
           .executeAll([{ id: "call", name: "bash", input: { command } }], { sessionId: "unattended-git", executionCwd: project, permissionContext });
-        answers.push(String(result?.content)); if (process.env.SHOW) console.error(command, "=>", result?.content);
+        answers.push(String(result?.content));
         return String(result?.content);
       } finally { gate.disposeAll(); }
     };
@@ -68,7 +72,6 @@ process.exit(require("node:child_process").spawnSync("git", [service.slice(4), $
     };
 
     writeFileSync(join(project, "a.txt"), "one\n");
-    for (const c of (process.env.PROBE ?? "").split("@@").filter(Boolean)) await run(c);
     const first = await run(`${IDENTITY} && git add -A && git commit -m 'first; push' && git push -u origin "$(git branch --show-current)" 2>&1`);
     expect(remoteHead(), first).toBe(git(project, "rev-parse", "HEAD"));
     expect(git(project, "log", "-1", "--format=%an <%ae>")).toBe("Alice Example <alice@example.invalid>");
@@ -96,7 +99,7 @@ process.exit(require("node:child_process").spawnSync("git", [service.slice(4), $
     // A hooks folder the user set for every repository counts too, and one that cannot start stops the push.
     hook(join(home, "hooks"), "echo the hook of the user; exit 3");
     git(project, "config", "--global", "core.hooksPath", join(home, "hooks"));
-    await refused("git push origin HEAD:refs/heads/elsewhere", /the hook of the user\n[^]*nothing was pushed/u);
+    await refused("git push origin HEAD:refs/heads/elsewhere", /the hook of the user\n[\s\S]*nothing was pushed/u);
     writeFileSync(join(home, "hooks", "pre-push"), "#!/no/such/program\n");
     await refused("git push origin HEAD:refs/heads/elsewhere", /nothing was pushed/u);
     git(project, "config", "--global", "--unset", "core.hooksPath");
@@ -109,7 +112,7 @@ process.exit(require("node:child_process").spawnSync("git", [service.slice(4), $
     git(project, "config", "--unset", "remote.origin.push");
     await refused("git push --no-verify origin HEAD:refs/heads/elsewhere", /--no-verify/u);
     await refused("git push https://example.test/other.git main", /only a remote/u);
-    await refused("git push origin HEAD:refs/heads/elsewhere | cat", /./u);
+    await refused("git push origin HEAD:refs/heads/elsewhere 2>&1 | tail -5", /Run the same git push command again without the pipe/u);
 
     // What could choose a program, other settings or other objects stops it before git reaches the remote.
     writeFileSync(join(project, "extra"), "[core]\n\tpager = cat\n");
@@ -141,6 +144,15 @@ process.exit(require("node:child_process").spawnSync("git", [service.slice(4), $
     await refused("git config core.sshCommand 'touch ran' && git push origin HEAD:refs/heads/elsewhere", /./u);
     const strict = await run("git push origin HEAD:refs/heads/elsewhere", "strict");
     expect(strict).toContain("Nobody can approve");
+    // With a person there nothing runs outside the isolation without them. After a web page only the run with Allow on the command line goes on.
+    for (const by of ["person", "nobody, after a web page"] as const) {
+      await run("git push origin HEAD:refs/heads/elsewhere", "allow", by);
+      expect(remoteHead("elsewhere"), by).toBe("");
+    }
+    for (const by of ["command line", "command line, after a web page"] as const) {
+      const pushed = await run(`git push origin HEAD:refs/heads/${by.replace(/\W+/gu, "-")}`, "allow", by);
+      expect(remoteHead(by.replace(/\W+/gu, "-")), pushed).toBe(git(project, "rev-parse", "HEAD"));
+    }
     expect(answers.join("\n")).not.toMatch(new RegExp(`${SECRET}|hidden-word`, "u"));
   } finally {
     await resetOsSandbox();

@@ -130,7 +130,7 @@ import { validateSandboxPath } from "../sandbox/path-validator.js";
 import { boundStageWorkspace, isOwnStageWorkspacePath, isStageWorkspacesPath } from "./stage-workspace-binding.js";
 import { resolveShellFilesystemPath } from "../shared/shell-filesystem-path.js";
 import { resolveToolPathForPermission } from "../shared/tool-path-resolution.js";
-import { readUnattendedGitLine } from "../tools/unattended-git-line.js";
+import { PIPED_GIT_PUSH_REASON, PIPED_POWERSHELL_GIT_PUSH, pipesGitPush, readUnattendedGitLine, readUnattendedPowerShellGitLine } from "../tools/unattended-git-line.js";
 import { isPathAllowed, isPathAllowedForEffect, sanitizeAllowedDirectories, type PathEffect } from "./allowed-directories.js";
 import { errorMessage } from "../shared/error-message.js";
 import type { ExecutionMode } from "../shared/permission-mode.js";
@@ -2320,7 +2320,9 @@ export class PermissionManager {
       if (mayLift) {
         const before = this.evaluatePermissionInDecision(toolName, source, category, overlayTriggerOrigin, { ...context, floor: undefined, floorSetAside: true, reportUnattendedDenials: false });
         if (mayBeAllowedCommand && before.pipelineRequest?.shellConversationGranted || mayBeProjectWork && before.pipelineRequest?.shell?.projectWork && this.runsAfterOutsideContent(before.pipelineRequest, context) || afterReading && this.isWorkAfterReading(before.pipelineRequest, category, context)
-          || mayBeUnattendedEdit && this.isRestorableProjectEdit(before.pipelineRequest)) return before;
+          || mayBeUnattendedEdit && this.isRestorableProjectEdit(before.pipelineRequest)
+          // Rule "Nobody there": only the run with Allow on the command line still does everyday git work after content from outside.
+          || context.unattendedGit?.line !== undefined && this.isUnattendedCommandLineRun(context) && before.pipelineRequest !== undefined && this.runsAfterOutsideContent(before.pipelineRequest, context)) return before;
         // Outside the project the floor stays, so the person answers and no reviewer; the card may be answered for the conversation.
         if (category === "write" && context.fileWritePolicy?.insideProject === false && context.onlyFileReads && context.conversationAnswers !== undefined
           && this.asksOnlyAfterReading(before.pipelineRequest, context)) context = { ...context, conversationOffered: true };
@@ -2666,9 +2668,11 @@ export class PermissionManager {
       ? inspectPowerShellPermissionPaths(containedReadAnalysis ?? parsedPowerShell ?? command, analysisCwd, shellExecution.environmentSnapshot ?? {}, undefined,
         { inspectHostFiles: !brokerGuestRoute, holdsNoRepository, everydayGit, windowsNativeInvocation: brokerGuestRoute ? undefined : context.windowsNativeInvocation }) : undefined;
     if (context.unattendedGit) {
-      const program = ruleSubject?.dialect === "powershell" ? powerShellPaths?.work ?? powerShellPaths?.shown : parsed?.analysis.ok ? parsed.analysis.program : undefined;
-      context.unattendedGit.line = unattendedGitRoute && (shellPaths?.gitWorkOnly ?? powerShellPaths?.gitWorkOnly) ? readUnattendedGitLine(program) : undefined;
+      const program = ruleSubject?.dialect !== "powershell" && parsed?.analysis.ok ? parsed.analysis.program : undefined;
+      context.unattendedGit.line = !unattendedGitRoute ? undefined : shellPaths?.gitWorkOnly ? readUnattendedGitLine(program)
+        : powerShellPaths?.gitWorkOnly && command !== undefined ? readUnattendedPowerShellGitLine(command, powerShellPaths.work ?? powerShellPaths.shown) : undefined;
       if (context.unattendedGit.line === undefined) heldSettings.push(...hostSettings);
+      if (unattendedGitRoute && (program ? pipesGitPush(program) : powerShellPaths && !powerShellPaths.gitWorkOnly && PIPED_POWERSHELL_GIT_PUSH.test(command ?? ""))) admissionDenial ??= { code: "contained-host-required", reason: PIPED_GIT_PUSH_REASON };
     }
     if (context.newRepositories) context.newRepositories.controls = shellExecution.runsSandboxed && shellPaths?.unknownProtectedWrite === undefined ? shellPaths?.newRepositories ?? [] : [];
     const shellAnalysisLimited = context.shellAnalysisLimited === true || floor?.code === "shell-analysis-limit" || shellInspectionExhausted ||

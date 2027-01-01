@@ -100,7 +100,7 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
     const current = named === undefined ? await branch() : undefined;
     const last = (key: string): string | undefined => settings.filter(entry => entry.key === key).at(-1)?.value;
     const remote = named ?? (use === "push" ? last(`branch.${current}.pushremote`) ?? last("remote.pushdefault") : undefined)
-      ?? last(`branch.${current}.remote`) ?? (remotes.length === 1 ? remotes[0]! : "origin");
+      ?? last(`branch.${current}.remote`) ?? (remotes.length === 1 ? remotes[0] : undefined) ?? "origin";
     if (!REMOTE_NAME.test(remote) || !remotes.includes(remote)) refuse("Ave reaches only a remote that the repository's settings name.");
     const found = await readRemoteUrl(host.git, host.cwd, remote, remoteGitCall(host.timeoutMs), use);
     return "url" in found ? { remote, url: withoutUrlSecrets(found.url) } : refuse("The remote has no single https or ssh address.");
@@ -172,9 +172,9 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
     }
     if (asked.merge === undefined) return { ok: true, output: output.join("\n") };
     const file = await read(["rev-parse", "--path-format=absolute", "--git-path", "FETCH_HEAD"], "What was fetched could not be read.");
-    const wanted = readFileSync(file, "utf8").split("\n").flatMap(line => { const found = /^([0-9a-f]{40,64})\t\t(?:branch '(.+?)' of )?/u.exec(line); return found ? [{ id: found[1]!, name: found[2] }] : []; });
+    const wanted = readFileSync(file, "utf8").split("\n").flatMap(line => [/^([0-9a-f]{40,64})\t\t(?:branch '(.+?)' of )?/u.exec(line) ?? []].filter(found => found.length > 0));
     if (wanted.length !== 1) refuse("The fetch names no single branch to merge. Name the remote and the branch.");
-    const { id, name } = wanted[0]!;
+    const [, id = "", name] = wanted[0] ?? [];
     const tracking = `refs/remotes/${used}/${name}`;
     const known = name === undefined ? undefined : await run(["rev-parse", "--verify", "--quiet", tracking]);
     return { ok: true, output: output.join("\n"), merge: known?.code === 0 && known.stdout.trim() === id ? tracking : id };
@@ -202,8 +202,8 @@ interface PushRow { flag: string; from: string; to: string; summary: string }
 
 function pushRows(porcelain: string): PushRow[] {
   return porcelain.split("\n").flatMap(line => {
-    const [, flag, from, to, summary] = /^([ +*=!-])\t([^\t:]*):([^\t]+)\t(.+)$/u.exec(line) ?? [];
-    return flag === undefined || hasControlChars(summary!) ? [] : [{ flag, from: from!, to: to!, summary: summary! }];
+    const [, flag, from = "", to = "", summary = ""] = /^([ +*=!-])\t([^\t:]*):([^\t]+)\t(.+)$/u.exec(line) ?? [];
+    return flag === undefined || hasControlChars(summary) ? [] : [{ flag, from, to, summary }];
   });
 }
 

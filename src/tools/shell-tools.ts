@@ -2304,21 +2304,6 @@ function hasWindowsGitBashHostGuidance(): boolean {
   });
 }
 
-/** Each isolated part is a call of its own, so it passes every check of this tool again; nothing prepared for the whole line serves it. */
-function unattendedGitRun(
-  ctx: ToolExecutionContext, cwd: string, timeoutSeconds: number, dialect: "bash" | "powershell",
-  execute: (command: string, cwd: string, ctx: ToolExecutionContext) => Promise<ToolExecutionResult>,
-): UnattendedGitRun {
-  const partContext: ToolExecutionContext = { ...ctx, unattendedGit: undefined, preparedShellInvocation: undefined, verifiedShellCommand: undefined, preCardPowerShellParse: undefined };
-  const written = deriveSandboxWritePaths({ allowedDirectories: [cwd, ctx.cwd, ...ctx.extraAllowedDirectories] }, boundarySessionOf(ctx));
-  return {
-    cwd, dialect, timeoutMs: resolveShellTimeoutMs(timeoutSeconds), signal: ctx.abortSignal,
-    folderViolation: folder => validateShellWorkingDirectory(folder, ctx.cwd, ctx.extraAllowedDirectories),
-    isolatedCanWrite: path => isPathAllowed(canonicalizePathForMatch(path), { directories: written }),
-    execute: (command, folder) => execute(command, folder, partContext),
-  };
-}
-
 export class BashTool extends ZodTool<typeof BashToolInputSchema> {
   readonly awaitCancellationSettlement = true;
   constructor() {
@@ -4065,6 +4050,21 @@ function interactiveHint(command: string, output: string): string | null {
     );
   }
   return null;
+}
+
+/** Each isolated part is a call of its own, so it passes every check of this tool again; nothing prepared for the whole line serves it. */
+function unattendedGitRun(
+  ctx: ToolExecutionContext, cwd: string, timeoutSeconds: number, dialect: "bash" | "powershell",
+  execute: (command: string, cwd: string, ctx: ToolExecutionContext) => Promise<ToolExecutionResult>,
+): UnattendedGitRun {
+  const partContext: ToolExecutionContext = { ...ctx, unattendedGit: undefined, preparedShellInvocation: undefined, verifiedShellCommand: undefined, preCardPowerShellParse: undefined };
+  const written = deriveSandboxWritePaths({ allowedDirectories: [cwd, ctx.cwd, ...ctx.extraAllowedDirectories] }, boundarySessionOf(ctx));
+  return {
+    cwd, dialect, timeoutMs: resolveShellTimeoutMs(timeoutSeconds), signal: ctx.abortSignal,
+    folderViolation: folder => validateShellWorkingDirectory(folder, ctx.cwd, ctx.extraAllowedDirectories),
+    isolatedCanWrite: path => isPathAllowed(canonicalizePathForMatch(path), { directories: written }),
+    execute: (command, folder) => execute(command, folder, partContext),
+  };
 }
 
 /** The session a sandboxed command is composed for: its Ave home read boundary re-opens that session's own stage workspace and no other. */
