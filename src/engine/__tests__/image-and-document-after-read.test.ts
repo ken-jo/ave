@@ -112,19 +112,21 @@ describe("an image or document after a file read", () => {
         expectAsked(tool);
       });
 
-      it("still asks once in a turn that another agent or a phone guides, or that holds other content", async () => {
+      it("still asks once in a turn that another agent guides or that holds other content, and not in one from the owner's phone", async () => {
         const path = `${extension === "png" ? "shot" : "table"}.${extension}`;
         const phone = remoteConnectionFixture({ phone: true }).in(sessionId);
         for (const [context, options] of [
           [{ ...OWN_READS, trustOrigin: "agent-message", onlyFileReads: undefined }, {}],
           [{ ...OWN_READS, onlyFileReads: undefined }, {}],
           [OWN_READS, { approvalReasonPrefix: "A remote agent asked for this." }],
-          [{ ...OWN_READS, remoteControllerAuthority: phone }, {}],
         ] as const) {
           requestAndWait.mockClear();
           await run(tool, { path }, context, options);
           expectAsked(tool);
         }
+        requestAndWait.mockClear();
+        await run(tool, { path }, { ...OWN_READS, remoteControllerAuthority: phone });
+        expect(requestAndWait).not.toHaveBeenCalled();
       });
 
       it("runs in the folder of a job from the user's own computer with nobody there, and is refused elsewhere", async () => {

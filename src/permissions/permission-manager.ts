@@ -23,7 +23,7 @@ import type { UserOwnedSurface, UserOwnedSurfaceChoice } from "../shared/permiss
 import { UserOwnedSurfaceReviewError, type UserOwnedSurfaceReviewInput } from "./reviewer/user-owned-surface-reviewer.js";
 import { runWithCeiling } from "../tools/executor-ceiling.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
-import { isOwnComputerJob, isRemoteConnection, isRemoteControllerAuthorityCurrent, isRemoteControllerBoundToSession, isRemoteUserOrigin, isUntaintedToolTrustOrigin } from "../shared/chat-origin.js";
+import { isOwnComputerJob, isOwnersConnection, isRemoteConnection, isRemoteControllerAuthorityCurrent, isRemoteControllerBoundToSession, isRemoteUserOrigin, isUntaintedToolTrustOrigin } from "../shared/chat-origin.js";
 import type { AnsweredProvenance, DecisionProvenance } from "./approval-gate.js";
 import { HOST_PROVENANCE, RULE_PROVENANCE } from "./decision-provenance.js";
 import { isCurrentShellRule, withCurrentShellRuleVersion, type ShellRuleVersion } from "../shared/shell-rule-version.js";
@@ -2932,7 +2932,7 @@ export class PermissionManager {
       // On Windows a path such as `/etc/passwd` has no place to compare with the project; it is outside in every form of a command.
       shellPaths?.unmappedFile !== true && commandLineTextStaysHere();
     // Isolated project work: unknown programs, and files moved or copied, inside the project (owner decisions 2026-12-25 and 2026-12-31).
-    const containedProjectWork = commandLineWork || isolatedRootCommand && (attendedCommand || literalCommandHere && isOwnComputerJob(context.remoteControllerAuthority)) && !routineTurn && !approvalUnavailable &&
+    const containedProjectWork = commandLineWork || isolatedRootCommand && (attendedCommand || literalCommandHere && (isOwnComputerJob(context.remoteControllerAuthority) || isOwnersConnection(context.remoteControllerAuthority))) && !routineTurn && !approvalUnavailable &&
       // With a person here Allow answers project work after content from outside as Default does; the command-line run has its own conditions above.
       (this.modeFor(context) !== "allow" || context.floorSetAside === true && context.commandLineAllow !== true) &&
       workPlan !== undefined &&

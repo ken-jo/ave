@@ -96,7 +96,7 @@ import { PermissionManager, requiredTier, type PermissionCheckContext, type Perm
 import { registeredUnattendedStageOf, reportUnattendedDenial, unattendedStageOf } from "../permissions/unattended-lane-registry.js";
 import {
   isRemoteControllerBoundToSession,
-  isRemoteConnection,
+  isOwnersConnection, isRemoteConnection,
   isRemoteUserOrigin,
   isOwnComputerJob,
   remoteControllerOriginOf,
@@ -3361,9 +3361,9 @@ async function runToolInvocationAttempt(
 
     const readContent = {
       trustOrigin: invocationPermissionContext.trustOrigin, approvalReasonPrefix, overlayTriggerOrigin,
-      // The owner over their remote connection reads as at this computer, and a job from their own computer reads on in its folder.
+      // The owner over their own connection reads as at this computer, and a job from their own computer reads on in its folder.
       remoteController: invocationPermissionContext.remoteControllerAuthority !== undefined
-        && !isRemoteConnection(invocationPermissionContext.remoteControllerAuthority) && !isOwnComputerJob(invocationPermissionContext.remoteControllerAuthority),
+        && !isOwnersConnection(invocationPermissionContext.remoteControllerAuthority) && !isOwnComputerJob(invocationPermissionContext.remoteControllerAuthority),
       floorCode: invocationPermissionContext.floor?.code,
     };
     const onlyReadContent = isOnlyReadContent(readContent);

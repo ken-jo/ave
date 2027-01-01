@@ -640,10 +640,16 @@ describe("work after reading a file", () => {
       }
     });
 
+    // The owner over their own connection has the same rules as at this computer.
+    it.each([["a paired computer", false], ["a paired phone", true]] as const)("asks no card in a turn the owner sent from %s", async (_name, phone) => {
+      const afar = (id: string): RunTurnOptions => ({ inputOrigin: "tailnet-surface", remoteControllerAuthority: remoteConnectionFixture({ phone }).in(id) });
+      for (const before of [[], [READ], [call("web_fetch"), READ]]) expect(await run(before, "npm test", afar)).toBe(0);
+      for (const command of ["node ../x.js", "node .env", "git clean -fd"]) expect(await run([], command, afar), command).toBe(1);
+    });
+
     it.each<[string, (sessionId: string) => RunTurnOptions, string?]>([
       ["an extension", () => ({ inputOrigin: "plugin-emitted" })],
       ["another agent", () => ({ inputOrigin: "agent-message" })],
-      ["a phone", (id) => ({ inputOrigin: "tailnet-surface", remoteControllerAuthority: remoteConnectionFixture({ phone: true }).in(id) })],
       ["a messenger", (id) => ({ inputOrigin: "platform-bridge", remoteControllerAuthority: bindRemoteControllerToSession({ kind: "platform-bridge", actorId: "a",
         bridgeBinding: { bridgeId: "b", bridgeEpoch: 1, routeId: "r", routeEpoch: 1, scope: "s" }, bridgeGuard: { isCurrent: () => true } }, id) })],
       ["nobody here", () => ({ inputOrigin: "user-keyboard", unattendedAuthority: issueUnattendedTurnAuthority() })],
@@ -895,10 +901,8 @@ describe("work after reading a file", () => {
 
     it.each<[string, Parameters<typeof ran>[1]]>([
       ["a routine", { deps: { headless: true }, options: () => ({ inputOrigin: "plugin-emitted" }) }],
-      ["a phone", { options: (id) => ({ inputOrigin: "tailnet-surface", remoteControllerAuthority: remoteConnectionFixture({ phone: true }).in(id) }) }],
-    ])("refuses with %s", async (_name, run) => {
-      // A phone is no connection of the owner's own computer, so it reads on no further either.
-      for (const tool of inside(".").slice(_name === "a phone" ? 0 : 4)) expect(await ran(tool, run), tool[0]).toBe(false);
+    ])("reads on and changes nothing in %s", async (_name, run) => {
+      for (const [index, tool] of inside(".").entries()) expect(await ran(tool, run), tool[0]).toBe(index < 4);
     });
 
     it("refuses edits in a sub-agent, and everything in a template stage of such a run", async () => {
