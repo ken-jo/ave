@@ -384,22 +384,33 @@ describe("native file-tool code checkpoints", () => {
     const contents = () => Promise.all(["a", "b", "c", "y", "z"].map(async (name) => [name, await readFile(at(name), "utf8").catch(() => null)]))
       .then((entries) => Object.fromEntries(entries.filter(([, content]) => content !== null)) as Record<string, string>);
 
-    /** Runs the moves of one message in a process of its own, which ends itself within the last one. */
-    function killedWithin(messageId: string, moves: readonly Move[], point: KillPoint) {
+    /** Runs the script in a process of its own, which must call `end(point)` and so kill itself there. */
+    function killedAt(point: string, script: string) {
       const checkpoints = new URL("../code-checkpoints.ts", import.meta.url).href;
       const resources = new URL("../../main/host-resources.ts", import.meta.url).href;
       const child = spawnSync(process.env.AVE_TEST_NODE_EXEC_PATH ?? process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+        import fsPromises from "node:fs/promises";
         import { readFileSync, renameSync, writeSync } from "node:fs";
-        const { checkpointFileMutation, withCodeCheckpoint } = await import(${JSON.stringify(checkpoints)});
+        import { syncBuiltinESMExports } from "node:module";
+        const { checkpointFileMutation, restoreCodeCheckpoint, withCodeCheckpoint } = await import(${JSON.stringify(checkpoints)});
         const { configureHostResources } = await import(${JSON.stringify(resources)});
         configureHostResources({ resourcePath: ${JSON.stringify(resolve("resources"))}, isPackaged: false });
-        const moves = ${JSON.stringify(moves.map(([from, to]) => [at(from), at(to)]))};
         const end = (point) => {
           if (point !== ${JSON.stringify(point)}) return;
           writeSync(1, point);
           process.kill(process.pid, "SIGKILL");
           Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
         };
+        ${script}
+      `], { cwd: resolve("."), env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, encoding: "utf8", timeout: 30_000 });
+      expect(child.stdout, child.stderr).toBe(point);
+      expect(child.status).not.toBe(0);
+    }
+
+    /** The moves of one message; the process ends within the last one. */
+    function killedWithin(messageId: string, moves: readonly Move[], point: KillPoint) {
+      killedAt(point, `
+        const moves = ${JSON.stringify(moves.map(([from, to]) => [at(from), at(to)]))};
         await withCodeCheckpoint(${JSON.stringify({ sessionId, messageId })}, async () => {
           for (const [index, [from, to]] of moves.entries()) {
             const last = index === moves.length - 1;
@@ -412,9 +423,22 @@ describe("native file-tool code checkpoints", () => {
             });
           }
         });
-      `], { cwd: resolve("."), env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, encoding: "utf8", timeout: 30_000 });
-      expect(child.stdout, child.stderr).toBe(point);
-      expect(child.status).not.toBe(0);
+      `);
+    }
+
+    /** A message that wrote `a` twice and moved `z` to `y`; its undo ends after `a` and `z` are back and before `y` is removed. */
+    async function killedWithinUndo(messageId: string) {
+      await turn(messageId, async () => {
+        await read(at("a")); await write("A2", at("a")); await write("A3", at("a"));
+        await checkpointFileMutation([{ path: at("z"), content: null }, { path: at("y"), copyFrom: at("z") }], () => fsPromises.rename(at("z"), at("y")));
+      });
+      killedAt("between two files", `
+        const unlink = fsPromises.unlink;
+        fsPromises.unlink = async (path) => { if (path === ${JSON.stringify(at("y"))}) end("between two files"); return unlink(path); };
+        syncBuiltinESMExports();
+        console.error(await restoreCodeCheckpoint(${JSON.stringify(sessionId)}, ${JSON.stringify(messageId)}, ${JSON.stringify(ctx)}));
+      `);
+      expect(await contents()).toEqual({ a: "A", y: "Z", z: "Z" });
     }
 
     beforeEach(async () => { await writeFile(at("a"), "A"); await writeFile(at("z"), "Z"); });
@@ -449,6 +473,20 @@ describe("native file-tool code checkpoints", () => {
       await writeFile(at(name), "someone else's");
       const before = await contents();
       expect(await restoreCodeCheckpoint(sessionId, "cut")).toEqual({ ok: false, error: "code-restore-conflict", conflictingFiles: [at(name)] });
+      expect(await contents()).toEqual(before);
+    });
+
+    it("finishes an undo that was cut off between two files", async () => {
+      await killedWithinUndo("message");
+      expect(await restoreCodeCheckpoint(sessionId, "message")).toEqual({ ok: true });
+      expect(await contents()).toEqual({ a: "A", z: "Z" });
+    });
+
+    it.each(["a", "y"])("does not finish it when someone wrote %s in between", async (name) => {
+      await killedWithinUndo("message");
+      await writeFile(at(name), "someone else's");
+      const before = await contents();
+      expect(await restoreCodeCheckpoint(sessionId, "message")).toEqual({ ok: false, error: "code-restore-conflict", conflictingFiles: [at(name)] });
       expect(await contents()).toEqual(before);
     });
 

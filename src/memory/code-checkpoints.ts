@@ -1342,17 +1342,20 @@ export async function restoreCodeCheckpoint(
         if (previous && !canLeave(previous.last, change.beforeHash)) conflicts.add(change.path);
         plan.set(change.path, { first: previous?.first ?? change, last: change });
       }
-      /** What the path holds now, or undefined when its last change cannot have left that. */
-      const leftContent = async (path: string, last: StoredChange): Promise<string | null | undefined> => {
+      /**
+       * What the path holds now, or undefined when its last change cannot have left that. The original is accepted as well:
+       * an undo that was cut off has put it back already, and nothing is written to such a path.
+       */
+      const leftContent = async (path: string, { first, last }: { first: StoredChange; last: StoredChange }): Promise<string | null | undefined> => {
         const file = await snapshot(path).catch(() => undefined);
         const current = file && hash(file.bytes);
-        return current !== undefined && canLeave(last, current) ? current : undefined;
+        return current !== undefined && (canLeave(last, current) || current === first.beforeHash) ? current : undefined;
       };
       const found = new Map<string, string | null>();
-      for (const [path, { first, last }] of plan) {
+      for (const [path, entry] of plan) {
         if (accessDenied(path)) return { ok: false, error: "code-restore-conflict", conflictingFiles: [path] };
-        const current = await leftContent(path, last);
-        const parent = first.before === null ? true : await lstat(dirname(path)).then((info) => info.isDirectory(), () => false);
+        const current = await leftContent(path, entry);
+        const parent = entry.first.before === null ? true : await lstat(dirname(path)).then((info) => info.isDirectory(), () => false);
         if (current === undefined || !parent) conflicts.add(path);
         else found.set(path, current);
       }
@@ -1373,8 +1376,8 @@ export async function restoreCodeCheckpoint(
           } finally { await handle.close(); }
         }
         // Recheck all files after staging, before the first destructive operation.
-        for (const [path, { last }] of plan) {
-          if (accessDenied(path) || await leftContent(path, last) !== found.get(path)) conflicts.add(path);
+        for (const [path, entry] of plan) {
+          if (accessDenied(path) || await leftContent(path, entry) !== found.get(path)) conflicts.add(path);
         }
         if (conflicts.size) return { ok: false, error: "code-restore-conflict", conflictingFiles: [...conflicts].sort() };
         // A scanner briefly holding a target on Windows must not leave a partial restore.
