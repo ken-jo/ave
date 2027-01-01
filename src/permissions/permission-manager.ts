@@ -140,7 +140,7 @@ import type { ExecutionMode } from "../shared/permission-mode.js";
 import type { ApprovalSurface } from "../shared/authorization-required.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { isLexicallyWithinSandbox } from "../sandbox/path-validator.js";
-import { rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
+import { admitLocalRoute, localFs, rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
 import { t } from "../i18n/index.js";
 import { windowsDenyUnenforceableAtBoot, windowsObligationsApply } from "./admitted-obligation.js";
 import { createSerialQueue } from "../lib/with-file-lock.js";
@@ -2780,7 +2780,7 @@ export class PermissionManager {
     const ordinaryFilesOnly = () => {
       const folders = [context.invocationCwd ?? projectRulesCwd ?? analysisCwd ?? "", ...sanitizeAllowedDirectories(context.projectDirectories ?? [])].filter(Boolean).map((root) => createProjectMembership(root));
       // `.ENV` holds the same as `.env`, also where the two are different files.
-      return shellTouches.length > 0 && shellTouches.every((touch) => isPlainTouch(touch) && !namesProtected(touch) && liesIn(touch, folders) && isSensitivePath(touch.lexical.toLowerCase(), "read") === null);
+      return shellTouches.length > 0 && shellTouches.every((touch) => isPlainTouch(touch) && !namesProtected(touch) && liesIn(touch, folders) && isSensitivePath(touch.lexical.toLowerCase(), "read") === null && !isExistingFolder(touch.canonical));
     };
     const sendsProjectFile = nobodySends && !brokerGuestRoute && Boolean(shellSignals?.exfiltration) && exfiltration?.reason === shellSignals?.exfiltration && shellSignals?.sensitive === null && !secretRead && analysisCwd !== undefined
       && (powerShellPaths?.onePlainSend === true || parsed?.analysis.ok === true && isOnePlainSend(parsed.analysis.program)) && ordinaryFilesOnly();
@@ -3719,6 +3719,13 @@ function scheduleFilesMembership(context: PermissionCheckContext): ((path: strin
 function maxTier(a: GrantTier | undefined, b: GrantTier): GrantTier {
   if (a === undefined) return b;
   return tierRank(a) >= tierRank(b) ? a : b;
+}
+
+function isExistingFolder(path: string): boolean {
+  return withLocalityDecision(() => {
+    try { return localFs.stat(admitLocalRoute(path).verdict).isDirectory(); }
+    catch (error) { rethrowLocalityFailure(error); return false; }
+  });
 }
 
 function normalizeApprovalCacheKey(key: string | undefined): string | null {

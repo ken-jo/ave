@@ -11,6 +11,16 @@ export function withoutStreamSuffixes(path: string, platform: NodeJS.Platform = 
   return root + path.slice(root.length).replace(/:[^\\/]*/gu, "");
 }
 
+/**
+ * The name under which Windows programs open the path. At the end of the last part they drop every dot and space, at the end
+ * of any other part one dot. Others, Node among them, look for the name as it is written, so a judge asks for both.
+ */
+export function windowsOpensAs(path: string, platform: NodeJS.Platform = process.platform): string {
+  if (platform !== "win32") return path;
+  const [, folders = "", name = "", end = ""] = /^(.*[\\/])?([^\\/]*)([\\/]*)$/su.exec(withoutStreamSuffixes(path, platform)) ?? [];
+  return folders.replace(/(?<=[^\\/. ])\.(?=[\\/])/gu, "") + name.replace(/(?<=[^. ])[. ]+$/u, "") + end;
+}
+
 export type ShellPathDialect = "native" | "powershell" | "bash";
 export interface ShellPathModel {
   dialect: ShellPathDialect;

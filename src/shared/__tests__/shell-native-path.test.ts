@@ -1,12 +1,26 @@
 import { hostname } from "node:os";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { isAmbiguousNativeSpelling, isWindowsNetworkOrDevicePath, localDriveAlias, modelShellPath, powerShellProviderPathReadings, withoutStreamSuffixes } from "../shell-native-path.js";
+import { isAmbiguousNativeSpelling, isWindowsNetworkOrDevicePath, localDriveAlias, modelShellPath, powerShellProviderPathReadings, windowsOpensAs, withoutStreamSuffixes } from "../shell-native-path.js";
 import { setWindowsDriveQueryForTest } from "../windows-drive-locality.js";
 
 // The shared setup answers every drive as local; these cases need a host with no X: drive, as the query reports it.
 vi.unmock("../windows-drive-locality.js");
 beforeEach(() => setWindowsDriveQueryForTest(drive => drive === "X:" ? null : String.raw`\Device\HarddiskVolume1`));
 afterEach(() => setWindowsDriveQueryForTest());
+
+// Measured on Windows 11 with PowerShell, .NET, curl.exe and cmd.
+describe("the name that Windows opens", () => {
+  it.each([
+    ["a.txt ", "a.txt"], ["a.txt.", "a.txt"], ["a.txt. .", "a.txt"], ["a.txt .", "a.txt"], ["a.txt::$DATA", "a.txt"], ["a.txt:x", "a.txt"],
+    [String.raw`D:\p\sub.\a.txt`, String.raw`D:\p\sub\a.txt`], ["D:/p./sub./a.txt ", "D:/p/sub/a.txt"], [String.raw`D:\p\sub.\ `.trimEnd(), String.raw`D:\p\sub`+"\\"],
+  ])("reads %j as %j", (path, opened) => {
+    expect(windowsOpensAs(path, "win32")).toBe(opened);
+    expect(windowsOpensAs(path, "darwin")).toBe(path);
+  });
+  it.each([String.raw`D:\p\a.txt`, String.raw`D:\sub \a.txt`, String.raw`D:\sub. \a.txt`, String.raw`D:\sub..\a.txt`, String.raw`..\a.txt`, String.raw`.\a.txt`, "..", ".", "...", "D:\\", ".env"])("leaves %j", (path) => {
+    expect(windowsOpensAs(path, "win32")).toBe(path);
+  });
+});
 
 describe("local drive aliases", () => {
   it.each([
