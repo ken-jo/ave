@@ -30,6 +30,8 @@ export interface UnattendedGitHost {
   runBegan: number | undefined;
   /** What the person's saved rules say about a connection to the host. */
   addressRule(host: string): Promise<"allow" | "refuse" | undefined>;
+  /** Called each time just before Ave's own git starts to contact the remote, so a start that fails or is cut off counts too. */
+  contacts(): void;
   /** Whether an isolated command of this conversation may have written the file. */
   isolatedCanWrite(path: string): boolean;
   /** Runs the hook in the isolation. That command alone may read the folder of `list`. */
@@ -66,6 +68,8 @@ const writtenByAve = new Map<string, string>();
 export async function runUnattendedGitStep(host: UnattendedGitHost, step: UnattendedGitStep): Promise<UnattendedGitResult> {
   const run = async (args: readonly string[], cwd = host.cwd, stdin?: string) =>
     host.git.run(cwd, args, { ...remoteGitCall(host.timeoutMs), ...(stdin === undefined ? {} : { stdin }), ...(host.signal ? { signal: host.signal } : {}) });
+  /** The one place where git starts that contacts the remote. */
+  const reach = (args: readonly string[], cwd: string) => { host.contacts(); return run(args, cwd); };
   const read = async (args: readonly string[], otherwise: string, cwd = host.cwd, stdin?: string): Promise<string> => {
     const { code, stdout } = await run(args, cwd, stdin);
     return code === 0 ? stdout.replace(/\n$/u, "") : refuse(otherwise);
@@ -377,7 +381,7 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
     const own = await mirror(repository, await remoteOf(repository, asked.remote, "push"), "push");
     const { remote, url, folder: at } = own;
     const fixed = ["--porcelain", "--no-signed", "--recurse-submodules=no"];
-    const planned = await run(["push", "--dry-run", ...fixed, ...asked.flags, remote, ...asked.refs], at);
+    const planned = await reach(["push", "--dry-run", ...fixed, ...asked.flags, remote, ...asked.refs], at);
     const rows = pushRows(planned.stdout);
     const stopped = rows.filter(({ flag }) => "!+-".includes(flag));
     if (stopped.length > 0) {
@@ -411,7 +415,7 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
         output = hook.output.trim() === "" ? "" : `${hook.output.trimEnd()}\n`;
         if (!hook.ok) return { ok: false, output: `${output}${hookFailure(hook)} Nothing was pushed.` };
       }
-      const sent = await run(["push", ...fixed, "--no-follow-tags", ...asked.flags.filter(flag => flag === "--atomic"), remote, ...updates.map(({ id, to }) => `${id}:${to}`)], at);
+      const sent = await reach(["push", ...fixed, "--no-follow-tags", ...asked.flags.filter(flag => flag === "--atomic"), remote, ...updates.map(({ id, to }) => `${id}:${to}`)], at);
       const answer = pushRows(sent.stdout).map(row => ({ ...row, from: updates.find(({ to }) => to === row.to)?.from ?? row.from }));
       if (sent.code !== 0) return answer.some(({ flag }) => flag === "!") ? { ok: false, output: output + listed(url, answer) } : failed("push", url, sent.stderr, output);
       output += listed(url, answer);
@@ -441,7 +445,7 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
     for (const name of asked.all ? remoteNames(repository) : [asked.remote]) {
       const own = await mirror(repository, await remoteOf(repository, name, "fetch"), "fetch");
       const { remote, url, folder: at } = own;
-      const { code, stderr } = await run(["fetch", "--no-prune", "--no-prune-tags", "--no-recurse-submodules", ...asked.flags, remote, ...asked.refs], at);
+      const { code, stderr } = await reach(["fetch", "--no-prune", "--no-prune-tags", "--no-recurse-submodules", ...asked.flags, remote, ...asked.refs], at);
       if (code !== 0) return failed("fetch", url, stderr, output.map(line => `${line}\n`).join(""), inTheWay(own, stderr));
       const rows = stderr.split("\n").filter(line => /^ [ +*t=] \S.* -> \S+(?: {2}\([\w ]+\))?$/u.test(line) && !hasControlChars(line));
       const told = output.push([`From ${url}`, ...rows].join("\n")) - 1;

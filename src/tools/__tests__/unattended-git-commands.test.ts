@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { runWithEffectGateContext } from "../../permissions/effect-enforcement.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { resolveShell } from "../../lib/shell-resolver.js";
 import { toForwardSlashes } from "../../permissions/sandbox-path-spelling.js";
@@ -15,9 +16,10 @@ import * as powerShellStartup from "../../shared/powershell-startup-policy.js";
 import { win32SystemBinary } from "../../shared/windows-system-path.js";
 import { findShellPathPolicyViolation } from "../shell-path-policy.js";
 import { captureShellWorkingDirectoryIdentity } from "../../permissions/shell-working-directory-identity.js";
-import { checkedShellFolders, findPowerShellCommandPathViolation, unattendedGitPartContext } from "../shell-tools.js";
+import { checkedShellFolders, findPowerShellCommandPathViolation, unattendedGitPartContext, unattendedGitRun } from "../shell-tools.js";
 import type { ToolExecutionContext, ToolExecutionResult } from "../types.js";
 import { runUnattendedGitLine, type UnattendedGitRun } from "../unattended-git.js";
+import type { UnattendedGitLine } from "../unattended-git-line.js";
 import type { UnattendedGitStep } from "../../work-board/workflow/repository-remote.js";
 
 const windows = process.platform === "win32";
@@ -60,7 +62,7 @@ const execute = (dialect: UnattendedGitRun["dialect"]): UnattendedGitRun["execut
   return { output: `${stdout}${stderr}`, isError: status !== 0, metadata: { returncode: status ?? 1 } };
 };
 const run = (dialect: UnattendedGitRun["dialect"], step: UnattendedGitStep, over: Partial<UnattendedGitRun> = {}): Promise<ToolExecutionResult> =>
-  runUnattendedGitLine({ kind: "remote", folders: [], step }, { cwd: project, dialect, timeoutMs: 60_000, signal: undefined, folderViolation: () => null, isolatedCanWrite: createSandboxWriteTest([project]),
+  runUnattendedGitLine({ kind: "remote", folders: [], step }, { cwd: project, dialect, timeoutMs: 60_000, signal: undefined, folderViolation: () => null, isolatedCanWrite: createSandboxWriteTest([project]), contacts: () => undefined,
     work: { runBegan: undefined, addressRule: async () => "allow" }, execute: execute(dialect), ...over });
 const push = (over: Partial<Extract<UnattendedGitStep, { kind: "push" }>> = {}): UnattendedGitStep =>
   ({ kind: "push", remote: "origin", refs: ["HEAD:refs/heads/main"], flags: [], upstream: false, dryRun: false, skipsHook: false, ...over });
@@ -396,6 +398,43 @@ it("starts a part with the identity of its own folder and no other proof of the 
   const [grant, other] = [{ folder: root }, { folder: root }];
   expect(unattendedGitPartContext({ ...line, privateRead: other }, project, project, grant).privateRead).toBe(grant);
   expect(unattendedGitPartContext({ ...line, privateRead: other }, project, project)).toMatchObject({ privateRead: undefined });
+});
+
+// The turn then counts what came from outside, as after an isolated command that the proxy let through.
+describe("a git line that Ave runs itself counts as a contact", () => {
+  const line = (step: UnattendedGitStep): UnattendedGitLine => ({ kind: "remote", folders: [], step });
+  const contactsOf = async (at: UnattendedGitLine, onNetworkContact: () => void = () => undefined, rule: "allow" | "refuse" = "allow"): Promise<{ result: ToolExecutionResult; contacts: number }> => {
+    const contact = vi.fn(onNetworkContact), context = { cwd: project, extraAllowedDirectories: [], metadata: {} } as unknown as ToolExecutionContext;
+    const result = await runWithEffectGateContext({ toolName: "bash", headless: true, onNetworkContact: contact }, () => runUnattendedGitLine(at, {
+      ...unattendedGitRun(context, { runBegan: undefined, addressRule: async () => rule }, project, 60, "bash", async () => ({ output: "", isError: true })), execute: execute("bash") }));
+    return { result, contacts: contact.mock.calls.length };
+  };
+  beforeEach(() => {
+    git(project, "remote", "add", "origin", "ssh://git@example.test/remote.git");
+    git(project, "push", "-q", "-u", "origin", "HEAD:main");
+  });
+
+  it.each([["fetch", fetch()], ["pull", fetch({ merge: ["--ff-only"] })]])("%s", async (_name, step) => {
+    theirs("new.txt");
+    expect(await contactsOf(line(step))).toMatchObject({ result: { isError: false }, contacts: 1 });
+  });
+
+  it("from just before git starts, so also when it fails on the way", async () => {
+    // The remote goes away at the report. A git that had started before it would still find the remote.
+    expect(await contactsOf(line(fetch()), () => rmSync(remote, { recursive: true }))).toMatchObject({ result: { isError: true }, contacts: 1 });
+  });
+
+  it("when the answer of the remote is what stops a push", async () => {
+    theirs("new.txt");
+    git(project, "commit", "-q", "--allow-empty", "-m", "ours");
+    expect(await contactsOf(line(push()))).toMatchObject({ result: { isError: true }, contacts: 1 });
+  });
+
+  it("but not a push refused before, or a line with no remote part", async () => {
+    expect(await contactsOf(line(push({ skipsHook: true })))).toMatchObject({ result: { isError: true }, contacts: 0 });
+    expect(await contactsOf(line(push()), undefined, "refuse")).toMatchObject({ result: { isError: true }, contacts: 0 });
+    expect(await contactsOf({ kind: "isolated", text: "git status" })).toMatchObject({ result: { isError: false }, contacts: 0 });
+  });
 });
 
 // Settings of an earlier conversation: the time they were written says nothing here, only who can write them.

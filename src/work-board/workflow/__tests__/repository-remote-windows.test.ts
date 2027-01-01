@@ -24,7 +24,7 @@ const run = (step: UnattendedGitStep) => {
   const isolated = vi.fn(async () => ({ ok: true, output: "", started: true }));
   as("win32");
   return runUnattendedGitStep({ git: counted, cwd: project, privateFolder: join(root, "private"), timeoutMs: 20_000, runBegan: undefined, addressRule: async () => "allow",
-    isolatedCanWrite: () => false, runPrePush: isolated, runIsolatedGit: isolated }, step).finally(() => {
+    isolatedCanWrite: () => false, contacts: () => undefined, runPrePush: isolated, runIsolatedGit: isolated }, step).finally(() => {
     as(platform);
     expect(isolated).not.toHaveBeenCalled();
   });

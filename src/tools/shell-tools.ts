@@ -4075,17 +4075,18 @@ export function unattendedGitPartContext(ctx: ToolExecutionContext, lineCwd: str
 }
 
 /** Each isolated part is a call of its own, so it passes every check of this tool again. */
-function unattendedGitRun(
+export function unattendedGitRun(
   ctx: ToolExecutionContext, work: UnattendedGitRun["work"], cwd: string, timeoutSeconds: number, dialect: "bash" | "powershell",
   execute: (command: string, cwd: string, ctx: ToolExecutionContext) => Promise<ToolExecutionResult>,
 ): UnattendedGitRun {
   // A folder the command was sent to is a write root of that command alone: an earlier one may have written its settings from the folder above.
-  const roots = [ctx.cwd, ...ctx.extraAllowedDirectories];
+  const roots = [ctx.cwd, ...ctx.extraAllowedDirectories], gate = currentEffectGateContext();
   const written = deriveSandboxWritePaths({ allowedDirectories: isPathAllowed(canonicalizePathForMatch(cwd), { directories: roots.map(path => canonicalizePathForMatch(path)) }) ? roots : [cwd, ...roots] }, boundarySessionOf(ctx));
   return {
     cwd, dialect, work: { runBegan: work.runBegan, addressRule: work.addressRule }, timeoutMs: resolveShellTimeoutMs(timeoutSeconds), signal: ctx.abortSignal,
     folderViolation: folder => validateShellWorkingDirectory(folder, ctx.cwd, ctx.extraAllowedDirectories),
     isolatedCanWrite: createSandboxWriteTest(written),
+    contacts: () => gate?.onNetworkContact?.(),
     execute: (command, folder, privateRead) => execute(command, folder, unattendedGitPartContext(ctx, cwd, folder, privateRead)),
   };
 }

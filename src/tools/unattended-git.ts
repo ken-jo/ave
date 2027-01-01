@@ -15,6 +15,8 @@ export interface UnattendedGitRun {
   /** Why the line may not work in the folder, or null. */
   folderViolation(folder: string): string | null;
   isolatedCanWrite(path: string): boolean;
+  /** Reports that the call contacts a host, as the proxy does for an isolated command. */
+  contacts(): void;
   work: Omit<UnattendedGitWork, "line">;
   /** Runs one command in the isolation, in the folder. `privateRead`: leave for this command alone to read a private folder of Ave. */
   execute(command: string, folder: string, privateRead?: PrivateReadGrant): Promise<ToolExecutionResult>;
@@ -59,7 +61,7 @@ export async function runUnattendedGitLine(line: UnattendedGitLine, run: Unatten
         const home = createPrivateReadHome();
         const result = violation !== null ? { ok: false, output: violation } : await runUnattendedGitStep({
           git, cwd: folder, privateFolder: home.path, ...run.work,
-          runIsolatedGit: (commands, readable) => isolated(isolatedGitCommand(commands, run.dialect), folder, readable === undefined ? undefined : issuePrivateRead(home.path, readable)), timeoutMs: run.timeoutMs, ...(run.signal ? { signal: run.signal } : {}), isolatedCanWrite: run.isolatedCanWrite,
+          runIsolatedGit: (commands, readable) => isolated(isolatedGitCommand(commands, run.dialect), folder, readable === undefined ? undefined : issuePrivateRead(home.path, readable)), timeoutMs: run.timeoutMs, ...(run.signal ? { signal: run.signal } : {}), isolatedCanWrite: run.isolatedCanWrite, contacts: run.contacts,
           runPrePush: hook => isolated(prePushCommand(hook, run.dialect), folder, issuePrivateRead(home.path, dirname(hook.list))),
         }, at.step).finally(() => home.cleanup());
         tell(result.output);
