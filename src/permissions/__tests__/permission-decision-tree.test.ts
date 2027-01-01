@@ -13,7 +13,7 @@ const ANSWERS = [
   ["Read a secret file", "asks", "reviewer", "runs", "asks once ‡", "refused"],
   ["Load an installed skill", "runs", "runs", "runs", "runs", "runs"],
   ["Load an MCP server's skill, new or changed text", "asks once", "asks once", "asks once", "asks once", "refused"],
-  ["Change a project file, restorable", "runs", "runs", "runs", "asks once; Allow: runs", "Allow, or a schedule with its switch on: runs; otherwise only with a saved project approval"],
+  ["Change a project file, restorable", "runs", "runs", "runs", "asks once; Allow, or a schedule with its switch on: runs", "Allow, or a schedule with its switch on: runs; otherwise only with a saved project approval"],
   ["Change a project file, not restorable", "asks", "reviewer", "runs", "asks once ‡", "Allow: runs; otherwise only with a saved project approval"],
   ["Change a secret file in the project with a file tool, restorable (a command keeps no original: next rows)", "runs", "runs", "runs", "asks once ‡", "refused"],
   ["Change a file outside the project", "asks", "reviewer", "runs", "asks once ‡", "refused"],

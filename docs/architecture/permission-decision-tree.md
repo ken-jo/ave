@@ -107,7 +107,7 @@ Deny rules come first, everywhere. "Nobody there" lists only the modes in which 
 | Read a secret file | asks | reviewer | runs | asks once ‡ | refused |
 | Load an installed skill | runs | runs | runs | runs | runs |
 | Load an MCP server's skill, new or changed text | asks once | asks once | asks once | asks once | refused |
-| Change a project file, restorable | runs | runs | runs | asks once; Allow: runs | Allow, or a schedule with its switch on: runs; otherwise only with a saved project approval |
+| Change a project file, restorable | runs | runs | runs | asks once; Allow, or a schedule with its switch on: runs | Allow, or a schedule with its switch on: runs; otherwise only with a saved project approval |
 | Change a project file, not restorable | asks | reviewer | runs | asks once ‡ | Allow: runs; otherwise only with a saved project approval |
 | Change a secret file in the project with a file tool, restorable (a command keeps no original: next rows) | runs | runs | runs | asks once ‡ | refused |
 | Change a file outside the project | asks | reviewer | runs | asks once ‡ | refused |
@@ -157,7 +157,7 @@ Template stages that a schedule started have [their own rules](#templates-and-sc
 - **File patterns** (2026-12-25): `ls *.txt`처럼 폴더가 분명한 파일 패턴은 그 폴더의 파일로 본다. 읽기는 모드의 평소 답을 따르고, 지금 묻는 삭제·이동·덮어쓰기는 계속 묻는다. 보호된 이름과 맞을 수 있으면 그 이름처럼 다룬다. A pattern in the folder part (`cat fak*/x`) is an unknown path.
 - **Same place, same answer**: a path is judged by the place it reaches. A spelling that names no local drive asks once.
 - **A saved project approval** covers exactly the files it names. With nobody there, instruction files such as `AGENTS.md` are never changed.
-- **Reading by command**: a command that only reads (`cat`, `Get-Content`) gets the answer of `read_file` for the same place, apart from secret files, which the table names. On the host shell with nobody there it still needs its saved rule.
+- **Reading by command**: a command that only reads (`cat`, `Get-Content`, and going through subfolders with `find`, `ls -R`, `grep -r`, `Get-ChildItem -Recurse` or `findstr /s`) gets the answer of `read_file` for the same place, apart from secret files, which the table names. On the host shell with nobody there it still needs its saved rule.
 - **Device paths on Windows**: reading a local drive through a spelling such as `\\.\C:` or `\\localhost\C$` asks once, and the file tools refuse to write through one.
 - **Changing a secret file** by command asks as the table says for isolated commands and the host shell, also inside the project: a command keeps no original. Only the file tools do.
 - **The person's own read deny** beats anything Ave would open for a program; the start then fails and names the rule.
@@ -166,7 +166,7 @@ Template stages that a schedule started have [their own rules](#templates-and-sc
 
 - **What counts as reading a file**: `read_file` and `grep_files`. So does a command that reads a secret file (`cat .env`, owner answer 2027-01-01); what any other command prints does not count.
 - **Files** (2026-12-24): "사용자가 보낸 대화나 본인 컴퓨터가 맡긴 일에서는 파일을 읽었다는 이유만으로 다시 묻지 않는다. 작업 폴더 안의 되돌릴 수 있는 파일 수정과 격리된 명령은 읽기 전과 같은 규칙을 따른다. 웹, 외부 도구, 다른 에이전트에서 온 내용이 섞인 차례와 보호 파일, 폴더 밖, 네트워크, 격리되지 않은 셸은 지금처럼 묻는다."
-- **Isolated project work** is out of that last sentence (2026-12-31, "묻지 않기"), and so is, in Allow, a restorable edit in the project (owner answer 2027-01-01). Deleting, moving and copying with the file tools counts as an edit; what cannot be restored still asks.
+- **Isolated project work** is out of that last sentence (2026-12-31, "묻지 않기"), and so is, in Allow or for a schedule whose files switch is on, a restorable edit in the project (owner answers 2027-01-01). Deleting, moving and copying with the file tools counts as an edit; what cannot be restored still asks.
 - **Allow** (2026-12-24): "허용 모드에서는 파일을 읽었다는 이유만으로 묻거나 거부하지 않는다. 사람이 없는 실행과 격리되지 않은 명령도 읽기 전과 같은 규칙을 따른다. 웹, 외부 도구, 다른 에이전트에서 온 내용이 섞인 차례와 보호 파일은 지금처럼 다룬다."
 - **Allow, project work** (2026-12-31): "허용 모드에서도 웹이나 확장, 다른 에이전트의 내용을 읽은 뒤 격리된 프로젝트 작업은 기본 모드와 같게 묻지 않는다."
 - **Outside the folder** (2026-12-24): "파일을 읽은 뒤 작업 폴더 밖의 파일을 고칠 때 묻는 카드에서도 '이번 대화 동안 허용'을 고를 수 있다." Not for a deletion, a protected or a secret file.
@@ -187,7 +187,7 @@ Template stages that a schedule started have [their own rules](#templates-and-sc
 
 - **New repository** (2026-12-24): "허용 모드에서는 아직 저장소가 없는 폴더에 새 저장소를 만드는 일을 묻지 않는다. 이미 있는 저장소의 보호 파일은 지금처럼 묻는다."
 - **Everyday work** (2026-12-24): "허용 모드에서는 이미 있는 저장소에서도 담기, 커밋, 브랜치, 병합, 받기, 올리기와 작성자 이름·메일 설정을 묻지 않으며, 사람이 없어도 같다. 훅과 그 밖의 설정, 기록을 지우거나 덮어쓰는 git 명령은 지금처럼 묻는다."
-- This holds with isolation on or off, and includes the connection to the repository's own server (owner answer 2027-01-01). With nobody there, a repository's pre-push hook runs in the isolation and the push goes out only when it passes; a push with `--no-verify`, or a force push that overwrites, is refused. The address must have been in the repository before the conversation began, or a saved rule allows its host.
+- This holds with isolation on or off, and includes the connection to the repository's own server (owner answer 2027-01-01). With nobody there, a repository's pre-push hook runs in the isolation and the push goes out only when it passes; a push with `--no-verify` is refused. The address must have been in the repository before the conversation began, or a saved rule allows its host; a conversation reopened with a summarized beginning needs the saved rule.
 - **`git init` and `git clone`, isolation on, a person there**: where the isolation can create the repository, the table's row holds. Where it cannot (Windows, and PowerShell on any system), the isolated command is refused with that reason; the model then asks to run it outside, and that request gets the answer of the same row.
 - **Git Bash on Windows** asks for Git in every mode, commits in Allow too.
 - **Enclosing repository** (2026-12-13): in a project without its own repository, isolated Git may read the repository around it and write its history, not its settings or hooks. A switch, on at first, ends that.
@@ -197,7 +197,7 @@ Template stages that a schedule started have [their own rules](#templates-and-sc
 ### Isolation
 
 - Isolation is on by default. A stored "off" stays off. Each launch is proven anew; an unproven one names its cause and never becomes a silent host run.
-- **Not proven**: the card offers this time, or this conversation if nothing else asks once. "This conversation" covers its later commands too; dangerous deletions, protected files and deny rules keep applying (owner answer 2027-01-01). A saved rule that matches the command exactly replaces the card while a person is there.
+- **Not proven**: the card offers this time, or this conversation if nothing else asks once. "This conversation" covers its later commands too; dangerous deletions, protected files and deny rules keep applying, and leaving the allowed folders still asks (owner answer 2027-01-01). A saved rule that matches the command exactly replaces the card while a person is there.
 - **Git Bash on Windows** is never isolated, so no rule on isolated work applies to it, and every command is approved in every mode, except a plain `pwd` or `echo` and Git reads that Ave has verified. Its card offers the command for this conversation or as a saved project rule (2026-12-03: “승인 후 실행”, “정확+접두사”). Such a rule also works with nobody there.
 - **Over the person's remote connection** (2026-12-24): “다만 사용자가 원격 연결로 연 대화에서는 그 대화를 연 컴퓨터에 카드가 뜨고, 컴퓨터 앞에 있을 때와 같게 이번 명령 한 번 또는 이번 대화 동안 허용할 수 있다.”
 - **Off for one conversation**: on macOS and Linux the person at this computer can choose that. It answers no card and passes to no helper.
@@ -259,7 +259,7 @@ Template stages that a schedule started have [their own rules](#templates-and-sc
 
 ### Templates and schedules
 
-- **Files of a schedule** (owner answer 2027-01-01): where the person creates a schedule, the switch "이 프로젝트의 파일을 고칠 수 있음" decides whether its runs may change, delete and move restorable files in that project without asking, in its open chat as well as with nobody there. It is on for a new schedule and off for one that existed before. Only the person sets it, in Ave's own window, also for a schedule an agent proposes. It ends when the schedule's project changes or an agent rewrites its task. Protected, secret and outside files stay refused, and a stage stays in its confirmed range.
+- **Files of a schedule** (owner answer 2027-01-01): where the person creates a schedule, the switch "이 프로젝트의 파일을 고칠 수 있음" decides whether its runs may change, delete and move restorable files in that project without asking, in its open chat as well as with nobody there. It is on for a new schedule and off for one that existed before. Only the person sets it, in Ave's own window, also for a schedule an agent proposes. The person can turn it on or off later on the schedule itself. It holds also after the run read a web page or an extension answer, with a file read as well ("웹을 읽은 뒤에도 고치기"). It ends when the schedule's project changes or an agent rewrites its task, and re-attaching a template from a phone turns it off. Protected, secret and outside files stay refused, and a stage stays in its confirmed range.
 - **Scheduled stages** (2026-12-25): "예약 실행 단계는 묻지 않는다. 확정된 범위 안에서만 움직이고, 명령은 지금 모드를, 파일 수정은 저장된 프로젝트 승인을 따른다. 허용 모드에서는 파일 수정에 저장된 승인이 필요 없다. 그 밖의 허용 규칙과 승인은 쓰지 않는다. 거부 규칙은 그대로 적용하고, 물어야 하는 것은 거부한다." How the run started decides, not who is there; its commands follow the table's last column.
 - The confirmed range only narrows: local reads in the stage's workspace and named folders, named domains, and named tools, which the reviewer may still refuse. It never holds a host shell, secrets, sign-in, the person's tabs, or a change of settings.
 - Nothing leaves a scheduled run. Publishing, sending, pushing and buying become outputs approved one by one (2026-11-16).

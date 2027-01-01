@@ -66,6 +66,7 @@ The newer owner decision wins. What the code does was read as evidence only.
 | 2026-12-11 | "Everything else keeps its card: …" | the table of the tree |
 | 2026-12-24 | "웹, 외부 도구, 다른 에이전트에서 온 내용이 섞인 차례 … 지금처럼 묻는다", for isolated project work; the sentence itself stays | "묻지 않기" (2026-12-31) |
 | 2026-12-24 | the same words, for restorable edits in Allow | owner answer 2027-01-01 |
+| 2026-12-24 | the same words, for the project files of a schedule whose switch is on | owner answer 2027-01-01, "웹을 읽은 뒤에도 고치기" |
 | 2026-12-25 | "It holds on a computer whose isolation is off" for Git in Allow with nobody there | owner answer 2027-01-01 |
 | 2026-12-25 | "위험한 삭제 … 매번 한 번만 허용한다", for drive roots; the sentence itself stays | "드라이브루트삭제는 하네스수준에서 막읍시다" (2027-01-01) |
 | 2026-11-25 | "each start is 질문†", for marketplace MCP servers whose installation said so | owner answer 2027-01-01 |
@@ -100,15 +101,11 @@ The newer owner decision wins. What the code does was read as evidence only.
 
 ## Where the code differs
 
-Checked against commit `9b4270bb9a` and the open changes for the owner answers of 2027-01-01 (#1526, #1527 and those that follow). What those close is left out.
+Checked against commit `9b4270bb9a` and the open changes for the owner answers of 2027-01-01 (#1526, #1527, #1528 and those that follow). What those close is left out.
 
-1. PowerShell in isolation: an unquoted `*.ts` as a path asks, code with `:`, `<` or `>` is refused, and `-Recurse` listings and method calls are refused only after the card. The change for Windows after 0.17.4 closes this.
-2. A marketplace MCP server without isolation still asks at each start, and its page does not say so beforehand.
-3. "This conversation" on the card for missing isolation does not yet cover a later command that would ask by itself.
-4. With a person there, `git config user.name` is refused in isolation until the command asks to run outside it.
-5. With nobody there, an isolated command that reads a protected file or one outside the project is refused, while `read_file` runs. With a person there, `cat` of a protected file runs after a file read, where `read_file` asks.
-6. `read_file` and `cat` ask once for a path outside the project that is written with `..`, while the full path runs.
-7. Windows, until the change named in 1: scripts started through `cmd` and `powershell -File`, redirects and some cmdlets that edit, and `$env:TEMP` do not get the answers of the tree yet.
+1. PowerShell in isolation: an unquoted `*.ts` as a path asks, code with `:`, `<` or `>` is refused, and method calls are refused only after the card. Going through subfolders (`-Recurse`, `-Depth`, `findstr /s`) is refused there, while the owner asked for it on 2027-01-01: "하위폴더까지 흝을 수 있어야 함." The change for Windows after 0.17.4 closes this.
+2. With a person there, `git config user.name` is refused in isolation until the command asks to run outside it.
+3. Windows, until the change named in 1: scripts started through `cmd` and `powershell -File`, redirects and some cmdlets that edit, and `$env:TEMP` do not get the answers of the tree yet.
 
 ## No rule yet
 
