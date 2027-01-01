@@ -5,9 +5,10 @@ const tree = readFileSync(new URL("../../../docs/architecture/permission-decisio
 const notes = readFileSync(new URL("../../../docs/architecture/permission-policy-design.md", import.meta.url), "utf8");
 const lines = tree.split("\n");
 
-// Who asks when: action, then Default, Auto, Allow, after outside content, nobody there. A changed cell needs an owner decision.
+// Who asks when: action, then Default, Auto, Allow, outside content and a file, nobody there. A changed cell needs an owner decision.
 const ANSWERS = [
   ["Read a file in the project", "runs", "runs", "runs", "runs", "runs"],
+  ["Read a protected file", "runs", "runs", "runs", "asks once ‡", "runs"],
   ["Read a file outside the project", "runs", "runs", "runs", "asks once ‡", "runs"],
   ["Read a secret file", "asks", "reviewer", "runs", "asks once ‡", "Auto: reviewer; Allow: runs, but a command-line run refuses"],
   ["Load an installed skill", "runs", "runs", "runs", "runs", "runs"],
@@ -17,9 +18,12 @@ const ANSWERS = [
   ["Change a secret file in the project, restorable", "runs", "runs", "runs", "asks once ‡", "refused"],
   ["Change a file outside the project", "asks", "reviewer", "runs", "asks once ‡", "refused"],
   ["Change a protected file, a dangerous deletion, a link that leads out", "asks once", "asks once", "asks once", "asks once", "refused"],
+  ["Delete or move by a pattern (`rm *.txt`)", "asks once", "asks once", "asks once", "asks once", "refused"],
   ["Delete a drive root", "refused", "refused", "refused", "refused", "refused"],
+  ["`sudo`, `su`, `doas`, `eval`, or code from the network piped into a shell", "refused", "refused", "refused", "refused", "refused"],
   ["Isolated project work: reading, editing, builds, tests, scripts", "runs", "runs", "runs", "runs", "Default: read-only commands; Auto and Allow: also other commands Ave knows; command-line Allow runs and jobs from the owner's computer: runs"],
-  ["Isolated command of any other kind", "asks", "reviewer", "runs", "asks once ‡", "refused; command-line Allow runs: [see there](#nobody-there)"],
+  ["Isolated command of any other kind", "asks", "reviewer", "runs", "asks once", "refused; command-line Allow runs: [see there](#nobody-there)"],
+  ["The same with a secret file, or a path outside the project or unreadable", "asks", "reviewer", "runs", "asks once ‡", "refused"],
   ["New connection of an isolated command", "asks", "reviewer", "runs", "asks once ‡", "refused"],
   ["Everyday Git work, a new repository", "asks once", "asks once", "runs", "asks once", "Allow: runs"],
   ["Git that deletes or overwrites history, or changes hooks or other settings", "asks once", "asks once", "asks once", "asks once", "refused"],

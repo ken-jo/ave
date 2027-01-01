@@ -47,7 +47,8 @@ The newer owner decision wins. What the code does was read as evidence only.
 | Another address of this computer that nobody wrote: a card (2026-11-26), or refused | refused | newer (2026-12-31) |
 | Git Bash card: only at this desktop, or also where the conversation was opened | both | newer (2026-12-24) |
 | Programs Ave does not know, stored Allow mode, nobody there, not a command-line run | refused | the sentence on programs is for the person's own chat (2026-12-25), the other for command-line runs (2026-12-31) |
-| Outside content "changes no permission decision" (2026-12-21), or causes a card | causes a card | newer (2026-12-24) |
+| Outside content "changes no permission decision" (2026-12-21), or causes a card | causes a card, once the turn has read a file too | newer (2026-12-24); "지금처럼" there meant this |
+| `rm *.txt` in Allow: runs as an unknown path, or asks | asks once | the sentence on file patterns (2026-12-25) |
 
 ## Replaced sentences
 
@@ -95,19 +96,12 @@ The newer owner decision wins. What the code does was read as evidence only.
 
 ## Where the code differs
 
-Found by running 19,688 cases against commit `9b4270bb9a` and by reading. Left out is what the branch for the owner answers of 2027-01-01 changes: background starts and scripts through a shell, Git in Allow with nobody there, new connections of command-line runs, file tools with nobody there, edits after web content, and the six answers above.
+Checked against commit `9b4270bb9a` and the open changes for the owner answers of 2027-01-01 (#1526, #1527 and the one that follows). What those close is left out.
 
-1. After web content and a file read, `cat`, `ls` and `rg` ask once in isolation.
-2. Web content alone changes no answer; the question appears only after a file read as well.
-3. The same outside file asks once when it is written with `..` and follows the mode when written in full.
-4. `bash -c` with text Ave can read asks in isolation.
-5. A command over the analysis limit ends in an error in isolation instead of the card.
-6. A PowerShell deny rule that cannot be checked refuses only over the limit or when the text cannot be parsed.
-7. A paired phone gets a card for `npm test` in isolation; a paired computer does not.
-8. In isolation, `rm *.txt` asks once in Allow; the row for other commands lets it run.
-9. PowerShell: an unquoted `*.ts` as a path asks; code with `:`, `<` or `>` is refused; `-Recurse` listings and method calls are refused after the person allowed the card, instead of before it.
-
-The code also decides what no rule says: `sudo`, `su`, `doas`, `eval` and `curl … | sh` are refused before any card; writing to the system's temporary folder from isolation does not ask; only the file-reading tools, not `cat`, count as having read a file.
+1. PowerShell in isolation: an unquoted `*.ts` as a path asks, code with `:`, `<` or `>` is refused, and `-Recurse` listings and method calls are refused only after the card. The change for Windows after 0.17.4 closes this.
+2. A marketplace MCP server without isolation still asks at each start, and its page does not say so beforehand.
+3. "This conversation" on the card for missing isolation does not yet cover a later command that would ask by itself.
+4. With a person there, `git config user.name` is refused in isolation until the command asks to run outside it.
 
 ## No rule yet
 
