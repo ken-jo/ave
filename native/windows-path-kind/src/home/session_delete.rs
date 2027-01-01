@@ -5,7 +5,7 @@ use super::{
     descriptor::RawAcl,
     handles::*,
     replace::{
-        TranscriptOwner, home_and_user, open_directory, private_acl, regular, stamp,
+        SessionDataOwner, home_and_user, open_directory, private_acl, regular, stamp,
         valid_session_id, verify_sessions,
     },
     stage::{Stage, digest},
@@ -84,7 +84,7 @@ pub(super) fn update_marker(home: &str, message: &str, grant: impl FnOnce() -> b
     };
     let marker = open(&marker_name, if clear { DELETE } else { APPEND })?;
     let transcript = open(&transcript_name, 0)?;
-    let owner = TranscriptOwner::default();
+    let owner = SessionDataOwner::default();
     let verify = || -> Result<()> {
         chain.verify()?;
         let acl = verify_sessions(root, root_id, &sessions, sessions_id, &user)?;
@@ -211,7 +211,8 @@ pub(super) fn retire_session(
     let transfer = open(checkpoints.as_ref(), ".transfer")?;
     let metadata = open(parent, ".meta.json")?;
     let transcript = open(parent, ".jsonl")?;
-    let owner = TranscriptOwner::default();
+    let owner = SessionDataOwner::default();
+    let metadata_owner = SessionDataOwner::default();
     let verify = || -> Result<()> {
         chain.verify()?;
         let acl = verify_sessions(root, root_id, &sessions, sessions_id, &user)?;
@@ -242,6 +243,8 @@ pub(super) fn retire_session(
             let verified_parent = parent_acl.ok_or(REFUSED)?;
             if suffix == ".jsonl" {
                 owner.verify(file, &user, verified_parent)?;
+            } else if suffix == ".meta.json" {
+                metadata_owner.verify(file, &user, verified_parent)?;
             } else {
                 regular(file)?;
                 private_acl(

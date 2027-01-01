@@ -7,8 +7,7 @@ use super::{
     handles::*,
     identity::Identity,
     replace::{
-        TranscriptOwner, home_and_user, open_directory, private_acl, regular, stamp,
-        valid_session_id, verify_sessions,
+        SessionDataOwner, home_and_user, open_directory, stamp, valid_session_id, verify_sessions,
     },
 };
 use crate::{
@@ -26,6 +25,7 @@ pub(super) const MAX_BYTES: i64 = 32 * 1024 * 1024;
 pub(super) struct Folder {
     pub handle: Handle,
     identity: String,
+    owner: SessionDataOwner,
 }
 
 impl Folder {
@@ -40,18 +40,19 @@ impl Folder {
         if !expected.is_empty() && identity != expected {
             return Err(REFUSED.into());
         }
-        Ok(Self { handle, identity })
+        Ok(Self {
+            handle,
+            identity,
+            owner: SessionDataOwner::default(),
+        })
     }
 
     pub fn verify(&self, sessions_acl: &RawAcl, user: &Identity) -> Result<RawAcl> {
         if admission::identity_key(admission::identity(&self.handle)?) != self.identity {
             return Err(REFUSED.into());
         }
-        private_acl(
-            admission::read(&self.handle)?.1,
-            user,
-            Some((sessions_acl, true)),
-        )
+        self.owner
+            .verify_directory(&self.handle, user, sessions_acl)
     }
 }
 
@@ -137,14 +138,14 @@ fn settle(
     };
     let journal = open(&folder.handle, NAME, READ_ONLY | DELETE)?;
     let transcript = open(&sessions, &format!("{id}.jsonl"), READ_ONLY)?;
-    let owner = TranscriptOwner::default();
+    let transcript_owner = SessionDataOwner::default();
+    let journal_owner = SessionDataOwner::default();
     let verify = || -> Result<()> {
         chain.verify()?;
         let acl = verify_sessions(root, root_id, &sessions, sessions_id, &user)?;
         let inner = folder.verify(&acl, &user)?;
-        regular(&journal)?;
-        private_acl(read_descriptor(&journal)?.1, &user, Some((&inner, false)))?;
-        owner.verify(&transcript, &user, &acl)?;
+        journal_owner.verify(&journal, &user, &inner)?;
+        transcript_owner.verify(&transcript, &user, &acl)?;
         if stamp(&journal)? != journal_id || stamp(&transcript)? != transcript_id {
             return Err(REFUSED.into());
         }

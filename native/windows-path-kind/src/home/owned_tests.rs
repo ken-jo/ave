@@ -318,6 +318,12 @@ fn session_replacement(
     fs::create_dir(&checkpoints)?;
     let lifecycle = "4ecf664f-824b-437f-8741-4a5ad5e04372";
     fs::write(directory.join(format!("{lifecycle}.jsonl")), b"\n")?;
+    fs::write(directory.join(format!("{lifecycle}.meta.json")), b"{}")?;
+    fs::create_dir(directory.join(lifecycle))?;
+    fs::write(
+        directory.join(lifecycle).join("turn-inflight.json"),
+        br#"{"v":1,"startedAt":7}"#,
+    )?;
     transcript_lifecycle(&directory, lifecycle);
     let id = "a2a-wire-8ab-12345678-1234-1234-1234-123456789abc";
     let target = directory.join(format!("{id}.jsonl"));
@@ -1016,9 +1022,20 @@ fn transcript_lifecycle(dir: &std::path::Path, id: &str) {
     let home = hex(home.as_os_str().encode_wide().flat_map(u16::to_le_bytes));
     let source = dir.join(format!("{id}.jsonl"));
     let marker = dir.join(format!(".{id}.deleted"));
+    let metadata = dir.join(format!("{id}.meta.json"));
+    let folder = dir.join(id);
+    let inflight = folder.join("turn-inflight.json");
     let stamp = || version(&source);
     assert_eq!(fs::read(&source).unwrap(), b"\n");
-    let before = super::handles::read_descriptor(&open(&source)).unwrap().1;
+    let descriptor =
+        |path: &std::path::Path| super::handles::read_descriptor(&open(path)).unwrap().1;
+    let before = descriptor(&source);
+    let folder_before = descriptor(&folder);
+    let metadata_before = descriptor(&metadata);
+    let journal_before = descriptor(&inflight);
+    for item in [&folder_before, &metadata_before, &journal_before] {
+        assert!(item.owner == before.owner);
+    }
     let body = "{\"text\":\"\u{d55c}\u{ae00}\"}\n{}\n";
     let hash = "ucgOFWG1duafT/BW1Ig2dD9/5dO4mRPflVCr2Ntq5/A=";
     let append = format!(
@@ -1032,12 +1049,36 @@ fn transcript_lifecycle(dir: &std::path::Path, id: &str) {
     let touch = format!("touch-v1\n{proof}\n{}\nbump", stamp());
     assert_eq!(send(&touch, false), b'X');
     assert_eq!(send(&touch, true), b'C');
-    let journal = format!(
-        "journal-v1\n{proof}\n\n\n22\ndpRqDyAcPHO4CE1ORkegZBeVmtQSdkyPMX5VmxDsttE=\n{{\"v\":1,\"startedAt\":42}}"
+    let retire = format!(
+        "journal-retire-v1\n{proof}\n{}\n{}\n{}",
+        key(&folder),
+        version(&inflight),
+        stamp()
     );
-    assert_eq!(send(&journal, true), b'C');
-    let folder = dir.join(id);
-    let inflight = folder.join("turn-inflight.json");
+    let mut compared = false;
+    assert!(!settle_journal(&home, &retire, |data, _| {
+        compared = true;
+        assert_eq!(data, br#"{"v":1,"startedAt":7}"#);
+        false
+    }));
+    assert!(compared);
+    let journal = || {
+        format!(
+            "journal-v1\n{proof}\n{}\n{}\n22\ndpRqDyAcPHO4CE1ORkegZBeVmtQSdkyPMX5VmxDsttE=\n{{\"v\":1,\"startedAt\":42}}",
+            key(&folder),
+            version(&inflight)
+        )
+    };
+    let other = dir.join(format!("{id}.linked"));
+    fs::hard_link(&inflight, &other).unwrap();
+    assert_eq!(send(&journal(), true), b'X');
+    fs::remove_file(&other).unwrap();
+    assert_eq!(send(&journal(), false), b'X');
+    assert!(journal_before == descriptor(&inflight));
+    assert_eq!(fs::read(&inflight).unwrap(), br#"{"v":1,"startedAt":7}"#);
+    assert_eq!(send(&journal(), true), b'C');
+    assert!(descriptor(&inflight).owner == Some(user.sid.clone()));
+    assert!(folder_before == descriptor(&folder));
     let folded = format!(
         "journal-folded-v1\n{proof}\n{}\n{}\n{}",
         key(&folder),
@@ -1061,16 +1102,24 @@ fn transcript_lifecycle(dir: &std::path::Path, id: &str) {
     );
     assert_eq!(send(&clear, true), b'C');
     assert_eq!(send(&mark, true), b'C');
-    let delete = format!(
-        "session-delete-v1\n{proof}\n{}\n{checkpoints}\n\n\n{}",
-        version(&marker),
-        stamp()
-    );
-    assert_eq!(send(&delete, false), b'X');
+    let delete = || {
+        format!(
+            "session-delete-v1\n{proof}\n{}\n{checkpoints}\n\n{}\n{}",
+            version(&marker),
+            version(&metadata),
+            stamp()
+        )
+    };
+    fs::hard_link(&metadata, &other).unwrap();
+    assert_eq!(send(&delete(), true), b'X');
+    fs::remove_file(&other).unwrap();
+    assert_eq!(send(&delete(), false), b'X');
+    assert_eq!(fs::read(&metadata).unwrap(), b"{}");
+    assert!(metadata_before == descriptor(&metadata));
     assert_eq!(fs::read(&source).unwrap(), format!("\n{body}").as_bytes());
     assert!(before == super::handles::read_descriptor(&open(&source)).unwrap().1);
-    assert_eq!(send(&delete, true), b'C');
-    assert!(!source.exists());
+    assert_eq!(send(&delete(), true), b'C');
+    assert!(!source.exists() && !metadata.exists());
     assert_eq!(send(&clear, true), b'X');
     let retire = format!("session-marker-v1\n{proof}\nclear\n{}\n", version(&marker));
     assert_eq!(send(&retire, true), b'C');
@@ -1084,7 +1133,7 @@ fn transcript_lifecycle(dir: &std::path::Path, id: &str) {
 fn hosted_transcript_owners() {
     use super::{
         handles::{READ_ONLY, read_descriptor},
-        replace::TranscriptOwner,
+        replace::SessionDataOwner,
         root::ADMINISTRATORS,
     };
     for (key, expected) in [
@@ -1146,7 +1195,7 @@ fn hosted_transcript_owners() {
         } else {
             control = Some(descriptor.dacl);
         }
-        let proof = TranscriptOwner::default();
+        let proof = SessionDataOwner::default();
         proof.verify(&file, &user, &acl).unwrap();
         proof.verify(&file, &user, &acl).unwrap();
     }

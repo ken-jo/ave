@@ -5,7 +5,7 @@ use super::{
     handles::*,
     recovery::unique_suffix,
     replace::{
-        TranscriptOwner, home_and_user, open_directory, private_acl, regular, stamp,
+        SessionDataOwner, home_and_user, open_directory, private_acl, regular, stamp,
         valid_session_id, verify_sessions,
     },
 };
@@ -143,7 +143,7 @@ fn archive(
         (READ_ONLY | APPEND | DELETE, SHARE_READ)
     };
     let source = open(&sessions, &ascii(&format!("{id}.jsonl")), access, share)?.ok_or(REFUSED)?;
-    let owner = TranscriptOwner::default();
+    let owner = SessionDataOwner::default();
     let verify = || -> Result<()> {
         require(Instant::now() < until)?;
         chain.verify()?;

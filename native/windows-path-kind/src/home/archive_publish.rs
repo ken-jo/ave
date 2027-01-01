@@ -6,7 +6,7 @@ use super::{
     descriptor::RawAcl,
     handles::*,
     replace::{
-        TranscriptOwner, home_and_user, open_directory, private_acl, regular, stamp,
+        SessionDataOwner, home_and_user, open_directory, private_acl, regular, stamp,
         valid_session_id, verify_sessions,
     },
     stage::{Stage, digest},
@@ -101,7 +101,7 @@ pub(super) fn publish(home: &str, request: &str, grant: impl FnOnce() -> bool) -
     } else {
         Some(open(&folder, &snapshot, SHARE_READ)?.ok_or(REFUSED)?)
     };
-    let owner = TranscriptOwner::default();
+    let owner = SessionDataOwner::default();
     let verify_file = |file: &Handle, acl: &RawAcl, expected: &str| -> Result<()> {
         regular(file)?;
         private_acl(read_descriptor(file)?.1, &user, Some((acl, false)))?;

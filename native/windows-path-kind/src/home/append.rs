@@ -5,7 +5,7 @@ use super::{
     configuration::{borrowed_file, digest_base64},
     handles::*,
     replace::{
-        TranscriptOwner, home_and_user, open_directory, stamp, valid_session_id, verify_sessions,
+        SessionDataOwner, home_and_user, open_directory, stamp, valid_session_id, verify_sessions,
     },
 };
 use crate::windows::*;
@@ -117,7 +117,7 @@ fn publish(
             REFUSED,
         )
         .ok()??;
-    let owner = TranscriptOwner::default();
+    let owner = SessionDataOwner::default();
     let verify = || -> Option<()> {
         chain.verify().ok()?;
         let parent = verify_sessions(root, root_id, &sessions, sessions_id, &user).ok()?;
