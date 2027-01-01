@@ -21,6 +21,7 @@ import { resolveTailnetObserverApply } from "../tailnet-observer-apply.js";
 import { createPlatformConversationTimeline } from "../../engine/conversation-platform-protocol.js";
 import { createSharedConversationProjectionStore } from "../../engine/shared-conversation-projection.js";
 import { createTailnetObserverConfigService } from "../tailnet-observer-config-service.js";
+import { createTailnetSharingOwnerService } from "../tailnet-sharing-owner-service.js";
 import { createTailnetPairingShareStore, type TailnetShareActorId } from "../tailnet-pairing-share-store.js";
 import * as featureNamespace from "../storage/feature-namespace.js";
 import type { TailnetPairingOptions } from "../../api/tailnet-surface-server.js";
@@ -1752,6 +1753,15 @@ describe("own-device admission", () => {
         });
       }
       await expect(visit()).resolves.toEqual({ pairing: "pending", ownDevice: true });
+
+      // Automatic admission is off. Manual owner approval must still work
+      // without reading the automatic grant, even while its file is locked.
+      const read = vi.spyOn(namespace, "readJson").mockRejectedValue(new Error("locked private path"));
+      const owner = createTailnetSharingOwnerService({ runtime, getCurrentConversationId: () => "current" });
+      await expect(owner.activatePairing(pending.id)).resolves.toBe(true);
+      expect(read).not.toHaveBeenCalled();
+      await expect(visit()).resolves.toEqual({ pairing: "active", ownDevice: true });
+      read.mockRestore();
     } finally {
       held.resolve();
       open.mockRestore();
@@ -1933,9 +1943,13 @@ describe("own-device admission", () => {
       .toEqual(["revoked", "granted"]);
   });
 
-  it("reads a damaged admission record as off rather than as a grant", async () => {
+  it("only confirms admission is off for a missing or explicitly cleared record", async () => {
+    await expect(isTailnetOwnDeviceAdmissionEnabled(memoryNamespace())).resolves.toBe(false);
+    await expect(isTailnetOwnDeviceAdmissionEnabled(memoryNamespace({
+      [ADMISSION_FILE]: { version: 1, admittedActorId: null },
+    }))).resolves.toBe(false);
     const namespace = memoryNamespace({ [ADMISSION_FILE]: { version: 9, admittedActorId: OWN_ACTOR } });
-    expect(await isTailnetOwnDeviceAdmissionEnabled(namespace)).toBe(false);
+    expect(await isTailnetOwnDeviceAdmissionEnabled(namespace)).toBeNull();
 
     const store = fakeStore();
     const deviceStatus = await deviceStatusFor({
@@ -1972,7 +1986,7 @@ describe("own-device admission", () => {
     const store = fakeStore();
     const runtime = fakeRuntime(store);
     const deviceStatus = await deviceStatusFor({ namespace, runtime, probeLogin: OWNER_LOGIN });
-    await expect(isTailnetOwnDeviceAdmissionEnabled(namespace)).resolves.toBe(false);
+    await expect(isTailnetOwnDeviceAdmissionEnabled(namespace)).resolves.toBeNull();
     await expect(deviceStatus(OWNER_LOGIN, OWN_ACTOR)).resolves.toEqual({ pairing: "pending", ownDevice: true });
     await expect(setTailnetOwnDeviceAdmission(true, { runtime, namespace })).rejects.toEqual(new Error("tailnet-own-device-admission-unavailable"));
     expect(write).not.toHaveBeenCalled();

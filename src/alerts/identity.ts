@@ -23,13 +23,14 @@ const secretStorage = {
 } as const;
 
 /** A damaged install secret is replaced, changing identities on the next raise. */
-export async function loadInstallSecret(dir: string): Promise<Buffer> {
+export async function loadInstallSecret(dir: string, beforeCommit?: () => Promise<void>): Promise<Buffer> {
   const stored = await readStoredJson<Buffer | null>(
     join(dir, SECRET_FILE),
     () => null,
     decodeSecret,
     secretStorage,
   );
+  await beforeCommit?.();
   if (stored) return stored;
   const secret = randomBytes(SECRET_BYTES);
   await writeJsonAtomic(dir, SECRET_FILE, { version: 1, secret: secret.toString("base64url") }, secretStorage);

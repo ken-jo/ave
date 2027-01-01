@@ -1419,10 +1419,7 @@ export class SessionRepository {
     const path = join(this.sessionsDir, id, "original.damaged-jsonl");
     const saved = await preserveRecoveryCopy(path, bytes, target =>
       preparePrivateFileDirectory(target, () => this.assertSessionWritable(id)));
-    if (saved) {
-      reportTranscriptRecovery();
-      log.warn({ sessionId: id }, "Saved a recovery copy of a damaged transcript");
-    }
+    if (saved) reportTranscriptRecovery(saved);
   }
 
   protected async writeSessionTranscriptLocked(sessionId: string, targetPath: string, messages: unknown[], schedules?: ScheduleRunRecord[], archiveNumber?: number): Promise<void> {

@@ -88,11 +88,44 @@ async function createExclusiveChild(parent: string, name: string, assertStillVal
   }
 }
 
+const savedFeatures = ["alerts", "work-board", "subagent-messaging", "telegram-bridge",
+  "local-models", "permissions", "plugins", "a2a-remote"] as const;
 type StorageNotice = "device" | "replay" | "blocked" | "saved" | "remote" | "skills" | "routines"
-  | "transcript" | "boardEmpty" | "boardPartial" | "stars";
+  | "transcript" | "boardEmpty" | "boardPartial" | "stars" | typeof savedFeatures[number];
 
-export function reportTranscriptRecovery(): void {
+// Only fixed product names may appear in the relative recovery hint. Keep
+// arbitrary account, conversation, plugin and workspace names out of logs.
+const recoveryFolders = new Set([
+  ...savedFeatures, "sessions", "subagent", "routine", "tailnet-sharing", "skill-memory",
+]);
+
+function logRecoveryCopy(path: string) {
+  const parts = relative(aveHome(), path).split(sep);
+  const file = parts.pop() ?? "";
+  const suffix = /(?:original\.damaged-jsonl|\.damaged\.bak)(?:\.[23])?$/.exec(file)?.[0];
+  const location = parts.includes("..") || !suffix ? "**/*.damaged*" : [
+    ...parts.map(part => recoveryFolders.has(part) ? part : "*"),
+    suffix.startsWith(".") ? `*${suffix}` : suffix,
+  ].join("/");
+  log.warn({ recoveryCopy: location }, "Saved recovery copy under the data folder");
+  return savedFeatures.find(name => name === parts[0]);
+}
+
+export function reportRoutineReadFailure(): void {
+  onStorageNotice?.("routines");
+}
+
+export function reportTranscriptRecovery(path: string): void {
+  logRecoveryCopy(path);
   onStorageNotice?.("transcript");
+}
+
+function isSavedFeature(notice: StorageNotice): notice is typeof savedFeatures[number] {
+  return savedFeatures.some(name => name === notice);
+}
+
+export function storageNoticeBody(notice: StorageNotice) {
+  return isSavedFeature(notice) ? "saved" : notice;
 }
 
 let onStorageNotice: ((notice: StorageNotice) => void) | undefined;
@@ -150,7 +183,10 @@ export async function preserveDamagedFile(filePath: string, original: Uint8Array
   const backup = `${filePath}.damaged.bak`;
   const save = () => preserveRecoveryCopy(backup, original, preparePrivateFileDirectory);
   const created = authority ? await withBoundAtomicWrite(backup, bindAveHomeAuthority(filePath), save) : await save();
-  if (created && notice) onStorageNotice?.(notice);
+  if (created) {
+    const feature = logRecoveryCopy(created);
+    if (notice) onStorageNotice?.(notice === "saved" && feature ? feature : notice);
+  }
 }
 
 export async function removeDamageCopy(filePath: string): Promise<void> {

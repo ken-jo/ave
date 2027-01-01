@@ -485,7 +485,7 @@ export function createAgentSpawnTool(deps: AgentSpawnToolDeps): Tool {
               return { resumeRefusal, resumeGuidance: t(refusalGuidance[resumeRefusal]) };
             }
             if (resumeId !== undefined) {
-              if (isTerminalResumeFailure(result)) return { resumeGuidance: refusalGuidance.invalid() };
+              if (isTerminalResumeFailure(result)) return { resumeGuidance: t(refusalGuidance.invalid) };
               return { resumeId, ...resumeRanGuidance(result.error ?? result.summary) };
             }
             // Failed fresh runs never suspended and must not advertise a resumeId; report the child and whether the cause can change.

@@ -96,7 +96,7 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
   const [admissionBusy, setAdmissionBusy] = useState(false);
   // Kept apart from `error`, which belongs to the connect button: a refused admission must not replace the sentence
   // explaining why Serve failed.
-  const [admissionError, setAdmissionError] = useState<string | null>(null);
+  const [admissionError, setAdmissionError] = useState<{ enabling: boolean; code: string } | null>(null);
   const { copied, copy: copyToClipboard } = useCopyFlash();
   // Whether the reader has been shown a screen yet. The first snapshot decides between the setup card and the status card;
   // every later one must not yank the reader out of what they are looking at.
@@ -174,7 +174,7 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
     setAdmissionBusy(true);
     setAdmissionError(null);
     const result = await api.tailnetObserver.setOwnDeviceAdmission(enabled);
-    if (!result.ok) setAdmissionError(result.error);
+    if (!result.ok) setAdmissionError({ enabling: enabled, code: result.error });
     await readSnapshot();
     setAdmissionBusy(false);
   }, [admissionBusy, api, readSnapshot]);
@@ -260,7 +260,7 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
   );
 
   /**
-   * The own-device control, in its two states.
+   * Only offer a grant after a confirmed off state. Keep the release action available on a failed read.
    *
    * A button rather than a switch, because the way back has to be visible: the
    * on state says what is true and puts 해제 next to it, so nobody has to guess
@@ -270,24 +270,28 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
    * is no pairing to waive an approval for, and a control that cannot act is
    * worse than an absent one.
    */
+  const admissionWarning = admissionError?.enabling === false ? t("tailnetSetup.ownDeviceAdmissionReleaseFailed")
+    : snapshot.ownDeviceAdmission === null ? t("tailnetSetup.ownDeviceAdmissionUnavailable")
+    : admissionError ? tailnetObserverErrorText(admissionError.code, t) : null;
   const ownDeviceAdmissionControl = snapshot.effective.pairedSharingEnabled ? (
     <div className="min-w-0 space-y-1" data-testid="tailnet-own-device-admission">
       <div className="flex flex-wrap items-center gap-2">
-        {snapshot.ownDeviceAdmission ? (
-          <>
-            <Badge variant="secondary" data-testid="tailnet-own-device-admission-state">
-              {t("tailnetSetup.ownDeviceAdmissionOn")}
-            </Badge>
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={admissionBusy}
-              onClick={() => void setOwnDeviceAdmission(false)}
-              data-testid="tailnet-own-device-admission-release"
-            >
-              {t("tailnetSetup.ownDeviceAdmissionRelease")}
-            </Button>
-          </>
+        {snapshot.ownDeviceAdmission === true && (
+          <Badge variant="secondary" data-testid="tailnet-own-device-admission-state">
+            {t("tailnetSetup.ownDeviceAdmissionOn")}
+          </Badge>
+        )}
+        {snapshot.ownDeviceAdmission !== false ? (
+          <Button
+            key="release"
+            size="sm"
+            variant="ghost"
+            disabled={admissionBusy}
+            onClick={() => void setOwnDeviceAdmission(false)}
+            data-testid="tailnet-own-device-admission-release"
+          >
+            {t("tailnetSetup.ownDeviceAdmissionRelease")}
+          </Button>
         ) : (
           <Button
             size="sm"
@@ -300,14 +304,15 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
           </Button>
         )}
       </div>
-      <p className="text-micro text-muted-foreground">
-        {snapshot.ownDeviceAdmission
-          ? t("tailnetSetup.ownDeviceAdmissionOnDescription")
-          : t("tailnetSetup.ownDeviceAdmissionOffDescription")}
-      </p>
-      {admissionError === null ? null : (
-        <p className="text-body-sm text-destructive" data-testid="tailnet-own-device-admission-error">
-          {tailnetObserverErrorText(admissionError, t)}
+      {admissionWarning === null ? (
+        <p className="text-micro text-muted-foreground">
+          {snapshot.ownDeviceAdmission
+            ? t("tailnetSetup.ownDeviceAdmissionOnDescription")
+            : t("tailnetSetup.ownDeviceAdmissionOffDescription")}
+        </p>
+      ) : (
+        <p role="alert" className="text-body-sm text-destructive" data-testid="tailnet-own-device-admission-error">
+          {admissionWarning}
         </p>
       )}
     </div>

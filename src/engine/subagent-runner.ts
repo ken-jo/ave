@@ -4217,6 +4217,21 @@ export class SubAgentRunner {
       return result;
     };
 
+    // A failed read before a local turn consumes neither the suspension nor its
+    // pending guidance. Only the attempt ends. Cancellation and a committed
+    // wire task still go through their existing terminal transition.
+    const finishReadFailure = (message: string, resumeRefusal?: "invalid") => {
+      if (cancellation.signal.aborted) return finishAuthorizedFailure(message);
+      const extra = resumeRefusal ? { resumeRefusal } : undefined;
+      if (executionPolicy) return finishAuthorizedFailure(message, extra);
+      unregisterResumeChild();
+      if (this.trackedRuns.get(resumeId) === trackedRun) {
+        if (priorTrackedRun) this.attachTrackedRunChildAlias(priorTrackedRun);
+        else this.trackedRuns.delete(resumeId);
+      }
+      return finishAttemptFailure(message, extra);
+    };
+
     const legacyResumeCount = meta.resumeCount ?? 0;
     const priorBudgetResumeCount = Math.max(
       meta.budgetResumeCount ?? 0,
@@ -4301,16 +4316,7 @@ export class SubAgentRunner {
       loaded = await child.loadSession(resumeId);
     } catch (error) {
       if (!(error instanceof SessionTranscriptCorruptError)) throw error;
-      const message = "sub-agent resume: damaged session history; original preserved";
-      if (cancellation.signal.aborted) return await finishAuthorizedFailure(message);
-      if (executionPolicy) return await finishAuthorizedFailure(message, { resumeRefusal: "invalid" });
-      // No local turn ran. Fail only the attempt so repairing the transcript can resume the same waiting child.
-      unregisterResumeChild();
-      if (this.trackedRuns.get(resumeId) === trackedRun) {
-        if (priorTrackedRun) this.attachTrackedRunChildAlias(priorTrackedRun);
-        else this.trackedRuns.delete(resumeId);
-      }
-      return refuseStructurally(message);
+      return finishReadFailure("sub-agent resume: damaged session history; original preserved", "invalid");
     }
     if (!loaded) {
       return await finishAuthorizedFailure(
@@ -4352,9 +4358,7 @@ export class SubAgentRunner {
       try {
         agentMailboxEntries = await agentMessageBus.peekRecipientMailbox(resumeId);
       } catch {
-        return await finishAuthorizedFailure(
-          "sub-agent resume: agent mailbox read failed",
-        );
+        return finishReadFailure("sub-agent resume: agent mailbox read failed");
       }
       if (agentMailboxEntries.length > 0) {
         if (agentMailboxEntries.some((entry) =>
@@ -4407,9 +4411,7 @@ export class SubAgentRunner {
           originSessionId,
         );
       } catch {
-        return await finishAuthorizedFailure(
-          "sub-agent resume: parent directive read failed",
-        );
+        return finishReadFailure("sub-agent resume: parent directive read failed");
       }
     }
     const initialGuidance = [

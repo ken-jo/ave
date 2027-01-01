@@ -17,7 +17,7 @@ function regular(path: string) {
  * only the owner may clean an interrupted stage. Never modify the source. */
 export async function preserveRecoveryCopy(
   first: string, bytes: Uint8Array, prepare: (path: string) => Promise<void>,
-): Promise<boolean> {
+): Promise<string | undefined> {
   await prepare(first);
   return withFileLock(first, async () => {
     let stage: string | undefined;
@@ -31,14 +31,15 @@ export async function preserveRecoveryCopy(
       const entry = regular(path);
       if (entry === null) continue;
       if (!entry) available ??= path;
-      else if (entry.size === bytes.byteLength && (await fs.readFile(path)).equals(bytes)) return false;
+      else if (entry.size === bytes.byteLength && (await fs.readFile(path)).equals(bytes)) return undefined;
       latest = path;
     }
     // Preserve earlier copies and rotate only the last usable slot.
     if (!stage || !latest) throw new Error("No safe recovery slot available");
     const name = basename(stage);
-    await writeFileAtomic(available ?? latest, bytes, prepare, () => name);
-    return true;
+    const destination = available ?? latest;
+    await writeFileAtomic(destination, bytes, prepare, () => name);
+    return destination;
   }, { createTarget: false });
 }
 

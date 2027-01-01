@@ -1678,6 +1678,66 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
     }
   });
 
+  it.each(["agent mailbox", "parent directive"])("retries a waiting child after a temporary %s read failure", async (source) => {
+    const origin = "24f8c103-919c-4485-8be0-0fbf1e123dcf";
+    const toolRegistry = new ToolRegistry();
+    toolRegistry.register(noopTool("noop"));
+    const subStore = makeSubStore();
+    const namespace = openFeatureNamespace("subagent-messaging", undefined, { role: "ordinary" });
+    const parentDirectiveMailbox = new ParentDirectiveMailbox(namespace);
+    const peekRecipientMailbox = vi.fn(async (id: string) => [makeAgentMailboxEntry(id)]);
+    const acknowledgeRecipientMailbox = vi.fn(async () => 1);
+    const runner = new SubAgentRunner({
+      parentDeps: buildLoopDeps(toolRegistry),
+      toolRegistry,
+      subAgentMemoryManager: subStore,
+      agentMessageBus: { peekRecipientMailbox, acknowledgeRecipientMailbox } as never,
+      parentDirectiveMailbox,
+    });
+    const restore = patchProvider(waitingSpawnProvider());
+    const { childSessionId: id } = await runner.spawn({
+      title: "waiting", instructions: "wait", toolScope: exactToolScope(["noop"]),
+      maxRounds: 1, originSessionId: origin, spawnId: "original",
+    }).finally(restore);
+    const waiting = runner.getRunStatus(id, origin);
+    const metadata = subStore.sessions.loadSessionMetadata(id);
+    const transcript = subStore.sessions.loadSession(id);
+    expect(waiting?.taskState).toBe("TASK_STATE_INPUT_REQUIRED");
+    await new ParentDirectiveMailbox(namespace).append({
+      originSessionId: origin, childSessionId: id, text: "pending parent guidance",
+    });
+    const locked = Object.assign(new Error("temporary lock"), { code: "EBUSY" });
+    if (source === "agent mailbox") peekRecipientMailbox.mockRejectedValueOnce(locked);
+    else vi.spyOn(namespace, "readJson").mockRejectedValueOnce(locked);
+    const acknowledge = vi.spyOn(parentDirectiveMailbox, "acknowledge");
+    const provider = cleanSpawnProvider();
+    const reset = patchProvider(provider);
+    try {
+      const failed = await runner.resume(id, "continue", "waiting", undefined, origin, "locked");
+      expect(failed).toMatchObject({ ok: false, error: `sub-agent resume: ${source} read failed` });
+      expect(failed.resumeRefusal).toBeUndefined();
+      expect(provider.turnsServed).toBe(0);
+      expect(runner.liveOriginSessionId(id)).toBeUndefined();
+      expect(runner.getRunStatus(id, origin)).toEqual(waiting);
+      expect(subStore.sessions.loadSessionMetadata(id)).toEqual(metadata);
+      expect(subStore.sessions.loadSession(id)).toEqual(transcript);
+      expect(acknowledgeRecipientMailbox).not.toHaveBeenCalled();
+      expect(acknowledge).not.toHaveBeenCalled();
+
+      const result = await runner.resume(id, "continue", "waiting", undefined, origin, "retry");
+      expect(result).toMatchObject({ ok: true, stopReason: "end_turn", childSessionId: id });
+      expect(provider.turnsServed).toBe(1);
+      expect(acknowledgeRecipientMailbox).toHaveBeenCalledTimes(1);
+      expect(acknowledge).toHaveBeenCalledTimes(1);
+      const delivered = JSON.stringify(subStore.sessions.loadSession(id));
+      expect(delivered.match(/pending parent guidance/g)).toHaveLength(1);
+      expect(delivered.match(/idle sibling guidance/g)).toHaveLength(1);
+      expect(subStore.sessions.loadSessionMetadata(id)?.budgetResumeCount).toBe(1);
+    } finally {
+      reset();
+    }
+  });
+
   it("joins an idle sibling mailbox into resume and acknowledges only after end-turn commit", async () => {
     const originSessionId = "24f8c103-919c-4485-8be0-0fbf1e123dcf";
     const toolRegistry = new ToolRegistry();

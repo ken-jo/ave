@@ -90,6 +90,58 @@ describe("a result that was held back", () => {
     expect((await takeShownResults(SESSION)).results).toEqual([]);
   });
 
+  it.each(["cold", "warm"])("defers a locked %s shown-result read without consuming consent or attaching unapproved data", async (cache) => {
+    await readHeldResult(SESSION, ID);
+    if (cache === "cold") {
+      await deleteHeldResults(SESSION);
+      // A previously approved result on disk without an in-process index.
+      keepForPerson(SESSION, ID, { toolName: "web_fetch", source: "outside", content: "approved", answer: "shown" }, async () => undefined);
+      await readHeldResult(SESSION, ID);
+    } else {
+      expect(await answerHeldResult(SESSION, ID, "shown")).toBe(true);
+    }
+    const unapproved = "33333333-3333-4333-8333-333333333333";
+    keepForPerson(SESSION, unapproved, { toolName: "web_fetch", source: "outside", content: "private", canShow: true }, async () => undefined);
+    await readHeldResult(SESSION, unapproved);
+    const locked = vi.spyOn(trust, "readAveHomeInputSync").mockImplementationOnce(() => { throw new Error("locked"); });
+    try {
+      const empty = await takeShownResults(SESSION);
+      expect(empty.results).toEqual([]);
+      await empty.delivered();
+    } finally {
+      locked.mockRestore();
+    }
+    const retry = await takeShownResults(SESSION);
+    expect(retry.results).toMatchObject([{ content: cache === "cold" ? "approved" : "planted" }]);
+    await retry.delivered();
+    expect((await takeShownResults(SESSION)).results).toEqual([]);
+    expect(await readHeldResult(SESSION, unapproved)).toMatchObject({ canShow: true });
+    await deleteHeldResults(SESSION);
+  });
+
+  it("retires every attached result even when one cleanup fails, then retries only that cleanup", async () => {
+    const other = "44444444-4444-4444-8444-444444444444";
+    expect(await answerHeldResult(SESSION, ID, "shown")).toBe(true);
+    keepForPerson(SESSION, other, { toolName: "web_fetch", source: "outside", content: "also approved", canShow: true }, async () => undefined);
+    expect(await answerHeldResult(SESSION, other, "shown")).toBe(true);
+    const batch = await takeShownResults(SESSION);
+    expect(batch.results).toHaveLength(2);
+    const locked = vi.spyOn(trust, "readAveHomeInputSync").mockImplementationOnce(() => { throw new Error("locked"); });
+    try {
+      await batch.delivered();
+    } finally {
+      locked.mockRestore();
+    }
+    const [folder = ""] = readdirSync(join(home, "safety-filter"));
+    const raw = (id: string) => JSON.parse(readFileSync(join(home, "safety-filter", folder, `${id}.json`), "utf8"));
+    expect(raw(ID)).toMatchObject({ answer: "shown", content: "planted" });
+    expect(raw(other)).not.toHaveProperty("content");
+    expect((await takeShownResults(SESSION)).results).toEqual([]);
+    expect(raw(ID)).not.toHaveProperty("content");
+    expect(raw(ID).answer).toBe("shown");
+    await deleteHeldResults(SESSION);
+  });
+
   it("does not offer malformed held content and preserves its bytes before a replacement", async () => {
     await readHeldResult(SESSION, ID);
     const [folder = ""] = readdirSync(join(home, "safety-filter"));

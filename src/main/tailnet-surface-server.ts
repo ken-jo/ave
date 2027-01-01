@@ -613,11 +613,12 @@ export async function setTailnetOwnDeviceAdmission(
   if (proof) { await runtime.store.withOwnerIdentityGuard(proof.assertCurrent, apply); proof.assertCurrent(); } else await apply();
 }
 
-// Whether this desktop currently admits its own devices without approval.
+// A missing record confirms the default off state. An unreadable record cannot confirm a revocation.
 export async function isTailnetOwnDeviceAdmissionEnabled(
   namespace: FeatureNamespaceHandle = openFeatureNamespace(TAILNET_FEATURE_NAMESPACE, undefined, { role: "authority" }),
-): Promise<boolean> {
-  return isTailnetShareActorId(await readOwnDeviceAdmission(namespace));
+): Promise<boolean | null> {
+  const grant = await readOwnDeviceAdmission(namespace);
+  return grant === undefined ? null : isTailnetShareActorId(grant);
 }
 
 // Write automatic grants and revocations to the same audit log the IPC layer uses, so a grant nobody clicked for is not the one event with no record.

@@ -39,8 +39,9 @@ async function read(sessionId: string, id: string): Promise<HeldRecord | null> {
 
 /** Records still being completed. */
 const open = new Map<string, Promise<void>>();
-/** Results the person chose to show and no request carried yet, per conversation. Read from disk once per run of the app. */
-const shown = new Map<string, Promise<Set<string>>>();
+/** Keep only ids, never content. After attachment a failed write owes cleanup, not another delivery. */
+type ShownIndex = Map<string, "waiting" | "delivered">;
+const shown = new Map<string, Promise<ShownIndex>>();
 
 /** The conversation's folder to write in. A link in its place is refused, not followed. */
 async function ownFolder(sessionId: string): Promise<string> {
@@ -86,7 +87,7 @@ export async function readHeldResult(sessionId: string, id: string): Promise<Hel
   return { source, ...(passage ? { passage } : {}), ...(answer ? { answer } : {}), ...(canShow ? { canShow } : {}) };
 }
 
-function shownIn(sessionId: string): Promise<Set<string>> {
+function shownIn(sessionId: string): Promise<ShownIndex> {
   let ids = shown.get(sessionId);
   if (!ids) {
     ids = (async () => {
@@ -94,11 +95,11 @@ function shownIn(sessionId: string): Promise<Set<string>> {
         if (error.code === "ENOENT") return [];
         throw error;
       });
-      const waiting = new Set<string>();
+      const waiting: ShownIndex = new Map();
       for (const name of names) {
         const id = name.slice(0, -".json".length);
         const record = ID.test(id) ? await read(sessionId, id) : null;
-        if (record?.answer === "shown" && record.content !== undefined) waiting.add(id);
+        if (record?.answer === "shown" && record.content !== undefined) waiting.set(id, "waiting");
       }
       return waiting;
     })();
@@ -117,25 +118,45 @@ export async function answerHeldResult(sessionId: string, id: string, answer: "s
   if (!record?.canShow) return false;
   const { content, canShow: _asked, ...rest } = record;
   await write(sessionId, id, { ...rest, answer, ...(answer === "shown" ? { content } : {}) });
-  if (answer === "shown") waiting.add(id);
+  if (answer === "shown") waiting.set(id, "waiting");
   return true;
 }
 
 /** What the person chose to show since the last request. The caller calls `delivered` once the conversation holds it. */
 export async function takeShownResults(sessionId: string): Promise<{ results: HeldRecord[]; delivered: () => Promise<void> }> {
-  const waiting = await shownIn(sessionId);
+  const index = await shownIn(sessionId).catch(() => {
+    log.warn("Could not check held results, deferring until the next request");
+    return undefined;
+  });
+  if (!index) return { results: [], delivered: async () => {} };
+
+  const retire = async (id: string, { content: _delivered, ...rest }: HeldRecord) => {
+    try {
+      await write(sessionId, id, rest);
+      index.delete(id);
+    } catch {
+      log.warn("Could not clear an attached result, deferring cleanup");
+    }
+  };
+
   const taken: { id: string; record: HeldRecord }[] = [];
-  for (const id of waiting) {
-    const record = await read(sessionId, id);
-    if (record?.answer === "shown" && record.content !== undefined) taken.push({ id, record });
+  for (const id of index.keys()) {
+    const record = await read(sessionId, id).catch(() => {
+      log.warn("Could not read a held result, deferring until the next request");
+      return null;
+    });
+    if (record?.answer !== "shown" || record.content === undefined) continue;
+    const state = index.get(id);
+    if (state === "delivered") await retire(id, record);
+    else if (state === "waiting") taken.push({ id, record });
   }
   return {
     results: taken.map(({ record }) => record),
     delivered: async () => {
-      for (const { id, record: { content: _delivered, ...rest } } of taken) {
-        waiting.delete(id);
-        await write(sessionId, id, rest);
-      }
+      // Mark the entire batch before the first await. A locked file must not
+      // cause this or a later entry to appear in another request.
+      for (const { id } of taken) index.set(id, "delivered");
+      for (const { id, record } of taken) await retire(id, record);
     },
   };
 }

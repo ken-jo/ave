@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { SHA256_HEX, sha256Hex } from "../lib/hex-digest-equal.js";
 import { isValidStoredRun, validTemplateSkip } from "../routines/run-shape.js";
 import { isValidCronExpression } from "../routines/cron-evaluator.js";
-import { readStoredJson, writeAuthorityFileAtomicAtPath } from "./storage/feature-namespace.js";
+import { readStoredJson, reportRoutineReadFailure, writeAuthorityFileAtomicAtPath } from "./storage/feature-namespace.js";
 import { createLogger } from "../lib/logger.js";
 import { canonicalizePathForMatch, caseFoldForMatch } from "../permissions/sensitive-paths.js";
 import { errorMessage } from "../shared/error-message.js";
@@ -622,32 +622,32 @@ export class RoutinesStore {
   // The cache is refreshed before the signal so a listener that re-reads synchronously sees the write.
   private async persist(file: RoutinesFile, notify = true): Promise<void> {
     await writeFileAtomic(this.filePath, file);
+    this.accept(file);
+    if (notify) this.changed.emit();
+  }
+
+  private accept(file: RoutinesFile): void {
     this.cache = file.routines;
     this.invalidCache = file.invalid;
     this.pendingChatDeliveries = file.pendingChatDeliveries;
     this.pendingChatDeletions = file.pendingChatDeletions;
-    if (notify) this.changed.emit();
+    this.loaded = true;
   }
 
   private async read(): Promise<RoutinesFile> {
     try {
       return await readRoutinesFile(this.filePath);
     } catch (error) {
-      // Stop cached dispatch and grants. Keep known deletion guards until a verified reload.
+      // Keep the last display and deletion guards, never dispatch or grant from them.
       this.loaded = false;
-      this.cache = [];
-      this.invalidCache = [];
-      this.pendingChatDeliveries = [];
+      reportRoutineReadFailure();
       throw error;
     }
   }
 
   async load(): Promise<void> {
     const file = await this.read();
-    this.cache = file.routines;
-    this.invalidCache = file.invalid;
-    this.pendingChatDeliveries = file.pendingChatDeliveries;
-    this.pendingChatDeletions = file.pendingChatDeletions;
+    this.accept(file);
     for (const held of file.invalid) {
       log.warn(
         "[routines-store] holding back routine %s: %s %s is not a valid plugin id",
@@ -656,7 +656,15 @@ export class RoutinesStore {
         JSON.stringify(held.value),
       );
     }
-    this.loaded = true;
+  }
+
+  // The poll's queued miss observation normally refreshes the store. Only
+  // wait for that queue after a failed read, never on the healthy path.
+  async reloadIfNeeded(): Promise<void> {
+    if (this.loaded) return;
+    await withInProcessFileQueue(this.filePath, async () => {
+      if (!this.loaded) await this.load();
+    });
   }
 
   private getDeletionDisplay(routine: StoredRoutine) {
@@ -708,6 +716,7 @@ export class RoutinesStore {
   }
 
   listPendingChatDeliveries(): RoutineChatDelivery[] {
+    if (!this.loaded) return [];
     return structuredClone(this.pendingChatDeliveries.filter(({ run }) => !this.isChatDeletionPending(run.owningChatId)));
   }
 
@@ -724,17 +733,22 @@ export class RoutinesStore {
   // With a project, only that project's items and the unscoped ones stored before projects existed. The filter is for display only;
   // it is not an authorization boundary.
   list(filter?: { projectRoot?: string }): RoutineRecord[] {
-    // Clone deeply so callers cannot mutate the cached state.
+    // Scheduled skill memory also consults this list as authorization evidence.
+    if (!this.loaded) return [];
     return this.cache.filter((r) => inProject(r, filter?.projectRoot)).map(this.displayRecord);
   }
 
   /** The live switch of one item, a one-shot that is running its last fire included. It holds only for the project it was given for. */
   changesProjectFiles(id: string, projectRoot: string): boolean {
-    return this.cache.some((r) => r.id === id && r.changesProjectFiles === true && r.projectRoot === projectRoot);
+    return this.loaded && this.cache.some((r) => r.id === id && r.changesProjectFiles === true && r.projectRoot === projectRoot);
   }
 
   // Active routines = not dismissed.
   listActive(filter?: { projectRoot?: string }): RoutineRecord[] {
+    return this.loaded ? this.displayActive(filter) : [];
+  }
+
+  private displayActive(filter?: { projectRoot?: string }): RoutineRecord[] {
     return this.cache.filter((r) => !r.dismissedAt && inProject(r, filter?.projectRoot)).map(this.displayRecord);
   }
 
@@ -745,7 +759,7 @@ export class RoutinesStore {
 
   // What the routine list shows: the active routines and the invalid ones to repair.
   listForDisplay(filter?: { projectRoot?: string }): RoutineListResult {
-    return { routines: this.listActive(filter), invalid: this.listInvalid() };
+    return { routines: this.displayActive(filter), invalid: this.listInvalid() };
   }
 
   async listScheduleDisplay(filter?: { projectRoot?: string }, options?: { includeDismissed?: boolean; includeCompletedConnected?: boolean }): Promise<RoutineListResult> {
@@ -789,6 +803,7 @@ export class RoutinesStore {
 
   /** Called while the schedule queue is held. Until the attachment commits, its previous scope still owns display. */
   async writeTemplateAttachment(id: string, scope: TemplateScope, writeAttachment: () => Promise<ScheduleAttachment>, changesProjectFiles = false): Promise<ScheduleAttachment> {
+    await this.reloadIfNeeded();
     const routine = this.cache.find(entry => entry.id === id && entry.execution === "template-run");
     if (!routine) throw new WorkflowTemplateError("routine-not-found");
     const target = scope.kind === "project" ? scope.projectRoot : null;
@@ -1412,6 +1427,7 @@ export class RoutinesStore {
         if (recordScheduleMiss(routine, now)) changed = true;
       }
       if (changed) await this.persist(file);
+      else this.accept(file);
     });
   }
 
