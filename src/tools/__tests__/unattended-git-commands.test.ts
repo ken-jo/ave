@@ -4,7 +4,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { runWithEffectGateContext } from "../../permissions/effect-enforcement.js";
 import { configureHostResources } from "../../main/host-resources.js";
@@ -471,42 +471,69 @@ describe("the address of a repository with nobody there", () => {
   });
 });
 
-it("end every pull as git pull does, whatever the settings and words choose", { timeout: 300_000 }, async () => {
-  git(project, "remote", "add", "origin", "ssh://git@example.test/remote.git");
-  git(project, "commit", "-q", "--allow-empty", "-m", "base");
-  const base = git(project, "rev-parse", "HEAD");
-  git(project, "push", "-q", "-u", "origin", "HEAD:main");
-  const taken = theirs("taken.txt");
-  git(project, "fetch", "-q");
-  const twin = join(root, "twin");
-  cpSync(project, twin, { recursive: true });
-  git(join(root, "other"), "reset", "-q", "--hard", base);
-  git(join(root, "other"), "push", "-q", "-f", "origin", "HEAD:main");
-  theirs("theirs.txt");
-  const shown = (folder: string) => git(folder, "log", "--graph", "--format=%s", "HEAD").replaceAll(/Merge .*/gu, "merge") + git(folder, "status", "--porcelain");
-  // `taken` is what the remote has withdrawn: a rebase leaves it out.
-  // Starting programs is slow on Windows, and the choice is the same everywhere: there only what the settings choose where both sides have commits.
-  const rows: { state: string; flag?: string; settings: Record<string, string | undefined> }[] = [];
-  for (const state of !windows ? ["behind", "diverged", "on what was withdrawn"] : ["diverged"]) for (const ff of [undefined, "true", "false", "only"]) for (const rebase of [undefined, "true", "merges"])
-    for (const flag of !windows && state !== "on what was withdrawn" ? [undefined, "--ff-only", "--no-ff", "--ff", "--no-rebase"] : [undefined]) for (const mergeFf of state === "behind" && flag === undefined ? [undefined, "false"] : [undefined]) {
-      rows.push({ state, flag, settings: { "pull.ff": ff, "pull.rebase": rebase, "merge.ff": mergeFf } });
-    }
-  // What a value means is git's to say.
-  for (const state of ["behind", "diverged"]) for (const [key, value] of [["pull.rebase", ""], ["pull.rebase", "Merges"], ["pull.rebase", "2"], ["pull.rebase", "other"], ["branch.main.rebase", "other"], ["pull.ff", ""], ["pull.ff", "ONLY"]] as const) {
-    rows.push({ state, settings: { [key]: value } });
+/** One pull: what both sides have, the word on the line, the settings. */
+interface PullCase { state: string; flag?: string; settings: Record<string, string | undefined> }
+// `taken` is what the remote has withdrawn: a rebase leaves it out.
+// Starting programs is slow on Windows, and the choice is the same everywhere: there only what the settings choose where both sides have commits.
+const pulls = new Map<string, PullCase[]>();
+const pull = (kind: string, one: PullCase): void => { pulls.set(kind, [...pulls.get(kind) ?? [], one]); };
+for (const state of !windows ? ["behind", "diverged", "on what was withdrawn"] : ["diverged"]) for (const ff of [undefined, "true", "false", "only"]) for (const rebase of [undefined, "true", "merges"])
+  for (const flag of !windows && state !== "on what was withdrawn" ? [undefined, "--ff-only", "--no-ff", "--ff", "--no-rebase"] : [undefined]) for (const mergeFf of state === "behind" && flag === undefined ? [undefined, "false"] : [undefined]) {
+    pull(`${state}, ${flag ?? (mergeFf === undefined ? "no word" : `merge.ff ${mergeFf}`)}`, { state, flag, settings: { "pull.ff": ff, "pull.rebase": rebase, "merge.ff": mergeFf } });
   }
-  for (const { state, flag, settings } of rows) {
+// What a value means is git's to say.
+for (const state of ["behind", "diverged"]) for (const [key, value] of [["pull.rebase", ""], ["pull.rebase", "Merges"], ["pull.rebase", "2"], ["pull.rebase", "other"], ["branch.main.rebase", "other"], ["pull.ff", ""], ["pull.ff", "ONLY"]] as const) {
+  pull(`${state}, unusual values`, { state, settings: { [key]: value } });
+}
+
+describe("end every pull as git pull does, whatever the settings and words choose", () => {
+  /** The remote and the project before a pull, built once. Nothing in them names the folder they lie in. */
+  let prepared: { folder: string; taken: string; starts: Record<string, string> } | undefined;
+  const prepare = (): NonNullable<typeof prepared> => {
+    git(project, "remote", "add", "origin", "ssh://git@example.test/remote.git");
+    git(project, "commit", "-q", "--allow-empty", "-m", "base");
+    const base = git(project, "rev-parse", "HEAD");
+    git(project, "push", "-q", "-u", "origin", "HEAD:main");
+    const taken = theirs("taken.txt");
+    git(project, "fetch", "-q");
+    git(join(root, "other"), "reset", "-q", "--hard", base);
+    git(join(root, "other"), "push", "-q", "-f", "origin", "HEAD:main");
+    theirs("theirs.txt");
+    const ours = (on: string): string => {
+      git(project, "reset", "-q", "--hard", on);
+      git(project, "commit", "-q", "--allow-empty", "-m", "ours");
+      return git(project, "rev-parse", "HEAD");
+    };
+    const starts = { behind: base, diverged: ours(base), "on what was withdrawn": ours(taken) };
+    const folder = mkdtempSync(join(tmpdir(), "ave-git-pulls-"));
+    cpSync(project, join(folder, "project"), { recursive: true });
+    cpSync(remote, join(folder, "remote.git"), { recursive: true });
+    return { folder, taken, starts };
+  };
+  afterAll(async () => {
+    if (prepared) await cleanupTmpDir(prepared.folder);
+  });
+
+  it.each([...pulls])("%s", { timeout: 300_000 }, async (_kind, cases) => {
+    prepared ??= prepare();
+    const { folder: from, taken, starts } = prepared;
+    const twin = join(root, "twin"), config = join(root, "home", ".gitconfig"), plainConfig = readFileSync(config, "utf8");
+    for (const [name, to] of [["project", project], ["project", twin], ["remote.git", remote]] as const) {
+      if (existsSync(to)) renameSync(to, `${to}-fresh`);
+      cpSync(join(from, name), to, { recursive: true });
+    }
+    const shown = (folder: string) => git(folder, "log", "--graph", "--format=%s", "HEAD").replaceAll(/Merge .*/gu, "merge") + git(folder, "status", "--porcelain");
+    for (const { state, flag, settings } of cases) {
       for (const folder of [project, twin]) {
-        git(folder, "reset", "-q", "--hard", state === "on what was withdrawn" ? taken : base);
-        if (state !== "behind") git(folder, "commit", "-q", "--allow-empty", "-m", "ours");
+        git(folder, "reset", "-q", "--hard", starts[state] ?? "");
         git(folder, "update-ref", "refs/remotes/origin/main", taken);
       }
-      const given = Object.entries(settings).filter(([, value]) => value !== undefined);
-      for (const [key, value] of given) git(root, "config", "--global", key, value ?? "");
+      writeFileSync(config, plainConfig);
+      for (const [key, value] of Object.entries(settings)) if (value !== undefined) git(root, "config", "--global", key, value);
       const plain = spawnSync("git", ["pull", "--no-edit", ...flag === undefined ? [] : [flag]], { cwd: twin, encoding: "utf8" });
       const ours = await run("bash", fetch({ merge: flag === undefined ? [] : [flag] }));
       expect.soft({ failed: ours.isError, shown: shown(project) }, `${state}, ${JSON.stringify(settings)} ${flag}\n${ours.output}\n${plain.stderr}`)
         .toEqual({ failed: plain.status !== 0, shown: shown(twin) });
-      for (const [key] of given) git(root, "config", "--global", "--unset", key);
     }
+  });
 });
