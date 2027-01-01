@@ -431,6 +431,8 @@ interface OperandSlotClassification {
   /** Program roles that require exact expansion even when they contain no literal file effect. */
   programIndices?: ReadonlySet<number>;
   /** Values of a transfer option that may name a file, with the option and where the value starts in the word. */
+  /** An option of curl or wget that the tables do not know, so its value may name a file. */
+  unreadOption?: true;
   transferValues?: ReadonlyMap<number, { option: string; start: number }>;
   /** Fixed child command boundary owned by an execution wrapper. */
   childCommandIndex?: number;
@@ -859,9 +861,9 @@ function classifyUvRunOperandSlots(argv: readonly string[]): OperandSlotClassifi
   };
 }
 
+/** `curl.exe` has the options of `curl` on every host; read as an unknown program, its `@file` would look like a file of that name. */
 function transferCommandVerb(head: string): "curl" | "wget" | null {
-  const leaf = stripCommandPath(head).toLowerCase();
-  const verb = process.platform === "win32" ? leaf.replace(/\.exe$/, "") : leaf;
+  const verb = stripCommandPath(head).toLowerCase().replace(/\.exe$/, "");
   return verb === "curl" || verb === "wget" ? verb : null;
 }
 
@@ -878,6 +880,15 @@ function ambiguousTransferPath(): never {
     kind: "invalid-path",
     reason: "Shell path policy: ambiguous structured option path is not supported",
   });
+}
+
+/** Whether every option of this curl or wget was read exactly, so that the files it sends are the ones the path reading names. */
+export function transferFilesAreKnown(argv: readonly string[]): boolean {
+  if (transferCommandVerb(argv[0] ?? "") === null) return false;
+  try {
+    const slots = classifyCommandOperandSlots(argv);
+    return slots.unreadOption === undefined && !slots.extraCandidates.some((candidate) => candidate.refuseAfterCheck);
+  } catch { return false; }
 }
 
 /** Split form delimiters without splitting quoted filenames or display names. */
@@ -1019,8 +1030,12 @@ function transferStructuredPaths(verb: string, option: string, value: string): s
   return ambiguousTransferPath();
 }
 
+/** curl sends these values as they are and never opens a file for them. */
+const SENT_AS_WRITTEN = new Set(["--data-raw", "--form-string", "-u", "--user", "-A", "--user-agent", "-e", "--referer", "--oauth2-bearer"]);
+
 /** The written start of a value already makes the rest data, whatever a variable adds: curl looks for `@` and a file name only before it. */
 function startsAsTransferData(option: string, start: string): boolean {
+  if (SENT_AS_WRITTEN.has(option)) return true;
   if (["-b", "--cookie"].includes(option)) return start.includes("=");
   if (option === "--url-query" && start.startsWith("+")) return true;
   if (["--data-urlencode", "--url-query"].includes(option)) return /^[^@=]*=/u.test(start);
@@ -1043,6 +1058,7 @@ function classifyTransferOperandSlots(argv: readonly string[], verb: string, tab
   const transferValues = new Map<number, { option: string; start: number }>();
   const extraCandidates: ShellPathCandidate[] = [];
   let optionsEnded = false;
+  let unreadOption = false;
   let defaultConfigDisabled = verb === "curl" && (argv[1] === "-q" || argv[1] === "--disable");
   type OptionRole = keyof ShellOptionTable;
   const roles = new Map<string, OptionRole>();
@@ -1097,7 +1113,7 @@ function classifyTransferOperandSlots(argv: readonly string[], verb: string, tab
       const option = options[j]!;
       const role = roles.get(option);
       // Advance clusters only for proven flags; unknown arity keeps every possible value suffix path-checked.
-      if (role === undefined) break;
+      if (role === undefined) { unreadOption = true; break; }
       if (role === "flag") {
         if (equals >= 0 && (verb !== "wget" || !/^(on|off|yes|no|0|1)$/i.test(token.slice(equals + 1)))) ambiguousTransferPath();
         if (verb === "wget" && option === "--no-config" && (equals < 0 || /^(on|yes|1)$/i.test(token.slice(equals + 1)))) defaultConfigDisabled = true;
@@ -1132,10 +1148,8 @@ function classifyTransferOperandSlots(argv: readonly string[], verb: string, tab
       const paths = config ? [configPath] : fileFormat ? [value.slice(1)] : role === "path" || role === "writePath" ? [value] : role === "structured" ? transferStructuredPaths(verb, option, value) : [];
       nonPathIndices.add(i);
       nonPathIndices.add(valueIndex);
-      if (role === "structured") {
-        programIndices.add(valueIndex);
-        transferValues.set(valueIndex, { option, start: attached === undefined ? 0 : token.length - attached.length });
-      }
+      if (role === "structured") programIndices.add(valueIndex);
+      if (role === "structured" || role === "data") transferValues.set(valueIndex, { option, start: attached === undefined ? 0 : token.length - attached.length });
       extraCandidates.push(...paths.map(path => ({
         value: path, index: valueIndex,
         ...(config || fileFormat ? { effect: "read" as const, refuseAfterCheck: true } : writeOut || fileOutput ? { effect: "write" as const } : {}),
@@ -1146,7 +1160,7 @@ function classifyTransferOperandSlots(argv: readonly string[], verb: string, tab
     }
   }
   endTransfer();
-  return { nonPathIndices, programIndices, transferValues, extraCandidates, nestedCommands: [], dynamicExecution: null, defaultConfigDisabled };
+  return { nonPathIndices, programIndices, transferValues, extraCandidates, nestedCommands: [], dynamicExecution: null, defaultConfigDisabled, ...(unreadOption ? { unreadOption: true as const } : {}) };
 }
 
 // Classify non-path argv slots and embedded file references; -- ends options.
@@ -3241,7 +3255,7 @@ function operandPaths(value: string, option: boolean, verb: string): string[] {
 function isQuotedRemoteUrl(word: ShellWord): boolean {
   const first = word.parts[0];
   return first?.kind === "literal" && /^https?:\/\//i.test(first.value)
-    && word.parts.every((part) => part.kind === "literal" || (part.kind === "parameter" && part.quoted));
+    && word.parts.every((part) => part.kind === "literal" || (part.kind === "parameter" && part.quoted) || (part.kind === "substitution" && part.quoted && !part.process));
 }
 export function validateShellCommandPathPolicy(
   command: string, cwd: string, sandboxRoot: string, extraAllowedDirectories: readonly string[],

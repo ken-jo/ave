@@ -40,7 +40,7 @@ import { createKeyMaterialPathMatcher, createPermissionPathEvidence, keepProject
 import { aveHome } from "../../shared/ave-home.js";
 import { isPowerShellFilesystemSyntax, localDriveAlias, modelShellPath, powerShellProviderPathReadings } from "../../shared/shell-native-path.js";
 import { resolveShellFilesystemPath } from "../../shared/shell-filesystem-path.js";
-import { archiveProgram, CURRENT_BRANCH, type FolderListings, inspectImplicitGitWriteTargets, inspectPosixShellPermissionPaths, reachesDriveRoot, inspectUnknownNativeWriteArguments, inspectUnknownNativeWriteLocation, isProvenGitRead, protectedFilesFound, wildcardFilePattern } from "../../tools/shell-path-policy.js";
+import { archiveProgram, CURRENT_BRANCH, type FolderListings, inspectImplicitGitWriteTargets, inspectPosixShellPermissionPaths, reachesDriveRoot, inspectUnknownNativeWriteArguments, inspectUnknownNativeWriteLocation, isProvenGitRead, protectedFilesFound, wildcardFilePattern, transferFilesAreKnown } from "../../tools/shell-path-policy.js";
 import { shellQuote } from "../../lib/shell-resolver.js";
 import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
@@ -2053,6 +2053,8 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   /** The paths of its commands, without the words of its expressions. */
   commandPaths?: readonly PermissionPathEvidence[];
   credentialStore: string | null;
+  /** The line sends, and every program in it that does was read exactly. */
+  sendsKnownFiles?: true;
   unknownProtectedWrite?: string;
   evidenceLimitExceeded?: true;
   /** A stage runs git init or git clone. */
@@ -2100,6 +2102,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   let nativeUnproven = false;
   let plan = native === undefined && !redirectFacts?.length ? program.work ?? program.shown ?? program.code?.plan : undefined;
   let credentialStore: string | null = null;
+  const senders: (boolean | undefined)[] = [];
   let unknownProtectedWrite: string | undefined = fallback?.unknownProtectedWrite;
   let evidenceLimitExceeded = fallback?.unproven?.kind === "analysis-limit";
   let createsRepository = fallback?.createsRepository === true;
@@ -2267,6 +2270,8 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     // Ave runs Windows PowerShell on a Windows host and PowerShell 7 elsewhere, where `curl` is the program and no alias.
     const curlProgram = (process.platform !== "win32" || !inspectHostFiles) && stage.argv[0]?.toLowerCase() === "curl";
     const policy = stage.name === undefined ? undefined : POWERSHELL_COMMAND_POLICIES[curlProgram ? "curl.exe" : stage.name];
+    const webCmdlet = !curlProgram && stage.name !== undefined && HTTP_CMDLETS.has(stage.name);
+    senders.push(literalBodies.length > 0 || stage.name === undefined || !webCmdlet && visiblePowerShellExfiltration(stage, false, new Set()) !== null && !/^(?:curl|wget)(?:\.exe)?$/iu.test(stage.name) ? false : knownSender(stage.argv, webCmdlet));
     const credential = policy?.credential;
     if (credential === true || (credential instanceof RegExp && credential.test(stage.visible.filter((value): value is string => value !== undefined).join(" ")))) {
       credentialStore ??= "Host credential store access";
@@ -2397,10 +2402,11 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     if (stage.argv.some((value) => value === undefined)) unproven = true;
   }
   settle();
+  const sendsKnown = senders.includes(true) && !senders.includes(false) && !unproven && program.code === undefined;
   const planned = plan && !unproven && !work.unresolvedPath && !unknownProtectedWrite && !evidenceLimitExceeded ? plan : undefined;
   return { paths, unproven: unproven || nativeUnproven || (program.work ?? program.shown ?? program.code) !== undefined && program.dynamic, credentialStore, ...(unknownProtectedWrite ? { unknownProtectedWrite } : {}),
     ...(!planned ? {} : program.shown ? { shown: planned } : nativeUnproven ? {} : program.code ? { code: planned, commandPaths } : { work: planned }),
-    ...(evidenceLimitExceeded ? { evidenceLimitExceeded: true as const } : {}), ...(createsRepository ? { createsRepository: true as const } : {}), ...(deletesDriveRoot ? { deletesDriveRoot: true as const } : {}),
+    ...(sendsKnown ? { sendsKnownFiles: true as const } : {}), ...(evidenceLimitExceeded ? { evidenceLimitExceeded: true as const } : {}), ...(createsRepository ? { createsRepository: true as const } : {}), ...(deletesDriveRoot ? { deletesDriveRoot: true as const } : {}),
     ...(gitWorkOnly && !unknownProtectedWrite ? { gitWorkOnly: true as const } : {}) };
 }
 
@@ -2668,4 +2674,25 @@ export function powerShellDriveMutation(input: PowerShellCommandInput): "alias" 
     return false;
   });
   return found;
+}
+
+/** A curl or wget, or a web cmdlet, whose sent files are the ones the path reading names; undefined for a program that sends nothing. An option Ave cannot read may name any file. */
+function knownSender(argv: readonly (string | undefined)[], cmdlet: boolean): boolean | undefined {
+  const name = (argv[0] ?? "").toLowerCase().split(/[\\/]/).at(-1)!;
+  if (!cmdlet && !/^(?:curl|wget)(?:\.exe)?$/u.test(name)) {
+    const { exfiltration, network } = inspectLiteralShellArgvFacts(argv, undefined);
+    return argv[0] === undefined || exfiltration !== null || network ? false : undefined;
+  }
+  const words = argv.filter((word): word is string => word !== undefined && !/[$`]/u.test(word));
+  if (words.length !== argv.length) return false;
+  return cmdlet ? words.every((word, index) => index === 0 || !/^[-\u2013-\u2015]/u.test(word) || HTTP_PARAMETER_NAMES.has(word.slice(1).split(":", 1)[0]!.toLowerCase())) : transferFilesAreKnown(words);
+}
+const HTTP_PARAMETER_NAMES: ReadonlySet<string> = new Set(POWERSHELL_COMMAND_POLICIES["invoke-webrequest"]!.parameters!.map((parameter) => parameter.replace(/\?$/u, "")));
+
+/** Whether a Bash line sends, and every program in it that does was read exactly. */
+export function sendsKnownFiles(commands: readonly (readonly string[])[]): boolean {
+  // The line reader names a wrapper's command both with and without the wrapper; the inner one is judged.
+  const inner = commands.filter((argv) => !commands.some((other) => other.length > 0 && other.length < argv.length && other.every((word, index) => word === argv[argv.length - other.length + index])));
+  const senders = inner.map((argv) => knownSender(argv, false));
+  return senders.includes(true) && !senders.includes(false);
 }
