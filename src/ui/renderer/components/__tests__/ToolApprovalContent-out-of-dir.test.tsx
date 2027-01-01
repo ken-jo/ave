@@ -92,18 +92,35 @@ describe("ToolApprovalContent out-of-allowed-dir — one frame, one decision row
     expect(summary).not.toHaveTextContent(locale === "ko" ? "쓰기" : "write");
   });
 
-  // The title says "delete" or "move"; the sentence under it must say the same act, and for a move which side lies outside.
-  const moveScope = (sourcePath: string, destinationPath: string) =>
-    ({ kind: "key", key: "k", scope: { kind: "transfer", sourcePath, destinationPath, overwrite: false } }) as ApprovalRequest["approvalMemory"];
+  // The title says "delete", "move", "copy" or "unpack"; the sentence under it must say the same act, and for a transfer
+  // which side lies outside. The host names the paths it found outside; an older request names only the one it asks about.
+  const INSIDE = "C:\\work\\config.json";
+  const ELSEWHERE = "D:\\backup\\config.json";
+  const transfer = (sourcePath: string, destinationPath: string, overwrite = false) =>
+    ({ kind: "key", key: "k", scope: { kind: "transfer", sourcePath, destinationPath, overwrite } }) as ApprovalRequest["approvalMemory"];
+  const asking = (outsidePaths?: readonly string[]) =>
+    ({ candidatePath: TARGET, suggestedParent: PARENT, currentAllowed: ["C:\\work"], adjacencyWarnings: [], ...(outsidePaths ? { outsidePaths } : {}) });
   it.each([
-    ["delete_file", undefined, "프로젝트 밖의 파일을 삭제하려고 합니다.", "This deletes a file outside the project."],
-    ["move_file", moveScope(TARGET, "C:\\work\\config.json"), "프로젝트 밖의 파일을 옮기려고 합니다.", "This moves a file that is outside the project."],
-    ["move_file", moveScope("C:\\work\\config.json", TARGET), "파일을 프로젝트 밖으로 옮기려고 합니다.", "This moves a file to outside the project."],
-    ["write_file", undefined, "프로젝트 밖의 폴더에 파일을 쓰려고 합니다.", "This writes a file to a folder outside the project."],
-    // A move whose side the card cannot tell, and an extension's tool of the same name, keep the general sentence.
-    ["move_file", undefined, "프로젝트 밖의 폴더에 파일을 쓰려고 합니다.", "This writes a file to a folder outside the project."],
-  ] as const)("names the act of %s on a path outside the project", async (toolName, approvalMemory, ko, en) => {
-    const request = makeRequest({ toolName, toolCategory: "write", source: "builtin", ...(approvalMemory ? { approvalMemory } : {}) });
+    ["delete_file", undefined, undefined, "프로젝트 밖의 파일을 삭제하려고 합니다.", "This deletes a file outside the project."],
+    ["write_file", undefined, undefined, "프로젝트 밖의 폴더에 파일을 쓰려고 합니다.", "This writes a file to a folder outside the project."],
+    ["move_file", transfer(TARGET, INSIDE), [TARGET], "프로젝트 밖의 파일을 옮기려고 합니다.", "This moves a file that is outside the project."],
+    ["move_file", transfer(INSIDE, TARGET), [TARGET], "파일을 프로젝트 밖으로 옮기려고 합니다.", "This moves a file to outside the project."],
+    ["move_file", transfer(TARGET, ELSEWHERE), [TARGET, ELSEWHERE], "프로젝트 밖의 파일을 프로젝트 밖의 다른 곳으로 옮기려고 합니다.", "This moves a file from one place outside the project to another."],
+    // The host named only the path it asks about: the sentence says no more than that path.
+    ["move_file", transfer(TARGET, ELSEWHERE), undefined, "프로젝트 밖의 파일을 옮기려고 합니다.", "This moves a file that is outside the project."],
+    // No side can be told: the paths are spelled otherwise, or the request carries no transfer.
+    ["move_file", transfer(INSIDE, ELSEWHERE), ["E:\\other.json"], "파일을 옮기려고 하며, 경로 중 하나가 프로젝트 밖에 있습니다.", "This moves a file, and a path lies outside the project."],
+    ["move_file", undefined, undefined, "파일을 옮기려고 하며, 경로 중 하나가 프로젝트 밖에 있습니다.", "This moves a file, and a path lies outside the project."],
+    ["copy_path", transfer(TARGET, INSIDE), [TARGET], "프로젝트 밖의 파일이나 폴더를 복사하려고 합니다.", "This copies a file or folder that is outside the project."],
+    ["copy_path", transfer(INSIDE, TARGET), [TARGET], "파일이나 폴더를 프로젝트 밖으로 복사하려고 합니다.", "This copies a file or folder to outside the project."],
+    ["copy_path", transfer(TARGET, ELSEWHERE), [TARGET, ELSEWHERE], "프로젝트 밖의 파일이나 폴더를 프로젝트 밖의 다른 곳으로 복사하려고 합니다.", "This copies a file or folder from one place outside the project to another."],
+    ["copy_path", undefined, undefined, "파일이나 폴더를 복사하려고 하며, 경로 중 하나가 프로젝트 밖에 있습니다.", "This copies a file or folder, and a path lies outside the project."],
+    ["extract_archive", transfer(TARGET, INSIDE), [TARGET], "프로젝트 밖의 압축 파일을 풀려고 합니다.", "This unpacks an archive that is outside the project."],
+    ["extract_archive", transfer(INSIDE, TARGET), [TARGET], "압축 파일을 프로젝트 밖에 풀려고 합니다.", "This unpacks an archive to outside the project."],
+    ["extract_archive", transfer(TARGET, ELSEWHERE), [TARGET, ELSEWHERE], "프로젝트 밖의 압축 파일을 프로젝트 밖의 다른 곳에 풀려고 합니다.", "This unpacks an archive from one place outside the project to another."],
+    ["extract_archive", undefined, undefined, "압축 파일을 풀려고 하며, 경로 중 하나가 프로젝트 밖에 있습니다.", "This unpacks an archive, and a path lies outside the project."],
+  ] as const)("names the act of %s on a path outside the project (%#)", async (toolName, approvalMemory, outsidePaths, ko, en) => {
+    const request = makeRequest({ toolName, toolCategory: "write", source: "builtin", outOfAllowedDir: asking(outsidePaths), ...(approvalMemory ? { approvalMemory } : {}) });
     const { view } = renderCard(request);
     expect(screen.getByTestId("approval-impact-summary")).toHaveTextContent(ko);
     view.unmount();
@@ -111,6 +128,24 @@ describe("ToolApprovalContent out-of-allowed-dir — one frame, one decision row
     act(() => setLocale("en"));
     renderCard(request);
     expect(screen.getByTestId("approval-impact-summary")).toHaveTextContent(en);
+  });
+
+  // A move asked to replace what is at its destination says so on the card; the flag alone stands only in the full input.
+  it.each([
+    ["a move that may replace", "move_file", "builtin", transfer(TARGET, INSIDE, true), {}, true],
+    ["a move that may replace, known from its input alone", "move_file", "builtin", undefined, { overwrite: true }, true],
+    ["a plain move", "move_file", "builtin", transfer(TARGET, INSIDE), {}, false],
+    ["a copy, which refuses an existing destination", "copy_path", "builtin", transfer(TARGET, INSIDE), {}, false],
+    ["an extension's tool of the same name", "move_file", "plugin", undefined, { overwrite: true }, false],
+  ] as const)("says that an existing file is replaced for %s", async (_name, toolName, source, approvalMemory, args, says) => {
+    const request = makeRequest({ toolName, toolCategory: "write", source, args, ...(approvalMemory ? { approvalMemory } : {}) });
+    const { view } = renderCard(request);
+    expect(screen.queryByTestId("approval-replaces-file")?.textContent ?? null).toBe(says ? "기존 파일이 있으면 덮어씁니다." : null);
+    view.unmount();
+    await loadLocaleMessages("en");
+    act(() => setLocale("en"));
+    renderCard(request);
+    expect(screen.queryByTestId("approval-replaces-file")?.textContent ?? null).toBe(says ? "Replaces the file if one is there." : null);
   });
 
   it("leaves an extension's tool named like a builtin with the general sentence", () => {

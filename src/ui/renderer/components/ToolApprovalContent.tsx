@@ -64,7 +64,7 @@ import { isRecord } from "../../../shared/is-record.js";
 import { approvalActionSummary } from "../../../shared/approval-action-summary.js";
 import { ApprovalEditDiff, ApprovalWritePreview } from "./permissions/ApprovalEditDiff.js";
 import { approvalAction } from "./permissions/approval-action.js";
-import { builtinOutsidePathHeadline } from "./permissions/builtin-approval-action.js";
+import { builtinOutsidePathHeadline, builtinReplacementNote } from "./permissions/builtin-approval-action.js";
 import { TEST_IDS } from "../../../shared/test-ids.js";
 import type { RiskLevel, ToolCategory } from "../../../shared/permission-review-status.js";
 import { commandRouteBackendDetail, commandRouteLabel, shellExecutionEnvironmentFacts, shellExecutionEnvironmentNotices } from "../../../shared/shell-execution-environment.js";
@@ -1144,6 +1144,7 @@ export function ToolApprovalContent({
     ? []
     : approvalReviewRows(request, category, argsStr, originLabel, source, sourceBadge);
   const sandboxSummary = approvalSandboxSummary(request);
+  const replacementNote = builtinReplacementNote(request, tHook);
   const categoryImpact = approvalActionSummary(request, tHook);
   const specificReviewerReason = request.reviewerVerdict?.reason.trim() ?? "";
   // A coded reason is worded below in the user's language; its host text is an English literal kept for audit rows and tool results.
@@ -1283,6 +1284,10 @@ export function ToolApprovalContent({
                   >
                     {impactSummary}
                   </p>
+                  {/* A transfer asked to replace what is at its destination says so beside what it does: the flag alone sits in the full input. */}
+                  {replacementNote ? (
+                    <p className="mt-0.5 break-words text-micro leading-relaxed" data-testid="approval-replaces-file">{replacementNote}</p>
+                  ) : null}
                   {/* Path grants keep what will be granted on screen: the
                       line tracks the selected decision, so moving to
                       allow-always shows the parent folder before the press. */}
