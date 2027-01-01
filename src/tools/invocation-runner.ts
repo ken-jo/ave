@@ -1,5 +1,5 @@
 import { contentOfCall, floorFromFileReads } from "../shared/turn-content.js";
-import { nobodyToAsk, startedOnCommandLine } from "../shared/turn-start.js";
+import { beganUnseen, nobodyToAsk, startedOnCommandLine } from "../shared/turn-start.js";
 import { decorateToolResult } from "../engine/turn/trust-origin.js";
 import type { ApprovalPort } from "../permissions/approval-gate.js";
 import { prepareWindowsNativeInvocation } from "../permissions/windows-native-invocation.js";
@@ -1686,7 +1686,7 @@ async function runToolInvocationAttempt(
       get headless() {
         if (hasRemoteApprover()) return false;
         if (permissionContext.headless === true) return true;
-        if (!checkFileAttendance && !checkShellAttendance()) return false;
+        if (!beganUnseen(permissionContext.start) && !checkFileAttendance && !checkShellAttendance()) return false;
         return services.approvalGate?.hasToolApprovalRecipient?.(approvalSessionId) === false;
       },
       rationaleAvailable: rationaleBatchContext !== undefined || rationaleResumeContext !== undefined,
