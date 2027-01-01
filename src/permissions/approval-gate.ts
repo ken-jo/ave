@@ -456,6 +456,9 @@ export interface ApprovalRequest {
   // Permission policy.5 — Layer 1 directory-confirm payload. Present iff `kind === "out-of-allowed-dir"`. Carries the candidate parent path + adjacency warnings so the renderer can render the auto-suggest UI without re-running validation.
   outOfAllowedDir?: {
     candidatePath: string;
+    // Display only: every path of a file tool's call that lies outside, in the spelling of `candidatePath`. The card's sentence
+    // reads it to say which side of a move or copy is outside; no decision, rule or answer check does.
+    outsidePaths?: readonly string[];
     suggestedParent: string | null;
     currentAllowed: readonly string[];
     adjacencyWarnings: readonly string[];

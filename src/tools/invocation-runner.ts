@@ -1867,7 +1867,8 @@ async function runToolInvocationAttempt(
     };
     const requestOutOfAllowedDirectoryAccess = async (
       // `realPath`: the resolved location in its on-disk spelling; `canonicalPath` is the case-folded matching form.
-      outOfAllowedTarget: { filePath: string; canonicalPath: string; realPath: string; outsideWrite?: true | undefined },
+      // `outsidePaths`: display data for the card, every path of the call that lies outside; a shell command's ask carries none.
+      outOfAllowedTarget: { filePath: string; canonicalPath: string; realPath: string; outsideWrite?: true | undefined; outsidePaths?: readonly string[] },
       dirLayerResult: PermissionCheckResult,
       requestSensitivePathPattern: string | null,
       reviewerPathFields: readonly string[],
@@ -2212,6 +2213,7 @@ async function runToolInvocationAttempt(
           }),
           outOfAllowedDir: {
             candidatePath: outOfAllowedTarget.filePath,
+            ...(outOfAllowedTarget.outsidePaths === undefined ? {} : { outsidePaths: outOfAllowedTarget.outsidePaths }),
             suggestedParent,
             currentAllowed: directoryScope,
             adjacencyWarnings: validation.adjacencyWarnings,
@@ -3257,7 +3259,15 @@ async function runToolInvocationAttempt(
           blockReadsOutsideWorkingDirectories,
           folderOnly: jobFolderOnly,
         });
-        return { scopeTargets, pathScope };
+        // Display data for the card alone: each path of this call that the same check finds outside, so a transfer's card can
+        // say which side lies outside. The decision above stops at the first; nothing reads this list but the card's sentence.
+        const scopeOf = (target: (typeof scopeTargets)[number]) => PermissionManager.checkPathScope({
+          canonicalTargets: [target], allowedDirectories: invocationAllowedScope.directories, effect: pathEffect,
+          blockReadsOutsideWorkingDirectories, folderOnly: jobFolderOnly,
+        });
+        const outsidePaths = pathScope.outOfAllowed === null ? []
+          : scopeTargets.filter((target) => scopeOf(target).outOfAllowed !== null).map((target) => target.filePath);
+        return { scopeTargets, pathScope, outsidePaths };
       });
       let currentFileScope: ReturnType<typeof checkCurrentFileScope>;
       try { currentFileScope = checkCurrentFileScope(); }
@@ -3265,10 +3275,10 @@ async function runToolInvocationAttempt(
         if (!isWindows && fileTargetSeal === undefined) throw error;
         return await denyFileTargets(changedTargetReason);
       }
-      const { scopeTargets, pathScope } = currentFileScope;
+      const { scopeTargets, pathScope, outsidePaths } = currentFileScope;
       if (isWindows && pathScope.sensitiveHit) return await denyFileTargets(`sensitive path hard-block: ${pathScope.sensitiveHit.pattern}`);
       const outOfAllowed = pathScope.outOfAllowed;
-      const outOfAllowedTarget = outOfAllowed === null ? null : { ...outOfAllowed,
+      const outOfAllowedTarget = outOfAllowed === null ? null : { ...outOfAllowed, outsidePaths,
         realPath: scopeTargets.find((target) => target.filePath === outOfAllowed.filePath)?.runtimePath ?? outOfAllowed.canonicalPath };
       if (!outOfAllowedTarget) {
         // The person allowed this work in this folder, or to this file, for the conversation; the later checks alone would ask about it again.
