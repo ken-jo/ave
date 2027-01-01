@@ -439,7 +439,7 @@ function savedFileDenyForms({ rules, own, locked, shellFolder }: SavedFileDenyIn
     [...open.map(path => pathFilter("subpath", path)), ...unheld].map(filter => `(require-not ${filter})`).join(" ")})`;
   const forms = [...groups.values()].map(({ operations, open, filters }) => `(deny ${operations} ${outside(filters, open)})\n`);
   if (moves.size > 0) forms.push(`(deny ${MOVE_DENY} ${outside(moves, kept)})\n`);
-  return forms.join("") + lockedFolderForms(locked, kept, lookups);
+  return `${forms.join("")}${lockedFolderForms(locked, kept, lookups)}`;
 }
 
 /** Folders that keep their place, apart from the run's own. */
@@ -458,7 +458,7 @@ function closedSecretForms({ project, keyFiles, locked }: ClosedSecretFiles, own
   const open = [...new Set(own.flatMap(path => [path, canonicalPath(path, true, lookups)]))];
   const kept = open.map(path => `(require-not ${pathFilter("subpath", path)})`).join(" ");
   const closed = `(require-any (require-all ${regexFilter("/\\.env(\\.[^/]*)?$")} (require-not ${regexFilter(`/${any(ENV_TEMPLATE_NAMES)}$`)})) (require-all (require-any ${keys.join(" ")}) (require-not ${tests})))`;
-  return `(deny file-read* file-read-data file-write-unlink file-link (require-all (vnode-type REGULAR-FILE) ${closed} ${kept}))\n` + lockedFolderForms(locked, open, lookups);
+  return `(deny file-read* file-read-data file-write-unlink file-link (require-all (vnode-type REGULAR-FILE) ${closed} ${kept}))\n${lockedFolderForms(locked, open, lookups)}`;
 }
 
 /** One holder start's label names (`holder-label-sweep.ts`): its own, its app run's, and its instance's. */

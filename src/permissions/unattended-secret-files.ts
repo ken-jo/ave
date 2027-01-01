@@ -2,13 +2,14 @@ import { readdirSync } from "node:fs";
 import { posix } from "node:path";
 import { t } from "../i18n/index.js";
 import { foldersAbove, type LockedFolders } from "./closed-file-folders.js";
-import { lookUpPattern, type FolderStamps } from "./kept-pattern-look-up.js";
+import { lookUpNames, newLookUpRound } from "./kept-pattern-look-up.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
 import { TEST_FOLDER_NAMES } from "../shared/test-folder-names.js";
 import { refusedPaths } from "./rules/scoped-rule-matcher.js";
 import { isSensitivePath } from "./sensitive-paths.js";
 
 export const KEY_FILE_NAMES = ["id_rsa", "id_dsa", "id_ed25519", "id_ecdsa"] as const;
+const KEY_NAMES = new RegExp(`^(?:${KEY_FILE_NAMES.join("|")}|.*\\.(?:pem|key))$`, "iu");
 /** More keys than this are closed by their ending instead of one by one. */
 const MAX_KEY_PATHS = 200;
 
@@ -27,14 +28,10 @@ function inTestFolder(path: string, project: string): boolean {
 }
 
 export async function closedSecretFiles(project: string, writes: readonly string[], signal: AbortSignal): Promise<ClosedSecretFiles> {
-  const roots = [...new Set([project, ...writes])], seenNow: FolderStamps = new Map();
+  const roots = [...new Set([project, ...writes])], round = newLookUpRound();
   try {
     const found: [string, string][] = [];
-    for (const root of roots) {
-      for (const name of ["*.pem", "*.key", ...KEY_FILE_NAMES]) {
-        for (const path of await lookUpPattern(`${root}/**/${name}`, [root], signal, seenNow)) if (!inTestFolder(path, project)) found.push([root, path]);
-      }
-    }
+    for (const root of roots) for (const path of await lookUpNames(root, KEY_NAMES, signal, round)) if (!inTestFolder(path, project)) found.push([root, path]);
     const keys = withLocalityDecision(() => found.filter(([, path]) => isSensitivePath(path, "read") !== null));
     const byContent = [...new Set(keys.map(([, path]) => path).filter(path => /\.(?:pem|key)$/iu.test(path)))];
     return { project, keyFiles: byContent.length > MAX_KEY_PATHS ? undefined : byContent, locked: foldersAbove(keys, []) };

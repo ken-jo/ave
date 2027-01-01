@@ -1,6 +1,6 @@
 import { readdirSync } from "node:fs";
 import { posix } from "node:path";
-import { lookUpPattern, type FolderStamps } from "./kept-pattern-look-up.js";
+import { lookUpPattern, newLookUpRound } from "./kept-pattern-look-up.js";
 import { atOrUnder, canonicalPath, type PosixPolicyLookups } from "./mxc-posix.js";
 import { policyFloorRow, type PolicyFloorRow } from "./policy-model.js";
 import { denyCovers, type IsolatedFileDeny } from "./rules/scoped-rule-matcher.js";
@@ -36,13 +36,13 @@ export async function heldLinuxFileDenies(input: {
   const rows: PolicyFloorRow[] = [];
   const unheld: string[] = [];
   const mounts = new Set<string>();
-  const seenNow: FolderStamps = new Map();
+  const round = newLookUpRound();
   // The run's own folders are new at every start, and no rule is about them.
   const searched = writes.filter(path => !isOwn(physical(path)));
   const roots = new Set(writes.map(physical));
   for (const deny of denies) {
     let paths: readonly string[];
-    try { paths = deny.path === "/" ? readdirSync("/").map(name => `/${name}`) : deny.pattern ? await lookUpPattern(deny.path, searched, input.signal, seenNow) : [deny.path]; }
+    try { paths = deny.path === "/" ? readdirSync("/").map(name => `/${name}`) : deny.pattern ? await lookUpPattern(deny.path, searched, input.signal, round) : [deny.path]; }
     catch {
       input.signal.throwIfAborted();
       unheld.push(deny.rule);
@@ -83,6 +83,7 @@ export async function placesBeyondLinuxLimit(denies: readonly IsolatedFileDeny[]
   const signal = new AbortController().signal;
   const held = await heldLinuxFileDenies({ denies, own: [], allowRead: [project], allowWrite: [project], floorPierces: [], lookups, signal });
   if (held.unheld.length === 0) return undefined;
-  const found = await Promise.all(denies.filter(deny => deny.pattern).map(deny => lookUpPattern(deny.path, [project], signal, new Map()).catch(() => [])));
+  const round = newLookUpRound();
+  const found = await Promise.all(denies.filter(deny => deny.pattern).map(deny => lookUpPattern(deny.path, [project], signal, round).catch(() => [])));
   return found.reduce((sum, paths) => sum + paths.length, 0);
 }

@@ -1,5 +1,5 @@
 import { posix } from "node:path";
-import { lookUpPattern, type FolderStamps } from "./kept-pattern-look-up.js";
+import { lookUpPattern, newLookUpRound } from "./kept-pattern-look-up.js";
 import { atOrUnder } from "./mxc-posix.js";
 import { denyCovers, type IsolatedFileDeny } from "./rules/scoped-rule-matcher.js";
 
@@ -42,11 +42,11 @@ export function foldersAbove(files: Iterable<readonly [root: string, path: strin
  */
 export async function foldersOfClosedFiles(denies: readonly IsolatedFileDeny[], writes: readonly string[], signal: AbortSignal): Promise<LockedFolders> {
   const found: [string, string][] = [], unknown: string[] = [];
-  const patterns = denies.filter(deny => deny.pattern), seenNow: FolderStamps = new Map();
+  const patterns = denies.filter(deny => deny.pattern), round = newLookUpRound();
   for (const root of patterns.length === 0 ? [] : new Set(writes)) {
     try {
       for (const deny of patterns) {
-        for (const path of await lookUpPattern(patternBelow(deny.path, root), [root], signal, seenNow)) if (denyCovers(deny, path)) found.push([root, path]);
+        for (const path of await lookUpPattern(patternBelow(deny.path, root), [root], signal, round)) if (denyCovers(deny, path)) found.push([root, path]);
       }
     } catch (error) {
       signal.throwIfAborted();

@@ -50,7 +50,7 @@ describe.runIf(process.platform === "darwin")("secret files with nobody there", 
       cwd: project, extraAllowedDirectories: [], metadata: {}, ...(nobodyThere ? { secretsClosedIn: project } : {}) });
   };
   const readable = (output: string) => [...CLOSED, ...OPEN].filter((_, index) => output.includes(`open-${index};`));
-  const probe = [...CLOSED, ...OPEN].map((file, index) => `cat '${file}' > /dev/null 2>&1 && echo 'open-${index};'`).join("\n") + "\ntrue";
+  const probe = [...[...CLOSED, ...OPEN].map((file, index) => `cat '${file}' > /dev/null 2>&1 && echo 'open-${index};'`), "true"].join("\n");
 
   it("closes them for every program, and nothing else", async () => {
     expect(readable((await inScript(probe)).output)).toEqual(OPEN);
