@@ -455,6 +455,66 @@ describe("SessionRepository", () => {
       expect(existsSync(previous)).toBe(mode !== "loaded");
     });
 
+    it.runIf(process.platform === "win32")("keeps the folded answer recoverable if saving the next input failed", async () => {
+      const path = turnInflightPath(join(dir, "sessions"), id);
+      const previous = join(dir, "sessions", id, "turn-inflight.previous.json");
+      writeFileSync(target, JSON.stringify(first) + "\n");
+      await writeTurnInflightRecord(path, { v: 1, startedAt: 10, partial: { messageId: "p", content: "earlier partial", updatedAt: 11 } });
+      const loaded = repository.loadSession(id) ?? [];
+      expect(JSON.stringify(loaded)).toContain("earlier partial");
+      const settle = vi.spyOn(core, "settleJournal").mockImplementation(async (message, check) => {
+        check();
+        if (message.startsWith("journal-retire-v1")) return "retained";
+        renameSync(path, previous);
+        return "retired";
+      });
+      const write = mockSessionWrites().mockRejectedValue(new Error("disk full"));
+      await expect(repository.saveSession(id, [...loaded, second], "before-journal")).rejects.toThrow("disk full");
+      await expect(repository.beginTurnJournal(id, 50)).rejects.toThrow("needs recovery");
+      expect(settle.mock.calls.map(([message]) => message.split("\n")[0])).toEqual(["journal-retire-v1"]);
+      expect(write).toHaveBeenCalledOnce();
+      expect(existsSync(previous)).toBe(false);
+      expect(JSON.stringify(repository.loadSession(id))).toContain("earlier partial");
+    });
+
+    it.runIf(process.platform === "win32")("keeps a recovered save ahead of a newer one on the same transcript", async () => {
+      let held = true;
+      let epoch = 1;
+      let failed!: () => void;
+      let release!: () => void;
+      const interrupted = new Promise<void>(resolve => { failed = resolve; });
+      const resumed = new Promise<void>(resolve => { release = resolve; });
+      vi.spyOn(core, "ownsProfile", "get").mockImplementation(() => held);
+      vi.spyOn(core, "profileEpoch", "get").mockImplementation(() => epoch);
+      vi.spyOn(core, "profileRestored").mockImplementation(async () => {
+        failed();
+        await resumed;
+        return true;
+      });
+      const published: string[] = [];
+      mockSessionWrites().mockImplementation(async (message, grant) => {
+        grant();
+        if (epoch === 1) {
+          held = false;
+          throw new Error("lost");
+        }
+        const body = message.split("\n").slice(8).join("\n");
+        published.push(body);
+        writeFileSync(target, body);
+        return "C";
+      });
+      const older = repository.saveSession(id, [first]);
+      await interrupted;
+      held = true;
+      epoch = 2;
+      // The replacement is ready before the sleeping older caller wakes up.
+      const newer = repository.saveSession(id, [first, second]);
+      release();
+      await Promise.all([older, newer]);
+      expect(published.map(body => body.trim().split("\n").length)).toEqual([1, 2]);
+      expect(repository.loadSession(id)).toEqual([first, second]);
+    });
+
     it.runIf(process.platform === "win32").each(["absent", "replaced", "lost"])("keeps a journal after %s retirement evidence", async mode => {
       const path = turnInflightPath(join(dir, "sessions"), id);
       writeFileSync(target, `${JSON.stringify(first)}\n`);

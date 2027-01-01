@@ -187,7 +187,7 @@ export class WindowsSessionRepository extends SessionRepository {
 
   private async withLiveOwner<T>(sessionId: string, save: () => Promise<T>): Promise<T> {
     try {
-      const result = await withRestoredSessionOwner(this.aveDir, save);
+      const result = await withRestoredSessionOwner(this.aveDir, sessionId, save);
       this.unsaved.delete(sessionId);
       return result;
     } catch (error) {
@@ -252,7 +252,7 @@ export class WindowsSessionRepository extends SessionRepository {
   }
 
   override beginTurnJournal(sessionId: string, startedAt: number): Promise<void> {
-    return withRestoredSessionOwner(this.aveDir, () => this.openTurnJournal(sessionId, startedAt));
+    return withRestoredSessionOwner(this.aveDir, sessionId, () => this.openTurnJournal(sessionId, startedAt));
   }
 
   private async openTurnJournal(sessionId: string, startedAt: number): Promise<void> {
@@ -270,8 +270,13 @@ export class WindowsSessionRepository extends SessionRepository {
             if (liveTurnJournals.get(path) !== 1) throw new Error("A concurrent turn owns this journal");
             this.assertSessionWritable(sessionId);
           });
-          // Its turn may have been removed on purpose. The new turn needs a journal of its own.
-          if (previous && !await previous.settle("retire") && !await previous.settle("aside")) throw new Error("An earlier journal still needs recovery");
+          if (previous) {
+            // A failed input save can leave the only copy of a recovered answer
+            // in this journal. Only a later durable save can supersede it.
+            if (!await previous.settle("retire") && (previous.identity === this.foldedJournals.get(sessionId)
+              || !await previous.settle("aside"))) throw new Error("An earlier journal still needs recovery");
+            this.foldedJournals.delete(sessionId);
+          }
           await this.writeJournal(sessionId, { v: 1, startedAt }, true);
         });
       } else {

@@ -213,17 +213,24 @@ function bindSessionAuthority(home: string) {
 /** Runs a whole save again after its core was lost and replaced. Every identity
  * is bound afresh and the last request is never sent twice: a save that did
  * land is seen on disk. */
-export async function withRestoredSessionOwner<T>(home: string, run: () => Promise<T>): Promise<T> {
+export async function withRestoredSessionOwner<T>(home: string, id: string, run: () => Promise<T>): Promise<T> {
   const core = windowsQueryCore();
   if (!core || home !== aveHome()) return run();
-  if (!core.ownsProfile) await core.profileRestored();
-  const epoch = core.profileEpoch;
-  try {
-    return await run();
-  } catch (error) {
-    if ((core.ownsProfile && core.profileEpoch === epoch) || !await core.profileRestored()) throw error;
-    return run();
-  }
+  if (!isValidSessionId(id)) throw new Error("Invalid session destination");
+  // Reserve the turn before waiting. The file lock alone orders individual
+  // attempts, so an interrupted older save could otherwise retry last.
+  return withInProcessFileQueue(join(home, "sessions", `${id}.jsonl`), async () => {
+    if (!core.ownsProfile && !await core.profileRestored()) throw new Error("Session owner unavailable");
+    const current = () => core === windowsQueryCore() && home === aveHome() && core.ownsProfile;
+    if (!current()) throw new Error("Session owner changed");
+    const epoch = core.profileEpoch;
+    try {
+      return await run();
+    } catch (error) {
+      if ((core.ownsProfile && core.profileEpoch === epoch) || !await core.profileRestored() || !current()) throw error;
+      return run();
+    }
+  });
 }
 
 /** Whether the Rust core is the only writer of this home's conversations. */
@@ -616,6 +623,7 @@ export function bindWindowsJournal(home: string, id: string, writable: () => voi
   if (!parent) throw new Error("Missing journal root");
   const fields = () => [seal.sid, seal.rootIdentity, parent, id, folder, file];
   return {
+    identity: file,
     write(body: string, createOnly: boolean) {
       if (createOnly && file) throw new Error("An earlier journal still needs recovery");
       const size = Buffer.byteLength(body);

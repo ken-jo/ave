@@ -45,6 +45,7 @@ export class WindowsQueryCore {
 
   #profileEpoch?: number;
   #resumeFailed = false;
+  #restoring?: Promise<boolean>;
   get profileEpoch(): number | undefined { return this.#profileEpoch; }
   get ownsProfile(): boolean {
     return !this.#closed && this.#profileEpoch !== undefined && this.#core?.state === "ready" && this.#core.epoch === this.#profileEpoch;
@@ -87,7 +88,11 @@ export class WindowsQueryCore {
   }
 
   /** Waits until the replacement of a lost core holds the profile. False if none will. */
-  async profileRestored(): Promise<boolean> {
+  profileRestored(): Promise<boolean> {
+    return this.#restoring ??= this.#waitForProfile().finally(() => { this.#restoring = undefined; });
+  }
+
+  async #waitForProfile(): Promise<boolean> {
     const end = performance.now() + 2 * TOOL_TIMEOUT_POLICY.windowsPathKindQueryMs;
     while (!this.ownsProfile) {
       const state = this.#core?.state;

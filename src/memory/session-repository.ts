@@ -14,7 +14,7 @@ import { MAX_TOOL_RESULT_ARTIFACT_BYTES, MAX_TOOL_OUTPUT_PREVIEW_CHARS, normaliz
 import { isValidSessionId, SESSION_ID_NAMESPACE_KINDS } from "../shared/session-id.js";
 import type { BackgroundShellHandle, BackgroundShellRecovery } from "../shared/shell-tasks.js";
 import { withFileLock } from "../lib/with-file-lock.js";
-import { SYNC_UI_BLOCKING_ATTEMPTS } from "../lib/transient-fs-lock-retry.js";
+import { retryOnFileLock, SYNC_UI_BLOCKING_ATTEMPTS } from "../lib/transient-fs-lock-retry.js";
 import { errorMessage } from "../shared/error-message.js";
 import { syncExistingFile, writeUtf8FileAtomic, replaceUtf8FileAtomicIf, isMissingPathError, syncExistingFileSync } from "../lib/atomic-file.js";
 import { isSessionTaskItem, type SessionTaskItem } from "../shared/session-tasks.js";
@@ -1233,10 +1233,19 @@ export class SessionRepository {
     const path = turnInflightPath(this.sessionsDir, sessionId);
     const before = lstatSync(path, { bigint: true, throwIfNoEntry: false });
     if (!before) return;
-    return () => {
-      const current = lstatSync(path, { bigint: true, throwIfNoEntry: false });
-      if (current && current.dev === before.dev && current.ino === before.ino && current.birthtimeNs === before.birthtimeNs
-        && current.ctimeNs === before.ctimeNs && current.size === before.size) removeTurnInflightRecord(path);
+    return async () => {
+      // The transcript is durable. Cleanup cannot turn it into a failed save,
+      // and a wait for a scanner may let a different journal take its place.
+      try {
+        await retryOnFileLock(async () => {
+          if (this.isTurnJournalLive(sessionId)) return;
+          const current = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+          if (current && current.dev === before.dev && current.ino === before.ino && current.birthtimeNs === before.birthtimeNs
+            && current.ctimeNs === before.ctimeNs && current.size === before.size) removeTurnInflightRecord(path);
+        }, 3);
+      } catch {
+        log.warn({ sessionId }, "Journal retirement unconfirmed after saving the conversation");
+      }
     };
   }
 
