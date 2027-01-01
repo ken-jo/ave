@@ -955,7 +955,6 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     ],
   );
 
-  const isFull = chipStripCount >= ATTACH_MAX_COUNT;
   const ghostText = suggestedReplies?.text ?? null;
   // Spec §3 line 42 + §8: ghost hidden when (a) user has typed any char, (b) IME composition active (preedit), (c) no
   // suggestion, or (d) dismissed.
@@ -1073,15 +1072,6 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         />
         <SuggestedRepliesGhost text={ghostText} visible={ghostVisible} />
       </div>
-      {isFull ? (
-        <div
-          data-testid="composer-limit-warning"
-          // Under the counter, on its inset. The counter already says the box is full; this line says what to do about it.
-          className="mt-1 px-3 text-caption text-foreground"
-        >
-          {t("composer.attachLimitHint")}
-        </div>
-      ) : null}
       <InlineSlashMenu
         open={inlineOpen}
         items={inlineSlash.items}

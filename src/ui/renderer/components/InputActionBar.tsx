@@ -63,6 +63,8 @@ export interface InputActionBarProps {
 
   attachDisabledReason?: "limit" | ChatSetup | "subscription-unsupported" | "runtime-pending";
   attachDisabledSubscriptionProvider?: string;
+  /** Every attachment slot is taken: the row says what to do about it, beside the attach button it disables. */
+  attachLimitReached?: boolean;
   // Leading; role preset (persona). Chosen inside the command menu, as its first submenu; there is no button of its own.
   rolePresets: RolePreset[];
   activePresetId: string;
@@ -148,6 +150,7 @@ export function InputActionBar({
   attachDisabled,
   attachDisabledReason = "limit",
   attachDisabledSubscriptionProvider,
+  attachLimitReached = false,
   rolePresets,
   activePresetId,
   onSelectPreset,
@@ -214,6 +217,13 @@ export function InputActionBar({
           />
         )}
       </div>
+
+      {/* One line in the row that is always there, so its coming moves nothing; cut with an ellipsis, whole on hover and to a screen reader. */}
+      {attachLimitReached ? (
+        <span data-testid="composer-limit-warning" className="min-w-0 max-w-[45%] shrink truncate text-caption text-foreground" title={t("composer.attachLimitHint")}>
+          {t("composer.attachLimitHint")}
+        </span>
+      ) : null}
 
       {statusSlot}
 

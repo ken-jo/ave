@@ -599,6 +599,7 @@ export function ChatComposerDock({
           attachDisabledSubscriptionProvider={
             runtimeImageAttachmentProvider ?? runtimeFileAttachmentProvider
           }
+          attachLimitReached={attachmentSlotsFull(attachments)}
           onAttach={onAttach}
           rolePresets={rolePresets}
           activePresetId={activePresetId}
