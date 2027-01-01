@@ -31,7 +31,7 @@ import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { INVOCATION_PROXY_REFUSED_STATUS, openInvocationProxyListener, openInvocationProxySocketListener } from "./egress-invocation-listener.js";
 import {
   appOwnedSandboxPrivateRoots, aveHomeReadBoundaryRoots, getDefaultSensitiveReadDenyPaths, getDefaultSensitiveWriteDenyEntries,
-  getProtectedReadDenyFloor, getUserReadDenies, getUserWriteDenies, isOfflineHolderConfinementActive, runWithSandboxWritePreflight,
+  getProtectedReadDenyFloor, getUserReadDenies, isOfflineHolderConfinementActive, runWithSandboxWritePreflight,
 } from "./os-sandbox.js";
 import { assertContainedHolderEnvironment, assertShellExportableName } from "./launcher-environment.js";
 import { launcherPathFor, pinnedLauncherSha256 } from "./mxc-launcher.js";
@@ -542,9 +542,6 @@ export function linuxContainerPolicyModel(input: {
   const floors = [
     ...input.derivedRows,
     ...getDefaultSensitiveWriteDenyEntries().map(entry => policyFloorRow(typeof entry === "string" ? entry : entry.path, "ro", "protected-name", true)),
-    ...getUserWriteDenies().map(entry => policyFloorRow(
-      typeof entry === "string" ? entry : entry.path, "ro", "protected-name", typeof entry !== "string" && entry.literal === true,
-    )),
     ...[input.programs.launcher, input.programs.helper].map(path => policyFloorRow(posix.dirname(path), "ro", "protected-name", true)),
     ...denyRead.map(path => policyFloorRow(path, "denied", "read-boundary", false)),
     ...protectedFloor.map(path => policyFloorRow(path, "denied", "secrets", false)),

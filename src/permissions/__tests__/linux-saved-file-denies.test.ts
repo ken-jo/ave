@@ -1,7 +1,8 @@
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { syncBuiltinESMExports } from "node:module";
+import { basename, join } from "node:path";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { heldLinuxFileDenies, placesBeyondLinuxLimit } from "../linux-saved-file-denies.js";
 import { posixPolicyLookups } from "../mxc-posix.js";
 import { isolatedFileDenies, savedFileDenies } from "../rules/scoped-rule-matcher.js";
@@ -62,6 +63,30 @@ it.runIf(process.platform !== "win32")("finds what a command added, moved or ren
   expect(await look()).toContain("app/key.txt");
   renameSync(join(project, "a/b"), join(project, "c"));
   expect(await look()).toEqual(["a/key.txt", "app/[id]/key.txt", "app/key.txt", "c/key.txt", "c/new/key.txt"]);
+});
+
+it.runIf(process.platform !== "win32")("reads no folder again for the next start, which has a home of its own", async () => {
+  const look = (home: string) => {
+    mkdirSync(join(project, "..", home), { recursive: true });
+    const own = realpathSync(join(project, "..", home));
+    homes.push(own);
+    return held("Read(**/key.txt)", { own: [own], allowWrite: [project, own] });
+  };
+  const homes: string[] = [];
+  await new Promise(resolve => setTimeout(resolve, 80));
+  const reads = vi.spyOn(fs, "readdirSync");
+  syncBuiltinESMExports();
+  try {
+    expect(closed(await look(`${basename(project)}-home-1`))).toHaveLength(3);
+    expect(reads.mock.calls.length).toBeGreaterThan(0);
+    reads.mockClear();
+    expect(closed(await look(`${basename(project)}-home-2`))).toHaveLength(3);
+    expect(reads).not.toHaveBeenCalled();
+  } finally {
+    reads.mockRestore();
+    syncBuiltinESMExports();
+    for (const home of homes) rmSync(home, { recursive: true, force: true });
+  }
 });
 
 it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)("closes a folder it may not list as a whole", async () => {

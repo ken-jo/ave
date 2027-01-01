@@ -3229,7 +3229,7 @@ paths with it, and the composers of the isolation turn the same list into rows, 
   system's program folders leaves those open; a rule on one of them, or inside one, holds. Programs installed elsewhere are closed by such a rule.
 - On macOS a name in composed and in decomposed form is one file, as case is one. Beside one ASCII character `?` takes a run of other characters in
   the isolation, which is wider than in the file tools. The temporary file the system's shell writes for a here-document (`sh-thd-<number>` in the
-  folder the command starts in) stays open.
+  folder the command starts in) stays open: that shell takes no other folder for it, and without it `<<` fails in a closed project.
 - macOS holds a pattern by name, so also for files that appear later. Linux holds real paths: a pattern is looked up when the command starts,
   and the result is kept as long as no folder it was read from has changed. A folder that cannot be listed is closed whole. A rule that needs
   more than 1,000 mounts, or ten seconds to look up, refuses the command and names a spelling that works; the settings say so when it is saved.

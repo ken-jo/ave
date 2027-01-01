@@ -1,5 +1,6 @@
 import { getPolicyHome } from "../../shared/policy-home.js";
 import { placesBeyondLinuxLimit } from "../../permissions/linux-saved-file-denies.js";
+import { seatbeltHoldsFileDeny } from "../../permissions/seatbelt-profile.js";
 import { posixPolicyLookups } from "../../permissions/mxc-posix.js";
 import { isolatedFileDenies, savedFileDenies } from "../../permissions/rules/scoped-rule-matcher.js";
 import { desktopCalls, desktopProxy, wireObject } from "../../boot/desktop-loopback.js";
@@ -769,6 +770,10 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
       // The store's own check: refused prefixes, irreversible argv and wildcards outside the allowlist.
       try { validatePermissionRule({ pattern: parsed.pattern, action: parsed.action }); } catch (error) {
         return { ok: false, error: "invalid-rule", message: errorMessage(error) };
+      }
+      if (process.platform === "darwin" && parsed.action === "deny" && /^(?:Read|Edit)\(/u.test(parsed.pattern)
+        && !isolatedFileDenies(savedFileDenies(conversationLoop.getSessionExecutionCwd(), [parsed])).every(seatbeltHoldsFileDeny)) {
+        return { ok: false, error: "invalid-rule", message: "the path is too long for the isolation to hold" };
       }
     }
     try {

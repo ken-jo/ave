@@ -38,10 +38,12 @@ export async function heldLinuxFileDenies(input: {
   const rows: PolicyFloorRow[] = [];
   const unheld: string[] = [];
   const mounts = new Set<string>();
+  // The run's own folders are new at every start, and no rule is about them.
+  const searched = writes.filter(path => !isOwn(physical(path)));
   const roots = new Set(writes.map(physical));
   for (const deny of denies) {
     let paths: readonly string[];
-    try { paths = deny.path === "/" ? readdirSync("/").map(name => `/${name}`) : deny.pattern ? await matching(deny.path, writes, input.signal) : [deny.path]; }
+    try { paths = deny.path === "/" ? readdirSync("/").map(name => `/${name}`) : deny.pattern ? await matching(deny.path, searched, input.signal) : [deny.path]; }
     catch {
       input.signal.throwIfAborted();
       unheld.push(deny.rule);
