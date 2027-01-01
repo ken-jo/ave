@@ -2,6 +2,7 @@ import { accessSync, constants, lstatSync, opendirSync, realpathSync, statSync }
 import { posix } from "node:path";
 import { reportedBirthTimeNs, sameFileIdentity } from "../lib/file-identity.js";
 import type { ContainerBackend } from "../shared/container-platform.js";
+import { posixRealpath } from "../shared/local-path-io.js";
 import { canonicalWhereItExists } from "./mxc-runtime-root.js";
 import { mxcPolicyRows, type MxcFilesystemGrants, type MxcPolicyRows, type MxcWatchedRow } from "./mxc-windows.js";
 import { userDenyCoversPierce, type PolicyModel } from "./policy-model.js";
@@ -143,7 +144,7 @@ export function singleReadPosixLookups(lookups: PosixPolicyLookups): PosixPolicy
   const realpath = (path: string): string => {
     let reading = resolved.get(path);
     if (reading === undefined) {
-      try { reading = { path: realpathSync.native(path) }; }
+      try { reading = { path: posixRealpath(path) }; }
       catch (error) {
         if (!isAbsent(error)) throw error;
         reading = { absent: error };

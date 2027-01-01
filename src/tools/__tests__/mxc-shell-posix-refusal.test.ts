@@ -378,6 +378,28 @@ describe("POSIX container launch requests and refusals", () => {
     expect(grant).not.toHaveBeenCalled();
   });
 
+  it("records the background owner while the supervisor starts, and grants only once it is recorded", async () => {
+    const marker = deferred<void>();
+    harness.recordOwner.mockReturnValue(marker.promise);
+    const launch = await prepare({ backgroundable: true });
+    const grant = vi.fn(() => true);
+    const exited = deferred<{ cleanupUnverified: boolean }>();
+    let askGrant!: () => Promise<boolean>;
+    harness.startSupervisor.mockImplementation((_request, _timeout, _signal, _revoke, _label, _metadata, authorizeRun) => {
+      askGrant = () => authorizeRun(grant);
+      return { child: { pid: 42 }, completion: exited.promise };
+    });
+    launch.start("test:refusal", authorize, () => true).completion.catch(() => {});
+    expect(harness.recordOwner).toHaveBeenCalledExactlyOnceWith(expect.any(String), 42, expect.any(String), undefined, lifecycle.signal);
+    const granted = askGrant();
+    await new Promise(resolve => setImmediate(resolve));
+    expect(grant).not.toHaveBeenCalled();
+    marker.resolve();
+    await expect(granted).resolves.toBe(true);
+    expect(grant).toHaveBeenCalledOnce();
+    exited.resolve({ cleanupUnverified: false });
+  });
+
   it("refuses a route replacement while the background marker is pending", async () => {
     const started = deferred<void>();
     const marker = deferred<void>();

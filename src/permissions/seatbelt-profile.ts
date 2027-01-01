@@ -154,8 +154,9 @@ const SHELL_BASELINE = `(version 1)
 // Each operation a rule names is compiled again with all of its paths, at every start. The wildcard holds create and unlink
 // unless a rule allows them by name, and only the absent `.git` folders of `buildSeatbeltShellProfile` do, above every rule.
 const FILE_WRITE_DENY = "file-write*";
-const WRITE_DENY = `${FILE_WRITE_DENY} network-bind network-outbound`;
-const READ_DENY = `file-read* file-read-metadata ${WRITE_DENY}`;
+const FILE_READ_DENY = "file-read* file-read-metadata";
+// A path filter on a network operation matches Unix sockets alone, and those are open only beneath a socket root.
+const SOCKET_DENY = "network-bind network-outbound";
 const MOVE_DENY = "file-write-unlink file-write-create";
 // The SDK's run-cleanup names, and Ave's holder labels: only their own builders write rules for them.
 const RESERVED_PROFILE_TEXT = ["com.microsoft.mxc.run.", "dev.ave.holder."] as const;
@@ -398,6 +399,10 @@ function buildSeatbeltProfile(input: SeatbeltProfileInput, proxyPort: number | n
   const literal = (path: string) => pathFilter("literal", path);
   const filtersFor = (operation: "literal" | "subpath", paths: readonly string[]) => manyPathFilters(operation, paths, lookups.foldsCase);
   const atOrBelow = pathCoverage(lookups.foldsCase);
+  // `(deny default)` already refuses what no rule allows, so a deny names an operation only where some rule could allow it.
+  const withSockets = (operations: string) => unixSocketRoots.length === 0 ? operations : `${operations} ${SOCKET_DENY}`;
+  const WRITE_DENY = withSockets(FILE_WRITE_DENY);
+  const READ_DENY = `${FILE_READ_DENY} ${WRITE_DENY}`;
 
   const rows = [...new Set([...readwrite, ...readonly])];
   const writable = new Set(readwrite);
@@ -444,7 +449,11 @@ function buildSeatbeltProfile(input: SeatbeltProfileInput, proxyPort: number | n
     if (exceptions.length === 0) wholeDenies.push(path);
     else readDenies.push(`(require-all ${subpath(path)} ${[...new Set(exceptions)].map(exception => `(require-not ${exception})`).join(" ")})`);
   }
-  addDeny(forms, READ_DENY, [...filtersFor("subpath", wholeDenies), ...readDenies]);
+  const openToWrites = [...effectiveWriteRoots, ...unixSocketRoots, "/dev"];
+  const foldedAtOrBelow = pathCoverage(true);
+  const meetsWrites = (path: string) => openToWrites.some(root => foldedAtOrBelow(path, root) || foldedAtOrBelow(root, path));
+  addDeny(forms, FILE_READ_DENY, filtersFor("subpath", wholeDenies.filter(path => !meetsWrites(path))));
+  addDeny(forms, READ_DENY, [...filtersFor("subpath", wholeDenies.filter(meetsWrites)), ...readDenies]);
 
   forms.push(macWriteRootNameRules(effectiveWriteRoots, true), macWriteRootLinkedNameRules(effectiveWriteRoots, true), GIT_METADATA_RULES);
   // These names identify the directory entries traversed during discovery. Resolving them would pin their targets instead.
