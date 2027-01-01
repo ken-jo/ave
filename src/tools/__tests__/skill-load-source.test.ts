@@ -1,4 +1,5 @@
 // The question belongs to a skill's installation, so reading an installed one is the plain read of the permission decision tree, whoever wrote its text.
+import { COMMAND_LINE } from "../../__tests__/support/turn-start.js";
 import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -47,7 +48,7 @@ describe("an installed skill loads without asking", () => {
     try {
       const [result] = await new ToolExecutor(registry, undefined, manager, undefined, gate, undefined).executeAll([{ id: "call", name: "skill_load", input: { skillName } }], {
         sessionId: "s", executionCwd: root,
-        permissionContext: { trustOrigin: "llm-tool-arg", ...(person ? {} : { ownerUnattended: true, approvalSurface: "unavailable" }) },
+        permissionContext: { trustOrigin: "llm-tool-arg", ...(person ? {} : { start: COMMAND_LINE, approvalSurface: "unavailable" }) },
       });
       return requestAndWait.mock.calls.length > 0 ? "card" : String(result?.content).startsWith("<ave-skill") ? "loads" : "refused";
     } finally { nobody.disposeAll(); }

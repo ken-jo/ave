@@ -1,3 +1,4 @@
+import { nobodyToAsk, startedOnCommandLine } from "../shared/turn-start.js";
 import { randomUUID } from "node:crypto";
 import type { PermissionCheckResult, PermissionManager } from "../permissions/permission-manager.js";
 import { admitApprovalAnswer, approvalReasonFields, hostApprovalDenialReason, type AnsweredRecord, type ApprovalDecision, type ApprovalGate, type ApprovalPort } from "../permissions/approval-gate.js";
@@ -53,7 +54,7 @@ export function createHookCommandAuthorizer(deps: {
     const projectRulesCwd = projectDir === cwd ? cwdIdentity.realpath : projectDir;
     if (plan.mode === "plain") await deps.permissionManager.ensurePermissionRulesLoaded(projectRulesCwd);
     else await deps.permissionManager.ensureProjectRulesLoaded(projectRulesCwd);
-    const noApprover = () => turnPolicy?.headless === true || turnPolicy?.approvalSurface === "unavailable" ||
+    const noApprover = () => nobodyToAsk(turnPolicy) ||
       (isOrdinaryHostShellPlan(plan) && turnPolicy?.autonomousHostCommands === true) ||
       deps.approvalGate.hasToolApprovalRecipient?.(payload.sessionId) === false;
     if (plan.mode === "plain" && projectRulesCwd !== cwdIdentity.realpath && noApprover()) {
@@ -68,7 +69,7 @@ export function createHookCommandAuthorizer(deps: {
       hostShellCwdIdentity: cwdIdentity,
       sessionId: payload.sessionId,
       get headless() { return plan.mode === "plain" ? noApprover() : turnPolicy?.headless; },
-      ownerUnattended: turnPolicy?.ownerUnattended,
+      start: turnPolicy?.start,
       approvalSurface: turnPolicy?.approvalSurface,
       remoteControllerAuthority: turnPolicy?.remoteControllerAuthority,
       floor: turnPolicy?.floor,
@@ -136,7 +137,7 @@ export function createHookCommandAuthorizer(deps: {
         args: { ...args, hook: hook.id, event: payload.hookType }, reason: result.reason,
         ...approvalReasonFields(result, { fileTarget: false, shell: true, commandText: args }),
         source: "builtin", createdAt: Date.now(), sessionId: payload.sessionId, trustOrigin: payload.trustOrigin,
-        evaluationContext, ownerUnattended: turnPolicy?.ownerUnattended, abortSignal,
+        evaluationContext, ownerUnattended: startedOnCommandLine(turnPolicy?.start), abortSignal,
         remoteControllerAuthority, remoteControllerOrigin: remoteControllerOriginOf(remoteControllerAuthority),
         reviewerVerdict: result.reviewer?.verdict, reviewerOutcome: result.reviewer?.outcome,
         reviewerApprovalBasis: result.reviewer?.approvalBasis,

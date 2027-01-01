@@ -1,3 +1,4 @@
+import { COMMAND_LINE_ALLOW } from "../../__tests__/support/turn-start.js";
 import { testSurface } from "../../__tests__/support/approval-surface.js";
 vi.mock("../../shared/windows-path-facts.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
 vi.mock("../../shared/windows-configuration-handles.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationHandles(await original()));
@@ -235,8 +236,8 @@ describe("egress ask callback — a run started with Allow on the command line",
     const manager = new PermissionManager(join(dir, "permissions.json"));
     manager.setMode("allow");
     manager.addSessionRule("another-session", "Network(elsewhere.example:443)");
-    owners.set(SHELL_TOKEN, { ...interactiveShell, context: { ...interactiveShell.context, approvalSurface: "unavailable", ownerUnattended: true,
-      permissionContext: { ownerUnattended: true, commandLineAllow: true } } });
+    owners.set(SHELL_TOKEN, { ...interactiveShell, context: { ...interactiveShell.context, approvalSurface: "unavailable",
+      permissionContext: { start: COMMAND_LINE_ALLOW } } });
     const gate = new ApprovalGate(null);
     try {
       answer = createApprovalGateEgressRequester(gate, manager);
@@ -255,8 +256,8 @@ describe("egress ask callback — a run started with Allow on the command line",
     manager.setMode("allow");
     const gate = new ApprovalGate(null);
     const onNoApprover = vi.fn();
-    owners.set(SHELL_TOKEN, { ...interactiveShell, context: { ...interactiveShell.context, approvalSurface: "unavailable", ownerUnattended: true, onNoApprover,
-      permissionContext: { ownerUnattended: true, commandLineAllow: true } } });
+    owners.set(SHELL_TOKEN, { ...interactiveShell, context: { ...interactiveShell.context, approvalSurface: "unavailable", onNoApprover,
+      permissionContext: { start: COMMAND_LINE_ALLOW } } });
     answer = createApprovalGateEgressRequester(gate, manager);
     const ask = bothPhases(rawCallback(undefined, createShellNetworkPermissionEvaluator(manager)));
     const connection = listener(SHELL_TOKEN, ["140.82.112.3"]);
@@ -498,7 +499,6 @@ describe("egress ask callback — shell calls", () => {
       evaluation: expect.objectContaining({ permission: expect.objectContaining({ decision: "ask" }) }),
       origin: "shell",
       headless: false,
-      ownerUnattended: false,
       approvalSurface: "interactive",
       workspaceRoot: PROJECT,
       sessionId: "session-1",

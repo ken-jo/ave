@@ -136,7 +136,7 @@ person's ask or deny rules still apply. A folder the person picks through
 
 Write `"annotations": { "destructiveHint": true }` on a tool whose effect cannot be
 undone, and Ave asks each time your page calls it. A manifest with this hint must set
-`requires.minAppVersion` to `"0.17.4"`, the first Ave release that knows it, because earlier
+`requires.minAppVersion` to `"0.18.0"`, the first Ave release that knows it, because earlier
 versions refuse the manifest. The hint cannot be combined with `readOnlyHint: true`.
 
 Panel approval cards appear in the focused main window,

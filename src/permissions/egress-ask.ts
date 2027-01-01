@@ -1,5 +1,6 @@
 // Unknown/unvouched identities deny; workers reach only declared/model endpoints, never prompt or inherit shell grants. Shells require a matching grant or explicit foreground approval; disabled asks and unattended calls deny.
 // Decide by name before DNS/routing, then recheck the resolved destination class; changed classes require fresh consent. Match origin in both phases so grants stay within their approved destination class. Exceptions and every value except literal true deny; audit each final decision with its reason.
+import { nobodyToAsk } from "../shared/turn-start.js";
 import { isIP } from "node:net";
 import { AveHomeConfigurationRefusedWriteError } from "../shared/ave-home.js";
 import { isRemoteControllerBoundToSession, refreshRemoteControllerBoundToSession } from "../shared/chat-origin.js";
@@ -44,7 +45,6 @@ export type EgressApprovalRequest = EgressShellApprovalRequest;
 // A Bash or PowerShell tool call's ask, on the approval dock.
 export interface EgressShellApprovalRequest extends EgressApprovalRequestCommon {
   readonly headless?: boolean;
-  readonly ownerUnattended?: boolean;
   readonly toolApprovalWait?: ToolApprovalWait;
   readonly permissionContext?: ShellEgressContext["permissionContext"];
   readonly onNoApprover?: () => void;
@@ -328,7 +328,7 @@ export function createEgressAskCallback(deps: EgressAskDeps): SandboxAskCallback
   ): Promise<AskAnswer> => {
     const requester = deps.requester();
     if (requester === undefined) {
-      const noApprover = owner.context.headless || owner.context.approvalSurface === "unavailable" || !deps.shellAskEnabled();
+      const noApprover = nobodyToAsk(owner.context) || !deps.shellAskEnabled();
       if (noApprover) owner.context.onNoApprover?.();
       return { allow: false, decision: deny("prompt", noApprover ? NO_APPROVER_MESSAGE : EGRESS_DENY_REASONS.noSurface) };
     }
@@ -344,7 +344,6 @@ export function createEgressAskCallback(deps: EgressAskDeps): SandboxAskCallback
       toolName: owner.toolName,
       toolUseId: owner.toolUseId,
       headless: owner.context.headless === true,
-      ownerUnattended: owner.context.ownerUnattended === true,
       ...(owner.context.toolApprovalWait ? { toolApprovalWait: owner.context.toolApprovalWait } : {}),
       ...(owner.context.permissionContext ? { permissionContext: owner.context.permissionContext } : {}),
       ...(owner.context.onNoApprover ? { onNoApprover: owner.context.onNoApprover } : {}),
