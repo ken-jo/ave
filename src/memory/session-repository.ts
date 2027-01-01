@@ -77,7 +77,7 @@ import {
 } from "./session-turn-journal.js";
 
 import { isSuggestionsSession } from "../shared/suggestions-session.js";
-import { openFeatureNamespace } from "../main/storage/feature-namespace.js";
+import { openFeatureNamespace, preparePrivateFileDirectory } from "../main/storage/feature-namespace.js";
 import { platformHost } from "../main/platform-host.js";
 
 const log = createLogger("memory");
@@ -96,19 +96,35 @@ function collectScheduleRun(line: string, records: ScheduleRunRecord[]): void {
   else log.warn("Rejected invalid schedule run transcript record");
 }
 
+function* transcriptRows(bytes: Buffer): Generator<unknown> {
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  for (let start = 0; start < bytes.length;) {
+    const next = bytes.indexOf(0x0a, start);
+    const line = decoder.decode(bytes.subarray(start, next < 0 ? bytes.length : next));
+    start = next < 0 ? bytes.length : next + 1;
+    if (line.trim()) yield JSON.parse(line);
+  }
+}
+
+function needsSalvage(bytes: Buffer): boolean {
+  try {
+    for (const row of transcriptRows(bytes)) {
+      if (!isRecord(row)) return true;
+    }
+    return false;
+  } catch (error) {
+    if (error instanceof SyntaxError || error instanceof TypeError) return true;
+    throw error;
+  }
+}
+
 // Display readers can salvage rows. A child about to resume or replace an
 // unfamiliar transcript must prove the entire file readable before recovery.
 function readChildTranscript(bytes: Buffer, messages?: unknown[]): ScheduleRunRecord[] {
   const records: ScheduleRunRecord[] = [];
   let hasMessage = false;
   try {
-    const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-    for (let start = 0; start < bytes.length;) {
-      const next = bytes.indexOf(0x0a, start);
-      const line = decoder.decode(bytes.subarray(start, next < 0 ? bytes.length : next));
-      start = next < 0 ? bytes.length : next + 1;
-      if (!line.trim()) continue;
-      const row: unknown = JSON.parse(line);
+    for (const row of transcriptRows(bytes)) {
       if (isScheduleRunRecord(row)) {
         const record = storedSchedule(row);
         if (!record) throw new TypeError();
@@ -1373,12 +1389,39 @@ export class SessionRepository {
     return { replace: lines => writeUtf8FileAtomic(targetPath, lines, undefined, SYNC_UI_BLOCKING_ATTEMPTS) };
   }
 
+  // The session artifact directory already follows deleteSessionArtifacts.
+  // One exclusive, durable copy is enough. A different damaged original
+  // must not silently replace it or be lost to a second repair.
+  private async keepDamagedOriginal(id: string, bytes: Buffer): Promise<void> {
+    const path = join(this.sessionsDir, id, "original.damaged-jsonl");
+    await preparePrivateFileDirectory(path);
+    this.assertSessionWritable(id);
+    const existing = lstatSync(path, { throwIfNoEntry: false });
+    if (existing) {
+      if (!existing.isFile() || existing.nlink !== 1 || existing.size !== bytes.length || !(await readFile(path)).equals(bytes)) {
+        throw new Error("An earlier damaged transcript must be recovered first");
+      }
+      await syncExistingFile(path);
+    } else {
+      const file = await open(path, "wx", 0o600);
+      try {
+        await file.writeFile(bytes);
+        await file.sync();
+      } finally {
+        await file.close();
+      }
+    }
+    syncDirectorySync(join(this.sessionsDir, id));
+    log.warn({ sessionId: id }, "Preserved the unreadable transcript in original.damaged-jsonl");
+  }
+
   protected async writeSessionTranscriptLocked(sessionId: string, targetPath: string, messages: unknown[], schedules?: ScheduleRunRecord[], archiveNumber?: number): Promise<void> {
     this.assertSessionWritable(sessionId);
     if (!schedules && this.isLargeSession(sessionId) && !this.continuesLargeTranscript(targetPath, messages)) {
       throw new Error("Large session resume required before saving");
     }
     const publication = this.bindTranscriptReplacement(sessionId, targetPath, archiveNumber);
+    const source = !schedules && fileVersion(targetPath);
     const prepared = await this.prepareSessionMessagesForDisk(sessionId, messages);
     let bytes: Buffer | undefined;
     try {
@@ -1400,7 +1443,13 @@ export class SessionRepository {
         // Only a failed sync may use the atomic writer, never a lost owner or changed source.
       }
     }
-    if (!synced) await publication.replace(lines);
+    if (!synced) {
+      if (bytes && !sessionId.startsWith("sub-") && !this.ownedTranscript(targetPath) && needsSalvage(bytes)) {
+        await this.keepDamagedOriginal(sessionId, bytes);
+      }
+      if (!schedules && source !== fileVersion(targetPath)) throw new Error("Transcript changed during save");
+      await publication.replace(lines);
+    }
     else if (bytes && publication.verifyUnchanged) await verifySyncedTranscript(targetPath, bytes, publication.verifyUnchanged);
     const version = fileVersion(targetPath);
     if (version) this.rememberReferences(targetPath, version, {
@@ -2689,7 +2738,6 @@ export class SessionRepository {
         throw new Error("Invalid helper isolation marker");
       }
       if (!preview) syncDirectorySync(this.sessionsDir);
-      return null;
     }
     const before = marker ? lstatSync(targetPath, { bigint: true, throwIfNoEntry: false }) : undefined;
     try {
@@ -2700,7 +2748,7 @@ export class SessionRepository {
         || realpathSync(this.sessionsDir) !== this.sessionDirectoryIdentity) throw error;
       // Flush a denial before committing any detach. Even a later restoration
       // of the old metadata must not revive the child's former authority.
-      if (!preview) {
+      if (!preview && !prior) {
         writeFileSync(marker, "", { flag: "wx", mode: 0o600, flush: true });
         syncDirectorySync(this.sessionsDir);
         if (versionOf(before) !== fileVersion(targetPath)) throw new Error("Child metadata changed during detach");
@@ -2716,7 +2764,7 @@ export class SessionRepository {
     for (const { sessionId, targetPath } of this.sessionMetadataTargets()) {
       try {
         const parsed = this.readForDetach(sessionId, targetPath, true);
-        if (parsed && sessionMetadataInProject(parsed, projectRoot)) count += 1;
+        if (parsed && (this.isIsolatedChild(sessionId) || sessionMetadataInProject(parsed, projectRoot))) count += 1;
       } catch (error) {
         log.warn({ sessionId }, "Could not read workspace metadata");
         throw Object.assign(new Error("workspace session metadata unreadable"), { code: "SESSION_METADATA_INVALID", cause: error });
@@ -2735,15 +2783,33 @@ export class SessionRepository {
     if (!key) return 0;
     this.bumpProjectRootGeneration(key);
     this.detachedProjectRoots.add(key);
+    return this.detachBindings(this.sessionMetadataTargets(), projectRoot);
+  }
 
+  // A restored file is not an authorization to restore its previous project.
+  // Reuse the normal locked detach and index repair on restart.
+  async recoverIsolatedChildren(): Promise<void> {
+    if (!this.childStore) return;
+    const targets = readdirIfPresent(this.sessionsDir)
+      .filter(name => name.endsWith(".detached-unreadable"))
+      .map(name => name.slice(0, -".detached-unreadable".length))
+      .filter(id => this.isolationPath(id))
+      .map(sessionId => ({ sessionId, targetPath: join(this.sessionsDir, `${sessionId}.meta.json`) }))
+      .sort((a, b) => a.targetPath.localeCompare(b.targetPath));
+    if (targets.length) await this.detachBindings(targets);
+  }
+
+  private async detachBindings(
+    metadataTargets: Array<{ sessionId: string; targetPath: string }>, projectRoot?: string,
+  ): Promise<number> {
     type DetachPlan = {
       sessionId: string;
       targetPath: string;
       version: string;
       normalized: SessionMetadata;
       next: Record<string, unknown>;
+      marker?: string;
     };
-    const metadataTargets = this.sessionMetadataTargets();
     const owner = this.bindMetadataOwner();
     if (owner) await owner.ready(metadataTargets);
 
@@ -2766,8 +2832,14 @@ export class SessionRepository {
       // Preflight every candidate while all locks are held before rewriting any metadata.
       for (const { sessionId, targetPath } of metadataTargets) {
         try {
+          const marker = this.isIsolatedChild(sessionId) ? this.isolationPath(sessionId) : undefined;
+          if (!marker && projectRoot === undefined) continue;
+          const original = marker && fileVersion(targetPath);
           const parsed = this.readForDetach(sessionId, targetPath, false);
-          if (parsed === null || !sessionMetadataInProject(parsed, projectRoot)) continue;
+          if (parsed === null || (!marker && (!projectRoot || !sessionMetadataInProject(parsed, projectRoot)))) continue;
+          if (marker && (parsed.sessionKind !== "subagent" || !original || original !== fileVersion(targetPath))) {
+            throw new Error("Invalid restored child metadata");
+          }
           const normalized = normalizeSessionMetadata(parsed);
           const terminalTombstone = this.detachedWireTerminalTombstones.get(sessionId);
           const next = terminalTombstone
@@ -2775,7 +2847,7 @@ export class SessionRepository {
             : detachProjectBinding(parsed);
           const version = fileVersion(targetPath);
           if (!version) throw new Error("Session metadata disappeared during preflight");
-          plans.push({ sessionId, targetPath, version, normalized, next });
+          plans.push({ sessionId, targetPath, version, normalized, next, marker });
         } catch (error) {
           // Return stable retryable errors; parser diagnostics may echo private source text.
           const errorName = error instanceof Error ? error.name : "UnknownError";
@@ -2789,11 +2861,16 @@ export class SessionRepository {
 
       await this.withSearchSourceChange(async () => {
         // Keep root intent active through partial I/O failure so retry can repair metadata and the complete index.
-        for (const { sessionId, targetPath, version, normalized, next } of plans) {
+        for (const { sessionId, targetPath, version, normalized, next, marker } of plans) {
           await this.replaceSessionFile(targetPath, JSON.stringify(next, null, 2), { version, metadataId: sessionId });
+          if (marker) {
+            unlinkIfPresent(marker);
+            syncDirectorySync(this.sessionsDir);
+          }
+          const key = projectRootKey(normalized.projectRoot ?? projectRoot ?? "");
           const sessionTombstones = this.detachedProjectRootsBySession.get(sessionId)
             ?? new Set<string>();
-          sessionTombstones.add(key);
+          if (key) sessionTombstones.add(key);
           this.detachedProjectRootsBySession.set(sessionId, sessionTombstones);
           if (!this.detachedWireTerminalTombstones.has(sessionId)) {
             this.rememberDetachedWireTerminal(sessionId, {
@@ -3425,6 +3502,8 @@ export class SessionRepository {
           // Recovery uses the transcript as the commit point for artifact removal.
           unlinkIfPresent(transcript);
         }
+        const marker = this.isolationPath(sessionId);
+        if (marker) unlinkIfPresent(marker);
         this.sessionSummaries.delete(sessionId);
         transcriptWriteStates.delete(transcript);
         this.detachedProjectRootsBySession.delete(sessionId);

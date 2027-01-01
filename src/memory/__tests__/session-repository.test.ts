@@ -101,6 +101,29 @@ describe("SessionRepository", () => {
     await cleanupTmpDir(dir);
   });
 
+  it("preserves the exact damaged original through repair and removes it on deletion", async () => {
+    const id = "aaaaaaaa-1111-2222-3333-444444444444";
+    const path = join(dir, "sessions", `${id}.jsonl`);
+    const copy = join(dir, "sessions", id, "original.damaged-jsonl");
+    const first = { role: "user", content: "surviving row" };
+    const damaged = Buffer.concat([Buffer.from(`${JSON.stringify(first)}\n{"content":"`), Buffer.from([0xff])]);
+    writeFileSync(path, damaged);
+    const rows = repository.loadSession(id) ?? [];
+    expect(rows).toHaveLength(1);
+    expect(existsSync(copy)).toBe(false);
+    await repository.saveSession(id, rows);
+    expect(readFileSync(copy)).toEqual(damaged);
+    await repository.saveSession(id, [...rows, { role: "assistant", content: "continued" }]);
+    expect(repository.loadSession(id)).toHaveLength(2);
+    expect(readFileSync(copy)).toEqual(damaged);
+    writeFileSync(path, "another damaged source");
+    await expect(repository.saveSession(id, rows)).rejects.toThrow("earlier damaged transcript");
+    expect(readFileSync(path, "utf8")).toBe("another damaged source");
+    expect(readFileSync(copy)).toEqual(damaged);
+    await repository.deleteSession(id);
+    expect(existsSync(copy)).toBe(false);
+  });
+
   it.each(["routine", "subagent", undefined] as const)("excludes result reads from %s metadata", async (sessionKind) => {
     const id = "aaaaaaaa-1111-2222-3333-444444444444";
     for (const toolHelp of ["compact-result-read", "compact-reference-catalog", "compact-file-batches"] as const) {

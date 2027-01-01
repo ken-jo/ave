@@ -568,6 +568,8 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
         writeFileSync(path, "PRIVATE_ROW invalid text\n");
       }
       const before = existsSync(path) ? readFileSync(path) : undefined;
+      const metaPath = join(tmpHome, "subagent", "sessions", `${id}.meta.json`);
+      const waiting = readFileSync(metaPath);
       const provider = new ScriptedProvider(endTurnScript("Continuation accepted"));
       const restore = patchProvider(provider);
       const onError = vi.fn();
@@ -587,14 +589,58 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
         if (mode === "missing") expect(existsSync(path)).toBe(false);
         else {
           expect(readFileSync(path)).toEqual(before);
+          expect(readFileSync(metaPath)).toEqual(waiting);
           await expect(subStore.sessions.saveSession(id, [first])).rejects.toThrow(/child transcript/);
           expect(readFileSync(path)).toEqual(before);
+
+          writeFileSync(path, [first, { role: "assistant", content: "Earlier answer" }].map(row => JSON.stringify(row)).join("\n"));
+          const retry = await runner.resume(id, "continue", "waiting");
+          expect(retry).toMatchObject({ ok: true, childSessionId: id, stopReason: "end_turn" });
+          expect(provider.turnsServed).toBe(1);
         }
       } finally {
         restore();
       }
     },
   );
+
+  it("keeps the live waiting child available after refusing a damaged transcript", async () => {
+    const { subStore, runner } = makeNoopRunner();
+    const origin = "092d865f-192a-48ae-8603-8a838c39d4dc";
+    const restore = patchProvider(waitingSpawnProvider());
+    const spawned = await runner.spawn({
+      title: "waiting",
+      instructions: "collect evidence",
+      toolScope: exactToolScope(["noop"]),
+      maxRounds: 2,
+      originSessionId: origin,
+      spawnId: "original",
+    }).finally(restore);
+    const id = spawned.childSessionId;
+    const waiting = runner.getRunStatus(id, origin);
+    expect(waiting?.taskState).toBe("TASK_STATE_INPUT_REQUIRED");
+    const path = join(tmpHome, "subagent", "sessions", `${id}.jsonl`);
+    const intact = readFileSync(path);
+    // Individually valid rows are still corrupt if the tool result has no preceding call.
+    writeFileSync(path, JSON.stringify({ role: "tool_result", toolUseId: "missing", content: "unpaired" }));
+    const provider = cleanSpawnProvider();
+    const restoreProvider = patchProvider(provider);
+    try {
+      const refusal = await runner.resume(id, "continue", "waiting", undefined, origin, "damaged-attempt");
+      expect(refusal.ok).toBe(false);
+      expect(provider.turnsServed).toBe(0);
+      expect(runner.getRunStatus(id, origin)).toEqual(waiting);
+      expect(runner.getRunStatus("original", origin)).toEqual(waiting);
+
+      writeFileSync(path, intact);
+      const retry = await runner.resume(id, "continue", "waiting", undefined, origin, "retry");
+      expect(retry).toMatchObject({ ok: true, childSessionId: id, stopReason: "end_turn" });
+      expect(provider.turnsServed).toBe(1);
+      expect(subStore.sessions.loadSessionMetadata(id)?.budgetResumeCount).toBe(1);
+    } finally {
+      restoreProvider();
+    }
+  });
 
   it("returns the missing-transcript code when an owned child has no persisted messages", async () => {
     const toolRegistry = new ToolRegistry();

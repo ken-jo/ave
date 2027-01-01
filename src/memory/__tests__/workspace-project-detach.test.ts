@@ -1,5 +1,5 @@
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -405,7 +405,7 @@ describe("MemoryManager workspace project detachment", () => {
     expect(memory.sessions.loadSessionMetadata(SESSION_A)?.projectRoot).toBeUndefined();
   });
 
-  it("detaches healthy children and keeps a damaged child isolated even after its metadata is restored", async () => {
+  it("reopens a restored child only after retrying detach removes its saved project", async () => {
     vi.stubEnv("AVE_HOME", dir);
     const aveDir = openFeatureNamespace("subagent", dir, { role: "ordinary" }).dir;
     const broken = `sub-56943b9c-${SESSION_A}`;
@@ -413,12 +413,13 @@ describe("MemoryManager workspace project detachment", () => {
     const other = `sub-56943b9c-${SESSION_OTHER}`;
     const beta = "C:\\Work\\Beta";
     const path = join(aveDir, "sessions", `${broken}.meta.json`);
+    const marker = join(aveDir, "sessions", `${broken}.detached-unreadable`);
     const damaged = Buffer.from('{"sessionKind":"subagent","projectRoot":');
     let sessions = new SessionRepository({ aveDir });
     try {
       for (const id of [broken, healthy, other]) {
         await sessions.saveSessionMetadata(id, {
-          sessionKind: "subagent", projectRoot: id === other ? beta : ROOT, sourceTools: ["read"],
+          sessionKind: "subagent", projectRoot: id === other ? beta : ROOT, projectName: id === other ? "Beta" : "Alpha", sourceTools: ["read"],
           originSessionId: "7edb0fc2-f6fe-480a-8e72-195fde64e22a", subAgentTitle: "Child",
         });
         await sessions.saveSession(id, [{ role: "user", content: `message-${id}` }]);
@@ -444,12 +445,47 @@ describe("MemoryManager workspace project detachment", () => {
       sessions = new SessionRepository({ aveDir });
       sessions.allowProjectRoot(ROOT);
       expect(sessions.loadSessionMetadata(broken)).toBeNull();
-      expect(sessions.countSessionsInProject(ROOT)).toBe(0);
+      expect(sessions.loadSession(broken)).toBeNull();
+      expect(sessions.countSessionsInProject(ROOT)).toBe(1);
+      expect(existsSync(marker)).toBe(true);
       await expect(sessions.updateSessionRowFields(broken, { title: "Retry" })).rejects.toThrow();
       expect(readFileSync(path)).toEqual(backup);
       await sessions.verifyOrRebuildSearchIndex();
       expect(sessions.searchSessions("message-", { kind: "all" }).map(hit => hit.sessionId).sort())
         .toEqual([healthy, other].sort());
+
+      expect(await sessions.detachSessionsFromProject(ROOT)).toBe(1);
+      expect(existsSync(marker)).toBe(false);
+      expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({
+        sessionKind: "subagent", sourceTools: ["read"], originSessionId: "7edb0fc2-f6fe-480a-8e72-195fde64e22a", subAgentTitle: "Child",
+      });
+      expect(sessions.loadSession(broken)).toMatchObject([{ role: "user", content: `message-${broken}` }]);
+      expect(sessions.searchSessions(`message-${broken}`, { kind: "subagent", projectRoot: ROOT })).toEqual([]);
+      expect(sessions.searchSessions(`message-${broken}`, { kind: "subagent" })).toHaveLength(1);
+      await sessions.updateSessionRowFields(broken, { title: "Recovered" });
+      expect(sessions.loadSessionMetadata(broken)).toMatchObject({ title: "Recovered", projectRoot: undefined });
+      expect(await sessions.detachSessionsFromProject(ROOT)).toBe(0);
+    } finally {
+      sessions.closeSearchIndex();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("removes the unreadable marker when deleting a still isolated child", async () => {
+    vi.stubEnv("AVE_HOME", dir);
+    const aveDir = openFeatureNamespace("subagent", dir, { role: "ordinary" }).dir;
+    const sessions = new SessionRepository({ aveDir });
+    const id = `sub-e3b0c442-${SESSION_A}`;
+    const marker = join(aveDir, "sessions", `${id}.detached-unreadable`);
+    try {
+      await sessions.saveSession(id, [{ role: "user", content: "Waiting" }]);
+      writeFileSync(join(aveDir, "sessions", `${id}.meta.json`), "{");
+      expect(await sessions.detachSessionsFromProject(ROOT)).toBe(0);
+      expect(existsSync(marker)).toBe(true);
+      await sessions.deleteSession(id);
+      expect(existsSync(marker)).toBe(false);
+      expect(sessions.hasSessionTranscript(id)).toBe(false);
+      expect(sessions.wasSessionDeleted(id)).toBe(true);
     } finally {
       sessions.closeSearchIndex();
       vi.unstubAllEnvs();

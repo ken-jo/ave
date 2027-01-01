@@ -4292,7 +4292,15 @@ export class SubAgentRunner {
       loaded = await child.loadSession(resumeId);
     } catch (error) {
       if (!(error instanceof SessionTranscriptCorruptError)) throw error;
-      return await finishAuthorizedFailure("sub-agent resume: damaged session history; original preserved");
+      const message = "sub-agent resume: damaged session history; original preserved";
+      if (executionPolicy || cancellation.signal.aborted) return await finishAuthorizedFailure(message);
+      // No local turn ran. Fail only the attempt so repairing the transcript can resume the same waiting child.
+      unregisterResumeChild();
+      if (this.trackedRuns.get(resumeId) === trackedRun) {
+        if (priorTrackedRun) this.attachTrackedRunChildAlias(priorTrackedRun);
+        else this.trackedRuns.delete(resumeId);
+      }
+      return finishAttemptFailure(message);
     }
     if (!loaded) {
       return await finishAuthorizedFailure(
