@@ -248,11 +248,22 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
     expect(commit.isError, commit.output).toBe(false);
     expect(commit.output).toContain("contained");
 
-    const plain = join(base, "plain-with-folder");
-    mkdirSync(join(plain, "sub"), { recursive: true });
-    const edge = await run(plain, "New-Item -ItemType Directory -Path ..\\.git -ErrorAction Stop", [plain], { cwdOverride: join(plain, "sub") });
-    expect(edge.isError, edge.output).toBe(true);
-    expect(existsSync(join(plain, ".git"))).toBe(false);
+    const outside = join(base, "saved-folder");
+    const plain = join(outside, "plain-with-folder");
+    for (const name of ["plain-with-folder/sub", "other"]) mkdirSync(join(outside, name), { recursive: true });
+    const create = (path: string) => `New-Item -ItemType Directory -Path '${path}' -ErrorAction Stop`;
+    for (const [cwd, folders] of [[join(plain, "sub"), [plain]], [join(outside, "other"), [plain, outside]]] as const) {
+      const status = await run(plain, "git status", [...folders], { cwdOverride: cwd });
+      expect(status.isError, status.output).toBe(true);
+      expect(status.output).toMatch(/this folder is not a git repository|fatal: not a git repository/iu);
+      const allowed = await run(plain, create("control"), [...folders], { cwdOverride: cwd });
+      expect(allowed.isError, allowed.output).toBe(false);
+      for (const marker of [join(plain, ".git"), join(cwd, ".git")]) {
+        const refused = await run(plain, create(marker), [...folders], { cwdOverride: cwd });
+        expect(refused.isError, refused.output).toBe(true);
+        expect(existsSync(marker)).toBe(false);
+      }
+    }
   });
 
   it("refuses planting an alternates file and keeps objects\\info writable", timeout, async (testContext) => {

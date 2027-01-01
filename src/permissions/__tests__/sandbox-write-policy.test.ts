@@ -695,8 +695,9 @@ describe("mandatory sandbox control-file writes", () => {
 
   describe("a missing .git on Windows", () => {
     const folder = (...parts: string[]): string => { const path = join(root, ...parts); mkdirSync(path, { recursive: true }); return path; };
-    const policyOf = (...writeRoots: string[]) => {
-      const policy = withPlatform("win32", () => buildMandatorySandboxWritePolicy(writeRoots));
+    const repository = (...parts: string[]): string => { const path = folder(...parts); spawnSync("git", ["init", "-q", path]); return path; };
+    const policyOf = (project: string | undefined, ...writeRoots: string[]) => {
+      const policy = withPlatform("win32", () => buildMandatorySandboxWritePolicy(writeRoots, undefined, [], [], undefined, project));
       const denied = policy.denyWrite.map(entry => typeof entry === "string" ? entry : entry.path);
       // The two lists name the same missing markers.
       for (const marker of policy.windowsVacantGitMarkers) expect(denied).toContain(marker);
@@ -704,50 +705,74 @@ describe("mandatory sandbox control-file writes", () => {
     };
     const git = (path: string): string => join(path, ".git");
 
-    it.for([["sub"], ["sub", "deeper"]])("is not denied in a folder that another writable root encloses (%s)", (below) => {
-      const project = folder("project"), sub = folder("project", ...below);
+    it.for([["sub"], ["sub", "deeper"]])("is not denied in a folder of the project's repository (%s)", (below) => {
+      const project = repository("project"), sub = folder("project", ...below);
       for (const order of [[sub, project], [project, sub]]) {
-        const { policy, denied, vacant } = policyOf(...order);
-        expect(vacant).toEqual([git(project)]);
+        const { policy, denied, vacant } = policyOf(project, ...order);
+        expect(vacant).toEqual([]);
         expect(denied).not.toContain(git(sub));
+        expect(denied).toEqual(expect.arrayContaining([join(git(project), "config"), join(git(project), "hooks")]));
         expect(policy.allowWrite).toEqual(order);
       }
     });
 
-    it("is not denied between two enclosed roots either", () => {
+    it("is not denied below a nested repository of the project", () => {
+      const project = folder("project"), sub = folder("project", "nested", "sub");
+      repository("project", "nested");
+      expect(policyOf(project, sub, project).vacant).toEqual([git(project)]);
+    });
+
+    it("stays denied in every folder of a project without a repository", () => {
       const project = folder("project"), sub = folder("project", "sub"), deeper = folder("project", "sub", "deeper");
-      expect(policyOf(deeper, sub, project).vacant).toEqual([git(project)]);
+      expect(policyOf(project, deeper, sub, project).vacant).toEqual([git(project), git(sub), git(deeper)].sort());
     });
 
-    it("keeps every other deny of the enclosed folder", () => {
-      const project = folder("project"), sub = folder("project", "sub");
-      const alone = policyOf(sub).denied.filter(path => path.startsWith(sub) && path !== git(sub));
+    it("stays denied at the project when a saved writable folder encloses it", () => {
+      const outside = folder("outside"), project = folder("outside", "project"), other = folder("outside", "other");
+      expect(policyOf(project, other, project, outside).vacant).toEqual([git(outside), git(project), git(other)].sort());
+      repository("outside");
+      expect(policyOf(project, other, project, outside).vacant).toEqual([git(project)]);
+      expect(policyOf(project.toUpperCase(), other, project, outside).vacant).toEqual([git(project)]);
+    });
+
+    it("stays denied when the repository above is outside every writable root", () => {
+      const parent = repository("parent"), sub = folder("parent", "project", "sub"), project = join(parent, "project");
+      expect(policyOf(project, sub, project).vacant).toEqual([git(project), git(sub)].sort());
+      expect(policyOf(project, sub).vacant).toEqual([git(sub)]);
+    });
+
+    it("refuses the launch when a folder on the way up cannot be read", async () => {
+      const project = repository("project"), sub = folder("project", "between", "sub");
+      const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
+      vi.spyOn(filesystem, "lstatSync").mockImplementation(((path, options) => {
+        if (String(path) === git(join(project, "between"))) throw Object.assign(new Error("Access denied"), { code: "EACCES" });
+        return actual.lstatSync(path, options);
+      }) as typeof filesystem.lstatSync);
+      expect(() => policyOf(project, sub, project)).toThrow("Access denied");
+    });
+
+    it("stays denied without a known project", () => {
+      const project = repository("project"), sub = folder("project", "sub");
+      expect(policyOf(undefined, sub, project).vacant).toEqual([git(sub)]);
+    });
+
+    it("keeps every other deny of the folder", () => {
+      const project = repository("project"), sub = folder("project", "sub");
+      const alone = policyOf(project, sub).denied.filter(path => path.startsWith(sub) && path !== git(sub));
       expect(alone.length).toBeGreaterThan(0);
-      expect(policyOf(sub, project).denied).toEqual(expect.arrayContaining(alone));
+      expect(policyOf(project, sub, project).denied).toEqual(expect.arrayContaining(alone));
     });
 
-    it("keeps the deny of an existing .git in the enclosed folder", () => {
-      const project = folder("project"), sub = folder("project", "sub");
-      spawnSync("git", ["init", "-q", sub]);
-      expect(policyOf(sub, project).denied).toEqual(expect.arrayContaining([join(git(sub), "config"), join(git(sub), "hooks")]));
+    it("keeps the deny of an existing .git in the folder", () => {
+      const project = repository("project"), sub = repository("project", "sub");
+      expect(policyOf(project, sub, project).denied).toEqual(expect.arrayContaining([join(git(sub), "config"), join(git(sub), "hooks")]));
     });
 
-    it("stays denied in a folder that no writable root encloses", () => {
-      const project = folder("project"), sub = folder("project", "sub"), sibling = folder("project-two");
-      // The parent of `sub` is readable only.
-      expect(policyOf(sub).vacant).toEqual([git(sub)]);
-      expect(policyOf(project, sibling).vacant).toEqual([git(project), git(sibling)].sort());
-    });
-
-    it("is not denied below a saved outside folder that is writable", () => {
-      const project = folder("project"), outside = folder("outside"), inner = folder("outside", "inner");
-      expect(policyOf(inner, project, outside).vacant).toEqual([git(outside), git(project)].sort());
-    });
-
-    it("stays denied in a folder reached through a link in the project", () => {
-      const project = folder("project"), outside = folder("outside"), link = join(project, "link");
-      symlinkSync(outside, link, "junction");
-      expect(policyOf(link, project).vacant).toEqual([git(outside), git(project)].sort());
+    it("stays denied in a sibling folder and in one reached through a link in the project", () => {
+      const project = repository("project"), sibling = folder("project-two"), link = join(project, "link");
+      symlinkSync(sibling, link, "junction");
+      expect(policyOf(project, project, sibling).vacant).toEqual([git(sibling)]);
+      expect(policyOf(project, link, project).vacant).toEqual([git(sibling)]);
     });
   });
 
@@ -1780,7 +1805,7 @@ describe("mandatory sandbox control-file writes", () => {
       const { folders } = large(head(join(project, ".git")));
       folders?.();
       mkdirSync(sub);
-      const policy = build("win32", [sub, project]);
+      const policy = withPlatform("win32", () => buildMandatorySandboxWritePolicy([sub, project], undefined, [], [], undefined, project));
       expect(policy.allowWrite).toEqual([sub]);
       expect(policy.windowsVacantGitMarkers).toEqual([join(sub, ".git")]);
       expect(policy.denyWrite).toContain(join(sub, ".git"));

@@ -5727,7 +5727,7 @@ export async function prepareContainedPowerShellVariableRead(parse: PreCardPower
       getBuiltinShellReadPolicy([cwd, ...writePaths, sandboxHome.path, ...linked.reads], undefined, sandboxHome.path, boundary, "mxc"));
     const sensitiveDenyWrite = await runWithSandboxWritePreflight(signal, () => withWindowsRuntimePathFacts(() => withLocalityDecision(getDefaultSensitiveWriteDenyPaths)));
     const { filesystem, vacantWriteDenies } = withWindowsRuntimePathFacts(() =>
-      powerShellMxcFilesystem([...writePaths, sandboxHome.path], readPolicy, sensitiveDenyWrite));
+      powerShellMxcFilesystem([...writePaths, sandboxHome.path], readPolicy, sensitiveDenyWrite, project));
     const policy = withWindowsRuntimePathFacts(() => boundary.run(() => observeMxcShellFilesystem({ cwd, filesystem, sandboxHome: sandboxHome.path,
       ...(physicalProject === undefined ? {} : { gitDiscovery: { project: physicalProject, vacantWriteDenies } }),
       ...(enclosingRepository === undefined ? {} : { enclosingRepository, enclosingReads: proof.enclosingReads }),
@@ -6152,8 +6152,8 @@ async function spawnPowerShellWithSandbox(
  * @internal — called only for a plan whose substrate is `mxc`.
  */
 function powerShellMxcFilesystem(writePaths: readonly string[], readPolicy: ReturnType<typeof getBuiltinShellReadPolicy>,
-  sensitiveDenyWrite: Awaited<ReturnType<typeof getDefaultSensitiveWriteDenyPaths>>) {
-  const mandatory = withLocalityDecision(() => buildMandatorySandboxWritePolicy(writePaths, undefined, sensitiveDenyWrite));
+  sensitiveDenyWrite: Awaited<ReturnType<typeof getDefaultSensitiveWriteDenyPaths>>, project?: string) {
+  const mandatory = withLocalityDecision(() => buildMandatorySandboxWritePolicy(writePaths, undefined, sensitiveDenyWrite, [], undefined, project));
   return {
     filesystem: {
       allowWrite: [...mandatory.allowWrite, ...mandatory.closedGitContainers.flatMap(({ openStores }) => openStores)],
@@ -6331,7 +6331,7 @@ async function spawnPowerShellInMxc(
       withWindowsRuntimePathFacts(() => withLocalityDecision(getDefaultSensitiveWriteDenyPaths)));
     markParserTiming?.("sensitive-write-floor-ready");
     const { filesystem, vacantWriteDenies, narrowedWriteRoots } =
-      withWindowsRuntimePathFacts(() => powerShellMxcFilesystem(sandboxWritePaths, readPolicy, sensitiveDenyWrite));
+      withWindowsRuntimePathFacts(() => powerShellMxcFilesystem(sandboxWritePaths, readPolicy, sensitiveDenyWrite, projectDirectory));
     policyNotices = [...policyNotices, ...withheldWriteNotices(narrowedWriteRoots)];
     if (protectedRead && JSON.stringify(filesystem) !== JSON.stringify(protectedRead.filesystem)) {
       throw new MxcProtectedReadCoverageError(new Error("Container read scope changed"));

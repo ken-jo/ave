@@ -1111,9 +1111,10 @@ protected alongside configuration.
 Ordinary writes to existing Git metadata directories remain available.
 macOS denies nested controls with case-insensitive patterns and prevents
 creation of missing `.git` entries. Linux and Windows do not protect nested
-repositories. On Windows a missing `.git` is denied only at a writable root that
-no other writable root encloses, so git in a folder of the project finds the
-project's repository. Linux quarantines newly created controls of the write root's own
+repositories. In the contained Windows shell a missing `.git` at a writable root
+loses its deny when a folder above it, up to an enclosing writable root, has a
+`.git`, so git in a folder of the project finds the project's repository. The
+project's own missing `.git` always stays denied. Linux quarantines newly created controls of the write root's own
 repository after exit.
 
 #### Bare layouts and host Git
