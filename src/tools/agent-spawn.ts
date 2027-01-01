@@ -39,9 +39,9 @@ function spawnFailure(error: string, state: "rejected" | "error" = "rejected") {
 
 // Every host refusal must choose guidance explicitly. Never infer it from provider or child text.
 const refusalGuidance = {
-  invalid: () => t("be_agentSpawn.resumeInvalidGuidance"),
-  exhausted: () => t("be_agentSpawn.resumeExhaustedGuidance"),
-} satisfies Record<NonNullable<SubAgentSpawnResult["resumeRefusal"]>, () => string>;
+  invalid: "be_agentSpawn.resumeInvalidGuidance",
+  exhausted: "be_agentSpawn.resumeExhaustedGuidance",
+} as const satisfies Record<NonNullable<SubAgentSpawnResult["resumeRefusal"]>, string>;
 
 // Authorized turns can fail through deterministic remote rejection; retry guidance must distinguish that from transient failure.
 // Keep the child's resumeId, but reserve resumeRefusal for host decisions made before a turn runs.
@@ -482,7 +482,7 @@ export function createAgentSpawnTool(deps: AgentSpawnToolDeps): Tool {
           const resumeFields = ((): Record<string, unknown> => {
             const { resumeRefusal } = result;
             if (resumeRefusal !== undefined) {
-              return { resumeRefusal, resumeGuidance: refusalGuidance[resumeRefusal]() };
+              return { resumeRefusal, resumeGuidance: t(refusalGuidance[resumeRefusal]) };
             }
             if (resumeId !== undefined) {
               if (isTerminalResumeFailure(result)) return { resumeGuidance: refusalGuidance.invalid() };
