@@ -368,6 +368,7 @@ export function createEgressAskCallback(deps: EgressAskDeps): SandboxAskCallback
         decision: answer.unanswered === "person" ? { ...decision, unansweredHost: destination.host } : decision,
         ...(answer.humanDenied || answer.settledRefusal ? { settledRefusal: true as const } : {}) };
       if (answer.unanswered !== undefined) unansweredRefusals.set(identity, refusal);
+      if (answer.unanswered === "person") owner.context.onUnanswered?.(destination.host);
       return refusal;
     }
     // A scope the card did not offer is the requester's bug, not a grant.

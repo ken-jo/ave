@@ -2495,7 +2495,7 @@ describe("builtin shell — Windows MXC containers", () => {
     }
   });
 
-  it("does not count the wait for a person, and ends after the working time alone", async () => {
+  it.each(["the working time", "the 15 minutes"])("does not count the wait for a person, and ends after %s alone", async (ending) => {
     bootMxcShells();
     const command = captureCommandLaunch();
     const launcher = runningLauncher([], command);
@@ -2509,16 +2509,21 @@ describe("builtin shell — Windows MXC containers", () => {
       if (owner?.kind !== "shell") throw new Error("No shell invocation");
       const answered = deferred<void>();
       const asked = owner.context.toolApprovalWait?.(() => answered.promise);
-      await vi.advanceTimersByTimeAsync(60_000);
-      answered.resolve();
-      await asked;
-      await vi.advanceTimersByTimeAsync(6_999);
+      owner.context.onUnanswered?.("github.com");
+      if (ending === "the working time") {
+        await vi.advanceTimersByTimeAsync(60_000);
+        answered.resolve();
+        await asked;
+        await vi.advanceTimersByTimeAsync(6_999);
+      } else await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.commandQuestionEndMs - 1);
       expect(command.revoked()).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
       expect(command.revoked()).toBe(true);
       await launcher.killed;
       launcher.exit(1);
-      expect((await execution).output).toMatch(/timed out after 7 seconds/u);
+      const { output } = await execution;
+      expect(output).toContain(t("terminalObservation.unanswered", { host: "github.com" }));
+      expect(output).toContain(ending === "the working time" ? "timed out after 7 seconds" : t("sandboxPolicy.commandQuestionEnd", { minutes: 15 }));
     } finally {
       vi.useRealTimers();
     }

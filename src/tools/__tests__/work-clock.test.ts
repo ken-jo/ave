@@ -71,7 +71,7 @@ describe("working time around questions to a person", () => {
     vi.advanceTimersByTime(1_784_999);
     expect(ended).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1);
-    expect(limit.endedBy).toBe("question");
+    expect(limit.endedBy).toBe("work");
   });
 
   it("starts no hard end for a question that was answered before the work began", () => {

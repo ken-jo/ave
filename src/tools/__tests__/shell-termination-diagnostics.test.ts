@@ -425,7 +425,7 @@ describe.each(["darwin", "linux"] as const)("%s container shell completion", (pl
         id, category: "tool", toolName: "bash", args: {}, reason: "Connect", createdAt: Date.now(),
         toolApprovalWait: owner.context.toolApprovalWait, abortSignal: ended,
       });
-      return { pending, card, input, ended };
+      return { pending, card, input, ended, context: owner.context };
     }
     function answer(id: string): void {
       const card = sentApprovalCards<ApprovalRequest>(surface).findLast(sent => sent.id === id);
@@ -494,6 +494,21 @@ describe.each(["darwin", "linux"] as const)("%s container shell completion", (pl
       expect(gate.pendingCount).toBe(0);
       expect(ended.aborted).toBe(true);
       expect(await pending).toMatchObject({ ok: false, reason: "user-abort" });
+    });
+
+    it.each(["in the foreground", "in the background"])("names the host nobody answered for in the result of a command %s, also when it printed nothing about it", async (place) => {
+      const { pending, context } = await start();
+      if (place === "in the background") {
+        const moved = controlShellTask("card-session", "background");
+        if (!moved.ok) throw new Error(moved.error);
+      }
+      context.onUnanswered?.("github.com");
+      context.onUnanswered?.("later.example");
+      containerLaunch.settle?.({ ...exited, code: 22 });
+      const { output } = await value(pending);
+      const notice = t("terminalObservation.unanswered", { host: "github.com" });
+      if (place === "in the foreground") expect(output).toContain(notice);
+      else await vi.waitFor(() => expect(JSON.stringify(manager.list("card-session"))).toContain(notice));
     });
 
     it("takes the card away when the command ends during it", async () => {

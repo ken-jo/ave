@@ -1296,6 +1296,10 @@ describe("egress ask callback — shell calls", () => {
   ] as const)("asks nothing more in a command after a card that ran out (%s), and answers every later connection with the same reason", async (unanswered, reason, unansweredHost) => {
     const observations = vi.spyOn(terminalObservation, "observeAgentTerminalEgressDecision").mockClear();
     try {
+      await grants.grant("always", ["always"], { token: SHELL_TOKEN, sessionId: undefined, projectRoot: undefined, origin: "shell" as const },
+        { host: "registry.npmjs.org", port: 443 });
+      const onUnanswered = vi.fn();
+      owners.set(SHELL_TOKEN, { ...interactiveShell, context: { ...interactiveShell.context, onUnanswered } });
       answer = async () => ({ allow: false, reason, settledRefusal: true, unanswered });
       const ask = callback();
       for (const host of ["github.com", "other.example", "github.com"]) {
@@ -1303,6 +1307,9 @@ describe("egress ask callback — shell calls", () => {
       }
       expect(asked).toHaveLength(1);
       expect(observations.mock.calls.map(([, decision]) => decision.unansweredHost)).toEqual([unansweredHost, unansweredHost, unansweredHost]);
+      expect(onUnanswered.mock.calls).toEqual(unansweredHost === undefined ? [] : [[unansweredHost]]);
+      // A host that is allowed without a question still passes.
+      expect(await ask({ host: "registry.npmjs.org", port: 443 }, listener(SHELL_TOKEN))).toBe(true);
       // Another command asks for itself.
       signals.set(SHELL_TOKEN, new AbortController().signal);
       answer = async () => ({ allow: false, reason: "denied by the user", humanDenied: true });

@@ -46,8 +46,10 @@ export function createWorkClock(parent?: WorkClock): WorkClock {
         const now = performance.now();
         remainingMs -= now - resumedAt;
         if (remainingMs <= 0) return end("work");
+        if (questionEndMs === undefined || hardEnd !== undefined) return;
         // Questions never end the work sooner than it would have ended without them.
-        if (questionEndMs !== undefined) hardEnd ??= setTimeout(() => end("question"), Math.max(questionEndMs, startedAt + limitMs - now));
+        const ownEndMs = startedAt + limitMs - now;
+        hardEnd = setTimeout(() => end(ownEndMs > questionEndMs ? "work" : "question"), Math.max(questionEndMs, ownEndMs));
       },
       resume() {
         resumedAt = performance.now();

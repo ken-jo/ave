@@ -658,6 +658,11 @@ function mayAskPerson(context: ShellEgressContext): boolean {
   return context.headless !== true && context.approvalSurface === "interactive";
 }
 
+/** What the result says about a host nobody answered for: most programs do not print why their connection was refused. */
+function unansweredNotices(host: string | undefined): string[] {
+  return host === undefined ? [] : [t("terminalObservation.unanswered", { host })];
+}
+
 function questionEndNotice(): string {
   return t("sandboxPolicy.commandQuestionEnd", { minutes: TOOL_TIMEOUT_POLICY.commandQuestionEndMs / 60_000 });
 }
@@ -3175,13 +3180,14 @@ function assertShellRemoteAuthority(): void {
   if (!isRemoteControllerBoundToSession(gate?.permissionContext?.remoteControllerAuthority, gate?.sessionId)) throw new Error("remote-controller-revoked");
 }
 
-function ambientShellEgressContext(toolApprovalWait: ToolApprovalWait): ShellEgressContext {
+function ambientShellEgressContext(toolApprovalWait: ToolApprovalWait, onUnanswered: (host: string) => void): ShellEgressContext {
   const gate = currentEffectGateContext();
   return {
     sessionId: gate?.sessionId,
     headless: gate?.headless === true,
     ownerUnattended: gate?.permissionContext?.ownerUnattended === true,
     toolApprovalWait,
+    onUnanswered,
     onNoApprover: captureEffectNoApprover(),
     permissionContext: gate?.permissionContext,
     onNetworkContact: gate?.onNetworkContact,
@@ -3475,6 +3481,7 @@ async function runPosixContainerShell(input: {
   let nativeExit: ContainedBackgroundExit | undefined;
   let nativeSettled = false;
   const commandClock = openCommandClock();
+  let unansweredHost: string | undefined;
   const execute = async (): Promise<SpawnResult> => {
     let result: SpawnResult;
     let observation: AgentTerminalObservationLease | undefined;
@@ -3496,7 +3503,7 @@ async function runPosixContainerShell(input: {
       const read = withSharedLookups(() => getBuiltinShellReadPolicy(
         [input.cwd, ...writePaths, ...input.readPaths], getPolicyHome(), input.homePath, boundary, "mxc",
       ));
-      const context = ambientShellEgressContext(commandClock.approvalWait);
+      const context = ambientShellEgressContext(commandClock.approvalWait, host => { unansweredHost ??= host; });
       const egress = openEgressInvocation({
         kind: "shell", toolName: input.toolName, toolUseId: input.toolUseId,
         requiresListener: true, context: {
@@ -3687,7 +3694,7 @@ async function runPosixContainerShell(input: {
         cleanupUnverified: exit.cleanupUnverified,
         ...(routeChanged ? { routeChanged: true } : {}),
         endedBy: exit.timedOut ? "timed-out" : exit.cancelled && detached ? "backend-lost" : undefined,
-        completion: [completionNotice, cleanupNotice].filter(Boolean).join("\n") || undefined,
+        completion: [completionNotice, cleanupNotice, ...unansweredNotices(unansweredHost)].filter(Boolean).join("\n") || undefined,
       };
       observedOutcome = refused
         ? { kind: "not-run", reason: input.signal?.aborted ? "cancelled-before-start"
@@ -3727,6 +3734,7 @@ async function runPosixContainerShell(input: {
           ...(launch.carvedReadLimitedAt?.map(folder => t("sandboxPolicy.carvedReadLimited", { folder })) ?? []),
           ...withheldWriteNotices(launch.narrowedWriteRoots),
           ...(cleanupNotice === undefined ? [] : [cleanupNotice]),
+          ...unansweredNotices(unansweredHost),
         ];
         // The SDK reports a shell ended by a signal, or a child lost before exec, as -1; 255 is a literal exit status.
         const noExitCode = exit.code === -1;
@@ -6417,6 +6425,7 @@ async function spawnPowerShellInMxc(
   let backendObservation: WindowsBackendObservation;
   let held: HeldWindowsRun | undefined;
   let policyNotices: readonly string[];
+  let unansweredHost: string | undefined;
   let deniedWriteRows: readonly string[] = [];
   let pathRuntimes: ShellPathRuntimes | undefined;
   let gitTrace: ReturnType<typeof gitChildTrace>;
@@ -6468,7 +6477,7 @@ async function spawnPowerShellInMxc(
     const readPolicy = runtimeDenies.length === 0 ? composedReads : { ...composedReads, denyRead: [...composedReads.denyRead, ...runtimeDenies] };
     markParserTiming?.("read-policy-ready");
     policyNotices = [...readPolicy.policyNotices, ...savedSessionReadNotices(readPolicy.withheldSessionReadRoot, commandReadPaths)];
-    const egressContext = ambientShellEgressContext(commandClock.approvalWait);
+    const egressContext = ambientShellEgressContext(commandClock.approvalWait, host => { unansweredHost ??= host; });
     const egress = openEgressInvocation(
       { kind: "shell", toolName: "powershell", toolUseId, requiresListener: true, context: egressContext },
       signal ? { abortSignal: signal } : {},
@@ -6778,7 +6787,7 @@ async function spawnPowerShellInMxc(
             const shNote = withoutSh === undefined || exitCode === undefined ? undefined
               : `${t(withoutSh === "proven" ? "sandboxPolicy.gitNeedsSh" : "sandboxPolicy.gitProbablyNeedsSh")} ${t(attended ? "sandboxPolicy.gitShThroughBash" : "sandboxPolicy.gitShNobodyThere")}`;
             const text = await annotateWithSandboxViolations(egressToken, formatted, undefined,
-              [...policyNotices, ...[gitNote, runtimeNote, shNote].filter(note => note !== undefined)], exitCode);
+              [...policyNotices, ...unansweredNotices(unansweredHost), ...[gitNote, runtimeNote, shNote].filter(note => note !== undefined)], exitCode);
             completed = {
               output: watch.timedOut
                 ? `${watch.endedByQuestion ? questionEndNotice() : `PowerShell command timed out after ${resolveShellTimeoutMs(timeoutSeconds) / 1000} seconds.`} ${TERMINAL_TAB_HINT}\n${text}`
