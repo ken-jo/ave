@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
@@ -237,15 +237,23 @@ describe.skipIf(process.platform === "win32")("shared Ave home index for sensiti
     }
   });
 
-  it("takes the unshared route for a home whose list differs from its routes twice in a row", () => {
+  it.each(["a folder with two paths", "an entry that can never be read"])("takes the unshared route after two lists in a row that could not be kept: %s", (reason) => {
     const home = relocatedHome();
     const other = join(root, "other-path");
     const file = put(join(root, "project", "a.ts"));
     mkdirSync(join(home, "secrets"));
-    // One folder under two paths, as with a volume mounted twice: resolution answers with the other one.
-    const native = localFs.realpathNative.bind(localFs);
-    vi.spyOn(localFs, "realpathNative").mockImplementation((path) => native(path).replace(home, other));
-    const entries = vi.spyOn(localFs, "lstatBigint");
+    if (reason === "a folder with two paths") {
+      // As with a volume mounted twice: resolution answers with the other path.
+      const native = localFs.realpathNative.bind(localFs);
+      vi.spyOn(localFs, "realpathNative").mockImplementation((path) => native(path).replace(home, other));
+    }
+    const lstat = localFs.lstatBigint.bind(localFs);
+    const unreadable = lstatSync(join(home, "secrets"), { bigint: true }).ino;
+    const entries = vi.spyOn(localFs, "lstatBigint").mockImplementation((path) => {
+      const entry = lstat(path);
+      if (reason === "an entry that can never be read" && entry?.ino === unreadable) throw Object.assign(new Error("lookup failed"), { code: "EACCES" });
+      return entry;
+    });
     const reads = (): number => {
       entries.mockClear();
       expect(isSensitivePath(file, "read")).toBeNull();

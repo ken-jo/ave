@@ -1438,9 +1438,10 @@ function applicationPaths(home: string, entries: readonly SensitiveEntry[], cano
  * forms keeps the identity but changes the spelling realpath returns. A lookup that failed while the list was built shows as
  * a difference: this check uses the rows as resolved, nothing is kept, and the next check builds again.
  *
- * A home whose routes cannot be shared that way (a non-ASCII name, a link the walk cannot vouch for, or a list that differed
- * twice in a row, as where one volume has two paths) is remembered as such for its spelling and platform, and its rows are
- * then resolved per check without a witness; it is not tried again until the configured home changes.
+ * A home whose routes cannot be shared that way (a non-ASCII name, a link the walk cannot vouch for, or a list that could not
+ * be kept twice in a row, as where one volume has two paths or an entry can never be read) is remembered as such for its
+ * spelling and platform, and its rows are then resolved per check without a witness; it is not tried again until the
+ * configured home changes.
  */
 const ADMISSION_ENTRY_SET: ReadonlySet<SensitiveEntry> = new Set(ADMISSION_PATH_ENTRIES);
 let sharedApplicationRows: {
@@ -1453,8 +1454,8 @@ let sharedApplicationRows: {
 } | undefined;
 const sharedApplicationRowsOwner = {};
 let unshareableApplicationRows: { home: string; platform: NodeJS.Platform } | undefined;
-// The home whose last list differed from its recorded routes, though every entry on them was read.
-let differingApplicationHome: string | undefined;
+// The home whose last list could not be kept.
+let unkeptApplicationHome: string | undefined;
 
 function sharedApplicationPaths(admissionOnly: boolean): ApplicationPath[] {
   const home = aveHome();
@@ -1500,14 +1501,16 @@ function keepApplicationPaths(home: string, admissionOnly: boolean): Application
   const readAll = ![...readings.values()].includes(undefined);
   // Without a failed read, a walk that stopped met a route it can never vouch for. Behind a misread home it says nothing.
   const refused = readAll && (homeEnd === undefined || (homeExact && ends.includes(undefined)));
-  const matches = homeExact && all.every((row, index) => row.base === ends[index]);
-  const differsAgain = readAll && !matches && differingApplicationHome === home;
-  if (readAll) differingApplicationHome = matches ? undefined : home;
-  if (refused || differsAgain || witness.some(([path, entry]) => NON_ASCII.test(path) || (entry?.link !== undefined && NON_ASCII.test(entry.link)))) {
+  if (refused || witness.some(([path, entry]) => NON_ASCII.test(path) || (entry?.link !== undefined && NON_ASCII.test(entry.link)))) {
     unshareableApplicationRows = { home, platform: process.platform };
-  } else if (matches
+  } else if (homeExact && all.every((row, index) => row.base === ends[index])
     && witness.every(([path, entry]) => sameChainEntry(readChainEntry(path), entry, false))) {
     sharedApplicationRows = { home, platform: process.platform, all, admission, witness };
+    unkeptApplicationHome = undefined;
+  } else if (unkeptApplicationHome === home) {
+    unshareableApplicationRows = { home, platform: process.platform };
+  } else {
+    unkeptApplicationHome = home;
   }
   return admissionOnly ? admission : all;
 }
