@@ -1,5 +1,10 @@
 // Compound commands, substitutions and wrappers must preserve shell rule floors.
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { analyzeShell } from "../../shared/shell-analysis.js";
+import { readCommandLineFloor } from "../rules/command-line-floor.js";
+import { readCommandLineText } from "../rules/project-work.js";
 import {
   canonicalRuleSpecifier,
   formatRuleSpecifier,
@@ -616,6 +621,31 @@ describe("the fixed text given to a nested shell (owner decision 2026-12-25)", (
     for (const command of ["flock f nodemon --exec 'rm a'", "flock f concurrently 'rm a' ls", "flock f anything 'rm a'", "git bisect run bash -c 'rm a'", "flock f sh -c 'ssh h \"$@\"' sh 'rm a'", "flock f sh -c 'awk \"BEGIN{system(\\\"$*\\\")}\"' sh 'rm a'",
       "flock f git -c x=y commit -m 'rm a'", "flock f git rebase --exec 'rm a' main", "flock f git commit -m x 'rm a'", "flock f rg --pre 'rm a' x", "flock f grep x 'rm a'", "flock f echo 'rm a' | sh", "flock f echo 'rm a'; ls", "X=1 flock f echo 'rm a'", "flock f echo 'rm a' > s.sh",
       "flock f echo \"$X\" 'rm a'", "watch echo 'rm a'", "su b -- echo 'rm a'", "runuser b echo 'rm a'", "flock 'rm a' echo x", "flock f bash -c 'rm a'", "flock f bash sh 'rm a'", "flock f bash /dev/stdin 'rm a'", "flock f bash -O extglob s.sh 'rm a'", "flock f python -c 'rm a'"]) expect(answer(command), command).toBe("deny");
+  });
+
+  it("asks the floor of the reading in one place, and always", () => {
+    const root = join(process.cwd(), "src");
+    const uses = readdirSync(root, { recursive: true, encoding: "utf8" }).map((file) => file.replaceAll("\\", "/"))
+      .filter((file) => /\.tsx?$/u.test(file) && !file.split("/").includes("__tests__") && file !== "permissions/rules/command-line-floor.ts")
+      .flatMap((file) => (readFileSync(join(root, file), "utf8").match(/command-line-floor|\breadCommandLineFloor\(/gu) ?? []).map((use) => `${file} ${use}`));
+    expect(uses).toEqual(["permissions/rules/project-work.ts command-line-floor", "permissions/rules/project-work.ts readCommandLineFloor("]);
+    // It shares nothing with the other reading, so a change there cannot let go of what it finds.
+    expect(readFileSync(join(root, "permissions/rules/command-line-floor.ts"), "utf8")).not.toMatch(/from "\.\/project-work/u);
+    for (const command of ["flock f anything 'rm a'", "npx sh -c 'echo hi' sh -c 'rm a'", "git bisect run bash -c 'rm a'", "ls; flock f 'rm a'"]) {
+      const analysis = analyzeShell(command);
+      if (!analysis.ok) throw new Error(command);
+      const read = readCommandLineText(analysis.program), floor = readCommandLineFloor(analysis.program);
+      expect(floor.handedOn.length, command).toBeGreaterThan(0);
+      expect(read.carried, command).toEqual(expect.arrayContaining([...floor.handedOn]));
+    }
+  });
+
+  it("reads a long line of shells that start their parameters without trying every pair", () => {
+    const shells = `sh -c '"$@"' `.repeat(700), analysis = analyzeShell(`${shells}rm a`);
+    if (!analysis.ok) throw new Error(analysis.reason);
+    const { commands, carried } = readCommandLineText(analysis.program);
+    expect(commands.length).toBeLessThan(10_000);
+    expect(carried.some((argv) => argv[0] === "rm")).toBe(true);
   });
 
   it("gives ask and allow rules nothing", () => {
