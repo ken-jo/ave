@@ -3,7 +3,7 @@ import type { Tool } from "../../tools/base.js";
 import type { ToolRegistry } from "../../tools/registry.js";
 import { makeFileBatchPart } from "../file-batch-wire.js";
 import type { ToolCallBlock, ToolSchema } from "../llm/types.js";
-import { FILE_BATCH_NAMES, FILE_BATCH_TARGETS, fileBatchSchemas, resolveFileBatch } from "./file-batch-tools.js";
+import { FILE_BATCH_NAMES, FILE_BATCH_TARGETS, fileBatchSchemas, resolveFileBatch, tidyFileBatch } from "./file-batch-tools.js";
 import type { ForwardedCalls } from "./on-demand-tools.js";
 import { resolveShellTool, shellToolSchema } from "./shell-tool.js";
 import { toolRoundLimit } from "./tool-round-limit.js";
@@ -96,9 +96,10 @@ export function resolveBatchCalls(
       if (!offer || registered || call.via || registry.isDenied(call.name)) throw new Error("Call an offered file or shell tool directly using its current schema.");
       // A move submitted alongside an edit cannot depend on its outcome.
       if (edits && call.name === "move") throw new Error("Wait for edit results before moving files. No file was moved.");
+      const tidied = { ...call, input: tidyFileBatch(call.name, call.input) };
       const children = call.name === "shell"
-        ? [resolveShellTool(call.input, offer.available)]
-        : resolveFileBatch(call.name, call.input, offer.available);
+        ? [resolveShellTool(tidied.input, offer.available)]
+        : resolveFileBatch(call.name, tidied.input, offer.available);
       const refusedItems = new Map<string, string>();
       live ??= new Set(registry.getModelVisibleTools(scope.workspace));
       const group = children.map(({ refused, ...child }: ReturnType<typeof resolveFileBatch>[number], index) => {
@@ -111,7 +112,7 @@ export function resolveBatchCalls(
         if (children.length > 1 && ids.has(id)) throw new Error("Duplicate tool call id.");
         ids.add(id);
         if (refused !== undefined) refusedItems.set(id, refused);
-        return { ...child, id, fileBatch: makeFileBatchPart(call, index, child) };
+        return { ...child, id, fileBatch: makeFileBatchPart(tidied, index, child) };
       });
       // Never let the prefix cap split a single provider call into a partially executed group.
       if (group.length > 1 && toolRoundLimit([...calls, ...group], budget) < calls.length + group.length) {
