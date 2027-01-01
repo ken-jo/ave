@@ -2,6 +2,7 @@ import { contentOfCall, type TurnContent } from "../../shared/turn-content.js";
 import type { ChatInputOrigin } from "../../shared/chat-origin.js";
 import { boundedReviewIntent } from "../../permissions/reviewer/review-intent.js";
 import { raceWithTimeout } from "../../shared/abortable-deadline.js";
+import { currentEffectGateContext } from "../../permissions/effect-enforcement.js";
 import { containerHolderStopMs } from "../../shared/tool-timeout-policy.js";
 import { isOwnComputerJob, isOwnersConnection, isRemoteUserOrigin, isUserKeyboardOrigin, type RemoteControllerAuthority } from "../../shared/chat-origin.js";
 import { isIssuedUnattendedTurnAuthority, type ApprovalSurface } from "../../shared/authorization-required.js";
@@ -63,14 +64,18 @@ export function turnStartOf({ sessionId, subagent, host, options }: {
   options: Partial<Pick<RunTurnOptions, "unattendedAuthority" | "routineScope" | "watchedSchedule" | "reportsOnlyFileReads" | "inputOrigin">> | undefined;
 }): TurnStart {
   const around = turnExtensionPolicyContext.getStore();
-  const commandLine = options?.unattendedAuthority !== undefined || subagent && startedOnCommandLine(around?.start);
+  // A helper takes over who started its caller. That nobody can answer it is in its own loop (`SubAgentRunner.buildChildDeps`).
+  const caller = subagent ? around?.start : undefined;
+  const commandLine = options?.unattendedAuthority !== undefined || startedOnCommandLine(caller);
   // Only the host's wake of an open chat gives a scope; a run with nobody there is named by its session.
   const schedule = options?.routineScope !== undefined || around?.routineProjectApprovalSessionId === sessionId;
+  const call = currentEffectGateContext();
   return Object.freeze({
-    startedBy: commandLine ? "command-line" : schedule ? "schedule"
+    startedBy: caller ? caller.startedBy : commandLine ? "command-line" : schedule ? "schedule"
       : options?.reportsOnlyFileReads === true && options.inputOrigin === "agent-message" ? "helper-report" : "message",
-    answers: commandLine || around?.withholdSessionAuthority === true ? "window" : nobodyToAsk(host) ? "nobody"
+    answers: commandLine || caller?.answers === "window" || around?.withholdSessionAuthority === true ? "window" : nobodyToAsk(host) ? "nobody"
       : schedule && options?.watchedSchedule !== true ? "window" : "person",
+    ...(caller ? { caller: Object.freeze({ content: call?.toolName === "agent_spawn" ? call.content : undefined }) } : {}),
     ...(isIssuedUnattendedTurnAuthority(options?.unattendedAuthority) && options.unattendedAuthority.commandLineAllow ? { commandLineAllow: true as const } : {}),
   });
 }
@@ -131,7 +136,7 @@ export function turnContent(turn: {
     : isOwnComputerJob(afar) || isOwnersConnection(afar));
   const brought = [...turn.taintReasons].some((reason) => reason !== "external-tool-result" && reason !== "non-keyboard-origin");
   return contentOfCall({
-    speaks: turn.agentMessageJoined ? "others" : turn.start.startedBy === "schedule" && turn.start.answers !== "person" && !brought ? "schedule" : helps || sent ? "person" : "run",
+    speaks: turn.agentMessageJoined ? "others" : turn.start.startedBy === "schedule" && turn.start.answers !== "person" && turn.start.caller === undefined && !brought ? "schedule" : helps || sent ? "person" : "run",
     files: false, handedIn: brought || turn.startTrustOrigin === "file-content", external: turn.external, commands: turn.commands, before: turn.before,
   }, turn);
 }
@@ -236,7 +241,6 @@ export class RunTrustCell {
       ...options,
       permissionContext: {
         ...base,
-        ...(base.conversationAnswers && { conversationAnswers: { ...base.conversationAnswers, onlyFileReads: false, fileContent: trustOrigin === "file-content" ? "other" as const : undefined } }),
         trustOrigin,
         ...(base.content && { content: { ...base.content, before: "external" as const } }),
         // The caller already decided the initial principal. Derive new evidence only after an inner advance.

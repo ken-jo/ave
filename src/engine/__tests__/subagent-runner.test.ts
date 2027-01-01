@@ -234,7 +234,7 @@ describe("SubAgentRunner checkpoint child lifetime", () => {
     ["spawn", "finished", "a helper of the conversation"], ["resume", "finished", "a helper of the conversation"],
   ] as const)("refuses a restore during %s until the child is %s, and later turns stay restorable only beside %s", async (entry, outcome, helper) => {
     const conversationAnswers = helper === undefined ? undefined
-      : { onlyFileReads: true, sessionIds: () => ["conversation"], folders: () => [], directories: () => [], allowFolder: () => {} };
+      : { sessionIds: () => ["conversation"], folders: () => [], directories: () => [], allowFolder: () => {} };
     const root = await realpath(mkdtempSync(join(tmpdir(), "ave-runner-checkpoint-")));
     vi.stubEnv("AVE_HOME", join(root, "state"));
     const sessionId = "a1bdc27a-c758-4a74-8955-5e9188412366";
@@ -509,7 +509,7 @@ it.each(["attended", "scheduled"] as const)("uses the bound stage folder for %s 
     await runner.spawn({
       title: "Gather stage", instructions: "Read the input", toolScope: exactToolScope(["read_file", "write_file"]),
       originSessionId, projectRoot: stage,
-      ...(lane === "scheduled" ? { unattendedStage: { runKey: "scheduled-run", stageId: "gather" } } : {}),
+      ...(lane === "scheduled" ? { unattendedStage: { runKey: "scheduled-run", stageId: "gather" } } : { attended: true as const }),
     }, { onLinked: ({ childSessionId }) => {
       sessionId = childSessionId;
       bindStageWorkspace(childSessionId, stage);
@@ -2071,6 +2071,7 @@ describe("SubAgentRunner — sourceTools allowlist", () => {
 
     try {
       await runner.spawn({
+        attended: true,
         title: "team schedule",
         instructions: "오늘 팀 스케줄 조회",
         toolScope: exactToolScope([scheduleToolName]),

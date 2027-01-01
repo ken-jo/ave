@@ -264,21 +264,28 @@ describe("the record of what is in a turn", () => {
 describe("the record of a turn's start", () => {
   const scope = { pluginIds: { mode: "deny-all" as const }, forcedPluginIds: [], directories: [] };
   const held = { withholdSessionAuthority: true } as const;
-  const SCHEDULE = { startedBy: "schedule", answers: "window" };
+  const SCHEDULE = { startedBy: "schedule", answers: "window" } as const;
+  const HELPS = { caller: { content: undefined } };
   it.each<[string, Partial<Parameters<typeof turnStartOf>[0]>, Partial<TurnExtensionPolicy>, object]>([
     ["a message", {}, {}, MESSAGE],
     ["a message where the host has no place to ask", { host: { approvalSurface: "unavailable" } }, {}, { ...MESSAGE, answers: "nobody" }],
     ["a command-line run", { options: { unattendedAuthority: issueUnattendedTurnAuthority() }, host: { approvalSurface: "unavailable" } }, {}, COMMAND_LINE],
     ["a command-line run with Allow", { options: { unattendedAuthority: issueUnattendedTurnAuthority({ commandLineAllow: true }) } }, {}, COMMAND_LINE_ALLOW],
     ["an authority that the host did not issue", { options: { unattendedAuthority: { kind: "native-exec", commandLineAllow: true } } }, {}, COMMAND_LINE],
-    ["a helper of a command-line run with Allow", { subagent: true }, { start: COMMAND_LINE_ALLOW }, COMMAND_LINE],
+    ["a helper of a command-line run with Allow", { subagent: true }, { start: COMMAND_LINE_ALLOW }, { ...COMMAND_LINE, ...HELPS }],
     ["a chat's own turn inside such a run", {}, { start: COMMAND_LINE_ALLOW }, MESSAGE],
     ["a schedule whose chat a window shows", { options: { routineScope: scope, watchedSchedule: true } }, {}, { ...SCHEDULE, answers: "person" }],
     ["a schedule whose chat no window shows", { options: { routineScope: scope } }, held, SCHEDULE],
     ["a schedule with nobody there", { host: { headless: true } }, { routineProjectApprovalSessionId: "chat" }, { ...SCHEDULE, answers: "nobody" }],
     ["the report of its own helper that read only files", { options: { reportsOnlyFileReads: true, inputOrigin: "agent-message" } }, {}, { ...MESSAGE, startedBy: "helper-report" }],
     ["a message of the person that carries such a report", { options: { reportsOnlyFileReads: true, inputOrigin: "user-keyboard" } }, {}, MESSAGE],
-    ["a helper of a schedule", { subagent: true }, { ...held, routineProjectApprovalSessionId: "another" }, { ...SCHEDULE, startedBy: "message" }],
+    ["a helper of a message", { subagent: true }, { start: MESSAGE }, { ...MESSAGE, ...HELPS }],
+    ["a helper of a schedule whose chat a window shows", { subagent: true }, { start: { ...SCHEDULE, answers: "person" } }, { ...SCHEDULE, answers: "person", ...HELPS }],
+    ["a helper of a schedule whose chat no window showed", { subagent: true }, { ...held, start: SCHEDULE }, { ...SCHEDULE, ...HELPS }],
+    ["a helper of that helper, also when the run is over", { subagent: true }, { start: { ...SCHEDULE, ...HELPS } }, { ...SCHEDULE, ...HELPS }],
+    ["a helper of a schedule with nobody there", { subagent: true, host: { headless: true } }, { routineProjectApprovalSessionId: "another", start: { ...SCHEDULE, answers: "nobody" } }, { ...SCHEDULE, answers: "nobody", ...HELPS }],
+    ["a helper of a turn that a report started", { subagent: true }, { start: { ...MESSAGE, startedBy: "helper-report" } }, { ...MESSAGE, startedBy: "helper-report", ...HELPS }],
+    ["a sub-agent that the host started itself", { subagent: true }, {}, MESSAGE],
   ])("for %s", (_name, turn, around, expected) => {
     const start = turnExtensionPolicyContext.run({ allowExternalHooks: true, ...around }, () => turnStartOf({ sessionId: "chat", subagent: false, host: {}, options: undefined, ...turn }));
     expect(start).toEqual(expected);

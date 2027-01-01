@@ -137,6 +137,7 @@ import {
   type SubAgentSuspension,
 } from "../shared/subagent-events.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
+import { nobodyToAsk } from "../shared/turn-start.js";
 import { sessionAuthorityWithheld, turnExtensionPolicyContext, withholdSessionAuthorityForLifetime } from "../shared/turn-extension-policy.js";
 import { admittedUnattendedStage, endUnattendedStage, inheritUnattendedStage, registeredUnattendedStageOf } from "../permissions/unattended-lane-registry.js";
 import { holdJobShellToFolder } from "../permissions/own-computer-job-shell.js";
@@ -238,6 +239,9 @@ export interface SubAgentSpawnInput {
   includeModePreamble?: boolean;
   /** Trusted host execution mode; never accepted from the child model. */
   background?: boolean;
+  /** Host-only: no turn starts this run, and the app can ask somebody for it. A run that a turn starts takes that over from the turn instead. Without
+   * either, nobody is there. */
+  attended?: true;
   /** Host-only: what the person allowed in the conversation this run helps; absent for work of a phone, another computer, a schedule or a template. */
   conversationAnswers?: ConversationAnswers;
   /** Host-only: the instructions quote data that came from files, so the child's first turn starts at that trust origin. */
@@ -2625,6 +2629,8 @@ export class SubAgentRunner {
     profileModel: string | undefined;
     /** The parent behind this run, when it has one that could answer for it. `null` leaves the child's approvals on the path they took before tier 2 existed: straight to the user. */
     approvalProvenance: SubAgentApprovalProvenance | null;
+    /** See {@link SubAgentSpawnInput.attended}. */
+    attended: boolean;
     unattendedStage?: boolean;
     unattendedEnvelope?: StageEnvelope;
     unattendedReadOnly?: boolean;
@@ -2733,6 +2739,7 @@ export class SubAgentRunner {
       ...(args.ownComputer ? { getAvailableSkills: undefined, getPluginCards: undefined, mcpServerGuidanceProvider: undefined, projectInstructionsFolderOnly: true } : {}),
     });
 
+    const caller = turnExtensionPolicyContext.getStore();
     const childDeps: ConversationLoopDeps = {
       ...this.deps.parentDeps,
       toolRegistry: scopedRegistry,
@@ -2741,6 +2748,9 @@ export class SubAgentRunner {
       // the main `~/.ave/sessions/` list; the child's saveSession/loadSession (via `self.deps.memoryManager` in run-turn) now target the subagent namespace under the regex-valid childSessionId set by the caller.
       memoryManager: this.deps.subAgentMemoryManager,
       approvalGate: wrappedApprovalGate,
+      // These are the app's own dependencies. Where nobody can answer the turn that starts or continues the helper, nobody can answer the helper.
+      ...(caller?.start === undefined ? args.attended ? {} : { headless: true, approvalSurface: "unavailable" as const }
+        : nobodyToAsk(caller) ? { headless: caller.headless, approvalSurface: caller.approvalSurface } : {}),
       ...(args.unattendedStage ? { headless: true, approvalSurface: "unavailable" as const } : {}),
       unattendedMcpEnabled: envelope ? true : undefined,
       // Sub-agent runs are fire-and-forget; no post-turn hook chain to keep the parent session unaffected.
@@ -2849,7 +2859,7 @@ export class SubAgentRunner {
     try {
       return await this.runSpawn({
         title: job.title, instructions: job.text, toolScope: { kind: "parent-all" }, originSessionId: job.id,
-        projectRoot: job.projectRoot, background: true, ownComputer: job.authority,
+        projectRoot: job.projectRoot, background: true, attended: true, ownComputer: job.authority,
       }, {
         ...callbacks,
         onLinked: (link) => {
@@ -2904,6 +2914,7 @@ export class SubAgentRunner {
         ...(binding.profile.model ? { profileModel: binding.profile.model } : {}),
         ...(binding.profile.mode ? { profileMode: binding.profile.mode } : {}),
         background: true,
+        attended: true,
       },
       safeCallbacks ?? undefined,
       {
@@ -3251,6 +3262,7 @@ export class SubAgentRunner {
           profileModel: input.profileModel,
           includeAgentSend: input.ownComputer === undefined,
           ownComputer: input.ownComputer !== undefined,
+          attended: input.attended === true,
           unattendedStage: input.unattendedStage !== undefined,
           unattendedEnvelope: linkedLane && (linkedLane.readOnly || linkedLane.isolation.proven) ? linkedLane.envelope : undefined,
           unattendedReadOnly: linkedLane?.readOnly,
@@ -4174,6 +4186,7 @@ export class SubAgentRunner {
     }
     const { childDeps } = this.buildChildDeps({
       toolScope: frozenToolScope,
+      attended: executionPolicy !== undefined,
       title: meta.subAgentTitle,
       profileModel: meta.profileModel,
       // A resumed run's ORIGINAL instructions are not persisted, so the task here is the continuation the parent just wrote; which is

@@ -171,7 +171,7 @@ export interface ConversationDeps {
   tracer?: import("@opentelemetry/api").Tracer;
   /** Host-owned capability; defaults false when omitted. */
   supportsA2AParentDelivery?: boolean;
-  approvalSurface?: ApprovalSurface;
+  approvalSurface: ApprovalSurface;
   compactNewMainSessions?: boolean;
   memoryManager: MemoryManager;
   /** Main-chat explicit saves use the host's common memory-review path. */

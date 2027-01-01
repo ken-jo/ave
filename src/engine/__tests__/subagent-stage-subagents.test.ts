@@ -30,6 +30,9 @@ import { PermissionManager } from "../../permissions/permission-manager.js";
 import { MemoryManager } from "../../memory/memory-manager.js";
 import { ReadFileTool } from "../../tools/file-tools.js";
 import type { StreamEvent, StreamTurnParams } from "../llm/types.js";
+import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
+import { beganUnseen, nobodyToAsk, type TurnStart } from "../../shared/turn-start.js";
+import { turnStartOf } from "../turn/trust-origin.js";
 
 beforeAll(() => configureHostResources({ resourcePath: resolve("resources"), isPackaged: false }));
 afterEach(() => {
@@ -260,6 +263,31 @@ it("tracks and persists a stage-qualified grandchild title", async () => {
     return done;
   });
   expect((await start()).ok).toBe(true);
+});
+
+it("the helper of a stage's helper takes over who started the run, and that nobody saw it begin", async () => {
+  const { tool, turn, start } = fixture();
+  const begun: TurnStart[] = [];
+  turn.mockImplementation(async function (this: ConversationLoop, prompt, _callbacks, signal, options) {
+    const own = turnStartOf({ sessionId: this.sessionId, subagent: this.sessionKind === "subagent", host: this.deps, options });
+    begun.push(own);
+    if (prompt === "stage") await turnExtensionPolicyContext.run({ allowExternalHooks: true, start: own }, () => tool.execute({ title: "Helper", instructions: "grandchild" }, toolContext(this.sessionId, signal)));
+    return done;
+  });
+  await turnExtensionPolicyContext.run({ allowExternalHooks: true, start: { startedBy: "schedule", answers: "window" } }, () => start());
+  expect(begun).toHaveLength(2);
+  for (const own of begun) expect(beganUnseen(own)).toBe(true);
+});
+
+it("a run that no turn starts has somebody there only where its caller says so", async () => {
+  const { runner, turn } = fixture();
+  const input = { title: "Run", instructions: "work", originSessionId: "work-board:1", projectRoot: CWD, toolScope: exactToolScope(["read_stage"]) };
+  const there: boolean[] = [];
+  turn.mockImplementation(async function (this: ConversationLoop) { there.push(!nobodyToAsk(this.deps)); return done; });
+  await runner.spawn(input);
+  await runner.spawn({ ...input, attended: true });
+  await turnExtensionPolicyContext.run({ allowExternalHooks: true, headless: true, start: { startedBy: "schedule", answers: "nobody" } }, () => runner.spawn({ ...input, attended: true }));
+  expect(there).toEqual([false, true, false]);
 });
 
 it("inherits the workspace and round ceiling and intersects requested tools with the stage", async () => {

@@ -1,4 +1,4 @@
-import { floorFromFileReads, holdsOnlyFiles, isOutsideText, type TurnContent } from "../../shared/turn-content.js";
+import { floorFromFileReads, isOutsideText, type TurnContent } from "../../shared/turn-content.js";
 import type { HookText } from "../../hooks/hook-influence.js";
 import { nobodyToAsk, startedOnCommandLine, type TurnStart } from "../../shared/turn-start.js";
 import { reasonToLeave, refusesImages, type StuckWatch } from "../orchestrator.js";
@@ -2099,7 +2099,7 @@ export async function queryLoop(
       const content = contentNow();
       // What the person allowed for the conversation holds whatever came in, but not in a turn that a phone or a job started (owner decision 2026-12-24).
       const conversationAnswers = content.speaks === "person" && (bounds.remoteControllerAuthority === undefined || isRemoteConnection(bounds.remoteControllerAuthority))
-        ? self.conversationAnswers(holdsOnlyFiles(content), !content.files ? undefined : floorFromFileReads(content) ? "own-reads" : "other") : undefined;
+        ? self.conversationAnswers() : undefined;
       setTypedOwnAddresses(effectiveSessionId, typedOwnAddressesIn(self.history.getMessages(), effectiveSessionId));
       const executeOptions = {
           ...(advertisedToolNames ? { advertisedToolNames } : {}),

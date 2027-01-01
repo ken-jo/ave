@@ -80,6 +80,7 @@ export function makeConversationLoopDeps(
   overrides: Partial<ConversationLoopDeps> = {},
 ): ConversationLoopDeps {
   return {
+    approvalSurface: "interactive",
     settingsService: makeConversationLoopSettings(),
     systemPromptBuilder: {
       build: () => "system",

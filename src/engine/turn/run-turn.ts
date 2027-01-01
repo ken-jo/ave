@@ -1,4 +1,4 @@
-import { floorFromFileReads, holdsOnlyFiles, type TurnContent } from "../../shared/turn-content.js";
+import { floorFromFileReads, holdsOnlyFiles, takenInBefore, type TurnContent } from "../../shared/turn-content.js";
 import { beganUnseen, nobodyToAsk, wokenForPerson } from "../../shared/turn-start.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 import { routeInput } from "../../core/route-input.js";
@@ -243,7 +243,7 @@ async function runTurnInSpan(
     const permissionInputOrigin: ChatInputOrigin = isRemoteControllerTurn ? "user-keyboard" : inputOrigin;
     // What the conversation's helpers read counts like its own file reads (owner decision 2026-12-25).
     const reportsOnlyFileReads = options.reportsOnlyFileReads === true;
-    const toolTrustOrigin = turnStartToolTrustOrigin(wokenForPerson(start) || beganUnseen(start) ? "llm-tool-arg" : permissionInputOrigin, turnInput, attachmentParts);
+    const toolTrustOrigin = turnStartToolTrustOrigin(wokenForPerson(start) || start.caller === undefined && beganUnseen(start) ? "llm-tool-arg" : permissionInputOrigin, turnInput, attachmentParts);
     const reportTrustOrigin = reportsOnlyFileReads && isUntaintedToolTrustOrigin(toolTrustOrigin) ? "file-content" : toolTrustOrigin;
     let lifecycleProvenance: { toolTrustOrigin: ChatInputOrigin; overlayTriggerOrigin: string | null; approvalReasonPrefix?: string; content?: TurnContent } = {
       toolTrustOrigin: reportTrustOrigin, overlayTriggerOrigin: options.originSource ?? null, approvalReasonPrefix: options.approvalReasonPrefix,
@@ -842,10 +842,10 @@ async function runTurnInSpan(
       delegated: options.unattendedAuthority !== undefined || self.sessionKind === "subagent" && !isOwnComputerJob(options.remoteControllerAuthority),
       helper: self.deps.helpedConversation !== undefined && options.unattendedAuthority === undefined,
     };
-    const helped = sentBy.helper ? self.deps.helpedConversation : undefined;
+    const callerContent = start.caller?.content, callerBefore = callerContent && takenInBefore(callerContent);
     const took = {
       external: false, commands: false,
-      before: resumesOtherInput || helped?.fileContent === "other" ? "external" as const : resumedOtherContent || helped && !helped.onlyFileReads ? "commands" as const : "nothing" as const,
+      before: resumesOtherInput || callerBefore === "external" ? "external" as const : resumedOtherContent || callerBefore === "commands" ? "commands" as const : "nothing" as const,
     };
     // The memory rule marks a report too; here it is only what its helper read.
     const contentNow = (current: Pick<Parameters<typeof turnContent>[0], "trustOrigin" | "approvalReasonPrefix" | "stagedOrigin" | "agentMessageJoined">) => turnContent({
@@ -853,7 +853,7 @@ async function runTurnInSpan(
       taintReasons: reportsOnlyFileReads ? [...memoryCaptureTaint].filter((reason) => reason !== "initial-guidance") : memoryCaptureTaint,
     });
     // A helper begins as the turn that started or continued it stood, so its calls ask where that turn's own would.
-    const helpedFileContent = isUntaintedToolTrustOrigin(toolTrustOrigin) ? helped?.fileContent : undefined;
+    const callerOrigin = isUntaintedToolTrustOrigin(toolTrustOrigin) && (callerContent?.files || callerContent?.speaks === "others") ? "file-content" as const : undefined;
     const runQueryWithContext = () => runWithTurnDenials(() => runWithHostTerminalTurn(hostTerminalTurn, () => runWithAgentObservationTurn({ sessionId: effectiveSessionId, turnId: turnUserMessage.meta.messageId }, () => sessionContext.run({ sessionId: effectiveSessionId }, () =>
       queryLoop(
         self,
@@ -874,7 +874,7 @@ async function runTurnInSpan(
           start,
           inputOrigin,
           a2aCausalContext: options?.a2aCausalContext,
-          toolTrustOrigin: helpedFileContent ? "file-content" : reportTrustOrigin,
+          toolTrustOrigin: callerOrigin ?? reportTrustOrigin,
           ...(requestAnchor ? { requestAnchor } : {}),
           permissionUserIntent,
           rolePrompt: options?.rolePrompt,

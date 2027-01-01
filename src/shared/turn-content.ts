@@ -39,6 +39,10 @@ export const contentOfCall = (content: TurnContent | undefined, call: {
       : call.trustOrigin === "agent-message" ? "others" : content?.speaks ?? "run",
 });
 
+/** What a helper takes over of what its caller took in, as "before" of its own turn. */
+export const takenInBefore = (caller: TurnContent): TurnContent["before"] =>
+  caller.external || caller.handedIn || caller.speaks === "others" || caller.before === "external" ? "external" : caller.commands || caller.before === "commands" ? "commands" : "nothing";
+
 /** Rule "Project work": the person's own turn read files, whatever else came in. */
 export const readInPersonsTurn = (content: TurnContent | undefined): boolean => content?.files === true && isPersonsOwn(content);
 
