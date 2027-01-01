@@ -640,7 +640,7 @@ describe("contained project work", () => {
         // Owner answer 2027-01-01: background starts, a script run through a shell, and shell text that Ave reads.
         "make &", "python -c run &", "npm test & node build.js", "bash scripts/check.sh", "sh -e ./scripts/check.sh --fast", "bash -c make", "bash -c 'python -c run'", "bash -lc 'cd sub && npm test'",
         "bash -c 'cat a.txt && npm test'", "sh -c 'make > log.txt'", "bash -c 'cp a.txt sub/b.txt'", "bash -c 'bash scripts/check.sh'", "bash <<'EOF'\nnpm test\nEOF",
-        "bash <<< 'npm test'", "bash -c 'bash' <<< 'npm test'", "bash -s <<< 'npm test'", "bash --version",
+        "bash <<< 'npm test'", "bash -c 'bash' <<< 'npm test'", "bash -s <<< 'npm test'", "bash --version", "bash --norc --help", "bash scripts/check.sh --version", "bash -s a --version <<< 'npm test'",
       ].map(command => ["bash", command] as const),
       ...[...programs, ...code, "make; python -c run", "make; node -e run",
         "./gradlew build", ".\\gradlew build", 'node "build.js"', "cd sub; npm test", "npm run build; npm test", "npm run build && npm test",
@@ -679,7 +679,7 @@ describe("contained project work", () => {
         "OUT=../z make", "PATH=../bin make", "PATH=sub make", "NODE_OPTIONS=--require=./build.js npm test", "LD_PRELOAD=./a.txt make",
         "bash ../x.sh", "bash leads-out/x.sh", "bash .git/x.sh", "bash -s <x.sh", "bash -c \"$X\"", "bash -c", "zsh -c make", "cmd /c make", "pwsh -Command make", "pwsh -File ../x.ps1", "bash -c 'cat ../z'", "bash -c 'cat .env'", "bash -c 'make > ../z'",
         "bash -c 'cp a.txt ../z'", "bash -c 'cp a.txt .env'", "bash -c 'grep -f../z a.txt'", "bash -c 'tool -oleads-out/z'", "bash -c 'rm -rf sub'", "bash -c 'git push'", "bash -c 'docker build .'", "bash -c 'npm publish'", "bash -c 'curl https://example.invalid'", "bash -c 'PATH=sub make'",
-        "bash -c 'cd .. && make'", "BASH_ENV=./a.txt bash scripts/check.sh", "rm -rf sub &", "bash", "sh -s", "bash -c 'bash'", "bash -c 'sh -s' <a.txt", "make | bash", "cat a.txt | bash", "echo 'npm test' | bash",
+        "bash -c 'cd .. && make'", "BASH_ENV=./a.txt bash scripts/check.sh", "rm -rf sub &", "bash", "sh -s", "bash -s a --version", "bash -s --version", "bash -e --help", "bash -s a --version <a.txt", "bash -- --version <<< 'git push'", "bash -c 'bash'", "bash -c 'sh -s' <a.txt", "make | bash", "cat a.txt | bash", "echo 'npm test' | bash",
         "bash <<< 'bash'", "bash -c 'bash' <<< 'rm -rf sub'", "echo 'git push' | bash", "echo 'cat ../z' | bash", "printf '%d' 1 | bash", "docker build . &", "make & git clean -fd", "tool ../z &",
         "eval make", "$X build", "sudo make", "env make", "timeout 5 make", "nohup make", "xargs make", "find . -exec make {} +",
         "cp *.txt sub && make", "rm -rf sub && make", "make && git clean -fd", "make && curl https://example.invalid", "python -c run >../z", "python - <../z", "python - <.env", "python -c \"$X\"", "python -c \"$(make)\"",
@@ -770,7 +770,11 @@ describe("contained project work", () => {
       for (const command of ["bash -c 'npm test'", "bash -c 'make && npm test'", "npm test &",
         "bash <<< 'npm test'", "bash <<'EOF'\nnpm test\nEOF", "sh -s <<< 'npm test'", "bash -c 'bash' <<< 'npm test'", "echo 'npm test' | bash", "echo -n 'make; npm test' | sh",
         "printf 'npm test\\n' | bash", "echo 'npm test' | cat | bash", "(echo make; echo 'npm test') | bash", "cat <<'EOF' | bash\nnpm test\nEOF", "bash /dev/stdin <<< 'npm test'",
-        "source /dev/stdin <<< 'npm test'", "bash <<< \"bash -c 'npm test'\"", "for i in 1 2; do bash <<< 'npm test'; done", "{ bash; } <<< 'npm test'"]) for (const mode of ["strict", "auto", "allow"] as const) {
+        "source /dev/stdin <<< 'npm test'", "bash <<< \"bash -c 'npm test'\"", "for i in 1 2; do bash <<< 'npm test'; done",
+        // What follows an operand, -- or the text of -c belongs to the script and hides nothing.
+        "bash -s a --version <<< 'npm test'", "bash -s -- --help <<< 'npm test'", "bash -- <<< 'npm test'", "bash - <<< 'npm test'", "bash -s a -c make <<< 'npm test'", "bash -s a --rcfile <<< 'npm test'",
+        "bash -c 'npm test' --version", "bash -c -- 'npm test' --help", "bash -ec 'npm test' -s", "bash --norc --noprofile <<< 'npm test'", "bash --rcfile a.txt <<< 'npm test'",
+        "bash -o pipefail <<< 'npm test'", "bash -eo pipefail -c 'npm test'", "bash -O extglob -c 'npm test'", "bash +e -s <<< 'npm test'", "{ bash; } <<< 'npm test'"]) for (const mode of ["strict", "auto", "allow"] as const) {
         manager.setMode(mode);
         expect(projectCommand(command).decision, `${mode} ${command}`).toBe("deny");
       }
