@@ -181,7 +181,7 @@ Template stages that a schedule started have [their own rules](#templates-and-sc
 - **Moving and copying** (2026-12-25): "격리된 셸에서 프로젝트 안의 파일을 `mv`나 `cp`로 옮기거나 복사할 때는 묻지 않는다. 같은 이름의 파일을 덮어쓸 때도 같다. `*` 같은 패턴을 쓰거나 프로젝트 밖으로 나갈 때는 지금처럼 묻는다."
 - **Node, Bun, Python** (2026-12-31): "Windows의 격리된 셸은 이 컴퓨터에 설치된 Node, Bun, Python 폴더를 읽고 실행할 수 있다. 그 폴더에는 쓸 수 없고, 로그인 정보가 들어 있을 수 있는 설정 파일은 읽을 수 없다."
 - "Any other kind" in the table: statements for a database, container programs, tools that work on a server, publishing, destructive forms (`rm -rf`, `git clean`, `terraform destroy`), an assignment that changes which program starts, and every option Ave cannot read. Joined commands, and text for a shell that Ave can read (`bash -c`), are judged part by part, like the commands themselves.
-- **Deny rules** also judge the fixed text that a command hands to another shell; ask and allow rules judge the command as written (2026-12-25). If Ave cannot tell whether a deny rule matches, it refuses.
+- **Deny rules** also judge the fixed text that a command hands to another shell; ask and allow rules judge the command as written (2026-12-25). If Ave cannot tell whether a deny rule matches, it refuses. A deny rule on a command judges command lines, not code: what a script file or an interpreter's code (`python3 -c`, or a here-document for Python; not one for a shell) starts is not read, and the words given to a script file are free. What holds code back is the isolation.
 
 ### Git
 
