@@ -1754,7 +1754,7 @@ export function decodeWireHttpResponse(value: unknown, label: string): Response 
   return new Response(statusAllowsBody(wire.status) ? buffer : null, {
     status: wire.status,
     statusText: wire.statusText,
-    headers: wire.headers.map(([key, headerValue]) => [key, headerValue]),
+    headers: wire.headers.map(([key, headerValue]): [string, string] => [key, headerValue]),
   });
 }
 
@@ -1908,7 +1908,7 @@ export function decodeWireRequestInit(
     if (field !== undefined) init[key] = field;
   }
   if (Object.hasOwn(wire, "auth")) init.auth = validateWireAuth(wire.auth);
-  if (wire.headers !== undefined) init.headers = new Headers(wire.headers.map(([k, v]) => [k, v]));
+  if (wire.headers !== undefined) init.headers = new Headers(wire.headers.map(([k, v]): [string, string] => [k, v]));
   // `decodeWireBytes`, not `decodeWireBinary`: a `utf8`-tagged body is a plugin
   // sending TEXT, and re-encoding it to bytes would be right only by accident —
   // `fetch` derives a different default `content-type` from the two branches.
