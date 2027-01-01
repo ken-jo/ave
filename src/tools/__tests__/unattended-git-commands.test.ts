@@ -10,6 +10,7 @@ import { configureHostResources } from "../../main/host-resources.js";
 import { resolveShell } from "../../lib/shell-resolver.js";
 import { toForwardSlashes } from "../../permissions/sandbox-path-spelling.js";
 import { createSandboxWriteTest } from "../../permissions/sandbox-write-policy.js";
+import * as powerShellStartup from "../../shared/powershell-startup-policy.js";
 import { findShellPathPolicyViolation } from "../shell-path-policy.js";
 import { checkedShellFolders, findPowerShellCommandPathViolation } from "../shell-tools.js";
 import type { ToolExecutionResult } from "../types.js";
@@ -46,6 +47,8 @@ const push = (over: Partial<Extract<UnattendedGitStep, { kind: "push" }>> = {}):
 const fetch = (over: Partial<Extract<UnattendedGitStep, { kind: "fetch" }>> = {}): UnattendedGitStep => ({ kind: "fetch", remote: "origin", refs: [], flags: [], all: false, ...over });
 
 beforeEach(() => {
+  // The shell tool checks a command only on a launch it has pinned. Here the check is called without that launch.
+  vi.spyOn(powerShellStartup, "isPowerShellStartupPinned").mockReturnValue(true);
   configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
   root = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-git-commands-")));
   project = join(root, "project");
@@ -63,6 +66,7 @@ process.exit(require("node:child_process").spawnSync("git", [service, ${JSON.str
   git(project, "commit", "-q", "--allow-empty", "-m", "first");
 });
 afterEach(async () => {
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   await cleanupTmpDir(root);
 });
