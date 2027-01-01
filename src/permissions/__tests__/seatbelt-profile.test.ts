@@ -292,7 +292,8 @@ exit 0;
     expect(named(profile)).toEqual([profile.trimEnd().split("\n").at(-1)]);
   });
 
-  it("resolves the ancestors of absent names once per build, with the same results", () => {
+  // POSIX paths on the real filesystem: a Windows drive path never reaches these lookups.
+  it.runIf(process.platform !== "win32")("resolves the ancestors of absent names once per build, with the same results", () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "ave-absent-rows-")));
     try {
       mkdirSync(join(root, "real"));
