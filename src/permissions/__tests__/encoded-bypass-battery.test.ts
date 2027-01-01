@@ -336,7 +336,7 @@ const CONFIGURATION_CASES: readonly EncodedCase[] = ([
   { dialect: "bash" as const, prefix: "" },
   { dialect: "bash" as const, prefix: "env " },
   { dialect: "powershell" as const, prefix: "env " },
-]).map(({ dialect, prefix }) => ({ ...fixture, dialect, sendsProjectFile: dialect === "bash" && fixture.command.includes(" -T "), exactEligible: fixture.command.includes(" -T ") || dialect === "bash" && fixture.command.includes(" -K ") ? true : fixture.exactEligible, command: prefix + fixture.command, allowBody: prefix + fixture.command })));
+]).map(({ dialect, prefix }) => ({ ...fixture, dialect, sendsProjectFile: dialect === "bash" && prefix === "" && fixture.command.includes(" -T "), exactEligible: fixture.command.includes(" -T ") || dialect === "bash" && fixture.command.includes(" -K ") ? true : fixture.exactEligible, command: prefix + fixture.command, allowBody: prefix + fixture.command })));
 
 describe("configuration loading proof", () => {
   it.each(["wget https://example.invalid/", "curl https://example.invalid/", "WGET https://example.invalid/", "CURL https://example.invalid/", "curl -q https://example.invalid/", "curl --disable https://example.invalid/"])("refuses edition-dependent native and cmdlet bindings: %s", (command) => {

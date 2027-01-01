@@ -994,7 +994,7 @@ function transferStructuredPaths(verb: string, option: string, value: string): s
       const match = /^(type|filename|headers|encoder)=(.*)$/.exec(attribute.trim());
       if (!match) ambiguousTransferPath();
       const attributeValue = decodeFormValue(match[2]!);
-      if (match[1] === "headers" && attributeValue.startsWith("@")) paths.push(...file(attributeValue.slice(1)));
+      if (match[1] === "headers" && /^[<@]/u.test(attributeValue)) paths.push(...file(attributeValue.slice(1)));
     }
     return paths;
   }
@@ -2612,6 +2612,8 @@ interface ShellWriteTargetProof {
   unresolvedFile?: true;
   /** It names an absolute path that is no folder of this computer, such as `/etc/passwd` on Windows. */
   unmappedFile?: true;
+  /** curl or wget sends text that a variable or a substitution adds to. */
+  composedTransfer?: true;
   createsRepository?: true;
   deletesDriveRoot?: true;
   /** Control folders of the repositories the command creates where none was before. */
@@ -3058,6 +3060,8 @@ function findShellPathPolicyViolationInDecision(
         && !(["curl", "wget"].includes(verb) && isQuotedRemoteUrl(words[index]!))
         && !isTransferData(words[index], projectedSlots.transferValues?.get(index))
         && (verb === "curl" || projectedSlots.programIndices?.has(index) || !projectedSlots.nonPathIndices.has(index) || projectedSlots.extraCandidates.some((path) => path.index === index)) ? [index] : []);
+      if (targetProof && words.some((word, index) => argv[index] === undefined && (isTransferData(word, projectedSlots.transferValues?.get(index))
+        || ["curl", "wget"].includes(verb) && isQuotedRemoteUrl(word) && word.parts.some((part) => part.kind === "substitution")))) targetProof.composedTransfer = true;
       for (const unknown of unknowns) {
         if (isUnknownWriteTarget(verb, unknown, argv, knownArgv, projectedSlots, words[unknown])) onUnknownWrite?.(`${POSSIBLY_PROTECTED_WRITE}${words[unknown]?.source.raw ?? "unresolved operand"}`);
         else if (evidence && words[unknown]?.source.raw.startsWith("~/")) {
@@ -3191,6 +3195,8 @@ export function inspectPosixShellPermissionPaths(command: string, cwd: string, f
   /** A file it names has no place that can be resolved, so a git read of it is not proven. */
   unresolvedFile?: true;
   /** It names an absolute path that is no folder of this computer, so it lies outside every project. */
+  /** curl or wget sends text that a variable or a substitution adds to. */
+  composedTransfer?: true;
   unmappedFile?: true;
 } {
   prepared ??= { command, analysis: analyzeShell(command, "bash", { totalTokens: MAX_SHELL_ANALYSIS_TOKENS }) };
@@ -3210,6 +3216,7 @@ export function inspectPosixShellPermissionPaths(command: string, cwd: string, f
     ...(targetProof.deletesDriveRoot ? { deletesDriveRoot: true as const } : {}),
     ...(targetProof.unresolvedFile ? { unresolvedFile: true as const } : {}),
     ...(targetProof.unmappedFile ? { unmappedFile: true as const } : {}),
+    ...(targetProof.composedTransfer ? { composedTransfer: true as const } : {}),
     ...(targetProof.gitWorkOnly && !targetProof.unresolvedFile && targetProof.commands > 0 && !unknownProtectedWrite ? { gitWorkOnly: true as const } : {}) };
 }
 
