@@ -481,7 +481,7 @@ export interface Tool {
    * `destructiveHint` for tools whose effect cannot be undone: only a written `true` counts,
    * and it keeps the approval card when the plugin's own page calls the tool. Declaring both
    * as `true` is refused. A manifest with `destructiveHint` sets `requires.minAppVersion` to
-   * the first release that knows it.
+   * `"0.17.4"`, the first release that knows it.
    * @optional
    * @additionalProperties false
    */
