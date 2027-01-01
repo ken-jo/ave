@@ -316,7 +316,7 @@ async function runRipgrep(
   const policy = createFilePathPolicy("read", { keyMaterialByName: authorizeCandidate !== undefined });
   const skip = createStageWorkspacesSkip(windowsRealRoot === undefined ? realRoot : root);
   const roots: BoundSearchRoots = windowsRealRoot === undefined
-    ? { real: realRoot, explicit: explicitRealRoot, skip }
+    ? { real: realRoot, explicit: listOnly ? undefined : explicitRealRoot, skip }
     : { real: realRoot, lexical: root, skip };
   const listing: ListingState = { exitCode: null, stderr: "" };
   // A few windows are searched ahead of the one whose results are taken next; they are cancelled once enough are found.
@@ -329,10 +329,9 @@ async function runRipgrep(
   const entries: GrepEntry[] = [];
   let counted = 0;
   const search: BoundSearch = { executable, cwd, input, needed: wanted, roots, policy, signal: searches.signal };
-  const searchWindow = (paths: string[]): Promise<GrepEntry[]> => authorizeCandidate === undefined
-    ? withDescriptors(paths.length + Math.min(paths.length, BOUND_SEARCHES_AHEAD) * 3, searches.signal, () => searchListedFiles(search, paths, seal, explicitSecretRoot))
-    : searchScheduledFile(search, paths[0] ?? "", seal, authorizeCandidate);
-  const [windowFiles, windowsAhead] = listOnly ? [1, BOUND_SEARCHES_AHEAD] : [WINDOW_FILES, WINDOWS_AHEAD];
+  const searchWindow = (paths: string[]): Promise<GrepEntry[]> => withDescriptors(
+    paths.length + Math.min(paths.length, BOUND_SEARCHES_AHEAD) * 3, searches.signal,
+    () => searchListedFiles(search, paths, seal, explicitSecretRoot, authorizeCandidate));
   let waiting: string[] = [];
   let listed = false;
   let listingFailure: Error | undefined;
@@ -345,9 +344,9 @@ async function runRipgrep(
   searches.signal.addEventListener("abort", notify, { once: true });
   // A window takes what is listed by now and never waits for more, so a ready page never waits for the rest of the tree.
   const startWindows = (): void => {
-    while (waiting.length > 0 && ahead.length < windowsAhead && !searches.signal.aborted) {
+    while (waiting.length > 0 && ahead.length < WINDOWS_AHEAD && !searches.signal.aborted) {
       // Each shown file is at least one result, so a window needs few more files than results are still wanted.
-      const size = Math.min(windowFiles, Math.max(BOUND_SEARCHES_AHEAD, wanted - counted));
+      const size = Math.min(WINDOW_FILES, Math.max(BOUND_SEARCHES_AHEAD, wanted - counted));
       const window = searchWindow(waiting.slice(0, size));
       waiting = waiting.slice(size);
       // A search cancelled after enough results were found settles with nobody waiting for it.
@@ -369,7 +368,7 @@ async function runRipgrep(
   const producer = (async (): Promise<void> => {
     try {
       for await (const path of files) {
-        while (waiting.length >= windowFiles) {
+        while (waiting.length >= WINDOW_FILES) {
           searches.signal.throwIfAborted();
           await changed;
         }
@@ -574,7 +573,8 @@ interface BoundSearch {
 
 /** A listed file on its real path; `explicit` when an explicitly searched secret root admits it. */
 interface JudgedFile { readonly path: string; readonly judged: string; readonly explicit: boolean }
-interface OpenedFile extends JudgedFile { readonly handle: FileHandle; readonly opened: BigIntStats }
+/** `seal` is the file's own, when each file was asked for by name. */
+interface OpenedFile extends JudgedFile { readonly handle: FileHandle; readonly opened: BigIntStats; readonly seal?: TargetSeal }
 
 /**
  * The path rules for files judged in one decision: every rule is asked for every path, once per spelling, and what the
@@ -652,7 +652,7 @@ async function forEachAhead<T>(items: readonly T[], task: (item: T, index: numbe
 }
 
 /** The listed files the rules admit, each judged as listed and then on its real path, which must lie under the searched root's. */
-async function judgeListedFiles(search: BoundSearch, paths: readonly string[], rootSeal: TargetSeal | undefined, explicitSecretRoot: string | undefined): Promise<JudgedFile[]> {
+async function judgeListedFiles(search: BoundSearch, paths: readonly string[], rootSeal: TargetSeal | undefined, explicitSecretRoot: string | undefined, askPerFile: boolean): Promise<JudgedFile[]> {
   const { cwd, roots, signal } = search;
   const lexicalRoot = roots.lexical;
   const prepare = () => {
@@ -664,7 +664,7 @@ async function judgeListedFiles(search: BoundSearch, paths: readonly string[], r
       const rules = prepare();
       return (path: string) => withLocalityDecision(() => {
         // Check every result path: the search engine does not know the host's sensitive-path floor.
-        if (rules.refuses(path, isWithinAdmittedRoot(path, lexicalRoot) && rules.sensitive(lexicalRoot), resolve(cwd, path))) return undefined;
+        if (rules.refuses(path, !askPerFile && isWithinAdmittedRoot(path, lexicalRoot) && rules.sensitive(lexicalRoot), resolve(cwd, path))) return undefined;
         try { return rules.locate(path, lexicalRoot); }
         catch (error) { rethrowLocalityFailure(error); return undefined; }
       });
@@ -674,7 +674,7 @@ async function judgeListedFiles(search: BoundSearch, paths: readonly string[], r
   const admitted = await judgeTogether(paths, () => {
     const rules = prepare();
     return (path: string) => withLocalityDecision(() =>
-      !rules.refuses(path, explicitSecretRoot !== undefined && isWithinAdmittedRoot(path, explicitSecretRoot), resolve(cwd, path)));
+      !rules.refuses(path, !askPerFile && explicitSecretRoot !== undefined && isWithinAdmittedRoot(path, explicitSecretRoot), resolve(cwd, path)));
   }, signal);
   const located: (JudgedFile | undefined)[] = [];
   await forEachAhead(paths.filter((_, index) => admitted[index]), async (path, index) => {
@@ -698,10 +698,14 @@ async function judgeListedFiles(search: BoundSearch, paths: readonly string[], r
  * following a link in its last name where the platform can, and read only through that one handle; small files are then
  * joined for one search of standard input. A file's results count only if, once the reading is done, its real path passes
  * every rule again and still names the file that was read; a file that fails that, no longer matches, or cannot be read
- * gives none.
+ * gives none. With `authorizeCandidate` nobody is there to answer: each file is sealed and asked for by name before it is
+ * opened, and its seal must still hold at the end.
  */
-async function searchListedFiles(search: BoundSearch, paths: string[], rootSeal: TargetSeal | undefined, explicitSecretRoot: string | undefined): Promise<GrepEntry[]> {
-  const judged = await judgeListedFiles(search, paths, rootSeal, explicitSecretRoot);
+async function searchListedFiles(
+  search: BoundSearch, paths: string[], rootSeal: TargetSeal | undefined, explicitSecretRoot: string | undefined,
+  authorizeCandidate: CandidateAuthorization | undefined,
+): Promise<GrepEntry[]> {
+  const judged = await judgeListedFiles(search, paths, rootSeal, explicitSecretRoot, authorizeCandidate !== undefined);
   const files: (OpenedFile | undefined)[] = judged.map(() => undefined);
   const results: GrepEntry[][] = judged.map(() => []);
   const handles: FileHandle[] = [];
@@ -709,7 +713,14 @@ async function searchListedFiles(search: BoundSearch, paths: string[], rootSeal:
     await forEachAhead(judged, async (file, index) => {
       if (search.signal.aborted) return;
       let handle: FileHandle;
-      try { handle = await openSealedReadTarget(file.judged); }
+      let seal: TargetSeal | undefined;
+      try {
+        if (authorizeCandidate !== undefined) {
+          seal = await authorizedSeal(search, file, rootSeal, authorizeCandidate);
+          if (seal === undefined) return;
+        }
+        handle = await openSealedReadTarget(file.judged, seal);
+      }
       catch (error) {
         // A file that vanished or refuses to open gives no result; too many open files says nothing about this one.
         if (["EMFILE", "ENFILE"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
@@ -717,7 +728,7 @@ async function searchListedFiles(search: BoundSearch, paths: string[], rootSeal:
       }
       handles.push(handle);
       const opened = await handle.stat({ bigint: true });
-      if (opened.isFile()) files[index] = { ...file, handle, opened };
+      if (opened.isFile()) files[index] = { ...file, handle, opened, ...(seal && { seal }) };
     });
     search.signal.throwIfAborted();
     const alone: number[] = [];
@@ -756,6 +767,19 @@ async function searchListedFiles(search: BoundSearch, paths: string[], rootSeal:
   }
 }
 
+/** The seal under which `file` may be opened, once the rules allowed that very file; nothing when they did not or it changed. */
+async function authorizedSeal({ cwd, roots, signal }: BoundSearch, file: JudgedFile, rootSeal: TargetSeal | undefined, authorizeCandidate: CandidateAuthorization): Promise<TargetSeal | undefined> {
+  const operand = resolve(cwd, file.path);
+  const seal = rootSeal?.assertOpenedRead && rootSeal.pathFor?.(operand) !== undefined ? rootSeal : sealReadTargets([operand]);
+  if (roots.lexical === undefined && sealedReadPath(operand, seal) !== file.judged) return undefined;
+  const approved = await authorizeCandidate(operand, file.judged, signal);
+  signal.throwIfAborted();
+  if (approved !== true) return undefined;
+  seal.verify();
+  rootSeal?.verify();
+  return seal;
+}
+
 /** After the reading, in a fresh decision: whether the file's path passes every rule again and names the file that was read. */
 function stillNamesOpenedFile(search: BoundSearch, rules: ReturnType<typeof pathRules>, file: OpenedFile): boolean {
   const { roots } = search;
@@ -764,7 +788,7 @@ function stillNamesOpenedFile(search: BoundSearch, rules: ReturnType<typeof path
       const current = rules.locate(file.path, roots.lexical);
       if (current === undefined || current.judged !== file.judged || (file.explicit && !current.explicit)) return false;
     }
-    return judgedPathNamesOpenedFile(file.judged, file.opened);
+    return sealsHold(file.seal) && judgedPathNamesOpenedFile(file.judged, file.opened);
   });
 }
 
@@ -889,59 +913,6 @@ function joinedEntries(records: readonly ContentLine[], input: GrepFilesInput, p
 }
 
 /** The results for one file a scheduled search listed: authorized before it is opened, and sealed until its results count. */
-async function searchScheduledFile(search: BoundSearch, path: string, rootSeal: TargetSeal | undefined, authorizeCandidate: CandidateAuthorization): Promise<GrepEntry[]> {
-  const { cwd, roots, signal } = search;
-  if (withLocalityDecision(() => {
-    rootSeal?.verify();
-    const rules = pathRules(search);
-    return rules.refuses(path, false, resolve(cwd, path));
-  })) return [];
-  let judged: string;
-  let explicit = false;
-  let handle: FileHandle;
-  let candidateSeal: TargetSeal;
-  try {
-    const operand = resolve(cwd, path);
-    candidateSeal = rootSeal?.assertOpenedRead && rootSeal.pathFor?.(operand) !== undefined ? rootSeal : sealReadTargets([operand]);
-    if (roots.lexical === undefined) {
-      judged = sealedReadPath(operand, candidateSeal);
-      if (!liesUnderRealRoot(judged, roots.real) || withLocalityDecision(() => {
-        const rules = pathRules(search);
-        return rules.refuses(judged, false);
-      })) return [];
-    } else {
-      const { lexical } = roots;
-      const located = withLocalityDecision(() => {
-        const rules = pathRules(search);
-        return rules.locate(path, lexical);
-      });
-      if (located === undefined) return [];
-      ({ judged, explicit } = located);
-    }
-    const approved = await authorizeCandidate(operand, judged, signal);
-    signal.throwIfAborted();
-    if (approved !== true) return [];
-    candidateSeal.verify();
-    rootSeal?.verify();
-    handle = await openSealedReadTarget(judged, candidateSeal);
-  } catch {
-    signal.throwIfAborted();
-    return [];
-  }
-  try {
-    const opened = await handle.stat({ bigint: true });
-    if (!opened.isFile()) return [];
-    rootSeal?.verify();
-    const found = await searchHandle(search, handle, path);
-    const size = Number((await handle.stat({ bigint: true })).size);
-    if (!explicit && isSensitiveContent(judged, found.bytes, size) !== null
-      && !await wholeContentClears(search, { handle, judged }, found.bytes, size)) return [];
-    return sealsHold(candidateSeal) ? found.entries : [];
-  } finally {
-    await handle.close();
-  }
-}
-
 /** Search each file at `group` by itself, all at one time, and judge them together afterwards. */
 async function searchFilesAlone(search: BoundSearch, files: readonly (OpenedFile | undefined)[], group: readonly number[], results: GrepEntry[][]): Promise<void> {
   const searched: { index: number; file: OpenedFile; found: BoundResult; size: number }[] = [];
