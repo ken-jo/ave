@@ -1093,6 +1093,18 @@ describe("powershell tool", () => {
       expect(validatePowerShellAst(ast([{ name }]))).toBe("nested PowerShell shells are not allowed");
     });
 
+    it("gives the same answer as Bash for the programs its check refuses", () => {
+      const check = (name: string, args: PowerShellArgument[] = [], piped = false) => validatePowerShellAst({
+        errors: [], redirections: [], unsupported: [], members: [], commands: [{ name, text: name, arguments: [psLiteral(name), ...args], ...(piped ? { piped: true as const } : {}) }],
+      });
+      for (const name of ["sudo", "SUDO.exe", "su", "doas", "C:\\Windows\\System32\\sudo.exe"]) expect(check(name, [psLiteral("ls")]), name).toBe("raising rights is not allowed");
+      for (const name of ["sh", "bash", "bash.exe", "zsh"]) {
+        expect(check(name, [], true), name).toBe("running text from a pipe is not allowed");
+        expect(check(name, [psParameter("c"), psLiteral("cat")], true), name).toBeNull();
+        expect(check(name, [psLiteral("run.sh")]), name).toBeNull();
+      }
+    });
+
     it("gates the Get- spelling PowerShell retries for a bare unresolved name", () => {
       expect(validatePowerShellAst(ast([{ name: "WmiObject", arguments: [psLiteral("WmiObject"), psLiteral("Win32_Process")] }])))
         .toBe("WMI command invocation is not allowed");

@@ -240,6 +240,28 @@ describe.runIf(process.platform === "win32")("Windows PowerShell host preflight 
     }
   });
 
+  it("gives the same answer as Bash, before any card and in every mode, for the programs its check refuses", async () => {
+    const plan = buildIssuedHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, activeCapability: mxcShellCapability(), shellSubstrate: "mxc" });
+    const issued = vi.spyOn(sandboxCapability, "getHostShellExecutionPlan").mockReturnValue(plan);
+    try {
+      for (const [command, reason] of [["sudo ls", "raising rights is not allowed"], ["Get-Content a | bash", "running text from a pipe is not allowed"]] as const) {
+        for (const mode of ["strict", "auto", "allow"] as const) for (const headless of [false, true]) {
+          const execute = vi.fn();
+          const approvals = cardGate("allow-once");
+          const pm = manager();
+          pm.setMode(mode);
+          const [result] = await run(pm, approvals.gate, execute, command, headless);
+          expect(approvals.cards(), `${mode} ${headless}`).toHaveLength(0);
+          expect(execute).not.toHaveBeenCalled();
+          expect(result?.is_error).toBe(true);
+          expect(String(result?.content)).toBe(`PowerShell command blocked: ${reason}`);
+        }
+      }
+    } finally {
+      issued.mockRestore();
+    }
+  });
+
   it("refuses a structural refusal before any card, with the reason the tool would give", async () => {
     parsedAs(parseError);
     const execute = vi.fn();
