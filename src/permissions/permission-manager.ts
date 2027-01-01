@@ -61,7 +61,7 @@ import { inspectPowerShellCommand, inspectPowerShellPermissionPaths, isLiteralPo
 import { isActiveBrokerGuestSubstrate, type DisposablePathPolicyRelaxation } from "./execution-router.js";
 import { getActiveWorkloadBrokerProjection, isWorkloadBrokerActive } from "../workload/runtime.js";
 import { analyzeShellForRules } from "./rules/shell-rule-matcher.js";
-import { readsUnnamedSecret } from "./rules/searched-secrets.js";
+import { readsSecretOfHistory } from "./rules/git-history-secrets.js";
 import { discardsFiles, hasTransfer, isLocalGit, isPlainProjectPath, isPlainTransfer, namesKeptFile, onlyRunsAndTransfers, planBashWork, readCommandLineText, workStaysInProject } from "./rules/project-work.js";
 import { isDestructiveShellArgv, noReusableRuleReason, MAX_LITERAL_COMMAND_LENGTH } from "./rules/shell-prefix-values.js";
 import { isStagedTurnSource } from "../shared/staged-origins.js";
@@ -2396,7 +2396,7 @@ export class PermissionManager {
    * like read_file and a build. */
   private isIsolatedProjectRead(request: PermissionDecisionRequest, context: PermissionCheckContext): boolean {
     const workFolder = context.invocationCwd ?? context.projectRulesCwd;
-    if (workFolder === undefined || request.shell?.sandboxed !== true || !request.shell.readOnlyProven && !request.onlyMakesFolders || request.shell.unresolvedPath || request.exfiltration || request.secretRead || request.searchesSecret
+    if (workFolder === undefined || request.shell?.sandboxed !== true || !request.shell.readOnlyProven && !request.onlyMakesFolders || request.shell.unresolvedPath || request.exfiltration || request.secretRead
       || !["allow", "sandbox-auto"].includes(decidePermission(request).outcome) || !this.namesNoSecret(request, context)) return false;
     const members = [workFolder, ...sanitizeAllowedDirectories(context.projectDirectories ?? [])].map((root) => createProjectMembership(root));
     const inProject = (path: string): boolean => members.some((contains) => contains(path)) && protectedEntryInSession(context.sessionId, path) === undefined;
@@ -2750,14 +2750,11 @@ export class PermissionManager {
       secretRead ||= evidence.effect === "read" && evidence.secret !== null;
       notePathFacts(evidence);
     }
-    // Owner answer 2027-01-01: with nobody there a secret file is never read, whatever started the run and whatever rule or mode would allow it.
+    // Owner answer 2027-01-01: with nobody there a secret file that the command names is never read, whatever started the run and whatever rule or mode would allow it.
     const shellText = ruleSubject === undefined || brokerGuestRoute ? undefined : ruleSubject.dialect === "bash" ? parsed?.analysis.ok ? parsed.analysis.program : undefined
       : powerShellPaths?.work ?? powerShellPaths?.shown ?? powerShellPaths?.code;
-    const unnamedSecret = shellText === undefined || analysisCwd === undefined || secretRead ? undefined
-      : readsUnnamedSecret(readCommandLineText(shellText), analysisCwd, [...(shellPaths?.paths ?? []), ...(powerShellPaths?.paths ?? [])].filter((path) => path.effect === "read"));
-    secretRead ||= unnamedSecret?.named === true;
-    const searchesSecret = unnamedSecret?.searched === true;
-    if ((category === "read" || category === "shell") && (secretRead || searchesSecret) && approvalUnavailable) admissionDenial ??= { code: "no-approver", reason: NO_APPROVER_MESSAGE };
+    secretRead ||= shellText !== undefined && analysisCwd !== undefined && readsSecretOfHistory(readCommandLineText(shellText).commands, analysisCwd);
+    if ((category === "read" || category === "shell") && secretRead && approvalUnavailable) admissionDenial ??= { code: "no-approver", reason: NO_APPROVER_MESSAGE };
     if (shellAnalysisLimited) {
       floor ??= { code: "shell-analysis-limit", reason: context.shellUnresolvedOperand ? SHELL_UNRESOLVED_OPERAND_REASON : SHELL_ANALYSIS_LIMIT_REASON };
     }
@@ -3056,7 +3053,7 @@ export class PermissionManager {
       paths: [...(context.paths ?? []), ...(shellPaths?.paths ?? []), ...(powerShellPaths?.paths ?? [])].map(({ lexical, canonical, runtimePath, effect }) => ({
         lexical, canonical, effect, ...(runtimePath === undefined ? {} : { runtimePath }),
       })),
-      admissionDenial, floor, exfiltration, rules, secretRead, ...(searchesSecret ? { searchesSecret: true as const } : {}), manualRerun: context.manualRerun,
+      admissionDenial, floor, exfiltration, rules, secretRead, manualRerun: context.manualRerun,
       ...(shellAnalysisLimited ? { shellAnalysisLimited: true as const } : {}),
       ...(floor?.code === "critical-delete" && floor.target !== undefined ? { pathFacts: { ...pathFacts, deletedRoot: floor.target } }
         : pathFacts.protectedEntry !== undefined || pathFacts.secretPattern !== undefined ? { pathFacts } : {}),
