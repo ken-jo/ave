@@ -40,7 +40,7 @@ export function mxcRequestDigest(request: ContainerRequest): string {
 type StreamFrame = { type: "stdin" | "stdout" | "stderr"; data: string };
 type ControlFrame = { type: "stdin-end" | "stop" | "spawning" };
 type CreatingFrame = { type: "creating"; imageChain?: readonly MxcHeldImageEntry[]; originalImageChain?: readonly MxcHeldImageEntry[] };
-type WindowsExtensionReleaseFrame = { type: "spawn-authorized"; releasePath?: string; releaseDigest?: string };
+type WindowsExtensionReleaseFrame = { type: "spawn-authorized"; releasePath?: string; releaseDigest?: string; command?: MxcReleasedCommand };
 type StoppedFrame = { type: "stopped"; spawnPendingAtCancellation: boolean };
 type NativeCreatedFrame = { type: "native-created"; id: number; processHandle: string };
 type NativeObservedFrame = { type: "native-observed"; id: number };
@@ -72,8 +72,12 @@ export interface MxcWorkerImagePin {
 }
 type StartFrame = { type: "start"; request: ContainerRequest } & MxcWorkerImagePin;
 /** The staged cwd's realpath and its stat dev and inode, as decimal strings: the bigints a JSON frame can carry. */
+/** What a waiting shell runs, and its time limit from the release on (0 for none). */
+export interface MxcReleasedCommand { readonly commandLine: string; readonly timeoutMs: number }
+/** The longest command a release carries; a longer one starts a shell of its own. */
+const MXC_RELEASED_COMMAND_MAX_BYTES = 32 * 1024;
 type MxcShellCwdIdentity = { realpath: string; dev: string; ino: string };
-type ShellStartFrame = { type: "shell-start"; requestPath: string; requestSha256: string; cwdIdentity: MxcShellCwdIdentity };
+type ShellStartFrame = { type: "shell-start"; requestPath: string; requestSha256: string; cwdIdentity: MxcShellCwdIdentity; awaitsCommand?: true };
 /** The workload checked its inherited cwd and waits for the host's grant (`spawn-authorized`) before user code runs. */
 type ShellCwdVerifiedFrame = { type: "shell-cwd-verified" };
 type ShellReadyFrame = { type: "shell-ready"; id: number };
@@ -103,6 +107,19 @@ function overlapsDependency(path: string, root: string): boolean {
   return isWindowsPathAtOrUnder(path, root) || isWindowsPathAtOrUnder(root, path);
 }
 
+function isReleasableCommand(commandLine: string): boolean {
+  return commandLine.length > 0 && !commandLine.includes("\0") && Buffer.byteLength(JSON.stringify(commandLine)) <= MXC_RELEASED_COMMAND_MAX_BYTES;
+}
+
+function validateReleasedCommand(value: unknown): void {
+  const command = value as Partial<MxcReleasedCommand> | null;
+  if (!command || typeof command !== "object" || Object.keys(command).length !== 2
+    || typeof command.commandLine !== "string" || !isReleasableCommand(command.commandLine)
+    || typeof command.timeoutMs !== "number" || !Number.isSafeInteger(command.timeoutMs) || command.timeoutMs < 0 || command.timeoutMs > 0x7fffffff) {
+    throw new MxcProcessContractError("Invalid released shell command");
+  }
+}
+
 function validateFrame(value: unknown, generation: string, sequence: number, protocol: MxcFrameProtocol): asserts value is MxcStreamFrame {
   const fail = (): never => { throw new MxcProcessContractError("Invalid supervisor frame"); };
   if (!value || typeof value !== "object" || Array.isArray(value)) fail();
@@ -129,8 +146,11 @@ function validateFrame(value: unknown, generation: string, sequence: number, pro
       break;
     }
     case "spawn-authorized":
-      fields = [];
-      if (protocol !== "windows-extension") break;
+      fields = ["command"];
+      if (protocol !== "windows-extension") {
+        if (Object.hasOwn(frame, "command")) validateReleasedCommand(frame.command);
+        break;
+      }
       if (frame.releasePath !== undefined || frame.releaseDigest !== undefined) {
         if (typeof frame.releasePath !== "string" || frame.releasePath.length > 32768 || frame.releasePath.includes("\0")
           || typeof frame.releaseDigest !== "string" || !/^[a-f0-9]{64}$/u.test(frame.releaseDigest)) fail();
@@ -187,7 +207,8 @@ function validateFrame(value: unknown, generation: string, sequence: number, pro
         || !isAbsolute(frame.requestPath) || frame.requestPath.includes("\0")
         || typeof frame.requestSha256 !== "string" || !/^[a-f0-9]{64}$/.test(frame.requestSha256)) fail();
       validateShellCwdIdentity(frame.cwdIdentity);
-      fields = ["requestPath", "requestSha256", "cwdIdentity"];
+      if (Object.hasOwn(frame, "awaitsCommand") && frame.awaitsCommand !== true) fail();
+      fields = ["requestPath", "requestSha256", "cwdIdentity", "awaitsCommand"];
       break;
     case "shell-cwd-verified": fields = []; break;
     case "shell-ready":
