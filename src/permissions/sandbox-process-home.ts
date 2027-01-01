@@ -243,6 +243,15 @@ function createProfileDirectories(env: Readonly<Record<string, string>>): void {
   for (const directory of directories) mkdirSync(directory, { recursive: true, mode: 0o700 });
 }
 
+/** A HOME for files of Ave's own, of which one isolated command may be let read one folder (`issuePrivateRead`). */
+export function createPrivateReadHome(): SandboxProcessHome {
+  const home = createSandboxProcessHome();
+  // On Windows every HOME is recorded as it is made.
+  if (process.platform === "win32") return home;
+  recordIssuedContainerHome(home.path, dirname(home.path));
+  return { ...home, cleanup: options => { forgetIssuedContainerHome(home.path); return home.cleanup(options); } };
+}
+
 // Give each process a fresh HOME and temp root so writable config cannot alter later commands; never store durable state there because cleanup discards it. Homes live under a read-denied private root with only the process's own home re-allowed; Windows sets TEMP/TMP, while POSIX wrap/bootstrap owns TMPDIR.
 export function createSandboxProcessHome(
   platform: NodeJS.Platform = process.platform,

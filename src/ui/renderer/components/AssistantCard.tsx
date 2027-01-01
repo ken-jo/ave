@@ -3,7 +3,7 @@ import { ReportProblemButton } from "./ReportProblem.js";
 import { Loader } from "../../../components/ui/loader.js";
 import { Pin, AlertTriangle, History } from "lucide-react";
 import ReactMarkdown, { type Components } from "react-markdown";
-import { Fragment, memo, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createContext, Fragment, memo, use, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CONFIRM_CLASS, useToggleConfirm } from "../../../components/ui/motion/use-toggle-confirm.js";
 import { useEntersLive } from "../../../components/ui/motion/enter-scope.js";
 import { useTranslation } from "../../../i18n/react.js";
@@ -74,6 +74,9 @@ function useAnswerFrame(text: string, streaming: boolean): string {
   return batch && frame !== undefined && text.startsWith(frame) ? frame : text;
 }
 
+/** The person has pressed stop and the running turn has not ended yet. */
+export const AnswerStoppingContext = createContext(false);
+
 function AssistantCardImpl({
   entry,
   isStarred,
@@ -103,9 +106,11 @@ function AssistantCardImpl({
         : entry.systemNotice === "operation-error"
           ? t("assistantCard.systemNoticeOperationError")
         : t("assistantCard.systemNotice");
+  // The mark of a stopped answer takes its place at the click, not when the turn has wound down.
+  const holdsMark = !!entry.streaming && !isSystemNotice && use(AnswerStoppingContext);
   const title = isSystemNotice
     ? systemNoticeLabel
-    : entry.streaming
+    : entry.streaming && !holdsMark
       ? t("assistantCard.titleStreaming")
       : t("assistantCard.title");
   const legacySplit = useMemo(() => splitLegacyInterruptTail(entry.text || ""), [entry.text]);
@@ -142,7 +147,7 @@ function AssistantCardImpl({
               ? "mb-2 flex items-center gap-1.5 rounded border-b border-border/(--opacity-light) pb-2 text-dense font-semibold uppercase tracking-wider text-muted-foreground"
               : isSystemNotice
                 ? "mb-2 flex items-center gap-1.5 rounded border-b border-border pb-2 text-dense font-semibold uppercase tracking-wider text-foreground [&>svg]:text-destructive-fill"
-                : "mb-2 flex items-center gap-1.5 rounded pb-2 text-dense font-semibold uppercase tracking-wider text-muted-foreground"
+                : `mb-2 flex items-center gap-1.5 rounded pb-2 text-dense font-semibold uppercase tracking-wider text-muted-foreground${holdsMark ? " invisible" : ""}`
           }
         >
           {isRestoredNotice ? (
@@ -159,9 +164,9 @@ function AssistantCardImpl({
               {t("assistantCard.restoredNoticeBadge")}
             </span>
           ) : null}
-          {wasInterrupted && !entry.streaming ? (
+          {holdsMark || (wasInterrupted && !entry.streaming) ? (
             <span
-              data-testid="assistant-interrupted-badge"
+              data-testid={holdsMark ? "assistant-interrupted-place" : "assistant-interrupted-badge"}
               data-interrupted-by={entry.interruptedBy ?? "user"}
               className="rounded-full border border-warning-fill bg-warning-wash px-1.5 py-px text-tiny font-medium normal-case tracking-normal text-foreground [&>svg]:text-warning-fill"
             >

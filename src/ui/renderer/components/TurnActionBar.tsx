@@ -1,5 +1,5 @@
 import { Copy, Check, RefreshCw, GitBranch, Pin } from "lucide-react";
-import { createContext, use, useMemo } from "react";
+import { createContext, type ReactNode, use, useMemo } from "react";
 import { CONFIRM_CLASS, useToggleConfirm } from "../../../components/ui/motion/use-toggle-confirm.js";
 import { Button } from "../../../components/ui/button.js";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../../components/ui/tooltip.js";
@@ -15,6 +15,11 @@ export type TurnSummaryForBadge = Pick<
   TokenCostBadgeProps,
   "tokensIn" | "freshInputTokens" | "tokensOut" | "cacheReadTokens" | "cacheWriteTokens" | "usageByModel" | "subscriptionUsage"
 >;
+
+/** The line under an answer that is still being written. The action bar takes this line when the turn ends, so nothing moves. */
+export function TurnActionBarPlace({ children }: { children?: ReactNode }) {
+  return <div className="mt-0.5 flex h-[max(24px,1.75rem)] items-center" data-testid="turn-action-place">{children}</div>;
+}
 
 // Starting another turn changes retry and rewind availability, not the transcript content.
 export const TranscriptStreamingContext = createContext(false);

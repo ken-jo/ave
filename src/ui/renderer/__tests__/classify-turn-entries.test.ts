@@ -73,11 +73,12 @@ describe("classifyTurnEntries", () => {
     expect(entryTurnStartMap.get(2)).toBe(0);
   });
 
-  it("keeps the active streaming assistant as intermediate (no TurnActionBar)", () => {
+  it("keeps the newest text of a running turn in the answer's place until more work follows", () => {
     const entries: ChatEntry[] = [userEntry("q"), assistant("partial")];
     const { entryClassMap, finalTurnStartMap } = classifyTurnEntries(entries, true);
-    expect(entryClassMap.get(1)).toBe("intermediate");
+    expect(entryClassMap.get(1)).toBe("live");
     expect(finalTurnStartMap.has(1)).toBe(false);
+    expect(classifyTurnEntries([...entries, assistant("next")], true).entryClassMap.get(1)).toBe("intermediate");
   });
 
   it("assigns each entry to its owning turn-start across multiple turns", () => {
