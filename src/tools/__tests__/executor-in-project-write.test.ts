@@ -697,6 +697,26 @@ describe("checkpointed project file writes", () => {
     expect(await readFile(path, "utf8")).toBe("ok");
   });
 
+  // The approval card says which side of a move lies outside by comparing the asked path with the move's remembered source and
+  // destination. The gate hands both to the card as the runner made them, so they must be spelled alike here.
+  it.each([
+    ["the file to move", "../outside.md", "moved.md", "sourcePath"],
+    ["the place it moves to", "notes.md", "../moved.md", "destinationPath"],
+  ] as const)("asks about a move with a path outside the project by the move's own spelling of %s", async (_name, from, to, side) => {
+    manager.setMode("strict");
+    for (const file of ["../outside.md", "notes.md"]) await writeFile(join(project, file), "kept");
+    vi.spyOn(MoveFileTool.prototype, "execute").mockResolvedValue({ output: "done", isError: false });
+    await turn(() => run("move_file", { sourcePath: from, destinationPath: to }));
+    const request = requestAndWait.mock.calls[0]?.[0] as unknown as {
+      kind?: string; outOfAllowedDir?: { candidatePath: string };
+      approvalMemory?: { kind: string; scope?: { kind: string; sourcePath?: string; destinationPath?: string } };
+    } | undefined;
+    expect(request?.kind).toBe("out-of-allowed-dir");
+    expect(request?.approvalMemory?.scope?.kind).toBe("transfer");
+    expect(request?.outOfAllowedDir?.candidatePath).toBe(request?.approvalMemory?.scope?.[side]);
+    expect(request?.outOfAllowedDir?.candidatePath).toContain(side === "sourcePath" ? "outside.md" : "moved.md");
+  });
+
   it.each([".git/config", ".vscode/settings.json", ".husky/pre-commit", ".zshrc"].flatMap((relative) => (["strict"] as const).map((mode) => [relative, mode] as const)))("keeps %s behind a forced modal in %s", async (relative, mode) => {
     manager.setMode(mode);
     const path = join(project, relative);

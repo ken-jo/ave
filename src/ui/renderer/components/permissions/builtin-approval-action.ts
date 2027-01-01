@@ -122,7 +122,7 @@ function hostPathText(path: string): string {
  * The headline of an ask about a path outside the project, for a builtin whose act the category's sentence would misname:
  * the card's title says "delete" or "move", so its sentence says the same. Null leaves the category's sentence.
  * Which side of a move lies outside is read from two paths the host resolved the same way: the path it asks about and the
- * move's own source and destination (src/tools/__tests__/file-tools.test.ts holds the two spellings together).
+ * move's own source and destination (src/tools/__tests__/executor-in-project-write.test.ts holds the two spellings together).
  */
 export function builtinOutsidePathHeadline(request: ApprovalRequest, t: TranslateFn): string | null {
   if (request.source !== "builtin" || !Object.hasOwn(BUILTIN_APPROVAL_ACTIONS, request.toolName)) return null;
