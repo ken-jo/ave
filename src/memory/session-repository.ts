@@ -3145,19 +3145,31 @@ export class SessionRepository {
     else await removeArtifacts();
   }
 
-  async recoverSessionDeletion(sessionId: string): Promise<boolean> {
+  async recoverSessionDeletion(sessionId: string, onContention?: () => void): Promise<boolean> {
     if (!isValidSessionId(sessionId)) throw new Error("Invalid conversation ID");
-    return withFileLock(join(this.sessionsDir, `${sessionId}.jsonl`), async () => {
+    const path = join(this.sessionsDir, `${sessionId}.jsonl`);
+    let acquired = false;
+    const recover = async () => {
+      acquired = true;
       if (this.hasSessionTranscript(sessionId)) {
         if (!isSuggestionsSession(sessionId)) await this.clearDeletionMarker(sessionId);
         return false;
       }
       await this.removeMarkedSessionArtifacts(sessionId);
       return true;
-    // On immediate restart the dead writer's lock can still be fresh for
-    // ten seconds. Cover that lease only for pending deletion recovery.
-    // A living writer renewing its lease must still exclude this caller.
-    }, { createTarget: false, retries: 26 });
+    };
+    if (onContention) {
+      try {
+        return await withFileLock(path, recover, { createTarget: false, retries: 0 });
+      } catch (error) {
+        // Never replay an operation that started, even if the callback
+        // itself encountered a different locked file.
+        if (acquired || (error as NodeJS.ErrnoException)?.code !== "ELOCKED") throw error;
+        onContention();
+      }
+    }
+    // Cover a dead writer's ten-second lease without displacing a living writer.
+    return withFileLock(path, recover, { createTarget: false, retries: 26 });
   }
 
   private deletionMarkerPath(sessionId: string): string {
