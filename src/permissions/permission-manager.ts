@@ -65,7 +65,7 @@ import { getActiveWorkloadBrokerProjection, isWorkloadBrokerActive } from "../wo
 import { analyzeShellForRules } from "./rules/shell-rule-matcher.js";
 import { isPlainProjectPath, isPlainTouch, judgeTouches, liesIn, namesProtected, type TouchFindings } from "./touches.js";
 import { readsSecretOfHistory } from "./rules/git-history-secrets.js";
-import { discardsFiles, hasTransfer, isLocalGit, isPlainTransfer, namesKeptFile, onlyRunsAndTransfers, planBashWork, readCommandLineText, readsOnlyNamedFiles, workStaysInProject } from "./rules/project-work.js";
+import { discardsFiles, hasTransfer, isLocalGit, isPlainTransfer, namesKeptFile, onlyRunsAndTransfers, planAnswers, planBashWork, plansConnection, readCommandLineText, readsOnlyNamedFiles, workStaysInProject } from "./rules/project-work.js";
 import { isDestructiveShellArgv, noReusableRuleReason, MAX_LITERAL_COMMAND_LENGTH } from "./rules/shell-prefix-values.js";
 import { isStagedTurnSource } from "../shared/staged-origins.js";
 import { PERMISSION_REVIEWER_FRAMEWORK_VERSION } from "../shared/permission-reviewer-framework.js";
@@ -2745,14 +2745,15 @@ export class PermissionManager {
     const shellPaths = !shellInspectionExhausted && command !== undefined && analysisCwd !== undefined && ruleSubject?.dialect === "bash"
       ? inspectShellPermissionPaths(command, analysisCwd, { dialect: ruleSubject.dialect, environment: shellExecution.environmentSnapshot ?? {}, holdsNoRepository, everydayGit,
           ...(brokerGuestRoute ? { guestPosixPaths: true as const, guestCwd: analysisCwd } : { windowsNativeInvocation: context.windowsNativeInvocation }) }, parsed, cwdBatch?.observeDirectory) : undefined;
+    const readsPowerShell = !containedReadAnalysis && hostPlan?.platform === "win32" && isPowerShellStartupPinned(hostPlan.platform, hostPlan);
+    const isolatedPowerShell = readsPowerShell && shellExecution.runsSandboxed && !context.shellEscalated;
     const powerShellPaths = (!shellInspectionExhausted || pathsReadable) && command !== undefined && ruleSubject?.dialect === "powershell" && analysisCwd !== undefined
       ? inspectPowerShellPermissionPaths(containedReadAnalysis ?? parsedPowerShell ?? command, analysisCwd, shellExecution.environmentSnapshot ?? {}, undefined,
-        { inspectHostFiles: !brokerGuestRoute, holdsNoRepository, everydayGit, windowsNativeInvocation: brokerGuestRoute ? undefined : context.windowsNativeInvocation }) : undefined;
+        { inspectHostFiles: !brokerGuestRoute, holdsNoRepository, everydayGit, windowsNativeInvocation: brokerGuestRoute ? undefined : context.windowsNativeInvocation, isolated: isolatedPowerShell }) : undefined;
     if (context.unattendedGit) {
       const program = ruleSubject?.dialect !== "powershell" && parsed?.analysis.ok ? parsed.analysis.program : undefined;
-      const plan = powerShellPaths?.work ?? powerShellPaths?.shown;
       context.unattendedGit.line = !unattendedGitRoute ? undefined : shellPaths?.gitWorkOnly ? readUnattendedGitLine(program)
-        : powerShellPaths?.gitWorkOnly && command !== undefined ? readUnattendedPowerShellGitLine(command, plan) : undefined;
+        : powerShellPaths?.gitWorkOnly && command !== undefined ? readUnattendedPowerShellGitLine(command, powerShellPaths.plan) : undefined;
       if (context.unattendedGit.line === undefined) heldSettings.push(...hostSettings);
       else context.unattendedGit.runBegan = context.sessionId === undefined ? undefined : this.runsBegan.get(context.sessionId);
       if (unattendedGitRoute && (program ? pipesGitPush(program) : powerShellPaths && !powerShellPaths.gitWorkOnly && PIPED_POWERSHELL_GIT_PUSH.test(command ?? ""))) admissionDenial ??= { code: "contained-host-required", reason: PIPED_GIT_PUSH_REASON };
@@ -2791,6 +2792,13 @@ export class PermissionManager {
       else if (touch.effect === "read" && touch.secret === null) readsBeyondProject ||= beyondProject;
       else headlessTargetBlocked ||= beyondProject;
     }
+    // An outside file that the isolation lets a command read must not leave beside a connection without an answer.
+    if (isolatedPowerShell && powerShellPaths?.plan && plansConnection(powerShellPaths.plan) && analysisCwd !== undefined) {
+      const inside = createProjectMembership(context.invocationCwd ?? analysisCwd);
+      if (powerShellPaths.sendsFromUnknownFolder && powerShellPaths.paths.length > 0 || powerShellPaths.paths.some((path) => path.effect === "read" && !inside(path.canonical))) {
+        exfiltration ??= { reason: "The command opens a connection and names a file outside the project." };
+      }
+    }
     noteTouches(judgeTouches(shellTouches, {
       escapeReason: "The shell target escapes the project boundary.",
       deleteRoots: brokerGuestRoute
@@ -2801,7 +2809,7 @@ export class PermissionManager {
     }));
     // Owner answer 2027-01-01: with nobody there a secret file that the command names is never read, whatever started the run and whatever rule or mode would allow it.
     const shellText = ruleSubject === undefined || brokerGuestRoute ? undefined : ruleSubject.dialect === "bash" ? parsed?.analysis.ok ? parsed.analysis.program : undefined
-      : powerShellPaths?.work ?? powerShellPaths?.shown ?? powerShellPaths?.code;
+      : powerShellPaths?.plan;
     secretRead ||= shellText !== undefined && analysisCwd !== undefined && readsSecretOfHistory(readCommandLineText(shellText).commands, analysisCwd);
     if ((category === "read" || category === "shell") && secretRead && approvalUnavailable) admissionDenial ??= { code: "no-approver", reason: NO_APPROVER_MESSAGE };
     if (shellAnalysisLimited) {
@@ -2986,16 +2994,17 @@ export class PermissionManager {
     // Owner decision 2026-12-24: files the turn read itself do not take the choice from an isolated command.
     const conversationEligible = conversationCommand && (context.trustOrigin === undefined || isUntaintedToolTrustOrigin(context.trustOrigin)
       || onlyFileReads(context.content) && shellExecution.runsSandboxed && !context.shellEscalated && floor === undefined);
-    const readsPowerShell = !containedReadAnalysis && hostPlan?.platform === "win32" && isPowerShellStartupPinned(hostPlan.platform, hostPlan);
     const workPlan = toolName === "bash" ? parsed?.analysis.ok ? planBashWork(parsed.analysis.program) : undefined
-      : readsPowerShell ? powerShellPaths?.work ?? powerShellPaths?.code : undefined;
-    // The commands of a PowerShell text of literal words that Ave reads completely, though not what each program does.
-    const shownPlan = toolName === "powershell" ? readsPowerShell ? powerShellPaths?.work ?? powerShellPaths?.shown : undefined : workPlan;
+      : readsPowerShell && powerShellPaths?.plan && planAnswers(powerShellPaths.plan) ? powerShellPaths.plan : undefined;
+    // The same with the commands that only a person answers for; a run from the command line has its own judgement of those.
+    const shownPlan = toolName === "powershell" ? readsPowerShell && powerShellPaths?.plan && planAnswers(powerShellPaths.plan, true) ? powerShellPaths.plan : undefined : workPlan;
     const inProject = (shownPlan ?? workPlan) && context.invocationCwd !== undefined ? createProjectMembership(context.invocationCwd) : undefined;
     const workDialect = toolName === "powershell" ? toolName : "bash";
+    // With a person there, before content from outside, code may read outside the project, as a command that only reads does.
+    const codeStays = !attendedCommand || context.trustOrigin !== undefined && !isUntaintedToolTrustOrigin(context.trustOrigin);
     const staysInProject = (plan = workPlan) => context.invocationCwd !== undefined && conversationCwd !== undefined && plan !== undefined && inProject !== undefined &&
-      (plan === powerShellPaths?.code ? powerShellPaths?.commandPaths : (shellPaths ?? powerShellPaths)?.paths)?.every(path => isPlainProjectPath(path, inProject)) === true &&
-      workStaysInProject(plan, conversationCwd, context.invocationCwd, workDialect);
+      (codeStays ? (shellPaths ?? powerShellPaths)?.paths : shellPaths?.paths ?? powerShellPaths?.commandPaths)?.every(path => isPlainProjectPath(path, inProject)) === true &&
+      workStaysInProject(plan, conversationCwd, context.invocationCwd, workDialect, codeStays);
     const confinedRootCommand = nativeShell && !turnPolicy?.unattendedStage && !isStagedTurnSource(overlayTriggerOrigin) &&
       context.sessionId !== undefined && approvalConversationRoot(context.sessionId) === context.sessionId &&
       context.nativeToolLaunch && isConfinedHostShellExecution(hostPlan, context.disposableSubstrate) &&
@@ -3014,7 +3023,7 @@ export class PermissionManager {
         && !namesKeptFile(text.handedOn, context.invocationCwd ?? conversationCwd);
     };
     const commandLineWork = isolatedRootCommand && headlessShellExecution && this.isUnattendedCommandLineRun(context) &&
-      // PowerShell shows no commands inside its blocks, so only a text whose every command Ave reads counts there.
+      // The code of a PowerShell text counts like a script file by the files it names.
       (shownPlan === undefined ? toolName === "bash" : staysInProject(shownPlan)) &&
       // On Windows a path such as `/etc/passwd` has no place to compare with the project; it is outside in every form of a command.
       shellPaths?.unmappedFile !== true && commandLineTextStaysHere();

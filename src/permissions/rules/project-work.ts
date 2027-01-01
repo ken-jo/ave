@@ -367,7 +367,7 @@ function commandsIn(node: unknown, input: Input, found: StartedCommand[]): void 
 
 /** The same for a plan, whose every command is already read. */
 function commandsOf(plan: WorkPlan, input: Input, found: StartedCommand[]): void {
-  if (plan.kind === "command") found.push({ argv: plan.argv, input, sets: [] });
+  if (plan.kind === "command") { if (plan.argv.length > 0) found.push({ argv: plan.argv, input, sets: [] }); }
   else if ("parts" in plan) plan.parts.forEach((part, index) => { commandsOf(part, plan.kind === "pipeline" && index > 0 ? "unread" : input, found); });
   else for (const part of [plan.left, plan.right]) commandsOf(part, input, found);
 }
@@ -553,6 +553,10 @@ interface WorkCommand {
   /** Redirect targets and assigned values. */
   targets: readonly string[];
   values: readonly string[];
+  /** Keeps its question: `person` where a person can answer, `always` for a run from the command line too. */
+  asks?: "person" | "always";
+  /** Opens a connection. */
+  sends?: true;
 }
 /** A command whose every part Ave read and none of which asks by itself, apart from where its paths lead. */
 export type WorkPlan = WorkCommand
@@ -638,22 +642,32 @@ export function planWorkCommand(
 }
 
 /**
- * A PowerShell command of literal words that `planWorkCommand` leaves out because of what the program does: a program with a grammar of its own,
- * a form with a question of its own. `readCommandLineText` answers for that, as for the commands of a Bash text. Another shell, an alias, `Remove-Item`
- * and a cmdlet that Ave does not read completely stay out.
+ * A PowerShell command that `planWorkCommand` leaves out because of what the program does: a program with a grammar of its own, a form with a
+ * question of its own. `readCommandLineText` answers for that, as for the commands of a Bash text. An unread word is empty. Another shell, an
+ * alias and a cmdlet stay out.
  */
-export function planShownCommand(argv: readonly string[], raw: readonly string[]): WorkCommand | undefined {
-  const planned = planWorkCommand(argv, raw, "powershell", false);
-  if (planned) return planned;
+export function planShownCommand(argv: readonly string[]): WorkCommand | undefined {
   const [head = ""] = argv;
-  const command: WorkCommand = { kind: "command", argv, unknown: false, targets: [], values: [] };
   if (!/[\\/]/u.test(head) && canonicalPowerShellName(head) !== head.toLowerCase() || !namesProgram(argv, "powershell")) return undefined;
+  if (argv.includes("") && plainName(head) !== "git" && !losesWork(argv) && !unknownProgramAsks(argv, false)) return undefined;
+  const command: WorkCommand = { kind: "command", argv, unknown: true, targets: [], values: [], asks: "person" };
   const read = codeRead(argv, false);
   const shell = read.shell.map(planShellText);
   if (!shell.every((plan): plan is WorkPlan => plan !== undefined)) return undefined;
-  return { ...command, unknown: true, shell, operands: argv.filter((_word, index) => index > 0 && !read.at.includes(index)),
+  return { ...command, shell, operands: argv.filter((word, index) => index > 0 && word !== "" && !read.at.includes(index)),
     code: argv.filter((_word, index) => shell.length === 0 && read.at.includes(index)) };
 }
+
+/** Text that runs like the lines of a script file: only the files it names are read. */
+export function planCode(code: string): WorkCommand {
+  return { kind: "command", argv: [], unknown: false, targets: [], values: [], code: [code] };
+}
+
+export function holdsCode(plan: WorkPlan): boolean { return !every(plan, ({ argv, code }) => argv.length > 0 || code === undefined); }
+export function holdsProgram(plan: WorkPlan): boolean { return !every(plan, ({ unknown }) => !unknown); }
+export function plansConnection(plan: WorkPlan): boolean { return !every(plan, ({ sends }) => !sends); }
+/** No command of the plan keeps its question; with `line`, none that a run from the command line may not answer. */
+export function planAnswers(plan: WorkPlan, line = false): boolean { return every(plan, ({ asks }) => asks === undefined || line && asks === "person"); }
 
 // Ave reads Bash text, which these run alike.
 const SCRIPT_SHELLS = new Set(["sh", "bash", "dash"]);
@@ -760,8 +774,8 @@ function possiblePaths(word: string): string[] {
 }
 
 /** The words of code that read as a file name: with a folder, a leading dot or an opening quote. `item.key` is none. */
-function filesNamedIn(code: string): string[] {
-  return [...code.matchAll(/([)\]]?)(["'`]?)([\w.~/\\@+-]+)/gu)]
+export function filesNamedIn(code: string): string[] {
+  return [...code.matchAll(/([)\]]?)(["'`]?)((?:(?<!\w)[a-z]:(?=[\\/]))?[\w.~/\\@+-]+)/giu)]
     .filter(([, before, quote, word = ""]) => quote || /[\\/]/u.test(word) || /^[.~]/u.test(word) && !before)
     .flatMap(([, , , word = ""]) => expandShellTildePaths(word));
 }
@@ -782,9 +796,9 @@ export function namesKeptFile(commands: readonly (readonly string[])[], folder: 
 
 /**
  * Whether no operand of the plan can lead outside the project or to a protected or secret file. A `cd` that may have failed
- * leaves two folders to judge the later operands from.
+ * leaves two folders to judge the later operands from. With `codeStays`, no file that code names may lie outside either.
  */
-export function workStaysInProject(plan: WorkPlan, start: string, project: string, dialect: WorkDialect): boolean {
+export function workStaysInProject(plan: WorkPlan, start: string, project: string, dialect: WorkDialect, codeStays = false): boolean {
   const contains = createProjectMembership(project);
   const evidenceFor = createPermissionPathEvidence(project);
   const locate = (word: string, folder: string, effect: "read" | "write" = "read"): string | undefined => {
@@ -806,7 +820,8 @@ export function workStaysInProject(plan: WorkPlan, start: string, project: strin
     const words = text ? [...own, ...own.flatMap(joined)] : own;
     const stays = folders.every(folder => [...words, ...values].every(word => possiblePaths(word).every(path => locate(path, folder) !== undefined))
       && targets.every(target => target === "/dev/null" || locate(target, folder, "write") !== undefined));
-    if (!stays || code.some(text => filesNamedIn(text).some(word => folders.some(folder => isKept(evidenceFor, word, folder))))) return undefined;
+    if (!stays || code.some(text => filesNamedIn(text).some(word => folders.some(folder => isKept(evidenceFor, word, folder)
+      || codeStays && argv.length === 0 && locate(word, folder) === undefined)))) return undefined;
     if (!shell.every(part => visit(part, folders, true) !== undefined)) return undefined;
     if (enters === undefined) return { done: folders, any: folders };
     const entered = folders.map(folder => locate(enters, folder));

@@ -23,7 +23,7 @@ import { RUNNER_COMMAND_PREFIXES, literalCommandAfterPrefix, programName as poli
 
 export const SHELL_EXFIL_VERDICT_REASON = "shell possible credential exfiltration";
 const PATH_READERS = new Set(["cat", "tac", "base64", "base32", "tar", "gzip", "bzip2", "xz", "zstd", "zip", "xxd", "od", "hexdump", "openssl", "gpg", "head", "tail", "dd", "less", "more", "strings", "cut", "sed", "awk", "jq"]);
-const NETWORK_PROGRAMS = new Set(["curl", "wget", "ssh", "scp", "sftp", "rsync", "nc", "ncat", "netcat", "socat", "telnet", "ftp", "lftp", "tftp", "nslookup", "dig", "host", "http", "https", "aws", "gcloud", "az", "gh", "glab"]);
+export const NETWORK_PROGRAMS: ReadonlySet<string> = new Set(["curl", "wget", "ssh", "scp", "sftp", "rsync", "nc", "ncat", "netcat", "socat", "telnet", "ftp", "lftp", "tftp", "nslookup", "dig", "host", "http", "https", "aws", "gcloud", "az", "gh", "glab"]);
 const CURL_DATA = /^(?:-d|--data(?:-ascii|-binary|-raw|-urlencode)?|--json)(?:=|$)/;
 const CURL_FORM = /^(?:-F|--form)(?:=|$)/;
 const CURL_UPLOAD = /^(?:-T|--upload-file|-K|--config)(?:=|$)/;
