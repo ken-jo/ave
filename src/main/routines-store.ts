@@ -1324,16 +1324,16 @@ export class RoutinesStore {
 
   /** Reserve each recovery attempt durably before touching session artifacts. A failed record cannot block the others. */
   async recoverChatDeletions(
-    recover: (chatId: string) => Promise<boolean>,
+    recover: (chatId: string, reserve: () => Promise<boolean>) => Promise<boolean | undefined>,
     hasTranscript: (chatId: string) => boolean,
   ): Promise<number> {
     if (!this.loaded) await this.load();
     let failed = 0;
-    for (const { chatId } of this.pendingChatDeletions) {
+    for (const { chatId, recoveryAttempts } of this.pendingChatDeletions) {
       await this.withChatDeletion(chatId, async () => {
-        let attempts = 0;
+        let attempts = recoveryAttempts ?? 0;
         try {
-          const reserved = await withInProcessFileQueue(this.filePath, async () => {
+          const reserve = () => withInProcessFileQueue(this.filePath, async () => {
             const file = await readFileOrEmpty(this.filePath);
             const deletion = file.pendingChatDeletions.find((entry) => entry.chatId === chatId);
             if (!deletion) return false;
@@ -1344,8 +1344,9 @@ export class RoutinesStore {
             attempts += 1;
             return true;
           });
-          if (reserved) {
-            await this.settleChatDeletion(chatId, await recover(chatId));
+          const deleted = attempts < MAX_CHAT_DELETION_ATTEMPTS ? await recover(chatId, reserve) : undefined;
+          if (deleted !== undefined) {
+            await this.settleChatDeletion(chatId, deleted);
             return;
           }
           if (attempts < MAX_CHAT_DELETION_ATTEMPTS) return;

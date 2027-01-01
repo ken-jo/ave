@@ -295,8 +295,9 @@ describe("ave:chat:sessionDelete", () => {
           expect(reopened.listPendingChatDeliveries()).toEqual([]);
           await restarted.sessions.saveSession(OPEN, []);
           expect(restarted.sessions.hasSessionTranscript(OPEN)).toBe(true);
-          expect(JSON.parse(await readFile(path, "utf8")).pendingChatDeletions)
-            .toMatchObject([{ chatId: DELETED, recoveryAttempts: 1 }]);
+          const pending = JSON.parse(await readFile(path, "utf8")).pendingChatDeletions;
+          expect(pending).toMatchObject([{ chatId: DELETED }]);
+          expect(pending[0].recoveryAttempts ?? 0).toBe(0);
         } finally {
           await rmdir(lock);
           await recovery.settled;
@@ -304,7 +305,7 @@ describe("ave:chat:sessionDelete", () => {
         expect(reportFailure).not.toHaveBeenCalled();
         expect(reopened.isChatDeletionPending(DELETED)).toBe(false);
       } else {
-        await reopened.recoverChatDeletions((id) => restarted.sessions.recoverSessionDeletion(id), (id) => restarted.sessions.hasSessionTranscript(id));
+        await reopened.recoverChatDeletions((id, reserve) => restarted.sessions.recoverSessionDeletion(id, { reserve }), (id) => restarted.sessions.hasSessionTranscript(id));
       }
       expect(JSON.parse(await readFile(path, "utf8")).pendingChatDeletions).toBeUndefined();
       expect(reopened.list().map(({ id }) => id)).toEqual(survives ? [item.id] : []);

@@ -16,7 +16,7 @@ export function startChatDeletionRecovery(
   const waiting = new Promise<void>((resolve) => { onContention = resolve; });
   const settled = (async () => {
     const failed = await store.recoverChatDeletions(
-      (id) => sessions.recoverSessionDeletion(id, desktop ? onContention : undefined),
+      (id, reserve) => sessions.recoverSessionDeletion(id, { reserve, onContention: desktop ? onContention : undefined }),
       (id) => sessions.hasSessionTranscript(id),
     ).catch((error) => {
       log.warn("boot: conversation deletion records could not be read: %s", String(error));

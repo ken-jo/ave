@@ -3145,12 +3145,18 @@ export class SessionRepository {
     else await removeArtifacts();
   }
 
-  async recoverSessionDeletion(sessionId: string, onContention?: () => void): Promise<boolean> {
+  async recoverSessionDeletion(sessionId: string, options?: {
+    reserve(): Promise<boolean>;
+    onContention?: () => void;
+  }): Promise<boolean | undefined> {
     if (!isValidSessionId(sessionId)) throw new Error("Invalid conversation ID");
     const path = join(this.sessionsDir, `${sessionId}.jsonl`);
     let acquired = false;
     const recover = async () => {
       acquired = true;
+      // Waiting for a live or abandoned lease is not a recovery attempt.
+      // Reserve durably before the first operation on this conversation.
+      if (options && !await options.reserve()) return undefined;
       if (this.hasSessionTranscript(sessionId)) {
         if (!isSuggestionsSession(sessionId)) await this.clearDeletionMarker(sessionId);
         return false;
@@ -3158,14 +3164,14 @@ export class SessionRepository {
       await this.removeMarkedSessionArtifacts(sessionId);
       return true;
     };
-    if (onContention) {
+    if (options?.onContention) {
       try {
         return await withFileLock(path, recover, { createTarget: false, retries: 0 });
       } catch (error) {
         // Never replay an operation that started, even if the callback
         // itself encountered a different locked file.
         if (acquired || (error as NodeJS.ErrnoException)?.code !== "ELOCKED") throw error;
-        onContention();
+        options.onContention();
       }
     }
     // Cover a dead writer's ten-second lease without displacing a living writer.

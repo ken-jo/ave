@@ -388,7 +388,10 @@ describe("RoutinesStore — 대화에 연결", () => {
 
     for (const [attempts, failureCount] of [[1, 0], [2, 0], [3, 1], [3, 1]] as const) {
       const reopened = new RoutinesStore(path);
-      await expect(reopened.recoverChatDeletions(recover, () => false)).resolves.toBe(failureCount);
+      await expect(reopened.recoverChatDeletions(
+        async (id, reserve) => await reserve() ? recover(id) : undefined,
+        () => false,
+      )).resolves.toBe(failureCount);
       expect(JSON.parse(readFileSync(path, "utf8")).pendingChatDeletions).toEqual([
         expect.objectContaining({ chatId: SESSION, recoveryAttempts: attempts }),
       ]);
