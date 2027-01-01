@@ -75,7 +75,8 @@ export function turnStartOf({ sessionId, subagent, host, options }: {
       : options?.reportsOnlyFileReads === true && options.inputOrigin === "agent-message" ? "helper-report" : "message",
     answers: commandLine || caller?.answers === "window" || around?.withholdSessionAuthority === true ? "window" : nobodyToAsk(host) ? "nobody"
       : schedule && options?.watchedSchedule !== true ? "window" : "person",
-    ...(caller ? { caller: Object.freeze({ content: call?.toolName === "agent_spawn" ? call.content : undefined }) } : {}),
+    // A refused call that the person runs again belongs to no turn, but it still says what its own turn held.
+    ...(caller || subagent && call?.permissionContext?.manualRerun ? { caller: Object.freeze({ content: call?.toolName === "agent_spawn" ? call.content : undefined }) } : {}),
     ...(isIssuedUnattendedTurnAuthority(options?.unattendedAuthority) && options.unattendedAuthority.commandLineAllow ? { commandLineAllow: true as const } : {}),
   });
 }
