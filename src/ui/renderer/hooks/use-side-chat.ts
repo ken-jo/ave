@@ -7,7 +7,6 @@ import {
   acceptAssistantRoundFrame,
   applyAssistantStatus,
   commitAssistantRound,
-  applyReasoningDelta,
   applyTranscriptFrame,
   isNewerChatStream,
   TranscriptBoundaries,
@@ -16,7 +15,6 @@ import {
   setAssistantError,
   settleAssistantRound,
   replaceStreamingAssistantText,
-  upsertStreamingAssistant,
   type AssistantRoundView,
   type ChatEntry,
   type ChatStreamEvent,
@@ -29,6 +27,7 @@ import { formatIpcError } from "../format-ipc-error.js";
 import { historyToEntries } from "../utils/history.js";
 import { indexTurnSummaries } from "../utils/index-turn-summaries.js";
 import { collectPromptHistory } from "../utils/prompt-history.js";
+import { createStreamDeltaBatch } from "./stream-delta-batch.js";
 import { useTranscriptDerivationEntries } from "./use-transcript-derivation-entries.js";
 import type { TurnSummary } from "../components/TranscriptRenderer.js";
 import type { AveApi } from "../types.js";
@@ -161,14 +160,21 @@ function createSideChatRuntime(retained: boolean) {
     runtime.snapshot = { ...runtime.snapshot, ...patch };
     for (const listener of runtime.listeners) listener();
   };
+  const setEntries = (next: ChatEntry[] | ((previous: ChatEntry[]) => ChatEntry[])) => {
+    update({ entries: typeof next === "function" ? next(runtime.snapshot.entries) : next });
+  };
+  const deltas = createStreamDeltaBatch(runtime.streamRef, runtime.thoughtRef, setEntries);
   return Object.assign(runtime, {
+    deltas,
     read: () => runtime.snapshot,
     subscribe: (listener: () => void) => {
       runtime.listeners.add(listener);
       return () => { runtime.listeners.delete(listener); };
     },
     setEntries: (next: ChatEntry[] | ((previous: ChatEntry[]) => ChatEntry[])) => {
-      update({ entries: typeof next === "function" ? next(runtime.snapshot.entries) : next });
+      // A change always starts from everything that arrived, and no older text can land after it.
+      deltas.flush();
+      setEntries(next);
     },
     setIsStreaming: (isStreaming: boolean) => update({ isStreaming }),
     // First binding keeps the composer owner, including pending attachments.
@@ -319,6 +325,7 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
   // Empty the stream accumulators. Says nothing about which turn is current — frame handlers use this so that judging a
   // frame stays a pure read of the guard (see `isCurrentTurnEvent`).
   const resetStreamAccumulators = useCallback(() => {
+    runtime.deltas.flush();
     streamRef.current = "";
     thoughtRef.current = "";
     assistantRoundRef.current = null;
@@ -421,6 +428,7 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
       if (terminal && !(terminal === "error" && event.type === "guidance_dropped")) return;
 
       const ev = event;
+      runtime.deltas.flushBefore(ev.type);
       if (!acceptAssistantRoundFrame(ev, assistantRoundRef, runtime.boundaries, setEntries, thoughtRef.current)) return;
       if (ev.type === "user_message") {
         if (isStreamingRef.current
@@ -452,15 +460,8 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
         const text = ev.text;
         streamRef.current = text;
         setEntries((p) => replaceStreamingAssistantText(p, text));
-      } else if (ev.type === "text_delta" && ev.text) {
-        const delta = ev.text;
-        streamRef.current += delta;
-        const text = streamRef.current;
-        setEntries((p) => upsertStreamingAssistant(p, text));
-      } else if (ev.type === "reasoning_delta" && ev.text) {
-        thoughtRef.current += ev.text;
-        const thought = thoughtRef.current;
-        setEntries((p) => applyReasoningDelta(p, thought));
+      } else if ((ev.type === "text_delta" || ev.type === "reasoning_delta") && ev.text) {
+        runtime.deltas.add(ev.type, ev.text);
       } else if (ev.type === "assistant_round") {
         const thought = thoughtRef.current;
         setEntries((p) => commitAssistantRound(p, ev, thought));

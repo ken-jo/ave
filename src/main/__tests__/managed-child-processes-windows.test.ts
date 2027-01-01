@@ -3,6 +3,9 @@ vi.mock("../../shared/windows-configuration-handles.js", async original => (awai
 vi.mock("node:fs", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationFs(await original()));
 
 import { EventEmitter } from "node:events";
+import { MADE_UP_PID, withoutRealSignals } from "../../__tests__/support/made-up-child.js";
+
+withoutRealSignals();
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { win32 } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -38,7 +41,7 @@ beforeEach(() => {
   vi.spyOn(process, "kill").mockReturnValue(true);
   runners = [];
   vi.mocked(spawn).mockImplementation(() => {
-    const runner = Object.assign(new EventEmitter(), { kill: vi.fn(() => true), unref: vi.fn() });
+    const runner = Object.assign(new EventEmitter(), { pid: MADE_UP_PID, kill: vi.fn(() => true), unref: vi.fn() });
     runners.push(runner);
     return runner as unknown as ChildProcess;
   });

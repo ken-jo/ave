@@ -5,6 +5,9 @@ import { setImmediate } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 import { CoreProcess } from "../core-process.js";
 import { WindowsQueryCore } from "../windows-paths/query-core.js";
+import { MADE_UP_PID, withoutRealSignals } from "../../__tests__/support/made-up-child.js";
+
+withoutRealSignals();
 const verified = vi.hoisted(() => ({ launch: undefined as (() => unknown) | undefined }));
 vi.mock("../../../scripts/lib/windows-locked-executable.mjs", () => ({ withVerifiedWindowsExecutable: () => verified.launch?.() }));
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
@@ -58,7 +61,7 @@ function fixture(windowsQuery = false, profile = false, policyReply = "reviewer-
       }
       // Leave pings and queries pending to verify that the next process never receives them.
     });
-    return Object.assign(child, { stdin, stdout, stdio: [stdin, stdout, null, owner], kill }) as unknown as ChildProcess;
+    return Object.assign(child, { pid: MADE_UP_PID, stdin, stdout, stdio: [stdin, stdout, null, owner], kill }) as unknown as ChildProcess;
   };
   const core = new CoreProcess(process.execPath, 5000, launch, profile ? "43003a005c006100" : undefined, false, onReplaced);
   return { core, children, launch };

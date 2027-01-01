@@ -7,6 +7,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { encodeMxcFrame, MxcFrameDecoder } from "../mxc-extension-protocol.js";
 import { MxcProcessContractError } from "../mxc-extension-errors.js";
 import { startMxcShellSupervisor } from "../mxc-shell-supervisor-client.js";
+import { MADE_UP_PID, withoutRealSignals } from "../../__tests__/support/made-up-child.js";
+
+withoutRealSignals();
 
 vi.mock("node:child_process", async (importOriginal) => ({
   ...await importOriginal<typeof import("node:child_process")>(),
@@ -34,7 +37,7 @@ function launchShell(options: {
   const stdout = new PassThrough();
   const stderr = new PassThrough();
   const child = Object.assign(new EventEmitter(), {
-    pid: 42, exitCode: null as number | null, signalCode: null, stdout, stderr, stdio: [null, stdout, stderr, owner, control],
+    pid: MADE_UP_PID, exitCode: null as number | null, signalCode: null, stdout, stderr, stdio: [null, stdout, stderr, owner, control],
     kill: vi.fn(),
   });
   const mockSpawn = vi.mocked(spawn);

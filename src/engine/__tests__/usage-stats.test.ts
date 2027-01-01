@@ -729,7 +729,7 @@ describe("saved turn usage", () => {
     const now = new Date(2026, 5, 16, 12);
     const extra: unknown = JSON.parse(`${"[".repeat(12_000)}0${"]".repeat(12_000)}`);
     const sessions = {
-      listSessions: () => [{ id: "saved" }] as ReturnType<Parameters<typeof getUsageRange>[0]["listSessions"]>,
+      listSessionIds: () => ["saved"],
       loadSession: () => [20, 30].map((tokensOut) => ({
         role: "assistant",
         meta: {
@@ -746,7 +746,7 @@ describe("saved turn usage", () => {
 
   it("rejects an unchanged session without a cached version", async () => {
     const sessions = {
-      listSessions: () => [{ id: "saved" }] as ReturnType<Parameters<typeof getUsageRange>[0]["listSessions"]>,
+      listSessionIds: () => ["saved"],
       loadSession: vi.fn(),
       loadSessionForUsage: () => "unchanged" as const,
     };
@@ -755,7 +755,7 @@ describe("saved turn usage", () => {
 
   it("keeps partial coverage for file errors and propagates index failures", async () => {
     const sessions = {
-      listSessions: () => [{ id: "saved" }] as ReturnType<Parameters<typeof getUsageRange>[0]["listSessions"]>,
+      listSessionIds: () => ["saved"],
       loadSession: vi.fn(),
       loadSessionForUsage: vi.fn().mockImplementationOnce(() => {
         throw Object.assign(new Error("Unreadable file"), { code: "EACCES", syscall: "open" });
@@ -770,7 +770,7 @@ describe("saved turn usage", () => {
       const now = new Date(2026, 5, 16, 12);
       const error = Object.assign(new RangeError("Read limit"), { code });
       const sessions = {
-        listSessions: () => [{ id: "large" }, { id: "saved" }] as ReturnType<Parameters<typeof getUsageRange>[0]["listSessions"]>,
+        listSessionIds: () => ["large", "saved"],
         loadSession: (id: string) => {
           if (id === "large") throw error;
           return [{ role: "assistant", meta: {
@@ -779,14 +779,14 @@ describe("saved turn usage", () => {
         },
       };
       expect(await getUsageSummary(sessions, 1, now)).toMatchObject({ auditIncomplete: true, today: { outputTokens: 10 } });
-      vi.spyOn(sessions, "listSessions").mockImplementationOnce(() => { throw error; });
+      vi.spyOn(sessions, "listSessionIds").mockImplementationOnce(() => { throw error; });
       expect(await getUsageSummary(sessions, 1, now)).toMatchObject({ auditIncomplete: true, today: { totalTokens: 0 } });
     },
   );
 
-  it.each(["listSessions", "loadSession"] as const)("propagates unversioned %s contract failures", async (operation) => {
+  it.each(["listSessionIds", "loadSession"] as const)("propagates unversioned %s contract failures", async (operation) => {
     const sessions = {
-      listSessions: vi.fn(() => [{ id: "saved" }] as ReturnType<Parameters<typeof getUsageRange>[0]["listSessions"]>),
+      listSessionIds: vi.fn(() => ["saved"]),
       loadSession: vi.fn(() => []),
     };
     for (const error of [new TypeError("Invalid reader"), new Error("Broken invariant")]) {
@@ -802,7 +802,7 @@ describe("saved turn usage", () => {
   it("splits saved request input for usage totals and pricing", async () => {
     const now = new Date(2026, 5, 16, 12);
     const sessions = {
-      listSessions: () => [{ id: "saved" }] as ReturnType<Parameters<typeof getUsageRange>[0]["listSessions"]>,
+      listSessionIds: () => ["saved"],
       loadSession: () => [{
         role: "assistant",
         meta: {
@@ -844,7 +844,7 @@ describe("saved turn usage", () => {
       },
     });
     const sessions = {
-      listSessions: () => [{ id: "saved" }] as ReturnType<Parameters<typeof getUsageRange>[0]["listSessions"]>,
+      listSessionIds: () => ["saved"],
       loadSession: vi.fn(() => [row(1, 100), row(1, 100), row(28, 20), row(31, 3), row(32, 4)]),
     };
     const period = { dateFrom: "2026-12-02", dateTo: "2026-12-31" };
@@ -890,9 +890,9 @@ describe("saved turn usage", () => {
       },
     };
     const sessions = {
-      listSessions: vi.fn(() => [
-        { id: "primary" }, { id: "fork" }, { id: "unreadable" },
-      ] as unknown as ReturnType<Parameters<typeof getUsageRange>[0]["listSessions"]>),
+      listSessionIds: vi.fn(() => [
+        "primary", "fork", "unreadable",
+      ]),
       loadSession: vi.fn((id: string) => {
         if (id === "unreadable") throw Object.assign(new Error("Unreadable session"), { code: "EACCES", syscall: "open" });
         return id === "fork" ? [saved] : [
@@ -917,8 +917,7 @@ describe("saved turn usage", () => {
   it("counts reported zero usage and skips unmeasured summaries with pricing", async () => {
     const now = new Date(2026, 5, 16, 12);
     const sessions = {
-      listSessions: () => [{ id: "missing" }, { id: "reported" }, { id: "legacy" }] as
-        ReturnType<Parameters<typeof getUsageRange>[0]["listSessions"]>,
+      listSessionIds: () => ["missing", "reported", "legacy"],
       loadSession: (id: string) => [{
         role: "assistant",
         meta: {

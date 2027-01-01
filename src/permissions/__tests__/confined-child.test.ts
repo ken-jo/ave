@@ -10,6 +10,9 @@ import { tmpdir } from "node:os";
 import { PassThrough } from "node:stream";
 import { liveEgressInvocationCount } from "../egress-invocations.js";
 import { installProgramsOnPath, withPlantedProgram } from "../../__tests__/support/planted-program.js";
+import { MADE_UP_PID, withoutRealSignals } from "../../__tests__/support/made-up-child.js";
+
+withoutRealSignals();
 
 const spawnMock = vi.fn();
 const trackMock = vi.fn();
@@ -35,7 +38,7 @@ function fakeChild() {
   const child = new EventEmitter() as EventEmitter & Record<string, unknown>;
   child.stdout = new PassThrough();
   child.stderr = new PassThrough();
-  child.pid = 4242;
+  child.pid = MADE_UP_PID;
   return child;
 }
 

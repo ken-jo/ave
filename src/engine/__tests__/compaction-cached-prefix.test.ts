@@ -24,6 +24,7 @@ vi.mock("../structured-compact.js", async (importOriginal) => {
   return { ...actual, compactWithBoundary: vi.fn(actual.compactWithBoundary) };
 });
 
+import { t } from "../../i18n/index.js";
 import { compactWithBoundary, SUMMARY_TEMPLATE_HEADERS_V1, summaryInputKey } from "../structured-compact.js";
 import { ConversationLoop } from "../conversation-loop.js";
 import type { LLMProvider, StreamEvent, StreamTurnParams } from "../llm/types.js";
@@ -32,7 +33,7 @@ import { noRetirementEvidence } from "../llm/model-wire-gate.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { createDynamicTool } from "../../tools/base.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
-import { SessionRepository } from "../../memory/session-repository.js";
+import type { SessionRepository } from "../../memory/session-repository.js";
 import { MemoryReviewerService } from "../../memory/memory-reviewer-service.js";
 import { SystemPromptBuilder } from "../../prompts/system-prompt-builder.js";
 import { makePromptMemorySource } from "../../prompts/__tests__/test-helpers.js";
@@ -41,6 +42,7 @@ import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js"
 import { forbidAmbientFetch } from "../../__tests__/support/network-fetch-stubs.js";
 import { fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { UnsearchedSessionRepository } from "../../__tests__/support/unsearched-session-repository.js";
 import { promptCacheLifetimeMs } from "../llm/vercel/prompt-cache.js";
 
 const PROMPT_CACHE_LIFETIME_MS = promptCacheLifetimeMs(undefined);
@@ -71,7 +73,7 @@ class RecordingProvider implements LLMProvider {
   reportCache = true;
   /** Ends a chat round as a subscription sign-in does: a token count for the window, no `usage`. */
   subscription = false;
-  summaryReply: "summary" | "fail" | "empty" = "summary";
+  summaryReply: "summary" | "fail" | "empty" | "partial" = "summary";
   /** Chat requests to refuse as a retired model, so the fallback route answers them. */
   retireNext = 0;
   summaryUsage = { inputTokens: 300, outputTokens: 40, cacheReadTokens: 2_000, cacheWriteTokens: 300 };
@@ -86,6 +88,7 @@ class RecordingProvider implements LLMProvider {
       this.summaries.push(recorded);
       this.summaryTelemetry.push(structuredClone({ functionId: input.functionId, usageContext: input.usageContext }));
       if (this.summaryReply === "fail") throw new Error("provider connection reset");
+      if (this.summaryReply === "partial") yield { type: "text_delta", text: SUMMARY.replace("## Open Blockers\n", "") };
       if (this.summaryReply === "summary") yield { type: "text_delta", text: SUMMARY };
       yield { type: "message_complete", stopReason: "end_turn", usage: this.summaryUsage };
       return;
@@ -202,7 +205,7 @@ describe("compaction summary request on the cached prefix", () => {
   beforeEach(() => {
     forbidAmbientFetch();
     dir = mkdtempSync(join(tmpdir(), "ave-cached-prefix-"));
-    repository = new SessionRepository({ aveDir: dir });
+    repository = new UnsearchedSessionRepository({ aveDir: dir });
     provider = new RecordingProvider();
     routing.separateModel = false;
     vi.useFakeTimers({ toFake: ["Date"] });
@@ -460,6 +463,36 @@ describe("compaction summary request on the cached prefix", () => {
     expect(digest).toHaveBeenCalledTimes(1);
     expect((await vi.mocked(compactWithBoundary).mock.results.at(-1)?.value)?.summaryInput?.mode).toBe("digest");
   });
+
+  it("asks twice at most when the digest's answer is unusable too, and leaves the conversation as it is", async () => {
+    provider.summaryReply = "empty";
+    const { loop, digest } = await session(8);
+    digest.mockResolvedValue("OK");
+    const before = structuredClone(loop.history.getMessages());
+    expect((await loop.manualCompact()).compacted).toBe(false);
+    expect(provider.summaries).toHaveLength(1);
+    const rules = t("be_structuredCompact.summaryRulesAfter", { sections: SUMMARY_TEMPLATE_HEADERS_V1.join("; ") });
+    expect(String(provider.summaries[0]?.messages.at(-1)?.content).endsWith(rules)).toBe(true);
+    expect(digest).toHaveBeenCalledTimes(1);
+    expect(digest.mock.calls[0]?.[0].endsWith(t("be_structuredCompact.summaryLacked", { sections: SUMMARY_TEMPLATE_HEADERS_V1.join("; ") }))).toBe(true);
+    expect(loop.history.getMessages()).toEqual(before);
+  });
+
+  it("names the digest's rows when the digest gave the full summary after an incomplete one", async () => {
+    provider.summaryReply = "partial";
+    const { loop } = await session(8);
+    expect((await loop.manualCompact()).compacted).toBe(true);
+    expect((await vi.mocked(compactWithBoundary).mock.results.at(-1)?.value)?.summaryInput?.mode).toBe("digest");
+  });
+
+  it("uses an incomplete answer from the cached prefix when the digest's answer is worse, with the rows that request read", async () => {
+    provider.summaryReply = "partial";
+    const { loop, digest } = await session(8);
+    digest.mockResolvedValue("OK");
+    expect((await loop.manualCompact()).compacted).toBe(true);
+    expect(digest).toHaveBeenCalledTimes(1);
+    expect((await vi.mocked(compactWithBoundary).mock.results.at(-1)?.value)?.summaryInput?.mode).toBe("cached-prefix");
+  });
 });
 
 describe("compaction summary request on the cached prefix, through buildProvider and the Claude adapter", () => {
@@ -499,7 +532,7 @@ describe("compaction summary request on the cached prefix, through buildProvider
         ? answer(SUMMARY, { input_tokens: 300, cache_read_input_tokens: 5_000, cache_creation_input_tokens: 200 })
         : answer(`Noted, pass ${bodies.length}. ${RESULT}`, { input_tokens: 400, cache_read_input_tokens: 1_000, cache_creation_input_tokens: 600 });
     });
-    const memory = { ...makePromptMemorySource(), sessions: new SessionRepository({ aveDir: dir }), getMemoryIndex: () => "", getUserPreferences: () => "", listMemoryEntries: () => [], getMemoryContext: () => "" };
+    const memory = { ...makePromptMemorySource(), sessions: new UnsearchedSessionRepository({ aveDir: dir }), getMemoryIndex: () => "", getUserPreferences: () => "", listMemoryEntries: () => [], getMemoryContext: () => "" };
     const settings = {
       get: (key: string) => {
         if (key === "chat") return { systemPrompt: "", autoCompact: false, progressNudgeRounds: 0 };
@@ -565,7 +598,7 @@ describe("preflight compaction fit inside a turn, per route (compaction changed 
   beforeEach(() => {
     forbidAmbientFetch();
     dir = mkdtempSync(join(tmpdir(), "ave-compaction-fit-"));
-    repository = new SessionRepository({ aveDir: dir });
+    repository = new UnsearchedSessionRepository({ aveDir: dir });
     process.env.AVE_DEV_PREFLIGHT_OVERRIDE = "2000";
   });
   afterEach(async () => {

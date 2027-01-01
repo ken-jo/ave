@@ -6,10 +6,11 @@ import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 import * as authority from "../../shared/ave-home-authority.js";
 import * as recovery from "../../memory/session-archive-recovery.js";
+import { t } from "../../i18n/index.js";
 import { SessionRepository } from "../../memory/session-repository.js";
 import { ConversationLoop, type ConversationLoopDeps } from "../conversation-loop.js";
 import type { GenericMessage } from "../llm/types.js";
-import { withSummaryBoundary } from "../structured-compact.js";
+import { SUMMARY_TEMPLATE_HEADERS_V1, withSummaryBoundary } from "../structured-compact.js";
 import * as resumeCompaction from "../turn/resume-compaction.js";
 import { prepareLargeResume } from "../turn/session.js";
 import * as trustOrigin from "../turn/trust-origin.js";
@@ -129,6 +130,32 @@ describe("large session resume", () => {
     expect(compact).toHaveBeenCalledTimes(2);
     expect(compact.mock.calls[1]?.[3]).toEqual([]);
     expect(notice).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["a section missing", 11, true],
+    ["too few sections", 3, false],
+  ])("keeps the stored bytes of the conversation when the summary has %s", async (_case, sections, opens) => {
+    const { file, loop, snapshot } = await fixture(false);
+    // Turns above the ones that stay verbatim, so that there is something to summarize.
+    const turns = Array.from({ length: 8 }, (_, i) => [
+      { role: "user", content: `question ${i}`, meta: { messageId: `q${i}` } }, { role: "assistant", content: `answer ${i}`, meta: { messageId: `a${i}` } },
+    ]).flat();
+    appendFileSync(file, `${turns.map((row) => JSON.stringify(row)).join("\n")}\n`);
+    const before = readFileSync(file);
+    const answer = SUMMARY_TEMPLATE_HEADERS_V1.slice(0, sections).map((header) => `## ${header}\nrecorded`).join("\n");
+    vi.spyOn(loop, "isAutoCompactEnabled").mockReturnValue(true);
+    (loop as unknown as { deps: ConversationLoopDeps }).deps.memoryReviewer = { review: async () => answer };
+    expect(await loop.resetAndResume(id)).toMatchObject({ ok: true });
+    const opened = prepareLargeResume(loop, id, new AbortController().signal);
+    if (opens) {
+      await opened;
+      expect(String(loop.getHistory().getMessages()[0]?.content)).toContain(`## Last Tool Boundary\n${t("be_structuredCompact.sectionNotStated")}`);
+      expect(readFileSync(snapshot(1)).equals(before)).toBe(true);
+    } else {
+      await expect(opened).rejects.toThrow(t("be_conversationLoop.largeResumeSummaryIncomplete"));
+      expect(readFileSync(file).equals(before)).toBe(true);
+    }
   });
 
   it("keeps a committed boundary through metadata failure and preserves an earlier checkpoint on retry", async () => {

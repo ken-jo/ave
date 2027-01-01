@@ -7,7 +7,8 @@ import { CALL_TOOL_NAME, TOOL_SEARCH_TOOL_NAME, ToolRegistry } from "../../tools
 import { EAGER_TOOL_EXPOSURE_CEILING } from "../../shared/tool-exposure-policy.js";
 import { createDynamicTool } from "../../tools/base.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
-import { SUMMARY_TEMPLATE_HEADERS_V1 } from "../structured-compact.js";
+import { t } from "../../i18n/index.js";
+import { freezeBoundary, renderBoundaryAsPreamble, SUMMARY_TEMPLATE_HEADERS_V1, withSummaryBoundary } from "../structured-compact.js";
 import { TOO_LONG_REFUSALS } from "./support/too-long-refusals.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 import {
@@ -220,6 +221,65 @@ describe("a request the provider refuses as too long", () => {
     expect(provider.requests).toHaveLength(1);
     expect(events).toEqual(["started", "notice:compaction", "error:context-error"]);
     expect(review.mock.calls.length).toBeGreaterThan(0);
+  });
+
+  it("keeps a conversation over the limit whose summary fails twice each time: a notice, an end to the requests, and a way out by hand", async () => {
+    const provider = new SizeLimitedProvider(HISTORY_CHARS * 0.6);
+    const { run, events, review, loop } = await setup(provider, { review: vi.fn(async () => "OK") });
+    const original = structuredClone(HISTORY).map(({ content }) => content);
+    const exhausted = vi.fn();
+    const requests: number[] = [];
+
+    for (let turn = 0; turn < 6; turn += 1) {
+      const from = review.mock.calls.length;
+      events.length = 0;
+      const { stopReason } = await loop.runTurn("the newest question", {
+        onError: (_message, notice, _category, operation) => events.push(operation ? `notice:${operation}` : `error:${notice}`),
+        onRecoveryExhausted: exhausted,
+      }, undefined, userKeyboardTurn());
+      expect(stopReason).toBe("context-error");
+      expect(events.at(-1)).toBe("error:context-error");
+      expect(events.includes("notice:compaction")).toBe(review.mock.calls.length > from);
+      requests.push(review.mock.calls.length - from);
+    }
+
+    expect(requests).toEqual([2, 2, 2, 0, 0, 0]);
+    expect(exhausted).toHaveBeenCalled();
+    expect(loop.getHistory().getMessages().slice(0, original.length).map(({ content }) => content)).toEqual(original);
+
+    const failed = await loop.manualCompact();
+    expect(failed.compacted).toBe(false);
+    expect(failed.summary).toContain(t("be_conversationLoop.summaryIncomplete"));
+    review.mockResolvedValue(SUMMARY);
+    expect((await loop.manualCompact()).compacted).toBe(true);
+    expect((await run()).stopReason).toBe("end_turn");
+  });
+
+  it("shortens a conversation over the limit with a model that always leaves out a section", async () => {
+    const { run, review } = await setup(new SizeLimitedProvider(HISTORY_CHARS * 0.6), {
+      review: vi.fn(async () => SUMMARY.replace("## Open Blockers\n", "")),
+    });
+    expect((await run()).stopReason).toBe("end_turn");
+    expect(review).toHaveBeenCalledTimes(2);
+  });
+
+  it("opens a stored conversation whose summary is a text without sections, and sends that text as before", async () => {
+    const raw = "The person plans a harbour trip in May.";
+    const boundary = freezeBoundary({
+      templateVersion: 1, structuredSummary: { templateVersion: 1, sections: {}, raw }, recentVerbatim: [],
+      pinnedArtifacts: [], toolBoundaryLedger: [], createdAt: "2026-12-01T00:00:00.000Z", compactNum: 1,
+    });
+    const stored: GenericMessage[] = JSON.parse(JSON.stringify([
+      ...withSummaryBoundary([], { compactNum: 1, summary: renderBoundaryAsPreamble(boundary), trigger: "auto-compact", createdAt: boundary.createdAt })
+        .map((row) => ({ ...row, meta: { ...row.meta, boundary } })),
+      { role: "user", content: "a later question" }, { role: "assistant", content: "a later answer" },
+    ]));
+    const provider = new SizeLimitedProvider(Infinity);
+    const { run, loop } = await setup(provider, { history: structuredClone(stored) });
+
+    expect(loop.getHistory().getMessages()[0]).toMatchObject({ content: stored[0]?.content, meta: { boundary: { structuredSummary: { raw } } } });
+    expect((await run()).stopReason).toBe("end_turn");
+    expect(JSON.stringify(provider.requests[0]?.messages)).toContain(raw);
   });
 
   it("ends as stopped, without an error, when the person stops during the shortening", async () => {

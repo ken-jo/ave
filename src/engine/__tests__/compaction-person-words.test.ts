@@ -5,8 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { forbidAmbientFetch } from "../../__tests__/support/network-fetch-stubs.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
+import { UnsearchedSessionRepository } from "../../__tests__/support/unsearched-session-repository.js";
 import { MemoryReviewerService } from "../../memory/memory-reviewer-service.js";
-import { SessionRepository } from "../../memory/session-repository.js";
+import type { SessionRepository } from "../../memory/session-repository.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { SystemPromptBuilder } from "../../prompts/system-prompt-builder.js";
 import { makePromptMemorySource } from "../../prompts/__tests__/test-helpers.js";
@@ -96,7 +97,7 @@ describe("the person's own words beside a summary", () => {
   beforeEach(() => {
     forbidAmbientFetch();
     dir = mkdtempSync(join(tmpdir(), "ave-person-words-"));
-    repository = new SessionRepository({ aveDir: dir });
+    repository = new UnsearchedSessionRepository({ aveDir: dir });
     chat = [];
     summaries = [];
     autoCompact = false;

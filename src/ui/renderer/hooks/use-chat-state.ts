@@ -1,4 +1,5 @@
 import type { TranscriptView } from "../state/transcript-view.js";
+import { createStreamDeltaBatch } from "./stream-delta-batch.js";
 import { useEarlierMessages, type HistoryPageOptions } from "./use-earlier-messages.js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { t } from "../../../i18n/runtime.js";
@@ -8,7 +9,6 @@ import {
   acceptAssistantRoundFrame,
   applyAssistantStatus,
   commitAssistantRound,
-  applyReasoningDelta,
   applyTranscriptFrame,
   applyUserMessageFrame,
   clearTurnAssistantInterrupted,
@@ -114,12 +114,8 @@ export function useChatState(
   // Stream IDs climb across transcript replacements. A closed stream can only send late tool results for its old cards.
   const retiredStreamIdRef = useRef<number | null>(null);
   const failedStreamIdRef = useRef<number | null>(null);
-  const pendingDelta = useRef<{
-    type: "text_delta" | "reasoning_delta";
-    timer: ReturnType<typeof setTimeout>;
-    createdAt: number;
-    lastDeltaAt: number;
-  } | undefined>(undefined);
+  const [deltas] = useState(() => createStreamDeltaBatch(streamRef, thoughtRef, setEntries));
+  const flushStreamingText = deltas.flush;
   // A replay owns the stream through its terminal frame, even when the invoke has already returned.
   const activeReplay = useRef<{
     streamId: number;
@@ -130,8 +126,7 @@ export function useChatState(
   const releaseActiveStream = useCallback(() => {
     setResumeProgress(undefined);
     activeReplay.current = null;
-    clearTimeout(pendingDelta.current?.timer);
-    pendingDelta.current = undefined;
+    deltas.drop();
     failedStreamIdRef.current = null;
     if (activeStreamIdRef.current !== null) {
       retiredStreamIdRef.current = Math.max(
@@ -142,7 +137,7 @@ export function useChatState(
     activeStreamIdRef.current = null;
     boundariesRef.current.clear();
     supersededStreamIdRef.current = null;
-  }, [setResumeProgress]);
+  }, [deltas, setResumeProgress]);
   const streamingRequestRef = useRef(0);
   const assistantRoundRef = useRef<AssistantRoundView | null>(null);
 
@@ -161,24 +156,9 @@ export function useChatState(
     aliveRef.current = true;
     return () => {
       aliveRef.current = false;
-      clearTimeout(pendingDelta.current?.timer);
-      pendingDelta.current = undefined;
+      deltas.drop();
     };
-  }, []);
-
-  const flushStreamingText = useCallback(() => {
-    const batch = pendingDelta.current;
-    if (!batch) return;
-    clearTimeout(batch.timer);
-    pendingDelta.current = undefined;
-    if (batch.type === "reasoning_delta") {
-      const thought = thoughtRef.current;
-      setEntries((entries) => applyReasoningDelta(entries, thought, batch));
-    } else {
-      const text = streamRef.current;
-      if (text) setEntries((entries) => upsertStreamingAssistant(entries, text));
-    }
-  }, []);
+  }, [deltas]);
 
   const streamEventRef = useRef<((event: ChatStreamEvent) => void) | null>(null);
   // Stream subscription absorbed from App.tsx.
@@ -272,7 +252,7 @@ export function useChatState(
           }
         }
       }
-      if (pendingDelta.current && ev.type !== pendingDelta.current.type) flushStreamingText();
+      deltas.flushBefore(ev.type);
       if (!acceptAssistantRoundFrame(ev, assistantRoundRef, boundariesRef.current, setEntries, thoughtRef.current)) return;
       if (ev.type === "resume_progress") {
         if (ev.stage && (streamId === null || streamId !== supersededStreamIdRef.current)) {
@@ -329,19 +309,7 @@ export function useChatState(
         streamRef.current = text;
         setEntries((p) => replaceStreamingAssistantText(p, text));
       } else if ((ev.type === "text_delta" || ev.type === "reasoning_delta") && ev.text) {
-        // Show the first text of each round immediately. Coalesce later appends as before.
-        if (ev.type === "text_delta" && !streamRef.current) {
-          const text = ev.text;
-          streamRef.current = text;
-          setEntries((entries) => upsertStreamingAssistant(entries, text));
-          return;
-        }
-        if (ev.type === "text_delta") streamRef.current += ev.text;
-        else thoughtRef.current += ev.text;
-        // Reasoning duration follows arrivals, not timer ticks.
-        const now = Date.now();
-        pendingDelta.current ??= { type: ev.type, timer: setTimeout(flushStreamingText, 32), createdAt: now, lastDeltaAt: now };
-        pendingDelta.current.lastDeltaAt = now;
+        deltas.add(ev.type, ev.text);
       } else if (ev.type === "assistant_round") {
         if (debugStreamEnabled) {
           debugLog("stream", "assistant_round:enter", {
@@ -455,7 +423,7 @@ export function useChatState(
         delete w.__aveChatStream;
       }
     };
-  }, [flushStreamingText, api, cancelHistoryRead, releaseActiveStream, setStreaming, setResumeProgress, suggestions, returnToLive, takeReplayPrefix]);
+  }, [deltas, flushStreamingText, api, cancelHistoryRead, releaseActiveStream, setStreaming, setResumeProgress, suggestions, returnToLive, takeReplayPrefix]);
 
   // Imperative method exposed to App.tsx — App owns the trigger-import
   // listener (it has access to handleAsk for the auto-fired chat

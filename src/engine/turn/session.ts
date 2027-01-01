@@ -132,7 +132,7 @@ function applyFreshSessionState(
   self.extensionToolsHeldBack = false;
   self.compactNum = 0;
   self.toolResultClearArmedAbove = 0;
-  self.cutOffCompaction = undefined;
+  self.unusableSummary = undefined;
   self.compactionHold = undefined;
   self.lastSentSystemPromptSha256 = undefined;
   self.rateLimitRecoveryAttempted = false;
@@ -447,7 +447,7 @@ async function loadHeldSession(
     self.extensionToolsHeldBack = sessionMeta?.extensionToolsHeldBack === true;
     self.turnAdditionalDirectories = [];
     self.toolResultClearArmedAbove = 0;
-    self.cutOffCompaction = undefined;
+    self.unusableSummary = undefined;
     self.compactionHold = undefined;
     // A resident change while the session was closed (AGENTS.md, locale) still withholds replayed thinking on its first turn.
     self.lastSentSystemPromptSha256 = latestSystemPromptSha256(self.history.getMessages());

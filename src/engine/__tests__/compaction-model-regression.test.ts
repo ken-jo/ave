@@ -3,12 +3,13 @@ import { systemSubagentRouteIdentity } from "../../shared/system-subagent-model.
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { DEFAULT_SETTINGS } from "../../data/settings-defaults.js";
 import { CutOffAnswerError } from "../../shared/cut-off-answer.js";
+import { t } from "../../i18n/index.js";
 import { MemoryReviewerService } from "../../memory/memory-reviewer-service.js";
 import { getLlmVendorSettings } from "../../shared/llm-vendor-defaults.js";
 import { ConversationLoop, type ConversationLoopDeps } from "../conversation-loop.js";
 import { createProvider } from "../llm/provider-factory.js";
 import type { LLMProvider, LLMVendor, ProviderConfig } from "../llm/types.js";
-import { compactWithBoundary } from "../structured-compact.js";
+import { compactWithBoundary, IncompleteSummaryError } from "../structured-compact.js";
 import { makeConversationLoopDeps } from "./conversation-loop-test-helpers.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 import { readSecretsThrough } from "../../__tests__/support/settings-secrets.js";
@@ -175,6 +176,16 @@ describe("explicit compaction model failure", () => {
 });
 
 
+describe("manual compaction failure notice", () => {
+  it.each([new CutOffAnswerError("## Goal"), new IncompleteSummaryError(["Goal"])])("tells the person what to do after a $name", async (failure) => {
+    const { loop } = fixture();
+    vi.mocked(compactWithBoundary).mockRejectedValueOnce(failure);
+    const result = await loop.manualCompact();
+    expect(result.compacted).toBe(false);
+    expect(result.summary).toContain(t("be_conversationLoop.summaryIncomplete"));
+  });
+});
+
 describe("automatic compaction failure visibility", () => {
   it("reports summary-model exhaustion without terminating a usable chat route", async () => {
     const { loop, calls } = fixture();
@@ -195,9 +206,12 @@ describe("automatic compaction failure visibility", () => {
     expect(result.stopReason).toBe("end_turn");
   });
 
-  it("does not ask a model whose summaries are cut off again on every turn, only after growth or with another model", async () => {
+  it.each([
+    ["are cut off", new CutOffAnswerError("")],
+    ["lack the required sections", new IncompleteSummaryError(["Goal"])],
+  ])("does not ask a model whose summaries %s again on every turn, only after growth or with another model", async (_case, failure) => {
     const { loop, llm } = fixture(undefined, { failures: 0 });
-    vi.mocked(compactWithBoundary).mockRejectedValue(new CutOffAnswerError(""));
+    vi.mocked(compactWithBoundary).mockRejectedValue(failure);
     onTestFinished(() => { vi.mocked(compactWithBoundary).mockReset(); });
     let totalTokens = 90_000;
     vi.spyOn(loop, "estimateCurrentRequestProjection").mockImplementation(() => ({

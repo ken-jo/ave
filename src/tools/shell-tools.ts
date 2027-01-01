@@ -74,8 +74,9 @@ import { assertPreparedShellAvailable, holdPreparedWindowsNativeImages, prepareS
 import { POWER_SHELL_AST_PARSER, containedPowerShellAstParser, normalizePowerShellAstSummary, type PowerShellArgument, type PowerShellAstSummary } from "./powershell-ast.js";
 import { resolveShellFilesystemPath } from "../shared/shell-filesystem-path.js";
 import { powerShellProviderPathReadings } from "../shared/shell-native-path.js";
+import { codeArgumentPlaces, codeNamesKeptFile } from "../permissions/rules/project-work.js";
 import { bindsPowerShellProviderPaths } from "../permissions/rules/powershell-command-policy.js";
-import { withLocalityDecision } from "../shared/local-path-io.js";
+import { withLocalityDecision, withSharedLookups } from "../shared/local-path-io.js";
 import {
   isDefinitePowerShellRecursion,
   isPowerShellParameterPrefix,
@@ -3421,9 +3422,9 @@ async function runPosixContainerShell(input: {
       input.signal?.throwIfAborted();
       const writePaths = [...input.writePaths, input.homePath];
       const boundary = createAveHomeBoundarySnapshot(input.sessionId);
-      const read = getBuiltinShellReadPolicy(
+      const read = withSharedLookups(() => getBuiltinShellReadPolicy(
         [input.cwd, ...writePaths, ...input.readPaths], getPolicyHome(), input.homePath, boundary, "mxc",
-      );
+      ));
       const context = ambientShellEgressContext();
       const egress = openEgressInvocation({
         kind: "shell", toolName: input.toolName, toolUseId: input.toolUseId,
@@ -5242,6 +5243,12 @@ function checkPowerShellAstPaths(
   let writesOperands = true;
   // Removing or moving takes a link itself, never its target.
   let takesLinks = false;
+  // Code for an interpreter is text: its `*` is no pattern and its `~` no home folder. Every other answer about it stays.
+  const inspectCode = (argument: PowerShellArgument, effect: "read" | "write"): ShellPathPolicyViolation | null => {
+    if (argument.kind !== "literal" || codeNamesKeptFile(argument.value, cwd, sandboxRoot)) return inspect(argument, effect, false, true, false);
+    // No Windows file name holds `*` or `?`; the check answers for the code as if an operator without that meaning stood there.
+    return inspect({ ...argument, value: argument.value.replace(/^~|[*?]/g, "+") }, effect, true, true, false);
+  };
   const inspect = (argument: PowerShellArgument, effect: "read" | "write", literalPath = false, networkUrls = false, providerPath = true): ShellPathPolicyViolation | null => {
     if (argument.kind === "parameter") return argument.argument ? inspect(argument.argument, effect, literalPath, networkUrls, providerPath) : null;
     // Each constant element of an array literal is checked as its own literal operand; any other element stays unresolved.
@@ -5356,12 +5363,18 @@ function checkPowerShellAstPaths(
         if (cwdViolation) return cwdViolation;
       }
     }
+    const codePlaces = codeArgumentPlaces(nativeWords.map(word => word ?? ""));
     let positional = 0;
     for (let index = 1; index < command.arguments.length; index += 1) {
       if (nativeRoles?.nonPathIndices.includes(index)) continue;
       if (itemName?.indices.includes(index)) continue;
       if (process.platform === "win32" && (isGitSshRepository(nativeWords, index) || isNonPathColonOperand(nativeWords, index))) continue;
       const argument = command.arguments[index]!;
+      // PowerShell itself expands a bare `~`, and `*` on a POSIX host.
+      if (codePlaces.includes(index) && (/["']/.test(argument.text) || process.platform === "win32" && !argument.text.startsWith("~"))) {
+        const violation = inspectCode(argument, effect); if (violation) return violation;
+        continue;
+      }
       if (argument.kind === "parameter" && argument.name.toLowerCase() === "literalpath" && FILESYSTEM_COMMANDS.has(name)) {
         const target = argument.argument ?? command.arguments[++index];
         if (!target || target.kind === "parameter") return { kind: "dynamic-path", reason: "PowerShell literal path argument is missing", candidate: argument.text };

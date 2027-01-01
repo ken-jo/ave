@@ -1,6 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import {
   findWorkspaceProject,
+  projectRootEquals,
   workspaceRootsToProjects,
   type ProjectIdentity,
 } from "../project-identity.js";
@@ -84,5 +86,47 @@ describe("workspace project reconciliation", () => {
     };
 
     expect(findWorkspaceProject(projects, staleSelection)).toBe(authorizedProject);
+  });
+});
+
+describe("projectRootEquals", () => {
+  const cases: Array<[left: string, right: string, windows: boolean, elsewhere: boolean]> = [
+    ["/work/app", "/work/app/", true, true],
+    ["/", "//", true, true],
+    ["/work/App", "/work/app", false, false],
+    ["C:\\Work\\App", "c:/work/app/", true, false],
+    ["\\\\server\\Share\\app", "//SERVER/share/app", true, false],
+    ["/work/one\\Two", "/work/one/two", true, false],
+    ["//Host/share", "//host/share", true, false],
+    ["", "", false, false],
+  ];
+  const system = process.platform;
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    setProcessPlatform(system);
+  });
+
+  it.each(cases)("%j and %j: on Windows %s, elsewhere %s", (left, right, windows, elsewhere) => {
+    for (const [platform, same] of [["win32", windows], ["darwin", elsewhere], ["linux", elsewhere]] as const) {
+      setProcessPlatform(platform);
+      expect(projectRootEquals(left, right), platform).toBe(same);
+    }
+  });
+
+  it("follows the computer a window opened, not the one that draws it", () => {
+    setProcessPlatform("win32");
+    vi.stubGlobal("avePlatform", { platform: "linux" });
+    expect(projectRootEquals("/work/one\\Two", "/work/one/two")).toBe(false);
+    setProcessPlatform("linux");
+    vi.stubGlobal("avePlatform", { platform: "win32" });
+    expect(projectRootEquals("C:\\Work", "c:/work")).toBe(true);
+  });
+
+  it("reads the system from the browser where there is neither bridge nor process", () => {
+    vi.stubGlobal("process", undefined);
+    vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" });
+    expect(projectRootEquals("C:\\Work", "c:/work")).toBe(true);
+    vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)" });
+    expect(projectRootEquals("/work/one\\Two", "/work/one/two")).toBe(false);
   });
 });

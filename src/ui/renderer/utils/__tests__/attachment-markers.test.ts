@@ -1,6 +1,5 @@
 import { describe, it, expect } from "vitest";
 import {
-  parseMarkers,
   markedAttachments,
   stripMarkers,
   collapsePath,
@@ -27,31 +26,16 @@ it("keeps chips stable during typing and drops only deleted markers", () => {
   expect(stripMarkers(text)).toBe("");
 });
 
-describe("parseMarkers", () => {
-  it("returns empty array for plain text", () => {
-    expect(parseMarkers("hello world")).toEqual([]);
-  });
-
-  it("extracts a single image marker", () => {
-    expect(parseMarkers("look at [Image #1] please")).toEqual([1]);
-  });
-
-  it("extracts mixed markers in order", () => {
-    const text = "see [Image #1] and [File #2] then [Pasted text #4 +12 lines]";
-    expect(parseMarkers(text)).toEqual([1, 2, 4]);
-  });
-
-  it("deduplicates identical markers", () => {
-    expect(parseMarkers("[Image #1] vs [Image #1] again")).toEqual([1]);
-  });
-
-  it("ignores non-marker bracket text", () => {
-    expect(parseMarkers("[note] [Foo #1] [Image bar]")).toEqual([]);
-  });
-
-  it("preserves N when intermediate marker is removed by user", () => {
-    expect(parseMarkers("[Image #1] [Pasted text #3 +5 lines]")).toEqual([1, 3]);
-  });
+it.each([
+  ["hello world", []],
+  ["look at [Image #1] please", [1]],
+  ["see [Image #1] and [File #2] then [Pasted text #4 +12 lines]", [1, 2, 4]],
+  ["[Image #1] vs [Image #1] again", [1]],
+  ["[note] [Foo #1] [Image bar]", []],
+  ["[Image #1] [Pasted text #3 +5 lines]", [1, 3]],
+])("keeps the attachments marked in %j", (text, kept) => {
+  const attachments: PasteAttachment[] = [1, 2, 3, 4].map((n) => ({ id: String(n), n, kind: "paste", text: "x", lines: 1, chars: 1 }));
+  expect(markedAttachments(text, attachments).map(({ n }) => n)).toEqual(kept);
 });
 
 describe("collapsePath", () => {
@@ -182,12 +166,13 @@ describe("resource markers", () => {
       truncated: false,
       omittedBlocks: 0,
     })).toBe("[Resource #4]");
-    expect(parseMarkers("see [Resource #4] and [Image #1]")).toEqual([4, 1]);
+    const attachments: PasteAttachment[] = [1, 2, 4].map((n) => ({ id: String(n), n, kind: "paste", text: "x", lines: 1, chars: 1 }));
+    expect(markedAttachments("see [Resource #4] and [Image #1]", attachments).map(({ n }) => n)).toEqual([1, 4]);
   });
 
   it("deletes a resource marker in one keystroke like every other kind", () => {
     // The three regexes over the marker alternation are built from one string, so a kind that parses must also be findable — a
-    // kind added to `parseMarkers` alone would leave a chip the user can create and then cannot remove.
+    // kind added to the parser alone would leave a chip the user can create and then cannot remove.
     const text = "before [Resource #4] after";
     expect(findMarkerAt(text, 20)).toEqual({ start: 7, end: 20 });
   });

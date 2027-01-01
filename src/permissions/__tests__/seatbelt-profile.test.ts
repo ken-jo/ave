@@ -12,7 +12,7 @@ import { enclosingGitMetadataRows } from "../enclosing-repository-policy.js";
 import { buildSeatbeltSandboxWritePolicy } from "../sandbox-write-policy.js";
 import { posixPolicyLookups, rankPosixContainerRows, type PosixPolicyLookups } from "../mxc-posix.js";
 import { buildPolicyModel, policyFloorRow, policyGrantRow, type PolicyModel, type PolicyRow } from "../policy-model.js";
-import { _seatbeltDenyGlobForTest, buildSeatbeltHolderProfile, buildSeatbeltShellProfile, isSeatbeltProfileTooLarge, seatbeltProfileAllowsOnlyProxyIpEgress, splitSeatbeltPolicyRows } from "../seatbelt-profile.js";
+import { _seatbeltDenyGlobForTest, buildSeatbeltHolderProfile, buildSeatbeltShellProfile, isSeatbeltProfileTooLarge, seatbeltProfileAllowsOnlyProxyIpEgress, rankSeatbeltPolicy, splitSeatbeltPolicyRows } from "../seatbelt-profile.js";
 
 const lookups: PosixPolicyLookups = {
   home: "/users/example", foldsCase: true, canonical: path => path,
@@ -70,6 +70,27 @@ describe("Seatbelt shell profile", () => {
     expect(closed).toContain(`(subpath "${path}/lib.0/modules")`);
     expect(profile.match(/lib\\\.50\b/gu)).toHaveLength(2);
     expect(profile.match(/\(regex #"\^\/workspace\/repo\/\\\.git\/modules\//gu)?.length).toBeLessThanOrEqual(6);
+  });
+
+  it("names the entries of one folder in one expression that covers exactly those entries", () => {
+    const names = [...Array.from({ length: 40 }, (_, index) => `.name.${index}`), "a+b (c)", "x[1]{2}", "$h^m|n"];
+    const model = buildPolicyModel({
+      floors: [...names, "caf\u00e9"].map(name => policyFloorRow(`/workspace/${name}`, "denied", "secrets", true)),
+      userGrants: [], extensionManifests: [], launchGrants: [policyGrantRow("/workspace", "rw", "launch-grant", true)],
+    });
+    const denies = (foldsCase: boolean): string => {
+      const host = { ...lookups, foldsCase };
+      const profile = buildSeatbeltShellProfile({ model, grants: rankSeatbeltPolicy(model, host), lookups: host, unixSocketRoots: [], proxyPort: 9000 });
+      return profile.split("\n").find(line => line.startsWith("(deny file-read* ")) ?? "";
+    };
+    const grouped = denies(true);
+    expect(grouped.match(/\((?:subpath|literal|regex) /gu)?.length).toBe(2);
+    expect(grouped).toContain('(subpath "/workspace/caf\u00e9")');
+    const covers = new RegExp(/\(regex #"([^"]+)"\)/u.exec(grouped)?.[1] ?? "$^");
+    for (const name of names) for (const [path, covered] of [[name, true], [`${name}/in/side`, true], [`${name}x`, false], [`x${name}`, false], [`in/${name}`, false]] as const) {
+      expect(covers.test(`/workspace/${path}`), path).toBe(covered);
+    }
+    expect(denies(false).match(/\(subpath /gu)?.length).toBe(names.length + 1);
   });
 
   it.each([true, false])("keeps a case-distinct carrier sibling read-only when present is %s", present => {
@@ -233,7 +254,7 @@ exit 0;
       (allow file-read* (subpath "/vault/open"))
       (allow network-outbound (remote ip "localhost:9000"))
       (deny file-write* file-write-create file-write-unlink network-bind network-outbound (subpath "/workspace/.ave/commands"))
-      (deny file-read* file-read-metadata file-write* file-write-create file-write-unlink network-bind network-outbound (subpath "/workspace/secret") (require-all (subpath "/vault") (require-not (subpath "/vault/open")) (require-not (literal "/vault"))) (subpath "/private/etc/hosts"))
+      (deny file-read* file-read-metadata file-write* file-write-create file-write-unlink network-bind network-outbound (subpath "/workspace/secret") (subpath "/private/etc/hosts") (require-all (subpath "/vault") (require-not (subpath "/vault/open")) (require-not (literal "/vault"))))
       (deny file-write* file-write-create file-write-unlink (regex #"^/workspace/(\\.[aA][gG][eE][nN][tT][sS]|\\.[aA][vV][eE]/[cC][oO][mM][mM][aA][nN][dD][sS]|\\.[aA][vV][eE]/[hH][oO][oO][kK][sS])(/|$)"))
       (deny file-write-create file-write-unlink (regex #"^/workspace/(\\.[aA][vV][eE])$"))
       (deny file-write-create file-write-unlink (regex #"/\\.[gG][iI][tT](/([mM][oO][dD][uU][lL][eE][sS]|[wW][oO][rR][kK][tT][rR][eE][eE][sS])/[^/]+)*(/([mM][oO][dD][uU][lL][eE][sS]|[wW][oO][rR][kK][tT][rR][eE][eE][sS])|/[oO][bB][jJ][eE][cC][tT][sS](/[iI][nN][fF][oO])?)?$"))

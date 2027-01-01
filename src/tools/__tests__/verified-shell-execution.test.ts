@@ -45,6 +45,9 @@ import {
   prepareShellInvocation, preparedSandboxBootstrap, preparedSandboxEnvironment, preparedShellCommand,
   preparedShellCwdProbe, preparedShellExecutableReadPaths, type PreparedShellInvocation,
 } from "../prepared-shell-invocation.js";
+import { MADE_UP_PID, withoutRealSignals } from "../../__tests__/support/made-up-child.js";
+
+withoutRealSignals();
 
 vi.mock("../../permissions/rules/git-repository-inspection-client.js", () => import("../../__tests__/support/in-process-repository-inspection.js").then((support) => support.inProcessRepositoryInspectionModule()));
 vi.mock("node:fs", { spy: true });
@@ -613,7 +616,7 @@ it.each((["bash", "powershell"] as const).flatMap((dialect) => [false, true].fla
       if (changed) writeFileSync(join(cwd, ".git", "config"), "[core]\n bare = true\n");
       snapshotsAtClose.push(JSON.stringify(delivered));
     });
-    return Object.assign(child, { pid: 2_147_483_647 });
+    return Object.assign(child, { pid: MADE_UP_PID });
   });
   const owner = { sessionId: "checked-observation", turnId: "checked-turn", toolUseId: "checked-tool" };
   const tool = dialect === "bash" ? new BashTool() : new PowerShellTool();

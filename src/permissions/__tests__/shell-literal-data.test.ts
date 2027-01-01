@@ -10,7 +10,6 @@ import * as shellPaths from "../rules/literal-shell-inspection.js";
 // A drive-less "/" is an unresolved-namespace protected path on win32, so the
 // protected-path floor fires before the critical-delete heuristic. Same gate
 // (ask + forceModal), equal-or-stricter; only the reason label differs.
-const ROOT_DELETE_REASON_CODE = process.platform === "win32" ? "protected-path" : "critical-delete";
 
 let root: string;
 let manager: PermissionManager;
@@ -52,7 +51,7 @@ describe("literal heredoc data bounds", () => {
   it("retains executable destructive commands beside nested quoted data", () => {
     const command = 'echo "$(cat <<\'EOF\'\ndata\nEOF\nrm -rf /\n)"';
     expect(prepareShellFloorInput(command, "bash")?.destructive).toBe(true);
-    expect(check(command)).toMatchObject({ decision: "ask", forceModal: true });
+    expect(check(command)).toMatchObject({ decision: "deny", reasonCode: "drive-root-delete" });
   });
 
   it.each([8_001, 16_384, SHELL_LITERAL_DATA_LIMIT])("admits %i bytes of quoted data with a small executable envelope", (bytes) => {
@@ -103,7 +102,7 @@ describe("literal heredoc data bounds", () => {
   });
   it("still inspects the executable envelope and output path", () => {
     expect(check(hereDocument(9_000, "'EOF'", "~/.ssh/id_rsa"))).toMatchObject({ decision: "ask", forceModal: true, reasonCode: "protected-path" });
-    expect(check(hereDocument(9_000) + "rm -rf /\n")).toMatchObject({ decision: "ask", forceModal: true });
+    expect(check(hereDocument(9_000) + "rm -rf /\n")).toMatchObject({ decision: "deny", reasonCode: "drive-root-delete" });
   });
   it("refuses missing delimiters and false markers in comments or strings", () => {
     for (const command of [hereDocument(9_000).slice(0, -4), "# <<'EOF'\n" + "a".repeat(9_000) + "\nEOF\n", "printf \"<<'EOF'\"\n" + "a".repeat(9_000) + "\nEOF\n"]) {
@@ -123,7 +122,7 @@ describe("literal heredoc data bounds", () => {
     const bounded = `${receiver} <<'EOF'\nrm -rf /\nEOF\n`;
     expect(prepareShellFloorInput(bounded, "bash")).not.toBeNull();
     expect(check(bounded)).toMatchObject(executesShell
-      ? { decision: "ask", forceModal: true, reasonCode: ROOT_DELETE_REASON_CODE }
+      ? { decision: "deny", reasonCode: "drive-root-delete" }
       : { decision: "allow", reasonCode: "allow-mode" });
   });
   it("keeps original source and all expansion checks when heredoc quoting is mixed", () => {
@@ -131,7 +130,7 @@ describe("literal heredoc data bounds", () => {
     const prepared = prepareShellFloorInput(command, "bash");
     expect(prepared?.command).toBe(command);
     expect(prepared?.literalDataBytes).toBe(0);
-    expect(check(command)).toMatchObject({ decision: "ask", forceModal: true });
+    expect(check(command)).toMatchObject({ decision: "deny", reasonCode: "drive-root-delete" });
     const large = command.replace("$(rm -rf /)", "# " + "a".repeat(9_000) + "\n$(rm -rf /)");
     expect(prepareShellFloorInput(large, "bash")).toBeNull();
     expectAnalysisLimit(large);

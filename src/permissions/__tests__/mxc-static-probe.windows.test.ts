@@ -7,6 +7,9 @@ import { HOST_CONTAINER_ABSENCE_PROBE } from "../../__tests__/support/mxc-probe-
 import { configureHostResources } from "../../main/host-resources.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { detectHostMxcPrerequisites, MxcLauncherIntegrityError, probeHostMxcPowerShellStart } from "../mxc-windows.js";
+import { MADE_UP_PID, withoutRealSignals } from "../../__tests__/support/made-up-child.js";
+
+withoutRealSignals();
 
 const exec = vi.hoisted(() => vi.fn());
 vi.mock("node:child_process", async importOriginal => ({
@@ -26,7 +29,7 @@ const resources = resolve("resources");
 function hang(command: string) {
   const started = deferred<void>();
   const child = Object.assign(new EventEmitter(), {
-    stdout: new EventEmitter(), stderr: new EventEmitter(), kill: vi.fn(() => true),
+    pid: MADE_UP_PID, stdout: new EventEmitter(), stderr: new EventEmitter(), kill: vi.fn(() => true),
     exitCode: null, signalCode: null as string | null,
   });
   let close!: (stdout?: string, stderr?: string, signal?: string | null) => void;

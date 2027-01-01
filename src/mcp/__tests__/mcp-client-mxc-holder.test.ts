@@ -22,6 +22,9 @@ import { t } from "../../i18n/runtime.js";
 import { deferExtensionStart, settlePendingExtensionStarts, trustedWindowsDesktopOwner } from "../../permissions/extension-start-consent.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import type { WindowsExtensionAttempt, WindowsExtensionKey } from "../../permissions/windows-extension-lifecycle.js";
+import { MADE_UP_PID, withoutRealSignals } from "../../__tests__/support/made-up-child.js";
+
+withoutRealSignals();
 
 const state = vi.hoisted(() => ({
   selected: true,
@@ -512,7 +515,7 @@ it.each(retirementCases)("$platform $route $caller with exit proof $outcome", as
     return count === 1 ? first : next;
   });
   const child = Object.assign(new EventEmitter(), first.holder.process, {
-    pid: 12345, exitCode: null as number | null, signalCode: null,
+    pid: MADE_UP_PID, exitCode: null as number | null, signalCode: null,
     kill: vi.fn((_signal: string) => { stopping.resolve(); return true; }),
   });
   mockMcpProcessGroup(child);
@@ -527,7 +530,7 @@ it.each(retirementCases)("$platform $route $caller with exit proof $outcome", as
     if (server === first) return child as unknown as import("node:child_process").ChildProcess;
     const successor = new EventEmitter();
     return Object.assign(successor, next.holder.process, {
-      pid: 12346, exitCode: null, signalCode: null, kill() { exits++; successor.emit("exit", 0); successor.emit("close", 0); return true; },
+      pid: MADE_UP_PID + 1, exitCode: null, signalCode: null, kill() { exits++; successor.emit("exit", 0); successor.emit("close", 0); return true; },
     }) as unknown as import("node:child_process").ChildProcess;
   };
   state.holderSpawn.mockImplementation(async () => {
@@ -549,7 +552,7 @@ it.each(retirementCases)("$platform $route $caller with exit proof $outcome", as
     if (caller === "acquire") { acquired.resolve(); await deliver.promise; }
     const exit = (server === first ? proof.promise : next.holder.process.completion.then(() => "verified" as const))
       .then(kind => kind === "verified" ? { kind, code: 0 } : { kind });
-    return { ...server.holder.process, pid: 123, exit, stop: async () => {
+    return { ...server.holder.process, pid: MADE_UP_PID + 2, exit, stop: async () => {
       if (server === first) void release();
       else { exits++; next.exit(0); }
       return exit;

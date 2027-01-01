@@ -170,21 +170,20 @@ const BASH_PROFILE = (noncePath: string | null): string => [
   "  bind 'set enable-bracketed-paste on' 2>/dev/null && __ave_paste=1",
   "fi",
   "__ave_precmd() {",
-  "  local ave_status=$? ave_keys=emacs ave_paste=0 ave_not_found=0 ave_edit=0 ave_keymap=0 ave_token ave_binding",
+  "  local ave_status=$? ave_keys=emacs ave_paste=0 ave_not_found=0 ave_edit=0 ave_keymap=0 ave_token ave_bindings",
   "  printf '\\e]133;D;%s;%s\\a' \"$ave_status\" \"$__ave_nonce\"",
   "  [[ -o vi ]] && ave_keys=vi",
   // A command-not-found handler (Ubuntu's /etc/bash.bashrc defines one) runs code for any word that is not a command.
   "  declare -F command_not_found_handle >/dev/null && ave_not_found=1",
+  // Read in a command substitution, which bash waits for. A process substitution can still be exiting when the prompt is drawn, and the shell then looks busy.
+  '  ave_bindings=$\'\\n\'"$(builtin bind -v 2>/dev/null)"$\'\\n\' || :',
   // Bracketed paste as readline has it now (a user can turn it off by hand).
-  '  [[ "$__ave_paste" = 1 && "$(bind -v)" == *"enable-bracketed-paste on"* ]] && ave_paste=1',
-  '  while IFS= read -r ave_binding; do',
-  '    [[ "$ave_binding" == "set keymap emacs" || "$ave_binding" == "set keymap emacs-standard" ]] && ave_keymap=1',
-  '  done < <(builtin bind -v 2>/dev/null)',
+  '  [[ "$__ave_paste" = 1 && "$ave_bindings" == *"enable-bracketed-paste on"* ]] && ave_paste=1',
+  '  [[ "$ave_bindings" == *$\'\\nset keymap emacs\\n\'* || "$ave_bindings" == *$\'\\nset keymap emacs-standard\\n\'* ]] && ave_keymap=1',
   // Loading a keymap file can leave its command registry stale. Reserve this private key anew before reading back the installed callback.
   '  if [[ "$ave_keys" == emacs && "$ave_keymap" == 1 && "$__ave_paste" == 1 && "$(declare -f __ave_report_edit_line)" == "$__ave_edit_handler" ]] && ! alias __ave_report_edit_line >/dev/null 2>&1 && builtin bind -m emacs-standard -x \'"\\C-x\\C-v":__ave_report_edit_line\' 2>/dev/null; then',
-  '    while IFS= read -r ave_binding; do',
-  '      [[ "$ave_binding" == \'"\\C-x\\C-v": "__ave_report_edit_line"\' || "$ave_binding" == \'"\\C-x\\C-v" "__ave_report_edit_line"\' ]] && ave_edit=1',
-  '    done < <(builtin bind -m emacs-standard -X 2>/dev/null)',
+  '    ave_bindings=$\'\\n\'"$(builtin bind -m emacs-standard -X 2>/dev/null)"$\'\\n\' || :',
+  '    [[ "$ave_bindings" == *$\'\\n"\\\\C-x\\\\C-v": "__ave_report_edit_line"\\n\'* || "$ave_bindings" == *$\'\\n"\\\\C-x\\\\C-v" "__ave_report_edit_line"\\n\'* ]] && ave_edit=1',
   "  fi",
   // A fresh token for this prompt's B, which the prompt string prints.
   '  ave_token="$(/usr/bin/od -An -N16 -tx1 /dev/urandom 2>/dev/null)"',

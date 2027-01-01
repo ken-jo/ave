@@ -4,7 +4,6 @@ import type { ChatEntry } from "../../../../lib/chat-stream-state.js";
 import type { SessionProjectSummary } from "../../hooks/use-sessions.js";
 import {
   ChatGroupSessionRegistry,
-  useChatGroupSession,
   useChatGroupSessionMetadata,
   useRegisterChatGroupSession,
   useTileSessions,
@@ -111,16 +110,15 @@ describe("ChatGroupSessionRegistry", () => {
   });
 });
 
-describe("useChatGroupSession", () => {
+describe("useChatGroupSessionMetadata", () => {
   it("reports a quiet stand-in before any tile has published", () => {
     // First paint happens before the publishing effect runs. Reporting "streaming" here would leave the window's controls
     // stuck disabled.
     const registry = new ChatGroupSessionRegistry();
 
-    const { result } = renderHook(() => useChatGroupSession(registry, "main"));
+    const { result } = renderHook(() => useChatGroupSessionMetadata(registry, "main"));
 
     expect(result.current.streaming).toBe(false);
-    expect(result.current.entries).toEqual([]);
     expect(() => result.current.clearForNewChat()).not.toThrow();
   });
 
@@ -129,7 +127,7 @@ describe("useChatGroupSession", () => {
     const { result, rerender } = renderHook(
       ({ streaming }) => {
         useRegisterChatGroupSession(registry, "main", handleFor(streaming));
-        return useChatGroupSession(registry, "main");
+        return useChatGroupSessionMetadata(registry, "main");
       },
       { initialProps: { streaming: false } },
     );
@@ -145,7 +143,7 @@ describe("useChatGroupSession", () => {
     const startNewChat = vi.fn(async () => true);
     const { result } = renderHook(() => {
       useRegisterChatGroupSession(registry, "main", { ...handleFor(false), startNewChat });
-      return useChatGroupSession(registry, "main");
+      return useChatGroupSessionMetadata(registry, "main");
     });
 
     await act(async () => {
@@ -157,7 +155,7 @@ describe("useChatGroupSession", () => {
   it("falls back to the stand-in when the tile unmounts", () => {
     const registry = new ChatGroupSessionRegistry();
     const tile = renderHook(() => useRegisterChatGroupSession(registry, "group-2", handleFor(true)));
-    const reader = renderHook(() => useChatGroupSession(registry, "group-2"));
+    const reader = renderHook(() => useChatGroupSessionMetadata(registry, "group-2"));
 
     expect(reader.result.current.streaming).toBe(true);
     act(() => tile.unmount());
@@ -169,7 +167,7 @@ describe("useChatGroupSession", () => {
   it("keeps groups apart", () => {
     const registry = new ChatGroupSessionRegistry();
     renderHook(() => useRegisterChatGroupSession(registry, "main", handleFor(true)));
-    const other = renderHook(() => useChatGroupSession(registry, "group-2"));
+    const other = renderHook(() => useChatGroupSessionMetadata(registry, "group-2"));
 
     expect(other.result.current.streaming).toBe(false);
   });
@@ -187,12 +185,6 @@ describe("useChatGroupSessionMetadata — streamed transcript updates do not wak
 
     const initial = { ...handleFor(true, [{ kind: "assistant", text: "a", streaming: true }]), currentSessionId: "s-1", appendSystemEntry };
     act(() => registry.publish("main", initial));
-    let fullRenders = 0;
-    renderHook(() => {
-      fullRenders++;
-      return useChatGroupSession(registry, "main");
-    });
-    const fullAfterStart = fullRenders;
     const snapshotAfterStart = result.current;
     const rendersAfterStart = renders;
     expect(snapshotAfterStart.streaming).toBe(true);
@@ -206,8 +198,6 @@ describe("useChatGroupSessionMetadata — streamed transcript updates do not wak
         entries: [{ kind: "assistant", text: "a".repeat(i + 1), streaming: true }],
       }));
     }
-    expect(fullRenders - fullAfterStart).toBe(25);
-
     expect(renders).toBe(rendersAfterStart);
     expect(result.current).toBe(snapshotAfterStart);
     result.current.appendSystemEntry("notice");

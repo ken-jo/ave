@@ -10,6 +10,7 @@ import type { CorpCaConfig } from "../shared/corp-ca-config.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { windowsSystemRoot } from "../shared/windows-system-path.js";
 import { withWindowsPathKindHelper } from "./windows-paths/path-kind-launcher.js";
+import { killChild } from "../shared/process-signal.js";
 
 const log = createLogger("corp-ca");
 const execFileAsync = promisify(execFile);
@@ -174,7 +175,7 @@ async function readWindowsTrustStore(lookup: CorpCaLookup): Promise<string> {
         }
       });
       if (!child.stdin) {
-        child.kill();
+        killChild(child);
         reject(new Error("Windows CA request pipe unavailable"));
         return;
       }

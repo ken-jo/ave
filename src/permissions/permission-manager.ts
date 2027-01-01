@@ -2659,6 +2659,8 @@ export class PermissionManager {
     if (credentialStore) admissionDenial ??= { code: "credential-store", reason: credentialStore };
     const unknownProtectedWrite = shellPaths?.unknownProtectedWrite ?? powerShellPaths?.unknownProtectedWrite;
     // The isolated shell cannot create a repository's control folder; the host route asks with the card that names it.
+    // "드라이브루트삭제는 하네스수준에서 막읍시다", "c뿐만아니라 모든드라이브루트는 삭제를 막음" (owner decisions 2027-01-01): before every mode, rule, grant and card.
+    if (shellPaths?.deletesDriveRoot || powerShellPaths?.deletesDriveRoot) admissionDenial = { code: "drive-root-delete", reason: t("shellExecution.driveRootDelete") };
     if ((shellPaths?.createsRepository || powerShellPaths?.createsRepository) && isolationHoldsRepositories
       && !brokerGuestRoute && context.disposableSubstrate === undefined && !headless && !unattended && hostPlan?.executionRequest !== "host") {
       admissionDenial ??= { code: "contained-host-required", reason: CONTAINED_REPOSITORY_CREATION_REASON };

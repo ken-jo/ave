@@ -343,6 +343,25 @@ describe("streaming Markdown", () => {
     }
   });
 
+  it("parses only the open section after links, generics and fences", () => {
+    vi.useFakeTimers();
+    const prefix = `## Report\n\n[file](src/a.ts) ${"one ".repeat(1_100)}\n\n\`\`\`ts\nconst a: { [key: string]: T } = b<T>();\n\`\`\`\n\n`;
+    const tail = "## Tail\n\nmore";
+    const parsed: string[] = [];
+    const observe = () => (_tree: unknown, file: { value: unknown }) => { parsed.push(String(file.value)); };
+    MARKDOWN_REMARK_PLUGINS?.push(observe);
+    try {
+      const view = render(show(`${prefix}${tail}`));
+      parsed.length = 0;
+      view.rerender(show(`${prefix}${tail} [link](src/b.ts)`));
+      act(() => { vi.advanceTimersByTime(70); });
+      view.rerender(show(`${prefix}${tail} [link](src/b.ts)`, false));
+      expect(parsed).toEqual([`${tail} [link](src/b.ts)`]);
+    } finally {
+      MARKDOWN_REMARK_PLUGINS?.pop();
+    }
+  });
+
   it.each([
     ["reference", "[before][id]", "[id]: https://example.invalid/"],
     ["footnote", "A note[^one]", "[^one]: details"],

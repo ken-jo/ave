@@ -91,6 +91,9 @@ import {
   buildPolicy,
   FakeChildProcess,
 } from "./test-helpers.js";
+import { MADE_UP_PID, withoutRealSignals } from "../../__tests__/support/made-up-child.js";
+
+withoutRealSignals();
 
 function httpApproval(
   id: string,
@@ -1202,6 +1205,7 @@ describe("StdioTransport — regression", () => {
     try {
       const killCalls: string[] = [];
       class StubbornChild extends EventEmitter {
+        pid = MADE_UP_PID;
         stdout = new PassThrough();
         stderr = new PassThrough();
         stdin = {
@@ -1271,6 +1275,7 @@ describe("StdioTransport — regression", () => {
     try {
       const killCalls: string[] = [];
       class BrokenStdinChild extends EventEmitter {
+        pid = MADE_UP_PID;
         stdout = new PassThrough();
         stderr = new PassThrough();
         stdin = {
@@ -1285,6 +1290,10 @@ describe("StdioTransport — regression", () => {
         signalCode: NodeJS.Signals | null = null;
         kill(signal?: string): boolean {
           killCalls.push(signal ?? "SIGTERM");
+          if (signal === "SIGKILL") {
+            this.signalCode = "SIGKILL";
+            queueMicrotask(() => this.emit("exit", null, "SIGKILL"));
+          }
           return true;
         }
       }
@@ -1313,9 +1322,11 @@ describe("StdioTransport — regression", () => {
       await vi.advanceTimersByTimeAsync(0);
       await connectPromise;
 
-      await client.disconnect();
+      const stopped = client.disconnect();
+      await vi.advanceTimersByTimeAsync(0);
       expect(killCalls).toContain("SIGTERM");
       await vi.advanceTimersByTimeAsync(3_500);
+      await stopped;
       expect(killCalls).toContain("SIGKILL");
     } finally {
       vi.useRealTimers();

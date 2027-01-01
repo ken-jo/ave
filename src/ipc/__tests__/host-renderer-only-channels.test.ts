@@ -97,7 +97,7 @@ function registeredHostEvent(): IpcMainInvokeEvent {
 
 function makeDeps(): never {
   const sessions = {
-    listSessions: () => [],
+    listSessionIds: () => [],
     loadSession: () => null,
     loadSessionMetadata: () => null,
   } satisfies UsageSessionSource & Pick<SessionRepository, "loadSessionMetadata">;

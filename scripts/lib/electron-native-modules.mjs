@@ -14,6 +14,7 @@ import electronPath from "electron";
 const NATIVE_MODULE = "better-sqlite3";
 const LOCK_POLL_MS = 100;
 const LOCK_TIMEOUT_MS = 120_000;
+const RETIRE_ATTEMPTS = 10;
 const ORPHANED_LOCK_GRACE_MS = 10_000;
 const REAPER_ACTIVE_MAX_AGE_MS = LOCK_TIMEOUT_MS;
 const LOCK_OWNER_FILE = "owner.json";
@@ -243,16 +244,31 @@ export function recoverOrphanedNativeReaper({
 
 // Detach the verified generation before recursive cleanup. In particular, a
 // competing mkdir on Windows must never see a delete-pending lock directory.
-function retireLockDirectory(dir) {
+// Windows also refuses the rename while a contender reads the owner file inside.
+// Every caller keeps its exclusive claim on `dir` during the retries.
+function retireLockDirectory(dir, sleep) {
   const retired = `${dir}.retired-${randomUUID()}`;
-  renameSync(dir, retired);
-  rmSync(retired, { recursive: true, force: true });
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      renameSync(dir, retired);
+      break;
+    } catch (error) {
+      if (!isWindowsLockError(error) || attempt === RETIRE_ATTEMPTS) throw error;
+      sleep(Math.min(10 * attempt, 50));
+    }
+  }
+  rmSync(retired, { recursive: true, force: true, maxRetries: 5, retryDelay: 10 });
+}
+
+function isWindowsLockError(error) {
+  return process.platform === "win32" && ["EPERM", "EACCES", "EBUSY"].includes(error?.code);
 }
 
 function tryReclaimStaleLock({
   lockDir,
   ownerPath,
   now,
+  sleep,
   writeOwner = writeFileSync,
 }) {
   // Serialize stale-owner decisions so concurrent waiters cannot delete a replacement lock.
@@ -291,7 +307,13 @@ function tryReclaimStaleLock({
       && lockAgeMs >= ORPHANED_LOCK_GRACE_MS;
     if (!ownerIsDead && !ownerWasNeverRecorded) return false;
 
-    retireLockDirectory(lockDir);
+    try {
+      retireLockDirectory(lockDir, sleep);
+    } catch (error) {
+      // Still held open: wait for the lock like any other contender.
+      if (isWindowsLockError(error)) return false;
+      throw error;
+    }
     return true;
   } finally {
     const currentOwner = inspectLockOwner(reaperOwnerPath);
@@ -300,7 +322,7 @@ function tryReclaimStaleLock({
       && currentOwner.state === "valid"
       && currentOwner.owner.token === token
     ) {
-      retireLockDirectory(reaperDir);
+      retireLockDirectory(reaperDir, sleep);
     }
   }
 }
@@ -334,7 +356,7 @@ function acquireNativeModuleLock({
       return () => {
         const owner = inspectLockOwner(ownerPath);
         if (owner.state === "valid" && owner.owner.token === token) {
-          retireLockDirectory(lockDir);
+          retireLockDirectory(lockDir, sleep);
         }
       };
     } catch (error) {
@@ -360,6 +382,7 @@ function acquireNativeModuleLock({
         lockDir,
         ownerPath,
         now,
+        sleep,
         writeOwner: writeReaperOwner,
       })) continue;
     }

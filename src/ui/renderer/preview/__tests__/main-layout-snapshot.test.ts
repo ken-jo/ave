@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { placeWindowsProjectRoots } from "../../../../__tests__/support/windows-project-roots.js";
 import { buildMainLayoutSnapshot, savedFolderOf, savedSurfaceOf } from "../main-layout-snapshot.js";
 import { parseMainLayout, type MainLayoutSnapshot, type SavedMainSurface } from "../../../../shared/main-layout.js";
 import { restorableLayout, restoredMainSurface } from "../main-layout-restore.js";
@@ -93,6 +94,7 @@ describe("restorableLayout", () => {
   });
 
   it("keeps a surface whose root matches a live one by identity, not spelling", () => {
+    placeWindowsProjectRoots();
     expect(restorableLayout(saved, ["/work", "c:/gone"]).layout.openSurfaces).toEqual([terminal, page]);
   });
 });

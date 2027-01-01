@@ -78,7 +78,8 @@ export function FolderView({ projectRoot, onOpenTerminal, onAttachText, onOpenSi
   const viewerRef = useRef<HTMLDivElement | null>(null);
   const rows = useRef(new Map<string, HTMLElement>());
   const requested = useRef(new Set<string>());
-  const pendingFocus = useRef<"first-row-of-last" | null>(null);
+  // The folder → or Enter opened, until its first row has focus. Effects of an earlier commit can still run after the key.
+  const pendingFocus = useRef<string | null>(null);
   // Focus that must wait for the next commit: a row that remounts with the columns, or the viewer that mounts with a file.
   const deferredFocus = useRef<{ row: string } | "viewer" | null>(null);
 
@@ -152,9 +153,9 @@ export function FolderView({ projectRoot, onOpenTerminal, onAttachText, onOpenSi
   // After → or Enter opened a folder, its first row takes focus once it is listed.
   const lastColumn = state.columns[state.columns.length - 1];
   useEffect(() => {
-    if (pendingFocus.current !== "first-row-of-last" || lastColumn?.status === "loading") return;
+    if (!lastColumn || pendingFocus.current !== lastColumn.dir || lastColumn.status === "loading") return;
     pendingFocus.current = null;
-    const first = lastColumn?.entries[0]?.path;
+    const first = lastColumn.entries[0]?.path;
     if (first) focusRow(first);
   }, [lastColumn, focusRow]);
 
@@ -224,6 +225,7 @@ export function FolderView({ projectRoot, onOpenTerminal, onAttachText, onOpenSi
   }, [state.columns.length, showViewerOnly, width, viewing?.path, updateHiddenLeft]);
 
   const select = useCallback((column: number, entry: FolderEntry) => {
+    pendingFocus.current = null;
     dispatch({ type: "select", column, entry });
     // Choosing a file again after going back to the columns shows it again.
     if (entry.type !== "directory") setColumnsRequested(false);
@@ -297,8 +299,8 @@ export function FolderView({ projectRoot, onOpenTerminal, onAttachText, onOpenSi
       return;
     }
     if (intent === "open") {
-      if (entry.type === "directory") pendingFocus.current = "first-row-of-last";
       select(columnIndex, entry);
+      if (entry.type === "directory") pendingFocus.current = entry.path;
       return;
     }
     // Space: preview the row and put focus in the viewer; Esc there comes back here.

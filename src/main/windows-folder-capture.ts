@@ -3,6 +3,7 @@ import { StudioCaptureError } from "../shared/plugin-studio.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { runWindowsNative } from "../shared/windows-native-host.js";
 import { withWindowsPathKindHelper } from "./windows-paths/path-kind-launcher.js";
+import { killChild } from "../shared/process-signal.js";
 
 interface WindowsFolderIdentity {
   dev: bigint;
@@ -90,7 +91,7 @@ export function holdWindowsFolderSelection(path: string, bindings: readonly stri
       exited(failure);
       reject(failure ?? captureError());
     });
-    const startTimer = () => setTimeout(() => { child.kill(); }, TOOL_TIMEOUT_POLICY.windowsAclRequestMs);
+    const startTimer = () => setTimeout(() => { killChild(child); }, TOOL_TIMEOUT_POLICY.windowsAclRequestMs);
     const end = async () => {
       clearTimeout(timer);
       timer = startTimer();
@@ -126,7 +127,7 @@ export function holdWindowsFolderSelection(path: string, bindings: readonly stri
                 if (length === undefined && received >= 4) length = Buffer.concat(chunks).readUInt32LE();
                 if ((length !== undefined && length > maxBytes + 1) || received > maxBytes + 5) {
                   child.stdout?.off("data", onBytes);
-                  child.kill();
+                  killChild(child);
                   rejectBytes(captureError());
                 } else if (length !== undefined && received === length + 4) {
                   child.stdout?.off("data", onBytes);
@@ -149,12 +150,12 @@ export function holdWindowsFolderSelection(path: string, bindings: readonly stri
           },
           finish: end,
           async close() {
-            if (child.exitCode === null && child.signalCode === null) child.kill();
+            if (child.exitCode === null && child.signalCode === null) killChild(child);
             await done;
           },
         });
       } catch (error) {
-        child.kill();
+        killChild(child);
         reject(error);
       }
     };

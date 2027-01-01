@@ -46,10 +46,11 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   }) as typeof actual.readdir };
 });
 
-import { getRuntimeSensitiveKeyPaths, allowKeyMaterialInspection } from "../../permissions/sensitive-paths.js";
-import { admitLocalPath, admitLocalRoute, localFs, withLiveLookups, withLocalityDecision, withSharedLookups } from "../../shared/local-path-io.js";
+import { getRuntimeSensitiveKeyPaths, allowKeyMaterialInspection, isSensitivePath } from "../../permissions/sensitive-paths.js";
+import { admitLocalPath, admitLocalRoute, localFs, withLiveLookups, withLocalityDecision, withLookupsSharedOnce, withSharedLookups } from "../../shared/local-path-io.js";
 import { createFilePathPolicy, createStageWorkspacesSkip } from "../file-access-policy.js";
 import { GlobFilesTool, GrepFilesTool, ListFilesTool } from "../file-tools.js";
+import { createInvocationContext } from "../pipeline/invocation-context.js";
 
 const windows = process.platform === "win32";
 const savedHome = process.env.AVE_HOME;
@@ -242,6 +243,40 @@ it("keeps shared answers inside one decision and off lookups that have to be liv
   expect(withSharedLookups(there)).toBe(true);
 });
 
+it("forgets what one run shared when the run ends", () => {
+  const path = at("once.ts");
+  const there = () => localFs.lstat(admitLocalPath(path)) !== undefined;
+  withLocalityDecision(() => {
+    expect(withLookupsSharedOnce(() => {
+      const before = there();
+      file(path);
+      return [before, there()];
+    })).toEqual([false, false]);
+    expect(there()).toBe(true);
+    expect(withLookupsSharedOnce(there)).toBe(true);
+    withSharedLookups(() => {
+      expect(there()).toBe(true);
+      unlinkSync(path);
+      // Inside a wider share it answers as that share does.
+      expect(withLookupsSharedOnce(there)).toBe(true);
+    });
+  });
+});
+
+it.skipIf(!windows)("looks a protected folder's parent up once per check and sees a change before the next one", () => {
+  probe.shared = false;
+  const moved = join(outside, "moved-keys", "deep.txt");
+  file(moved);
+  probe.asked.length = 0;
+  expect(isSensitivePath(moved)).toBeNull();
+  const parent = `realpath ${home}`.toLowerCase();
+  expect(probe.asked.filter(asked => asked.toLowerCase() === parent).length).toBeLessThan(5);
+  link(dirname(moved), join(home, "keys"));
+  expect(isSensitivePath(moved)).not.toBeNull();
+  unlinkSync(join(home, "keys"));
+  expect(isSensitivePath(moved)).toBeNull();
+});
+
 it.skipIf(!windows)("reads key material on a live walk of its path", () => {
   // Off Windows no walk precedes the opening of the file.
   probe.shared = true;
@@ -326,5 +361,37 @@ describe("file search with shared lookups", () => {
     expect(await search(true, prepare)).toEqual(live);
     expect(swaps).toBeGreaterThanOrEqual(4);
     expect(`${live.glob}${live.list}`).not.toContain("id_rsa");
+  });
+});
+
+describe("folders of a tool call with shared lookups", () => {
+  const folders = (shared: boolean) => {
+    probe.shared = shared;
+    probe.asked = [];
+    const additionalDirectories = ["a", "to-inside", "to-outside", "to-protected", "to-home", "dangling", "loop-a", ".ssh", "never-made"].map(name => at(name)).concat(join(home, "secrets"));
+    const { allowedScope, runtimeAllowedDirectories } = createInvocationContext({ additionalDirectories, trustOrigin: "user-keyboard" }, root, "call");
+    return { answer: { allowedScope, runtimeAllowedDirectories }, asked: probe.asked };
+  };
+
+  it("allows the same folders as with live lookups, and resolves each path once", () => {
+    const live = folders(false);
+    const shared = folders(true);
+    expect(shared.answer).toEqual(live.answer);
+    expect(shared.answer.runtimeAllowedDirectories.join("\n")).not.toContain("secrets");
+    const resolved = shared.asked.filter(call => call.startsWith("realpath "));
+    expect(resolved.length).toBeGreaterThan(0);
+    expect(new Set(resolved).size).toBe(resolved.length);
+  });
+
+  it("looks again for the next tool call", () => {
+    const before = folders(true).answer;
+    unlinkSync(at("to-inside"));
+    link(join(outside, ".ssh"), at("to-inside"));
+    expect(folders(true).answer).toEqual(folders(false).answer);
+    renameSync(at("a"), at("moved"));
+    link(outside, at("a"));
+    const after = folders(true).answer;
+    expect(after).toEqual(folders(false).answer);
+    expect(after).not.toEqual(before);
   });
 });
