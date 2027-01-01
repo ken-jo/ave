@@ -1,5 +1,6 @@
 import { afterEach, describe, it, expect, vi } from "vitest";
-import { chmodSync, closeSync, fstatSync, mkdirSync, openSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, fstatSync, mkdirSync, mkdtempSync, openSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { dirname, isAbsolute, join } from "node:path";
 import { protectedReadDenyMatcher } from "../os-sandbox.js";
@@ -13,6 +14,7 @@ import {
   isAdmissionDeniedPath,
   createConfiguredSessionReadPathMatcher,
   createSensitiveLocationMatcher,
+  createAdmissionDeniedPathMatcher,
   createSensitivePathMatcher,
   policyMatchPaths,
   canonicalizePathForMatch,
@@ -743,6 +745,34 @@ describe("caseFoldForMatch", () => {
       expect(result).toBe("/users/example/documents");
     } else {
       expect(result).toBe("/Users/Example/Documents");
+    }
+  });
+});
+
+describe.runIf(process.platform !== "win32")("the index of the Ave home rows that matchers share", () => {
+  it("answers as an index built for one matcher alone, whatever other matchers were asked before", () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "ave-shared-index-")));
+    try {
+      const home = join(root, "home");
+      mkdirSync(join(home, "secrets"), { recursive: true });
+      vi.stubEnv("AVE_HOME", home);
+      const names = ["", "secrets", "secrets/deep/key.txt", "secretsx", "config/settings.json", "permissions.json", "permissions.json.1",
+        "permissions.jsonx", "audit", "audit/a.jsonl", "audit.jsonl", "audit.jsonl.3", "sessions/s.jsonl", "plugins/p/file", "free.txt"];
+      const paths = [...names.map((name) => join(home, name)), root, join(root, "home2", "secrets"), "/"];
+      // A canonicalizer of its own gives a matcher rows and an index of its own.
+      const alone = (path: string): string => canonicalizePathForMatch(path);
+      let denied = 0;
+      for (const create of [createSensitivePathMatcher, createAdmissionDeniedPathMatcher]) for (const effect of ["read", "write"] as const) {
+        for (const path of [...paths, ...paths.toReversed()]) {
+          const expected = create(effect, undefined, alone)(path);
+          expect(create(effect)(path), `${create.name} ${effect} ${path}`).toBe(expected);
+          if (expected !== null) denied += 1;
+        }
+      }
+      expect(denied).toBeGreaterThan(10);
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(root, { recursive: true, force: true });
     }
   });
 });

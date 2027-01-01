@@ -1135,8 +1135,7 @@ export class PermissionManager {
 
   // Monotonic host policy identity for sealed rationale revalidation.
   getPolicyEpoch(): string {
-    this.refreshPermissionStoreError();
-    this.refreshReviewerSettingsError();
+    this.refreshSettingsErrors();
     return `${this.policyGeneration + this.modeGeneration}:${this.projectRuleScopes.getRevision()}:${this.mode}`;
   }
 
@@ -1145,16 +1144,22 @@ export class PermissionManager {
   // (a setting, a mode, a saved rule, a grant, the reviewer), and an answer given across it is refused.
   getPolicyContextEpoch(): string {
     // The same refreshes as `getPolicyEpoch`, so the two are read of one state whichever is asked first.
-    this.refreshPermissionStoreError();
-    this.refreshReviewerSettingsError();
+    this.refreshSettingsErrors();
     return `${this.policyGeneration + this.modeGeneration - this.memoryRuleGeneration}:${this.projectRuleScopes.getRevision()}:${this.mode}`;
   }
 
   private requestPolicyEpoch(request: PermissionDecisionRequest | undefined): string {
     if (!request?.unattended) return this.getPolicyEpoch();
-    this.refreshPermissionStoreError();
-    this.refreshReviewerSettingsError();
+    this.refreshSettingsErrors();
     return `${this.policyGeneration - this.memoryRuleGeneration}:${this.projectRuleScopes.getRevision()}`;
+  }
+
+  /** One decision, so that both questions may be answered from one reading of the settings. */
+  private refreshSettingsErrors(): void {
+    withLocalityDecision(() => {
+      this.refreshPermissionStoreError();
+      this.refreshReviewerSettingsError();
+    });
   }
 
   private refreshReviewerSettingsError(): string | undefined {
@@ -2134,12 +2139,15 @@ export class PermissionManager {
       ...(decision.outcome === "ask-forced" || (request.manualRerun || request.agentBrowser && request.exfiltration !== undefined) && decision.outcome === "ask" ? { forceModal: true } : {}),
       ...(decision.reviewRequired ? { reviewer: { route: request.headless ? "headless" as const : "foreground-auto" as const } } : {}),
     };
-    const policyEpoch = this.requestPolicyEpoch(request);
+    // Both identities of one moment, from one reading of the settings.
+    const { policyEpoch, policyContextEpoch } = withLocalityDecision(() => {
+      const epoch = this.requestPolicyEpoch(request);
+      return { policyEpoch: epoch, policyContextEpoch: unattended ? epoch : this.getPolicyContextEpoch() };
+    });
     const kind = request.tool.kind;
     const category = kind === "file-write" ? "write" : kind === "mcp" ? "network" : kind;
     const followsChat = (decision.reviewRequired || request.reviewer !== undefined) &&
       this.reviewFollowsChat(category, request.userOwnedSurface?.choice === "auto");
-    const policyContextEpoch = unattended ? policyEpoch : this.getPolicyContextEpoch();
     if (native) {
       this.nativeStages.set(result, { request, native, contextEpoch: policyContextEpoch });
       recordPolicyExplanation(request, decision.reason, native.attended);
