@@ -11,7 +11,7 @@ import {
   RuleSpecifierError,
 } from "../rules/rule-specifier.js";
 import { refusedShellPrefix, suggestShellPrefix } from "../rules/shell-prefix-policy.js";
-import { isDestructiveShellArgv } from "../rules/shell-prefix-values.js";
+import { isDestructiveShellArgv, noReusableRuleReason } from "../rules/shell-prefix-values.js";
 import {
   analyzeShellForRules,
   evaluateShellRules,
@@ -457,6 +457,11 @@ describe("AST shell matcher", () => {
     const set = rules({ deny: ["Bash(rm *)"] });
     expect(evaluateShellRules("busybox rm -rf x", set).decision).toBe("deny");
     expect(evaluateShellRules("env A=1 busybox rm x", set).decision).toBe("deny");
+  });
+
+  it.each([["--config-env", "a=B"], ["--attr-source", "HEAD"], ["--git-dir", "x/.git"]])("finds the irreversible git command behind %s", (...option) => {
+    expect(noReusableRuleReason(["git", ...option, "push", "--force"])).not.toBeNull();
+    expect(noReusableRuleReason(["git", ...option, "log"])).toBeNull();
   });
 
   it("security review: deny/ask see through a multi-verb tool's global options", () => {

@@ -3,7 +3,7 @@
 import { analyzeShell, staticShellWord, type ShellAnalysis, type ShellCommand, type ShellWord } from "../../shared/shell-analysis.js";
 import { MAX_SHELL_ANALYSIS_TOKENS } from "../../shared/shell-analysis-limits.js";
 
-import { SHELLS, INTERPRETERS, WRAPPERS, PACKAGE_RUNNERS, BANNED_PREFIX_SUGGESTIONS, isDestructiveShellArgv, noReusableRuleReason, WRAPPER_SET, RUNNER_SET, programName, runnerName, refusedShellPrefix, MAX_LITERAL_COMMAND_LENGTH } from "./shell-prefix-values.js";
+import { GIT_VALUED_OPTIONS, SHELLS, INTERPRETERS, WRAPPERS, PACKAGE_RUNNERS, BANNED_PREFIX_SUGGESTIONS, isDestructiveShellArgv, noReusableRuleReason, WRAPPER_SET, RUNNER_SET, programName, runnerName, refusedShellPrefix, MAX_LITERAL_COMMAND_LENGTH } from "./shell-prefix-values.js";
 export { refusedShellPrefix } from "./shell-prefix-values.js";
 
 // Setup operands, value options and shell-command options share one grammar. A command view widens inspection and restrictions, never allow coverage.
@@ -242,7 +242,7 @@ export function wrapperPrefixLength(argv: readonly (string | undefined)[]): numb
 
 // Value-taking global options of multi-verb tools (before the verb).
 const GLOBAL_VALUE_OPTIONS: Readonly<Record<string, ReadonlySet<string>>> = {
-  git: new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env", "--attr-source", "--exec-path"]),
+  git: GIT_VALUED_OPTIONS,
   docker: new Set(["-H", "--host", "--context", "-c", "--config", "-l", "--log-level", "--tlscacert", "--tlscert", "--tlskey"]),
   kubectl: new Set(["-n", "--namespace", "--context", "--cluster", "--user", "-s", "--server", "--kubeconfig", "--token"]),
 };

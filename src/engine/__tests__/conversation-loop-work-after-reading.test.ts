@@ -568,11 +568,11 @@ describe("work after reading a file", () => {
         expect(changesServer(["firebase", "deploy"])).toBe(true);
       });
 
-      it.runIf(shell === "bash").each(["git -c core.pager=cat log", "git -c diff.renames=true diff", "git lfs pull"])("still runs local Git work: %s", async (command) => {
+      it.runIf(shell === "bash").each(["git -c core.pager=cat log", "git -c diff.renames=true diff", "git lfs pull", "git --attr-source HEAD log"])("still runs local Git work: %s", async (command) => {
         expect(await ran(command)).toBe(true);
       });
 
-      it.each(["git -c core.pager=x.sh log", "git -c diff.external=x.sh diff", "git -c diff.renames.command=x.sh diff", "git lfs push origin main", "gh pr merge 1 --body --help"])("does not take for harmless: %s", async (command) => {
+      it.each(["git -c core.pager=x.sh log", "git -c diff.external=x.sh diff", "git -c diff.renames.command=x.sh diff", "git lfs push origin main", "git --attr-source HEAD push", "gh pr merge 1 --body --help"])("does not take for harmless: %s", async (command) => {
         expect(await ran(command)).toBe(false);
       });
 
