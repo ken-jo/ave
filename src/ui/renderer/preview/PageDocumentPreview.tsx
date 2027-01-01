@@ -203,7 +203,7 @@ export function PageDocumentPreview({ path, sessionId, workspaceRoot, canOpenExt
     <PreviewDocumentLiveStrip status={state.phase === "ok" ? state.status : undefined} summary={summary} ts={latest?.ts}
       error={openFailed ? t(openFailed) : undefined} />
     {state.phase === "loading" ? <div role="status">{t("chatPreviewRail.filePreviewLoading")}</div>
-      : state.phase === "error" ? <div role="alert" className="text-micro text-destructive" data-testid="chat-side-panel-file-error">
+      : state.phase === "error" ? <div role="alert" className="text-micro ave-mark-destructive" data-testid="chat-side-panel-file-error">
         <p>{t(state.code === "superseded" ? "pagePreview.superseded"
           : state.code === "corrupt-document" ? "pagePreview.corrupt" : state.code === "too-large" ? "pagePreview.tooLarge" : tableErrorKey(state.code),
         { mb: PREVIEW_DOCUMENT_LIMITS.maxFileBytes / (1024 * 1024) })}</p>

@@ -101,7 +101,7 @@ export function WorkBoardWorktreeSettingsContent({
       description={t("workBoard.worktreeSeedDescription")}
     >
       {loadNotice ?? (stored === "invalid" ? (
-        <p role="alert" data-testid="work-board-worktree-seed-invalid" className="text-body-sm text-destructive">
+        <p role="alert" data-testid="work-board-worktree-seed-invalid" className="text-body-sm ave-mark-destructive">
           {t("workBoard.worktreeSeedReadInvalid")}
         </p>
       ) : shown === null ? null : (
@@ -129,7 +129,7 @@ export function WorkBoardWorktreeSettingsContent({
                   </p>
                 ) : null}
                 {failed === field.key ? (
-                  <p role="alert" className="text-body-sm text-destructive">{t("workBoard.worktreeSeedSaveFailed")}</p>
+                  <p role="alert" className="text-body-sm ave-mark-destructive">{t("workBoard.worktreeSeedSaveFailed")}</p>
                 ) : null}
               </SettingsTextField>
             </div>

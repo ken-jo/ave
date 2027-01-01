@@ -37,7 +37,7 @@ export interface ToolbarStatusItem {
 
 const SEVERITY: Record<ToolbarStatusPillTone, number> = { destructive: 0, warning: 1, success: 2, info: 3, muted: 4 };
 const ICON_TONE: Record<ToolbarStatusPillTone, string> = {
-  destructive: "text-destructive", warning: "text-warning", success: "text-success", info: "text-info", muted: "text-muted-foreground",
+  destructive: "ave-mark-destructive", warning: "ave-mark-warning", success: "ave-mark-success", info: "ave-mark-info", muted: "text-muted-foreground",
 };
 
 /** The title band's one place for the app's own state: the most serious item in front, all of them in its list. */

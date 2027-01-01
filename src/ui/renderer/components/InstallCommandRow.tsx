@@ -53,7 +53,7 @@ export function InstallCommandRow({ place, command, testIdPrefix, onRun }: {
           {t("subscriptionProvidersSection.runInTerminal")}
         </Button> : null}
       </div>
-      {openFailed ? <p role="alert" className="basis-full text-destructive">{t("folderView.openTerminalFailed")}</p> : null}
+      {openFailed ? <p role="alert" className="basis-full ave-mark-destructive">{t("folderView.openTerminalFailed")}</p> : null}
     </div>
   );
 }

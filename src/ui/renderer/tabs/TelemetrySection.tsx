@@ -109,7 +109,7 @@ export function TelemetrySection() {
       <p className="mt-2 text-micro text-muted-foreground" data-testid="telemetry-level-help">{t(appReports ? `diagnosticsTab.telemetryLevelHelp.${level}` : `diagnosticsTab.telemetryExtensionsLevel.${extensionLevel}`)}</p>
       {appReports && legacyCrashDisabled ? <div className="mt-2 space-y-2" data-testid="telemetry-legacy-consent"><p className="text-micro text-muted-foreground">{t("diagnosticsTab.telemetryLegacyConsent")}</p><Button type="button" size="sm" disabled={saving} onClick={() => void persist({ level, ...telemetryLevelFlags(level), telemetryPromptAnswered: true })}>{t("diagnosticsTab.telemetryConfirmLevel")}</Button></div> : null}
       </div>
-      {error ? <p role="alert" className="mt-2 text-micro text-destructive">{error}</p> : null}
+      {error ? <p role="alert" className="mt-2 text-micro ave-mark-destructive">{error}</p> : null}
       {appReports ? <>
       <div data-setting-id="telemetry.endpoint"><SettingsTextField id="telemetry-endpoint" label={t("diagnosticsTab.telemetryEndpointLabel")} help={t("diagnosticsTab.telemetryEndpointHelp")} value={endpoint} onCommit={(next) => commitEndpoint("endpoint", next)} disabled={!loaded || !hostsLoaded || saving} placeholder="https://" className="mt-4">
         <p className="text-micro text-muted-foreground" data-testid="telemetry-allowed-hosts">{allowedHosts.length > 0 ? t("diagnosticsTab.telemetryAllowedHosts", { hosts: allowedHosts.join(", ") }) : t("diagnosticsTab.telemetryNoAllowedHosts")}</p>
@@ -117,7 +117,7 @@ export function TelemetrySection() {
       <div data-setting-id="telemetry.crashReportEndpoint"><SettingsTextField id="telemetry-crash-endpoint" label={t("diagnosticsTab.telemetryCrashEndpointLabel")} help={t("diagnosticsTab.telemetryCrashEndpointHelp")} value={crashReportEndpoint} onCommit={(next) => commitEndpoint("crashReportEndpoint", next)} disabled={!loaded || !hostsLoaded || saving} placeholder="https://" className="mt-4">
         <RestartRequiredChip pending={crashEndpointPending} />
       </SettingsTextField></div>
-      {bootReadError ? <p role="alert" className="mt-2 text-micro text-destructive">{t("settingsRestart.readFailed")}</p> : null}
+      {bootReadError ? <p role="alert" className="mt-2 text-micro ave-mark-destructive">{t("settingsRestart.readFailed")}</p> : null}
       <RestartRequiredRow pending={crashEndpointPending} />
       <p className="mt-2 text-micro text-muted-foreground" data-testid="telemetry-crash-reporting-help">{t("diagnosticsTab.telemetryCrashReportingHelp")}</p>
       </> : null}

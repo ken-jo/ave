@@ -242,7 +242,7 @@ export function WorkflowRunDialog({ api, item, run, requestedVersion, approvals,
             <div className="grid min-w-0 gap-3 sm:grid-cols-2">{parkedApprovals}</div>
           </section>
         )}
-        {run?.phase === "error" && <p role="alert" className="text-body-sm text-destructive">{run.reason ?? t("workflowTemplates.runFailed")}</p>}
+        {run?.phase === "error" && <p role="alert" className="text-body-sm ave-mark-destructive">{run.reason ?? t("workflowTemplates.runFailed")}</p>}
         {run?.busy && !item.runId && <p role="status" className="text-body-sm">{t("workBoard.loadingLabel")}</p>}
         {!!item.workflowRunPins?.some(entry => entry.runId !== item.runId) && (
           <label className="flex flex-wrap items-center gap-2 text-body-sm">
@@ -256,7 +256,7 @@ export function WorkflowRunDialog({ api, item, run, requestedVersion, approvals,
             </select>
           </label>
         )}
-        {readError && <p role="alert" className="text-body-sm text-destructive">{t("workflowTemplates.runReadFailed")}</p>}
+        {readError && <p role="alert" className="text-body-sm ave-mark-destructive">{t("workflowTemplates.runReadFailed")}</p>}
         {!showingHistory && (readItem.templateRunState === "awaiting_retry" || readItem.templateRunState === "attempts_exhausted") && !run?.stopping && (
           <p role="status" className="rounded-lg border border-warning-fill p-3 text-body-sm">
             {t(readItem.templateRunState === "awaiting_retry" ? "workflowTemplates.retryNeeded" : "workflowTemplates.attemptsExhausted")}
@@ -266,7 +266,7 @@ export function WorkflowRunDialog({ api, item, run, requestedVersion, approvals,
           <section className="space-y-1 rounded-lg border border-warning-fill bg-background p-3 text-body-sm" onFocusCapture={event => {
             focusedDecision.current = event.target.closest<HTMLElement>("[data-workflow-decision-key]")?.dataset.workflowDecisionKey;
           }}>
-            <h2 className="font-semibold text-warning">{t("workflowTemplates.parked")}</h2>
+            <h2 className="font-semibold ave-mark-warning">{t("workflowTemplates.parked")}</h2>
             {pending.map(review => <WorkflowDecisionCard key={workflowDecisionKey(review)} review={review} itemId={item.id} api={api}
               stageName={review.kind === "stage-gate" ? stageName(review.binding.stageId) : undefined}
               onChanged={() => refreshRun.current()} />)}
@@ -342,7 +342,7 @@ export function WorkflowRunDialog({ api, item, run, requestedVersion, approvals,
             {canComplete && <Button type="button" onClick={() => void handleComplete()} disabled={busy}>{t("workBoard.completeButton")}</Button>}
           </section>
         )}
-        {error && <p role="alert" className="text-body-sm text-destructive">{t(error)}</p>}
+        {error && <p role="alert" className="text-body-sm ave-mark-destructive">{t(error)}</p>}
       </DialogContent>
     </Dialog>
   );

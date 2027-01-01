@@ -239,20 +239,20 @@ export function PermissionJudgeContent({ reviewerModeInvalid = false, onOpenProv
 
   return (
     <SettingsSection data-settings-section="permissions-judge" title={t("permissionJudge.title")} description={t("permissionJudge.description")}>
-      {errorText && <p role={error === "read" ? "status" : "alert"} className="text-body-sm text-destructive">{errorText}</p>}
+      {errorText && <p role={error === "read" ? "status" : "alert"} className="text-body-sm ave-mark-destructive">{errorText}</p>}
       {error === "read" && <Button type="button" variant="outline" onClick={reload}>{t("permissionJudge.retry")}</Button>}
       {!draft && !error && <p role="status" className="text-body-sm text-muted-foreground">{t("permissionJudge.loading")}</p>}
       {snapshot?.storedChainRejected === true && (
-        <p role="alert" data-testid="permission-judge-chain-rejected" className="text-body-sm text-destructive">
+        <p role="alert" data-testid="permission-judge-chain-rejected" className="text-body-sm ave-mark-destructive">
           {t("permissionJudge.storedChainRejected")}
         </p>
       )}
       {snapshot && snapshot.issues.length > 0 && (
-        <p role="status" className="text-body-sm text-warning">{t("permissionJudge.warnings", { count: snapshot.issues.length })}</p>
+        <p role="status" className="text-body-sm ave-mark-warning">{t("permissionJudge.warnings", { count: snapshot.issues.length })}</p>
       )}
       {externalChange && (
         <div className="space-y-2">
-          <p role="status" className="text-body-sm text-warning">{t("permissionJudge.externalChange")}</p>
+          <p role="status" className="text-body-sm ave-mark-warning">{t("permissionJudge.externalChange")}</p>
           <Button type="button" variant="outline" disabled={busy} onClick={reload}>{t("permissionJudge.reload")}</Button>
         </div>
       )}
@@ -276,7 +276,7 @@ export function PermissionJudgeContent({ reviewerModeInvalid = false, onOpenProv
               />
               <p className="text-micro text-muted-foreground">{t("permissionJudge.reviewerModelHelp")}</p>
               {snapshot?.reviewerModelUnavailable === true && !(pendingPatch && "model" in pendingPatch) && (
-                <p role="alert" data-testid="permission-reviewer-model-unavailable" className="text-body-sm text-destructive">
+                <p role="alert" data-testid="permission-reviewer-model-unavailable" className="text-body-sm ave-mark-destructive">
                   {t("permissionJudge.reviewerModelUnavailable")}
                 </p>
               )}
@@ -396,7 +396,7 @@ export function PermissionJudgeContent({ reviewerModeInvalid = false, onOpenProv
                 </ol>
               </>
             )}
-            {dirtyRef.current && <p role="status" className="text-body-sm text-warning">{t("permissionJudge.chainUnsaved")}</p>}
+            {dirtyRef.current && <p role="status" className="text-body-sm ave-mark-warning">{t("permissionJudge.chainUnsaved")}</p>}
             <div className="flex flex-wrap gap-2">
               <Button type="button" variant="outline" disabled={draft.chain.length >= MAX_PERMISSION_JUDGE_STAGES} onClick={() => update({ ...draft, mode: draft.chain.length ? draft.mode : DEFAULT_PERMISSION_JUDGE_MODE, chain: [...draft.chain, nextStage(draft.chain)] })}>{t("permissionJudge.addStage")}</Button>
               <Button type="submit" disabled={busy || !dirtyRef.current}>{savingChain ? t("permissionJudge.saving") : t("permissionJudge.save")}</Button>

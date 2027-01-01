@@ -160,7 +160,7 @@ export function TerminalBlocksBar({
                       <span
                         className={cn(
                           "shrink-0",
-                          failed ? "text-destructive" : block.status === "running" ? "text-muted-foreground" : "text-success",
+                          failed ? "ave-mark-destructive" : block.status === "running" ? "text-muted-foreground" : "ave-mark-success",
                         )}
                       >
                         {blockStatusLabel(block, t)}

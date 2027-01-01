@@ -549,7 +549,7 @@ function FailedPluginNavItem({
   );
   const icon = (
     <span className="relative h-4 w-4">
-      <IconComponent className="h-4 w-4 text-destructive" />
+      <IconComponent className="h-4 w-4 ave-mark-destructive" />
       <span className="absolute -right-1 -top-1 flex h-3 w-3 items-center justify-center rounded-full bg-destructive text-destructive-foreground">
         <Wrench className="h-2 w-2" aria-hidden="true" />
       </span>
@@ -575,7 +575,7 @@ function FailedPluginNavItem({
   );
 
   return (
-    <Suspense fallback={renderItem(<Wrench className="h-4 w-4 text-destructive" />)}>
+    <Suspense fallback={renderItem(<Wrench className="h-4 w-4 text-destructive-fill" />)}>
       {renderItem(icon)}
     </Suspense>
   );
@@ -1181,7 +1181,7 @@ export function Sidebar({
           />
           <RailButton
             label={settingsNote ? `${settingsLabel} · ${settingsNote}` : settingsLabel}
-            icon={<SettingsIcon className={settingsNeedsApiKey || runtimeUnavailable ? "h-4 w-4 text-destructive" : "h-4 w-4"} />}
+            icon={<SettingsIcon className={settingsNeedsApiKey || runtimeUnavailable ? "h-4 w-4 ave-mark-destructive" : "h-4 w-4"} />}
             current={activeView === "settings"}
             plateId="settings"
             onClick={settingsHandlers.onClick}

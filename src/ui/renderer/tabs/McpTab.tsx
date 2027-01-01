@@ -708,7 +708,7 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
           <div className="space-y-2">
             <NoticeToast key={banner.id} toast={banner} onDismiss={dismissBanner} wrap />
             {policyGuidanceFor === banner.message && (
-              <div className="space-y-2 text-body-sm text-destructive">
+              <div className="space-y-2 text-body-sm ave-mark-destructive">
                 <p>{t("mcpTab.policyApprovalGuidance", { tabPermissions: t("settingsContent.tabPermissions"), homeTrustTitle: t("permissionsTab.homeTrustTitle") })}</p>
                 {onNavigate && (
                   <Button size="sm" variant="outline" onClick={() => onNavigate("permissions")}>
@@ -828,13 +828,13 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
                               onClick={() => void handleReview(id, launch, "on")}>{t("mcpTab.editAccess")}</Button>}
                           </div>
                         )}
-                        {launch?.unavailableFolders && <p role="status" className="mt-1 break-all text-dense text-warning">
+                        {launch?.unavailableFolders && <p role="status" className="mt-1 break-all text-dense ave-mark-warning">
                           {t("mcpTab.unavailableFolders", { folders: launch.unavailableFolders.join(", ") })}
                         </p>}
-                        {launch?.blockedSites && <p role="status" className="mt-1 break-all text-dense text-warning">
+                        {launch?.blockedSites && <p role="status" className="mt-1 break-all text-dense ave-mark-warning">
                           {t("mcpTab.blockedSites", { sites: launch.blockedSites.join(", ") })}
                         </p>}
-                        {cfg?.auth === "api-key" && hasApiKey === false && <p role="status" className="mt-1 text-dense text-warning">{t("mcpTab.missingApiKey")}</p>}
+                        {cfg?.auth === "api-key" && hasApiKey === false && <p role="status" className="mt-1 text-dense ave-mark-warning">{t("mcpTab.missingApiKey")}</p>}
                         {launch && <p className="mt-1 text-dense text-muted-foreground">
                           {t("mcpTab.launchSummary", { count: String(launch.argumentCount), names: launch.environmentKeys.join(", ") || t("mcpTab.noEnvironmentKeys") })}
                         </p>}
@@ -844,19 +844,19 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
                           </p>
                         ) : null}
                         {st?.lastError && (
-                          <p className={guidance ? "mt-1 text-dense text-destructive" : "mt-1 text-dense text-destructive line-clamp-2"}>{
+                          <p className={guidance ? "mt-1 text-dense ave-mark-destructive" : "mt-1 text-dense ave-mark-destructive line-clamp-2"}>{
                             authStatus === "required" ? t("mcpTab.authRequiredMessage")
                               : authStatus === "error" ? t("mcpTab.authFailedMessage") : isolationRefusalCause ?? guidance ?? st.lastError
                           }</p>
                         )}
                         {isolationRefusalCause && <p className="mt-1 text-dense text-muted-foreground">{t("mcpTab.isolationRefused")}</p>}
                         {st?.containedQuarantined && !restartRequired && (
-                          <p data-testid={`mcp-contained-quarantined-${id}`} role="status" className="mt-1 text-dense text-warning">
+                          <p data-testid={`mcp-contained-quarantined-${id}`} role="status" className="mt-1 text-dense ave-mark-warning">
                             {t("mcpTab.containedQuarantined")}
                           </p>
                         )}
                         {st?.authError && (
-                          <p className="mt-1 text-dense text-destructive line-clamp-2">{getAuthErrorMessage(st.authError)}</p>
+                          <p className="mt-1 text-dense ave-mark-destructive line-clamp-2">{getAuthErrorMessage(st.authError)}</p>
                         )}
                         {st?.connectedAt && (
                           <p className="mt-0.5 text-tiny text-muted-foreground">

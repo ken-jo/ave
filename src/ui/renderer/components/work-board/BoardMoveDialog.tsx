@@ -60,8 +60,8 @@ export function BoardMoveDialog({ item, target, api, onClose, onChanged }: {
           {unavailable.map(({ stage, reason }) => <li key={stage}>{t(BOARD_STAGE_LABELS[stage])}: {t(`workBoard.${reason}`)}</li>)}
         </ul>
         {source === "review" && destination === "completed" && item.output && <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-words rounded border p-2 text-body-sm">{item.output}</pre>}
-        {refusal && <p role="alert" className="text-body-sm text-warning">{t(`workBoard.${refusal}`)}</p>}
-        {error && <p role="alert" className="text-body-sm text-destructive">{error}</p>}
+        {refusal && <p role="alert" className="text-body-sm ave-mark-warning">{t(`workBoard.${refusal}`)}</p>}
+        {error && <p role="alert" className="text-body-sm ave-mark-destructive">{error}</p>}
         <DialogFooter>
           <Button variant="outline" disabled={busy} onClick={onClose}>{t("workBoard.cancelButton")}</Button>
           <Button disabled={busy || !destination || refusal !== null || destination === source} onClick={() => void move()} data-testid="work-board-move-confirm">{t("workBoard.moveConfirm")}</Button>

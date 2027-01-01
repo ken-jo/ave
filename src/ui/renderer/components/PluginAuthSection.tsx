@@ -84,10 +84,10 @@ export function PluginAuthSection({
               <p className="truncate text-tiny text-muted-foreground">{state.account}</p>
             )}
             {state.kind === "error" && (
-              <p className="truncate text-tiny text-destructive">{state.message}</p>
+              <p className="truncate text-tiny ave-mark-destructive">{state.message}</p>
             )}
             {localError && state.kind !== "error" && (
-              <p className="truncate text-tiny text-destructive">{localError}</p>
+              <p className="truncate text-tiny ave-mark-destructive">{localError}</p>
             )}
           </div>
         </div>

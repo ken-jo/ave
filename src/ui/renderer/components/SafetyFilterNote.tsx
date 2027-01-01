@@ -61,7 +61,7 @@ export function SafetyFilterSummary({ groups, sessionId }: { groups: readonly Ch
     <div className="space-y-2">
       {marks.filter(isHidden).map((mark) => <HeldResultCard key={mark.id} mark={mark} sessionId={sessionId} />)}
       {passed.length > 0 ? (
-        <p className="px-3 text-micro text-warning" data-testid="safety-filter-counts">
+        <p className="px-3 text-micro ave-mark-warning" data-testid="safety-filter-counts">
           {[t("safetyFilter.title"), suspicious > 0 ? t("safetyFilter.count.suspicious", { count: suspicious }) : "", unchecked > 0 ? t("safetyFilter.count.unchecked", { count: unchecked }) : ""].filter(Boolean).join(" · ")}
         </p>
       ) : null}

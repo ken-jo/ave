@@ -259,7 +259,7 @@ function ItemActions({ item, actions, targetProjectRoot, projectChoices, compact
           </Button>
         </div>
         {error !== null && (
-          <p role="alert" className="text-dense text-destructive" data-testid="work-approval-action-error">
+          <p role="alert" className="text-dense ave-mark-destructive" data-testid="work-approval-action-error">
             {t("workApprovals.actionFailed", { error })}
           </p>
         )}
@@ -322,7 +322,7 @@ function ItemActions({ item, actions, targetProjectRoot, projectChoices, compact
         </Button>
       </div>
       {error !== null && (
-        <p role="alert" className="text-dense text-destructive" data-testid="work-approval-action-error">
+        <p role="alert" className="text-dense ave-mark-destructive" data-testid="work-approval-action-error">
           {t("workApprovals.actionFailed", { error })}
         </p>
       )}

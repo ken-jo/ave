@@ -217,7 +217,7 @@ export function ApprovalDecisionBar({
                 </p>
               ) : null}
               {warnWildcard ? (
-                <p role="note" className="text-tiny font-medium text-warning" data-testid="approval-rule-wildcard-warning">
+                <p role="note" className="text-tiny font-medium ave-mark-warning" data-testid="approval-rule-wildcard-warning">
                   {scopeHint ?? t(warnWildcard)}
                 </p>
               ) : null}

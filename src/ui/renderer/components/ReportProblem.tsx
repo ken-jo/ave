@@ -84,7 +84,7 @@ export function ReportProblemDialog({ problem, scope = "current", open, onOpenCh
         {address && !address.complete && outcome === null && (
           <p className="text-micro text-muted-foreground" data-testid="error-report-too-long">{t("errorReport.tooLong")}</p>
         )}
-        {outcome && <p role={failed ? "alert" : "status"} className={`text-micro ${failed ? "text-destructive" : "text-muted-foreground"}`}>{t(`errorReport.outcome.${outcome}`)}</p>}
+        {outcome && <p role={failed ? "alert" : "status"} className={`text-micro ${failed ? "ave-mark-destructive" : "text-muted-foreground"}`}>{t(`errorReport.outcome.${outcome}`)}</p>}
         <DialogFooter className="gap-2">
           <Button variant="secondary" disabled={!draft} onClick={() => void (async () => {
             if (draft) setOutcome(await copy(draft.text) ? "copied" : "copy-failed");

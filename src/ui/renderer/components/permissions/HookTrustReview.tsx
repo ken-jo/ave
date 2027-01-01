@@ -107,7 +107,7 @@ export function HookTrustReview({ rows, refresh, review = (request) => window.av
           );
         })}
       </ul>
-      {error !== null && <p role="alert" className="text-destructive">{error}</p>}
+      {error !== null && <p role="alert" className="ave-mark-destructive">{error}</p>}
     </section>
   );
 }

@@ -224,9 +224,9 @@ export function PricingOverridesSection() {
         >
           {t("common.save")}
         </Button>
-        {persistence.error && <p role="alert" className="text-micro text-destructive">{persistence.error}</p>}
+        {persistence.error && <p role="alert" className="text-micro ave-mark-destructive">{persistence.error}</p>}
         {incomplete && (
-          <Label className="text-dense text-warning" data-testid="llm-pricing-override-incomplete">
+          <Label className="text-dense ave-mark-warning" data-testid="llm-pricing-override-incomplete">
             {t("llmTab.pricingOverridesIncomplete")}
           </Label>
         )}

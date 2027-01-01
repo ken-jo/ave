@@ -126,7 +126,7 @@ function PackageCard({ entry, onOpen, onReinstall, onUninstallUnbound, onExport 
         </span>
       </button>
       {entry.incompatibility && (
-        <p className="text-micro text-warning" data-testid="git-marketplace:card:incompatibility">{exclusionLabel(t, entry.incompatibility)}</p>
+        <p className="text-micro ave-mark-warning" data-testid="git-marketplace:card:incompatibility">{exclusionLabel(t, entry.incompatibility)}</p>
       )}
       {withheld && (
         <p className="text-micro text-muted-foreground" data-testid="git-marketplace:card:unavailable">
@@ -690,7 +690,7 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
                     setInstalledOnly(false);
                     setKind(null);
                   }}
-                  className={cn("shrink-0 whitespace-nowrap rounded-md px-2.5 py-1 text-micro text-info", updatesOnly ? `${SELECTED_ROW_RAISE} font-medium` : "hover:bg-muted/(--opacity-half)")}
+                  className={cn("shrink-0 whitespace-nowrap rounded-md px-2.5 py-1 text-micro ave-mark-info", updatesOnly ? `${SELECTED_ROW_RAISE} font-medium` : "hover:bg-muted/(--opacity-half)")}
                   data-testid="git-marketplace:updates-tab"
                 >
                   {t("gitMarketplace.updatesTab")} {updateCount}
@@ -713,7 +713,7 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
               </button>
             </div>
             {inventoryUnreadable && (
-              <p role="alert" className="text-micro text-destructive" data-testid="git-marketplace:inventory-unreadable">
+              <p role="alert" className="text-micro ave-mark-destructive" data-testid="git-marketplace:inventory-unreadable">
                 {t("gitMarketplace.installedListUnreadable")}
               </p>
             )}

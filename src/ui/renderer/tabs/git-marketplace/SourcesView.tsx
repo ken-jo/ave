@@ -251,7 +251,7 @@ export function SourcesView({ api, sources, onChanged, onAdd, highlightId = null
                     )}
                   </td>
                   <td className="px-3 py-2 text-micro">{source.packageCount}</td>
-                  <td className={cn("px-3 py-2 text-micro", warn && "text-warning", status.state === "broken" && "text-destructive")}>
+                  <td className={cn("px-3 py-2 text-micro", warn && "ave-mark-warning", status.state === "broken" && "ave-mark-destructive")}>
                     <span>{sourceStatusLabel(t, status)}</span>
                     {status.state === "broken" && (
                       <Button
@@ -334,7 +334,7 @@ export function SourcesView({ api, sources, onChanged, onAdd, highlightId = null
                         </Button>
                       )}
                       {source.canRemove && (
-                        <Button size="sm" variant="ghost" className="h-7 px-2 text-micro text-destructive" onClick={() => setConfirm({ kind: "remove", source })} data-testid={`git-marketplace:source:${source.id}:remove`}>
+                        <Button size="sm" variant="ghost" className="h-7 px-2 text-micro ave-mark-destructive" onClick={() => setConfirm({ kind: "remove", source })} data-testid={`git-marketplace:source:${source.id}:remove`}>
                           {t("gitMarketplace.sources.remove")}
                         </Button>
                       )}

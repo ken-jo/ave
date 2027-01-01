@@ -195,24 +195,24 @@ export function ScheduleItemPopover(props: ScheduleItemPopoverProps) {
         </p>
       )}
       {props.missed && (
-        <p className="rounded-md bg-muted px-2 py-1.5 text-micro text-warning" role="status" data-testid="schedule-missed-note">{t("schedulePanel.missedWhilePaused")}</p>
+        <p className="rounded-md bg-muted px-2 py-1.5 text-micro ave-mark-warning" role="status" data-testid="schedule-missed-note">{t("schedulePanel.missedWhilePaused")}</p>
       )}
       {routine.chatDeletionStatus && (
-        <p className="rounded-md bg-muted px-2 py-1.5 text-micro text-warning" role="status">
+        <p className="rounded-md bg-muted px-2 py-1.5 text-micro ave-mark-warning" role="status">
           {t(routine.chatDeletionStatus === "failed" ? "schedulePanel.chatDeletionFailed" : "schedulePanel.chatDeletionFinalizing")}
         </p>
       )}
       {routine.orphanedAt && !routine.chatDeletionStatus && (
-        <p className="rounded-md bg-muted px-2 py-1.5 text-micro text-warning" role="status" data-testid="schedule-orphaned-note">{t("schedulePanel.orphanedNote")}</p>
+        <p className="rounded-md bg-muted px-2 py-1.5 text-micro ave-mark-warning" role="status" data-testid="schedule-orphaned-note">{t("schedulePanel.orphanedNote")}</p>
       )}
       {routine.lastSkippedReason === "chat-busy" && routine.lastFiredAt && (
-        <p className="break-words text-micro text-warning" role="status" data-testid="schedule-chat-busy-note">
+        <p className="break-words text-micro ave-mark-warning" role="status" data-testid="schedule-chat-busy-note">
           {t("schedulePanel.chatBusySkipped", { when: formatMediumDateTime(routine.lastFiredAt, locale) })}
         </p>
       )}
-      {attention && <p className="break-words text-micro text-warning" role="status">{attention}</p>}
+      {attention && <p className="break-words text-micro ave-mark-warning" role="status">{attention}</p>}
       {failure && (
-        <p className="flex items-start gap-1 break-words text-micro text-destructive" role="status">
+        <p className="flex items-start gap-1 break-words text-micro ave-mark-destructive" role="status">
           <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           {failure.kind === "error" ? t("schedulePanel.runFailedWithReason", { reason: reasonText(failure.reason) ?? failure.reason }) : t("schedulePanel.lastRunTimedOut")}
         </p>
@@ -300,7 +300,7 @@ export function ScheduleItemPopover(props: ScheduleItemPopoverProps) {
         </button>
       )} />
 
-      {error && <p className="text-micro text-destructive" role="alert">{error}</p>}
+      {error && <p className="text-micro ave-mark-destructive" role="alert">{error}</p>}
 
       <div className="flex flex-wrap items-center gap-2 border-t pt-3">
         {!completed && (routine.pausedAt
@@ -309,7 +309,7 @@ export function ScheduleItemPopover(props: ScheduleItemPopoverProps) {
         <Button size="sm" variant="outline" disabled={Boolean(routine.pausedAt || routine.orphanedAt || routine.chatDeletionStatus) || props.running} onClick={props.onRunNow}>
           <Play className="mr-1 h-3.5 w-3.5" />{t("routinePanel.triggerNowButton")}
         </Button>
-        <Button size="sm" variant="outline" className="text-destructive" onClick={props.onDelete}>
+        <Button size="sm" variant="outline" className="ave-mark-destructive" onClick={props.onDelete}>
           <Trash2 className="mr-1 h-3.5 w-3.5" />{t("routinePanel.deleteButton")}
         </Button>
         <Button size="sm" className="ml-auto" disabled={completed || !dirty || saving} onClick={() => void save()}>

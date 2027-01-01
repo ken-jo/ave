@@ -209,7 +209,7 @@ export function DevToolsPanel({ api, open, onClose, labelsOn, onToggleLabels }: 
       </div>
 
       {error !== null && (
-        <p className="mt-2 text-dense text-destructive" role="alert">
+        <p className="mt-2 text-dense ave-mark-destructive" role="alert">
           {error}
         </p>
       )}

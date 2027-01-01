@@ -64,7 +64,7 @@ export function TurnActionBar({
           type="button"
           variant="ghost"
           size="icon"
-          className={copied ? `${ACTION_SIZE} text-success` : ACTION_CLASS}
+          className={copied ? `${ACTION_SIZE} ave-mark-success` : ACTION_CLASS}
           title={t("turnActionBar.copyButton")}
           aria-label={t("turnActionBar.copyButton")}
           onClick={() => copy(copyText)}

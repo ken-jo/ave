@@ -220,7 +220,7 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
         data-settings-section="remote-tailnet-observer"
         title={t("tailnetSetup.sectionTitle")}
       >
-        <p className="text-body-sm text-destructive" data-testid="tailnet-setup-error">
+        <p className="text-body-sm ave-mark-destructive" data-testid="tailnet-setup-error">
           {error === null
             ? t("tailnetObserver.errorUnavailable")
             : tailnetObserverErrorText(error, t)}
@@ -245,7 +245,7 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
   const portBlockText = tailnetObserverPortBlockText(snapshot, t);
   const failure = error === null || (error === TAILNET_OBSERVER_PORT_BLOCKED && portBlockText !== null) ? null : (
     <>
-      <p className="text-body-sm text-destructive" data-testid="tailnet-setup-error">
+      <p className="text-body-sm ave-mark-destructive" data-testid="tailnet-setup-error">
         {tailnetObserverErrorText(error, t)}
       </p>
       {errorOutput === null ? null : (
@@ -306,7 +306,7 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
           : t("tailnetSetup.ownDeviceAdmissionOffDescription")}
       </p>
       {admissionError === null ? null : (
-        <p className="text-body-sm text-destructive" data-testid="tailnet-own-device-admission-error">
+        <p className="text-body-sm ave-mark-destructive" data-testid="tailnet-own-device-admission-error">
           {tailnetObserverErrorText(admissionError, t)}
         </p>
       )}
@@ -341,7 +341,7 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
     >
       {admissionTarget ? createPortal(ownDeviceAdmissionControl, admissionTarget) : null}
       {portBlockText !== null && !showManualForm ? (
-        <p className="mb-3 text-body-sm text-destructive" role="alert" data-testid="tailnet-setup-port-blocked">
+        <p className="mb-3 text-body-sm ave-mark-destructive" role="alert" data-testid="tailnet-setup-port-blocked">
           {portBlockText}
         </p>
       ) : null}

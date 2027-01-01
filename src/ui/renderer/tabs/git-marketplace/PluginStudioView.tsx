@@ -49,7 +49,7 @@ export function LocalPluginPackageSheet({ api, preview, onClose, onInstalled }: 
       <DialogHeader><DialogTitle>{preview?.name} {installed?.authoredVersion}</DialogTitle><DialogDescription>{local ? <>{t("pluginStudio.localDevelopment")} · {t(local.scope === "project" ? "pluginStudio.projectScope" : "pluginStudio.profileScope")} · {local.path}</> : installed?.description}</DialogDescription></DialogHeader>
       {installed && <DiagnosticGroup title={t("pluginStudio.lost")} diagnostics={installed.diagnostics} />}
       {installed?.generatedReceipt && <p className="break-all text-micro text-muted-foreground">{t("gitMarketplace.version.generatedReceipt", { receipt: installed.generatedReceipt })}</p>}
-      {installed?.incompatible && <p role="alert" className="text-body-sm text-destructive">
+      {installed?.incompatible && <p role="alert" className="text-body-sm ave-mark-destructive">
         {t("gitMarketplace.detail.incompatible", { version: installed.incompatible.minAppVersion, app: installed.incompatible.appVersion })}
       </p>}
       {preview && <div className="space-y-3 text-body-sm">
@@ -82,7 +82,7 @@ export function LocalPluginPackageSheet({ api, preview, onClose, onInstalled }: 
           </label>)}
         </section>}
         {installed && installed.components.routineTemplates.length > 0 && <p className="text-micro text-muted-foreground">{t("pluginStudio.routineNotScheduled")}</p>}
-        {failure && <p className="text-destructive" role="alert">{failure}</p>}
+        {failure && <p className="ave-mark-destructive" role="alert">{failure}</p>}
         <div className="flex justify-end gap-2"><Button variant="outline" onClick={onClose}>{t("common.cancel")}</Button><Button disabled={busy || (installed !== null && installed.incompatible !== null)} onClick={() => void install()} data-testid="plugin-studio:install-confirm">{t(local ? "pluginStudio.applyLocalExecution" : "pluginStudio.install")}</Button></div>
       </div>}
     </DialogContent>
@@ -248,7 +248,7 @@ export function PluginStudioView({ api, onInstalled }: { api: PluginStudioApi; o
       <Button size="sm" variant="outline" onClick={() => void importPackage()} data-testid="plugin-studio:import">{t("pluginStudio.import")}</Button>
       <Button size="sm" variant="outline" onClick={() => void installFile()} data-testid="plugin-studio:install-file">{t("pluginStudio.installFile")}</Button>
     </div>
-    {failure && <p className="text-body-sm text-destructive" role="alert">{failure}</p>}
+    {failure && <p className="text-body-sm ave-mark-destructive" role="alert">{failure}</p>}
     {view ? <div className="space-y-3" data-testid="plugin-studio:review">
       <div className="flex items-center justify-between"><h3 className="text-body font-semibold">{t("pluginStudio.reviewTitle", { name: view.draft.name })}</h3><Button size="sm" variant="ghost" onClick={() => setView(null)}>{t("pluginStudio.back")}</Button></div>
       {view.reviewStatus === "needs-review" && <p className="text-micro text-muted-foreground" data-testid="plugin-studio:review-status">{t("pluginStudio.needsReview")}</p>}
@@ -268,19 +268,19 @@ export function PluginStudioView({ api, onInstalled }: { api: PluginStudioApi; o
               <Checkbox data-testid={`plugin-studio:confirm-arg:${status.serverId}:${item.index}`}
                 checked={connectorConfirmed[`arg:${status.serverId}:${item.index}`] === true}
                 onCheckedChange={(value) => setConnectorConfirmed((current) => ({ ...current, [`arg:${status.serverId}:${item.index}`]: value === true }))} />
-              <span><code>args[{item.index}] = {item.value}</code>{item.warning && <span className="block text-warning">{item.warning}</span>}</span>
+              <span><code>args[{item.index}] = {item.value}</code>{item.warning && <span className="block ave-mark-warning">{item.warning}</span>}</span>
             </label>)}
             {connector.env.map((item) => <label key={`env:${item.name}`} className="flex items-start gap-2">
               <Checkbox data-testid={`plugin-studio:confirm-env:${status.serverId}:${item.name}`}
                 checked={connectorConfirmed[`env:${status.serverId}:${item.name}`] === true}
                 onCheckedChange={(value) => setConnectorConfirmed((current) => ({ ...current, [`env:${status.serverId}:${item.name}`]: value === true }))} />
-              <span><code>env.{item.name} = {item.value}</code>{item.warning && <span className="block text-warning">{item.warning}</span>}</span>
+              <span><code>env.{item.name} = {item.value}</code>{item.warning && <span className="block ave-mark-warning">{item.warning}</span>}</span>
             </label>)}
             <Button size="sm" variant="outline" onClick={() => void confirmConnector(status.serverId)} data-testid={`plugin-studio:confirm-connector:${status.serverId}`}>{t("pluginStudio.saveConnectorConfirmation")}</Button>
           </>}
         </section>;
       })}
-      {view.errors.map((error, index) => <p key={index} className="text-micro text-destructive">{error}</p>)}
+      {view.errors.map((error, index) => <p key={index} className="text-micro ave-mark-destructive">{error}</p>)}
       <div className="grid gap-2 sm:grid-cols-2"><Input value={reviewVersion} onChange={(event) => setReviewVersion(event.target.value)} aria-label={t("pluginStudio.version")} /><Input value={reviewDescription} onChange={(event) => setReviewDescription(event.target.value)} aria-label={t("pluginStudio.description")} /></div>
       {view.draft.pendingHooks.map((hook, index) => <div key={index} className="space-y-1 rounded border p-2 text-micro" data-testid={`plugin-studio:pending-hook:${index}`}><strong>{hook.event} · {t("pluginStudio.needsAdaptation")}</strong><p>{hook.sourcePath}</p><p>{t("pluginStudio.hookAdaptation")}</p><Textarea value={hookCommands[index] ?? ""} onChange={(event) => setHookCommands((current) => current.map((value, i) => i === index ? event.target.value : value))} aria-label={`${hook.event} argv`} /></div>)}
       {view.draft.pendingHooks.length > 0 && <label className="flex items-center gap-2 text-micro"><Checkbox checked={adaptedHooksConfirmed} onCheckedChange={(value) => setAdaptedHooksConfirmed(value === true)} />{t("pluginStudio.hooksConfirmed")}</label>}

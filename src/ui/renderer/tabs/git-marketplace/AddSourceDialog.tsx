@@ -397,7 +397,7 @@ export function AddSourceDialog({ api, open, direct = false, initialInput = "", 
                 data-testid="git-marketplace:add:id"
               />
               {reservedId ? (
-                <p id="git-marketplace-add-id-reserved" className="text-dense text-destructive" role="alert" data-testid="git-marketplace:add:id-reserved">
+                <p id="git-marketplace-add-id-reserved" className="text-dense ave-mark-destructive" role="alert" data-testid="git-marketplace:add:id-reserved">
                   {reservedIdText(t, reservedId)}
                 </p>
               ) : (

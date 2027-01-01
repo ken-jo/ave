@@ -650,7 +650,7 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
         </div>
       </div>
       {item.reportedFailure && (
-        <p className="mt-2 line-clamp-3 break-words text-dense text-destructive [overflow-wrap:anywhere]" data-testid="work-board-reported-failure">
+        <p className="mt-2 line-clamp-3 break-words text-dense ave-mark-destructive [overflow-wrap:anywhere]" data-testid="work-board-reported-failure">
           {t("workBoard.reportedFailure", { what: revealHiddenCharacters(item.reportedFailure.what, { lineBreaks: false }) })}
         </p>
       )}
@@ -990,7 +990,7 @@ export function WorkItemCreateDialog({ api, project, onClose, onCreated }: Creat
             <PriorityPicker value={priority} onChange={setPriority} disabled={submitting} />
           </Label>
           <p className="text-dense text-muted-foreground">{t("workBoard.createHint")}</p>
-          {error && <p className="text-body-sm text-destructive" data-testid="work-board-create-error">{error}</p>}
+          {error && <p className="text-body-sm ave-mark-destructive" data-testid="work-board-create-error">{error}</p>}
         </div>
 
         <DialogFooter>
@@ -1400,7 +1400,7 @@ function WorkItemDetailDialog({ api, itemId, run, openLatestRun, onClose, onChan
 
         {loadError ? (
           <div className="space-y-2">
-            <p role="alert" className="text-body-sm text-destructive" data-testid="work-board-detail-load-error">{loadError}</p>
+            <p role="alert" className="text-body-sm ave-mark-destructive" data-testid="work-board-detail-load-error">{loadError}</p>
             <Button size="sm" variant="outline" onClick={() => setReloadKey((k) => k + 1)}>{t("workBoard.reloadItem")}</Button>
           </div>
         ) : !item || loadingPhase !== "settled" ? (
@@ -1473,7 +1473,7 @@ function WorkItemDetailDialog({ api, itemId, run, openLatestRun, onClose, onChan
             </div>
             {actionError && (
               <div className="space-y-2">
-                <p role="alert" className="text-body-sm text-destructive" data-testid="work-board-detail-error">{actionError.message}</p>
+                <p role="alert" className="text-body-sm ave-mark-destructive" data-testid="work-board-detail-error">{actionError.message}</p>
                 {actionError.stale && (
                   <Button size="sm" variant="outline" disabled={busy} onClick={() => setReloadKey((k) => k + 1)} data-testid="work-board-detail-reload">
                     {t("workBoard.reloadItem")}
@@ -1496,7 +1496,7 @@ function WorkItemDetailDialog({ api, itemId, run, openLatestRun, onClose, onChan
             <Button
               size="sm"
               variant="ghost"
-              className="text-destructive"
+              className="ave-mark-destructive"
               disabled={busy}
               onClick={() => void runLifecycle("delete")}
               aria-label={t("workBoard.deleteTaskWithStagesLabel")}
@@ -1672,14 +1672,14 @@ function BriefingResultLine({
 }) {
   if ("ok" in result) {
     return (
-      <p className="mt-2 text-dense text-destructive" data-testid="work-board-briefing-error">
+      <p className="mt-2 text-dense ave-mark-destructive" data-testid="work-board-briefing-error">
         {t("workBoard.briefingFailed")}: {result.error}
       </p>
     );
   }
   if (result.status === "error") {
     return (
-      <p className="mt-2 text-dense text-destructive" data-testid="work-board-briefing-error">
+      <p className="mt-2 text-dense ave-mark-destructive" data-testid="work-board-briefing-error">
         {t("workBoard.briefingFailed")}: {result.reason}
       </p>
     );
@@ -1711,14 +1711,14 @@ function ReportResultBlock({
 }) {
   if ("ok" in result) {
     return (
-      <p className="mt-2 text-dense text-destructive" data-testid="work-board-report-error">
+      <p className="mt-2 text-dense ave-mark-destructive" data-testid="work-board-report-error">
         {t("workBoard.reportFailed")}: {result.error}
       </p>
     );
   }
   if (result.status === "error") {
     return (
-      <p className="mt-2 text-dense text-destructive" data-testid="work-board-report-error">
+      <p className="mt-2 text-dense ave-mark-destructive" data-testid="work-board-report-error">
         {t("workBoard.reportFailed")}: {result.reason}
       </p>
     );
@@ -2384,13 +2384,13 @@ export function WorkBoardPanel({
           </Badge>
         </div>
       </div>
-      {loadFailed && <p role="alert" className="pb-3 text-body-sm text-destructive" data-testid="work-board-load-error">{t(loadFailed)}</p>}
-      {writesRefused && <p role="alert" className="pb-3 text-body-sm text-destructive" data-testid="work-board-writes-refused">{t(writesRefused)}</p>}
-      {pendingReview && <p role="alert" className="pb-3 text-body-sm text-destructive" data-testid="work-board-pending-review">{t("workBoard.pendingReview", { tabPermissions: t("settingsContent.tabPermissions"), homeTrustTitle: t("permissionsTab.homeTrustTitle") })}</p>}
-      {entryError && <p role="alert" className="pb-3 text-body-sm text-destructive" data-testid="work-board-unreadable-row-error">{t(entryError)}</p>}
+      {loadFailed && <p role="alert" className="pb-3 text-body-sm ave-mark-destructive" data-testid="work-board-load-error">{t(loadFailed)}</p>}
+      {writesRefused && <p role="alert" className="pb-3 text-body-sm ave-mark-destructive" data-testid="work-board-writes-refused">{t(writesRefused)}</p>}
+      {pendingReview && <p role="alert" className="pb-3 text-body-sm ave-mark-destructive" data-testid="work-board-pending-review">{t("workBoard.pendingReview", { tabPermissions: t("settingsContent.tabPermissions"), homeTrustTitle: t("permissionsTab.homeTrustTitle") })}</p>}
+      {entryError && <p role="alert" className="pb-3 text-body-sm ave-mark-destructive" data-testid="work-board-unreadable-row-error">{t(entryError)}</p>}
       {/* The schedule cards come from a read of their own; when it fails the board says so rather than show no schedule. */}
       {showSchedule && scheduleData.error && (
-        <p role="alert" className="pb-3 text-body-sm text-destructive" data-testid="work-board-schedule-error">{scheduleReadErrorText(scheduleData.error)}</p>
+        <p role="alert" className="pb-3 text-body-sm ave-mark-destructive" data-testid="work-board-schedule-error">{scheduleReadErrorText(scheduleData.error)}</p>
       )}
       {unreadableRows.length > 0 && <UnreadableRowCards rows={unreadableRows} onDelete={(row) => { void removeEntry({ invalidRow: { position: row.position, hash: row.hash } }, "workBoard.unreadableRowChanged", row.id); }} />}
       {unreadableRuns.length > 0 && <UnreadableRunCards runs={unreadableRuns} onDiscard={(run) => { void removeEntry({ runRecord: { position: run.position, hash: run.hash } }, "workBoard.unreadableRunChanged", run.itemId); }} />}

@@ -120,7 +120,7 @@ export function AttachWorkflowScheduleDialog({ api, routine, onClose, onAttached
             </label>
           </>
         )}
-        {error && <p role="alert" className="text-micro text-destructive">{error}</p>}
+        {error && <p role="alert" className="text-micro ave-mark-destructive">{error}</p>}
         <DialogFooter>
           <Button type="button" variant="outline" disabled={saving} onClick={onClose}>{t("common.cancel")}</Button>
           <Button type="button" disabled={!pin || saving || (!routine && !at)} onClick={() => void submit()}>{t("workflowSchedule.approveAttach")}</Button>

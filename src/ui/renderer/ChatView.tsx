@@ -1147,7 +1147,7 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
           {memoryFix && visibleEntries.length === 0 ? <MemoryFixCard memory={memoryFix} onDismiss={onDismissMemoryFix} /> : null}
           <ComposerContextNotice percent={contextOverflowPct} autoCompactEnabled={autoCompactEnabled} />
           {typeof tpmPct === "number" && typeof tpmLimit === "number" && tpmPct >= 0.80 && (
-            <div className={`${chatSurface({ edge: "quiet", elevation: "flat" })} mb-2 flex min-w-0 flex-wrap items-center gap-2 px-3 py-2 text-micro text-warning`} role="status" aria-live="polite">
+            <div className={`${chatSurface({ edge: "quiet", elevation: "flat" })} mb-2 flex min-w-0 flex-wrap items-center gap-2 px-3 py-2 text-micro ave-mark-warning`} role="status" aria-live="polite">
               <span className="font-medium">{t("chatView.tpmUsagePercent", { pct: Math.round(tpmPct * 100), used: formatTokensExact(usedTokens), limit: formatTokensExact(tpmLimit) })}</span>
               <span>{t(tpmPct >= 0.95 ? "chatView.tpmOverflowWarning" : "chatView.tpmNearingWarning")}</span>
             </div>

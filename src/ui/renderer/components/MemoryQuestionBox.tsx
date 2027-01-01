@@ -56,7 +56,7 @@ export function MemoryQuestionBox({ api, snapshot, scope, filters, onMatches, on
     </form>
     <p className="text-micro text-muted-foreground">{t('memoryMap.askHint')}</p>
     {asking && <p role="status" className="text-micro">{t('memoryMap.asking')}</p>}
-    {error && <p role="alert" className="text-micro text-destructive">{t(`memoryMap.error.${error}`)}</p>}
+    {error && <p role="alert" className="text-micro ave-mark-destructive">{t(`memoryMap.error.${error}`)}</p>}
     {answer && <div role="status" className="max-h-48 space-y-3 overflow-auto text-micro">
       {answer.matches.length === 0 ? <p>{t('memoryMap.noMatches')}</p> : answer.answerParts.map(part => <p key={part.citation} className="whitespace-pre-wrap break-words">{part.text}{' '}{part.sourceMemoryIds.map(id => {
         const match = answer.matches.find(row => row.memoryId === id && row.citation === part.citation);

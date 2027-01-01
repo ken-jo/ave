@@ -141,7 +141,7 @@ function AssistantCardImpl({
             isRestoredNotice
               ? "mb-2 flex items-center gap-1.5 rounded border-b border-border/(--opacity-light) pb-2 text-dense font-semibold uppercase tracking-wider text-muted-foreground"
               : isSystemNotice
-                ? "mb-2 flex items-center gap-1.5 rounded border-b border-destructive-fill pb-2 text-dense font-semibold uppercase tracking-wider text-foreground [&>svg]:text-destructive-fill"
+                ? "mb-2 flex items-center gap-1.5 rounded border-b border-border pb-2 text-dense font-semibold uppercase tracking-wider text-foreground [&>svg]:text-destructive-fill"
                 : "mb-2 flex items-center gap-1.5 rounded pb-2 text-dense font-semibold uppercase tracking-wider text-muted-foreground"
           }
         >

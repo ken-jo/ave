@@ -109,8 +109,8 @@ function removeLabel(att: Attachment, t: TranslateFn): string {
 }
 
 function badgeClass(count: number): string {
-  if (count >= ATTACH_MAX_COUNT) return "text-destructive font-bold";
-  if (count >= ATTACH_MAX_COUNT - 1) return "text-warning font-semibold";
+  if (count >= ATTACH_MAX_COUNT) return "ave-mark-destructive font-bold";
+  if (count >= ATTACH_MAX_COUNT - 1) return "ave-mark-warning font-semibold";
   return "text-muted-foreground";
 }
 
@@ -434,7 +434,7 @@ export function AttachmentOverlay({
               </button>
             ) : null}
             {(att.kind === "image" || att.kind === "file") && openErrors[att.path] ? (
-              <div role="alert" data-testid="overlay-open-error" className="w-full basis-full text-tiny text-destructive">
+              <div role="alert" data-testid="overlay-open-error" className="w-full basis-full text-tiny ave-mark-destructive">
                 {t(openErrors[att.path]!)}
               </div>
             ) : null}

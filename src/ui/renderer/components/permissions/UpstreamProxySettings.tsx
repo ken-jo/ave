@@ -42,7 +42,7 @@ export function UpstreamProxySettings(access: ProxySettingAccess): ReactElement 
           <p className="text-dense text-muted-foreground">{translate("upstreamProxySettings.resolvesNamesHint")}</p>
         </div>
       </div>
-      {error !== null ? <p role="alert" className="text-dense text-destructive" data-testid="upstream-proxy-error">{error}</p> : null}
+      {error !== null ? <p role="alert" className="text-dense ave-mark-destructive" data-testid="upstream-proxy-error">{error}</p> : null}
     </div>
   );
 }

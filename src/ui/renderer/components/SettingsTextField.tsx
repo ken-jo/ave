@@ -116,7 +116,7 @@ export function SettingsTextField({
           {t("common.save")}
         </Button>
       </div>
-      {validationError !== null ? <p role="alert" id={`${id}-error`} className="text-micro text-destructive">{validationError}</p> : null}
+      {validationError !== null ? <p role="alert" id={`${id}-error`} className="text-micro ave-mark-destructive">{validationError}</p> : null}
       {help ? (
         <p className="text-micro text-muted-foreground" data-testid={`${id}-help`}>{help}</p>
       ) : null}

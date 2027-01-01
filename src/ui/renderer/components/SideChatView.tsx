@@ -627,7 +627,7 @@ function SideChatSession({
         data-testid="side-chat-transcript"
       >
         {paneError ? (
-          <div className="text-micro text-destructive" role="alert" data-testid="side-chat-pane-error">{paneError}</div>
+          <div className="text-micro ave-mark-destructive" role="alert" data-testid="side-chat-pane-error">{paneError}</div>
         ) : null}
         {entries.length === 0 ? (
           // keep-all: Korean wraps between words, not inside one, in the narrow rail.

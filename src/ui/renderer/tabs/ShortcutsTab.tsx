@@ -207,7 +207,7 @@ export function ShortcutsTab() {
           </div>
         </div>
       ) : null}
-      {pageError !== null ? <p role="alert" className="text-body-sm text-destructive">{pageError}</p> : null}
+      {pageError !== null ? <p role="alert" className="text-body-sm ave-mark-destructive">{pageError}</p> : null}
       <Button variant="outline" size="sm" disabled={counts.modified === 0} onClick={() => {
         void persistBindings(Object.fromEntries(rows.filter((row) => row.modified).map((row) => [row.id, null])));
       }} data-testid="shortcuts:reset-all">{t("shortcutsTab.resetAll")}</Button>
@@ -286,7 +286,7 @@ export function ShortcutsTab() {
                           <p className="text-dense text-muted-foreground" aria-hidden="true">{t("shortcutsTab.recordingHint")}</p>
                         ) : null}
                         {rowNotice ? (
-                          <p className="text-dense text-destructive" role="alert" data-testid={`shortcuts:notice-${row.id}`}>{noticeText(rowNotice)}</p>
+                          <p className="text-dense ave-mark-destructive" role="alert" data-testid={`shortcuts:notice-${row.id}`}>{noticeText(rowNotice)}</p>
                         ) : null}
                       </div>
                       {row.rebindable ? (

@@ -113,7 +113,7 @@ export function ConnectionList({ api, connections, change, onAddRemote, onAddWor
     <div data-testid="connection-list">
       <div ref={roomRef} aria-hidden="true" style={{ height: room }} />
       <div className="grid gap-5">
-      {openProblem ? <p role="alert" className="text-body-sm text-destructive">{openProblem}</p> : null}
+      {openProblem ? <p role="alert" className="text-body-sm ave-mark-destructive">{openProblem}</p> : null}
       <Rows>
         {counts.remote + counts.work + counts.other === 0 && !isShared && !showsThis ? (
           <Row name={t("connections.none")} detail={t("connections.noneHint")}>
@@ -232,7 +232,7 @@ export function ConnectionList({ api, connections, change, onAddRemote, onAddWor
       {jobs.length > 0 ? (
         <section aria-labelledby="work-done-here" className="grid gap-2" data-testid="work-done-here">
           <h3 id="work-done-here" className="text-body-sm font-semibold">{t("connections.workHere")}</h3>
-          {undoProblem ? <p role="alert" className="text-body-sm text-destructive">{undoProblem}</p> : null}
+          {undoProblem ? <p role="alert" className="text-body-sm ave-mark-destructive">{undoProblem}</p> : null}
           <Rows>
             {jobs.map(({ id, title, computer, folder, state, undoable: count }) => (
               <Row

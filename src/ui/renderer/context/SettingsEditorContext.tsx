@@ -167,7 +167,7 @@ export function SettingsEditorProvider({ api, modifiedOnly, reloadEpoch = 0, onR
   const value = useMemo(() => ({ settings, settingsCurrent, defaults, modifiedOnly, reloadEpoch: epoch, register, unregister, reset, cache, refreshSettings }), [settings, settingsCurrent, defaults, modifiedOnly, epoch, register, unregister, reset, cache, refreshSettings]);
   const controlsValue = useMemo(() => ({ controls, sections, locked }), [controls, sections, locked]);
   return <SettingsEditorContext.Provider value={value}><SettingsEditorControlsContext.Provider value={controlsValue}>
-    {(failed || controlLoadError) && <div role="alert" className="p-3 text-body-sm text-destructive">{controlLoadError ?? t("settingsEditor.defaultsFailed")} <Button size="sm" variant="outline" onClick={() => { if (onRetryLoad) onRetryLoad(); else setLocalReload((epoch) => epoch + 1); }}>{t("settingsEditor.retry")}</Button></div>}
+    {(failed || controlLoadError) && <div role="alert" className="p-3 text-body-sm ave-mark-destructive">{controlLoadError ?? t("settingsEditor.defaultsFailed")} <Button size="sm" variant="outline" onClick={() => { if (onRetryLoad) onRetryLoad(); else setLocalReload((epoch) => epoch + 1); }}>{t("settingsEditor.retry")}</Button></div>}
     {children}
   </SettingsEditorControlsContext.Provider></SettingsEditorContext.Provider>;
 }
@@ -285,7 +285,7 @@ export function SettingsControlActions({ section }: { section: string }) {
           {disabledReason && <p className="w-full text-micro text-muted-foreground">{disabledReason}</p>}
         </div>;
       })}
-      {failed && <p role="alert" className="text-destructive">{t("settingsEditor.actionFailed")}</p>}
+      {failed && <p role="alert" className="ave-mark-destructive">{t("settingsEditor.actionFailed")}</p>}
     </div>
   </details></>;
 }

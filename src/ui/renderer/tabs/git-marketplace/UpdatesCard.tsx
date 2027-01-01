@@ -248,7 +248,7 @@ export function PackageAutoUpdate({ api, packageKey, displayName, onSwitch }: {
           {status.autoUpdate.lockedByPolicy === "on" ? t("gitMarketplace.updates.policyOn") : t("gitMarketplace.updates.policyOff")}
         </p>
       )}
-      {failure && <p className="whitespace-pre-wrap text-destructive" role="alert">{failure}</p>}
+      {failure && <p className="whitespace-pre-wrap ave-mark-destructive" role="alert">{failure}</p>}
     </div>
   );
 }
@@ -405,7 +405,7 @@ export function UpdatesCard({ api, onReview, onShowSources, onSwitch, onOpenPlug
     if (!SOURCE_FAILURE_STATES.has(source.status.state)) return null;
     const detail = sourceStatusDetail(t, source);
     return (
-      <span className="block text-warning" data-testid="git-marketplace:updates:unmet:refresh-failed">
+      <span className="block ave-mark-warning" data-testid="git-marketplace:updates:unmet:refresh-failed">
         {t("gitMarketplace.updates.unmet.refreshFailed", { source: unmet.sourceLabel, status: sourceStatusLabel(t, source.status) })}
         {detail !== null && ` ${detail}`}
       </span>
@@ -488,7 +488,7 @@ export function UpdatesCard({ api, onReview, onShowSources, onSwitch, onOpenPlug
         )}
         {earlier?.rowId === id && (
           <div className="space-y-1" data-testid="git-marketplace:updates:unmet:earlier-remove">
-            <span className="block text-warning">{t("gitMarketplace.updates.unmet.earlierRemoveFailed", { name: unmet.key.name, source: earlier.label })}</span>
+            <span className="block ave-mark-warning">{t("gitMarketplace.updates.unmet.earlierRemoveFailed", { name: unmet.key.name, source: earlier.label })}</span>
             <MarketplaceProblem failure={earlier.failure} subject={OTHER_SUBJECT} testId="git-marketplace:updates:unmet:earlier-remove-error" />
           </div>
         )}

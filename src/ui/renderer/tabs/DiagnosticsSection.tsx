@@ -235,13 +235,13 @@ export function DiagnosticsSection({ defaultDateFrom, defaultDateTo }: Diagnosti
         {consentLoading && <p role="status" className="text-dense text-muted-foreground">{t("diagnosticsTab.bundleConsentLoading")}</p>}
         {consentLoadError && (
           <div className="space-y-2">
-            <p role="alert" className="text-dense text-destructive">{consentLoadError}</p>
+            <p role="alert" className="text-dense ave-mark-destructive">{consentLoadError}</p>
             <Button data-settings-transient="true" size="sm" variant="outline" onClick={() => void loadConsent(true)} disabled={consentLoading}>{t("common.retry")}</Button>
           </div>
         )}
-        {saveError && <p role="alert" className="text-dense text-destructive">{saveError}</p>}
+        {saveError && <p role="alert" className="text-dense ave-mark-destructive">{saveError}</p>}
         {includeCrashDumps === true && (
-          <p className="text-dense text-warning">{t("diagnosticsTab.bundleCrashDumpWarning")}</p>
+          <p className="text-dense ave-mark-warning">{t("diagnosticsTab.bundleCrashDumpWarning")}</p>
         )}
         <div className="flex items-center gap-2">
           <Button data-settings-transient="true" size="sm" className="h-8" onClick={() => void handleExport()} disabled={exporting || saving || consentLoading || includeCrashDumps === null}>
@@ -284,7 +284,7 @@ export function DiagnosticsSection({ defaultDateFrom, defaultDateTo }: Diagnosti
         {logErr ? (
           <div className="flex flex-wrap items-center gap-2 rounded-md border border-destructive-fill bg-destructive-wash px-3 py-2">
             <div role="alert" className="flex min-w-0 grow items-center gap-2 text-dense text-foreground">
-              <CircleAlert className="size-3.5 shrink-0 text-destructive" aria-hidden="true" />
+              <CircleAlert className="size-3.5 shrink-0 text-destructive-fill" aria-hidden="true" />
               <span className="[overflow-wrap:anywhere]">{logErr}</span>
             </div>
             {refreshButton}

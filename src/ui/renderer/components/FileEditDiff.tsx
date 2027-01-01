@@ -134,7 +134,7 @@ export function FileEditDiff({ data: toolData, review, source, control }: {
             <span data-testid="file-diff-bytes">{t("fileEditDiff.bytes", { count: data.bytes.toLocaleString() })}</span>
           )}
           {(data.truncated || view.truncated) && (
-            <span className="text-warning" title={t("fileEditDiff.truncatedTitle")}>
+            <span className="ave-mark-warning" title={t("fileEditDiff.truncatedTitle")}>
               {t("fileEditDiff.truncatedLabel")}
             </span>
           )}
@@ -187,7 +187,7 @@ export function FileEditDiff({ data: toolData, review, source, control }: {
         )}
       </div>
       {showFailed && (
-        <div role="alert" className="border-b border-border px-3 py-1.5 text-tiny text-destructive" data-testid="file-diff-show-failed">
+        <div role="alert" className="border-b border-border px-3 py-1.5 text-tiny ave-mark-destructive" data-testid="file-diff-show-failed">
           {t("folderView.showInFolderViewFailed")}
         </div>
       )}
@@ -195,7 +195,7 @@ export function FileEditDiff({ data: toolData, review, source, control }: {
         <div id={contentId} className="font-mono text-micro leading-[1.55]">
           <FileDiffRows view={view} numbered={data.view !== undefined} />
           {stored.state === "error" ? (
-            <div className="flex items-center gap-2 px-3 py-2 font-sans text-tiny text-destructive" data-testid="file-diff-load-error">
+            <div className="flex items-center gap-2 px-3 py-2 font-sans text-tiny ave-mark-destructive" data-testid="file-diff-load-error">
               <span className="min-w-0 break-words">{t("fileEditDiff.loadFailed", { message: stored.message })}</span>
               <button type="button" className="shrink-0 text-primary hover:underline" onClick={retry}>{t("fileEditDiff.retry")}</button>
             </div>
@@ -291,7 +291,7 @@ export function FileDiffRows({ view, numbered }: { view: FileDiffView; numbered:
         <FileDiffHunkRows key={`${hunk.oldStart}:${hunk.newStart}:${index}`} hunk={hunk} numbered={numbered} separator={index > 0} />
       ))}
       {view.truncated && (
-        <p className="px-3 py-1 font-sans text-dense text-warning" data-testid="file-diff-truncated">{t("fileEditDiff.rowsTruncated")}</p>
+        <p className="px-3 py-1 font-sans text-dense ave-mark-warning" data-testid="file-diff-truncated">{t("fileEditDiff.rowsTruncated")}</p>
       )}
     </>
   );

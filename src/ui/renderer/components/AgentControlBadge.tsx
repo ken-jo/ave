@@ -37,7 +37,7 @@ export function AgentControlBadge({ mode, onPause, onResume }: {
       <Bot className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
       <span className="min-w-0 flex-1 truncate font-medium">{t(paused ? "agentBrowser.paused" : "agentBrowser.controlling")}</span>
       {failed && <span role="alert" title={t("agentBrowser.controlFailed")}
-        className="min-w-0 truncate text-destructive">{t("agentBrowser.controlFailed")}</span>}
+        className="min-w-0 truncate ave-mark-destructive">{t("agentBrowser.controlFailed")}</span>}
       <Button
         type="button"
         size="sm"

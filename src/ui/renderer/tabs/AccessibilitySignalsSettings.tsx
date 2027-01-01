@@ -86,7 +86,7 @@ export function AccessibilitySignalsSettings() {
               <div className="min-w-0 flex-1 space-y-0.5">
                 <p className="text-body-sm font-medium">{label}</p>
                 <p className="text-dense text-muted-foreground">{t(SIGNAL_LABEL_KEYS[id].hint)}</p>
-                {playFailed === id && <p role="alert" className="text-dense text-destructive">{t("accessibilitySignals.playFailed")}</p>}
+                {playFailed === id && <p role="alert" className="text-dense ave-mark-destructive">{t("accessibilitySignals.playFailed")}</p>}
               </div>
               <div className="flex shrink-0 flex-wrap items-center gap-3">
               <NativeSelect
@@ -120,7 +120,7 @@ export function AccessibilitySignalsSettings() {
             </div>
           );
         })}
-        {saveFailed && <p role="alert" className="text-dense text-destructive">{t("accessibilitySignals.saveFailed")}</p>}
+        {saveFailed && <p role="alert" className="text-dense ave-mark-destructive">{t("accessibilitySignals.saveFailed")}</p>}
       </div>
     </SettingsSection>
   );

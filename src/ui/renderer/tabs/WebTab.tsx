@@ -226,11 +226,11 @@ export function WebTab(props: WebTabProps) {
             <Label htmlFor="web-api-key-input" className="text-body-sm font-medium">{t("webTab.apiKeyLabel", { label: webInfo.label })}</Label>
             <div className="flex items-center gap-2">
               {hasWebKey ? <Badge variant="default" className="text-micro">{t("webTab.keySet")}</Badge> : <Badge variant="secondary" className="text-micro">{t("webTab.keyNotSet")}</Badge>}
-              {hasWebKey && <Button size="sm" variant="ghost" className="h-7 text-micro text-destructive" disabled={saving || keyPersistence.saving} onClick={() => { void keyPersistence.persist(() => api.deleteWebApiKey(webProvider)).then((result) => { if (result !== null) setHasWebKey(false); }); }}>{t("webTab.deleteButton")}</Button>}
+              {hasWebKey && <Button size="sm" variant="ghost" className="h-7 text-micro ave-mark-destructive" disabled={saving || keyPersistence.saving} onClick={() => { void keyPersistence.persist(() => api.deleteWebApiKey(webProvider)).then((result) => { if (result !== null) setHasWebKey(false); }); }}>{t("webTab.deleteButton")}</Button>}
             </div>
             <Input data-setting-id={`webSearch.apiKey.${webProvider}`} data-settings-transient={!webInfo.needsKey ? "not-applicable" : undefined} id="web-api-key-input" disabled={!webInfo.needsKey || saving} aria-label={t("webTab.apiKeyStaticTitle")} type="password" placeholder={hasWebKey ? t("webTab.replaceKeyPlaceholder") : webInfo.placeholder} value={webKeyInput} onChange={(e) => setWebKeyInput(e.target.value)} />
             {webKeyInput.trim() && <Badge variant="secondary">{t("llmTab.unsavedChanges")}</Badge>}
-            {keyPersistence.error && <p role="alert" className="text-micro text-destructive">{keyPersistence.error}</p>}
+            {keyPersistence.error && <p role="alert" className="text-micro ave-mark-destructive">{keyPersistence.error}</p>}
             {webInfo.needsKey && <div className="flex justify-end"><Button size="sm" disabled={saving || keyPersistence.saving || !webKeyInput.trim()} onClick={() => { void onSaveKey(); }} data-testid="web-api-key-save">{t("webTab.saveKey")}</Button></div>}
           </div>
         </SettingsSection>
@@ -258,7 +258,7 @@ export function WebTab(props: WebTabProps) {
             value: opt.value, label: t(opt.label), title: t(opt.hint), disabled: !webViewLoaded || webViewSaving,
           }))}
         />
-        {webViewError && <p role="alert" className="mt-2 text-micro text-destructive">{webViewError}</p>}
+        {webViewError && <p role="alert" className="mt-2 text-micro ave-mark-destructive">{webViewError}</p>}
       </SettingsSection>
 
       <SettingsSection
@@ -285,7 +285,7 @@ export function WebTab(props: WebTabProps) {
             );
           })}
         </fieldset>
-        {addressSearch.failed ? <p role="alert" className="mt-2 text-micro text-destructive">{t("webTab.addressSearchSaveFailed")}</p> : null}
+        {addressSearch.failed ? <p role="alert" className="mt-2 text-micro ave-mark-destructive">{t("webTab.addressSearchSaveFailed")}</p> : null}
       </SettingsSection>
     </div>
   );

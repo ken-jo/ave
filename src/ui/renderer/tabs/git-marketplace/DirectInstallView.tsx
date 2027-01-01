@@ -200,11 +200,11 @@ export function DirectInstallView({ api, onGitAddress, onOpenMcpSettings, onInst
                   <span className="break-all font-mono text-muted-foreground">
                     {entry.config.transport === "stdio" ? [entry.config.command, ...(entry.config.args ?? [])].join(" ") : entry.config.url}
                   </span>
-                  {entry.warning && <span className="block text-warning">{entry.warning}</span>}
+                  {entry.warning && <span className="block ave-mark-warning">{entry.warning}</span>}
                 </div>
               ))}
               {importPreview.errors.map((error) => (
-                <p key={error.id} className="text-destructive">{error.id}: {scrubDiagnosticSecrets(error.reason)}</p>
+                <p key={error.id} className="ave-mark-destructive">{error.id}: {scrubDiagnosticSecrets(error.reason)}</p>
               ))}
               {importPreview.entries.length > 0 && !importResult && (
                 <Button
@@ -234,7 +234,7 @@ export function DirectInstallView({ api, onGitAddress, onOpenMcpSettings, onInst
       )}
 
       {failure && <MarketplaceProblem failure={failure} subject={ENTRY_SUBJECT} />}
-      {done && <p className="text-body-sm text-success" data-testid="git-marketplace:direct:done">{done}</p>}
+      {done && <p className="text-body-sm ave-mark-success" data-testid="git-marketplace:direct:done">{done}</p>}
     </div>
   );
 }

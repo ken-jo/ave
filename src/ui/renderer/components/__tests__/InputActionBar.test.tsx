@@ -1715,7 +1715,7 @@ describe("permission card sandbox checkbox", () => {
     expect(checkbox.hasAttribute("disabled")).toBe(false);
     const status = getByTestId("permission-quick-picker-sandbox-status");
     expect(status.textContent).toBe("상태 오류 — Ave가 샌드박스 상태를 판단하지 못했습니다. 로그를 확인하세요.");
-    expect(status.className).toContain("text-destructive");
+    expect(status.className).toContain("ave-mark-destructive");
 
     fireEvent.click(checkbox);
 

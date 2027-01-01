@@ -60,7 +60,7 @@ export function ReviewInspector({ item, api, onChanged, onClose, onOpenDetail }:
               <Button size="sm" disabled={busy} onClick={() => void complete()} data-testid="work-board-review-complete">{t("workBoard.reviewComplete")}</Button>
             </div>
           )}
-          {error && <p role="alert" className="text-dense text-destructive">{error}</p>}
+          {error && <p role="alert" className="text-dense ave-mark-destructive">{error}</p>}
         </div>
       </div>
     </section>

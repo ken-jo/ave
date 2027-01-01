@@ -124,7 +124,7 @@ export function CliCommandRow() {
         </span>
       ) : null}
       {error !== null ? (
-        <p role="alert" className="text-micro text-destructive" data-testid="cli-command-error">{error}</p>
+        <p role="alert" className="text-micro ave-mark-destructive" data-testid="cli-command-error">{error}</p>
       ) : null}
     </div>
   );

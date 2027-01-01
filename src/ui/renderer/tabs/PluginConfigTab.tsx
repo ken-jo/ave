@@ -163,7 +163,7 @@ function PluginRuntimeArm({ plugin, surface }: { plugin: PluginCardSummary; surf
       data-testid={`plugin-config:doctor-arm:${plugin.id}`}
       data-arm={plugin.arm}
       data-confinement={plugin.confinement}
-      className="mt-1 break-words text-dense text-destructive/(--opacity-intense)"
+      className="mt-1 break-words text-dense ave-mark-destructive"
     >
       <span className="font-medium">{t("pluginConfigTab.runtimeArmLabel")}</span>: {line}
     </p>
@@ -234,12 +234,12 @@ function PluginPreparationStatusPanel({ plugin }: { plugin: PluginCardSummary })
     <div className="space-y-2 rounded-sm bg-warning-wash px-3 py-2" aria-live="polite">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 space-y-0.5">
-          <div className="text-tiny font-medium uppercase text-warning">{t("pluginConfigTab.preparationStatusLabel")}</div>
+          <div className="text-tiny font-medium uppercase ave-mark-warning">{t("pluginConfigTab.preparationStatusLabel")}</div>
           <div className="text-micro font-medium text-foreground">{phaseLabel}</div>
           <div className="break-words text-dense text-muted-foreground">{message}</div>
         </div>
         {progressPct !== null && (
-          <div className="shrink-0 font-mono text-dense text-warning tabular-nums">{progressPct}%</div>
+          <div className="shrink-0 font-mono text-dense ave-mark-warning tabular-nums">{progressPct}%</div>
         )}
       </div>
       <div data-depth="sink" data-depth-role="track" className="h-1.5 w-full overflow-hidden rounded-full bg-sink shadow-(--depth-sink)">
@@ -944,7 +944,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
       )}</HoldWhileClosing>
       <NoticeLiveRegion toast={banner} />
       {(configRead.error || Object.values(otherSettings).some((snapshot) => snapshot.error)) && (
-        <p role="alert" className="text-micro text-destructive">{t("pluginConfigTab.errorLoadConfig")}
+        <p role="alert" className="text-micro ave-mark-destructive">{t("pluginConfigTab.errorLoadConfig")}
           <Button size="sm" variant="outline" onClick={() => setRegistryRevision((revision) => revision + 1)}>{t("common.retry")}</Button>
         </p>
       )}
@@ -1074,7 +1074,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                       )}
                     </div>
                     {p.loadStatus === "preparing" && p.preparationStatus?.message && (
-                      <div className="mt-1 line-clamp-2 text-tiny text-warning/(--opacity-intense)">
+                      <div className="mt-1 line-clamp-2 text-tiny ave-mark-warning">
                         {p.preparationStatus.message}
                       </div>
                     )}
@@ -1254,7 +1254,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                   >
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0 space-y-0.5">
-                        <p className="text-micro font-medium text-destructive">
+                        <p className="text-micro font-medium ave-mark-destructive">
                           {selectedPlugin.installFailureKind === "incompatible-app-version"
                             ? t("pluginConfigTab.doctorIncompatibleAppTitle")
                             : selectedPlugin.installFailureKind === "process-entry-unconfined"
@@ -1275,7 +1275,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                                       ? t("pluginConfigTab.doctorLoadCrashTitle")
                                       : t("pluginConfigTab.doctorTitle")}
                         </p>
-                        <p className="text-dense text-destructive/(--opacity-intense)">
+                        <p className="text-dense ave-mark-destructive">
                           {selectedPlugin.installFailureKind === "incompatible-app-version"
                             ? t("pluginConfigTab.doctorIncompatibleAppDescription")
                             : selectedPlugin.installFailureKind === "process-entry-unconfined"
@@ -1299,10 +1299,10 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                         <PluginRuntimeArm plugin={selectedPlugin} surface="doctor" />
                         {selectedPlugin.installFailureMessage ? (
                           <div className="mt-2 rounded border border-destructive-fill bg-background/(--opacity-muted) px-2 py-1.5">
-                            <p className="text-tiny font-medium uppercase tracking-wide text-destructive">
+                            <p className="text-tiny font-medium uppercase tracking-wide ave-mark-destructive">
                               {t("pluginConfigTab.doctorFailureDetailLabel")}
                             </p>
-                            <p className="mt-1 break-words font-mono text-dense leading-snug text-destructive/(--opacity-intense)">
+                            <p className="mt-1 break-words font-mono text-dense leading-snug ave-mark-destructive">
                               {selectedPlugin.installFailureKind === "process-entry-unconfined"
                                 ? t("formatIpcError.processEntryUnconfined")
                                 : selectedPlugin.installFailureKind === "process-entry-requires-pinned-artifact"
@@ -1385,7 +1385,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                       {contributionTrustError && (
                         <p
                           role="alert"
-                          className="text-dense text-destructive"
+                          className="text-dense ave-mark-destructive"
                           data-testid={`plugin-config:contribution-trust-error:${selectedPlugin.id}`}
                         >
                           {contributionTrustError}
@@ -1678,7 +1678,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
         </div>
       )}
       <SettingsControlActions section="plugin-config-installed" />
-      {alerts.failed && <div role="alert" className="text-micro text-destructive">{t("alerts.loadFailed")} <Button size="sm" variant="outline" onClick={() => void alerts.refresh()}>{t("alerts.retry")}</Button></div>}
+      {alerts.failed && <div role="alert" className="text-micro ave-mark-destructive">{t("alerts.loadFailed")} <Button size="sm" variant="outline" onClick={() => void alerts.refresh()}>{t("alerts.retry")}</Button></div>}
       {/* Performance section — the former standalone plugin-perf tab was
           merged here ("성능만 병합"); it renders as a section below the
           config content and pulls its own perf stats via the api. */}

@@ -129,7 +129,7 @@ export function TokenProgressRing({
             </div>
           )}
           {typeof tpmPct === "number" && (
-            <div className={`flex justify-between gap-3 ${isTpmBound ? "text-warning" : "opacity-70"}`}>
+            <div className={`flex justify-between gap-3 ${isTpmBound ? "ave-mark-warning" : "opacity-70"}`}>
               <span>{t("tokenProgressRing.tpmLabel")}</span>
               <span>{formatTokensExact(tpmLimit!)} ({tpmPct}%)</span>
             </div>

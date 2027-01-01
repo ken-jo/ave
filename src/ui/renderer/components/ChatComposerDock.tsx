@@ -635,7 +635,7 @@ export function ComposerVisionUnsupportedHint({ llmModel }: { llmModel: string }
     <div
       role="status"
       aria-live="polite"
-      className="mx-4 mt-1 text-micro text-warning"
+      className="mx-4 mt-1 text-micro ave-mark-warning"
       data-testid="composer-vision-unsupported-hint"
     >
       {t("app.visionNotSupported", { llmModel })} {imageInputRecoveryMessage(t)}

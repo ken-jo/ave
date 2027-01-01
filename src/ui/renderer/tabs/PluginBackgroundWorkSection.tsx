@@ -64,7 +64,7 @@ export function PluginBackgroundWorkSection({ pluginId, revision }: { pluginId: 
             </Button>
           )}
         </div>
-        {error && <p role="alert" className="text-dense text-destructive">{error}</p>}
+        {error && <p role="alert" className="text-dense ave-mark-destructive">{error}</p>}
       </div>
     </>
   );

@@ -65,7 +65,7 @@ export function BrowserSiteInfo({ api, tabId, chrome }: { api: BrowserWorkspaceA
           )}
         </div>
       )}
-      {failed ? <p role="alert" className="text-destructive">{t("browserWorkspace.failed")}</p> : null}
+      {failed ? <p role="alert" className="ave-mark-destructive">{t("browserWorkspace.failed")}</p> : null}
     </section>
   );
 }

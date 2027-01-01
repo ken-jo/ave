@@ -471,6 +471,12 @@ One rule for the four, and the same shape the signal already has. A meaning is s
   its ink, and for what is not yet moved; new code does not write words in them.
 - **Glass:** on the window material a mark takes the status colour already solved for it; tints are not drawn there.
 - **Plugins** keep the projected status colours; the mark and tint are not part of the plugin contract.
+- **Words without a tint or line of their own** take `ave-mark-destructive|warning|success|info`: ink, with the mark
+  before them, which is the element's own leading icon where it has one and a dot where it has none. An inner divider
+  of a box carries no meaning and is the neutral line.
+- **Gate:** `scripts/check-control-tokens.mjs` fails `bun run build` on a word written in a meaning colour, on a meaning
+  colour at a strength, on a line in the text-capable colour, and on a solid ground without its ink in the same class
+  list.
 
 ## Workbench model
 

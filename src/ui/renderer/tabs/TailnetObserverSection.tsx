@@ -276,7 +276,7 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
           </Button>
         }
       >
-        <p className="text-body-sm text-destructive" data-testid="tailnet-observer-error">
+        <p className="text-body-sm ave-mark-destructive" data-testid="tailnet-observer-error">
           {feedback?.text ?? t("tailnetObserver.errorUnavailable")}
         </p>
       </SettingsSection>
@@ -344,7 +344,7 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
           className="mt-2 rounded-md border border-destructive-fill bg-destructive-wash px-3 py-2"
           data-testid="tailnet-observer-config-file-error"
         >
-          <p className="text-micro text-destructive">{tailnetObserverErrorText(snapshot.configFileError, t)}</p>
+          <p className="text-micro ave-mark-destructive">{tailnetObserverErrorText(snapshot.configFileError, t)}</p>
           <p className="mt-1 text-dense text-muted-foreground">
             {t("tailnetObserver.configFileRecovery")}
           </p>
@@ -362,13 +362,13 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
       ) : null}
 
       {startErrorText !== null ? (
-        <p className="mt-2 text-micro text-destructive" role="alert" data-testid="tailnet-observer-start-error">
+        <p className="mt-2 text-micro ave-mark-destructive" role="alert" data-testid="tailnet-observer-start-error">
           {startErrorText}
         </p>
       ) : null}
 
       {snapshot.pairedSharingBootstrapFailed ? (
-        <p className="mt-2 text-micro text-destructive" data-testid="tailnet-observer-pairing-failed">
+        <p className="mt-2 text-micro ave-mark-destructive" data-testid="tailnet-observer-pairing-failed">
           {t("tailnetObserver.pairedSharingBootstrapFailed")}
         </p>
       ) : null}
@@ -558,7 +558,7 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
 
       {feedback !== null ? (
         <p
-          className={`mt-3 text-micro ${feedback.tone === "error" ? "text-destructive" : "text-muted-foreground"}`}
+          className={`mt-3 text-micro ${feedback.tone === "error" ? "ave-mark-destructive" : "text-muted-foreground"}`}
           data-testid="tailnet-observer-feedback"
         >
           {feedback.text}

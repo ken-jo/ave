@@ -280,7 +280,7 @@ export function PlanDecisionControls({ api, itemId, runId, planHash, stale, onDe
         </Button>
       </div>
       {error !== null && (
-        <p role="alert" className="text-dense text-destructive" data-testid={`${p}-decision-error`}>{error}</p>
+        <p role="alert" className="text-dense ave-mark-destructive" data-testid={`${p}-decision-error`}>{error}</p>
       )}
     </div>
   );

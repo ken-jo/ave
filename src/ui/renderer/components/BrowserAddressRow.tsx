@@ -257,7 +257,7 @@ export function BrowserAddressRow({ api, tabId, fallbackUrl, onNavigate, chrome,
         ) : null}
       </form>
       {error ? (
-        <div role="alert" className="shrink-0 border-b px-3 py-1.5 text-dense text-destructive" data-native-page-chrome="background" data-testid={testIds.error}>
+        <div role="alert" className="shrink-0 border-b px-3 py-1.5 text-dense ave-mark-destructive" data-native-page-chrome="background" data-testid={testIds.error}>
           {error}
         </div>
       ) : null}

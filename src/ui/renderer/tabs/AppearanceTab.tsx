@@ -294,7 +294,7 @@ function LanguageSection() {
       title={t("settings.appearance.language.title")}
       description={t("settings.appearance.language.description")}
     >
-      {(localeError ?? error) !== null && <p role="alert" className="text-body-sm text-destructive">{localeError ?? error}</p>}
+      {(localeError ?? error) !== null && <p role="alert" className="text-body-sm ave-mark-destructive">{localeError ?? error}</p>}
       <Segmented
         data-setting-id="appearance.language"
         aria-label={t("settings.appearance.language.title")}
@@ -332,7 +332,7 @@ export function AppearanceTab() {
         description={t("appearanceTab.pageDescription")}
       />
 
-      {(themeError ?? choiceError) !== null && <p role="alert" className="text-body-sm text-destructive">{themeError ?? choiceError}</p>}
+      {(themeError ?? choiceError) !== null && <p role="alert" className="text-body-sm ave-mark-destructive">{themeError ?? choiceError}</p>}
       {/* ── Language ──────────────────────────────────── */}
       <LanguageSection />
 
@@ -389,8 +389,8 @@ export function AppearanceTab() {
         title={t("appearanceTab.fontSectionTitle")}
         description={t("appearanceTab.fontSectionDescription")}
       >
-        {fontLoadFailed && <div role="alert" className="space-y-2 text-body-sm text-destructive"><p>{t("appearanceTab.fontLoadFailed")}</p><Button type="button" size="sm" variant="outline" onClick={retryFonts}>{t("settingsEditor.retry")}</Button></div>}
-        {fontSaveFailed && <p role="alert" className="text-body-sm text-destructive">{t("appearanceTab.fontSaveFailed")}</p>}
+        {fontLoadFailed && <div role="alert" className="space-y-2 text-body-sm ave-mark-destructive"><p>{t("appearanceTab.fontLoadFailed")}</p><Button type="button" size="sm" variant="outline" onClick={retryFonts}>{t("settingsEditor.retry")}</Button></div>}
+        {fontSaveFailed && <p role="alert" className="text-body-sm ave-mark-destructive">{t("appearanceTab.fontSaveFailed")}</p>}
         <fieldset disabled={!fontLoaded} aria-label={t("appearanceTab.fontSectionTitle")} data-testid="appearance-font-controls" className="space-y-4">
         {/* 폰트 패밀리 */}
         <div className="space-y-2" data-setting-row="appearance.font.family">
@@ -534,7 +534,7 @@ function GlassTintControl() {
         <span>{t("appearanceTab.glassTintMin")}</span>
         <span>{t("appearanceTab.glassTintMax")}</span>
       </div>
-      {error !== null && !persistenceError && <p role="alert" className="text-micro text-destructive">{error}</p>}
+      {error !== null && !persistenceError && <p role="alert" className="text-micro ave-mark-destructive">{error}</p>}
       <p id="appearance-glass-tint-hint" className="text-micro text-muted-foreground">
         {t(available ? "appearanceTab.glassTintHint" : "appearanceTab.glassTintReducedHint")}
       </p>
@@ -599,7 +599,7 @@ function TerminalFontSection({ font, failed, updateFont }: ReturnType<typeof use
   const { t } = useTranslation();
   const activePreset = presetForStack(font.family, CODE_FONT_PRESETS);
   return <SettingsSection data-settings-section="appearance-terminal" title={t("appearanceTab.terminalTitle")}>
-    {failed && <p role="alert" className="text-body-sm text-destructive">{t("appearanceTab.fontSaveFailed")}</p>}
+    {failed && <p role="alert" className="text-body-sm ave-mark-destructive">{t("appearanceTab.fontSaveFailed")}</p>}
     <div className="space-y-2" data-setting-row="appearance.terminalFont.family">
       <label className="text-dense text-muted-foreground">{t("appearanceTab.terminalFamily")}</label>
       <div role="radiogroup" data-setting-id="appearance.terminalFont.family" aria-label={t("appearanceTab.terminalFamily")} data-testid="code-font-presets"

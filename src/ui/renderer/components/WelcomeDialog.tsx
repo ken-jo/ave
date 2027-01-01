@@ -423,7 +423,7 @@ export function WelcomeDialog({
 
         {saveFailed ? (
           <div className="flex flex-wrap items-center gap-2 text-body-sm">
-            <p role="alert" className="text-destructive">{t("welcomeDialog.saveFailed")}</p>
+            <p role="alert" className="ave-mark-destructive">{t("welcomeDialog.saveFailed")}</p>
             <Button ref={closeForNowRef} type="button" variant="link" size="sm" onClick={closeForNow} data-testid="welcome-dialog:close-for-now">
               {t("welcomeDialog.closeForNow")}
             </Button>

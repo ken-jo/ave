@@ -569,7 +569,7 @@ export function RolesTab({ api }: { api: AveApi }) {
                       <Button
                         size="sm"
                         variant="ghost"
-                        className="h-7 text-dense text-destructive"
+                        className="h-7 text-dense ave-mark-destructive"
                         onClick={() => void removePreset(preset.id)}
                         disabled={!rolesLoaded}
                       >
@@ -642,7 +642,7 @@ export function RolesTab({ api }: { api: AveApi }) {
         <div className="text-micro text-muted-foreground">{status}</div>
       ) : null}
       {error ? (
-        <div className="whitespace-pre-line text-micro text-destructive">
+        <div className="whitespace-pre-line text-micro ave-mark-destructive">
           {error}
         </div>
       ) : null}

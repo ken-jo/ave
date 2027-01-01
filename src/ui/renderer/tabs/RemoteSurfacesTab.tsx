@@ -286,8 +286,8 @@ export function RemoteSurfacesTab({ api, sectionTarget = null, showAll = false }
           onCut={() => change(() => api.ownComputers.cut(computer.id))}
         />
       ))}
-      {connections !== null && computers === null ? <p role="alert" className="text-body-sm text-destructive">{t("connections.unavailable")}</p> : null}
-      {failed ? <p role="alert" className="text-body-sm text-destructive">{t("ownComputers.changeFailed")}</p> : null}
+      {connections !== null && computers === null ? <p role="alert" className="text-body-sm ave-mark-destructive">{t("connections.unavailable")}</p> : null}
+      {failed ? <p role="alert" className="text-body-sm ave-mark-destructive">{t("ownComputers.changeFailed")}</p> : null}
       <Tabs value={tab} onValueChange={(next) => openTab(next as ConnectionTab)}>
         <TabsList aria-label={t("settingsContent.tabRemoteSurfaces")} className="h-auto max-w-full flex-wrap justify-start">
           {TABS.map(({ id, labelKey }) => <TabsTrigger key={id} value={id} data-testid={`connections-tab-${id}`}>{t(labelKey)}</TabsTrigger>)}

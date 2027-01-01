@@ -91,7 +91,7 @@ const drawsNoCard = (): boolean => false;
 /** Status tone for the sub-agent list row badge. */
 /** The label's tone follows the status slot's badge: the signal only for "needs your answer", never for a running agent. */
 function subAgentStatusTone(status: SubAgentSpawn["status"]): string {
-  if (status === "error") return "text-destructive";
+  if (status === "error") return "ave-mark-destructive";
   if (status === "waiting") return "text-signal";
   return "text-muted-foreground";
 }
@@ -333,7 +333,7 @@ export function SubAgentTranscriptDetail({
         </div>
       ) : null}
       {isHydrationFailed ? (
-        <div role="alert" className="py-1 text-micro text-destructive">
+        <div role="alert" className="py-1 text-micro ave-mark-destructive">
           {t("subAgentCard.transcriptLoadFailed")}
         </div>
       ) : null}

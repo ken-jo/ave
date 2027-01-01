@@ -26,9 +26,9 @@ export function scheduleRunLabel(run: RoutineRun): string {
 
 /** A run's state as an icon: pass `routineRunDisplay(run)` for a settled run, so a fire that needs you is the signal, not red. */
 export function ScheduleRunIcon({ status }: { status: RoutineRunDisplay | "running" }) {
-  if (status === "running") return <Loader icon={LoaderCircle} className="text-info" />;
+  if (status === "running") return <Loader icon={LoaderCircle} className="text-info-fill" />;
   const Icon = { done: Check, "needs-you": CircleDot, failed: AlertCircle, skipped: SkipForward }[status];
-  const tone = { done: "text-success", "needs-you": "text-signal", failed: "text-destructive", skipped: "text-warning" }[status];
+  const tone = { done: "ave-mark-success", "needs-you": "text-signal", failed: "ave-mark-destructive", skipped: "ave-mark-warning" }[status];
   return <Icon className={`h-3.5 w-3.5 shrink-0 ${tone}`} aria-hidden />;
 }
 

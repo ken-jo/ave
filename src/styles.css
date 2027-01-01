@@ -485,6 +485,33 @@
     mask-image: conic-gradient(from 90deg at 0.4375rem 0.4375rem, transparent 90deg, currentColor 0);
   }
 
+  /* The words of a meaning that has no tint or line of their own (docs/DESIGN.md, Meaning colours): ink, with the mark
+     before them. The mark is the element's own leading icon where it has one, and a dot where it has none. */
+  .ave-mark-destructive { --ave-mark: hsl(var(--destructive-fill)); }
+  .ave-mark-warning { --ave-mark: hsl(var(--warning-fill)); }
+  .ave-mark-success { --ave-mark: hsl(var(--success-fill)); }
+  .ave-mark-info { --ave-mark: hsl(var(--info-fill)); }
+  :is(.ave-mark-destructive, .ave-mark-warning, .ave-mark-success, .ave-mark-info) {
+    color: hsl(var(--foreground));
+  }
+  :is(.ave-mark-destructive, .ave-mark-warning, .ave-mark-success, .ave-mark-info)::before {
+    content: "";
+    display: inline-block;
+    flex: none;
+    width: 0.5em;
+    height: 0.5em;
+    margin-inline-end: 0.4em;
+    border-radius: 50%;
+    background-color: var(--ave-mark);
+    vertical-align: 0.06em;
+  }
+  :is(.ave-mark-destructive, .ave-mark-warning, .ave-mark-success, .ave-mark-info):has(> svg)::before {
+    content: none;
+  }
+  :is(.ave-mark-destructive, .ave-mark-warning, .ave-mark-success, .ave-mark-info) > svg {
+    color: var(--ave-mark);
+  }
+
   /* Press depth: a convex plate that sinks while held and springs back on
      release. The release timing is the base state, so letting go runs
      `--motion-base` (spring on the transform, standard on the shadow and

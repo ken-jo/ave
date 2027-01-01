@@ -52,7 +52,7 @@ function StatusPill({ status, failedStreak, testId }: { status: RoutineHomeStatu
       );
     case "failed":
       return (
-        <span className={`${base} text-destructive`} title={reasonText(status.reason)} data-testid={testId} data-status="failed">
+        <span className={`${base} ave-mark-destructive`} title={reasonText(status.reason)} data-testid={testId} data-status="failed">
           <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-destructive-fill" />
           {failedStreak > 1 ? t("projectHome.statusFailedStreak", { count: failedStreak }) : t("projectHome.statusFailed")}
         </span>
@@ -206,7 +206,7 @@ export function HomeRoutineCard({ schedule, projectRoot, now, onOpenRoutine, onO
       );
     }
     const failure = error ? (
-      <p role="alert" className="text-micro text-destructive" data-testid="home-routines-error">
+      <p role="alert" className="text-micro ave-mark-destructive" data-testid="home-routines-error">
         {scheduleReadErrorText(error)}
       </p>
     ) : null;

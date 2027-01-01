@@ -40,9 +40,9 @@ const SEVERITY_DOT: Record<StatusBarSeverity, string> = {
 
 const SEVERITY_TEXT: Record<StatusBarSeverity, string> = {
   info: "text-muted-foreground",
-  success: "text-success",
-  warning: "text-warning",
-  error: "text-destructive",
+  success: "ave-mark-success",
+  warning: "ave-mark-warning",
+  error: "ave-mark-destructive",
 };
 
 export function StatusBar(props: StatusBarProps) {

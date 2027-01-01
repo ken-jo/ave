@@ -364,7 +364,7 @@ function ReviewerSuggestionBand({ suggestion }: { suggestion: ReviewerSuggestion
       data-reviewer-suggestion-reason={suggestion.reason}
     >
       <div className="min-w-0 flex-1">
-        <p className="text-micro font-semibold text-warning">
+        <p className="text-micro font-semibold ave-mark-warning">
           {tBand("chatView.permissionReviewSuggestionTitle")}
         </p>
         <p className="mt-0.5 break-words text-dense text-muted-foreground">
@@ -377,7 +377,7 @@ function ReviewerSuggestionBand({ suggestion }: { suggestion: ReviewerSuggestion
         </p>
         {suggestion.error ? (
           <p
-            className="mt-0.5 break-words text-tiny text-destructive"
+            className="mt-0.5 break-words text-tiny ave-mark-destructive"
             data-testid="reviewer-suggestion-error"
           >
             {suggestion.error}
@@ -1221,7 +1221,7 @@ export function ToolApprovalContent({
                   data-testid="approval-impact-summary"
                 >
                   {showsHighRiskReason ? (
-                    <span className="text-tiny font-semibold text-destructive">
+                    <span className="text-tiny font-semibold ave-mark-destructive">
                       {highRiskReasonSource}
                     </span>
                   ) : null}
@@ -1277,7 +1277,7 @@ export function ToolApprovalContent({
                   ) : null}
                   {pathHasHiddenCharacters ? (
                     <p
-                      className="mt-1 break-words text-tiny font-semibold text-destructive"
+                      className="mt-1 break-words text-tiny font-semibold ave-mark-destructive"
                       data-testid="approval-hidden-characters-warning"
                       role="alert"
                     >
@@ -1301,7 +1301,7 @@ export function ToolApprovalContent({
                   ) : null}
                   {requiresHostConsent ? (
                     <div className="mt-2 space-y-1" data-testid="tool-approval-host-execution">
-                      <p className="text-body-sm font-semibold text-destructive">{tHook("shellExecution.hostWarning")}</p>
+                      <p className="text-body-sm font-semibold ave-mark-destructive">{tHook("shellExecution.hostWarning")}</p>
                       <p className="break-all font-mono text-micro" data-testid="tool-approval-execution-cwd">
                         {tHook("shellExecution.cwd", { path: displayHostPath(request.executionCwd ?? "") })}
                       </p>
@@ -1427,7 +1427,7 @@ export function ToolApprovalContent({
                     ) : null}
                     {decisionIndex === 1 && allowOutcome?.subject.kind === "folder" && (outOfDir?.adjacencyWarnings.length ?? 0) > 0 ? (
                       <p
-                        className="border-t px-3 py-2 text-dense text-warning"
+                        className="border-t px-3 py-2 text-dense ave-mark-warning"
                         data-testid="approval-adjacency-warning"
                       >
                         {`⚠ ${outOfDir?.adjacencyWarnings.join(" · ")}`}
@@ -1504,7 +1504,7 @@ export function ToolApprovalContent({
                           className="text-micro"
                         >
                           {field.label}
-                          {field.required && <span className="ml-1 text-destructive">*</span>}
+                          {field.required && <span className="ml-1 text-destructive-fill">*</span>}
                         </Label>
                         {field.enumOptions ? (
                           <NativeSelect
@@ -1612,7 +1612,7 @@ export function ToolApprovalContent({
                 {/* An -EncodedCommand payload is shown as the script it runs; the host checked that text, and no rule covers it. */}
                 {shellRule.decodedCommands?.map((decoded, index) => (
                   <div key={index} className="min-w-0 space-y-0.5" data-testid="approval-shell-decoded-command">
-                    <p className="text-tiny font-medium text-warning">{tHook("toolApprovalDialog.shellDecodedCommand")}</p>
+                    <p className="text-tiny font-medium ave-mark-warning">{tHook("toolApprovalDialog.shellDecodedCommand")}</p>
                     <code className="block whitespace-pre-wrap break-all rounded bg-muted px-1.5 py-1 font-mono text-dense">{decoded}</code>
                   </div>
                 ))}
@@ -1716,7 +1716,7 @@ export function ToolApprovalContent({
               </p>
             ) : null}
             {terminalCommandNotes(tHook, request).map((note) => (
-              <p key={note} className="text-tiny text-warning break-all" data-testid="approval-terminal-note">
+              <p key={note} className="text-tiny ave-mark-warning break-all" data-testid="approval-terminal-note">
                 {note}
               </p>
             ))}
@@ -1753,7 +1753,7 @@ export function ToolApprovalContent({
               </div>
             ) : null}
             {recordError ? (
-              <p className="text-dense text-destructive" role="alert" data-testid="exact-decision-save-error">
+              <p className="text-dense ave-mark-destructive" role="alert" data-testid="exact-decision-save-error">
                 {recordError}
               </p>
             ) : null}

@@ -165,7 +165,7 @@ export function ComposerProjectSelector({
             data-testid="composer-project-selector-root-warning"
             className="space-y-2 rounded-md border border-destructive-fill bg-destructive-wash p-2 text-caption"
           >
-            <div className="font-medium text-destructive">{t("composerProjectSelector.rootWarningTitle")}</div>
+            <div className="font-medium ave-mark-destructive">{t("composerProjectSelector.rootWarningTitle")}</div>
             <ul className="list-disc space-y-0.5 pl-4 text-muted-foreground [overflow-wrap:anywhere]">
               {pendingWarning.warnings.map((warning) => (
                 <li key={warning}>{warning}</li>

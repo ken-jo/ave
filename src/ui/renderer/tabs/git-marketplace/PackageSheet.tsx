@@ -117,7 +117,7 @@ function AuthorityList({ authority, sign }: { authority: AuthorityView; sign?: "
   return (
     <ul className="space-y-0.5">
       {rows.map((row) => (
-        <li key={`${sign ?? ""}${row}`} className={cn(sign === "+" && "text-warning", sign === "-" && "text-muted-foreground line-through")}>
+        <li key={`${sign ?? ""}${row}`} className={cn(sign === "+" && "ave-mark-warning", sign === "-" && "text-muted-foreground line-through")}>
           {sign ? `${sign} ` : ""}
           {row}
         </li>
@@ -140,7 +140,7 @@ function RungList({ rungs }: { rungs: RungView[] }) {
               ? t("gitMarketplace.rung.notPinned")
               : rung.detail ?? t("gitMarketplace.rung.declared")}
           {rung.declared && rung.unencrypted && (
-            <span className="text-warning" data-testid={`git-marketplace:rung:${rung.rung}:unencrypted`}>{` · ${t("gitMarketplace.rung.unencrypted")}`}</span>
+            <span className="ave-mark-warning" data-testid={`git-marketplace:rung:${rung.rung}:unencrypted`}>{` · ${t("gitMarketplace.rung.unencrypted")}`}</span>
           )}
         </li>
       ))}
@@ -718,7 +718,7 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, onOpenModel
               {stage.result.key.kind === "plugin" && alertsApi && onOpenPluginSettings && <InstalledPluginAlerts api={alertsApi} pluginId={stage.result.key.name} onOpen={(id) => { onClose(); onOpenPluginSettings(id); }} />}
               {stage.keyAgain && <p data-testid="git-marketplace:done:key-again">{t("gitMarketplace.install.keyAgain")}</p>}
               {stage.result.connectionWarning && (
-                <p className="text-micro text-warning" data-testid="git-marketplace:done:connection">
+                <p className="text-micro ave-mark-warning" data-testid="git-marketplace:done:connection">
                   {t("gitMarketplace.install.notConnected", { message: scrubDiagnosticSecrets(stage.result.connectionWarning) })}
                 </p>
               )}
@@ -728,7 +728,7 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, onOpenModel
                     <li key={rung.rung}>
                       {rung.rung} · {rung.outcome === "used" ? t("gitMarketplace.rung.used") : rung.outcome === "skipped" ? t("gitMarketplace.rung.skipped", { reason: rung.reason }) : t("gitMarketplace.rung.failed", { code: rung.code, message: scrubDiagnosticSecrets(rung.message) })}
                       {rung.outcome === "used" && rung.unencrypted && (
-                        <span className="text-warning" data-testid={`git-marketplace:done:rung:${rung.rung}:unencrypted`}>{` · ${t("gitMarketplace.rung.unencrypted")}`}</span>
+                        <span className="ave-mark-warning" data-testid={`git-marketplace:done:rung:${rung.rung}:unencrypted`}>{` · ${t("gitMarketplace.rung.unencrypted")}`}</span>
                       )}
                     </li>
                   ))}

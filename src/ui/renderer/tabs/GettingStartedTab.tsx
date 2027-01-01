@@ -152,7 +152,7 @@ export function GettingStartedTab() {
           />
         </div>
         {tipsFailed ? (
-          <p role="alert" className="text-body-sm text-destructive" data-testid="getting-started:tips-save-failed">
+          <p role="alert" className="text-body-sm ave-mark-destructive" data-testid="getting-started:tips-save-failed">
             {t("gettingStarted.saveFailed")}
           </p>
         ) : null}
@@ -190,7 +190,7 @@ export function GettingStartedTab() {
         {progress?.allComplete ? (
           <p className="text-body-sm text-muted-foreground">{t("gettingStarted.allDone")}</p>
         ) : null}
-        {visibilityFailed ? <p role="alert" className="text-body-sm text-destructive">{t("gettingStarted.saveFailed")}</p> : null}
+        {visibilityFailed ? <p role="alert" className="text-body-sm ave-mark-destructive">{t("gettingStarted.saveFailed")}</p> : null}
         <div className="flex flex-wrap items-center gap-2">
           <Button type="button" size="sm" variant="outline" onClick={guide.replayWelcome} data-testid="getting-started:replay-welcome">
             {t("gettingStarted.replayWelcome")}

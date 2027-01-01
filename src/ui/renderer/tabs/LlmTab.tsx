@@ -1488,7 +1488,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
               type="button"
               size="sm"
               variant="ghost"
-              className="h-7 text-micro text-destructive"
+              className="h-7 text-micro ave-mark-destructive"
               disabled={Boolean(view.busyAction) || view.refreshPending === true}
               data-testid={`llm-tab:other-credential:${row.id}:sign-out`}
               onClick={() => {
@@ -1610,7 +1610,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
                 <Button
                   size="sm"
                   variant="ghost"
-                  className="h-7 text-micro text-destructive"
+                  className="h-7 text-micro ave-mark-destructive"
                   onClick={() => deleteRowKey(row)}
                 >
                   {t("llmTab.delete")}
@@ -2054,7 +2054,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
         title={t("llmTab.pageTitle")}
         description={t("llmTab.pageDescription")}
       />
-      {persistence.error && <p role="alert" data-testid="llm-settings-persist-error" className="text-micro text-destructive">{persistence.error}</p>}
+      {persistence.error && <p role="alert" data-testid="llm-settings-persist-error" className="text-micro ave-mark-destructive">{persistence.error}</p>}
 
       {/* Provider configuration — API keys and endpoint settings are edited
           directly here. */}
@@ -2124,7 +2124,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
             {unlistedModel && subscription.activeRuntime.kind === "api" && (
               <p
                 role="alert"
-                className="text-dense text-destructive"
+                className="text-dense ave-mark-destructive"
                 data-testid="llm-tab:model-unlisted"
               >
                 {t("llmTab.modelUnlistedWarning", { model: unlistedModel })}
@@ -2154,7 +2154,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
               <p id="model-image-input-help" className="break-words text-micro text-muted-foreground">
                 {t("llmTab.imageInputHelp", { model: activeModelValue })}
               </p>
-              {imageInputError === imageInputSelection && <p role="alert" className="text-micro text-destructive">{t("llmTab.imageInputSaveFailed")}</p>}
+              {imageInputError === imageInputSelection && <p role="alert" className="text-micro ave-mark-destructive">{t("llmTab.imageInputSaveFailed")}</p>}
             </div>
           )}
           {connectionsList}
@@ -2317,7 +2317,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
                     <Button
                       size="sm"
                       variant="ghost"
-                      className="h-8 self-end text-micro text-destructive sm:self-auto"
+                      className="h-8 self-end text-micro ave-mark-destructive sm:self-auto"
                       onClick={() => setFallbackChain((c) => c.filter((_, i) => i !== idx))}
                     >
                       {t("llmTab.delete")}

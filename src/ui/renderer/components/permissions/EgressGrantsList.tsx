@@ -122,12 +122,12 @@ export function EgressGrantsList({ fetcher, revoker }: EgressGrantsListProps): R
         </Button>
       </div>
       {error !== null ? (
-        <p role="alert" className="text-dense text-destructive" data-testid="egress-grants-error">
+        <p role="alert" className="text-dense ave-mark-destructive" data-testid="egress-grants-error">
           {translate("permissionsTab.networkGrantsError", { message: error })}
         </p>
       ) : null}
       {notice !== null ? (
-        <p role="status" className="text-dense text-warning" data-testid="egress-grants-notice">{notice}</p>
+        <p role="status" className="text-dense ave-mark-warning" data-testid="egress-grants-notice">{notice}</p>
       ) : null}
       {grants === null ? (
         error === null ? <p className="text-dense text-muted-foreground">{translate("permissionsTab.networkGrantsLoading")}</p> : null

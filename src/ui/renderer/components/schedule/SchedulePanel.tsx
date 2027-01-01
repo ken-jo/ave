@@ -335,7 +335,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
     return (
       <div key={routine.id} className="flex flex-wrap items-center gap-2 px-2 py-1 text-micro" data-routine-id={routine.id} tabIndex={-1}>
         <span className="min-w-0 flex-1 truncate font-semibold">{routineTitle(routine)}</span>
-        {status && <span role="status" className="text-warning">{status}</span>}
+        {status && <span role="status" className="ave-mark-warning">{status}</span>}
         {breakerPaused && (
           <Button variant="ghost" size="sm" onClick={() => void runAction(() => api.resumeRoutine(routine.id))}>{t("schedulePanel.resume")}</Button>
         )}
@@ -428,7 +428,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
       >
         <span className="flex min-w-0 items-center gap-1">
           <StatusIcon status={entry.status} />
-          {entry.routine.targetSessionId && <AlarmClock className="h-3 w-3 shrink-0 text-info" aria-hidden="true" />}
+          {entry.routine.targetSessionId && <AlarmClock className="h-3 w-3 shrink-0 text-info-fill" aria-hidden="true" />}
           <span className="shrink-0 tabular-nums">{hhmm(entry.atMs)}</span>
           {(!twoLine || entry.metrics !== undefined) && <span className="min-w-0 truncate font-semibold">{routineTitle(entry.routine)}</span>}
         </span>
@@ -703,13 +703,13 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
               data-testid="schedule-attention-row" data-routine-id={r.id} tabIndex={-1}>
               <div className="min-w-0">
                 <div className="font-semibold">{routineTitle(r)}</div>
-                <p className="break-words text-warning" role="status">
+                <p className="break-words ave-mark-warning" role="status">
                   {t(r.lastSkippedReason === "plugins-missing" ? "routinePanel.pluginsMissing" : "routinePanel.pluginsPartlyMissing", {
                     plugins: r.needsAttention!.missingPluginIds.join(", "),
                   })}
                 </p>
               </div>
-              <Button size="sm" variant="ghost" className="h-7 shrink-0 px-2 text-destructive" onClick={() => startDelete(r.id)}>
+              <Button size="sm" variant="ghost" className="h-7 shrink-0 px-2 ave-mark-destructive" onClick={() => startDelete(r.id)}>
                 {t("routinePanel.deleteButton")}
               </Button>
             </div>
@@ -718,7 +718,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
       )}
 
       {readError && (
-        <div role="alert" className="flex items-center gap-2 border-b px-3 py-2 text-micro text-destructive" data-testid="schedule-load-error">
+        <div role="alert" className="flex items-center gap-2 border-b px-3 py-2 text-micro ave-mark-destructive" data-testid="schedule-load-error">
           <span className="min-w-0 flex-1">{scheduleReadErrorText(readError)}</span>
           <Button size="sm" variant="outline" className="h-7 shrink-0 px-2" onClick={() => void refresh()}>{t("common.retry")}</Button>
         </div>

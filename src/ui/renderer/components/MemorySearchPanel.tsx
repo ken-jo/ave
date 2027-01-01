@@ -380,7 +380,7 @@ export function MemorySearchPanel({ api, project, defaultProject, onStartConvers
   if (summaries && !summaries.ok) {
     return (
       <div className="mx-auto w-full max-w-6xl" data-testid="memory-search-panel">
-        <p role="alert" className="text-micro text-destructive">{t("memorySearchPanel.summaryFailed")}</p>
+        <p role="alert" className="text-micro ave-mark-destructive">{t("memorySearchPanel.summaryFailed")}</p>
       </div>
     );
   }

@@ -114,7 +114,7 @@ function BrowserCodeIsolationNotice({ tool, inset = "px-3" }: { tool: ToolItem; 
   const { t } = useTranslation();
   if (tool.source !== "builtin" || tool.name !== BROWSER_TOOL.execute || (tool.status !== "done" && tool.status !== "error") || typeof tool.result !== "string") return null;
   if (browserToolResultHeader(tool.result)?.confinement !== "none") return null;
-  return <p className={`${inset} py-1 text-tiny text-warning`} role="status" data-testid="browser-code-unconfined">{t("toolGroupCard.browserCodeUnconfined")}</p>;
+  return <p className={`${inset} py-1 text-tiny ave-mark-warning`} role="status" data-testid="browser-code-unconfined">{t("toolGroupCard.browserCodeUnconfined")}</p>;
 }
 
 function LiveToolOutput({ tool }: { tool: Extract<ChatEntry, { kind: "tool_group" }>["tools"][number] }) {
@@ -260,7 +260,7 @@ function ToolStatusBadge({
   return (
     <Badge
       variant={isError ? "secondary" : "default"}
-      className={`shrink-0 px-1 py-0 text-tiny ${isError ? "text-destructive" : ""} ${isCancelled ? "text-muted-foreground" : ""}`}
+      className={`shrink-0 px-1 py-0 text-tiny ${isError ? "ave-mark-destructive" : ""} ${isCancelled ? "text-muted-foreground" : ""}`}
       data-testid="tool-status"
     >
       {isError
@@ -280,7 +280,7 @@ function WorkflowOutputRefusal({ tool }: { tool: ToolItem }) {
   if (!isRecord(result) || typeof result.reasonCode !== "string") return null;
   const key = `reasonCodes.${result.reasonCode}`;
   const message = t(key);
-  return message === key ? null : <p className="px-3 py-1 text-destructive" role="status">{message}</p>;
+  return message === key ? null : <p className="px-3 py-1 ave-mark-destructive" role="status">{message}</p>;
 }
 
 // Completed tools are immutable. Share parsed hunks across group expansion and live sibling updates.
@@ -404,7 +404,7 @@ function SingleToolInline({
           )}
           {tool.result !== undefined && (
             <div>
-              <div className={`mb-0.5 text-tiny uppercase opacity-60 ${isError ? "text-destructive" : ""}`}>{isError ? t("toolGroupCard.error") : t("toolGroupCard.result")}</div>
+              <div className={`mb-0.5 text-tiny uppercase opacity-60 ${isError ? "ave-mark-destructive" : ""}`}>{isError ? t("toolGroupCard.error") : t("toolGroupCard.result")}</div>
               <ToolPayloadBlock result={reveal} source={tool} value={tool.result} isError={isError} />
             </div>
           )}
@@ -543,7 +543,7 @@ export const ToolGroupCard = memo(function ToolGroupCard({
         ) : (
           <Badge
             variant={groupStatus === "error" ? "secondary" : "default"}
-            className={`px-1 py-0 text-tiny flex-shrink-0 ${groupStatus === "error" ? "text-destructive" : ""}`}
+            className={`px-1 py-0 text-tiny flex-shrink-0 ${groupStatus === "error" ? "ave-mark-destructive" : ""}`}
           >
             {groupStatus === "error" ? t("toolGroupCard.hasErrors") : t("toolGroupCard.done")}
           </Badge>
@@ -607,7 +607,7 @@ export const ToolGroupCard = memo(function ToolGroupCard({
                     )}
                     {tool.result !== undefined && (
                       <div>
-                        <div className={`mb-0.5 text-tiny uppercase opacity-60 ${tool.status === "error" ? "text-destructive" : ""}`}>
+                        <div className={`mb-0.5 text-tiny uppercase opacity-60 ${tool.status === "error" ? "ave-mark-destructive" : ""}`}>
                           {tool.status === "error" ? t("toolGroupCard.error") : t("toolGroupCard.result")}
                         </div>
                         {/* Stub results render as collapsible CompactedToolResult. */}

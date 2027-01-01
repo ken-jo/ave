@@ -260,7 +260,7 @@ export function TelegramConnectionContent({ api, onCompleted }: TelegramConnecti
             {!readOnly ? (
               <div data-setting-row="telegram.ownerIdentity" className="space-y-2 rounded-md border border-border p-3" data-testid="telegram-connection-owner-form">
                 <p className="text-micro text-muted-foreground">{t("telegramConnection.ownerOnlyBody")}</p>
-                {snapshot.ownerUserId === null ? <p role="status" className="text-micro text-destructive" data-testid="telegram-connection-owner-required">{t("telegramConnection.ownerRequiredBody")}</p> : null}
+                {snapshot.ownerUserId === null ? <p role="status" className="text-micro ave-mark-destructive" data-testid="telegram-connection-owner-required">{t("telegramConnection.ownerRequiredBody")}</p> : null}
                 <label className="grid gap-1 text-micro font-medium">
                   <span>{t("telegramConnection.ownerUserIdLabel")}</span>
                   <Input data-setting-id="telegram.ownerIdentity" value={ownerUserId} inputMode="numeric" autoComplete="off" spellCheck={false}
@@ -275,7 +275,7 @@ export function TelegramConnectionContent({ api, onCompleted }: TelegramConnecti
             ) : null}
 
             {snapshot.lastErrorCode !== null ? (
-              <p className="text-micro text-destructive" data-testid="telegram-connection-last-error">
+              <p className="text-micro ave-mark-destructive" data-testid="telegram-connection-last-error">
                 {formatIpcError(snapshot.lastErrorCode, undefined)}
               </p>
             ) : null}
@@ -285,13 +285,13 @@ export function TelegramConnectionContent({ api, onCompleted }: TelegramConnecti
             ) : null}
 
             {snapshot.state === "pairing-unrecognized" ? (
-              <p className="text-micro text-destructive" data-testid="telegram-connection-pairing-unrecognized">
+              <p className="text-micro ave-mark-destructive" data-testid="telegram-connection-pairing-unrecognized">
                 {t("telegramConnection.pairingUnrecognizedBody")}
               </p>
             ) : null}
 
             {snapshot.state === "shared-conversation-missing" ? (
-              <p className="text-micro text-destructive" data-testid="telegram-connection-shared-conversation-missing">
+              <p className="text-micro ave-mark-destructive" data-testid="telegram-connection-shared-conversation-missing">
                 {t("telegramConnection.sharedConversationMissingBody")}
               </p>
             ) : null}

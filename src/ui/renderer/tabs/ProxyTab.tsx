@@ -186,12 +186,12 @@ export function ProxyTab(access: ProxySettingAccess): ReactElement {
           </form>
         ) : null}
         {mode === "manual" && view?.passwordHeldBack && error === null && message === null ? (
-          <p role="alert" className="rounded-md bg-muted/(--opacity-light) px-3 py-2 text-dense text-destructive" data-testid="proxy-held-back">{t("proxyTab.heldBack")}</p>
+          <p role="alert" className="rounded-md bg-muted/(--opacity-light) px-3 py-2 text-dense ave-mark-destructive" data-testid="proxy-held-back">{t("proxyTab.heldBack")}</p>
         ) : null}
-        {error !== null ? <p role="alert" className="rounded-md bg-muted/(--opacity-light) px-3 py-2 text-dense text-destructive" data-testid="proxy-error">{error}</p> : null}
+        {error !== null ? <p role="alert" className="rounded-md bg-muted/(--opacity-light) px-3 py-2 text-dense ave-mark-destructive" data-testid="proxy-error">{error}</p> : null}
         {message !== null ? (
           <p role="status" data-testid="proxy-message" className={cn("rounded-md bg-muted/(--opacity-light) px-3 py-2 text-dense",
-            message.tone === "success" ? "text-success" : message.tone === "warning" ? "text-warning" : "text-destructive")}>{message.text}</p>
+            message.tone === "success" ? "ave-mark-success" : message.tone === "warning" ? "ave-mark-warning" : "ave-mark-destructive")}>{message.text}</p>
         ) : null}
         {mode === "system" && view !== null && view.settings.mode === "system" ? (
           <div className="space-y-0.5 rounded-md bg-muted/(--opacity-light) px-3 py-2 text-dense" data-testid="proxy-route">

@@ -126,9 +126,9 @@ export function useCostEstimate(params: CostEstimateParams): EnabledCostEstimate
     if (sourcedCostEstimate.pricingKnown === false) return "text-muted-foreground";
     const t = costTier(sourcedCostEstimate.expected?.total ?? sourcedCostEstimate.total);
     if (t === "trivial") return "text-muted-foreground";
-    if (t === "low") return "text-success";
-    if (t === "medium") return "text-warning";
-    return "text-destructive";
+    if (t === "low") return "ave-mark-success";
+    if (t === "medium") return "ave-mark-warning";
+    return "ave-mark-destructive";
   }, [sourcedCostEstimate]);
 
   if (!enabled) {

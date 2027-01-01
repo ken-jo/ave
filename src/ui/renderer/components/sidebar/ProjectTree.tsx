@@ -1431,7 +1431,7 @@ export function ProjectTree({
           data-testid="sidebar-project-root-warning"
           className="ave-sidebar-warning my-1 space-y-2 rounded-md border border-destructive-fill bg-destructive-wash p-2 text-dense"
         >
-          <div className="font-medium text-destructive">{t("composerProjectSelector.rootWarningTitle")}</div>
+          <div className="font-medium ave-mark-destructive">{t("composerProjectSelector.rootWarningTitle")}</div>
           <ul className="list-disc space-y-0.5 pl-4 text-muted-foreground [overflow-wrap:anywhere]">
             {pendingWarning.warnings.map((warning) => (
               <li key={warning}>{warning}</li>
@@ -1460,7 +1460,7 @@ export function ProjectTree({
         </div>
       )}
       {deletionFailures.length > 0 && (
-        <div role="alert" className="px-2 py-1 text-dense text-destructive">
+        <div role="alert" className="px-2 py-1 text-dense ave-mark-destructive">
           <ul className="space-y-1">
             {deletionFailures.map(({ sessionId, title, error }) => (
               <li key={sessionId}>

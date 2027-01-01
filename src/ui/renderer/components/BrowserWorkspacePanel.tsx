@@ -74,8 +74,8 @@ export function BrowserWorkspacePanel({ api, browserTabs, activeTabId, visible, 
         <Button type="button" variant="outline" size="sm" className={ROW_BUTTON} disabled={!target} onClick={clearFind}>{t("browserWorkspace.stopFind")}</Button>
       </form>
     </div>
-    {(failed || operationFailed) && <p role="alert" className="px-2 pb-1 text-destructive">{t("browserWorkspace.failed")}</p>}
-    {state?.storageStatus === "corrupt" && <p role="alert" className="px-2 pb-1 text-destructive">{t("browserWorkspace.corrupt")}</p>}
+    {(failed || operationFailed) && <p role="alert" className="px-2 pb-1 ave-mark-destructive">{t("browserWorkspace.failed")}</p>}
+    {state?.storageStatus === "corrupt" && <p role="alert" className="px-2 pb-1 ave-mark-destructive">{t("browserWorkspace.corrupt")}</p>}
     {expanded && state && <div className="border-t" data-testid="browser-library" data-section={section}>
       <fieldset aria-label={t("browserWorkspace.library")} className="m-0 flex min-w-0 flex-wrap gap-1 border-0 border-b p-1">
         {LIBRARY_SECTIONS.map((name) => <Button key={name} type="button" variant={name === section ? "secondary" : "ghost"} size="sm" className={ROW_BUTTON} aria-pressed={name === section} onClick={() => setSection(name)} data-testid={`browser-library-${name}`}>{t(`browserWorkspace.section.${name}`)}</Button>)}

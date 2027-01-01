@@ -420,7 +420,7 @@ export function SettingsContent({
         onClick={() => { setModifiedOnly(!modifiedOnly); setMobileDepth("detail"); }}>{t("settingsEditor.modifiedOnly")}</Button>
       <Button type="button" variant="ghost" onClick={() => { setEditorActionFailed(false); void api.openSettingsFile().then((result) => { if (!result.ok) setEditorActionFailed(true); }).catch(() => setEditorActionFailed(true)); }}>{t("settingsEditor.openFile")}</Button>
       {filterActive && <p ref={filterStatus} role="status" aria-live="polite" className="w-full text-micro text-muted-foreground">{filterCount === 0 ? t(modifiedOnly ? "settingsEditor.noModified" : "settingsContent.searchEmpty") : t("settingsEditor.filteredCount", { count: filterCount })}</p>}
-      {editorActionFailed && <p role="alert" className="w-full text-micro text-destructive">{t("settingsEditor.actionFailed")}</p>}
+      {editorActionFailed && <p role="alert" className="w-full text-micro ave-mark-destructive">{t("settingsEditor.actionFailed")}</p>}
     </div>
     <Tabs
       orientation="vertical"

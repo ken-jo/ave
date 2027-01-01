@@ -125,8 +125,8 @@ const TONE_TEXT: Record<ReturnType<typeof rowStatus>["tone"], string> = {
   // A waiting plan or tool approval needs the user: signal text, with its words (docs/DESIGN.md, Signal).
   attention: "text-signal",
   neutral: "text-muted-foreground",
-  danger: "text-destructive",
-  success: "text-success",
+  danger: "ave-mark-destructive",
+  success: "ave-mark-success",
 };
 
 /** A run's state as the agent status slot draws it: stopping is still working, a waiting approval (plan or tool) is the
@@ -263,7 +263,7 @@ function StepBar({ entry }: { entry: LiveRunEntry }) {
           <span aria-hidden="true" className={`block h-0.5 rounded-full ${SEGMENT_BAR[segment.state]}`} />
           <span
             className={`mt-1 block truncate text-tiny ${
-              segment.state === "attention" ? "text-signal" : segment.state === "danger" ? "text-destructive" : segment.state === "idle" ? "text-muted-foreground" : "font-medium text-foreground"
+              segment.state === "attention" ? "text-signal" : segment.state === "danger" ? "ave-mark-destructive" : segment.state === "idle" ? "text-muted-foreground" : "font-medium text-foreground"
             }`}
           >
             {segment.label}
@@ -332,7 +332,7 @@ function SteerBubble({ steer }: { steer: RunSteer }) {
         <span className="tabular-nums">{localClock(steer.sentAt)}</span> · {t("workBoard.liveSteerYou")}
       </p>
       <p className="mt-0.5 whitespace-pre-wrap break-words text-micro [overflow-wrap:anywhere]">{steer.text}</p>
-      <p className={`mt-1 text-tiny ${steer.status === "dropped" ? "text-destructive" : "text-muted-foreground"}`}>{status}</p>
+      <p className={`mt-1 text-tiny ${steer.status === "dropped" ? "ave-mark-destructive" : "text-muted-foreground"}`}>{status}</p>
     </li>
   );
 }
@@ -467,7 +467,7 @@ function StepLog({ entry, approvalSurface, renderApproval }: Pick<LiveRunPanelPr
         </p>
       )}
       {phase === "denied" && (
-        <p className="text-dense text-destructive" data-testid="live-step-plan-denied">{t("workBoard.liveDeniedNarration")}</p>
+        <p className="text-dense ave-mark-destructive" data-testid="live-step-plan-denied">{t("workBoard.liveDeniedNarration")}</p>
       )}
       {approvedPlan && (
         <section aria-label={t("workBoard.liveExecHeading")}>
@@ -537,7 +537,7 @@ function SettledFooter({ entry }: { entry: LiveRunEntry }) {
     case "error":
       return (
         <div className="rounded-md border border-destructive-fill bg-destructive-wash px-2 py-1.5 text-dense" data-testid="live-step-failed">
-          {run.reason && <p className="break-words text-destructive [overflow-wrap:anywhere]">{run.reason}</p>}
+          {run.reason && <p className="break-words ave-mark-destructive [overflow-wrap:anywhere]">{run.reason}</p>}
           <p className="mt-0.5 text-muted-foreground">{t("workBoard.liveFailedNote", { turns })}</p>
         </div>
       );
@@ -719,7 +719,7 @@ function SteerComposer({ entry, onSteer, onStop, onAppendToDetail }: Pick<LiveRu
         />
         {expanded && (
           <div className="flex items-center justify-between gap-2 border-t px-2 py-1">
-            <span className={`text-tiny tabular-nums ${tooLong ? "text-destructive" : "text-muted-foreground"}`} data-testid="live-step-steer-count">
+            <span className={`text-tiny tabular-nums ${tooLong ? "ave-mark-destructive" : "text-muted-foreground"}`} data-testid="live-step-steer-count">
               {t("workBoard.liveSteerCounter", { count: text.length, max: PARENT_DIRECTIVE_MAX_CHARS })}
             </span>
             {rejected ? (
@@ -751,13 +751,13 @@ function SteerComposer({ entry, onSteer, onStop, onAppendToDetail }: Pick<LiveRu
         </p>
       )}
       {status.kind === "rejected" && (
-        <p className="text-dense text-destructive" role="alert" data-testid="live-step-steer-error">{status.message}</p>
+        <p className="text-dense ave-mark-destructive" role="alert" data-testid="live-step-steer-error">{status.message}</p>
       )}
       {status.kind === "appended" && (
         <p className="text-dense text-muted-foreground" role="status" data-testid="live-step-appended">{t("workBoard.liveAppendDone")}</p>
       )}
       {status.kind === "append-failed" && (
-        <p className="text-dense text-destructive" role="alert" data-testid="live-step-append-error">{t("workBoard.liveAppendFailed")}</p>
+        <p className="text-dense ave-mark-destructive" role="alert" data-testid="live-step-append-error">{t("workBoard.liveAppendFailed")}</p>
       )}
       {stopNotice && <p className="text-dense text-muted-foreground" role="status" data-testid="live-step-stop-notice">{stopNotice}</p>}
     </div>

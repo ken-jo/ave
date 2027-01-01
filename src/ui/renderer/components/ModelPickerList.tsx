@@ -421,7 +421,7 @@ export function ModelPickerList({
             onClick={(event) => toggleFavorite(option, event.currentTarget)}
             className={cn(
               "inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-md outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
-              favorite ? "text-warning" : "text-muted-foreground",
+              favorite ? "ave-mark-warning" : "text-muted-foreground",
             )}
           >
             <Star className={cn("size-4", favorite && "fill-current")} aria-hidden="true" />

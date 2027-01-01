@@ -204,7 +204,7 @@ export function WorkflowTemplateLibrary({ api, project, projects, existingItem, 
                   <section className="space-y-1 text-body-sm">
                     <h3 className="font-semibold">{t("workflowTemplates.pinnedRuns")}</h3>
                     {pinListError
-                      ? <p role="alert" className="text-destructive">{t("workflowTemplates.runReadFailed")}</p>
+                      ? <p role="alert" className="ave-mark-destructive">{t("workflowTemplates.runReadFailed")}</p>
                       : <ul aria-label={t("workflowTemplates.pinnedRuns")} className="space-y-1">
                         {pinnedItems.flatMap(item => (item.workflowRunPins ?? [])
                           .filter(entry => entry.pin.templateId === version.templateId && entry.pin.version === version.version && entry.pin.graphHash === version.graphHash)
@@ -278,7 +278,7 @@ export function WorkflowTemplateLibrary({ api, project, projects, existingItem, 
           </div>
         )}
         {loading && <p role="status" className="text-body-sm">{t("workBoard.loadingLabel")}</p>}
-        {(error || (!selectedId && listError)) && <p role="alert" className="text-body-sm text-destructive">{t("workflowTemplates.loadFailed")}</p>}
+        {(error || (!selectedId && listError)) && <p role="alert" className="text-body-sm ave-mark-destructive">{t("workflowTemplates.loadFailed")}</p>}
       </DialogContent>
     </Dialog>
   );
@@ -373,7 +373,7 @@ function WorkflowStartForm({ api, template, version, project, projects, existing
         </fieldset>
       )}
       {!eligible && <p role="status" className="text-body-sm text-muted-foreground">{t("workflowTemplates.projectMismatch")}</p>}
-      {error && <p role="alert" className="text-body-sm text-destructive">{error}</p>}
+      {error && <p role="alert" className="text-body-sm ave-mark-destructive">{error}</p>}
       <div className="flex justify-end">
         <Button type="submit" disabled={!eligible || sending || !title.trim()}>
           {t(existingItem ? "workflowTemplates.startRun" : "workflowTemplates.createAndRun")}

@@ -188,7 +188,7 @@ export function BrowserCaptureControls({ api, tabId, composerGroupId, paneChatGr
         <DropdownMenuItem data-testid="browser-capture-area" onSelect={() => void startCapture("area")}>{t("browserCapture.area")}</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
-    {failureMessage ? <span role="alert" className="min-w-0 truncate text-dense text-destructive" title={failureMessage}>{failureMessage}</span> : null}
+    {failureMessage ? <span role="alert" className="min-w-0 truncate text-dense ave-mark-destructive" title={failureMessage}>{failureMessage}</span> : null}
     {shown && selection ? <CaptureAreaOverlay selection={selection} overlayRef={overlayRef} onCancel={cancelSelection} onSelect={(clip) => void capture(selection.tab, { clip }, selection.imageTarget)} /> : null}
   </>;
 }

@@ -213,7 +213,7 @@ export function UsageDashboard({
         {header}
         {workspaceStats}
         {periodPicker}
-        <div role="alert" className="py-6 text-center text-body-sm text-destructive">{loadError ?? t("usageDashboard.loadError")}</div>
+        <div role="alert" className="py-6 text-center text-body-sm ave-mark-destructive">{loadError ?? t("usageDashboard.loadError")}</div>
         <Button data-settings-transient="true" variant="outline" onClick={load}>{t("usageDashboard.retry")}</Button>
       </div>
     );
@@ -237,7 +237,7 @@ export function UsageDashboard({
       {workspaceStats}
       {periodPicker}
       {summary.auditIncomplete && <p className="text-micro text-muted-foreground">{t("usageDashboard.savedSessionsCoverage")}</p>}
-      {exportError && <p role="alert" className="text-body-sm text-destructive">{exportError}</p>}
+      {exportError && <p role="alert" className="text-body-sm ave-mark-destructive">{exportError}</p>}
 
       <div className="grid grid-cols-3 gap-2">
         {([

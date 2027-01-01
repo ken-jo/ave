@@ -458,7 +458,7 @@ export function ComposerStatusRow({
         </button>
       ) : null}
       {restoreError === undefined ? null : (
-        <span id={routeErrorId} role="alert" className="shrink-0 text-destructive">
+        <span id={routeErrorId} role="alert" className="shrink-0 ave-mark-destructive">
           {restoreError}
         </span>
       )}
@@ -647,7 +647,7 @@ function ConversationShellRouteRow({ shellRoute }: { shellRoute: ReturnType<type
       </div>
       {detail === undefined ? null : <p id={detailId} className="mt-1 pl-6 text-caption text-muted-foreground">{detail}</p>}
       {checked || error === undefined ? null : (
-        <p role="alert" className="mt-1 pl-6 text-caption text-destructive">
+        <p role="alert" className="mt-1 pl-6 text-caption ave-mark-destructive">
           {formatIpcError(error, undefined)}
         </p>
       )}
@@ -694,13 +694,13 @@ function sandboxStatusText(status: ShellSandboxStatusInfo): string {
 const SANDBOX_STATUS_TONE: Record<ShellSandboxStatusInfo["state"], string> = {
   on: "text-muted-foreground",
   off: "text-muted-foreground",
-  starting: "text-info",
-  "pending-on": "text-info",
-  "pending-off": "text-info",
+  starting: "ave-mark-info",
+  "pending-on": "ave-mark-info",
+  "pending-off": "ave-mark-info",
   unknown: "text-muted-foreground",
-  unavailable: "text-warning",
-  unsupported: "text-warning",
-  error: "text-destructive",
+  unavailable: "ave-mark-warning",
+  unsupported: "ave-mark-warning",
+  error: "ave-mark-destructive",
 };
 
 /** The shell sandbox checkbox at the foot of the permission card (design I3: a silent off or a sandbox that did not start is visible here and one click away). The host decides the state; `sandboxCapability().shell`; and this row renders
@@ -775,12 +775,12 @@ function SandboxCheckboxRow({ statusRow, onRestartRequired }: { statusRow: Input
         role="status"
         aria-live="polite"
         data-testid="permission-quick-picker-sandbox-status"
-        className={`mt-1 pl-6 text-caption ${loadFailed ? "text-destructive" : status ? SANDBOX_STATUS_TONE[status.state] : "text-muted-foreground"}`}
+        className={`mt-1 pl-6 text-caption ${loadFailed ? "ave-mark-destructive" : status ? SANDBOX_STATUS_TONE[status.state] : "text-muted-foreground"}`}
       >
         {statusText}
       </p>
       {saveFailed ? (
-        <p role="alert" data-testid="permission-quick-picker-sandbox-error" className="mt-1 pl-6 text-caption text-destructive">
+        <p role="alert" data-testid="permission-quick-picker-sandbox-error" className="mt-1 pl-6 text-caption ave-mark-destructive">
           {t("inputActionBar.sandboxToggleFailed")}
         </p>
       ) : null}
@@ -909,7 +909,7 @@ function ModelQuickPicker({
   return (
     <Popover open={open} onOpenChange={changeOpen}>
       {refusal === null || open ? null : (
-        <span role="alert" className="shrink-0 text-destructive" data-testid="iab-status-model-refusal">{refusal}</span>
+        <span role="alert" className="shrink-0 ave-mark-destructive" data-testid="iab-status-model-refusal">{refusal}</span>
       )}
       <PopoverTrigger asChild>
         <button
@@ -1018,7 +1018,7 @@ export function ComposerShellTasksHelp(props: Parameters<typeof useShellTasks>[0
           aria-describedby={open ? statusId : undefined} title={list ? status : title}>
           <Terminal className="size-3.5" aria-hidden="true" />
           {!!tasks?.length && <span>{t("shellTasks.shortTitle")}{running > 0 && ` ${running}`}</span>}
-          {(list?.status === "failed" || list?.status === "stale") && <TriangleAlert className="size-3.5 text-warning" aria-hidden="true" />}
+          {(list?.status === "failed" || list?.status === "stale") && <TriangleAlert className="size-3.5 text-warning-fill" aria-hidden="true" />}
         </Button>
       </PopoverTrigger>
       <PopoverContent align="end" side="top" aria-label={title} aria-describedby={statusId}
@@ -1030,7 +1030,7 @@ export function ComposerShellTasksHelp(props: Parameters<typeof useShellTasks>[0
           ? <ShellTasksScope api={props.api.shellTasks} sessionId={props.sessionId} open={open}
               tasks={tasks} working={working} handleAction={handleAction} refresh={refresh} loadOutput={loadOutput} />
           : tasks && <ShellTaskCommands tasks={tasks} working={working} handleAction={handleAction} loadOutput={loadOutput} />}
-        {actionError && <p role="alert" className="text-destructive">{t("shellTasks.unavailable")}</p>}
+        {actionError && <p role="alert" className="ave-mark-destructive">{t("shellTasks.unavailable")}</p>}
       </PopoverContent>
     </Popover>
   );

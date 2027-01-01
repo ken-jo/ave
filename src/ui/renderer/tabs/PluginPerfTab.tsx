@@ -23,9 +23,9 @@ function avgExecMs(stats: PluginPerfStats): number {
 }
 
 function errorRateBadgeClass(rate: number): string {
-  if (rate > 5) return "text-destructive font-semibold";
-  if (rate >= 1) return "text-warning font-semibold";
-  return "text-success";
+  if (rate > 5) return "ave-mark-destructive font-semibold";
+  if (rate >= 1) return "ave-mark-warning font-semibold";
+  return "ave-mark-success";
 }
 
 /** Simple SVG bar chart — avg exec ms per plugin (max width 80px). */

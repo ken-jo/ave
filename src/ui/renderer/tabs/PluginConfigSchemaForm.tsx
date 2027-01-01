@@ -350,7 +350,7 @@ export function PluginConfigSchemaForm({
           <div key={key} data-setting-row={settingId} className="flex flex-col gap-1">
             <Label htmlFor={fieldId} className="text-micro font-medium">
               {label}
-              {required.has(key) && <span className="ml-1 text-destructive">*</span>}
+              {required.has(key) && <span className="ml-1 text-destructive-fill">*</span>}
               <span className="ml-2 font-mono text-tiny text-muted-foreground">{key}</span>
             </Label>
             {description && (
@@ -516,8 +516,8 @@ export function PluginConfigSchemaForm({
                 />
               </div>
             )}
-            {error && <p role="alert" className="text-dense text-destructive">{error}</p>}
-            {saveErrors[key] && <p role="alert" className="text-dense text-destructive">{saveErrors[key]}</p>}
+            {error && <p role="alert" className="text-dense ave-mark-destructive">{error}</p>}
+            {saveErrors[key] && <p role="alert" className="text-dense ave-mark-destructive">{saveErrors[key]}</p>}
           </div>
         );
       })}
@@ -534,7 +534,7 @@ export function PluginConfigSchemaForm({
           {t("pluginConfigSchemaForm.save")}
         </Button>
       )}
-      {saveErrors.required && <p role="alert" className="text-dense text-destructive">{saveErrors.required}</p>}
+      {saveErrors.required && <p role="alert" className="text-dense ave-mark-destructive">{saveErrors.required}</p>}
       {schema.customPanel && (
         <div
           className="rounded-md border border-dashed p-2 text-dense text-muted-foreground"

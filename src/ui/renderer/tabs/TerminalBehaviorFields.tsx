@@ -61,7 +61,7 @@ export function TerminalBehaviorFields() {
 
   return (
     <div className="space-y-4 border-t border-border pt-4" data-testid="terminal-behavior-fields">
-      {failed && <p role="alert" className="text-body-sm text-destructive" data-testid="terminal-behavior-save-failed">{t("appearanceTab.terminalBehaviorSaveFailed")}</p>}
+      {failed && <p role="alert" className="text-body-sm ave-mark-destructive" data-testid="terminal-behavior-save-failed">{t("appearanceTab.terminalBehaviorSaveFailed")}</p>}
       <div className="flex flex-wrap gap-6">
         <fieldset aria-label={t("appearanceTab.terminalScrollback")} data-setting-id="appearance.terminal.scrollback" className="space-y-1">
           <legend className="text-dense text-muted-foreground">{t("appearanceTab.terminalScrollback")}</legend>
@@ -116,7 +116,7 @@ export function TerminalBehaviorFields() {
           className="h-8 w-full max-w-md rounded border border-input bg-background px-2 font-mono text-micro aria-invalid:border-destructive-fill"
           onChange={(event) => setShellDraft(event.target.value)} onBlur={commitShell}
           onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); commitShell(); } }} />
-        <p id="terminal-shell-hint" className={shellValid ? "text-dense text-muted-foreground" : "text-dense text-destructive"} data-testid="terminal-shell-hint">
+        <p id="terminal-shell-hint" className={shellValid ? "text-dense text-muted-foreground" : "text-dense ave-mark-destructive"} data-testid="terminal-shell-hint">
           {shellValid
             ? t(windows ? "appearanceTab.terminalShellHintWindows" : "appearanceTab.terminalShellHint")
             : t(windows ? "appearanceTab.terminalShellInvalidWindows" : "appearanceTab.terminalShellInvalid")}

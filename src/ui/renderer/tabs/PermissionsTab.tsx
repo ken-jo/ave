@@ -631,7 +631,7 @@ export function PermissionsTab({
   /** Beside a section whose last refresh failed after an earlier success: the values shown are the last ones loaded. */
   const panelStaleNotice = (scope: string, loads: readonly PanelLoad[]): ReactNode =>
     loads.some((load) => staleReads.has(load)) ? (
-      <p role="status" data-testid={`permissions-stale-${scope}`} className="text-dense text-warning">
+      <p role="status" data-testid={`permissions-stale-${scope}`} className="text-dense ave-mark-warning">
         {t("permissionsTab.sectionStale")}
       </p>
     ) : null;
@@ -1160,7 +1160,7 @@ export function PermissionsTab({
                 {t(hostPlatform() === "win32" ? "permissionsTab.osSandboxShellHintWindows" : "permissionsTab.osSandboxShellHint")}
               </p>
               {shellStatusError ? (
-                <p role="alert" data-testid="os-sandbox-shell-status-error" className="text-dense text-destructive">
+                <p role="alert" data-testid="os-sandbox-shell-status-error" className="text-dense ave-mark-destructive">
                   {t("permissionsTab.osSandboxShellStatusError")}
                 </p>
               ) : null}
@@ -1486,7 +1486,7 @@ export function PermissionsTab({
             className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-body-sm text-foreground [&>svg]:text-warning-fill"
           >
             <div className="flex items-start gap-2">
-              <Badge variant="secondary" className="mt-0.5 text-tiny text-warning">
+              <Badge variant="secondary" className="mt-0.5 text-tiny ave-mark-warning">
                 {t("permissionsTab.hookQuarantineBadge", { count: quarantinedHooks.length })}
               </Badge>
               <div className="min-w-0 flex-1">
@@ -1501,7 +1501,7 @@ export function PermissionsTab({
                     </code>
                   ))}
                   {quarantinedHooks.length > 3 && (
-                    <span className="text-tiny text-warning/(--opacity-intense)">
+                    <span className="text-tiny ave-mark-warning">
                       +{quarantinedHooks.length - 3}
                     </span>
                   )}
@@ -1682,7 +1682,7 @@ export function PermissionsTab({
               onChange={() => setOwnerAwayError(null)}
               onBlur={(event) => void handleOwnerAwayAutoSkip(event.currentTarget.value === "" ? Number.NaN : Number(event.currentTarget.value))}
             />
-            {ownerAwayError ? <p role="alert" id="owner-away-error" data-testid="owner-away-error" className="text-micro text-destructive">{ownerAwayError}</p> : null}
+            {ownerAwayError ? <p role="alert" id="owner-away-error" data-testid="owner-away-error" className="text-micro ave-mark-destructive">{ownerAwayError}</p> : null}
           </div>
           {policyManaged && (
             <p className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-dense text-foreground [&>svg]:text-warning-fill">
@@ -1728,7 +1728,7 @@ export function PermissionsTab({
           {panelLoadNotice("rules", ["rules"]) ?? (
           <>
           {ruleLoadErrors.length > 0 || approvalLoadError ? (
-            <div role="alert" data-testid="permissions-rule-load-error" className="text-micro text-destructive">
+            <div role="alert" data-testid="permissions-rule-load-error" className="text-micro ave-mark-destructive">
               {t("permissionsTab.unifiedRulesLoadError")}
               {ruleLoadErrors.map((failure, index) => <p key={`${failure.filePath}:${index}`} className="break-all">{failure.filePath}</p>)}
               {approvalLoadError ? <p>{t("permissionsTab.savedApprovalsFile")}</p> : null}
@@ -1755,7 +1755,7 @@ export function PermissionsTab({
                           <Badge variant="outline" className="ml-2 font-sans" data-testid="permissions-rule-broad">{t("permissionsTab.ruleBroad")}</Badge>
                         ) : null}
                         {rule.invalidReason !== undefined ? (
-                          <p data-testid="permissions-rule-invalid" className="break-normal whitespace-normal font-sans text-tiny text-destructive">
+                          <p data-testid="permissions-rule-invalid" className="break-normal whitespace-normal font-sans text-tiny ave-mark-destructive">
                             {rule.invalidReason === "retired-host-terminal" ? t("permissionsTab.ruleRetiredHostTerminal") : t("permissionsTab.ruleInvalidWildcardNotAllowlisted")}
                           </p>
                         ) : rule.action === "allow" && rule.pattern.startsWith("Bash(") ? (
@@ -1833,7 +1833,7 @@ export function PermissionsTab({
               {t("permissionsTab.addButton")}
             </Button>
           </div>
-          {ruleInputError ? <p role="alert" id="permission-rule-input-error" data-testid="permissions-rule-input-error" className="text-micro text-destructive">{ruleInputError}</p> : null}
+          {ruleInputError ? <p role="alert" id="permission-rule-input-error" data-testid="permissions-rule-input-error" className="text-micro ave-mark-destructive">{ruleInputError}</p> : null}
           {ruleWarningPending ? (
             <div role="alert" data-testid="permissions-rule-warning" className="space-y-2 rounded-md border border-warning-fill p-3 text-body-sm">
               <p>{t(newPattern.trim() === "*" ? "permissionsTab.ruleAllowAllWarning" : "permissionsTab.ruleWildcardWarning")}</p>
@@ -1889,7 +1889,7 @@ export function PermissionsTab({
                           type="button"
                           variant="ghost"
                           size="sm"
-                          className="h-6 px-2 text-tiny text-muted-foreground hover:text-destructive"
+                          className="h-6 px-2 text-tiny text-muted-foreground"
                           disabled={dirsBusy}
                           onClick={() => void handleRemoveDirectory(dir)}
                         >

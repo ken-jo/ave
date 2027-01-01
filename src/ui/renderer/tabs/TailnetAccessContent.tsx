@@ -137,11 +137,11 @@ function PairingStepRow({ step, number, title, reason, children }: {
       <div className="min-w-0 flex-1 space-y-2">
         <div className="flex flex-wrap items-center gap-2">
           <h3 className="text-body-sm font-medium">{title}</h3>
-          <span className={step.status === "blocked" ? "text-micro text-destructive" : "text-micro text-muted-foreground"}>
+          <span className={step.status === "blocked" ? "text-micro ave-mark-destructive" : "text-micro text-muted-foreground"}>
             {t(STEP_STATUS[step.status])}
           </span>
         </div>
-        {reason ? <p className={step.status === "blocked" ? "text-micro text-destructive" : "text-micro text-muted-foreground"}>{reason}</p> : null}
+        {reason ? <p className={step.status === "blocked" ? "text-micro ave-mark-destructive" : "text-micro text-muted-foreground"}>{reason}</p> : null}
         {children}
       </div>
     </li>
@@ -365,8 +365,8 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
           {t("tailnetAccessTab.refresh")}
         </Button>
       </div>
-      {feedback ? <p role={feedback.tone === "error" ? "alert" : "status"} data-testid="tailnet-access-feedback" className={feedback.tone === "error" ? "text-body-sm text-destructive" : "text-body-sm"}>{feedback.text}</p> : null}
-      {identityError ? <p role="alert" data-testid="tailnet-access-identity-warning" className="text-body-sm text-destructive">{errorText(identityError, t)}</p> : null}
+      {feedback ? <p role={feedback.tone === "error" ? "alert" : "status"} data-testid="tailnet-access-feedback" className={feedback.tone === "error" ? "text-body-sm ave-mark-destructive" : "text-body-sm"}>{feedback.text}</p> : null}
+      {identityError ? <p role="alert" data-testid="tailnet-access-identity-warning" className="text-body-sm ave-mark-destructive">{errorText(identityError, t)}</p> : null}
       <div className="flex flex-wrap items-start gap-4">
         <ol className="min-w-0 flex-[3_1_26rem] space-y-2" aria-label={t("tailnetAccessTab.stepsLabel")}>
           <PairingStepRow step={steps.setup} number={1} title={t("tailnetAccessTab.detectedTitle")} reason={reason(steps.setup)}>

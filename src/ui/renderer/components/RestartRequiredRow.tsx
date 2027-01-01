@@ -13,7 +13,7 @@ export function RestartRequiredRow({ pending }: { pending: boolean }) {
       <p className="min-w-0 flex-1 text-body-sm">{t("settingsRestart.pending")}</p>
       <Button size="sm" variant="outline" disabled={busy} onClick={() => void relaunch()}>{t("permissionsTab.sandboxRestartNow")}</Button>
     </div>
-    {error !== null ? <p role="alert" className="text-body-sm text-destructive">{t(APP_RESTART_ERROR_KEYS[error])}</p> : null}
+    {error !== null ? <p role="alert" className="text-body-sm ave-mark-destructive">{t(APP_RESTART_ERROR_KEYS[error])}</p> : null}
   </div>;
 }
 

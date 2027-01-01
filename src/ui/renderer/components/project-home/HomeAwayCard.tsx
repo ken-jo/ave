@@ -33,7 +33,7 @@ export function HomeAwayCard({ state }: { state: HomeAwayState }) {
       );
     }
     if (state.kind === "unreadable") {
-      return <p role="alert" className="text-micro text-destructive" data-testid="home-away-error">{t("projectHome.awayUnreadable")}</p>;
+      return <p role="alert" className="text-micro ave-mark-destructive" data-testid="home-away-error">{t("projectHome.awayUnreadable")}</p>;
     }
     if (state.kind === "first-visit") {
       return <p className="text-body-sm text-muted-foreground" data-testid="home-away-first-visit">{t("projectHome.awayFirstVisit")}</p>;
@@ -50,7 +50,7 @@ export function HomeAwayCard({ state }: { state: HomeAwayState }) {
       {
         key: "failed", count: summary.failed,
         pill: (
-          <span className={`${PILL} text-destructive`}>
+          <span className={`${PILL} ave-mark-destructive`}>
             <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-destructive-fill" />
             {t("projectHome.awayFailed", { count: summary.failed })}
           </span>
@@ -70,7 +70,7 @@ export function HomeAwayCard({ state }: { state: HomeAwayState }) {
     ].filter((row) => row.count > 0);
     return (
       <>
-        {errors.map((error) => <p key={error} role="alert" className="text-micro text-destructive" data-testid="home-away-error">{error}</p>)}
+        {errors.map((error) => <p key={error} role="alert" className="text-micro ave-mark-destructive" data-testid="home-away-error">{error}</p>)}
         {awayHasNews(summary) ? (
           <ul className="min-w-0">
             {rows.map((row) => (
