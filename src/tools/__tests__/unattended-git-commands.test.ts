@@ -9,6 +9,7 @@ import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { resolveShell } from "../../lib/shell-resolver.js";
 import { toForwardSlashes } from "../../permissions/sandbox-path-spelling.js";
+import { createSandboxWriteTest } from "../../permissions/sandbox-write-policy.js";
 import { findShellPathPolicyViolation } from "../shell-path-policy.js";
 import { checkedShellFolders, findPowerShellCommandPathViolation } from "../shell-tools.js";
 import type { ToolExecutionResult } from "../types.js";
@@ -134,5 +135,33 @@ describe.each(SHELLS)("the commands Ave builds for git in %s", (dialect) => {
     const without = execute(dialect);
     const pushed = await run(dialect, push(), { execute: (command, folder) => without(command, folder) });
     expect(pushed.output).toMatch(/The push went through, but the remote-tracking refs of the project were not updated[\s\S]*outside/u);
+  });
+});
+
+// Settings of an earlier conversation: the time they were written says nothing here, only who can write them.
+describe("the address of a repository with nobody there", () => {
+  const address = "ssh://git@example.test/remote.git";
+  const places: Record<string, () => string> = {
+    "the project": () => project,
+    "a working tree linked to it": () => { git(project, "worktree", "add", "-q", "tree", "-b", "tree"); return join(project, "tree"); },
+    "a repository nested in it": () => { git(project, "init", "-q", "nested"); return join(project, "nested"); },
+    "a repository nested in it with its store beside it": () => { git(project, "init", "-q", "--separate-git-dir", "store", "nested"); return join(project, "nested"); },
+  };
+  const closedToCommands = (name: string): boolean => name === "the project" || name.startsWith("a working tree") || name === "a repository nested in it" && process.platform === "darwin";
+
+  it.each(Object.entries(places))("counts as its own only where isolated commands cannot write it: %s", async (name, place) => {
+    const cwd = place();
+    if (!git(cwd, "remote").includes("origin")) git(cwd, "remote", "add", "origin", address);
+    git(cwd, "commit", "-q", "--allow-empty", "-m", "here");
+    const from = (rule: "allow" | undefined) => run("bash", push(), { cwd, isolatedCanWrite: createSandboxWriteTest([project]), work: { runBegan: Date.now() + 60_000, addressRule: async () => rule } });
+    const without = await from(undefined);
+    if (closedToCommands(name)) expect(without, without.output).toMatchObject({ isError: false });
+    else {
+      expect(without).toMatchObject({ isError: true, output: "The settings of this repository lie where isolated commands can write, so its address is a new connection, and nobody is there to allow it. A saved rule for the host allows it." });
+      expect(git(remote, "for-each-ref")).toBe("");
+      const allowed = await from("allow");
+      expect(allowed, allowed.output).toMatchObject({ isError: false });
+    }
+    expect(git(remote, "rev-parse", "refs/heads/main")).toBe(git(cwd, "rev-parse", "HEAD"));
   });
 });

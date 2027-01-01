@@ -173,6 +173,10 @@ process.exit(require("node:child_process").spawnSync("git", [service.slice(4), $
 
     // A shallow repository and a linked working tree push and fetch as well.
     execFileSync("rm", [join(project, ".git", "hooks", "pre-push")]);
+    // Only macOS keeps isolated commands from the settings of a repository nested in the project. Elsewhere its address needs a saved rule.
+    const allowNested = async () => { if (process.platform !== "darwin") await manager.addRulePersist({ pattern: "WebFetch(domain:example.test)", action: "allow" }, { kind: "user" }); };
+    await newRun();
+    await allowNested();
     git(project, "clone", "-q", "--depth", "1", `file://${remote}`, "shallow");
     git(join(project, "shallow"), "remote", "set-url", "origin", "ssh://git@example.test/remote.git");
     git(project, "worktree", "add", "-q", "tree", "-b", "tree");
@@ -200,6 +204,8 @@ process.exit(require("node:child_process").spawnSync("git", [service.slice(4), $
     execFileSync("rm", ["-rf", join(project, "made"), join(project, "plant.cjs"), join(project, "shallow")]);
 
     // History that an isolated command forged: `side` is a commit the remote has, and its planted text names the remote's newest commit as its parent.
+    await newRun();
+    await allowNested();
     const forged = join(project, "forged"), forgedHead = () => remoteHead("forged");
     git(root, "clone", "-q", remote, forged);
     const commit = (message: string) => { git(forged, "commit", "-q", "--allow-empty", "-m", message); return git(forged, "rev-parse", "HEAD"); };
@@ -281,7 +287,7 @@ for (;;) if (seen() > first) { fs.appendFileSync(target, line); process.exit(); 
     expect.soft(await run("git -C forged push origin HEAD:refs/heads/resumed", "allow", "nobody", true)).toContain("new connection");
     expect.soft(remoteHead("resumed")).toBe("");
     await newRun(0);
-    expect.soft(await run("git -C forged push origin HEAD:refs/heads/resumed", "allow", "nobody", true)).toMatch(/no longer knows when this conversation began.*saved rule/u);
+    expect.soft(await run("git -C forged push origin HEAD:refs/heads/resumed", "allow", "nobody", true)).toMatch(process.platform === "darwin" ? /no longer knows when this conversation began.*saved rule/u : /lie where isolated commands can write.*saved rule/u);
 
     // Settings the person keeps for some folders only do not reach Ave's own repository, so the push says so and no other sign-in is used.
     git(forged, "remote", "set-url", "origin", "ssh://git@example.test/remote.git");

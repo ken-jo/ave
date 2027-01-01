@@ -136,7 +136,7 @@ import { MxcRuntimeRootError, MxcRuntimeRootRemovedError, MxcRuntimeRootUnsuppor
 import { observeMxcShellFilesystem, prepareMxcShellLaunch, type MxcParserPreparationStage, type MxcShellLaunch, type MxcShellPreparationStage } from "./mxc-shell-launch.js";
 import { deferWatchedReceipt } from "../permissions/windows-watched-rows.js";
 import { createContainedShellLifecycle } from "./contained-shell-lifecycle.js";
-import { buildMandatorySandboxWritePolicy, SANDBOX_LOADER_ENTRIES, SANDBOX_NAMED_ENTRIES } from "../permissions/sandbox-write-policy.js";
+import { buildMandatorySandboxWritePolicy, createSandboxWriteTest, SANDBOX_LOADER_ENTRIES, SANDBOX_NAMED_ENTRIES } from "../permissions/sandbox-write-policy.js";
 import { captureEffectNoApprover, currentEffectGateContext } from "../permissions/effect-enforcement.js";
 import { currentToolExecutionCwd } from "./execution-context.js";
 import {
@@ -4071,11 +4071,13 @@ function unattendedGitRun(
   execute: (command: string, cwd: string, ctx: ToolExecutionContext) => Promise<ToolExecutionResult>,
 ): UnattendedGitRun {
   const partContext: ToolExecutionContext = { ...ctx, unattendedGit: undefined, preparedShellInvocation: undefined, verifiedShellCommand: undefined, preCardPowerShellParse: undefined };
-  const written = deriveSandboxWritePaths({ allowedDirectories: [cwd, ctx.cwd, ...ctx.extraAllowedDirectories] }, boundarySessionOf(ctx));
+  // A folder the command was sent to is a write root of that command alone: an earlier one may have written its settings from the folder above.
+  const roots = [ctx.cwd, ...ctx.extraAllowedDirectories];
+  const written = deriveSandboxWritePaths({ allowedDirectories: isPathAllowed(canonicalizePathForMatch(cwd), { directories: roots.map(path => canonicalizePathForMatch(path)) }) ? roots : [cwd, ...roots] }, boundarySessionOf(ctx));
   return {
     cwd, dialect, work: { runBegan: work.runBegan, addressRule: work.addressRule }, timeoutMs: resolveShellTimeoutMs(timeoutSeconds), signal: ctx.abortSignal,
     folderViolation: folder => validateShellWorkingDirectory(folder, ctx.cwd, ctx.extraAllowedDirectories),
-    isolatedCanWrite: path => isPathAllowed(canonicalizePathForMatch(path), { directories: written }),
+    isolatedCanWrite: createSandboxWriteTest(written),
     execute: (command, folder, readable) => execute(command, folder, readable === undefined ? partContext : { ...partContext, isolatedRead: readable }),
   };
 }

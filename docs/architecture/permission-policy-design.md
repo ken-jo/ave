@@ -425,6 +425,14 @@ decides. The floor never replays state from another scope: a variable operand,
 or a value assigned outside the body, is declined in every body. A sensitive
 literal still visible in the outer command keeps its own floor.
 
+### Unattended Git Work With a Remote
+
+An address that a repository has had since before this conversation counts as its
+own, where its settings are closed to isolated commands. That holds for the
+project's own repository and its linked working trees on every system, and for a
+repository nested in the project on macOS only. Any other address needs a saved
+rule for its host.
+
 ### Unattended Push With a Pre-push Hook
 
 When nobody is there, Ave runs the repository's `pre-push` hook isolated, with

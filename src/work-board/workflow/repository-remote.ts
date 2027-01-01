@@ -49,7 +49,7 @@ const REF_OPERAND = /^(?![-+:])[^\s:]+(?::(?!-)[^\s:]+)?$/u;
 const KNOWN_FAILURE = new RegExp(`${SIGN_IN_FAILURE.source}|could not resolve host|repository not found|has no upstream branch|does not match any|couldn't find remote ref|refusing to fetch into|(?:connection|operation) timed out|unable to access|not currently on a branch|cannot lock ref`, "iu");
 
 interface Setting { own: boolean; origin: string; key: string; value: string }
-interface Repository { common: string; top: string; settings: Setting[]; hooks: { folder: string; own: boolean }; ownAddress: boolean }
+interface Repository { common: string; top: string; settings: Setting[]; hooks: { folder: string; own: boolean }; newAddress: string | undefined }
 /** A repository of Ave's own. `refs`: its refs before the remote was reached. */
 interface Mirror { folder: string; remote: string; url: string; refs: readonly string[] }
 
@@ -93,14 +93,20 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
     if (/[\n"]/u.test(objects) || existsSync(join(objects, "info", "alternates")) || [objects, join(objects, "pack")].some(folder => existsSync(folder) && linked(folder))) {
       refuse("The repository takes objects from another place.");
     }
-    // What says where the address stands: the settings, and for a linked working tree the files that lead to them. A program cannot set a change time back.
+    // The address is the repository's own only where no isolated command can write the settings it stands in, whenever they were written.
+    const open = settings.some(({ own, origin }) => own && !(origin.startsWith("file:") && !host.isolatedCanWrite(resolve(top, origin.slice(5)))));
+    // An address from this conversation is a new connection too, as in a repository it has just made: the settings are asked, and for a linked working tree
+    // the files that lead to them.
     const since = host.runBegan;
     const stood = (path: string): boolean => {
       const file = lstatSync(path, { throwIfNoEntry: false });
       return file === undefined || file.isDirectory() || since !== undefined && file.isFile() && (file.ctimeMs < since || writtenByAve.get(path) === versionAt(path));
     };
-    const ownAddress = [join(common, "config"), join(control, "config.worktree"), join(control, "commondir"), join(top, ".git")].every(stood);
-    return { top, common, settings, hooks: await hooksFolder(top, common), ownAddress };
+    const written = ![join(common, "config"), join(control, "config.worktree"), join(control, "commondir"), join(top, ".git")].every(stood);
+    const newAddress = open ? "The settings of this repository lie where isolated commands can write"
+      : !written ? undefined
+        : since === 0 ? "Ave no longer knows when this conversation began" : "The settings of this repository were written during this conversation";
+    return { top, common, settings, hooks: await hooksFolder(top, common), newAddress };
   }
 
   async function hooksFolder(top: string, common: string): Promise<Repository["hooks"]> {
@@ -142,7 +148,7 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
   }
 
   /** A repository of Ave's own with this one remote, the refs as they are now and the project's objects to read. */
-  async function mirror({ common, settings, ownAddress }: Repository, remote: string, use: "push" | "fetch"): Promise<Mirror> {
+  async function mirror({ common, settings, newAddress }: Repository, remote: string, use: "push" | "fetch"): Promise<Mirror> {
     const unread = "The refs of the repository could not be read.";
     const folder = mkdtempSync(join(host.privateFolder, "git-")), control = join(folder, ".git");
     const format = await read(["rev-parse", "--show-object-format"], unread);
@@ -172,8 +178,8 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
     if (!("url" in found)) return refuse("The remote has no single https or ssh address.");
     const rule = await host.addressRule(pushHost(found.url));
     if (rule === "refuse") refuse("The user's rules do not allow a connection to this address.");
-    if (!ownAddress && rule !== "allow") {
-      refuse(`${host.runBegan === 0 ? "Ave no longer knows when this conversation began" : "The settings of this repository were written during this conversation"}, so its address is a new connection, and nobody is there to allow it. A saved rule for the host allows it.`);
+    if (newAddress !== undefined && rule !== "allow") {
+      refuse(`${newAddress}, so its address is a new connection, and nobody is there to allow it. A saved rule for the host allows it.`);
     }
     return { folder, remote, url: withoutUrlSecrets(found.url), refs: await refsIn(folder) };
   }
