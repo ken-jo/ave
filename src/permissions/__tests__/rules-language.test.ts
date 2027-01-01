@@ -576,6 +576,10 @@ describe("the fixed text given to a nested shell (owner decision 2026-12-25)", (
       // The text starts its parameters, which are the words behind it.
       `sh -c '"$@"' x rm a`, `npx sh -c '"$@"' sh -c 'rm a'`, `sh -c '$1 a' x rm`, `sh -c '$0 a' rm`, `sh -c 'shift; "$@"' x y rm a`, `sh -c 'timeout 5 "$@"' x rm a`, `bash -s rm a <<< '"$@"'`,
       `bash -c 'for c in "$@"; do $c a; done' x rm`, `bash -c 'sh -c "$1"' x 'rm a'`, `bash -c 'eval "$1"' x 'rm a'`, `bash -c 'trap "$1" EXIT' x 'rm a'`, `bash -c 'printf %s "$1" | sh' x 'rm a'`,
+      // A text that holds a `$` may hand its parameters to any shell, so a command behind it is read.
+      ...['for c in "$@"; do sh -c "$c"; done', 'bash -c "$@"', 'sh -c "$1"', 'bash -c "$*"', 'echo "$*" | sh', 'printf "%s\n" "$*" | bash', 'bash <<< "$*"', 'ssh h "$@"', 'ssh h "$*"', 'echo "$1"', 'x=$#; echo $x'].map((text) => `bash -c '${text}' sh -c 'rm a'`),
+      `find . -exec sh -c 'ssh h "$@"' sh rm a {} +`, `sh -c 'ssh h "$*"' sh rm a`, `flock f pwsh -c 'rm a'`, `script -q f pwsh -c 'rm a'`, `runuser -u b -- pwsh -c 'rm a'`,
+      `bash -c "$T" sh -c 'rm a'`, `timeout 5 bash -c 'ssh h "$@"' sh -c 'rm a'`, `find . -exec sh -c 'cat "$1"' rm {} ';'`,
       `set -- rm a; "$@"`, `bash -c 'set -- rm a; "$@"'`, `f() { "$@"; }; f rm a`,
       // A program whose own language starts another one.
       "sqlite3 :memory: '.shell rm x'", "sed -e '1e rm x' f", "timeout 5 sed '1e rm x' f", "find . -exec sed '1e rm x' {} +",
@@ -586,7 +590,7 @@ describe("the fixed text given to a nested shell (owner decision 2026-12-25)", (
       "bash -x deploy.sh rm x", `sh -c 'echo "$@"' x rm a`, `bash -c 'for f; do cat "$f"; done' x rm a`, `set -- rm a; echo "$@"`, `f() { echo "$@"; }; f rm a`, `set -e; "$X" a`,
       // Everyday lines that hand their parameters on.
       `npm run x -- "$@"`, `docker run --rm img "$@"`, `bash -c 'npm run x -- "$@"' x a b`, `log() { echo "+ $*"; }; log rm a; npm test`, `run() { echo "+ $*"; "$@"; }; run npm run build`,
-      `for f in *.ts; do npx prettier "$f"; done`, `set -euo pipefail; for f in *.ts; do npx prettier "$f"; done`, `set -- a b; npm test -- "$@"`, `find . -name '*.ts' -exec sh -c 'npx prettier "$1"' _ {} ';'`, `npx sh -c 'echo hi' sh -c 'rm a'`, `find . -exec sh -c 'cat "$1"' rm {} ';'`, "bash -e ./ctl.sh rm x", "uv run --with rm python a.py", "npx -p rm tool x", "script -q f echo 'rm x'",
+      `for f in *.ts; do npx prettier "$f"; done`, `set -euo pipefail; for f in *.ts; do npx prettier "$f"; done`, `set -- a b; npm test -- "$@"`, `find . -name '*.ts' -exec sh -c 'npx prettier "$1"' _ {} ';'`, `npx sh -c 'echo hi' sh -c 'rm a'`, `find . -exec sh -c 'cat "$1"' _ {} ';'`, `bash -c 'echo hi; ls | wc -l' sh -c 'rm a'`, `bash -c 'x=$1; echo $x' _ rm`, "bash -e ./ctl.sh rm x", "uv run --with rm python a.py", "npx -p rm tool x", "script -q f echo 'rm x'",
       // The shell takes the text for an option and ends; `command -v` only looks the names up.
       "bash -c '-x; rm x'", "command -v sh -c 'rm x'",
       "sed 's/rm x/y/' f", "sqlite3 a.db 'rm x'",

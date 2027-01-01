@@ -139,8 +139,14 @@ function startsOf(argv: readonly string[], start: number): number[] {
   return [...after(verbs), ...after(["run"]).filter(index => program(index, new Set())), ...wordsAfterOptions(argv, start + 1).filter(index => program(index, MANAGER_WORDS))];
 }
 
+const NO_COMMAND = /^(?:[\d.]+[smhd]?$|\w+=|\/{1,2}[A-Za-z]$)/u;
+
+function leavesItsWords(text: Input | "none"): boolean {
+  return text === undefined || typeof text === "object" && !text.text.includes("$");
+}
+
 /** The place of the command behind a wrapper such as `timeout` or `env`, or behind `find -exec`. */
-function wrappedStarts(argv: readonly string[], start: number): number[] {
+function wrappedStarts(argv: readonly string[], start: number, parameters: Set<number>): number[] {
   const name = plainName(argv[start] ?? "");
   if (name === "find") return argv.flatMap((word, at) => at > start && /^-(?:exec|ok)(?:dir)?$/u.test(word) ? [at + 1] : []);
   // `command -v git` only looks the program up.
@@ -150,9 +156,18 @@ function wrappedStarts(argv: readonly string[], start: number): number[] {
     return verb < 0 ? [] : [placeBehindOptions(argv, verb + 1, "euw", ["--env", "--env-file", "--user", "--workdir", "--detach-keys"]) + 1].filter(at => at < argv.length);
   }
   if (name === "arch") return [placeBehindOptions(argv, start + 1, "", ["-arch", "-d", "-e"])].filter(at => at < argv.length);
-  // A shell of this family runs a script or a text, never one of its words. `cmd /c` and `powershell -Command` run theirs.
-  if (!carriesCommand(name) || name === "ssh" || SHELLS.includes(name) && !OTHER_SHELLS.has(name)) return [];
-  if (!hasWrapperGrammar(name)) return wordsAfterOptions(argv, start + 1, /^(?:[\d.]+[smhd]?$|\w+=|\/{1,2}[A-Za-z]$)/u);
+  // The words behind a script file belong to the script. Those behind a text are its parameters, which it can use only through a `$`.
+  if (!carriesCommand(name) || name === "ssh") return [];
+  if (SHELLS.includes(name) && !OTHER_SHELLS.has(name)) {
+    // Among the parameters of a text no word is surely a script file: `sh -c 'ssh h "$@"' sh rm a`.
+    const text = textForShell([name, ...argv.slice(start + 1)], "unread");
+    if (!parameters.has(start) && leavesItsWords(text)) return [];
+    const found = typeof text === "object" && text.parameters ? text.parameters.length > 0 ? [argv.length - text.parameters.length] : []
+      : wordsAfterOptions(argv, start + 1, NO_COMMAND);
+    for (const at of found) parameters.add(at);
+    return found;
+  }
+  if (!hasWrapperGrammar(name)) return wordsAfterOptions(argv, start + 1, NO_COMMAND);
   const { index, code, candidateRange } = wrapperCommand(argv, 1, start);
   const found = index < argv.length && code === undefined ? [index] : [];
   // Behind an option that Ave does not know every word may be the command, up to one that starts a command itself.
@@ -168,10 +183,13 @@ function wrappedStarts(argv: readonly string[], start: number): number[] {
 function startedCommands(argv: readonly string[], wrappers = false): string[][] {
   // `-mpipx` is `-m pipx`.
   const words = argv.some(word => RUNS_MODULE.has(plainName(word))) ? argv.flatMap(word => /^-m\w/u.test(word) ? ["-m", word.slice(2)] : [word]) : argv;
-  const starts = new Set([0]);
+  const starts = new Set([0]), parameters = new Set<number>();
   for (const start of starts) {
     if (starts.size > MAX_STARTS) break;
-    for (const next of [...startsOf(words, start), ...(wrappers ? wrappedStarts(words, start) : [])]) starts.add(next);
+    for (const next of [...startsOf(words, start), ...(wrappers ? wrappedStarts(words, start, parameters) : [])]) {
+      starts.add(next);
+      if (parameters.has(start)) parameters.add(next);
+    }
   }
   // `find` ends the command it runs with a `;` or `{} +`.
   const find = words.findIndex((word) => plainName(word) === "find");
@@ -533,7 +551,7 @@ export function readCommandLineText(program: ShellStatement | WorkPlan): Command
         } else if (call === "") elsewhere = true;
         handsOn ||= name === "eval" || SHELLS.includes(name) && (text !== undefined || OTHER_SHELLS.has(name) && readsCode(args, SHELL, true).asks)
           || textWords(name, args).length > 0;
-        if (name === "" || text === "unread") unshown += 1;
+        if (name === "" && argv.length > 0 || text === "unread") unshown += 1;
         if (text === "unread") elsewhere = true;
         else if (typeof text === "object") {
           const before = unshown;
@@ -543,7 +561,7 @@ export function readCommandLineText(program: ShellStatement | WorkPlan): Command
         else if (carriesCommand(name)) {
           const given = wrappedTexts(name, args);
           for (const text of given) visitText(text, false, input, true);
-          if (given.length === 0) for (const word of args) if (/\s/u.test(word)) visitText(word, false, input);
+          if (given.length === 0) for (const word of args) if (/\s/u.test(word)) visitText(word, false, input, OTHER_SHELLS.has(name));
         }
         if (own !== undefined) visitText(own, true, input);
         for (const text of languageTexts(started)) visitText(text, true, undefined);
