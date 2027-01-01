@@ -982,6 +982,7 @@ export function PermissionsTab({
         setNewPattern("");
         setRuleWarningPending(false);
         await refreshRules();
+        if (res.placesBeyondLimit !== undefined) setRuleInputError(t("permissionsTab.ruleFindsTooMuch", { count: res.placesBeyondLimit }));
       } else {
         const message = res.error === "invalid-pattern" || res.error === "invalid-rule" || res.error === "parse-error"
           ? t(!/^(?:Read|Edit)\(/u.test(pattern) ? "permissionsTab.rulePatternInvalid"

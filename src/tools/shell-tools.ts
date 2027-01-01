@@ -124,7 +124,7 @@ import { isPowerShellStartupPinned, POWERSHELL_STARTUP_UNPROVEN_REASON } from ".
 import {
   validateShellWorkingDirectory,
 } from "./shell-path-policy.js";
-import { rulesBehindRefusals, type SavedFileDenies } from "../permissions/rules/scoped-rule-matcher.js";
+import { rulesBehindRefusals, savedRulesNotHeldReason, type SavedFileDenies } from "../permissions/rules/scoped-rule-matcher.js";
 import { absentGitMarkerNote, annotateWithSandboxViolations, getBuiltinShellReadPolicy, getDefaultSensitiveWriteDenyPaths, getUserReadDenies, runWithSandboxWritePreflight, userReadDenyCovering } from "../permissions/os-sandbox.js";
 import { canonicalizePathForMatch, createSensitivePathMatcher, protectedControlEntryFor } from "../permissions/sensitive-paths.js";
 import { createAveHomeBoundarySnapshot } from "../permissions/ave-home-boundary-snapshot.js";
@@ -3517,6 +3517,9 @@ async function runPosixContainerShell(input: {
           ? { backgroundHandle: { sessionId, shellId: backgroundShellId } } : {}),
         ...(input.spawnAuthorization === undefined ? {} : { cwdIdentity: input.spawnAuthorization.cwdIdentity }),
       }, lifecycle));
+      if (launch.unheldRules.length > 0) {
+        return withReleaseFailures({ output: savedRulesNotHeldReason(launch.unheldRules), isError: true, metadata: {} }, await lifecycle.dispose(), "code");
+      }
       await refreshShellRemoteAuthority();
       input.signal?.throwIfAborted();
       if (input.background?.start && sessionId !== undefined) {
@@ -3703,7 +3706,6 @@ async function runPosixContainerShell(input: {
         const policyNotices = [...read.policyNotices,
           ...(launch.carvedReadLimitedAt?.map(folder => t("sandboxPolicy.carvedReadLimited", { folder })) ?? []),
           ...withheldWriteNotices(launch.narrowedWriteRoots),
-          ...launch.unheldRules.map(rule => t("sandboxPolicy.savedRuleNotHeld", { rule })),
           ...rulesBehindRefusals(collector.format(), input.cwd, input.savedFileDenies).map(rule => t("sandboxPolicy.savedRuleRefused", { rule })),
           ...(cleanupNotice === undefined ? [] : [cleanupNotice]),
         ];

@@ -106,6 +106,8 @@
       "src/tools/__tests__/bash-sandbox-home.native.test.ts",
       "src/tools/__tests__/command-line-allow.native.test.ts",
       "src/tools/__tests__/unattended-git.native.test.ts",
+      "src/tools/__tests__/linked-worktree-commit.native.test.ts",
+      "src/tools/__tests__/saved-file-denies.native.test.ts",
       "src/tools/__tests__/unattended-git-killed-host.test.ts",
       "src/tools/__tests__/browser-tools.test.ts",
       "src/tools/__tests__/document-tools-runtime.test.ts",

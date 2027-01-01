@@ -1,5 +1,5 @@
 import { heldLinuxFileDenies } from "./linux-saved-file-denies.js";
-import type { IsolatedFileDeny } from "./rules/scoped-rule-matcher.js";
+import { assertSavedRulesHeld, type IsolatedFileDeny } from "./rules/scoped-rule-matcher.js";
 import { type ChildProcess, execFile, spawn, type StdioOptions } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { accessSync, constants, realpathSync, statSync } from "node:fs";
@@ -590,7 +590,7 @@ export async function linuxHolderPolicyModel(input: {
   readonly signal?: AbortSignal;
   /** The person's saved rules this start holds, and the start's own folders. */
   readonly fileDenies?: { readonly rules: readonly IsolatedFileDeny[]; readonly own: readonly string[] };
-}): Promise<{ readonly model: PolicyModel; readonly mandatory: ReturnType<typeof buildMandatorySandboxWritePolicy> }> {
+}): Promise<{ readonly model: PolicyModel; readonly mandatory: ReturnType<typeof buildMandatorySandboxWritePolicy>; readonly savedRuleMounts: number }> {
   const sensitive = getDefaultSensitiveWriteDenyEntries();
   const routingPaths = sensitive.map(entry => typeof entry === "string" ? entry : entry.path);
   const signal = input.signal ?? new AbortController().signal;
@@ -604,14 +604,14 @@ export async function linuxHolderPolicyModel(input: {
     denies: input.fileDenies?.rules ?? [], own: [...(input.fileDenies?.own ?? []), posix.dirname(input.programs.launcher), posix.dirname(input.programs.helper)],
     lookups: input.lookups, signal, allowRead: input.allowRead, allowWrite: mandatory.allowWrite, floorPierces: input.floorPierces,
   });
-  if (saved.unheld.length > 0) log.warn({ count: saved.unheld.length }, "saved file rules cover too much to look up for this start");
+  assertSavedRulesHeld(saved.unheld);
   const reads = await projectLinuxSavedSessionDenies({
     denyRead, userDenyRead, lookups: input.lookups,
     grants: ["/", ...saved.allowRead, ...saved.allowWrite, ...saved.floorPierces], signal,
   });
   const literalRows = mandatory.denyWrite.map(entry => policyFloorRow(typeof entry === "string" ? entry : entry.path, "ro", "protected-name", true));
   return {
-    mandatory,
+    mandatory, savedRuleMounts: saved.mounts,
     model: linuxContainerPolicyModel({
       allowRead: saved.allowRead, allowWrite: saved.allowWrite, denyRead: reads.denyRead, userDenyRead: reads.userDenyRead,
       floorPierces: saved.floorPierces, derivedRows: [...saved.rows, ...reads.rows, ...literalRows], closedGitContainers: mandatory.closedGitContainers,

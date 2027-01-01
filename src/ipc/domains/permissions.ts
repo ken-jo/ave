@@ -1,3 +1,7 @@
+import { getPolicyHome } from "../../shared/policy-home.js";
+import { placesBeyondLinuxLimit } from "../../permissions/linux-saved-file-denies.js";
+import { posixPolicyLookups } from "../../permissions/mxc-posix.js";
+import { isolatedFileDenies, savedFileDenies } from "../../permissions/rules/scoped-rule-matcher.js";
 import { desktopCalls, desktopProxy, wireObject } from "../../boot/desktop-loopback.js";
 import { createCoreChannels, createCoreCommands, GESTURE_REFUSED } from "../core-command.js";
 import { announcePermissionChange } from "../permission-changes.js";
@@ -779,7 +783,10 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
       }
       deps.toolRegistry.setDenyRules(pm.getVisibilityDenyRules());
       // No explicit broadcast; PermissionManager.addAlwaysAllowed/DeniedPersist fire broadcastConfigChanged via the boot-wired setter.
-      return { ok: true, rule: { pattern: parsed.pattern, action: parsed.action } };
+      const project = conversationLoop.getSessionExecutionCwd();
+      const places = process.platform === "linux" && parsed.action === "deny" && /^(?:Read|Edit)\(.*[*?]/u.test(parsed.pattern)
+        ? await placesBeyondLinuxLimit(isolatedFileDenies(savedFileDenies(project, [parsed])), project, posixPolicyLookups(getPolicyHome(), false)) : undefined;
+      return { ok: true, rule: { pattern: parsed.pattern, action: parsed.action }, ...(places === undefined ? {} : { placesBeyondLimit: places }) };
     } catch (err) {
       return { ok: false, error: "add-failed", message: (err as Error).message };
     }

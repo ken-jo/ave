@@ -94,3 +94,35 @@ it.runIf(process.platform === "darwin")("means one file by a composed and a deco
   const denies = deny("Read(비밀.txt)".normalize("NFC"));
   expect(closedForReading(denies)?.(join(project, "비밀.txt".normalize("NFD")))).toBeDefined();
 });
+
+describe("a command without isolation", () => {
+  const decide = async (command: string, rule: string, runsSandboxed = false, mode: "strict" | "auto" | "allow" = "allow") => {
+    const manager = new PermissionManager(store);
+    await manager.addRulePersist({ pattern: rule, action: "deny" }, { kind: "user" });
+    await manager.ensureProjectRulesLoaded(project);
+    manager.setMode(mode);
+    return manager.checkDetailed("bash", "builtin", "shell", null, {
+      projectRulesCwd: project, invocationCwd: project, ruleSubject: { kind: "shell", dialect: "bash", command, cwd: project }, shellExecution: { runsSandboxed } });
+  };
+
+  it.each(["strict", "auto", "allow"] as const)("is refused when it names a closed file, in the mode %s", async mode => {
+    for (const command of ["cat key.txt", "cat ./key.txt | wc -l", "mv key.txt other.txt", "cp key.txt other.txt", `cat ${project}/key.txt`, "echo x > key.txt"]) {
+      const decision = await decide(command, "Read(key.txt)", false, mode);
+      expect(decision, command).toMatchObject({ decision: "deny", reason: expect.stringContaining("Read(key.txt)") });
+    }
+    for (const command of ["echo x > key.txt", "rm key.txt", "mv other.txt key.txt"]) {
+      const decision = await decide(command, "Edit(key.txt)", false, mode);
+      expect(decision, command).toMatchObject({ decision: "deny", reason: expect.stringContaining("Edit(key.txt)") });
+    }
+  });
+
+  it("is judged as before when it names none, or only reads what is closed for changing", async () => {
+    for (const [command, rule] of [["cat other.txt", "Read(key.txt)"], ["cat key.txt", "Edit(key.txt)"]] as const) {
+      expect((await decide(command, rule)).reason ?? "", command).not.toContain("saved rule");
+    }
+  });
+
+  it.runIf(process.platform !== "win32")("is left to the isolation when it runs in one", async () => {
+    expect((await decide("cat key.txt", "Read(key.txt)", true)).reason ?? "").not.toContain("saved rule");
+  });
+});

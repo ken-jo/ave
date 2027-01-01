@@ -1,8 +1,8 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { heldLinuxFileDenies } from "../linux-saved-file-denies.js";
+import { heldLinuxFileDenies, placesBeyondLinuxLimit } from "../linux-saved-file-denies.js";
 import { posixPolicyLookups } from "../mxc-posix.js";
 import { isolatedFileDenies, savedFileDenies } from "../rules/scoped-rule-matcher.js";
 
@@ -35,9 +35,38 @@ it.runIf(process.platform !== "win32")("closes a whole project by its first entr
   expect(result.unheld).toEqual([]);
 });
 
-it.runIf(process.platform !== "win32")("says which rule finds more than a start can mask", async () => {
-  for (let index = 0; index < 300; index += 1) writeFileSync(join(project, "a", `${index}.txt`), "");
-  expect(await held("Read(**/*.txt)")).toMatchObject({ rows: [], unheld: ["Read(**/*.txt)"] });
+it.runIf(process.platform !== "win32")("holds hundreds of places, and says which rule needs more mounts than a start can bear", async () => {
+  for (let index = 0; index < 700; index += 1) writeFileSync(join(project, "a", `${index}.pem`), "");
+  const many = await held("Read(**/*.pem)");
+  expect(many.rows).toHaveLength(700);
+  // The folder above them is held in its place too.
+  expect(many).toMatchObject({ unheld: [], mounts: 701 });
+  for (let index = 700; index < 1000; index += 1) writeFileSync(join(project, "a", `${index}.pem`), "");
+  expect(await held("Read(**/*.pem)")).toMatchObject({ rows: [], unheld: ["Read(**/*.pem)"] });
+  const denies = isolatedFileDenies(savedFileDenies(project, [{ pattern: "Read(**/*.pem)", action: "deny" }]));
+  expect(await placesBeyondLinuxLimit(denies, project, posixPolicyLookups(project, false))).toBe(1000);
+  expect(await placesBeyondLinuxLimit(isolatedFileDenies(savedFileDenies(project, [{ pattern: "Read(a/**)", action: "deny" }])), project, posixPolicyLookups(project, false))).toBeUndefined();
+});
+
+it.runIf(process.platform !== "win32")("finds what a command added, moved or renamed since the last look-up", async () => {
+  // Older than the span in which a change could carry the same time.
+  await new Promise(resolve => setTimeout(resolve, 80));
+  const look = async () => closed(await held("Read(**/key.txt)"));
+  expect(await look()).toEqual(["a/b/key.txt", "a/key.txt", "app/[id]/key.txt"]);
+  mkdirSync(join(project, "a/b/new"));
+  writeFileSync(join(project, "a/b/new/key.txt"), "");
+  expect(await look()).toContain("a/b/new/key.txt");
+  renameSync(join(project, "a/open.md"), join(project, "app/key.txt"));
+  // A program can set a folder's time of change back, but not the one the disk keeps itself.
+  utimesSync(join(project, "app"), new Date(0), new Date(0));
+  expect(await look()).toContain("app/key.txt");
+  renameSync(join(project, "a/b"), join(project, "c"));
+  expect(await look()).toEqual(["a/key.txt", "app/[id]/key.txt", "app/key.txt", "c/key.txt", "c/new/key.txt"]);
+});
+
+it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)("closes a folder it may not list as a whole", async () => {
+  chmodSync(join(project, "a/b"), 0);
+  try { expect(closed(await held("Read(**/key.txt)"))).toContain("a/b"); } finally { chmodSync(join(project, "a/b"), 0o700); }
 });
 
 it.runIf(process.platform !== "win32")("takes back what lies inside a closed folder, and keeps the run's own folders", async () => {

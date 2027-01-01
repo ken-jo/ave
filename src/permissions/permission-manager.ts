@@ -51,7 +51,7 @@ import type { ScopedPermissionRule, ScopedPermissionRuleError, ShellRuleDialect 
 import { ProjectRuleScopes, evaluatePowerShellSubject, evaluateShellSubject, shellDenyOnBoundedPrefix, type HostTerminalRuleTarget } from "./rules/rule-scopes.js";
 import { isRuleSpecifier, matchesWebFetchHost, parseRuleSpecifier } from "./rules/rule-specifier.js";
 import { isLiteralPwdOrEcho, resolveGitBashExecutable, RUNS_OTHER_CODE, sameShellExecutable, type GitBashExecutableProof, type ShellExecutableIdentity } from "./rules/git-bash-executable.js";
-import { closedForReading, closedForReadingReason, evaluateScopedRules, savedFileDenies, type SavedFileDenies, type ScopedRuleSubject, type ScopedRuleEvaluation } from "./rules/scoped-rule-matcher.js";
+import { closedByName, closedForReading, closedForReadingReason, evaluateScopedRules, savedFileDenies, type SavedFileDenies, type ScopedRuleSubject, type ScopedRuleEvaluation } from "./rules/scoped-rule-matcher.js";
 import { parseShellFloorCommand } from "./rules/shell-exfiltration.js";
 import { inspectShellCommand } from "./rules/literal-shell-inspection.js";
 import { ShellFloorContext, shellFloorInputExceeded, shellFloorParserBudgetExceeded } from "./rules/shell-floor-policy.js";
@@ -744,6 +744,20 @@ function pathGrantRemovalMatcher(root: string, preserveRoots: readonly string[] 
 const OWN_COMPUTER_JOB_MODE: ExecutionMode = "strict";
 
 /** Tools that change a file by what it holds, and answer with parts of it. */
+/** A file closed for reading is refused however a command names it, one closed for changing where the command writes it. */
+function savedRuleOfCommand(denies: SavedFileDenies | undefined): ((path: PermissionPathEvidence) => string | undefined) | undefined {
+  if (denies === undefined) return undefined;
+  return path => withLocalityDecision(() => {
+    const spellings = [path.lexical, path.canonical, path.runtimePath ?? path.canonical];
+    for (const kind of path.effect === "write" ? ["read", "edit"] as const : ["read"] as const) {
+      const judge = closedByName(denies, kind);
+      const rule = judge && spellings.map(judge).find(hit => hit !== undefined);
+      if (rule !== undefined) return rule;
+    }
+    return undefined;
+  });
+}
+
 const CONTENT_EDIT_TOOLS: ReadonlySet<string> = new Set(["edit_file", "multi_edit", "apply_patch"]);
 
 /**
@@ -2797,8 +2811,13 @@ export class PermissionManager {
     const hostBoundWriteTargets = shellExecution.environmentSnapshot !== undefined && shellPaths?.resolvedWriteTargetsOnly === true;
     const headlessGitBashFloor = gitBashHost && headless && sandboxUnavailableAsk;
     const shellAllowedDirectories = headlessGitBashFloor ? [...(shellExecution.allowedDirectories ?? [])] : [];
+    // The isolation holds the saved file rules itself. Without it, and on Windows, a command that names a closed file is refused.
+    const ruleNamedBy = projectRuleState?.ok && !brokerGuestRoute && !(shellExecution.runsSandboxed && process.platform !== "win32")
+      ? savedRuleOfCommand(savedFileDenies(projectRuleState.projectRoot, this.rules, projectRules)) : undefined;
     for (const found of [...(shellPaths?.paths ?? []), ...(powerShellPaths?.paths ?? [])]) {
       const evidence = withoutOwnStageFloor(found);
+      const closedBy = ruleNamedBy?.(found);
+      if (closedBy !== undefined) admissionDenial ??= { code: "closed-for-reading", reason: closedForReadingReason(closedBy) };
       if (evidence.admissionDenial) admissionDenial ??= { code: "credential-store", reason: evidence.admissionDenial };
       if (insideShellProject !== undefined) {
         const beyondProject = evidence.secret !== null || !isApprovedShellOperand(found.lexical, "lexical") || !isApprovedShellOperand(found.canonical, "canonical") ||

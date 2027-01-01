@@ -21,7 +21,7 @@ import { assertConfiguredLauncherEnvironment, buildLauncherEnvironment } from ".
 import { atOrUnder, canonicalPath, posixPathFoldsCase, posixPolicyLookups, singleReadPosixLookups, type PosixFilesystemGrants, type PosixPolicyLookups } from "./mxc-posix.js";
 import { buildPolicyModel, policyGrantRow, type PolicyFloorRow, type PolicyModel } from "./policy-model.js";
 import { seatbeltHoldsFileDeny, buildSeatbeltHolderProfile, rankSeatbeltPolicy, type SeatbeltHolderLabels } from "./seatbelt-profile.js";
-import type { IsolatedFileDeny } from "./rules/scoped-rule-matcher.js";
+import { assertSavedRulesHeld, type IsolatedFileDeny } from "./rules/scoped-rule-matcher.js";
 import { buildSeatbeltSandboxWritePolicy, type ClosedGitContainer } from "./sandbox-write-policy.js";
 import { getPolicyHome } from "../shared/policy-home.js";
 
@@ -87,6 +87,7 @@ export interface SeatbeltHolderFloors {
 
 /** The host's floors for a start with these write roots: `seatbeltHolderFloorRows` plus the write-root protections. */
 export async function captureSeatbeltHolderFloors(input: Pick<SeatbeltHolderLaunchInput, "cwd" | "writeRoots">, signal?: AbortSignal, fileDenies?: SeatbeltHolderFloors["fileDenies"]): Promise<SeatbeltHolderFloors> {
+  assertSavedRulesHeld(fileDenies?.rules.filter(deny => !seatbeltHoldsFileDeny(deny)).map(deny => deny.rule) ?? []);
   const sensitive = getDefaultSensitiveWriteDenyEntries();
   const mandatory = await runWithSandboxWritePreflight(signal, () => withSharedLookups(() => buildSeatbeltSandboxWritePolicy(
     [...input.writeRoots], undefined, sensitive.map(entry => typeof entry === "string" ? entry : entry.path))));
@@ -105,7 +106,7 @@ export async function captureSeatbeltHolderFloors(input: Pick<SeatbeltHolderLaun
     routingPins: Object.freeze(mandatory.routingPins),
     closedGitContainers: Object.freeze(mandatory.closedGitContainers),
     lookups: { ...lookups, foldsCase },
-    ...(fileDenies === undefined ? {} : { fileDenies: { ...fileDenies, rules: fileDenies.rules.filter(seatbeltHoldsFileDeny) } }),
+    ...(fileDenies === undefined ? {} : { fileDenies }),
   };
 }
 

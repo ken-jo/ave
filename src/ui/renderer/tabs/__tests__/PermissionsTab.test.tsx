@@ -2329,6 +2329,15 @@ describe("PermissionsTab unified permission rules", () => {
     expect(row("Read(notes/**)")).not.toHaveTextContent(t("permissionsTab.readDenyReach"));
   });
 
+  it("says at once when a saved pattern finds more than the isolation can hold", async () => {
+    const api = installApi([[]]);
+    (api.permission.addRule as unknown as ReturnType<typeof vi.fn>).mockResolvedValue({ ok: true, rule: { pattern: "Read(**/*.md)", action: "deny" }, placesBeyondLimit: 2198 });
+    await act(async () => { render(<PermissionsTab />); });
+    fireEvent.change(screen.getByTestId("permissions-rule-pattern-input"), { target: { value: "Read(**/*.md)" } });
+    await act(async () => { fireEvent.click(screen.getByTestId("permissions-rule-add")); });
+    expect(screen.getByTestId("permissions-rule-input-error")).toHaveTextContent(t("permissionsTab.ruleFindsTooMuch", { count: 2198 }));
+  });
+
   it.each(["en", "ko"] as const)("says a saved exact or prefix shell rule runs matching commands outside the sandbox unasked in %s", async (locale) => {
     // Host-shell row of the permission decision tree (owner 2026-10-29): with the sandbox off or unavailable, a saved exact OR
     // prefix allow rule runs matching commands without asking; the approval card says the same.

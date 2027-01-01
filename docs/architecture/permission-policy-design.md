@@ -3230,13 +3230,16 @@ paths with it, and the composers of the isolation turn the same list into rows, 
 - On macOS a name in composed and in decomposed form is one file, as case is one. Beside one ASCII character `?` takes a run of other characters in
   the isolation, which is wider than in the file tools. The temporary file the system's shell writes for a here-document (`sh-thd-<number>` in the
   folder the command starts in) stays open.
-- macOS holds a pattern by name, so also for files that appear later. Linux holds real paths: a pattern is looked up when the command starts.
-  If that takes too long or finds too many paths, the command runs without this rule and its result says so.
+- macOS holds a pattern by name, so also for files that appear later. Linux holds real paths: a pattern is looked up when the command starts,
+  and the result is kept as long as no folder it was read from has changed. A folder that cannot be listed is closed whole. A rule that needs
+  more than 1,000 mounts, or ten seconds to look up, refuses the command and names a spelling that works; the settings say so when it is saved.
 - A refusal inside an isolated command names the rule when the output names the path.
 - Extensions, their workers and MCP servers start with the closed files closed, by the rules of every open project. One fails to start, naming
   the rule, only when a rule closes its program or its whole folder. A rule saved while one runs holds from its next start.
-- Not held: a command without isolation, a version stored in Git, and what the person opens, attaches or names with `@`.
-- Windows: the file tools hold these rules; isolated commands, extensions and servers do not yet.
+- A command without isolation is refused when it names a file closed for reading, or writes one closed for changing. What its programs open is not held.
+- Not held either: a version stored in Git, and what the person opens or attaches.
+- Windows: the file tools hold these rules, and a command that names a closed file is refused, with isolation or without. What an isolated command's
+  programs, extensions and servers open is not held yet.
 
 Unenforceable Windows deny: every Windows deny row is admitted to the object it names before any later lookup. A row that cannot
 be admitted (a share, mapped drive or link to a remote target, a device, an unclassifiable reparse point, an incomplete walk, a

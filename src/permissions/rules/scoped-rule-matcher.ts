@@ -162,7 +162,7 @@ export function closedByName(denies: SavedFileDenies | undefined, kind: "read" |
 }
 
 export function closedForReadingReason(rule: string): string {
-  return `Closed for reading by the saved rule ${rule}`;
+  return `Closed for ${rule.startsWith("Edit(") ? "changing" : "reading"} by the saved rule ${rule}`;
 }
 
 /** The saved rules one isolated command is held by, as its composer turns them into rows. */
@@ -198,6 +198,15 @@ export function assertExtensionFoldersOpen(denies: readonly IsolatedFileDeny[], 
     const rule = denies.find(deny => deny.access === "read" && (denyCovers(deny, path) || withLocalityDecision(() => denyCovers(deny, resolvePathForPolicy(path)))))?.rule;
     if (rule !== undefined) throw new Error(t("sandboxPolicy.savedRuleStopsExtension", { rule, path }));
   }
+}
+
+/** What the isolation cannot hold does not run in it. */
+export function assertSavedRulesHeld(unheld: readonly string[]): void {
+  if (unheld.length > 0) throw new Error(savedRulesNotHeldReason(unheld));
+}
+
+export function savedRulesNotHeldReason(unheld: readonly string[]): string {
+  return [...new Set(unheld)].map(rule => t("sandboxPolicy.savedRuleNotHeld", { rule })).join("\n");
 }
 
 /** Whether a deny closes the whole folder at `path`, by its name or by a folder above it. */

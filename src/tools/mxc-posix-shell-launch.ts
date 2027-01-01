@@ -235,11 +235,12 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
         literalRows: policy.denyWrite.map(entry => policyFloorRow(typeof entry === "string" ? entry : entry.path, "ro", "protected-name", true)),
       };
     });
-    const { allowRead, denyRead, userDenyRead, lookups } = containerReadRows();
+    const { allowRead, denyRead, userDenyRead, lookups: spelled } = containerReadRows();
     const saved = await heldLinuxFileDenies({
-      denies: fileDenies, own: [...own, dirname(linuxPrograms.launcher), dirname(linuxPrograms.helper)], lookups, signal: lifecycle.signal,
+      denies: fileDenies, own: [...own, dirname(linuxPrograms.launcher), dirname(linuxPrograms.helper)], lookups: spelled, signal: lifecycle.signal,
       allowRead: input.allowRead.filter(admittedPath), allowWrite: [...mandatory.allowWrite, ...linkedWrites?.paths ?? []], floorPierces: input.floorPierces,
     });
+    const lookups = { ...spelled, savedRuleMounts: saved.mounts };
     const reads = await projectLinuxSavedSessionDenies({
       denyRead, userDenyRead, lookups, grants: [...allowRead, ...saved.allowWrite, ...saved.floorPierces], signal: lifecycle.signal,
     });
