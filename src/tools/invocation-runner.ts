@@ -3181,7 +3181,7 @@ async function runToolInvocationAttempt(
     const fileWritePolicy = isCanonicalFileTool(tool) && invocationCategory === "write" ? {
       insideProject: insideProject || guestFolder !== undefined && guestTargets.length > 0
         && guestTargets.every(({ path, effect }) => effect === "read" || path.startsWith(`${guestFolder.workload.cwd.replace(/\/$/u, "")}/`)),
-      destinationInsideProject: !insideProject && nativeFileWrite && tool.name === "copy_path" && areProjectWriteTargetsInside(
+      destinationInsideProject: !insideProject && nativeFileWrite && (tool.name === "copy_path" || tool.name === "extract_archive") && areProjectWriteTargetsInside(
         canonicalTargets.filter((target) => canonicalFilePathEffect(tool, finalInput, target.filePath, executionCwd) === "write"),
         [executionCwd, ...(permissionContext.projectDirectories ?? [])].map((root) => caseFoldForMatch(foldCanonicalPathSeparators(resolveToolPathForPermission(root, executionCwd)))),
         projectRoots, unsealedRuleSubject?.kind === "edit" ? unsealedRuleSubject.paths : undefined),

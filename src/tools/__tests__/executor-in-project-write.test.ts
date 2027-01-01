@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { ToolExecutor } from "../executor.js";
 import { ToolRegistry } from "../registry.js";
-import { ApplyPatchTool, CopyPathTool, DeleteFileTool, EditFileTool, MultiEditTool, MoveFileTool, ReadFileTool, WriteFileTool } from "../file-tools.js";
+import { ApplyPatchTool, CopyPathTool, DeleteFileTool, EditFileTool, ExtractArchiveTool, MultiEditTool, MoveFileTool, ReadFileTool, WriteFileTool } from "../file-tools.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { markCodeCheckpointUnavailable, restoreCodeCheckpoint, trackCodeCheckpointChild, withCodeCheckpoint } from "../../memory/code-checkpoints.js";
 import { reviewerJudgeOutcomeForTest } from "../../__tests__/support/reviewer-judge.js";
@@ -41,7 +41,7 @@ describe("checkpointed project file writes", () => {
     requestAndWait.mockClear();
     hasToolApprovalRecipient.mockReset().mockReturnValue(true);
     registry = new ToolRegistry();
-    for (const tool of [new WriteFileTool(), new ReadFileTool(), new EditFileTool(), new MultiEditTool(), new ApplyPatchTool(), new DeleteFileTool(), new MoveFileTool(), new CopyPathTool()]) registry.register(tool);
+    for (const tool of [new WriteFileTool(), new ReadFileTool(), new EditFileTool(), new MultiEditTool(), new ApplyPatchTool(), new DeleteFileTool(), new MoveFileTool(), new CopyPathTool(), new ExtractArchiveTool()]) registry.register(tool);
     manager = new PermissionManager(join(root, "permissions.json"));
     // Fresh installs select Default, which runs restorable in-folder writes in chat turns.
     manager.setMode("strict");
@@ -132,14 +132,17 @@ describe("checkpointed project file writes", () => {
       ["copy outside", "copy_path", ["notes.md", "../outside/new.md"], false],
       ["copy over a secret file", "copy_path", ["notes.md", ".env"], false],
       ["copy a secret file", "copy_path", [".env", "new.md"], false],
+      ["unpack in the project", "extract_archive", ["notes.md", "new"], true],
+      ["unpack an archive from outside in the project", "extract_archive", ["../outside/o.md", "new"], true],
+      ["unpack outside", "extract_archive", ["notes.md", "../outside/new"], false],
     ] as const)("%s", async (_name, tool, spelled, runs) => {
       const extra = join(root, "extra");
       for (const folder of [extra, join(root, "outside"), join(project, ".vscode")]) await mkdir(folder);
       for (const file of ["notes.md", ".env", ".vscode/tasks.json", "AGENTS.md", "../extra/o.md", "../outside/o.md"]) await writeFile(join(project, file), "kept");
       const [path, destinationPath] = spelled.map((name) => join(project, name));
-      const input = destinationPath === undefined ? { path } : { sourcePath: path, destinationPath };
+      const input = destinationPath === undefined ? { path } : tool === "extract_archive" ? { archivePath: path, destinationPath } : { sourcePath: path, destinationPath };
       // The decision is under test; a real move needs a native helper that a checkout may lack.
-      const execute = vi.spyOn({ delete_file: DeleteFileTool, move_file: MoveFileTool, copy_path: CopyPathTool }[tool].prototype, "execute").mockResolvedValue({ output: "done", isError: false });
+      const execute = vi.spyOn({ delete_file: DeleteFileTool, move_file: MoveFileTool, copy_path: CopyPathTool, extract_archive: ExtractArchiveTool }[tool].prototype, "execute").mockResolvedValue({ output: "done", isError: false });
       const attempt = async (mode: "strict" | "auto" | "allow") => {
         manager.setMode(mode);
         const [answer] = await turn(() => run(tool, input, { permissionContext: { ...context, additionalDirectories: [root], projectDirectories: [extra] } }));

@@ -320,10 +320,10 @@ export function isProjectFileEdit(tool: Pick<PermissionDecisionRequest["tool"], 
     tool.name === "multi_edit" || tool.name === "apply_patch");
 }
 
-/** The built-in tools that with nobody there change files only where an edit may: an edit, and a deletion, copy or move of a path. */
+/** The built-in tools that with nobody there change files only where an edit may: an edit, a deletion, copy or move of a path, and an unpacked archive. */
 export function isProjectFileChange(tool: Pick<PermissionDecisionRequest["tool"], "name" | "source">): boolean {
   return isProjectFileEdit(tool) || tool.source === "builtin" &&
-    (tool.name === "delete_file" || tool.name === "copy_path" || tool.name === "move_file");
+    (tool.name === "delete_file" || tool.name === "copy_path" || tool.name === "move_file" || tool.name === "extract_archive");
 }
 
 /** Applies the ordered stages in docs/architecture/permission-decision-tree.md. */

@@ -300,7 +300,7 @@ export interface PermissionCheckContext {
   shellUnresolvedOperand?: true;
   shellEscalated?: boolean;
   // Host-derived native file facts; never accepted from tool arguments.
-  fileWritePolicy?: { insideProject: boolean; /** The destination of a copy whose source lies elsewhere. */ destinationInsideProject?: boolean; checkpointAvailable?: boolean; directoryApproved: boolean; projectApprovalGeneration?: string };
+  fileWritePolicy?: { insideProject: boolean; /** The destination of a copy or an unpacked archive whose source lies elsewhere. */ destinationInsideProject?: boolean; checkpointAvailable?: boolean; directoryApproved: boolean; projectApprovalGeneration?: string };
   disposableSubstrate?: DisposableSubstrate;
   // Effective guest cwd sealed by the executor; usable only with a live confirmed broker route.
   guestCwd?: string;
@@ -2433,7 +2433,7 @@ export class PermissionManager {
     const headlessOwnerRun = context.headless === true || approvalUnavailable && ownerAwayTurn;
     const nativeShell = isNativeShellRequest({ kind: category, name: toolName, source });
     const headlessShellExecution = headlessOwnerRun && context.nativeToolLaunch === true && nativeShell && !context.disposableShellRoute;
-    // A template stage deletes, copies and moves within its confirmed envelope.
+    // A template stage deletes, copies, moves and unpacks within its confirmed envelope.
     const headlessProjectEdit = category === "write" && (unattended === undefined
       ? headlessOwnerRun && isProjectFileChange({ name: toolName, source })
       : isProjectFileEdit({ name: toolName, source }));
@@ -2548,7 +2548,7 @@ export class PermissionManager {
       secretRead ||= path.effect === "read" && evidence.secret !== null;
       notePathFacts(evidence);
       if (headlessEditTargetEligible) {
-        // The source of a copy is only read: the answer for a read decides about it, and a secret one is refused below.
+        // The source of a copy and an archive are only read: the answer for a read decides about it, and a secret one is refused below.
         headlessEditTargetEligible = path.effect === "read" || path.effect === "write" && path.runtimePath !== undefined && evidence.secret === null &&
           !evidence.protectedControl && !evidence.projectEscape &&
           [path.lexical, path.runtimePath].every(spelling =>
