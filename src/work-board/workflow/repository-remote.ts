@@ -94,7 +94,8 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
       refuse("The repository takes objects from another place.");
     }
     // The address is the repository's own only where no isolated command can write the settings it stands in, whenever they were written.
-    const open = settings.some(({ own, origin }) => own && !(origin.startsWith("file:") && !host.isolatedCanWrite(resolve(top, origin.slice(5)))));
+    const perTree = settings.some(({ own, origin }) => own && origin.endsWith("config.worktree"));
+    const open = [join(common, "config"), ...perTree ? [join(control, "config.worktree")] : []].some(path => host.isolatedCanWrite(path));
     // An address from this conversation is a new connection too, as in a repository it has just made: the settings are asked, and for a linked working tree
     // the files that lead to them.
     const since = host.runBegan;
@@ -176,10 +177,10 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
     if (missed) refuse(`The user's git settings give ${shownKey(missed.key)} for this folder only. Ave cannot follow that when nobody is there.`);
     const found = await readRemoteUrl(host.git, folder, remote, remoteGitCall(host.timeoutMs), use);
     if (!("url" in found)) return refuse("The remote has no single https or ssh address.");
-    const rule = await host.addressRule(pushHost(found.url));
+    const place = pushHost(found.url), rule = await host.addressRule(place);
     if (rule === "refuse") refuse("The user's rules do not allow a connection to this address.");
     if (newAddress !== undefined && rule !== "allow") {
-      refuse(`${newAddress}, so its address is a new connection, and nobody is there to allow it. A saved rule for the host allows it.`);
+      refuse(`${newAddress}, so its address is a new connection, and nobody is there to allow it. A saved allow rule for the host allows it: WebFetch(domain:${place.toLowerCase()})`);
     }
     return { folder, remote, url: withoutUrlSecrets(found.url), refs: await refsIn(folder) };
   }
@@ -197,6 +198,18 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
     const commands = [...(specs.size > 0 ? [[...fetch, "--no-write-fetch-head", folder, ...specs]] : []),
       ...(heads.length > 0 ? [[...fetch, folder, ...heads.map((_id, at) => `refs/ave/fetched-${at}`)]] : [])];
     return commands.length === 0 ? { ok: true, output: "", started: false } : host.runIsolatedGit(commands, folder);
+  }
+
+  /** After a push the project has every object, so an isolated git only sets the remote-tracking refs that git moved in the private repository. */
+  async function track({ folder, remote, refs }: Mirror): Promise<Ran> {
+    const tracked = (lines: readonly string[]) => new Map(lines.map(line => line.split(" ")).flatMap(([id = "", name = ""]) => name.startsWith(`refs/remotes/${remote}/`) ? [[name, id] as const] : []));
+    const before = tracked(refs), now = tracked(await refsIn(folder));
+    const commands = [...[...now].filter(([name, id]) => before.get(name) !== id).map(words => ["update-ref", ...words]),
+      ...[...before.keys()].filter(name => !now.has(name)).map(name => ["update-ref", "-d", name])];
+    let done: Ran = { ok: true, output: "", started: false };
+    // A command line has a limit, so many refs take several.
+    for (let at = 0; done.ok && at < commands.length; at += 100) done = await host.runIsolatedGit(commands.slice(at, at + 100));
+    return done;
   }
 
   /**
@@ -257,6 +270,7 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
   async function push(asked: Extract<UnattendedGitStep, { kind: "push" }>): Promise<UnattendedGitResult> {
     if (asked.skipsHook) refuse("Ave does not push with --no-verify when nobody is there. Push without it.");
     const repository = await inspect();
+    if (process.platform === "win32" && !asked.dryRun && hasHook(repository, "pre-push")) refuse("On Windows, pushing from a project with a pre-push hook does not work yet when nobody is there. Nothing was pushed.");
     const own = await mirror(repository, await remoteOf(repository, asked.remote, "push"), "push");
     const { remote, url, folder: at } = own;
     const fixed = ["--porcelain", "--no-signed", "--recurse-submodules=no"];
@@ -292,14 +306,14 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
         writeFileSync(list, updates.map(({ from, id, to, old }) => `${from} ${id} ${to} ${old}\n`).join(""));
         const hook = await host.runPrePush({ ...(isolatedFinds ? {} : { folder }), remote, url, list });
         output = hook.output.trim() === "" ? "" : `${hook.output.trimEnd()}\n`;
-        if (!hook.ok) return { ok: false, output: `${output}${hookFailure(hook, join(folder, "pre-push"))} Nothing was pushed.` };
+        if (!hook.ok) return { ok: false, output: `${output}${hookFailure(hook)} Nothing was pushed.` };
       }
       const sent = await run(["push", ...fixed, "--no-follow-tags", ...asked.flags.filter(flag => flag === "--atomic"), remote, ...updates.map(({ id, to }) => `${id}:${to}`)], at);
       const answer = pushRows(sent.stdout).map(row => ({ ...row, from: updates.find(({ to }) => to === row.to)?.from ?? row.from }));
       if (sent.code !== 0) return answer.some(({ flag }) => flag === "!") ? { ok: false, output: output + listed(url, answer) } : failed("push", url, sent.stderr, output);
       output += listed(url, answer);
-      const handed = await handOver(own);
-      if (!handed.ok) output += `\nThe push went through, but the remote-tracking refs of the project were not updated.\n${handed.output}`;
+      const handed = await track(own);
+      if (!handed.ok) output += `\nThe push arrived at the remote, so do not push again. Only the remote-tracking refs of the project could not be moved.\n${handed.output}`;
     } else output = "Everything up-to-date";
     if (!asked.upstream) return { ok: true, output };
     const current = await branch();
@@ -318,6 +332,7 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
   }
 
   async function fetch(asked: Extract<UnattendedGitStep, { kind: "fetch" }>): Promise<UnattendedGitResult> {
+    if (process.platform === "win32") refuse("On Windows, git fetch and git pull do not work yet when nobody is there. Nothing was fetched.");
     const repository = await inspect();
     const output: string[] = [];
     let merge: string | undefined;
@@ -326,7 +341,7 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
       const { remote, url, folder: at } = own;
       const { code, stderr } = await run(["fetch", "--no-recurse-submodules", ...asked.flags, remote, ...asked.refs], at);
       if (code !== 0) return failed("fetch", url, stderr, output.map(line => `${line}\n`).join(""));
-      const rows = stderr.split("\n").filter(line => /^ [ +*t=-] \S.* -> \S+(?: {2}\([\w ]+\))?$/u.test(line) && !hasControlChars(line));
+      const rows = stderr.split("\n").filter(line => /^ [ +*t=] \S.* -> \S+(?: {2}\([\w ]+\))?$/u.test(line) && !hasControlChars(line));
       output.push([`From ${url}`, ...rows].join("\n"));
       const fetched = join(at, ".git", "FETCH_HEAD");
       const wanted = (existsSync(fetched) ? readFileSync(fetched, "utf8") : "").split("\n").flatMap(line => [/^([0-9a-f]{40,64})\t\t(?:branch '(.+?)' of )?/u.exec(line) ?? []].filter(found => found.length > 0));
@@ -360,9 +375,7 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
 }
 
 /** Why the push stopped at its hook. Git reports a hook that it could not start much like one that refused, so only a command that never ran is told apart. */
-function hookFailure({ started }: Ran, file: string): string {
-  const shell = process.platform === "win32" && existsSync(file) && /^#!.*\b(?:ba|da|z)?sh\b/u.test(readFileSync(file, "latin1").split("\n", 1)[0] ?? "");
-  if (started && shell) return "The pre-push hook is written for sh, which does not run in the isolation on Windows, so the hook could not be started.";
+function hookFailure({ started }: Ran): string {
   return started ? "The pre-push hook could not be started or did not pass." : "The pre-push hook could not be started.";
 }
 

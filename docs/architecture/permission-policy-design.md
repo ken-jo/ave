@@ -433,13 +433,16 @@ project's own repository and its linked working trees on every system, and for a
 repository nested in the project on macOS only. Any other address needs a saved
 rule for its host.
 
+On Windows, `git fetch`, `git pull` and a push from a project with a pre-push
+hook do not work yet when nobody is there. Ave refuses them before the remote is
+asked and says so. Other pushes work.
+
 ### Unattended Push With a Pre-push Hook
 
 When nobody is there, Ave runs the repository's `pre-push` hook isolated, with
 `git hook run --to-stdin`, before it pushes. That needs Git 2.40 or newer in the
 isolated shell; Ave asks the version first and refuses the push with an older
-one. A push without such a hook does not need it. A hook written for `sh` does
-not run in the isolation on Windows, so that push is refused as well.
+one. A push without such a hook does not need it.
 
 ### Checked Repository Reads
 

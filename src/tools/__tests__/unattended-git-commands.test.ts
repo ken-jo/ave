@@ -68,7 +68,30 @@ afterEach(async () => {
 });
 
 describe.each(SHELLS)("the commands Ave builds for git in %s", (dialect) => {
-  it.each(["ssh://git@example.test/a/remote.git", "git@example.test:a/remote.git", "work-alias:remote.git"])("pass the check of the shell tool and do their work: %s", async (address) => {
+  it("push and set the remote-tracking refs the remote's settings map, without reading Ave's folder", async () => {
+    git(project, "remote", "add", "-t", "main", "origin", "ssh://git@example.test/remote.git");
+    const without = execute(dialect);
+    const over: Partial<UnattendedGitRun> = { execute: (command, folder) => without(command, folder) };
+    for (const message of ["second", "third"]) {
+      git(project, "commit", "-q", "--allow-empty", "-m", message);
+      const pushed = await run(dialect, push({ refs: ["HEAD:refs/heads/main", "HEAD:refs/heads/unmapped"], upstream: true }), over);
+      expect(pushed, pushed.output).toMatchObject({ isError: false });
+      expect(pushed.output).not.toContain("not updated");
+    }
+    const head = git(project, "rev-parse", "HEAD");
+    expect(git(remote, "for-each-ref", "--format=%(refname) %(objectname)")).toBe(`refs/heads/main ${head}\nrefs/heads/unmapped ${head}`);
+    expect(git(project, "for-each-ref", "--format=%(refname) %(objectname)", "refs/remotes")).toBe(`refs/remotes/origin/main ${head}`);
+  });
+
+  it("keep a push that arrived a push when the refs of the project cannot be moved", async () => {
+    git(project, "remote", "add", "origin", "ssh://git@example.test/remote.git");
+    const pushed = await run(dialect, push(), { execute: async () => ({ output: "the isolation did not start", isError: true }) });
+    expect(pushed).toMatchObject({ isError: false, metadata: { returncode: 0 } });
+    expect(pushed.output).toMatch(/^To ssh:[\s\S]*The push arrived at the remote, so do not push again\. Only the remote-tracking refs of the project could not be moved\.\nthe isolation did not start$/u);
+    expect(git(remote, "rev-parse", "refs/heads/main")).toBe(git(project, "rev-parse", "HEAD"));
+  });
+
+  it.runIf(!windows).each(["ssh://git@example.test/a/remote.git", "git@example.test:a/remote.git", "work-alias:remote.git"])("pass the check of the shell tool and do their work: %s", async (address) => {
     git(project, "remote", "add", "origin", address);
     hook("#!/bin/sh\ncat > hook-input\necho \"$1 $2\" >> hook-input\n");
     const pushed = await run(dialect, push({ upstream: true }));
@@ -95,12 +118,11 @@ describe.each(SHELLS)("the commands Ave builds for git in %s", (dialect) => {
     expect(built.map(command => /^git '(?:-c' '[^']*' ')?(\w+)'/u.exec(command)?.[1])).toEqual(expect.arrayContaining(["hook", "fetch", "pull"]));
   });
 
-  it("say why the hook stopped the push, and claim no more than is known", async () => {
+  it.runIf(!windows)("say why the hook stopped the push, and claim no more than is known", async () => {
     git(project, "remote", "add", "origin", "ssh://git@example.test/remote.git");
     hook("#!/bin/sh\necho no; exit 1\n");
     const failed = await run(dialect, push());
-    expect(failed).toMatchObject({ isError: true, output: expect.stringMatching(windows
-      ? /written for sh, which does not run in the isolation on Windows, so the hook could not be started\. Nothing was pushed\.$/u : /^no\nThe pre-push hook could not be started or did not pass\. Nothing was pushed\.$/u) });
+    expect(failed).toMatchObject({ isError: true, output: expect.stringMatching(/^no\nThe pre-push hook could not be started or did not pass\. Nothing was pushed\.$/u) });
     expect(await run(dialect, push(), { execute: async () => ({ output: "refused here", isError: true }) }))
       .toMatchObject({ isError: true, output: "refused here\nThe pre-push hook could not be started. Nothing was pushed." });
     hook("#!/no/such/program\n");
@@ -114,7 +136,7 @@ describe.each(SHELLS)("the commands Ave builds for git in %s", (dialect) => {
     expect(git(remote, "for-each-ref")).toBe("");
   });
 
-  it("need Git 2.40 for a hook, and only then", async () => {
+  it.runIf(!windows)("need Git 2.40 for a hook, and only then", async () => {
     git(project, "remote", "add", "origin", "ssh://git@example.test/remote.git");
     hook("#!/bin/sh\nexit 0\n");
     const real = execute(dialect);
@@ -130,11 +152,12 @@ describe.each(SHELLS)("the commands Ave builds for git in %s", (dialect) => {
     expect(await older("2.34.1")).toMatchObject({ isError: false });
   });
 
-  it("are refused the private folder without the one-call read", async () => {
+  it.runIf(!windows)("are refused the private folder without the one-call read", async () => {
     git(project, "remote", "add", "origin", "ssh://git@example.test/remote.git");
     const without = execute(dialect);
-    const pushed = await run(dialect, push(), { execute: (command, folder) => without(command, folder) });
-    expect(pushed.output).toMatch(/The push went through, but the remote-tracking refs of the project were not updated[\s\S]*outside/u);
+    git(project, "push", "-q", "origin", "HEAD:main");
+    const fetched = await run(dialect, fetch({ refs: ["main"] }), { execute: (command, folder) => without(command, folder) });
+    expect(fetched.output).toMatch(/outside[\s\S]*What was fetched could not be brought into the project/u);
   });
 });
 
@@ -145,9 +168,15 @@ describe("the address of a repository with nobody there", () => {
     "the project": () => project,
     "a working tree linked to it": () => { git(project, "worktree", "add", "-q", "tree", "-b", "tree"); return join(project, "tree"); },
     "a repository nested in it": () => { git(project, "init", "-q", "nested"); return join(project, "nested"); },
+    "a repository nested in it that names another working tree": () => {
+      git(project, "init", "-q", "nested");
+      mkdirSync(join(root, "elsewhere"));
+      git(join(project, "nested"), "config", "core.worktree", toForwardSlashes(join(root, "elsewhere")));
+      return join(project, "nested");
+    },
     "a repository nested in it with its store beside it": () => { git(project, "init", "-q", "--separate-git-dir", "store", "nested"); return join(project, "nested"); },
   };
-  const closedToCommands = (name: string): boolean => name === "the project" || name.startsWith("a working tree") || name === "a repository nested in it" && process.platform === "darwin";
+  const closedToCommands = (name: string): boolean => name === "the project" || name.startsWith("a working tree") || name.startsWith("a repository nested in it") && !name.includes("store") && process.platform === "darwin";
 
   it.each(Object.entries(places))("counts as its own only where isolated commands cannot write it: %s", async (name, place) => {
     const cwd = place();
@@ -157,7 +186,7 @@ describe("the address of a repository with nobody there", () => {
     const without = await from(undefined);
     if (closedToCommands(name)) expect(without, without.output).toMatchObject({ isError: false });
     else {
-      expect(without).toMatchObject({ isError: true, output: "The settings of this repository lie where isolated commands can write, so its address is a new connection, and nobody is there to allow it. A saved rule for the host allows it." });
+      expect(without).toMatchObject({ isError: true, output: "The settings of this repository lie where isolated commands can write, so its address is a new connection, and nobody is there to allow it. A saved allow rule for the host allows it: WebFetch(domain:example.test)" });
       expect(git(remote, "for-each-ref")).toBe("");
       const allowed = await from("allow");
       expect(allowed, allowed.output).toMatchObject({ isError: false });

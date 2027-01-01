@@ -287,7 +287,7 @@ for (;;) if (seen() > first) { fs.appendFileSync(target, line); process.exit(); 
     expect.soft(await run("git -C forged push origin HEAD:refs/heads/resumed", "allow", "nobody", true)).toContain("new connection");
     expect.soft(remoteHead("resumed")).toBe("");
     await newRun(0);
-    expect.soft(await run("git -C forged push origin HEAD:refs/heads/resumed", "allow", "nobody", true)).toMatch(process.platform === "darwin" ? /no longer knows when this conversation began.*saved rule/u : /lie where isolated commands can write.*saved rule/u);
+    expect.soft(await run("git -C forged push origin HEAD:refs/heads/resumed", "allow", "nobody", true)).toMatch(process.platform === "darwin" ? /no longer knows when this conversation began.*WebFetch\(domain:elsewhere\.test\)/u : /lie where isolated commands can write.*WebFetch\(domain:elsewhere\.test\)/u);
 
     // Settings the person keeps for some folders only do not reach Ave's own repository, so the push says so and no other sign-in is used.
     git(forged, "remote", "set-url", "origin", "ssh://git@example.test/remote.git");

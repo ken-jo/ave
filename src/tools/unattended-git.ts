@@ -63,6 +63,8 @@ export async function runUnattendedGitLine(line: UnattendedGitLine, run: Unatten
         }, at.step).finally(() => home.cleanup());
         tell(result.output);
         code = result.ok ? 0 : 1;
+        // A push that arrived stays one, even when the isolated step behind it could not run.
+        if (result.ok) stopped = undefined;
         if (!result.ok || result.merge === undefined || at.step.kind !== "fetch") return result.ok;
         const merged = await isolated(isolatedGitCommand([["pull", ...at.step.merge ?? [], ".", result.merge]], run.dialect), folder);
         tell(merged.output);
