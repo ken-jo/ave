@@ -1676,20 +1676,31 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: tmpdir(), sid: "S-1-5-21-1000" });
     const resolver = await import("../../lib/shell-resolver.js");
     const qualification = deferred<void>();
-    const preparing = vi.spyOn(resolver, "prepareWindowsBashAtBoot").mockReturnValueOnce(qualification.promise);
-    // The deadline passes only once the qualification is under way.
-    const expiry = vi.spyOn(TOOL_TIMEOUT_POLICY as { mxcExtensionReadinessMs: number }, "mxcExtensionReadinessMs", "get").mockReturnValue(300);
+    const underWay = deferred<void>();
+    const preparing = vi.spyOn(resolver, "prepareWindowsBashAtBoot").mockImplementationOnce(() => { underWay.resolve(); return qualification.promise; });
+    // The test ends the extension deadline itself, once the qualification is under way.
+    const DEADLINE = 1_234_567;
+    const expiry = vi.spyOn(TOOL_TIMEOUT_POLICY as { mxcExtensionReadinessMs: number }, "mxcExtensionReadinessMs", "get").mockReturnValue(DEADLINE);
+    const expired = deferred<() => void>();
+    const { setTimeout: later } = globalThis;
+    const timers = vi.spyOn(globalThis, "setTimeout").mockImplementation(((run: () => void, ms?: number, ...args: unknown[]) => {
+      if (ms === DEADLINE) expired.resolve(run);
+      return later(run, ms, ...args);
+    }) as typeof setTimeout);
     h.assertHolderRuntime.mockImplementation(() => {});
     h.detectMxc.mockResolvedValue(MXC_OK);
     try {
-      await initSandboxGate(harness.context(true, true));
-      expect(preparing).toHaveBeenCalledOnce();
+      const boot = initSandboxGate(harness.context(true, true));
+      await underWay.promise;
+      (await expired.promise)();
+      await boot;
       expect(getWindowsSandboxSubstrate()).toMatchObject({ extensionPlan: { reason: "readiness-deadline" } });
       qualification.resolve();
       await afterQueuedCallbacks();
       expect(isWindowsShellRoutePending()).toBe(false);
       expect(getWindowsSandboxSubstrate()?.shells).toBe("mxc");
     } finally {
+      timers.mockRestore();
       expiry.mockRestore();
       qualification.resolve();
       preparing.mockRestore();
