@@ -181,7 +181,7 @@ Template stages that a schedule started have [their own rules](#templates-and-sc
 - **Moving and copying** (2026-12-25): "격리된 셸에서 프로젝트 안의 파일을 `mv`나 `cp`로 옮기거나 복사할 때는 묻지 않는다. 같은 이름의 파일을 덮어쓸 때도 같다. `*` 같은 패턴을 쓰거나 프로젝트 밖으로 나갈 때는 지금처럼 묻는다."
 - **Node, Bun, Python** (2026-12-31): "Windows의 격리된 셸은 이 컴퓨터에 설치된 Node, Bun, Python 폴더를 읽고 실행할 수 있다. 그 폴더에는 쓸 수 없고, 로그인 정보가 들어 있을 수 있는 설정 파일은 읽을 수 없다."
 - "Any other kind" in the table: statements for a database, container programs, tools that work on a server, publishing, destructive forms (`rm -rf`, `git clean`, `terraform destroy`), an assignment that changes which program starts, and every option Ave cannot read. Joined commands, and text for a shell that Ave can read (`bash -c`), are judged part by part, like the commands themselves.
-- **Deny rules** also judge the fixed text that a command hands to another shell; ask and allow rules judge the command as written (2026-12-25). If Ave cannot tell whether a deny rule matches, it refuses. A deny rule on a command judges command lines, not code: what a script file or an interpreter's code (`python3 -c`, or a here-document for Python; not one for a shell) starts is not read, and the words given to a script file are free. What holds code back is the isolation.
+- **Deny rules** also judge the fixed text that a command hands to another shell; ask and allow rules judge the command as written (2026-12-25). If Ave cannot tell whether a deny rule matches, it refuses. A deny rule on a command judges command lines, not code: what a script file or an interpreter's code (`python3 -c`, or a here-document for Python; not one for a shell) starts is not read, and the words given to a script file are free. What holds code back is the isolation. The rows on secret files are alike: they cover a command that names the file, also by a pattern or in text handed to a shell. A search through subfolders (`grep -r`) or a script may still read one it passes.
 
 ### Git
 
@@ -207,7 +207,7 @@ Template stages that a schedule started have [their own rules](#templates-and-sc
 
 - **Both columns count**: with nobody there, what would ask by the column before it is refused. Command-line Allow runs still do everyday Git, read web pages and use extension tools then.
 - **Back to the model** (2026-12-24): "승인할 사람이 없어 거부된 호출은 이유와 함께 모델에게 돌려주고, 차례는 계속된다. 같은 호출은 다시 시도하지 않는다."
-- **Project files** keep being read in Default and Auto, and **secret files** are never read, whatever started the run (owner answers 2027-01-01).
+- **Project files** keep being read in Default and Auto, and no tool or command that names a **secret file** reads it, whatever started the run (owner answers 2027-01-01; for searches and scripts see [Commands in isolation](#commands-in-isolation)).
 - **Allow, files** (2026-12-24): "허용 모드에서는 사람이 없어도 작업 폴더와 허락한 폴더 안의 파일 수정을 저장된 승인 없이 한다. 보호 파일과 비밀 파일은 지금처럼 거부한다." Deleting, moving, copying and unpacking count as changing the place they write to or remove from.
 - **Command-line runs with Allow** (2026-12-31): "명령줄에서 허용으로 실행한 작업은 앞에 사람이 없어도 격리된 명령을 묻지 않고 실행한다. 프로젝트 밖, 보호된 파일, 새 네트워크 접속은 거절한다." Only the one turn the owner starts here counts, not a stored Allow mode, a helper or a schedule. The refusal of new connections is for shell commands; web pages and extension tools run. Such a run reads files outside the project (owner answers 2027-01-01).
 - **Their files** (2026-12-31): "명령줄에서 허용으로 실행한 작업은 웹이나 파일을 읽은 뒤에도 프로젝트 안의 파일을 묻지 않고 읽고 고친다. 보호된 파일은 거절한다. 확장 기능이나 다른 에이전트의 내용을 읽은 뒤에도 같다."
