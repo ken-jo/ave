@@ -9,6 +9,7 @@ import { MemoryManager } from "../memory-manager.js";
 import type { SessionMetadata } from "../session-repository.js";
 import { WindowsSessionRepository } from "../session-repository-win32.js";
 import { SessionSearchIndex } from "../session-search-index.js";
+import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { seedSession } from "./workspace-project-detach-fixtures.js";
 
@@ -585,6 +586,124 @@ describe("MemoryManager workspace project detachment", () => {
     ]);
     expect(counts.reduce((sum, count) => sum + count, 0)).toBe(1);
     expect(memory.sessions.loadSessionMetadata(SESSION_A)?.projectRoot).toBeUndefined();
+  });
+
+  it.each(["", "not JSON", '{"sessionKind":'])("reindexes a restored child without trusting its other project binding (%j)", async damage => {
+    vi.stubEnv("AVE_HOME", dir);
+    const aveDir = openFeatureNamespace("subagent", dir, { role: "ordinary" }).dir;
+    const broken = `sub-e3b0c442-${SESSION_A}`;
+    const healthy = `sub-e3b0c442-${SESSION_B}`;
+    const other = `sub-e3b0c442-${SESSION_OTHER}`;
+    const path = join(aveDir, "sessions", `${broken}.meta.json`);
+    const marker = join(aveDir, "sessions", `${broken}.detached-unreadable`);
+    const beta = "C:\\Work\\Beta";
+    const index = new SessionSearchIndex(aveDir);
+    let sessions = new WindowsSessionRepository({ aveDir });
+    try {
+      for (const id of [broken, healthy, other]) {
+        await sessions.saveSession(id, [{ role: "user", content: "child transcript" }]);
+        await sessions.saveSessionMetadata(id, {
+          sessionKind: "subagent", projectRoot: id === healthy ? ROOT : beta, projectName: id === healthy ? "Alpha" : "Beta",
+          title: id, sourceTools: ["read"],
+        });
+      }
+      expect(sessions.searchSessions("child transcript", { kind: "subagent" })).toHaveLength(3);
+      const backup = readFileSync(path);
+      writeFileSync(path, damage);
+      expect(sessions.countSessionsInProject(ROOT)).toBe(1);
+      expect(await sessions.detachSessionsFromProject(ROOT)).toBe(1);
+      expect(readFileSync(path)).toEqual(Buffer.from(damage));
+      expect(sessions.loadSessionMetadata(healthy)?.title).toBe(healthy);
+      expect(sessions.loadSessionMetadata(healthy)?.projectRoot).toBeUndefined();
+      expect(sessions.loadSessionMetadata(other)?.projectRoot).toBe(beta);
+      expect(sessions.searchSessions("child transcript", { kind: "all" }).map(hit => hit.sessionId).sort())
+        .toEqual([healthy, other].sort());
+
+      sessions.closeSearchIndex();
+      writeFileSync(path, backup);
+      const repair = join(aveDir, "sessions", ".search-repair.json");
+      writeFileSync(repair, "true\n");
+      sessions = new WindowsSessionRepository({ aveDir });
+      sessions.allowProjectRoot(ROOT);
+      expect(sessions.loadSessionMetadata(broken)).toBeNull();
+      expect(sessions.loadSession(broken)).toBeNull();
+      await expect(sessions.updateSessionRowFields(broken, { title: "Retry" })).rejects.toThrow();
+      expect(readFileSync(path)).toEqual(backup);
+      await sessions.verifyOrRebuildSearchIndex();
+      expect(existsSync(repair)).toBe(false);
+      expect(index.open()).toBe(true);
+      expect(index.query("child transcript", { kind: "all" }).map(hit => hit.sessionId).sort())
+        .toEqual([healthy, other].sort());
+      index.close();
+
+      expect(sessions.countSessionsInProject(ROOT)).toBe(1);
+      expect(existsSync(marker)).toBe(true);
+      expect(await sessions.detachSessionsFromProject(ROOT)).toBe(1);
+      expect(existsSync(marker)).toBe(false);
+      expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ sessionKind: "subagent", title: broken, sourceTools: ["read"] });
+      expect(sessions.loadSession(broken)).toMatchObject([{ role: "user", content: "child transcript" }]);
+      expect(sessions.loadSessionMetadata(other)?.projectRoot).toBe(beta);
+      expect(sessions.searchSessions("child transcript", { kind: "subagent", projectRoot: beta }).map(hit => hit.sessionId))
+        .toEqual([other]);
+      expect(sessions.searchSessions("child transcript", { kind: "subagent" })).toHaveLength(3);
+      await sessions.updateSessionRowFields(broken, { title: "Recovered" });
+      expect(sessions.loadSessionMetadata(broken)).toMatchObject({ title: "Recovered", projectRoot: undefined });
+    } finally {
+      index.close();
+      sessions.closeSearchIndex();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("deletes an isolated Windows child and its marker without requiring a repaired sidecar", async () => {
+    vi.stubEnv("AVE_HOME", dir);
+    const aveDir = openFeatureNamespace("subagent", dir, { role: "ordinary" }).dir;
+    const sessions = new WindowsSessionRepository({ aveDir });
+    const id = `sub-e3b0c442-${SESSION_A}`;
+    const path = join(aveDir, "sessions", `${id}.meta.json`);
+    const marker = join(aveDir, "sessions", `${id}.detached-unreadable`);
+    try {
+      await sessions.saveSession(id, [{ role: "user", content: "Waiting" }]);
+      writeFileSync(path, "");
+      await sessions.detachSessionsFromProject(ROOT);
+      expect(existsSync(marker)).toBe(true);
+      await sessions.deleteSession(id);
+      expect(existsSync(marker)).toBe(false);
+      expect(existsSync(path)).toBe(false);
+      expect(sessions.wasSessionDeleted(id)).toBe(true);
+    } finally {
+      sessions.closeSearchIndex();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each(["duplicate key", "access denied"])("does not isolate a child on %s", async mode => {
+    vi.stubEnv("AVE_HOME", dir);
+    const aveDir = openFeatureNamespace("subagent", dir, { role: "ordinary" }).dir;
+    const sessions = new WindowsSessionRepository({ aveDir });
+    const id = `sub-e3b0c442-${SESSION_A}`;
+    const path = join(aveDir, "sessions", `${id}.meta.json`);
+    const valid = JSON.stringify({ sessionKind: "subagent", projectRoot: ROOT });
+    const raw = mode === "duplicate key" ? `{"projectRoot":"other",${valid.slice(1)}` : valid;
+    writeFileSync(path, raw);
+    let denied = mode === "access denied";
+    const { readFileSync: read } = await vi.importActual<typeof import("node:fs")>("node:fs");
+    const access = vi.mocked(readFileSync).mockImplementation((file, options) => {
+      if (denied && file === path) throw Object.assign(new Error("denied"), { code: "EACCES" });
+      return read(file, options);
+    });
+    try {
+      expect(() => sessions.countSessionsInProject(ROOT)).toThrow();
+      await expect(sessions.detachSessionsFromProject(ROOT)).rejects.toMatchObject({ code: "SESSION_METADATA_INVALID" });
+      expect(read(path, "utf8")).toBe(raw);
+      denied = false;
+      writeFileSync(path, valid);
+      expect(sessions.loadSessionMetadata(id)?.projectRoot).toBe(ROOT);
+    } finally {
+      access.mockRestore();
+      sessions.closeSearchIndex();
+      vi.unstubAllEnvs();
+    }
   });
 
   it("reports malformed metadata instead of declaring detach success", async () => {

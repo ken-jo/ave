@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { getUsageRange, getUsageSummary } from "../../engine/usage-stats.js";
 import { normalizeSessionMetadata, SessionRepository } from "../session-repository.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
-import { syncExistingFile, type syncExistingFileSync, writeUtf8FileAtomic, writeUtf8FileAtomicSync } from "../../lib/atomic-file.js";
+import { syncExistingFile, writeFileAtomic, type syncExistingFileSync, writeUtf8FileAtomic, writeUtf8FileAtomicSync } from "../../lib/atomic-file.js";
 import { turnInflightPath, writeTurnInflightRecord } from "../session-turn-journal.js";
 
 const appendFault = vi.hoisted(() => ({ datasync: false }));
@@ -25,7 +25,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 vi.mock("../../lib/atomic-file.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../lib/atomic-file.js")>();
-  return { ...actual, syncExistingFile: vi.fn(actual.syncExistingFile), writeUtf8FileAtomic: vi.fn(actual.writeUtf8FileAtomic) };
+  return { ...actual, writeFileAtomic: vi.fn(actual.writeFileAtomic), syncExistingFile: vi.fn(actual.syncExistingFile), writeUtf8FileAtomic: vi.fn(actual.writeUtf8FileAtomic) };
 });
 
 const transcriptReads = vi.hoisted(() => [] as string[]);
@@ -101,6 +101,58 @@ describe("SessionRepository", () => {
     await cleanupTmpDir(dir);
   });
 
+  it("preserves the exact damaged original through repair and removes it on deletion", async () => {
+    const id = "aaaaaaaa-1111-2222-3333-444444444444";
+    const path = join(dir, "sessions", `${id}.jsonl`);
+    const copy = join(dir, "sessions", id, "original.damaged-jsonl");
+    const first = { role: "user", content: "surviving row" };
+    const damaged = Buffer.concat([Buffer.from(`${JSON.stringify(first)}\n{"content":"`), Buffer.from([0xff])]);
+    writeFileSync(path, damaged);
+    const rows = repository.loadSession(id) ?? [];
+    expect(rows).toHaveLength(1);
+    expect(existsSync(copy)).toBe(false);
+    await repository.saveSession(id, rows);
+    expect(readFileSync(copy)).toEqual(damaged);
+    await repository.saveSession(id, [...rows, { role: "assistant", content: "continued" }]);
+    expect(repository.loadSession(id)).toHaveLength(2);
+    expect(readFileSync(copy)).toEqual(damaged);
+    writeFileSync(path, "another damaged source");
+    writeFileSync(`${copy}.pending`, "incomplete");
+    await repository.saveSession(id, rows);
+    expect(existsSync(`${copy}.pending`)).toBe(false);
+    expect(readFileSync(`${copy}.2`, "utf8")).toBe("another damaged source");
+    for (const damagedText of ["third", "fourth", "fourth"]) {
+      writeFileSync(path, damagedText);
+      await repository.saveSession(id, rows);
+    }
+    expect(readFileSync(`${copy}.3`, "utf8")).toBe("fourth");
+    expect(existsSync(`${copy}.4`)).toBe(false);
+    expect(readFileSync(copy)).toEqual(damaged);
+    await repository.deleteSession(id);
+    expect(existsSync(copy)).toBe(false);
+    expect(existsSync(`${copy}.3`)).toBe(false);
+  });
+
+  it("retries recovery after disk exhaustion without truncating the original", async () => {
+    const id = "aaaaaaaa-1111-2222-3333-444444444444";
+    const path = join(dir, "sessions", `${id}.jsonl`);
+    const copy = join(dir, "sessions", id, "original.damaged-jsonl");
+    const damaged = '{"role":"user","content":"first"}\n{"role":';
+    writeFileSync(path, damaged);
+    const rows = repository.loadSession(id) ?? [];
+    vi.mocked(writeFileAtomic).mockImplementationOnce(async () => {
+      writeFileSync(`${copy}.pending`, damaged.slice(0, 10));
+      throw Object.assign(new Error("No space"), { code: "ENOSPC" });
+    });
+    await expect(repository.saveSession(id, rows)).rejects.toMatchObject({ code: "ENOSPC" });
+    expect(readFileSync(path, "utf8")).toBe(damaged);
+    expect(existsSync(copy)).toBe(false);
+    await repository.saveSession(id, rows);
+    expect(readFileSync(copy, "utf8")).toBe(damaged);
+    expect(existsSync(`${copy}.pending`)).toBe(false);
+    expect(repository.loadSession(id)).toHaveLength(1);
+  });
+
   it.each(["routine", "subagent", undefined] as const)("excludes result reads from %s metadata", async (sessionKind) => {
     const id = "aaaaaaaa-1111-2222-3333-444444444444";
     for (const toolHelp of ["compact-result-read", "compact-reference-catalog", "compact-file-batches"] as const) {
@@ -110,6 +162,52 @@ describe("SessionRepository", () => {
       const saved = JSON.parse(readFileSync(join(dir, "sessions", `${id}.meta.json`), "utf8"));
       expect(saved).not.toHaveProperty("toolHelp");
     }
+  });
+
+  it("edits only known fields and refuses an unreadable sidecar without overwriting it", async () => {
+    const id = "aaaaaaaa-1111-2222-3333-444444444444";
+    const path = join(dir, "sessions", `${id}.meta.json`);
+    const newer = { title: "old", sessionKind: "main", futureSetting: { enabled: true, tags: ["a"] } };
+    writeFileSync(path, JSON.stringify(newer));
+    await repository.updateSessionRowFields(id, { title: "new" });
+    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ ...newer, title: "new" });
+    for (const broken of ["{", "null", "[]"]) {
+      writeFileSync(path, broken);
+      await expect(repository.updateSessionRowFields(id, { title: "replacement" })).rejects.toThrow();
+      await expect(repository.saveSessionMetadata(id, { title: "replacement" })).rejects.toThrow();
+      expect(readFileSync(path, "utf8")).toBe(broken);
+    }
+  });
+
+  it.each(["set", "clear"])("preserves unrelated metadata when row, task and goal updates overlap (%s)", async mode => {
+    const id = "aaaaaaaa-1111-2222-3333-444444444444";
+    const time = "2026-12-20T00:00:00.000Z";
+    const kept = { sessionKind: "main" as const, toolHelp: "compact-file-batches" as const, projectRoot: dir };
+    const tasks = [{ id: "a", content: "Review", status: "pending" as const }];
+    const goal = { text: "Finish review", status: "running" as const, round: 1, ceiling: 5, createdAt: time, updatedAt: time };
+    const removable = { archivedAt: time, unreadSince: time, tasks, goal };
+    const clear = mode === "clear";
+    await repository.saveSessionMetadata(id, { ...kept, title: "Old", ...(clear ? removable : {}) });
+
+    await Promise.all([
+      repository.updateSessionRowFields(id, { title: "Renamed", archivedAt: clear ? null : time, unreadSince: clear ? null : time }),
+      repository.saveSessionTasks(id, clear ? [] : tasks),
+      repository.saveSessionGoal(id, clear ? null : goal),
+    ]);
+
+    const saved = JSON.parse(readFileSync(join(dir, "sessions", `${id}.meta.json`), "utf8"));
+    expect(saved).toEqual({ ...kept, title: "Renamed", ...(clear ? {} : removable) });
+  });
+
+  it("keeps the first request as the title when an untitled conversation gains tasks during compaction", async () => {
+    const id = "aaaaaaaa-1111-2222-3333-444444444444";
+    const tasks = [{ id: "a", content: "Review", status: "pending" as const }];
+    await Promise.all([
+      repository.keepTranscriptTitle(id, [{ role: "user", content: "First request" }]),
+      repository.saveSessionTasks(id, tasks),
+    ]);
+    await repository.keepTranscriptTitle(id, [{ role: "user", content: "Later request" }]);
+    expect(repository.loadSessionMetadata(id)).toMatchObject({ title: "First request", tasks });
   });
 
   it("validates the final tool choice and session kind when metadata keys repeat", () => {

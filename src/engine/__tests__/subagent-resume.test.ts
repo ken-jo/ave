@@ -3,8 +3,7 @@ import { trackPermissionEvents } from "../../__tests__/support/permission-events
 // Resume rehydrates frozen history and scope; it never reauthorizes against the live parent registry.
 import { RULE_PROVENANCE } from "../../permissions/decision-provenance.js";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { mkdirSync, mkdtempSync, existsSync, readdirSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { t } from "../../i18n/index.js";
@@ -540,6 +539,106 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       expect(metadata?.projectName).toBeUndefined();
     } finally {
       restore();
+    }
+  });
+
+  it.each(["valid", "missing", "truncated", "empty", "not JSON", "invalid UTF-8", "invalid role", "orphan result"])(
+    "only resumes an authorized waiting child with an intact transcript (%s)", async mode => {
+      const { subStore, runner } = makeNoopRunner();
+      const id = "sub-e3b0c442-76b2a5c4-b846-48a7-9db0-889f91ab7f21";
+      await subStore.sessions.saveSessionMetadata(id, {
+        sessionKind: "subagent", subAgentTitle: "waiting", sourceTools: ["noop"],
+        subAgentTaskState: "TASK_STATE_INPUT_REQUIRED", subAgentSuspensionReason: "budget",
+      });
+      const path = join(tmpHome, "subagent", "sessions", `${id}.jsonl`);
+      const first = { role: "user", content: "PRIVATE_ROW original request" };
+      if (mode === "valid") {
+        await subStore.sessions.saveSession(id, [first, { role: "assistant", content: "Earlier answer" }]);
+      } else if (mode === "truncated") {
+        writeFileSync(path, `${JSON.stringify(first)}\n{"role":"assistant","content":"PRIVATE_ROW`);
+      } else if (mode === "invalid UTF-8") {
+        writeFileSync(path, Buffer.concat([Buffer.from('{"role":"user","content":"'), Buffer.from([0xff]), Buffer.from('"}')]));
+      } else if (mode === "orphan result") {
+        writeFileSync(path, JSON.stringify({ ...first, role: "tool_result" }));
+      } else if (mode === "invalid role") {
+        writeFileSync(path, JSON.stringify({ ...first, role: ["user"] }));
+      } else if (mode === "empty") {
+        writeFileSync(path, "");
+      } else if (mode === "not JSON") {
+        writeFileSync(path, "PRIVATE_ROW invalid text\n");
+      }
+      const before = existsSync(path) ? readFileSync(path) : undefined;
+      const metaPath = join(tmpHome, "subagent", "sessions", `${id}.meta.json`);
+      const waiting = readFileSync(metaPath);
+      const provider = new ScriptedProvider(endTurnScript("Continuation accepted"));
+      const restore = patchProvider(provider);
+      const onError = vi.fn();
+      try {
+        const result = await runner.resume(id, "continue", "waiting", { onError });
+        if (mode === "valid") {
+          expect(result.ok).toBe(true);
+          expect(result.summary).toContain("Continuation accepted");
+          expect(provider.turnsServed).toBe(1);
+          expect(JSON.stringify(provider.observedMessages)).toContain("Earlier answer");
+          return;
+        }
+        expect(result.ok).toBe(false);
+        expect(provider.turnsServed).toBe(0);
+        expect(provider.observedMessages).toEqual([]);
+        expect(JSON.stringify([result, onError.mock.calls])).not.toContain("PRIVATE_ROW");
+        if (mode === "missing") expect(existsSync(path)).toBe(false);
+        else {
+          expect(readFileSync(path)).toEqual(before);
+          expect(readFileSync(metaPath)).toEqual(waiting);
+          await expect(subStore.sessions.saveSession(id, [first])).rejects.toThrow(/child transcript/);
+          expect(readFileSync(path)).toEqual(before);
+
+          writeFileSync(path, [first, { role: "assistant", content: "Earlier answer" }].map(row => JSON.stringify(row)).join("\n"));
+          const retry = await runner.resume(id, "continue", "waiting");
+          expect(retry).toMatchObject({ ok: true, childSessionId: id, stopReason: "end_turn" });
+          expect(provider.turnsServed).toBe(1);
+        }
+      } finally {
+        restore();
+      }
+    },
+  );
+
+  it("keeps the live waiting child available after refusing a damaged transcript", async () => {
+    const { subStore, runner } = makeNoopRunner();
+    const origin = "092d865f-192a-48ae-8603-8a838c39d4dc";
+    const restore = patchProvider(waitingSpawnProvider());
+    const spawned = await runner.spawn({
+      title: "waiting",
+      instructions: "collect evidence",
+      toolScope: exactToolScope(["noop"]),
+      maxRounds: 2,
+      originSessionId: origin,
+      spawnId: "original",
+    }).finally(restore);
+    const id = spawned.childSessionId;
+    const waiting = runner.getRunStatus(id, origin);
+    expect(waiting?.taskState).toBe("TASK_STATE_INPUT_REQUIRED");
+    const path = join(tmpHome, "subagent", "sessions", `${id}.jsonl`);
+    const intact = readFileSync(path);
+    // Individually valid rows are still corrupt if the tool result has no preceding call.
+    writeFileSync(path, JSON.stringify({ role: "tool_result", toolUseId: "missing", content: "unpaired" }));
+    const provider = cleanSpawnProvider();
+    const restoreProvider = patchProvider(provider);
+    try {
+      const refusal = await runner.resume(id, "continue", "waiting", undefined, origin, "damaged-attempt");
+      expect(refusal.ok).toBe(false);
+      expect(provider.turnsServed).toBe(0);
+      expect(runner.getRunStatus(id, origin)).toEqual(waiting);
+      expect(runner.getRunStatus("original", origin)).toEqual(waiting);
+
+      writeFileSync(path, intact);
+      const retry = await runner.resume(id, "continue", "waiting", undefined, origin, "retry");
+      expect(retry).toMatchObject({ ok: true, childSessionId: id, stopReason: "end_turn" });
+      expect(provider.turnsServed).toBe(1);
+      expect(subStore.sessions.loadSessionMetadata(id)?.budgetResumeCount).toBe(1);
+    } finally {
+      restoreProvider();
     }
   });
 
@@ -1305,6 +1404,77 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
     await expect(allocate(activeOrigin)).resolves.toMatchObject({
       ok: true,
       envelope: { treeSequence: 6 },
+    });
+  });
+
+  it.each([
+    ["spawn", "interrupted"], ["spawn", "end_turn"],
+    ["resume", "interrupted"], ["resume", "end_turn"],
+  ] as const)("records a local %s outcome after project removal (%s)", async (entry, stopReason) => {
+    const root = join(tmpHome, "child-project");
+    mkdirSync(root);
+    const originSessionId = "2eb454b8-ed84-4261-8f58-4f486ee05f13";
+    const { runner, subStore, toolRegistry } = makeNoopRunner();
+    const input = {
+      title: "local child", instructions: "work", originSessionId, projectRoot: root,
+      toolScope: exactToolScope(["noop"]), maxRounds: 1,
+    };
+    const start = async () => {
+      const restore = patchProvider(waitingSpawnProvider());
+      return runner.spawn(input).finally(restore);
+    };
+    const waiting = entry === "resume" ? await start() : undefined;
+    if (waiting) expect(waiting.incomplete).toBe(true);
+
+    const restore = patchProvider(cleanSpawnProvider());
+    const run = vi.spyOn(ConversationLoop.prototype, "runTurn").mockImplementationOnce(
+      async (_input, _callbacks, _signal, options) => {
+        const id = options?.sessionIdOverride;
+        if (!id) throw new Error("missing child session");
+        if (!waiting) await subStore.sessions.saveSession(id, [{ role: "user", content: "work" }]);
+        expect(subStore.sessions.loadSessionMetadata(id)).toMatchObject({
+          projectRoot: root, subAgentTaskState: waiting ? "TASK_STATE_WORKING" : "TASK_STATE_SUBMITTED",
+        });
+        expect(await runner.detachSessionsFromProject(root)).toBe(1);
+        if (stopReason === "interrupted") runner.revokeWorkspaceRoot(root);
+        return { text: "answer", toolCalls: [], route: "default", stopReason };
+      },
+    );
+    const result = await (waiting
+      ? runner.resume(waiting.childSessionId, "finish", input.title, undefined, originSessionId)
+      : runner.spawn(input)).finally(restore);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject(stopReason === "interrupted"
+      ? { ok: false, stopReason }
+      : { ok: true, stopReason, summary: "answer" });
+    expect(subStore.sessions.loadSessionMetadata(result.childSessionId)).toMatchObject({
+      originSessionId, projectRoot: undefined, projectName: undefined,
+      subAgentTaskState: stopReason === "interrupted" ? "TASK_STATE_CANCELED" : "TASK_STATE_COMPLETED",
+    });
+    expect(makeRunner(toolRegistry, subStore).isSubAgentOriginActive(originSessionId)).toBe(false);
+  });
+
+  it("rejects a replacement project when saving a local child outcome", async () => {
+    const root = join(tmpHome, "original");
+    const replacement = join(tmpHome, "replacement");
+    mkdirSync(root);
+    mkdirSync(replacement);
+    const { runner, subStore } = makeNoopRunner();
+    const restore = patchProvider(cleanSpawnProvider());
+    vi.spyOn(ConversationLoop.prototype, "runTurn").mockImplementationOnce(
+      async (_input, _callbacks, _signal, options) => {
+        const id = options?.sessionIdOverride;
+        if (!id) throw new Error("missing child session");
+        await subStore.sessions.updateSessionMetadata(id, current => ({ ...current, projectRoot: replacement }), { projectRoot: replacement });
+        return { text: "answer", toolCalls: [], route: "default", stopReason: "end_turn" };
+      },
+    );
+    const result = await runner.spawn({
+      title: "child", instructions: "work", projectRoot: root, toolScope: exactToolScope(["noop"]),
+    }).finally(restore);
+    expect(result.ok).toBe(false);
+    expect(subStore.sessions.loadSessionMetadata(result.childSessionId)).toMatchObject({
+      projectRoot: replacement, subAgentTaskState: "TASK_STATE_SUBMITTED",
     });
   });
 
@@ -2407,7 +2577,15 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       },
     };
     restore = patchProvider(slowProvider);
-    const saveSpy = vi.spyOn(subStore.sessions, "saveSessionMetadata");
+    const writes: unknown[] = [];
+    const update = subStore.sessions.updateSessionMetadata.bind(subStore.sessions);
+    const saveSpy = vi.spyOn(subStore.sessions, "updateSessionMetadata").mockImplementation((id, edit, options) =>
+      update(id, current => {
+        const next = edit(current);
+        writes.push(next);
+        return next;
+      }, options),
+    );
     try {
       const attempts = [
         runner.resume(resumeId, "continue A", "concurrent"),
@@ -2422,11 +2600,11 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       expect(rejected).toHaveLength(1);
       expect(rejected[0].error).toMatch(/already in flight/i);
       expect(saveSpy).toHaveBeenCalledTimes(2);
-      expect(saveSpy.mock.calls[0]?.[1]).toMatchObject({
+      expect(writes[0]).toMatchObject({
         subAgentTaskState: "TASK_STATE_WORKING",
         subAgentSuspensionReason: undefined,
       });
-      expect(saveSpy.mock.calls[1]?.[1]).toMatchObject({
+      expect(writes[1]).toMatchObject({
         subAgentTaskState: "TASK_STATE_COMPLETED",
         subAgentSuspensionReason: undefined,
       });
@@ -2655,19 +2833,20 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
     });
     restore();
 
-    const originalSave = subStore.sessions.saveSessionMetadata.bind(subStore.sessions);
+    const originalUpdate = subStore.sessions.updateSessionMetadata.bind(subStore.sessions);
     let saveCount = 0;
     const savedStates: unknown[] = [];
     const saveSpy = vi
-      .spyOn(subStore.sessions, "saveSessionMetadata")
-      .mockImplementation(async (sessionId, next) => {
+      .spyOn(subStore.sessions, "updateSessionMetadata")
+      .mockImplementation((sessionId, edit, options) => originalUpdate(sessionId, current => {
+        const next = edit(current);
         saveCount += 1;
-        savedStates.push(next.subAgentTaskState);
+        savedStates.push(next?.subAgentTaskState);
         if (saveCount === 2) {
           throw new Error("final metadata write failed");
         }
-        await originalSave(sessionId, next);
-      });
+        return next;
+      }, options));
     const provider = cleanSpawnProvider();
     restore = patchProvider(provider);
     try {
@@ -2734,7 +2913,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
     });
     restore();
 
-    const originalSave = subStore.sessions.saveSessionMetadata.bind(subStore.sessions);
+    const originalUpdate = subStore.sessions.updateSessionMetadata.bind(subStore.sessions);
     let saveCount = 0;
     const savedStates: unknown[] = [];
     let signalFinalSave!: () => void;
@@ -2746,15 +2925,18 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       releaseFinalSave = resolve;
     });
     const saveSpy = vi
-      .spyOn(subStore.sessions, "saveSessionMetadata")
-      .mockImplementation(async (sessionId, next) => {
+      .spyOn(subStore.sessions, "updateSessionMetadata")
+      .mockImplementation(async (sessionId, edit, options) => {
         saveCount += 1;
-        savedStates.push(next.subAgentTaskState);
         if (saveCount === 2) {
           signalFinalSave();
           await finalSaveGate;
         }
-        await originalSave(sessionId, next);
+        await originalUpdate(sessionId, current => {
+          const next = edit(current);
+          savedStates.push(next?.subAgentTaskState);
+          return next;
+        }, options);
       });
     const provider = cleanSpawnProvider();
     restore = patchProvider(provider);
@@ -2960,7 +3142,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       subAgentSuspensionReason: "budget",
     });
     // Supply valid history so refusal proves ownership is checked before loading it.
-    await subStore.sessions.saveSession(resumeId, []);
+    await subStore.sessions.saveSession(resumeId, [{ role: "user", content: "original task" }]);
 
     const guardProvider = new ScriptedProvider(endTurnScript("CROSS-SESSION-MUST-NOT-RUN"));
     const restoreGuard = patchProvider(guardProvider);
@@ -3292,14 +3474,15 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       subAgentMemoryManager: subStore,
       agentMessageBus: bus,
     });
-    const originalSave = subStore.sessions.saveSessionMetadata.bind(subStore.sessions);
-    vi.spyOn(subStore.sessions, "saveSessionMetadata").mockImplementation(
-      async (id, meta) => {
-        if (meta.subAgentTaskState === "TASK_STATE_FAILED") {
+    const originalUpdate = subStore.sessions.updateSessionMetadata.bind(subStore.sessions);
+    vi.spyOn(subStore.sessions, "updateSessionMetadata").mockImplementation(
+      (id, edit, options) => originalUpdate(id, current => {
+        const next = edit(current);
+        if (next?.subAgentTaskState === "TASK_STATE_FAILED") {
           throw new Error("terminal overwrite failed");
         }
-        await originalSave(id, meta);
-      },
+        return next;
+      }, options),
     );
     const provider = new ScriptedProvider([
       [

@@ -810,9 +810,9 @@ export async function applyBoundaryToSession(
           messageCountAtTrigger: prevMessageCount,
           compactNum: self.compactNum,
         };
-        const existingMeta = self.deps.memoryManager.sessions.loadSessionMetadata(sessionId) ?? {};
-        const updatedMeta = self.deps.memoryManager.sessions.appendCheckpoint(existingMeta, checkpointEntry);
-        await self.deps.memoryManager.sessions.saveSessionMetadata(sessionId, updatedMeta);
+        const { sessions } = self.deps.memoryManager;
+        await sessions.updateSessionMetadata(sessionId, (current) =>
+          sessions.appendCheckpoint(current ?? {}, checkpointEntry));
       } catch (storageErr) {
         log.warn(`applyBoundaryToSession: content-truncated checkpoint persist failed — ${(storageErr as Error).message}`);
       }
@@ -874,12 +874,11 @@ export async function applyBoundaryToSession(
         messageCountAtTrigger: prevMessageCount,
         compactNum: self.compactNum,
       };
-      const existingMeta = self.deps.memoryManager.sessions.loadSessionMetadata(sessionId) ?? {};
-      const updatedMeta = self.deps.memoryManager.sessions.appendCheckpoint(existingMeta, checkpointEntry);
-      await self.deps.memoryManager.sessions.saveSessionMetadata(sessionId, {
-        ...updatedMeta,
+      const { sessions } = self.deps.memoryManager;
+      await sessions.updateSessionMetadata(sessionId, (current) => ({
+        ...sessions.appendCheckpoint(current ?? {}, checkpointEntry),
         summaryPreamble: preamble,
-      });
+      }));
     } catch (storageErr) {
       log.warn(`applyBoundaryToSession: checkpoint persist failed — ${(storageErr as Error).message}`);
     }

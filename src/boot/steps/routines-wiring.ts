@@ -154,13 +154,12 @@ export async function wireRoutinesScheduler(ctx: BootContext): Promise<void> {
   const createScheduleChat = (routine: RoutineRecord, title: string): Promise<string> =>
     routinesStore.createScheduleChat(routine.id, async (chatId) => {
       if (!memoryManager.sessions.hasSessionTranscript(chatId)) await memoryManager.sessions.saveSession(chatId, []);
-      if (!memoryManager.sessions.hasSessionMetadataFile(chatId)) {
-        await memoryManager.sessions.saveSessionMetadata(chatId, {
-          sessionKind: "main",
-          title,
-          ...(routine.projectRoot ? { projectRoot: routine.projectRoot } : {}),
-        });
-      }
+      const { projectRoot } = routine;
+      await memoryManager.sessions.updateSessionMetadata(chatId, (current) => current ? undefined : {
+        sessionKind: "main",
+        title,
+        ...(projectRoot ? { projectRoot } : {}),
+      }, { projectRoot });
     });
 
   interface InitialScheduleRuns {

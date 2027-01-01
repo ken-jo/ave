@@ -7,6 +7,7 @@ import type { ModelPick } from "../../shared/orchestrator.js";
 import type { ChatRouteRef } from "../../shared/chat-route.js";
 import type { GenericMessage } from "../llm/types.js";
 import type { TurnCallbacks, WorkspaceRootRevocationOptions } from "./types.js";
+import { SessionTranscriptCorruptError } from "../../memory/session-repository.js";
 import { normalizeToolPairInvariant } from "../conversation-history.js";
 import { endShellSession } from "../../tools/shell-tools.js";
 import { disposeSessionFileReads } from "../../tools/file-read-state.js";
@@ -376,7 +377,9 @@ async function loadHeldSession(
 ): Promise<boolean> {
     const sessions = self.deps.memoryManager.sessions;
     const source = sessions.largeResumeSource?.(sessionId);
-    const messages = source ? [] : sessions.loadSession(sessionId);
+    const messages = source ? [] : self.sessionKind === "subagent"
+      ? sessions.loadSession(sessionId, "resume-child")
+      : sessions.loadSession(sessionId);
     if (!messages) return false;
 
     if (self.history.length > 0) {
@@ -387,6 +390,8 @@ async function loadHeldSession(
 
     const normalized = normalizeToolPairInvariant(messages as import("../llm/types.js").GenericMessage[]);
     if (normalized.removedMessages > 0 || normalized.removedToolCalls > 0) {
+      // A resumed child cannot authorize discarding earlier tool evidence.
+      if (self.sessionKind === "subagent") throw new SessionTranscriptCorruptError("Invalid child tool history");
       log.warn(
         `loadSession: repaired invalid tool history for ${sessionId} (removedMessages=${normalized.removedMessages}, removedToolCalls=${normalized.removedToolCalls})`,
       );
@@ -625,14 +630,14 @@ export async function saveConversationRoute(
 ): Promise<void> {
   if (self.deps.disableSessionPersistence) return;
   const { sessions } = self.deps.memoryManager;
-  const metadata = sessions.loadSessionMetadata(self.sessionId) ?? {
-    sessionKind: self.sessionKind,
-    // As when a chat starts: the default directory is no project of its own.
-    ...(self.sessionProjectIsDefault ? {} : currentProjectContext(self)),
-  };
-  await sessions.saveSessionMetadata(self.sessionId, {
-    ...metadata, ...(self.sessionToolHelp ? { toolHelp: self.sessionToolHelp } : {}), chatRoute, modelPick,
-  });
+  const { sessionId, sessionKind, sessionToolHelp } = self;
+  // As when a chat starts: the default directory is no project of its own.
+  const project = self.sessionProjectIsDefault ? undefined : currentProjectContext(self);
+  await sessions.updateSessionMetadata(sessionId, (current) => ({
+    ...(current ?? { sessionKind, ...project }),
+    ...(!current?.toolHelp && sessionToolHelp ? { toolHelp: sessionToolHelp } : {}),
+    chatRoute, modelPick,
+  }), { projectRoot: project?.projectRoot });
 }
 
 export async function branchFromCheckpoint(self: ConversationLoop, compactNum: number): Promise<{

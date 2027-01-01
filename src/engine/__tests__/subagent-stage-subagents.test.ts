@@ -21,7 +21,7 @@ import { backgroundShellManager, listShellTasks } from "../../tools/shell-tools.
 import { createStageRequestOutputTool } from "../../tools/stage-request-output.js";
 import { ConversationLoop, type TurnResult } from "../conversation-loop.js";
 import { exactToolScope, PARENT_ALL_TOOL_SCOPE, SubAgentRunner } from "../subagent-runner.js";
-import { makeSubagentLoopDeps, patchLoopProvider } from "./support/subagent-loop-fixtures.js";
+import { makeChildMetadataStore, makeSubagentLoopDeps, patchLoopProvider } from "./support/subagent-loop-fixtures.js";
 
 import { endUnattendedStage, registerUnattendedStage } from "../../permissions/unattended-lane-registry.js";
 import { createToolEffectResolver } from "../../permissions/tool-effect-evidence.js";
@@ -50,7 +50,7 @@ function fixture(saveSessionMetadata: (sessionId: string) => Promise<void> = asy
     parentDeps: makeSubagentLoopDeps(registry, { approvalGate: gate, supportsA2AParentDelivery: true }),
     toolRegistry: registry,
     subAgentMemoryManager: {
-      sessions: { saveSessionMetadata },
+      sessions: makeChildMetadataStore(saveSessionMetadata),
     } as never,
   });
   const tool = createAgentSpawnTool({ getRunner: () => runner, emit: () => undefined });
