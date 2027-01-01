@@ -157,7 +157,7 @@ async function checkIndependentClose() {
 
 // An isolated copy gets its own pipe name (the image's file identity).
 // Count only this run's processes. Never stop a service found by enumeration.
-async function checkWindowsSharing() {
+async function checkWindowsSharing(recovery = false) {
   const root = process.env.AVE_TEST_TMP_ROOT;
   assert(root && isAbsolute(root), "Set AVE_TEST_TMP_ROOT to a private scratch directory");
   const { DatabaseSync } = await import("node:sqlite");
@@ -180,6 +180,13 @@ async function checkWindowsSharing() {
     "Where-Object { $_.ExecutablePath -and $_.ExecutablePath.EndsWith($env:AVE_TRIAL_IMAGE.Substring(2),[StringComparison]::OrdinalIgnoreCase) }",
     "ForEach-Object ProcessId",
   ].join(" | "))).split(/\s+/u).filter(Boolean).map(Number);
+  async function drained() {
+    const end = performance.now() + deadlineMs;
+    while ((await pids()).length) {
+      assert(performance.now() < end, "Shared service remained after the last client closed");
+      await delay(100);
+    }
+  }
   function client(home: string, wrongKey = false) {
     const children: ChildProcess[] = [];
     const core = new CoreProcess(image, deadlineMs, (file, args, options) => {
@@ -199,6 +206,10 @@ async function checkWindowsSharing() {
   }
   try {
     await copyFile(resolve(executable), image);
+    if (recovery) {
+      const { checkSessionRecovery } = await import("./lib/windows-session-recovery.js");
+      return await checkSessionRecovery(image, pids, drained);
+    }
     const sid = await powershell("[Security.Principal.WindowsIdentity]::GetCurrent().User.Value");
     assert.match(sid, /^S-1-[0-9-]+$/u);
     async function profile(name: string) {
@@ -281,11 +292,7 @@ async function checkWindowsSharing() {
     assert.equal(survivor.core.epoch, 1);
     assert.deepEqual((await pids()).sort(), [service, survivor.children[0].pid].sort());
     await survivor.core.shutdown();
-    const end = performance.now() + deadlineMs;
-    while ((await pids()).length) {
-      assert(performance.now() < end, "Shared service remained after the last client closed");
-      await delay(100);
-    }
+    await drained();
     return { profiles: 2, services: 1, refusedKey: true, refusedWriters: 2, refusedWrite: true, refusedGrants: 2, restoredEpoch: 2, survivors: 1, residual: 0 };
   } finally {
     await Promise.allSettled(clients.map(core => core.shutdown()));
@@ -295,6 +302,11 @@ async function checkWindowsSharing() {
 }
 
 async function main() {
+  if (process.argv[3] === "--windows-recovery") {
+    assert.equal(process.platform, "win32");
+    console.log(JSON.stringify({ protocol: CORE_PROTOCOL_VERSION, recovery: await checkWindowsSharing(true) }));
+    return;
+  }
   if (process.argv[3] === "--windows-sharing") {
     assert.equal(process.platform, "win32");
     console.log(JSON.stringify({ protocol: CORE_PROTOCOL_VERSION, sharing: await checkWindowsSharing() }));
@@ -309,6 +321,6 @@ async function main() {
 }
 
 void main().catch(error => {
-  console.error(error);
+  console.error(process.argv[3] === "--windows-recovery" ? "Windows session recovery check failed" : error);
   process.exitCode = 1;
 });
