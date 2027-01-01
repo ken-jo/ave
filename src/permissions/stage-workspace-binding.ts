@@ -5,7 +5,7 @@ import { admitLocalRoute, localFs, matcherMemo, withLocalityDecision } from "../
 import { inspectPhysicalFilesystemPath, relativeNativePath, tryNativeRealpath } from "../shared/shell-filesystem-path.js";
 import { isWindowsPathAtOrUnder } from "../shared/windows-paths/containment.js";
 import { isStageWorkspaceProjectSegment } from "../shared/stage-workspace-path.js";
-import { protectedControlEntryFor } from "./sensitive-paths.js";
+import { caseFoldForMatch, foldCanonicalPathSeparators, protectedControlEntryFor } from "./sensitive-paths.js";
 
 /** Host-minted, memory only: a session id to the one real stage folder it works in. Never a path-prefix rule. */
 const bindings = new Map<string, string>();
@@ -52,12 +52,17 @@ export function boundStageWorkspace(sessionId: string): string | undefined {
   return bindings.get(sessionId);
 }
 
+const foldSpelling = (path: string): string => caseFoldForMatch(foldCanonicalPathSeparators(path));
+
 /** The protected name in `path`. The workspace of the session's own stage lies in Ave's folder, so there only the names below it count. */
 export function protectedEntryInSession(sessionId: string | undefined, path: string): string | undefined {
   const entry = protectedControlEntryFor(path);
   const own = sessionId === undefined ? undefined : bindings.get(sessionId);
-  if (entry !== "application-home" || own === undefined || !path.startsWith(own) || !isOwnStageWorkspacePath(sessionId, path)) return entry;
-  return path === own ? undefined : protectedControlEntryFor(path.slice(own.length), (value) => value, { inspectHostFiles: false });
+  if (entry !== "application-home" || own === undefined) return entry;
+  // The canonical spelling of a path is folded, the bound folder is not.
+  const spelled = foldSpelling(path), root = foldSpelling(own);
+  if (spelled !== root && !spelled.startsWith(`${root}/`) || !isOwnStageWorkspacePath(sessionId, path)) return entry;
+  return spelled === root ? undefined : protectedControlEntryFor(spelled.slice(root.length), (value) => value, { inspectHostFiles: false });
 }
 
 export function unbindStageWorkspace(sessionId: string): void {

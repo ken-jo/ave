@@ -63,8 +63,9 @@ import { inspectPowerShellCommand, inspectPowerShellPermissionPaths, isLiteralPo
 import { isActiveBrokerGuestSubstrate, type DisposablePathPolicyRelaxation } from "./execution-router.js";
 import { getActiveWorkloadBrokerProjection, isWorkloadBrokerActive } from "../workload/runtime.js";
 import { analyzeShellForRules } from "./rules/shell-rule-matcher.js";
+import { isPlainProjectPath, isPlainTouch, judgeTouches, liesIn, namesProtected, type TouchFindings } from "./touches.js";
 import { readsSecretOfHistory } from "./rules/git-history-secrets.js";
-import { discardsFiles, hasTransfer, isLocalGit, isPlainProjectPath, isPlainTransfer, namesKeptFile, onlyRunsAndTransfers, planBashWork, readCommandLineText, readsOnlyNamedFiles, workStaysInProject } from "./rules/project-work.js";
+import { discardsFiles, hasTransfer, isLocalGit, isPlainTransfer, namesKeptFile, onlyRunsAndTransfers, planBashWork, readCommandLineText, readsOnlyNamedFiles, workStaysInProject } from "./rules/project-work.js";
 import { isDestructiveShellArgv, noReusableRuleReason, MAX_LITERAL_COMMAND_LENGTH } from "./rules/shell-prefix-values.js";
 import { isStagedTurnSource } from "../shared/staged-origins.js";
 import { PERMISSION_REVIEWER_FRAMEWORK_VERSION } from "../shared/permission-reviewer-framework.js";
@@ -121,17 +122,15 @@ import {
 import { maskSensitiveData } from "../audit/dlp-filter.js";
 import {
   isAdmissionDeniedPath,
-  criticalDeleteTargetFor,
   createPermissionPathEvidence,
   createProjectMembership,
   type PermissionPathEvidence,
   canonicalizePathForMatch,
   caseFoldForMatch,
   protectedControlEntryFor,
-  escapesThroughLink,
 } from "./sensitive-paths.js";
 import { validateSandboxPath } from "../sandbox/path-validator.js";
-import { boundStageWorkspace, isOwnStageWorkspacePath, isStageWorkspacesPath, protectedEntryInSession } from "./stage-workspace-binding.js";
+import { boundStageWorkspace, isOwnStageWorkspacePath, isStageWorkspacesPath } from "./stage-workspace-binding.js";
 import { resolveShellFilesystemPath } from "../shared/shell-filesystem-path.js";
 import { resolveToolPathForPermission } from "../shared/tool-path-resolution.js";
 import { PIPED_GIT_PUSH_REASON, PIPED_POWERSHELL_GIT_PUSH, pipesGitPush, readUnattendedGitLine, readUnattendedPowerShellGitLine } from "../tools/unattended-git-line.js";
@@ -2373,7 +2372,7 @@ export class PermissionManager {
   private isRestorableProjectEdit(request: PermissionDecisionRequest, context: PermissionCheckContext): boolean {
     const decision = decidePermission(request);
     return decision.outcome === "allow" && decision.requiresCodeCheckpoint === true && request.fileWrite?.insideProject === true && !request.secretRead
-      && this.namesNoSecret(request, context) && !(request.paths ?? []).some((path) => [path.lexical, path.canonical].some((spelling) => protectedControlEntryFor(spelling) !== undefined));
+      && this.namesNoSecret(request, context) && !(request.paths ?? []).some((path) => namesProtected(path));
   }
 
   /** The request runs without a card. With a person here it would in Default as well: after content from outside no mode answers more for
@@ -2392,17 +2391,16 @@ export class PermissionManager {
     const allowed = sessionAuthorityWithheld(context.sessionId) ? [] : (context.conversationAnswers?.folders() ?? []).filter(({ work }) => work === "command").map(({ directory }) => directory);
     return request.shell?.sandboxed === true && !request.shell.escalated && !request.shell.unresolvedPath
       // read_file on a protected file asks once here too.
-      && this.staysInWorkFolders(request, context, allowed, (path, named) => !(named && request.shell?.readOnlyProven && protectedControlEntryFor(path) !== undefined));
+      && this.staysInWorkFolders(request, context, allowed, (path, named) => !(named && request.shell?.readOnlyProven && namesProtected(path)));
   }
 
   /** A command can name any path, so its folder and every path it names must be known and lie in the working folders. */
-  private staysInWorkFolders(request: PermissionDecisionRequest, context: PermissionCheckContext, more: readonly string[], holds: (path: string, named: boolean) => boolean): boolean {
+  private staysInWorkFolders(request: PermissionDecisionRequest, context: PermissionCheckContext, more: readonly string[], holds: (path: Parameters<typeof namesProtected>[0], named: boolean) => boolean): boolean {
     const workFolder = context.invocationCwd ?? context.projectRulesCwd;
     if (workFolder === undefined) return false;
-    const folder = (context.ruleSubject?.kind === "shell" ? context.ruleSubject.cwd : undefined) ?? workFolder;
+    const folder = (context.ruleSubject?.kind === "shell" ? context.ruleSubject.cwd : undefined) ?? workFolder, start = { lexical: folder, canonical: folder };
     const members = [workFolder, ...sanitizeAllowedDirectories([...(context.projectDirectories ?? []), ...more])].map((root) => createProjectMembership(root));
-    const inside = (path: string): boolean => members.some((contains) => contains(path));
-    return inside(folder) && holds(folder, false) && (request.paths ?? []).every((path) => [path.lexical, path.canonical, path.runtimePath ?? path.canonical].every((spelling) => inside(spelling) && holds(spelling, true)));
+    return liesIn(start, members) && holds(start, false) && (request.paths ?? []).every((path) => liesIn(path, members) && holds(path, true));
   }
 
   /** Nothing but the read stands against the call: no floor of its own, no other principal's run, no secret. */
@@ -2419,7 +2417,7 @@ export class PermissionManager {
     if (request.shell?.sandboxed !== true || !request.shell.readOnlyProven && !makesFolders || request.shell.unresolvedPath || request.exfiltration || request.secretRead
       || !["allow", "sandbox-auto"].includes(decidePermission(request).outcome) || !this.namesNoSecret(request, context)) return false;
     if (!makesFolders && context.ruleSubject?.kind === "shell" && context.ruleSubject.dialect === "bash" && !readsOnlyNamedFiles(context.ruleSubject.command, request.paths ?? [])) return false;
-    return this.staysInWorkFolders(request, context, [], (path) => protectedEntryInSession(context.sessionId, path) === undefined);
+    return this.staysInWorkFolders(request, context, [], (path) => !namesProtected(path, context.sessionId));
   }
 
   private namesNoSecret(request: PermissionDecisionRequest, context: PermissionCheckContext): boolean {
@@ -2538,9 +2536,12 @@ export class PermissionManager {
     }
     let secretRead = context.secretRead === true;
     const pathFacts: NonNullable<PermissionDecisionRequest["pathFacts"]> = {};
-    const notePathFacts = (evidence: PermissionPathEvidence) => {
-      if (evidence.protectedControl) pathFacts.protectedEntry ??= evidence.protectedControl;
-      if (evidence.effect === "read" && evidence.secret !== null) pathFacts.secretPattern ??= evidence.secret;
+    const noteTouches = (found: TouchFindings) => {
+      if (found.admissionDenial) admissionDenial ??= found.admissionDenial;
+      if (found.floor) floor ??= found.floor;
+      secretRead ||= found.readsSecret;
+      if (found.protectedEntry) pathFacts.protectedEntry ??= found.protectedEntry;
+      if (found.secretPattern !== undefined) pathFacts.secretPattern ??= found.secretPattern;
     };
     const shellExecution = context.shellExecution ?? { runsSandboxed: false };
     const containedShellRoot = (headlessShellExecution || unattended && nativeShell) && shellExecution.runsSandboxed && !context.disposableSubstrate
@@ -2589,8 +2590,7 @@ export class PermissionManager {
       (!headless || turnPolicy?.withholdSessionAuthority !== true || context.content?.speaks === "schedule" || unattended !== undefined) && !isStagedTurnSource(overlayTriggerOrigin ?? null) && context.paths !== undefined && context.paths.length > 0 &&
       context.paths.every((path) => {
         const evidence = withoutOwnStageFloor(evidenceForPath(path), path.runtimePath);
-        return path.effect === "read" && !evidence.admissionDenial && !escapesThroughLink(evidence) && !evidence.protectedControl && evidence.secret === null &&
-          ![path.lexical, path.canonical, path.runtimePath ?? path.canonical].some((spelling) => protectedEntryInSession(context.sessionId, spelling) !== undefined);
+        return path.effect === "read" && !evidence.admissionDenial && isPlainTouch(evidence) && !namesProtected(path, context.sessionId);
       })) {
       floor = undefined;
     }
@@ -2600,18 +2600,13 @@ export class PermissionManager {
     let headlessEditTargetEligible = (headlessProjectEdit || scheduleFiles !== undefined) && !!context.paths?.length &&
       (context.fileWritePolicy?.insideProject === true || context.fileWritePolicy?.destinationInsideProject === true);
     let insideGrantScope = insideRuleProject !== undefined;
-    for (const path of context.paths ?? []) {
-      const evidence = withoutOwnStageFloor(evidenceForPath(path), path.runtimePath);
-      if (evidence.admissionDenial) admissionDenial ??= { code: "credential-store", reason: evidence.admissionDenial };
-      if (escapesThroughLink(evidence)) floor ??= { code: "project-escape", reason: "The target escapes the project boundary." };
-      if (evidence.protectedControl) floor ??= { code: "protected-path", reason: evidence.protectedControl };
-      secretRead ||= path.effect === "read" && evidence.secret !== null;
-      notePathFacts(evidence);
+    const fileTouches = (context.paths ?? []).map((path) => ({ path, evidence: withoutOwnStageFloor(evidenceForPath(path), path.runtimePath) }));
+    noteTouches(judgeTouches(fileTouches.map(({ evidence }) => evidence), { escapeReason: "The target escapes the project boundary." }));
+    for (const { path, evidence } of fileTouches) {
       if (headlessEditTargetEligible) {
         // The source of a copy and an archive are only read: the answer for a read decides about it. A secret one is refused.
         headlessEditTargetEligible = path.effect === "read"
-          || path.effect === "write" && path.runtimePath !== undefined && evidence.secret === null &&
-          !evidence.protectedControl && !escapesThroughLink(evidence) &&
+          || path.effect === "write" && path.runtimePath !== undefined && isPlainTouch(evidence) &&
           [path.lexical, path.runtimePath].every(spelling =>
             ![AGENTS_DOC_NAME, "agents.custom.md", "AGENTS.md.merged"].some(name =>
               spelling.split(/[\\/]/u).at(-1)?.toLowerCase() === name.toLowerCase()));
@@ -2757,31 +2752,23 @@ export class PermissionManager {
     const hostBoundWriteTargets = shellExecution.environmentSnapshot !== undefined && shellPaths?.resolvedWriteTargetsOnly === true;
     const headlessGitBashFloor = gitBashHost && headless && sandboxUnavailableAsk;
     const shellAllowedDirectories = headlessGitBashFloor ? [...(shellExecution.allowedDirectories ?? [])] : [];
-    for (const found of [...(shellPaths?.paths ?? []), ...(powerShellPaths?.paths ?? [])]) {
-      const evidence = withoutOwnStageFloor(found);
-      if (evidence.admissionDenial) admissionDenial ??= { code: "credential-store", reason: evidence.admissionDenial };
-      if (insideShellProject !== undefined) {
-        const beyondProject = evidence.secret !== null || !isApprovedShellOperand(found.lexical, "lexical") || !isApprovedShellOperand(found.canonical, "canonical") ||
-          (!ownStagePath(found.lexical, found.runtimePath ?? found.canonical) &&
-            [found.lexical, found.canonical].some(path => protectedControlEntryFor(path) !== undefined));
-        // A stage reads the protected files of its workspace by command as by tool.
-        if (beyondProject && unattended !== undefined && evidence.effect === "read" && evidence.secret === null && isApprovedShellOperand(found.lexical, "lexical") && isApprovedShellOperand(found.canonical, "canonical")) readsProtected = true;
-        else if (evidence.effect === "read" && evidence.secret === null) readsBeyondProject ||= beyondProject;
-        else headlessTargetBlocked ||= beyondProject;
-      }
-      const deleteRoots = brokerGuestRoute
-        ? [analysisCwd, getActiveWorkloadBrokerProjection()?.workload.home].filter((path): path is string => typeof path === "string" && /^\/(?!\/)/u.test(path) && !path.includes("\0"))
-        : [projectRulesCwd ?? ruleSubject?.cwd ?? process.cwd()];
-      const criticalDelete = evidence.deleteIntent ? criticalDeleteTargetFor(evidence, deleteRoots, { inspectHostFiles: !brokerGuestRoute }) : undefined;
-      if (criticalDelete) floor ??= { code: "critical-delete", reason: criticalDelete, target: criticalDelete };
-      if (escapesThroughLink(evidence) || (headlessGitBashFloor && analysisCwd !== undefined &&
-        !validateSandboxPath(evidence.runtimePath ?? evidence.canonical, analysisCwd, shellAllowedDirectories).allowed)) {
-        floor ??= { code: "project-escape", reason: "The shell target escapes the project boundary." };
-      }
-      if (evidence.protectedControl) floor ??= { code: "protected-path", reason: evidence.protectedControl };
-      secretRead ||= evidence.effect === "read" && evidence.secret !== null;
-      notePathFacts(evidence);
+    const shellTouches = [...(shellPaths?.paths ?? []), ...(powerShellPaths?.paths ?? [])].map((path) => withoutOwnStageFloor(path));
+    if (insideShellProject !== undefined) for (const touch of shellTouches) {
+      const beyondProject = touch.secret !== null || !isApprovedShellOperand(touch.lexical, "lexical") || !isApprovedShellOperand(touch.canonical, "canonical") ||
+        !ownStagePath(touch.lexical, touch.runtimePath ?? touch.canonical) && namesProtected(touch);
+      // A stage reads the protected files of its workspace by command as by tool.
+      if (beyondProject && unattended !== undefined && touch.effect === "read" && touch.secret === null && isApprovedShellOperand(touch.lexical, "lexical") && isApprovedShellOperand(touch.canonical, "canonical")) readsProtected = true;
+      else if (touch.effect === "read" && touch.secret === null) readsBeyondProject ||= beyondProject;
+      else headlessTargetBlocked ||= beyondProject;
     }
+    noteTouches(judgeTouches(shellTouches, {
+      escapeReason: "The shell target escapes the project boundary.",
+      deleteRoots: brokerGuestRoute
+        ? [analysisCwd, getActiveWorkloadBrokerProjection()?.workload.home].filter((path): path is string => typeof path === "string" && /^\/(?!\/)/u.test(path) && !path.includes("\0"))
+        : [projectRulesCwd ?? ruleSubject?.cwd ?? process.cwd()],
+      inspectHostFiles: !brokerGuestRoute,
+      leaves: (touch) => headlessGitBashFloor && analysisCwd !== undefined && !validateSandboxPath(touch.runtimePath ?? touch.canonical, analysisCwd, shellAllowedDirectories).allowed,
+    }));
     // Owner answer 2027-01-01: with nobody there a secret file that the command names is never read, whatever started the run and whatever rule or mode would allow it.
     const shellText = ruleSubject === undefined || brokerGuestRoute ? undefined : ruleSubject.dialect === "bash" ? parsed?.analysis.ok ? parsed.analysis.program : undefined
       : powerShellPaths?.work ?? powerShellPaths?.shown ?? powerShellPaths?.code;
