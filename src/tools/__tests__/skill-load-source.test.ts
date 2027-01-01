@@ -78,6 +78,19 @@ describe("an installed skill loads without asking", () => {
     for (const name of [mcpSkillSelector("server", "skill://server/SKILL.md"), "missing"]) expect(await inStage(name), name).toBe("refused");
   });
 
+  it("says that a linked skill changed while it loaded and that loading again helps, without naming an approval", async () => {
+    const linked = { name: "linked", description: "", body: "text", resources: [], frontmatter: {}, localOrigin: { refreshPolicy: async () => undefined } };
+    const register = vi.fn();
+    const tool = createSkillLoadTool({ store: { load: async () => linked, isLocalSkillCurrent: () => false } as never, overlay: { register } as never,
+      approvals: {} as never, approvalGate: {} as never, emit: () => undefined });
+    const result = await tool.execute({ skillName: "linked" }, { cwd: root, extraAllowedDirectories: [], metadata: { sessionId: "s" } });
+    expect(result.isError).toBe(true);
+    expect(result.output).toContain("changed while it was loading");
+    expect(result.output).toContain("Load it again");
+    expect(result.output).not.toContain("approv");
+    expect(register).not.toHaveBeenCalled();
+  });
+
   it("keeps the person's own deny and ask rules", async () => {
     for (const name of ["data-summary", "mine"]) {
       expect(await load(name, "allow", true, "deny"), name).toBe("refused");

@@ -1,5 +1,5 @@
 // Skill bodies are neutralized, fenced tool data, never user messages or trusted system-prompt additions.
-// Content-bound approval covers editable seeded skills; selector allowlists and store traversal checks constrain access.
+// Only an MCP server's skill asks, once per text; selector allowlists and store traversal checks constrain access.
 import { randomUUID } from "node:crypto";
 import { t } from "../i18n/index.js";
 import { createDynamicTool, type Tool } from "./base.js";
@@ -35,7 +35,7 @@ export interface SkillLoadToolDeps {
   overlay: SkillOverlay;
   /** Answers to the cards of server skills, bound to the exact text. */
   approvals: SkillApprovalsStore;
-  // First-use approval gate is constructed before tool registration and needs no late binding.
+  // The gate for the card of an MCP server's skill is constructed before tool registration and needs no late binding.
   approvalGate: Pick<ApprovalPort, "requestAndWait">;
   emit: (event: SkillLoadEvent) => void;
   /** Exact generation lease held while the materialized body is read and registered. */
@@ -58,7 +58,7 @@ export function createSkillLoadTool(deps: SkillLoadToolDeps): Tool {
     // A skill body comes from a plugin, an MCP server or a user folder, not from Ave, as skill_read's resources do: memory writes and
     // capture stop for the turn (owner decision 2026-12-21).
     externalContentResult: true,
-    // Read-only tool results still require content-bound approval on first load and whenever body or bundle changes.
+    // A read for the permission pipeline; an MCP server's skill also asks for each new text inside the tool.
     category: SKILL_LOAD_CATEGORY,
     isReadOnly: () => true,
     jsonSchema: {
@@ -205,7 +205,7 @@ export function createSkillLoadTool(deps: SkillLoadToolDeps): Tool {
         };
       }
       const skillCurrent = () => skill.localOrigin ? deps.store.isLocalSkillCurrent(skill, ctx.cwd) : !skillOwner || deps.store.isMcpSkillCurrent(skillOwner);
-      const skillChanged = () => ({ output: JSON.stringify({ error: "Skill changed during approval; reload and approve it again" }), isError: true });
+      const skillChanged = () => ({ output: JSON.stringify({ error: "The skill changed while it was loading, so it was not loaded. Load it again to read its current text." }), isError: true });
       if (asks) {
         if (!skillCurrent()) return skillChanged();
         try {

@@ -158,7 +158,7 @@ export async function setupWorkflowStores(
     skillOverlay,
     skillApprovalsStore,
     getAskUserQuestionGate: () => askUserQuestionGate,
-    // Reuse the preconstructed approval gate for skills; first load asks, subsequent loads do not.
+    // Reuse the preconstructed approval gate for the skills of MCP servers; installed skills load without a card.
     approvalGate,
     getSubAgentRunner: () => subAgentRunnerRef.fn,
     getAgentSendRuntime: () => {
