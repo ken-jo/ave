@@ -1,7 +1,7 @@
 // Owner decision 2027-01-01: an isolated command may commit in a linked worktree whose main repository lies outside the project, when both name each other.
 // Real git in the real container.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -143,6 +143,7 @@ describe.runIf(posix)("an isolated command in a linked worktree", () => {
   it.each<[string, () => void]>([
     ["the repository names another worktree", () => writeFileSync(join(store, "worktrees", "project", "gitdir"), `${join(other, ".git")}\n`)],
     ["one of the folders is a link", () => { renameSync(join(store, "refs", "heads"), join(root, "heads")); symlinkSync(join(root, "heads"), join(store, "refs", "heads")); }],
+    ["the folder of its alternates is a link", () => { const info = join(store, "objects", "info"); mkdirSync(join(root, "info")); rmSync(info, { recursive: true, force: true }); symlinkSync(join(root, "info"), info); }],
   ])("keeps everything closed when %s", async (_name, change) => {
     change();
     const before = contents(store);
@@ -151,13 +152,25 @@ describe.runIf(posix)("an isolated command in a linked worktree", () => {
     expect(contents(store)).toEqual(before);
   });
 
-  it("keeps everything closed when the person denied writing in the main repository", async () => {
+  it("holds what the person closed for writing in the main repository", async () => {
     const commit = () => run("git commit -q --allow-empty -m second");
     try {
-      for (const denied of [main, join(store, "refs", "heads", "trunk")]) {
+      const denyWrite = async (denied: string) => {
         await resetOsSandbox();
         await initializeRequiredPosixShell({ allowedDomains: [], denyWrite: [denied] });
+      };
+      for (const denied of [main, join(store, "refs", "heads")]) {
+        await denyWrite(denied);
         expect(await commit(), denied).toMatchObject({ isError: true });
+      }
+      // One closed branch stays as it is, also by a pattern that begins above the folder, and the others go on.
+      const trunk = join(store, "refs", "heads", "trunk"), before = readFileSync(trunk, "utf8");
+      for (const denied of [trunk, join(main, "**", "trunk"), "**/trunk"]) {
+        await denyWrite(denied);
+        expect(await inScript(`printf x > '${trunk}'`), denied).toMatchObject({ isError: true });
+        expect(await inScript("git branch -f trunk HEAD"), denied).toMatchObject({ isError: true });
+        expect(readFileSync(trunk, "utf8"), denied).toBe(before);
+        expect(await commit(), denied).toMatchObject({ isError: false });
       }
     } finally {
       await resetOsSandbox();

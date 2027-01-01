@@ -23,14 +23,12 @@ import { requireLinuxShellLaunchReadiness } from "../permissions/mxc-linux-launc
 import { mxcRuntimeRootsArea, requireMxcContainerStartRoot } from "../permissions/mxc-runtime-root.js";
 import { MxcCwdChangedError, stageMxcShellRequest, startMxcShellSupervisor, writeMxcShellRequest, type MxcShellRunAuthorizer } from "../permissions/mxc-shell-supervisor-client.js";
 import { captureShellWorkingDirectoryIdentity, type ShellWorkingDirectoryIdentity } from "../permissions/shell-working-directory-identity.js";
-import { canonicalizePathForMatch } from "../permissions/sensitive-paths.js";
 import { policyFloorRow } from "../permissions/policy-model.js";
 import { detectMxcShellCapability } from "../permissions/sandbox-capability.js";
 import { prepareSandboxBareRepositoryCleanup } from "../permissions/sandbox-bare-repository-cleanup.js";
 import { buildMandatorySandboxWritePolicy, buildSeatbeltSandboxWritePolicy, GIT_CONTROL_ENTRIES, gitEntryIdentity, restrictSandboxGitControlSnapshot } from "../permissions/sandbox-write-policy.js";
 import { startMxcLinuxShell } from "../sandbox/linux-container-shell.js";
 import { errorMessage } from "../shared/error-message.js";
-import { expandLeadingTilde } from "../shared/home-tilde.js";
 import { holdSandboxGitWrites } from "../shared/host-git.js";
 import { withLiveLookups, withSharedLookups } from "../shared/local-path-io.js";
 import { getPolicyHome } from "../shared/policy-home.js";
@@ -107,12 +105,11 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
     allowRead: ["/", ...input.allowRead.filter(admittedPath)], denyRead: [...input.denyRead, runtimeArea], userDenyRead: getUserReadDenies(),
     lookups: posixPolicyLookups(hostHome, false),
   });
-  // A commit in a linked worktree writes in its main repository. A shell held to its folder gets nothing around it, and a user's deny in that repository keeps it closed.
+  // A commit in a linked worktree writes in its main repository. A shell held to its folder gets nothing around it, and a user's deny that covers one of the folders keeps all closed. A deny inside them holds by itself.
   const linkedWrites = ((): LinkedWorktreeGitWrites | undefined => {
     if (unattendedShellProfileOf(currentAveHomeBoundarySnapshot()?.sessionId) !== undefined) return undefined;
-    const denies = [...getUserWriteDenies(), ...getUserReadDenies()], denied = userReadDenyCovering(denies);
-    const literals = denies.map(entry => canonicalizePathForMatch(typeof entry === "string" ? expandLeadingTilde(entry) : entry.path));
-    return linkedWorktreeGitWrites(input.allowWrite, path => admittedPath(path) && denied(path) === undefined && !literals.some(deny => atOrUnder(deny, path, true)));
+    const denied = userReadDenyCovering([...getUserWriteDenies(), ...getUserReadDenies()]);
+    return linkedWorktreeGitWrites(input.allowWrite, path => admittedPath(path) && denied(path) === undefined);
   })();
   const linkedControls = [...new Set((linkedWrites?.repositories ?? []).flatMap(({ gitdir, common }) => [
     ...[...GIT_CONTROL_ENTRIES, "modules", "ave.id"].map(name => join(gitdir, name)),
@@ -188,7 +185,7 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
         allowWrite: [...allowWrite, ...linked?.paths ?? [], ...enclosing?.rows.writableRoots ?? []],
         denyRead, userDenyRead, protectedFloor, denyWrite: [], floorPierces: input.floorPierces,
       }, [...mandatory.literalRows, ...mandatory.patternRows, ...linkedRows(linked === undefined ? [] : linkedControls),
-        ...[...sensitive, ...(enclosing === undefined ? [] : getUserWriteDenies())].map(entry =>
+        ...[...sensitive, ...getUserWriteDenies()].map(entry =>
         policyFloorRow(typeof entry === "string" ? entry : entry.path, "ro", "protected-name", typeof entry !== "string"))], true);
       const lookups = { ...spelled, foldsCase: [hostHome, input.cwd, ...mandatory.allowWrite].every(path => posixPathFoldsCase(spelled.canonical(path))) };
       const newRepositories = absentRepositories(allowWrite, lookups);

@@ -183,6 +183,9 @@ function commitFolders(root: string): { readonly folders: readonly string[]; rea
   try {
     return withLocalityDecision(() => {
       const names = [...REQUIRED_COMMIT_FOLDERS, BRANCH_LOG_FOLDER].map((name) => join(common, name));
+      // Linux closes the names in this folder only as long as it is no link.
+      const information = join(common, "objects", "info");
+      if (localFs.lstat(admitLocalPath(information)) !== undefined) canonicalWithoutLinks(information, "common-not-git");
       const folders = [gitdir, ...names.filter((path, index) => index < REQUIRED_COMMIT_FOLDERS.length || localFs.lstat(admitLocalPath(path)) !== undefined)];
       const identity = folders.map((path) => {
         const real = canonicalWithoutLinks(path, "common-not-git");
