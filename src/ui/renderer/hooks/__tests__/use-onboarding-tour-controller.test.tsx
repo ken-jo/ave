@@ -379,6 +379,25 @@ describe("useOnboardingTourController", () => {
     await waitFor(() => expect(second.result.current.educationReady).toBe(true));
   });
 
+  it("expects a grant only while the launch's tip is neither held nor shown", async () => {
+    const returning = createApi(returningDecision);
+    const { result } = renderHook(() => useOnboardingTourController(returning.api));
+    const expects = () => result.current.autoTip.expectsGrant?.("approval-card-v1");
+    expect(expects()).toBe(false);
+    await waitFor(() => expect(result.current.tourState).not.toBeNull());
+    expect(expects()).toBe(true);
+    await result.current.autoTip.claim("approval-card-v1");
+    expect(expects()).toBe(false);
+    act(() => result.current.autoTip.release("test-token"));
+    expect(expects()).toBe(true);
+    await result.current.autoTip.claim("approval-card-v1");
+    act(() => {
+      result.current.autoTip.ackShown("test-token");
+      result.current.autoTip.release("test-token");
+    });
+    expect(expects()).toBe(false);
+  });
+
   it("asks the host for the launch's automatic opportunity and records each guide outcome", async () => {
     const returning = createApi(returningDecision);
     const { result } = renderHook(() => useOnboardingTourController(returning.api));
