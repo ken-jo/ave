@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readFileSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, fsyncSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getUsageRange, getUsageSummary } from "../../engine/usage-stats.js";
@@ -131,6 +131,25 @@ describe("SessionRepository", () => {
     await repository.deleteSession(id);
     expect(existsSync(copy)).toBe(false);
     expect(existsSync(`${copy}.3`)).toBe(false);
+  });
+
+  it("skips occupied recovery and staging names without modifying other files", async () => {
+    const id = "aaaaaaaa-1111-2222-3333-444444444444";
+    const path = join(dir, "sessions", `${id}.jsonl`);
+    const copy = join(dir, "sessions", id, "original.damaged-jsonl");
+    const other = join(dir, "other");
+    const damaged = '{"role":"user","content":"saved"}\n{"role":';
+    writeFileSync(path, damaged);
+    writeFileSync(other, "untouched");
+    mkdirSync(copy, { recursive: true });
+    linkSync(other, `${copy}.pending`);
+    linkSync(other, `${copy}.2`);
+    await repository.saveSession(id, repository.loadSession(id) ?? []);
+    expect(readFileSync(`${copy}.3`, "utf8")).toBe(damaged);
+    expect(statSync(copy).isDirectory()).toBe(true);
+    expect(readFileSync(other, "utf8")).toBe("untouched");
+    expect(statSync(other).nlink).toBe(3);
+    expect(repository.loadSession(id)).toHaveLength(1);
   });
 
   it("retries recovery after disk exhaustion without truncating the original", async () => {
