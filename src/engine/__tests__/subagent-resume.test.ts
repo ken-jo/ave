@@ -3,8 +3,7 @@ import { trackPermissionEvents } from "../../__tests__/support/permission-events
 // Resume rehydrates frozen history and scope; it never reauthorizes against the live parent registry.
 import { RULE_PROVENANCE } from "../../permissions/decision-provenance.js";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { mkdirSync, mkdtempSync, existsSync, readdirSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { t } from "../../i18n/index.js";
@@ -542,6 +541,60 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       restore();
     }
   });
+
+  it.each(["valid", "missing", "truncated", "empty", "not JSON", "invalid UTF-8", "invalid role", "orphan result"])(
+    "only resumes an authorized waiting child with an intact transcript (%s)", async mode => {
+      const { subStore, runner } = makeNoopRunner();
+      const id = "sub-e3b0c442-76b2a5c4-b846-48a7-9db0-889f91ab7f21";
+      await subStore.sessions.saveSessionMetadata(id, {
+        sessionKind: "subagent", subAgentTitle: "waiting", sourceTools: ["noop"],
+        subAgentTaskState: "TASK_STATE_INPUT_REQUIRED", subAgentSuspensionReason: "budget",
+      });
+      const path = join(tmpHome, "subagent", "sessions", `${id}.jsonl`);
+      const first = { role: "user", content: "PRIVATE_ROW original request" };
+      if (mode === "valid") {
+        await subStore.sessions.saveSession(id, [first, { role: "assistant", content: "Earlier answer" }]);
+      } else if (mode === "truncated") {
+        writeFileSync(path, `${JSON.stringify(first)}\n{"role":"assistant","content":"PRIVATE_ROW`);
+      } else if (mode === "invalid UTF-8") {
+        writeFileSync(path, Buffer.concat([Buffer.from('{"role":"user","content":"'), Buffer.from([0xff]), Buffer.from('"}')]));
+      } else if (mode === "orphan result") {
+        writeFileSync(path, JSON.stringify({ ...first, role: "tool_result" }));
+      } else if (mode === "invalid role") {
+        writeFileSync(path, JSON.stringify({ ...first, role: ["user"] }));
+      } else if (mode === "empty") {
+        writeFileSync(path, "");
+      } else if (mode === "not JSON") {
+        writeFileSync(path, "PRIVATE_ROW invalid text\n");
+      }
+      const before = existsSync(path) ? readFileSync(path) : undefined;
+      const provider = new ScriptedProvider(endTurnScript("Continuation accepted"));
+      const restore = patchProvider(provider);
+      const onError = vi.fn();
+      try {
+        const result = await runner.resume(id, "continue", "waiting", { onError });
+        if (mode === "valid") {
+          expect(result.ok).toBe(true);
+          expect(result.summary).toContain("Continuation accepted");
+          expect(provider.turnsServed).toBe(1);
+          expect(JSON.stringify(provider.observedMessages)).toContain("Earlier answer");
+          return;
+        }
+        expect(result.ok).toBe(false);
+        expect(provider.turnsServed).toBe(0);
+        expect(provider.observedMessages).toEqual([]);
+        expect(JSON.stringify([result, onError.mock.calls])).not.toContain("PRIVATE_ROW");
+        if (mode === "missing") expect(existsSync(path)).toBe(false);
+        else {
+          expect(readFileSync(path)).toEqual(before);
+          await expect(subStore.sessions.saveSession(id, [first])).rejects.toThrow(/child transcript/);
+          expect(readFileSync(path)).toEqual(before);
+        }
+      } finally {
+        restore();
+      }
+    },
+  );
 
   it("returns the missing-transcript code when an owned child has no persisted messages", async () => {
     const toolRegistry = new ToolRegistry();
@@ -3043,7 +3096,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       subAgentSuspensionReason: "budget",
     });
     // Supply valid history so refusal proves ownership is checked before loading it.
-    await subStore.sessions.saveSession(resumeId, []);
+    await subStore.sessions.saveSession(resumeId, [{ role: "user", content: "original task" }]);
 
     const guardProvider = new ScriptedProvider(endTurnScript("CROSS-SESSION-MUST-NOT-RUN"));
     const restoreGuard = patchProvider(guardProvider);

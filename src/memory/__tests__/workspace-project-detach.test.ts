@@ -6,7 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { placeWindowsProjectRoots } from "../../__tests__/support/windows-project-roots.js";
 
 import { MemoryManager } from "../memory-manager.js";
-import { type SessionMetadata } from "../session-repository.js";
+import { SessionRepository, type SessionMetadata } from "../session-repository.js";
+import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { seedSession } from "./workspace-project-detach-fixtures.js";
 
@@ -402,6 +403,75 @@ describe("MemoryManager workspace project detachment", () => {
     ]);
     expect(counts.reduce((sum, count) => sum + count, 0)).toBe(1);
     expect(memory.sessions.loadSessionMetadata(SESSION_A)?.projectRoot).toBeUndefined();
+  });
+
+  it("detaches healthy children and keeps a damaged child isolated even after its metadata is restored", async () => {
+    vi.stubEnv("AVE_HOME", dir);
+    const aveDir = openFeatureNamespace("subagent", dir, { role: "ordinary" }).dir;
+    const broken = `sub-56943b9c-${SESSION_A}`;
+    const healthy = `sub-56943b9c-${SESSION_B}`;
+    const other = `sub-56943b9c-${SESSION_OTHER}`;
+    const beta = "C:\\Work\\Beta";
+    const path = join(aveDir, "sessions", `${broken}.meta.json`);
+    const damaged = Buffer.from('{"sessionKind":"subagent","projectRoot":');
+    let sessions = new SessionRepository({ aveDir });
+    try {
+      for (const id of [broken, healthy, other]) {
+        await sessions.saveSessionMetadata(id, {
+          sessionKind: "subagent", projectRoot: id === other ? beta : ROOT, sourceTools: ["read"],
+          originSessionId: "7edb0fc2-f6fe-480a-8e72-195fde64e22a", subAgentTitle: "Child",
+        });
+        await sessions.saveSession(id, [{ role: "user", content: `message-${id}` }]);
+      }
+      const backup = readFileSync(path);
+      expect(sessions.searchSessions(`message-${broken}`, { kind: "subagent" })).toHaveLength(1);
+      writeFileSync(path, damaged);
+      expect(sessions.countSessionsInProject(ROOT)).toBe(1);
+      expect(readFileSync(path)).toEqual(damaged);
+      writeFileSync(path, backup);
+      expect(sessions.countSessionsInProject(ROOT)).toBe(2);
+      writeFileSync(path, damaged);
+      await expect(sessions.detachSessionsFromProject(ROOT)).resolves.toBe(1);
+      expect(readFileSync(path)).toEqual(damaged);
+      expect(sessions.loadSessionMetadata(healthy)).toMatchObject({ sessionKind: "subagent", sourceTools: ["read"] });
+      expect(sessions.loadSessionMetadata(healthy)?.projectRoot).toBeUndefined();
+      expect(sessions.loadSessionMetadata(other)?.projectRoot).toBe(beta);
+      expect(sessions.searchSessions(`message-${broken}`, { kind: "all" })).toEqual([]);
+
+      sessions.closeSearchIndex();
+      writeFileSync(path, backup);
+      writeFileSync(join(aveDir, "sessions", ".search-repair.json"), "true\n");
+      sessions = new SessionRepository({ aveDir });
+      sessions.allowProjectRoot(ROOT);
+      expect(sessions.loadSessionMetadata(broken)).toBeNull();
+      expect(sessions.countSessionsInProject(ROOT)).toBe(0);
+      await expect(sessions.updateSessionRowFields(broken, { title: "Retry" })).rejects.toThrow();
+      expect(readFileSync(path)).toEqual(backup);
+      await sessions.verifyOrRebuildSearchIndex();
+      expect(sessions.searchSessions("message-", { kind: "all" }).map(hit => hit.sessionId).sort())
+        .toEqual([healthy, other].sort());
+    } finally {
+      sessions.closeSearchIndex();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each(["ordinary store", "other home", "plain id", "wire id"])("keeps strict detach preflight for a damaged sidecar (%s)", async mode => {
+    vi.stubEnv("AVE_HOME", dir);
+    const home = mode === "other home" ? join(dir, "other") : dir;
+    const aveDir = mode === "ordinary store" ? dir : openFeatureNamespace("subagent", home, { role: "ordinary" }).dir;
+    const sessions = new SessionRepository({ aveDir });
+    const id = mode === "plain id" ? SESSION_A : `${mode === "wire id" ? "a2a-wire" : "sub"}-56943b9c-${SESSION_A}`;
+    try {
+      const path = join(aveDir, "sessions", `${id}.meta.json`);
+      writeFileSync(path, "{");
+      expect(() => sessions.countSessionsInProject(ROOT)).toThrow();
+      await expect(sessions.detachSessionsFromProject(ROOT)).rejects.toMatchObject({ code: "SESSION_METADATA_INVALID" });
+      expect(readFileSync(path, "utf8")).toBe("{");
+    } finally {
+      sessions.closeSearchIndex();
+      vi.unstubAllEnvs();
+    }
   });
 
   it("reports malformed metadata instead of declaring detach success", async () => {

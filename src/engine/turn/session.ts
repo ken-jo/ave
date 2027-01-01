@@ -376,7 +376,9 @@ async function loadHeldSession(
 ): Promise<boolean> {
     const sessions = self.deps.memoryManager.sessions;
     const source = sessions.largeResumeSource?.(sessionId);
-    const messages = source ? [] : sessions.loadSession(sessionId);
+    const messages = source ? [] : self.sessionKind === "subagent"
+      ? sessions.loadSession(sessionId, "resume-child")
+      : sessions.loadSession(sessionId);
     if (!messages) return false;
 
     if (self.history.length > 0) {
@@ -387,6 +389,8 @@ async function loadHeldSession(
 
     const normalized = normalizeToolPairInvariant(messages as import("../llm/types.js").GenericMessage[]);
     if (normalized.removedMessages > 0 || normalized.removedToolCalls > 0) {
+      // A resumed child cannot authorize discarding earlier tool evidence.
+      if (self.sessionKind === "subagent") return false;
       log.warn(
         `loadSession: repaired invalid tool history for ${sessionId} (removedMessages=${normalized.removedMessages}, removedToolCalls=${normalized.removedToolCalls})`,
       );
