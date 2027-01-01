@@ -647,7 +647,7 @@ function filesNamedIn(code: string): string[] {
 
 function isKept(evidenceFor: ReturnType<typeof createPermissionPathEvidence>, word: string, folder: string): boolean {
   const path = isAbsolute(word) ? word : `${folder}/${word}`;
-  const { secret, protectedControl } = evidenceFor({ lexical: path, canonical: path, runtimePath: path, effect: "read" });
+  const { secret, protectedControl } = evidenceFor({ lexical: path, canonical: path, effect: "read" });
   return secret !== null || !!protectedControl || protectedControlEntryFor(path) !== undefined;
 }
 
