@@ -15,6 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { sleep } from "../../shared/abortable-deadline.js";
 import { cleanupTmpDir } from "./tmp-dir-teardown.js";
 
 const isWindows = process.platform === "win32";
@@ -35,8 +36,8 @@ async function stopForeignLock(child: ChildProcess): Promise<void> {
   await exited;
 }
 
-/** Wait for the lock owner's ready message; polling openSync can block its exclusive open. */
-async function holdForeignLock(file: string, holdMs?: number): Promise<ChildProcess> {
+/** The owner lets go when its input gets a line or ends. Wait for its ready message; polling openSync can block its exclusive open. */
+async function holdForeignLock(file: string): Promise<ChildProcess> {
   const child = spawn(
     "powershell.exe",
     [
@@ -45,8 +46,7 @@ async function holdForeignLock(file: string, holdMs?: number): Promise<ChildProc
       "-Command",
       `$ErrorActionPreference='Stop'; $f=[System.IO.File]::Open('${file}','Open','ReadWrite','None');`
         + " try { [Console]::Out.WriteLine('locked'); [Console]::Out.Flush(); "
-        + (holdMs === undefined ? "$null=[Console]::In.ReadLine()" : `Start-Sleep -Milliseconds ${holdMs}`)
-        + " } finally { $f.Dispose() }",
+        + "$null=[Console]::In.ReadLine() } finally { $f.Dispose() }",
     ],
     // The parent owns lock lifetime even while synchronous removal blocks its event loop.
     { stdio: ["pipe", "pipe", "pipe"], env: windowsPowerShellEnv() },
@@ -105,8 +105,21 @@ describe.skipIf(!isWindows)("scratch-directory teardown under a foreign lock", (
     const { dir, file } = makeTree();
     let child: ChildProcess | undefined;
     try {
-      child = await holdForeignLock(file, 800);
-      await cleanupTmpDir(dir);
+      const owner = await holdForeignLock(file);
+      child = owner;
+      const exited = once(owner, "exit");
+      const refusals: (string | undefined)[] = [];
+      // The owner lets go once the first removal was refused, and has ended before the second one starts:
+      // a hold of a fixed time can outlast the whole ladder on a busy computer.
+      await cleanupTmpDir(dir, {
+        onRetry: (_attempt, code) => { refusals.push(code); },
+        sleep: async (ms) => {
+          if (refusals.length === 1) owner.stdin?.end("\n");
+          await exited;
+          await sleep(ms);
+        },
+      });
+      expect(refusals[0]).toMatch(/EPERM|EBUSY|EACCES/);
       expect(existsSync(dir)).toBe(false);
     } finally {
       if (child) await stopForeignLock(child);
