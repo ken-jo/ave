@@ -75,7 +75,7 @@ describe("git's ssh", () => {
   });
 
   it("is found below the Git whose cmd folder alone is on the PATH", () => {
-    const within = `C:/Program Files/Git/ucrt64/libexec/git-core;${GIT}\\ucrt64\\bin;${GIT}\\usr\\bin;C:\\Users\\made-up\\bin;${GIT}\\cmd`;
+    const within = `C:/Program Files/Git/ucrt64/libexec/git-core;${GIT}\\ucrt64\\bin;${GIT}\\usr\\bin;C:\\Users\\example\\bin;${GIT}\\cmd`;
     expect(needsRuntime(`${WINDOWS};${GIT}\\cmd`)(within)).toBe(true);
   });
 
