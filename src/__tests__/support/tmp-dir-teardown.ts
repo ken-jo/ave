@@ -7,8 +7,8 @@ import { join } from "node:path";
 
 import { retryOnTransientFsLock } from "../../lib/transient-fs-lock-retry.js";
 
-export async function cleanupTmpDir(dir: string): Promise<void> {
-  await retryOnTransientFsLock(() => rm(dir, { recursive: true, force: true }));
+export async function cleanupTmpDir(dir: string, retry?: Parameters<typeof retryOnTransientFsLock>[1]): Promise<void> {
+  await retryOnTransientFsLock(() => rm(dir, { recursive: true, force: true }), retry);
 }
 
 /** Remove links non-recursively; unlink or non-recursive rmdir must never traverse junction targets. */
