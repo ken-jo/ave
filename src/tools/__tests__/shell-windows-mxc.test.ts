@@ -2619,7 +2619,7 @@ describe("builtin shell — Windows MXC containers", () => {
     const parserOf = async (session: string, cwd: string, command: string) => {
       mxcLaunchMock.prepare.mockClear();
       expect((await executePowerShell({ ...context(session), cwd, extraAllowedDirectories: [cwd] }, command)).isError).toBe(false);
-      const { cwd: folder, sandboxHome, filesystem, rowScope } = (mxcLaunchMock.prepare.mock.calls[0] as unknown as [PrepareMxcShellLaunchInput])[0];
+      const { cwd: folder, sandboxHome = "", filesystem, rowScope } = (mxcLaunchMock.prepare.mock.calls[0] as unknown as [PrepareMxcShellLaunchInput])[0];
       const name = win32.basename(sandboxHome);
       const text = JSON.stringify({ folder, filesystem, rowScope });
       return { folder, sandboxHome, filesystem, text: text.replaceAll(name, "HOME").replaceAll(name.toLowerCase(), "home") };
