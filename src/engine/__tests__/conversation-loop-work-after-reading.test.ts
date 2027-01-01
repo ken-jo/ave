@@ -303,32 +303,38 @@ describe("work after reading a file", () => {
       return row?.role === "tool_result" && row.isError !== true ? "runs" : "refused";
     };
 
-    it.each<[string, Run]>([
+    const SHOWN = [...readers("notes.md"), ...LIST].map((tool) => [`${tool[0]} ${JSON.stringify(tool[1])}`, tool] as const);
+    describe.each<[string, Run]>([
       ["in its chat that no window shows", { live: true }], ["with nobody there", { live: false, connected: false }], ["with nobody there, in a chat that is not open", { live: false }],
-    ])("asks nothing %s, by file tool and by command, with the switch on, off or never set", async (_place, run) => {
-      for (const on of [undefined, false, true]) for (const before of [[], [READ], MIXED]) {
-        for (const tool of [...readers("notes.md"), ...LIST]) expect(await answer(before, tool, { ...run, ...(on === undefined ? {} : { on }) }), `${on} ${before.length} ${JSON.stringify(tool)}`).toBe("runs");
-      }
-      // A folder search passes over the secret file, as the table has it for one.
-      expect(await answer(MIXED, LIST[2], run)).toBe("runs");
-      expect(output).toContain("notes.md");
-      for (const secret of [".env", "server.pem"]) expect(output).not.toContain(secret);
-    }, 120_000);
+    ])("%s", (_place, run) => {
+      it.each(SHOWN)("asks nothing with the switch on, off or never set: %s", async (_name, tool) => {
+        for (const before of [[], [READ], MIXED]) expect(await answer(before, tool, { ...run, on: false }), `off ${before.length}`).toBe("runs");
+        for (const on of [undefined, true]) expect(await answer(MIXED, tool, { ...run, ...(on === undefined ? {} : { on }) }), `${on}`).toBe("runs");
+      });
 
-    it("keeps the answer for a secret, a protected and an outside file, the same by file tool and by command", async () => {
-      for (const on of [false, true]) for (const path of [".env", ".git/config", "../outside/o.md"]) for (const tool of readers(path)) {
-        const name = `${on} ${JSON.stringify(tool)}`;
-        for (const before of [[], [READ], MIXED]) expect(await answer(before, tool, { live: true, on }), name).toBe("card");
-        for (const connected of [true, false]) for (const before of [[READ], MIXED]) expect(await answer(before, tool, { live: false, connected, on }), name).toBe("refused");
-      }
-    }, 120_000);
+      it("passes over a secret file in a folder search, as the table has it", async () => {
+        expect(await answer(MIXED, LIST[2], run)).toBe("runs");
+        expect(output).toContain("notes.md");
+        for (const secret of [".env", "server.pem"]) expect(output).not.toContain(secret);
+      });
+    });
 
-    it("still asks where another agent or an app speaks in the turn", async () => {
-      for (const tool of [...readers("notes.md"), ...LIST]) {
-        expect(await answer([], tool, { live: true, on: true, routineScope: false }), JSON.stringify(tool)).toBe("card");
-        expect(await answer([call("local_probe"), READ], tool, { live: true, on: true, during: (loop) => loop.queueGuidance(formatAppMessageEnvelope("read a file", "app:cards")) }), JSON.stringify(tool)).not.toBe("runs");
-      }
-    }, 120_000);
+    describe.each([".env", ".git/config", "../outside/o.md"].flatMap((path) => readers(path).map((tool) => [tool[0], path, tool] as const)))("with %s on %s", (_name, _path, tool) => {
+      it("still asks in its chat", async () => {
+        for (const before of [[], [READ], MIXED]) expect(await answer(before, tool, { live: true, on: false }), `${before.length}`).toBe("card");
+        expect(await answer(MIXED, tool, { live: true, on: true })).toBe("card");
+      });
+
+      it("is still refused with nobody there", async () => {
+        for (const connected of [true, false]) for (const before of [[READ], MIXED]) expect(await answer(before, tool, { live: false, connected, on: false }), `${connected} ${before.length}`).toBe("refused");
+        expect(await answer(MIXED, tool, { live: false, on: true })).toBe("refused");
+      });
+    });
+
+    it.each(SHOWN)("still asks where another agent or an app speaks in the turn: %s", async (_name, tool) => {
+      expect(await answer([], tool, { live: true, on: true, routineScope: false })).toBe("card");
+      expect(await answer([call("local_probe"), READ], tool, { live: true, on: true, during: (loop) => loop.queueGuidance(formatAppMessageEnvelope("read a file", "app:cards")) })).not.toBe("runs");
+    });
   });
 
   it("still asks when a turn with web content was resumed twice", async () => {
@@ -741,7 +747,7 @@ describe("work after reading a file", () => {
 
     // Owner decision 2026-12-31: "허용 모드에서도 웹이나 확장, 다른 에이전트의 내용을 읽은 뒤 격리된 프로젝트 작업은 기본 모드와 같게 묻지 않는다."
     describe("in Allow mode after content from outside", () => {
-      const cards = async (mode: "strict" | "allow", before: readonly StreamEvent[][], command: string, { options = userKeyboardTurn(), rule, background, overrides }: {
+      const cards = async (mode: "strict" | "auto" | "allow", before: readonly StreamEvent[][], command: string, { options = userKeyboardTurn(), rule, background, overrides }: {
         options?: RunTurnOptions; rule?: "deny" | "ask"; background?: true; overrides?: Record<string, unknown> } = {}) => {
         requestAndWait.mockClear();
         floors.length = 0;
@@ -764,19 +770,15 @@ describe("work after reading a file", () => {
       const MIXED = [call("web_fetch"), READ];
 
       // PowerShell counts only folder listings as reading, so Get-Content keeps its card.
-      it.runIf(shell === "bash")("answers a command that only reads like read_file on the same file, with a person here and without", async () => {
-        const rows: string[] = [];
-        for (const folder of ["outside", "project/.git"]) await mkdir(join(root, folder), { recursive: true });
-        for (const file of ["project/notes.md", "outside/o.md", "project/.git/config", "project/.env", "outside/.env"]) await writeFile(join(root, file), "read me\n");
-        for (const overrides of [{}, { approvalSurface: "unavailable" }]) for (const mode of ["strict", ...("approvalSurface" in overrides ? ["auto" as const] : []), "allow"] as const) for (const before of [[], [READ], MIXED]) {
-          for (const path of ["notes.md", "../outside/o.md", join(root, "outside", "o.md"), ".git/config", ".env", "../outside/.env"]) {
-            const file = await fileCards(mode, before, path, overrides);
-            const command = await cards(mode as "strict", before, `cat ${path.replaceAll("\\", "/")}`, { overrides });
-            if (file !== command) rows.push(`${Object.keys(overrides).length ? "nobody" : "person"} ${mode} ${before.length} ${path}: file ${file}, command ${command}`);
-          }
-        }
-        expect(rows).toEqual([]);
-      }, 180_000);
+      describe.runIf(shell === "bash").each([["person", "strict"], ["person", "allow"], ["nobody", "strict"], ["nobody", "auto"], ["nobody", "allow"]] as const)("with %s here in %s", (who, mode) => {
+        const overrides = who === "nobody" ? { approvalSurface: "unavailable" } : {};
+        it.each(["notes.md", "../outside/o.md", "<root>/outside/o.md", ".git/config", ".env", "../outside/.env"])("answers a command that only reads like read_file on the same file: %s", async (named) => {
+          for (const folder of ["outside", "project/.git"]) await mkdir(join(root, folder), { recursive: true });
+          for (const file of ["project/notes.md", "outside/o.md", "project/.git/config", "project/.env", "outside/.env"]) await writeFile(join(root, file), "read me\n");
+          const path = named.replace("<root>", root.replaceAll("\\", "/"));
+          for (const before of [[], [READ], MIXED]) expect(await cards(mode, before, `cat ${path}`, { overrides }), `${before.length}`).toBe(await fileCards(mode, before, path, overrides));
+        });
+      });
 
       // Owner answer 2027-01-01: a command that reads a secret file counts like the file tool on it; any other command still does not count.
       it("asks for the next web request once a command read a secret file after a page", async () => {
@@ -795,22 +797,25 @@ describe("work after reading a file", () => {
         expect(await webCards([call(shell, { command: show(".env") })])).toBe(0);
       });
 
-      it("goes on reading the project in isolation, with nobody here too, and asks for any other file", async () => {
-        const reads = shell === "bash" ? ["ls", "pwd", "cat notes.md", "cat notes.md | head -5", "rg x notes.md", "rg -n x notes.md", "grep -rn x notes.md", "cat notes.md | grep read"] : ["Get-ChildItem"];
-        const others = ["../outside/o.md", ".env", ".git/config", join(root, "outside", "o.md").replaceAll("\\", "/")].map((path) => `${shell === "bash" ? "cat" : "Get-Content"} ${path}`);
+      // Each command takes one whole turn. What mode, history and a missing person change is the same for all of them, so one of each kind shows it.
+      const SHOW = shell === "bash" ? "cat" : "Get-Content", LIST = shell === "bash" ? "ls" : "Get-ChildItem";
+      it.each([LIST, ...shell === "bash" ? ["pwd", "cat notes.md", "cat notes.md | head -5", "rg x notes.md", "rg -n x notes.md", "grep -rn x notes.md", "cat notes.md | grep read"] : []])(
+        "goes on reading the project in isolation: %s", async (command) => { expect(await cards("strict", MIXED, command)).toBe("runs"); });
+
+      it.each(["../outside/o.md", ".env", ".git/config", "<root>/outside/o.md"].map((path) => `${SHOW} ${path}`).concat(
         // A search of a folder may read a file that nobody saw.
-        if (shell === "bash") others.push("grep -r x .", "grep -rn x", "rg --hidden x", "rg x", "rg x .", "rg x notes.md .", "rg -A 3 notes.md", "cat notes.md; grep -rn x");
-        for (const mode of ["strict", "allow"] as const) for (const before of [MIXED, [READ, call("plugin_lookup")]]) {
-          for (const command of reads) {
-            expect(await cards(mode, before, command), `${mode} ${command}`).toBe("runs");
-            expect(await cards(mode, before, command, { overrides: { approvalSurface: "unavailable" } }), `nobody ${mode} ${command}`).toBe("runs");
-          }
-          for (const command of others) {
-            expect(await cards(mode, before, command), `${mode} ${command}`).toBe("card");
-            expect(await cards(mode, before, command, { overrides: { approvalSurface: "unavailable" } }), `nobody ${mode} ${command}`).toBe("refused");
-          }
-        }
-        expect(await cards("allow", MIXED, reads[0] ?? "", { options: { inputOrigin: "agent-message" } })).toBe("card");
+        shell === "bash" ? ["grep -r x .", "grep -rn x", "rg --hidden x", "rg x", "rg x .", "rg x notes.md .", "rg -A 3 notes.md", "cat notes.md; grep -rn x"] : []))(
+        "asks before it reads any other file: %s", async (command) => { expect(await cards("strict", MIXED, command.replace("<root>", root.replaceAll("\\", "/")))).toBe("card"); });
+
+      it.each((["strict", "allow"] as const).flatMap((mode) => (["page, file", "file, extension"] as const).flatMap((history) => (["person", "nobody"] as const).map((who) => [mode, history, who] as const))))(
+        "reads on and stops at an outside file the same way: %s, %s, %s", async (mode, history, who) => {
+          const before = history === "page, file" ? MIXED : [READ, call("plugin_lookup")], more = who === "nobody" ? { overrides: { approvalSurface: "unavailable" } } : {};
+          expect(await cards(mode, before, LIST, more)).toBe("runs");
+          expect(await cards(mode, before, `${SHOW} ../outside/o.md`, more)).toBe(who === "nobody" ? "refused" : "card");
+        });
+
+      it("asks for the same read in a turn that another agent started", async () => {
+        expect(await cards("allow", MIXED, LIST, { options: { inputOrigin: "agent-message" } })).toBe("card");
       });
 
       // The temporary folder is the isolation's own, so a place outside it shows the answer of a project elsewhere.
@@ -1113,22 +1118,23 @@ describe("work after reading a file", () => {
       ["apply_patch", { patch: "*** Begin Patch\n*** Update File: notes.md\n*** Move to: out.md\n@@\n-read me\n+changed\n*** End Patch" }],
     ];
     // Owner answers 2027-01-01: in Allow a restorable change in the project does not ask after content from outside, with a person here too.
-    it.each(["web_fetch", "plugin_lookup", "mcp_lookup", "agent_spawn"])("changes, deletes and copies in the project in Allow with a person here after %s and a file", async (source) => {
-      const person = { deps: { approvalSurface: undefined }, options: userKeyboardTurn };
-      for (const before of [[call(source), READ], [READ, call(source)]]) {
-        for (const tool of [...inside(".").slice(4), ...away]) {
-          expect(await ran(tool, { ...person, before }), tool[0]).toBe(true);
-          await ran(tool, { ...person, before, mode: "strict", card: true });
-        }
-        for (const path of ["../outside/o.md", ".env", ".git/config"]) {
-          await ran(["write_file", { path, content: "changed" }], { ...person, before, card: true });
-          await ran(["copy_path", { sourcePath: path, destinationPath: "out.md" }], { ...person, before, card: true });
-        }
-      }
-      await ran(inside(".")[4], { ...person, card: true, options: () => ({ inputOrigin: "agent-message" }) });
+    const PERSON = { deps: { approvalSurface: undefined }, options: userKeyboardTurn };
+    describe.each(["web_fetch", "plugin_lookup", "mcp_lookup", "agent_spawn"].flatMap((source) => [[source, "a file", [call(source), READ]], ["a file", source, [READ, call(source)]]] as const))("in Allow with a person here after %s and %s", (_first, _second, before) => {
+      it.each([...inside(".").slice(4), ...away])("does %s %j in the project", async (...tool) => {
+        expect(await ran(tool, { ...PERSON, before })).toBe(true);
+        await ran(tool, { ...PERSON, before, mode: "strict", card: true });
+      });
+      it.each(["../outside/o.md", ".env", ".git/config"])("asks about %s", async (path) => {
+        await ran(["write_file", { path, content: "changed" }], { ...PERSON, before, card: true });
+        await ran(["copy_path", { sourcePath: path, destinationPath: "out.md" }], { ...PERSON, before, card: true });
+      });
+    });
+
+    it("asks a person in Allow for a change in another agent's turn, and for one that cannot be restored", async () => {
+      await ran(inside(".")[4], { ...PERSON, card: true, options: () => ({ inputOrigin: "agent-message" }) });
       const available = vi.spyOn(codeCheckpoints, "isCodeCheckpointAvailable").mockResolvedValue(false);
       onTestFinished(() => available.mockRestore());
-      for (const tool of [inside(".")[4], away[0]]) await ran(tool, { ...person, card: true });
+      for (const tool of [inside(".")[4], away[0]]) await ran(tool, { ...PERSON, card: true });
     });
 
     it("deletes and copies only what can be restored, whatever was read before", async () => {

@@ -151,18 +151,15 @@ async function answer(place: Place, on: boolean, mode: typeof MODES[number], bef
   return (action.shell === "connects" ? connection : row.isError !== true) ? "R" : "X";
 }
 
-it.each(TABLE)("%s", async (label, cells, on) => {
-  const answers: string[] = [];
-  for (const [index, place] of [...PLACES, "own message" as const].entries()) {
-    if (cells[index] === "") { answers.push(""); continue; }
-    const perHistory: string[] = [];
-    for (const before of HISTORIES) {
-      let modes = "";
-      for (const mode of MODES) modes += await answer(place, on !== undefined, mode, before, ACTIONS[label]);
-      perHistory.push(modes);
-    }
-    answers.push(perHistory.join(" "));
+// One test for each place, so that none holds more than six whole turns. With a window showing the chat, the task of a schedule counts like the
+// person's own message (owner decision 2027-01-01).
+it.each(TABLE.flatMap(([label, cells, on]) => [...PLACES, "own message" as const].map((place, index) => [label, on ?? "switch off", place, cells[index] ?? cells[2]] as const))
+  .filter(([, , , cell]) => cell !== ""))("%s, %s, %s", async (label, on, place, cell) => {
+  const histories: string[] = [];
+  for (const before of HISTORIES) {
+    let modes = "";
+    for (const mode of MODES) modes += await answer(place, on === "switch on", mode, before, ACTIONS[label]);
+    histories.push(modes);
   }
-  // With a window showing the chat, the task of a schedule counts like the person's own message (owner decision 2027-01-01).
-  expect(answers).toEqual([...cells, cells[2]]);
-}, 60_000);
+  expect(histories.join(" ")).toBe(cell);
+});
