@@ -983,7 +983,14 @@ export function buildMandatorySandboxWritePolicy(
   const withinRetained = (path: string): boolean => retained.some(root => isPhysicalPathWithin(root, path));
   const closedGitContainers = controls.containers.filter(({ path, parent }) => parent?.opened !== false && withinRetained(path))
     .map(({ path, openStores }) => ({ path, openStores: openStores.filter(withinRetained) }));
+  // A Windows container reads a write-denied absent name as unreadable, so git in a folder of a project would not look above it. Only the outermost
+  // writable root keeps the deny: a command sent to the project can already create a repository in a folder below it.
+  const enclosedVacantMarkers = new Set(windowsVacantGitMarkers.filter((marker) => {
+    const own = dirname(marker);
+    return retained.some(root => isPhysicalPathWithin(root, own) && !isPhysicalPathWithin(own, root));
+  }));
   for (const path of discovered) {
+    if (enclosedVacantMarkers.has(path)) continue;
     // Revoked roots are read-only through the default filesystem jail. Never put a deny on their ancestor: it would also override retained child grants.
     if (retained.some(root => isPhysicalPathWithin(root, path) || isPhysicalPathWithin(path, root))
       || !roots.some(root => isPhysicalPathWithin(root, path))) {
@@ -1034,7 +1041,7 @@ export function buildMandatorySandboxWritePolicy(
   return {
     allowWrite: retained, denyWrite: backendEntries,
     windowsRequiredWriteDenies: [...windowsRequiredWriteDenies].map(nativeWriteDenyPath),
-    windowsVacantGitMarkers,
+    windowsVacantGitMarkers: windowsVacantGitMarkers.filter(marker => !enclosedVacantMarkers.has(marker)),
     windowsOwnWorktreeConfigs: [...windowsOwnWorktreeConfigs],
     routingPins: [...routingPins],
     narrowedWriteRoots: [...narrowed].map(([root, entry]) => ({ root, ...entry })),

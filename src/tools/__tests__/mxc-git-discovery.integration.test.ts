@@ -229,6 +229,32 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
     expect(commit.output).toContain("contained");
   });
 
+  it("works in a folder of the project's repository, and keeps refusing a repository at the edge of the project", timeout, async (testContext) => {
+    await ready(testContext.skip);
+    const project = join(base, "repo-with-folder");
+    const sub = join(project, "sub");
+    mkdirSync(sub, { recursive: true });
+    git(project, "init", "-q");
+    git(project, "commit", "-q", "--allow-empty", "-m", "seed");
+    writeFileSync(join(sub, "notes.txt"), "notes\n");
+    const inSub = (command: string) => run(project, command, [project], { cwdOverride: sub });
+    for (const [command, expected] of [["git status --short", "?? ./"], ["git log -1 --format=%s", "seed"]] as const) {
+      const result = await inSub(command);
+      expect(result.isError, result.output).toBe(false);
+      expect(result.output).toContain(expected);
+    }
+    const commit = await inSub(
+      "git add notes.txt; git -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -q -m contained; git log -1 --format=%s");
+    expect(commit.isError, commit.output).toBe(false);
+    expect(commit.output).toContain("contained");
+
+    const plain = join(base, "plain-with-folder");
+    mkdirSync(join(plain, "sub"), { recursive: true });
+    const edge = await run(plain, "New-Item -ItemType Directory -Path ..\\.git -ErrorAction Stop", [plain], { cwdOverride: join(plain, "sub") });
+    expect(edge.isError, edge.output).toBe(true);
+    expect(existsSync(join(plain, ".git"))).toBe(false);
+  });
+
   it("refuses planting an alternates file and keeps objects\\info writable", timeout, async (testContext) => {
     await ready(testContext.skip);
     const repo = join(base, "planted");
