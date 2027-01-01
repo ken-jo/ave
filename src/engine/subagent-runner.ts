@@ -2307,19 +2307,6 @@ export class SubAgentRunner {
     return meta?.sessionKind === "subagent" && meta.originSessionId === originSessionId;
   }
 
-  /** Bind the isolated display reader to the host's persisted spawn relationship. */
-  childTranscriptRepository(originSessionId: string, childSessionId: string) {
-    if (!isValidSessionId(originSessionId) || !isValidSessionId(childSessionId)) return;
-    const sessions = this.deps.subAgentMemoryManager.sessions;
-    try {
-      const source = sessions.transcriptSource(childSessionId);
-      if (source.family === "subagent" && source.origin === originSessionId) return sessions;
-    } catch {
-      // Invalid or unavailable dependencies cannot establish ownership.
-      return;
-    }
-  }
-
   getPersistedTranscript(
     request: PersistedSubAgentTranscriptRequest,
   ): PersistedSubAgentTranscriptResult {

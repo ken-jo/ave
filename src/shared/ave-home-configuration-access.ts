@@ -491,19 +491,17 @@ export function bindWindowsSessionAppend(home: string, sessionId: string, target
     const hash = createHash("sha256").update(body).digest("base64");
     const header = [stream ? "append-stream-v1" : "append-v1", seal.sid, seal.rootIdentity, parent, sessionId,
       before.identity, String(before.stat.size), String(bytes), hash].join("\n");
-    let receipt: { before: BigIntStats; after: BigIntStats; hash: string } | undefined;
+    let receipt: BigIntStats | undefined;
     await publish(target, body, () => stream ? header : `${header}\n${body}`, stream, text => {
       const after = appendSnapshot(target);
       const lf = text.endsWith("\n1");
       const size = before.stat.size + BigInt(bytes + Number(lf));
       if (receipt || after.stat.dev !== before.stat.dev || after.stat.ino !== before.stat.ino || after.stat.size !== size
         || text !== `${after.identity}\n${size}\n${Number(lf)}`) throw new Error("Invalid session append receipt");
-      receipt = { before: before.stat, after: after.stat, hash: lf
-        ? createHash("sha256").update("\n").update(body).digest("hex")
-        : Buffer.from(hash, "base64").toString("hex") };
+      receipt = after.stat;
     });
     if (!receipt) throw new Error("Missing append evidence");
-    return receipt;
+    return { before: before.stat, after: receipt };
   };
 }
 

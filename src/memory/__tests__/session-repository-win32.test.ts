@@ -18,7 +18,7 @@ import { stageArchiveLink } from "../session-archive-recovery.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { assertBoundAtomicWrite, syncExistingFile, type syncExistingFileSync, writeUtf8FileAtomic, writeUtf8FileAtomicSync } from "../../lib/atomic-file.js";
 import { windowsHandleMetadata } from "../../shared/verified-file-identity.js";
-import { appendObservers, turnInflightPath, writeTurnInflightRecord } from "../session-turn-journal.js";
+import { turnInflightPath, writeTurnInflightRecord } from "../session-turn-journal.js";
 
 withSourceHostResources();
 
@@ -474,17 +474,11 @@ describe("SessionRepository", () => {
       await repository.saveSession(id, [first]);
       await repository.saveSession(id, [first]);
       expect(replace).toHaveBeenCalledOnce();
-      vi.stubEnv("AVE_TRANSCRIPT_INDEX", "1");
-      const observe = vi.fn();
-      appendObservers().set(target, observe);
-      try {
-        expect(await repository.appendSessionProgress(id, [first, second])).toBe("appended");
-        expect(observe).toHaveBeenCalledOnce();
-        const receipt = observe.mock.calls[0][0];
-        expect(receipt.hash).toBe(createHash("sha256").update(`${JSON.stringify(second)}\n`).digest("hex"));
-        expect(receipt.before.ino).toBe(receipt.after.ino);
-        expect(receipt.after.size).toBe(statSync(target, { bigint: true }).size);
-      } finally { appendObservers().delete(target); }
+      const before = statSync(target, { bigint: true });
+      expect(await repository.appendSessionProgress(id, [first, second])).toBe("appended");
+      const after = statSync(target, { bigint: true });
+      expect(after.ino).toBe(before.ino);
+      expect(after.size - before.size).toBe(BigInt(Buffer.byteLength(JSON.stringify(second)) + 1));
       expect(readFileSync(target, "utf8")).toBe(`${JSON.stringify(first)}\n${JSON.stringify(second)}\n`);
       expect(await repository.appendSessionProgress(id, [second])).toBe("rewritten");
       expect(repository.loadSession(id)).toEqual([second]);
