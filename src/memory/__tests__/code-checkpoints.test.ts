@@ -259,6 +259,8 @@ describe("native file-tool code checkpoints", () => {
       await withRequiredCodeCheckpoint(() => checkpointFileMutation([{ path: file, content: "first" }], () => writeFile(file, "first")));
       const ledger = join(root, "state/code-checkpoints/turns.json");
       const originalLedger = JSON.parse(await readFile(ledger, "utf8"));
+      // The first edit's line counts wait for the next ledger write, which here is the rollback.
+      Object.assign(originalLedger.turns[0].changes[0], { addedLines: 1, removedLines: 1 });
       const rename = fsPromises.rename;
       const failure = new Error("ledger write failed");
       let failed = false;
@@ -284,6 +286,8 @@ describe("native file-tool code checkpoints", () => {
       await withRequiredCodeCheckpoint(() => checkpointFileMutation([{ path: file, content: "first" }], () => writeFile(file, "first")));
       const ledger = join(root, "state/code-checkpoints/turns.json");
       const originalLedger = JSON.parse(await readFile(ledger, "utf8"));
+      // The first edit's line counts wait for the next ledger write, which here is the rollback.
+      Object.assign(originalLedger.turns[0].changes[0], { addedLines: 1, removedLines: 1 });
       const rename = fsPromises.rename;
       const failure = new Error("ledger directory sync failed");
       let failed = false;
