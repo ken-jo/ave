@@ -41,3 +41,14 @@ export async function preserveRecoveryCopy(
     return true;
   }, { createTarget: false });
 }
+
+/** Remove copies under the same lock, using the caller's directory authority. */
+export async function removeRecoveryCopies(first: string, remove: (path: string) => Promise<void>): Promise<void> {
+  await withFileLock(first, async () => {
+    for (const path of slots(first)) {
+      for (const entry of [path, `${path}.pending`]) {
+        if (regular(entry)) await remove(entry);
+      }
+    }
+  }, { createTarget: false });
+}

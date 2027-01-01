@@ -5,11 +5,12 @@ import { join, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import type { FileHandle } from "node:fs/promises";
 import { platform } from "node:process";
 import { aveHome, AVE_HOME_PROTECTED_DIRECTORIES } from "../../shared/ave-home.js";
-import { readAveHomeInput } from "../../shared/ave-home-trust.js";
+import { readAveHomeInputSync } from "../../shared/ave-home-trust.js";
 import { admitWindowsReparse, pinWindowsPaths } from "../../shared/windows-path-facts.js";
 import { createLogger } from "../../lib/logger.js";
+import { preserveRecoveryCopy, removeRecoveryCopies } from "../../lib/recovery-copy.js";
 import { assertAtomicWritePhase, commitStagedFile, writeFileAtomic, guardAtomicWritePhase, isCommittedAtomicWriteError, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE, replaceStagedFileAsync, replaceUtf8FileAtomicIf, withBoundAtomicWrite, writeUtf8FileAtomicSync, type AtomicFileIdentity } from "../../lib/atomic-file.js";
-import { bindAveHomeAuthority, publishAveHomeAuthority } from "../../shared/ave-home-authority.js";
+import { bindAveHomeAuthority, bindAveHomeFiles, publishAveHomeAuthority } from "../../shared/ave-home-authority.js";
 import { renameWindowsFileThrough } from "../../lib/windows-write-through-rename.js";
 import { platformFor } from "../../shared/platform.js";
 
@@ -87,40 +88,108 @@ async function createExclusiveChild(parent: string, name: string, assertStillVal
   }
 }
 
-/** Read + JSON-parse `filePath`. Any failure (missing file, permission denied, corrupt JSON) returns `fallback`; this mirrors the pre-existing
- * "read-never-throws" contract every namespace store relied on. Callers that need a security boundary must layer their own validation on top. */
-export async function readJsonFile<T>(filePath: string, fallback: T): Promise<T> {
+type StorageNotice = "device" | "replay" | "blocked" | "saved" | "remote" | "skills" | "routines"
+  | "transcript" | "boardEmpty" | "boardPartial" | "stars";
+
+export function reportTranscriptRecovery(): void {
+  onStorageNotice?.("transcript");
+}
+
+let onStorageNotice: ((notice: StorageNotice) => void) | undefined;
+
+/** Only a category may leave the store. Never send paths, account IDs or payloads. */
+export function observeStorageNotices(deliver: (notice: StorageNotice) => void): () => void {
+  const shown = new Set<StorageNotice>();
+  const receive = (notice: StorageNotice) => {
+    if (shown.has(notice)) return;
+    shown.add(notice);
+    try { deliver(notice); } catch { log.warn("Storage notification unavailable"); }
+  };
+  onStorageNotice = receive;
+  return () => { if (onStorageNotice === receive) onStorageNotice = undefined; };
+}
+
+export interface StoredJsonOptions {
+  blockedNotice?: "device" | "replay" | "routines" | "skills" | "remote";
+  savedNotice?: "stars";
+  policy?: "preserve" | "block" | "cache";
+  authority?: boolean;
+  validate?: (raw: unknown) => boolean;
+}
+
+type StoredJson =
+  | { state: "missing" | "untrusted" }
+  | { state: "intact"; value: unknown }
+  | { state: "damaged"; bytes: Buffer; value?: unknown };
+
+async function inspectJson(path: string, options: StoredJsonOptions): Promise<StoredJson> {
+  const input = readAveHomeInputSync(path, { requireRegularFile: true });
+  if (input.status === "untrusted" && input.reason === "unreadable") throw new Error("Stored data cannot be read");
+  if (input.status === "absent") return { state: "missing" };
+  if (input.status === "untrusted") return { state: "untrusted" };
+  let value: unknown;
   try {
-    // A covered input pending review in the home content trust manifest reads as absent.
-    const input = await readAveHomeInput(filePath);
-    if (input.status !== "trusted") return fallback;
-    return JSON.parse(input.bytes.toString("utf-8")) as T;
-  } catch {
-    return fallback;
+    value = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(input.bytes));
+  } catch (error) {
+    if (!(error instanceof SyntaxError || error instanceof TypeError)) throw error;
+    return { state: "damaged", bytes: input.bytes };
+  }
+  // Unsupported versions and authorization failures throw rather than being repaired.
+  if (options.validate && !options.validate(value)) return { state: "damaged", bytes: input.bytes, value };
+  return { state: "intact", value };
+}
+
+export function fileStamp(path: string): string | undefined {
+  const file = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  if (!file) return;
+  if (!file.isFile() || file.nlink !== 1n) throw new Error("Invalid storage entry");
+  return [file.dev, file.ino, file.ctimeNs, file.mtimeNs, file.size].join(":");
+}
+
+export async function preserveDamagedFile(filePath: string, original: Uint8Array, authority = false, notice: StorageNotice | null = "saved"): Promise<void> {
+  const backup = `${filePath}.damaged.bak`;
+  const save = () => preserveRecoveryCopy(backup, original, preparePrivateFileDirectory);
+  const created = authority ? await withBoundAtomicWrite(backup, bindAveHomeAuthority(filePath), save) : await save();
+  if (created && notice) onStorageNotice?.(notice);
+}
+
+export async function removeDamageCopy(filePath: string): Promise<void> {
+  const files = bindAveHomeFiles(dirname(filePath));
+  await removeRecoveryCopies(`${filePath}.damaged.bak`, path => files.remove(path, { force: true }));
+}
+
+async function blockedJson(path: string, input: StoredJson, options: StoredJsonOptions): Promise<void> {
+  if (options.policy !== "block") return;
+  if (input.state === "untrusted") throw new Error("Stored data is not trusted");
+  if (input.state === "damaged") {
+    onStorageNotice?.(options.blockedNotice ?? "blocked");
+    await preserveDamagedFile(path, input.bytes, options.authority, null);
+    throw new Error("Stored data is damaged and requires recovery");
   }
 }
 
-/** Missing files return empty; damaged JSON is quarantined before returning empty, and a failed quarantine is logged.
- * Other read errors propagate; hydrate owns validation of unknown parsed data. */
-export async function readJsonFileOrEmpty<T>(
-  filePath: string,
-  empty: () => T,
-  hydrate: (parsed: unknown) => T,
-  options?: { quarantineCorrupt?: boolean; authority?: boolean },
+export async function readStoredJson<T>(
+  path: string, empty: (reason: "missing" | "damaged" | "untrusted") => T, hydrate: (parsed: unknown) => T, options: StoredJsonOptions = {},
 ): Promise<T> {
-  // One verified buffer: a covered input pending review in the home content trust manifest reads as empty and is left in place
-  // (never quarantined), and a later write over it is refused.
-  const input = await readAveHomeInput(filePath);
-  if (input.status !== "trusted") return empty();
-  const raw = input.bytes.toString("utf-8");
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    if (options?.quarantineCorrupt !== false) await quarantineCorruptJson(filePath, options?.authority);
-    return empty();
+  const input = await inspectJson(path, options);
+  await blockedJson(path, input, options);
+  return "value" in input ? hydrate(input.value) : empty(input.state);
+}
+
+// Inspect the actual destination inside the caller's write queue. A missing
+// path is the only state in which creation can proceed without an old value.
+export async function prepareJsonWrite(path: string, options: StoredJsonOptions = {}): Promise<() => boolean> {
+  const version = fileStamp(path);
+  const input = await inspectJson(path, options);
+  if (input.state === "untrusted") throw new Error("Stored data is not trusted");
+  if (input.state === "damaged" && options.policy !== "cache") {
+    await blockedJson(path, input, options);
+    await preserveDamagedFile(path, input.bytes, options.authority, options.savedNotice);
   }
-  return hydrate(parsed);
+  if ((input.state === "missing") !== (version === undefined) || fileStamp(path) !== version) {
+    throw new Error("Stored data changed during read");
+  }
+  return () => fileStamp(path) === version;
 }
 
 /** Move a damaged JSON file aside to `<file>.corrupt-<ms>-<hex>.bak`. False when the move failed, which is logged: the file is still there. */
@@ -177,8 +246,11 @@ export function writeAuthorityFileAtomicAtPath(filePath: string, body: string | 
 }
 
 /** Atomically write `value` (serialized as pretty JSON + trailing newline) to `<dir>/<name>`, under the contract {@link writeFileAtomicAtPath} states. */
-export async function writeJsonAtomic<T>(dir: string, name: string, value: T): Promise<void> {
-  await writeFileAtomicAtPath(join(dir, name), `${JSON.stringify(value, null, 2)}\n`);
+export async function writeJsonAtomic<T>(dir: string, name: string, value: T, options: StoredJsonOptions = {}): Promise<void> {
+  const path = join(dir, name);
+  const current = await prepareJsonWrite(path, options);
+  const write = options.authority ? writeAuthorityFileAtomicAtPathIf : writeFileAtomicAtPathIf;
+  if (!await write(path, `${JSON.stringify(value, null, 2)}\n`, current)) throw new Error("Stored data changed before commit");
 }
 
 /** Prepare a private parent directory before the caller's guarded commit. */
@@ -242,10 +314,10 @@ export interface FeatureNamespaceHandle {
   /** Absolute path to the feature's `~/.ave/<feature>/` directory. Resolved lazily on every access through {@link aveHome}, so the
    * `AVE_HOME` env override (set per-test by e2e fixtures) is always honoured even when the handle is created once at module load. */
   readonly dir: string;
-  /** Read + parse `<dir>/<name>`; returns `fallback` on any failure. */
-  readJson<T>(name: string, fallback: T): Promise<T>;
+  /** Read + parse `<dir>/<name>`; return the fallback only for missing, untrusted or recoverable data. */
+  readJson<T>(name: string, fallback: T, options?: StoredJsonOptions): Promise<T>;
   /** Atomically write `<dir>/<name>` (0o700 dir, 0o600 file). */
-  writeJson<T>(name: string, value: T): Promise<void>;
+  writeJson<T>(name: string, value: T, options?: StoredJsonOptions): Promise<void>;
   /** Create a 0o700 subdirectory; exclusive creation rejects an existing entry. */
   childDir(name: string, options?: { exclusive?: boolean; assertStillValid?: () => void }): Promise<string>;
   /** Create an exclusive 0o600 file below existing non-linked namespace directories. The caller owns streaming, sync and close. */
@@ -348,12 +420,10 @@ export function openFeatureNamespace(featureId: string, root: string | undefined
     get dir(): string {
       return resolveDir();
     },
-    readJson: <T>(name: string, fallback: T) => readJsonFile(join(resolveDir(), name), fallback),
-    writeJson: async <T>(name: string, value: T) => {
-      const dir = resolveDir();
-      if (authority) await writeAuthorityFileAtomicAtPath(join(dir, name), `${JSON.stringify(value, null, 2)}\n`);
-      else await writeJsonAtomic(dir, name, value);
-    },
+    readJson: <T>(name: string, fallback: T, policy?: StoredJsonOptions) =>
+      readStoredJson(join(resolveDir(), name), () => fallback, value => value as T, { ...policy, authority }),
+    writeJson: <T>(name: string, value: T, policy?: StoredJsonOptions) =>
+      writeJsonAtomic(resolveDir(), name, value, { ...policy, authority }),
     writeExistingJsonSync: (name, value) => {
       const { path } = existingNamespaceTarget(resolveDir(), name);
       withEffect(path, () => writeUtf8FileAtomicSync(path, `${JSON.stringify(value)}\n`));

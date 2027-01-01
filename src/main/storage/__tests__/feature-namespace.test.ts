@@ -7,7 +7,8 @@ import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import {
   openFeatureNamespace,
-  readJsonFile,
+  observeStorageNotices,
+  readStoredJson,
   replaceNamespaceFile,
   writeJsonAtomic,
   writeAuthorityFileAtomicAtPath,
@@ -365,16 +366,37 @@ describe("feature-namespace", () => {
     }
   });
 
-  it("readJsonFile returns the fallback for a missing path", async () => {
-    const value = await readJsonFile(join(tempDir, "missing.json"), { raw: "fallback" });
+  it("readStoredJson returns the fallback for a missing path", async () => {
+    const value = await readStoredJson(join(tempDir, "missing.json"), () => ({ raw: "fallback" }), value => value);
     expect(value).toEqual({ raw: "fallback" });
+  });
+
+  it("separates blocked data from disposable caches and emits only one category per boot", async () => {
+    const delivered = vi.fn();
+    const stop = observeStorageNotices(delivered);
+    const path = join(tempDir, "record.json");
+    const policy = { policy: "block", blockedNotice: "device" } as const;
+    writeFileSync(path, Buffer.from([0xff]));
+    try {
+      await expect(readStoredJson(path, () => null, raw => raw, policy)).rejects.toThrow();
+      await expect(writeJsonAtomic(tempDir, "record.json", {}, policy)).rejects.toThrow();
+      expect(delivered.mock.calls).toEqual([["device"]]);
+      expect(readFileSync(path)).toEqual(Buffer.from([0xff]));
+      expect(readFileSync(`${path}.damaged.bak`)).toEqual(Buffer.from([0xff]));
+      writeFileSync(join(tempDir, "cache.json"), "{");
+      await writeJsonAtomic(tempDir, "cache.json", {}, { policy: "cache" });
+      expect(existsSync(join(tempDir, "cache.json.damaged.bak"))).toBe(false);
+      expect(delivered.mock.calls).toEqual([["device"]]);
+    } finally {
+      stop();
+    }
   });
 
   it("writeJsonAtomic overwrites an existing file in place", async () => {
     const dir = join(tempDir, "widgets");
     await writeJsonAtomic(dir, "config.json", { v: 1 });
     await writeJsonAtomic(dir, "config.json", { v: 2 });
-    const value = await readJsonFile(join(dir, "config.json"), { v: 0 });
+    const value = await readStoredJson(join(dir, "config.json"), () => ({ v: 0 }), value => value);
     expect(value).toEqual({ v: 2 });
   });
 

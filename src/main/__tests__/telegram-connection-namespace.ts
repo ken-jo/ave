@@ -4,9 +4,10 @@ import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import {
-  readJsonFile,
+  readStoredJson,
   writeJsonAtomic,
   type FeatureNamespaceHandle,
+  type StoredJsonOptions,
 } from "../storage/feature-namespace.js";
 
 // Digests are bot-scoped so approval cannot survive switching bots.
@@ -21,9 +22,10 @@ export function namespaceAt(directory: string): FeatureNamespaceHandle {
     get dir(): string {
       return directory;
     },
-    readJson: <T>(name: string, fallback: T) => readJsonFile(join(directory, name), fallback),
+    readJson: <T>(name: string, fallback: T, options?: StoredJsonOptions) =>
+      readStoredJson(join(directory, name), () => fallback, raw => raw as T, options),
     createFile: refuseNamespaceFileCreation,
-    writeJson: <T>(name: string, value: T) => writeJsonAtomic(directory, name, value),
+    writeJson: (name, value, options) => writeJsonAtomic(directory, name, value, options),
     childDir: async (name: string) => {
       const child = join(directory, name);
       mkdirSync(child, { recursive: true, mode: 0o700 });
