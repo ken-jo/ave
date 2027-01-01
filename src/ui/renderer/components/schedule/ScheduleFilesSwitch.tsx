@@ -2,7 +2,15 @@
 // the card of a schedule an agent proposes.
 import { useId } from "react";
 import { useTranslation } from "../../../../i18n/react.js";
+import { projectRootEquals, type ProjectIdentity } from "../../../../shared/project-identity.js";
 import { Switch } from "../../../../components/ui/switch.js";
+import { pathBasename } from "../../utils/insights-project-groups.js";
+import { projectLabel } from "../work-board/workflow-projects.js";
+
+/** A project as the sidebar names it, when it is the one the person is in; its folder otherwise. */
+export function scheduleProjectName(projectRoot: string | undefined, current: ProjectIdentity | undefined, t: Parameters<typeof projectLabel>[1]): string | undefined {
+  return current && projectRootEquals(current.projectRoot, projectRoot) ? projectLabel(current, t) : pathBasename(projectRoot);
+}
 
 export function ScheduleFilesSwitch({ project, checked, onChange, disabled }: {
   /** The project's name as the person knows it. */

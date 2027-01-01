@@ -6,8 +6,7 @@ import { Input } from "../../../components/ui/input.js";
 import { Label } from "../../../components/ui/label.js";
 import { NativeSelect, NativeSelectOption } from "../../../components/ui/native-select.js";
 import { ChatLinkField, useProjectChats } from "./schedule/chat-link.js";
-import { ScheduleFilesSwitch } from "./schedule/ScheduleFilesSwitch.js";
-import { pathBasename } from "../utils/insights-project-groups.js";
+import { scheduleProjectName, ScheduleFilesSwitch } from "./schedule/ScheduleFilesSwitch.js";
 import { INPUT_ATTESTATION_REFUSED } from "../../../shared/chat-origin.js";
 import { formatIpcError } from "../format-ipc-error.js";
 import { Textarea } from "../../../components/ui/textarea.js";
@@ -22,6 +21,7 @@ import type { AveApi, PluginCardSummary } from "../types.js";
 import type { AddRoutineInput, InvalidRoutine, RoutineRecord, RoutineExecution, RepeatKind, RoutineSchedule } from "../../../shared/routines-types.js";
 import { isValidCronExpression } from "../../../routines/cron-evaluator.js";
 import { formatMediumDateTime } from "../../../shared/format-time.js";
+import type { ProjectIdentity } from "../../../shared/project-identity.js";
 import { packageRoutineSource, type AgentPluginRoutineTemplate } from "../../../shared/agent-plugin-routine-template.js";
 
 import { errorMessage } from "../../../shared/error-message.js";
@@ -91,12 +91,13 @@ interface AddRoutineModalProps {
   /** The slot the user clicked in the schedule grid; prefills date and time. */
   initialAt?: Date;
   /** The project the schedule panel lists the new item under. */
-  projectRoot?: string;
+  project?: ProjectIdentity;
 }
 
 // Exported for renderer tests — the modal owns the button → scope-payload mapping that we want to lock down (empty
 // selection MUST map to `{ mode: "deny-all" }`, not "inherit" / "allow all").
-export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: slotAt, projectRoot }: AddRoutineModalProps) {
+export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: slotAt, project }: AddRoutineModalProps) {
+  const projectRoot = project?.projectRoot;
   const [tab, setTab] = useState<InputTab>(template?.schedule?.repeat?.kind === "cron" ? "cron" : "form");
   const [trigger, setTrigger] = useState<"schedule" | "shutdown">(template?.trigger ?? "schedule");
   const [execution, setExecution] = useState<RoutineExecution>(template?.execution ?? "llm-session");
@@ -128,7 +129,7 @@ export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: sl
   // Optional: the chat the item enters when it fires. Only a scheduled turn has a chat to enter.
   const chats = useProjectChats(api, projectRoot);
   const [targetSessionId, setTargetSessionId] = useState("");
-  const filesProject = trigger === "schedule" && execution === "llm-session" ? pathBasename(projectRoot) : undefined;
+  const filesProject = trigger === "schedule" && execution === "llm-session" ? scheduleProjectName(projectRoot, project, t) : undefined;
   const [changesProjectFiles, setChangesProjectFiles] = useState(true);
   const connects = trigger === "schedule" && execution === "llm-session" && targetSessionId !== "";
 

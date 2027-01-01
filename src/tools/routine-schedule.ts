@@ -1,8 +1,9 @@
 import { onDemandBuiltins } from "./on-demand-builtins.js";
 import { isRoutinePanelRequest } from "../shared/routine-panel-request.js";
-import { basename } from "node:path";
 // Persist future-triggered routines across restarts; calendar-event lookup belongs to plugins.
+import { basename } from "node:path";
 import { t } from "../i18n/index.js";
+import { resolveAuthorizedWorkspaceProject } from "../main/project-root-authorization.js";
 import { createDynamicTool, type Tool } from "./base.js";
 import type { RoutinesStore } from "../main/routines-store.js";
 import type { RoutineExecution, RoutineRepeat, RoutineSchedule } from "../main/routines-store.js";
@@ -146,7 +147,8 @@ export function createRoutineScheduleTool(store: RoutinesStore, deps: RoutineSch
     scheduleFilesProject: (rawInput, ctx) => {
       const input = (rawInput ?? {}) as Record<string, unknown>;
       const project = parseAction(input.action) === "add" && input.execution === "llm-session" && ctx.sessionId ? deps.projectRootForSession(ctx.sessionId)?.trim() : undefined;
-      return project ? basename(project) : undefined;
+      if (!project) return undefined;
+      return resolveAuthorizedWorkspaceProject(project).project?.isDefault ? t("sidebar.defaultProject") : basename(project);
     },
     jsonSchema: {
       type: "object",

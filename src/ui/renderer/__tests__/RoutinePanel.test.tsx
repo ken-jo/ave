@@ -70,12 +70,12 @@ describe("RoutinePanel scope payload mapping", () => {
     });
   });
 
-  it.each([true, false])("sends the files switch as the person left it (%s), naming the project", async (on) => {
+  it.each([[true, "notes", { isDefault: false }], [false, "기본 프로젝트", { isDefault: true }]] as const)("sends the files switch as the person left it (%s), naming the project %s", async (on, shown, kind) => {
     const addRoutine = vi.fn().mockResolvedValue({ ok: true, routine: makeRoutineRecord() });
-    const view = render(<AddRoutineModal api={makeStubApi({ addRoutine })} projectRoot="/work/notes" onClose={vi.fn()} onAdded={vi.fn()} />);
+    const view = render(<AddRoutineModal api={makeStubApi({ addRoutine })} project={{ projectRoot: "/work/notes", projectName: "notes", ...kind }} onClose={vi.fn()} onAdded={vi.fn()} />);
     const toggle = view.getByRole("switch", { name: "이 프로젝트의 파일을 고칠 수 있음" });
     expect(toggle.getAttribute("aria-checked")).toBe("true");
-    expect(document.getElementById(toggle.getAttribute("aria-describedby") ?? "")?.textContent).toContain("notes 안의 파일");
+    expect(document.getElementById(toggle.getAttribute("aria-describedby") ?? "")?.textContent).toContain(`${shown} 안의 파일`);
     if (!on) fireEvent.click(toggle);
     fireEvent.change(view.getByTestId("pre-prompt-input"), { target: { value: "do thing" } });
     fireEvent.change(requiredValue(document.querySelector('input[type="date"]')), { target: { value: validFutureDate() } });

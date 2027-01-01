@@ -759,12 +759,12 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
           api={api}
           {...(create.template ? { template: create.template } : {})}
           {...(create.at ? { initialAt: create.at } : {})}
-          {...(projectRoot ? { projectRoot } : {})}
+          {...(project ? { project } : {})}
           onClose={() => setCreate(null)}
           onAdded={() => { setCreate(null); void refresh(); }}
         />
       )}</HoldWhileClosing>
-      <HoldWhileClosing>{attachment && <AttachWorkflowScheduleDialog api={api} routine={attachment.routine} onClose={() => setAttachment(null)}
+      <HoldWhileClosing>{attachment && <AttachWorkflowScheduleDialog api={api} project={project} routine={attachment.routine} onClose={() => setAttachment(null)}
         onAttached={() => { setAttachment(null); void refresh(); }} />}</HoldWhileClosing>
     </div>
   );
