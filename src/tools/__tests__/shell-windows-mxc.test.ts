@@ -2646,6 +2646,19 @@ describe("builtin shell — Windows MXC containers", () => {
     }
   });
 
+  it("refuses the command itself when its read policy cannot be built after the parser's rules were kept", async () => {
+    bootMxcShells();
+    expect((await executePowerShell(context("ps-mxc-kept-rules"))).isError).toBe(false);
+    mxcLaunchMock.prepare.mockClear();
+    childProcessMock.spawn.mockClear();
+    vi.spyOn(osSandbox, "getBuiltinShellReadPolicy").mockImplementation(() => { throw new Error("read policy failed"); });
+    const result = await executePowerShell(context("ps-mxc-kept-rules"));
+    expect(result).toMatchObject({ isError: true, output: "PowerShell spawn failed: read policy failed", metadata: { sandboxed: false, isolation: "unavailable" } });
+    // The parser alone ran.
+    expect(mxcLaunchMock.prepare).toHaveBeenCalledTimes(1);
+    expect(childProcessMock.spawn).toHaveBeenCalledTimes(1);
+  });
+
   it.each(["launch environment", "read policy"] as const)("releases the isolated HOME when the %s cannot be built", async (stage) => {
     bootMxcShells();
     const failure = new Error(`${stage} failed`);

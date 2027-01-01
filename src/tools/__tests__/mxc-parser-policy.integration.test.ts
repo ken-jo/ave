@@ -93,6 +93,21 @@ describe.runIf(process.platform === "win32")("MXC pre-card parser policy", () =>
     });
   });
 
+  it("gives the parser after consent the project only for a text that may load from it", TIMEOUT, async (testContext) => {
+    await inContainer(testContext.skip, () => [], async ({ project, launches }) => {
+      const run = async (command: string) => {
+        const before = launches().length;
+        const context = { cwd: project, extraAllowedDirectories: [], metadata: {}, hostShellExecutionPlan: getHostShellExecutionPlan() };
+        const result = await new PowerShellTool().execute({ command, timeoutSeconds: 60 }, context);
+        expect(result.isError, result.output).toBe(false);
+        return launches()[before] as Launch;
+      };
+      expectMinimalParserPolicy(await run("Write-Output first"));
+      expectMinimalParserPolicy(await run("Write-Output later"));
+      expect((await run("# using\nWrite-Output loading")).grants.readwrite).toContain(project);
+    });
+  });
+
   it("keeps a user command's full row set", TIMEOUT, async (testContext) => {
     await inContainer(testContext.skip, base => [join(base, "elsewhere")], async ({ base, project, launches }) => {
       mkdirSync(join(base, "elsewhere"));
