@@ -469,12 +469,14 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
     });
   };
   let selected = baseline;
+  let enclosed = false;
   let request = requestFor(baseline);
   const holds: NonNullable<Awaited<ReturnType<typeof holdWindowsDirectory>>>[] = [];
   if (accepted !== undefined && input.gitDiscovery !== undefined && hostSupportsVacantGitRows()
     && enclosingRepositoryFitsWrites(accepted, input.gitDiscovery.project, input.filesystem.allowWrite)) {
     try {
-      const candidate = withWindowsRuntimePathFacts(() =>
+      // A repository that was handed over is in the first policy already: that policy is checked below, not built again.
+      const candidate = handedOver !== undefined && !overlapped ? baseline : withWindowsRuntimePathFacts(() =>
         observeMxcShellFilesystem({ ...input, enclosingRepository: accepted }, assertRuntimeRoot, issuedHome));
       const candidateRequest = requestFor(candidate, accepted);
       if (selectMxcEnclosingRequest(request, candidateRequest) === candidateRequest) {
@@ -491,13 +493,14 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
         });
         if (holds.some(hold => !hold.isHeld())) throw new Error("Enclosing repository directory hold was lost");
         selected = candidate;
+        enclosed = true;
         request = candidateRequest;
       }
     } catch {
       await Promise.all(holds.splice(0).map(hold => hold.release()));
     }
   }
-  if (selected !== baseline && accepted !== undefined) {
+  if (enclosed && accepted !== undefined) {
     lifecycle.defer(holdSandboxGitWrites([accepted.root, ...accepted.rows.writableRoots]));
     for (const hold of holds) {
       const stop = hold.onLoss(() => {

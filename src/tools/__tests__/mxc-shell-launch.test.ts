@@ -298,6 +298,7 @@ import * as sandboxCapability from "../../permissions/sandbox-capability.js";
 import { forgetIssuedContainerHome, recordIssuedContainerHome } from "../../permissions/sandbox-home-registry.js";
 import { decisionMemo } from "../../shared/local-path-io.js";
 import * as windowsDriveLocality from "../../shared/windows-drive-locality.js";
+import * as gitDiscovery from "../../permissions/mxc-git-discovery.js";
 import * as windowsPathFacts from "../../shared/windows-path-facts.js";
 import { _retireWindowsRuntimePathFactsForTest } from "../../shared/windows-boot-path-facts.js";
 import { holdGitFolders } from "../../permissions/windows-directory-hold.js";
@@ -832,6 +833,44 @@ describe("prepareMxcShellLaunch", () => {
         expect(release()).toBe(1);
         onDrive(alias, "link", String.raw`C:\work\second`);
         expect(release).toThrow("Target identity changed");
+      });
+    });
+
+    describe("with a repository around the project handed over", () => {
+      const root = String.raw`C:\work`;
+      const store = `${root}\\.git`;
+      const repository = { root, marker: store, markerFile: false, gitdir: store, common: store, movementPins: [], verify: () => {},
+        rows: { writableRoots: [], controls: [] } };
+      const handedOver = { filesystem: INPUT.filesystem, gitDiscovery: { project: WS, vacantWriteDenies: [] }, enclosingRepository: repository };
+      beforeEach(() => {
+        onDrive(store);
+        vi.spyOn(gitDiscovery, "hostSupportsVacantGitRows").mockReturnValue(true);
+      });
+      const hold = () => {
+        const lost: Array<() => void> = [];
+        const release = vi.fn(async () => {});
+        return { lost, release, held: { isHeld: () => true, onLoss: (run: () => void) => { lost.push(run); return () => {}; }, release } };
+      };
+
+      it("ranks once, checks that policy under the directory holds, and ends the launch when a hold is lost", async () => {
+        const { lost, release, held } = hold();
+        vi.spyOn(windowsPathFacts, "holdWindowsDirectory").mockResolvedValue(held);
+        const onEnclosingHoldLoss = vi.fn();
+        await withRelease({ ...handedOver, onEnclosingHoldLoss }, next => {
+          expect(next()).toBe(1);
+          expect(lost).toHaveLength(1);
+          lost[0]?.();
+          expect(onEnclosingHoldLoss).toHaveBeenCalledOnce();
+        });
+        expect(release).toHaveBeenCalledOnce();
+      });
+
+      it("finds a change made before the directories were held", async () => {
+        const { lost, release, held } = hold();
+        vi.spyOn(windowsPathFacts, "holdWindowsDirectory").mockImplementation(async () => { h.replaced.add(WS.toLowerCase()); return held; });
+        await expect(withRelease(handedOver, next => { next(); })).rejects.toThrow();
+        expect(lost).toHaveLength(0);
+        expect(release).toHaveBeenCalledOnce();
       });
     });
 
