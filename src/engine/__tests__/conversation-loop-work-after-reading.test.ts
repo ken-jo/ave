@@ -520,7 +520,7 @@ describe("work after reading a file", () => {
       describe.runIf(process.platform === "win32")("lines of literal words", () => {
         it.each([
           "curl.exe -q -sS -m 10 http://127.0.0.1:4567/", "curl.exe -q -o out.txt http://127.0.0.1:4567/", "git status", "git commit -m x", "git add notes.md; git commit -m 'a b'", "git fetch",
-          "node x.js; git status", "npm test; git status\ngit diff", "cd sub; git status", "rg.exe foo sub", "git commit -m 'see ../x'",
+          "node x.js; git status", "npm test; git status\ngit diff", "cd sub; git status", "rg.exe foo sub", "git commit -m 'see ../x'", "git status; git push", "git -C sub push",
         ])("runs with Allow, also after reading: %s", async (command) => {
           await mkdir(join(project, "sub"));
           expect(await ran(command)).toBe(true);
@@ -530,7 +530,7 @@ describe("work after reading a file", () => {
         it.each([
           "curl.exe -q -o ../x http://127.0.0.1:4567/", "curl.exe -q -o../x http://127.0.0.1:4567/", "curl.exe -q -d @.env http://127.0.0.1:4567/", "curl.exe -q -T .env http://127.0.0.1:4567/",
           "git -C ../other status", "git add .env", "git add ../x", "git --git-dir=../o status", "git commit -F ../m", "tar.exe -xf a.tar -C ../x", "git config core.hooksPath x",
-          "git status; git push", "Git.exe push", "git -C sub push", "npm publish; git status", "docker.exe ps", "kubectl.exe delete ns x; git status", "npx -c 'npm publish'", "git status; terraform.exe destroy",
+          "git status; git push --force", "Git.exe push", "git -C sub push origin :main", "npm publish; git status", "docker.exe ps", "kubectl.exe delete ns x; git status", "npx -c 'npm publish'", "git status; terraform.exe destroy",
         ])("refuses what reaches further: %s", async (command) => {
           expect(await ran(command)).toBe(false);
         });
