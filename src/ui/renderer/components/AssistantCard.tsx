@@ -74,15 +74,37 @@ function useAnswerFrame(text: string, streaming: boolean): string {
   return batch && frame !== undefined && text.startsWith(frame) ? frame : text;
 }
 
+function InterruptedBadge({ by }: { by: AssistantEntry["interruptedBy"] }) {
+  const { t } = useTranslation();
+  return (
+    <span
+      data-testid="assistant-interrupted-badge"
+      data-interrupted-by={by ?? "user"}
+      className="min-w-0 truncate rounded-full border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-1.5 py-px text-tiny font-medium normal-case tracking-normal text-warning"
+    >
+      {by === "host-exit" ? t("assistantCard.interruptedByHostExitBadge") : t("assistantCard.interruptedBadge")}
+    </span>
+  );
+}
+
+/** The mark of a stopped answer for the action bar under it. Above the text it would push down what the person reads. */
+export function StoppedMark({ entry }: { entry: AssistantEntry }) {
+  const stopped = entry.interrupted === true || splitLegacyInterruptTail(entry.text || "").hadMarker;
+  return stopped && entry.systemNotice === undefined ? <InterruptedBadge by={entry.interruptedBy} /> : null;
+}
+
 function AssistantCardImpl({
   entry,
   isStarred,
   enterId,
+  hasActionBar,
 }: {
   entry: AssistantEntry;
   isStarred?: boolean;
   /** This entry's place in its transcript; it plays the entry animation only when it arrives live (EnterScope). */
   enterId?: string;
+  /** An action bar stands under this card and carries the mark of a stopped answer. */
+  hasActionBar?: boolean;
 }) {
   const { t } = useTranslation();
   const starConfirm = useToggleConfirm(isStarred === true);
@@ -119,7 +141,7 @@ function AssistantCardImpl({
   const kept = useKeptAnswer(frame, !!entry.streaming, body);
   const hasRenderableText = markdownText.trim().length > 0;
   const hasHeaderTitle = title.trim().length > 0;
-  const showHeader = isSystemNotice || wasInterrupted || (entry.streaming && hasHeaderTitle);
+  const showHeader = isSystemNotice || (wasInterrupted && !hasActionBar) || (entry.streaming && hasHeaderTitle);
 
   if (entry.streaming && !isSystemNotice && !hasRenderableText) {
     return null;
@@ -159,17 +181,7 @@ function AssistantCardImpl({
               {t("assistantCard.restoredNoticeBadge")}
             </span>
           ) : null}
-          {wasInterrupted && !entry.streaming ? (
-            <span
-              data-testid="assistant-interrupted-badge"
-              data-interrupted-by={entry.interruptedBy ?? "user"}
-              className="rounded-full border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-1.5 py-px text-tiny font-medium normal-case tracking-normal text-warning"
-            >
-              {entry.interruptedBy === "host-exit"
-                ? t("assistantCard.interruptedByHostExitBadge")
-                : t("assistantCard.interruptedBadge")}
-            </span>
-          ) : null}
+          {wasInterrupted && !entry.streaming ? <InterruptedBadge by={entry.interruptedBy} /> : null}
           {entry.streaming ? <Loader size={12} /> : null}
           {isStarred ? <Pin className={`h-3 w-3 fill-emphasis text-emphasis ${starConfirm ? CONFIRM_CLASS : ""}`} /> : null}
         </div>

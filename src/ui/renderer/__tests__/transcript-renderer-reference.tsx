@@ -25,10 +25,10 @@ import { rowIdentity } from "../state/transcript-view.js";
 import { entryRenderRevision } from "./transcript-revision-reference.js";
 import { TerminalObservationCommands, useTerminalObservation } from "../components/TerminalObservationContent.js";
 import { BrowserToolPageLines, browserPageTrail } from "../components/BrowserToolPageLine.js";
-import { AssistantCard } from "../components/AssistantCard.js";
+import { AssistantCard, StoppedMark } from "../components/AssistantCard.js";
 import { GuideReplyShownContext } from "../onboarding/GuideShownMark.js";
 import type { ViewModeState } from "../components/ViewModeBanner.js";
-import { TurnActionBar } from "../components/TurnActionBar.js";
+import { TurnActionBar, TurnActionBarPlace } from "../components/TurnActionBar.js";
 import {
   useNativeContextMenu,
   type NativeContextMenuHandlers,
@@ -926,17 +926,32 @@ export function TranscriptRenderer({
         // work/final signal. Filtered modes withhold that ambiguous text and
         // reveal it as soon as the round is stamped `final`; guessing here
         // would leak intermediate narration in the modes meant to hide it.
-        if (shouldShowAssistantEntry(entry, "live", processingDisplayLevel)) {
+        const active = streaming && start === lastTurnStartIdx;
+        const steps = activeEntries.some((_, at) => at > start && entryClassMap.get(at) === "intermediate");
+        const starting = entry.streaming === true && entry.systemNotice === undefined && !entry.text.trim();
+        const status = active && !steps ? (
+          <WorkGroup
+            key={`wg-${currentSessionId}:${start}:active-start`}
+            stepCount={0}
+            streaming
+            revision={`${currentSessionId}:${start}:active-start`}
+          >
+            {null}
+          </WorkGroup>
+        ) : null;
+        if (!starting && shouldShowAssistantEntry(entry, "live", processingDisplayLevel)) {
           rendered.push(
-            <div key={JSON.stringify([identity, "answer", idx - start])} data-chat-entry-index={idx} className={`min-w-0 w-full max-w-full overflow-x-hidden rounded-lg${ringCls ? ` ${ringCls}` : ""}`}>
+            <div key={JSON.stringify([identity, "answer", idx - start])} data-chat-entry-index={idx} className={`min-w-0 w-full max-w-full overflow-x-clip rounded-lg${ringCls ? ` ${ringCls}` : ""}`}>
               <AssistantCard
                 entry={entry}
                 isStarred={!!isEntryStarred(idx)}
                 enterId={`entry:${idx}`}
+                hasActionBar
               />
+              {active ? <TurnActionBarPlace>{status}</TurnActionBarPlace> : null}
             </div>
           );
-        }
+        } else if (status) rendered.push(status);
       }
       i++;
       continue;
@@ -960,11 +975,12 @@ export function TranscriptRenderer({
             }
           : {};
       rendered.push(
-          <div key={JSON.stringify([identity, "answer", idx - start])} data-chat-entry-index={idx} className={`${ringCls} min-w-0 w-full max-w-full overflow-x-hidden rounded-lg`}>
+          <div key={JSON.stringify([identity, "answer", idx - start])} data-chat-entry-index={idx} className={`${ringCls} min-w-0 w-full max-w-full overflow-x-clip rounded-lg`}>
           <AssistantCard
             entry={entry}
             isStarred={!!isEntryStarred(idx)}
             enterId={`entry:${idx}`}
+            hasActionBar
           />
           {/* Suppress mutating TurnActionBar actions in view-mode / when the
               source omits the action callbacks. */}
@@ -975,6 +991,7 @@ export function TranscriptRenderer({
             isStarred={!!isEntryStarred(idx)}
             copyText={assistantCopyText(entry)}
             actions={barActions}
+            mark={<StoppedMark entry={entry} />}
           />
         </div>
       );
