@@ -7,10 +7,10 @@ function slots(first: string) {
   return [first, `${first}.2`, `${first}.3`];
 }
 
+/** A missing name is available, a linked or non-file entry is off limits. */
 function regular(path: string) {
   const entry = lstatSync(path, { throwIfNoEntry: false });
-  if (entry && (!entry.isFile() || entry.nlink !== 1)) throw new Error("Invalid recovery file");
-  return entry;
+  return entry && (!entry.isFile() || entry.nlink !== 1) ? null : entry;
 }
 
 /** The caller admits the containing directory. Serialize the bounded set so
@@ -20,23 +20,24 @@ export async function preserveRecoveryCopy(
 ): Promise<boolean> {
   await prepare(first);
   return withFileLock(first, async () => {
-    const stage = `${first}.pending`;
-    if (regular(stage)) await fs.unlink(stage);
-    const paths = slots(first);
+    let stage: string | undefined;
     let available: string | undefined;
-    for (const path of paths) {
+    let latest: string | undefined;
+    for (const path of slots(first)) {
+      const pending = `${path}.pending`;
+      const stale = regular(pending);
+      if (stale) await fs.unlink(pending);
+      if (stale !== null) stage ??= pending;
       const entry = regular(path);
+      if (entry === null) continue;
       if (!entry) available ??= path;
       else if (entry.size === bytes.byteLength && (await fs.readFile(path)).equals(bytes)) return false;
+      latest = path;
     }
-    // Keep the first and second distinct originals. The third slot tracks the latest.
-    await writeFileAtomic(available ?? paths[2], bytes, prepare, () => basename(stage));
+    // Preserve earlier copies and rotate only the last usable slot.
+    if (!stage || !latest) throw new Error("No safe recovery slot available");
+    const name = basename(stage);
+    await writeFileAtomic(available ?? latest, bytes, prepare, () => name);
     return true;
   }, { createTarget: false });
-}
-
-export async function removeRecoveryCopies(first: string): Promise<void> {
-  for (const path of [...slots(first), `${first}.pending`]) {
-    if (regular(path)) await fs.unlink(path);
-  }
 }
