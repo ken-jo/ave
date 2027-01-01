@@ -22,6 +22,277 @@ type EnBlock =
   | { kind: "list"; items: EnItem[] };
 
 const EN: Record<string, EnBlock[]> = {
+  "v0.17.4": [
+    {
+      kind: "h3",
+      text: "Before you update"
+    },
+    {
+      kind: "list",
+      items: [
+        {
+          title: "If you use Memory MCP from the marketplace, copy its file before you approve the update",
+          points: [
+            "The new Memory MCP keeps its graph in `mcp-data/memory-mcp/memory.jsonl` in Ave’s data folder and needs Ave 0.17.4 or newer. It does not move your earlier graph, so without this file it starts empty.",
+            "Stop Memory, back up the graph file you use now, copy it to that place under the name `memory.jsonl`, and only then approve the update.",
+            "Unless you set another path, the earlier file is next to the installed server program, often inside the npm cache. If you are not sure which file it is, or a file is already in the new place, put the update off. The installed version keeps working.",
+            "This is not the memory Ave uses in conversations; that one does not change."
+          ]
+        },
+        {
+          title: "Local Indexer 0.8.8 needs Ave 0.17.4 or newer",
+          points: [
+            "Update Ave first; the marketplace then offers the new version.",
+            "A folder you add is indexed right away. Documents you already indexed stay."
+          ]
+        },
+        {
+          title: "Ave now refreshes memory summaries while you are away, by default",
+          points: [
+            "Only when saved memories changed, they are sent to your memory model to write new summaries. This can add model calls.",
+            "The memories themselves stay, and you can undo a change in the memory panel. Turn it off in Settings → Chat; if you had turned it off, it stays off."
+          ]
+        }
+      ]
+    },
+    {
+      kind: "h3",
+      text: "Fewer questions"
+    },
+    {
+      kind: "list",
+      items: [
+        {
+          title: "Project work in the isolated shell no longer asks",
+          points: [
+            "In Default and Auto review, builds, tests and scripts run in the isolated shell without a card.",
+            "Writing outside the project, protected files and new network connections still ask."
+          ]
+        },
+        {
+          title: "Allow mode does not ask about everyday Git work",
+          points: [
+            "This covers add, commit, branch, merge, pull, push and creating a repository.",
+            "Forced pushes, commands that overwrite history and changes to hooks still ask."
+          ]
+        },
+        {
+          title: "Allow behaves like Default after outside content",
+          points: [
+            "After content from the web, an extension or another agent, Allow asked about isolated project work that Default runs without a card. It no longer does."
+          ]
+        },
+        {
+          title: "A command-line Allow run works without a person",
+          points: [
+            "A run started with `--exec-approve=allow` runs commands in the isolated shell and reads and edits the files of its project, also after it read web pages or files.",
+            "Anything outside the project, protected files and new network connections are refused."
+          ]
+        },
+        {
+          title: "An address of this computer that you type yourself is opened without a card",
+          points: [
+            "Type an address such as `http://localhost:3000`, or paste one address alone, and Ave can open it in that conversation.",
+            "An address pasted together with other text does not count."
+          ]
+        },
+        {
+          title: "What you allowed is not asked again",
+          points: [
+            "A folder or file allowed for the conversation stays allowed after Ave has read a file, and for its sub-agents.",
+            "One network connection no longer shows two cards."
+          ]
+        },
+        {
+          title: "Installing an extension allows the work its page lists",
+          points: [
+            "The separate approval after an install is gone, and an extension’s own page uses its own tools without asking.",
+            "An update that adds work marks what is new."
+          ]
+        },
+        {
+          title: "The approval card says why it asks",
+          points: [
+            "For a shell command it names the file or place that is the reason."
+          ]
+        }
+      ]
+    },
+    {
+      kind: "h3",
+      text: "Faster"
+    },
+    {
+      kind: "list",
+      items: [
+        {
+          title: "Searching file contents",
+          points: [
+            "On a Windows PC, a search that matches 1,000 files went from 14.9 to 1.1 seconds. With only a few matching files there is little difference."
+          ]
+        },
+        {
+          title: "Isolated commands on macOS",
+          points: [
+            "In a command-line run the first command went from 1.20 to 0.36 seconds, later ones from 0.76 to 0.27 seconds."
+          ]
+        },
+        {
+          title: "Starting with many chats",
+          points: [
+            "On a Windows PC, the first list of 100 chats of 1.4 MB each went from 0.6 to 0.02 seconds."
+          ]
+        },
+        {
+          title: "Long answers and long chats stay smooth",
+          points: [
+            "Ave no longer processes the finished parts of a growing answer again, and it draws only the visible part of a long chat."
+          ]
+        },
+        {
+          title: "More of the prompt can come from the cache",
+          points: [
+            "New conversations share a longer common beginning, and the Claude subscription sign-in can reuse the unchanged part of a chat.",
+            "How much time and cost this saves depends on the model provider."
+          ]
+        }
+      ]
+    },
+    {
+      kind: "h3",
+      text: "New features"
+    },
+    {
+      kind: "list",
+      items: [
+        {
+          title: "One proxy setting",
+          points: [
+            "The proxy in Settings → Connections applies to models, web pages, updates, the marketplace and the programs Ave starts. This is the fix announced in the 0.17.0 notes."
+          ]
+        },
+        {
+          title: "A model that fits the task",
+          points: [
+            "In Settings → Agent setup you can choose a model for easy tasks. By default one model still does everything.",
+            "A model picked in a conversation now applies to that conversation only."
+          ]
+        },
+        {
+          title: "A safety filter for outside content",
+          points: [
+            "Choose a model in Agent setup and it checks web, browser, MCP and extension results before the agent reads them. It is off until you choose one."
+          ]
+        },
+        {
+          title: "Hand work to another of your computers",
+          points: [
+            "Connect it over Tailscale or ngrok in Settings → Connections and send it work for the folders you allowed."
+          ]
+        },
+        {
+          title: "Share a result through a link",
+          points: [
+            "Share an HTML page, a picture or Markdown through ngrok, either privately with a six-digit number or publicly for anyone with the link.",
+            "HTML pages now open in the side panel."
+          ]
+        },
+        {
+          title: "Undo covers sub-agents",
+          points: [
+            "Undoing a turn also takes back the edits of the sub-agents it started."
+          ]
+        },
+        {
+          title: "The isolated shell on Windows runs your installed Node, Bun and Python",
+          points: [
+            "Their install folders are opened read-only."
+          ]
+        }
+      ]
+    },
+    {
+      kind: "h3",
+      text: "Fixes"
+    },
+    {
+      kind: "list",
+      items: [
+        {
+          title: "A program that could not start could, in rare cases, end other programs of the same user",
+          points: [
+            "This no longer happens."
+          ]
+        },
+        {
+          title: "Deleting the root of a drive is always refused",
+          points: [
+            "No mode, setting or approval allows it. Folders below the root are handled as before."
+          ]
+        },
+        {
+          title: "A summary in the wrong form no longer replaces the chat",
+          points: [
+            "When the model’s summary of a long chat is not usable, the chat stays as it is.",
+            "Summaries now also cover the later part of long messages, and Korean chats are shortened before they reach the model’s limit."
+          ]
+        },
+        {
+          title: "The marketplace problems named in the 0.17.2 notes",
+          points: [
+            "A provider chosen before 0.15 or the removal of your only skill no longer pauses installs, and finished updates are no longer counted.",
+            "An extension you switched off stays off after an update."
+          ]
+        },
+        {
+          title: "MCP servers and LibreOffice end with Ave on macOS and Linux",
+          points: [
+            "They could go on running when Ave ended unexpectedly."
+          ]
+        },
+        {
+          title: "Ave opens when the list of extensions is damaged",
+          points: [
+            "It starts without extensions and says so in Settings. When a damaged settings file had to be reset, Ave tells you once and keeps the earlier file."
+          ]
+        },
+        {
+          title: "File name patterns work",
+          points: [
+            "Commands such as `ls *.txt` are no longer refused, and searches such as `*.{ts,tsx}` find their files."
+          ]
+        }
+      ]
+    },
+    {
+      kind: "h3",
+      text: "For extension authors"
+    },
+    {
+      kind: "list",
+      items: [
+        {
+          title: "Mark tools that cannot be undone with `destructiveHint`",
+          points: [
+            "Your page now calls your own tools without a card, except those with `\"destructiveHint\": true` in `annotations`, which ask each time.",
+            "Set `requires.minAppVersion` to `0.17.4` when you use it, because earlier versions refuse the manifest. It cannot be combined with `readOnlyHint: true`."
+          ]
+        },
+        {
+          title: "A worker that cannot start is refused before anyone is asked",
+          points: [
+            "For example, a request that sets a variable the host keeps, such as `PATH`, rejects with `worker-not-launchable`. A retry changes nothing."
+          ]
+        },
+        {
+          title: "The `prompt` of a suggestion card is sent when the person presses it",
+          points: [
+            "It used to be placed in the message box. The sentence on the card becomes the person’s message, so write one that can be sent as it is."
+          ]
+        }
+      ]
+    }
+  ],
   "v0.17.3": [
     {
       kind: "h3",
