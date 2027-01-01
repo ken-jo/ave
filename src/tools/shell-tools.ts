@@ -94,6 +94,7 @@ import { ShellCwdProbeFilter, type ShellCwdProbe } from "./shell-cwd-probe.js";
 import { createShellExecutableGuard, markShellExecutableRefusal, SHELL_EXECUTABLE_REFUSAL_MESSAGE } from "./shell-executable-guard.js";
 import { clearShellSessionCwd, recordShellSessionCwd } from "./shell-session-cwd.js";
 import { queryWindowsOemCodePage } from "../main/windows-paths/path-kind-launcher.js";
+import { cmdTextCommands, cmdTextStart, isWindowsProgramSwitch } from "../shared/windows-native-command-operands.js";
 import { isWindowsNativeHost } from "../shared/windows-native-host.js";
 import { resolveOemLabel } from "./windows-output-decoder.js";
 import { WindowsOutputTranscript } from "./windows-output-transcript.js";
@@ -109,6 +110,7 @@ import {
   type FolderListings,
   findProgramTextViolation,
   isWindowsProgramText,
+  nativeNameParts,
   protectedFilesFound,
   wildcardFilePattern,
   type ShellPathPolicyViolation,
@@ -5362,6 +5364,7 @@ function checkPowerShellAstPaths(
   // Every literal operand is still checked, so a conclusive violation outranks an unresolved one.
   const listings: FolderListings = new Map();
   const WILDCARD_REFUSAL = "PowerShell provider, home or wildcard path requires an explicit ordinary path. A wildcard may stand only in the last part of a written path; otherwise name the files";
+  const LOCATION_REFUSAL = "PowerShell location or command-identity changes require a separate invocation";
   let unresolved: ShellPathPolicyViolation | null = refusal
     ? { kind: "dynamic-path", reason: `PowerShell command blocked: ${refusal.reason}`, unresolvedOperand: true } : null;
   // The effect below is "write" for every command not known to read; only a redirection or a cmdlet that writes each path it names is a certain write.
@@ -5425,6 +5428,49 @@ function checkPowerShellAstPaths(
     }
     return null;
   };
+  // PowerShell's drives and home folder mean nothing to a native program. A word that is a name for it is judged by its parts.
+  const inspectNative = (program: string, argument: PowerShellArgument, effect: "read" | "write"): ShellPathPolicyViolation | null => {
+    const parts = argument.kind === "literal" && !isNetworkUrlOperand(argument.value) ? nativeNameParts(program, argument.value, cwd) : undefined;
+    for (const part of parts ?? []) {
+      let violation = findProgramTextViolation(part, cwd, argument.text, sandboxRoot, extraAllowedDirectories, effect, blockReadsOutsideWorkingDirectories, canonicalize, enclosingReadRoot, answeredRoots);
+      if (violation) return violation;
+      try {
+        violation = findResolvedShellPathViolation(resolveShellFilesystemPath(part, cwd), argument.text, sandboxRoot, extraAllowedDirectories, effect, blockReadsOutsideWorkingDirectories, canonicalize,
+          part.replaceAll("\\", "/"), enclosingReadRoot, answeredRoots);
+      } catch (error) {
+        if (!(error instanceof Error) || !("code" in error)) throw error;
+        return { kind: "invalid-path", reason: "PowerShell path cannot be resolved", candidate: argument.text };
+      }
+      // A part without folders that is no valid file name is text, such as the end of a sentence.
+      if (violation && (violation.kind !== "invalid-path" || /[\\/]/u.test(part))) return violation;
+    }
+    return parts === undefined ? inspect(argument, effect, false, true, false) : null;
+  };
+  const inspectCmdText = (text: string | undefined, candidate: string): ShellPathPolicyViolation | null => {
+    const commands = text === undefined ? undefined : cmdTextCommands(text);
+    if (text === undefined || commands === undefined) return { kind: "dynamic-path", reason: "PowerShell path argument is unresolved", candidate };
+    let others = ` ${text} `;
+    for (const words of commands) {
+      if (words.some((word) => /^(?:cd|chdir|pushd|popd)$/iu.test(word))) return { kind: "dynamic-path", reason: LOCATION_REFUSAL, candidate };
+      const [program, ...rest] = words.slice(cmdTextStart(words) ?? 0);
+      // These run another command behind words of their own.
+      if (/^(?:call|for|if)$/iu.test(program ?? "")) return { kind: "dynamic-path", reason: "PowerShell path argument is unresolved", candidate };
+      // What a PowerShell line may not start, its cmd text may not start either.
+      const refused = program === undefined ? null : validatePowerShellAstStructure({ errors: [], unsupported: [], redirections: [], commands: [{ name: program, text: program,
+        ...(text.includes("|") ? { piped: true as const } : {}), arguments: rest.map((word) => word.startsWith("-") ? { kind: "parameter", text: word, name: word.slice(1) } : { kind: "literal", text: word, value: word }) }] })
+        ?? (isDefinitePowerShellRecursion(program.toLowerCase(), rest.map((value) => ({ kind: "literal", value }))) ? POWERSHELL_RECURSIVE_TRAVERSAL_REASON : null);
+      if (refused !== null) return { kind: "dynamic-path", reason: `PowerShell command blocked: ${refused}`, candidate };
+      for (const [index, word] of words.entries()) {
+        if (/^nul$/iu.test(word) || isWindowsProgramSwitch(words, index, true)) {
+          others = others.replace(/^nul$/iu.test(word) ? /[012]?>{1,2}\s*nul(?=[\s&|)])/iu : ` ${word} `, " ");
+          continue;
+        }
+        const violation = inspectNative(program ?? "", { kind: "literal", text: word, value: word }, "write"); if (violation) return violation;
+      }
+    }
+    // Code inside the text is read as in any other program text, without the words judged above.
+    return isWindowsProgramText(others) ? inspect({ kind: "literal", text: candidate, value: others.trim() }, "write", false, true, false) : null;
+  };
   const native = windowsNativeInvocationFor(windowsNativeInvocation, source, cwd, "powershell");
   const nullRedirects = ast.redirections.length > 0 && source !== undefined && mayDiscardToPowerShellNull(source);
   for (const redirect of ast.redirections) {
@@ -5445,7 +5491,7 @@ function checkPowerShellAstPaths(
       if (violation) return violation;
     }
     if (["set-location", "cd", "chdir", "sl", "push-location", "pushd", "pop-location", "popd", "set-alias", "new-alias", "import-module", "remove-module"].includes(name)) {
-      return { kind: "dynamic-path", reason: "PowerShell location or command-identity changes require a separate invocation", candidate: command.arguments[0]?.text };
+      return { kind: "dynamic-path", reason: LOCATION_REFUSAL, candidate: command.arguments[0]?.text };
     }
     if (["write-output", "echo", "write-host", "write-error", "write-warning", "write-verbose", "write-debug", "write-information", "start-sleep", "select-object", "measure-object", "format-list", "format-table", "out-string"].includes(name)) continue;
     // Property names, filters and script blocks only; each block's own commands and members are checked where they appear.
@@ -5490,9 +5536,17 @@ function checkPowerShellAstPaths(
       }
     }
     const codePlaces = codeArgumentPlaces(nativeWords.map(word => word ?? ""));
+    const cmdText = process.platform === "win32" ? cmdTextStart(nativeWords) : undefined;
+    // `cmd /c` takes everything behind it as text. Its paths are judged word by word, and the text of a runtime value is unknown.
+    const cmdWords = cmdText === undefined ? [] : nativeWords.slice(cmdText);
+    if (cmdText !== undefined) {
+      const violation = inspectCmdText(cmdWords.every((word) => word !== undefined) ? cmdWords.join(" ") : undefined, command.text); if (violation) return violation;
+    }
     let positional = 0;
     for (let index = 1; index < command.arguments.length; index += 1) {
       if (nativeRoles?.nonPathIndices.includes(index)) continue;
+      if (process.platform === "win32" && isWindowsProgramSwitch(nativeWords, index)) continue;
+      if (cmdText !== undefined && index >= cmdText) continue;
       if (itemName?.indices.includes(index)) continue;
       if (process.platform === "win32" && (isGitSshRepository(nativeWords, index) || isNonPathColonOperand(nativeWords, index))) continue;
       const argument = command.arguments[index]!;
@@ -5517,7 +5571,10 @@ function checkPowerShellAstPaths(
         positional += 1;
         if (["set-content", "add-content", "set-item", "set-itemproperty"].includes(name) && positional > 1) continue;
       }
-      const violation = inspect(argument, index === 1 && runtimeReads.length > 0 ? "read" : effect, false, !FILESYSTEM_COMMANDS.has(name), namesProviderPaths(name)); if (violation) return violation;
+      const operandEffect = index === 1 && runtimeReads.length > 0 ? "read" : effect;
+      // A PowerShell script may hand its words to cmdlets.
+      const violation = namesProviderPaths(name) || name.endsWith(".ps1") ? inspect(argument, operandEffect, false, !FILESYSTEM_COMMANDS.has(name), namesProviderPaths(name))
+        : inspectNative(name, argument, operandEffect); if (violation) return violation;
     }
     if (itemName !== undefined) {
       if (itemName.value === undefined) return { kind: "dynamic-path", reason: "PowerShell New-Item name argument is missing", candidate: command.text };

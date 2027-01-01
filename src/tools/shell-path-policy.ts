@@ -106,6 +106,30 @@ function isMissingWindowsRevisionPath(cwd: string, revision: string): boolean {
   }
 }
 
+/**
+ * The parts around the colons of a word that a native program gets as text and that names no Windows path: `build:web`, `image:tag`, `HEAD~1`.
+ * Undefined for every other word, which stays a path: a drive or device, a `file:` or `shell:` address, a stream of an existing file, an option or `name=path`, a short name that exists.
+ * Git and docker have their own table for colons (`isNonPathColonOperand`), a message such as `fix: text` aside, and an address `user@host:path` is no plain name.
+ */
+export function nativeNameParts(program: string, word: string, cwd: string): string[] | undefined {
+  if (/:(?!\s|$)/u.test(word) && /^(?:git|docker)(?:\.exe)?$/iu.test(stripCommandPath(program)) || /@[^:]*:/u.test(word)) return undefined;
+  if (!/:|~\d/u.test(word) || /^[-~\\/]|^(?:file:|shell:|::)|:[\\/~]|[=$*?[\]<>|"]|(?:^|[^\w.-])[a-z]:/iu.test(word)) return undefined;
+  const entry = (name: string) => localFs.lstat(admitLocalRoute(join(cwd, name)).verdict);
+  const parts = word.split(":").filter(Boolean);
+  try {
+    // `file::name` is no stream.
+    const beforeStream = /^([^:]+):(?!:)/u.exec(word)?.[1];
+    if (beforeStream !== undefined && entry(beforeStream)?.isDirectory() === false) return undefined;
+    for (const part of parts) {
+      const folders = part.split(/[\\/]/u);
+      if (folders.some((name, index) => /~\d+(?:\.|$)/u.test(name) && entry(folders.slice(0, index + 1).join("/")) !== undefined)) return undefined;
+    }
+  } catch {
+    return undefined;
+  }
+  return parts;
+}
+
 // How a protected-write reason starts; the approval card tells the reasons apart by these.
 export const POSSIBLY_PROTECTED_WRITE = "The write target may be protected: ";
 export const UNRESOLVED_WRITE = "The write target's identity is unresolved: ";
