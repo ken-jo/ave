@@ -2436,7 +2436,7 @@ it("shows the owning conversation's queue count and names its paused state", asy
     expect(queryByTestId("sidebar-queue-count-queued-paused-icon")).toBeNull();
     expect(queryByTestId("sidebar-queue-count-empty")).toBeNull();
     rerenderSidebar({ queueCounts: new Map([["queued", { count: 2, paused: true }]]) });
-    expect(badge).toHaveClass("border-warning");
+    expect(badge).toHaveClass("border-warning-fill");
     // Paused differs by more than the border colour: it carries the pause mark, and keeps its accessible name.
     const pausedIcon = getByTestId("sidebar-queue-count-queued-paused-icon");
     expect(pausedIcon).toHaveClass("lucide-pause", "fill-current");

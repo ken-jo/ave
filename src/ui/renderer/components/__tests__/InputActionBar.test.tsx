@@ -590,21 +590,20 @@ describe("InputActionBar (unified bar)", () => {
     expect(warning).toHaveAccessibleDescription(expect.stringContaining("설정에서 비활성화됨"));
   });
 
-  it("colors the permission text per mode (no pill/outline)", () => {
-    const cases: Array<[InputStatusRow["permissionMode"], string]> = [
-      ["strict", "text-destructive"],
-      ["auto", "text-warning"],
-      ["allow", "text-success"],
-    ];
-    for (const [mode, cls] of cases) {
+  it("writes the asking and reviewing modes in the text colour and marks only the allowing mode", () => {
+    // Owner decision 2027-01-01. The word always names the mode; the caution mark is the allowing mode's second cue.
+    for (const mode of ["strict", "auto", "allow"] as const) {
       const { getByTestId, unmount } = renderBar({
         statusRow: { ...defaultStatusRow, permissionMode: mode },
       });
       const perm = getByTestId("iab-status-permission");
-      expect(perm.className).toContain(cls);
+      expect(perm.className).toContain("text-foreground");
+      expect(perm.className).not.toMatch(/text-(destructive|warning|success)(\s|$)/);
       // No pill/outline (border-*) classes on the bare-text permission cell.
       expect(perm.className).not.toContain("border-");
       expect(perm.getAttribute("data-mode")).toBe(mode);
+      expect(perm.querySelectorAll("svg.text-warning-fill")).toHaveLength(mode === "allow" ? 1 : 0);
+      expect(perm.textContent?.trim().length).toBeGreaterThan(0);
       unmount();
     }
   });

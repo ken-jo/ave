@@ -215,7 +215,7 @@ describe("no full-foreground edge outside focus", () => {
   it("approvals: the reviewer's box and the review details are tints with no drawn edge; the choice badges too", () => {
     const decision = readRepoFile("src/ui/renderer/components/permissions/PermissionDecisionCard.tsx");
     const reviewBox = /export function reviewBoxClass[\s\S]*?\n}/.exec(decision)?.[0] ?? "";
-    expect(reviewBox).toContain("bg-destructive/(--opacity-subtle)");
+    expect(reviewBox).toContain("bg-destructive-wash");
     expect(reviewBox).not.toMatch(/\bborder/);
     const tool = readRepoFile("src/ui/renderer/components/ToolApprovalContent.tsx");
     expect(tool).not.toContain("border-border-strong");

@@ -204,9 +204,11 @@ const MARK_CHROMA = [0.13, 0.19] as const;
 /** Caution is amber: a palette yellow that leans orange or green is turned to the nearest edge of this OKLCH hue band. */
 const AMBER_HUES = [80, 92] as const;
 /** What the marks keep from each other and from the signal, in normal and in red-green deficient vision, where lightness allows. */
-export const STATUS_MARK_DISTANCE = 0.08;
+const STATUS_MARK_DISTANCE = 0.08;
 /** How far a mark may move from its own lightness to reach that distance; information, the least urgent, moves least. */
-const MARK_REACH: Readonly<Record<string, number>> = { warning: 0.16, destructive: 0.16, success: 0.16, info: 0.12 };
+const MARK_REACH = { warning: 0.16, destructive: 0.16, success: 0.16, info: 0.12 } as const;
+/** Caution first: it keeps the lightest, most amber mark, and the others move off it. */
+const MEANINGS = ["warning", "destructive", "success", "info"] as const;
 /** The tint: the lightness of a ground, with the chroma that lets it read as its hue instead of as grey or beige. */
 const WASH = { light: { l: 0.945, c: 0.075 }, dark: { lift: 0.09, ceiling: 0.42, c: 0.06 } } as const;
 
@@ -215,15 +217,15 @@ export function statusDistance(a: string, b: string): number {
   return Math.min(oklabDistance(a, b), cvdDistance(a, b, "protan"), cvdDistance(a, b, "deutan"));
 }
 
-function statusMarks(sources: Readonly<Record<string, string>>, surfaces: readonly string[], card: string, foreground: string, muted: string,
+function statusMarks(sources: Readonly<Record<(typeof MEANINGS)[number], string>>, surfaces: readonly string[], card: string, foreground: string, muted: string,
   signal: string, dark: boolean, label: string): Record<string, string> {
   const out: Record<string, string> = {};
   const placed = [signal];
   const ground = hexToOklch(card);
   // Muted text is solved against the grounds a scheme already has, so a dark tint is never lighter than the lightest of them.
   const lightest = Math.max(...surfaces.map((surface) => hexToOklch(surface).l));
-  for (const [name, source] of Object.entries(sources)) {
-    const palette = hexToOklch(source);
+  for (const name of MEANINGS) {
+    const palette = hexToOklch(sources[name]);
     const h = name === "warning" ? Math.min(AMBER_HUES[1], Math.max(AMBER_HUES[0], palette.h)) : palette.h;
     const c = Math.min(MARK_CHROMA[1], Math.max(MARK_CHROMA[0], palette.c));
     // Ink and muted text are written on the tint, so it steps back toward the ground, and then gives up chroma, until both read.
@@ -249,7 +251,7 @@ function statusMarks(sources: Readonly<Record<string, string>>, surfaces: readon
     // deficient eye. Each mark after the first moves further from the ground until it is told apart from those placed.
     const nearest = (hex: string) => Math.min(...placed.map((other) => statusDistance(hex, other)));
     let mark = at(l), distance = nearest(mark);
-    for (let moved = 0.005; distance < STATUS_MARK_DISTANCE && moved <= MARK_REACH[name]!; moved += 0.005) {
+    for (let moved = 0.005; distance < STATUS_MARK_DISTANCE && moved <= MARK_REACH[name]; moved += 0.005) {
       const candidate = at(l + (dark ? moved : -moved));
       if (!clears(candidate)) continue;
       const found = nearest(candidate);
@@ -536,7 +538,6 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
   colors["signal-fill"] = signal;
   colors["signal-foreground"] = readableOn(signal);
   if (contrastRatio(colors["signal-foreground"], signal) < 4.5) throw new Error(`Unreadable signal badge: ${scheme.id}`);
-  // Caution first: it keeps the lightest, most amber mark, and the others move off it.
   Object.assign(colors, statusMarks({ warning: palette.yellow, destructive: palette.red, success: palette.green, info: palette.blue },
     surfaces, surfaceHex.card, foreground, muted, signal, dark, scheme.id));
   // File-change marks (created/deleted/modified files, session files, file references and the selected row) wash their
