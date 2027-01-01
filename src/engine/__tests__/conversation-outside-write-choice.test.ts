@@ -26,7 +26,7 @@ import { ConversationLoop } from "../conversation-loop.js";
 import type { LLMProvider, StreamEvent } from "../llm/types.js";
 import { SubAgentRunner } from "../subagent-runner.js";
 import { makeBasicConversationLoopDeps, makeTurnJournalStore, ScriptedTurnProvider, toolCallRound as call } from "./support/conversation-loop-fixtures.js";
-import { makeSubagentLoopDeps, patchLoopProvider } from "./support/subagent-loop-fixtures.js";
+import { makeChildMetadataStore, makeSubagentLoopDeps, patchLoopProvider } from "./support/subagent-loop-fixtures.js";
 
 // The test folders lie in the temp folder, which is otherwise always allowed and gets no folder card.
 const alwaysAllowed = vi.hoisted(() => ({ folders: [] as string[] }));
@@ -112,7 +112,7 @@ async function open(mode: Mode, from: From) {
           authorizeProject: () => ({ projectRoot: project, projectName: "project", isDefault: false }) }),
         toolRegistry,
         subAgentMemoryManager: { ...makePromptMemorySource({}), load: () => undefined, sessions: { ...makeTurnJournalStore(), saveSession: async () => undefined,
-          saveSessionMetadata: async () => undefined, listSessions: () => [], listSessionsPage: () => [] } } as never,
+          ...makeChildMetadataStore(), listSessions: () => [], listSessionsPage: () => [] } } as never,
       });
     }
     (loop as unknown as { provider: LLMProvider | null }).provider = from === "helper"

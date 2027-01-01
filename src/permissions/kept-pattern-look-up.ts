@@ -1,4 +1,4 @@
-import { lstatSync } from "node:fs";
+import { lstatSync, type BigIntStats } from "node:fs";
 import { posix } from "node:path";
 import { expandReadDenyGlobLinuxSteps, finishInTurns, type GlobWalkListings } from "./linux-read-deny-glob.js";
 
@@ -25,9 +25,10 @@ export interface LookUpRound {
 }
 export const newLookUpRound = (): LookUpRound => ({ started: BigInt(Date.now()) * 1_000_000n, stamps: new Map(), listings: new Map() });
 
-/** The time of the last change of a folder's entries. On macOS and Linux no program can set it back. */
+/** The time of the last change of a folder's entries. On macOS and Linux no program can set it back. None for a folder that cannot be looked at: it is listed anew, and held when that fails too. */
 function folderStamp(path: string): { text: string; changed: bigint } | undefined {
-  const info = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  let info: BigIntStats | undefined;
+  try { info = lstatSync(path, { bigint: true, throwIfNoEntry: false }); } catch { return undefined; }
   return info?.isDirectory() ? { text: `${info.dev}:${info.ino}:${info.ctimeNs}`, changed: info.ctimeNs } : undefined;
 }
 
@@ -124,8 +125,10 @@ export async function lookThrough<T>(
   });
 }
 
-/** The paths a saved pattern names now. */
-export async function lookUpPattern(pattern: string, grants: readonly string[], signal: AbortSignal, round: LookUpRound): Promise<readonly string[]> {
+/** Where the paths a saved pattern names now really are, and the folders that could not be listed and may hold one. */
+export async function lookUpPattern(
+  pattern: string, grants: readonly string[], signal: AbortSignal, round: LookUpRound,
+): Promise<{ readonly found: readonly string[]; readonly unlistable: readonly string[] }> {
   // Everything at any depth is closed with the entries of the first folder. The lookup reads `[` as a class of characters; in a
   // saved rule it is part of a name.
   const literal = pattern.replace(/\/\*\*\/\*$/u, "/*").replaceAll("[", "[[]");
@@ -133,7 +136,6 @@ export async function lookUpPattern(pattern: string, grants: readonly string[], 
   return look(JSON.stringify([literal, grants]), signal, round, function* (listings) {
     const unlistable = new Set<string>();
     const found = yield* expandReadDenyGlobLinuxSteps(literal, grants, unlistable, { walkFromRoot, listings });
-    // What could not be listed may hold a match: it is closed whole.
-    return [...new Set([...found, ...unlistable])];
+    return { found, unlistable: [...unlistable] };
   });
 }

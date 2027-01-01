@@ -80,7 +80,7 @@ describe("rule specifier grammar", () => {
     ["WebFetch(domain:a.*.com)", /invalid host/],
     ["WebFetch(domain:Example.com)", /lower case/],
     ["Mcp(a b)", /server id/],
-    ["Read(/x)", /expected/],
+    ["Write(/x)", /expected/],
   ])("rejects %s", (text, message) => {
     expect(() => parseRuleSpecifier(text)).toThrow(RuleSpecifierError);
     expect(() => parseRuleSpecifier(text)).toThrow(message);

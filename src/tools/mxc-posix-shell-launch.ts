@@ -4,7 +4,7 @@ import { hostExecutable } from "../main/host-resources.js";
 import { createHash } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { basename, join } from "node:path";
 import { t } from "../i18n/index.js";
 import { isAppShutdownStarted } from "../main/app-state.js";
 import {
@@ -257,7 +257,7 @@ export async function prepareMxcPosixShellLaunch(asked: PreparePosixShellInput, 
     });
     const { allowRead, denyRead, userDenyRead, lookups: spelled } = containerReadRows();
     const saved = await heldLinuxFileDenies({
-      denies: fileDenies, own: [...own, dirname(linuxPrograms.launcher), dirname(linuxPrograms.helper)], lookups: spelled, signal: lifecycle.signal,
+      denies: fileDenies, own: [...own, linuxPrograms.launcher, linuxPrograms.helper], lookups: spelled, signal: lifecycle.signal,
       allowRead: input.allowRead.filter(admittedPath), allowWrite: [...mandatory.allowWrite, ...linkedWrites?.paths ?? []], floorPierces: input.floorPierces,
     });
     const secretWrites = saved.allowWrite.filter(path => !own.includes(path)).map(path => spelled.canonical(path));

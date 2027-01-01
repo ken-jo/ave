@@ -1,13 +1,14 @@
-import fs, { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../../i18n/index.js";
 import { foldersOfClosedFiles } from "../closed-file-folders.js";
 import { PermissionManager } from "../permission-manager.js";
-import { assertExtensionFoldersOpen, bindExtensionFileDenies, closedByName, closedForReading, extensionFileDenies, isolatedFileDenies,
-  heldFolderNotices, mayTellTranslated, rulesBehindRefusals, savedFileDenies, savedRulesNotHeldReason, unfinishedLookUpNotices } from "../rules/scoped-rule-matcher.js";
+import { projectRulesDirectory } from "../rules/project-rule-files.js";
+import { assertExtensionFoldersOpen, bindExtensionFileDenies, closedByName, closedFilesNamedByCommand, closedForReading, extensionFileDenies, isolatedFileDenies,
+  heldFolderNotices, mayTellTranslated, ruleClosingFolder, rulesBehindRefusals, savedFileDenies, savedRulesNotHeldReason, unfinishedLookUpNotices } from "../rules/scoped-rule-matcher.js";
 
 let root: string;
 let project: string;
@@ -41,7 +42,7 @@ describe("saving a file rule", () => {
     await expect(new PermissionManager(store).addRulePersist({ pattern, action: "deny" }, { kind: "user" })).rejects.toThrow();
   });
 
-  it.runIf(process.platform === "linux").each(["Read(/**/key.txt)", "Edit(/*/**)"])("refuses %s on Linux, which looks a pattern up at each start", async pattern => {
+  it.runIf(process.platform === "linux").each(["Read(/**/key.txt)", "Edit(/*/**/key.txt)"])("refuses %s on Linux, which looks a pattern up at each start", async pattern => {
     await expect(new PermissionManager(store).addRulePersist({ pattern, action: "deny" }, { kind: "user" })).rejects.toThrow(/inside a folder/u);
   });
 });
@@ -82,6 +83,21 @@ describe("the one list of saved file denies", () => {
     await new PermissionManager(store).addRulePersist({ pattern: "Read(two.txt)", action: "deny" }, { kind: "user" });
     await manager.savedFileDenies(project);
     expect(manager.getPolicyEpoch()).not.toBe(epoch);
+  });
+
+  it.each(["user", "project"] as const)("gives no answer, and names the file, when the %s rules cannot be read", async scope => {
+    await new PermissionManager(store).addRulePersist({ pattern: "Read(user.txt)", action: "deny" }, { kind: "user" });
+    await new PermissionManager(store).addRulePersist({ pattern: "Read(own.txt)", action: "deny" }, { kind: "project", projectCwd: project });
+    const folder = projectRulesDirectory(dirname(store)), file = scope === "user" ? store : join(folder, fs.readdirSync(folder)[0] ?? "");
+    const running = new PermissionManager(store);
+    expect(await running.savedFileDenies(project)).toBeDefined();
+    writeFileSync(file, "{ not json");
+    // For one that had read them, and for one that starts now.
+    for (const manager of scope === "user" ? [running, new PermissionManager(store)] : [new PermissionManager(store)]) {
+      await expect(manager.savedFileDenies(project)).rejects.toThrow(file);
+      await expect(manager.savedFileDeniesOfProjects([])).rejects.toThrow(file);
+    }
+    await expect(running.savedFileDeniesOfProjects([])).rejects.toThrow(file);
   });
 
   it("gives extensions the rules of every known project in a process that has opened none", async () => {
@@ -205,6 +221,41 @@ it.skipIf(process.platform === "win32")("names the rule and the closed file when
   mkdirSync(join(project, "many/free"));
   expect(heldFolderNotices("mv: rename many/free to many/e: Operation not permitted", project, await held("Read(**/key.txt)"), false))
     .toEqual([t("sandboxPolicy.foldersHeldAsWhole", { rule: "Read(**/key.txt)", path: join(project, "many") })]);
+});
+
+it.skipIf(process.platform === "win32")("names a closed file that only the failed command names", async () => {
+  for (const folder of ["sub", "other"]) { mkdirSync(join(project, folder)); writeFileSync(join(project, folder, "key.txt"), ""); }
+  const held = await foldersOfClosedFiles(isolatedFileDenies(deny("Read(sub/*.txt)")), [project], new AbortController().signal);
+  const say = (command: string, { output = "mv: cannot create special file 'new.txt': Operation not permitted", failed = true } = {}) =>
+    closedFilesNamedByCommand(output, command, project, held, { failed, translated: false });
+  const named = [t("sandboxPolicy.closedFileNamed", { rule: "Read(sub/*.txt)", path: join(project, "sub/key.txt") })];
+  for (const command of ["mv sub/key.txt new.txt", "d=sub; mv $d/key.txt new.txt", `mv "$\{d}/key.txt" new.txt`, "(cd . && ln ./sub/key.txt new.txt)"]) expect(say(command), command).toEqual(named);
+  for (const command of ["mv other/key.txt new.txt", "mv key.txt new.txt", "echo sub key.txt", "mv $d new.txt"]) expect(say(command), command).toEqual([]);
+  const linked = "ln: failed to create hard link 'hard.txt' => 'sub/key.txt': Invalid cross-device link";
+  expect(say("ln $d/key.txt hard.txt", { output: linked })).toEqual(named);
+  // The program tells another file of that name.
+  expect(say("d=other; ln $d/key.txt hard.txt", { output: linked.replace("sub/", "other/") })).toEqual([]);
+  expect(say("ln other/key.txt hard.txt", { output: linked.replace("sub/", "other/") })).toEqual([]);
+  expect(rulesBehindRefusals(linked, project, deny("Read(sub/*.txt)"), false)).toEqual([]);
+  expect(say("mv sub/key.txt new.txt", { failed: false })).toEqual([]);
+  expect(say("mv sub/key.txt new.txt", { output: "mv: no such option" })).toEqual([]);
+  expect(ruleClosingFolder(deny("Read(**)"), project)).toBe("Read(**)");
+  expect([deny("Read(**/*)"), deny("Edit(**)"), deny("Read(sub/**)")].map(each => ruleClosingFolder(each, project))).toEqual([undefined, undefined, undefined]);
+});
+
+it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)("holds a folder whose names can be listed but not entered, and looks through the rest", async () => {
+  const shut = join(project, "shut");
+  mkdirSync(join(shut, "inner"), { recursive: true });
+  mkdirSync(join(project, "src"));
+  writeFileSync(join(project, "src/a.pem"), "");
+  chmodSync(shut, 0o644);
+  try {
+    const look = (rule: string) => foldersOfClosedFiles(isolatedFileDenies(deny(rule)), [project], new AbortController().signal);
+    for (const rule of ["Read(src/*.pem)", "Read(**/*.pem)"]) for (let start = 0; start < 2; start++) {
+      const { folders } = await look(rule);
+      expect(folders, rule).toEqual(expect.arrayContaining([join(project, "src"), shut, join(shut, "inner")]));
+    }
+  } finally { chmodSync(shut, 0o755); }
 });
 
 it.skipIf(process.platform === "win32")("goes on from where a look-up ran out of time, and says so once", async () => {

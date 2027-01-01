@@ -734,11 +734,6 @@ export class WindowsSessionRepository extends SessionRepository {
     };
   }
 
-  protected override beforeMetadataWrite(path: string): void {
-    // A metadata update must not replace an unreadable sidecar with default scope.
-    readSessionMetadataObject(path);
-  }
-
   override countSessionsInProject(projectRoot: string): number {
     if (!projectRootKey(projectRoot)) return 0;
     let count = 0;
@@ -756,7 +751,7 @@ export class WindowsSessionRepository extends SessionRepository {
     return count;
   }
 
-  protected override readProjectDetachMetadata(targetPath: string): Record<string, unknown> | null {
+  protected override readMetadataForUpdate(targetPath: string): Record<string, unknown> | null {
     return readSessionMetadataObject(targetPath);
   }
 
