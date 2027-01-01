@@ -32,6 +32,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameS
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, win32 } from "node:path";
 import { getLocale, setLocale, t } from "../../i18n/index.js";
+import { runWithEffectGateContext } from "../../permissions/effect-enforcement.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { withTemporaryPolicyHome } from "../../__tests__/support/temporary-policy-home.js";
 import { captureTerminalCommands } from "../../__tests__/support/terminal-observation.js";
@@ -1779,6 +1780,27 @@ describe("builtin shell — Windows MXC containers", () => {
     ])("says nothing about %s", async (_case, output) => {
       expect(await output()).not.toContain(note("|").split("|")[1]);
     });
+  });
+
+  it.each([
+    ["with somebody there", false, "sandboxPolicy.gitShThroughBash"],
+    ["with nobody there", true, "sandboxPolicy.gitShNobodyThere"],
+  ] as const)("says beside git's own output that sh is probably missing for a hook, %s, and nothing else of git's record", async (_case, headless, key) => {
+    bootMxcShells();
+    childProcessMock.spawn.mockImplementation((_command: string, args: readonly string[]) => {
+      if (args.includes(PARSER_REQUEST)) return fakeChild(PARSED, 0);
+      const env = (mxcLaunchMock.prepare.mock.lastCall?.[0] as PrepareMxcShellLaunchInput | undefined)?.env;
+      writeFileSync(env?.GIT_TRACE2_EVENT ?? "", [
+        { event: "child_start", sid: "one", child_id: 0, child_class: "hook", argv: ["C:/made-up-secret/pre-commit"] },
+        { event: "child_exit", sid: "one", child_id: 0, code: 66 }, { event: "exit", sid: "one", code: 1 },
+      ].map(event => JSON.stringify(event)).join("\n"));
+      return fakeChild("git said this", 1);
+    });
+    const result = await runWithEffectGateContext({ headless, toolName: "powershell", sessionId: "main" }, () => executePowerShell(context("ps-mxc-no-sh")));
+    expect(result.output).toContain("git said this");
+    expect(result.output).toContain(`${t("sandboxPolicy.gitProbablyNeedsSh")} ${t(key)}`);
+    expect(JSON.stringify(result)).not.toContain("made-up-secret");
+    expect(result.output.includes("Bash")).toBe(!headless);
   });
 
   it("reports a launch that cannot be prepared as unsandboxed and spawns nothing", async () => {
