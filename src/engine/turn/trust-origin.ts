@@ -155,6 +155,20 @@ export function floorComesFromFileReads(turn: Pick<Parameters<typeof onlyFileRea
     && [...turn.taintReasons].every((reason) => reason === "non-keyboard-origin" || reason === "external-tool-result");
 }
 
+/**
+ * Rule "Files of a schedule" (same file): whether the task of the schedule that woke this conversation, and what the turn's own file reads
+ * returned, is all that another principal has in the turn. Any page, extension answer, agent message or staged text ends it.
+ */
+export function floorComesFromSchedule(turn: Parameters<typeof floorComesFromFileReads>[0] & {
+  /** A schedule woke the conversation with its task. */
+  wokenBySchedule: boolean;
+  /** Another agent's message joined the turn. */
+  agentMessageJoined: boolean;
+}): boolean {
+  return turn.wokenBySchedule && turn.startTrustOrigin === "agent-message" && turn.trustOrigin === "agent-message" && !turn.agentMessageJoined
+    && floorComesFromFileReads({ ...turn, startTrustOrigin: "llm-tool-arg", trustOrigin: "file-content" });
+}
+
 const MEMORY_CONTENT_TOOLS = new Set(["memory_search", "memory_read"]);
 const COMMAND_TOOLS = new Set(["bash", "powershell", "bash_output"]);
 

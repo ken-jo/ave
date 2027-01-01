@@ -128,8 +128,9 @@ export interface ToolPermissionContext {
   onlyFileReads?: true;
   /** Host provenance: the person's own turn read files; pages, extensions or memory may have come in as well (rule "Work after reading"). */
   readInPersonsTurn?: true;
-  /** Host provenance, whoever started the turn: only its own file reads make it another principal's (rule "Reading in Allow mode"). */
-  floorFromFileReads?: true;
+  /** Host provenance, whoever started the turn: only its own file reads make it another principal's (rule "Reading in Allow mode"); `schedule` when the
+   * task of the schedule that woke the conversation is the only other thing (rule "Files of a schedule"). */
+  floorFromFileReads?: true | "schedule";
   /** The turn learns that a command contacted a host or ran without isolation, so its output can be another principal's. */
   onOtherCommandContent?: () => void;
   admissionDenial?: PermissionDecisionRequest["admissionDenial"];

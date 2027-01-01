@@ -64,7 +64,7 @@ import { withoutRepeatedTail } from "./repeated-tail.js";
 import { vendorSupportsLengthContinuation } from "../llm/vendor-capabilities.js";
 import { rejectedToolNameFromError, withoutDroppedTools } from "../llm/rejected-tool-schema.js";
 import { createToolResultCheck, shownResultTexts, wakeSafetyFilter } from "../safety-filter.js";
-import { earlierTurnsMayHoldOutsideContent, nextToolTrustOrigin, type conversationAnswersHold, type floorComesFromFileReads, type onlyFileReadsAddedContent, otherPrincipalOf, rationaleProvenanceFor, roundTookExternalContent, toolResultProducerIn, turnTookMemoryContent } from "./trust-origin.js";
+import { earlierTurnsMayHoldOutsideContent, nextToolTrustOrigin, type conversationAnswersHold, type floorComesFromFileReads, type floorComesFromSchedule, type onlyFileReadsAddedContent, otherPrincipalOf, rationaleProvenanceFor, roundTookExternalContent, toolResultProducerIn, turnTookMemoryContent } from "./trust-origin.js";
 import { compactRearmGrowth, contextBudgetForCurrentRuntime, requestPressure, routePrefixChecksThinking, warnUnstatedReasoningOnce, type PreviousCompactionTurn } from "./compaction.js";
 import { apiRouteIdentity } from "./provider.js";
 import { dropToolResultImages, countRequestImages, applyRequestImageBound } from "../auto-compact.js";
@@ -185,6 +185,8 @@ export async function queryLoop(
       conversationAnswersHold?: (current: Pick<Parameters<typeof conversationAnswersHold>[0], "trustOrigin" | "approvalReasonPrefix" | "stagedOrigin">) => boolean;
       /** Rule "Reading in Allow mode": the run-turn facts of {@link floorComesFromFileReads} joined with the loop's current ones. */
       floorComesFromFileReads?: (current: Pick<Parameters<typeof floorComesFromFileReads>[0], "trustOrigin" | "approvalReasonPrefix" | "stagedOrigin" | "tookExternalContent">) => boolean;
+      /** Rule "Files of a schedule": the same for {@link floorComesFromSchedule}. */
+      floorComesFromSchedule?: (current: Pick<Parameters<typeof floorComesFromSchedule>[0], "trustOrigin" | "approvalReasonPrefix" | "stagedOrigin" | "tookExternalContent" | "agentMessageJoined">) => boolean;
       /** True once this turn took in external tool output; memory tools then name that reason (owner decision 2026-12-21). */
       isMemoryExternalToolResult?: () => boolean;
       /** Set while the conversation may still move up to the model for hard tasks. */
@@ -2176,7 +2178,9 @@ export async function queryLoop(
               ? { onlyFileReads: true as const } : {}),
             ...(bounds.onlyFileReadsAddedContent?.({ trustOrigin: toolTrustOrigin, approvalReasonPrefix: activeApprovalReasonPrefix, stagedOrigin, tookOtherContent: false })
               ? { readInPersonsTurn: true as const } : {}),
-            ...(isFloorFromFileReads() ? { floorFromFileReads: true as const } : {}),
+            ...(isFloorFromFileReads() ? { floorFromFileReads: true as const }
+              : bounds.floorComesFromSchedule?.({ trustOrigin: toolTrustOrigin, approvalReasonPrefix: activeApprovalReasonPrefix, stagedOrigin, tookExternalContent, agentMessageJoined: activeA2ACausalContext !== undefined })
+                ? { floorFromFileReads: "schedule" as const } : {}),
             onOtherCommandContent,
             ...(bounds.remoteControllerAuthority
               ? { remoteControllerAuthority: bounds.remoteControllerAuthority }

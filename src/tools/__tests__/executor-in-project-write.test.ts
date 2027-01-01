@@ -202,7 +202,7 @@ describe("checkpointed project file writes", () => {
         for (const live of [false, true]) {
           // With someone here what the switch does not cover asks as before.
           hasToolApprovalRecipient.mockReturnValue(live);
-          for (const permissionContext of [{}, { otherPrincipal: true, floorFromFileReads: true as const }]) {
+          for (const permissionContext of [{}, { otherPrincipal: true, floorFromFileReads: true as const }, { otherPrincipal: true, trustOrigin: "agent-message" as const, floorFromFileReads: "schedule" as const }]) {
             requestAndWait.mockClear(); execute.mockClear();
             const result = await scheduled(live, tool, input, { permissionContext });
             if (runs) {

@@ -9,6 +9,7 @@ import {
   rationaleProvenanceFor,
   summarizePermissionUserIntent,
   onlyFileReadsAddedContent,
+  floorComesFromSchedule,
 } from "../trust-origin.js";
 
 describe("surface-user trust origin", () => {
@@ -51,6 +52,25 @@ describe("surface-user trust origin", () => {
     )).toBeUndefined();
   });
 
+});
+
+describe("a turn that a schedule woke", () => {
+  const woken: Parameters<typeof floorComesFromSchedule>[0] = {
+    wokenBySchedule: true, startTrustOrigin: "agent-message", trustOrigin: "agent-message", approvalReasonPrefix: undefined, stagedOrigin: null,
+    taintReasons: new Set(["non-keyboard-origin", "external-tool-result"]), resumesOtherInput: false, tookExternalContent: false, agentMessageJoined: false,
+  };
+
+  it("holds only the schedule's task and its own file reads", () => expect(floorComesFromSchedule(woken)).toBe(true));
+
+  it.each<[string, Partial<typeof woken>]>([
+    ["a page or an extension answer", { tookExternalContent: true }],
+    ["another agent's message", { agentMessageJoined: true }],
+    ["another agent's message at its start", { taintReasons: new Set(["non-keyboard-origin", "a2a-causal-context"]) }],
+    ["staged text", { stagedOrigin: "app:cards" }],
+    ["a task that quotes a file", { startTrustOrigin: "file-content" }],
+    ["earlier input of someone else", { resumesOtherInput: true }],
+    ["a turn no schedule woke", { wokenBySchedule: false }],
+  ])("does not with %s", (_name, change) => expect(floorComesFromSchedule({ ...woken, ...change })).toBe(false));
 });
 
 describe("run trust", () => {

@@ -2316,8 +2316,8 @@ export class PermissionManager {
       && (context.readInPersonsTurn === true || this.isUnattendedCommandLineRun(context)
         || (context.headless === true || context.approvalSurface === "unavailable") && context.sessionId !== undefined && approvalConversationRoot(context.sessionId) === context.sessionId)
       && turnExtensionPolicyContext.getStore()?.withholdSessionAuthority !== true && registeredUnattendedStageOf(context.sessionId) === undefined;
-    // Files alone never stop the changes that the person's switch on a schedule allows.
-    const mayBeScheduleEdit = category === "write" && context.floor?.fromFileReads === true && scheduleFilesMembership(context) !== undefined;
+    // The schedule's own task and files never stop the changes that the person's switch on a schedule allows.
+    const mayBeScheduleEdit = category === "write" && (context.floor?.fromFileReads || context.floor?.fromSchedule) === true && scheduleFilesMembership(context) !== undefined;
     const mayLift = (mayBeAllowedCommand || afterReading || mayBeProjectWork || mayBeProjectEdit || mayBeScheduleEdit) && context.floor?.code === "other-principal" && source === "builtin";
     return withLocalityDecision(() => {
       if (mayLift) {

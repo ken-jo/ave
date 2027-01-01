@@ -29,7 +29,7 @@ import { ARCHIVED_NOTE } from "../summary-transcript.js";
 import type * as QueryLoopModule from "./query-loop.js";
 import { isOwnComputerJob, isRemoteConnection, isRemoteControllerBoundToSession, isRemoteUserOrigin } from "../../shared/chat-origin.js";
 import { typedOwnAddressMeta } from "../typed-own-address.js";
-import { continuedTurnHeldOtherContent, continuedTurnHeldOtherInput, continuedTurnTookExternalContent, conversationAnswersHold, floorComesFromFileReads, initialToolTrustOrigin, onlyFileReadsAddedContent, otherPrincipalOf, summarizePermissionUserIntent, turnStartToolTrustOrigin,
+import { continuedTurnHeldOtherContent, continuedTurnHeldOtherInput, continuedTurnTookExternalContent, conversationAnswersHold, floorComesFromFileReads, floorComesFromSchedule, initialToolTrustOrigin, onlyFileReadsAddedContent, otherPrincipalOf, summarizePermissionUserIntent, turnStartToolTrustOrigin,
 } from "./trust-origin.js";
 import { projectNextTurnInputTokens } from "../request-input-projection.js";
 import { carriedPluginIds } from "./tool-scope.js";
@@ -885,6 +885,10 @@ async function runTurnInSpan(
           conversationAnswersHold: (current) => conversationAnswersHold({ ...current, ...sentBy }),
           floorComesFromFileReads: (current) => floorComesFromFileReads({
             ...current, startTrustOrigin: toolTrustOrigin, taintReasons: contentReasons(), resumesOtherInput: resumesOtherInput || helpedFileContent === "other",
+          }),
+          floorComesFromSchedule: (current) => floorComesFromSchedule({
+            ...current, startTrustOrigin: toolTrustOrigin, taintReasons: memoryCaptureTaint, resumesOtherInput,
+            wokenBySchedule: options.routineScope !== undefined && turnExtensionPolicyContext.getStore()?.scheduleFiles?.sessionId === effectiveSessionId,
           }),
           ...(stuckWatch ? { stuckWatch } : {}),
           ...(mayMoveUp(self) ? { leaveEasy: (reason: LeaveReason) => leaveEasy(self, turnUserMessage.meta.messageId, reason, turnSignal) } : {}),

@@ -30,7 +30,10 @@ export function unansweredRefusal(message: string, refused: Refused | undefined)
   if (question?.code === "unproven-shell") {
     return `${message} ${question.reason} Use authorized file tools if they can complete and verify the task. If it requires running code, report the blocked step. Switching shells or delegating cannot grant approval.`;
   }
-  const cause = question === undefined ? "without a person this action needs a saved rule or project approval."
+  const tool = refused?.pipelineRequest?.tool;
+  const cause = question === undefined ? tool && isProjectFileEdit(tool)
+    ? 'a schedule changes files in its project only when the person had "Can change files in this project" on as it was added.'
+    : "without a person this action needs a saved rule or project approval."
     : question.code === "other-principal" ? "this turn holds content the user did not write (a file, a page, an extension or another agent), and the action needs a person then."
       : question.reason;
   return `${message} Cause: ${cause} The turn goes on: do it another way, or say what is missing.`;

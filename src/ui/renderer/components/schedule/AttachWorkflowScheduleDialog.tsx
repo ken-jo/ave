@@ -55,7 +55,8 @@ export function AttachWorkflowScheduleDialog({ api, project, routine, onClose, o
   const pin = template && record?.versions.find(version => version.version === template.currentVersion);
   const writes = pin?.stages.some(stage => (stage.envelope?.writePaths.length ?? 0) > 0) ?? false;
   const filesProject = writes && template?.scope.kind === "project" ? scheduleProjectName(template.scope.projectRoot, project, t) : undefined;
-  const [changesProjectFiles, setChangesProjectFiles] = useState(true);
+  // On for a new schedule; one that exists keeps its own answer.
+  const [changesProjectFiles, setChangesProjectFiles] = useState(routine === undefined || routine.changesProjectFiles === true);
   const submit = async () => {
     if (!template || !pin || saving) return;
     const date = new Date(at);

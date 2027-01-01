@@ -3,10 +3,11 @@ import "../../../../../../test/renderer/setup.js";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { requiredValue } from "../../../../../__tests__/support/required-value.js";
+import type { RoutineRecord } from "../../../../../shared/routines-types.js";
 import type { AveApi } from "../../../types.js";
 import { AttachWorkflowScheduleDialog } from "../AttachWorkflowScheduleDialog.js";
 
-function open(writePaths: string[], scope: { kind: "project"; projectRoot: string } | { kind: "all" }) {
+function open(writePaths: string[], scope: { kind: "project"; projectRoot: string } | { kind: "all" }, routine?: RoutineRecord) {
   const template = { id: "t1", name: "Weekly notes", currentVersion: 1, scope };
   const versions = [{ templateId: "t1", version: 1, graphHash: "hash", stages: [{ id: "s1", envelope: { writePaths } }] }];
   const attach = vi.fn().mockResolvedValue({ ok: true, value: {} });
@@ -15,7 +16,7 @@ function open(writePaths: string[], scope: { kind: "project"; projectRoot: strin
     getWorkflowTemplate: vi.fn().mockResolvedValue({ ok: true, value: { template, versions } }),
     attachWorkflowTemplateSchedule: attach,
   } as unknown as AveApi;
-  render(<AttachWorkflowScheduleDialog api={api} onClose={vi.fn()} onAttached={vi.fn()} />);
+  render(<AttachWorkflowScheduleDialog api={api} routine={routine} onClose={vi.fn()} onAttached={vi.fn()} />);
   return attach;
 }
 const choose = async () => {
@@ -50,4 +51,10 @@ it.each([
   await submit();
   await waitFor(() => expect(attach).toHaveBeenCalledOnce());
   expect(attach.mock.calls[0]?.[0]).not.toHaveProperty("changesProjectFiles");
+});
+
+it.each([[undefined, false], [true, true]] as const)("starts from the answer an existing schedule has (%s)", async (changesProjectFiles, on) => {
+  open(["out/**"], { kind: "project", projectRoot: "/work/notes" }, { id: "daily", ...(changesProjectFiles ? { changesProjectFiles } : {}) } as RoutineRecord);
+  await choose();
+  expect(screen.getByRole("switch").getAttribute("aria-checked")).toBe(String(on));
 });
