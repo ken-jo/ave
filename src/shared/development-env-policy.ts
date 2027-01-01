@@ -59,9 +59,6 @@ const DEVELOPMENT_ENV_POLICY = [
   { name: "AVE_TEST_PWSH", lifecycle: "active", packaged: "scrub" },
   // Explicitly source/test-only; packaged builds do not accept this env switch.
   { name: "AVE_TRACE", lifecycle: "active", packaged: "scrub" },
-  // Retired transcript index and page trials. Scrub flags set by older launchers.
-  { name: "AVE_TRANSCRIPT_INDEX", lifecycle: "tombstone", packaged: "scrub" },
-  { name: "AVE_TRANSCRIPT_PAGES", lifecycle: "tombstone", packaged: "scrub" },
   // Kept the signed whitelist feed offline; host-secret grants no longer fetch anything.
   { name: "AVE_WHITELIST_OFFLINE", lifecycle: "tombstone", packaged: "scrub" },
   // Re-injected --no-sandbox into the dev ave:// registration; unpackaged launches no longer register.
