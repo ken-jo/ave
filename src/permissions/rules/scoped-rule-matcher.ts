@@ -222,12 +222,21 @@ export function denyCovers(deny: IsolatedFileDeny, path: string): boolean {
 
 const REFUSED_ACCESS = /permission denied|operation not permitted|read-only file system|access (?:is denied|to the path)|\bE(?:ACCES|PERM|ROFS)\b/iu;
 
-/** The saved rules behind the refusals a command's output names with their paths. */
-export function rulesBehindRefusals(output: string, cwd: string, denies: SavedFileDenies | undefined): readonly string[] {
+/** `cat: key.txt: <reason>`, as programs report in every language. */
+const PROGRAM_ERROR = /^[^\s:][^:]*: .+: \D[^:]*$/u;
+
+/** Whether a command that failed may have told the reason in another language than English, by the locale it ran with. */
+export function mayTellTranslated(failed: boolean, env: Readonly<Record<string, string | undefined>>): boolean {
+  const locale = env.LC_ALL || env.LC_MESSAGES || env.LANG || "C";
+  return failed && !/^(?:C|POSIX|en)(?:[_.@-]|$)/iu.test(locale);
+}
+
+/** The saved rules behind the refusals a command's output names with their paths. In a translated line a closed file that exists was refused. */
+export function rulesBehindRefusals(output: string, cwd: string, denies: SavedFileDenies | undefined, translated: boolean): readonly string[] {
   if (denies === undefined) return [];
-  const lines = output.split(/\r?\n/u).filter(line => REFUSED_ACCESS.test(line)).slice(0, MAX_REFUSAL_LINES);
-  if (lines.length === 0) return [];
-  return withLocalityDecision(() => {
+  const all = output.split(/\r?\n/u), known = all.filter(line => REFUSED_ACCESS.test(line)).slice(0, MAX_REFUSAL_LINES);
+  const others = translated ? all.filter(line => !REFUSED_ACCESS.test(line) && PROGRAM_ERROR.test(line)).slice(0, MAX_REFUSAL_LINES) : [];
+  const rulesOf = (lines: readonly string[], exists: boolean) => {
     const judges = [closedByName(denies, "read"), closedByName(denies, "edit")].filter(judge => judge !== undefined);
     const words = new Set(lines.flatMap(line => [
       ...[...line.matchAll(/'([^']+)'|"([^"]+)"|`([^`]+)`/gu)].map(match => match[1] ?? match[2] ?? match[3] ?? ""),
@@ -235,9 +244,11 @@ export function rulesBehindRefusals(output: string, cwd: string, denies: SavedFi
     ].map(word => word.replace(/^['"`(]+|['"`),:;]+$/gu, "")).filter(word => word !== "" && !/[\0]/u.test(word))));
     return [...new Set([...words].flatMap(word => {
       const path = resolveToolPathForPermission(word, cwd);
+      if (exists && !localFs.exists(admitLocalRoute(path).verdict)) return [];
       return judges.map(judge => judge(path) ?? judge(resolvePathForPolicy(path))).filter(rule => rule !== undefined);
     }))];
-  });
+  };
+  return known.length + others.length === 0 ? [] : withLocalityDecision(() => [...new Set([...rulesOf(known, false), ...rulesOf(others, true)])]);
 }
 
 // One precedence calculation across the existing global and project stores.
