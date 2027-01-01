@@ -6,6 +6,7 @@ import { observeRefusedShellCommand } from "./agent-terminal-observation.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { commitTerminalRow, type TerminalDenialLifecycle, type TerminalDenyKind } from "./invocation-ledger.js";
 import { unansweredNotice, unansweredRefusal } from "./headless-denial-notice.js";
+import { patchTakesFileAway } from "../shared/patch-envelope.js";
 import { isDirectRuleAsk, isNoApproverDenial, isProjectFileEdit, otherPrincipalFloor, permissionFloorCode } from "../permissions/decision-pipeline.js";
 import { mcpIsolationCardFact } from "./pipeline/mcp-isolation-card-fact.js";
 import { approvalCardRuleVerdict, classifyApprovalRuleVerdict } from "./pipeline/approval-memory-skip.js";
@@ -38,7 +39,7 @@ import { hostTerminalApprovalFacts } from "./pipeline/host-terminal-approval.js"
 import { checkpointMutationIdentity, isCodeCheckpointAvailable, withRequiredCodeCheckpoint } from "../memory/code-checkpoints.js";
 import { resolveToolPathForPermission } from "../shared/tool-path-resolution.js";
 import { areProjectWriteTargetsInside } from "./project-write-scope.js";
-import { areProjectReadTargetsClear, isTaintedProjectReadExempt } from "./tainted-project-read.js";
+import { areProjectReadTargetsClear, isOnlyReadContent, isTaintedProjectReadExempt } from "./tainted-project-read.js";
 import type { ConversationShellRouteSelection } from "../permissions/conversation-shell-route-store.js";
 import { assertIssuedConversationShellRoute, ConversationShellRouteChangedError } from "../permissions/host-shell-execution-plan-issuance.js";
 import { hasVerifiedHostRead, prepareVerifiedShellCommand, requiresVerifiedHostReadDecision, type VerifiedShellCommand } from "../permissions/verified-shell-command.js";
@@ -2956,7 +2957,10 @@ async function runToolInvocationAttempt(
       ? []
       : extractTargetFilePaths(tool, finalInput, executionCwd);
     const pathEffect = requiredTier(invocationCategory);
-    const scheduledGrep = canonicalFileTool?.name === "grep_files" && registeredUnattendedStageOf(sessionId) !== undefined;
+    // The one condition for a folder search with nobody here to check each file it opens: a template stage, or a command-line Allow run that read
+    // something. The seal below and the file check of the authorization both follow it; Windows refuses one without the other.
+    const checksSearchedFiles = canonicalFileTool?.name === "grep_files" && (registeredUnattendedStageOf(sessionId) !== undefined
+      || !brokeredFileRouteSelected && invocationPermissionContext.commandLineAllow === true && invocationPermissionContext.trustOrigin === "file-content");
     const nativeFileWrite = isCanonicalFileTool(tool) && invocationCategory === "write" && !brokeredFileRouteSelected;
     const initialPathJudgment = () => withLocalityDecision(() => {
       const expected = targetFilePaths.map((path) => resolveFileTarget(path));
@@ -2997,7 +3001,7 @@ async function runToolInvocationAttempt(
       }
       const createFileSeal = (mutated: ReadonlySet<string>): TargetSeal => ({
         pathFor: (path) => pathsByOperand.get(targetKey(path)),
-        ...(scheduledGrep ? { assertOpenedRead: (path: string, opened: FileIdentity) => {
+        ...(checksSearchedFiles ? { assertOpenedRead: (path: string, opened: FileIdentity) => {
           const observation = expected.find(({ target }) => target.runtimePath === path)?.observation;
           if (observation?.ancestor !== path || observation.identity !== fileIdentityKey(opened)) throw new TargetIdentityChangedError();
         } } : {}),
@@ -3033,7 +3037,7 @@ async function runToolInvocationAttempt(
     } else {
       unsealedRuleSubject = scopedRuleSubjectFor(tool, finalInput, executionCwd);
       if (canonicalFileTool !== undefined && pathEffect === "read" && targetFilePaths.length > 0 &&
-          registeredUnattendedStageOf(sessionId) !== undefined) {
+          (checksSearchedFiles || registeredUnattendedStageOf(sessionId) !== undefined)) {
         try { fileTargetSeal = sealReadTargets(targetFilePaths); }
         catch { return await denyUnresolvedFileTargets("Cannot resolve file target"); }
       }
@@ -3344,13 +3348,16 @@ async function runToolInvocationAttempt(
       sensitivePathsAdjacent: sensitivePathPattern ? [sensitivePathPattern] : [],
     });
 
-    const taintedProjectRead = !brokeredFileRouteSelected && isTaintedProjectReadExempt({
-      toolName: tool.name, source, category: invocationCategory, trustOrigin: invocationPermissionContext.trustOrigin,
-      onlyFileReads: invocationPermissionContext.onlyFileReads === true, approvalReasonPrefix, overlayTriggerOrigin,
+    const readContent = {
+      trustOrigin: invocationPermissionContext.trustOrigin, approvalReasonPrefix, overlayTriggerOrigin,
       // The owner over their remote connection reads as at this computer, and a job from their own computer reads on in its folder.
       remoteController: invocationPermissionContext.remoteControllerAuthority !== undefined
         && !isRemoteConnection(invocationPermissionContext.remoteControllerAuthority) && !isOwnComputerJob(invocationPermissionContext.remoteControllerAuthority),
       floorCode: invocationPermissionContext.floor?.code,
+    };
+    const onlyReadContent = isOnlyReadContent(readContent);
+    const taintedProjectRead = !brokeredFileRouteSelected && isTaintedProjectReadExempt({
+      ...readContent, toolName: tool.name, source, category: invocationCategory, onlyFileReads: invocationPermissionContext.onlyFileReads === true,
       targetsClear: () => {
         const rawProjectRoots = [executionCwd, ...(permissionContext.projectDirectories ?? [])];
         const lexicalProjectRoots = rawProjectRoots.map((root) => caseFoldForMatch(foldCanonicalPathSeparators(resolveToolPathForPermission(root, executionCwd))));
@@ -3362,6 +3369,9 @@ async function runToolInvocationAttempt(
     const authorization = await authorizeToolInvocation({
       hostTerminalReapproval: hostTerminalReapproval !== undefined,
       ...(taintedProjectRead ? { taintedProjectRead: true as const } : {}),
+      // A patch that deletes or moves a file is no edit here: after content from outside it is refused, as delete_file and move_file are.
+      ...(onlyReadContent && !(tool.name === "apply_patch" && patchTakesFileAway(finalInput.patch)) ? { onlyReadContent: true as const } : {}),
+      ...(checksSearchedFiles ? { checksSearchedFiles: true as const } : {}),
       pluginRuntimeInstance: generationLease?.generation.state.runtime.instance,
       directoryAuthorization,
       paths: invocationPermissionContext.paths,
