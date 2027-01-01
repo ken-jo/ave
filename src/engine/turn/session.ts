@@ -18,6 +18,7 @@ import { projectBasename, projectRootEquals } from "../../shared/project-identit
 import { createWorkspaceRootRevocationFilter } from "../../permissions/workspace-root-lifecycle.js";
 import { createDlpSafeUuid } from "../../shared/dlp-safe-id.js";
 import { CompressionStatus } from "../../shared/compact-status.js";
+import { endWaitingShell } from "../../tools/waiting-shells.js";
 
 const log = createLogger("ave");
 
@@ -199,6 +200,7 @@ export function revokeWorkspaceRoot(
   if (workspaceRootRemovalOwnsSession(self, removedRoot)) {
     self.revokeProjectWork();
   }
+  endWaitingShell(self.sessionId, "folder");
 
   const retainedSessionDirectories = withLocalityDecision(() => previousSessionDirectories.filter(
     (directory) => !isRevoked(directory),
@@ -279,6 +281,7 @@ export function planWorkspaceRootRevocation(
   return () => {
     const { project, projectRebound, sessionDirectoriesRemoved, turnDirectoriesRemoved } = plan;
     if (plan.ownsSession) self.revokeProjectWork();
+    endWaitingShell(self.sessionId, "folder");
     self.turnAdditionalDirectories = plan.turnDirectories;
     if (project) commitProjectContext(self, project, plan.sessionDirectories);
     else self.sessionAdditionalDirectories = plan.sessionDirectories;
