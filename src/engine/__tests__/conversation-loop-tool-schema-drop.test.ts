@@ -392,6 +392,13 @@ describe("desktop file and shell offer", () => {
       expect(result.refusals.has("request")).toBe(true);
     }
   });
+  it("runs a document read that says beside the selection that it wants no image", () => {
+    const { resolve } = fixture();
+    const item = { mode: "document", path: "minutes.docx", selection: { kind: "page", page: 1 }, includeImage: false };
+    const { calls, refusals } = resolve([{ ...read, input: { items: [item] } }]);
+    expect([...refusals]).toEqual([]);
+    expect(calls).toMatchObject([{ id: "request", name: "read_document", fileBatch: { keys: ["mode", "path", "selection"] } }]);
+  });
   it("refuses only the malformed item of a read, under its own id and in its place", () => {
     const { resolve } = fixture();
     const { calls, refusals } = resolve([{ ...read, input: { items: [...files(1), { mode: "file" }, ...files(1)] } }]);
