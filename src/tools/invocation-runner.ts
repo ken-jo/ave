@@ -7,7 +7,7 @@ import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { commitTerminalRow, type TerminalDenialLifecycle, type TerminalDenyKind } from "./invocation-ledger.js";
 import { unansweredNotice, unansweredRefusal } from "./headless-denial-notice.js";
 import { patchTakesFileAway } from "../shared/patch-envelope.js";
-import { isDirectRuleAsk, isNoApproverDenial, isProjectFileChange, isProjectFileEdit, otherPrincipalFloor, permissionFloorCode } from "../permissions/decision-pipeline.js";
+import { isDirectRuleAsk, isNoApproverDenial, isProjectFileEdit, otherPrincipalFloor, permissionFloorCode } from "../permissions/decision-pipeline.js";
 import { mcpIsolationCardFact } from "./pipeline/mcp-isolation-card-fact.js";
 import { approvalCardRuleVerdict, classifyApprovalRuleVerdict } from "./pipeline/approval-memory-skip.js";
 import { resolveOwnerPluginSandboxRoot } from "../plugins/plugin-storage-layout.js";
@@ -1671,7 +1671,7 @@ async function runToolInvocationAttempt(
           : undefined;
     const ownerAwayTurn = permissionContext.ownerUnattended === true ||
       turnExtensionPolicyContext.getStore()?.withholdSessionAuthority === true;
-    const checkFileAttendance = ownerAwayTurn && isProjectFileChange({ name: tool.name, source });
+    const checkFileAttendance = ownerAwayTurn && canonicalFileTool !== undefined && invocationCategory === "write";
     const checkShellAttendance = () => hostShellToolName !== undefined && !disposableShellRouteSelected() &&
       (hostShellExecutionPlan?.mode === "plain" || ownerAwayTurn);
     const approvalSessionId = permissionContext.unattributedApproval ? undefined : sessionId;
@@ -1837,6 +1837,8 @@ async function runToolInvocationAttempt(
     };
     const changedTargetReason = t("be_executor.fileTargetChanged");
     let directoryAuthorization: AuthorizationStageContext["directoryAuthorization"];
+    // With nobody there: a copy or an unpacked archive whose destination is in the project reads its source where read_file may.
+    let readsIntoProject = false;
     const directoryApprovalSignal = (approvalSignal?: AbortSignal) =>
       approvalSignal && abortSignal ? AbortSignal.any([approvalSignal, abortSignal]) : approvalSignal ?? abortSignal;
     const directoryGrantGuard = (signal?: AbortSignal) =>
@@ -1909,7 +1911,7 @@ async function runToolInvocationAttempt(
                     allowedDirectories: invocationRuntimeAllowedDirectories } : {}),
             } } : {
             ruleSubject: scopedRuleSubjectFor(tool, finalInput, executionCwd, canonicalTargets),
-            fileWritePolicy: { insideProject: false, checkpointAvailable: false, directoryApproved: false },
+            fileWritePolicy: { insideProject: false, destinationInsideProject: readsIntoProject, checkpointAvailable: false, directoryApproved: false },
           }),
           ...(approvalReasonPrefix || invocationPermissionContext.otherPrincipal ? { floor: otherPrincipalFloor("This action requires the user's approval.", approvalReasonPrefix ? undefined : invocationPermissionContext.floorFromFileReads) } : {}),
       });
@@ -3071,7 +3073,7 @@ async function runToolInvocationAttempt(
       });
     });
     // A guest's file has no host target. With nobody here to ask, an edit is judged by the guest path it spells.
-    const guestFolder = brokeredFileRouteSelected && invocationPermissionContext.headless === true && isProjectFileChange({ name: tool.name, source })
+    const guestFolder = brokeredFileRouteSelected && invocationPermissionContext.headless === true && canonicalFileTool !== undefined && invocationCategory === "write"
       ? brokeredFileCapability : undefined;
     let guestTargets: { path: string; effect: "read" | "write" }[] = [];
     if (guestFolder !== undefined) {
@@ -3187,6 +3189,8 @@ async function runToolInvocationAttempt(
         projectRoots, unsealedRuleSubject?.kind === "edit" ? unsealedRuleSubject.paths : undefined),
       checkpointAvailable, directoryApproved: false,
     } : undefined;
+
+    readsIntoProject = fileWritePolicy?.destinationInsideProject === true && !blockReadsOutsideWorkingDirectories;
 
     // A saved Edit scope grants only the sealed file targets of this call.
     // It never becomes a session directory grant or widens a plugin's scope.

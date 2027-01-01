@@ -132,20 +132,22 @@ describe("checkpointed project file writes", () => {
       ["copy outside", "copy_path", ["notes.md", "../outside/new.md"], false],
       ["copy over a secret file", "copy_path", ["notes.md", ".env"], false],
       ["copy a secret file", "copy_path", [".env", "new.md"], false],
+      ["copy a secret file from outside", "copy_path", ["../outside/.env", "new.md"], false],
+      ["copy a protected file", "copy_path", [".vscode/tasks.json", "new.md"], false],
       ["unpack in the project", "extract_archive", ["notes.md", "new"], true],
       ["unpack an archive from outside in the project", "extract_archive", ["../outside/o.md", "new"], true],
       ["unpack outside", "extract_archive", ["notes.md", "../outside/new"], false],
     ] as const)("%s", async (_name, tool, spelled, runs) => {
       const extra = join(root, "extra");
       for (const folder of [extra, join(root, "outside"), join(project, ".vscode")]) await mkdir(folder);
-      for (const file of ["notes.md", ".env", ".vscode/tasks.json", "AGENTS.md", "../extra/o.md", "../outside/o.md"]) await writeFile(join(project, file), "kept");
+      for (const file of ["notes.md", ".env", ".vscode/tasks.json", "AGENTS.md", "../extra/o.md", "../outside/o.md", "../outside/.env"]) await writeFile(join(project, file), "kept");
       const [path, destinationPath] = spelled.map((name) => join(project, name));
       const input = destinationPath === undefined ? { path } : tool === "extract_archive" ? { archivePath: path, destinationPath } : { sourcePath: path, destinationPath };
       // The decision is under test; a real move needs a native helper that a checkout may lack.
       const execute = vi.spyOn({ delete_file: DeleteFileTool, move_file: MoveFileTool, copy_path: CopyPathTool, extract_archive: ExtractArchiveTool }[tool].prototype, "execute").mockResolvedValue({ output: "done", isError: false });
       const attempt = async (mode: "strict" | "auto" | "allow") => {
         manager.setMode(mode);
-        const [answer] = await turn(() => run(tool, input, { permissionContext: { ...context, additionalDirectories: [root], projectDirectories: [extra] } }));
+        const [answer] = await turn(() => run(tool, input, { permissionContext: { ...context, additionalDirectories: [extra], projectDirectories: [extra] } }));
         return answer;
       };
       // Without a saved grant only Allow changes a file.
@@ -155,6 +157,21 @@ describe("checkpointed project file writes", () => {
       expect(result.is_error === true, result.content).toBe(!runs);
       expect(execute).toHaveBeenCalledTimes(runs ? 1 : 0);
       expect(requestAndWait).not.toHaveBeenCalled();
+    });
+
+    it("reads the source of a copy where read_file may read", async () => {
+      manager.setMode("allow");
+      const outside = join(root, "outside", "o.md");
+      await mkdir(dirname(outside));
+      await writeFile(outside, "from outside");
+      const attempts = async (name: string) => [
+        (await turn(() => run("read_file", { path: outside }, { permissionContext: context })))[0].is_error === true,
+        (await turn(() => run("copy_path", { sourcePath: outside, destinationPath: join(project, name) }, { permissionContext: context })))[0].is_error === true,
+      ];
+      expect(await attempts("new.md")).toEqual([false, false]);
+      expect(await readFile(join(project, "new.md"), "utf8")).toBe("from outside");
+      manager.setBlockReadsOutsideWorkingDirectories(true);
+      expect(await attempts("other.md")).toEqual([true, true]);
     });
 
     it("writes with a saved project Edit rule", async () => {

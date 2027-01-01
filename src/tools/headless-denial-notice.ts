@@ -1,5 +1,5 @@
 import { t } from "../i18n/index.js";
-import { attendedExplanation, isProjectFileChange, NO_APPROVER_MESSAGE, permissionFloorCode, type PermissionDecisionRequest } from "../permissions/decision-pipeline.js";
+import { attendedExplanation, isProjectFileEdit, NO_APPROVER_MESSAGE, permissionFloorCode, type PermissionDecisionRequest } from "../permissions/decision-pipeline.js";
 import type { HostShellExecutionPlanAuditProjection } from "../permissions/host-shell-execution-plan.js";
 import { isNativeShellRequest } from "../permissions/headless-decisions.js";
 import { shellExecutionEnvironmentNotices } from "../shared/shell-execution-environment.js";
@@ -38,7 +38,7 @@ export function unansweredRefusal(message: string, refused: Refused | undefined)
 
 export function headlessNoApproverNotice(name: string, source: ToolSource = "builtin", fallback?: string): string {
   if (isNativeShellRequest({ name, source, kind: "shell" })) return t("be_executor.headlessShellNoApprover");
-  if (isProjectFileChange({ name, source })) return t("be_executor.headlessEditNoApprover");
+  if (isProjectFileEdit({ name, source })) return t("be_executor.headlessEditNoApprover");
   return fallback ?? t("be_executor.headlessNoApprover");
 }
 

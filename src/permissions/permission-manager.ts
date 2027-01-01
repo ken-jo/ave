@@ -66,7 +66,7 @@ import { isDestructiveShellArgv, noReusableRuleReason, MAX_LITERAL_COMMAND_LENGT
 import { isStagedTurnSource } from "../shared/staged-origins.js";
 import { PERMISSION_REVIEWER_FRAMEWORK_VERSION } from "../shared/permission-reviewer-framework.js";
 import type { ApprovalMemory, UserApprovalHitPayload, UserApprovalVerdict } from "../shared/permissions-events.js";
-import { decidePermission, isProjectFileChange, isProjectFileEdit, policyDecision, policyEvidence, EXACT_HOST_RULE_REASON_CODE, GIT_BASH_HOST_RULE_REASON_CODE, HEADLESS_HOST_RULE_REASON_CODE, IN_PROJECT_READ_ONLY_REASON_CODE, NO_APPROVER_MESSAGE, SANDBOX_UNAVAILABLE_REASON, SHELL_ANALYSIS_LIMIT_REASON, SHELL_UNRESOLVED_OPERAND_REASON, SHELL_CONVERSATION_REASON_CODE, VERIFIED_HOST_READ_REASON_CODE, type PermissionDecisionRequest, type PermissionPipelineDecision } from "./decision-pipeline.js";
+import { decidePermission, isProjectFileEdit, policyDecision, policyEvidence, EXACT_HOST_RULE_REASON_CODE, GIT_BASH_HOST_RULE_REASON_CODE, HEADLESS_HOST_RULE_REASON_CODE, IN_PROJECT_READ_ONLY_REASON_CODE, NO_APPROVER_MESSAGE, SANDBOX_UNAVAILABLE_REASON, SHELL_ANALYSIS_LIMIT_REASON, SHELL_UNRESOLVED_OPERAND_REASON, SHELL_CONVERSATION_REASON_CODE, VERIFIED_HOST_READ_REASON_CODE, type PermissionDecisionRequest, type PermissionPipelineDecision } from "./decision-pipeline.js";
 import { isNativeShellRequest } from "./headless-decisions.js";
 import { registeredUnattendedStageOf, reportUnattendedDenial, unattendedStageOf } from "./unattended-lane-registry.js";
 import { unattendedGenerationTool } from "./unattended-lane.js";
@@ -2433,9 +2433,9 @@ export class PermissionManager {
     const headlessOwnerRun = context.headless === true || approvalUnavailable && ownerAwayTurn;
     const nativeShell = isNativeShellRequest({ kind: category, name: toolName, source });
     const headlessShellExecution = headlessOwnerRun && context.nativeToolLaunch === true && nativeShell && !context.disposableShellRoute;
-    // A template stage deletes, copies, moves and unpacks within its confirmed envelope.
+    // Every built-in file tool that writes carries a file policy. A template stage deletes, copies, moves and unpacks within its confirmed envelope.
     const headlessProjectEdit = category === "write" && (unattended === undefined
-      ? headlessOwnerRun && isProjectFileChange({ name: toolName, source })
+      ? headlessOwnerRun && source === "builtin" && (context.fileWritePolicy !== undefined || isProjectFileEdit({ name: toolName, source }))
       : isProjectFileEdit({ name: toolName, source }));
     const headless = approvalUnavailable || headlessShellExecution || headlessProjectEdit;
     let floor = context.floor;
@@ -2548,8 +2548,9 @@ export class PermissionManager {
       secretRead ||= path.effect === "read" && evidence.secret !== null;
       notePathFacts(evidence);
       if (headlessEditTargetEligible) {
-        // The source of a copy and an archive are only read: the answer for a read decides about it, and a secret one is refused below.
-        headlessEditTargetEligible = path.effect === "read" || path.effect === "write" && path.runtimePath !== undefined && evidence.secret === null &&
+        // The source of a copy and an archive are only read: the answer for a read decides about it. A secret or protected one is refused.
+        headlessEditTargetEligible = path.effect === "read" ? [path.lexical, path.canonical].every((spelling) => protectedControlEntryFor(spelling) === undefined)
+          : path.effect === "write" && path.runtimePath !== undefined && evidence.secret === null &&
           !evidence.protectedControl && !evidence.projectEscape &&
           [path.lexical, path.runtimePath].every(spelling =>
             ![AGENTS_DOC_NAME, "agents.custom.md", "AGENTS.md.merged"].some(name =>
