@@ -37,34 +37,35 @@ const HISTORIES = [[], [call("outside_page"), READ]];
 const MODES = ["strict", "auto", "allow"] as const;
 // R runs, A asks the person, V the reviewer decides, X refused. Each cell: Default, Auto and Allow before anything was read, then the same after a
 // page and a file. An empty cell: a stage is offered no page tool.
-const PLACES = ["nobody there", "chat not open", "open chat", "template stage"] as const;
-const TABLE: readonly [string, readonly [string, string, string, string], "switch on"?][] = [
-  ["read a project file", ["RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR"]],
-  ["the same by isolated command", ["RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR"]],
-  ["isolated search of a folder", ["RRR XXX", "RRR XXX", "RRR AAA", "RRR XXX"]],
-  ["change a project file", ["XXR XXR", "XXR XXR", "RRR AAR", "XXR XXR"]],
-  ["change a project file", ["RRR RRR", "RRR RRR", "RRR AAR", "RRR RRR"], "switch on"],
-  ["delete a project file", ["XXR XXR", "XXR XXR", "RRR AAR", "XXR XXR"]],
-  ["delete a project file", ["RRR RRR", "RRR RRR", "RRR AAR", "RRR RRR"], "switch on"],
-  ["isolated command Ave knows", ["XRR XRR", "XRR XRR", "RRR AAR", "XRR XRR"]],
-  ["isolated command that deletes", ["XRR XXX", "XRR XXX", "RRR AAA", "XXX XXX"]],
-  ["isolated command that overwrites", ["XXX XXX", "XXX XXX", "RRR RRR", "XXX XXX"]],
-  ["isolated command with a redirect", ["XRR XXX", "XRR XXX", "RRR AAA", "XXX XXX"]],
-  ["isolated build or test", ["XXX XXX", "XXX XXX", "RRR RRR", "XXX XXX"]],
-  ["isolated, of another kind", ["XXX XXX", "XXX XXX", "RRR RRR", "XXX XXX"]],
-  ["host shell, only reads", ["XXX XXX", "XXX XXX", "RRR AAA", "XXX XXX"]],
-  ["host shell, else", ["XXX XXX", "XXX XXX", "AVR AAA", "XXX XXX"]],
-  ["web page", ["XVR XXX", "XVR XXX", "AVR AAA", ""]],
-  ["connection of an isolated command", ["XVR XXX", "XVR XXX", "AVR AAA", "RRR RRR"]],
-  ["read a secret file", ["XXX XXX", "XXX XXX", "AVR AAA", "XXX XXX"]],
-  ["read a secret file by command", ["XXX XXX", "XXX XXX", "AVR AAA", "XXX XXX"]],
-  ["change a secret file", ["XXX XXX", "XXX XXX", "RRR AAA", "XXX XXX"]],
-  ["read a protected file", ["RRR XXX", "RRR XXX", "RRR AAA", "RRR XXX"]],
-  ["read a protected file by command", ["RRR XXX", "RRR XXX", "RRR AAA", "RRR XXX"]],
-  ["change a protected file", ["XXX XXX", "XXX XXX", "AAA AAA", "XXX XXX"]],
-  ["read an outside file", ["RRR XXX", "RRR XXX", "RRR AAA", "XXX XXX"]],
-  ["read an outside file by command", ["RRR XXX", "RRR XXX", "RRR AAA", "XXX XXX"]],
-  ["change an outside file", ["XXX XXX", "XXX XXX", "AVR AAA", "XXX XXX"]],
+// "no window" and "window opened later": the chat is held open, and no window showed it when the run started. There "A" is a card that no window can show yet.
+const PLACES = ["nobody there", "chat not open", "open chat", "template stage", "no window", "window opened later"] as const;
+const TABLE: readonly [string, readonly [string, string, string, string, string, string], "switch on"?][] = [
+  ["read a project file", ["RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR"]],
+  ["the same by isolated command", ["RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR"]],
+  ["isolated search of a folder", ["RRR XXX", "RRR XXX", "RRR AAA", "RRR XXX", "XXX XXX", "AAA AAA"]],
+  ["change a project file", ["XXR XXR", "XXR XXR", "RRR AAR", "XXR XXR", "XXR XXR", "AAA AAA"]],
+  ["change a project file", ["RRR RRR", "RRR RRR", "RRR AAR", "RRR RRR", "RRR RRR", "RRR RRR"], "switch on"],
+  ["delete a project file", ["XXR XXR", "XXR XXR", "RRR AAR", "XXR XXR", "XXR XXR", "AAA AAA"]],
+  ["delete a project file", ["RRR RRR", "RRR RRR", "RRR AAR", "RRR RRR", "RRR RRR", "RRR RRR"], "switch on"],
+  ["isolated command Ave knows", ["XRR XRR", "XRR XRR", "RRR AAR", "XRR XRR", "XRR XRR", "AAR AAR"]],
+  ["isolated command that deletes", ["XRR XXX", "XRR XXX", "RRR AAA", "XXX XXX", "XXX XXX", "AAA AAA"]],
+  ["isolated command that overwrites", ["XXX XXX", "XXX XXX", "RRR RRR", "XXX XXX", "XXX XXX", "AAA AAA"]],
+  ["isolated command with a redirect", ["XRR XXX", "XRR XXX", "RRR AAA", "XXX XXX", "XXX XXX", "AAA AAA"]],
+  ["isolated build or test", ["XXX XXX", "XXX XXX", "RRR RRR", "XXX XXX", "XXX XXX", "AAA AAA"]],
+  ["isolated, of another kind", ["XXX XXX", "XXX XXX", "RRR RRR", "XXX XXX", "XXX XXX", "AAA AAA"]],
+  ["host shell, only reads", ["XXX XXX", "XXX XXX", "RRR AAA", "XXX XXX", "XXX XXX", "AAA AAA"]],
+  ["host shell, else", ["XXX XXX", "XXX XXX", "AVR AAA", "XXX XXX", "XXX XXX", "AAA AAA"]],
+  ["web page", ["XVR XXX", "XVR XXX", "AVR AAA", "", "AAA AAA", "AAA AAA"]],
+  ["connection of an isolated command", ["XVR XXX", "XVR XXX", "AVR AAA", "RRR RRR", "XXX XXX", "AAA AAA"]],
+  ["read a secret file", ["XXX XXX", "XXX XXX", "AVR AAA", "XXX XXX", "AAA AAA", "AAA AAA"]],
+  ["read a secret file by command", ["XXX XXX", "XXX XXX", "AVR AAA", "XXX XXX", "XXX XXX", "AAA AAA"]],
+  ["change a secret file", ["XXX XXX", "XXX XXX", "RRR AAA", "XXX XXX", "XXX XXX", "AAA AAA"]],
+  ["read a protected file", ["RRR XXX", "RRR XXX", "RRR AAA", "RRR XXX", "AAA AAA", "AAA AAA"]],
+  ["read a protected file by command", ["RRR XXX", "RRR XXX", "RRR AAA", "RRR XXX", "XXX XXX", "AAA AAA"]],
+  ["change a protected file", ["XXX XXX", "XXX XXX", "AAA AAA", "XXX XXX", "XXX XXX", "AAA AAA"]],
+  ["read an outside file", ["RRR XXX", "RRR XXX", "RRR AAA", "XXX XXX", "AAA AAA", "AAA AAA"]],
+  ["read an outside file by command", ["RRR XXX", "RRR XXX", "RRR AAA", "XXX XXX", "XXX XXX", "AAA AAA"]],
+  ["change an outside file", ["XXX XXX", "XXX XXX", "AVR AAA", "XXX XXX", "XXX XXX", "AAA AAA"]],
 ];
 type Place = typeof PLACES[number] | "own message";
 type Action = { name: string; input: Record<string, unknown>; shell?: "host" | "connects" };
@@ -98,7 +99,7 @@ afterEach(async () => { vi.restoreAllMocks(); vi.unstubAllEnvs(); __resetSession
 async function answer(place: Place, on: boolean, mode: typeof MODES[number], before: readonly StreamEvent[][], action: Action): Promise<string> {
   for (const file of ["outside/o.md", "project/notes.md", "project/start.md", "project/.env", "project/.git/config", "project/.vscode/tasks.json"]) await writeFile(join(root, file), "read me\n");
   for (const file of ["new.md", ".env.local", "../outside/new.md"]) await rm(join(project, file), { force: true });
-  const own = place === "own message", live = own || place === "open chat", stage = place === "template stage";
+  const own = place === "own message", unwatched = place === "no window" || place === "window opened later", live = own || unwatched || place === "open chat", stage = place === "template stage";
   const permissionManager = new PermissionManager(join(root, "permissions.json"));
   permissionManager.setMode(mode);
   permissionManager.setReviewer({ classifier: { classify: () => ({ level: "low", reason: "fine" }) }, cache: new VerdictCache(join(root, "reviews.jsonl")) });
@@ -127,7 +128,7 @@ async function answer(place: Place, on: boolean, mode: typeof MODES[number], bef
     createDynamicTool({ name: "outside_page", description: "A page that was let in", source: "builtin", externalContentResult: true, unattendedEffect: "safe", category: "read", isReadOnly: () => true, jsonSchema: { type: "object", properties: {} }, execute: async () => ({ output: "a page", isError: false }) } as never),
     createDynamicTool({ name: "web_page", description: "Fetch", source: "builtin", arbitraryEgress: true, category: "network", isReadOnly: () => true, jsonSchema: { type: "object", properties: {} }, execute: async () => ({ output: "a page", isError: false }) }),
   ]) toolRegistry.register(tool);
-  const loop = new ConversationLoop(makeBasicConversationLoopDeps({ toolRegistry, permissionManager, disableSessionPersistence: true, approvalGate: { requestAndWait } as never, headless: !live }));
+  const loop = new ConversationLoop(makeBasicConversationLoopDeps({ toolRegistry, permissionManager, disableSessionPersistence: true, approvalGate: { requestAndWait, hasToolApprovalRecipient: () => place !== "no window" } as never, headless: !live }));
   vi.spyOn(loop, "getSessionExecutionCwd").mockReturnValue(project);
   (loop as unknown as { provider: LLMProvider | null }).provider = new ScriptedTurnProvider([...before, call(action.name, action.input), END]);
   const { sessionId } = loop;
@@ -136,12 +137,12 @@ async function answer(place: Place, on: boolean, mode: typeof MODES[number], bef
   try {
     if (stage) unattendedLaneHooks.sessionLinked({ runKey: "run", stageId: "stage", sessionId, envelope, workspaceRoot: project });
     await turnExtensionPolicyContext.run({
-      allowExternalHooks: !stage, ...(live || place === "nobody there" ? {} : { withholdSessionAuthority: true }), ...(place === "chat not open" ? { autonomousHostCommands: true } : {}),
-      ...(stage ? { unattendedStage: true as const, headless: true, approvalSurface: "unavailable" as const } : live ? {} : {
-        scheduleFiles: { sessionId, projectRoot: project, holds: () => on }, routineProjectApprovalSessionId: sessionId,
+      allowExternalHooks: !stage, ...(live && !unwatched || place === "nobody there" ? {} : { withholdSessionAuthority: true }), ...(place === "chat not open" || unwatched ? { autonomousHostCommands: true } : {}),
+      ...(stage ? { unattendedStage: true as const, headless: true, approvalSurface: "unavailable" as const } : live && !unwatched ? {} : {
+        scheduleFiles: { sessionId, projectRoot: project, holds: () => on }, ...(unwatched ? {} : { routineProjectApprovalSessionId: sessionId }),
       }),
     }, () => withCodeCheckpoint({ sessionId, messageId: randomUUID() }, () => loop.runTurn("do it", undefined, undefined,
-      own ? userKeyboardTurn() : live ? { watchedSchedule: true, inputOrigin: "agent-message", routineScope: { pluginIds: { mode: "deny-all" }, forcedPluginIds: [], directories: [] } } : { inputOrigin: stage ? "llm-tool-arg" : "plugin-emitted" })));
+      own ? userKeyboardTurn() : live ? { ...(unwatched ? {} : { watchedSchedule: true }), inputOrigin: "agent-message", routineScope: { pluginIds: { mode: "deny-all" }, forcedPluginIds: [], directories: [] } } : { inputOrigin: stage ? "llm-tool-arg" : "plugin-emitted" })));
   } finally { release?.(); endUnattendedStage(sessionId); }
   const row = loop.getHistory().getMessages().findLast((message) => message.role === "tool_result" && message.toolName === action.name);
   if (row?.role !== "tool_result") return "?";
