@@ -1,4 +1,4 @@
-import { onlyFileReads, onlyReadContent, readInPersonsTurn, type TurnContent } from "../shared/turn-content.js";
+import { floorFromFileReads, onlyFileReads, onlyReadContent, readInPersonsTurn, type TurnContent } from "../shared/turn-content.js";
 import { nobodyToAsk, startedOnCommandLine, type TurnStart } from "../shared/turn-start.js";
 import { hostFolderHoldsNoRepository, hostPathIsAbsent } from "./new-repository.js";
 import { recordPolicyExplanation } from "./decision-pipeline.js";
@@ -282,8 +282,6 @@ export interface PermissionCheckContext {
   content?: TurnContent;
   /** What the turn read does not close an address of this computer that the user wrote; absent where another agent or an app speaks. */
   typedAddressesHold?: true;
-  /** Set here only: Allow mode dropped the floor of the files that the turn read itself. */
-  onlyReadInAllow?: true;
   /** Folders allowed for the conversation, each with the work it was allowed for; present where the person's conversation answers hold. */
   conversationAnswers?: { sessionIds(): readonly string[]; folders(): readonly { readonly directory: string; readonly work: string }[] };
   exfiltration?: PermissionDecisionRequest["exfiltration"];
@@ -2305,46 +2303,51 @@ export class PermissionManager {
     if (context.floor?.fromFileReads && this.modeFor(context) === "allow" && (!registeredUnattendedStageOf(context.sessionId)
       || isNativeShellRequest({ kind: category, name: toolName, source }) || isProjectFileEdit({ name: toolName, source })
       || source === "builtin" && (category === "read" || category === "write" && context.fileWritePolicy !== undefined))) {
-      context = { ...context, floor: undefined, onlyReadInAllow: true };
+      context = { ...context, floor: undefined };
     }
-    const allowedForConversation = category === "write" && context.fileWritePolicy?.directoryApproved === true
-      && context.conversationAnswers !== undefined && context.trustOrigin !== "agent-message";
-    const mayBeAllowedCommand = category === "shell" && context.conversationAnswers !== undefined && context.trustOrigin === "file-content";
-    const afterReading = allowedForConversation || onlyFileReads(context.content) && (category === "write" || category === "shell");
-    const mayBeProjectWork = category === "shell" && (readInPersonsTurn(context.content) || context.start?.commandLineAllow === true);
-    // In Allow a change in the project that can be restored goes on after content from outside (owner answers 2027-01-01).
-    const mayBeProjectEdit = category === "write" && context.fileWritePolicy !== undefined && onlyReadContent(context.content) && this.modeFor(context) === "allow"
-      && (readInPersonsTurn(context.content) || this.isUnattendedCommandLineRun(context)
-        || registeredUnattendedStageOf(context.sessionId) !== undefined || nobodyToAsk(context) && context.sessionId !== undefined && approvalConversationRoot(context.sessionId) === context.sessionId)
-      && (turnExtensionPolicyContext.getStore()?.withholdSessionAuthority !== true || context.content?.speaks === "schedule" || registeredUnattendedStageOf(context.sessionId) !== undefined);
-    // Nothing a run read, files, pages or extension answers, stops the changes that the person's switch on its schedule allows (owner decision 2027-01-01).
-    const mayBeScheduleEdit = category === "write" && onlyReadContent(context.content) && scheduleFilesMembership(context) !== undefined;
-    // A schedule reads its project with or without that switch, in its chat as with nobody there (owner decision 2027-01-01), and a template
-    // stage its workspace.
-    const stage = registeredUnattendedStageOf(context.sessionId) !== undefined;
-    const mayBeProjectRead = category === "shell" && (onlyReadContent(context.content) || readInPersonsTurn(context.content))
-      && (turnExtensionPolicyContext.getStore()?.withholdSessionAuthority !== true || context.content?.speaks === "schedule" || stage);
-    const mayLift = (mayBeAllowedCommand || afterReading || mayBeProjectWork || mayBeProjectEdit || mayBeScheduleEdit || mayBeProjectRead) && context.floor?.code === "other-principal" && source === "builtin";
     return withLocalityDecision(() => {
-      if (mayLift) {
-        const before = this.evaluatePermissionInDecision(toolName, source, category, overlayTriggerOrigin, { ...context, floor: undefined, floorSetAside: true, reportUnattendedDenials: false });
-        if (mayBeAllowedCommand && before.pipelineRequest?.shellConversationGranted || mayBeProjectWork && before.pipelineRequest?.shell?.projectWork && this.runsAfterOutsideContent(before.pipelineRequest, context) || afterReading && this.isWorkAfterReading(before.pipelineRequest, category, context)
-          || mayBeProjectEdit && this.isRestorableProjectEdit(before.pipelineRequest, context)
-          || mayBeScheduleEdit && before.pipelineRequest?.fileWrite?.headlessEdit?.restorable && this.isRestorableProjectEdit(before.pipelineRequest, context)
-          || mayBeProjectRead && this.isIsolatedProjectRead(before.pipelineRequest, context)) return before;
+      if (context.floor?.code === "other-principal" && source === "builtin") {
+        const rows = this.rowsAfterContent(category, context).filter(([turn]) => turn);
+        const before = rows.length > 0 ? this.evaluatePermissionInDecision(toolName, source, category, overlayTriggerOrigin, { ...context, floor: undefined, floorSetAside: true, reportUnattendedDenials: false }) : undefined;
+        const request = before?.pipelineRequest;
+        if (before && request && rows.some(([, goesOn]) => goesOn(request))) return before;
         // Outside the project the floor stays, so the person answers and no reviewer; the card may be answered for the conversation.
         if (category === "write" && context.fileWritePolicy?.insideProject === false && onlyFileReads(context.content) && context.conversationAnswers !== undefined
-          && this.asksOnlyAfterReading(before.pipelineRequest, context)) context = { ...context, conversationOffered: true };
+          && this.asksOnlyAfterReading(request, context)) context = { ...context, conversationOffered: true };
       }
       return this.evaluatePermissionInDecision(toolName, source, category, overlayTriggerOrigin, context);
     });
   }
 
-  /** The one turn that the owner started on the command line with Allow, with nobody here to answer; not a sub-agent, routine, template stage or remote controller in it. */
-  private isUnattendedCommandLineRun(context: PermissionCheckContext): boolean {
-    return context.start?.commandLineAllow === true && nobodyToAsk(context)
-      && this.modeFor(context) === "allow" && context.remoteControllerAuthority === undefined && turnExtensionPolicyContext.getStore()?.withholdSessionAuthority !== true
-      && context.sessionId !== undefined && registeredUnattendedStageOf(context.sessionId) === undefined && approvalConversationRoot(context.sessionId) === context.sessionId;
+  /** The one table of what goes on after content from outside. Each row: the turn it is for, and what the call must be without the floor of that
+   * content. It then takes the answer it had before. Any other call asks a person once, and is refused with nobody there. File reads have their own fact, `taintedProjectRead`. */
+  private rowsAfterContent(category: ToolCategory, context: PermissionCheckContext): readonly (readonly [turn: boolean, goesOn: (request: PermissionDecisionRequest) => boolean])[] {
+    const { content, conversationAnswers, sessionId } = context;
+    const persons = readInPersonsTurn(content), stage = registeredUnattendedStageOf(sessionId) !== undefined;
+    // A run without the answers of its chat reads and changes files only as the task of a schedule or as a template stage (owner decision 2027-01-01).
+    const fileWork = onlyReadContent(content) && (turnExtensionPolicyContext.getStore()?.withholdSessionAuthority !== true || content?.speaks === "schedule" || stage);
+    if (category === "shell") return [
+      // Allowed for this conversation.
+      [conversationAnswers !== undefined && context.trustOrigin === "file-content", (request) => request.shellConversationGranted === true],
+      // Project work.
+      [persons || context.start?.commandLineAllow === true, (request) => request.shell?.projectWork === true && this.runsAfterOutsideContent(request, context)],
+      // Work after reading.
+      [onlyFileReads(content), (request) => this.isWorkAfterReading(request, category, context)],
+      // Reading the project, or only making folders in it.
+      [fileWork, (request) => this.isIsolatedProjectRead(request, context)],
+    ];
+    if (category === "write") return [
+      // Work after reading, and a folder or file allowed for this conversation.
+      [onlyFileReads(content) || context.fileWritePolicy?.directoryApproved === true && conversationAnswers !== undefined && context.trustOrigin !== "agent-message",
+        (request) => this.isWorkAfterReading(request, category, context)],
+      // In Allow, a change in the project that can be restored (owner answers 2027-01-01).
+      [fileWork && context.fileWritePolicy !== undefined && this.modeFor(context) === "allow"
+        && (persons || stage || nobodyToAsk(context) && sessionId !== undefined && approvalConversationRoot(sessionId) === sessionId), (request) => this.isRestorableProjectEdit(request, context)],
+      // The files switch of a schedule, whatever the run read (owner decision 2027-01-01).
+      [onlyReadContent(content) && scheduleFilesMembership(context) !== undefined,
+        (request) => request.fileWrite?.headlessEdit?.restorable === true && this.isRestorableProjectEdit(request, context)],
+    ];
+    return [];
   }
 
   /** The change runs without the floor of what was read, stays in the project folders, can be undone, and copies no secret or protected file. */
@@ -2364,19 +2367,22 @@ export class PermissionManager {
    * turn read a file; a folder or file allowed for the conversation is not outside for the work it was
    * allowed for, also after other content. Any other call, and any with a floor of its own, a secret or an exfiltration signal, keeps the floor. */
   private isWorkAfterReading(request: PermissionCheckResult["pipelineRequest"], category: ToolCategory, context: PermissionCheckContext): boolean {
+    if (!this.asksOnlyAfterReading(request, context)) return false;
+    if (category === "write") return request.fileWrite?.directoryApproved === true || request.fileWrite?.insideProject === true && request.fileWrite.checkpointAvailable === true;
+    const allowed = sessionAuthorityWithheld(context.sessionId) ? [] : (context.conversationAnswers?.folders() ?? []).filter(({ work }) => work === "command").map(({ directory }) => directory);
+    return request.shell?.sandboxed === true && !request.shell.escalated && !request.shell.unresolvedPath
+      // read_file on a protected file asks once here too.
+      && this.staysInWorkFolders(request, context, allowed, (path, named) => !(named && request.shell?.readOnlyProven && protectedControlEntryFor(path) !== undefined));
+  }
+
+  /** A command can name any path, so its folder and every path it names must be known and lie in the working folders. */
+  private staysInWorkFolders(request: PermissionDecisionRequest, context: PermissionCheckContext, more: readonly string[], holds: (path: string, named: boolean) => boolean): boolean {
     const workFolder = context.invocationCwd ?? context.projectRulesCwd;
-    if (!this.asksOnlyAfterReading(request, context) || workFolder === undefined) return false;
-    // A command can name any path, so every one it names must be known and lie in the working folders; a write has this fact already.
-    const commandFolders = sessionAuthorityWithheld(context.sessionId) ? [] : (context.conversationAnswers?.folders() ?? []).filter(({ work }) => work === "command").map(({ directory }) => directory);
-    const members = category === "shell" ? [workFolder, ...sanitizeAllowedDirectories([...(context.projectDirectories ?? []), ...commandFolders])].map((root) => createProjectMembership(root)) : [];
-    const inWorkFolders = (path: string): boolean => members.some((contains) => contains(path));
-    const covered = category === "write" ? request.fileWrite?.directoryApproved === true || request.fileWrite?.insideProject === true && request.fileWrite.checkpointAvailable
-      : request.shell?.sandboxed === true && !request.shell.escalated && !request.shell.unresolvedPath &&
-        inWorkFolders((context.ruleSubject?.kind === "shell" ? context.ruleSubject.cwd : undefined) ?? workFolder) &&
-        (request.paths ?? []).every((path) => [path.lexical, path.canonical, path.runtimePath ?? path.canonical].every((spelling) => inWorkFolders(spelling)
-          // read_file on a protected file asks once here too.
-          && !(request.shell?.readOnlyProven && protectedControlEntryFor(spelling) !== undefined)));
-    return covered;
+    if (workFolder === undefined) return false;
+    const folder = (context.ruleSubject?.kind === "shell" ? context.ruleSubject.cwd : undefined) ?? workFolder;
+    const members = [workFolder, ...sanitizeAllowedDirectories([...(context.projectDirectories ?? []), ...more])].map((root) => createProjectMembership(root));
+    const inside = (path: string): boolean => members.some((contains) => contains(path));
+    return inside(folder) && holds(folder, false) && (request.paths ?? []).every((path) => [path.lexical, path.canonical, path.runtimePath ?? path.canonical].every((spelling) => inside(spelling) && holds(spelling, true)));
   }
 
   /** Nothing but the read stands against the call: no floor of its own, no other principal's run, no secret. */
@@ -2389,15 +2395,11 @@ export class PermissionManager {
   /** An isolated command that is proven to only read, surely reads only what it names, and names nothing but plain files of the project folders:
    * it goes on like read_file and a build. So does one that only makes folders, with nobody there or in Allow. */
   private isIsolatedProjectRead(request: PermissionDecisionRequest, context: PermissionCheckContext): boolean {
-    const workFolder = context.invocationCwd ?? context.projectRulesCwd;
     const makesFolders = request.onlyMakesFolders === true && (nobodyToAsk(context) || this.modeFor(context) === "allow");
-    if (workFolder === undefined || request.shell?.sandboxed !== true || !request.shell.readOnlyProven && !makesFolders || request.shell.unresolvedPath || request.exfiltration || request.secretRead
+    if (request.shell?.sandboxed !== true || !request.shell.readOnlyProven && !makesFolders || request.shell.unresolvedPath || request.exfiltration || request.secretRead
       || !["allow", "sandbox-auto"].includes(decidePermission(request).outcome) || !this.namesNoSecret(request, context)) return false;
     if (!makesFolders && context.ruleSubject?.kind === "shell" && context.ruleSubject.dialect === "bash" && !readsOnlyNamedFiles(context.ruleSubject.command, request.paths ?? [])) return false;
-    const members = [workFolder, ...sanitizeAllowedDirectories(context.projectDirectories ?? [])].map((root) => createProjectMembership(root));
-    const inProject = (path: string): boolean => members.some((contains) => contains(path)) && protectedEntryInSession(context.sessionId, path) === undefined;
-    return inProject((context.ruleSubject?.kind === "shell" ? context.ruleSubject.cwd : undefined) ?? workFolder)
-      && (request.paths ?? []).every((path) => [path.lexical, path.canonical, path.runtimePath ?? path.canonical].every(inProject));
+    return this.staysInWorkFolders(request, context, [], (path) => protectedEntryInSession(context.sessionId, path) === undefined);
   }
 
   private namesNoSecret(request: PermissionDecisionRequest, context: PermissionCheckContext): boolean {
@@ -2943,7 +2945,7 @@ export class PermissionManager {
       workStaysInProject(plan, conversationCwd, context.invocationCwd, workDialect);
     const isolatedRootCommand = nativeShell && !turnPolicy?.unattendedStage && !isStagedTurnSource(overlayTriggerOrigin) &&
       context.sessionId !== undefined && approvalConversationRoot(context.sessionId) === context.sessionId &&
-      (context.trustOrigin === "user-keyboard" || context.trustOrigin === "llm-tool-arg" || context.trustOrigin === "file-content" && (readInPersonsTurn(context.content) || context.start?.commandLineAllow === true || context.onlyReadInAllow === true)) &&
+      (context.trustOrigin === "user-keyboard" || context.trustOrigin === "llm-tool-arg" || context.trustOrigin === "file-content" && (readInPersonsTurn(context.content) || context.start?.commandLineAllow === true || floorFromFileReads(context.content) && this.modeFor(context) === "allow")) &&
       context.nativeToolLaunch && isConfinedHostShellExecution(hostPlan, context.disposableSubstrate) &&
       shellExecution.runsSandboxed && !context.shellEscalated && !context.outsideDirectory && command !== undefined && subject?.command === command && floor === undefined;
     // Owner decision 2026-12-31: "명령줄에서 허용으로 실행한 작업은 앞에 사람이 없어도 격리된 명령을 묻지 않고 실행한다." The answer is the one Allow mode gives
@@ -2957,7 +2959,8 @@ export class PermissionManager {
       return !text.actsElsewhere && !(shellRestricted && text.handsOnShellText) && !(context.floorSetAside && text.commands.some(discardsFiles))
         && !namesKeptFile(text.handedOn, context.invocationCwd ?? conversationCwd);
     };
-    const commandLineWork = isolatedRootCommand && headlessShellExecution && this.isUnattendedCommandLineRun(context) &&
+    const commandLineWork = isolatedRootCommand && headlessShellExecution && context.start?.commandLineAllow === true && this.modeFor(context) === "allow" &&
+      context.remoteControllerAuthority === undefined && turnPolicy?.withholdSessionAuthority !== true && unattended === undefined &&
       // PowerShell shows no commands inside its blocks, so only a text whose every command Ave reads counts there.
       (shownPlan === undefined ? toolName === "bash" : staysInProject(shownPlan)) &&
       // On Windows a path such as `/etc/passwd` has no place to compare with the project; it is outside in every form of a command.

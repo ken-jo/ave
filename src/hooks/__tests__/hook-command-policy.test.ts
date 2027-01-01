@@ -1,4 +1,4 @@
-import { COMMAND_LINE } from "../../__tests__/support/turn-start.js";
+import { COMMAND_LINE, COMMAND_LINE_ALLOW } from "../../__tests__/support/turn-start.js";
 import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
 vi.mock("../../shared/windows-path-facts.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
@@ -36,6 +36,7 @@ import { _resetAveHomePrivacyForTest, setAveHomePrivacyAtBoot } from "../../shar
 import { resolveTurnExtensionPolicy, turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import { setReviewerForTest } from "../../__tests__/support/reviewer-judge.js";
 import { PermissionTestResources } from "../../permissions/__tests__/test-resources.js";
+import type { TurnStart } from "../../shared/turn-start.js";
 import { NO_APPROVER_MESSAGE } from "../../permissions/decision-pipeline.js";
 import type { ToolInvocationContext } from "../../permissions/reviewer/risk-classifier.js";
 import { shellRuleCoversCommand } from "../../permissions/rules/shell-rule-approval.js";
@@ -154,6 +155,26 @@ describe("hook command permission admission", () => {
     expect(result.rawStdout).toBe("");
     expect(result.reason).toContain("hook command denied");
     expect(p.requestAndWait).not.toHaveBeenCalled();
+  });
+
+  it("gives a hook no more in a command-line run with Allow than in any other command-line run", async () => {
+    const p = policy();
+    reviewPolicy(p, "low");
+    const check = vi.spyOn(p.permissionManager, "checkDetailed");
+    const answers = async (start: TurnStart) => {
+      const rows: unknown[] = [];
+      for (sandboxedHost.active of [true, false]) for (const mode of ["strict", "auto", "allow"] as const) for (const floor of [undefined, { code: "other-principal", reason: "A page came in" }] as const) {
+        for (const command of [["npm", "test"], ["mkdir", "out"], ["cat", "notes.md"], ["rm", "notes.md"]]) {
+          p.permissionManager.setMode(mode);
+          check.mockClear();
+          await turnExtensionPolicyContext.run({ allowExternalHooks: true, headless: true, approvalSurface: "unavailable", start, floor }, () => p.authorizeCommand({ ...hook, command }, payload, p.root));
+          const answer = defined(check.mock.results[0], "the decision on the hook").value as { decision: string; reasonCode?: string };
+          rows.push([sandboxedHost.active, mode, floor?.code, command[0], answer.decision, answer.reasonCode]);
+        }
+      }
+      return rows;
+    };
+    expect(await answers(COMMAND_LINE_ALLOW)).toEqual(await answers(COMMAND_LINE));
   });
 
   it("uses the original project deny rules when execution is bound to another directory", async () => {
