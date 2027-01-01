@@ -855,7 +855,8 @@ export function createPermissionPathEvidence(
       : createPathSensitivityMatcher(path.effect, undefined, matchingCanonicalize, false, "agent", undefined, sealedNative ?? native);
     const secretLexical = native === undefined ? lexical : path.lexical;
     const secretCanonical = canonical;
-    const named = normalize(localDriveAlias(path.lexical) ?? path.lexical);
+    // A link that leads out is an escape; a path whose own words lead out (`../x`) gets the answer of the same place written in full.
+    const named = posix.normalize(normalize(localDriveAlias(path.lexical) ?? path.lexical));
     const observation = {
       secret: secretMatcher(secretLexical) ?? (secretCanonical === secretLexical ? null : secretMatcher(secretCanonical)) ?? opaque ?? null,
       admissionDenial: matcher.admission(lexical) ?? (canonical === lexical ? null : matcher.admission(canonical)),

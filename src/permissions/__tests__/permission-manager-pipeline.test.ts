@@ -659,9 +659,10 @@ describe("permission manager pipeline integration", () => {
   it("keeps scoped escapes forced while credential URL guardrails follow modes", async () => {
     await manager.ensureProjectRulesLoaded(directory);
     manager.setMode("allow");
+    symlinkSync(join(directory, ".."), join(directory, "leads-out"), "junction");
     const escaped = manager.checkDetailed("write_file", "builtin", "write", undefined, {
       projectRulesCwd: directory,
-      ruleSubject: { kind: "edit", cwd: directory, paths: ["../outside"] },
+      ruleSubject: { kind: "edit", cwd: directory, paths: ["leads-out/outside"] },
     });
     expect(escaped).toMatchObject({ decision: "ask", forceModal: true, reasonCode: "project-escape" });
     const network = (url: string) => manager.checkDetailed("web_fetch", "builtin", "network", undefined, {
