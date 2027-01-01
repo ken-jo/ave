@@ -3,6 +3,7 @@
 import type { Tool } from "./base.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { MAX_TIMER_DELAY_MS, resolveShellTimeoutMs, TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
+import { createWorkClock, type WorkClock } from "./work-clock.js";
 
 type ToolCeilingTerminationReason = "ceiling" | "user-abort" | "error";
 
@@ -48,31 +49,33 @@ export type ToolCeilingOutcome<T> = ToolTaskOutcome<T> & {
   readonly settlement?: Promise<ToolTaskOutcome<T>>;
 };
 
-interface ExecutionBudget {
-  pause(): () => void;
-}
-
-const executionBudgets = new AsyncLocalStorage<readonly ExecutionBudget[]>();
+const callClocks = new AsyncLocalStorage<WorkClock>();
 
 // Host-only waiter; capture it before crossing an asynchronous transport boundary.
 export type ToolApprovalWait = <T>(wait: () => Promise<T>) => Promise<T>;
 const issuedApprovalWaiters = new WeakSet<ToolApprovalWait>();
 
-function approvalWaitForBudgets(budgets: readonly ExecutionBudget[]): ToolApprovalWait {
-  return async <T>(wait: () => Promise<T>): Promise<T> => {
-    const resume = budgets.map((budget) => budget.pause());
+function issueApprovalWait(clock: WorkClock | undefined): ToolApprovalWait {
+  const waiter = async <T>(wait: () => Promise<T>): Promise<T> => {
+    const resume = clock?.pause();
     try {
       return await wait();
     } finally {
-      for (const release of resume.reverse()) release();
+      resume?.();
     }
   };
+  issuedApprovalWaiters.add(waiter);
+  return waiter;
 }
 
 export function captureToolApprovalWait(): ToolApprovalWait {
-  const waiter = approvalWaitForBudgets(executionBudgets.getStore() ?? []);
-  issuedApprovalWaiters.add(waiter);
-  return waiter;
+  return issueApprovalWait(callClocks.getStore());
+}
+
+/** The clock of one command inside the current call, and the waiter for the questions that the command causes. */
+export function openCommandClock(): { readonly clock: WorkClock; readonly approvalWait: ToolApprovalWait } {
+  const clock = createWorkClock(callClocks.getStore());
+  return { clock, approvalWait: issueApprovalWait(clock) };
 }
 
 export function isIssuedToolApprovalWait(value: unknown): value is ToolApprovalWait {
@@ -106,50 +109,17 @@ export async function runWithCeiling<T>(
       ? parentAbortSignal.reason
       : new Error(String(parentAbortSignal?.reason ?? "parent aborted"));
   let ceilingFired = false;
-  let remainingMs = ceilingMs;
-  let resumedAt = performance.now();
-  let pauseCount = 0;
-  let disposed = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const expire = (): void => {
-    if (disposed || ceilingFired) return;
+  const clock = createWorkClock(callClocks.getStore());
+  const ceiling = clock.limit(ceilingMs, () => {
     ceilingFired = true;
     const err = new Error(`tool execution exceeded global ceiling (${ceilingMs}ms): ${taskName}`);
     resolveInterruption({ ok: false, reason: "ceiling", error: err });
     ceilingController.abort(err);
-  };
-  const armTimer = (): void => {
-    resumedAt = performance.now();
-    timer = setTimeout(expire, remainingMs);
-  };
-  const budget: ExecutionBudget = {
-    pause() {
-      if (disposed || ceilingFired) return () => {};
-      if (pauseCount === 0) {
-        clearTimeout(timer);
-        timer = undefined;
-        remainingMs = Math.max(0, remainingMs - (performance.now() - resumedAt));
-        if (remainingMs === 0) {
-          expire();
-          return () => {};
-        }
-      }
-      pauseCount += 1;
-      let released = false;
-      return () => {
-        if (released) return;
-        released = true;
-        pauseCount -= 1;
-        if (pauseCount === 0 && !disposed && !ceilingFired) armTimer();
-      };
-    },
-  };
-  armTimer();
+  });
 
   // Already-aborted signals do not fire newly attached listeners; skip the task to avoid hanging.
   if (parentAbortSignal?.aborted) {
-    disposed = true;
-    clearTimeout(timer);
+    ceiling.stop();
     return { ok: false, reason: "user-abort", error: parentAbortError() };
   }
 
@@ -164,10 +134,7 @@ export async function runWithCeiling<T>(
   }
 
   const taskOutcome: Promise<ToolTaskOutcome<T>> = Promise.resolve()
-    .then(() => executionBudgets.run(
-      [...(executionBudgets.getStore() ?? []), budget],
-      () => task(ceilingController.signal),
-    ))
+    .then(() => callClocks.run(clock, () => task(ceilingController.signal)))
     .then((value): ToolTaskOutcome<T> => ({ ok: true, value }))
     .catch((err): ToolTaskOutcome<T> => {
       if (ceilingFired) {
@@ -205,9 +172,8 @@ export async function runWithCeiling<T>(
       ? winner.outcome
       : { ...winner.outcome, settlement: taskOutcome };
   } finally {
-    disposed = true;
+    ceiling.stop();
     interruptionSettled = true;
-    clearTimeout(timer);
     if (parentAbortListener && parentAbortSignal) {
       parentAbortSignal.removeEventListener("abort", parentAbortListener);
     }
