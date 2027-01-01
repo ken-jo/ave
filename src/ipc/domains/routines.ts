@@ -46,6 +46,7 @@ const RENDERER_ROUTINE_SOURCE = /^(?:agent-plugin|extension):[^:\s]+:[^:\s]+$/;
 function hasValidAddFields(input: Record<string, unknown>): boolean {
   if (!isRoutineTrigger(input.trigger) || !isRoutineExecution(input.execution) || input.execution === "template-run") return false;
   if (input.scope !== undefined && !isValidRoutineScope(input.scope)) return false;
+  if (input.changesProjectFiles !== undefined && typeof input.changesProjectFiles !== "boolean") return false;
   if (input.source === undefined) return true;
   return typeof input.source === "string" && input.source.length <= MAX_ROUTINE_SOURCE_LENGTH && RENDERER_ROUTINE_SOURCE.test(input.source);
 }
@@ -245,6 +246,7 @@ export function registerRoutineHandlers(deps: IpcDeps): void {
   const update = commands.command(ROUTINES.update, async ({ id, patch, record }: { id: string; patch: RoutineEditPatch; record?: SecuritySettingsDecision }) => {
     if (!routinesStore) return { ok: false, error: "no-store" };
     if (!hasValidFieldTypes(patch as Record<string, unknown>, true)) return { ok: false, error: "invalid-input" };
+    if (patch.changesProjectFiles !== undefined && typeof patch.changesProjectFiles !== "boolean") return { ok: false, error: "invalid-input" };
     const target = (patch as Record<string, unknown>).targetSessionId;
     if (target !== undefined && target !== null && !isValidSessionId(target)) return { ok: false, error: "invalid-input" };
     if (typeof target === "string") {

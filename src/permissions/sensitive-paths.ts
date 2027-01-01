@@ -758,8 +758,15 @@ export interface PermissionPathEvidence {
   // An operand under the project (or using parent traversal) resolves outside it.
   // An ordinary absolute external target alone is not an escape.
   projectEscape: boolean;
+  /** The words of the path lead out of the project by themselves (`../x`), through no link. */
+  parentPathOnly?: true;
   // Shell inspectors set this only for parsed deletion operands; native callers know tool intent.
   deleteIntent?: true;
+}
+
+/** A link leads the path out of the project. A path whose own words lead out gets the answer of the same place written in full. */
+export function escapesThroughLink(path: Pick<PermissionPathEvidence, "projectEscape" | "parentPathOnly">): boolean {
+  return path.projectEscape && path.parentPathOnly !== true;
 }
 
 /**
@@ -812,7 +819,7 @@ export function createPermissionPathEvidence(
   const matchers = new Map<PathEffect, { secret: (path: string) => string | null; admission: (path: string) => string | null }>();
   const owner = {};
   return path => withLocalityDecision(() => {
-    const observations = matcherMemo<Pick<PermissionPathEvidence, "secret" | "admissionDenial" | "protectedControl" | "projectEscape">>(owner);
+    const observations = matcherMemo<Pick<PermissionPathEvidence, "secret" | "admissionDenial" | "protectedControl" | "projectEscape" | "parentPathOnly">>(owner);
     const lexical = normalize(path.lexical);
     const canonical = normalize(path.canonical);
     // A device or share spelling is judged as the drive path it names and, since no spelling proves that identity, also as
@@ -856,11 +863,13 @@ export function createPermissionPathEvidence(
     const secretLexical = native === undefined ? lexical : path.lexical;
     const secretCanonical = canonical;
     const named = normalize(localDriveAlias(path.lexical) ?? path.lexical);
+    const projectEscape = unmapped || (within(named) || named.split("/").includes("..")) && !inProject(canonical);
     const observation = {
       secret: secretMatcher(secretLexical) ?? (secretCanonical === secretLexical ? null : secretMatcher(secretCanonical)) ?? opaque ?? null,
       admissionDenial: matcher.admission(lexical) ?? (canonical === lexical ? null : matcher.admission(canonical)),
       protectedControl: path.effect === "write" ? protectedControlEntryFor(lexical, matchingCanonicalize, { inspectHostFiles }) ?? protectedControlEntryFor(canonical, matchingCanonicalize, { inspectHostFiles }) ?? opaque : undefined,
-      projectEscape: unmapped || (within(named) || named.split("/").includes("..")) && !inProject(canonical),
+      projectEscape,
+      ...(projectEscape && !unmapped && !within(posix.normalize(named)) ? { parentPathOnly: true as const } : {}),
     };
     // Content and inode can change at an unchanged native name; only name-based evidence is reusable.
     if (native === undefined) observations.set(key, observation);

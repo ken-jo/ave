@@ -831,6 +831,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
       body.extensionStartRow !== undefined ||
       (body.choice !== "allow-once" && body.choice !== "allow-session" && body.choice !== "allow-always" && body.choice !== "deny-once" && body.choice !== "deny-always") ||
       (body.browserSiteChoice !== undefined && !isBrowserSiteChoice(body.browserSiteChoice)) ||
+      (body.scheduleFilesOn !== undefined && typeof body.scheduleFilesOn !== "boolean") ||
       (body.extensionStartChoices !== undefined && !isExtensionStartChoices(body.extensionStartChoices)) ||
       (body.userOwnedSurfaceChoice !== undefined && !isUserOwnedSurfaceChoice(body.userOwnedSurfaceChoice))) {
       return { ok: false, error: "invalid-payload", message: "Invalid approval response" };

@@ -2755,7 +2755,7 @@ function findShellPathPolicyViolationInDecision(
           const lexical = isAbsolute(path) ? path : win32.resolve(cwd ?? sandboxRoot, path);
           // A share or device spelling can pass outside the sandbox's folder rules, so it escapes. Its evidence comes from the
           // spelling and the lexical identity it reaches, as for native tools; nothing past the share is opened.
-          evidence.push({ ...evidenceForPath!({ lexical, canonical: canonicalize(lexical), effect }), projectEscape: true,
+          evidence.push({ ...evidenceForPath!({ lexical, canonical: canonicalize(lexical), effect }), projectEscape: true, parentPathOnly: undefined,
             ...(deleting ? { deleteIntent: true as const } : {}) });
           return;
         }

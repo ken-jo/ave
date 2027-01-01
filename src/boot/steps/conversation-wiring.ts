@@ -603,7 +603,7 @@ export async function wireConversation(
   const observeWorkflowSkills = ctx.host.desktop ? observeWorkflowSkillMemory(workBoardStore, skillMemory) : undefined;
   const workflow = workflowEngineExtensions(workBoardStore, ctx.workflowTemplateStore, permissionManager,
     governedWorkflowOutput(toolRegistry, conversationLoop.toolExecutor, approvalGate, id => ctx.mcpManager.transportEndpoint(id)), unattendedEffects,
-    () => settingsService.getSaved("features"));
+    () => settingsService.getSaved("features"), (id, root) => ctx.routinesStore.changesProjectFiles(id, root));
   ctx.disposeStageWorkspaces = workflow.workspace.dispose;
   const workBoardEngine: WorkBoardEngine = createWorkBoardEngine({
     store: workBoardStore,

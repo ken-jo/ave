@@ -13,7 +13,7 @@ import type { PermissionRule } from "../permission-manager.js";
 import { sameShellExecutable } from "./git-bash-executable.js";
 import { isRuleSpecifier, literalRuleWord, parseRuleSpecifier, type RuleSpecifier } from "./rule-specifier.js";
 import { canonicalPowerShellName, POWERSHELL_COMMAND_POLICIES } from "./powershell-command-policy.js";
-import { inspectPowerShellCommand, parsePowerShellCommand, powerShellRuleShape, proveLiteralPowerShell, type ParsedPowerShellCommand, type PowerShellCommandInput } from "./powershell-exfiltration.js";
+import { inspectPowerShellCommand, parsePowerShellCommand, powerShellRuleShape, powerShellStartedCommands, proveLiteralPowerShell, type ParsedPowerShellCommand, type PowerShellCommandInput } from "./powershell-exfiltration.js";
 import { isRetiredHostTerminalRule, PermissionRulesFileCorruptError, storedRuleInvalidReason, validatePermissionRule } from "./rule-files.js";
 import { matchesProjectRuleRootBinding, ProjectRuleScopeChangedError, projectRulesLocation, storedFileRulesLocation, readProjectRulesFile, updateProjectRulesFile, type ProjectRuleRootBinding } from "./project-rule-files.js";
 import { evaluateShellRules, type ShellRuleEvaluation, type ShellRuleInput, type ShellRuleSet } from "./shell-rule-matcher.js";
@@ -241,6 +241,12 @@ function matchesPowerShellRule(spec: PowerShellRuleSpecifier, argv: readonly (st
   return spec.tokens.every((token, index) => argv[index] === token);
 }
 
+/** The words up to the first one Ave cannot read fit the rule, so what that word holds decides whether the rule matches. */
+function mayMatchPowerShellRule(spec: PowerShellRuleSpecifier, argv: readonly (string | null)[]): boolean {
+  const unread = argv.indexOf(null);
+  return unread >= 0 && unread < spec.tokens.length && argv.slice(0, unread).every((word, index) => word === spec.tokens[index]);
+}
+
 // The name a deny or ask rule compares, on both sides: a directory path, a `Module\` qualifier, trailing dots (Win32 strips them) and an executable
 // extension are dropped, case is
 // folded and an alias resolves to its cmdlet, so `C:\Git\bin\git.exe`, `GIT` and `git` meet `PowerShell(git push *)`, and
@@ -376,11 +382,16 @@ export function shellDenyOnBoundedPrefix(input: {
     if ("firstStatementLimited" in bounded && bounded.firstStatementLimited) return { analysisRefused: true };
     return evaluated.analysisComplete ? {} : { unreadable: true };
   }
-  if (collectPowerShellRules(...denies).deny.length === 0) return {};
+  const powerShellDenies = collectPowerShellRules(...denies).deny;
+  if (powerShellDenies.length === 0) return {};
   if (input.analysisLimited || command.length > SHELL_FLOOR_INPUT_LIMIT) return { analysisRefused: true };
   const parsedCommand = parsedPowerShell ?? parsePowerShellCommand(command);
   if (parsedCommand.analysisLimited || parsedCommand.syntax.pipelines === null) return { analysisRefused: true };
   const evaluated = evaluatePowerShellSubject({ command: parsedCommand, cwd, exactAllowOnly: false }, ...denies);
   if (evaluated.decision === "deny") return { pattern: evaluated.pattern };
+  const started = powerShellStartedCommands(parsedCommand)?.map((argv) => restrictionTokens(argv)) ?? [];
+  const nested = powerShellDenies.find((rule) => started.some((argv) => matchesPowerShellRule(rule.restriction, argv)));
+  if (nested) return { pattern: nested.pattern };
+  if (powerShellDenies.some((rule) => started.some((argv) => mayMatchPowerShellRule(rule.restriction, argv)))) return { analysisRefused: true };
   return evaluated.analysisComplete ? {} : { unreadable: true };
 }

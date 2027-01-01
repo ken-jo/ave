@@ -153,6 +153,7 @@ function isValidRecord(r: unknown): r is StoredRoutine {
   if (x.scope !== undefined && !isValidRoutineScope(x.scope)) return false;
   if (x.projectRoot !== undefined && (typeof x.projectRoot !== "string" || x.projectRoot.length === 0 || x.projectRoot.length > MAX_PROJECT_ROOT_LENGTH)) return false;
   if (x.createdBy !== undefined && !isActor(x.createdBy)) return false;
+  if (x.changesProjectFiles !== undefined && (x.changesProjectFiles !== true || !canChangeProjectFiles(x.trigger, x.execution))) return false;
   if (x.skillMemoryOwnerPromptDigest !== undefined && (typeof x.skillMemoryOwnerPromptDigest !== "string" || !SHA256_HEX.test(x.skillMemoryOwnerPromptDigest))) return false;
   if (x.pausedAt !== undefined && typeof x.pausedAt !== "string") return false;
   if ((x.pausedAt === undefined) !== (x.pausedBy === undefined)
@@ -173,6 +174,11 @@ function isValidRecord(r: unknown): r is StoredRoutine {
     || (x.targetSessionId !== undefined && x.pendingChatId !== x.targetSessionId))) return false;
   if (x.orphanedAt !== undefined && (typeof x.orphanedAt !== "string" || x.targetSessionId === undefined)) return false;
   return true;
+}
+
+// A notification runs no turn, and a quit-time run is no schedule.
+function canChangeProjectFiles(trigger: unknown, execution: unknown): boolean {
+  return trigger === "schedule" && (execution === "llm-session" || execution === "template-run");
 }
 
 // Only an LLM item on a schedule can enter a chat: a notification has no turn, and a quit-time run has no one to read it.
@@ -706,6 +712,11 @@ export class RoutinesStore {
     return this.cache.filter((r) => inProject(r, filter?.projectRoot)).map(this.displayRecord);
   }
 
+  /** The live switch of one item, a one-shot that is running its last fire included. It holds only for the project it was given for. */
+  changesProjectFiles(id: string, projectRoot: string): boolean {
+    return this.cache.some((r) => r.id === id && r.changesProjectFiles === true && r.projectRoot === projectRoot);
+  }
+
   // Active routines = not dismissed.
   listActive(filter?: { projectRoot?: string }): RoutineRecord[] {
     return this.cache.filter((r) => !r.dismissedAt && inProject(r, filter?.projectRoot)).map(this.displayRecord);
@@ -761,7 +772,7 @@ export class RoutinesStore {
   }
 
   /** Called while the schedule queue is held. Until the attachment commits, its previous scope still owns display. */
-  async writeTemplateAttachment(id: string, scope: TemplateScope, writeAttachment: () => Promise<ScheduleAttachment>): Promise<ScheduleAttachment> {
+  async writeTemplateAttachment(id: string, scope: TemplateScope, writeAttachment: () => Promise<ScheduleAttachment>, changesProjectFiles = false): Promise<ScheduleAttachment> {
     const routine = this.cache.find(entry => entry.id === id && entry.execution === "template-run");
     if (!routine) throw new WorkflowTemplateError("routine-not-found");
     const target = scope.kind === "project" ? scope.projectRoot : null;
@@ -769,12 +780,15 @@ export class RoutinesStore {
       ? routine.projectRoot
       : await this.getActiveTemplateAttachment(id).then(attachment =>
         attachment ? attachment.approvedScope.kind === "project" ? attachment.approvedScope.projectRoot : undefined : routine.projectRoot);
-    if ((previous ?? null) === target && routine.pendingTemplateProjectRoot === undefined) return writeAttachment();
+    // The switch belongs to the version and project just approved: an earlier one ends first, so a failure leaves it off.
+    const grants = changesProjectFiles && target !== null;
+    if ((previous ?? null) === target && routine.pendingTemplateProjectRoot === undefined && !grants && !routine.changesProjectFiles) return writeAttachment();
 
     const staged = await this.mutate(id, entry => {
       if (previous === undefined) delete entry.projectRoot;
       else entry.projectRoot = previous;
       entry.pendingTemplateProjectRoot = target;
+      delete entry.changesProjectFiles;
       return true;
     });
     if (!staged) throw new WorkflowTemplateError("routine-not-found");
@@ -789,6 +803,7 @@ export class RoutinesStore {
           if (committed) {
             if (target === null) delete entry.projectRoot;
             else entry.projectRoot = target;
+            if (grants) entry.changesProjectFiles = true;
           }
           delete entry.pendingTemplateProjectRoot;
           return true;
@@ -830,6 +845,9 @@ export class RoutinesStore {
     const normalizedProjectRoot = typeof input.projectRoot === "string" ? input.projectRoot.trim() : "";
     if ((!normalizedProjectRoot && input.execution !== "template-run") || normalizedProjectRoot.length > MAX_PROJECT_ROOT_LENGTH) {
       throw new Error(`RoutinesStore.add: projectRoot is required (a non-empty string of at most ${MAX_PROJECT_ROOT_LENGTH} characters)`);
+    }
+    if (input.changesProjectFiles === true && (!canChangeProjectFiles(input.trigger, input.execution) || !normalizedProjectRoot)) {
+      throw new Error("RoutinesStore.add: changesProjectFiles needs a scheduled turn in a project");
     }
     if (!isActor(input.createdBy)) {
       throw new Error("RoutinesStore.add: createdBy is required and must be 'user' or 'agent'");
@@ -892,6 +910,7 @@ export class RoutinesStore {
       ...(normalizedSource !== undefined ? { source: normalizedSource } : {}),
       ...(normalizedProjectRoot ? { projectRoot: normalizedProjectRoot } : {}),
       createdBy: input.createdBy,
+      ...(input.changesProjectFiles === true ? { changesProjectFiles: true as const } : {}),
       ...(input.targetSessionId !== undefined ? { targetSessionId: input.targetSessionId } : {}),
     };
 
@@ -1117,6 +1136,7 @@ export class RoutinesStore {
     patch: RoutineEditPatch,
     proof?: HostDecisionProof,
     ownerTypedPrompt?: true,
+    by: RoutineActor = "user",
   ): Promise<RoutineRecord | null> {
     return this.mutate(id, (r, file) => {
       if (r.dismissedAt) return false;
@@ -1145,6 +1165,15 @@ export class RoutinesStore {
       if (patch.prePrompt !== undefined) {
         if (ownerTypedPrompt && r.createdBy === "user") next.skillMemoryOwnerPromptDigest = sha256Hex(patch.prePrompt);
         else if (r.prePrompt !== patch.prePrompt) delete next.skillMemoryOwnerPromptDigest;
+        // The person allowed the files for the task they saw.
+        if (by === "agent" && r.prePrompt !== patch.prePrompt) delete next.changesProjectFiles;
+      }
+      if (patch.changesProjectFiles !== undefined) {
+        if (by !== "user" || !canChangeProjectFiles(next.trigger, next.execution) || !next.projectRoot) {
+          throw new Error("RoutinesStore.edit: only the person sets changesProjectFiles, on a scheduled turn in a project");
+        }
+        if (patch.changesProjectFiles) next.changesProjectFiles = true;
+        else delete next.changesProjectFiles;
       }
       // A new schedule is a new series: the previous cron minute keys and skip markers belong to the old one, and a one-shot given
       // a new time is due again and no longer missed. A re-save that fires at the same times (key order, `{at}` vs a "none" repeat,
