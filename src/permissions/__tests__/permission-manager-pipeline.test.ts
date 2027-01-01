@@ -708,6 +708,14 @@ describe("permission manager pipeline integration", () => {
     expect(result.pipelineRequest?.tool.source).toBe("plugin");
   });
 
+  it("does not read a line of many thousand characters, and asks or refuses instead", () => {
+    manager.setMode("allow");
+    const command = `${`sh -c '"$@"' `.repeat(3_500)}npm test`;
+    const answer = (surface: object) => manager.checkDetailed("bash", "builtin", "shell", undefined, { ruleSubject: { kind: "shell", dialect: "bash", command, cwd: directory }, invocationCwd: directory, shellExecution: { runsSandboxed: true }, ...surface });
+    expect(answer({})).toMatchObject({ decision: "ask", reasonCode: "shell-analysis-limit" });
+    expect(answer({ approvalSurface: "unavailable" })).toMatchObject({ decision: "deny" });
+  });
+
   it.each(["strict", "auto", "allow"] as const)("routes an upload guardrail without forcing a card in %s", mode => {
     manager.setMode(mode);
     const context: PermissionCheckContext = {
