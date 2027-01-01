@@ -2311,7 +2311,9 @@ export class PermissionManager {
       const decision = decidePermission(unseen.pipelineRequest);
       if (decision.reviewRequired) return this.capturePermission({ ...unseen.pipelineRequest, headless: false }, context);
       if (["allow", "sandbox-auto"].includes(decision.outcome)) return unseen;
-      context = { ...context, floor: context.floor ?? { code: "other-principal", reason: "No window showed this chat when the schedule started." } };
+      // The floor of file reads is no card in Allow, so it does not stand for this one.
+      const floor = context.floor?.fromFileReads ? undefined : context.floor;
+      context = { ...context, floor: floor ?? { code: "other-principal", reason: "No window showed this chat when the schedule started." } };
     }
     // Rule "Reading in Allow mode": what the turn read itself asks and refuses nothing there. Dropped before the other floors are found, so each
     // of them still applies. In a template stage only native shells and the file tools follow the chat mode.

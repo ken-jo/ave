@@ -191,6 +191,10 @@ it.each(TABLE.flatMap(([label, cells, on]) => [...PLACES, "own message" as const
   expect(histories.join(" ")).toBe(cell);
 });
 
+// In Allow a file that the run read refuses nothing by itself. What is refused with nobody there still is, or asks.
+it.each(["read a secret file", "change a secret file", "change an outside file"].flatMap((label) => ([["chat not open", "X"], ["no window", "X"], ["window opened later", "A"]] as const).map(([place, cell]) => [label, place, cell] as const)))(
+  "%s in Allow after only a file, %s", async (label, place, cell) => expect(await answer(place, false, "allow", [READ], ACTIONS[label])).toBe(cell));
+
 // The reviewer does not decide a high risk. A card then asks only where a window can show it.
 it.each([["chat not open", "V"], ["no window", "V"], ["window opened later", "A"], ["open chat", "A"]] as const)("a web page that the reviewer finds risky, %s", async (place, cell) => {
   risk = "high";
