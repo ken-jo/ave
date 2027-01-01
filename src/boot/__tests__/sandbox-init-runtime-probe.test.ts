@@ -378,6 +378,13 @@ describe("macOS proofs that begin before the gate", () => {
     expect(await holderStart()).not.toHaveBeenCalled();
   });
 
+  it("do not run at the gate either when nothing is to be confined", async () => {
+    await gate(undefined, harness.context(false));
+    expect(h.detectMacShell).not.toHaveBeenCalled();
+    expect(await holderStart()).not.toHaveBeenCalled();
+    expect(getMacHolderCapability()).toBeUndefined();
+  });
+
   it("run the shell proof at the gate when only then the shell is to be confined", async () => {
     const proofs = await begin(harness.context(false, true));
     expect(proofs).toMatchObject({ shell: false, holder: true });
