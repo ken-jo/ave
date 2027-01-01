@@ -102,12 +102,11 @@ describe("PostTurnHookChain", () => {
 
   it("detect-checkpoint: returns detector result with newTitle and checkpointSuggested", async () => {
     const saveSession = vi.fn();
-    const saveSessionMetadata = vi.fn();
+    const updateSessionMetadata = vi.fn<MemoryManager["sessions"]["updateSessionMetadata"]>();
     const memoryManager = {
       sessions: {
         saveSession,
-        saveSessionMetadata,
-        loadSessionMetadata: vi.fn().mockReturnValue(null),
+        updateSessionMetadata,
       },
     } as unknown as MemoryManager;
     const settingsService = {
@@ -128,12 +127,17 @@ describe("PostTurnHookChain", () => {
       ],
       input: "회의 정리해줘",
       output: rawOutput,
+      extensionToolsHeldBack: true,
       toolCalls: [],
       route: "chat",
     });
 
     expect(result.detector.checkpointSuggested).toBe(true);
     expect(result.detector.newTitle).toBe("회의 결과 요약 정리본");
+    const latest = { unreadSince: "2026-12-24T00:00:00Z", summaryPreamble: "saved during turn" };
+    expect(updateSessionMetadata.mock.calls[0]?.[1](latest)).toEqual({
+      ...latest, title: result.detector.newTitle, extensionToolsHeldBack: true,
+    });
     expect(result.detector.cleanedText).not.toContain("<title>");
     expect(result.detector.cleanedText).not.toContain("[checkpoint]");
     expect(result.detector.cleanedText).toContain("정리 완료입니다.");
@@ -149,8 +153,7 @@ describe("PostTurnHookChain", () => {
     const memoryManager = {
       sessions: {
         saveSession,
-        saveSessionMetadata: vi.fn(),
-        loadSessionMetadata: vi.fn().mockReturnValue(null),
+        updateSessionMetadata: vi.fn(),
       },
     } as unknown as MemoryManager;
     const settingsService = {
@@ -183,13 +186,12 @@ describe("PostTurnHookChain", () => {
 
   it("detect-checkpoint: onCheckpointSuggested callback is invoked when marker present", async () => {
     const saveSession = vi.fn();
-    const saveSessionMetadata = vi.fn();
+    const updateSessionMetadata = vi.fn<MemoryManager["sessions"]["updateSessionMetadata"]>();
     const onCheckpointSuggested = vi.fn();
     const memoryManager = {
       sessions: {
         saveSession,
-        saveSessionMetadata,
-        loadSessionMetadata: vi.fn().mockReturnValue(null),
+        updateSessionMetadata,
       },
     } as unknown as MemoryManager;
     const settingsService = {
@@ -209,11 +211,14 @@ describe("PostTurnHookChain", () => {
       messages: createMessages(),
       input: "마무리",
       output: "완료.[checkpoint]",
+      extensionToolsHeldBack: true,
       toolCalls: [],
       route: "chat",
     });
 
     expect(onCheckpointSuggested).toHaveBeenCalledOnce();
+    expect(updateSessionMetadata).toHaveBeenCalledOnce();
+    expect(updateSessionMetadata.mock.calls[0]?.[1]({ extensionToolsHeldBack: true })).toBeUndefined();
     expect(onCheckpointSuggested).toHaveBeenCalledWith(
       "session-checkpoint-cb",
       result.detector.cleanedText,

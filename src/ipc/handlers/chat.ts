@@ -367,6 +367,7 @@ export async function markMainActiveAfterTurn(
   // Only the primary tile updates next-launch resume state; other tiles must not overwrite it.
   if (deps.chatGroupId !== undefined && deps.chatGroupId !== MAIN_CHAT_GROUP_ID) return;
   if (conversationLoop.getHistory().length > 0) {
+    const sessionId = conversationLoop.getSessionId();
     // Default-directory sessions retain null project fields; only explicit selections persist project metadata.
     const isDefaultProject = conversationLoop.getSessionProjectIsDefault();
     if (!isDefaultProject) {
@@ -376,16 +377,33 @@ export async function markMainActiveAfterTurn(
             projectRoot: typeof conversationLoop.getSessionProjectRoot === "function" ? conversationLoop.getSessionProjectRoot() ?? undefined : undefined,
             projectName: typeof conversationLoop.getSessionProjectName === "function" ? conversationLoop.getSessionProjectName() ?? undefined : undefined,
           };
-      if (project.projectRoot || project.projectName) {
-        const existing = memoryManager.sessions.loadSessionMetadata(conversationLoop.getSessionId()) ?? {};
-        await memoryManager.sessions.saveSessionMetadata(conversationLoop.getSessionId(), {
-          ...existing,
-          sessionKind: "main",
-          ...project,
-        });
+      const { projectRoot, projectName } = project;
+      if (projectRoot || projectName) {
+        // The turn already finished. Failing the send here offers to replay
+        // successful tool calls if a sidecar is unreadable.
+        try {
+          await memoryManager.sessions.updateSessionMetadata(sessionId, (current) => {
+            if (current?.sessionKind === "main"
+              && (!projectRoot || projectRoot === current.projectRoot)
+              && (!projectName || projectName === current.projectName)) return undefined;
+            return {
+              ...current,
+              sessionKind: "main",
+              ...(projectRoot ? { projectRoot } : {}),
+              ...(projectName ? { projectName } : {}),
+            };
+          }, { projectRoot });
+        } catch {
+          log.warn("Could not update the project metadata after a completed turn");
+        }
       }
     }
-    await memoryManager.sessions.markMainActiveResume(conversationLoop.getSessionId());
+    if (conversationLoop.getSessionId() !== sessionId) return;
+    try {
+      await memoryManager.sessions.markMainActiveResume(sessionId);
+    } catch {
+      log.warn("Could not record the active conversation after a completed turn");
+    }
     return;
   }
   if (input.trim() === "/new" && isUserKeyboardOrigin(inputOrigin)) {
