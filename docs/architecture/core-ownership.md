@@ -82,7 +82,12 @@ The host projects admitted session rows. The profile owner validates and
 applies those rows in an isolated database, checks the sealed transaction
 and publishes the index. Each batch has an unpredictable token and
 ordered parts. A matching single row can skip database replacement.
-Marker cleanup requires a matching file identity following publication.
+Before the first source mutation the profile owner creates a durable
+search repair marker if none exists. Creation cannot replace an existing
+record of outstanding rows. Marker cleanup requires a matching file
+identity following publication. For session deletion, the owner verifies
+the transcript and deletion marker together before and after the grant.
+The host awaits cleanup while retaining the scheduling lock.
 A failed or ambiguous operation cannot be retried against the legacy
 writer. Host responsibilities include projection, original-history reads
 and metadata normalization. This trial does not authorize a default
@@ -265,6 +270,24 @@ bun run test:vitest -- src/core-protocol src/main/__tests__/core-stdio-transport
 When `CARGO_TARGET_DIR` is set, use the binary under that directory.
 The runner times initialization, a ping round trip and the shutdown
 receipt separately. It never accepts an endpoint from the renderer.
+On Windows, set `AVE_TEST_TMP_ROOT` to a private local scratch directory
+and append `--windows-sharing` to the stdio command for a separate trial.
+Use Node 24. The trial copies the image, opens two profiles with SQLite read
+guards and checks that two relays share one service. It drops a relay during
+a staged save, verifies the surviving write and resumed profile, rejects
+stale grants and competing writers, and checks for leftover processes.
+This local trial does not establish signed build or release history.
+
+A second manual Windows trial uses the same scratch setting. Build the app's
+native modules and path helper first. Run the stdio command with
+`--windows-recovery` and the matching core image from the checkout root.
+This runs the Electron host in Node mode, without a renderer. It interrupts
+deletion after the marker commit and again after transcript removal. In each
+case only the two directly launched children are killed through their handles.
+A new host checks the committed state, the exact bytes of an unrelated chat,
+marker cleanup and the absence of leftover trial processes. Capture standard
+output as JSON for the review record. The result contains no profile paths.
+
 After building the app, run `node --import tsx scripts/perf/bench-desktop-interaction.mjs`
 for a local streaming turn in a temporary profile. Keep send-to-DOM,
 animation frame and physical display timings distinct.

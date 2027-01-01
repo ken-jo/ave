@@ -9,7 +9,7 @@ const notesSelector = '[data-settings-section="getting-started-release-notes"]';
 
 test.beforeEach(async ({ app, mainWindow }) => {
   const { version } = await mainWindow.evaluate(() => window.aveApi.getAppInfo());
-  test.skip(version !== "0.17.4", "The entry is eligible only in the matching release");
+  test.skip(version !== "0.18.0", "The entry is eligible only in the matching release");
   await setWindowSize(app, 1280, 800);
   // News: a dot, not the number.
   await expect(mainWindow.getByTestId("notification-bell-unread")).toBeVisible();
@@ -54,7 +54,7 @@ for (const input of ["pointer", "keyboard"] as const) {
 
     await mainWindow.getByTestId("notification-bell").click();
     const row = mainWindow.locator(rowSelector);
-    await expect(row).toContainText(t("releaseNotes.title", { version: "0.17.4" }));
+    await expect(row).toContainText(t("releaseNotes.title", { version: "0.18.0" }));
     const open = row.getByRole("button", { name: t("releaseNotes.open"), exact: true });
     if (input === "pointer") await open.click();
     else await open.press("Enter");
@@ -78,6 +78,11 @@ for (const input of ["pointer", "keyboard"] as const) {
     await expect(mainWindow.locator(notesSelector)).toHaveCount(0);
 
     if (input === "keyboard") {
+      // The entry goes at once, its state is saved after that: a quit in between would lose the save.
+      await expect.poll(async () => {
+        const tour = await mainWindow.evaluate(() => globalThis.window.aveApi.tour.getState());
+        return tour.ok && tour.state.scenarios["release-0.18.0"]?.seenAt !== undefined;
+      }).toBe(true);
       await quitElectron(app);
       const mainEntry = resolve(fileURLToPath(new URL("../../..", import.meta.url)), "dist/src/main/main.js");
       const relaunched = await launchElectron({
@@ -96,7 +101,7 @@ for (const input of ["pointer", "keyboard"] as const) {
         expect(tour).toMatchObject({
           ok: true,
           decision: { returning: true },
-          state: { scenarios: { "release-0.17.4": { seenAt: expect.any(String) } } },
+          state: { scenarios: { "release-0.18.0": { seenAt: expect.any(String) } } },
         });
         await window.getByTestId("notification-bell").click();
         await expect(window.getByTestId("notification-center")).toBeVisible();
