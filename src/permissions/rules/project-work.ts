@@ -392,8 +392,8 @@ function pipedInputs(parts: readonly ShellStatement[], input: Input): readonly I
 
 interface StartedCommand { argv: readonly string[]; input: Input; sets: readonly (readonly [name: string, value: string])[]; /** The parameters of a shell text that may start them. */ parameters?: true }
 
-/** Every command that the statement shows, also in a loop, a subshell or a substitution. A word it does not show is empty. */
-function commandsIn(node: unknown, input: Input, found: StartedCommand[]): void {
+/** Every command that the statement shows, also in a loop, a subshell or a substitution, and the names of its functions. A word it does not show is empty. */
+function commandsIn(node: unknown, input: Input, found: StartedCommand[], functions?: Set<string>): void {
   if (typeof node !== "object" || node === null) return;
   const redirects = "redirects" in node ? node.redirects as readonly ShellRedirect[] : [];
   input = inputAfter(redirects, input);
@@ -402,15 +402,16 @@ function commandsIn(node: unknown, input: Input, found: StartedCommand[]): void 
     found.push({ input, argv: words.map(word => word.parts.some(part => part.kind === "substitution" && part.process) ? "/dev/fd/63" : staticShellWord(word) ?? ""),
       sets: assignments.map(({ name, value }) => [name, staticShellWord(value) ?? ""] as const) });
   }
+  if ("kind" in node && node.kind === "function") functions?.add((node as Extract<ShellStatement, { kind: "function" }>).name);
   // A form without a grammar here, such as `case`, may hold any command.
   if ("kind" in node && node.kind === "unsupported") found.push({ argv: ["bash"], input: "unread", sets: [] });
   if ("kind" in node && node.kind === "pipeline") {
     const { statements } = node as Extract<ShellStatement, { kind: "pipeline" }>;
     const inputs = pipedInputs(statements, input);
-    statements.forEach((part, index) => { commandsIn(part, inputs[index], found); });
+    statements.forEach((part, index) => { commandsIn(part, inputs[index], found, functions); });
     return;
   }
-  for (const part of Object.values(node)) commandsIn(part, input, found);
+  for (const part of Object.values(node)) commandsIn(part, input, found, functions);
 }
 
 /** The same for a plan, whose every command is already read. */
@@ -495,11 +496,16 @@ function languageTexts(argv: readonly string[]): string[] {
 /** What a command shows of the work it starts, for a run where nobody can answer: Bash text, or the plan of a PowerShell text that Ave reads completely. */
 export function readCommandLineText(program: ShellStatement | WorkPlan): CommandLineText {
   const commands: (readonly string[])[] = [], handedOn: (readonly string[])[] = [], carried: (readonly string[])[] = [];
-  let elsewhere = false, handsOn = false;
+  // `unshown`: the programs and the shell texts that the line does not show.
+  let elsewhere = false, handsOn = false, unshown = 0;
   const visit = (statement: ShellStatement | WorkPlan, depth: number, standard: Input, runs: boolean): void => {
-    const found: StartedCommand[] = [];
+    const found: StartedCommand[] = [], functions = new Set<string>();
     if (!("source" in statement)) commandsOf(statement, standard, found);
-    else commandsIn(statement, standard, found);
+    else commandsIn(statement, standard, found, functions);
+    // A program or a text that the line does not show may be one of the parameters it has: those of a shell text, of `set --` or of a function.
+    const shown = unshown;
+    const addParameters = (words: readonly string[], input: Input): void => { words.forEach((_, at) => { found.push({ argv: words.slice(at), input, sets: [], parameters: true }); }); };
+    const inLine = found.filter(({ argv }) => argv[0] === "set" || functions.has(argv[0] ?? ""));
     // A text that may be none is judged only where it reads as one.
     const visitText = (text: string, certain: boolean, rest: Input, run = certain): void => {
       const analysis = depth < MAX_STARTS ? analyzeShell(text) : undefined;
@@ -514,6 +520,7 @@ export function readCommandLineText(program: ShellStatement | WorkPlan): Command
       for (const [index, started] of starts.entries()) {
         const [name = "", ...args] = started;
         commands.push(started);
+        if (parameters && index === 0 && /\s/u.test(argv[0] ?? "")) visitText(argv[0] ?? "", false, input, true);
         if (runs && (depth > 0 || parameters || find >= 0 && index >= find)) handedOn.push(started);
         if (runs && (depth > 0 || parameters || index > 0)) carried.push(started);
         elsewhere ||= actsElsewhere(started);
@@ -526,13 +533,12 @@ export function readCommandLineText(program: ShellStatement | WorkPlan): Command
         } else if (call === "") elsewhere = true;
         handsOn ||= name === "eval" || SHELLS.includes(name) && (text !== undefined || OTHER_SHELLS.has(name) && readsCode(args, SHELL, true).asks)
           || textWords(name, args).length > 0;
+        if (name === "" || text === "unread") unshown += 1;
         if (text === "unread") elsewhere = true;
         else if (typeof text === "object") {
-          const before = commands.length;
+          const before = unshown;
           visitText(text.text, true, inputBehind(text, input));
-          // A program that the text does not name may be one of its parameters.
-          const words = text.parameters ?? [];
-          if (!parameters && commands.slice(before).some(([program]) => program === "")) words.forEach((_, at) => { found.push({ argv: words.slice(at), input: inputBehind(text, input), sets: [], parameters: true }); });
+          if (!parameters && unshown > before) addParameters(text.parameters ?? [], inputBehind(text, input));
         }
         else if (carriesCommand(name)) {
           const given = wrappedTexts(name, args);
@@ -542,6 +548,7 @@ export function readCommandLineText(program: ShellStatement | WorkPlan): Command
         if (own !== undefined) visitText(own, true, input);
         for (const text of languageTexts(started)) visitText(text, true, undefined);
       }
+      if (unshown > shown) for (const call of inLine.splice(0)) addParameters(call.argv.slice(call.argv[1] === "--" ? 2 : 1), call.input);
     }
   };
   visit(program, 0, undefined, true);
