@@ -1,5 +1,5 @@
 /** Mock the account home so a broken isolation guard can only resolve scratch paths. */
-import { mkdirSync, realpathSync } from "node:fs";
+import { mkdirSync, realpathSync, renameSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { dirname, join, parse, posix, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -185,6 +185,75 @@ describe("the test process's Ave home", () => {
       expect(() => configuredTestTmpRoot(realHome, value), value).toThrow(error);
     }
     expect(configuredTestTmpRoot(realHome, join(realHome, ".ave", "test-tmp", "explicit"))).toBe(join(realHome, ".ave", "test-tmp", "explicit"));
+  });
+
+  it("resolves an existing home once, and another one afresh", () => {
+    account();
+    const [first, second] = [scratch(), scratch()];
+    const realpath = vi.spyOn(realpathSync, "native");
+    const resolved = (home: string) => {
+      realpath.mockClear();
+      process.env.AVE_HOME = home;
+      for (let call = 0; call < 5; call++) expect(aveHome()).toBe(home);
+      return realpath.mock.calls.filter(([path]) => path === home).length;
+    };
+    try {
+      expect(resolved(first)).toBe(1);
+      expect(resolved(second)).toBe(1);
+    } finally {
+      realpath.mockRestore();
+    }
+  });
+
+  it("refuses an account home that an allowed home turns out to be", () => {
+    const { home, ave } = account();
+    account();
+    process.env.AVE_HOME = ave;
+    expect(aveHome()).toBe(ave);
+    account(home);
+    expect(() => aveHome()).toThrow(refusal);
+  });
+
+  it("refuses an allowed folder under another name once it lies in the account's home", () => {
+    const { ave } = account();
+    const allowed = join(scratch(), "child");
+    mkdirSync(allowed);
+    process.env.AVE_HOME = allowed;
+    aveHome();
+    renameSync(allowed, join(ave, "child"));
+    process.env.AVE_HOME = join(link(ave, join(scratch(), "via")), "child");
+    expect(() => aveHome()).toThrow(refusal);
+  });
+
+  it.each(["home", "parent"])("refuses an allowed home when its %s is swapped for a link into the account's", (swapped) => {
+    const { ave } = account();
+    mkdirSync(join(ave, "child"));
+    const at = join(scratch(), "at");
+    mkdirSync(join(at, "child"), { recursive: true });
+    process.env.AVE_HOME = swapped === "home" ? at : join(at, "child");
+    aveHome();
+    renameSync(at, `${at}-away`);
+    link(ave, at);
+    expect(() => aveHome()).toThrow(refusal);
+  });
+
+  it("resolves a home that is a link each time", () => {
+    const { ave } = account();
+    const middle = link(scratch(), join(scratch(), "middle"));
+    process.env.AVE_HOME = link(middle, join(scratch(), "home"));
+    aveHome();
+    renameSync(middle, `${middle}-away`);
+    link(ave, middle);
+    expect(() => aveHome()).toThrow(refusal);
+  });
+
+  it("refuses an allowed missing home that is created as a link into the account's", () => {
+    const { ave } = account();
+    const later = join(scratch(), "later");
+    process.env.AVE_HOME = later;
+    expect(aveHome()).toBe(later);
+    link(ave, later);
+    expect(() => aveHome()).toThrow(refusal);
   });
 
   it("guards a sandbox sweep against HOME's ~/.ave as well as the account's", () => {
