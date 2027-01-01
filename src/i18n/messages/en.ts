@@ -632,6 +632,7 @@ export const en = {
   "approvalAttribution.pluginRequest": "Extension panel request · {plugin}",
   "approvalAttribution.paneConversation": "Request from the conversation behind this surface: {title}",
   "approvalAttribution.returnToConversation": "Return to conversation",
+  "approvalDock.stop": "Stop",
 
   // askUserQuestionCard
   "askUserQuestionCard.noAnswer": "(no answer)",

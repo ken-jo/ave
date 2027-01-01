@@ -807,6 +807,7 @@ function SideChatSession({
           }}
           onOpenPermanentDeny={approvals.openPermanentDeny}
           interactionLocked={approvalHead !== null && approvals.lockedRequestId === approvalHead.id}
+          {...(composerStreaming ? { onStop: () => { void abort(); } } : {})}
           reviewerSuggestion={approvals.reviewerSuggestion}
         />
       </OnboardingSurfaceVisibilityContext.Provider>

@@ -634,6 +634,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "approvalAttribution.pluginRequest": "익스텐션 패널 요청 · {plugin}",
   "approvalAttribution.paneConversation": "현재 화면 뒤에 있는 대화의 요청: {title}",
   "approvalAttribution.returnToConversation": "대화로 돌아가기",
+  "approvalDock.stop": "중지",
 
   // askUserQuestionCard
   "askUserQuestionCard.noAnswer": "(미응답)",

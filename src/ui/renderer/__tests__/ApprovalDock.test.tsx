@@ -1324,6 +1324,19 @@ describe("ApprovalDock", () => {
     expect(document.body.textContent).not.toMatch(/policy=|headless=|framework=|pathFields=/);
   });
 
+  it("carries Stop in its header while a turn runs, and not otherwise", () => {
+    const onStop = vi.fn();
+    const { rerender } = render(<ApprovalDock conversationLabel="conversation" queue={[makeRequest()]} onDecide={vi.fn()} onStop={onStop} />);
+    const stop = document.querySelector<HTMLElement>('[data-testid="approval-dock-stop"]');
+    expect(stop?.textContent).toBe("중지");
+    // In the header, before the decision: stopping does not depend on answering.
+    expect(stop?.closest("header")).not.toBeNull();
+    fireEvent.click(stop as HTMLElement);
+    expect(onStop).toHaveBeenCalledOnce();
+    rerender(<ApprovalDock conversationLabel="conversation" queue={[makeRequest()]} onDecide={vi.fn()} />);
+    expect(document.querySelector('[data-testid="approval-dock-stop"]')).toBeNull();
+  });
+
   it("renders out-of-allowed-dir in the same non-modal frame as every other kind", async () => {
     // One approval frame: a path grant shares the identity strip, review expander, and decision row
     // of every other request. Rendering a second surface here would put two formats on one decision.

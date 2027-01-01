@@ -437,7 +437,7 @@ export function ComposerStatusRow({
           type="button"
           onClick={onOpenApprovalQueue}
           data-testid="iab-status-pending"
-          className="min-w-5 truncate rounded-full border border-warning-fill px-1.5 tabular-nums text-foreground [&>svg]:text-warning-fill transition-opacity duration-(--motion-fast) ease-standard hover:opacity-80 focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none"
+          className="-my-px min-w-5 truncate rounded-full border border-warning-fill px-1.5 tabular-nums text-foreground [&>svg]:text-warning-fill transition-opacity duration-(--motion-fast) ease-standard hover:opacity-80 focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none"
           title={t("permissionModeBadge.queueButtonLabel", {
             pendingText: t("permissionModeBadge.pendingTextCount", { count: pendingApprovals }),
           })}
@@ -449,7 +449,7 @@ export function ComposerStatusRow({
       ) : (
         <span
           data-testid="iab-status-pending"
-          className="min-w-5 truncate rounded-full border border-warning-fill px-1.5 tabular-nums text-foreground [&>svg]:text-warning-fill"
+          className="-my-px min-w-5 truncate rounded-full border border-warning-fill px-1.5 tabular-nums text-foreground [&>svg]:text-warning-fill"
           title={t("permissionModeBadge.pendingTextCount", { count: pendingApprovals })}
         >
           <span data-testid="permission-pending-badge">
@@ -587,8 +587,19 @@ function PermissionQuickPicker({
           className={`${STATUS_CELL_CLASS} shrink-0 gap-1 font-medium ${PERMISSION_TEXT_COLOR[permissionMode]}`}
           title={permissionLabel}
         >
-          <PermissionModeMark mode={permissionMode} />
-          {permissionLabel}
+          {/* Every mode's label lies in the same cell, unseen, so the cell is as wide as the longest: choosing another mode moves nothing beside it. */}
+          <span className="inline-grid">
+            {(Object.keys(PERMISSION_LABEL_KEYS) as ExecutionModeDisplay[]).filter((mode) => mode !== permissionMode).map((mode) => (
+              // Drawn from an attribute, so the unseen labels are not part of the cell's text.
+              // The allowing mode's mark is 10.5px with a 3.5px gap: its unseen label keeps that room too.
+              <span key={mode} aria-hidden="true" data-label={t(PERMISSION_LABEL_KEYS[mode])}
+                className={`invisible col-start-1 row-start-1 after:content-[attr(data-label)] ${mode === "allow" ? "pl-4" : ""}`} />
+            ))}
+            <span className="col-start-1 row-start-1 inline-flex items-center gap-1">
+              <PermissionModeMark mode={permissionMode} />
+              {permissionLabel}
+            </span>
+          </span>
         </button>
       </PopoverTrigger>
       <PopoverContent align="end" side="top" sideOffset={6} className="w-72 p-0" data-testid="permission-quick-picker">
