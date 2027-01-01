@@ -1051,7 +1051,7 @@ function planPowerShellCode(pipelines: readonly PsPipeline[]): CodePlan | undefi
     const effects = POWERSHELL_COMMAND_POLICIES[name]?.effects ?? [];
     // `sort` is a program of its own outside Windows.
     if (name === "" || POWERSHELL_KEYWORDS.has(raw[0]!.toLowerCase()) || effects.includes("network") || raw[0] === "sort" && process.platform !== "win32") return false;
-    if (effects.includes("dispatch") || name === "out-string") {
+    if (effects.length === 1 && effects[0] === "dispatch" || name === "out-string") {
       read.add(command);
       addCode(command.tokens.filter(token => token.kind !== "group"));
       return shapes(name, command.tokens.slice(1), listed);

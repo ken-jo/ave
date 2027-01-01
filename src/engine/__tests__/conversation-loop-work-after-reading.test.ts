@@ -290,7 +290,7 @@ describe("work after reading a file", () => {
         "Get-ChildItem | Select-Object @{n='Path';e={'../x'}} | Get-Content", "Get-ChildItem | ForEach-Object { Get-Content \"$($_.FullName)/../../x\" }", "Get-ChildItem | ForEach-Object { \"$env:PATH\" }",
         "Get-ChildItem | ForEach-Object { Invoke-WebRequest http://127.0.0.1:4567/ }", "if (Invoke-WebRequest http://127.0.0.1:4567/) { 1 }", "Get-ChildItem | ForEach-Object { (New-Object Net.WebClient).DownloadString('http://127.0.0.1:4567/') }",
         "Get-ChildItem | ForEach-Object { & $_.FullName }", "Get-ChildItem | ForEach-Object { Invoke-Expression $_.Name }", "Get-ChildItem | Select-Object @{n='a';e={npm publish}}", "Get-ChildItem | ForEach-Object { git push origin main }",
-        "Get-ChildItem | ForEach-Object { $_.MoveTo('b') }", "Get-ChildItem | ForEach-Object MoveTo b", "Get-ChildItem | ForEach-Object Move*", "Get-ChildItem | ForEach-Object { $_.$m() }", "{ npm publish }.Invoke()",
+        "Get-ChildItem | ForEach-Object { $_.MoveTo('b') }", "Get-ChildItem | ForEach-Object MoveTo b", "Get-ChildItem | Rename-Item -NewName { $_.Name }", "Get-ChildItem | ForEach-Object Move*", "Get-ChildItem | ForEach-Object { $_.$m() }", "{ npm publish }.Invoke()",
         "Get-ChildItem | ForEach-Object { $_.IsReadOnly = $false }", "Get-ChildItem | Sort-Object @x", "1..3 | ForEach-Object { Set-Location .. }",
       ]))("keeps its question: %s", async (command) => {
         for (const before of [[], [READ]]) expect(await run(before, command), `${before.length}`).toBe(1);
