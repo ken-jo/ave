@@ -5,7 +5,7 @@ import { resolveShellFilesystemPath } from "../../shared/shell-filesystem-path.j
 import { resolveToolPathForPermission } from "../../shared/tool-path-resolution.js";
 import { expandLeadingTilde } from "../../shared/home-tilde.js";
 import { isPathWithin } from "../../plugins/plugin-storage-containment.js";
-import { caseFoldForMatch, createProjectMembership, foldCanonicalPathSeparators, isAdmissionDeniedPath, protectedControlEntryFor } from "../sensitive-paths.js";
+import { caseFoldForMatch, createProjectMembership, foldCanonicalPathSeparators, isAdmissionDeniedPath, protectedControlEntryFor, resolvePathForPolicy } from "../sensitive-paths.js";
 import { validateDirectoryAddition } from "../allowed-directories.js";
 import type { PathEffect } from "../allowed-directories.js";
 import type { PermissionFloorCode } from "../decision-pipeline.js";
@@ -64,28 +64,141 @@ function editPaths(subject: Extract<ScopedRuleSubject, { kind: "edit" }>, root: 
   });
 }
 
-function matchesEditPattern(spec: Extract<RuleSpecifier, { kind: "edit" }>, pattern: string, path: string): boolean {
+/** Lines of refused accesses looked at for the rule behind them. */
+const MAX_REFUSAL_LINES = 50;
+
+type FileRuleSpecifier = Extract<RuleSpecifier, { kind: "edit" | "read" }>;
+
+function matchesEditPattern(spec: FileRuleSpecifier, pattern: string, path: string): boolean {
   const fullPattern = spec.recursive ? `${pattern.replace(/\/$/, "")}/**` : pattern;
   return (spec.recursive && caseFoldForMatch(path) === caseFoldForMatch(pattern)) || globMatch(path, fullPattern);
 }
 
-function editPattern(spec: Extract<RuleSpecifier, { kind: "edit" }>, root: string): string {
+function editPattern(spec: FileRuleSpecifier, root: string): string {
   return !isAbsolute(spec.path) && !/^[A-Za-z]:\//.test(spec.path) ? `${root}/${spec.path}` : spec.path;
 }
 
-function matchesEdit(spec: Extract<RuleSpecifier, { kind: "edit" }>, path: string, root: string, action: PermissionRule["action"]): boolean {
+/** The pattern with its fixed beginning resolved, or undefined when that beginning leads out of a root the rule is bound to. */
+function canonicalFilePattern(spec: FileRuleSpecifier, root: string, action: PermissionRule["action"]): string | undefined {
   const relative = !isAbsolute(spec.path) && !/^[A-Za-z]:\//.test(spec.path);
-  // Relative patterns already start at root/ and require a root-contained canonical anchor below.
-  if (relative && !isWithinRoot(root, path)) return false;
   const pattern = editPattern(spec, root);
   const wildcard = pattern.search(/[*?]/);
   const anchor = wildcard === -1 ? pattern : pattern.slice(0, pattern.lastIndexOf("/", wildcard)) || "/";
   const resolvedAnchor = resolveShellFilesystemPath(anchor, root);
   if (process.platform !== "win32" && resolvedAnchor.includes("\\")) throw new Error("Ambiguous rule path");
   const canonicalAnchor = foldCanonicalPathSeparators(resolvedAnchor);
-  if ((relative || (action === "allow" && isWithinRoot(root, anchor))) && !isWithinRoot(root, canonicalAnchor)) return false;
-  const canonicalPattern = canonicalAnchor + pattern.slice(anchor.length);
-  return matchesEditPattern(spec, canonicalPattern, path);
+  if ((relative || (action === "allow" && isWithinRoot(root, anchor))) && !isWithinRoot(root, canonicalAnchor)) return undefined;
+  return canonicalAnchor + pattern.slice(anchor.length);
+}
+
+function matchesEdit(spec: FileRuleSpecifier, path: string, root: string, action: PermissionRule["action"]): boolean {
+  // Relative patterns already start at root/ and require a root-contained canonical anchor below.
+  if (!isAbsolute(spec.path) && !/^[A-Za-z]:\//.test(spec.path) && !isWithinRoot(root, path)) return false;
+  const pattern = canonicalFilePattern(spec, root, action);
+  return pattern !== undefined && matchesEditPattern(spec, pattern, path);
+}
+
+/** The saved `Read(...)` and `Edit(...)` denies that hold in one project, as plain data for the places that enforce them. */
+export interface SavedFileDenies {
+  readonly root: string;
+  readonly read: readonly string[];
+  readonly edit: readonly string[];
+}
+
+export function savedFileDenies(root: string, ...scopes: ReadonlyArray<readonly PermissionRule[]>): SavedFileDenies | undefined {
+  const of = (head: string) => [...new Set(scopes.flat().filter(rule => rule.action === "deny" && !rule.source && rule.pattern.startsWith(head)).map(rule => rule.pattern))];
+  const read = of("Read("), edit = of("Edit(");
+  return read.length + edit.length === 0 ? undefined : { root: foldCanonicalPathSeparators(root), read, edit };
+}
+
+/** The pattern as written and with its fixed beginning resolved. */
+function filePatterns(spec: FileRuleSpecifier, root: string): readonly string[] {
+  return [...new Set([editPattern(spec, root), canonicalFilePattern(spec, root, "deny")])].filter(pattern => pattern !== undefined);
+}
+
+function withFoldersAbove(path: string): readonly string[] {
+  const paths: string[] = [];
+  for (let at = path; at !== "" && at !== "/"; at = at.slice(0, Math.max(0, at.lastIndexOf("/")))) paths.push(at);
+  return path.startsWith("/") ? [...paths, "/"] : paths;
+}
+
+function fileSpecifier(pattern: string): FileRuleSpecifier {
+  const spec = parseRuleSpecifier(pattern);
+  if (spec.kind !== "read" && spec.kind !== "edit") throw new Error("Not a file rule");
+  return spec;
+}
+
+/**
+ * The saved rule that closes a path for reading, or undefined. A rule on a folder closes what lies in it. Both the path as written and where
+ * it leads are judged, and a path that cannot be judged counts as closed. Create and use it inside one locality decision.
+ */
+export function closedForReading(denies: SavedFileDenies | undefined): ((path: string) => string | undefined) | undefined {
+  const judge = closedByName(denies);
+  return judge && (path => judge(path) ?? judge(resolvePathForPolicy(path)));
+}
+
+/** As `closedForReading`, for a path that leads nowhere else: only its words are judged. Create it inside a locality decision. */
+export function closedByName(denies: SavedFileDenies | undefined, kind: "read" | "edit" = "read"): ((path: string) => string | undefined) | undefined {
+  if (denies === undefined || denies[kind].length === 0) return undefined;
+  const { root } = denies;
+  const rules = denies[kind].map(rule => {
+    const spec = fileSpecifier(rule);
+    return { rule, spec, patterns: filePatterns(spec, root) };
+  });
+  const answers = new Map<string, string | undefined>();
+  const judge = (path: string): string | undefined => {
+    if (answers.has(path)) return answers.get(path);
+    const hit = rules.find(({ spec, patterns }) => patterns.some(pattern => matchesEditPattern(spec, pattern, path)))?.rule;
+    const parent = path.slice(0, path.lastIndexOf("/")) || (path.startsWith("/") ? "/" : "");
+    const answer = hit ?? (parent === "" || parent === path ? undefined : judge(parent));
+    answers.set(path, answer);
+    return answer;
+  };
+  return path => judge(foldCanonicalPathSeparators(path));
+}
+
+export function closedForReadingReason(rule: string): string {
+  return `Closed for reading by the saved rule ${rule}`;
+}
+
+/** The saved rules one isolated command is held by, as its composer turns them into rows. */
+export interface IsolatedFileDeny {
+  readonly rule: string;
+  readonly access: "read" | "edit";
+  /** An absolute path, or a pattern with `*`, `**` and `?` as the file tools read them. Everything below it is closed too. */
+  readonly path: string;
+  readonly pattern: boolean;
+}
+
+export function isolatedFileDenies(denies: SavedFileDenies | undefined): readonly IsolatedFileDeny[] {
+  if (denies === undefined) return [];
+  return withLocalityDecision(() => (["read", "edit"] as const).flatMap(access => denies[access].flatMap(rule =>
+    filePatterns(fileSpecifier(rule), denies.root).map(path => ({ rule, access, path, pattern: containsGlobMetacharacter(path) })))));
+}
+
+/** Whether a deny closes the whole folder at `path`, by its name or by a folder above it. */
+export function denyCovers(deny: IsolatedFileDeny, path: string): boolean {
+  return withFoldersAbove(foldCanonicalPathSeparators(path)).some(at => globMatch(at, deny.path));
+}
+
+const REFUSED_ACCESS = /permission denied|operation not permitted|read-only file system|access (?:is denied|to the path)|\bE(?:ACCES|PERM|ROFS)\b/iu;
+
+/** The saved rules behind the refusals a command's output names with their paths. */
+export function rulesBehindRefusals(output: string, cwd: string, denies: SavedFileDenies | undefined): readonly string[] {
+  if (denies === undefined) return [];
+  const lines = output.split(/\r?\n/u).filter(line => REFUSED_ACCESS.test(line)).slice(0, MAX_REFUSAL_LINES);
+  if (lines.length === 0) return [];
+  return withLocalityDecision(() => {
+    const judges = [closedByName(denies, "read"), closedByName(denies, "edit")].filter(judge => judge !== undefined);
+    const words = new Set(lines.flatMap(line => [
+      ...[...line.matchAll(/'([^']+)'|"([^"]+)"|`([^`]+)`/gu)].map(match => match[1] ?? match[2] ?? match[3] ?? ""),
+      ...line.split(/:\s+|\s+/u), ...line.split(/:\s+/u),
+    ].map(word => word.replace(/^['"`(]+|['"`),:;]+$/gu, "")).filter(word => word !== "" && !/[\0]/u.test(word))));
+    return [...new Set([...words].flatMap(word => {
+      const path = resolveToolPathForPermission(word, cwd);
+      return judges.map(judge => judge(path) ?? judge(resolvePathForPolicy(path))).filter(rule => rule !== undefined);
+    }))];
+  });
 }
 
 // One precedence calculation across the existing global and project stores.
@@ -128,6 +241,11 @@ export function evaluateScopedRules(
         const target = paths[index];
         if (!target) return false;
         try {
+          // A deny on a folder closes what lies in it, as the isolation does.
+          if (rule.action === "deny") {
+            const patterns = filePatterns(spec, root);
+            return [target.canonical, target.lexical].some(path => withFoldersAbove(path).some(at => patterns.some(pattern => matchesEditPattern(spec, pattern, at))));
+          }
           // Restrictions see both spellings; grants must cover the resolved target.
           return matchesEdit(spec, target.canonical, root, rule.action)
             || (rule.action !== "allow" && matchesEditPattern(spec, editPattern(spec, root), target.lexical));

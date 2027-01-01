@@ -6059,6 +6059,8 @@ export const ko: Record<MessageCatalogKey, string> = {
   "sandboxPolicy.watchedQuarantineRestoreFailed": "Ave 가 격리된 경로를 복원하지 못했습니다. 격리 위치에 그대로 있으며 아무것도 삭제하지 않았습니다.",
   "sandboxPolicy.watchedQuarantineUnreadable": "Ave 가 격리 목록을 읽지 못했습니다.",
   "sandboxPolicy.placeholderLeftovers": "이전 Ave 버전이 다음 보호 경로에 빈 자리표시 항목을 남겼습니다. Ave 는 지우지 않았습니다. 각 항목을 확인하고 쓰지 않으면 삭제하세요:\n{paths}",
+  "sandboxPolicy.savedRuleNotHeld": "이 명령의 격리는 저장된 규칙 {{rule}}을(를) 지키지 못했습니다. 패턴으로 찾아야 할 범위가 너무 넓습니다. 폴더나 파일을 직접 적으세요.",
+  "sandboxPolicy.savedRuleRefused": "저장된 규칙 {{rule}} 때문에 거부되었습니다.",
   "sandboxPolicy.carvedReadLimited": "항목이 너무 많아 샌드박스에서 읽기 범위를 열 수 없습니다: {folder}.",
   "sandboxPolicy.containerWriteWithheld": "샌드박스가 {root}의 쓰기 권한을 제한했습니다.",
   "sandboxPolicy.containerWriteWithheldGit": "샌드박스가 {root} 의 쓰기 권한을 보류했습니다. Git 저장소의 연결된 워크트리나 서브모듈이 너무 많아 확인할 수 없습니다. 다시 쓰려면 더 이상 쓰지 않는 것을 제거하세요.",

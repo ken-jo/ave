@@ -6057,6 +6057,8 @@ export const en = {
   "sandboxPolicy.watchedQuarantineRestoreFailed": "Ave could not restore the quarantined path. It stays in quarantine; nothing was deleted.",
   "sandboxPolicy.watchedQuarantineUnreadable": "Ave could not read its quarantine list.",
   "sandboxPolicy.placeholderLeftovers": "An earlier Ave version left empty placeholder entries at these protected paths. Ave did not remove them; check each one and delete it if you do not use it:\n{paths}",
+  "sandboxPolicy.savedRuleNotHeld": "The isolation could not hold the saved rule {{rule}} for this command: its pattern covers too much of the disk to look up. Name the folder or the file instead.",
+  "sandboxPolicy.savedRuleRefused": "Refused by the saved rule {{rule}}.",
   "sandboxPolicy.carvedReadLimited": "Too many entries to open for reading inside the sandbox: {folder}.",
   "sandboxPolicy.containerWriteWithheld": "The sandbox withheld write access to {root}.",
   "sandboxPolicy.containerWriteWithheldGit": "The sandbox withheld write access to {root}: its Git repository has too many linked worktrees or submodules to check. Remove those you no longer need to write there again.",

@@ -2,12 +2,12 @@ import { hostExecutable } from "../main/host-resources.js";
 import { createHash } from "node:crypto";
 import { lstatSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { t } from "../i18n/index.js";
 import { isAppShutdownStarted } from "../main/app-state.js";
 import {
   aveHomeReadBoundaryCovering, getDefaultSensitiveWriteDenyEntries, getProtectedReadDenyFloor,
-  getUserReadDenies, getUserWriteDenies, protectedReadDenyMatcher, runWithSandboxWritePreflight, userReadDenyCovering,
+  getUserReadDenies, protectedReadDenyMatcher, runWithSandboxWritePreflight,
 } from "../permissions/os-sandbox.js";
 import { discoverEnclosingRepository, enclosingRepositoryEnvironment, enclosingRepositoryFitsWrites, seatbeltSupportsEnclosingMetadata, type EnclosingRepositoryGrant } from "../permissions/enclosing-repository-discovery.js";
 import { currentAveHomeBoundarySnapshot } from "../permissions/ave-home-boundary-snapshot.js";
@@ -15,6 +15,9 @@ import { unattendedShellProfileOf } from "../permissions/unattended-lane-registr
 import { seatbeltLocalPortsEnabled } from "../permissions/seatbelt-local-ports.js";
 import { UnheldWriteRootError } from "../permissions/macos-sandbox-wrap.js";
 import { buildSeatbeltShellRequest } from "../permissions/mxc-macos.js";
+import { seatbeltHoldsFileDeny } from "../permissions/seatbelt-profile.js";
+import { isolatedFileDenies, type SavedFileDenies } from "../permissions/rules/scoped-rule-matcher.js";
+import { heldLinuxFileDenies } from "../permissions/linux-saved-file-denies.js";
 import { buildBubblewrapShellRequest, linuxContainerPolicyModel, projectLinuxSavedSessionDenies } from "../permissions/mxc-linux.js";
 import { ContainerPlaceholderChangedError, holdMxcLinuxPlaceholders, takeMxcLinuxPlaceholderRecoveryNotice } from "../permissions/mxc-linux-placeholders.js";
 import { atOrUnder, gitExclusions, posixPathFoldsCase, posixPolicyLookups, rankPosixContainerRows, type PosixPolicyLookups } from "../permissions/mxc-posix.js";
@@ -48,6 +51,10 @@ interface PreparePosixShellInput extends Pick<PrepareMxcShellLaunchInput, "egres
   readonly floorPierces: readonly string[];
   /** An identity already bound to this cwd, such as the approved directory of a permit; the staged one must equal it. */
   readonly cwdIdentity?: ShellWorkingDirectoryIdentity;
+  /** The saved rules that close files for reading or changing, asked for this start. */
+  readonly savedFileDenies?: SavedFileDenies;
+  /** The HOME Ave made for this run, its temp folder inside: no rule of the person is about it. */
+  readonly ownHome?: string;
   readonly backgroundable?: boolean;
   readonly backgroundHandle?: BackgroundShellHandle;
 }
@@ -94,12 +101,12 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
     allowRead: ["/", ...input.allowRead.filter(admittedPath)], denyRead: [...input.denyRead, runtimeArea], userDenyRead: getUserReadDenies(),
     lookups: posixPolicyLookups(hostHome, false),
   });
-  // Only what is still absent, lies in a write root and is under no write deny of the user's.
+  const fileDenies = isolatedFileDenies(input.savedFileDenies);
+  const own = input.ownHome === undefined ? [] : [input.ownHome];
+  // Only what is still absent and lies in a write root.
   const absentRepositories = (allowWrite: readonly string[], lookups: PosixPolicyLookups): string[] => {
-    const userWriteDenied = userReadDenyCovering(getUserWriteDenies());
     return (input.newRepositories ?? []).filter(path => {
-      if (basename(path) !== ".git" || userWriteDenied(path) !== undefined
-        || !allowWrite.some(root => atOrUnder(path, lookups.canonical(root), lookups.foldsCase))) return false;
+      if (basename(path) !== ".git" || !allowWrite.some(root => atOrUnder(path, lookups.canonical(root), lookups.foldsCase))) return false;
       try { lstatSync(path); return false; }
       catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT"; }
     });
@@ -115,16 +122,20 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
       };
     });
     const { allowRead, denyRead, userDenyRead, lookups } = containerReadRows();
+    const saved = await heldLinuxFileDenies({
+      denies: fileDenies, own: [...own, dirname(linuxPrograms.launcher), dirname(linuxPrograms.helper)], lookups, signal: lifecycle.signal,
+      allowRead: input.allowRead.filter(admittedPath), allowWrite: mandatory.allowWrite, floorPierces: input.floorPierces,
+    });
     const reads = await projectLinuxSavedSessionDenies({
-      denyRead, userDenyRead, lookups, grants: [...allowRead, ...mandatory.allowWrite, ...input.floorPierces], signal: lifecycle.signal,
+      denyRead, userDenyRead, lookups, grants: [...allowRead, ...saved.allowWrite, ...saved.floorPierces], signal: lifecycle.signal,
     });
     const model = linuxContainerPolicyModel({
-      allowRead: input.allowRead.filter(admittedPath), allowWrite: mandatory.allowWrite,
-      denyRead: reads.denyRead, userDenyRead: reads.userDenyRead, floorPierces: input.floorPierces,
-      derivedRows: [...reads.rows, ...mandatory.literalRows], closedGitContainers: mandatory.closedGitContainers,
+      allowRead: saved.allowRead, allowWrite: saved.allowWrite,
+      denyRead: reads.denyRead, userDenyRead: reads.userDenyRead, floorPierces: saved.floorPierces,
+      derivedRows: [...saved.rows, ...reads.rows, ...mandatory.literalRows], closedGitContainers: mandatory.closedGitContainers,
       programs: linuxPrograms, runtimeRoot,
     });
-    const newRepositories = absentRepositories(mandatory.allowWrite, lookups);
+    const newRepositories = absentRepositories(saved.allowWrite, lookups);
     const listener = await egress.openProxy();
     assertAdmission();
     const env = containerShellEnvironment(input.env);
@@ -132,7 +143,7 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
     lifecycle.defer(() => held.release());
     return {
       lookups, listener, held, newRepositories, grants: held.grants, narrowedWriteRoots: mandatory.narrowedWriteRoots,
-      writeRoots: mandatory.allowWrite, gitControlSnapshot: mandatory.gitControlSnapshot, enclosing: undefined,
+      writeRoots: saved.allowWrite, gitControlSnapshot: mandatory.gitControlSnapshot, enclosing: undefined, unheldRules: saved.unheld,
       ...buildBubblewrapShellRequest({ ...input, env, grants: held.grants, lookups, helper: linuxPrograms.helper, proxyUrl: listener.url }),
     };
   };
@@ -158,14 +169,15 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
         allowWrite: enclosing === undefined ? allowWrite : [...allowWrite, ...enclosing.rows.writableRoots],
         denyRead, userDenyRead, protectedFloor, denyWrite: [], floorPierces: input.floorPierces,
       }, [...mandatory.literalRows, ...mandatory.patternRows,
-        ...[...sensitive, ...getUserWriteDenies()].map(entry =>
-        policyFloorRow(typeof entry === "string" ? entry : entry.path, "ro", "protected-name", typeof entry !== "string"))], true);
+        ...sensitive.map(entry => policyFloorRow(typeof entry === "string" ? entry : entry.path, "ro", "protected-name", typeof entry !== "string"))], true);
       const lookups = { ...spelled, foldsCase: [hostHome, input.cwd, ...mandatory.allowWrite].every(path => posixPathFoldsCase(spelled.canonical(path))) };
       const newRepositories = absentRepositories(allowWrite, lookups);
+      const heldRules = fileDenies.filter(seatbeltHoldsFileDeny);
       const seatbeltRequest = (overlay?: EnclosingRepositoryGrant) => buildSeatbeltShellRequest({
         ...input, env: overlay === undefined ? env : enclosingRepositoryEnvironment(env, overlay),
         model: seatbeltModel(overlay), lookups, proxyUrl: listener.url, allowLocalPorts: seatbeltLocalPortsEnabled(),
         routingPins: mandatory.routingPins, closedGitContainers: mandatory.closedGitContainers, enclosingRepository: overlay, newRepositories,
+        ...(heldRules.length === 0 ? {} : { fileDenies: { rules: heldRules, own } }),
       });
       // A write root the profile cannot hold loses its write grant, and the command result names it. Its deny rows stay.
       const seatbeltBaseline = (): ReturnType<typeof seatbeltRequest> => {
@@ -202,6 +214,7 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
       return {
         lookups, listener, held: undefined, newRepositories, grants, narrowedWriteRoots, writeRoots: mandatory.allowWrite,
         gitControlSnapshot: undefined, enclosing, request, environment: undefined,
+        unheldRules: fileDenies.filter(deny => !heldRules.includes(deny)).map(deny => deny.rule),
       };
     }));
   };
@@ -240,6 +253,8 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
     carvedReadLimitedAt: grants.carvedReadLimitedAt,
     proxyPort: listener.port,
     narrowedWriteRoots,
+    /** Saved rules this start could not hold. */
+    unheldRules: [...new Set(composed.unheldRules)],
     holdsHostGit: enclosing !== undefined || (cleanupGit !== undefined && writeRoots.length > 0),
     retryStop: () => marked && !verifiedExit ? retryMxcBackgroundShellStop(staging, isAppShutdownStarted()) : Promise.resolve(verifiedExit),
     checkBackend() {

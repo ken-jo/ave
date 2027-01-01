@@ -1,7 +1,7 @@
 import type { ChildProcess } from "node:child_process";
 import { realpath, stat, type FileHandle } from "node:fs/promises";
 import type { BigIntStats } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { dirname, relative, resolve } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import type { Readable, Writable } from "node:stream";
 import { z } from "zod";
@@ -12,6 +12,8 @@ import { openSealedReadTarget, sealReadTargets, sealsHold, TargetIdentityChanged
 import { buildSafeChildEnv } from "./safe-env.js";
 import { resolvePinnedRipgrepExecutable } from "./ripgrep-executable.js";
 import { forceKillManagedChildProcess, spawnManaged } from "../main/managed-child-processes.js";
+import { closedByName, closedForReading, type SavedFileDenies } from "../permissions/rules/scoped-rule-matcher.js";
+import { closedForReadingNotice } from "../shared/file-listing-text.js";
 import { errorMessage } from "../shared/error-message.js";
 import { admitLocalRoute, localFs, rethrowLocalityFailure, withLocalityDecision, withSharedLookups } from "../shared/local-path-io.js";
 
@@ -291,6 +293,7 @@ async function runRipgrep(
   seal?: TargetSeal,
   explicitSecretRoot?: string,
   authorizeCandidate?: CandidateAuthorization,
+  closedBy?: SavedFileDenies,
 ): Promise<RipgrepRun> {
   signal?.throwIfAborted();
   const wanted = input.offset + input.limit + 1;
@@ -328,7 +331,7 @@ async function runRipgrep(
   const ahead: Promise<GrepEntry[]>[] = [];
   const entries: GrepEntry[] = [];
   let counted = 0;
-  const search: BoundSearch = { executable, cwd, input, needed: wanted, roots, policy, signal: searches.signal };
+  const search: BoundSearch = { executable, cwd, input, needed: wanted, roots, policy, closedBy, signal: searches.signal };
   const searchWindow = (paths: string[]): Promise<GrepEntry[]> => authorizeCandidate === undefined
     ? withDescriptors(paths.length + Math.min(paths.length, BOUND_SEARCHES_AHEAD) * 3, searches.signal, () => searchListedFiles(search, paths, seal, explicitSecretRoot))
     : searchScheduledFile(search, paths[0] ?? "", seal, authorizeCandidate);
@@ -569,6 +572,7 @@ interface BoundSearch {
   readonly needed: number;
   readonly roots: BoundSearchRoots;
   readonly policy: ReturnType<typeof createFilePathPolicy>;
+  readonly closedBy: SavedFileDenies | undefined;
   readonly signal: AbortSignal;
 }
 
@@ -580,7 +584,7 @@ interface OpenedFile extends JudgedFile { readonly handle: FileHandle; readonly 
  * The path rules for files judged in one decision: every rule is asked for every path, once per spelling, and what the
  * searched root itself answers is asked once.
  */
-function pathRules({ cwd, roots, policy }: BoundSearch) {
+function pathRules({ cwd, roots, policy, closedBy }: BoundSearch) {
   const once = <T>(ask: (path: string) => T): (path: string) => T => {
     const answers = new Map<string, T>();
     return path => {
@@ -591,8 +595,10 @@ function pathRules({ cwd, roots, policy }: BoundSearch) {
   const denied = once(path => policy.admissionDenied(path) !== null);
   const sensitive = once(path => policy.sensitive(path) !== null);
   const skipped = once(roots.skip);
+  const closing = withLocalityDecision(() => closedForReading(closedBy));
+  const closed = once(path => closing?.(resolve(cwd, path)) !== undefined);
   const realRoot = once(path => localFs.realpath(admitLocalRoute(resolve(cwd, path)).verdict));
-  const refuses = (path: string, explicit: boolean, located = path): boolean => denied(path) || (!explicit && sensitive(path)) || skipped(located);
+  const refuses = (path: string, explicit: boolean, located = path): boolean => denied(path) || (!explicit && sensitive(path)) || skipped(located) || closed(path);
   return {
     refuses,
     sensitive,
@@ -1198,6 +1204,24 @@ function grepError(output: string): ToolExecutionResult {
 }
 
 // Search under an authorized root; production always resolves the bundled executable.
+/**
+ * How many files the search was asked about that a saved rule closes for reading. They are counted by name, whatever the
+ * pattern is: a count of the closed files that match would tell what they hold.
+ */
+async function countClosedFiles(executable: string, root: string, cwd: string, input: GrepFilesInput, signal: AbortSignal | undefined, scheduled: boolean, closedBy: SavedFileDenies | undefined): Promise<number> {
+  const scope = withLocalityDecision(() => {
+    const closed = closedByName(closedBy);
+    return closed && { closed, real: localFs.realpath(admitLocalRoute(resolve(root)).verdict) };
+  });
+  if (scope === undefined) return 0;
+  const args = buildRipgrepArgs(root, input, true).filter(arg => scheduled || arg !== "--no-ignore");
+  let count = 0;
+  for await (const path of listedFiles(executable, args, cwd, signal, { exitCode: null, stderr: "" }, false)) {
+    if ((scope.closed(resolve(cwd, path)) ?? scope.closed(resolve(scope.real, relative(root, path)))) !== undefined) count += 1;
+  }
+  return count;
+}
+
 export async function searchWithRipgrep(
   root: string,
   input: GrepFilesInput,
@@ -1205,6 +1229,7 @@ export async function searchWithRipgrep(
   resolveExecutable: () => string = resolveBundledRipgrep,
   seal?: TargetSeal,
   authorizeCandidate?: CandidateAuthorization,
+  closedBy?: SavedFileDenies,
 ): Promise<ToolExecutionResult> {
   const isWindows = process.platform === "win32";
   let cwd: string;
@@ -1254,11 +1279,13 @@ export async function searchWithRipgrep(
   }
 
   let run: RipgrepRun;
+  let closed = 0;
   try {
     if (authorizeCandidate !== undefined) seal ??= sealReadTargets([root]);
     seal?.verify();
     const explicitSecretRoot = authorizeCandidate === undefined && !isWindows && sensitiveFilePattern(root) !== null ? root : undefined;
-    run = await runRipgrep(executable, root, cwd, windowsRealRoot, input, signal, seal, explicitSecretRoot, authorizeCandidate);
+    run = await runRipgrep(executable, root, cwd, windowsRealRoot, input, signal, seal, explicitSecretRoot, authorizeCandidate, closedBy);
+    closed = await countClosedFiles(executable, root, cwd, input, signal, authorizeCandidate !== undefined, closedBy);
     seal?.verify();
   } catch (error) {
     return grepError(errorMessage(error));
@@ -1283,6 +1310,8 @@ export async function searchWithRipgrep(
   if (run.exitCode === 2) {
     notes.push(`[Some paths could not be searched: ${run.stderr.split("\n", 1)[0] ?? "ripgrep reported an error"}]`);
   }
+
+  if (closed > 0) notes.push(`[${closedForReadingNotice(closed, "not searched")}.]`);
 
   const body = shown === 0
     ? (input.offset > 0 && hasResults ? `No results at offset ${input.offset}.` : "No matches found.")

@@ -51,7 +51,7 @@ import type { ScopedPermissionRule, ScopedPermissionRuleError, ShellRuleDialect 
 import { ProjectRuleScopes, evaluatePowerShellSubject, evaluateShellSubject, shellDenyOnBoundedPrefix, type HostTerminalRuleTarget } from "./rules/rule-scopes.js";
 import { isRuleSpecifier, matchesWebFetchHost, parseRuleSpecifier } from "./rules/rule-specifier.js";
 import { isLiteralPwdOrEcho, resolveGitBashExecutable, RUNS_OTHER_CODE, sameShellExecutable, type GitBashExecutableProof, type ShellExecutableIdentity } from "./rules/git-bash-executable.js";
-import { evaluateScopedRules, type ScopedRuleSubject, type ScopedRuleEvaluation } from "./rules/scoped-rule-matcher.js";
+import { closedForReading, closedForReadingReason, evaluateScopedRules, savedFileDenies, type SavedFileDenies, type ScopedRuleSubject, type ScopedRuleEvaluation } from "./rules/scoped-rule-matcher.js";
 import { parseShellFloorCommand } from "./rules/shell-exfiltration.js";
 import { inspectShellCommand } from "./rules/literal-shell-inspection.js";
 import { ShellFloorContext, shellFloorInputExceeded, shellFloorParserBudgetExceeded } from "./rules/shell-floor-policy.js";
@@ -742,6 +742,9 @@ function pathGrantRemovalMatcher(root: string, preserveRoots: readonly string[] 
 
 /** 기본. Not 허용 or 자동, whatever this computer is set to. */
 const OWN_COMPUTER_JOB_MODE: ExecutionMode = "strict";
+
+/** Tools that change a file by what it holds, and answer with parts of it. */
+const CONTENT_EDIT_TOOLS: ReadonlySet<string> = new Set(["edit_file", "multi_edit", "apply_patch"]);
 
 /**
  * An unattended stage's envelope, not the user's mode, decides everything except native shell and project-edit work. The
@@ -1684,6 +1687,12 @@ export class PermissionManager {
     return evaluateScopedRules(subject, state.projectRoot, this.rules, state.rules);
   }
 
+  /** The saved file denies for one call in a loaded project, asked again at each call so that a new rule holds at once. */
+  savedFileDenies(projectCwd: string): SavedFileDenies | undefined {
+    const state = this.projectRuleScopes.stateFor(projectCwd);
+    return state.ok ? savedFileDenies(state.projectRoot, this.rules, state.rules) : undefined;
+  }
+
   // the project scope's persisted rules (Settings list), or its load error.
   async listProjectRules(projectCwd: string): Promise<
     { ok: true; projectRoot: string; rules: readonly PermissionRule[] } | { ok: false; projectRoot: string; error: string }
@@ -2593,6 +2602,17 @@ export class PermissionManager {
     let headlessEditTargetEligible = (headlessProjectEdit || scheduleFiles !== undefined) && !!context.paths?.length &&
       (context.fileWritePolicy?.insideProject === true || context.fileWritePolicy?.destinationInsideProject === true);
     let insideGrantScope = insideRuleProject !== undefined;
+    // A command is held by the isolation instead.
+    if (source === "builtin" && context.ruleSubject?.kind !== "shell" && !activeBrokerGuest && context.paths?.length && projectRuleState?.ok) {
+      const { projectRoot } = projectRuleState;
+      const usesContent = CONTENT_EDIT_TOOLS.has(toolName);
+      const rule = withLocalityDecision(() => {
+        const closed = closedForReading(savedFileDenies(projectRoot, this.rules, projectRules));
+        return closed && context.paths?.filter((path, index) => path.effect === "read" || usesContent || toolName === "move_file" && index === 0)
+          .flatMap(path => [path.lexical, path.canonical, path.runtimePath ?? path.canonical]).map(closed).find(hit => hit !== undefined);
+      });
+      if (rule !== undefined) admissionDenial ??= { code: "closed-for-reading", reason: closedForReadingReason(rule) };
+    }
     for (const path of context.paths ?? []) {
       const evidence = withoutOwnStageFloor(evidenceForPath(path), path.runtimePath);
       if (evidence.admissionDenial) admissionDenial ??= { code: "credential-store", reason: evidence.admissionDenial };

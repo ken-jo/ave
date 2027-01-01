@@ -1,3 +1,4 @@
+import { denyCovers, type IsolatedFileDeny } from "./rules/scoped-rule-matcher.js";
 import type { ClosedGitContainer } from "./sandbox-write-policy.js";
 import type { EnclosingRepositoryGrant } from "./enclosing-repository-discovery.js";
 import { posix } from "node:path";
@@ -85,6 +86,7 @@ function denyGlobParts(pattern: string, trustedClasses: boolean, lookups?: Suffi
   if (pattern === "" || UNREPRESENTABLE_PATH.test(pattern)) undecidable(pattern);
   const glob = pattern.replace(/(?:\/\*\*)+$/u, "") || "/";
   if (glob === "/") return ["^/", ".*", "$"];
+  if (glob === "~" && lookups !== undefined) return [`^${escapeSeatbeltRegex(lookups.canonical(lookups.home))}`, "", "(/.*)?$"];
   // Resolve the literal directory prefix without interpreting metacharacters in its canonical spelling.
   const firstPattern = glob.search(PATTERN_SPELLING);
   const staticEnd = glob.lastIndexOf("/", firstPattern === -1 ? glob.length : firstPattern);
@@ -350,6 +352,8 @@ export function buildSeatbeltShellProfile(input: SeatbeltProfileInput & {
   readonly allowLocalPorts?: boolean;
   /** Absent `.git` folders this one command may create. */
   readonly newRepositories?: readonly string[];
+  /** The person's saved rules for files, and the folders of this run that no rule of theirs is about. */
+  readonly fileDenies?: { readonly rules: readonly IsolatedFileDeny[]; readonly own: readonly string[] };
 }): string {
   let profile = buildSeatbeltProfile(input, input.proxyPort);
   if (input.allowLocalPorts) {
@@ -357,7 +361,66 @@ export function buildSeatbeltShellProfile(input: SeatbeltProfileInput & {
   }
   // Last, so that it stands above the rules for every `.git`; create and unlink are named because those rules name them.
   for (const path of input.newRepositories ?? []) profile += `(allow file-write* file-write-create file-write-unlink (subpath ${seatbeltQuotedString(path)}))\n`;
+  if (input.fileDenies !== undefined) profile += savedFileDenyForms(input.fileDenies.rules, input.fileDenies.own, input.lookups);
   return assertSeatbeltProfileSize(profile, "Container shell");
+}
+
+/** What the baseline opens so that a program can start. A rule on one of these, or inside one, still closes it; only a rule on a folder above leaves it open. */
+const SYSTEM_FOLDERS = ["/bin", "/sbin", "/usr/bin", "/usr/sbin", "/usr/lib", "/usr/libexec", "/usr/share", "/System", "/Library",
+  "/private/var/db/timezone", "/private/var/db/dyld", "/private/var/select", "/private/etc"] as const;
+
+/** A saved pattern read as the file tools read it: brackets and braces are part of a name. */
+function savedPatternBody(pattern: string): string {
+  return pattern.replace(/\*\*\/|\*\*|\*|\?|[^*?]+/gu, token => token === "**/" ? "(.*/)?" : token === "**" ? ".*" : token === "*" ? "[^/]*"
+    : token === "?" ? "[^/]" : escapeSeatbeltRegex(token));
+}
+
+function savedFileDenyFilter(deny: IsolatedFileDeny): string {
+  return deny.pattern ? regexFilter(`^${savedPatternBody(deny.path)}(/.*)?$`) : pathFilter("subpath", deny.path);
+}
+
+/** Whether this system can hold a saved rule as written. */
+export function seatbeltHoldsFileDeny(deny: IsolatedFileDeny): boolean {
+  try { savedFileDenyFilter(deny); return true; }
+  catch (error) {
+    if (error instanceof SeatbeltDenyError) return false;
+    throw error;
+  }
+}
+
+/**
+ * The person's saved rules, above every other rule of the profile. A closed file's name and size stay visible; a file closed for
+ * reading cannot be changed or moved either, since under another name it would be open. The folders above a closed path, as far as
+ * the rule names them, cannot be moved away.
+ */
+function savedFileDenyForms(rules: readonly IsolatedFileDeny[], own: readonly string[], lookups: PosixPolicyLookups): string {
+  const kept = [...new Set(own.flatMap(path => [path, canonicalPath(path, true, lookups)])), "/dev"];
+  const groups = new Map<string, { operations: string; open: readonly string[]; filters: Set<string> }>();
+  const moves = new Set<string>(), named = new Set<string>();
+  for (const deny of rules) {
+    const covered = deny.access === "read" ? SYSTEM_FOLDERS.filter(folder => deny.path.toLowerCase() !== folder.toLowerCase() && denyCovers(deny, folder)) : [];
+    const operations = `${deny.access === "read" ? "file-read* file-read-data " : ""}${FILE_WRITE_DENY} file-write-create file-write-unlink`;
+    const open = [...kept, ...covered];
+    const key = JSON.stringify([operations, open]);
+    const group = groups.get(key) ?? { operations, open, filters: new Set<string>() };
+    group.filters.add(savedFileDenyFilter(deny));
+    groups.set(key, group);
+    const wildcard = deny.path.search(/[*?]/u);
+    for (let parent = posix.dirname(wildcard === -1 ? deny.path : `${deny.path.slice(0, wildcard)}x`); parent !== "/"; parent = posix.dirname(parent)) {
+      moves.add(pathFilter("literal", parent));
+    }
+    // A folder named inside a pattern: moved away, what it holds would match no more.
+    if (wildcard !== -1) for (let end = deny.path.indexOf("/", wildcard); end !== -1; end = deny.path.indexOf("/", end + 1)) {
+      const folder = deny.path.slice(0, end);
+      if (!/[*?]/u.test(posix.basename(folder))) named.add(regexFilter(`^${savedPatternBody(folder)}$`));
+    }
+  }
+  const outside = (filters: ReadonlySet<string>, open: readonly string[]) => `(require-all (require-any ${[...filters].join(" ")}) ${
+    open.map(path => `(require-not ${pathFilter("subpath", path)})`).join(" ")})`;
+  const forms = [...groups.values()].map(({ operations, open, filters }) => `(deny ${operations} ${outside(filters, open)})\n`);
+  if (moves.size > 0) forms.push(`(deny ${MOVE_DENY} ${outside(moves, kept)})\n`);
+  if (named.size > 0) forms.push(`(deny file-write-unlink ${outside(named, kept)})\n`);
+  return forms.join("");
 }
 
 /** One holder start's label names (`holder-label-sweep.ts`): its own, its app run's, and its instance's. */

@@ -30,6 +30,7 @@ const ImageReadScopeSchema = z.object({
   cwd: z.string().min(1),
   extraAllowedDirectories: z.array(z.string().min(1)),
   blockReadsOutsideWorkingDirectories: z.boolean(),
+  savedFileDenies: z.strictObject({ root: z.string(), read: z.array(z.string()).readonly(), edit: z.array(z.string()).readonly() }).optional(),
 }).strict();
 export type ImageReadScope = z.input<typeof ImageReadScopeSchema>;
 

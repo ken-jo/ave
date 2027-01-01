@@ -124,6 +124,7 @@ import { isPowerShellStartupPinned, POWERSHELL_STARTUP_UNPROVEN_REASON } from ".
 import {
   validateShellWorkingDirectory,
 } from "./shell-path-policy.js";
+import { rulesBehindRefusals, type SavedFileDenies } from "../permissions/rules/scoped-rule-matcher.js";
 import { absentGitMarkerNote, annotateWithSandboxViolations, getBuiltinShellReadPolicy, getDefaultSensitiveWriteDenyPaths, getUserReadDenies, runWithSandboxWritePreflight, userReadDenyCovering } from "../permissions/os-sandbox.js";
 import { canonicalizePathForMatch, createSensitivePathMatcher, protectedControlEntryFor } from "../permissions/sensitive-paths.js";
 import { createAveHomeBoundarySnapshot } from "../permissions/ave-home-boundary-snapshot.js";
@@ -2590,7 +2591,7 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
         outputProgress, sessionId, hostSpawnAuthorization, hostShellPlan,
         backgroundable ? { start: startInBackground,
           headless: ctx.headless === true || currentEffectGateContext()?.permissionContext?.ownerUnattended === true } : undefined,
-        ctx.cwd, enclosingRepository, ctx.newRepositories, ctx.isolatedRead,
+        ctx.cwd, enclosingRepository, ctx.newRepositories, ctx.isolatedRead, ctx.savedFileDenies,
       ), ctx.verifiedShellCommand, verifiedIdentity, ctx.abortSignal,
         { command: input.command, cwd: spawnCwd, plan: hostShellPlan });
       if (checked.refused) return checked.result;
@@ -3400,6 +3401,7 @@ async function runPosixContainerShell(input: {
   readonly enclosingRepository?: EnclosingRepositoryGrant;
   readonly newRepositories?: readonly string[];
   readonly isolatedRead?: string;
+  readonly savedFileDenies?: SavedFileDenies;
   readonly homePath: string;
   readonly env: Readonly<Record<string, string>>;
   readonly timeoutSeconds: number | undefined;
@@ -3469,7 +3471,8 @@ async function runPosixContainerShell(input: {
         ...(input.enclosingRepository === undefined ? {} : { enclosingRepository: input.enclosingRepository }),
         ...(input.newRepositories === undefined ? {} : { newRepositories: input.newRepositories }),
         ...withIsolatedRead(read, input.isolatedRead), allowWrite: writePaths, denyRead: read.denyRead,
-        env: input.env, timeoutMs,
+        env: input.env, timeoutMs, ownHome: input.homePath,
+        ...(input.savedFileDenies === undefined ? {} : { savedFileDenies: input.savedFileDenies }),
         backgroundable: input.background !== undefined,
         ...(backgroundShellId !== undefined && isValidSessionId(sessionId)
           ? { backgroundHandle: { sessionId, shellId: backgroundShellId } } : {}),
@@ -3651,6 +3654,8 @@ async function runPosixContainerShell(input: {
         const policyNotices = [...read.policyNotices,
           ...(launch.carvedReadLimitedAt?.map(folder => t("sandboxPolicy.carvedReadLimited", { folder })) ?? []),
           ...withheldWriteNotices(launch.narrowedWriteRoots),
+          ...launch.unheldRules.map(rule => t("sandboxPolicy.savedRuleNotHeld", { rule })),
+          ...rulesBehindRefusals(collector.format(), input.cwd, input.savedFileDenies).map(rule => t("sandboxPolicy.savedRuleRefused", { rule })),
           ...(cleanupNotice === undefined ? [] : [cleanupNotice]),
         ];
         // The SDK reports a shell ended by a signal, or a child lost before exec, as -1; 255 is a literal exit status.
@@ -3743,6 +3748,7 @@ export async function spawnWithSandbox(
   enclosingRepository?: EnclosingRepositoryGrant,
   newRepositories?: readonly string[],
   isolatedRead?: string,
+  savedFileDenies?: SavedFileDenies,
 ): Promise<SpawnResult> {
   const plan = suppliedPlan ?? getHostShellExecutionPlan();
   const releaseClaim = claimPreparedShellInvocation(prepared);
@@ -3769,6 +3775,7 @@ export async function spawnWithSandbox(
       ...(enclosingRepository === undefined ? {} : { enclosingRepository }),
       ...(newRepositories === undefined ? {} : { newRepositories }),
       ...(isolatedRead === undefined ? {} : { isolatedRead }),
+      ...(savedFileDenies === undefined ? {} : { savedFileDenies }),
       writePaths, readPaths: [...preparedShellExecutableReadPaths(prepared), shell.cmd], homePath, env: environment,
       timeoutSeconds: requestedTimeoutSeconds, toolName: "bash", toolUseId: preparedShellToolUseId(prepared), sessionId,
       signal, outputCaptureFactory, progress, ...(probe === undefined ? {} : { cwdProbe: probe }), spawnAuthorization,
