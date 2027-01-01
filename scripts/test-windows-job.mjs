@@ -370,7 +370,7 @@ process.stdout.write(JSON.stringify({ code: result.status, record: result.stderr
   const [timeout, ...images] = result.stderr.trimEnd().split(/\r?\n/u);
   assert.ok(/^Windows job launcher: \d+ job processes did not exit$/u.test(timeout));
   const leafName = process.execPath.split(/[\\/]/u).at(-1).toLowerCase();
-  assert.ok(images.some(line => line.toLowerCase() === 'windows job launcher: remaining image ' + leafName));
+  assert.ok(images.some(line => line.toLowerCase() === `windows job launcher: remaining image ${leafName}`));
   assert.ok(images.length <= 8);
   assert.ok(images.every(line => /^Windows job launcher: remaining image [a-z0-9._+ -]{1,124}\.exe$/iu.test(line)));
   await gone(Number(leftoverOutput.toString().trim()));
