@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -10,7 +10,7 @@ import { getBuiltinShellReadPolicy, getDefaultSensitiveWriteDenyEntries, getProt
 import { buildSeatbeltShellRequest } from "../mxc-macos.js";
 import { enclosingGitMetadataRows } from "../enclosing-repository-policy.js";
 import { buildSeatbeltSandboxWritePolicy } from "../sandbox-write-policy.js";
-import { posixPolicyLookups, rankPosixContainerRows, type PosixPolicyLookups } from "../mxc-posix.js";
+import { posixPolicyLookups, rankPosixContainerRows, singleReadPosixLookups, type PosixPolicyLookups } from "../mxc-posix.js";
 import { buildPolicyModel, policyFloorRow, policyGrantRow, type PolicyModel, type PolicyRow } from "../policy-model.js";
 import { _seatbeltDenyGlobForTest, buildSeatbeltHolderProfile, buildSeatbeltShellProfile, isSeatbeltProfileTooLarge, seatbeltProfileAllowsOnlyProxyIpEgress, rankSeatbeltPolicy, splitSeatbeltPolicyRows } from "../seatbelt-profile.js";
 
@@ -115,7 +115,7 @@ describe("Seatbelt shell profile", () => {
     const result = enclosingProfile(root, project, common, { ...lookups,
       exists: path => ![...enclosingGitMetadataRows(active, common, [`${project}/.githooks`]).controls.map(row => row.path),
         `${carrier}/inactive`].includes(path) || present });
-    const writeDenies = result.profile.split("\n").find(line => line.startsWith("(deny file-write* file-write-create file-write-unlink ")
+    const writeDenies = result.profile.split("\n").find(line => line.startsWith("(deny file-write* ")
       && line.includes(`"${result.hook}"`));
     expect(writeDenies).toBeDefined();
     for (const { path, extent } of result.rows.controls) {
@@ -253,8 +253,8 @@ exit 0;
       (allow file-read* file-write* (subpath "/workspace"))
       (allow file-read* (subpath "/vault/open"))
       (allow network-outbound (remote ip "localhost:9000"))
-      (deny file-write* file-write-create file-write-unlink network-bind network-outbound (subpath "/workspace/.ave/commands"))
-      (deny file-read* file-read-metadata file-write* file-write-create file-write-unlink network-bind network-outbound (subpath "/workspace/secret") (subpath "/private/etc/hosts") (require-all (subpath "/vault") (require-not (subpath "/vault/open")) (require-not (literal "/vault"))))
+      (deny file-write* network-bind network-outbound (subpath "/workspace/.ave/commands"))
+      (deny file-read* file-read-metadata file-write* network-bind network-outbound (subpath "/workspace/secret") (subpath "/private/etc/hosts") (require-all (subpath "/vault") (require-not (subpath "/vault/open")) (require-not (literal "/vault"))))
       (deny file-write* file-write-create file-write-unlink (regex #"^/workspace/(\\.[aA][gG][eE][nN][tT][sS]|\\.[aA][vV][eE]/[cC][oO][mM][mM][aA][nN][dD][sS]|\\.[aA][vV][eE]/[hH][oO][oO][kK][sS])(/|$)"))
       (deny file-write-create file-write-unlink (regex #"^/workspace/(\\.[aA][vV][eE])$"))
       (deny file-write-create file-write-unlink (regex #"/\\.[gG][iI][tT](/([mM][oO][dD][uU][lL][eE][sS]|[wW][oO][rR][kK][tT][rR][eE][eE][sS])/[^/]+)*(/([mM][oO][dD][uU][lL][eE][sS]|[wW][oO][rR][kK][tT][rR][eE][eE][sS])|/[oO][bB][jJ][eE][cC][tT][sS](/[iI][nN][fF][oO])?)?$"))
@@ -263,7 +263,7 @@ exit 0;
       (deny file-write-create file-write-unlink (regex #"/\\.[gG][iI][tT]$"))
       (deny file-write* (with errno EROFS) (require-all (regex #"/\\.[gG][iI][tT]$") (vnode-type REGULAR-FILE)))
       (deny file-write* file-write-create file-write-unlink (regex #"/srt-sock-[^/]*(/|$)"))
-      (deny file-read* file-read-metadata file-write* file-write-create file-write-unlink network-bind network-outbound (regex #"^/vault/open/(.*/)?[^/]*\\.key(/.*)?$"))
+      (deny file-read* file-read-metadata file-write* network-bind network-outbound (regex #"^/vault/open/(.*/)?[^/]*\\.key(/.*)?$"))
       (deny file-write-unlink file-write-create (literal "/workspace/.ave") (literal "/workspace") (literal "/vault/open") (literal "/vault"))
       "
     `);
@@ -278,10 +278,41 @@ exit 0;
     for (const input of ['(subpath "/workspace/secret")', '(subpath "/private/etc/hosts")',
       '(require-all (subpath "/vault")', '(regex #"^/vault/open/']) {
       const deny = topLevel.find(line => line.includes(input));
-      expect(deny).toMatch(/^\(deny file-read\* file-read-metadata file-write\* file-write-create file-write-unlink network-bind network-outbound /u);
+      expect(deny).toMatch(/^\(deny file-read\* file-read-metadata file-write\* network-bind network-outbound /u);
     }
     expect(profile).toContain('(require-not (subpath "/vault/open")) (require-not (literal "/vault"))');
-    expect(profile).toContain('(deny file-write* file-write-create file-write-unlink network-bind network-outbound (subpath "/workspace/.ave/commands"))');
+    expect(profile).toContain('(deny file-write* network-bind network-outbound (subpath "/workspace/.ave/commands"))');
+  });
+
+  it("names create and unlink in no allow but the last one, for an absent repository", () => {
+    // A rule that allows an operation by name stands above every later wildcard deny, so the denies may use the wildcard alone.
+    const named = (profile: string) => profile.split("\n").filter(line => /^\(allow .*file-write-(?:create|unlink|data)/u.test(line));
+    expect(named(buildSeatbeltShellProfile(fixture()))).toEqual([]);
+    const profile = buildSeatbeltShellProfile({ ...fixture(), newRepositories: ["/workspace/new/.git"] });
+    expect(named(profile)).toEqual([profile.trimEnd().split("\n").at(-1)]);
+  });
+
+  it("resolves the ancestors of absent names once per build, with the same results", () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "ave-absent-rows-")));
+    try {
+      mkdirSync(join(root, "real"));
+      symlinkSync(join(root, "real"), join(root, "link"));
+      const absent = Array.from({ length: 20 }, (_, index) => join(root, "link", "absent", "deep", `name-${index}`));
+      const plain = posixPolicyLookups(root, true);
+      const expected = absent.map(path => plain.canonical(path));
+      expect(expected[0]).toBe(join(root, "real", "absent", "deep", "name-0"));
+      const resolve = vi.spyOn(realpathSync, "native");
+      const single = singleReadPosixLookups(posixPolicyLookups(root, true));
+      try {
+        expect(absent.map(path => single.canonical(path))).toEqual(expected);
+        // Each name once, and the two absent folders and the link once for all of them.
+        expect(resolve).toHaveBeenCalledTimes(absent.length + 3);
+      } finally { resolve.mockRestore(); }
+      // Nothing outlives a build: the next one sees the folder that appeared.
+      mkdirSync(join(root, "real", "absent"));
+      symlinkSync(join(root, "real"), join(root, "real", "absent", "deep"));
+      expect(singleReadPosixLookups(posixPolicyLookups(root, true)).canonical(join(root, "link", "absent", "deep", "name-0"))).toBe(join(root, "real", "name-0"));
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
   it("pins an alternate-case carrier on a case-sensitive volume", () => {
@@ -472,12 +503,16 @@ it.runIf(process.platform === "darwin").each(PROFILE_SHAPES)("fits the %s shell 
         '! /bin/cat "$2" >/dev/null && echo secret-read-denied',
         'echo control > "$3" && echo ordinary-write',
         '! (echo blocked > "$4") && echo protected-write-denied',
+        '! /bin/mkdir "$4" && echo protected-create-denied',
+        '! /bin/mv "$3" "$4" && echo protected-rename-denied',
+        '! /bin/rm -f "$2" && echo secret-unlink-denied',
       ].join("\n");
       const native = spawnSync("/usr/bin/sandbox-exec", ["-p", build.request.seatbelt.profileOverride, "/bin/sh", "-c",
         probe, "probe", join(sessions, "conversation.jsonl"), join(sessions, "sensitive.key"), join(cwd, "ordinary"), join(cwd, ".agents")],
       { encoding: "utf8", timeout: 30_000 });
       expect(native.status, native.stderr).toBe(0);
-      expect(native.stdout.trim().split("\n")).toEqual(["control", "history", "secret-read-denied", "ordinary-write", "protected-write-denied"]);
+      expect(native.stdout.trim().split("\n")).toEqual(["control", "history", "secret-read-denied", "ordinary-write", "protected-write-denied",
+        "protected-create-denied", "protected-rename-denied", "secret-unlink-denied"]);
     }
   } finally {
     vi.unstubAllEnvs();

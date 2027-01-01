@@ -253,7 +253,7 @@ describe("POSIX container launch requests and refusals", () => {
       ancestorPins.push(` (literal "${parent}")`);
     }
     const serializedPins = JSON.stringify(ancestorPins.join("")).slice(1, -1);
-    // Captured from the macOS launch path at e9fe029116.
+    // Captured from the macOS launch path at e9fe029116; the profile's own write denies name the wildcard alone since.
     const fixture = new URL("../../permissions/__tests__/fixtures/seatbelt-shell-request-baseline.txt", import.meta.url);
     // Unattended launches suppress system configuration even without the repository overlay.
     const expectedEnv = mode === "unattended"
