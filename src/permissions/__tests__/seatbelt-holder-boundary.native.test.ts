@@ -217,7 +217,9 @@ describe.runIf(NATIVE)("macOS holder boundary (native)", () => {
     const start = async (rules: readonly string[]) => {
       bindExtensionFileDenies(() => [savedFileDenies(work, rules.map(pattern => ({ pattern, action: "deny" as const })))].filter(denies => denies !== undefined));
       const started = await holder(`{ ${probe.replace("; exec /bin/cat", "")}; } | tr '\\n' ' '; echo; exec /bin/cat`, { allowRead: [work], cwd: work });
-      return (await line(started.process.stdout)).replace(/\s+/gu, " ").trim();
+      const shown = (await line(started.process.stdout)).replace(/\s+/gu, " ").trim();
+      await started.release();
+      return shown;
     };
     try {
       expect(await start([])).toBe("closed.txt open.txt x");

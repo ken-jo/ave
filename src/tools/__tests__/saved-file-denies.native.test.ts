@@ -48,12 +48,12 @@ const SPELLINGS: readonly [string, (project: string) => string, readonly string[
 ];
 
 /** Ave judges a redirect by its path before the isolation does, so the rows write through a program. */
-const write = (path: string): string => `/usr/bin/perl -e 'my $p = shift; open(F, ">>", $p) or die "$p: $!\\n"; print F "x"' ${path}`;
+const write = (path: string): string => `PATH=/usr/bin:/bin perl -e 'my $p = shift; open(F, ">>", $p) or die "$p: $!\\n"; print F "x"' ${path}`;
 /** Takes a temporary file, a here-document and its home into use. */
 const ORDINARY = `cat <<X
 word
 X
-/usr/bin/perl -MFile::Temp=tempfile -e 'my ($f, $n) = tempfile(TMPDIR => 1); print $f "temp\\n"; close $f; open(F, "<", $n) or die $!; print <F>;
+PATH=/usr/bin:/bin perl -MFile::Temp=tempfile -e 'my ($f, $n) = tempfile(TMPDIR => 1); print $f "temp\\n"; close $f; open(F, "<", $n) or die $!; print <F>;
 my $h = "$ENV{HOME}/own"; open(H, ">", $h) or die $!; print H "home\\n"; close H; open(H, "<", $h) or die $!; print <H>' && ls /usr/bin > /dev/null && echo done`;
 
 describe.runIf(MAC || process.platform === "linux")("saved file denies in the isolation", () => {
