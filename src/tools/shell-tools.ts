@@ -6273,7 +6273,7 @@ async function spawnPowerShellInMxc(
   let deniedWriteRows: readonly string[] = [];
   let pathRuntimes: ShellPathRuntimes | undefined;
   let gitTrace: ReturnType<typeof gitChildTrace>;
-  let shNotStarted = false;
+  let withoutSh: ReturnType<typeof gitShNotStarted>;
   const cwd = cwdIdentity.realpath;
   const assertWorkingDirectory = (): void => {
     // Each synchronous check of this launch asks afresh, in the process's one path-facts session.
@@ -6552,7 +6552,7 @@ async function spawnPowerShellInMxc(
           resolve();
           void lifecycle.dispose();
           // Authority has ended; the run's folder goes in a later microtask.
-          shNotStarted = gitShNotStarted(gitTrace?.file, spawned.exitCode);
+          withoutSh = gitShNotStarted(gitTrace?.file, spawned.exitCode);
         };
         if (run !== undefined) void run.verdict.then(ended);
         else {
@@ -6625,7 +6625,8 @@ async function spawnPowerShellInMxc(
             const gitNote = absentGitMarkerNote(formatted, exitCode, deniedWriteRows, path => lstatSync(path, { throwIfNoEntry: false }) !== undefined);
             const runtimeNote = installedRuntimeNotStartedNote(formatted, exitCode, pathRuntimes?.installed ?? []);
             const attended = gate !== undefined && !gate.headless && gate.approvalSurface !== "unavailable" && gate.permissionContext?.ownerUnattended !== true;
-            const shNote = shNotStarted && exitCode !== undefined ? t(attended ? "sandboxPolicy.gitShNotStarted" : "sandboxPolicy.gitShNotStartedUnattended") : undefined;
+            const shNote = withoutSh === undefined || exitCode === undefined ? undefined
+              : `${t(withoutSh === "proven" ? "sandboxPolicy.gitNeedsSh" : "sandboxPolicy.gitProbablyNeedsSh")} ${t(attended ? "sandboxPolicy.gitShThroughBash" : "sandboxPolicy.gitShNobodyThere")}`;
             const text = await annotateWithSandboxViolations(egressToken, formatted, undefined,
               [...policyNotices, ...[gitNote, runtimeNote, shNote].filter(note => note !== undefined)], exitCode);
             completed = {

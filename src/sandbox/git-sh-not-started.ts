@@ -12,11 +12,15 @@ export function gitChildTrace(home: string, host: Readonly<NodeJS.ProcessEnv> = 
   return { file, env: { GIT_TRACE2_EVENT: file } };
 }
 
-type Child = { needsSh: boolean; remote: boolean; code?: number; remoteStarted?: true };
+/** `proven` where git's record leaves no other cause, `probable` where only an exit code speaks: a program of another kind may return it too. */
+export type GitWithoutSh = "proven" | "probable";
 
-/** Whether a git command failed after the sh it needed did not start: for a hook, for a command that is a script
- * (`git submodule`), or for the other side of a local repository. */
-export function gitFailedWithoutSh(trace: string): boolean {
+type Child = { needsSh: GitWithoutSh | undefined; remote: boolean; code?: number; remoteStarted?: true };
+
+/** Whether a git command failed after the sh it needed did not start: for the other side of a local repository or for
+ * `git submodule`, which is an sh script, and probably for a hook or another script. */
+export function gitFailedWithoutSh(trace: string): GitWithoutSh | undefined {
+  let found: GitWithoutSh | undefined;
   const children = new Map<string, Map<number, Child>>();
   for (const line of trace.split("\n")) {
     if (!/^\{"event":"(?:child_start|child_exit|cmd_name|exit)"/u.test(line)) continue;
@@ -27,7 +31,8 @@ export function gitFailedWithoutSh(trace: string): boolean {
     const own = children.get(sid);
     if (event.event === "child_start" && typeof id === "number") {
       const command: unknown = Array.isArray(event.argv) ? event.argv[0] : undefined;
-      const child: Child = { needsSh: event.child_class === "hook" || event.child_class === "dashed",
+      const child: Child = { needsSh: event.child_class === "dashed" && command === "git-submodule" ? "proven"
+        : event.child_class === "hook" || event.child_class === "dashed" ? "probable" : undefined,
         remote: event.child_class === "transport/file" && event.use_shell === true && typeof command === "string" && /^git-(?:upload|receive)-pack '/u.test(command) };
       if (own === undefined) children.set(sid, new Map([[id, child]])); else own.set(id, child);
     } else if (event.event === "child_exit" && typeof id === "number" && typeof code === "number") {
@@ -38,22 +43,24 @@ export function gitFailedWithoutSh(trace: string): boolean {
       for (const child of children.get(sid.slice(0, sid.lastIndexOf("/")))?.values() ?? []) if (child.remote) child.remoteStarted = true;
     } else if (event.event === "exit" && typeof code === "number" && code !== 0) {
       for (const child of own?.values() ?? []) {
-        if (child.needsSh && child.code === SH_NOT_STARTED) return true;
         // Git gives up on a silent other side without waiting for its exit code.
-        if (child.remote && child.remoteStarted === undefined && (child.code === undefined || child.code === SH_NOT_STARTED)) return true;
+        if (child.remote && child.remoteStarted === undefined && (child.code === undefined || child.code === SH_NOT_STARTED)) return "proven";
+        if (child.needsSh === undefined || child.code !== SH_NOT_STARTED) continue;
+        if (child.needsSh === "proven") return "proven";
+        found = "probable";
       }
     }
   }
-  return false;
+  return found;
 }
 
 /** Reads the record of a failed command while the run's folder still exists. Only the answer leaves it: it holds arguments and addresses. */
-export function gitShNotStarted(file: string | undefined, exitCode: number | null): boolean {
-  if (file === undefined || exitCode === null || exitCode === 0) return false;
+export function gitShNotStarted(file: string | undefined, exitCode: number | null): GitWithoutSh | undefined {
+  if (file === undefined || exitCode === null || exitCode === 0) return undefined;
   try {
     const trace = readStableRegularFileUtf8(file, MAX_TRACE_BYTES, "git child record");
-    return trace !== null && gitFailedWithoutSh(trace);
+    return trace === null ? undefined : gitFailedWithoutSh(trace);
   } catch {
-    return false; // A record that is too large, replaced or still written to says nothing.
+    return undefined; // A record that is too large, replaced or still written to says nothing.
   }
 }

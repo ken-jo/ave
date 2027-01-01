@@ -1783,9 +1783,9 @@ describe("builtin shell — Windows MXC containers", () => {
   });
 
   it.each([
-    ["with somebody there", false, "sandboxPolicy.gitShNotStarted"],
-    ["with nobody there", true, "sandboxPolicy.gitShNotStartedUnattended"],
-  ] as const)("says beside git's own output that sh could not start, %s, and nothing else of git's record", async (_case, headless, key) => {
+    ["with somebody there", false, "sandboxPolicy.gitShThroughBash"],
+    ["with nobody there", true, "sandboxPolicy.gitShNobodyThere"],
+  ] as const)("says beside git's own output that sh is probably missing for a hook, %s, and nothing else of git's record", async (_case, headless, key) => {
     bootMxcShells();
     childProcessMock.spawn.mockImplementation((_command: string, args: readonly string[]) => {
       if (args.includes(PARSER_REQUEST)) return fakeChild(PARSED, 0);
@@ -1798,7 +1798,7 @@ describe("builtin shell — Windows MXC containers", () => {
     });
     const result = await runWithEffectGateContext({ headless, toolName: "powershell", sessionId: "main" }, () => executePowerShell(context("ps-mxc-no-sh")));
     expect(result.output).toContain("git said this");
-    expect(result.output).toContain(t(key));
+    expect(result.output).toContain(`${t("sandboxPolicy.gitProbablyNeedsSh")} ${t(key)}`);
     expect(JSON.stringify(result)).not.toContain("made-up-secret");
     expect(result.output.includes("Bash")).toBe(!headless);
   });

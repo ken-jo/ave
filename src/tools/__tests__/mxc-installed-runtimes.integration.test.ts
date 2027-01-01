@@ -180,13 +180,13 @@ it.runIf(process.platform === "win32" && process.arch === "x64")("says that a co
     writeFileSync(join(project, "a.txt"), "a");
     git("add", "a.txt");
     git("remote", "add", "origin", project.replaceAll("\\", "/"));
-    const note = t("sandboxPolicy.gitShNotStartedUnattended"); // This call has no approval surface.
-    expect((await run("git commit -m first")).output).not.toContain(note);
+    expect((await run("git commit -m first")).output).not.toContain(t("sandboxPolicy.gitShNobodyThere")); // This call has no approval surface.
     writeFileSync(join(project, ".git", "hooks", "pre-commit"), "#!/bin/sh\nexit 0\n");
-    for (const command of ["git commit --allow-empty -m second", "git submodule status", "git fetch"]) {
+    for (const [command, cause] of [["git commit --allow-empty -m second", "sandboxPolicy.gitProbablyNeedsSh"],
+      ["git submodule status", "sandboxPolicy.gitNeedsSh"], ["git fetch", "sandboxPolicy.gitNeedsSh"]] as const) {
       const result = await run(command);
       expect(result, command).toMatchObject({ isError: true });
-      expect(result.output, command).toContain(note);
+      expect(result.output, command).toContain(`${t(cause)} ${t("sandboxPolicy.gitShNobodyThere")}`);
     }
   });
 });

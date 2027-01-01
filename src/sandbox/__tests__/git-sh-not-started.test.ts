@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
-import { gitChildTrace, gitFailedWithoutSh, gitShNotStarted } from "../git-sh-not-started.js";
+import { gitChildTrace, gitFailedWithoutSh, gitShNotStarted, type GitWithoutSh } from "../git-sh-not-started.js";
 
 // Recorded from git 2.56.0.windows.4: in the container, and on the host where sh runs. Times, files and lines are cut.
 const SID = "20270101T000000.000001Z-H00000000-P00000001";
@@ -17,13 +17,14 @@ const fetched = line("child_start", { child_id: 0, child_class: "transport/file"
 const HOOK_NOT_STARTED = trace(line("cmd_name", { name: "commit", hierarchy: "commit" }), hook, ended(66), exit(1));
 
 describe("what git recorded about the programs it started", () => {
-  it.each<[string, string]>([
-    ["a hook", HOOK_NOT_STARTED],
-    ["git submodule", trace(line("child_start", { child_id: 0, child_class: "dashed", use_shell: false, argv: ["git-submodule", "status"] }), ended(66), exit(66))],
-    ["a fetch from a local repository", trace(line("cmd_name", { name: "fetch", hierarchy: "fetch" }), fetched, exit(128))],
-    ["a hook after a line that is cut", `{"event":"child_start","sid":"20\n${HOOK_NOT_STARTED}{"event":"exit","si`],
-  ])("names sh for %s that could not start", (_case, text) => {
-    expect(gitFailedWithoutSh(text)).toBe(true);
+  it.each<[GitWithoutSh, string, string]>([
+    ["probable", "a hook", HOOK_NOT_STARTED],
+    ["probable", "a script of the person's own", trace(line("child_start", { child_id: 0, child_class: "dashed", use_shell: false, argv: ["git-mine"] }), ended(66), exit(66))],
+    ["proven", "git submodule", trace(line("child_start", { child_id: 0, child_class: "dashed", use_shell: false, argv: ["git-submodule", "status"] }), ended(66), exit(66))],
+    ["proven", "a fetch from a local repository", trace(line("cmd_name", { name: "fetch", hierarchy: "fetch" }), fetched, exit(128))],
+    ["probable", "a hook after a line that is cut", `{"event":"child_start","sid":"20\n${HOOK_NOT_STARTED}{"event":"exit","si`],
+  ])("finds it %s that sh is missing for %s", (certainty, _case, text) => {
+    expect(gitFailedWithoutSh(text)).toBe(certainty);
   });
 
   it.each<[string, string]>([
@@ -36,7 +37,7 @@ describe("what git recorded about the programs it started", () => {
     ["a record cut before git ended", trace(hook, ended(66))],
     ["something that is no record", "{\"event\":\"exit\"\n[]\nnull\n"],
   ])("says nothing about %s", (_case, text) => {
-    expect(gitFailedWithoutSh(text)).toBe(false);
+    expect(gitFailedWithoutSh(text)).toBeUndefined();
   });
 });
 
@@ -51,10 +52,10 @@ describe("the record of a run", () => {
   };
 
   it("is read after a failure only, and not when it is missing or too large", () => {
-    expect(gitShNotStarted(recorded(HOOK_NOT_STARTED), 1)).toBe(true);
-    expect(gitShNotStarted(recorded(HOOK_NOT_STARTED), 0)).toBe(false);
-    expect(gitShNotStarted(join(home, "none"), 1)).toBe(false);
-    expect(gitShNotStarted(recorded(HOOK_NOT_STARTED + " ".repeat(1024 * 1024)), 1)).toBe(false);
+    expect(gitShNotStarted(recorded(HOOK_NOT_STARTED), 1)).toBe("probable");
+    expect(gitShNotStarted(recorded(HOOK_NOT_STARTED), 0)).toBeUndefined();
+    expect(gitShNotStarted(join(home, "none"), 1)).toBeUndefined();
+    expect(gitShNotStarted(recorded(HOOK_NOT_STARTED + " ".repeat(1024 * 1024)), 1)).toBeUndefined();
   });
 
   it("keeps a target the person set", () => {
