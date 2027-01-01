@@ -2313,7 +2313,8 @@ export class PermissionManager {
     const mayBeProjectWork = category === "shell" && (context.readInPersonsTurn === true || context.commandLineAllow === true);
     // In Allow a change in the project that can be restored goes on after content from outside (owner answers 2027-01-01).
     const mayBeProjectEdit = category === "write" && context.fileWritePolicy !== undefined && context.onlyReadContent === true && this.modeFor(context) === "allow"
-      && (context.readInPersonsTurn === true || this.isUnattendedCommandLineRun(context))
+      && (context.readInPersonsTurn === true || this.isUnattendedCommandLineRun(context)
+        || (context.headless === true || context.approvalSurface === "unavailable") && context.sessionId !== undefined && approvalConversationRoot(context.sessionId) === context.sessionId)
       && turnExtensionPolicyContext.getStore()?.withholdSessionAuthority !== true && registeredUnattendedStageOf(context.sessionId) === undefined;
     const mayLift = (mayBeAllowedCommand || afterReading || mayBeProjectWork || mayBeProjectEdit) && context.floor?.code === "other-principal" && source === "builtin";
     return withLocalityDecision(() => {
