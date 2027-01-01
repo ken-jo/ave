@@ -4953,7 +4953,7 @@ function isPurePowerShellMember({ type, member }: { type: string | null; member:
 }
 
 export function validatePowerShellAst(ast: PowerShellAstSummary): string | null {
-  return powerShellAstRefusal(ast)?.reason ?? null;
+  return powerShellAstRefusal(ast, false)?.reason ?? null;
 }
 
 /**
@@ -4970,11 +4970,13 @@ function bindsPowerShellPath(argument: PowerShellArgument, previous: PowerShellA
 }
 
 /** A dynamic filesystem operand is an unknown effect, reported only after every conclusive refusal. */
-function powerShellAstRefusal(ast: PowerShellAstSummary): { reason: string; unresolvedOperand?: true } | null {
+function powerShellAstRefusal(ast: PowerShellAstSummary, blockReadsOutsideWorkingDirectories: boolean): { reason: string; unresolvedOperand?: true } | null {
   const structural = validatePowerShellAstStructure(ast);
   if (structural) return { reason: structural };
   const names = ast.commands.map((command) => gatedPowerShellCommandNames(command.name ?? ""));
-  if (ast.commands.some((command, index) => (names[index] ?? []).some((name) => isDefinitePowerShellRecursion(name, command.arguments.slice(1))))) {
+  // As in Bash, a listing of subfolders is refused only where reading keeps to the working folders.
+  if (ast.commands.some((command, index) => (names[index] ?? []).some((name) => (blockReadsOutsideWorkingDirectories || name !== "get-childitem")
+    && isDefinitePowerShellRecursion(name, command.arguments.slice(1))))) {
     return { reason: POWERSHELL_RECURSIVE_TRAVERSAL_REASON };
   }
   const value = (argument: PowerShellArgument) => argument.kind === "parameter" ? argument.argument : argument;
@@ -5290,7 +5292,7 @@ function checkPowerShellAstPaths(
 ): ShellPathPolicyViolation | null {
   const cwdError = validateShellWorkingDirectory(cwd, sandboxRoot, extraAllowedDirectories, canonicalize);
   if (cwdError) return { kind: cwdError.startsWith("Sensitive") ? "sensitive-path" : "sandbox-boundary", reason: cwdError, path: cwd };
-  const refusal = powerShellAstRefusal(ast);
+  const refusal = powerShellAstRefusal(ast, blockReadsOutsideWorkingDirectories);
   if (refusal && !refusal.unresolvedOperand) {
     const variableCommand = refusal.reason === DYNAMIC_COMMAND_INVOCATION && ast.commands.some((command) => command.name === null
       && command.arguments[0]?.kind === "dynamic" && command.arguments[0].scriptBlock !== true);
