@@ -1,5 +1,5 @@
-import { statSync } from "node:fs";
-import { join, win32 } from "node:path";
+import { lstatSync, statSync } from "node:fs";
+import { dirname, join, win32 } from "node:path";
 import { readStableRegularFileUtf8 } from "../lib/stable-regular-file.js";
 
 const MAX_TRACE_BYTES = 256 * 1024;
@@ -20,8 +20,9 @@ export type GitWithoutSh = "proven" | "probable" | "ssh";
 type Child = { needsSh: GitWithoutSh | undefined; remote: boolean; ssh: boolean; code?: number; remoteStarted?: true };
 
 /** Whether the bare `ssh` git looks for is a program of Git's sh runtime. `gitPath` comes from the run, so no folder is looked at
- * that neither `hostPath` names nor the Git installation in it adds. Anything else before the first ssh leaves the answer open: false. */
-export function findsSshOfGitRuntime(gitPath: string, hostPath: string, isFile: (path: string) => boolean): boolean {
+ * that neither `hostPath` names nor the Git installation in it adds. Anything else before the first ssh leaves the answer open: false.
+ * Unless MSYSTEM is set, git puts the `bin` of its home and its own folders before the PATH it got. The run can write to that `bin`, so it is passed over only as `absentFolder`, when it does not exist. */
+export function findsSshOfGitRuntime(gitPath: string, hostPath: string, isFile: (path: string) => boolean, absentFolder?: string): boolean {
   const folders = (path: string): string[] => path.split(";").filter(Boolean).map(folder => win32.normalize(folder).replace(/\\+$/u, "").toLowerCase());
   const known = new Set(folders(hostPath).flatMap(folder => {
     const root = /^(.+)\\(?:cmd|(?:ucrt64|mingw64|clangarm64)\\bin)$/u.exec(folder)?.[1];
@@ -30,6 +31,7 @@ export function findsSshOfGitRuntime(gitPath: string, hostPath: string, isFile: 
   }));
   // Each folder once: the run writes this PATH and could repeat one without end.
   for (const folder of new Set(folders(gitPath))) {
+    if (folder === absentFolder?.toLowerCase()) continue;
     if (!/^[a-z]:\\/u.test(folder) || !known.has(folder)) return false;
     if (isFile(`${folder}\\ssh.exe`)) return isFile(`${folder}\\msys-2.0.dll`);
     if (isFile(`${folder}\\ssh`)) return false;
@@ -89,8 +91,10 @@ export function gitShNotStarted(file: string | undefined, exitCode: number | nul
   if (file === undefined || exitCode === null || exitCode === 0) return undefined;
   try {
     const trace = readStableRegularFileUtf8(file, MAX_TRACE_BYTES, "git child record");
+    const homeBin = join(dirname(file), "bin");
     return trace === null ? undefined : gitFailedWithoutSh(trace,
-      gitPath => findsSshOfGitRuntime(gitPath, hostPath, path => statSync(path, { throwIfNoEntry: false })?.isFile() === true));
+      gitPath => findsSshOfGitRuntime(gitPath, hostPath, path => statSync(path, { throwIfNoEntry: false })?.isFile() === true,
+        lstatSync(homeBin, { throwIfNoEntry: false }) === undefined ? homeBin : undefined));
   } catch {
     return undefined; // A record that is too large, replaced or still written to says nothing.
   }

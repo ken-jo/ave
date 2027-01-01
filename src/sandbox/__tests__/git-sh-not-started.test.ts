@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -44,16 +44,20 @@ describe("what git recorded about the programs it started", () => {
 describe("git's ssh", () => {
   const GIT = "C:\\Program Files\\Git";
   const WINDOWS = "C:\\Windows\\System32\\OpenSSH";
-  const HOST = `${GIT}\\ucrt64\\bin;${GIT}\\usr\\bin;${WINDOWS}`;
-  const WITHIN = `C:/Program Files/Git/ucrt64/libexec/git-core;${HOST}`;
+  const HOME_BIN = "C:\\Users\\example\\AppData\\Local\\ai.agent-connector.ave\\mxc-runtime\\homes\\ave-sandbox-home-ede67a62f362\\bin";
+  // The PATH git recorded in the container, and the one the run got. The end of both is cut.
+  const HOST = ["C:\\Users\\example\\bin", `${GIT}\\ucrt64\\bin`, `${GIT}\\usr\\local\\bin`, `${GIT}\\usr\\bin`, "C:\\Program Files\\OpenSSH", "C:\\Windows\\system32", WINDOWS, `${GIT}\\cmd`].join(";");
+  const within = (host: string): string => `C:/Program Files/Git/ucrt64/libexec/git-core;${HOME_BIN};${GIT}\\ucrt64\\bin;${GIT}\\usr\\bin;${host}`;
+  const WITHIN = within(HOST);
   const files = new Set([`${GIT}\\usr\\bin\\ssh.exe`, `${GIT}\\usr\\bin\\msys-2.0.dll`, `${WINDOWS}\\ssh.exe`, "D:\\own\\ssh"].map(file => file.toLowerCase()));
-  const needsRuntime = (host: string) => (path: string): boolean => findsSshOfGitRuntime(path, host, file => files.has(file));
+  const needsRuntime = (host: string) => (path: string): boolean => findsSshOfGitRuntime(path, host, file => files.has(file), HOME_BIN);
   const path = (value: string, sid = SID): string => line("def_param", { scope: "command", param: "PATH", value }, sid);
   const ssh = (program: string, service: string, shell = false, sid = SID): string => line("child_start",
     { child_id: 0, child_class: "transport/ssh", use_shell: shell, argv: [program, "git@example.test", `git-${service}-pack '/remote.git'`] }, sid);
 
   it.each<[string, string]>([
     ["push", trace(path(WITHIN), ssh("ssh", "receive"), exit(128))],
+    ["push with Windows' OpenSSH first on the PATH of the run, which git puts its own before", trace(path(within(`${WINDOWS};${HOST}`)), ssh("ssh", "receive"), exit(128))],
     ["fetch, clone and ls-remote", trace(path(WITHIN), ssh("ssh", "upload"), exit(128))],
     ["pull, which starts a fetch", trace(path(WITHIN), line("child_start", { child_id: 0, child_class: "?", use_shell: false, argv: ["git", "fetch"] }),
       path(`C:/Program Files/Git/ucrt64/libexec/git-core;${WITHIN}`, BELOW), ssh("ssh", "upload", false, BELOW), exit(128, BELOW), ended(128), exit(1))],
@@ -63,7 +67,7 @@ describe("git's ssh", () => {
 
   it.each<[string, string, string?]>([
     ["a push that worked", trace(path(WITHIN), ssh("ssh", "receive"), ended(0), exit(0))],
-    ["Windows' OpenSSH that was refused", trace(path(`C:/Program Files/Git/ucrt64/libexec/git-core;${WINDOWS};${HOST}`), ssh("ssh", "receive"), exit(128))],
+    ["Windows' OpenSSH that was refused, first where MSYSTEM is set", trace(path(`C:/Program Files/Git/ucrt64/libexec/git-core;${WINDOWS};${HOST}`), ssh("ssh", "receive"), exit(128))],
     ["an ssh the person named", trace(path(WITHIN), ssh("D:\\own\\wssh.cmd", "receive"), exit(128))],
     ["an ssh command of the person", trace(path(WITHIN), ssh("ssh", "receive", true), exit(128))],
     ["an ssh that ended by itself", trace(path(WITHIN), ssh("ssh", "receive"), ended(255), exit(128))],
@@ -75,8 +79,14 @@ describe("git's ssh", () => {
   });
 
   it("is found below the Git whose cmd folder alone is on the PATH", () => {
-    const within = `C:/Program Files/Git/ucrt64/libexec/git-core;${GIT}\\ucrt64\\bin;${GIT}\\usr\\bin;C:\\Users\\example\\bin;${GIT}\\cmd`;
-    expect(needsRuntime(`${WINDOWS};${GIT}\\cmd`)(within)).toBe(true);
+    const wrapped = `C:/Program Files/Git/ucrt64/libexec/git-core;${GIT}\\ucrt64\\bin;${GIT}\\usr\\bin;C:\\Users\\example\\bin;${GIT}\\cmd`;
+    expect(needsRuntime(`${WINDOWS};${GIT}\\cmd`)(wrapped)).toBe(true);
+  });
+
+  it("is found behind the bin of the run's home, which git puts first, only while that does not exist", () => {
+    const isFile = (file: string): boolean => files.has(file);
+    expect(findsSshOfGitRuntime(WITHIN, HOST, isFile, HOME_BIN)).toBe(true);
+    expect(findsSshOfGitRuntime(WITHIN, HOST, isFile)).toBe(false);
   });
 
   it("is looked up once, in each folder once, however long the record is", () => {
@@ -112,6 +122,17 @@ describe("the record of a run", () => {
     expect(gitShNotStarted(recorded(HOOK_NOT_STARTED), 0)).toBeUndefined();
     expect(gitShNotStarted(join(home, "none"), 1)).toBeUndefined();
     expect(gitShNotStarted(recorded(HOOK_NOT_STARTED + " ".repeat(256 * 1024)), 1)).toBeUndefined();
+  });
+
+  it.runIf(process.platform === "win32")("names git's ssh from the files on the disk, and not once the run made a bin in its home", () => {
+    const git = join(home, "Git");
+    mkdirSync(join(git, "usr", "bin"), { recursive: true });
+    for (const name of ["ssh.exe", "msys-2.0.dll"]) writeFileSync(join(git, "usr", "bin", name), "");
+    const text = trace(line("def_param", { param: "PATH", value: [join(git, "ucrt64", "libexec", "git-core"), join(home, "bin"), join(git, "usr", "bin")].join(";") }),
+      line("child_start", { child_id: 0, child_class: "transport/ssh", use_shell: false, argv: ["ssh", "git@example.test"] }), exit(128));
+    expect(gitShNotStarted(recorded(text), 1, join(git, "cmd"))).toBe("ssh");
+    mkdirSync(join(home, "bin"));
+    expect(gitShNotStarted(recorded(text), 1, join(git, "cmd"))).toBeUndefined();
   });
 
   it("keeps a target the person set", () => {
