@@ -105,7 +105,7 @@ The newer owner decision wins. What the code does was read as evidence only.
 
 Checked against commit `9b4270bb9a` and the open changes for the owner answers of 2027-01-01 (#1526, #1527, #1528 and those that follow). What those close is left out.
 
-1. PowerShell in isolation: an unquoted `*.ts` as a path asks, code with `:`, `<` or `>` is refused, and method calls are refused only after the card. Going through subfolders (`-Recurse`, `-Depth`, `findstr /s`) is refused there, while the owner asked for it on 2027-01-01: "하위폴더까지 흝을 수 있어야 함." The change for Windows after 0.17.4 closes this.
+1. PowerShell in isolation: an unquoted `*.ts` as a path asks, code with `:`, `<` or `>` is refused, and method calls are refused only after the card. Going through subfolders was asked for by the owner on 2027-01-01: "하위폴더까지 흝을 수 있어야 함." A listing (`-Recurse`, `-Depth`) runs since #1533; `findstr /s` is still refused, and so is a PowerShell search of subfolders with nobody there.
 2. With a person there, `git config user.name` is refused in isolation until the command asks to run outside it.
 3. Windows, until the change named in 1: scripts started through `cmd` and `powershell -File`, redirects and some cmdlets that edit, and `$env:TEMP` do not get the answers of the tree yet.
 

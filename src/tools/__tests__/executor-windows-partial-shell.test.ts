@@ -1,3 +1,4 @@
+import { COMMAND_LINE } from "../../__tests__/support/turn-start.js";
 import { remoteConnectionFixture } from "../../__tests__/support/remote-connection.js";
 import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { trackInvocationCorrelations, collectPermissionEvents } from "../../__tests__/support/permission-events.js";
@@ -1268,7 +1269,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
         const cardsBefore = cards.length;
 
         hasRecipient.mockReturnValue(true);
-        const [ownerAway] = await run("owner-away-attended", command, { ownerUnattended: true });
+        const [ownerAway] = await run("owner-away-attended", command, { start: COMMAND_LINE });
         expect(ownerAway?.is_error).toBe(true);
         expect(cards).toHaveLength(cardsBefore + 1);
 
@@ -1289,7 +1290,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
         check.mockRestore();
 
         hasRecipient.mockReturnValue(false);
-        const [ownerAwaySaved] = await run("owner-away-detached", command, { ownerUnattended: true });
+        const [ownerAwaySaved] = await run("owner-away-detached", command, { start: COMMAND_LINE });
         const [routineSaved] = await turnExtensionPolicyContext.run(routine, () => run("routine-detached", command));
         expect(ownerAwaySaved?.is_error).toBeUndefined();
         expect(routineSaved?.is_error).toBeUndefined();
@@ -1545,11 +1546,11 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       const latestDecision = () => check.mock.results.at(-1)?.value;
       expect((await harness.run("git-read-local", command))?.is_error).toBeUndefined();
       expect(latestDecision()).toMatchObject({ decision: "allow", reasonCode: "verified-host-read" });
-      await harness.run("git-read-away", command, { context: { ownerUnattended: true } });
+      await harness.run("git-read-away", command, { context: { start: COMMAND_LINE } });
       expect(latestDecision()).toMatchObject({ decision: "ask" });
       const cardsBeforeHeadless = harness.cards.length;
       expect((await harness.run("git-read-away-headless", command, { context: {
-        ownerUnattended: true, approvalSurface: "unavailable",
+        start: COMMAND_LINE, approvalSurface: "unavailable",
       } }))?.is_error).toBe(true);
       expect(latestDecision()).toMatchObject({ decision: "deny", reasonCode: "headless-host-rule-required" });
       expect(harness.cards).toHaveLength(cardsBeforeHeadless);

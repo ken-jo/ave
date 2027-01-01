@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fsPromises from "node:fs/promises";
+import * as journalFiles from "../session-turn-journal.js";
 import { appendFileSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -336,6 +337,44 @@ describe("in-flight sidecar recovery", () => {
       else expect(readFileSync(path, "utf8")).toBe(JSON.stringify(next));
     },
   );
+
+  it("reports the durable save when its journal is still locked and retires it on the next save", async () => {
+    await crashMidTurn([user, round1, result1], { messageId: "p", content: "partial" });
+    const repository = new SessionRepository({ aveDir: dir });
+    const recovered = repository.loadSession(SESSION) ?? [];
+    const locked = vi.spyOn(journalFiles, "removeTurnInflightRecord").mockImplementation(() => {
+      throw Object.assign(new Error("locked"), { code: "EBUSY" });
+    });
+    try {
+      await expect(repository.saveSession(SESSION, recovered)).resolves.toBeUndefined();
+      expect(locked).toHaveBeenCalled();
+      expect(existsSync(sidecarPath())).toBe(true);
+      expect(repository.loadSession(SESSION)).toEqual(recovered);
+    } finally {
+      locked.mockRestore();
+    }
+    await repository.saveSession(SESSION, recovered);
+    expect(existsSync(sidecarPath())).toBe(false);
+    expect(repository.loadSession(SESSION)).toEqual(recovered);
+  });
+
+  it.runIf(process.platform === "win32")("never retires a replacement journal while waiting for a locked one", async () => {
+    await crashMidTurn([user], { messageId: "p", content: "partial" });
+    const repository = new SessionRepository({ aveDir: dir });
+    const recovered = repository.loadSession(SESSION) ?? [];
+    const next = JSON.stringify({ v: 1, startedAt: 1234567890 });
+    const remove = vi.spyOn(journalFiles, "removeTurnInflightRecord").mockImplementationOnce(path => {
+      writeFileSync(path, next);
+      throw Object.assign(new Error("locked"), { code: "EBUSY" });
+    });
+    try {
+      await repository.saveSession(SESSION, recovered);
+      expect(remove).toHaveBeenCalledOnce();
+      expect(readFileSync(sidecarPath(), "utf8")).toBe(next);
+    } finally {
+      remove.mockRestore();
+    }
+  });
 
   it("reports a fold once per session however often the session is read", async () => {
     await crashMidTurn([user, round1, result1], { messageId: "a2-partial", content: "partial" });

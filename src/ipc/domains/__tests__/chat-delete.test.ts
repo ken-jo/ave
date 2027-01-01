@@ -21,7 +21,8 @@ import { ConversationLoop } from "../../../engine/conversation-loop.js";
 import { makeBasicConversationLoopDeps } from "../../../engine/__tests__/support/conversation-loop-fixtures.js";
 import { sessionHeldByOtherLoop } from "../../../boot/steps/conversation-wiring.js";
 import { join } from "node:path";
-import { mkdir, readFile } from "node:fs/promises";
+import { startChatDeletionRecovery } from "../../../boot/chat-deletion-recovery.js";
+import { mkdir, readFile, rmdir } from "node:fs/promises";
 import { sessionStorePath } from "../../../shared/session-store-path.js";
 import * as featureNamespace from "../../../main/storage/feature-namespace.js";
 import { removeRoutineWithRuns, RoutinesStore } from "../../../main/routines-store.js";
@@ -252,7 +253,7 @@ describe("ave:chat:sessionDelete", () => {
     }
   }));
 
-  it.each([true, false])("recovers a durable delete choice when the transcript survives: %s", (survives) => withRoutinesStore(async ({ store, dir }) => {
+  it.each([[true, false], [false, false], [true, true], [false, true]] as const)("recovers a durable delete choice (survives %s, locked %s)", (survives, locked) => withRoutinesStore(async ({ store, dir }) => {
     const memory = new MemoryManager({ aveDir: dir });
     const restarted = new MemoryManager({ aveDir: dir });
     const path = join(dir, "routines.json");
@@ -283,11 +284,34 @@ describe("ave:chat:sessionDelete", () => {
       expect(store.listPendingChatDeliveries()).toEqual([]);
       const reopened = new RoutinesStore(path);
       await reopened.load();
-      await reopened.recoverChatDeletions((id) => restarted.sessions.recoverSessionDeletion(id), (id) => restarted.sessions.hasSessionTranscript(id));
+      if (locked) {
+        const lock = join(sessionStorePath(dir), `${DELETED}.jsonl.lock`);
+        await mkdir(lock);
+        const reportFailure = vi.fn(async () => {});
+        const recovery = startChatDeletionRecovery(reopened, restarted.sessions, { reportFailure });
+        try {
+          await recovery.ready;
+          expect(reopened.isChatDeletionPending(DELETED)).toBe(true);
+          expect(reopened.listPendingChatDeliveries()).toEqual([]);
+          await restarted.sessions.saveSession(OPEN, []);
+          expect(restarted.sessions.hasSessionTranscript(OPEN)).toBe(true);
+          const pending = JSON.parse(await readFile(path, "utf8")).pendingChatDeletions;
+          expect(pending).toMatchObject([{ chatId: DELETED }]);
+          expect(pending[0].recoveryAttempts ?? 0).toBe(0);
+        } finally {
+          await rmdir(lock);
+          await recovery.settled;
+        }
+        expect(reportFailure).not.toHaveBeenCalled();
+        expect(reopened.isChatDeletionPending(DELETED)).toBe(false);
+      } else {
+        await reopened.recoverChatDeletions((id, reserve) => restarted.sessions.recoverSessionDeletion(id, { reserve }), (id) => restarted.sessions.hasSessionTranscript(id));
+      }
       expect(JSON.parse(await readFile(path, "utf8")).pendingChatDeletions).toBeUndefined();
       expect(reopened.list().map(({ id }) => id)).toEqual(survives ? [item.id] : []);
       expect(reopened.listPendingChatDeliveries()).toEqual(survives ? deliveries : []);
-      expect(restarted.sessions.wasSessionDeleted(DELETED)).toBe(!survives);
+      expect(restarted.sessions.wasSessionDeleted(DELETED)).toBe(!survives && !locked);
+      expect(restarted.sessions.hasSessionTranscript(DELETED)).toBe(survives);
     } finally {
       restarted.sessions.closeSearchIndex();
       memory.sessions.closeSearchIndex();
