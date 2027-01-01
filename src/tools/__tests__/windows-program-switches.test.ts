@@ -1,4 +1,4 @@
-import { mkdtempSync, realpathSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -59,5 +59,30 @@ describe.runIf(process.platform === "win32")("switches of Windows programs in Po
     expect(await read('cmd /c "echo hi > .\\x"')).toBeNull();
     expect(await read('cmd /c "echo hi > ..\\neighbour\\x"')).toMatchObject({ kind: "sandbox-boundary", reason: expect.stringContaining("outside the sandbox boundary") });
     expect(await read("cmd /c npm test")).toBeNull();
+  });
+
+  describe("words that are names for a native program", () => {
+    beforeAll(() => {
+      writeFileSync(join(root, "kept.txt"), "");
+      mkdirSync(join(root, "test"));
+      symlinkSync(realpathSync(tmpdir()), join(root, "PROGRA~1"), "junction");
+    });
+
+    it.each([
+      ["npm", "run", "build:web"], ["pnpm", "run", "test:unit", "--", "--watch=false"], ["cmd", "/c", "npm run build:web"], ["cmd", "/c", "npm", "run", "test:unit"],
+      ["git", "diff", "HEAD~1"], ["git", "log", "HEAD~3..HEAD~1"], ["git", "show", "HEAD~2:src/a.ts"], ["git", "log", "main..dev"], ["cmd", "/c", "git diff HEAD~1"],
+      ["git", "commit", "-m", "fix: one thing."], ["podman", "pull", "image:tag"], ["nc", "localhost:8080"], ["pytest", "kept.txt::TestCase"],
+    ])("runs %s %s %s %s %s", (...command) => expect(check(command)).toBeNull());
+
+    it.each([
+      "C:x", "c:/x", "@C:x", "kept.txt:stream", "me@host:a", "web:..\\..\\x", "web:a\\..\\..\\x", "..\\web:x", "web:\\x", "web:C:x", "~\\x", "~/x", "~", "web:~\\x", "PROGRA~1", "PROGRA~1\\x", "PROGRA~1:x", "web:PROGRA~1\\x",
+      "file:..\\x", "shell:startup", "::{0}", "\\\\?\\C:\\x", "//server/share", "/c/x", "name=kept.txt:stream", "name=..\\x", "-opt:..\\x", "web::$DATA", "HEAD:.git/config", "HEAD:.git\\hooks\\x", "fix: see ..\\x",
+    ])("keeps %s, bare and in cmd text", (word) => {
+      expect(check(["tool", word])).not.toBeNull();
+      expect(check(["cmd", "/c", "tool", word])).not.toBeNull();
+    });
+
+    it.each([["Get-Content", "web:x"], ["Get-Content", "HEAD~1"], ["Get-Content", "~"], [".\\run.ps1", "env:x"], ["Use-Tool", "env:x"]])("keeps PowerShell's own reading for %s %s", (...command) =>
+      expect(check(command)).not.toBeNull());
   });
 });
