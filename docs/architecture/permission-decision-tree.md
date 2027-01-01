@@ -219,6 +219,7 @@ With nobody there, a cell that would ask denies, except where a row says otherwi
   - A path or program that the command hides is held by the isolation, as in a script file.
   - In PowerShell only the commands of "Project programs" and "Literal project transfer" below count, and programs called with literal words one behind the other (`git status; curl.exe -q …`), because its variables, blocks (`foreach { … }`, `& { … }`), pipes and redirects do not show their commands.
   - A connection such a command opens is refused unless a rule or an earlier grant already allows its destination, or it is an address of this computer that the prompt names (see below).
+  - Files (owner decision 2026-12-31): "명령줄에서 허용으로 실행한 작업은 웹이나 파일을 읽은 뒤에도 프로젝트 안의 파일을 묻지 않고 읽고 고친다. 보호된 파일은 거절한다. 확장 기능이나 다른 에이전트의 내용을 읽은 뒤에도 같다." After such content `read_file`, `grep_files`, `list_files` and `glob_files` follow "Tainted project read", and `write_file`, `edit_file`, `multi_edit` and `apply_patch` run where the change can be restored, in the project and in the folders handed in with it. A folder search leaves protected files out. Deny and ask rules, outside, protected and secret targets, links that lead out, a turn that another agent's message started or joined, and `copy_path`, `move_file`, `delete_file` and a patch that deletes or moves a file are refused there. Writing over a project file with these tools is an edit and runs, as for a command.
 - **A refusal without an approver goes back to the model (owner decision 2026-12-24):** "승인할 사람이 없어 거부된 호출은 이유와 함께 모델에게 돌려주고, 차례는 계속된다. 같은 호출은 다시 시도하지 않는다."
 - **Owner away:** the card waits. The default is unlimited; an optional auto-skip after N minutes denies.
 - **Safety filter:** 안전 필터: 모델에 전달되는 도구 결과를 숨기거나 표시할 뿐, 어떤 권한 결정도 바꾸지 않는다.
@@ -364,7 +365,7 @@ Conditions: [rechecks and saved rules](permission-policy-design.md#no-confinemen
 
 - a secret (checked first), a protected name or a `.ave` folder below the project, a credential store, a project escape, an Ave home path other than the default workspace, a share, device or drive-relative spelling;
 - a turn that also has an approval-reason prefix, a staged source, agent-message taint or a remote controller other than the owner's remote connection or a job from the user's own computer;
-- a headless read other than in such a job, or a read in the unattended lane.
+- a headless read other than in such a job or in a run started on the command line with Allow, or a read in the unattended lane.
 
 "Work after reading", in the modes other than Allow, does not lift it, once only, for:
 

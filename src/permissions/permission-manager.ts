@@ -276,6 +276,8 @@ export interface PermissionCheckContext {
   // project roots, in a turn whose only extra principal is file content. Its other-principal floor lifts when no target is
   // a secret, protected, escaping or refused path.
   taintedProjectRead?: true;
+  /** What tools returned is all that stands against the call: no other principal's message, staged source or remote controller. */
+  onlyReadContent?: true;
   /** What the turn read does not close an address of this computer that the user wrote; absent where another agent or an app speaks. */
   typedAddressesHold?: true;
   // Rule "Work after reading": the turn's only other principal is what its own built-in file reads returned.
@@ -2309,17 +2311,32 @@ export class PermissionManager {
     const mayBeAllowedCommand = category === "shell" && context.conversationAnswers !== undefined && context.trustOrigin === "file-content";
     const afterReading = allowedForConversation || context.onlyFileReads === true && (category === "write" || category === "shell");
     const mayBeProjectWork = category === "shell" && (context.readInPersonsTurn === true || context.commandLineAllow === true);
-    const mayLift = (mayBeAllowedCommand || afterReading || mayBeProjectWork) && context.floor?.code === "other-principal" && source === "builtin";
+    const mayBeUnattendedEdit = category === "write" && isProjectFileEdit({ name: toolName, source }) && context.onlyReadContent === true && this.isUnattendedCommandLineRun(context);
+    const mayLift = (mayBeAllowedCommand || afterReading || mayBeProjectWork || mayBeUnattendedEdit) && context.floor?.code === "other-principal" && source === "builtin";
     return withLocalityDecision(() => {
       if (mayLift) {
         const before = this.evaluatePermissionInDecision(toolName, source, category, overlayTriggerOrigin, { ...context, floor: undefined, floorSetAside: true, reportUnattendedDenials: false });
-        if (mayBeAllowedCommand && before.pipelineRequest?.shellConversationGranted || mayBeProjectWork && before.pipelineRequest?.shell?.projectWork && this.runsAfterOutsideContent(before.pipelineRequest, context) || afterReading && this.isWorkAfterReading(before.pipelineRequest, category, context)) return before;
+        if (mayBeAllowedCommand && before.pipelineRequest?.shellConversationGranted || mayBeProjectWork && before.pipelineRequest?.shell?.projectWork && this.runsAfterOutsideContent(before.pipelineRequest, context) || afterReading && this.isWorkAfterReading(before.pipelineRequest, category, context)
+          || mayBeUnattendedEdit && this.isRestorableProjectEdit(before.pipelineRequest)) return before;
         // Outside the project the floor stays, so the person answers and no reviewer; the card may be answered for the conversation.
         if (category === "write" && context.fileWritePolicy?.insideProject === false && context.onlyFileReads && context.conversationAnswers !== undefined
           && this.asksOnlyAfterReading(before.pipelineRequest, context)) context = { ...context, conversationOffered: true };
       }
       return this.evaluatePermissionInDecision(toolName, source, category, overlayTriggerOrigin, context);
     });
+  }
+
+  /** The one turn that the owner started on the command line with Allow, with nobody here to answer; not a sub-agent, routine, template stage or remote controller in it. */
+  private isUnattendedCommandLineRun(context: PermissionCheckContext): boolean {
+    return context.commandLineAllow === true && context.ownerUnattended === true && (context.headless === true || context.approvalSurface === "unavailable")
+      && this.modeFor(context) === "allow" && context.remoteControllerAuthority === undefined && turnExtensionPolicyContext.getStore()?.withholdSessionAuthority !== true
+      && context.sessionId !== undefined && registeredUnattendedStageOf(context.sessionId) === undefined && approvalConversationRoot(context.sessionId) === context.sessionId;
+  }
+
+  /** The edit runs without the floor of what was read, stays in the project folders, and can be undone. */
+  private isRestorableProjectEdit(request: PermissionDecisionRequest): boolean {
+    const decision = decidePermission(request);
+    return decision.outcome === "allow" && decision.requiresCodeCheckpoint === true && request.fileWrite?.insideProject === true;
   }
 
   /** The request runs without a card. With a person here it would in Default as well: after content from outside no mode answers more for
@@ -2507,9 +2524,9 @@ export class PermissionManager {
       inspectHostFiles: !activeBrokerGuest,
       keyMaterialByName: unattended !== undefined && source === "builtin" && toolName === "grep_files",
     });
-    // Rule "Tainted project read": only an attended read, or a job from the user's own computer, lifts the floor; a protected name keeps it even though reads elsewhere skip that floor.
+    // Rule "Tainted project read": only an attended read, a job from the user's own computer, or a run started on the command line with Allow lifts the floor; a protected name keeps it even though reads elsewhere skip that floor.
     if (context.taintedProjectRead && category === "read" && floor?.code === "other-principal" && floor === context.floor && !context.secretRead &&
-      (!headless || isOwnComputerJob(context.remoteControllerAuthority)) && unattended === undefined && !isStagedTurnSource(overlayTriggerOrigin ?? null) && context.paths !== undefined && context.paths.length > 0 &&
+      (!headless || isOwnComputerJob(context.remoteControllerAuthority) || this.isUnattendedCommandLineRun(context)) && unattended === undefined && !isStagedTurnSource(overlayTriggerOrigin ?? null) && context.paths !== undefined && context.paths.length > 0 &&
       context.paths.every((path) => {
         const evidence = withoutOwnStageFloor(evidenceForPath(path), path.runtimePath);
         return path.effect === "read" && !evidence.admissionDenial && !evidence.projectEscape && !evidence.protectedControl && evidence.secret === null &&
@@ -2882,8 +2899,7 @@ export class PermissionManager {
       return !text.actsElsewhere && !(shellRestricted && text.handsOnShellText) && !(context.floorSetAside && text.commands.some(discardsFiles))
         && !namesKeptFile(text.handedOn, context.invocationCwd ?? conversationCwd);
     };
-    const commandLineWork = isolatedRootCommand && context.commandLineAllow === true && context.ownerUnattended === true && headlessShellExecution && !unattended &&
-      this.modeFor(context) === "allow" && context.remoteControllerAuthority === undefined && turnPolicy?.withholdSessionAuthority !== true &&
+    const commandLineWork = isolatedRootCommand && headlessShellExecution && this.isUnattendedCommandLineRun(context) &&
       // PowerShell shows no commands inside its blocks, so only a text whose every command Ave reads counts there.
       (shownPlan === undefined ? toolName === "bash" : staysInProject(shownPlan)) &&
       // On Windows a path such as `/etc/passwd` has no place to compare with the project; it is outside in every form of a command.

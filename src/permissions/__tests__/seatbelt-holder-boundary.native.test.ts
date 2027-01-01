@@ -596,7 +596,9 @@ describe.runIf(NATIVE)("macOS holder boundary (native)", () => {
       setMacHolderCapability({ state: "ready" });
       setMacExtensionPlan({ platform: "darwin", requestedBackend: "mxc", selectedBackend: "mxc", readiness: "ready", reason: "ready", egressIdentity: "shared" });
       const pids = [];
-      for (const [name, script] of [["plain", "exec /bin/sleep 57"], ["escape", "/usr/bin/perl -e 'use POSIX; POSIX::setsid(); exec \\"/bin/sleep\\", \\"57\\"' & echo $!; exec /bin/sleep 57"]]) {
+      // The escape reports itself once it has its own session. Before that it is still in the holder's group, which the
+      // launch gate ends with the host.
+      for (const [name, script] of [["plain", "exec /bin/sleep 57"], ["escape", "/usr/bin/perl -e 'use POSIX; POSIX::setsid(); syswrite STDOUT, \\"$$\\\\n\\"; exec \\"/bin/sleep\\", \\"57\\"' & exec /bin/sleep 57"]]) {
         const write = writes + "-" + name;
         (await import("node:fs")).mkdirSync(write);
         const started = await spawnMxcBundledHolder({ label: "test:n5-" + name, command: "/bin/sh", args: ["-c", script], baseEnv: { PATH: "/usr/bin:/bin" },

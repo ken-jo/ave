@@ -845,14 +845,14 @@ export function createPermissionPathEvidence(
         secret: createSensitivePathMatcher(path.effect, undefined, matchingCanonicalize, {
           inspectKeyMaterial: inspectHostFiles, keyMaterialByName: options.keyMaterialByName,
         }),
-        admission: createPathSensitivityMatcher(path.effect, undefined, matchingCanonicalize, true, "agent", undefined, 0, undefined, { inspectKeyMaterial: inspectHostFiles }),
+        admission: createPathSensitivityMatcher(path.effect, undefined, matchingCanonicalize, true, "agent", undefined, undefined, { inspectKeyMaterial: inspectHostFiles }),
       };
       matchers.set(path.effect, matcher);
     }
     // A content lookup binds the lexical name and resolved target to the same verified native operand. Ordinary name
     // evidence still consumes the frozen matching keys without another filesystem resolution.
     const secretMatcher = native === undefined ? matcher.secret
-      : createPathSensitivityMatcher(path.effect, undefined, matchingCanonicalize, false, "agent", undefined, 0, sealedNative ?? native);
+      : createPathSensitivityMatcher(path.effect, undefined, matchingCanonicalize, false, "agent", undefined, sealedNative ?? native);
     const secretLexical = native === undefined ? lexical : path.lexical;
     const secretCanonical = canonical;
     const named = normalize(localDriveAlias(path.lexical) ?? path.lexical);
@@ -1179,7 +1179,19 @@ function createRevalidatingCanonicalizer(): () => (path: string) => string {
  * whole file); a partial read cannot clear a key-extension name.
  */
 export function isSensitiveContent(absPath: string, bytes: Buffer, size = bytes.length): string | null {
-  return absPath ? createPathSensitivityMatcher("read", undefined, createPathCanonicalizer(), false, "agent", bytes, size)(absPath) : null;
+  return createSensitiveContentMatcher()(absPath, bytes, size);
+}
+
+/** `isSensitiveContent` for several files judged together: the policy's own locations are looked up once for all of them. */
+export function createSensitiveContentMatcher(): typeof isSensitiveContent {
+  const content: JudgedContent = { bytes: Buffer.alloc(0), size: 0 };
+  const match = createPathSensitivityMatcher("read", undefined, createPathCanonicalizer(), false, "agent", content);
+  return (absPath, bytes, size = bytes.length) => {
+    if (!absPath) return null;
+    content.bytes = bytes;
+    content.size = size;
+    return match(absPath);
+  };
 }
 
 // Reuse policy roots and compiled globs within the platform's matcher memo lifetime.
@@ -1381,7 +1393,7 @@ interface SensitivePathMatcherOptions {
 }
 
 export function createSensitivePathMatcher(effect: PathEffect = "write", spend?: () => void, canonicalize: (path: string) => string = canonicalizePathForMatch, options: SensitivePathMatcherOptions = {}): (absPath: string) => string | null {
-  return createPathSensitivityMatcher(effect, spend, canonicalize, false, "agent", undefined, 0, undefined, options);
+  return createPathSensitivityMatcher(effect, spend, canonicalize, false, "agent", undefined, undefined, options);
 }
 
 type ApplicationPath = { entry: SensitiveEntry; base: string };
@@ -1516,7 +1528,7 @@ export function filterSensitiveReadPaths(root: string, paths: readonly string[],
   try {
     const scanned = withLocalityDecision(() => {
       const evidence = readSensitivityEvidence();
-      const match = createPathSensitivityMatcher("read", undefined, canonicalizePathForMatch, false, "agent", undefined, 0, undefined, {}, evidence);
+      const match = createPathSensitivityMatcher("read", undefined, canonicalizePathForMatch, false, "agent", undefined, undefined, {}, evidence);
       return { sensitive: paths.filter(path => match(join(root, path)) !== null), fingerprint: evidence.fingerprint, recheckDrives: captureDriveLocality() };
     }, decision);
     decision = openLocalityDecision();
@@ -1534,6 +1546,9 @@ export function filterSensitiveReadPaths(root: string, paths: readonly string[],
   throw new SensitiveReadEvidenceChangedError();
 }
 
+/** The bytes read from the start of the file being judged, and its full size. */
+interface JudgedContent { bytes: Buffer; size: number }
+
 function createPathSensitivityMatcher(
   effect: PathEffect,
   spend: (() => void) | undefined,
@@ -1541,8 +1556,7 @@ function createPathSensitivityMatcher(
   admissionOnly: boolean,
   audience: KeyMaterialAudience = "agent",
   // Content already read from the file being judged; its key evidence is taken from these bytes and the full size.
-  content?: Buffer,
-  contentSize = content?.length ?? 0,
+  content?: JudgedContent,
   // A verified evidence target binds content lookup while the lexical name still contributes its own patterns.
   nativeInspectionPath?: string,
   options: SensitivePathMatcherOptions = {},
@@ -1602,7 +1616,7 @@ function createPathSensitivityMatcher(
       state.boundEvidence = keyMaterialEvidence(native);
     }
     const evidence = !inspectable ? "unknown"
-      : content !== undefined ? keyMaterialEvidenceOf(content, contentSize)
+      : content !== undefined ? keyMaterialEvidenceOf(content.bytes, content.size)
       : native === undefined ? "unknown"
       : nativeInspectionPath === undefined ? keyMaterialEvidence(native, options.keyMaterialDescriptor) : state.boundEvidence ?? "unknown";
     const result = !inspectable || evidence === "key" || (audience === "agent" && evidence === "unknown");
