@@ -2727,9 +2727,10 @@ function findShellPathPolicyViolationInDecision(
     if (!evidence || runner === "docker" || PRIVILEGE_ESCALATION_COMMANDS.has(runner)) return;
     const raw = (index: number): string => words[index]?.source.raw ?? "";
     const shown = new Set(argv.flatMap((value, index) => value === undefined ? [raw(index)] : []));
+    // Each has the budget that it would have alone, so a long line behind a runner is read as far as without it.
     for (const started of startsDirectly(argv.map((value, index) => value ?? raw(index)))) {
       const text = started.map((word) => shown.has(word) ? word : shellQuote(word)).join(" ");
-      const nested = inspectPosixShellPermissionPaths(text, folder, facts, undefined, { tokens: literalBudget.tokens, depth: literalBudget.depth + 1 }, inspectPowerShellBody, undefined, observeDirectory);
+      const nested = inspectPosixShellPermissionPaths(text, folder, facts, undefined, { tokens: { count: 0 }, depth: literalBudget.depth + 1 }, inspectPowerShellBody, undefined, observeDirectory);
       if (nested.unproven?.kind === "analysis-limit") throw new ShellExecutionError("Shell analysis total token limit exceeded");
       evidence.push(...nested.paths.filter((path) => path.deleteIntent || path.effect === "write" && path.protectedControl && !nested.gitWorkOnly));
       if (nested.deletesDriveRoot && targetProof) targetProof.deletesDriveRoot = true;

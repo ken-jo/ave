@@ -193,7 +193,7 @@ function commandFrom(words: readonly string[], start: number): string[] {
 
 /** The commands that this one starts itself, without those that they start in turn. */
 export function startsDirectly(argv: readonly string[]): string[][] {
-  return [...new Set([...startsOf(argv, 0), ...wrappedStarts(argv, 0, new Set())])].map((start) => commandFrom(argv, start));
+  return [...new Set([...startsOf(argv, 0), ...wrappedStarts(argv, 0, new Set())])].slice(0, MAX_STARTS).map((start) => commandFrom(argv, start));
 }
 
 /** The command and, behind each runner in it, the command that it starts, every one under its plain name. With `wrappers`, also the command behind a wrapper. */

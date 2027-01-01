@@ -802,6 +802,8 @@ describe("permission manager pipeline integration", () => {
     const bare = answers(deletion);
     for (const runner of ["flock f", "flock f setsid", "exec", "npx", "xargs", "xargs -n1", "watch", "arch -arm64"]) expect(answers(`${runner} ${deletion}`), runner).toEqual(bare);
     expect(answers(`find . -exec ${deletion} ';'`)).toEqual(bare);
+    // The second look does not use up the budget of a long everyday line.
+    for (const runner of ["flock f", "npx", "timeout --unknown 5"]) expect(answers(`${runner} eslint ${"src/a.ts ".repeat(250)}`).join(), runner).not.toContain("shell-analysis-limit");
     // A container has files of its own, and printed text deletes nothing.
     for (const other of ["docker exec c", "flock f echo"]) expect(answers(`${other} ${deletion}`), other).not.toEqual(bare);
   });
