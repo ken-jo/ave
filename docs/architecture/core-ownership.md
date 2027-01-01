@@ -184,6 +184,11 @@ one file link and verifies the object, size and digest before publication.
 The inline `metadata-v1` form handles up to 1 MiB. The existing upload
 channel carries `metadata-stream-v1` up to 32 MiB. A changed project
 generation can cancel an ungranted stage and prepare a detached binding.
+When a save or project detach starts during profile recovery, the host
+waits before taking any metadata locks. A per-sidecar queue preserves save
+order. Once locked, the host checks the client, home, application owner,
+restored profile and original file identities before any search repair
+intent. A sidecar replacement during recovery stops the write.
 If the peer disappears before grant, the host can prepare once more
 after the same owner has restored the profile in a new epoch. It rechecks
 the original file identity and project generation under the same lock.

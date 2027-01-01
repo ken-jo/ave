@@ -17,6 +17,8 @@ import type { RunTurnOptions } from "../turn/types.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import * as codeCheckpoints from "../../memory/code-checkpoints.js";
 import { withCodeCheckpoint } from "../../memory/code-checkpoints.js";
+import { judgeSettings } from "../../permissions/judge/__tests__/judge-request-fixture.js";
+import { VerdictCache } from "../../permissions/reviewer/verdict-cache.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { withCurrentShellRuleVersion } from "../../shared/shell-rule-version.js";
 import { currentEffectGateContext } from "../../permissions/effect-enforcement.js";
@@ -212,6 +214,8 @@ describe("work after reading a file", () => {
     async function scheduled(live: boolean, turns: StreamEvent[][][], { on = true, during }: { on?: boolean; during?: (loop: ConversationLoop) => void } = {}) {
       const permissionManager = new PermissionManager(join(root, "permissions.json"));
       permissionManager.setMode(mode);
+      permissionManager.setReviewer({ classifier: { classify: () => ({ level: "low", reason: "fine" }) }, cache: new VerdictCache(join(root, "reviews.jsonl")) });
+      permissionManager.setJudge({ settings: judgeSettings({ chain: [] }), chain: [], breaker: permissionManager.getJudgeBreaker() });
       const loop = makeLoop(turns.flat(), { permissionManager, headless: !live });
       if (during) onSource = () => during(loop);
       for (const _turn of turns) {
@@ -328,9 +332,11 @@ describe("work after reading a file", () => {
       });
     });
 
-    describe.each([".env", ".git/config", "../outside/o.md"].flatMap((path) => readers(path).map((tool) => [tool[0], path, tool] as const)))("with %s on %s", (_name, _path, tool) => {
-      it("still asks in its chat", async () => {
-        for (const before of [[], [READ], MIXED]) expect(await answer(before, tool, { live: true, on: false }), `${before.length}`).toBe("card");
+    describe.each([".env", ".git/config", "../outside/o.md"].flatMap((path) => readers(path).map((tool) => [tool[0], path, tool] as const)))("with %s on %s", (_name, path, tool) => {
+      // Before it read anything, it reads what a run with nobody there reads.
+      it("asks in its chat for a secret file, and for the others after it read something", async () => {
+        expect(await answer([], tool, { live: true, on: false })).toBe(path === ".env" ? "card" : "runs");
+        for (const before of [[READ], MIXED]) expect(await answer(before, tool, { live: true, on: false }), `${before.length}`).toBe("card");
         expect(await answer(MIXED, tool, { live: true, on: true })).toBe("card");
       });
 
