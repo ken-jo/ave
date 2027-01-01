@@ -19,8 +19,7 @@ describe("PostTurnHookChain title log", () => {
     const memoryManager = {
       sessions: {
         saveSession: vi.fn(),
-        saveSessionMetadata: vi.fn(),
-        loadSessionMetadata: vi.fn().mockReturnValue(null),
+        updateSessionMetadata: vi.fn(),
       },
     } as unknown as MemoryManager;
     const settingsService = {

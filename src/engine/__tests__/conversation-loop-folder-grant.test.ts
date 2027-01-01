@@ -23,7 +23,7 @@ import { ConversationLoop } from "../conversation-loop.js";
 import { SubAgentRunner } from "../subagent-runner.js";
 import { makePromptMemorySource } from "../../prompts/__tests__/test-helpers.js";
 import { createAgentSpawnTool } from "../../tools/agent-spawn.js";
-import { makeSubagentLoopDeps, patchLoopProvider } from "./support/subagent-loop-fixtures.js";
+import { makeChildMetadataStore, makeSubagentLoopDeps, patchLoopProvider } from "./support/subagent-loop-fixtures.js";
 import { makeBasicConversationLoopDeps, makeTurnJournalStore, ScriptedTurnProvider, toolCallRound as call } from "./support/conversation-loop-fixtures.js";
 
 // The test folders lie in the temp folder, which is otherwise always allowed and gets no folder card.
@@ -94,7 +94,7 @@ describe("a folder allowed for the conversation by a file write's card", () => {
           authorizeProject: () => ({ projectRoot: project, projectName: "project", isDefault: false }) }),
         toolRegistry,
         subAgentMemoryManager: { ...makePromptMemorySource({}), load: () => undefined, sessions: { ...makeTurnJournalStore(), saveSession: async () => undefined,
-          saveSessionMetadata: async () => undefined, listSessions: () => [], listSessionsPage: () => [] } } as never,
+          ...makeChildMetadataStore(), listSessions: () => [], listSessionsPage: () => [] } } as never,
       });
       const cards = await message([...before, call("agent_spawn", { title: "Helper", instructions: "Save it" })], options);
       return cards.filter((tool) => tool !== "agent_spawn");
