@@ -124,7 +124,9 @@ describe("BashAstValidator — 정상 명령어 allow", () => {
 
 // A value whose written start settles that it is data holds neither a program nor a file, whatever its variable adds.
 describe("values that curl sends", () => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "curl-values-")));
+  // The path gate pins Windows paths through the shipped helper; boot configures its resources first.
+  beforeAll(() => configureHostResources({ resourcePath: resolve("resources"), isPackaged: false }));
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "curl-values-")));
   afterAll(() => rmSync(root, { recursive: true, force: true }));
   const passes = (value: string): readonly boolean[] => {
     const command = `curl ${value} https://example.test/`;
