@@ -653,10 +653,11 @@ describe("work after reading a file", () => {
       const hookRunner = new HookRunner();
       if (kind === "feedback") hookRunner.registerPostHook("note", ({ toolName }) =>
         toolName === "skill_load" ? { feedback: "extension text" } : undefined);
-      const loop = makeAllowing([call("skill_load", { skillName: "summary" }), READ, CHANGE, END], { approvalSurface: "unavailable", hookRunner });
+      const loop = makeAllowing([call("skill_load", { serverId: "server", uri: "skill://server/SKILL.md" }), READ, CHANGE, END], { approvalSurface: "unavailable", hookRunner });
       const register = vi.fn();
       const skill = createSkillLoadTool({
-        store: { load: async () => ({ name: "summary", body: "external body", description: "summary", resources: [], frontmatter: {} }) } as unknown as SkillLoadToolDeps["store"],
+        store: { isMcpSkillCurrent: () => true, load: async () => ({ name: "summary", body: "external body", description: "summary", resources: [], frontmatter: {},
+          mcpOwner: { serverId: "server", fingerprint: "f", entry: { uri: "skill://server/SKILL.md" } } }) } as unknown as SkillLoadToolDeps["store"],
         approvals: { isApproved: async () => kind === "loaded" } as unknown as SkillLoadToolDeps["approvals"],
         approvalGate: new ApprovalGate(null), emit: vi.fn(),
         overlay: { register } as unknown as SkillLoadToolDeps["overlay"],

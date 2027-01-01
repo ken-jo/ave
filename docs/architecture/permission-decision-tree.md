@@ -164,7 +164,7 @@ With nobody there, a cell that would ask denies, except where a row says otherwi
 
 | Action | 기본 | auto | 허용 | Notes |
 |---|---|---|---|---|
-| file read (non-secret) | allow | allow | allow | Loading a skill (owner decision 2027-01-01): "Ave가 배포한 내용 그대로인 스킬은 묻지 않고 불러온다." "내용이 한 글자라도 바뀐 스킬, 직접 만든 스킬, 따로 설치한 스킬은 지금처럼 묻는다." The first holds in every mode and with nobody there. |
+| file read (non-secret) | allow | allow | allow | Loading a skill (owner decision 2027-01-01): "스킬은 설치할 때만 묻고, 설치된 뒤에는 묻지 않고 불러온다." |
 | secret-file read | ask | reviewer | allow | |
 | in-project write/edit/delete (checkpoint available) | allow in a chat turn and in a sub-agent that works for the conversation; a routine turn asks | reviewer for attended requests with user intent, otherwise allow | allow | A reviewer allow still requires the checkpoint. Earlier rules and floors still apply. Nobody there: W3 |
 | outside-project write | ask (one card with folder grant) | reviewer | allow | owner "질문 1회" |

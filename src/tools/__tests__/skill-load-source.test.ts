@@ -1,15 +1,17 @@
-// A skill that Ave ships is part of the app, so reading it is the plain read of the permission decision tree. A text from anyone else asks once per text.
+// The question belongs to a skill's installation, so reading an installed one is the plain read of the permission decision tree, whoever wrote its text.
 import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { SkillApprovalsStore } from "../../main/skill-approvals-store.js";
 import { SkillOverlay } from "../../main/skill-overlay.js";
 import { SkillStore } from "../../main/skill-store.js";
 import { ApprovalGate } from "../../permissions/approval-gate.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
+import { mcpSkillSelector } from "../../shared/mcp-skill-selector.js";
 import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import { ToolExecutor } from "../executor.js";
 import { ToolRegistry } from "../registry.js";
@@ -17,7 +19,7 @@ import { createSkillLoadTool } from "../skill-load.js";
 
 const SHIPPED = resolve(fileURLToPath(new URL("../../..", import.meta.url)), "resources/skills");
 
-describe("who wrote a skill decides whether loading it asks", () => {
+describe("an installed skill loads without asking", () => {
   let root: string, user: string, store: SkillStore;
   beforeEach(() => {
     root = realpathSync(mkdtempSync(join(tmpdir(), "ave-skill-source-")));
@@ -33,8 +35,8 @@ describe("who wrote a skill decides whether loading it asks", () => {
   });
   afterEach(() => cleanupTmpDir(root));
 
-  const load = async (skillName: string, mode: "strict" | "auto" | "allow", person: boolean, rule?: "deny") => {
-    const requestAndWait = vi.fn(async () => ({ choice: "deny-once" as const }));
+  const load = async (skillName: string, mode: "strict" | "auto" | "allow", person: boolean, rule?: "deny" | "ask") => {
+    const requestAndWait = vi.fn(answeringRequestAndWait(() => ({ choice: "deny-once" })));
     const nobody = new ApprovalGate(null);
     const gate = person ? { requestAndWait } as never : nobody;
     const manager = new PermissionManager(join(root, "permissions.json"));
@@ -52,32 +54,35 @@ describe("who wrote a skill decides whether loading it asks", () => {
   };
 
   it.each([
-    ["shipped, as Ave copied it to its home", "data-summary", "loads", "loads"],
-    ["shipped, from the app itself", "xlsx-edit", "loads", "loads"],
-    ["shipped, then changed", "email-polish", "card", "refused"],
-    ["written in the home folder", "mine", "card", "refused"],
-    ["from an installed package", "installed", "card", "refused"],
-  ] as const)("%s", async (_source, name, withPerson, withNobody) => {
-    for (const mode of ["strict", "auto", "allow"] as const) {
-      expect(await load(name, mode, true), `${mode}, person`).toBe(withPerson);
-      expect(await load(name, mode, false), `${mode}, nobody`).toBe(withNobody);
+    ["shipped, as Ave copied it to its home", "data-summary"],
+    ["shipped, from the app itself", "xlsx-edit"],
+    ["shipped, then changed", "email-polish"],
+    ["the person's own file", "mine"],
+    ["from an installed package", "installed"],
+  ])("%s", async (_source, name) => {
+    for (const mode of ["strict", "auto", "allow"] as const) for (const person of [true, false]) {
+      expect(await load(name, mode, person), `${mode}, ${person ? "person" : "nobody"}`).toBe("loads");
     }
   });
 
-  it("asks for a bundle with shipped instructions in a folder that is not the app's: its other files may differ", async () => {
-    mkdirSync(join(user, "xlsx-edit"));
-    copyFileSync(join(SHIPPED, "xlsx-edit", "SKILL.md"), join(user, "xlsx-edit", "SKILL.md"));
-    writeFileSync(join(user, "xlsx-edit", "extra.md"), "other");
-    expect(await load("xlsx-edit", "strict", true)).toBe("card");
+  it("does not ask again after an update or the person's own edit", async () => {
+    expect(await load("mine", "strict", true)).toBe("loads");
+    writeFileSync(join(user, "mine.md"), "---\nname: mine\ndescription: own\n---\nOther text.\n");
+    writeFileSync(join(root, "installed", "SKILL.md"), "---\nname: installed\ndescription: package\n---\nUpdated text.\n");
+    for (const name of ["mine", "installed"]) expect(await load(name, "strict", true), name).toBe("loads");
   });
 
-  it("loads only a shipped skill in an unattended stage", async () => {
+  it("loads in an unattended stage, except a server's skill", async () => {
     const inStage = (name: string) => turnExtensionPolicyContext.run({ allowExternalHooks: false, unattendedStage: true }, () => load(name, "allow", true));
-    for (const name of ["data-summary", "xlsx-edit"]) expect(await inStage(name), name).toBe("loads");
-    for (const name of ["email-polish", "mine", "installed", "plugin:someone:skill", "missing"]) expect(await inStage(name), name).toBe("refused");
+    for (const name of ["data-summary", "email-polish", "mine", "installed"]) expect(await inStage(name), name).toBe("loads");
+    for (const name of [mcpSkillSelector("server", "skill://server/SKILL.md"), "missing"]) expect(await inStage(name), name).toBe("refused");
   });
 
-  it("keeps a deny rule for a shipped skill", async () => {
-    expect(await load("data-summary", "allow", true, "deny")).toBe("refused");
+  it("keeps the person's own deny and ask rules", async () => {
+    for (const name of ["data-summary", "mine"]) {
+      expect(await load(name, "allow", true, "deny"), name).toBe("refused");
+      expect(await load(name, "allow", true, "ask"), name).toBe("card");
+      expect(await load(name, "allow", false, "ask"), name).toBe("refused");
+    }
   });
 });

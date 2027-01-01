@@ -757,7 +757,7 @@ export const en = {
   "be_compactBuiltin.instructions": "Task or follow-up instructions.",
   "be_compactBuiltin.sourceTools": "Tool names for a new run. Defaults to profile tools, otherwise the parent's scope.",
   "be_compactBuiltin.resumeId": "Resume a suspended agent using the ID from agent_list or an incomplete result. History and original tool scope persist. Use agent_guide to steer a running agent.",
-  "be_compactBuiltin.skillLoad": "Before using a skill, load its SKILL.md and follow its instructions. Use skill_read for bundled files. Reuse the result while visible and reload when gone. First reads and changed content require user approval.",
+  "be_compactBuiltin.skillLoad": "Before using a skill, load its SKILL.md and follow its instructions. Use skill_read for bundled files. Reuse the result while visible and reload when gone. An MCP server's skill requires user approval.",
   "be_compactBuiltin.skillServer": "Host-assigned MCP server ID paired with uri instead of skillName. Unlisted skills supported.",
   "be_compactBuiltin.skillUri": "MCP SKILL.md URI. Confirm unlisted resources via skills/get.",
   "be_compactBuiltin.skillName": "File or directory name matching the skill's frontmatter name.",
@@ -1488,9 +1488,8 @@ export const en = {
   "be_skillLoad.serverIdDescription": "For an MCP skill, the host-assigned server ID. Supply this with uri instead of skillName; unlisted skills are supported.",
   "be_skillLoad.uriDescription": "The MCP skill's SKILL.md resource URI, confirmed with skills/get when absent from the catalog.",
   "be_skillLoad.mcpApprovalReason": "Opt in to untrusted skill instructions that may ask the assistant to execute code on this computer. Skill '{uri}' from MCP server '{server}'. Approve this skill and its exact file digests? Normal tool permissions still apply; hooks and permission grants in the skill are ignored. Consent is off until you approve and is revoked when the file manifest changes.",
-  "be_skillLoad.toolDescription": "Reads a skill's instructions (its SKILL.md body) by name. The system prompt lists only skill names and descriptions; call this before acting on a skill, then follow the returned instructions. The result is an <ave-skill name base> block holding the body and any bundled files (fetch one with skill_read). It stays in this conversation: do not read the same skill again while its earlier result is still visible; read it again if it is gone (for example after compaction). The first read of a skill, and a read after its content changed, asks the user for approval.",
+  "be_skillLoad.toolDescription": "Reads a skill's instructions (its SKILL.md body) by name. The system prompt lists only skill names and descriptions; call this before acting on a skill, then follow the returned instructions. The result is an <ave-skill name base> block holding the body and any bundled files (fetch one with skill_read). It stays in this conversation: do not read the same skill again while its earlier result is still visible; read it again if it is gone (for example after compaction). A skill from an MCP server asks the user for approval on its first read and after its content changed.",
   "be_skillLoad.skillNameDescription": "The skill name to read (must match the file/directory name and the frontmatter name field).",
-  "be_skillLoad.approvalReason": "Reads skill '{name}' into this conversation so the assistant follows its instructions. The approval record is stored permanently and bound to the current body and its bundled file list — if either changes, confirmation is requested again.",
 
   // be_skillRead
   "be_skillRead.toolDescription": "Reads ONE bundled resource file of a skill already read with skill_load in this conversation. A skill_load result lists the skill's bundled files (references/, assets/, …); call this to fetch one on demand instead of carrying the whole bundle in the context. Call skill_load first — a skill that has not been read cannot be read from. Returns { skillName, path, content, bytes }.",
@@ -1529,7 +1528,7 @@ export const en = {
 
   // be_subagentRunner
   "be_subagentRunner.modeSkillsRecommendation": "The following skills may be useful for this task: {skills}.",
-  "be_subagentRunner.modeSkillsLoadHint": "Load them with skill_load if needed (the user approval dock will appear on first load).",
+  "be_subagentRunner.modeSkillsLoadHint": "Load them with skill_load if needed.",
 
   // be_systemPromptBuilder
   "be_systemPromptBuilder.appMessageOriginNotDirectInput": "This turn's text was not typed by the user. It came from an MCP App's UI (`ui/message`) — the user only confirmed that it may enter the conversation. (source={source})",
