@@ -46,12 +46,17 @@ export async function heldLinuxFileDenies(input: {
     }
     const real = [...new Set(paths.map(physical))].filter(path => path !== "/" && !isOwn(path)
       && (path === deny.path || !SYSTEM_FOLDERS.some(folder => atOrUnder(path, physical(folder), false) && denyCovers(deny, folder))));
-    if (real.length > MAX_PATTERN_PATHS) {
+    const inReal = new Set(real);
+    const topmost = real.filter(path => {
+      for (let above = posix.dirname(path); above !== "/"; above = posix.dirname(above)) if (inReal.has(above)) return false;
+      return true;
+    });
+    if (topmost.length > MAX_PATTERN_PATHS) {
       unheld.push(deny.rule);
       continue;
     }
     // Nothing may be opened inside a closed folder but what belongs to the run itself.
-    rows.push(...real.map(path => deny.access === "edit" ? policyFloorRow(path, "ro", "protected-name", true)
+    rows.push(...topmost.map(path => deny.access === "edit" ? policyFloorRow(path, "ro", "protected-name", true)
       : policyFloorRow(path, "denied", own.some(root => atOrUnder(root, path, false)) ? "read-boundary" : "user-deny", true)));
   }
   const open = own.filter(path => denies.some(deny => denyCovers(deny, path)) && !input.allowWrite.some(root => physical(root) === path));
@@ -63,8 +68,9 @@ export async function heldLinuxFileDenies(input: {
 }
 
 async function matching(pattern: string, grants: readonly string[], signal: AbortSignal): Promise<readonly string[]> {
-  // The lookup reads `[` as a class of characters; in a saved rule it is part of a name.
-  const literal = pattern.replaceAll("[", "[[]");
+  // Everything at any depth is closed with the entries of the first folder. The lookup reads `[` as a class of characters; in a
+  // saved rule it is part of a name.
+  const literal = pattern.replace(/\/\*\*\/\*$/u, "/*").replaceAll("[", "[[]");
   const unlistable = new Set<string>();
   const wildcard = pattern.search(/[*?]/u);
   const walkFromRoot = posix.dirname(`${pattern.slice(0, wildcard)}x`) === "/";

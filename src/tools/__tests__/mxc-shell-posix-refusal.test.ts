@@ -1,3 +1,4 @@
+import { savedFileDenies } from "../../permissions/rules/scoped-rule-matcher.js";
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { connect } from "node:net";
@@ -522,6 +523,20 @@ describe("a macOS shell that waits for its command", () => {
     const waiting = await startWaitingPosixShell(waitInput(), waitingLife);
     const launch = await command(waiting, { allowRead: [cwd, "/bin/cat", "/bin/bash"], programReads: ["/bin/cat"] });
     expect(launch.fromWaiting).toBe(true);
+  });
+
+  posixIt.each([
+    [["Read(a.txt)"], ["Read(a.txt)"], true], [[], ["Read(a.txt)"], false], [["Read(a.txt)"], [], false], [["Read(a.txt)"], ["Edit(a.txt)"], false],
+  ])("started under the saved file rules %j is for a command under %j: %s", async (waits, comes, taken) => {
+    supervisors();
+    const under = (patterns: string[]) => {
+      const denies = savedFileDenies(cwd, patterns.map(pattern => ({ pattern, action: "deny" as const })));
+      return { ...waitInput(), ...(denies === undefined ? {} : { savedFileDenies: denies }) };
+    };
+    const waiting = await startWaitingPosixShell(under(waits), waitingLife);
+    const launch = await prepareMxcPosixShellLaunch({ ...under(comes), egressToken: invocation.token, commandLine: "exec /bin/bash -c ls",
+      timeoutMs: 5000, backgroundable: true, waiting }, lifecycle);
+    expect(launch.fromWaiting).toBe(taken);
   });
 
   posixIt("is not for a command whose program its rules do not open, though the command's own line would", async () => {

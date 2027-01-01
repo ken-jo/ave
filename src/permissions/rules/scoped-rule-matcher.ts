@@ -176,8 +176,9 @@ export interface IsolatedFileDeny {
 
 export function isolatedFileDenies(denies: SavedFileDenies | undefined): readonly IsolatedFileDeny[] {
   if (denies === undefined) return [];
+  // Everything below a folder is the folder: a new name in it is closed too.
   return withLocalityDecision(() => (["read", "edit"] as const).flatMap(access => denies[access].flatMap(rule =>
-    filePatterns(fileSpecifier(rule), denies.root).map(path => ({ rule, access, path, pattern: containsGlobMetacharacter(path) })))));
+    filePatterns(fileSpecifier(rule), denies.root).map(path => path.replace(/(?:\/\*\*)+$/u, "") || "/").map(path => ({ rule, access, path, pattern: containsGlobMetacharacter(path) })))));
 }
 
 let knownFileDenies: () => readonly SavedFileDenies[] = () => [];

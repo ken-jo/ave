@@ -37,6 +37,7 @@ const SPELLINGS: readonly [string, (project: string) => string, readonly string[
   ["another case", () => "SUB/Secret.TXT", MAC ? ["sub/secret.txt"] : []],
   ["another case in a pattern", () => "SUB/Sec*.TXT", MAC ? ["sub/secret.txt"] : []],
   ["**/*", () => "**/*", FILES],
+  ["**", () => "**", FILES],
   ["project/**", project => `${project}/**`, FILES],
   ["/**", () => "/**", FILES],
   ["/", () => "/", FILES],
