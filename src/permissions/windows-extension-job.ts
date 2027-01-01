@@ -8,6 +8,7 @@ import { commitUnderAdmission } from "../shared/admission-commit.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import type { WindowsExtensionAttempt } from "./windows-extension-lifecycle.js";
 import { MxcProcessCleanupError, MxcProcessContractError, WindowsExtensionDefinitionChangedError } from "./mxc-extension-errors.js";
+import { killChild } from "../shared/process-signal.js";
 
 function readVerdictBytes(stream: Readable, size: number, signal: AbortSignal): Promise<Buffer> {
   return new Promise((resolve, reject) => {
@@ -126,7 +127,7 @@ export async function startWindowsExtensionJob(input: WindowsExtensionJobStart):
     if (empty !== undefined && code === empty) return { kind: "verified", code };
     if (child.exitCode === null && child.signalCode === null) {
       retainUnterminatedChildProcess(child, LABEL);
-      child.kill();
+      killChild(child);
     }
     return UNCONFIRMED;
   };

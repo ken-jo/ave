@@ -1,18 +1,21 @@
 // How many search processes grep_files starts. An attended search lets one search of the tree shortlist the files whose
 // contents match and starts a bound search only for those; a scheduled search must not read a file's contents before the
 // candidate is authorized, so its tree search lists names only and every admitted name gets its own bound search.
+import { EventEmitter } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const spawned = vi.hoisted(() => ({ args: [] as string[][] }));
+const spawned = vi.hoisted(() => ({ args: [] as string[][], child: undefined as EventEmitter | undefined }));
 
 vi.mock("../../main/managed-child-processes.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../main/managed-child-processes.js")>();
   const spawnManaged = ((...args: Parameters<typeof actual.spawnManaged>) => {
     spawned.args.push([...(args[1] ?? [])]);
-    return actual.spawnManaged(...args);
+    if (spawned.child !== undefined) spawned.child.emit("asked");
+    return (spawned.child as unknown as ReturnType<typeof actual.spawnManaged> | undefined) ?? actual.spawnManaged(...args);
   }) as typeof actual.spawnManaged;
   return { ...actual, spawnManaged };
 });
@@ -30,6 +33,7 @@ beforeEach(() => {
   }
   writeFileSync(join(workDir, "src", "f017.ts"), "export const rareNeedle = 1;\n");
   spawned.args.length = 0;
+  spawned.child = undefined;
 });
 
 afterEach(() => {
@@ -65,5 +69,22 @@ describe("grep_files search processes", () => {
     expect(trees[0]).toContain("--files");
     expect(trees[0]).toContain("--no-ignore");
     expect(trees[0]).not.toContain("rareNeedle");
+  });
+
+  it.each(["EMFILE", "ENFILE", "EACCES", "EAGAIN", "ENOENT"])("reports a search program that could not be started (%s), and signals nothing for it", async (code) => {
+    // As Node returns it: never a pid, and no streams when no descriptor is left. Its `error` follows.
+    const kill = vi.fn(() => { throw new Error("signalled a child that never started"); });
+    const streams = /^E[MN]FILE$/u.test(code) ? {} : { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() };
+    const child = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null, kill, ...streams });
+    spawned.child = child;
+    // Node reports it after the start was asked for, however long the search took to get there.
+    child.once("asked", () => setImmediate(() => {
+      child.emit("error", new Error(`spawn ${code}`));
+      for (const stream of Object.values(streams)) stream.end();
+      child.emit("close", -1, null);
+    }));
+    const result = await searchWithRipgrep(workDir, GrepFilesInputSchema.parse({ pattern: "rareNeedle" }), undefined);
+    expect(result).toMatchObject({ isError: true, output: expect.stringMatching(/could not start ripgrep|spawn E/u) });
+    expect(kill).not.toHaveBeenCalled();
   });
 });

@@ -17,6 +17,9 @@ import { requireMxcPolicyPipeHelper } from "../../__tests__/support/mxc-capabili
 import { createPolicyPipeHelper } from "../../__tests__/support/policy-pipe-helper.js";
 import { holdWindowsDirectory, type HeldWindowsDirectory } from "../../shared/windows-path-facts.js";
 import { createContainedShellLifecycle } from "../../tools/contained-shell-lifecycle.js";
+import { withoutRealSignals } from "../../__tests__/support/made-up-child.js";
+
+withoutRealSignals();
 
 const PIPE = String.raw`\\.\pipe\ave-mxc-0123456789abcdef0123456789abcdef`;
 
@@ -984,7 +987,8 @@ describe("native policy pipe lifecycle", () => {
     await expect(transport.release()).rejects.toThrow("client did not start");
     expect(helper.stdin.read()).toBeNull();
     expect(helper.kill).toHaveBeenCalledOnce();
-    expect(kill).toHaveBeenCalledOnce();
+    // 0, -1 and a fraction name no process of ours, so nothing is sent.
+    expect(kill).toHaveBeenCalledTimes(pid === 0x1_0000_0000 ? 1 : 0);
   });
 
   for (const response of ["ready\r\n", "ready"]) it(`fails closed on malformed readiness ${JSON.stringify(response)}`, async () => {

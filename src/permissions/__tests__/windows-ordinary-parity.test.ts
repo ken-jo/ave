@@ -58,6 +58,9 @@ import {
   setWindowsSandboxSubstrate,
 } from "../sandbox-capability.js";
 import { type MxcRankedPath, rankMxcFilesystem } from "../mxc-windows.js";
+import { MADE_UP_PID, withoutRealSignals } from "../../__tests__/support/made-up-child.js";
+
+withoutRealSignals();
 
 // A console Node: the runner itself is Electron and would open a window if a start slipped past the fixtures.
 const fixtureExecutable = () => realpathSync.native(process.env.AVE_TEST_NODE_EXEC_PATH ?? process.execPath);
@@ -297,7 +300,7 @@ function makeFixtureTarget(route: "legacy" | "mxc", scenario: string, recordCrea
         observed.events.push(`create ${route} ${scenario} ${number}`);
       }
       const child = Object.assign(new EventEmitter(), {
-        pid: 30000 + number,
+        pid: MADE_UP_PID + number,
         stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
         exitCode: null as number | null, signalCode: null,
         kill() { close(0); return true; },

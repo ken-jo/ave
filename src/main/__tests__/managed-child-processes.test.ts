@@ -41,9 +41,12 @@ import {
   trackManagedChildProcess,
 } from "../managed-child-processes.js";
 import { PROCESS_GROUP_REAPER_RESPAWN_MIN_INTERVAL_MS } from "../process-group-reaper.js";
+import { MADE_UP_PID, withoutRealSignals } from "../../__tests__/support/made-up-child.js";
+
+withoutRealSignals();
 
 class FakeChildProcess extends EventEmitter {
-  pid = -1;
+  pid = MADE_UP_PID;
   exitCode: number | null = null;
   kill = vi.fn(() => true);
 }
@@ -245,7 +248,7 @@ describe("managed child process tracking", () => {
       expect(getManagedChildProcessCount()).toBe(0);
     });
 
-    it("drains in synchronous order and retains children until their lifecycle events", async () => {
+    it("drains in order and retains children until their lifecycle events", async () => {
       Object.defineProperty(process, "platform", { value: platform });
       const first = makeChild();
       const second = makeChild();
@@ -266,8 +269,8 @@ describe("managed child process tracking", () => {
       trackManagedChildProcess(second);
 
       const drain = forceKillAndDrainManagedChildProcesses("shutdown");
-      expect(order).toEqual(["first", "logged", "second", "logged"]);
-      await Promise.resolve();
+      await vi.waitFor(() => { expect(second.kill).toHaveBeenCalledOnce(); });
+      expect(order.filter(step => step === "first" || step === "second")).toEqual(["first", "second"]);
       expect(getManagedChildProcessCount()).toBe(2);
       first.emit("close", 137, "SIGKILL");
       second.emit("close", 137, "SIGKILL");
@@ -277,6 +280,8 @@ describe("managed child process tracking", () => {
   });
 
   it("force kills tracked running child processes", () => {
+    // Windows keeps a child until its exit is seen; that has its own file.
+    Object.defineProperty(process, "platform", { value: "linux" });
     const child = makeChild();
     trackManagedChildProcess(child, { label: "test-child" });
 
@@ -291,7 +296,7 @@ describe("managed child process tracking", () => {
     trackManagedChildProcess(child, { label: "stubborn-mcp" });
 
     const drain = forceKillAndDrainManagedChildProcesses("clean-shutdown");
-    expect(child.kill).toHaveBeenCalledWith("SIGKILL");
+    await vi.waitFor(() => { expect(child.kill).toHaveBeenCalledWith("SIGKILL"); });
     expect(getManagedChildProcessCount()).toBe(1);
 
     child.exitCode = 137;
@@ -329,13 +334,15 @@ describe("managed child process tracking", () => {
     expect(getManagedChildProcessCount()).toBe(0);
   });
 
-  it("force kills and untracks one specifically cancelled child", () => {
+  it("force kills and untracks one specifically cancelled child", async () => {
+    // Windows keeps a child until its exit is seen; that has its own file.
+    Object.defineProperty(process, "platform", { value: "linux" });
     const child = makeChild();
     trackManagedChildProcess(child, { label: "device-code-login" });
 
     forceKillManagedChildProcess(child, "device-code-login-cancelled");
 
-    expect(child.kill).toHaveBeenCalledWith("SIGKILL");
+    await vi.waitFor(() => { expect(child.kill).toHaveBeenCalledWith("SIGKILL"); });
     expect(getManagedChildProcessCount()).toBe(0);
   });
 

@@ -22,6 +22,9 @@ import {
 } from "../subagent-runner.js";
 import type { TurnResult } from "../turn/types.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { MADE_UP_PID, withoutRealSignals } from "../../__tests__/support/made-up-child.js";
+
+withoutRealSignals();
 
 const COMPLETED_TURN: TurnResult = {
   text: "done",
@@ -1174,7 +1177,7 @@ describe("SubAgentRunner A2A wire security contract", () => {
     const workspace = realpathSync(mkdtempSync(join(tmpdir(), "ave-child-shell-")));
     mkdirSync(join(workspace, "sub"));
     let childSessionId = "";
-    const shell = new ChildProcess();
+    const shell = Object.assign(new ChildProcess(), { pid: MADE_UP_PID });
     shell.stdout = new PassThrough();
     shell.stderr = new PassThrough();
     const kill = vi.spyOn(shell, "kill").mockReturnValue(true);

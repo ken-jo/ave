@@ -12,6 +12,9 @@ import {
   PROCESS_GROUP_REAPER_RESPAWN_MIN_INTERVAL_MS,
   PROCESS_GROUP_REAPER_SCRIPT,
 } from "../process-group-reaper.js";
+import { withoutRealSignals } from "../../__tests__/support/made-up-child.js";
+
+withoutRealSignals();
 
 const groupAlive = (pgid: number): boolean => posixProcessExists(-pgid);
 

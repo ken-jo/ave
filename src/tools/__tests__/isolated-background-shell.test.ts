@@ -25,6 +25,9 @@ import { prepareMxcPosixShellLaunch } from "../mxc-posix-shell-launch.js";
 import { preparedShellCommand } from "../prepared-shell-invocation.js";
 import { backgroundShellManager, BashToolInputSchema, controlShellTask, endShellSession, listShellTasks, spawnWithSandbox } from "../shell-tools.js";
 import { prepareSandboxFixture } from "./support/prepared-shell.js";
+import { MADE_UP_PID, withoutRealSignals } from "../../__tests__/support/made-up-child.js";
+
+withoutRealSignals();
 
 const preparedAvailability = vi.hoisted(() => ({ current: true }));
 
@@ -81,7 +84,7 @@ function fixture(
   const completion = deferred<{ code: number; cancelled: boolean; timedOut: boolean; cleanupUnverified: boolean; rejected: boolean;
     environmentReleaseFailure?: { error: unknown } }>();
   const out = new PassThrough();
-  const child = Object.assign(new ChildProcess(), { pid: 1234, stdout: out, stderr: new PassThrough() });
+  const child = Object.assign(new ChildProcess(), { pid: MADE_UP_PID, stdout: out, stderr: new PassThrough() });
   const started = deferred<void>();
   const stop = vi.fn();
   const finish = vi.fn();

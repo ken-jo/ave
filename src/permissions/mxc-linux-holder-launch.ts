@@ -14,6 +14,7 @@ import { MxcHolderStartRefusedError, MxcProcessCleanupError, MxcProcessContractE
 import { measurePosixExecutableIdentity } from "./holder-admission-darwin.js";
 import { currentMxcRuntimeHost, linuxPrivateSocketRoots } from "./mxc-runtime-root.js";
 import type { PosixDependencyWorker } from "./sealed-dependency-worker.js";
+import { killChild, signalProcess, signalProcessGroup } from "../shared/process-signal.js";
 
 /**
  * The translation step of a Linux extension holder (design 1.3). The pinned launcher turns Ave's request into one
@@ -398,7 +399,7 @@ export async function translateLinuxHolderRequest(input: {
     kept += chunk.length;
     if (kept > RECORD_LIMIT) {
       overflowed = true;
-      child.kill("SIGKILL");
+      killChild(child, "SIGKILL");
       return;
     }
     if (!overflowed) chunks.push(chunk);
@@ -709,16 +710,16 @@ export async function startLinuxHolder(call: LinuxHolderCall, options: StartLinu
     //    Signalled only while it is still the process recorded at the ready byte, under the same parent.
     const holder = set.holder;
     if (holder !== undefined && alive(holder, reader) && (set.helper === holder || reader.parent(holder.pid) === set.helper?.pid)) {
-      try { process.kill(holder.pid, "SIGTERM"); } catch { /* gone since the check */ }
+      try { signalProcess(holder.pid, "SIGTERM"); } catch { /* gone since the check */ }
     }
     // 2. Its grace, ended early when bwrap closes.
     if (!finished()) await Promise.race([closed, sleep(TOOL_TIMEOUT_POLICY.mxcLinuxHolderTermGraceMs, undefined, { ref: false })]);
     // 3. TERM to the outer bwrap; 4. its group's KILL after the stop grace.
     if (!finished() && child.pid !== undefined) {
-      try { process.kill(child.pid, "SIGTERM"); } catch { /* gone */ }
+      try { signalProcess(child.pid, "SIGTERM"); } catch { /* gone */ }
       await Promise.race([closed, sleep(TOOL_TIMEOUT_POLICY.mxcLinuxShellStopMs, undefined, { ref: false })]);
       if (!finished()) {
-        try { process.kill(-child.pid, "SIGKILL"); } catch { /* gone */ }
+        try { signalProcessGroup(child.pid, "SIGKILL"); } catch { /* gone */ }
       }
     }
     for (const stream of endedByItself ? [child.stdin] : [child.stdin, child.stdout, child.stderr, output.stdout, output.stderr]) stream?.destroy();

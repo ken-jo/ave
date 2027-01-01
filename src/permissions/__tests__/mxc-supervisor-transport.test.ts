@@ -40,6 +40,9 @@ import { spawnManaged } from "../../main/managed-child-processes.js";
 import * as obligations from "../admitted-obligation.js";
 import * as runtimeRoot from "../mxc-runtime-root.js";
 import * as releaseGate from "../mxc-start-authorization.js";
+import { MADE_UP_PID, withoutRealSignals } from "../../__tests__/support/made-up-child.js";
+
+withoutRealSignals();
 
 vi.mock("../../main/host-resources.js", () => {
   const getHostResources = vi.fn(() => ({ resourcePath: join(process.cwd(), "resources"), isPackaged: false }));
@@ -111,7 +114,7 @@ function transportFixture(request = createMxcExtensionRequest(), holdStartWrite?
     }
     const diagnostics = new PassThrough();
     child = Object.assign(new EventEmitter(), {
-      pid: 314159, stdin: controls, stdout: events, stderr: diagnostics, stdio: [controls, events, diagnostics, liveness],
+      pid: MADE_UP_PID, stdin: controls, stdout: events, stderr: diagnostics, stdio: [controls, events, diagnostics, liveness],
       kill: vi.fn(() => { liveness.end(); events.destroy(); child.emit("close", 1, null); return true; }),
     }) as unknown as ChildProcess;
     service = new Promise<Buffer>((resolve) => liveness.once("data", resolve))
@@ -565,7 +568,7 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     await expect(f.service).rejects.toMatchObject({ code });
     expect(f.probe).not.toHaveBeenCalled();
     expect(f.spawn).not.toHaveBeenCalled();
-    expect(lifecycle).toEqual([{ type: "supervisor-started", pid: 314159 }]);
+    expect(lifecycle).toEqual([{ type: "supervisor-started", pid: MADE_UP_PID }]);
     expect(holdExecutable).toHaveBeenCalledOnce();
   });
 
@@ -1527,7 +1530,7 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     resolve(f.runtime);
     expect(await launched).toBeInstanceOf(MxcProcessContractError);
     expect(f.spawn).not.toHaveBeenCalled();
-    expect(events).toEqual([{ type: "supervisor-started", pid: 314159 }, { type: "stopped", spawnPendingAtCancellation: false }]);
+    expect(events).toEqual([{ type: "supervisor-started", pid: MADE_UP_PID }, { type: "stopped", spawnPendingAtCancellation: false }]);
     await f.service;
   });
 
@@ -1561,7 +1564,7 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     expect(await launched).toBeInstanceOf(MxcProcessContractError);
     expect(f.fixture.native.kill).toHaveBeenCalledOnce();
     expect(f.fixture.native.dispose).toHaveBeenCalledOnce();
-    expect(events).toEqual([{ type: "supervisor-started", pid: 314159 }, { type: "creating", imageChain: IMAGE_CHAIN }, { type: "spawning" }, { type: "native-created", id: 42, processHandle: "161803", supervisorPid: 314159 }, { type: "stopped", spawnPendingAtCancellation: true }]);
+    expect(events).toEqual([{ type: "supervisor-started", pid: MADE_UP_PID }, { type: "creating", imageChain: IMAGE_CHAIN }, { type: "spawning" }, { type: "native-created", id: 42, processHandle: "161803", supervisorPid: MADE_UP_PID }, { type: "stopped", spawnPendingAtCancellation: true }]);
     await f.service;
   });
 
@@ -1761,7 +1764,7 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     const f = transportFixture();
     const events: MxcProcessLifecycleEvent[] = [];
     const owned = await f.launch(undefined, (event) => events.push(event));
-    expect(events).toEqual([{ type: "supervisor-started", pid: 314159 }, { type: "creating", imageChain: IMAGE_CHAIN }, { type: "spawning" }, { type: "native-created", id: 42, processHandle: "161803", supervisorPid: 314159 }]);
+    expect(events).toEqual([{ type: "supervisor-started", pid: MADE_UP_PID }, { type: "creating", imageChain: IMAGE_CHAIN }, { type: "spawning" }, { type: "native-created", id: 42, processHandle: "161803", supervisorPid: MADE_UP_PID }]);
     expect(f.probe).toHaveBeenCalledOnce();
     expect(f.spawn.mock.calls[0]).toHaveLength(1);
     await owned.dispose();
@@ -1814,7 +1817,7 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     await new Promise<void>((resolve) => setImmediate(resolve));
     arrive(f.fixture.native as unknown as MxcProcess);
     expect(await launched).toBeInstanceOf(MxcProcessContractError);
-    expect(events).toEqual([{ type: "supervisor-started", pid: 314159 }, { type: "creating", imageChain: IMAGE_CHAIN }, { type: "spawning" }, { type: "native-created", id: 42, processHandle: "161803", supervisorPid: 314159 }, { type: "stopped", spawnPendingAtCancellation: true }]);
+    expect(events).toEqual([{ type: "supervisor-started", pid: MADE_UP_PID }, { type: "creating", imageChain: IMAGE_CHAIN }, { type: "spawning" }, { type: "native-created", id: 42, processHandle: "161803", supervisorPid: MADE_UP_PID }, { type: "stopped", spawnPendingAtCancellation: true }]);
     expect(f.fixture.native.kill).toHaveBeenCalledOnce();
     expect(f.fixture.native.dispose).toHaveBeenCalledOnce();
     expect(duplicated).toBe(true);
@@ -1920,7 +1923,7 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
   ])("rejects an invalid authenticated creation sequence: $types", async ({ types, message }) => {
     const launch = (_entry: string, _modules: string, generation: string): ChildProcess => {
       const controls = new PassThrough(), events = new PassThrough(), diagnostics = new PassThrough(), liveness = new PassThrough();
-      const child = Object.assign(new EventEmitter(), { pid: 314159, stdin: controls, stdout: events, stderr: diagnostics,
+      const child = Object.assign(new EventEmitter(), { pid: MADE_UP_PID, stdin: controls, stdout: events, stderr: diagnostics,
         stdio: [controls, events, diagnostics, liveness], kill: vi.fn(() => true) }) as unknown as ChildProcess;
       liveness.once("data", (key: Buffer) => {
         const channel = new MxcExtensionChannel(controls, events, generation, key, "supervisor", "windows-extension");

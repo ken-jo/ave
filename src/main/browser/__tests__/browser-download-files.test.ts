@@ -2,6 +2,9 @@ import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { MADE_UP_PID, withoutRealSignals } from "../../../__tests__/support/made-up-child.js";
+
+withoutRealSignals();
 
 // The helper client's lifecycle at its process boundary, on every platform: each helper process is an in-memory stand-in that says what
 // a test tells it to, and a kill ends it only when the test lets it. Only the client's timers are fake, so every bound is checked to the
@@ -11,7 +14,7 @@ class FakeHelper extends EventEmitter {
   readonly stdin = new PassThrough();
   readonly stdout = new PassThrough();
   readonly stderr = new PassThrough();
-  readonly pid = 4242;
+  readonly pid = MADE_UP_PID;
   exitCode: number | null = null;
   signalCode: NodeJS.Signals | null = null;
   input = "";

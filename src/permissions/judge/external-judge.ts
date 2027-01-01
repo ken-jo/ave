@@ -11,6 +11,7 @@ import {
 } from "./judge-contract.js";
 import { redactJudgeRequest, redactJudgeText } from "./judge-redaction.js";
 import { checkExternalCommand, checkExternalEnv, checkExternalUrl, type JudgeExternalSettings } from "./judge-settings.js";
+import { killChild, signalProcessGroup } from "../../shared/process-signal.js";
 
 const EXTERNAL_JUDGE_PROTOCOL_VERSION = 1;
 const MAX_RESPONSE_BYTES = 64 * 1024;
@@ -102,13 +103,13 @@ function runCommand(argv: readonly string[], env: Record<string, string>, body: 
     const killTree = (): void => {
       if (detached && child.pid !== undefined) {
         try {
-          process.kill(-child.pid, "SIGKILL");
+          signalProcessGroup(child.pid, "SIGKILL");
           return;
         } catch {
           // Group already gone; fall through to the direct kill.
         }
       }
-      child.kill("SIGKILL");
+      killChild(child, "SIGKILL");
     };
     const chunks: Buffer[] = [];
     const errChunks: Buffer[] = [];

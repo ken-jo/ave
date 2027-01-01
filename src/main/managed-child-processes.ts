@@ -11,6 +11,7 @@ import { raceWithAbort, sleep } from "../shared/abortable-deadline.js";
 import { runWithCeiling } from "../tools/executor-ceiling.js";
 import { createProcessGroupReaper, type ProcessGroupReaper } from "./process-group-reaper.js";
 import { spawnProcessSync } from "../shared/sync-process.js";
+import { isSignalablePid, killChild, signalProcessGroup } from "../shared/process-signal.js";
 
 const log = createLogger("ave");
 const PROCESS_TREE_KILL_TIMEOUT_MS = TOOL_TIMEOUT_POLICY.processTreeKillMs;
@@ -403,7 +404,7 @@ export function forceKillManagedChildProcesses(reason: string): number {
       const remainingMs = treeKillDeadline === undefined ? undefined : Math.max(0, treeKillDeadline - Date.now());
       if (remainingMs === 0) {
         directChildCount += 1;
-        child.kill("SIGKILL");
+        killChild(child, "SIGKILL");
       } else {
         forceKillProcessTreeSync(entry, remainingMs);
       }
@@ -911,7 +912,7 @@ export function terminateManagedProcessGroup(child: ChildProcess, forceAfterMs: 
   const pgid = entry?.processGroupId;
   if (!entry || pgid === undefined || entry.groupForceTimer || leaderExited(entry)) return;
   try {
-    process.kill(-pgid, "SIGTERM");
+    signalProcessGroup(pgid, "SIGTERM");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ESRCH") {
       entry.dispose();
@@ -1006,7 +1007,7 @@ function runWindowsTreeKill(child: ChildProcess, pid: number, holdEventLoop: boo
       timer = setTimeout(() => {
         const targetGone = targetExited || child.exitCode != null || child.signalCode != null || !processExists(pid);
         finish(null, "SIGKILL", true, targetGone);
-        try { runner.kill("SIGKILL"); } catch { /* Still try the tree again. */ }
+        try { killChild(runner, "SIGKILL"); } catch { /* Still try the tree again. */ }
       }, TOOL_TIMEOUT_POLICY.windowsProcessTreeKillMs);
       if (!holdEventLoop) {
         runner.unref?.();
@@ -1022,10 +1023,7 @@ function forceKillProcessTree(child: ChildProcess, entry?: ManagedChildProcess):
   const pending = pendingTreeKills.get(child);
   if (pending) return pending;
   const pid = child.pid;
-  if (typeof pid !== "number" || pid <= 0) {
-    child.kill("SIGKILL");
-    return;
-  }
+  if (!isSignalablePid(pid)) return;
   const completion = process.platform !== "win32" ? killPosixTree(child, entry) : (async () => {
     const holdEventLoop = entry !== undefined;
     // No runtime Windows descendant snapshot is available. Retry the full tree before terminating the root, which would lose its ancestry information.
@@ -1041,7 +1039,7 @@ function forceKillProcessTree(child: ChildProcess, entry?: ManagedChildProcess):
       if (result.exitCode === TASKKILL_PROCESS_NOT_FOUND) break;
       log.warn({ targetPid: pid, attempt, ...result }, "managed-child: taskkill /T /F failed");
     }
-    if (child.exitCode == null && child.signalCode == null) child.kill("SIGKILL");
+    if (child.exitCode == null && child.signalCode == null) killChild(child, "SIGKILL");
   })();
   return rememberTreeKill(child, completion);
 }
@@ -1066,14 +1064,11 @@ function forceKillProcessTreeSync(
     // A reaped leader can leave a reused group ID before its JS exit callback runs.
     // This window is narrower than when shutdown also signalled discovered PIDs.
     if (leaderExited(entry)) return;
-    process.kill(-processGroupId, "SIGKILL");
+    signalProcessGroup(processGroupId, "SIGKILL");
     return;
   }
 
-  if (typeof pid !== "number" || pid <= 0) {
-    child.kill("SIGKILL");
-    return;
-  }
+  if (!isSignalablePid(pid)) return;
 
   if (process.platform === "win32") {
     // One pass only, within the remaining emergency sweep budget.
@@ -1087,7 +1082,7 @@ function forceKillProcessTreeSync(
     }, "managed-child: synchronous taskkill /T /F failed");
   }
 
-  if (child.exitCode == null && child.signalCode == null) child.kill("SIGKILL");
+  if (child.exitCode == null && child.signalCode == null) killChild(child, "SIGKILL");
 }
 
 async function killPosixTree(child: ChildProcess, entry?: ManagedChildProcess): Promise<void> {
@@ -1095,9 +1090,9 @@ async function killPosixTree(child: ChildProcess, entry?: ManagedChildProcess): 
   await Promise.resolve();
   if (entry && (!managedChildren.has(entry) || leaderExited(entry))) return;
   if (entry?.processGroupId !== undefined) {
-    process.kill(-entry.processGroupId, "SIGKILL");
+    signalProcessGroup(entry.processGroupId, "SIGKILL");
     return;
   }
   // Without an owned group only the direct child has a handle. A discovered PID can be reused before delivery.
-  if (child.exitCode == null && child.signalCode == null) child.kill("SIGKILL");
+  if (child.exitCode == null && child.signalCode == null) killChild(child, "SIGKILL");
 }

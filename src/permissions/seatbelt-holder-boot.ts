@@ -19,6 +19,7 @@ import { MxcHolderStartRefusedError } from "./mxc-extension-errors.js";
 import {
   captureSeatbeltHolderFloors, closeHeldHolderLeases, composeSeatbeltHolderLaunch, gateSeatbeltHolderStartsOn, measureSeatbeltHolderLaunchers, startSeatbeltHolderNow, type SeatbeltHolder, type SeatbeltHolderLaunchers,
 } from "./seatbelt-holder-launch.js";
+import { killChild, signalProcess, signalProcessGroup } from "../shared/process-signal.js";
 
 const log = createLogger("seatbelt-holder-boot");
 
@@ -115,7 +116,7 @@ export async function proveSeatbeltHolderRoute(deps: SeatbeltHolderBootDependenc
     const b = startedB.value;
     bystander = spawn("/bin/sleep", ["59"], { stdio: "ignore" });
     // C1: the group stop misses the background job; the sweep of A's label must find and end it.
-    process.kill(-a.holder.process.pid, "SIGKILL");
+    signalProcessGroup(a.holder.process.pid, "SIGKILL");
     await a.holder.process.completion;
     if (!alive(a.job)) return unproven("the canary's background job left with its group, so the check proves nothing");
     const c1 = await runHolderSweep(helper, "sweep", a.holder.labels.holder, TOOL_TIMEOUT_POLICY.mxcMacHolderSweepMs, a.holder.exitBaseline);
@@ -134,11 +135,11 @@ export async function proveSeatbeltHolderRoute(deps: SeatbeltHolderBootDependenc
     if (error instanceof MxcHolderStartRefusedError) return unproven(`a canary did not start: ${error.message}`);
     return unproven(errorMessage(error));
   } finally {
-    bystander?.kill("SIGKILL");
+    killChild(bystander, "SIGKILL");
     await Promise.allSettled(holders.map(holder => holder.dispose("holder boot check")));
     // A failed check may leave a canary's escaped job; Ave started it, so Ave ends it.
     for (const job of jobs) {
-      try { process.kill(job, "SIGKILL"); } catch { /* already gone */ }
+      try { signalProcess(job, "SIGKILL"); } catch { /* already gone */ }
     }
     rmSync(work, { recursive: true, force: true });
   }
@@ -223,7 +224,7 @@ export function startHolderWatcher(helper: HolderSweepHelper, input: { readonly 
       if (child === undefined || child.exitCode !== null) return false;
       const exited = new Promise<number | null>(resolve => child.once("exit", code => resolve(code)));
       child.stdin?.end();
-      const timer = setTimeout(() => child.kill("SIGKILL"), TOOL_TIMEOUT_POLICY.mxcMacHolderSweepMs);
+      const timer = setTimeout(() => killChild(child, "SIGKILL"), TOOL_TIMEOUT_POLICY.mxcMacHolderSweepMs);
       const code = await exited;
       clearTimeout(timer);
       if (code !== 0) log.warn({ code }, "holder watcher's quit sweep was not clean");

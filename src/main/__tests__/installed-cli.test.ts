@@ -14,6 +14,9 @@ import { createPrivateDirectories } from "../codex-executable-location.js";
 import { CodexUserRuntimeLocator } from "../codex-user-runtime.js";
 import { InstalledCliCheck, InstalledCliUnsettledError, isStartableCliPath, resolveRunnableFile } from "../installed-cli.js";
 import { RuntimeProcessFixture } from "./support/runtime-process.js";
+import { withoutRealSignals } from "../../__tests__/support/made-up-child.js";
+
+withoutRealSignals();
 
 vi.mock("node:child_process", async (importOriginal) =>
   (await import("../../__tests__/support/native-executable.js")).maskFixtureAncestorAcl(await importOriginal<typeof import("node:child_process")>()));
