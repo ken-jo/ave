@@ -8,7 +8,8 @@ import {
 import { isDestructiveShellText } from "../reviewer/risk-classifier.js";
 import { MAX_SHELL_ANALYSIS_TOKENS } from "../../shared/shell-analysis-limits.js";
 import { isShellFloorLiteralData } from "./shell-floor-policy.js";
-import { isDestructiveShellArgv, noReusableRuleReason, MAX_LITERAL_COMMAND_LENGTH } from "./shell-prefix-values.js";
+import { literalShellBodies } from "../../shared/shell-literal-bodies.js";
+import { isDestructiveShellArgv, noReusableRuleReason, MAX_LITERAL_COMMAND_LENGTH, SHELLS } from "./shell-prefix-values.js";
 import { errorMessage } from "../../shared/error-message.js";
 import { readCommandLineText } from "./project-work.js";
 import { literalRuleWord, type RuleSpecifier } from "./rule-specifier.js";
@@ -344,6 +345,21 @@ function handedOnCommands(program: ShellStatement): readonly ShellRuleCommand[] 
   return readCommandLineText(program).carried.map((argv) => ({ argv, rawWords: argv, raw: argv.join(" "), allowBlockers: [] }));
 }
 
+/** These commands and those in the fixed text they give a nested shell. For deny rules only (owner decision 2026-12-25); ask and allow rules judge the command as written. */
+function withNestedShellText(commands: readonly ShellRuleCommand[]): readonly ShellRuleCommand[] {
+  return commands.flatMap((command) => {
+    const argv = command.argv.slice(wrapperPrefixLength(command.argv));
+    const shell = SHELLS.includes(baseProgram(argv[0] ?? ""));
+    // The first word that is no option: the text of `-c`, or a script, and what follows a script is its own.
+    const operand = argv.findIndex((word, index) => index > 0 && !/^[-+]/u.test(word ?? "-") && !/^(?:[-+][A-Za-z]*[oO]|--rcfile|--init-file)$/u.test(argv[index - 1] ?? ""));
+    const texts = literalShellBodies(argv, "bash").filter((body) => body.dialect !== "powershell" && (!shell || operand < 0 || body.index <= operand)).map((body) => body.text);
+    return [command, ...texts.flatMap((text) => {
+      const shape = syntaxShapeOf(asParsedShellCommand(text));
+      return shape.ok ? withNestedShellText(shape.commands) : [];
+    })];
+  });
+}
+
 export function evaluateShellRules(input: ShellCommandInput, rules: ShellRuleSet, cwd?: string): ShellRuleEvaluation {
   const parsed = asParsedShellCommand(input);
   const command = parsed.command;
@@ -377,7 +393,7 @@ export function evaluateShellRules(input: ShellCommandInput, rules: ShellRuleSet
       });
     });
     const analysisComplete = shape.ok && shape.hidden.length === 0;
-    const deny = rules.deny.length > 0 ? matching(rules.deny, [...visible, ...(parsed.analysis.ok ? handedOnCommands(parsed.analysis.program) : [])]) : undefined;
+    const deny = rules.deny.length > 0 ? matching(rules.deny, [...withNestedShellText(visible), ...(parsed.analysis.ok ? handedOnCommands(parsed.analysis.program) : [])]) : undefined;
     if (deny) return { decision: "deny", analysisComplete, pattern: deny.pattern, reason: `deny rule ${deny.pattern}` };
     const ask = matching(rules.ask, visible);
     if (ask) return { decision: "ask", analysisComplete, askMatch: ask.pattern, reason: `ask rule ${ask.pattern}` };
