@@ -82,6 +82,10 @@ it.runIf(process.platform !== "win32")("reads no folder again for the next start
     reads.mockClear();
     expect(closed(await look(`${basename(project)}-home-2`))).toHaveLength(3);
     expect(reads).not.toHaveBeenCalled();
+    // After a change, only the folder that changed.
+    writeFileSync(join(project, "a/b/more.txt"), "");
+    await look(`${basename(project)}-home-3`);
+    expect(reads.mock.calls.map(([path]) => String(path)).filter(path => path.startsWith(`${project}/`))).toEqual([join(project, "a/b")]);
   } finally {
     reads.mockRestore();
     syncBuiltinESMExports();

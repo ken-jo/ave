@@ -381,7 +381,7 @@ function bubblewrapRequestCore(input: {
   const own = (input.ownEndpoints ?? []).map(({ sockets, endpoint }) => ownLinuxSocketEndpoint(sockets, endpoint));
   const readonlyPaths = [...new Set([...grants.readonly, helperFolder, ...own])];
   assertSocketNamespaceMasked({ readwrite: grants.readwrite, readonly: readonlyPaths, denied: grants.denied }, own);
-  if (grants.readwrite.length + readonlyPaths.length + grants.denied.length > 400) {
+  if (grants.readwrite.length + readonlyPaths.length + grants.denied.length > 400 + (lookups.savedRuleMounts ?? 0)) {
     throw new Error("Container grant limit exceeded by the filter helper");
   }
   const env: Record<string, string> = Object.fromEntries(Object.entries(input.env).filter(([key]) => !PROXY_VARIABLES.test(key)));
