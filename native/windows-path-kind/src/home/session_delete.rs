@@ -5,8 +5,8 @@ use super::{
     descriptor::RawAcl,
     handles::*,
     replace::{
-        home_and_user, open_directory, private_acl, regular, stamp, valid_session_id,
-        verify_sessions,
+        TranscriptOwner, home_and_user, open_directory, private_acl, regular, stamp,
+        valid_session_id, verify_sessions,
     },
     stage::{Stage, digest},
 };
@@ -84,6 +84,7 @@ pub(super) fn update_marker(home: &str, message: &str, grant: impl FnOnce() -> b
     };
     let marker = open(&marker_name, if clear { DELETE } else { APPEND })?;
     let transcript = open(&transcript_name, 0)?;
+    let owner = TranscriptOwner::default();
     let verify = || -> Result<()> {
         chain.verify()?;
         let acl = verify_sessions(root, root_id, &sessions, sessions_id, &user)?;
@@ -92,8 +93,12 @@ pub(super) fn update_marker(home: &str, message: &str, grant: impl FnOnce() -> b
             (&transcript, transcript_id, &transcript_name),
         ] {
             if let Some(file) = file {
-                regular(file)?;
-                private_acl(read_descriptor(file)?.1, &user, Some((&acl, false)))?;
+                if name == &transcript_name {
+                    owner.verify(file, &user, &acl)?;
+                } else {
+                    regular(file)?;
+                    private_acl(read_descriptor(file)?.1, &user, Some((&acl, false)))?;
+                }
                 require(stamp(file)? == expected)?;
             } else {
                 require(expected.is_empty() && open(name, 0)?.is_none())?;
@@ -206,6 +211,7 @@ pub(super) fn retire_session(
     let transfer = open(checkpoints.as_ref(), ".transfer")?;
     let metadata = open(parent, ".meta.json")?;
     let transcript = open(parent, ".jsonl")?;
+    let owner = TranscriptOwner::default();
     let verify = || -> Result<()> {
         chain.verify()?;
         let acl = verify_sessions(root, root_id, &sessions, sessions_id, &user)?;
@@ -233,12 +239,17 @@ pub(super) fn retire_session(
                 };
                 return require(expected.is_empty() && open(dir, suffix)?.is_none());
             };
-            regular(file)?;
-            private_acl(
-                read_descriptor(file)?.1,
-                &user,
-                Some((parent_acl.ok_or(REFUSED)?, false)),
-            )?;
+            let verified_parent = parent_acl.ok_or(REFUSED)?;
+            if suffix == ".jsonl" {
+                owner.verify(file, &user, verified_parent)?;
+            } else {
+                regular(file)?;
+                private_acl(
+                    read_descriptor(file)?.1,
+                    &user,
+                    Some((verified_parent, false)),
+                )?;
+            }
             require(stamp(file)? == expected)
         };
         check(&marker, marker_id, ".deleted", Some(&acl))?;

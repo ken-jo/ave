@@ -5,8 +5,7 @@ use super::{
     configuration::{borrowed_file, digest_base64},
     handles::*,
     replace::{
-        home_and_user, open_directory, private_acl, regular, stamp, valid_session_id,
-        verify_sessions,
+        TranscriptOwner, home_and_user, open_directory, stamp, valid_session_id, verify_sessions,
     },
 };
 use crate::windows::*;
@@ -118,16 +117,11 @@ fn publish(
             REFUSED,
         )
         .ok()??;
+    let owner = TranscriptOwner::default();
     let verify = || -> Option<()> {
         chain.verify().ok()?;
         let parent = verify_sessions(root, root_id, &sessions, sessions_id, &user).ok()?;
-        regular(&target).ok()?;
-        private_acl(
-            read_descriptor(&target).ok()?.1,
-            &user,
-            Some((&parent, false)),
-        )
-        .ok()?;
+        owner.verify(&target, &user, &parent).ok()?;
         Some(())
     };
     let mut file = borrowed_file(&target);

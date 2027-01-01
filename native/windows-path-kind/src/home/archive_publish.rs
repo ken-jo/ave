@@ -6,8 +6,8 @@ use super::{
     descriptor::RawAcl,
     handles::*,
     replace::{
-        home_and_user, open_directory, private_acl, regular, stamp, valid_session_id,
-        verify_sessions,
+        TranscriptOwner, home_and_user, open_directory, private_acl, regular, stamp,
+        valid_session_id, verify_sessions,
     },
     stage::{Stage, digest},
 };
@@ -101,6 +101,7 @@ pub(super) fn publish(home: &str, request: &str, grant: impl FnOnce() -> bool) -
     } else {
         Some(open(&folder, &snapshot, SHARE_READ)?.ok_or(REFUSED)?)
     };
+    let owner = TranscriptOwner::default();
     let verify_file = |file: &Handle, acl: &RawAcl, expected: &str| -> Result<()> {
         regular(file)?;
         private_acl(read_descriptor(file)?.1, &user, Some((acl, false)))?;
@@ -115,7 +116,8 @@ pub(super) fn publish(home: &str, request: &str, grant: impl FnOnce() -> bool) -
             (&checkpoints, checkpoints_id),
             (&folder, folder_id),
         )?;
-        verify_file(&transcript, &acl, live)?;
+        owner.verify(&transcript, &user, &acl)?;
+        require(stamp(&transcript)? == live)?;
         if let Some(file) = &original {
             verify_file(file, &inner, saved)?;
             require(revision(id, file)? == copy)?;
@@ -150,6 +152,88 @@ pub(super) fn publish(home: &str, request: &str, grant: impl FnOnce() -> bool) -
             },
         },
     )
+}
+
+#[cfg(test)]
+pub(super) fn exercise_private_archive(
+    home: &str,
+    sessions: &std::path::Path,
+    proof: &str,
+    id: &str,
+) -> String {
+    use super::{
+        archive::archive_session, configuration, identity::Identity, replace::replace_configuration,
+    };
+    use std::{
+        fs,
+        os::windows::ffi::OsStrExt,
+        time::{Duration, Instant},
+    };
+    let open = |path: &std::path::Path| {
+        open_absolute(
+            &path.as_os_str().encode_wide().collect::<Vec<_>>(),
+            READ_ONLY,
+            SHARE_ALL,
+            0x02000000 | OPEN_REPARSE,
+        )
+        .unwrap()
+    };
+    let key = |file: &Handle| admission::identity_key(admission::identity(file).unwrap());
+    let user = Identity::current().unwrap();
+    let creation = Creation::new(&user.sid).unwrap();
+    let root = open_directory(&creation, &open(sessions), ".checkpoints", false).unwrap();
+    let dir = open_directory(&creation, &root, id, true).unwrap();
+    let prefix = format!("{proof}\n{}\n{}", key(&root), key(&dir));
+    let checkpoints = sessions.join(".checkpoints");
+    let transfer = checkpoints.join(format!("{id}.transfer"));
+    let snapshot = checkpoints.join(id).join("7.jsonl");
+    let transcript = sessions.join(format!("{id}.jsonl"));
+    let source = revision(id, &open(&transcript)).unwrap();
+    let fields = format!("{source}\n{}\n2\n0\n1\n{}", "b".repeat(64), "c".repeat(64));
+    let body = marker("7", &fields.split('\n').collect::<Vec<_>>()).unwrap();
+    let hash = digest(&mut body.as_bytes()).unwrap();
+    let live = stamp(&open(&transcript)).unwrap();
+    let publish =
+        format!("checkpoint-publish-v1\n{prefix}\ntransfer\n7\n\n{hash}\n{fields}\n{live}\n");
+    assert_eq!(replace_configuration(home, &publish, || true), b'C');
+    let intent = stamp(&open(&transfer)).unwrap();
+    let bytes = fs::read(&transcript).unwrap();
+    let link = format!(
+        "archive-v1\n{prefix}\nlink\n7\n{live}\n{}\n{intent}\n{fields}",
+        bytes.len()
+    );
+    let until = Instant::now() + Duration::from_secs(30);
+    assert_eq!(archive_session(home, &link, until, || false), None);
+    if read_descriptor(&open(&transcript))
+        .unwrap()
+        .1
+        .owner
+        .as_deref()
+        == Some(super::root::ADMINISTRATORS)
+    {
+        assert_eq!(
+            archive_session(home, &link, until, || true),
+            Some("archive-unsupported")
+        );
+    }
+    assert!(!snapshot.exists());
+    let digest =
+        configuration::digest(&mut configuration::borrowed_file(&open(&transfer))).unwrap();
+    let retire =
+        format!("checkpoint-retire-v1\n{prefix}\ntransfer\n7\n{intent}\n{digest}\n{fields}");
+    assert_eq!(replace_configuration(home, &retire, || true), b'C');
+    let copy = format!("archive-v1\n{prefix}\ncopy\n7\n{live}\n{}\n", bytes.len());
+    assert_eq!(archive_session(home, &copy, until, || false), None);
+    assert!(!snapshot.exists());
+    assert_eq!(
+        archive_session(home, &copy, until, || true),
+        Some("archive-copied")
+    );
+    assert_eq!(fs::read(&snapshot).unwrap(), bytes);
+    let file = open(&snapshot);
+    assert_ne!(key(&file), key(&open(&transcript)));
+    private_acl(read_descriptor(&file).unwrap().1, &user, None).unwrap();
+    key(&root)
 }
 
 #[cfg(test)]

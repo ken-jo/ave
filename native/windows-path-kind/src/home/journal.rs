@@ -7,8 +7,8 @@ use super::{
     handles::*,
     identity::Identity,
     replace::{
-        home_and_user, open_directory, private_acl, regular, stamp, valid_session_id,
-        verify_sessions,
+        TranscriptOwner, home_and_user, open_directory, private_acl, regular, stamp,
+        valid_session_id, verify_sessions,
     },
 };
 use crate::{
@@ -137,19 +137,16 @@ fn settle(
     };
     let journal = open(&folder.handle, NAME, READ_ONLY | DELETE)?;
     let transcript = open(&sessions, &format!("{id}.jsonl"), READ_ONLY)?;
+    let owner = TranscriptOwner::default();
     let verify = || -> Result<()> {
         chain.verify()?;
         let acl = verify_sessions(root, root_id, &sessions, sessions_id, &user)?;
         let inner = folder.verify(&acl, &user)?;
-        for (file, expected, parent) in [
-            (&journal, journal_id, &inner),
-            (&transcript, transcript_id, &acl),
-        ] {
-            regular(file)?;
-            private_acl(read_descriptor(file)?.1, &user, Some((parent, false)))?;
-            if stamp(file)? != expected {
-                return Err(REFUSED.into());
-            }
+        regular(&journal)?;
+        private_acl(read_descriptor(&journal)?.1, &user, Some((&inner, false)))?;
+        owner.verify(&transcript, &user, &acl)?;
+        if stamp(&journal)? != journal_id || stamp(&transcript)? != transcript_id {
+            return Err(REFUSED.into());
         }
         Ok(())
     };

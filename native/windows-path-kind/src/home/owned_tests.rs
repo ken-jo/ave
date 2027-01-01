@@ -314,6 +314,11 @@ fn session_replacement(
     .unwrap();
     let directory_id = admission::identity_key(admission::identity(&sessions).unwrap());
     drop(sessions);
+    let checkpoints = directory.join(".checkpoints");
+    fs::create_dir(&checkpoints)?;
+    let lifecycle = "4ecf664f-824b-437f-8741-4a5ad5e04372";
+    fs::write(directory.join(format!("{lifecycle}.jsonl")), b"\n")?;
+    transcript_lifecycle(&directory, lifecycle);
     let id = "a2a-wire-8ab-12345678-1234-1234-1234-123456789abc";
     let target = directory.join(format!("{id}.jsonl"));
     let stamp = || {
@@ -491,8 +496,6 @@ fn session_replacement(
     assert_eq!(fs::read(&target)?, b"\n");
     assert_eq!(fs::read(&alias)?, b"\n");
     let archive = |number: &str| request(&format!("{}@{number}", stamp()));
-    let checkpoints = directory.join(".checkpoints");
-    fs::create_dir(&checkpoints)?;
     let folder = checkpoints.join(id);
     fs::create_dir(&folder)?;
     fs::write(folder.join("1.jsonl"), b"\n")?;
@@ -989,4 +992,165 @@ fn journal_transaction(
     assert!(!settle_journal(home, &oversized, unavailable));
     assert_eq!(fs::metadata(&journal)?.len(), 32 * 1024 * 1024 + 1);
     Ok(())
+}
+
+// Drive the same protocol on the ordinary scratch file and the CI-owned
+// legacy file. The caller creates an isolated, single-row fixture.
+fn transcript_lifecycle(dir: &std::path::Path, id: &str) {
+    use super::{append::append_session, journal::settle_journal, replace::stamp};
+    let home = dir.parent().unwrap();
+    let open = |p: &std::path::Path| {
+        open_absolute(
+            &p.as_os_str().encode_wide().collect::<Vec<_>>(),
+            super::handles::READ_ONLY,
+            SHARE_ALL,
+            0x02000000 | OPEN_REPARSE,
+        )
+        .unwrap()
+    };
+    let version = |p: &std::path::Path| stamp(&open(p)).unwrap();
+    let key = |p: &std::path::Path| admission::identity_key(admission::identity(&open(p)).unwrap());
+    let user = Identity::current().unwrap();
+    let sid = String::from_utf16(&user.principal().unwrap()).unwrap();
+    let proof = format!("{sid}\n{}\n{}\n{id}", key(home), key(dir));
+    let home = hex(home.as_os_str().encode_wide().flat_map(u16::to_le_bytes));
+    let source = dir.join(format!("{id}.jsonl"));
+    let marker = dir.join(format!(".{id}.deleted"));
+    let stamp = || version(&source);
+    assert_eq!(fs::read(&source).unwrap(), b"\n");
+    let before = super::handles::read_descriptor(&open(&source)).unwrap().1;
+    let body = "{\"text\":\"\u{d55c}\u{ae00}\"}\n{}\n";
+    let hash = "ucgOFWG1duafT/BW1Ig2dD9/5dO4mRPflVCr2Ntq5/A=";
+    let append = format!(
+        "append-v1\n{proof}\n{}\n1\n{}\n{hash}\n{body}",
+        stamp(),
+        body.len()
+    );
+    assert!(append_session(&home, &append, || false).is_none());
+    assert!(append_session(&home, &append, || true).is_some());
+    let send = |request: &str, allow: bool| replace_configuration(&home, request, || allow);
+    let touch = format!("touch-v1\n{proof}\n{}\nbump", stamp());
+    assert_eq!(send(&touch, false), b'X');
+    assert_eq!(send(&touch, true), b'C');
+    let journal = format!(
+        "journal-v1\n{proof}\n\n\n22\ndpRqDyAcPHO4CE1ORkegZBeVmtQSdkyPMX5VmxDsttE=\n{{\"v\":1,\"startedAt\":42}}"
+    );
+    assert_eq!(send(&journal, true), b'C');
+    let folder = dir.join(id);
+    let inflight = folder.join("turn-inflight.json");
+    let folded = format!(
+        "journal-folded-v1\n{proof}\n{}\n{}\n{}",
+        key(&folder),
+        version(&inflight),
+        stamp()
+    );
+    assert!(settle_journal(&home, &folded, |_, _| panic!(
+        "unexpected comparison"
+    )));
+    assert!(!inflight.exists());
+    let checkpoints = super::archive_publish::exercise_private_archive(&home, dir, &proof, id);
+    let mark = format!("session-marker-v1\n{proof}\nmark\n\n{}", stamp());
+    assert_eq!(send(&mark, false), b'X');
+    assert!(!marker.exists());
+    assert_eq!(send(&mark, true), b'C');
+    // Recovery finds a live transcript and must only clear its own marker.
+    let clear = format!(
+        "session-marker-v1\n{proof}\nclear\n{}\n{}",
+        version(&marker),
+        stamp()
+    );
+    assert_eq!(send(&clear, true), b'C');
+    assert_eq!(send(&mark, true), b'C');
+    let delete = format!(
+        "session-delete-v1\n{proof}\n{}\n{checkpoints}\n\n\n{}",
+        version(&marker),
+        stamp()
+    );
+    assert_eq!(send(&delete, false), b'X');
+    assert_eq!(fs::read(&source).unwrap(), format!("\n{body}").as_bytes());
+    assert!(before == super::handles::read_descriptor(&open(&source)).unwrap().1);
+    assert_eq!(send(&delete, true), b'C');
+    assert!(!source.exists());
+    assert_eq!(send(&clear, true), b'X');
+    let retire = format!("session-marker-v1\n{proof}\nclear\n{}\n", version(&marker));
+    assert_eq!(send(&retire, true), b'C');
+    assert!(!marker.exists());
+}
+
+// The hosted owner differential creates a new isolated fixture.
+// It exercises the real owner SID, not a non-elevated token.
+#[test]
+#[ignore = "requires the hosted owner fixture"]
+fn hosted_transcript_owners() {
+    use super::{
+        handles::{READ_ONLY, read_descriptor},
+        replace::TranscriptOwner,
+        root::ADMINISTRATORS,
+    };
+    for (key, expected) in [
+        ("AVE_CI_OWNER_CLAIM_DIFFERENTIAL", "1"),
+        ("GITHUB_ACTIONS", "true"),
+        ("RUNNER_ENVIRONMENT", "github-hosted"),
+    ] {
+        assert_eq!(std::env::var(key).as_deref(), Ok(expected));
+    }
+    let user = Identity::current().unwrap();
+    assert!(user.administrator);
+    let folder = PathBuf::from(std::env::var_os("AVE_CI_TRANSCRIPT_DIR").unwrap());
+    let id = std::env::var("AVE_CI_TRANSCRIPT_ID").unwrap();
+    assert!(super::replace::valid_session_id(&id));
+    let temp = PathBuf::from(std::env::var_os("RUNNER_TEMP").unwrap())
+        .canonicalize()
+        .unwrap();
+    let expected = temp
+        .join(format!("ave-owner-claim-{}", id.replace('-', "")))
+        .join("profile")
+        .join("sessions");
+    assert!(folder.canonicalize().unwrap() == expected);
+    let legacy = format!("{id}.jsonl");
+    let parent = open_absolute(
+        &folder.as_os_str().encode_wide().collect::<Vec<_>>(),
+        READ_ONLY,
+        SHARE_ALL,
+        0x02000000 | OPEN_REPARSE,
+    )
+    .unwrap();
+    let acl = super::replace::private(&parent, &user).unwrap();
+    let creation = Creation::new(&user.sid).unwrap();
+    let mut control = None;
+    for (name, owner) in [
+        ("control.jsonl", user.sid.as_slice()),
+        (legacy.as_str(), ADMINISTRATORS),
+    ] {
+        let file = creation
+            .relative(
+                &HomeOpen {
+                    access: READ_ONLY,
+                    share: SHARE_ALL,
+                    disposition: OPEN,
+                    directory: false,
+                    no_reparse: true,
+                },
+                &parent,
+                &ascii(name),
+                false,
+                "Missing owner fixture",
+            )
+            .unwrap()
+            .unwrap();
+        let descriptor = read_descriptor(&file).unwrap().1;
+        assert!(descriptor.owner.as_deref() == Some(owner));
+        if let Some(expected) = &control {
+            assert!(&descriptor.dacl == expected);
+            assert!(super::replace::private_acl(descriptor, &user, Some((&acl, false))).is_err());
+        } else {
+            control = Some(descriptor.dacl);
+        }
+        let proof = TranscriptOwner::default();
+        proof.verify(&file, &user, &acl).unwrap();
+        proof.verify(&file, &user, &acl).unwrap();
+    }
+    drop(super::replace::open_directory(&creation, &parent, ".checkpoints", true).unwrap());
+    drop(parent);
+    transcript_lifecycle(&folder, &id);
 }

@@ -5,8 +5,8 @@ use super::{
     handles::*,
     recovery::unique_suffix,
     replace::{
-        home_and_user, open_directory, private_acl, regular, stamp, valid_session_id,
-        verify_sessions,
+        TranscriptOwner, home_and_user, open_directory, private_acl, regular, stamp,
+        valid_session_id, verify_sessions,
     },
 };
 use crate::{
@@ -143,6 +143,7 @@ fn archive(
         (READ_ONLY | APPEND | DELETE, SHARE_READ)
     };
     let source = open(&sessions, &ascii(&format!("{id}.jsonl")), access, share)?.ok_or(REFUSED)?;
+    let owner = TranscriptOwner::default();
     let verify = || -> Result<()> {
         require(Instant::now() < until)?;
         chain.verify()?;
@@ -156,9 +157,10 @@ fn archive(
             require(stamp(entry)? == *marker_id)?;
             private_acl(read_descriptor(entry)?.1, &user, Some((&outer, false)))?;
         }
-        private_acl(read_descriptor(&source)?.1, &user, Some((&acl, false)))?;
         require(stamp(&source)? == *source_id && size(source.raw()).ok() == Some(bytes as i64))?;
         if let Some(link) = &snapshot {
+            // Two existing names always require the original, stricter proof.
+            private_acl(read_descriptor(&source)?.1, &user, Some((&acl, false)))?;
             for entry in [&source, link] {
                 let info = legacy(entry.raw()).map_err(Error::system(REFUSED))?;
                 require(
@@ -168,7 +170,7 @@ fn archive(
                 )?;
             }
         } else {
-            regular(&source)?;
+            owner.verify(&source, &user, &acl)?;
             require(open(&folder, &leaf, READ_ATTRIBUTES | SYNCHRONIZE, SHARE_ALL)?.is_none())?;
         }
         Ok(())
@@ -213,6 +215,11 @@ fn archive(
     if let Some(link) = snapshot {
         require(discard_home_entry(&link))?;
         return Ok("archive-rolled-back");
+    }
+    // Never propagate the legacy owner's rights into a checkpoint. A separate
+    // copy request must acquire its own grant and creates a user-owned stage.
+    if owner.requires_private_copy() {
+        return Ok("archive-unsupported");
     }
     match link_home_entry(&source, &folder, &leaf) {
         Ok(()) => {

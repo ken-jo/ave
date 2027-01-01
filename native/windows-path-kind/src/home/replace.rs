@@ -63,6 +63,48 @@ pub(super) fn private_acl(
     Ok(acl)
 }
 
+// An older elevated host can leave its default group as the owner of a
+// transcript. Limit compatibility to that one file, under the already
+// checked sessions directory. Check the file owner, never membership of the
+// caller in Administrators: non-elevated callers must reopen their own chat.
+// Nothing here grants access or rewrites an ACL.
+#[derive(Default)]
+pub(super) struct TranscriptOwner(std::cell::OnceCell<bool>);
+
+impl TranscriptOwner {
+    pub(super) fn verify(&self, file: &Handle, user: &Identity, parent: &RawAcl) -> Result<()> {
+        regular(file)?;
+        self.check(read_descriptor(file)?.1, user, parent)
+    }
+
+    pub(super) fn requires_private_copy(&self) -> bool {
+        self.0.get() != Some(&false)
+    }
+
+    fn check(&self, descriptor: Snapshot, user: &Identity, parent: &RawAcl) -> Result<()> {
+        let elevated = descriptor.owner.as_deref() == Some(super::root::ADMINISTRATORS);
+        if elevated {
+            require(descriptor.control & DACL_PROTECTED == 0)?;
+            let Dacl::Present(actual) = descriptor.dacl else {
+                return Err(REFUSED.into());
+            };
+            let expected = inherited_acl(parent, false, Some(super::root::ADMINISTRATORS));
+            require(actual == expected)?;
+            let mut grants =
+                inherited_acl(&super::root::private_acl(&user.sid), false, Some(&user.sid));
+            if actual != grants {
+                grants.aces.swap(0, 1);
+            }
+            require(actual == grants)?;
+        } else {
+            private_acl(descriptor, user, Some((parent, false)))?;
+        }
+        // A change of owner during the grant invalidates the operation
+        // even if both owners individually meet the rule.
+        require(*self.0.get_or_init(|| elevated) == elevated)
+    }
+}
+
 pub(super) fn private(handle: &Handle, user: &Identity) -> Result<RawAcl> {
     private_acl(admission::read(handle)?.1, user, None)
 }
@@ -350,9 +392,9 @@ fn touch(home: &str, message: &str, grant: impl FnOnce() -> bool) -> Result<u8> 
     let bump = operation == "bump";
     let target = open(OPEN, if bump { WRITE_ATTRIBUTES } else { 0 })?;
     if let Some(target) = target {
+        let owner = TranscriptOwner::default();
         let check = |acl: &RawAcl| -> Result<()> {
-            regular(&target)?;
-            private_acl(read_descriptor(&target)?.1, &user, Some((acl, false)))?;
+            owner.verify(&target, &user, acl)?;
             require(stamp(&target)? == expected)
         };
         check(&parent)?;
@@ -584,6 +626,7 @@ fn replace(
         require(marker_matches(&handle)? && stamp(&handle)? == marker_stamp)?;
         Some(handle)
     };
+    let transcript_owner = TranscriptOwner::default();
     let verify = || -> Result<()> {
         chain.verify()?;
         let session_acl = if session {
@@ -620,6 +663,13 @@ fn replace(
                         &creation,
                         target_stamp,
                     )?;
+                } else if session && !journal && !fixed {
+                    transcript_owner.verify(
+                        &handle,
+                        &user,
+                        session_acl.as_ref().ok_or(REFUSED)?,
+                    )?;
+                    return require(stamp(&handle)? == target_stamp);
                 } else {
                     regular(&handle)?;
                 }
@@ -798,6 +848,130 @@ mod tests {
             extra.aces.push(root.aces[0].clone());
             assert!(check(snapshot(Some(user.sid.clone()), extra)).is_err());
         }
+    }
+
+    #[test]
+    fn elevated_transcript_only_accepts_exact_inheritance_and_the_same_owner() {
+        use super::super::{
+            descriptor::DACL_PRESENT,
+            root::{ADMINISTRATORS, SYSTEM},
+        };
+        let user = Identity::current().unwrap();
+        let root = super::super::root::private_acl(&user.sid);
+        let parent = inherited_acl(&root, true, Some(&user.sid));
+        let expected = inherited_acl(&parent, false, Some(ADMINISTRATORS));
+        let snapshot = |owner: Option<&[u8]>, dacl| Snapshot {
+            owner: owner.map(Vec::from),
+            group: None,
+            control: DACL_PRESENT,
+            dacl,
+        };
+        let admin = || snapshot(Some(ADMINISTRATORS), Dacl::Present(expected.clone()));
+        let user_file = || snapshot(Some(&user.sid), Dacl::Present(expected.clone()));
+        assert!(private_acl(admin(), &user, Some((&parent, false))).is_err());
+        let proof = TranscriptOwner::default();
+        let accepts = |value| proof.check(value, &user, &parent).is_ok();
+        assert!(accepts(admin()) && accepts(admin()));
+        assert!(proof.requires_private_copy());
+        assert!(!accepts(user_file()));
+        let other = TranscriptOwner::default();
+        other.check(user_file(), &user, &parent).unwrap();
+        assert!(!other.requires_private_copy());
+        assert!(other.check(admin(), &user, &parent).is_err());
+        for owner in [None, Some(SYSTEM), Some(&[42u8][..])] {
+            assert!(!accepts(snapshot(owner, Dacl::Present(expected.clone()))));
+        }
+        for dacl in [
+            Dacl::Absent,
+            Dacl::Null,
+            Dacl::Present(root.clone()),
+            Dacl::Present(parent.clone()),
+        ] {
+            assert!(!accepts(snapshot(Some(ADMINISTRATORS), dacl)));
+        }
+        let mut protected = admin();
+        protected.control |= DACL_PROTECTED;
+        assert!(!accepts(protected));
+        let inherited = |acl: &RawAcl| {
+            snapshot(
+                Some(ADMINISTRATORS),
+                Dacl::Present(inherited_acl(acl, false, Some(ADMINISTRATORS))),
+            )
+        };
+        let mut reversed = parent.clone();
+        reversed.aces.reverse();
+        assert!(proof.check(admin(), &user, &reversed).is_err());
+        proof.check(inherited(&reversed), &user, &reversed).unwrap();
+        let mut extra = parent.clone();
+        extra.aces.push(
+            super::super::root::private_acl(ADMINISTRATORS)
+                .aces
+                .remove(0),
+        );
+        let mut partial = parent.clone();
+        partial.aces[0].0[4] ^= 1;
+        let mut missing = parent.clone();
+        missing.aces.pop();
+        for bad in [missing, extra, partial] {
+            assert!(proof.check(inherited(&bad), &user, &bad).is_err());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires AVE_TEST_TMP_ROOT and uses a simulated owner"]
+    fn simulated_owner_with_real_file_inheritance() {
+        use std::os::windows::ffi::OsStrExt;
+        let scratch = std::env::var_os("AVE_TEST_TMP_ROOT").expect("requires AVE_TEST_TMP_ROOT");
+        let parent = open_absolute(
+            &scratch.encode_wide().collect::<Vec<_>>(),
+            0x00100001,
+            SHARE_ALL,
+            0x02000000 | OPEN_REPARSE,
+        )
+        .unwrap();
+        let user = Identity::current().unwrap();
+        let creation = Creation::new(&user.sid).unwrap();
+        let name = format!("ave-inheritance-{}", unique_suffix().unwrap());
+        let root = super::super::recovery::open(
+            &creation,
+            &parent,
+            &ascii(&name),
+            CREATE,
+            true,
+            true,
+            true,
+        )
+        .unwrap()
+        .unwrap();
+        let sessions = std::path::PathBuf::from(scratch)
+            .join(&name)
+            .join("sessions");
+        let directory = open_directory(&creation, &root, "sessions", true).unwrap();
+        let acl = private_acl(
+            admission::read(&directory).unwrap().1,
+            &user,
+            Some((&private(&root, &user).unwrap(), true)),
+        )
+        .unwrap();
+        let path = sessions.join("12345678-1234-1234-1234-123456789abc.jsonl");
+        std::fs::write(&path, b"saved\n").unwrap();
+        let file = open_absolute(
+            &path.as_os_str().encode_wide().collect::<Vec<_>>(),
+            READ_ONLY,
+            SHARE_ALL,
+            OPEN_REPARSE,
+        )
+        .unwrap();
+        TranscriptOwner::default()
+            .verify(&file, &user, &acl)
+            .unwrap();
+        // Keep the actual, OS-produced ACL. Substitute just the group SID
+        // in memory; the test never changes the file's security descriptor.
+        let mut snapshot = read_descriptor(&file).unwrap().1;
+        snapshot.owner = Some(super::super::root::ADMINISTRATORS.to_vec());
+        TranscriptOwner::default()
+            .check(snapshot, &user, &acl)
+            .unwrap();
     }
 
     #[test]
