@@ -1,5 +1,5 @@
 import { keepsIsolatedCommands, onlyFileReads, onlyReadContent, readInPersonsTurn, type TurnContent } from "../shared/turn-content.js";
-import { nobodyToAsk, startedOnCommandLine, type TurnStart } from "../shared/turn-start.js";
+import { beganUnseen, nobodyToAsk, startedOnCommandLine, type TurnStart } from "../shared/turn-start.js";
 import { hostFolderHoldsNoRepository, hostPathIsAbsent } from "./new-repository.js";
 import { recordPolicyExplanation } from "./decision-pipeline.js";
 import { windowsQueryCore, type WindowsQueryCore } from "../main/windows-paths/query-core.js";
@@ -805,7 +805,13 @@ export class PermissionManager {
   private reviewerDegradedToRule = false;
   // Retained persisted reviewer preference for settings round trips; mode owns routing.
   private blockReadsOutsideWorkingDirectories = false;
-  private policyGeneration = 0;
+  private currentPolicyGeneration = 0;
+  private policyChanged: (() => void) | null = null;
+  private get policyGeneration(): number { return this.currentPolicyGeneration; }
+  private set policyGeneration(generation: number) {
+    this.currentPolicyGeneration = generation;
+    this.policyChanged?.();
+  }
   // How many of those steps only added or dropped a memory-only allow rule of one conversation or one template run (`addSessionRule`,
   // `addRunRule`, `endRun`). Such a step changes nothing but what a fresh rule match returns, so an approval card that was open across it
   // can be judged again instead of refused (`getPolicyContextEpoch`).
@@ -999,6 +1005,11 @@ export class PermissionManager {
     return this.blockReadsOutsideWorkingDirectories;
   }
 
+  /** Called at every change of mode, rules or routes, whether or not a window shows it. */
+  setOnPolicyChanged(fn: () => void): void {
+    this.policyChanged = fn;
+  }
+
   // Wire the permission-config fan-out. Called once at boot; see broadcastConfigChanged for what fires it.
   setBroadcastConfigChanged(fn: () => void): void {
     this.broadcastConfigChanged = fn;
@@ -1064,8 +1075,10 @@ export class PermissionManager {
   // Settings
 
   setMode(mode: ExecutionMode): void {
-    if (this.mode !== mode) this.modeGeneration += 1;
+    if (this.mode === mode) return;
+    this.modeGeneration += 1;
     this.mode = mode;
+    this.policyChanged?.();
   }
 
   getMode(): ExecutionMode {
@@ -2304,6 +2317,17 @@ export class PermissionManager {
     overlayTriggerOrigin: string | null | undefined,
     context: PermissionCheckContext,
   ): PreparedPermission {
+    // The task of a schedule that no window showed at the start is decided as with nobody there. A window that shows the chat by now takes the
+    // card for what would be refused, and for a review that needs a person.
+    if (beganUnseen(context.start) && !nobodyToAsk(context)) {
+      const unseen = this.evaluatePermission(toolName, source, category, overlayTriggerOrigin, { ...context, headless: true, reportUnattendedDenials: false });
+      const decision = decidePermission(unseen.pipelineRequest);
+      if (decision.reviewRequired) return this.capturePermission({ ...unseen.pipelineRequest, headless: false }, context);
+      if (["allow", "sandbox-auto"].includes(decision.outcome)) return unseen;
+      // The floor of file reads is no card in Allow, so it does not stand for this one.
+      const floor = context.floor?.fromFileReads ? undefined : context.floor;
+      context = { ...context, floor: floor ?? { code: "other-principal", reason: "No window showed this chat when the schedule started." } };
+    }
     // Rule "Reading in Allow mode": what the turn read itself asks and refuses nothing there. Dropped before the other floors are found, so each
     // of them still applies. In a template stage only native shells and the file tools follow the chat mode.
     if (context.floor?.fromFileReads && this.modeFor(context) === "allow" && (!registeredUnattendedStageOf(context.sessionId)

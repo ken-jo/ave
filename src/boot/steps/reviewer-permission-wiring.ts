@@ -1,5 +1,6 @@
 /** Wire reviewer policy, permission broadcasts, and integrity reporting; retain rewireReviewerAgent for settings and authentication changes. */
 import { createSerialQueue } from "../../lib/serial-queue.js";
+import { endWaitingShells } from "../../tools/waiting-shells.js";
 import { sendToWindow } from "../../ipc/safe-send.js";
 import { broadcastPermissionConfigChangedFromHost } from "../permission-config-broadcast.js";
 import { PERMISSIONS } from "../../shared/ipc-channels.js";
@@ -221,6 +222,8 @@ export async function wireReviewerAndPermissions(ctx: BootContext): Promise<void
   permissionManager.setBroadcastUserApprovalHit((payload) => {
     sendToWindow(getMainWindow(), PERMISSIONS.userApprovalHit, payload, log);
   });
+
+  permissionManager.setOnPolicyChanged(() => { endWaitingShells("policy"); });
 
   // Broadcast rule changes at the manager chokepoint so dialog, slash, and IPC mutations all reach every window.
   permissionManager.setBroadcastConfigChanged(() => {

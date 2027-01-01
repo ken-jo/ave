@@ -1,5 +1,5 @@
 import { floorFromFileReads, holdsOnlyFiles, type TurnContent } from "../../shared/turn-content.js";
-import { nobodyToAsk, wokenForPerson } from "../../shared/turn-start.js";
+import { beganUnseen, nobodyToAsk, wokenForPerson } from "../../shared/turn-start.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 import { routeInput } from "../../core/route-input.js";
 import { markCodeCheckpointUnavailable, withCodeCheckpoint } from "../../memory/code-checkpoints.js";
@@ -243,7 +243,7 @@ async function runTurnInSpan(
     const permissionInputOrigin: ChatInputOrigin = isRemoteControllerTurn ? "user-keyboard" : inputOrigin;
     // What the conversation's helpers read counts like its own file reads (owner decision 2026-12-25).
     const reportsOnlyFileReads = options.reportsOnlyFileReads === true;
-    const toolTrustOrigin = turnStartToolTrustOrigin(wokenForPerson(start) ? "llm-tool-arg" : permissionInputOrigin, turnInput, attachmentParts);
+    const toolTrustOrigin = turnStartToolTrustOrigin(wokenForPerson(start) || beganUnseen(start) ? "llm-tool-arg" : permissionInputOrigin, turnInput, attachmentParts);
     const reportTrustOrigin = reportsOnlyFileReads && isUntaintedToolTrustOrigin(toolTrustOrigin) ? "file-content" : toolTrustOrigin;
     let lifecycleProvenance: { toolTrustOrigin: ChatInputOrigin; overlayTriggerOrigin: string | null; approvalReasonPrefix?: string; content?: TurnContent } = {
       toolTrustOrigin: reportTrustOrigin, overlayTriggerOrigin: options.originSource ?? null, approvalReasonPrefix: options.approvalReasonPrefix,

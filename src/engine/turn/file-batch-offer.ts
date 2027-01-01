@@ -58,6 +58,11 @@ export function offersFileResultRead(schemas: readonly ToolSchema[]): boolean {
   return schemas.some(schema => schema.name === "read" && offers.get(schema)?.available.has("read_tool_result_chunk"));
 }
 
+/** Whether a request with these tools may run Bash, under its own name or through the shared shell tool. */
+export function offersBash(schemas: readonly ToolSchema[]): boolean {
+  return schemas.some(schema => schema.name === "bash" || (schema.name === "shell" && offers.get(schema)?.available.has("bash") === true));
+}
+
 export function batchSearchWords(schema: ToolSchema): string | undefined {
   const offer = offers.get(schema);
   if (!offer) return;
