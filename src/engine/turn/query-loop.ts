@@ -4,6 +4,7 @@ import type { ApprovalPort } from "../../permissions/approval-gate.js";
 import { isPluginStartAwaitingAnswer } from "../../permissions/extension-start-consent.js";
 import { MODEL_CALL_FUNCTION_IDS } from "../telemetry/model-call-ids.js";
 import { browserHandbacks } from "../browser-handbacks.js";
+import { conversationBegan } from "../conversation-history.js";
 import { execTurnRequested } from "../../main/exec-mode.js";
 import { isBrowserToolName } from "../../shared/browser-tools.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
@@ -540,7 +541,7 @@ export async function queryLoop(
     const noteFirstBrowserResult = (toolName: string | undefined, result: { meta: { messageId: string } }) => {
       if (toolName && isBrowserToolName(toolName)) firstBrowserResultId ??= result.meta.messageId;
     };
-    if ((bounds.spawnDepth ?? 0) === 0) self.deps.permissionManager?.beginPermissionTurn(effectiveSessionId);
+    if ((bounds.spawnDepth ?? 0) === 0) self.deps.permissionManager?.beginPermissionTurn(effectiveSessionId, conversationBegan(self.history.getMessages()));
     let activeA2ACausalContext =
       isA2AAgentCausalContext(bounds.a2aCausalContext)
       && bounds.a2aCausalContext.recipientChildSessionId === effectiveSessionId

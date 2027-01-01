@@ -745,7 +745,7 @@ describe("DurableHostInvocationStartCasStore", () => {
         await expect(journalStore(filePath).recoverAfterCrash({
 
           now: 11,
-        })).rejects.toThrow(/not a regular file|ELOOP/);
+        })).rejects.toThrow(/invocation journal path is not a stable regular file/);
         return;
       }
       unlinkSync(filePath);
@@ -755,7 +755,7 @@ describe("DurableHostInvocationStartCasStore", () => {
       await expect(journalStore(filePath).recoverAfterCrash({
 
         now: 11,
-      })).rejects.toThrow(/invocation journal path is not a stable regular file|ELOOP/);
+      })).rejects.toThrow(/invocation journal path is not a stable regular file/);
       expect(readdirSync(targetDir)).toEqual([]);
     },
   );

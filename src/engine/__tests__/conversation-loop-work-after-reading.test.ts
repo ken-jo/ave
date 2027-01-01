@@ -94,6 +94,14 @@ describe("work after reading a file", () => {
     (loop as unknown as { provider: LLMProvider | null }).provider = new ScriptedTurnProvider(rounds);
     return loop;
   }
+  it.each([["earlier today", {}, 1_000], ["with its first messages summarized", { compactBoundary: true }, 0], ["new", undefined, undefined]] as const)("tells the permission check when a conversation began: %s", async (_name, meta, began) => {
+    const loop = makeLoop([END]), begin = vi.spyOn(loop.deps.permissionManager as PermissionManager, "beginPermissionTurn"), now = Date.now();
+    if (meta) loop.getHistory().restore([{ role: "user", content: "hello", meta: { createdAt: 1_000, ...meta } }, { role: "assistant", content: "hi", meta: { createdAt: 2_000 } }]);
+    await loop.runTurn("go on", undefined, undefined, { inputOrigin: "queue-auto" });
+    const at = begin.mock.calls[0]?.[1];
+    if (began === undefined) expect(at).toBeGreaterThanOrEqual(now);
+    else expect(at).toBe(began);
+  });
   const READ = call("read_file", { path: "notes.md" });
   const WRITE = call("write_file", { path: "out.md", content: "written" });
   const turn = (loop: ConversationLoop, input: string, options: RunTurnOptions) =>
@@ -278,7 +286,7 @@ describe("work after reading a file", () => {
     beforeEach(async () => {
       vi.spyOn(sandboxCapability, "getHostShellExecutionPlan").mockImplementation(() =>
         buildIssuedHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, activeCapability: mxcShellCapability(), shellSubstrate: "mxc" }));
-      vi.spyOn(BashTool.prototype, "execute").mockImplementation(async () => ({ output: "ok", isError: false }));
+      for (const tool of [BashTool, PowerShellTool]) vi.spyOn(tool.prototype, "execute").mockImplementation(async () => ({ output: "ok", isError: false }));
       for (const folder of ["outside", "project/.git"]) await mkdir(join(root, folder), { recursive: true });
       for (const file of ["outside/o.md", "project/.git/config", "project/.env", "project/server.pem"]) await writeFile(join(root, file), "read me\n");
     });
@@ -289,7 +297,7 @@ describe("work after reading a file", () => {
       const permissionManager = new PermissionManager(join(root, "permissions.json"));
       permissionManager.setMode(mode);
       const loop = makeLoop([...before, call(name, input), END], { permissionManager, headless: !live });
-      for (const tool of [new BashTool(), new ListFilesTool(), new GlobFilesTool(), new GrepFilesTool()]) loop.deps.toolRegistry.register(tool);
+      for (const tool of [new BashTool(), new PowerShellTool(), new ListFilesTool(), new GlobFilesTool(), new GrepFilesTool()]) loop.deps.toolRegistry.register(tool);
       if (during) onSource = () => during(loop);
       await turnExtensionPolicyContext.run({
         allowExternalHooks: true, ...(connected ? { withholdSessionAuthority: true, autonomousHostCommands: true } : {}), ...(live ? {} : { routineProjectApprovalSessionId: loop.sessionId }),
@@ -329,6 +337,12 @@ describe("work after reading a file", () => {
         for (const connected of [true, false]) for (const before of [[READ], MIXED]) expect(await answer(before, tool, { live: false, connected, on: false }), `${connected} ${before.length}`).toBe("refused");
         expect(await answer(MIXED, tool, { live: false, on: true })).toBe("refused");
       });
+    });
+
+    it.each([["bash", "ls", "grep -r x ."], ["powershell", "Get-ChildItem -Recurse", "Get-ChildItem -Recurse | Select-String x"]])("lists the folder in %s, and stops at a search of files nobody named", async (shell, list, search) => {
+      expect(await answer(MIXED, [shell, { command: list }], { live: true })).toBe("runs");
+      expect(await answer(MIXED, [shell, { command: search }], { live: true })).toBe("card");
+      expect(await answer(MIXED, [shell, { command: search }], { live: false })).toBe("refused");
     });
 
     it.each(SHOWN)("still asks where another agent or an app speaks in the turn: %s", async (_name, tool) => {
@@ -496,7 +510,7 @@ describe("work after reading a file", () => {
 
       it.runIf(shell === "bash").each([
         "for n in a b; do kubectl delete ns $n; done", "timeout 5 npm publish", "echo $(terraform destroy -auto-approve)", "bash -c 'npm publish'", "env A=1 dropdb mydb", "find . -exec npm publish {} ;",
-        "npx -c 'timeout 5 npm publish'", "(docker run x)", "git -C sub push origin main", "sudo -u root dropdb mydb", "psql -c 'drop table x'", "for i in 1; do cp ../x y; done", "for i in 1; do cat .env; done",
+        "npx -c 'timeout 5 npm publish'", "(docker run x)", "sudo -u root dropdb mydb", "psql -c 'drop table x'", "for i in 1; do cp ../x y; done", "for i in 1; do cat .env; done",
       ])("refuses in such a text what a server, a container engine or an outside file would answer for: %s", async (command) => {
         for (const before of [[], [call("web_fetch"), READ]]) expect(await ran(command, { before }), `${before.length}`).toBe(false);
       });
@@ -510,7 +524,7 @@ describe("work after reading a file", () => {
       });
 
       it.runIf(shell === "bash").each([
-        "git -C 'a b' push", "git -c alias.p=push p", "git --config-env=alias.p=P p", "GIT_CONFIG_COUNT=1 git p", "git send-pack origin", "git unknown-word", "git submodule foreach 'git push'", "git rebase -x 'git push' main", "git bisect run git push",
+        "git -c alias.p=push p", "git --config-env=alias.p=P p", "GIT_CONFIG_COUNT=1 git p", "git send-pack origin", "git unknown-word", "git submodule foreach 'git push'", "git rebase -x 'git push' main", "git bisect run git push",
         "gh pr merge 1", "gh -R o/r pr close 1", "gh api repos/o/r/issues -f title=x", "gh api -X PATCH repos/o/r", "gh alias-of-mine", "az vm delete -n x", "aws ec2 run-instances", "aws s3 cp a s3://b", "kubectl apply -f x.yml", "helm upgrade a b",
         "terraform apply", "gcloud compute instances create x", "timeout 5 gh release create v1", "ssh host ls",
       ])("refuses what changes a server, and what may stand for such a command: %s", async (command) => {
@@ -610,7 +624,7 @@ describe("work after reading a file", () => {
 
       it.each([
         "python ../x.py", "python x.py --out=../z", "python .env", "python .git/config", "cp notes.md .agents/x", "python -c run ../z",
-        "kubectl delete ns prod", "terraform destroy -auto-approve", "npm publish", "npx dropdb mydb", "docker build .", "git push origin main",
+        "kubectl delete ns prod", "terraform destroy -auto-approve", "npm publish", "npx dropdb mydb", "docker build .", "git push --force origin main",
       ])("refuses with Allow: %s", async (command) => {
         expect(await ran(command)).toBe(false);
       });
@@ -655,7 +669,7 @@ describe("work after reading a file", () => {
       describe.runIf(process.platform === "win32")("lines of literal words", () => {
         it.each([
           "curl.exe -q -sS -m 10 http://127.0.0.1:4567/", "curl.exe -q -o out.txt http://127.0.0.1:4567/", "git status", "git commit -m x", "git add notes.md; git commit -m 'a b'", "git fetch",
-          "node x.js; git status", "npm test; git status\ngit diff", "cd sub; git status", "rg.exe foo sub", "git commit -m 'see ../x'",
+          "node x.js; git status", "npm test; git status\ngit diff", "cd sub; git status", "rg.exe foo sub", "git commit -m 'see ../x'", "git status; git push", "git -C sub push",
         ])("runs with Allow, also after reading: %s", async (command) => {
           await mkdir(join(project, "sub"));
           expect(await ran(command)).toBe(true);
@@ -665,16 +679,24 @@ describe("work after reading a file", () => {
         it.each([
           "curl.exe -q -o ../x http://127.0.0.1:4567/", "curl.exe -q -o../x http://127.0.0.1:4567/", "curl.exe -q -d @.env http://127.0.0.1:4567/", "curl.exe -q -T .env http://127.0.0.1:4567/",
           "git -C ../other status", "git add .env", "git add ../x", "git --git-dir=../o status", "git commit -F ../m", "tar.exe -xf a.tar -C ../x", "git config core.hooksPath x",
-          "git status; git push", "Git.exe push", "git -C sub push", "npm publish; git status", "docker.exe ps", "kubectl.exe delete ns x; git status", "npx -c 'npm publish'", "git status; terraform.exe destroy",
+          "git status; git push --force", "Git.exe push", "git -C sub push origin :main", "npm publish; git status", "docker.exe ps", "kubectl.exe delete ns x; git status", "npx -c 'npm publish'", "git status; terraform.exe destroy",
         ])("refuses what reaches further: %s", async (command) => {
           expect(await ran(command)).toBe(false);
         });
       });
 
+      // Everyday git work goes on after content from outside, and so does a listing of the subfolders; neither takes a search of them along.
+      it.runIf(shell === "powershell" && process.platform === "win32").each([
+        ["git status", true], ["Get-ChildItem -Recurse", true],
+        ["Get-ChildItem -Recurse; git status", false], ["git status; Get-ChildItem -Recurse | Select-String x", false], ["git push; Get-ChildItem -Recurse | Select-String x", false],
+      ])("joins git with the subfolders after a page and a file: %s runs %s", async (command, runs) => {
+        expect(await ran(command, { before: [call("web_fetch"), READ] })).toBe(runs);
+      });
+
       it.runIf(shell === "powershell").each([
         "git status; $x", "git $args", "git @args", "git status > out.txt", "git status | node x.js", "if ($true) { git status }", "& { git status }", "$x = git status", "curl http://127.0.0.1:4567/",
         "git status; rm -r sub", "git status; Remove-Item sub -Recurse", "git status; zsh x.sh", "git status; Invoke-Expression 'git status'", "git --% status", "git status &", "Set-Alias git npm; git publish",
-        "function git { npm publish }; git status", "$env:PATH = 'x'; git status", "git status && git push", "Set-Location ..; git status",
+        "function git { npm publish }; git status", "$env:PATH = 'x'; git status", "Set-Location ..; git status",
       ])("leaves other PowerShell text as it is: %s", async (command) => {
         expect(await ran(command)).toBe(false);
       });
@@ -721,11 +743,17 @@ describe("work after reading a file", () => {
         for (const command of ["git add notes.md", `git add notes.md ${and} git commit -m x`, `git checkout -b f ${and} git merge main`, 
           // The isolation on Windows and PowerShell cannot make a repository.
           ...shell === "bash" && process.platform !== "win32" ? ["git init sub"] : []]) {
-          for (const before of [[], [READ]]) expect(await ran(command, { before, options: nobody(false) }), command).toBe(true);
+          for (const before of [[], [READ], [call("web_fetch")]]) expect(await ran(command, { before, options: nobody(false) }), command).toBe(true);
           expect(await ran(command, { before: [call("web_fetch"), READ], options: nobody(false) }), command).toBe(false);
           for (const mode of ["strict", "auto"] as const) expect(await ran(command, { mode, options: nobody(false) }), `${mode} ${command}`).toBe(false);
         }
-        for (const command of ["git push origin main", "git push --force origin main", "git fetch origin", "git pull", "git config core.hooksPath x", "git reset --hard", "git clean -fd",
+        // What needs the server or the author's name, which Ave runs itself. After a page and a file together only the run with Allow on the command line goes on.
+        for (const command of ["git push origin main", "git -C sub push", `git add notes.md ${and} git commit -m x ${and} git push`, "git fetch origin", "git pull", "git config user.name Alice"]) {
+          for (const before of [[], [READ], [call("web_fetch")]]) expect(await ran(command, { before, options: nobody(false) }), command).toBe(true);
+          for (const before of [[call("web_fetch"), READ], [READ, call("web_fetch")]]) for (const flag of [true, false]) expect(await ran(command, { before, options: nobody(flag) }), `${flag} ${command}`).toBe(flag);
+          for (const mode of ["strict", "auto"] as const) expect(await ran(command, { mode, options: nobody(false) }), `${mode} ${command}`).toBe(false);
+        }
+        for (const command of ["git push --force origin main", "git push origin :main", "git push | cat", "git config core.hooksPath x", "git reset --hard", "git clean -fd",
           "git branch -D f", `git add notes.md ${and} npm test`, `git -C ../outside add o.md`]) expect(await ran(command, { options: nobody(false) }), command).toBe(false);
       });
 
@@ -799,12 +827,12 @@ describe("work after reading a file", () => {
 
       // Each command takes one whole turn. What mode, history and a missing person change is the same for all of them, so one of each kind shows it.
       const SHOW = shell === "bash" ? "cat" : "Get-Content", LIST = shell === "bash" ? "ls" : "Get-ChildItem";
-      it.each([LIST, ...shell === "bash" ? ["pwd", "cat notes.md", "cat notes.md | head -5", "rg x notes.md", "rg -n x notes.md", "grep -rn x notes.md", "cat notes.md | grep read"] : []])(
+      it.each([LIST, ...shell === "bash" ? ["pwd", "cat notes.md", "cat notes.md | head -5", "rg x notes.md", "rg -n x notes.md", "grep -rn x notes.md", "cat notes.md | grep read"] : ["Get-ChildItem -Recurse", "ls -Recurse -Name"]])(
         "goes on reading the project in isolation: %s", async (command) => { expect(await cards("strict", MIXED, command)).toBe("runs"); });
 
       it.each(["../outside/o.md", ".env", ".git/config", "<root>/outside/o.md"].map((path) => `${SHOW} ${path}`).concat(
         // A search of a folder may read a file that nobody saw.
-        shell === "bash" ? ["grep -r x .", "grep -rn x", "rg --hidden x", "rg x", "rg x .", "rg x notes.md .", "rg -A 3 notes.md", "cat notes.md; grep -rn x"] : []))(
+        shell === "bash" ? ["grep -r x .", "grep -rn x", "rg --hidden x", "rg x", "rg x .", "rg x notes.md .", "rg -A 3 notes.md", "cat notes.md; grep -rn x"] : ["gci -r | sls x", "Get-ChildItem -Recurse -Filter *.md | ForEach-Object { Get-Content $_.FullName }"]))(
         "asks before it reads any other file: %s", async (command) => { expect(await cards("strict", MIXED, command.replace("<root>", root.replaceAll("\\", "/")))).toBe("card"); });
 
       it.each((["strict", "allow"] as const).flatMap((mode) => (["page, file", "file, extension"] as const).flatMap((history) => (["person", "nobody"] as const).map((who) => [mode, history, who] as const))))(
@@ -812,6 +840,7 @@ describe("work after reading a file", () => {
           const before = history === "page, file" ? MIXED : [READ, call("plugin_lookup")], more = who === "nobody" ? { overrides: { approvalSurface: "unavailable" } } : {};
           expect(await cards(mode, before, LIST, more)).toBe("runs");
           expect(await cards(mode, before, `${SHOW} ../outside/o.md`, more)).toBe(who === "nobody" ? "refused" : "card");
+          if (shell === "powershell") expect(await cards(mode, before, "Get-ChildItem -Recurse | Select-String x", more)).toBe(who === "nobody" ? "refused" : "card");
         });
 
       it("asks for the same read in a turn that another agent started", async () => {

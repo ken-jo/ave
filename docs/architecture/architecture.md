@@ -4486,7 +4486,7 @@ grant over the control channel, after every check an ordinary start makes at
 that point. Any difference or doubt ends the waiting shell, and the command
 starts its own. A command is never sent twice: only a shell that was sent no
 grant counts as lost. One-time permits, background starts, a new repository's
-`.git`, commands over the frame limit, other working folders and commands that
+`.git`, the fetch that reads Ave's private repository folder, commands over the frame limit, other working folders and commands that
 may read on the host do not use it. A conversation has one waiting shell at
 most and the app two. It ends with the turn, a stop, a change of folder, mode,
 rules, route or sandbox status, sleep, a critical thermal state and quit.

@@ -97,6 +97,8 @@ export interface EverydayGitFacts {
   settings: boolean;
   /** The command would write the settings of the repository with this control folder, and cannot. */
   onHeldSettings?: (control: string) => void;
+  /** Ave itself may write the author and the upstream branch there, outside the isolation of the command (`git config`, `git push -u`). */
+  onHostSettings?: (control: string) => void;
   /** Whether nothing lies at this path. `git checkout x` throws changes away when `x` is a file. */
   absent: (path: string) => boolean;
 }
