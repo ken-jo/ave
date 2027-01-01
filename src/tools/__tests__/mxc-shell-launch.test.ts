@@ -803,6 +803,16 @@ describe("prepareMxcShellLaunch", () => {
       });
     });
 
+    it("refuses when a granted folder is renamed in letter case alone", async () => {
+      const shared = String.raw`C:\work\shared`;
+      onDrive(shared);
+      await withRelease({ filesystem: { ...INPUT.filesystem, allowRead: [shared] } }, release => {
+        expect(release()).toBe(1);
+        onDrive(String.raw`C:\work\Shared`);
+        expect(release).toThrow("Target identity changed");
+      });
+    });
+
     it("refuses when a granted folder that was missing appears", async () => {
       const added = String.raw`C:\work\added`;
       await withRelease({ filesystem: { ...INPUT.filesystem, allowRead: [added] } }, release => {
