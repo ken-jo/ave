@@ -17,6 +17,7 @@ import { __resetSessionStoreForTest } from "../../permissions/user-approval-stor
 import { activateUnattendedAdmission, endUnattendedStage, unattendedLaneHooks } from "../../permissions/unattended-lane-registry.js";
 import { judgeSettings } from "../../permissions/judge/__tests__/judge-request-fixture.js";
 import { VerdictCache } from "../../permissions/reviewer/verdict-cache.js";
+import * as powerShellInstallation from "../../shared/powershell-executable.js";
 import * as sandboxCapability from "../../permissions/sandbox-capability.js";
 import { buildIssuedHostShellExecutionPlan } from "../../__tests__/support/issued-host-shell-plan.js";
 import { mxcShellCapability } from "../../boot/steps/windows-sandbox-plan.js";
@@ -127,6 +128,8 @@ async function answer(place: Place, on: boolean, mode: typeof MODES[number], bef
   vi.spyOn(sandboxCapability, "getHostShellExecutionPlan").mockImplementation(() => action.shell === "host"
     ? buildIssuedHostShellExecutionPlan({ platform: HOST, requestedSandbox: false, activeCapability: { kind: "none", confidence: "verified", platform: HOST, reason: "off" } })
     : buildIssuedHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, activeCapability: mxcShellCapability(), shellSubstrate: "mxc" }));
+  // Ave offers the PowerShell tool only where a PowerShell it trusts is installed.
+  vi.spyOn(powerShellInstallation, "resolveTrustedPowerShellExecutable").mockReturnValue({ executable: "pwsh", kind: "pwsh" });
   for (const tool of [BashTool, PowerShellTool]) vi.spyOn(tool.prototype, "execute").mockImplementation(async () => {
     entered = true;
     if (action.shell === "connects") {
