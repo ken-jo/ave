@@ -96,8 +96,6 @@ function liveOutputTail(text: string, lines = LIVE_OUTPUT_VISIBLE_LINES): string
   return visible.slice(-lines).join("\n");
 }
 
-/** Live output of a running shell tool, shown under its row without expanding it, so a long build visibly progresses. The
- * completed result replaces it. */
 // Page pixels are untrusted: only a validated JPEG data URL reaches an <img>.
 function ToolBrowserPreview({ tool, inset = "px-3" }: { tool: Extract<ChatEntry, { kind: "tool_group" }>["tools"][number]; inset?: string }) {
   const image = tool.status === "done" ? parseBrowserPreviewImage(tool.browserPreview) : null;
@@ -117,6 +115,19 @@ function BrowserCodeIsolationNotice({ tool, inset = "px-3" }: { tool: ToolItem; 
   return <p className={`${inset} py-1 text-tiny text-warning`} role="status" data-testid="browser-code-unconfined">{t("toolGroupCard.browserCodeUnconfined")}</p>;
 }
 
+/** The newest output line of a running tool, in the free end of its row. The row stays, so nothing moves when the line comes
+ * and goes. It takes only width that is left over, and never wraps the row. */
+function LiveOutputLine({ tools }: { tools: readonly ToolItem[] }) {
+  const line = useMemo(() => tools.reduce((latest, tool) =>
+    tool.status === "running" ? tool.liveNote || liveOutputTail(tool.liveOutput ?? "", 1) || latest : latest, ""), [tools]);
+  return line ? (
+    <span className="-ml-2.5 min-w-0 flex-1 basis-0 truncate indent-2.5 text-left font-mono text-tiny" data-testid="tool-live-line" aria-live="off" title={line}>
+      {line}
+    </span>
+  ) : null;
+}
+
+/** The last output lines of a running tool whose details are open. The completed result replaces them. */
 function LiveToolOutput({ tool }: { tool: Extract<ChatEntry, { kind: "tool_group" }>["tools"][number] }) {
   const tail = useMemo(() => liveOutputTail(tool.liveOutput ?? ""), [tool.liveOutput]);
   if (tool.status !== "running") return null;
@@ -385,10 +396,11 @@ function SingleToolInline({
           ? <RunningDurationBadge startedAt={tool.startedAt} />
           : <ToolDurationBadge durationMs={tool.durationMs} />}
         {open ? <ChevronDown className="h-3 w-3 flex-shrink-0" /> : <ChevronRight className="h-3 w-3 flex-shrink-0" />}
+        {open ? null : <LiveOutputLine tools={[tool]} />}
       </div>
       <WorkflowOutputRefusal tool={tool} />
       <SafetyFilterNote mark={tool.safetyFilter} sessionId={sessionId} open={open} />
-      <LiveToolOutput tool={tool} />
+      {open ? <LiveToolOutput tool={tool} /> : null}
       <BrowserCodeIsolationNotice tool={tool} />
       <ToolBrowserPreview tool={tool} />
       <DocumentToolLink name={tool.name} result={tool.result} sessionId={sessionId} failed={isError} />
@@ -550,11 +562,11 @@ export const ToolGroupCard = memo(function ToolGroupCard({
         )}
         {!open && worst ? <SafetyFilterBadge mark={worst} /> : null}
         {open ? <ChevronDown className="h-3 w-3 flex-shrink-0" /> : <ChevronRight className="h-3 w-3 flex-shrink-0" />}
+        {/* A collapsed group still shows what its running tools print. */}
+        {open ? null : <LiveOutputLine tools={tools} />}
       </button>
       {tools.map(tool => <WorkflowOutputRefusal key={tool.toolUseId} tool={tool} />)}
       {!open && tools.map((tool) => <BrowserCodeIsolationNotice key={tool.toolUseId} tool={tool} />)}
-      {/* A collapsed group still shows what its running tools print. */}
-      {!open && tools.map((tool) => <LiveToolOutput key={tool.toolUseId} tool={tool} />)}
       {/* A collapsed group shows only its latest page thumbnail. */}
       {!open && latestPreviewTool && <ToolBrowserPreview tool={latestPreviewTool} />}
       {open && (
@@ -589,9 +601,10 @@ export const ToolGroupCard = memo(function ToolGroupCard({
                   {tool.status === "running"
                     ? <RunningDurationBadge startedAt={tool.startedAt} />
                     : <ToolDurationBadge durationMs={tool.durationMs} />}
+                  {isExpanded ? null : <LiveOutputLine tools={[tool]} />}
                 </div>
                 <SafetyFilterNote mark={tool.safetyFilter} sessionId={sessionId} open={isExpanded} />
-                <LiveToolOutput tool={tool} />
+                {isExpanded ? <LiveToolOutput tool={tool} /> : null}
                 <BrowserCodeIsolationNotice tool={tool} inset="px-2" />
                 <ToolBrowserPreview tool={tool} inset="px-2" />
                 <DocumentToolLink name={tool.name} result={tool.result} sessionId={sessionId} failed={tool.status === "error"} />
