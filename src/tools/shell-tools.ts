@@ -94,6 +94,7 @@ import { ShellCwdProbeFilter, type ShellCwdProbe } from "./shell-cwd-probe.js";
 import { createShellExecutableGuard, markShellExecutableRefusal, SHELL_EXECUTABLE_REFUSAL_MESSAGE } from "./shell-executable-guard.js";
 import { clearShellSessionCwd, recordShellSessionCwd } from "./shell-session-cwd.js";
 import { queryWindowsOemCodePage } from "../main/windows-paths/path-kind-launcher.js";
+import { cmdTextCommands, cmdTextStart, isWindowsProgramSwitch } from "../shared/windows-native-command-operands.js";
 import { isWindowsNativeHost } from "../shared/windows-native-host.js";
 import { resolveOemLabel } from "./windows-output-decoder.js";
 import { WindowsOutputTranscript } from "./windows-output-transcript.js";
@@ -5302,6 +5303,7 @@ function checkPowerShellAstPaths(
   // Every literal operand is still checked, so a conclusive violation outranks an unresolved one.
   const listings: FolderListings = new Map();
   const WILDCARD_REFUSAL = "PowerShell provider, home or wildcard path requires an explicit ordinary path. A wildcard may stand only in the last part of a written path; otherwise name the files";
+  const LOCATION_REFUSAL = "PowerShell location or command-identity changes require a separate invocation";
   let unresolved: ShellPathPolicyViolation | null = refusal
     ? { kind: "dynamic-path", reason: `PowerShell command blocked: ${refusal.reason}`, unresolvedOperand: true } : null;
   // The effect below is "write" for every command not known to read; only a redirection or a cmdlet that writes each path it names is a certain write.
@@ -5365,6 +5367,31 @@ function checkPowerShellAstPaths(
     }
     return null;
   };
+  const inspectCmdText = (text: string | undefined, candidate: string): ShellPathPolicyViolation | null => {
+    const commands = text === undefined ? undefined : cmdTextCommands(text);
+    if (text === undefined || commands === undefined) return { kind: "dynamic-path", reason: "PowerShell path argument is unresolved", candidate };
+    let others = ` ${text} `;
+    for (const words of commands) {
+      if (words.some((word) => /^(?:cd|chdir|pushd|popd)$/iu.test(word))) return { kind: "dynamic-path", reason: LOCATION_REFUSAL, candidate };
+      const [program, ...rest] = words.slice(cmdTextStart(words) ?? 0);
+      // These run another command behind words of their own.
+      if (/^(?:call|for|if)$/iu.test(program ?? "")) return { kind: "dynamic-path", reason: "PowerShell path argument is unresolved", candidate };
+      // What a PowerShell line may not start, its cmd text may not start either.
+      const refused = program === undefined ? null : validatePowerShellAstStructure({ errors: [], unsupported: [], redirections: [], commands: [{ name: program, text: program,
+        ...(text.includes("|") ? { piped: true as const } : {}), arguments: rest.map((word) => word.startsWith("-") ? { kind: "parameter", text: word, name: word.slice(1) } : { kind: "literal", text: word, value: word }) }] })
+        ?? (isDefinitePowerShellRecursion(program.toLowerCase(), rest.map((value) => ({ kind: "literal", value }))) ? POWERSHELL_RECURSIVE_TRAVERSAL_REASON : null);
+      if (refused !== null) return { kind: "dynamic-path", reason: `PowerShell command blocked: ${refused}`, candidate };
+      for (const [index, word] of words.entries()) {
+        if (/^nul$/iu.test(word) || isWindowsProgramSwitch(words, index, true)) {
+          others = others.replace(/^nul$/iu.test(word) ? /[012]?>{1,2}\s*nul(?=[\s&|)])/iu : ` ${word} `, " ");
+          continue;
+        }
+        const violation = inspect({ kind: "literal", text: word, value: word }, "write", false, true, false); if (violation) return violation;
+      }
+    }
+    // Code inside the text is read as in any other program text, without the words judged above.
+    return isWindowsProgramText(others) ? inspect({ kind: "literal", text: candidate, value: others.trim() }, "write", false, true, false) : null;
+  };
   const native = windowsNativeInvocationFor(windowsNativeInvocation, source, cwd, "powershell");
   const nullRedirects = ast.redirections.length > 0 && source !== undefined && mayDiscardToPowerShellNull(source);
   for (const redirect of ast.redirections) {
@@ -5385,7 +5412,7 @@ function checkPowerShellAstPaths(
       if (violation) return violation;
     }
     if (["set-location", "cd", "chdir", "sl", "push-location", "pushd", "pop-location", "popd", "set-alias", "new-alias", "import-module", "remove-module"].includes(name)) {
-      return { kind: "dynamic-path", reason: "PowerShell location or command-identity changes require a separate invocation", candidate: command.arguments[0]?.text };
+      return { kind: "dynamic-path", reason: LOCATION_REFUSAL, candidate: command.arguments[0]?.text };
     }
     if (["write-output", "echo", "write-host", "write-error", "write-warning", "write-verbose", "write-debug", "write-information", "start-sleep", "select-object", "measure-object", "format-list", "format-table", "out-string"].includes(name)) continue;
     // Property names, filters and script blocks only; each block's own commands and members are checked where they appear.
@@ -5430,9 +5457,17 @@ function checkPowerShellAstPaths(
       }
     }
     const codePlaces = codeArgumentPlaces(nativeWords.map(word => word ?? ""));
+    const cmdText = process.platform === "win32" ? cmdTextStart(nativeWords) : undefined;
+    // `cmd /c` takes everything behind it as text. Its paths are judged word by word, and the text of a runtime value is unknown.
+    const cmdWords = cmdText === undefined ? [] : nativeWords.slice(cmdText);
+    if (cmdText !== undefined) {
+      const violation = inspectCmdText(cmdWords.every((word) => word !== undefined) ? cmdWords.join(" ") : undefined, command.text); if (violation) return violation;
+    }
     let positional = 0;
     for (let index = 1; index < command.arguments.length; index += 1) {
       if (nativeRoles?.nonPathIndices.includes(index)) continue;
+      if (process.platform === "win32" && isWindowsProgramSwitch(nativeWords, index)) continue;
+      if (cmdText !== undefined && index >= cmdText) continue;
       if (itemName?.indices.includes(index)) continue;
       if (process.platform === "win32" && (isGitSshRepository(nativeWords, index) || isNonPathColonOperand(nativeWords, index))) continue;
       const argument = command.arguments[index]!;

@@ -19,3 +19,53 @@ export function windowsNativeOperandRoles(image: WindowsNativeCommand, args: rea
   if (!GRAMMARS[image].some((vector) => vector.length === folded.length && vector.every((word, index) => word === folded[index]))) return undefined;
   return Object.freeze(folded.map((word) => word.startsWith("/") ? "switch" : "builtin"));
 }
+
+/**
+ * Switches, from each program's own `/?`, that name no path, start no program, reach no other computer and delete nothing.
+ * Every other spelling stays an operand: an unknown switch, one that carries a path (`/log:..\x`) and one that walks folders by itself (`/s`).
+ */
+const PATHLESS_SWITCHES: Readonly<Record<string, RegExp>> = {
+  ipconfig: /^\/all$/i,
+  whoami: /^\/(?:all|user|groups|priv)$/i,
+  tree: /^\/[af]$/i,
+  where: /^\/[rqft]$/i,
+  findstr: /^\/(?:[belrixvnmpo]+|off(?:line)?|a:[0-9a-f]{2}|c:[^\\/:]*)$/i,
+  tasklist: /^\/(?:v|svc|m|nh|apps|fo|fi)$/i,
+  robocopy: /^\/(?:l|v|x|np|nfl|ndl|njh|njs|ns|nc|fp|ts|bytes|eta|tee|z|j|xo|xn|xc|xx|xl|xd|xf|is|it|(?:r|w|lev|mt):\d+|mt)$/i,
+  xcopy: /^\/(?:-?y|[acdfhiklnpqruvwz])$/i,
+};
+const CMD_SWITCH = /^\/[adqsu]$/i;
+/** Commands of cmd itself, which exist only in its text. */
+const CMD_BUILTIN_SWITCHES: Readonly<Record<string, RegExp>> = {
+  dir: /^\/(?:-?[bcdlnpqrwx4]|a(?::?(?:-?[dhsrailo])+)?|o(?::?(?:-?[negsd])+)?|t:?[caw])$/i,
+  copy: /^\/(?:-?y|[abdnvz])$/i,
+  move: /^\/-?y$/i,
+};
+
+const programName = (word: string | undefined): string => (word ?? "").toLowerCase().replace(/\.(?:exe|com)$/u, "");
+
+/** Where the text that `cmd /c` runs begins in `argv`. */
+export function cmdTextStart(argv: readonly (string | undefined)[]): number | undefined {
+  if (programName(argv[0]) !== "cmd") return undefined;
+  const at = argv.findIndex((word, index) => index > 0 && !CMD_SWITCH.test(word ?? ""));
+  return at > 0 && argv[at]?.toLowerCase() === "/c" ? at + 1 : undefined;
+}
+
+/** Whether `argv[index]` is a switch of the Windows program named without a folder in `argv[0]`. */
+export function isWindowsProgramSwitch(argv: readonly (string | undefined)[], index: number, inCmdText = false): boolean {
+  const text = cmdTextStart(argv);
+  if (text !== undefined) return index < text || isWindowsProgramSwitch(argv.slice(text), index - text, true);
+  const name = programName(argv[0]);
+  const table = inCmdText && Object.hasOwn(CMD_BUILTIN_SWITCHES, name) ? CMD_BUILTIN_SWITCHES : PATHLESS_SWITCHES;
+  return index > 0 && Object.hasOwn(table, name) && table[name]?.test(argv[index] ?? "") === true;
+}
+
+/** The commands in text for cmd as their words, every part that could name a path a word of its own; undefined where cmd itself would still change them. */
+export function cmdTextCommands(text: string): string[][] | undefined {
+  if (/[%^]/u.test(text)) return undefined;
+  return text.replaceAll('"', "").split(/[&|()\r\n]+/u)
+    // cmd needs no space behind its own commands: `type..\x`, `dir/b`.
+    .map((command) => command.replace(/(^|[\s@])(type|copy|move|ren|rename|del|erase|dir|md|mkdir|rd|rmdir|cd|chdir|pushd|echo|call|start|mklink)(?=[.\\/:])/giu, "$1$2 ")
+      .split(/[\s<>,;=+]+/u).map((word, index) => index === 0 ? word.replace(/^@+/u, "") : word).filter(Boolean))
+    .filter((words) => words.length > 0);
+}
