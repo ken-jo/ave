@@ -1,3 +1,5 @@
+import { isPathAllowed } from "../permissions/allowed-directories.js";
+import { runUnattendedGitLine, type UnattendedGitRun } from "./unattended-git.js";
 import { BASH_COMMAND_HELP } from "./bash-help.js";
 import { onDemandBuiltins } from "./on-demand-builtins.js";
 import { MAX_OUTPUT_CHARS, ShellOutputTail } from "./shell-output-tail.js";
@@ -2302,6 +2304,21 @@ function hasWindowsGitBashHostGuidance(): boolean {
   });
 }
 
+/** Each isolated part is a call of its own, so it passes every check of this tool again; nothing prepared for the whole line serves it. */
+function unattendedGitRun(
+  ctx: ToolExecutionContext, cwd: string, timeoutSeconds: number, dialect: "bash" | "powershell",
+  execute: (command: string, cwd: string, ctx: ToolExecutionContext) => Promise<ToolExecutionResult>,
+): UnattendedGitRun {
+  const partContext: ToolExecutionContext = { ...ctx, unattendedGit: undefined, preparedShellInvocation: undefined, verifiedShellCommand: undefined, preCardPowerShellParse: undefined };
+  const written = deriveSandboxWritePaths({ allowedDirectories: [cwd, ctx.cwd, ...ctx.extraAllowedDirectories] }, boundarySessionOf(ctx));
+  return {
+    cwd, dialect, timeoutMs: resolveShellTimeoutMs(timeoutSeconds), signal: ctx.abortSignal,
+    folderViolation: folder => validateShellWorkingDirectory(folder, ctx.cwd, ctx.extraAllowedDirectories),
+    isolatedCanWrite: path => isPathAllowed(canonicalizePathForMatch(path), { directories: written }),
+    execute: (command, folder) => execute(command, folder, partContext),
+  };
+}
+
 export class BashTool extends ZodTool<typeof BashToolInputSchema> {
   readonly awaitCancellationSettlement = true;
   constructor() {
@@ -2432,6 +2449,11 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
     }
     if (disposableExecution && ctx.verifiedShellCommand !== undefined) {
       return { output: "Verified shell commands require a native host execution route.", isError: true };
+    }
+    if (ctx.unattendedGit !== undefined && !disposableExecution && hostShellPlan.mode === "os-sandbox") {
+      if (ctx.preparedShellInvocation !== undefined) disposePreparedShellInvocation(ctx.preparedShellInvocation);
+      return runUnattendedGitLine(ctx.unattendedGit, unattendedGitRun(ctx, resolvedCwd, timeoutSeconds, "bash",
+        (command, cwd, partContext) => this.executeTyped({ ...input, command, cwd }, partContext)));
     }
     const cwdViolation = withSharedWindowsPathFacts(() => validateShellWorkingDirectory(
       resolvedCwd,
@@ -4558,6 +4580,10 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
     }
     if (disposableExecution && ctx.verifiedShellCommand !== undefined) {
       return { output: "Verified shell commands require a native host execution route.", isError: true };
+    }
+    if (ctx.unattendedGit !== undefined && !disposableExecution && hostShellPlan.mode === "os-sandbox") {
+      return runUnattendedGitLine(ctx.unattendedGit, unattendedGitRun(ctx, resolvedCwd, input.timeoutSeconds, "powershell",
+        (command, cwd, partContext) => this.executeTyped({ ...input, command, cwd }, partContext)));
     }
     const cwdViolation = withWindowsRuntimePathFacts(() => validateShellWorkingDirectory(
       resolvedCwd,

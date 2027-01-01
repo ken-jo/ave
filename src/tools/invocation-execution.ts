@@ -866,6 +866,7 @@ export async function executeAuthorizedToolInvocation(
     ...(tool.source === "builtin" && tool.name === "agent_spawn" && invocationPermissionContext.conversationAnswers && !sessionAuthorityWithheld(sessionId)
       ? { conversationAnswers: invocationPermissionContext.conversationAnswers } : {}),
     ...(invocationPermissionContext.newRepositories?.controls.length ? { newRepositories: invocationPermissionContext.newRepositories.controls } : {}),
+    ...(invocationPermissionContext.unattendedGit?.line ? { unattendedGit: invocationPermissionContext.unattendedGit.line } : {}),
     ...(canonicalBrowser ? {
       authorizeBrowserSite: async (url: string, lifecycleSignal?: AbortSignal): Promise<void> => {
         const openedCards: ApprovalRequestInput[] = [];

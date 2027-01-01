@@ -1825,6 +1825,14 @@ function isEverydayGit(verb: string, args: readonly (string | undefined)[], writ
   return table.settings?.some((name) => options.has(name)) ? "settings" : true;
 }
 
+/** The folders, options and operands of a git command of literal words whose every option is in the everyday tables. */
+export function readEverydayGitArguments(argv: readonly string[]) {
+  const start = gitSubcommandIndex(argv), verb = argv[start] ?? "";
+  const table = EVERYDAY_GIT[verb];
+  const parsed = argv[0] === "git" && start > 0 && table && !argv.slice(1, start).includes("-c") ? parseGitOptions(argv.slice(start + 1), table) : undefined;
+  return parsed && { verb, folders: gitFolderOptions(argv), options: parsed.options, operands: parsed.operands };
+}
+
 /** A push that overwrites or deletes at the remote: `--force`, `--delete`, `--mirror`, `--prune` (also shortened), `+a:b` or `:b`. */
 function isOverwritingPush(args: readonly (string | undefined)[], options: readonly (string | undefined)[]): boolean {
   return args.some((arg) => arg !== undefined && /^[+:]/u.test(arg)) || options.some((arg) => arg !== undefined && (arg.startsWith("--")
@@ -2343,6 +2351,7 @@ export function inspectImplicitGitWriteTargets(
   const gitWork = (): void => { if (everydayGit?.allowed) inspectionOptions.onGitWork?.(); };
   /** Whether nobody is asked for a change of the settings; where the isolation holds them, the caller hears that it cannot succeed. */
   const settingsPass = (base: string): boolean => {
+    if (everydayGit?.onHostSettings && (verb === "config" || verb === "push")) { everydayGit.onHostSettings(base); return everydayGit.allowed; }
     if (everydayGit?.settings === false && repositories?.attempted !== true) everydayGit.onHeldSettings?.(base);
     return everydayGit?.settings === true && everydayGit.allowed;
   };
