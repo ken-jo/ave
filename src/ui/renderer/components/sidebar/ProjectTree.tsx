@@ -398,12 +398,12 @@ function SessionRow({
         </SidebarPreviewTarget>
       )}
         {onToggleExpanded ? (
-          <Button type="button" variant="ghost" size="icon-sm" tabIndex={-1} className="mr-1"
+          <button type="button" tabIndex={-1} className="mr-1 flex shrink-0 items-center justify-center rounded-sm p-0.5 hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
             aria-label={t(expanded ? "sidebar.collapseConversation" : "sidebar.expandConversation", { title: session.title })}
             data-testid={`sidebar-session-toggle-${session.id}`}
             onClick={(event) => { event.stopPropagation(); onToggleExpanded(); }}>
-            {expanded ? <ChevronDown /> : <ChevronRight />}
-          </Button>
+            {expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+          </button>
         ) : null}
       {time ? (
         <span className="ave-sidebar-label shrink-0 pr-1 text-tiny text-muted-foreground group-hover:hidden group-focus-within:hidden">
