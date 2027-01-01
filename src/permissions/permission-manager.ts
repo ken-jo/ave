@@ -2368,7 +2368,8 @@ export class PermissionManager {
    * allowed for, also after other content. Any other call, and any with a floor of its own, a secret or an exfiltration signal, keeps the floor. */
   private isWorkAfterReading(request: PermissionCheckResult["pipelineRequest"], category: ToolCategory, context: PermissionCheckContext): boolean {
     if (!this.asksOnlyAfterReading(request, context)) return false;
-    if (category === "write") return request.fileWrite?.directoryApproved === true || request.fileWrite?.insideProject === true && request.fileWrite.checkpointAvailable === true;
+    if (category === "write") return (context.invocationCwd ?? context.projectRulesCwd) !== undefined
+      && (request.fileWrite?.directoryApproved === true || request.fileWrite?.insideProject === true && request.fileWrite.checkpointAvailable === true);
     const allowed = sessionAuthorityWithheld(context.sessionId) ? [] : (context.conversationAnswers?.folders() ?? []).filter(({ work }) => work === "command").map(({ directory }) => directory);
     return request.shell?.sandboxed === true && !request.shell.escalated && !request.shell.unresolvedPath
       // read_file on a protected file asks once here too.
