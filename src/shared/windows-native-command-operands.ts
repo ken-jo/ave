@@ -22,7 +22,7 @@ export function windowsNativeOperandRoles(image: WindowsNativeCommand, args: rea
 
 /**
  * Switches, from each program's own `/?`, that name no path, start no program, reach no other computer and delete nothing.
- * Every other spelling stays an operand: an unknown switch, one that carries a path (`/log:..\x`) and one that walks folders by itself (`/s`).
+ * Every other spelling stays an operand: an unknown switch, one that carries a path (`/log:..\x`) and one that opens or copies what it finds in subfolders (`/s`). `where /r` only lists names.
  */
 const PATHLESS_SWITCHES: Readonly<Record<string, RegExp>> = {
   ipconfig: /^\/all$/i,

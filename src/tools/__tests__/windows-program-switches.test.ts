@@ -1,11 +1,12 @@
 import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { configureHostResources } from "../../main/host-resources.js";
-import { findPowerShellAstPathViolation, type PowerShellAstSummary } from "../shell-tools.js";
+import * as powerShellStartup from "../../shared/powershell-startup-policy.js";
+import { findPowerShellAstPathViolation, findPowerShellCommandPathViolation, type PowerShellAstSummary } from "../shell-tools.js";
 
 describe.runIf(process.platform === "win32")("switches of Windows programs in PowerShell", () => {
   let root = "";
@@ -49,5 +50,14 @@ describe.runIf(process.platform === "win32")("switches of Windows programs in Po
 
   it("names the file outside the project, not the switch", () => {
     expect(check(["cmd", "/c", "echo hi > ..\\x"])).toMatchObject({ kind: "sandbox-boundary", candidate: "..\\x" });
+  });
+
+  it("reads a redirection of cmd as PowerShell hands it over", async () => {
+    const pinned = vi.spyOn(powerShellStartup, "isPowerShellStartupPinned").mockReturnValue(true);
+    onTestFinished(() => pinned.mockRestore());
+    const read = (command: string) => findPowerShellCommandPathViolation(command, root, root, [], true);
+    expect(await read('cmd /c "echo hi > .\\x"')).toBeNull();
+    expect(await read('cmd /c "echo hi > ..\\neighbour\\x"')).toMatchObject({ kind: "sandbox-boundary", reason: expect.stringContaining("outside the sandbox boundary") });
+    expect(await read("cmd /c npm test")).toBeNull();
   });
 });
