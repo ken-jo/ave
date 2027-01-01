@@ -148,7 +148,7 @@ Template stages that a schedule started have [their own rules](#templates-and-sc
 
 ### Files and folders
 
-- **Work folder** (2026-12-11): "코덱스에 맞춤. 작업폴더로 이미 설정되었으니 추가권한문의 없이 수행할 것". This holds for a turn the person sent and its helpers. A schedule asks for that work while a person is there.
+- **Work folder** (2026-12-11): "코덱스에 맞춤. 작업폴더로 이미 설정되었으니 추가권한문의 없이 수행할 것". This holds for a turn the person sent and its helpers. A schedule whose [files switch](#templates-and-schedules) is off still asks for that work while a person is there.
 - **Default work folder** (2026-12-25): "프로젝트 없는 대화의 기본 작업 폴더는 그 대화의 프로젝트 폴더로 본다."
 - **Ask once** (2026-12-25): "보호 파일, 위험한 삭제, 프로젝트 밖으로 나가는 링크는 매번 한 번만 허용한다. 다른 주체의 내용이 섞인 차례도 한 번만 허용하지만, 이번 대화 동안 이미 허용한 것과 파일만 읽은 뒤의 폴더 밖 수정은 예외다."
 - **Protected files**: `.git .vscode .idea .husky .cargo .devcontainer .yarn .mvn .config/git .bashrc .zshrc .zprofile .profile .envrc .gitconfig .npmrc .mcp.json .agents`, and Ave's own folder. An isolated command never creates one, apart from Git's own work in the project's repository.
@@ -259,7 +259,7 @@ Template stages that a schedule started have [their own rules](#templates-and-sc
 
 ### Templates and schedules
 
-- **Files of a schedule** (owner answer 2027-01-01): where the person creates a schedule, the switch "이 프로젝트의 파일을 고칠 수 있음" decides whether its runs may change, delete and move restorable files in that project with nobody there. It is on for a new schedule and off for one that existed before. Only the person sets it, also for a schedule an agent proposes. It ends when the schedule's project changes or an agent rewrites its task. Protected, secret and outside files stay refused, and a stage stays in its confirmed range.
+- **Files of a schedule** (owner answer 2027-01-01): where the person creates a schedule, the switch "이 프로젝트의 파일을 고칠 수 있음" decides whether its runs may change, delete and move restorable files in that project without asking, in its open chat as well as with nobody there. It is on for a new schedule and off for one that existed before. Only the person sets it, in Ave's own window, also for a schedule an agent proposes. It ends when the schedule's project changes or an agent rewrites its task. Protected, secret and outside files stay refused, and a stage stays in its confirmed range.
 - **Scheduled stages** (2026-12-25): "예약 실행 단계는 묻지 않는다. 확정된 범위 안에서만 움직이고, 명령은 지금 모드를, 파일 수정은 저장된 프로젝트 승인을 따른다. 허용 모드에서는 파일 수정에 저장된 승인이 필요 없다. 그 밖의 허용 규칙과 승인은 쓰지 않는다. 거부 규칙은 그대로 적용하고, 물어야 하는 것은 거부한다." How the run started decides, not who is there; its commands follow the table's last column.
 - The confirmed range only narrows: local reads in the stage's workspace and named folders, named domains, and named tools, which the reviewer may still refuse. It never holds a host shell, secrets, sign-in, the person's tabs, or a change of settings.
 - Nothing leaves a scheduled run. Publishing, sending, pushing and buying become outputs approved one by one (2026-11-16).
