@@ -32,6 +32,7 @@ import { hookChainFromDispatch } from "./pipeline/audit-entries.js";
 import { runScriptHook, scriptHookRefusal } from "./invocation-services.js";
 import { HookInputMutationRequest, attachHookControlContext, hookInfluenceContext } from "../hooks/hook-influence.js";
 import { canReadVerifiedShellPaths } from "./shell-path-policy.js";
+import { powerShellProgramRefusal } from "../permissions/rules/powershell-exfiltration.js";
 import type { VerifiedReadPath } from "../permissions/rules/verified-read-inputs.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { hostTerminalApprovalFacts } from "./pipeline/host-terminal-approval.js";
@@ -2902,6 +2903,10 @@ async function runToolInvocationAttempt(
       await auditCurrentToolCall(sessionId, toolUse.name, source, trust, finalInput, msg, true, startTime, { decision: "deny", reason: auditReason, provenance: RULE_PROVENANCE }, Infinity, invocationPermissionContext, invocationCategory, executionCwd);
       return withHostShellExecutionPlan({ tool_use_id: toolUse.id, content: msg, is_error: true, hostRefused: true, durationMs });
     };
+    if (isCanonicalPowerShellTool(tool) && typeof finalInput.command === "string") {
+      const refusal = powerShellProgramRefusal(finalInput.command);
+      if (refusal !== undefined) return await denyStructuralShellCommand(`PowerShell command blocked: ${refusal}`, refusal);
+    }
     if (
       isCanonicalPowerShellTool(tool) &&
       executionRoutePlan?.route === "disposable-container" &&

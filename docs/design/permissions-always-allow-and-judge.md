@@ -46,7 +46,7 @@ Persistent exact approvals may be project-bound or global. Deny beats allow acro
 
 ### Approval rules UI
 
-Ordinary cards offer only the choices supported by that request: once, session, persistent/project/global, folder or prefix. Forced floors offer this invocation only, without reviewer or reusable approval. The separate user-owned surface card offers its three session choices; generic command-rule controls do not substitute for it.
+Ordinary cards offer only the choices supported by that request: once, session, persistent/project/global, folder or prefix. Forced floors offer this invocation only, without reviewer or reusable approval, except where the [decision tree](../architecture/permission-decision-tree.md#cards-and-answers) lists a longer answer. The separate user-owned surface card offers its three session choices; generic command-rule controls do not substitute for it.
 
 A shell remembering choice records a command rule in its selected scope, not an unrelated exact Store B grant. An unedited suggestion is host-derived; an explicit broader prefix must pass the shared [prefix policy](../../src/permissions/rules/shell-prefix-policy.ts). Rule-suggestion eligibility is not a second permission mode. Destructive or otherwise excluded suggestions remain refused according to that validator, even when ordinary mode policy can approve a particular invocation.
 
@@ -106,7 +106,7 @@ The [canonical shell contract](../architecture/permission-policy-design.md#shell
 
 The host distinguishes protected credential stores from ordinary secret files and protected control paths. It also retains recognized direct credential-export/upload effects and critical delete/escape evidence. The [sensitive-path owner](../../src/permissions/sensitive-paths.ts) and canonical policy own exact membership and normalization. There is no blanket secret-path forced-floor table here.
 
-Literal outer-command evidence can remain visible through a supported wrapper range. Detection may normalize a program name without changing its raw rule identity. Opaque code, variable values and runtime-produced arguments are not recursively interpreted to invent effect proof. Typed direct exfiltration remains forced even when the rest of the request is unproven; mere risky-looking payload text is not an additional floor category.
+Literal outer-command evidence can remain visible through a supported wrapper range. Detection may normalize a program name without changing its raw rule identity. Opaque code, variable values and runtime-produced arguments are not recursively interpreted to invent effect proof. Typed direct exfiltration stays a signal even when the rest of the request is unproven (an ordinary question by mode, see the [decision tree](../architecture/permission-decision-tree.md#who-asks-when)); mere risky-looking payload text is not an additional floor category.
 
 ### Runner identities
 
@@ -126,7 +126,7 @@ A sandbox filesystem block can request fresh host escalation only from trusted p
 
 `PermissionJudge` is the ordinary automated-risk seam. [judge-contract.ts](../../src/permissions/judge/judge-contract.ts), [judge-settings.ts](../../src/permissions/judge/judge-settings.ts) and [judge-engine.ts](../../src/permissions/judge/judge-engine.ts) own stage shapes, normalization, transport selection and execution. The permission tree owns eligibility and final outcome routing; this section records configuration rather than another decision order.
 
-Ordinary global auto mode uses LOW/MEDIUM as the fixed allow behavior. HIGH, error, unavailable/malformed response or live abort falls back to a normal card; headless ordinary auto reviews first and denies required human fallback with no-retry guidance. The retired interactive off/low/medium selector is not another policy axis. User-owned surface Auto uses a dedicated logical-only prompt without general-risk cache reuse; headless surface actions always deny.
+Ordinary global auto mode uses LOW/MEDIUM as the fixed allow behavior. On HIGH the model chooses first, as the [decision tree](../architecture/permission-decision-tree.md#cards-and-answers) says; error, unavailable/malformed response or live abort falls back to a normal card; headless ordinary auto reviews first and denies required human fallback with no-retry guidance. The retired interactive off/low/medium selector is not another policy axis. User-owned surface Auto uses a dedicated logical-only prompt without general-risk cache reuse; headless surface actions always deny.
 
 #### Settings and model selection
 
@@ -164,7 +164,7 @@ External command transport is a nonempty argv array with an absolute executable,
 
 Requests require host-created invocation and conversation/task identity. General review receives normalized invocation, current user intent, rule/path facts and actual sandbox state; these facts do not certify unobserved plugin effects or native isolation. General tool results are not instructions to the reviewer. Logical surface review uses the user request/current task step and actual target/action identity specified by its separate contract.
 
-User script PreToolUse runs before target authorization and only blocks; argument rewriting finishes before authorization. Judge hooks may redact, ask or deny within their contract, but cannot mutate the executing invocation or widen a decision. A judge may suggest a rule; only authenticated user intent may persist one.
+User script PreToolUse runs before target authorization and may block the call or replace its input; argument rewriting finishes before authorization. Judge hooks may redact, ask or deny within their contract, but cannot mutate the executing invocation or widen a decision. A judge may suggest a rule; only authenticated user intent may persist one.
 
 #### Breaker, approval delivery and history
 

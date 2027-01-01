@@ -10,7 +10,9 @@ import { configureHostResources } from "../../main/host-resources.js";
 import { resolveShell } from "../../lib/shell-resolver.js";
 import { toForwardSlashes } from "../../permissions/sandbox-path-spelling.js";
 import { createSandboxWriteTest } from "../../permissions/sandbox-write-policy.js";
+import * as powerShellInstallation from "../../shared/powershell-executable.js";
 import * as powerShellStartup from "../../shared/powershell-startup-policy.js";
+import { win32SystemBinary } from "../../shared/windows-system-path.js";
 import { findShellPathPolicyViolation } from "../shell-path-policy.js";
 import { captureShellWorkingDirectoryIdentity } from "../../permissions/shell-working-directory-identity.js";
 import { checkedShellFolders, findPowerShellCommandPathViolation, unattendedGitPartContext } from "../shell-tools.js";
@@ -67,6 +69,8 @@ const fetch = (over: Partial<Extract<UnattendedGitStep, { kind: "fetch" }>> = {}
 beforeEach(() => {
   // The shell tool checks a command only on a launch it has pinned. Here the check is called without that launch.
   vi.spyOn(powerShellStartup, "isPowerShellStartupPinned").mockReturnValue(true);
+  // A CI machine runs as administrator, where Ave trusts no installation.
+  if (windows) vi.spyOn(powerShellInstallation, "resolveTrustedPowerShellExecutable").mockReturnValue({ executable: win32SystemBinary("WindowsPowerShell/v1.0/powershell.exe"), kind: "windows-powershell" });
   configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
   root = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-git-commands-")));
   project = join(root, "project");

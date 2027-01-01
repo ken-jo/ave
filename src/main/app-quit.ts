@@ -320,7 +320,7 @@ export async function runAppShutdownCleanup(options: {
         await cleanupIncompleteBoot(shutdownHost, signal, heldCleanup);
         return;
       }
-      const { backgroundShellManager, interruptRunningTurnsForExit, stopHostDocumentEngineSessions, stopSubscriptionRuntimes } = requireServiceShutdown();
+      const { backgroundShellManager, interruptRunningTurnsForExit, saveFinishedCheckpointSteps, stopHostDocumentEngineSessions, stopSubscriptionRuntimes } = requireServiceShutdown();
       // Keep runtime children through normal plugin teardown, but stop them on earlier failure or timeout without masking the original error.
       let subscriptionRuntimesStopped = false;
       let holderDrainAttempted = false;
@@ -348,6 +348,9 @@ export async function runAppShutdownCleanup(options: {
       if (signal.aborted) return;
       // Running turns have settled before document unload can close their native page and terminal owners.
       await shutdownHost?.desktop?.closeDocuments(signal);
+      if (signal.aborted) return;
+      // Turns and editors write no more files of the person's now.
+      await saveFinishedCheckpointSteps();
       if (signal.aborted) return;
       // Await converter exit and private-directory cleanup before service teardown and the generic child drain.
       await stopHostDocumentEngineSessions();

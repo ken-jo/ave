@@ -163,67 +163,67 @@ const FIXTURE_HOME = "C:\\Users\\alice\\.ave";
 
 const ROWS: readonly Row[] = [
   // Layer 1: the decision pipeline.
-  { id: "D1", point: "admission denial", tree: "Outcomes and unknowns", unknown: "-",
+  { id: "D1", point: "admission denial", tree: "Ave's own folder", unknown: "-",
     today: { outcome: "deny", reason: "credential-store", headless: "deny" },
     observe: () => pipeline({ admissionDenial: { code: "credential-store", reason: "fixture" } }) },
-  { id: "D2", point: "deny rule", tree: "Outcomes and unknowns", unknown: "-",
+  { id: "D2", point: "deny rule", tree: "Deny rules", unknown: "-",
     today: { outcome: "deny", reason: "rule-deny", headless: "deny" },
     observe: () => pipeline({ rules: { deny: "fixture", allow: "fixture" } }) },
   { id: "D3", point: "unsupported tool kind", tree: "no row", unknown: "-",
     today: { outcome: "deny", reason: "unsupported-tool-kind", headless: "deny" },
     observe: () => pipeline({ tool: { ...READ, kind: "search" as never } }) },
-  { id: "D4", point: "floor with nobody present", tree: "headless (no human), anything that would ask", unknown: "-",
+  { id: "D4", point: "floor with nobody present", tree: "Nobody there", unknown: "-",
     today: { outcome: "deny", reason: "no-approver" },
     observe: () => headlessDenial({ floor: { code: "protected-path", reason: "fixture" } }) },
-  { id: "D5", point: "sandbox-unavailable floor, session waiver held", tree: "No-confinement floor", unknown: "-",
+  { id: "D5", point: "sandbox-unavailable floor, session waiver held", tree: "Isolation wanted but not proven", unknown: "-",
     today: { outcome: "allow", reason: "floor-session-allow", headless: "deny" },
     observe: () => pipeline({ tool: SHELL, shell: HOST_SHELL, floor: { code: "sandbox-unavailable", reason: "fixture" }, floorSessionEligible: true,
       rules: { floorSession: "fixture", allow: "fixture" } }) },
-  { id: "D6", point: "any floor: rules and mode never pass", tree: "No-confinement floor", unknown: "-",
+  { id: "D6", point: "any floor: rules and mode never pass", tree: "Change a protected file", unknown: "-",
     today: { outcome: "ask-human", reason: "protected-path", headless: "deny", waiver: "once" },
     observe: () => pipeline({ mode: "allow", rules: { allow: "fixture" }, floor: { code: "protected-path", reason: "fixture" } }) },
   { id: "D7", point: "manual rerun", tree: "no row", unknown: "-",
     today: { outcome: "ask", reason: "manual-rerun", headless: "deny" },
     observe: () => pipeline({ mode: "allow", manualRerun: true }) },
-  { id: "D8", point: "ask rule", tree: "explicit user ask rule", unknown: "-",
+  { id: "D8", point: "ask rule", tree: "Whatever an ask rule names", unknown: "-",
     today: { outcome: "ask", reason: "rule-ask", headless: "deny" },
     observe: () => pipeline({ rules: { ask: "fixture", allow: "fixture" } }) },
-  { id: "D9", point: "user-owned surface", tree: "Shared surface choice", unknown: "-",
+  { id: "D9", point: "user-owned surface", tree: "Tab the person is logged in to", unknown: "-",
     today: { outcome: "ask", reason: "user-owned-surface-ask", headless: "deny" },
     observe: () => pipeline({ userOwnedSurface: { kind: "browser", choice: "ask" } }) },
-  { id: "D10", point: "agent browser tool", tree: "Agent browser sites", unknown: "-",
+  { id: "D10", point: "agent browser tool", tree: "Agent's own browser tab: work in it", unknown: "-",
     today: { outcome: "allow", reason: "agent-browser-tool", headless: "deny" },
     observe: () => pipeline({ agentBrowser: true }) },
   { id: "D11", point: "allow rule", tree: "The tree", unknown: "-",
     today: { outcome: "allow", reason: "rule-allow", headless: "allow" },
     observe: () => pipeline({ tool: SHELL, shell: HOST_SHELL, rules: { allow: "fixture" } }) },
-  { id: "D12", point: "exfiltration signal", tree: "Exfiltration signal", unknown: "-",
+  { id: "D12", point: "exfiltration signal", tree: "Command text that looks like an upload", unknown: "-",
     today: { outcome: "ask", reason: "exfiltration-guardrail", headless: "deny" },
     observe: () => pipeline({ exfiltration: { reason: "fixture" } }) },
-  { id: "D13", point: "ordinary read", tree: "file read (non-secret)", unknown: "-",
+  { id: "D13", point: "ordinary read", tree: "Read a file in the project", unknown: "-",
     today: { outcome: "allow", reason: "ordinary-read", headless: "allow" },
     observe: () => pipeline({}) },
-  { id: "D14", point: "restorable project write", tree: "in-project write/edit/delete (checkpoint available)", unknown: "-",
+  { id: "D14", point: "restorable project write", tree: "Change a project file, restorable", unknown: "-",
     // Default keeps W3 headless: without a saved grant a headless write denies (owner decision 2026-12-11, "3개로 합치기").
     today: { outcome: "allow", reason: "project-write", headless: "deny" },
     observe: () => pipeline({ tool: WRITE, fileWrite: { insideProject: true, checkpointAvailable: true } }) },
-  { id: "D15", point: "sandboxed shell", tree: "other sandboxed shell", unknown: "-",
+  { id: "D15", point: "sandboxed shell", tree: "Isolated project work", unknown: "-",
     // Default keeps W2 headless: only proven read-only commands run without a person (owner decision 2026-12-11).
     today: { outcome: "contained", reason: "sandboxed-shell", headless: "deny" },
     observe: () => pipeline({ tool: SHELL, shell: { ...HOST_SHELL, sandboxed: true } }) },
   { id: "D16", point: "mode decides an ordinary ask", tree: "Who asks when", unknown: "-",
     today: { outcome: "allow", reason: "allow-mode", headless: "allow" },
     observe: () => pipeline({ tool: SHELL, shell: HOST_SHELL, mode: "allow" }) },
-  { id: "D17", point: "ordinary ask with nobody present", tree: "headless (no human), anything that would ask", unknown: "-",
+  { id: "D17", point: "ordinary ask with nobody present", tree: "Nobody there", unknown: "-",
     today: { outcome: "deny", reason: "no-approver" },
     observe: () => headlessDenial({ tool: SHELL, shell: HOST_SHELL }) },
-  { id: "D20", point: "home privacy helper gave no answer", tree: "U3, unknown judge", unknown: "U3",
+  { id: "D20", point: "home privacy helper gave no answer", tree: "Unknown never means allowed", unknown: "U3",
     today: { outcome: "deny", reason: "default:home-privacy-helper-unavailable", waiver: "none" },
     observe: () => {
       expect(HOME_PRIVACY_HELPER_UNAVAILABLE_SHELL_DENIAL.code).toBe("home-privacy-helper-unavailable");
       return plan({ platform: "win32", requestedSandbox: true, activeCapability: capability("win32", "none"), unconfinedShellDenied: true });
     } },
-  { id: "D21", point: "host shell while boot home privacy failed", tree: "No-confinement floor", unknown: "U2",
+  { id: "D21", point: "host shell while boot home privacy failed", tree: "Isolation wanted but not proven", unknown: "U2",
     today: { outcome: "ask-human", reason: "sandbox-unavailable", headless: "deny", waiver: "session" },
     observe: () => {
       expect(plan({ platform: "linux", requestedSandbox: true, activeCapability: capability("linux", "none"), unavailableSandboxRequiresAsk: true }))
@@ -231,7 +231,7 @@ const ROWS: readonly Row[] = [
       return pipeline({ tool: SHELL, shell: HOST_SHELL, mode: "allow", rules: { allow: "fixture" },
         floor: { code: "sandbox-unavailable", reason: "fixture" }, floorSessionEligible: true });
     } },
-  { id: "D22", point: "protected path, critical delete, project escape, other principal", tree: "질문† and protected paths", unknown: "-",
+  { id: "D22", point: "protected path, critical delete, project escape, other principal", tree: "Change a protected file", unknown: "-",
     today: { outcome: "ask-human", reason: "floor", headless: "deny", waiver: "once" },
     observe: () => {
       const seen = FLOOR_CODES.map(code => pipeline({ floor: { code, reason: "fixture" }, floorSessionEligible: true, rules: { floorSession: "fixture" } }));
@@ -240,42 +240,42 @@ const ROWS: readonly Row[] = [
       expect(shapes).toHaveLength(1);
       return JSON.parse(shapes.join()) as Observation;
     } },
-  { id: "D23", point: "explicit host request", tree: "host shell (sandbox off", unknown: "-",
+  { id: "D23", point: "explicit host request", tree: "Host shell, anything else", unknown: "-",
     today: { outcome: "ask", reason: "host:none", waiver: "any" },
     observe: () => plan({ platform: "linux", requestedSandbox: true, activeCapability: capability("linux", "os-sandbox"), executionMode: "host" }) },
-  { id: "D24", point: "sandbox off by setting", tree: "host shell (sandbox off", unknown: "-",
+  { id: "D24", point: "sandbox off by setting", tree: "Host shell, anything else", unknown: "-",
     today: { outcome: "ask", reason: "default:disabled-by-setting", waiver: "any" },
     observe: () => plan({ platform: "linux", requestedSandbox: false, activeCapability: capability("linux", "none") }) },
-  { id: "D25", point: "sandbox on, no usable backend", tree: "No-confinement floor", unknown: "U2",
+  { id: "D25", point: "sandbox on, no usable backend", tree: "Isolation wanted but not proven", unknown: "U2",
     // S1 (#664) made this the forced ask the core names. D25.a is its one saved-rule pass; D25.b-d are that pass's controls.
     today: { outcome: "ask-human", reason: "default:requested-sandbox-unavailable", waiver: "session" },
     observe: () => plan({ platform: "linux", requestedSandbox: true, activeCapability: capability("linux", "none") }) },
   // Nothing is unknown here: the missing boundary is the fact the saved exact rule consents to (owner decision 2026-11-25).
-  { id: "D25.a", point: "no usable backend: a saved rule that is exactly the command, boot home privacy verified", tree: "No-confinement floor", unknown: "-",
+  { id: "D25.a", point: "no usable backend: a saved rule that is exactly the command, boot home privacy verified", tree: "Isolation wanted but not proven", unknown: "-",
     today: { outcome: "allow", reason: "exact-host-rule", headless: "deny" },
     observe: () => uncontainedShell("exact", { homePrivacyVerified: true }) },
-  { id: "D25.b", point: "no usable backend: a saved prefix rule and the allow mode", tree: "No-confinement floor", unknown: "U2",
+  { id: "D25.b", point: "no usable backend: a saved prefix rule and the allow mode", tree: "Isolation wanted but not proven", unknown: "U2",
     today: { outcome: "ask-human", reason: "sandbox-unavailable", headless: "deny", waiver: "session" },
     observe: () => uncontainedShell("prefix", { homePrivacyVerified: true }) },
-  { id: "D25.c", point: "no usable backend: the exact rule while boot home privacy is unverified", tree: "No-confinement floor", unknown: "U2",
+  { id: "D25.c", point: "no usable backend: the exact rule while boot home privacy is unverified", tree: "Isolation wanted but not proven", unknown: "U2",
     today: { outcome: "ask-human", reason: "sandbox-unavailable", headless: "deny", waiver: "session" },
     observe: () => {
       // A boot that published no result is not verified either.
       expect(uncontainedShell("exact", {})).toEqual(uncontainedShell("exact", { unavailableSandboxRequiresAsk: true }));
       return uncontainedShell("exact", { unavailableSandboxRequiresAsk: true });
     } },
-  { id: "D25.d", point: "no usable backend: the exact rule with a second forced reason", tree: "No-confinement floor", unknown: "U2",
+  { id: "D25.d", point: "no usable backend: the exact rule with a second forced reason", tree: "Isolation wanted but not proven", unknown: "U2",
     today: { outcome: "ask-human", reason: "sandbox-unavailable", headless: "deny", waiver: "once" },
     observe: () => uncontainedShell("exact", { homePrivacyVerified: true }, true) },
   // An explicit host request on that host is the same uncontained shell: the same pass, and the same ask without it.
-  { id: "D25.e", point: "no usable backend: an explicit host request, with the exact rule and with a prefix rule", tree: "No-confinement floor", unknown: "-",
+  { id: "D25.e", point: "no usable backend: an explicit host request, with the exact rule and with a prefix rule", tree: "Isolation wanted but not proven", unknown: "-",
     today: { outcome: "allow", reason: "exact-host-rule", headless: "deny" },
     observe: () => {
       expect(uncontainedShell("prefix", { homePrivacyVerified: true }, false, "host")).toEqual(uncontainedShell("prefix", { homePrivacyVerified: true }));
       expect(uncontainedShell("exact", {}, false, "host")).toEqual(uncontainedShell("exact", {}));
       return uncontainedShell("exact", { homePrivacyVerified: true }, false, "host");
     } },
-  { id: "D26", point: "active backend without shell containment: same floor and exact-rule pass on both host routes", tree: "No-confinement floor", unknown: "-",
+  { id: "D26", point: "active backend without shell containment: same floor and exact-rule pass on both host routes", tree: "Isolation wanted but not proven", unknown: "-",
     today: { outcome: "allow", reason: "exact-host-rule", headless: "deny" },
     observe: () => {
       const active = capability("win32", "os-sandbox", false);
@@ -287,7 +287,7 @@ const ROWS: readonly Row[] = [
       }
       return uncontainedShell("exact", verified, false, "default", active);
     } },
-  { id: "D27", point: "incomplete filesystem-only containment", tree: "No-confinement floor", unknown: "U2",
+  { id: "D27", point: "incomplete filesystem-only containment", tree: "Isolation wanted but not proven", unknown: "U2",
     today: { outcome: "ask-human", reason: "default:active-sandbox-not-shell-contained", waiver: "session" },
     observe: () => plan({ platform: "linux", requestedSandbox: true, activeCapability: capability("linux", "fs-only", false) }) },
   { id: "D30", point: "analysis limit other than the cd budget", tree: "no row", unknown: "U1",
@@ -314,7 +314,7 @@ const ROWS: readonly Row[] = [
       reason: "relay:allow-listed-address" }) },
   // Layer 2: start and launch admission.
   // The same per-start waiver as L4 and L5: the deadline is a start with no backend, and it keeps its own cause.
-  { id: "L1", point: "extension start after the readiness deadline", tree: "Extension starts", unknown: "U2",
+  { id: "L1", point: "extension start after the readiness deadline", tree: "Start an extension or MCP server without isolation", unknown: "U2",
     today: { outcome: "ask-human", reason: "unavailable:readiness-deadline", waiver: "once" },
     observe: () => {
       setProcessPlatform("win32");
@@ -370,7 +370,7 @@ const ROWS: readonly Row[] = [
           return { ...first, waiver: start() === "ask-human" ? "once" : "session" };
         });
     } },
-  { id: "L5", point: "Windows extension start, settled with no backend", tree: "Extension starts", unknown: "U2",
+  { id: "L5", point: "Windows extension start, settled with no backend", tree: "Start an extension or MCP server without isolation", unknown: "U2",
     today: { outcome: "ask-human", reason: "unavailable:runtime-start-failed" },
     observe: () => {
       setProcessPlatform("win32");
@@ -380,7 +380,7 @@ const ROWS: readonly Row[] = [
       return { outcome: extensionStart().outcome, reason };
     } },
   // Linux with its holder route on asks once per start until its container is proven (owner card O-L1, 2026-11-27).
-  { id: "L6", point: "Linux extension start, holder route unproven", tree: "Extension starts", unknown: "U2",
+  { id: "L6", point: "Linux extension start, holder route unproven", tree: "Start an extension or MCP server without isolation", unknown: "U2",
     today: { outcome: "ask-human", reason: "extension-start-consent-required" },
     observe: () => {
       setProcessPlatform("linux");
@@ -388,7 +388,7 @@ const ROWS: readonly Row[] = [
       return extensionStart();
     } },
   // macOS with its holder route on asks once per start until its container is proven, as Windows does (owner card O1, 2026-11-27).
-  { id: "L6.macos", point: "macOS extension start, holder route unproven", tree: "Extension starts", unknown: "U2",
+  { id: "L6.macos", point: "macOS extension start, holder route unproven", tree: "Start an extension or MCP server without isolation", unknown: "U2",
     today: { outcome: "ask-human", reason: "extension-start-consent-required" },
     observe: () => {
       setProcessPlatform("darwin");
@@ -422,7 +422,7 @@ const ROWS: readonly Row[] = [
     } },
   // Host-owned code: the extension-start floor never asks about it, and its own gate decides. Today that gate refuses with
   // no OS sandbox; the ruled end state (OQ-14, "Windows background local features") is a Settings switch, on by default, that runs it unconfined.
-  { id: "L20", point: "local inference child with no confinement backend", tree: "Windows background local features", unknown: "-",
+  { id: "L20", point: "local inference child with no confinement backend", tree: "Ave's own background features on Windows", unknown: "-",
     today: { outcome: "deny", reason: "local-runtime-unavailable" },
     core: { outcome: "unasked", waiver: "setting" },
     observe: async (): Promise<Observation> => {
@@ -445,7 +445,7 @@ const ROWS: readonly Row[] = [
       return { outcome: built.sandboxed ? "contained" : "ask", reason: `mode=${built.mode} kind=${built.capability.kind} substrate=${built.substrate}` };
     } },
   // The local-network consent gate is removed: an available container carries the shells with nothing saved.
-  { id: "L18.a", point: "Windows shell route when MXC is available", tree: "Shell default", unknown: "-",
+  { id: "L18.a", point: "Windows shell route when MXC is available", tree: "Isolation", unknown: "-",
     today: { outcome: "contained", reason: "shells=mxc substrate=mxc" },
     observe: () => {
       setProcessPlatform("win32");
