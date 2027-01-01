@@ -573,13 +573,15 @@ describe("the fixed text given to a nested shell (owner decision 2026-12-25)", (
       "npx -c 'rm x'", "timeout 60 npx -c 'rm x'", "env npx --call 'rm x'", "sudo npm exec -c 'rm x'", "nice npx -p p -c 'rm x'", "timeout 5 find . -exec rm x ';'", "cmd /c rm x", "cmd //c rm x", "timeout 5 powershell -Command rm x", "unshare -p rm x",
       // `script` joins the words behind `--` for a shell, `su` hands it the words behind the user.
       "script -q f -- echo 'y; rm x'", "su b -- -c 'rm x'",
+      // The text starts its parameters, which are the words behind it.
+      `sh -c '"$@"' x rm a`, `npx sh -c '"$@"' sh -c 'rm a'`, `sh -c '$1 a' x rm`, `sh -c '$0 a' rm`, `sh -c 'shift; "$@"' x y rm a`, `sh -c 'timeout 5 "$@"' x rm a`, `bash -s rm a <<< '"$@"'`,
       // A program whose own language starts another one.
       "sqlite3 :memory: '.shell rm x'", "sed -e '1e rm x' f", "timeout 5 sed '1e rm x' f", "find . -exec sed '1e rm x' {} +",
     ]],
     ["does not run", [
       "bash x.sh 'rm x'", "bash x.sh -c 'rm x'", "timeout 5 'rm x'", "nohup 'rm x'", "nice 'rm x'", "sudo 'rm x'", "xargs 'rm x'", "env A='rm x' true", "env 'rm x'",
       // The words behind a script belong to it, and a package is no command.
-      "bash -x deploy.sh rm x", "bash -e ./ctl.sh rm x", "uv run --with rm python a.py", "npx -p rm tool x", "script -q f echo 'rm x'",
+      "bash -x deploy.sh rm x", `sh -c 'echo "$@"' x rm a`, `npx sh -c 'echo hi' sh -c 'rm a'`, `find . -exec sh -c 'cat "$1"' rm {} ';'`, "bash -e ./ctl.sh rm x", "uv run --with rm python a.py", "npx -p rm tool x", "script -q f echo 'rm x'",
       // The shell takes the text for an option and ends; `command -v` only looks the names up.
       "bash -c '-x; rm x'", "command -v sh -c 'rm x'",
       "sed 's/rm x/y/' f", "sqlite3 a.db 'rm x'",
