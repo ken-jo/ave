@@ -1031,7 +1031,7 @@ describe("execution router", () => {
             { kind: "parameter", text: "-r", name: "r" },
             { kind: "literal", text: "dir", value: "dir" },
           ] }],
-        }, root, root, [], false);
+        }, root, root, [], true);
         expect(violation).toEqual({ kind: "dynamic-path", reason: POWERSHELL_RECURSIVE_TRAVERSAL_REFUSAL });
         expect(disposableGrantRelaxesPathPolicy(consumed, violation!.kind)).toBe(true);
       } finally {

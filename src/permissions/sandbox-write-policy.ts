@@ -548,8 +548,10 @@ function addInheritedGitConfigHookPaths(workingDirectories: readonly string[], p
   }
 }
 
-function addInheritedGitHookPaths(roots: readonly string[], paths: Set<string>, routingPins: Set<string>, budget: GitMetadataBudget): void {
+/** Returns, per root, the nearest folder at or above it that holds a `.git`. */
+function addInheritedGitHookPaths(roots: readonly string[], paths: Set<string>, routingPins: Set<string>, budget: GitMetadataBudget): ReadonlyMap<string, string> {
   addInheritedGitConfigHookPaths(roots, paths, routingPins, budget);
+  const repositories = new Map<string, string>();
   for (const root of roots) {
     let current = root;
     for (let depth = 0; depth < MAX_REPOSITORY_ANCESTORS; depth += 1) {
@@ -559,6 +561,7 @@ function addInheritedGitHookPaths(roots: readonly string[], paths: Set<string>, 
       catch (error) { if (!isMissingPath(error)) throw error; }
       if (identity?.isSymbolicLink()) throw new Error("Linked sandbox Git markers are unsupported");
       if (identity?.isDirectory() || identity?.isFile()) {
+        repositories.set(root, current);
         let gitDir = marker;
         if (identity.isFile()) {
           const pointer = readGitMetadata(marker, budget) ?? "";
@@ -582,6 +585,7 @@ function addInheritedGitHookPaths(roots: readonly string[], paths: Set<string>, 
       if (depth === MAX_REPOSITORY_ANCESTORS - 1) throw new Error("Sandbox Git hook ancestry exceeds its depth limit");
     }
   }
+  return repositories;
 }
 
 function hasGitHead(directory: string): boolean {
@@ -862,6 +866,8 @@ export function buildMandatorySandboxWritePolicy(
   protectedRoutingPaths: readonly string[] = [],
   inheritedWriteDenies: readonly string[] = [],
   target?: "seatbelt",
+  /** The project of a contained Windows command. Without it every missing `.git` stays denied. */
+  project?: string,
 ): {
   allowWrite: string[];
   denyWrite: FilesystemPathEntry[];
@@ -919,7 +925,7 @@ export function buildMandatorySandboxWritePolicy(
   const mandatoryPaths = new Set(paths);
   const routingPins = new Set<string>();
   const roots = [...new Set(rootSnapshots.map(root => root.physical))];
-  addInheritedGitHookPaths(roots, paths, routingPins, budget);
+  const repositories = addInheritedGitHookPaths(roots, paths, routingPins, budget);
   const rootIdentities = new Map(roots.map(root => [root, gitEntryIdentity(root)] as const));
   const bareRoots = new Set(classifyNonRepositoryWriteRoots(roots, budget));
   const absent = new Set<string>();
@@ -984,7 +990,16 @@ export function buildMandatorySandboxWritePolicy(
   const withinRetained = (path: string): boolean => retained.some(root => isPhysicalPathWithin(root, path));
   const closedGitContainers = controls.containers.filter(({ path, parent }) => parent?.opened !== false && withinRetained(path))
     .map(({ path, openStores }) => ({ path, openStores: openStores.filter(withinRetained) }));
+  // A Windows container reads a write-denied absent name as unreadable, so git would not find a repository above it. Such a marker loses its deny
+  // when a folder above, up to an enclosing writable root, has a `.git`. The project's own marker never does.
+  const projectRoot = project === undefined ? undefined : resolvePolicyPath(project, process.cwd());
+  const enclosedVacantMarkers = new Set(projectRoot === undefined ? [] : windowsVacantGitMarkers.filter((marker) => {
+    const own = dirname(marker), repository = repositories.get(own);
+    return repository !== undefined && retained.some(root => isPhysicalPathWithin(root, repository))
+      && !(isPhysicalPathWithin(own, projectRoot) && isPhysicalPathWithin(projectRoot, own));
+  }));
   for (const path of discovered) {
+    if (enclosedVacantMarkers.has(path)) continue;
     // Revoked roots are read-only through the default filesystem jail. Never put a deny on their ancestor: it would also override retained child grants.
     if (retained.some(root => isPhysicalPathWithin(root, path) || isPhysicalPathWithin(path, root))
       || !roots.some(root => isPhysicalPathWithin(root, path))) {
@@ -1035,7 +1050,7 @@ export function buildMandatorySandboxWritePolicy(
   return {
     allowWrite: retained, denyWrite: backendEntries,
     windowsRequiredWriteDenies: [...windowsRequiredWriteDenies].map(nativeWriteDenyPath),
-    windowsVacantGitMarkers,
+    windowsVacantGitMarkers: windowsVacantGitMarkers.filter(marker => !enclosedVacantMarkers.has(marker)),
     windowsOwnWorktreeConfigs: [...windowsOwnWorktreeConfigs],
     routingPins: [...routingPins],
     narrowedWriteRoots: [...narrowed].map(([root, entry]) => ({ root, ...entry })),
