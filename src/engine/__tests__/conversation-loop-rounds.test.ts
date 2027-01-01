@@ -1201,10 +1201,16 @@ describe("ConversationLoop queryLoop", () => {
     const loop = new ConversationLoop(makeBasicConversationLoopDeps({ toolRegistry }));
     (loop as { provider: LLMProvider | null }).provider = provider;
 
-    const result = await loop.runTurn("go", {}, undefined, { ...userKeyboardTurn() });
+    const onError = vi.fn();
+    const result = await loop.runTurn("go", { onError }, undefined, { ...userKeyboardTurn() });
 
     expect(execute).not.toHaveBeenCalled();
-    expect(result.text).toBe(t("be_conversationLoop.endedAfterUnusableCalls", { count: 5 }));
+    const text = t("be_conversationLoop.endedAfterUnusableCalls", { count: 5 });
+    // A headless run and a sub-agent read this stop as a failure.
+    expect(result).toMatchObject({ text, stopReason: "stream-error" });
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls[0]).toEqual(expect.arrayContaining([text, "stream-error"]));
+    expect(loop.getHistory().getMessages().at(-1)).toMatchObject({ role: "assistant", content: text, meta: { systemNotice: "stream-error" } });
     const results = loop.getHistory().getMessages().flatMap((m) => m.role === "tool_result" ? [m.content] : []);
     expect(results).toEqual(Array(5).fill(t("be_conversationLoop.toolCallUnknownTool", { name: "noop" })));
   });
@@ -1225,7 +1231,35 @@ describe("ConversationLoop queryLoop", () => {
     const result = await loop.runTurn("go", {}, undefined, { ...userKeyboardTurn() });
 
     expect(result.toolCalls.map((c) => c.name)).toEqual(names.slice(0, 10));
-    expect(result.text).toBe(t("be_conversationLoop.endedAfterUnusableCalls", { count: 5 }));
+    expect(result).toMatchObject({ text: t("be_conversationLoop.endedAfterUnusableCalls", { count: 5 }), stopReason: "stream-error" });
+  });
+
+  it.each(["good first", "bad first"])("runs the good call of a mixed round once and tells the model about the bad one, %s", async (order) => {
+    const execute = vi.fn(async () => ({ output: "ok", isError: false }));
+    const toolRegistry = new ToolRegistry();
+    toolRegistry.register(createDynamicTool({
+      name: "noop", description: "no-op tool", source: "builtin", category: "read", isReadOnly: () => true,
+      jsonSchema: { type: "object", properties: {} }, execute,
+    }));
+    const calls: StreamEvent[] = [
+      { type: "tool_call", id: "good", name: "noop", input: {} },
+      { type: "tool_call", id: "bad", name: "made_up", input: {}, invalidInput: { raw: "{}", rawChars: 2, reason: "unknown-tool" } },
+    ];
+    if (order === "bad first") calls.reverse();
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({ toolRegistry }));
+    (loop as { provider: LLMProvider | null }).provider = new FakeProvider([
+      [...calls, { type: "message_complete", stopReason: "tool_use" }],
+      [{ type: "text_delta", text: "done" }, { type: "message_complete", stopReason: "end_turn" }],
+    ]);
+
+    const result = await loop.runTurn("go", {}, undefined, { ...userKeyboardTurn() });
+
+    expect(result).toMatchObject({ text: "done", stopReason: "end_turn" });
+    expect(execute).toHaveBeenCalledTimes(1);
+    const results = loop.getHistory().getMessages().flatMap((m) => m.role === "tool_result" ? [[m.toolUseId, m.isError === true, m.content]] : []);
+    expect(results).toHaveLength(2);
+    expect(results).toContainEqual(["bad", true, t("be_conversationLoop.toolCallUnknownTool", { name: "made_up" })]);
+    expect(results).toContainEqual(["good", false, expect.stringContaining("ok")]);
   });
 
   it("contains truncated arguments end to end, from the raw provider part to the tool_result", async () => {

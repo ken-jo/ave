@@ -967,7 +967,7 @@ export const en = {
   "be_conversationLoop.endedAfterRepeatedRefusals": "I stopped here: the same {name} call was refused {count} times because nobody could approve it. What I did before stands; the refused step is still open and needs a person or a saved rule.",
   "be_conversationLoop.toolRoundLimitExceeded": "(Tool execution round limit exceeded)",
   "be_conversationLoop.endedAfterUnusableCalls": "I stopped here: {count} times in a row I asked for a tool that does not exist or sent arguments that could not be read, so nothing ran. What I did before stands. Send a new message to go on.",
-  "be_conversationLoop.toolCallUnknownTool": "`{name}` is not one of the tools given to you, so nothing ran. Call a tool you were given. A tool that is only listed by name goes through call_tool, where you have it.",
+  "be_conversationLoop.toolCallUnknownTool": "`{name}` is not one of the tools given to you, so this call did not run. Call a tool you were given. A tool that is only listed by name goes through call_tool, where you have it.",
   "be_conversationLoop.toolCallInvalidArguments": "The arguments for this call were not a valid JSON object, so it was not executed. Send the call again with the whole argument object in one piece. What arrived was: {excerpt}",
   "be_conversationLoop.toolCallTerminalFrame": "The response ended with a stop signal alongside tool calls. No call ran. If needed, send a separate tool request with valid arguments.",
   "be_conversationLoop.toolCallCutOff": "Your answer reached the output limit before this call was complete, so it was not executed. Send a shorter call, or split the work into several smaller calls.",

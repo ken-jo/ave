@@ -2055,19 +2055,17 @@ export async function queryLoop(
           : !toolSchemas.some((tool) => tool.name === tc.name) && !self.deps.toolRegistry.findByName(tc.name)));
       unusableCallRounds = unusable ? unusableCallRounds + 1 : 0;
       const keepsMissing = unusableCallRounds >= UNUSABLE_CALL_ROUND_LIMIT;
-      const endStuck = (branch: string, text: string) => {
-        decide({ kind: "early_exit", branch, data: { assistantRoundsRun, toolCalls: allToolCalls.length } });
-        const row = self.history.append({ role: "assistant", content: text });
-        callbacks?.onTextDelta?.(text);
-        callbacks?.onAssistantRound?.({ roundIndex, text, thought: "", stopReason: "end_turn", messageId: row.meta.messageId, hasToolCalls: false });
-        return withServingIdentity({
-          text, toolCalls: allToolCalls, usage: turnUsage, stopReason: "end_turn" as const,
-          ...(refusedToolCalls === attemptedToolCalls && { allToolCallsRefused: true }),
-        });
+      // Nothing was answered, so a headless run and a sub-agent must read this as a failed turn.
+      const endUnusable = () => {
+        const text = t("be_conversationLoop.endedAfterUnusableCalls", { count: UNUSABLE_CALL_ROUND_LIMIT });
+        decide({ kind: "early_exit", branch: "unusable-calls", data: { assistantRoundsRun, toolCalls: allToolCalls.length } });
+        callbacks?.onError?.(text, "stream-error");
+        self.history.append({ role: "assistant", content: text, meta: { systemNotice: "stream-error" } });
+        return withServingIdentity({ text, toolCalls: allToolCalls, usage: turnUsage, stopReason: "stream-error" as const });
       };
       // A successful lookup or activation alone can still reach the cap finalizer. The assistant budget stays fixed.
       if (toolUsesForExecutor.length === 0) {
-        if (keepsMissing && self.guidanceQueue.length === 0) return endStuck("unusable-calls", t("be_conversationLoop.endedAfterUnusableCalls", { count: UNUSABLE_CALL_ROUND_LIMIT }));
+        if (keepsMissing && self.guidanceQueue.length === 0) return endUnusable();
         const deliveredSomething =
           pluginOutcome.activatedPluginIds.length > 0 || lookedUpThisRound;
         if (deliveredSomething) round--;
@@ -2469,9 +2467,17 @@ export async function queryLoop(
       const repeated = changedSomething ? undefined
         : toolUsesForExecutor.find((_use, index) => (toolResults[index]?.unansweredRefusals ?? 0) >= UNANSWERED_REPEAT_LIMIT);
       if (repeated && self.guidanceQueue.length === 0) {
-        return endStuck("repeated-refusal", t("be_conversationLoop.endedAfterRepeatedRefusals", { name: repeated.name, count: UNANSWERED_REPEAT_LIMIT }));
+        decide({ kind: "early_exit", branch: "repeated-refusal", data: { assistantRoundsRun, toolCalls: allToolCalls.length } });
+        const text = t("be_conversationLoop.endedAfterRepeatedRefusals", { name: repeated.name, count: UNANSWERED_REPEAT_LIMIT });
+        const row = self.history.append({ role: "assistant", content: text });
+        callbacks?.onTextDelta?.(text);
+        callbacks?.onAssistantRound?.({ roundIndex, text, thought: "", stopReason: "end_turn", messageId: row.meta.messageId, hasToolCalls: false });
+        return withServingIdentity({
+          text, toolCalls: allToolCalls, usage: turnUsage, stopReason: "end_turn",
+          ...(refusedToolCalls === attemptedToolCalls && { allToolCallsRefused: true }),
+        });
       }
-      if (keepsMissing && self.guidanceQueue.length === 0) return endStuck("unusable-calls", t("be_conversationLoop.endedAfterUnusableCalls", { count: UNUSABLE_CALL_ROUND_LIMIT }));
+      if (keepsMissing && self.guidanceQueue.length === 0) return endUnusable();
       const inputRequiredControls = toolResults.flatMap((toolResult) => {
         const toolUse = toolUsesForExecutor.find((candidate) =>
           candidate.id === toolResult.tool_use_id);

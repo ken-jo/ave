@@ -126,8 +126,12 @@ export class ClaudeCodeStream {
   private result = false;
   private announcedHostTool = false;
   private hostToolAccepted = false;
-  /** A call the model got wrong: the CLI can run nothing for it, and the engine answers it. */
-  refusedCall: { readonly name: string; readonly invalidInput: { raw: string; reason: "unknown-tool" | "non-object"; rawChars: number } } | undefined;
+  /** This request named a tool of Ave; the CLI still has to call it. */
+  private awaitsHostCall = false;
+  /** Calls the model got wrong: the CLI can run nothing for them, and the engine answers them. */
+  readonly refusedCalls: { readonly name: string; readonly invalidInput: { raw: string; reason: "unknown-tool" | "non-object"; rawChars: number } }[] = [];
+  /** No good call of the same answer is still to come, so the refused ones need not wait for it. */
+  refusalsDue = false;
   private readonly answer = new SubscriptionAnswerText();
   /** Of the last request only: one print call can send several, and its result adds them up. */
   context: SubscriptionContextReport | undefined;
@@ -186,9 +190,13 @@ export class ClaudeCodeStream {
       if (!isRecord(event.event)) invalid("stream-event");
       // A repeated or continued request starts over; the CLI dropped the block it had not finished.
       if (event.event.type === "message_start") {
+        this.awaitsHostCall = false;
+        this.settleRefusals();
+        if (this.refusalsDue) return [];
         this.readContext(event.event.message);
         return this.answer.restart();
       }
+      if (event.event.type === "message_delta") this.settleRefusals();
       if (event.event.type !== "content_block_delta" || !isRecord(event.event.delta)) return [];
       const { type, text, thinking } = event.event.delta;
       if (type === "thinking_delta" && typeof thinking === "string") return this.answer.appendThinking(thinking);
@@ -221,7 +229,7 @@ export class ClaudeCodeStream {
           if (typeof part.name !== "string" || !part.name || this.allowedTools.size === 0) invalid("assistant-tool");
           if (!this.isAllowedTool(part.name)) this.refuseCall(part.name, "unknown-tool", part.input);
           else if (!isRecord(part.input)) this.refuseCall(part.name, "non-object", part.input);
-          else if (this.allowedTools.has(part.name)) this.announcedHostTool = true;
+          else if (this.allowedTools.has(part.name)) this.announcedHostTool = this.awaitsHostCall = true;
         } else if (part.type === "thinking") {
           // The readable summary the service returns for display; it is empty where the service leaves it out.
           if (typeof part.thinking === "string") thinking += part.thinking;
@@ -249,7 +257,10 @@ export class ClaudeCodeStream {
       && Array.isArray(event.message.content)) {
       // The CLI continues an answer that reached the output limit or was refused, and records its own prompt for that.
       const continuation = event.isSynthetic === true && (event.parent_tool_use_id === undefined || event.parent_tool_use_id === null);
-      if (event.message.content.every((part) => isRecord(part) && (part.type === "tool_result" || (continuation && part.type === "text")))) return [];
+      if (event.message.content.every((part) => isRecord(part) && (part.type === "tool_result" || (continuation && part.type === "text")))) {
+        this.settleRefusals();
+        return [];
+      }
     }
     invalid(`record-${token(event.type)}`);
   }
@@ -278,13 +289,16 @@ export class ClaudeCodeStream {
   }
 
   private refuseCall(name: string, reason: "unknown-tool" | "non-object", input: unknown): void {
-    if (this.hostToolAccepted) return;
     const raw = JSON.stringify(input) ?? "";
     // The name goes into the history, which other providers read too; they take only these characters.
-    this.refusedCall ??= {
+    this.refusedCalls.push({
       name: name.replace(HOST_TOOL_PREFIX, "").replace(/[^A-Za-z0-9_-]/gu, "_").slice(0, 64) || "unknown",
       invalidInput: { raw: raw.slice(0, 200), reason, rawChars: raw.length },
-    };
+    });
+  }
+
+  private settleRefusals(): void {
+    if (this.refusedCalls.length > 0 && !this.awaitsHostCall) this.refusalsDue = true;
   }
 
   private isAllowedTool(name: string): boolean {

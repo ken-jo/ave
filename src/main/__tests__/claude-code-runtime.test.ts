@@ -411,12 +411,39 @@ describe("CLI conversation boundary", () => {
   ])("hands %s to the engine as a call that cannot run", async (_case, name, input, shown, reason) => {
     const h = await conversation([TOOL]); const done = collect(h.runtime.streamTurn("x")); const child = await arrivalBeforeCompletion(h.started, done);
     child.send(init([HOST_TOOL])); child.send(assistant([{ type: "tool_use", id: "call", name, input }]));
+    child.send(partial({ type: "message_delta", delta: { stop_reason: "tool_use" } }));
     const events = await done;
     expect(events).toEqual([
       { type: "tool_call", id: expect.any(String), name: shown, input: {}, invalidInput: { raw: JSON.stringify(input), rawChars: JSON.stringify(input).length, reason } },
       { type: "message_complete", stopReason: "tool_use" }]);
     expect(child.kill).toHaveBeenCalledTimes(1);
     await expect(h.bridge.invoke("read_project_file", { path: "b" })).rejects.toThrow();
+  });
+
+  const GOOD = { type: "tool_use", id: "good", name: HOST_TOOL, input: { path: "a" } };
+  const BAD = { type: "tool_use", id: "bad", name: "made_up", input: {} };
+  const refusal = { type: "tool_call", id: expect.any(String), name: "made_up", input: {}, invalidInput: { raw: "{}", rawChars: 2, reason: "unknown-tool" } };
+  it.each([["good first", [GOOD, BAD]], ["bad first", [BAD, GOOD]]])("hands over both calls of a mixed answer once, %s", async (_case, parts) => {
+    const h = await conversation([TOOL]); const done = collect(h.runtime.streamTurn("x")); const child = await arrivalBeforeCompletion(h.started, done);
+    child.send(init([HOST_TOOL])); for (const part of parts) child.send(assistant([part]));
+    child.send(partial({ type: "message_delta", delta: { stop_reason: "tool_use" } }));
+    // The CLI answers the bad call itself, before or after it calls the good one.
+    child.send({ type: "user", session_id: SESSION, parent_tool_use_id: null, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "bad", is_error: true, content: "No such tool" }] } });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(child.kill).not.toHaveBeenCalled();
+    void h.bridge.invoke("read_project_file", { path: "a" }).catch(() => undefined);
+    expect(await done).toEqual([refusal, { type: "tool_call", id: expect.any(String), name: "read_project_file", input: { path: "a" } },
+      { type: "message_complete", stopReason: "tool_use" }]);
+    expect(child.kill).toHaveBeenCalledTimes(1);
+    await expect(h.bridge.invoke("read_project_file", { path: "a" })).rejects.toThrow();
+  });
+
+  it("does not wait past the answer for a good call that never reaches Ave", async () => {
+    const h = await conversation([TOOL]); const done = collect(h.runtime.streamTurn("x")); const child = await arrivalBeforeCompletion(h.started, done);
+    child.send(init([HOST_TOOL])); child.send(assistant([GOOD, BAD]));
+    child.send(partial({ type: "message_start", message: {} }));
+    expect(await done).toEqual([refusal, { type: "message_complete", stopReason: "tool_use" }]);
+    expect(child.kill).toHaveBeenCalledTimes(1);
   });
 
   it("only a validated bridge call produces a host tool event", async () => {

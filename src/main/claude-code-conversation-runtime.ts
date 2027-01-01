@@ -195,11 +195,12 @@ export class ClaudeCodeConversationRuntime {
         this.options.cacheMarks?.learn(stream.cacheLifetime);
         return { type: "message_complete", stopReason, ...(stream.context ? { subscriptionContext: stream.context } : {}) };
       };
-      const endAtCall = (call: StreamEvent) => {
+      const endAtCall = (call?: StreamEvent) => {
         toolBoundary = true;
         boundaryTask = setImmediate(() => {
           if (failure || ended || this.stopped || signal?.aborted) return;
-          push(call);
+          for (const refused of stream.refusedCalls) push({ type: "tool_call", id: `subscription_${randomUUID()}`, input: {}, ...refused });
+          if (call) push(call);
           push(completed("tool_use"));
           if (failure) return;
           ended = true;
@@ -241,7 +242,7 @@ export class ClaudeCodeConversationRuntime {
             outputBytes += (message as { type?: unknown }).type === "stream_event" ? values.reduce((total, { text }) => total + Buffer.byteLength(text), 0) : bytes;
             if (outputBytes > CLAUDE_CODE_MAX_OUTPUT_BYTES) throw operationFailed();
             if (!toolBoundary) for (const value of values) push(value);
-            if (!toolBoundary && stream.refusedCall) endAtCall({ type: "tool_call", id: `subscription_${randomUUID()}`, input: {}, ...stream.refusedCall });
+            if (!toolBoundary && stream.refusalsDue) endAtCall();
           } catch (error) { fail(streamFailure(error)); }
         },
         onError: () => fail(operationFailed("output")),
