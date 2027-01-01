@@ -54,7 +54,7 @@ import type {
   TrustOriginWithUnknown,
 } from "../shared/chat-origin.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
-import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
+import { sessionAuthorityWithheld } from "../shared/turn-extension-policy.js";
 import type { ApprovalPurposeSuggestion } from "../shared/permission-review-status.js";
 import type {
   HostShellExecutionPermitBinding,
@@ -2162,7 +2162,7 @@ export class ApprovalGate implements ApprovalPort {
     }
     const gitBashHost = isGitBashHostPlan(executionPlanAudit);
     if (gitBashHost && (this.isHeadlessExec || req.evaluationContext?.headless ||
-        (ownerUnattended || turnExtensionPolicyContext.getStore()?.withholdSessionAuthority === true) && !this.hasToolApprovalRecipient(req.sessionId) ||
+        (ownerUnattended || sessionAuthorityWithheld()) && !this.hasToolApprovalRecipient(req.sessionId) ||
         !isRemoteConnection(remoteControllerAuthority) && (remoteControllerAuthority !== undefined || isRemoteUserOrigin(req.trustOrigin)))) {
       return rejectBeforeAnswer(NO_APPROVER_MESSAGE, request, executionPlanAudit);
     }

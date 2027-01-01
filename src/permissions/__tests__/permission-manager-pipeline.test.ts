@@ -1,3 +1,4 @@
+import { COMMAND_LINE } from "../../__tests__/support/turn-start.js";
 import { remoteConnectionFixture } from "../../__tests__/support/remote-connection.js";
 import { ok } from "node:assert/strict";
 import { mkdirSync, mkdtempSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
@@ -455,7 +456,7 @@ describe("permission manager pipeline integration", () => {
     const targets = [path("notes.txt"), ...(tool === "apply_patch" ? [path("summary.txt")] : [])];
     await manager.ensureProjectRulesLoaded(directory);
     const check = (paths: typeof targets, approvalSurface: "interactive" | "unavailable" = "unavailable") => manager.checkDetailed(tool, "builtin", "write", undefined, {
-      ownerUnattended: true, approvalSurface, paths, projectRulesCwd: directory,
+      start: COMMAND_LINE, approvalSurface, paths, projectRulesCwd: directory,
       ruleSubject: {
         kind: "edit", cwd: directory, paths: paths.map(path => path.lexical),
         targets: paths.map(path => ({ filePath: path.lexical, canonicalPath: path.canonical })),
@@ -498,7 +499,7 @@ describe("permission manager pipeline integration", () => {
     symlinkSync(outside, outsideLink, linkType);
     const configuredAlias = spelling === "relative" ? `./${relative(process.cwd(), alias)}` : spelling === "dot segment" ? `${fixture}/./approved-alias` : alias;
     const check = (root: string, headless: boolean) => manager.checkDetailed("bash", "builtin", "shell", undefined, {
-      ownerUnattended: true, approvalSurface: headless ? "unavailable" : "interactive",
+      start: COMMAND_LINE, approvalSurface: headless ? "unavailable" : "interactive",
       nativeToolLaunch: true, invocationCwd: cwd, projectDirectories: [configuredAlias],
       ruleSubject: { kind: "shell", dialect: "bash", cwd, command: `cat '${join(root, "notes.txt").replaceAll("\\", "/")}'` },
       shellExecution: { runsSandboxed: true, environmentSnapshot: {} },

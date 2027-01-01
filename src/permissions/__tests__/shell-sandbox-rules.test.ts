@@ -1,3 +1,5 @@
+import { readFiles } from "../../__tests__/support/turn-content.js";
+import { COMMAND_LINE } from "../../__tests__/support/turn-start.js";
 import { testSurface } from "../../__tests__/support/approval-surface.js";
 import "../../__tests__/support/trusted-powershell.js";
 import { _resetAveHomePrivacyForTest, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
@@ -491,7 +493,7 @@ describe("contained project work", () => {
       const command = "npm test";
       setApprovalConversationRootResolver(id => id === "child" ? "chat" : id);
       for (const extra of [
-        { headless: true }, { ownerUnattended: true }, { trustOrigin: "file-content" }, { sessionId: "child" },
+        { headless: true }, { start: COMMAND_LINE }, { trustOrigin: "file-content" }, { sessionId: "child" },
         { nativeToolLaunch: undefined },
         { hostShellExecutionPlan: { ...plan() } }, { hostShellExecutionPlan: undefined }, { shellExecution: { runsSandboxed: false } },
       ] satisfies PermissionCheckContext[]) expect(checkPS(command, extra).decision, JSON.stringify(extra)).not.toBe("allow");
@@ -520,7 +522,7 @@ describe("contained project work", () => {
     expect(projectCommand(command).decision).toBe("allow");
     setApprovalConversationRootResolver(id => id === "child" ? "chat" : id);
     for (const extra of [
-      { headless: true }, { ownerUnattended: true }, { trustOrigin: "file-content" }, { sessionId: "child" },
+      { headless: true }, { start: COMMAND_LINE }, { trustOrigin: "file-content" }, { sessionId: "child" },
       { nativeToolLaunch: undefined },
       { shellExecution: { runsSandboxed: false }, hostShellExecutionPlan: undefined },
       { hostShellExecutionPlan: buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, activeCapability: windowsProxyOnlyCapability() }) },
@@ -758,7 +760,7 @@ describe("contained project work", () => {
       for (const mode of ["strict", "auto"] as const) {
         manager.setMode(mode);
         const answer = (command: string, dialect: "bash" | "powershell" = "bash") =>
-          projectCommand(command, { trustOrigin: "file-content", readInPersonsTurn: true }, dialect).decision;
+          projectCommand(command, { trustOrigin: "file-content", content: readFiles() }, dialect).decision;
         expect(answer("cd sub && npm test | tail -20"), mode).toBe("allow");
         expect(answer("cp a.txt b.txt && npm test"), mode).toBe("allow");
         expect(answer("cd sub; npm test", "powershell"), mode).toBe("allow");
@@ -802,7 +804,7 @@ describe("contained project work", () => {
         const unavailable = { kind: "none", confidence: "verified", platform: "win32", reason: "fixture unavailable" } as const;
         for (const extra of [
           ...(["plugin-emitted", "app-emitted", "mcp-prompt-emitted", "plugin-prompt-emitted", "agent-message", "file-content", "tailnet-surface", "platform-bridge", "queue-auto"] as const).map(trustOrigin => ({ trustOrigin })),
-          { headless: true }, { ownerUnattended: true }, { sessionId: "child" }, { shellEscalated: true },
+          { headless: true }, { start: COMMAND_LINE }, { sessionId: "child" }, { shellEscalated: true },
           { ...issued(false, unavailable), shellExecution: { runsSandboxed: false } }, { ...issued(true, unavailable), shellExecution: { runsSandboxed: false } }, issued(true, windowsProxyOnlyCapability()),
         ] satisfies PermissionCheckContext[]) expect(projectCommand(command, extra, dialect).decision, JSON.stringify(extra)).not.toBe("allow");
         expect(projectCommand(command, {}, dialect, "overlay:meeting-detection").decision).not.toBe("allow");
