@@ -685,6 +685,14 @@ describe("work after reading a file", () => {
         });
       });
 
+      // Everyday git work goes on after content from outside, and so does a listing of the subfolders; neither takes a search of them along.
+      it.runIf(shell === "powershell" && process.platform === "win32").each([
+        ["git status", true], ["Get-ChildItem -Recurse", true],
+        ["Get-ChildItem -Recurse; git status", false], ["git status; Get-ChildItem -Recurse | Select-String x", false], ["git push; Get-ChildItem -Recurse | Select-String x", false],
+      ])("joins git with the subfolders after a page and a file: %s runs %s", async (command, runs) => {
+        expect(await ran(command, { before: [call("web_fetch"), READ] })).toBe(runs);
+      });
+
       it.runIf(shell === "powershell").each([
         "git status; $x", "git $args", "git @args", "git status > out.txt", "git status | node x.js", "if ($true) { git status }", "& { git status }", "$x = git status", "curl http://127.0.0.1:4567/",
         "git status; rm -r sub", "git status; Remove-Item sub -Recurse", "git status; zsh x.sh", "git status; Invoke-Expression 'git status'", "git --% status", "git status &", "Set-Alias git npm; git publish",
