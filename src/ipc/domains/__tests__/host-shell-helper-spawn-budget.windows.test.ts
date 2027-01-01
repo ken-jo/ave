@@ -28,7 +28,7 @@ import { __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootFor
 import * as shellDirectory from "../../../permissions/shell-working-directory-identity.js";
 import * as approvals from "../../../permissions/user-approval-store.js";
 import { PERMISSIONS } from "../../../shared/ipc-channels.js";
-import { pinWindowsPaths } from "../../../shared/windows-path-facts.js";
+import * as pathFacts from "../../../shared/windows-path-facts.js";
 import { ToolExecutor } from "../../../tools/executor.js";
 import * as pathExtraction from "../../../tools/pipeline/path-extraction.js";
 import { ToolRegistry } from "../../../tools/registry.js";
@@ -50,6 +50,7 @@ const resourcePath = fileURLToPath(new URL("../../../../resources/", import.meta
 const helperPresent = process.platform === "win32" && existsSync(windowsPathKindHelperIn(resourcePath));
 const SESSION_ID = "spawn-budget-session";
 const resources = new PermissionTestResources();
+const RUN_TEMP = tmpdir();
 const cleanup: Array<() => Promise<void>> = [];
 
 const HOST_SHELL_ADMISSION_TARGET = 4;
@@ -64,11 +65,11 @@ const HOST_SHELL_ADMISSION_DECISIONS = {
 
 type AdmissionDecision = (typeof HOST_SHELL_ADMISSION_DECISIONS)["bash"]["card" | "approved"][number];
 const activeDecision = new AsyncLocalStorage<AdmissionDecision>();
-let launchesByDecision: Record<string, number> = {};
+let launchesByDecision: Record<string, Record<string, number>> = {};
 
-function recordLaunch(): void {
-  const decision = activeDecision.getStore() ?? "unattributed";
-  launchesByDecision[decision] = (launchesByDecision[decision] ?? 0) + 1;
+function recordLaunch(verb: string): void {
+  const byVerb = launchesByDecision[activeDecision.getStore() ?? "unattributed"] ??= {};
+  byVerb[verb] = (byVerb[verb] ?? 0) + 1;
 }
 
 function trackDecision<Receiver, Args extends unknown[], Result>(decision: AdmissionDecision, run: (this: Receiver, ...args: Args) => Result) {
@@ -157,17 +158,23 @@ describe.skipIf(!helperPresent)("host shell admission native helper launch budge
 
   it("counts a synchronous pin as one helper launch", () => {
     takeWindowsHelperLaunches();
-    expect(pinWindowsPaths([resourcePath])).toHaveLength(1);
+    expect(pathFacts.pinWindowsPaths([resourcePath])).toHaveLength(1);
     expect(takeWindowsHelperLaunches()).toEqual({ "--pin": 1 });
   });
 
   async function admitGitStatus(toolName: "bash" | "powershell") {
     const f = await subject();
     vi.stubEnv("AVE_HOME", f.root);
-    // Other workers create folders in the run temp directory. Its change time would cost one more pin launch.
-    const project = realpathSync.native(mkdtempSync(join(dirname(tmpdir()), "ave-spawn-budget-project-")));
-    onTestFinished(() => rmSync(project, { recursive: true, force: true }));
+    // Other workers create folders in the run temp directory. Its change time would cost one more pin launch
+    // for the project and for the folder the pre-card parse creates in TEMP.
+    const own = realpathSync.native(mkdtempSync(join(dirname(RUN_TEMP), "ave-spawn-budget-")));
+    onTestFinished(() => rmSync(own, { recursive: true, force: true }));
+    const project = join(own, "project");
     mkdirSync(join(project, ".git"), { recursive: true });
+    const temp = join(own, "temp");
+    mkdirSync(temp);
+    vi.stubEnv("TEMP", temp);
+    vi.stubEnv("TMP", temp);
     setShellSandboxRequestedAtBoot(true);
     setActiveSandboxCapability(windowsProxyOnlyCapability());
     const { substrate } = planWindowsSandbox({ shellRequested: true, workerRequested: false,
@@ -218,19 +225,28 @@ describe.skipIf(!helperPresent)("host shell admission native helper launch budge
     // Admission's own decisions are attributed; every other launch before the card is the parse's.
     const parseLaunches = async () => {
       const parse = vi.spyOn(shellTools, "parsePowerShellAstBeforeCard");
-      const { attributed, launches } = await admitGitStatus("powershell");
+      const { attributed } = await admitGitStatus("powershell");
       expect(parse).toHaveBeenCalledOnce();
       parse.mockRestore();
-      return { count: attributed.card.unattributed ?? 0, daclReads: launches.card["--dacl"] ?? 0 };
+      return attributed.card.unattributed ?? {};
     };
-    const cold = await parseLaunches();
+    // Another worker adds a folder to the run temp directory after each asynchronous pin of the cold parse.
+    const { pinWindowsBootPaths } = pathFacts;
+    const neighbour = vi.spyOn(pathFacts, "pinWindowsBootPaths").mockImplementation(async (...args) => {
+      const facts = await pinWindowsBootPaths(...args);
+      const folder = mkdtempSync(join(RUN_TEMP, "ave-spawn-budget-neighbour-"));
+      onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
+      return facts;
+    });
+    const { "--dacl": installationReads, ...cold } = await parseLaunches();
+    expect(neighbour).toHaveBeenCalled();
+    neighbour.mockRestore();
     const warm = await parseLaunches();
-    // A cold parse walks the installation (one DACL read per entry); everything else matches the warm parse.
-    expect(cold.daclReads).toBeGreaterThan(0);
-    expect(cold.count - cold.daclReads).toBe(warm.count);
-    // The installation walk is paid once; a parse with the proof cached reads no DACLs.
-    expect(warm).toEqual({ count: expect.any(Number), daclReads: 0 });
-    expect(warm.count).toBeLessThanOrEqual(PRE_CARD_PARSE_WARM_LAUNCHES);
+    // A cold parse walks the installation once (one DACL read per entry); everything else matches the warm parse.
+    expect(installationReads).toBeGreaterThan(0);
+    expect(cold, "cold launches by verb, without the installation walk").toEqual(warm);
+    expect(warm).not.toHaveProperty("--dacl");
+    expect(totalLaunches(warm), JSON.stringify(warm)).toBeLessThanOrEqual(PRE_CARD_PARSE_WARM_LAUNCHES);
   });
 
   it.each(["bash", "powershell"] as const)("uses one native helper launch per named decision for approved host %s git status", async (toolName) => {
@@ -244,10 +260,10 @@ describe.skipIf(!helperPresent)("host shell admission native helper launch budge
     const { launches, attributed } = await admitGitStatus(toolName);
     for (const phase of ["card", "approved"] as const) {
       const decisions = HOST_SHELL_ADMISSION_DECISIONS[toolName][phase];
-      const reason = `${phase}: one helper launch per decision (${decisions.join(", ")})`;
+      const reason = `${phase}: one helper launch per decision (${decisions.join(", ")}), got ${JSON.stringify(attributed[phase])}`;
       expect(totalLaunches(launches[phase]), reason).toBeLessThanOrEqual(HOST_SHELL_ADMISSION_TARGET);
       expect(launches[phase], reason).toEqual({ "--pin": decisions.length });
-      expect(attributed[phase], reason).toEqual(Object.fromEntries(decisions.map(decision => [decision, 1])));
+      expect(attributed[phase], reason).toEqual(Object.fromEntries(decisions.map(decision => [decision, { "--pin": 1 }])));
     }
   });
 });
