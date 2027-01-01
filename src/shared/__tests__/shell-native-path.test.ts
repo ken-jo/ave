@@ -12,7 +12,7 @@ afterEach(() => setWindowsDriveQueryForTest());
 describe("the name that Windows opens", () => {
   it.each([
     ["a.txt ", "a.txt"], ["a.txt.", "a.txt"], ["a.txt. .", "a.txt"], ["a.txt .", "a.txt"], ["a.txt::$DATA", "a.txt"], ["a.txt:x", "a.txt"],
-    [String.raw`D:\p\sub.\a.txt`, String.raw`D:\p\sub\a.txt`], ["D:/p./sub./a.txt ", "D:/p/sub/a.txt"], [String.raw`D:\p\sub.\ `.trimEnd(), String.raw`D:\p\sub`+"\\"],
+    [String.raw`D:\p\sub.\a.txt`, String.raw`D:\p\sub\a.txt`], ["D:/p./sub./a.txt ", "D:/p/sub/a.txt"], ["D:\\p\\sub.\\", "D:\\p\\sub\\"],
   ])("reads %j as %j", (path, opened) => {
     expect(windowsOpensAs(path, "win32")).toBe(opened);
     expect(windowsOpensAs(path, "darwin")).toBe(path);
