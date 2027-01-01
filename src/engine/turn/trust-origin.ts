@@ -6,7 +6,7 @@ import { containerHolderStopMs } from "../../shared/tool-timeout-policy.js";
 import { isOwnComputerJob, isOwnersConnection, isRemoteUserOrigin, isUserKeyboardOrigin, type RemoteControllerAuthority } from "../../shared/chat-origin.js";
 import { isIssuedUnattendedTurnAuthority, type ApprovalSurface } from "../../shared/authorization-required.js";
 import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
-import { nobodyToAsk, startedOnCommandLine, type TurnStart } from "../../shared/turn-start.js";
+import { nobodyToAsk, startedOnCommandLine, type TurnStart, wokenForPerson } from "../../shared/turn-start.js";
 import type { RunTurnOptions } from "./types.js";
 import { parseStagedEnvelope, stagedOriginForInput } from "../../shared/staged-origins.js";
 import type { MemoryCaptureTaintReason } from "../../memory/memory-capture-service.js";
@@ -60,14 +60,15 @@ export function turnStartToolTrustOrigin(
 /** The one place that says who started a turn and who can answer in it, from what its starter handed in. `runTurn` refuses a starter whose proof does not hold. */
 export function turnStartOf({ sessionId, subagent, host, options }: {
   sessionId: string; subagent: boolean; host: { headless?: boolean; approvalSurface?: ApprovalSurface };
-  options: Pick<RunTurnOptions, "unattendedAuthority" | "routineScope" | "watchedSchedule"> | undefined;
+  options: Partial<Pick<RunTurnOptions, "unattendedAuthority" | "routineScope" | "watchedSchedule" | "reportsOnlyFileReads" | "inputOrigin">> | undefined;
 }): TurnStart {
   const around = turnExtensionPolicyContext.getStore();
   const commandLine = options?.unattendedAuthority !== undefined || subagent && startedOnCommandLine(around?.start);
   // Only the host's wake of an open chat gives a scope; a run with nobody there is named by its session.
   const schedule = options?.routineScope !== undefined || around?.routineProjectApprovalSessionId === sessionId;
   return Object.freeze({
-    startedBy: commandLine ? "command-line" : schedule ? "schedule" : "message",
+    startedBy: commandLine ? "command-line" : schedule ? "schedule"
+      : options?.reportsOnlyFileReads === true && options.inputOrigin === "agent-message" ? "helper-report" : "message",
     answers: commandLine || around?.withholdSessionAuthority === true ? "window" : nobodyToAsk(host) ? "nobody"
       : schedule && options?.watchedSchedule !== true ? "window" : "person",
     ...(isIssuedUnattendedTurnAuthority(options?.unattendedAuthority) && options.unattendedAuthority.commandLineAllow ? { commandLineAllow: true as const } : {}),
@@ -113,9 +114,6 @@ export function turnContent(turn: {
   delegated: boolean;
   /** A sub-agent that such a turn started works for the same conversation. */
   helper: boolean;
-  /** The host woke the conversation with the report of its own helper, which took in nothing but files (owner decision 2026-12-25), or with the
-   * task of a schedule whose chat a window showed at the start (owner decision 2027-01-01). */
-  wokenForPerson?: boolean;
   remoteControllerAuthority: RemoteControllerAuthority | undefined;
   approvalReasonPrefix: string | undefined;
   stagedOrigin: string | null;
@@ -129,7 +127,7 @@ export function turnContent(turn: {
   const afar = turn.remoteControllerAuthority;
   const helps = turn.helper && turn.inputOrigin === "llm-tool-arg" && afar === undefined;
   // A queued message carries no fresh keyboard proof. The user also wrote a job on another of their computers and what came over their own connection.
-  const sent = !turn.delegated && (afar === undefined ? turn.keyboardVerified || turn.inputOrigin === "queue-auto" || turn.wokenForPerson === true
+  const sent = !turn.delegated && (afar === undefined ? turn.keyboardVerified || turn.inputOrigin === "queue-auto" || wokenForPerson(turn.start)
     : isOwnComputerJob(afar) || isOwnersConnection(afar));
   const brought = [...turn.taintReasons].some((reason) => reason !== "external-tool-result" && reason !== "non-keyboard-origin");
   return contentOfCall({

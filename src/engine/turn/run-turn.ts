@@ -1,5 +1,5 @@
 import { floorFromFileReads, holdsOnlyFiles, type TurnContent } from "../../shared/turn-content.js";
-import { nobodyToAsk } from "../../shared/turn-start.js";
+import { nobodyToAsk, wokenForPerson } from "../../shared/turn-start.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 import { routeInput } from "../../core/route-input.js";
 import { markCodeCheckpointUnavailable, withCodeCheckpoint } from "../../memory/code-checkpoints.js";
@@ -243,9 +243,7 @@ async function runTurnInSpan(
     const permissionInputOrigin: ChatInputOrigin = isRemoteControllerTurn ? "user-keyboard" : inputOrigin;
     // What the conversation's helpers read counts like its own file reads (owner decision 2026-12-25).
     const reportsOnlyFileReads = options.reportsOnlyFileReads === true;
-    // Such a report, and the task of a schedule in a chat that the person has open (owner decision 2027-01-01), count like the person's own message.
-    const wokenForPerson = (reportsOnlyFileReads || start.startedBy === "schedule" && start.answers === "person") && inputOrigin === "agent-message";
-    const toolTrustOrigin = turnStartToolTrustOrigin(wokenForPerson ? "llm-tool-arg" : permissionInputOrigin, turnInput, attachmentParts);
+    const toolTrustOrigin = turnStartToolTrustOrigin(wokenForPerson(start) ? "llm-tool-arg" : permissionInputOrigin, turnInput, attachmentParts);
     const reportTrustOrigin = reportsOnlyFileReads && isUntaintedToolTrustOrigin(toolTrustOrigin) ? "file-content" : toolTrustOrigin;
     let lifecycleProvenance: { toolTrustOrigin: ChatInputOrigin; overlayTriggerOrigin: string | null; approvalReasonPrefix?: string; content?: TurnContent } = {
       toolTrustOrigin: reportTrustOrigin, overlayTriggerOrigin: options.originSource ?? null, approvalReasonPrefix: options.approvalReasonPrefix,
@@ -843,7 +841,6 @@ async function runTurnInSpan(
       inputOrigin, keyboardVerified: userKeyboardVerified, remoteControllerAuthority: options.remoteControllerAuthority,
       delegated: options.unattendedAuthority !== undefined || self.sessionKind === "subagent" && !isOwnComputerJob(options.remoteControllerAuthority),
       helper: self.deps.helpedConversation !== undefined && options.unattendedAuthority === undefined,
-      wokenForPerson,
     };
     const helped = sentBy.helper ? self.deps.helpedConversation : undefined;
     const took = {

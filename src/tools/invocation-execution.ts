@@ -1,4 +1,4 @@
-import { floorFromFileReads, onlyFileReads as readOnlyFiles } from "../shared/turn-content.js";
+import { floorFromFileReads, onlyFileReads as readOnlyFiles, typedAddressesHoldIn } from "../shared/turn-content.js";
 import { nobodyToAsk, startedOnCommandLine } from "../shared/turn-start.js";
 import { RunTrustCell } from "../engine/turn/trust-origin.js";
 import type { ApprovalPort } from "../permissions/approval-gate.js";
@@ -55,7 +55,7 @@ import { HeadlessHostRuleRequiredError, HOST_SHELL_AUTHORIZATION_REVOKED_ERROR, 
 import { assertIssuedConversationShellRoute, ConversationShellRouteChangedError } from "../permissions/host-shell-execution-plan-issuance.js";
 import { resolveEffectiveCeilingMs, runWithCeiling, type ToolCeilingOutcome } from "./executor-ceiling.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
-import { isTypedOwnAddressUrl, typedAddressesHoldIn } from "../permissions/egress-runtime.js";
+import { isTypedOwnAddressUrl } from "../permissions/egress-runtime.js";
 import { isRemoteControllerBoundToSession, refreshRemoteControllerBoundToSession } from "../shared/chat-origin.js";
 import {
   A2A_CAUSAL_CONTEXT_METADATA_KEY,
@@ -383,7 +383,7 @@ export async function executeAuthorizedToolInvocation(
   if (!("humanApproved" in context) || initialHumanApproved !== undefined && humanApproved === undefined) {
     throw new Error("Handler admission is missing human approval provenance");
   }
-  const typedAddressesHold = typedAddressesHoldIn(stepBasePermissionContext.trustOrigin, approvalReasonPrefix, overlayTriggerOrigin);
+  const typedAddressesHold = typedAddressesHoldIn(invocationPermissionContext);
   let approvedPolicyEpoch = context.approvedPolicyEpoch;
   const approvalMemory = invocationPermissionContext.approvalMemory;
   let terminalWriteAuthority: HostTerminalWriteAuthority | undefined;

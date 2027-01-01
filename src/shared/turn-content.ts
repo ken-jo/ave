@@ -1,5 +1,6 @@
 import { isOwnComputerJob, isOwnersConnection, type RemoteControllerAuthority } from "./chat-origin.js";
 import { isStagedTurnSource } from "./staged-origins.js";
+import type { TurnStart } from "./turn-start.js";
 
 /**
  * Whose words are in a turn and what came in, as it stands before one call. `turnContent` (engine/turn/trust-origin.ts) makes it anew for each step.
@@ -50,3 +51,12 @@ export const floorFromFileReads = (content: TurnContent | undefined): boolean =>
 /** What tools returned is all that stands against a call. The task of a schedule is the person's, so there it always is. */
 export const onlyReadContent = (content: TurnContent | undefined): boolean =>
   content?.speaks === "schedule" || content?.files === true && (content.speaks === "person" || content.speaks === "run");
+
+/** What a turn read does not close an address of this computer that the person typed; the words of another agent or an app do. So does the task of
+ * a schedule in an open chat that no window shows: it comes with the origin of an agent's message. */
+export const typedAddressesHoldIn = ({ content, trustOrigin }: { readonly content?: TurnContent; readonly trustOrigin: string }): boolean =>
+  content?.speaks !== "others" && trustOrigin !== "agent-message";
+
+/** What the turn read takes no isolated command from it: the person's own turn, the command line's Allow, or file reads alone in Allow mode. */
+export const keepsIsolatedCommands = (content: TurnContent | undefined, start: TurnStart | undefined, allow: boolean): boolean =>
+  readInPersonsTurn(content) || start?.commandLineAllow === true || allow && floorFromFileReads(content);

@@ -1,4 +1,4 @@
-import { floorFromFileReads } from "../shared/turn-content.js";
+import { floorFromFileReads, typedAddressesHoldIn } from "../shared/turn-content.js";
 import { startedOnCommandLine } from "../shared/turn-start.js";
 import type { ApprovalPort } from "../permissions/approval-gate.js";
 import { HEADLESS_HOST_RULE_REASON_CODE, HEADLESS_HOST_RULE_REQUIRED_CODE, isDirectRuleAsk, isNoApproverDenial, isProjectFileEdit, otherPrincipalFloor, permissionFloorCode, RULE_ASK_NO_APPROVER_CODE } from "../permissions/decision-pipeline.js";
@@ -102,7 +102,7 @@ import { EXACT_HOST_RULE_REASON_CODE, GIT_BASH_HOST_RULE_REASON_CODE, NO_APPROVE
 import { completeVerifiedShellRepositoryProbe } from "../permissions/verified-shell-command.js";
 import { screenEgressRequest } from "../permissions/reviewer/risk-classifier.js";
 import { isCanonicalWebFetchTool } from "./web-fetch.js";
-import { isTypedOwnAddressUrl, typedAddressesHoldIn } from "../permissions/egress-runtime.js";
+import { isTypedOwnAddressUrl } from "../permissions/egress-runtime.js";
 
 const log = createLogger("executor");
 
@@ -338,7 +338,7 @@ export async function authorizeToolInvocation(
   // An address of this computer that the user wrote is opened without a question, whatever the turn read since.
   const typedOwnAddress = (): boolean => isCanonicalWebFetchTool(tool) && typeof finalInput.url === "string"
     && isTypedOwnAddressUrl(sessionId, URL.parse(finalInput.url));
-  const typedAddressesHold = typedAddressesHoldIn(invocationPermissionContext.trustOrigin, approvalReasonPrefix, overlayTriggerOrigin);
+  const typedAddressesHold = typedAddressesHoldIn(invocationPermissionContext);
   let hostTerminalRuleVersions: AuthorizedInvocation["hostTerminalRuleVersions"];
   let checkCurrentHostTerminalPermission: AuthorizedInvocation["checkCurrentHostTerminalPermission"];
   let initialPermission: (() => InitialPermission) | undefined;

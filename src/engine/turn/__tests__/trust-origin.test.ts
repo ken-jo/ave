@@ -1,4 +1,4 @@
-import { contentOfCall, floorFromFileReads, onlyFileReads, onlyReadContent, readInPersonsTurn, type TurnContent } from "../../../shared/turn-content.js";
+import { contentOfCall, floorFromFileReads, onlyFileReads, onlyReadContent, readInPersonsTurn, type TurnContent, typedAddressesHoldIn } from "../../../shared/turn-content.js";
 import type { RemoteControllerAuthority } from "../../../shared/chat-origin.js";
 import { issueUnattendedTurnAuthority } from "../../../shared/authorization-required.js";
 import { turnExtensionPolicyContext, type TurnExtensionPolicy } from "../../../shared/turn-extension-policy.js";
@@ -185,7 +185,7 @@ describe("run trust", () => {
 describe("the record of what is in a turn", () => {
   const typed = {
     start: MESSAGE, inputOrigin: "user-keyboard", keyboardVerified: true, delegated: false, helper: false, remoteControllerAuthority: undefined, startTrustOrigin: "llm-tool-arg",
-    trustOrigin: "file-content", wokenForPerson: false, approvalReasonPrefix: undefined, stagedOrigin: null, agentMessageJoined: false, taintReasons: [], external: false, commands: false, before: "nothing",
+    trustOrigin: "file-content", approvalReasonPrefix: undefined, stagedOrigin: null, agentMessageJoined: false, taintReasons: [], external: false, commands: false, before: "nothing",
   } satisfies Parameters<typeof turnContent>[0];
   type Change = { [K in keyof typeof typed]?: Parameters<typeof turnContent>[0][K] };
   const helper: Change = { inputOrigin: "llm-tool-arg", keyboardVerified: false, delegated: true, helper: true, taintReasons: ["non-keyboard-origin"] };
@@ -227,8 +227,22 @@ describe("the record of what is in a turn", () => {
     ["a schedule's task and another agent's message", { ...woken, agentMessageJoined: true }, "others", []],
     ["a schedule's task and an app's text", { ...woken, stagedOrigin: "app:cards" }, "others", []],
     ["a schedule's task that another agent sent on", { ...woken, taintReasons: ["a2a-causal-context"] }, "others", []],
-    ["a schedule's task in a chat the person watches", { ...woken, wokenForPerson: true, trustOrigin: "file-content", start: { startedBy: "schedule", answers: "person" } }, "person", ALL],
+    ["a schedule's task in a chat the person watches", { ...woken, trustOrigin: "file-content", start: { startedBy: "schedule", answers: "person" } }, "person", ALL],
+    ["the report of a helper that read only files", { ...woken, trustOrigin: "file-content", taintReasons: ["non-keyboard-origin"], start: { startedBy: "helper-report", answers: "person" } }, "person", ALL],
   ])("with %s", (_name, change, speaks, holds) => expect(facts(change)).toEqual([speaks, ...holds]));
+
+  it.each<[string, Change, boolean]>([
+    ["a page and a file", { external: true }, true],
+    ["another agent's message", { trustOrigin: "agent-message" }, false],
+    ["another agent's request", { approvalReasonPrefix: "A remote agent asked for this." }, false],
+    ["an app's suggestion", { stagedOrigin: "app:cards" }, false],
+    ["a schedule's task in an open chat that no window shows", woken, false],
+    ["a schedule's task in a chat that is not open", { ...woken, inputOrigin: "plugin-emitted", trustOrigin: "llm-tool-arg" }, true],
+    ["a schedule's task in a chat the person watches", { ...woken, trustOrigin: "llm-tool-arg", start: { startedBy: "schedule", answers: "person" } }, true],
+  ])("decides whether an address the person typed earlier still opens, with %s", (_name, change, opens) => {
+    const turn = { ...typed, ...change };
+    expect(typedAddressesHoldIn({ content: turnContent(turn), trustOrigin: turn.trustOrigin })).toBe(opens);
+  });
 
   it("leaves a call of a script only that files were read, and a call outside a turn too", async () => {
     const content = turnContent({ ...typed });
@@ -262,6 +276,8 @@ describe("the record of a turn's start", () => {
     ["a schedule whose chat a window shows", { options: { routineScope: scope, watchedSchedule: true } }, {}, { ...SCHEDULE, answers: "person" }],
     ["a schedule whose chat no window shows", { options: { routineScope: scope } }, held, SCHEDULE],
     ["a schedule with nobody there", { host: { headless: true } }, { routineProjectApprovalSessionId: "chat" }, { ...SCHEDULE, answers: "nobody" }],
+    ["the report of its own helper that read only files", { options: { reportsOnlyFileReads: true, inputOrigin: "agent-message" } }, {}, { ...MESSAGE, startedBy: "helper-report" }],
+    ["a message of the person that carries such a report", { options: { reportsOnlyFileReads: true, inputOrigin: "user-keyboard" } }, {}, MESSAGE],
     ["a helper of a schedule", { subagent: true }, { ...held, routineProjectApprovalSessionId: "another" }, { ...SCHEDULE, startedBy: "message" }],
   ])("for %s", (_name, turn, around, expected) => {
     const start = turnExtensionPolicyContext.run({ allowExternalHooks: true, ...around }, () => turnStartOf({ sessionId: "chat", subagent: false, host: {}, options: undefined, ...turn }));
