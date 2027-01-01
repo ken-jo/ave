@@ -530,6 +530,7 @@ export async function initSandboxGate(
           // Beside the probe, so the walk is usually done before shells settle in containers.
           if (windowsInputs.shellRequested && shellStartProbe === undefined) powerShellCheck = startContainedPowerShellCheck();
           shellStartProbe ??= checkWindowsStart(windowsInputs)
+            .catch(() => settleWindowsStart({ mxc: { state: "unavailable", reason: "probe-failed" }, sharedLoss: false }))
             .finally(() => powerShellCheck?.end());
         }
         if (extensionPending && shellStartProbe !== undefined) extensionCheck ??= shellStartProbe;

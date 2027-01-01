@@ -1643,7 +1643,7 @@ describe("initSandboxGate — Windows MXC substrate", () => {
   );
 
 
-  it.each(["success", "aborted", "replaced", "changed pin"] as const)(
+  it.each(["success", "aborted", "replaced", "changed pin", "failed"] as const)(
     "keeps shell admission pending until Bash qualification finishes (%s)", async scenario => {
       setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: tmpdir(), sid: "S-1-5-21-1000" });
       const resolver = await import("../../lib/shell-resolver.js");
@@ -1659,11 +1659,12 @@ describe("initSandboxGate — Windows MXC substrate", () => {
         if (scenario === "aborted") controller.abort();
         if (scenario === "replaced") __resetWindowsSandboxSubstrateForTest();
         if (scenario === "changed pin") h.requireLauncher.mockReturnValue("C:/replacement.exe");
-        qualification.resolve();
+        qualification.resolve(scenario === "failed" ? Promise.reject(new Error("qualification failed")) : undefined);
         await afterQueuedCallbacks();
+        if (scenario === "failed") expect(isWindowsShellRoutePending()).toBe(false);
         if (scenario === "success") expect(getWindowsSandboxSubstrate()?.shells).toBe("mxc");
         else expect(getWindowsSandboxSubstrate()?.shells).not.toBe("mxc");
-        if (scenario === "changed pin") expect(getWindowsSandboxSubstrate()?.mxc.state).toBe("unavailable");
+        if (scenario === "changed pin" || scenario === "failed") expect(getWindowsSandboxSubstrate()?.mxc.state).toBe("unavailable");
       } finally {
         qualification.resolve();
         preparing.mockRestore();
