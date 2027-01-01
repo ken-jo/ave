@@ -61,7 +61,7 @@ test('session-tasks-panel appears inside ChatView after session-tasks:changed ev
 
   const geometry = await mainWindow.evaluate(() => {
     const row = document.querySelector<HTMLElement>('[data-testid="iab-status-row"]');
-    const usage = document.querySelector<HTMLElement>('[data-testid="iab-sandbox-row"] [data-testid="iab-status-ring"]');
+    const usage = document.querySelector<HTMLElement>('[data-testid="input-action-bar"] [data-testid="iab-status-ring"]');
     const frame = document.querySelector<HTMLElement>('[data-testid="composer-frame"]');
     const chip = document.querySelector<HTMLElement>('[data-testid="session-tasks-panel"]');
     const permission = row?.querySelector<HTMLElement>('[data-testid="iab-status-permission"]');
@@ -84,7 +84,9 @@ test('session-tasks-panel appears inside ChatView after session-tasks:changed ev
 
   if (!geometry) throw new Error('Session tasks chip geometry must be measurable');
   expect(geometry.inRow).toBe(true);
-  expect(geometry.usageTop).toBeGreaterThanOrEqual(geometry.frameBottom - 0.5);
+  // The context ring is a readout in the action row, inside the frame.
+  expect(geometry.usageTop).toBeGreaterThanOrEqual(geometry.frameTop);
+  expect(geometry.usageTop).toBeLessThan(geometry.frameBottom);
   expect(geometry.chipLeft).toBeGreaterThanOrEqual(geometry.rowLeft);
   expect(geometry.inFrame).toBe(true);
   expect(geometry.chipRight).toBeLessThanOrEqual(geometry.permissionLeft);
@@ -109,7 +111,8 @@ test('the running shell count below the composer opens this session’s commands
   const button = bottom.getByTestId('composer-shell-tasks-button');
   await expect(button).toHaveAccessibleName(t('shellTasks.title'));
   await expect(button).toContainText('1');
-  await expect(bottom.getByTestId('token-progress-ring')).toBeVisible();
+  await expect(bottom.getByTestId('token-progress-ring')).toHaveCount(0);
+  await expect(mainWindow.getByTestId('composer-frame').getByTestId('token-progress-ring')).toBeVisible();
   await button.click();
   const panel = mainWindow.getByTestId('composer-shell-tasks-popover');
   const row = panel.getByRole('listitem').filter({ hasText: task.command });
