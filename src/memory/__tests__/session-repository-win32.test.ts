@@ -169,6 +169,9 @@ describe("SessionRepository", () => {
         const detached = { sessionKind: "main" as const, title: "keep" };
         const original = { ...detached, projectRoot, projectName: "project" };
         if (mode === "detach") writeFileSync(path, JSON.stringify(original));
+        // The host's healthy lock check includes the peer. Only the SQLite
+        // reader stays live while the peer is reattaching.
+        setAveHomeConfigurationOwner({ hasSingleInstanceLock: () => core.ownsProfile, hasProfileReader: () => true });
         const held = vi.spyOn(core, "ownsProfile", "get").mockReturnValue(false);
         const epoch = vi.spyOn(core, "profileEpoch", "get").mockReturnValue(1);
         const restored = vi.spyOn(core, "profileRestored").mockImplementation(async () => {
@@ -194,6 +197,18 @@ describe("SessionRepository", () => {
           .toEqual(["search-repair-v1", "metadata-v1"]);
         expect(JSON.parse(readFileSync(path, "utf8"))).toEqual(mode === "save" ? original : detached);
       });
+
+    it.runIf(process.platform === "win32")("refuses recovery when the original reader is gone", async () => {
+      setAveHomeConfigurationOwner({ hasSingleInstanceLock: () => false, hasProfileReader: () => false });
+      vi.spyOn(core, "ownsProfile", "get").mockReturnValue(false);
+      vi.spyOn(core, "profileEpoch", "get").mockReturnValue(1);
+      const restore = vi.spyOn(core, "profileRestored");
+      const send = mockSessionWrites();
+      await expect(repository.saveSessionMetadata(id, { title: "lost" })).rejects.toThrow();
+      expect(restore).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+      expect(core.replaceConfiguration).not.toHaveBeenCalled();
+    });
 
     it.runIf(process.platform === "win32")("keeps same-sidecar saves ordered across recovery without a disk lease", async () => {
       const path = join(dir, "sessions", `${id}.meta.json`);

@@ -30,7 +30,7 @@ import { openWindowsConfigurationHandles, windowsConfigurationDirectoryEntries, 
 
 const OWNERSHIP_KEY = Symbol.for("ave.configuration-ownership");
 interface ConfigurationOwnership {
-  owner: { hasSingleInstanceLock(): boolean } | undefined;
+  owner: { hasSingleInstanceLock(): boolean; hasProfileReader?(): boolean } | undefined;
   busyHomes: Map<string, number>;
   queues: Map<string, SerialQueue>;
 }
@@ -46,7 +46,7 @@ export class AveHomeConfigurationNotOwnerError extends Error {
   }
 }
 
-export function setAveHomeConfigurationOwner(owner: { hasSingleInstanceLock(): boolean } | undefined): void {
+export function setAveHomeConfigurationOwner(owner: ConfigurationOwnership["owner"]): void {
   if (ownership.owner !== owner) revokeWindowsConfigurationRenames();
   ownership.owner = owner;
 }
@@ -201,23 +201,25 @@ function captureSessionAuthority(home: string) {
   if (home.toLowerCase() !== primary.toLowerCase() && home.toLowerCase() !== seal?.home.toLowerCase()) return;
   if (seal?.kind !== "sealed" || seal.home !== home || home !== primary) throw new Error("Unverified session destination");
   const owner = bindOwner();
+  const host = ownership.owner;
   const verifyOwner = () => {
-    owner();
+    if (!host || host !== ownership.owner) throw new AveHomeConfigurationNotOwnerError();
     const live = getWindowsConfigurationWriteSeal();
     if (core !== windowsQueryCore() || aveHome() !== home || live?.kind !== "sealed" || live.home !== home
       || live.rootIdentity !== seal.rootIdentity || live.sid !== seal.sid) throw new Error("Session owner changed");
   };
   const current = () => {
     verifyOwner();
+    owner();
     if (!core.ownsProfile) throw new Error("Session owner changed");
   };
-  owner();
   return { core, seal, current, owner, verifyOwner };
 }
 
 function bindSessionAuthority(home: string) {
   const scope = captureSessionAuthority(home);
   if (scope && !scope.core.ownsProfile) throw new Error("Unverified session destination");
+  scope?.owner();
   return scope;
 }
 
@@ -230,8 +232,10 @@ export function bindWindowsMetadataOwner(home: string) {
   let originals: Map<string, string | null> | undefined;
   return {
     async ready(targets: readonly { targetPath: string }[]) {
+      if (core.ownsProfile) return current();
       verifyOwner();
-      if (core.ownsProfile) return;
+      // Only inspect identities while the original host still holds its reader.
+      if (!ownership.owner?.hasProfileReader?.()) scope.owner();
       const epoch = core.profileEpoch;
       if (epoch === undefined) throw new Error("Session owner unavailable");
       originals = new Map(targets.map(({ targetPath }) => [targetPath, regularIdentity(targetPath)]));
