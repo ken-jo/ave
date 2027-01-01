@@ -1,4 +1,3 @@
-import { hookTextOrigin, type HookText } from "./hook-influence.js";
 import type {
   HookEvent,
   LifecycleEventPayload,
@@ -10,11 +9,10 @@ import type {
 // The feedback a Stop/SubagentStop chain asks the run to continue with, or undefined. The chain stops at its first denial, so only that last result can carry a deliberate block; failures never continue the run.
 export function stopHookBlockFeedback(result: {
   decision: "allow" | "deny";
-  results: readonly Pick<ScriptHookInvocationResult, "blockFeedback" | "hookSource" | "pluginOwner" | "handlerType">[];
-}): HookText | undefined {
+  results: readonly Pick<ScriptHookInvocationResult, "blockFeedback">[];
+}): string | undefined {
   if (result.decision !== "deny") return undefined;
-  const last = result.results.at(-1);
-  return last?.blockFeedback === undefined ? undefined : { text: last.blockFeedback, origin: hookTextOrigin(last) };
+  return result.results.at(-1)?.blockFeedback;
 }
 
 // Ave's compaction reason as the reference's `trigger` value.

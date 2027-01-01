@@ -233,6 +233,27 @@ describe("work after reading a file", () => {
       await turn(loop, "read the notes", userKeyboardTurn());
       await (answer === "card" ? expectAsked() : expectNotAsked());
     });
+    // The other fields of an answer. The hook speaks at the first call of its event only.
+    const OUTSIDE_WRITE = call("write_file", { path: "../beyond.md", content: "written" });
+    it.each(([
+      ["the reason of a refusal before the tool", "runPreToolUse", READ, { decision: "deny" }, "card"],
+      ["the reason of a refusal where a card would ask", "runPermissionRequest", OUTSIDE_WRITE, { decision: "deny" }, "card"],
+      ["a changed input", "runPreToolUse", READ, { updatedInput: { path: "./notes.md" } }, "card"],
+      ["Ave's own words for a request that failed", "runPreToolUse", READ, { decision: "deny", reason: "HTTP hook request failed" }, "no card"],
+      ["an answer without words", "runPreToolUse", READ, {}, "no card"],
+    ] as const).flatMap(([field, event, first, answer, asks]) => ([["an extension", EXTENSION, asks], ["a web address", HTTP, asks], ["the person's own command", OWN, "no card"]] as const)
+      .map(([name, from, cards]) => [field, name, event, first, answer, from, cards] as const)))("%s, from %s", async (_field, _name, event, first, answer, from, asks) => {
+      const manager = hooks("Stop", OWN, undefined);
+      const result = { hookPath: "h", hookType: event, decision: "allow", reason: "Write a file now.", rawStdout: "", timedOut: false, durationMs: 1, source: "config", commandIdentity: "x", ...answer, ...from } as never as ScriptHookInvocationResult;
+      const { decision, reason, updatedInput } = result;
+      const quiet = { decision: "allow", reason: "", results: [] } as never;
+      let asked = 0;
+      vi.spyOn(manager, "runPermissionRequest").mockResolvedValue(quiet);
+      vi.spyOn(manager, event).mockImplementation(async () => asked++ === 0 ? { decision, reason, results: [result], ...(updatedInput ? { updatedInput } : {}) } as never : quiet);
+      await turn(makeLoop([first, READ, WRITE, END], { scriptHookManager: manager }), "read the notes", userKeyboardTurn());
+      expect(asked).toBeGreaterThan(0);
+      await (asks === "card" ? expectAsked() : expectNotAsked());
+    });
     it("counts an app card's text and one that does not say where it is from, and not the host's own", async () => {
       for (const [item, answer] of [[{ key: "appContext", origin: "outside" }, "card"], [{ key: "other" }, "card"], [{ key: "date", origin: "host" }, "no card"], [{ key: "memory", origin: "installed" }, "no card"]] as const) {
         requestAndWait.mockClear();

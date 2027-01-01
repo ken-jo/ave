@@ -1,4 +1,4 @@
-import { contentOfCall, floorFromFileReads, isOutsideText } from "../shared/turn-content.js";
+import { contentOfCall, floorFromFileReads } from "../shared/turn-content.js";
 import { beganUnseen, nobodyToAsk, startedOnCommandLine } from "../shared/turn-start.js";
 import { decorateToolResult } from "../engine/turn/trust-origin.js";
 import type { ApprovalPort } from "../permissions/approval-gate.js";
@@ -32,7 +32,7 @@ import { assertWindowsTarget, fileTargetSealFailureKey, observeWindowsTarget, se
 import { fileIdentityKey, type FileIdentity } from "../lib/file-identity.js";
 import { hookChainFromDispatch } from "./pipeline/audit-entries.js";
 import { runScriptHook, scriptHookRefusal } from "./invocation-services.js";
-import { HookInputMutationRequest, attachHookControlContext, hookInfluenceContext, type HookText } from "../hooks/hook-influence.js";
+import { HookInputMutationRequest, attachHookControlContext, hookInfluenceContext, type HookInfluenceScope } from "../hooks/hook-influence.js";
 import { canReadVerifiedShellPaths } from "./shell-path-policy.js";
 import { powerShellProgramRefusal } from "../permissions/rules/powershell-exfiltration.js";
 import type { VerifiedReadPath } from "../permissions/rules/verified-read-inputs.js";
@@ -426,9 +426,11 @@ export async function runToolInvocation(
   hostTerminalReapproval?: HostTerminalReapproval,
   onHostTerminalReapproval?: (reapproval: HostTerminalReapproval) => void,
 ): Promise<ToolResult | RationaleRequiredExecuteOneOutcome> {
-  const context: HookText[] = [];
+  const influence: HookInfluenceScope = { context: [] };
+  const { context } = influence;
   const parentInfluence = hookInfluenceContext.getStore();
   const appendContext = (content: string): string => context.length ? `${content}\n\n${context.map(({ text }) => text).join("\n\n")}` : content;
+  const fromOutside = () => influence.outside ? { outsideText: true as const } : {};
   const callbacks = opts.callbacks && {
     ...opts.callbacks,
     onToolEnd: (...args: Parameters<NonNullable<typeof opts.callbacks.onToolEnd>>) => {
@@ -436,20 +438,27 @@ export async function runToolInvocation(
       opts.callbacks?.onToolEnd?.(...args);
     },
   };
+  /** An input that a hook from outside changed is judged like one after any other content from outside. */
+  const withOutsideInput = (at: ToolPermissionContext | undefined) => at?.content && mutations > 0 && influence.outside
+    ? { permissionContext: { ...at, content: { ...at.content, external: true } } } : {};
   const startedAt = Date.now();
-  return runWithToolExecutionCwd(opts.executionCwd ?? currentToolExecutionCwd() ?? process.cwd(), () => hookInfluenceContext.run({ context }, async () => {
+  let mutations = 0;
+  return runWithToolExecutionCwd(opts.executionCwd ?? currentToolExecutionCwd() ?? process.cwd(), () => hookInfluenceContext.run(influence, async () => {
     let current = toolUse;
-    let mutations = 0;
     while (true) {
       try {
         const result = await runToolInvocationAttempt(services, toolUse, current, groupId, displayOrder,
-          { ...opts, callbacks }, rationaleBatchContext, rationaleResumeContext, hostTerminalReapproval,
+          { ...opts, ...withOutsideInput(opts.permissionContext), callbacks }, rationaleBatchContext, rationaleResumeContext, hostTerminalReapproval,
           hostTerminalReapproval === undefined && rationaleResumeContext === undefined
             ? onHostTerminalReapproval : undefined);
         if ("content" in result) {
-          return decorateToolResult(result, { content: appendContext(result.content), ...(context.some(isOutsideText) ? { outsideText: true as const } : {}) });
+          return decorateToolResult(result, { content: appendContext(result.content), ...fromOutside() });
         }
         attachHookControlContext(result.control.control, context);
+        if (influence.outside && parentInfluence) {
+          parentInfluence.outside = true;
+          parentInfluence.onOutside?.();
+        }
         for (const added of context) {
           const { text } = added;
           if (parentInfluence && !parentInfluence.context.some((known) => known.text === text)) {
@@ -484,7 +493,7 @@ export async function runToolInvocation(
           });
         }
         if (denied) {
-          const result: ToolResult = { tool_use_id: toolUse.id, content: appendContext(reason), is_error: true, hostRefused: true, durationMs: Date.now() - startedAt };
+          const result: ToolResult = { tool_use_id: toolUse.id, content: appendContext(reason), ...fromOutside(), is_error: true, hostRefused: true, durationMs: Date.now() - startedAt };
           opts.callbacks?.onToolEnd?.(toolUse.name, result.content, true, { groupId, toolUseId: toolUse.id, displayOrder }, undefined, result.durationMs);
           return result;
         }

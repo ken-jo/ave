@@ -1,5 +1,4 @@
-import { floorFromFileReads, isOutsideText, type TurnContent } from "../../shared/turn-content.js";
-import type { HookText } from "../../hooks/hook-influence.js";
+import { floorFromFileReads, type TurnContent } from "../../shared/turn-content.js";
 import { nobodyToAsk, startedOnCommandLine, type TurnStart } from "../../shared/turn-start.js";
 import { reasonToLeave, refusesImages, type StuckWatch } from "../orchestrator.js";
 import type { LeaveReason } from "../../shared/orchestrator.js";
@@ -189,7 +188,7 @@ export async function queryLoop(
       stuckWatch?: StuckWatch;
       /** Set while the turn runs on an easy model the orchestrator chose: moves it to the hard one, true when it did. */
       leaveEasy?: (reason: LeaveReason) => Promise<boolean>;
-      onStopHook?: (state: { toolCount: number; stopHookActive: boolean }) => Promise<HookText | undefined>;
+      onStopHook?: (state: { toolCount: number; stopHookActive: boolean }) => Promise<string | undefined>;
     },
   ): Promise<{
     text: string;
@@ -1775,11 +1774,10 @@ export async function queryLoop(
               callbacks?.onError?.(t("be_conversationLoop.stopHookContinuationCap", { max: MAX_STOP_HOOK_CONTINUATIONS }));
             } else if (assistantRoundsRun < effectiveMaxRounds) {
               stopHookContinuationsRun += 1;
-              if (isOutsideText(feedback)) onOutsideText();
               self.history.append({
                 role: "user",
-                content: t("be_conversationLoop.stopHookFeedback", { reason: feedback.text }),
-                meta: { hostInjectionId: randomUUID(), withinTurn: true, displayText: feedback.text, hostInputKind: "stop-hook-feedback" },
+                content: t("be_conversationLoop.stopHookFeedback", { reason: feedback }),
+                meta: { hostInjectionId: randomUUID(), withinTurn: true, displayText: feedback, hostInputKind: "stop-hook-feedback" },
               });
               continue;
             }

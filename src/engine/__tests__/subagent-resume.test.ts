@@ -1787,7 +1787,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
     const secret = "ghp_" + "a".repeat(24);
     restore = patchProvider(resumeProvider);
     try {
-      const resumed = await turnExtensionPolicyContext.run({ allowExternalHooks: true, start: { startedBy: "message", answers: "window" } }, () => runner.resume(
+      const resumed = await turnExtensionPolicyContext.run({ allowExternalHooks: true, start: { startedBy: "message", answers: "person" } }, () => runner.resume(
         spawn.childSessionId,
         "Use " + secret,
         "question-security",

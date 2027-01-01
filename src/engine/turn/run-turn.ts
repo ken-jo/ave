@@ -847,6 +847,11 @@ async function runTurnInSpan(
       external: false, commands: false,
       before: resumesOtherInput || callerBefore === "external" ? "external" as const : resumedOtherContent || callerBefore === "commands" ? "commands" as const : "nothing" as const,
     };
+    if (influence) {
+      // What a hook from outside answered weighs on the turn and on memory like the answer of a web page.
+      influence.onOutside = () => { memoryCaptureTaint.add("external-tool-result"); took.external = true; };
+      if (influence.outside) influence.onOutside();
+    }
     // The memory rule marks a report too; here it is only what its helper read.
     const contentNow = (current: Pick<Parameters<typeof turnContent>[0], "trustOrigin" | "approvalReasonPrefix" | "stagedOrigin" | "agentMessageJoined">) => turnContent({
       ...current, ...sentBy, ...took, start, startTrustOrigin: toolTrustOrigin,

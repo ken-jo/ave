@@ -194,7 +194,8 @@ export class SystemPromptBuilder {
     }];
     items.push({ key: "applicationPaths", origin: "host", text: this.renderApplicationPaths() });
     if (this.sessionTitle) {
-      items.push({ key: "title", origin: "host", text: t("be_systemPromptBuilder.currentSessionTitle", { title: this.sessionTitle }) });
+      // A model writes titles from what the chat holds, so the words are not the host's. Nothing in the app sets one here today.
+      items.push({ key: "title", origin: "outside", text: t("be_systemPromptBuilder.currentSessionTitle", { title: this.sessionTitle }) });
     }
     const keyed = (key: string, text: string, origin: AddedTextOrigin) => {
       if (text.trim()) items.push({ key, text, origin });
