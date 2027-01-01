@@ -115,6 +115,29 @@ it.runIf(process.platform !== "win32")("closes a name that is kept in another fo
     expect(closed(await held(rule)).map(path => path.normalize("NFD")), rule).toContain(kept);
 });
 
+// Only Linux keeps both forms of a name apart, and its container is where this counts.
+it.runIf(process.platform !== "win32")("finds the other form along the path alone, also beyond the write folders and for a link", async () => {
+  const outside = realpathSync(mkdtempSync(join(tmpdir(), "ave-linux-form-"))), folder = "비밀".normalize("NFD");
+  try {
+    mkdirSync(join(outside, folder));
+    writeFileSync(join(outside, folder, "a.txt"), "");
+    symlinkSync(join(project, "a/key.txt"), join(project, "été".normalize("NFD")));
+    await new Promise(resolve => setTimeout(resolve, 80));
+    const reads = vi.spyOn(fs, "readdirSync");
+    syncBuiltinESMExports();
+    const paths = async (rule: string) => (await held(rule.normalize("NFC"))).rows.map(row => (row as { path: string }).path.normalize("NFD"));
+    try {
+      expect(await paths(`Read(${outside}/비밀/a.txt)`)).toContain(join(outside, folder, "a.txt").normalize("NFD"));
+      expect(reads.mock.calls.map(([path]) => String(path)).filter(path => path.startsWith(project))).toEqual([]);
+    } finally {
+      reads.mockRestore();
+      syncBuiltinESMExports();
+    }
+    expect(await paths(`Read(${outside}/비밀/*.txt)`)).toContain(join(outside, folder, "a.txt").normalize("NFD"));
+    expect(await paths("Read(été)")).toContain(join(project, "a/key.txt"));
+  } finally { rmSync(outside, { recursive: true, force: true }); }
+});
+
 it.runIf(process.platform !== "win32")("closes every folder that can be written under an edit rule on a folder above, and not the run's own", async () => {
   const other = realpathSync(mkdtempSync(join(tmpdir(), "ave-linux-other-"))), own = realpathSync(mkdtempSync(join(tmpdir(), "ave-linux-own-")));
   try {
@@ -134,6 +157,14 @@ it.runIf(process.platform !== "win32")("opens the run's own file alone under a r
   expect(result).toMatchObject({ allowRead: [helper], allowWrite: [] });
   expect(result.rows).toEqual([expect.objectContaining({ path: project, reason: "read-boundary" })]);
   for (const rule of ["Read(/dev/**)", "Read(/dev/null)", "Edit(/dev/**)"]) expect((await held(rule)).rows, rule).toEqual([]);
+  // A granted folder there is this computer's own.
+  const shared = "/dev/shm/project";
+  const inShared = (rule: string, over = {}) => held("", { denies: isolatedFileDenies(savedFileDenies(shared, [{ pattern: rule, action: "deny" }])), allowRead: [], allowWrite: [shared],
+    lookups: { ...posixPolicyLookups(project, false), canonical: path => path }, ...over });
+  for (const [rule, path] of [["Read(.env)", ".env"], ["Edit(.env)", ".env"], ["Read(private/**)", "private"]] as const) {
+    expect((await inShared(rule)).rows, rule).toEqual([expect.objectContaining({ path: `${shared}/${path}` })]);
+  }
+  expect((await inShared("Read(.env)", { allowRead: [shared], allowWrite: [] })).rows).toHaveLength(1);
   // Nothing but the top level is asked by such a pattern.
   const top = (await held("Read(/*)", { allowRead: [], allowWrite: [] })).rows.map(row => (row as { path: string }).path);
   expect(top).toEqual((await held("Read(/)", { allowRead: [], allowWrite: [] })).rows.map(row => (row as { path: string }).path));

@@ -3248,7 +3248,8 @@ paths with it, and the composers of the isolation turn the same list into rows, 
 - A read rule that closes the folder a command runs in (`Read(**)`, `Read(/**)`, `Read(/)`, `Read(/*)`, the project or a folder above it) refuses the command
   on Linux before it starts, and the message names the rule: that container has no closed folder to start in. On macOS the command runs with the folder closed.
 - On Linux a link that only a pattern finds does not close its target, which stays as its own name has it. A rule that names the link closes the target.
-  Names in another Unicode form than the rule spells them are closed on both systems, as by the file tools.
+  Names in another Unicode form than the rule spells them are closed on both systems, as by the file tools. On Linux such a name that a pattern gives after its
+  first wildcard is found only in folders the command may write.
 - Under a rule on a folder above them the run's own home and temporary folder stay usable, and of Ave's programs the files alone that hold the command.
 - A refusal that names no closed file (`ln`, and `mv` on Linux) is followed by the closed files that the failed command itself names.
 - A look-up ends after ten seconds. What was listed until then is kept, so the next command goes on from there. Until all is listed, macOS holds every folder in

@@ -24,8 +24,23 @@ export function closedPlacesRemain(rows: readonly PolicyFloorRow[]): () => void 
   };
 }
 
-/** The container has its own of these, so nothing of this computer is reached through them. */
+/** The container has its own of these, so of this computer only a granted folder in them is reached. */
 const CONTAINER_FOLDERS = ["/dev", "/proc"];
+
+const ASCII = /^[\0-\x7f]*$/u;
+
+/** The paths on this disk that are one with this path but for the Unicode form of their names. Walked along the path; in a folder that cannot be listed the name is taken as written. */
+function otherForms(path: string): readonly string[] {
+  if (ASCII.test(path)) return [];
+  let found = ["/"];
+  for (const name of path.split("/").filter(part => part !== "")) {
+    found = found.flatMap(folder => {
+      if (ASCII.test(name)) return [posix.join(folder, name)];
+      try { return readdirSync(folder).filter(entry => entry.normalize("NFC") === name.normalize("NFC")).map(entry => posix.join(folder, entry)); } catch { return [posix.join(folder, name)]; }
+    });
+  }
+  return found.filter(each => each !== path && existsSync(each));
+}
 
 /** Where the files a rule names really are. */
 async function placesOf(
@@ -41,7 +56,13 @@ async function placesOf(
   const found = deny.pattern ? places.found.filter(path => denyCovers(deny, path)) : places.found;
   // A name can be kept in another form than the rule spells it. The file tools read both as one.
   const spelled: string[] = [];
-  if (/[^\0-\x7f]/u.test(deny.path)) for (const root of writes) if (denyReaches(deny, root)) {
+  const wildcard = deny.path.search(/[*?]/u), fixed = deny.pattern ? deny.path.slice(0, deny.path.lastIndexOf("/", wildcard)) : deny.path;
+  const rest = deny.path.slice(fixed.length);
+  if (!deny.pattern) spelled.push(...otherForms(fixed));
+  else if (ASCII.test(rest)) for (const folder of otherForms(fixed)) {
+    spelled.push(...(await lookUpPattern(`${folder}${rest}`, writes, signal, round)).found.filter(path => denyCovers(deny, path)));
+  }
+  else for (const root of writes) if (denyReaches(deny, root)) {
     for (const { path } of await closedPathsBelow(root, [deny], signal, round)) if (physical(path) === path) spelled.push(path);
   }
   return [...found, ...places.unlistable, ...spelled];
@@ -77,6 +98,8 @@ export async function heldLinuxFileDenies(input: {
   // The run's own folders are new at every start, and no rule is about them.
   const searched = writes.filter(path => !isOwn(physical(path)));
   const roots = new Set(writes.map(physical));
+  const granted = [...input.allowRead, ...input.allowWrite, ...input.floorPierces].filter(path => !isOwn(physical(path))).map(physical).filter(path => path !== "/");
+  const inGranted = (path: string) => granted.some(folder => atOrUnder(path, folder, false));
   const writable = writes.filter(path => !closes("edit", path)).map(physical);
   for (const deny of denies) {
     let paths: readonly string[];
@@ -86,7 +109,7 @@ export async function heldLinuxFileDenies(input: {
       unheld.push(deny.rule);
       continue;
     }
-    const real = [...new Set(paths.map(physical))].filter(path => path !== "/" && !isOwn(path) && !CONTAINER_FOLDERS.some(folder => atOrUnder(path, folder, false))
+    const real = [...new Set(paths.map(physical))].filter(path => path !== "/" && !isOwn(path) && (inGranted(path) || !CONTAINER_FOLDERS.some(folder => atOrUnder(path, folder, false)))
       && (path === deny.path || !SYSTEM_FOLDERS.some(folder => atOrUnder(path, physical(folder), false) && denyCovers(deny, folder))));
     const inReal = new Set(real);
     const topmost = real.filter(path => {
