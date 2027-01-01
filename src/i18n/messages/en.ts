@@ -6068,6 +6068,8 @@ export const en = {
   "sandboxPolicy.closedFileHoldsFolder": "Refused by the saved rule {rule}: {path} is closed, so the folders above it keep their place while a command runs.",
   "sandboxPolicy.foldersHeldAsWhole": "Refused for the saved rule {rule}: folders in {path} keep their place while a command runs, as many of them hold a closed file or not all could be looked through.",
   "sandboxPolicy.lookUpUnfinished": "Ave could not look through {path} for the saved rule {rule} in 10 seconds. Until it has, no folder in it can be moved. The next command goes on from there.",
+  "sandboxPolicy.savedRuleClosesFolder": "Not run: the saved rule {rule} closes the folder this command runs in. Change the rule in Settings > Permissions, or run the command in another folder.",
+  "sandboxPolicy.closedFileNamed": "The saved rule {rule} closes {path}, which this command names.",
   "sandboxPolicy.savedRuleNotHeld": "Not run: the isolation cannot hold the saved rule {rule}, as its pattern finds more places than a command can start with. Close the folder itself instead, such as Read(private/**), or begin the pattern further down.",
   "sandboxPolicy.savedRuleStopsExtension": "Not started: the saved rule {rule} closes {path}, which it needs.",
   "sandboxPolicy.savedRuleRefused": "Refused by the saved rule {rule}.",

@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { t } from "../../i18n/index.js";
 import { closedByName, closedForReading, savedFileDenies } from "../../permissions/rules/scoped-rule-matcher.js";
 import { withLocalityDecision } from "../../shared/local-path-io.js";
 import { DECOMPOSED, FILES, MAC, requiredIsolation, withProject, write } from "./support/closed-file-project.js";
@@ -24,8 +25,8 @@ const SPELLINGS: readonly [string, (project: string) => string, readonly string[
   ["one character", () => "sub/s?cret.txt", ["sub/secret.txt"]],
   ["one character that is not ASCII", () => "이름/비?.txt", ["이름/비밀.txt"]],
   ["a name that is not ASCII", () => "이름/비밀.txt", ["이름/비밀.txt"]],
-  ["a name kept decomposed", () => "décor/été.txt".normalize("NFC"), MAC ? [DECOMPOSED] : []],
-  ["a name kept decomposed, in a pattern", () => "décor/ét*".normalize("NFC"), MAC ? [DECOMPOSED] : []],
+  ["a name kept decomposed", () => "décor/été.txt".normalize("NFC"), [DECOMPOSED]],
+  ["a name kept decomposed, in a pattern", () => "décor/ét*".normalize("NFC"), [DECOMPOSED]],
   ["another case outside ASCII", () => "DÉCOR/ÉTÉ.TXT".normalize("NFC"), MAC ? [DECOMPOSED] : []],
   ["another case outside ASCII, in a pattern", () => "DÉCOR/ÉT*".normalize("NFC"), MAC ? [DECOMPOSED] : []],
   ["a path that does not exist", () => "none/secret.txt", []],
@@ -42,6 +43,9 @@ const SPELLINGS: readonly [string, (project: string) => string, readonly string[
   ["the home folder/*", () => `${homedir()}/*`, []],
   ["/dev/**", () => "/dev/**", []],
 ];
+
+/** These close the folder the command runs in. The Linux container cannot start there. */
+const CLOSES_PROJECT: readonly string[] = ["**", "project/**", "/**", "/", "/*"];
 
 /** Takes a temporary file, a here-document and its home into use. */
 const ORDINARY = `cat <<X
@@ -64,6 +68,10 @@ describe.runIf(MAC || process.platform === "linux")("saved file denies in the is
           return FILES.filter(file => judge?.(join(project, file)) !== undefined);
         });
         expect(tools, "file tools").toEqual(closed);
+        if (!MAC && kind === "Read" && CLOSES_PROJECT.includes(rule.replace(project, "project"))) {
+          expect(await run(kind, rule, ORDINARY)).toEqual({ output: t("sandboxPolicy.savedRuleClosesFolder", { rule: `Read(${rule})` }), isError: true, metadata: {} });
+          return;
+        }
         // The run's own home, its temp folder and /dev are not the person's files.
         const ordinary = await run(kind, rule, ORDINARY);
         expect(ordinary.output).toMatch(/word\s+temp\s+home\s+done/u);
@@ -87,8 +95,7 @@ describe.runIf(MAC || process.platform === "linux")("saved file denies in the is
           const result = await run(kind, rule, `d=sub; ${command}`);
           expect(result, command).toMatchObject({ isError: true, metadata: { sandboxed: true } });
           expect(result.output, command).not.toContain("kept");
-          // `ln` names only the new name, so there is no closed path to name a rule for.
-          if (!command.startsWith("ln")) expect(result.output, command).toContain(`${kind}(${rule})`);
+          expect(result.output, command).toContain(`${kind}(${rule})`);
           expect(readFileSync(join(project, "sub/secret.txt"), "utf8"), command).toBe("kept\n");
         }
         const open = await run(kind, rule, kind === "Read" ? "cat sub/other.md" : `cat sub/secret.txt && ${write("sub/other.md")}`);

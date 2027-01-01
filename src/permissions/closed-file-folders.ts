@@ -1,6 +1,6 @@
 import { posix } from "node:path";
 import { baseAllowedDirectories } from "./base-allowed-directories.js";
-import { lookThrough, newLookUpRound } from "./kept-pattern-look-up.js";
+import { lookThrough, newLookUpRound, type LookUpRound } from "./kept-pattern-look-up.js";
 import { atOrUnder } from "./mxc-posix.js";
 import { denyCovers, denyNames, denyReaches, type IsolatedFileDeny } from "./rules/scoped-rule-matcher.js";
 import { resolvePathForPolicy } from "./sensitive-paths.js";
@@ -19,6 +19,8 @@ export interface LockedFolders {
   readonly wholly: readonly string[];
   /** Write folders that could not be looked through in time, each with a rule that asks for it. */
   readonly unfinished: readonly HeldBy[];
+  /** The closed paths that were found or that a rule names. */
+  readonly closed: readonly HeldBy[];
   /** What holds this folder, if something does: a closed path holds itself. */
   readonly heldBy: (folder: string) => HeldBy | undefined;
 }
@@ -32,7 +34,7 @@ function withoutSharedTemporaryFolders(writes: Iterable<string>): readonly strin
 }
 
 /** The folders above these closed paths, up to the write folder each was found in. */
-export function foldersAbove(closed: Iterable<ClosedPath>, unfinished: readonly HeldBy[], named: readonly ClosedPath[] = []): LockedFolders {
+export function foldersAbove(closed: readonly ClosedPath[], unfinished: readonly HeldBy[], named: readonly ClosedPath[] = []): LockedFolders {
   const above = ({ root, path }: ClosedPath) => {
     const folders: string[] = [];
     for (let folder = posix.dirname(path); folder !== root && atOrUnder(folder, root, false); folder = posix.dirname(folder)) folders.push(folder);
@@ -65,7 +67,7 @@ export function foldersAbove(closed: Iterable<ClosedPath>, unfinished: readonly 
     }
   }
   return {
-    folders: folders.sort(), wholly: [...wholes.keys()], unfinished,
+    folders: folders.sort(), wholly: [...wholes.keys()], unfinished, closed: [...closed, ...named],
     heldBy: folder => reasons.get(folder) ?? [...wholes].find(([whole]) => folder !== whole && atOrUnder(folder, whole, false))?.[1],
   };
 }
@@ -97,6 +99,11 @@ function* closedIn(
   return found;
 }
 
+/** The paths below a folder that these rules name. */
+export async function closedPathsBelow(root: string, denies: readonly IsolatedFileDeny[], signal: AbortSignal, round: LookUpRound): Promise<readonly ClosedPath[]> {
+  return lookThrough(root, JSON.stringify(denies.map(({ rule, path }) => [rule, path])), signal, round, folders => closedIn(folders, denies, root));
+}
+
 /**
  * The folders above every path that is closed now, up to each write folder. Which paths those are is asked of the rule itself, name by name,
  * so that no form of a rule is read in two ways. All paths are given as the disk keeps them.
@@ -109,7 +116,7 @@ export async function foldersOfClosedFiles(denies: readonly IsolatedFileDeny[], 
     const patterns = denies.filter(deny => deny.pattern && denyReaches(deny, root) && !denyCovers(deny, root));
     if (patterns.length === 0) continue;
     try {
-      closed.push(...await lookThrough(root, JSON.stringify(patterns.map(({ rule, path }) => [rule, path])), signal, round, folders => closedIn(folders, patterns, root)));
+      closed.push(...await closedPathsBelow(root, patterns, signal, round));
     } catch (error) {
       signal.throwIfAborted();
       if (!(error instanceof DOMException && error.name === "TimeoutError")) throw error;

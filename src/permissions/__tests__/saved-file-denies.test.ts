@@ -7,8 +7,8 @@ import { t } from "../../i18n/index.js";
 import { foldersOfClosedFiles } from "../closed-file-folders.js";
 import { PermissionManager } from "../permission-manager.js";
 import { projectRulesDirectory } from "../rules/project-rule-files.js";
-import { assertExtensionFoldersOpen, bindExtensionFileDenies, closedByName, closedForReading, extensionFileDenies, isolatedFileDenies,
-  heldFolderNotices, mayTellTranslated, rulesBehindRefusals, savedFileDenies, savedRulesNotHeldReason, unfinishedLookUpNotices } from "../rules/scoped-rule-matcher.js";
+import { assertExtensionFoldersOpen, bindExtensionFileDenies, closedByName, closedFilesNamedByCommand, closedForReading, extensionFileDenies, isolatedFileDenies,
+  heldFolderNotices, mayTellTranslated, ruleClosingFolder, rulesBehindRefusals, savedFileDenies, savedRulesNotHeldReason, unfinishedLookUpNotices } from "../rules/scoped-rule-matcher.js";
 
 let root: string;
 let project: string;
@@ -221,6 +221,20 @@ it.skipIf(process.platform === "win32")("names the rule and the closed file when
   mkdirSync(join(project, "many/free"));
   expect(heldFolderNotices("mv: rename many/free to many/e: Operation not permitted", project, await held("Read(**/key.txt)"), false))
     .toEqual([t("sandboxPolicy.foldersHeldAsWhole", { rule: "Read(**/key.txt)", path: join(project, "many") })]);
+});
+
+it.skipIf(process.platform === "win32")("names a closed file that only the failed command names", async () => {
+  for (const folder of ["sub", "other"]) { mkdirSync(join(project, folder)); writeFileSync(join(project, folder, "key.txt"), ""); }
+  const held = await foldersOfClosedFiles(isolatedFileDenies(deny("Read(sub/*.txt)")), [project], new AbortController().signal);
+  const say = (command: string, { output = "mv: cannot create special file 'new.txt': Operation not permitted", failed = true } = {}) =>
+    closedFilesNamedByCommand(output, command, project, held, { failed, translated: false });
+  const named = [t("sandboxPolicy.closedFileNamed", { rule: "Read(sub/*.txt)", path: join(project, "sub/key.txt") })];
+  for (const command of ["mv sub/key.txt new.txt", "d=sub; mv $d/key.txt new.txt", `mv "$\{d}/key.txt" new.txt`, "(cd . && ln ./sub/key.txt new.txt)"]) expect(say(command), command).toEqual(named);
+  for (const command of ["mv other/key.txt new.txt", "mv key.txt new.txt", "echo sub key.txt", "mv $d new.txt"]) expect(say(command), command).toEqual([]);
+  expect(say("mv sub/key.txt new.txt", { failed: false })).toEqual([]);
+  expect(say("mv sub/key.txt new.txt", { output: "mv: no such option" })).toEqual([]);
+  expect(ruleClosingFolder(deny("Read(**)"), project)).toBe("Read(**)");
+  expect([deny("Read(**/*)"), deny("Edit(**)"), deny("Read(sub/**)")].map(each => ruleClosingFolder(each, project))).toEqual([undefined, undefined, undefined]);
 });
 
 it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)("holds a folder whose names can be listed but not entered, and looks through the rest", async () => {

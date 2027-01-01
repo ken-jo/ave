@@ -375,11 +375,16 @@ function bubblewrapRequestCore(input: {
   }
   const helper = canonicalPath(input.helper, true, lookups);
   const helperFolder = posix.dirname(helper);
-  if (grants.denied.some((path) => atOrUnder(helper, path, false) || atOrUnder(path, helperFolder, false))) {
+  const coveringHelper = (paths: readonly string[]) => Math.max(-1, ...paths.filter(path => atOrUnder(helper, path, false)).map(path => path.length));
+  const helperClosed = coveringHelper(grants.denied);
+  // A rule on a folder above leaves the helper itself open, by a row of its own.
+  if (helperClosed >= 0 && coveringHelper(grants.readonly) <= helperClosed) {
     throw new Error("Container filter helper is covered by a filesystem deny");
   }
+  // Its folder would open again what a rule closes beside it.
+  const besideHelperClosed = helperClosed >= 0 || grants.denied.some(path => atOrUnder(path, helperFolder, false));
   const own = (input.ownEndpoints ?? []).map(({ sockets, endpoint }) => ownLinuxSocketEndpoint(sockets, endpoint));
-  const readonlyPaths = [...new Set([...grants.readonly, helperFolder, ...own])];
+  const readonlyPaths = [...new Set([...grants.readonly, besideHelperClosed ? helper : helperFolder, ...own])];
   assertSocketNamespaceMasked({ readwrite: grants.readwrite, readonly: readonlyPaths, denied: grants.denied }, own);
   if (grants.readwrite.length + readonlyPaths.length + grants.denied.length > 400 + (lookups.savedRuleMounts ?? 0)) {
     throw new Error("Container grant limit exceeded by the filter helper");
@@ -601,7 +606,7 @@ export async function linuxHolderPolicyModel(input: {
   // the Ave home and the sandbox private roots (the same set as a macOS holder's floor).
   const denyRead = [...getDefaultSensitiveReadDenyPaths(), ...aveHomeReadBoundaryRoots(), ...appOwnedSandboxPrivateRoots()];
   const saved = await heldLinuxFileDenies({
-    denies: input.fileDenies.rules, own: [...input.fileDenies.own, posix.dirname(input.programs.launcher), posix.dirname(input.programs.helper)],
+    denies: input.fileDenies.rules, own: [...input.fileDenies.own, input.programs.launcher, input.programs.helper],
     lookups: input.lookups, signal, allowRead: input.allowRead, allowWrite: mandatory.allowWrite, floorPierces: input.floorPierces,
   });
   assertSavedRulesHeld(saved.unheld);

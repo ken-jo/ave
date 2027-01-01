@@ -125,8 +125,10 @@ export async function lookThrough<T>(
   });
 }
 
-/** The paths a saved pattern names now. */
-export async function lookUpPattern(pattern: string, grants: readonly string[], signal: AbortSignal, round: LookUpRound): Promise<readonly string[]> {
+/** Where the paths a saved pattern names now really are, and the folders that could not be listed and may hold one. */
+export async function lookUpPattern(
+  pattern: string, grants: readonly string[], signal: AbortSignal, round: LookUpRound,
+): Promise<{ readonly found: readonly string[]; readonly unlistable: readonly string[] }> {
   // Everything at any depth is closed with the entries of the first folder. The lookup reads `[` as a class of characters; in a
   // saved rule it is part of a name.
   const literal = pattern.replace(/\/\*\*\/\*$/u, "/*").replaceAll("[", "[[]");
@@ -134,7 +136,6 @@ export async function lookUpPattern(pattern: string, grants: readonly string[], 
   return look(JSON.stringify([literal, grants]), signal, round, function* (listings) {
     const unlistable = new Set<string>();
     const found = yield* expandReadDenyGlobLinuxSteps(literal, grants, unlistable, { walkFromRoot, listings });
-    // What could not be listed may hold a match: it is closed whole.
-    return [...new Set([...found, ...unlistable])];
+    return { found, unlistable: [...unlistable] };
   });
 }

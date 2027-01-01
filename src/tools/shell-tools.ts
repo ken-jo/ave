@@ -125,7 +125,7 @@ import { isPowerShellStartupPinned, POWERSHELL_STARTUP_UNPROVEN_REASON } from ".
 import {
   validateShellWorkingDirectory,
 } from "./shell-path-policy.js";
-import { heldFolderNotices, mayTellTranslated, rulesBehindRefusals, unfinishedLookUpNotices, savedRulesNotHeldReason, type SavedFileDenies } from "../permissions/rules/scoped-rule-matcher.js";
+import { closedFilesNamedByCommand, heldFolderNotices, mayTellTranslated, ruleClosingFolder, rulesBehindRefusals, unfinishedLookUpNotices, savedRulesNotHeldReason, type SavedFileDenies } from "../permissions/rules/scoped-rule-matcher.js";
 import { absentGitMarkerNote, annotateWithSandboxViolations, getBuiltinShellReadPolicy, getDefaultSensitiveWriteDenyPaths, getUserReadDenies, runWithSandboxWritePreflight, userReadDenyCovering } from "../permissions/os-sandbox.js";
 import { canonicalizePathForMatch, createSensitivePathMatcher, protectedControlEntryFor } from "../permissions/sensitive-paths.js";
 import { createAveHomeBoundarySnapshot } from "../permissions/ave-home-boundary-snapshot.js";
@@ -3500,6 +3500,11 @@ async function runPosixContainerShell(input: {
           ? TOOL_TIMEOUT_POLICY.containedHeadlessBackgroundDefaultMs : requestedTimeoutMs,
           TOOL_TIMEOUT_POLICY.containedHeadlessBackgroundMaxMs)
         : 0;
+      // The macOS container runs a command in a closed folder; the Linux one has no such folder to start in.
+      const closing = process.platform === "linux" ? ruleClosingFolder(input.savedFileDenies, input.cwd) : undefined;
+      if (closing !== undefined) {
+        return withReleaseFailures({ output: t("sandboxPolicy.savedRuleClosesFolder", { rule: closing }), isError: true, metadata: {} }, await lifecycle.dispose(), "code");
+      }
       const launch = await boundary.run(() => prepareMxcPosixShellLaunch({
         ...(waiting === undefined ? {} : { waiting, programReads: input.programReads ?? [] }),
         egressToken: egress.token, commandLine: input.commandLine, cwd: input.cwd,
@@ -3702,11 +3707,15 @@ async function runPosixContainerShell(input: {
         };
       } else {
         const translated = mayTellTranslated(exit.code !== 0, input.env);
+        const closed = [...new Set([
+          ...rulesBehindRefusals(collector.format(), input.cwd, input.savedFileDenies, translated).map(rule => t("sandboxPolicy.savedRuleRefused", { rule })),
+          ...heldFolderNotices(collector.format(), input.cwd, launch.heldFolders, translated),
+        ])];
         const policyNotices = [...read.policyNotices,
           ...(launch.carvedReadLimitedAt?.map(folder => t("sandboxPolicy.carvedReadLimited", { folder })) ?? []),
           ...withheldWriteNotices(launch.narrowedWriteRoots),
-          ...new Set([...rulesBehindRefusals(collector.format(), input.cwd, input.savedFileDenies, translated).map(rule => t("sandboxPolicy.savedRuleRefused", { rule })),
-            ...heldFolderNotices(collector.format(), input.cwd, launch.heldFolders, translated)]),
+          ...(closed.length > 0 ? closed
+            : closedFilesNamedByCommand(collector.format(), input.commandLine, input.cwd, launch.heldFolders, { failed: exit.code !== 0, translated })),
           ...unfinishedLookUpNotices(launch.heldFolders),
           ...(cleanupNotice === undefined ? [] : [cleanupNotice]),
         ];

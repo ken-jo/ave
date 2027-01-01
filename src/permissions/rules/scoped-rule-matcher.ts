@@ -72,7 +72,7 @@ const MAX_REFUSAL_LINES = 50;
 type FileRuleSpecifier = Extract<RuleSpecifier, { kind: "edit" | "read" }>;
 
 /** macOS opens one file by a composed and by a decomposed name, so a rule means both. */
-const sameName = (name: string): string => process.platform === "darwin" ? name.normalize("NFC") : name;
+const sameName = (name: string): string => name.normalize("NFC");
 
 function matchesEditPattern(spec: FileRuleSpecifier, pattern: string, path: string): boolean {
   const fullPattern = spec.recursive ? `${pattern.replace(/\/$/, "")}/**` : pattern;
@@ -269,6 +269,28 @@ function refusedPaths(output: string, cwd: string, translated: boolean): readonl
     ...pathsOf(line => REFUSED_ACCESS.test(line)),
     ...(translated ? pathsOf(line => !REFUSED_ACCESS.test(line) && PROGRAM_ERROR.test(line)).filter(path => localFs.exists(admitLocalRoute(path).verdict)) : []),
   ]);
+}
+
+/** The read rule that closes the folder a command runs in. The Linux container cannot start there. */
+export function ruleClosingFolder(denies: SavedFileDenies | undefined, folder: string): string | undefined {
+  return isolatedFileDenies(denies).find(deny => deny.access === "read" && withLocalityDecision(() => denyCovers(deny, resolvePathForPolicy(folder))))?.rule;
+}
+
+/**
+ * For a refusal that names no closed path, as `ln` and, on Linux, `mv` name only the new file: the closed files that the failed command names.
+ * A word with a variable is compared by what follows it, so this says what is closed and not what refused.
+ */
+export function closedFilesNamedByCommand(
+  output: string, command: string, cwd: string, held: LockedFolders | undefined, { failed, translated }: { readonly failed: boolean; readonly translated: boolean },
+): readonly string[] {
+  if (!failed || held === undefined || !output.split(/\r?\n/u).some(line => REFUSED_ACCESS.test(line) || translated && PROGRAM_ERROR.test(line))) return [];
+  return withLocalityDecision(() => [...new Set(command.split(/[\s;&|<>()'"]+/u).flatMap(word => {
+    const tail = /^.*\$(?:\{[^}]*\}|\w+)(\/.+)$/u.exec(word)?.[1];
+    if (word === "" || tail === undefined && /[$`*?]/u.test(word)) return [];
+    const path = tail === undefined ? resolvePathForPolicy(resolveToolPathForPermission(word, cwd)) : undefined;
+    const by = held.closed.find(closed => tail === undefined ? closed.path === path : closed.path.endsWith(tail));
+    return by === undefined ? [] : [t("sandboxPolicy.closedFileNamed", { rule: by.rule, path: by.path })];
+  }))]);
 }
 
 /** Why a command could not move, remove or replace a folder that a closed file keeps in its place. */

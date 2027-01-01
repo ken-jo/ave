@@ -1,4 +1,4 @@
-import fs, { chmodSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { syncBuiltinESMExports } from "node:module";
 import { basename, join } from "node:path";
@@ -23,7 +23,7 @@ const held = (rule: string, over: Partial<Parameters<typeof heldLinuxFileDenies>
   denies: isolatedFileDenies(savedFileDenies(project, [{ pattern: rule, action: "deny" }])),
   own: [], allowRead: [project], allowWrite: [project], floorPierces: [], lookups: posixPolicyLookups(project, false), signal: new AbortController().signal, ...over,
 });
-const closed = (result: Awaited<ReturnType<typeof held>>) => result.rows.map(row => (row as { path: string }).path.slice(project.length + 1)).sort();
+const closed = (result: Awaited<ReturnType<typeof held>>) => [...new Set(result.rows.map(row => (row as { path: string }).path.slice(project.length + 1)))].sort();
 
 it.runIf(process.platform !== "win32")("looks a pattern up as real paths, brackets in names included", async () => {
   expect(closed(await held("Read(**/key.txt)"))).toEqual(["a/b/key.txt", "a/key.txt", "app/[id]/key.txt"]);
@@ -93,6 +93,51 @@ it.runIf(process.platform !== "win32")("reads no folder again for the next start
     syncBuiltinESMExports();
     for (const home of homes) rmSync(home, { recursive: true, force: true });
   }
+});
+
+it.runIf(process.platform !== "win32")("leaves the target of a link open that only the pattern finds, and closes it by its own rule or the link's own name", async () => {
+  symlinkSync("a/key.txt", join(project, "link.txt"));
+  const two = (...rules: string[]) => held("", { denies: isolatedFileDenies(savedFileDenies(project, rules.map(pattern => ({ pattern, action: "deny" as const })))) });
+  expect(closed(await two("Read(*.txt)"))).toEqual([]);
+  expect(closed(await two("Read(*.txt)", "Read(a/key.txt)"))).toEqual(["a/key.txt"]);
+  expect(closed(await two("Read(*.txt)", "Edit(a/*.txt)"))).toEqual(["a/key.txt"]);
+  expect(closed(await two("Read(link.txt)"))).toEqual(["a/key.txt"]);
+  // A linked folder on the way to the pattern is the folder itself.
+  symlinkSync("a", join(project, "way"));
+  expect(closed(await two("Read(way/*.txt)"))).toEqual(["a/key.txt"]);
+});
+
+it.runIf(process.platform !== "win32")("closes a name that is kept in another form than the rule spells it", async () => {
+  const kept = "décor/été.txt".normalize("NFD");
+  mkdirSync(join(project, "décor".normalize("NFD")));
+  writeFileSync(join(project, kept), "");
+  for (const rule of ["Read(décor/été.txt)", "Read(décor/ét*)", "Edit(**/été.txt)"].map(each => each.normalize("NFC")))
+    expect(closed(await held(rule)).map(path => path.normalize("NFD")), rule).toContain(kept);
+});
+
+it.runIf(process.platform !== "win32")("closes every folder that can be written under an edit rule on a folder above, and not the run's own", async () => {
+  const other = realpathSync(mkdtempSync(join(tmpdir(), "ave-linux-other-"))), own = realpathSync(mkdtempSync(join(tmpdir(), "ave-linux-own-")));
+  try {
+    for (const rule of ["Edit(/**)", "Edit(/)", "Edit(/*)", `Edit(${realpathSync(tmpdir())}/**)`]) {
+      const result = await held(rule, { own: [own], allowWrite: [project, other, own], allowRead: [] });
+      expect(result, rule).toMatchObject({ rows: [], unheld: [], mounts: 0, allowWrite: [own], allowRead: [project, other] });
+    }
+    // Only one of the folders: what lies in the other can still be written.
+    expect(await held(`Edit(${other}/**)`, { own: [own], allowWrite: [project, other, own], allowRead: [] })).toMatchObject({ rows: [], allowWrite: [project, own], allowRead: [other] });
+  } finally { for (const folder of [other, own]) rmSync(folder, { recursive: true, force: true }); }
+});
+
+it.runIf(process.platform !== "win32")("opens the run's own file alone under a read rule on a folder above, and leaves the container its own devices", async () => {
+  const helper = join(project, "app/helper"), beside = join(project, "app/beside");
+  for (const file of [helper, beside]) writeFileSync(file, "");
+  const result = await held(`Read(${project}/**)`, { own: [helper], allowRead: [project, beside], allowWrite: [project] });
+  expect(result).toMatchObject({ allowRead: [helper], allowWrite: [] });
+  expect(result.rows).toEqual([expect.objectContaining({ path: project, reason: "read-boundary" })]);
+  for (const rule of ["Read(/dev/**)", "Read(/dev/null)", "Edit(/dev/**)"]) expect((await held(rule)).rows, rule).toEqual([]);
+  // Nothing but the top level is asked by such a pattern.
+  const top = (await held("Read(/*)", { allowRead: [], allowWrite: [] })).rows.map(row => (row as { path: string }).path);
+  expect(top).toEqual((await held("Read(/)", { allowRead: [], allowWrite: [] })).rows.map(row => (row as { path: string }).path));
+  for (const path of top) expect(path.lastIndexOf("/"), path).toBe(path.startsWith("/private/") ? 8 : 0);
 });
 
 it("refuses the start with the file's name when a closed file was deleted since the rules were ranked", () => {
