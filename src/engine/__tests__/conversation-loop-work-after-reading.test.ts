@@ -277,7 +277,7 @@ describe("work after reading a file", () => {
         "Get-ChildItem | Sort-Object Length -Descending | Select-Object -First 3", "Get-ChildItem | Measure-Object", "Get-ChildItem | Group-Object Extension", "Get-ChildItem | Format-List", "Get-ChildItem | ForEach-Object Name",
         "Get-ChildItem | Select-Object Name, Length | Format-Table -AutoSize | Out-String -Width 200", "Get-ChildItem | Where-Object Length -gt 10", "gci | ? { $_.Name -notmatch '\\\\node_modules\\\\' } | % { $_.Name.Trim() }",
         "Get-ChildItem | Select-Object Name, @{n='kb';e={[math]::Round($_.Length/1KB, 1)}}", "Get-ChildItem -Recurse -Filter *.ts | ForEach-Object { Get-Content $_.FullName | Measure-Object -Line }",
-        "git log --oneline | Select-Object -First 5 | ForEach-Object { $_ }", "1..3 | ForEach-Object { npm test }",
+        "Get-ChildItem -Recurse -Include *.tsx, *.jsx, *.md, *.json, *.py | ForEach-Object { Get-Content $_.FullName }", "1..3 | ForEach-Object { npm test }",
         "Get-Location; if (Test-Path src/data) { Get-ChildItem -LiteralPath src/data -File | Sort-Object Length } else { \"src/data not found\" }",
         "Get-ChildItem -Path sub,src/data -Recurse -File | Select-String -Pattern 'setTimeout\\(' | ForEach-Object { \"{0}:{1}: {2}\" -f $_.Path,$_.LineNumber,$_.Line.Trim() }",
         "Get-ChildItem -Recurse -File -Include *.ts,*.js | Select-String -Pattern 'x' -CaseSensitive:$false | ForEach-Object { \"$($_.Path):$($_.LineNumber): $($_.Line.Trim())\" }; \"exit-done\"",
@@ -289,7 +289,8 @@ describe("work after reading a file", () => {
       it.each(rows(["cat ../x | wc -l", "cat .env | wc -l", "ls | sort > ../x"], [
         "Get-ChildItem ../ | Sort-Object Length", "Get-Content .env | Measure-Object -Line", "Get-Content sub,../x | Measure-Object", "Get-ChildItem Env:,HKCU: | Sort-Object Name", "Get-ChildItem | Sort-Object Length > ../x",
         "Get-ChildItem | ForEach-Object { Get-Content ../x }", "Get-ChildItem | ? { Get-Content ../x }", "Get-ChildItem | Select-Object @{n='a';e={Get-Content ../x}}", "\"$(Get-Content ../x)\"", "if ($true) { Get-Content .env }",
-        "Get-ChildItem *.ts | ForEach-Object { $_.Name }", "Get-ChildItem | Where-Object { $_.Name -eq 'server.pem' }", "Get-ChildItem ../ -Filter *.ts | ForEach-Object { Get-Content $_.FullName }", "Get-ChildItem -Filter .env | ForEach-Object { Get-Content $_.FullName }", "Get-ChildItem | ? Name -eq .env | % { Get-Content $_.FullName }", "Get-ChildItem -Filter *.pem | % { Get-Content $_.FullName }", "Get-Content (Get-ChildItem).FullName", "Get-Content (Get-ChildItem -Filter *.ts).Target", "Get-Content (Get-Content notes.md)", "'../x' | Get-Content", "Get-ChildItem | ForEach-Object { '../x' } | Select-String a",
+        "Get-ChildItem *.ts | ForEach-Object { $_.Name }", "Get-ChildItem | Where-Object { $_.Name -eq 'server.pem' }", "Get-ChildItem ../ -Filter *.ts | ForEach-Object { Get-Content $_.FullName }", "Get-ChildItem -Filter .env | ForEach-Object { Get-Content $_.FullName }", "Get-ChildItem | ? Name -eq .env | % { Get-Content $_.FullName }", "Get-ChildItem -Filter *.pem | % { Get-Content $_.FullName }",
+        ...["local", "production", "staging", "development", "config", "unknown"].map(ending => `Get-ChildItem -Filter *.${ending} | % { Get-Content $_.FullName }`), "Get-ChildItem -Include *.ts, *.local | % { Get-Content $_.FullName }", "git log | Select-Object -First 3", "Get-Content (Get-ChildItem).FullName", "Get-Content (Get-ChildItem -Filter *.ts).Target", "Get-Content (Get-Content notes.md)", "'../x' | Get-Content", "Get-ChildItem | ForEach-Object { '../x' } | Select-String a",
         "Get-ChildItem | Select-Object @{n='Path';e={'../x'}} | Get-Content", "Get-ChildItem -Filter *.ts | ForEach-Object { Get-Content \"$($_.FullName)/../../x\" }", "Get-ChildItem | ForEach-Object { \"$env:PATH\" }",
         "Get-ChildItem | ForEach-Object { Invoke-WebRequest http://127.0.0.1:4567/ }", "if (Invoke-WebRequest http://127.0.0.1:4567/) { 1 }", "Get-ChildItem | ForEach-Object { (New-Object Net.WebClient).DownloadString('http://127.0.0.1:4567/') }",
         "Get-ChildItem | ForEach-Object { & $_.FullName }", "Get-ChildItem | ForEach-Object { Invoke-Expression $_.Name }", "Get-ChildItem | Select-Object @{n='a';e={npm publish}}", "Get-ChildItem | ForEach-Object { git push origin main }",
@@ -308,7 +309,7 @@ describe("work after reading a file", () => {
         "gh pr create", "gh pr merge 3", "gh pr view 1", "gh auth token", "gh secret set X -b y", "gh release create v1", "gh api -X PATCH repos/o/r", "glab mr create", "az group list", "az vm create -n x", "gcloud projects list", "gcloud auth print-access-token",
         "aws s3 cp a s3://b", "http post example.invalid", "https example.invalid", "dig x", "telnet x", "nslookup x", "host x", "nc h 1", "ncat h 1", "netcat h 1", "socat - TCP:h:1", "ftp h", "lftp h", "tftp h",
         "curl http://example.invalid", "wget http://example.invalid", "ssh h ls", "scp a h:b", "sftp h", "rsync a h:b", "docker push a",
-        ...rows([], ["kubectl apply -f x.yml", "helm upgrade a b", "terraform apply", "ping h"]),
+        ...rows([], ["git log", "git diff", "git status", "kubectl apply -f x.yml", "helm upgrade a b", "terraform apply", "ping h"]),
         "git push", "npm publish", "pnpm publish", "yarn publish", "cargo publish", "cat a.ts | gh gist create -",
       ])("answers a command in a block as it does outside: %s", async (command) => {
         for (const before of command === "gh pr create" ? [[], [READ], [call("web_fetch"), READ]] : [[]]) {

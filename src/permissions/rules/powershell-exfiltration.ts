@@ -967,12 +967,15 @@ function readableQuote(raw: string): boolean {
   return /^'(?:[^']|'')*'$/u.test(raw) || !/\$(?!\(|(?:_|psitem)(?!\w))/iu.test(raw);
 }
 
-/** Lists files of written endings (`-Include *.ts, *.js`) at the start of a pipeline, or keeps and orders some of those. An open listing may hold a protected file. */
+// Source and document kinds. Any other ending may be a protected file's: `*.local` finds `.env.local`.
+const DOCUMENT_ENDING = /^\*\.(?:[cm]?[jt]s|[jt]sx|json[c5]?|mdx?|txt|rst|csv|tsv|html?|css|s[ac]ss|less|vue|svelte|svg|xml|ya?ml|toml|py|rb|php|go|rs|java|kts?|swift|cs|[ch]|cc|cpp|hpp|sql|graphql|sh|ps1)$/iu;
+
+/** Lists files of such endings (`-Include *.ts, *.js`) at the start of a pipeline, or keeps and orders some of those. An open listing may hold a protected file. */
 function keepsListing({ tokens }: PsCommand, place: number, listed = true): boolean {
   const name = canonicalName(tokens[0]?.raw ?? "");
   if (place > 0) return listed && (name === "where-object" || name === "sort-object");
   let at = name === "get-childitem" ? tokens.findIndex(token => /^-(?:include|filter)$/iu.test(token.raw)) + 1 : 0;
-  const ending = (token?: PsToken) => token?.kind === "word" && /^\*\.\w+$/u.test(token.text);
+  const ending = (token?: PsToken) => token?.kind === "word" && DOCUMENT_ENDING.test(token.text);
   while (at > 0 && ending(tokens[at]) && tokens[at + 1]?.raw === ",") at += 2;
   return at > 0 && ending(tokens[at]);
 }
@@ -1068,7 +1071,7 @@ function planPowerShellCode(pipelines: readonly PsPipeline[]): CodePlan | undefi
     }
     // A cmdlet takes a path from a property of what it is handed.
     if (computed) return false;
-    const literal = ruleArgv(command) !== null && argv.every((word): word is string => word !== undefined) ? planWorkCommand(argv, raw, "powershell", place > 0, [], [], isProvenGitRead(argv)) : undefined;
+    const literal = ruleArgv(command) !== null && argv.every((word): word is string => word !== undefined) ? planWorkCommand(argv, raw, "powershell", place > 0) : undefined;
     const plan = literal ?? (effects.length === 1 && effects[0] === "read" && POWERSHELL_COMMAND_POLICIES[name]?.credential === undefined ? reads(command, listed) : undefined);
     if (!plan || nested && "enters" in plan) return false;
     if (!literal) read.add(command);
