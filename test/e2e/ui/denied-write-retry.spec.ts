@@ -54,7 +54,8 @@ test("a denied write to a protected project path is not asked again in the same 
     // Deny every card the turn raises, as the user would, and record which tool each one asked for.
     const done = page.getByText("Stopped after the denials.");
     const dock = page.getByTestId(TEST_IDS.approvalDock).first();
-    const shownId = async (): Promise<string> => await dock.count() === 0 ? "" : await dock.getAttribute("data-approval-request-id") ?? "";
+    // Read in one step: a card that goes away between a count and a read would be waited for until the time limit.
+    const shownId = (): Promise<string> => dock.evaluateAll((cards) => cards[0]?.getAttribute("data-approval-request-id") ?? "");
     const asked: string[] = [];
     for (;;) {
       await expect(done.or(dock).first()).toBeVisible({ timeout: 90_000 });
