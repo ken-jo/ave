@@ -2407,7 +2407,15 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       },
     };
     restore = patchProvider(slowProvider);
-    const saveSpy = vi.spyOn(subStore.sessions, "saveSessionMetadata");
+    const writes: unknown[] = [];
+    const update = subStore.sessions.updateSessionMetadata.bind(subStore.sessions);
+    const saveSpy = vi.spyOn(subStore.sessions, "updateSessionMetadata").mockImplementation((id, edit, options) =>
+      update(id, current => {
+        const next = edit(current);
+        writes.push(next);
+        return next;
+      }, options),
+    );
     try {
       const attempts = [
         runner.resume(resumeId, "continue A", "concurrent"),
@@ -2422,11 +2430,11 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       expect(rejected).toHaveLength(1);
       expect(rejected[0].error).toMatch(/already in flight/i);
       expect(saveSpy).toHaveBeenCalledTimes(2);
-      expect(saveSpy.mock.calls[0]?.[1]).toMatchObject({
+      expect(writes[0]).toMatchObject({
         subAgentTaskState: "TASK_STATE_WORKING",
         subAgentSuspensionReason: undefined,
       });
-      expect(saveSpy.mock.calls[1]?.[1]).toMatchObject({
+      expect(writes[1]).toMatchObject({
         subAgentTaskState: "TASK_STATE_COMPLETED",
         subAgentSuspensionReason: undefined,
       });
@@ -2655,19 +2663,20 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
     });
     restore();
 
-    const originalSave = subStore.sessions.saveSessionMetadata.bind(subStore.sessions);
+    const originalUpdate = subStore.sessions.updateSessionMetadata.bind(subStore.sessions);
     let saveCount = 0;
     const savedStates: unknown[] = [];
     const saveSpy = vi
-      .spyOn(subStore.sessions, "saveSessionMetadata")
-      .mockImplementation(async (sessionId, next) => {
+      .spyOn(subStore.sessions, "updateSessionMetadata")
+      .mockImplementation((sessionId, edit, options) => originalUpdate(sessionId, current => {
+        const next = edit(current);
         saveCount += 1;
-        savedStates.push(next.subAgentTaskState);
+        savedStates.push(next?.subAgentTaskState);
         if (saveCount === 2) {
           throw new Error("final metadata write failed");
         }
-        await originalSave(sessionId, next);
-      });
+        return next;
+      }, options));
     const provider = cleanSpawnProvider();
     restore = patchProvider(provider);
     try {
@@ -2734,7 +2743,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
     });
     restore();
 
-    const originalSave = subStore.sessions.saveSessionMetadata.bind(subStore.sessions);
+    const originalUpdate = subStore.sessions.updateSessionMetadata.bind(subStore.sessions);
     let saveCount = 0;
     const savedStates: unknown[] = [];
     let signalFinalSave!: () => void;
@@ -2746,15 +2755,18 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       releaseFinalSave = resolve;
     });
     const saveSpy = vi
-      .spyOn(subStore.sessions, "saveSessionMetadata")
-      .mockImplementation(async (sessionId, next) => {
+      .spyOn(subStore.sessions, "updateSessionMetadata")
+      .mockImplementation(async (sessionId, edit, options) => {
         saveCount += 1;
-        savedStates.push(next.subAgentTaskState);
         if (saveCount === 2) {
           signalFinalSave();
           await finalSaveGate;
         }
-        await originalSave(sessionId, next);
+        await originalUpdate(sessionId, current => {
+          const next = edit(current);
+          savedStates.push(next?.subAgentTaskState);
+          return next;
+        }, options);
       });
     const provider = cleanSpawnProvider();
     restore = patchProvider(provider);
@@ -3292,14 +3304,15 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       subAgentMemoryManager: subStore,
       agentMessageBus: bus,
     });
-    const originalSave = subStore.sessions.saveSessionMetadata.bind(subStore.sessions);
-    vi.spyOn(subStore.sessions, "saveSessionMetadata").mockImplementation(
-      async (id, meta) => {
-        if (meta.subAgentTaskState === "TASK_STATE_FAILED") {
+    const originalUpdate = subStore.sessions.updateSessionMetadata.bind(subStore.sessions);
+    vi.spyOn(subStore.sessions, "updateSessionMetadata").mockImplementation(
+      (id, edit, options) => originalUpdate(id, current => {
+        const next = edit(current);
+        if (next?.subAgentTaskState === "TASK_STATE_FAILED") {
           throw new Error("terminal overwrite failed");
         }
-        await originalSave(id, meta);
-      },
+        return next;
+      }, options),
     );
     const provider = new ScriptedProvider([
       [

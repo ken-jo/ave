@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { bindRemoteControllerToSession, type OwnComputerAuthority } from "../shared/chat-origin.js";
 import { logPermissionEvent, permissionLogId, permissionLogReasonCode } from "../lib/permission-log.js";
 /** Spawn isolated child history with scoped tools, a host-assigned round budget, labeled approval prompts, and streamed status.
@@ -5,7 +6,7 @@ import { logPermissionEvent, permissionLogId, permissionLogReasonCode } from "..
 import { BROWSER_CODE_METHODS } from "../shared/browser-tools.js";
 import { rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
 import { isStageReportFailureTool, STAGE_REPORT_FAILURE_TOOL, STAGE_REQUEST_OUTPUT_TOOL } from "../shared/workflow-template-types.js";
-import type { ListSessionsOptions, RestoredSubAgentSession, SessionListEntry } from "../memory/session-repository.js";
+import { normalizeSessionMetadata, type ListSessionsOptions, type RestoredSubAgentSession, type SessionListEntry } from "../memory/session-repository.js";
 import {
   SUBAGENT_MAX_ROUNDS_DEFAULT,
   SUBAGENT_MAX_ROUNDS_MIN,
@@ -639,6 +640,59 @@ type A2AWireBoundMetadata = SubAgentSessionMetadata & Required<
     | "a2aWireInternalOrigin"
   >
 >;
+
+type ChildTransition = Pick<SubAgentSessionMetadata,
+  "subAgentSuspensionReason" | "subAgentSuspensionPrompt" | "cumulativeRounds" |
+  "budgetResumeCount" | "resumeCount" | "questionAnswerCount" | "chatRoute" | "modelPick"
+> & { subAgentTaskState: A2AProjectedTaskState };
+
+class ChildAlreadyCanceled extends Error {}
+
+// A child can compact or update its task list while a turn runs. Compare the authority and
+// state we acted on, then write only this transition over the latest locked session.
+async function persistChildTransition(
+  sessions: MemoryManager["sessions"],
+  id: string,
+  expected: SubAgentSessionMetadata,
+  patch: ChildTransition,
+): Promise<SubAgentSessionMetadata> {
+  const prior = normalizeSessionMetadata({ ...expected });
+  await sessions.updateSessionMetadata(id, current => {
+    if (current?.sessionKind !== "subagent"
+      || current.originSessionId !== prior.originSessionId
+      || current.originToolUseId !== prior.originToolUseId
+      || current.spawnId !== prior.spawnId
+      || current.a2aWireHandlerId !== prior.a2aWireHandlerId
+      || current.a2aWireInternalOrigin !== prior.a2aWireInternalOrigin
+      || current.subAgentUnattended !== prior.subAgentUnattended
+      || current.profileMode !== prior.profileMode || current.profileModel !== prior.profileModel
+      || !isDeepStrictEqual(current.sourceTools, prior.sourceTools)) {
+      throw new Error("sub-agent binding changed before persistence");
+    }
+    // The cancellation handler or project removal may already have committed this outcome.
+    if (current.subAgentTaskState === A2ATaskState.CANCELED) {
+      if (patch.subAgentTaskState === A2ATaskState.CANCELED) return undefined;
+      throw new ChildAlreadyCanceled("sub-agent run interrupted");
+    }
+    if (current.projectRoot !== prior.projectRoot
+      || current.subAgentTaskState !== prior.subAgentTaskState
+      || current.subAgentSuspensionReason !== prior.subAgentSuspensionReason
+      || current.subAgentSuspensionPrompt !== prior.subAgentSuspensionPrompt
+      || current.cumulativeRounds !== prior.cumulativeRounds
+      || current.budgetResumeCount !== prior.budgetResumeCount
+      || current.questionAnswerCount !== prior.questionAnswerCount
+      || current.resumeCount !== prior.resumeCount) {
+      throw new Error("sub-agent state changed before persistence");
+    }
+    // A model selection committed during the turn supersedes the child's earlier route.
+    if ("chatRoute" in patch && (!isDeepStrictEqual(current.chatRoute, prior.chatRoute)
+      || !isDeepStrictEqual(current.modelPick, prior.modelPick))) {
+      return { ...current, ...patch, chatRoute: current.chatRoute, modelPick: current.modelPick };
+    }
+    return { ...current, ...patch };
+  });
+  return { ...prior, ...patch };
+}
 
 export type ReserveQuestionWaitResult =
   | { ok: true; token: symbol }
@@ -1484,8 +1538,7 @@ export class SubAgentRunner {
     return true;
   }
 
-  /** Per-`childSessionId` in-flight lock. `resume()` loads metadata, runs a turn, then rewrites the metadata (`resumeCount`/`cumulativeRounds`). That load→run→save is a LOGICAL transaction; `withFileLock` (memory-manager) only serializes the individual file WRITE, not the whole read-modify-write. Two concurrent resumes of
-   * the same session would each load the same pre-increment metadata, run, and last-writer-wins the counter (a lost update that defeats MAX_RESUMES). This in-memory map fail-closes the second concurrent resume of the same id. Single main-process, so a Map keyed on the session id is sufficient; no cross-process contention. */
+  /** Reject duplicate local resumes before preparation. The locked transition also checks the persisted state before running. */
   private readonly inFlight = new Map<string, InFlightResumeAttempt>();
   private readonly trackedRuns = new Map<string, TrackedSubAgentRun>();
   /** Snapshots whose report holds nothing but what files gave; see {@link SubAgentSpawnResult.onlyFileReads}. Kept off the snapshot, which the model reads. */
@@ -3429,8 +3482,7 @@ export class SubAgentRunner {
       });
       if (initialMetadataPersisted) {
         try {
-          await this.deps.subAgentMemoryManager.sessions.saveSessionMetadata(childSessionId, {
-            ...spawnMetadata,
+          await persistChildTransition(this.deps.subAgentMemoryManager.sessions, childSessionId, spawnMetadata, {
             subAgentTaskState: projectSubAgentResultState(result),
           });
         } catch {
@@ -3442,10 +3494,7 @@ export class SubAgentRunner {
       return result;
     }
 
-    const metadataForResult = (
-      terminalResult: SubAgentSpawnResult,
-    ): Parameters<MemoryManager["sessions"]["saveSessionMetadata"]>[1] => ({
-      ...spawnMetadata,
+    const metadataForResult = (terminalResult: SubAgentSpawnResult): ChildTransition => ({
       ...routeToKeep(child),
       cumulativeRounds: terminalResult.turnCount,
       subAgentTaskState: projectSubAgentResultState(terminalResult),
@@ -3467,10 +3516,10 @@ export class SubAgentRunner {
       );
       let durableTaskState: A2AProjectedTaskState | undefined;
       let durableResult: SubAgentSpawnResult | undefined;
+      let expected = spawnMetadata;
       const saveResult = async (next: SubAgentSpawnResult): Promise<void> => {
-        await this.deps.subAgentMemoryManager.sessions.saveSessionMetadata(
-          childSessionId,
-          metadataForResult(next),
+        expected = await persistChildTransition(
+          this.deps.subAgentMemoryManager.sessions, childSessionId, expected, metadataForResult(next),
         );
         durableTaskState = projectSubAgentResultState(next);
         durableResult = next;
@@ -3478,7 +3527,7 @@ export class SubAgentRunner {
       try {
         await saveResult(stableResult);
       } catch (err) {
-        const interrupted = signal.aborted
+        const interrupted = signal.aborted || err instanceof ChildAlreadyCanceled
           || stableResult.stopReason === "interrupted";
         const message = interrupted
           ? "sub-agent run interrupted"
@@ -3762,8 +3811,7 @@ export class SubAgentRunner {
     ) {
       return { ok: false, reason: "task-not-found" };
     }
-    const canceledMeta: A2AWireBoundMetadata = {
-      ...meta,
+    const cancellation: ChildTransition = {
       subAgentTaskState: A2ATaskState.CANCELED,
       subAgentSuspensionReason: undefined,
       subAgentSuspensionPrompt: undefined,
@@ -3796,10 +3844,7 @@ export class SubAgentRunner {
     }
 
     try {
-      await this.deps.subAgentMemoryManager.sessions.saveSessionMetadata(
-        childSessionId,
-        canceledMeta,
-      );
+      await persistChildTransition(this.deps.subAgentMemoryManager.sessions, childSessionId, meta, cancellation);
     } catch {
       return { ok: false, reason: "storage-failed" };
     }
@@ -3811,7 +3856,7 @@ export class SubAgentRunner {
     );
     return {
       ok: true,
-      run: this.snapshotA2AWireRun(childSessionId, canceledMeta),
+      run: this.snapshotA2AWireRun(childSessionId, { ...meta, ...cancellation }),
     };
   }
 
@@ -4097,6 +4142,7 @@ export class SubAgentRunner {
     this.attachTrackedRunChildAlias(trackedRun);
     callbacks?.onLinked?.({ childSessionId: resumeId });
 
+    let expected = meta;
     const finishAuthorizedFailure = async (
       message: string,
       extra?: Partial<SubAgentSpawnResult>,
@@ -4109,8 +4155,7 @@ export class SubAgentRunner {
       const taskState = projectSubAgentResultState(result);
       let persisted = false;
       try {
-        await this.deps.subAgentMemoryManager.sessions.saveSessionMetadata(resumeId, {
-          ...meta,
+        await persistChildTransition(this.deps.subAgentMemoryManager.sessions, resumeId, expected, {
           subAgentTaskState: taskState,
           subAgentSuspensionPrompt: undefined,
           subAgentSuspensionReason: undefined,
@@ -4328,18 +4373,24 @@ export class SubAgentRunner {
       );
     }
 
+    // A local child's live scope may already have fallen back during mailbox I/O.
+    // Require the locked record to be detached too. Wire tasks never change roots.
+    if (!executionPolicy && meta.projectRoot && child.getSessionProjectIsDefault()
+      && !projectRootEquals(child.getSessionProjectRoot(), meta.projectRoot)) {
+      expected = { ...meta, projectRoot: undefined, projectName: undefined };
+    }
     this.updateRun(trackedRun, {
       taskState: A2ATaskState.WORKING,
       status: subAgentRunStatusFromTaskState(A2ATaskState.WORKING),
     });
     try {
-      await this.deps.subAgentMemoryManager.sessions.saveSessionMetadata(resumeId, {
-        ...meta,
+      expected = await persistChildTransition(this.deps.subAgentMemoryManager.sessions, resumeId, expected, {
         subAgentTaskState: A2ATaskState.WORKING,
         subAgentSuspensionPrompt: undefined,
         subAgentSuspensionReason: undefined,
       });
     } catch (err) {
+      if (err instanceof ChildAlreadyCanceled) cancellation.abort();
       return await finishAuthorizedFailure(
         (err as Error).message ?? "sub-agent resume metadata start failed",
       );
@@ -4396,10 +4447,8 @@ export class SubAgentRunner {
       + (result.ok && persistedResumeReason === "budget" ? 1 : 0);
     const nextQuestionAnswerCount = priorQuestionAnswerCount
       + (result.ok && persistedResumeReason === "question" ? 1 : 0);
-    const metadataForResult = (terminalResult: SubAgentSpawnResult) => ({
-      ...meta,
+    const metadataForResult = (terminalResult: SubAgentSpawnResult): ChildTransition => ({
       ...routeToKeep(child),
-      sessionKind: "subagent" as const,
       budgetResumeCount: nextBudgetResumeCount,
       questionAnswerCount: nextQuestionAnswerCount,
       resumeCount: nextBudgetResumeCount,
@@ -4411,9 +4460,8 @@ export class SubAgentRunner {
     let durableTaskState: A2AProjectedTaskState | undefined;
     let durableResult: SubAgentSpawnResult | undefined;
     const saveResult = async (next: SubAgentSpawnResult): Promise<void> => {
-      await this.deps.subAgentMemoryManager.sessions.saveSessionMetadata(
-        resumeId,
-        metadataForResult(next),
+      expected = await persistChildTransition(
+        this.deps.subAgentMemoryManager.sessions, resumeId, expected, metadataForResult(next),
       );
       durableTaskState = projectSubAgentResultState(next);
       durableResult = next;
@@ -4422,7 +4470,7 @@ export class SubAgentRunner {
     try {
       await saveResult(result);
     } catch (err) {
-      const interrupted = cancellation.signal.aborted;
+      const interrupted = cancellation.signal.aborted || err instanceof ChildAlreadyCanceled;
       const message = interrupted
         ? "sub-agent run interrupted"
         : (err as Error).message ?? "sub-agent resume metadata update failed";
