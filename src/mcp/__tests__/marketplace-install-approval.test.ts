@@ -25,7 +25,7 @@ import { McpManager } from "../mcp-manager.js";
 import type { McpLaunchRoute, McpServerConfig } from "../types.js";
 import { userServerApproval, userServerFingerprint } from "../user-server-trust.js";
 
-const { started, asked, host } = vi.hoisted(() => ({ started: [] as McpServerConfig[], asked: [] as unknown[], host: { route: undefined as McpLaunchRoute | undefined } }));
+const { started, shownHostStarts, asked, host } = vi.hoisted(() => ({ shownHostStarts: [] as unknown[], started: [] as McpServerConfig[], asked: [] as unknown[], host: { route: undefined as McpLaunchRoute | undefined } }));
 vi.mock("../stdio-route.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../stdio-route.js")>();
   return { ...actual, stdioRoute: (...args: Parameters<typeof actual.stdioRoute>) => host.route ?? actual.stdioRoute(...args) };
@@ -35,14 +35,14 @@ vi.mock("../mcp-client.js", async (importOriginal) => {
   class ProgramClient {
     private status = "disconnected";
     readonly isStdio = true;
-    constructor(private readonly config: McpServerConfig) {}
+    constructor(private readonly config: McpServerConfig, access?: { hostStartShown?: boolean }) { shownHostStarts.push(access?.hostStartShown); }
     async connect(_session?: unknown, options?: { requested?: boolean }) { this.status = "connected"; started.push(this.config); asked.push(options?.requested); }
     async disconnect() { this.status = "disconnected"; }
     setPublicationTargets() {}
     getState() { return { id: this.config.id, status: this.status, registeredTools: [] }; }
   }
   return { ...actual, McpClient: new Proxy(actual.McpClient, {
-    construct: (target, args) => args[0].transport === "stdio" ? new ProgramClient(args[0]) : Reflect.construct(target, args),
+    construct: (target, args) => args[0].transport === "stdio" ? new ProgramClient(args[0], args.at(-1)) : Reflect.construct(target, args),
   }) };
 });
 
@@ -65,6 +65,7 @@ beforeEach(async () => {
   stored.clear();
   host.route = undefined;
   asked.length = 0;
+  shownHostStarts.length = 0;
   started.length = 0;
   root = await mkdtemp(join(tmpdir(), "ave-mcp-install-"));
   if (process.platform === "win32") ({ home, close } = bootWindowsHomeDriftFixture(root));
@@ -111,7 +112,7 @@ function release(version: string, runtime = program(version)): ResolvedMcpServer
     from: "descriptor", runtime, packageFiles: null,
   };
 }
-const press = (definition: McpRuntimeSpec = program("1.0.0"), shownBefore: McpInstallPress["shownBefore"] = null): McpInstallPress => ({ definition, shownBefore });
+const press = (definition: McpRuntimeSpec = program("1.0.0"), shownBefore: McpInstallPress["shownBefore"] = null, hostStartShown = false): McpInstallPress => ({ definition, shownBefore, hostStartShown });
 const outdated = { code: "PLAN_EXPIRED", detail: { reason: "package-changed" } };
 const refused = (reason: string) => ({ code: "PACKAGE_POLICY_BLOCKED", detail: { reason } });
 
@@ -366,6 +367,20 @@ describe("an update", () => {
   ])("names the isolation of a start by the route %s: %s", async (route, isolation) => {
     host.route = route;
     await expect(open().installer.review("notes", program("1.0.0"), "fixture")).resolves.toMatchObject({ isolation });
+  });
+
+  // Owner answer 2027-01-01: the install page says that the server runs without isolation here, and no start asks afterwards.
+  it("remembers for the approved definition that the page spoke of a start without isolation", async () => {
+    const { installer } = open();
+    await installer.install(release("1.0.0"), { switchSource: false, press: press(program("1.0.0"), null, true) });
+    const again = open();
+    await again.manager.connectAll();
+    expect(shownHostStarts).toEqual([true, true]);
+    await expect(trusted(again.manager)).resolves.toBe(true);
+    // An update whose page did not say so, and a server approved in Settings, have no such answer.
+    const { shownBefore } = await again.installer.review("notes", program("2.0.0"), "fixture");
+    await again.installer.install(release("2.0.0"), { switchSource: false, press: press(program("2.0.0"), shownBefore) });
+    expect(shownHostStarts.slice(2)).toEqual([false]);
   });
 
   it("promises no approval where a policy file decides", async () => {

@@ -121,8 +121,20 @@ export async function unavailableMcpFolders(receipt: McpAccessReceipt): Promise<
   return folders.length > 0 ? folders : undefined;
 }
 
+// Before the fingerprint of a server whose install page said that it runs without isolation here.
+const HOST_START_SHOWN = "host-start-shown:";
+
+export function trustWithHostStartShown(fingerprint: string): string {
+  return `${HOST_START_SHOWN}${fingerprint}`;
+}
+
+/** Installing was the consent to start this definition without isolation (owner answer 2027-01-01). */
+export function isHostStartShown(stored: string | null): boolean {
+  return stored?.startsWith(HOST_START_SHOWN) === true;
+}
+
 export function mcpTrustValue(stored: string | null): string | null {
-  return readMcpAccess(stored)?.trust ?? stored;
+  return readMcpAccess(stored)?.trust ?? (isHostStartShown(stored) ? stored?.slice(HOST_START_SHOWN.length) ?? null : stored);
 }
 
 // uv keeps an empty `.git` in its source cache. The sandbox refuses every process that creates that name, so the host creates it.

@@ -4,7 +4,7 @@ import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { runWithCeiling } from "../tools/executor-ceiling.js";
 import { contributedMcpAccess } from "./holder-demand.js";
 import { mcpStartFailureText } from "./isolation-start-refusal.js";
-import { mcpTrustValue, openMcpAccess, prepareMcpAccess, readMcpAccess, unavailableMcpFolders, type McpStdioAccess } from "./stdio-access.js";
+import { isHostStartShown, mcpTrustValue, openMcpAccess, prepareMcpAccess, readMcpAccess, trustWithHostStartShown, unavailableMcpFolders, type McpStdioAccess } from "./stdio-access.js";
 import { workerEgressAllowedDomains } from "../permissions/egress-runtime.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { MxcProcessCleanupError } from "../permissions/mxc-extension-errors.js";
@@ -959,7 +959,7 @@ export class McpManager {
         onClose: () => { void this.processes.retire(client).catch(() => undefined); },
       } : undefined,
       undefined,
-      config.transport === "stdio" ? { access, ownerApprovedMcp, folders } : undefined,
+      config.transport === "stdio" ? { access, ownerApprovedMcp, folders, hostStartShown: ownerApprovedMcp && isHostStartShown(storedTrust) } : undefined,
     );
     if (epoch !== this.oauthEpoch(config.id) || this.clients.get(config.id) !== existing) throw new Error("MCP connection retired");
     this.processes.reserve(client, config);
@@ -2824,7 +2824,7 @@ export class McpManager {
 
   async addConfig(config: McpServerConfig, transaction?: { replaceExisting?: boolean; requested?: boolean; afterSave?: () => Promise<void>; packageRevision?: McpPackageRevision; keepIsolation?: "on" | "both" | "import";
     /** Approves the definition being saved as Settings does; throws when the person did not approve that one. */
-    approve?: (saved: McpServerConfig) => void }): Promise<McpConfigMutationResult> {
+    approve?: (saved: McpServerConfig) => { hostStartShown: boolean } }): Promise<McpConfigMutationResult> {
     // IPC type casts do not validate runtime payloads.
     if (!config?.id || typeof config.id !== "string") {
       throw new Error(`[mcp-manager] ${t("be_mcpManager.invalidServerId")}`);
@@ -2896,8 +2896,9 @@ export class McpManager {
         }
         // Off is given to one reviewed program, in Settings only.
         if (!importing && requiresTrust && transaction?.approve && normalizedConfig.sandboxEnabled !== false && this.governance.leavesInstallsToUser()) {
-          transaction.approve(normalizedConfig);
+          const shown = transaction.approve(normalizedConfig);
           trust = userServerFingerprint(normalizedConfig);
+          if (shown.hostStartShown && normalizedConfig.transport === "stdio") trust = trustWithHostStartShown(trust);
         }
         const updated = exists
           ? existing.map((server) => server.id === normalizedId ? normalizedConfig : server)

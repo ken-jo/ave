@@ -708,7 +708,7 @@ describe("ToolExecutor — sensitive-path and provenance authorization", () => {
       const execute = vi.spyOn(tool, "execute").mockResolvedValue({ output: "entered the tool", isError: false });
       registry.register(tool);
       const permissions = new PermissionManager(join(root, "permissions.json"));
-      permissions.setMode("allow");
+      permissions.setMode(effect === "read" ? "allow" : "strict");
       vi.spyOn(permissions, "getBlockReadsOutsideWorkingDirectories").mockReturnValue(true);
       const approval = { requestAndWait: answeringRequestAndWait<{ id: string }>(() =>
         ({ choice: effect === "read" ? "allow-once" as const : "deny-once" as const })) };

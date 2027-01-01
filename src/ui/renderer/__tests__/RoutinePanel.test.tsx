@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { render, fireEvent, waitFor, act } from "@testing-library/react";
 import { AddRoutineModal } from "../components/RoutinePanel.js";
 import type { AveApi, PluginCardSummary } from "../types.js";
+import { requiredValue } from "../../../__tests__/support/required-value.js";
 import type { AddRoutineInput, RoutineRecord } from "../../../shared/routines-types.js";
 import type { AgentPluginRoutineTemplate } from "../../../shared/agent-plugin-routine-template.js";
 import { packageRoutineSource } from "../../../shared/agent-plugin-routine-template.js";
@@ -67,6 +68,22 @@ describe("RoutinePanel scope payload mapping", () => {
       source: "agent-plugin:writer-plugin:daily", scope: { pluginIds: { mode: "deny-all" } },
       schedule: { repeat: { kind: "cron", expression: "0 9 * * *" } }, prePrompt: "Write the draft",
     });
+  });
+
+  it.each([[true, "notes", { isDefault: false }], [false, "기본 프로젝트", { isDefault: true }]] as const)("sends the files switch as the person left it (%s), naming the project %s", async (on, shown, kind) => {
+    const addRoutine = vi.fn().mockResolvedValue({ ok: true, routine: makeRoutineRecord() });
+    const view = render(<AddRoutineModal api={makeStubApi({ addRoutine })} project={{ projectRoot: "/work/notes", projectName: "notes", ...kind }} onClose={vi.fn()} onAdded={vi.fn()} />);
+    const toggle = view.getByRole("switch", { name: "이 프로젝트의 파일을 고칠 수 있음" });
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    expect(document.getElementById(toggle.getAttribute("aria-describedby") ?? "")?.textContent).toContain(`${shown} 안의 파일`);
+    if (!on) fireEvent.click(toggle);
+    fireEvent.change(view.getByTestId("pre-prompt-input"), { target: { value: "do thing" } });
+    fireEvent.change(requiredValue(document.querySelector('input[type="date"]')), { target: { value: validFutureDate() } });
+    await act(async () => { fireEvent.click(view.getByText("등록")); });
+    await waitFor(() => expect(addRoutine).toHaveBeenCalledOnce());
+    expect(addRoutine.mock.calls[0]?.[0].changesProjectFiles).toBe(on ? true : undefined);
+    fireEvent.change(requiredValue(document.querySelectorAll("select")[1]), { target: { value: "notification-only" } });
+    expect(view.queryByRole("switch")).toBeNull();
   });
 
   it("sends a natural-language routine as the user's turn with the click's gesture token", async () => {

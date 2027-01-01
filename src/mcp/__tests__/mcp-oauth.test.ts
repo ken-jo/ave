@@ -599,7 +599,7 @@ describe("remote authorization", () => {
           boundary.restamp();
         } else {
           // Exercise home drift after an approved selection reaches the OAuth boundary.
-          const approve = vi.fn();
+          const approve = vi.fn(() => ({ hostStartShown: false }));
           await manager.addConfig(config, { replaceExisting: false, approve });
           expect(approve).toHaveBeenCalledOnce();
           if (phase === "user listener") {

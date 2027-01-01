@@ -315,6 +315,8 @@ describe("schedule panel IPC", () => {
     store.resume = vi.fn(async (id: string) => (id === "routine-a" ? { id } : null));
     expect(await invoke(ROUTINES.update, "routine-a", { title: "t" })).toEqual({ ok: true, routine: { id: "routine-a" } });
     expect(store.edit).toHaveBeenCalledWith("routine-a", { title: "t" });
+    expect(await invoke(ROUTINES.update, "routine-a", { changesProjectFiles: true })).toMatchObject({ ok: true });
+    expect(store.edit).toHaveBeenLastCalledWith("routine-a", { changesProjectFiles: true });
     expect(await invoke(ROUTINES.update, "missing", { title: "t" })).toEqual({ ok: false, error: "routine-not-found" });
     store.edit.mockRejectedValueOnce(new Error("bad cron"));
     expect(await invoke(ROUTINES.update, "routine-a", { schedule: {} })).toEqual({ ok: false, error: "bad cron" });
@@ -384,7 +386,7 @@ describe("schedule panel IPC — input shapes", () => {
     const deps = await setup([]);
     const store = deps.routinesStore as typeof deps.routinesStore & Record<string, ReturnType<typeof vi.fn>>;
     store.edit = vi.fn();
-    for (const patch of [{ title: 5 }, { prePrompt: {} }, { schedule: "daily" }, { schedule: { at: 1 } }, { schedule: { repeat: { kind: "x" } } }, { notificationBody: [] }]) {
+    for (const patch of [{ title: 5 }, { prePrompt: {} }, { schedule: "daily" }, { schedule: { at: 1 } }, { schedule: { repeat: { kind: "x" } } }, { notificationBody: [] }, { changesProjectFiles: "yes" }]) {
       expect(await invoke(ROUTINES.update, "routine-a", patch), JSON.stringify(patch)).toEqual({ ok: false, error: "invalid-input" });
     }
     expect(store.edit).not.toHaveBeenCalled();
