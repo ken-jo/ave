@@ -172,7 +172,7 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
   if (candidate !== undefined) {
     if (input.project === undefined) onRefused?.("No project directory");
     else if (!seatbeltSupportsEnclosingMetadata(candidate)) onRefused?.("macOS requires Git metadata inside the enclosing worktree");
-    else if (!enclosingRepositoryFitsWrites(candidate, lookups.canonical(input.project), input.allowWrite.map(lookups.canonical))) {
+    else if (!enclosingRepositoryFitsWrites(candidate, lookups.canonical(input.project), input.allowWrite.map(path => lookups.canonical(path)))) {
       onRefused?.("Enclosing repository overlaps the existing writes outside the project");
     } else if (!candidate.movementPins.every(admittedPath)) onRefused?.("Repository movement pin overlaps a protected path");
     else {

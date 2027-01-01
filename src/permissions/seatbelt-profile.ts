@@ -151,7 +151,9 @@ const SHELL_BASELINE = `(version 1)
 (allow file-read* file-write* (literal "/dev/null") (literal "/dev/zero") (literal "/dev/random") (literal "/dev/urandom"))
 (allow file-read* (subpath "/dev/fd"))`;
 
-const FILE_WRITE_DENY = "file-write* file-write-create file-write-unlink";
+// Each operation a rule names is compiled again with all of its paths, at every start. The wildcard holds create and unlink
+// unless a rule allows them by name, and only the absent `.git` folders of `buildSeatbeltShellProfile` do, above every rule.
+const FILE_WRITE_DENY = "file-write*";
 const WRITE_DENY = `${FILE_WRITE_DENY} network-bind network-outbound`;
 const READ_DENY = `file-read* file-read-metadata ${WRITE_DENY}`;
 const MOVE_DENY = "file-write-unlink file-write-create";
