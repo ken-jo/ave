@@ -1697,6 +1697,7 @@ async function runToolInvocationAttempt(
       disposableSubstrate,
       get disposableShellRoute() { return disposableShellRouteSelected(); },
       newRepositories: { controls: [] },
+      unattendedGit: {},
       guestCwd: isBrokerGuestRoutePlan(executionRoutePlan) ? executionRoutePlan.cwd : undefined,
       ...(permissionStoreError === undefined ? {} : { permissionStoreError }),
     };

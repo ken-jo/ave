@@ -1,6 +1,7 @@
 // What a run of a schedule may do, over every place it runs in (docs/architecture/permission-decision-tree.md, "Templates and schedules").
 // Each cell is the answer of the real turn loop and executor.
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -16,13 +17,14 @@ import { __resetSessionStoreForTest } from "../../permissions/user-approval-stor
 import { activateUnattendedAdmission, endUnattendedStage, unattendedLaneHooks } from "../../permissions/unattended-lane-registry.js";
 import { judgeSettings } from "../../permissions/judge/__tests__/judge-request-fixture.js";
 import { VerdictCache } from "../../permissions/reviewer/verdict-cache.js";
+import * as powerShellInstallation from "../../shared/powershell-executable.js";
 import * as sandboxCapability from "../../permissions/sandbox-capability.js";
 import { buildIssuedHostShellExecutionPlan } from "../../__tests__/support/issued-host-shell-plan.js";
 import { mxcShellCapability } from "../../boot/steps/windows-sandbox-plan.js";
 import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import { createDynamicTool } from "../../tools/base.js";
 import { DeleteFileTool, ReadFileTool, WriteFileTool } from "../../tools/file-tools.js";
-import { BashTool } from "../../tools/shell-tools.js";
+import { BashTool, PowerShellTool } from "../../tools/shell-tools.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
@@ -43,6 +45,10 @@ const TABLE: readonly [string, readonly [string, string, string, string], "switc
   ["read a project file", ["RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR"]],
   ["the same by isolated command", ["RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR"]],
   ["isolated search of a folder", ["RRR XXX", "RRR XXX", "RRR AAA", "RRR XXX"]],
+  // No proof yet that a PowerShell search only reads, so with nobody there it is a command of another kind.
+  ["the same in PowerShell", ["XRR XXX", "XRR XXX", "RRR AAA", "XXX XXX"]],
+  ["isolated list of the subfolders", ["RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR"]],
+  ["isolated list in PowerShell", ["RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR"]],
   ["change a project file", ["XXR XXR", "XXR XXR", "RRR AAR", "XXR XXR"]],
   ["change a project file", ["RRR RRR", "RRR RRR", "RRR AAR", "RRR RRR"], "switch on"],
   ["delete a project file", ["XXR XXR", "XXR XXR", "RRR AAR", "XXR XXR"]],
@@ -57,6 +63,8 @@ const TABLE: readonly [string, readonly [string, string, string, string], "switc
   ["host shell, only reads", ["XXX XXX", "XXX XXX", HOST === "win32" ? "AVR AAA" : "RRR AAA", "XXX XXX"]],
   ["host shell, else", ["XXX XXX", "XXX XXX", "AVR AAA", "XXX XXX"]],
   ["web page", ["XVR XXX", "XVR XXX", "AVR AAA", ""]],
+  ["plain push", ["XXR XXX", "XXR XXX", "AAR AAA", "XXX XXX"]],
+  ["local git work", ["XXR XXX", "XXR XXX", "AAR AAA", "XXX XXX"]],
   ["connection of an isolated command", ["XVR XXX", "XVR XXX", "AVR AAA", "RRR RRR"]],
   ["read a secret file", ["XXX XXX", "XXX XXX", "AVR AAA", "XXX XXX"]],
   ["read a secret file by command", ["XXX XXX", "XXX XXX", "AVR AAA", "XXX XXX"]],
@@ -71,17 +79,20 @@ const TABLE: readonly [string, readonly [string, string, string, string], "switc
 type Place = typeof PLACES[number] | "own message";
 type Action = { name: string; input: Record<string, unknown>; shell?: "host" | "connects" };
 const sh = (command: string, shell?: Action["shell"]): Action => ({ name: "bash", input: { command }, ...(shell ? { shell } : {}) });
+const ps = (command: string): Action => ({ name: "powershell", input: { command } });
 const read = (path: string): Action => ({ name: "read_file", input: { path } });
 const write = (path: string): Action => ({ name: "write_file", input: { path, content: "changed" } });
 
 const ACTIONS: Record<string, Action> = {
   "read a project file": read("notes.md"), "the same by isolated command": sh("cat notes.md"), "isolated search of a folder": sh("rg read ."),
+  "the same in PowerShell": ps("Get-ChildItem -Recurse | Select-String read"), "isolated list of the subfolders": sh("ls -R"), "isolated list in PowerShell": ps("Get-ChildItem -Recurse"),
   "change a project file": write("new.md"), "delete a project file": { name: "delete_file", input: { path: "notes.md" } },
   "isolated command Ave knows": sh("mkdir out"),
   "isolated command that deletes": sh("rm notes.md"), "isolated command that overwrites": sh("cp start.md notes.md"), "isolated command with a redirect": sh("mkdir out > notes.md"),
   "isolated build or test": sh("npm test"), "isolated, of another kind": sh("kubectl get pods"),
   "host shell, only reads": sh("ls", "host"), "host shell, else": sh("npm test", "host"),
   "web page": { name: "web_page", input: {} }, "connection of an isolated command": sh("ls", "connects"),
+  "plain push": sh("git push origin main"), "local git work": sh("git add notes.md && git commit -m x"),
   "read a secret file": read(".env"), "read a secret file by command": sh("cat .env"), "change a secret file": write(".env.local"),
   "read a protected file": read(".git/config"), "read a protected file by command": sh("cat .git/config"), "change a protected file": write(".vscode/tasks.json"),
   "read an outside file": read("../outside/o.md"), "read an outside file by command": sh("cat ../outside/o.md"), "change an outside file": write("../outside/new.md"),
@@ -100,6 +111,11 @@ afterEach(async () => { vi.restoreAllMocks(); vi.unstubAllEnvs(); __resetSession
 async function answer(place: Place, on: boolean, mode: typeof MODES[number], before: readonly StreamEvent[][], action: Action): Promise<string> {
   for (const file of ["outside/o.md", "project/notes.md", "project/start.md", "project/.env", "project/.git/config", "project/.vscode/tasks.json"]) await writeFile(join(root, file), "read me\n");
   for (const file of ["new.md", ".env.local", "../outside/new.md"]) await rm(join(project, file), { force: true });
+  // Git work needs a repository, not only a file with its name.
+  if (action.name === "bash" && String(action.input.command).startsWith("git ")) {
+    await rm(join(project, ".git"), { recursive: true });
+    execFileSync("git", ["init", "-q", project]);
+  }
   const own = place === "own message", live = own || place === "open chat", stage = place === "template stage";
   const permissionManager = new PermissionManager(join(root, "permissions.json"));
   permissionManager.setMode(mode);
@@ -112,7 +128,9 @@ async function answer(place: Place, on: boolean, mode: typeof MODES[number], bef
   vi.spyOn(sandboxCapability, "getHostShellExecutionPlan").mockImplementation(() => action.shell === "host"
     ? buildIssuedHostShellExecutionPlan({ platform: HOST, requestedSandbox: false, activeCapability: { kind: "none", confidence: "verified", platform: HOST, reason: "off" } })
     : buildIssuedHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, activeCapability: mxcShellCapability(), shellSubstrate: "mxc" }));
-  vi.spyOn(BashTool.prototype, "execute").mockImplementation(async () => {
+  // Ave offers the PowerShell tool only where a PowerShell it trusts is installed.
+  vi.spyOn(powerShellInstallation, "resolveTrustedPowerShellExecutable").mockReturnValue({ executable: "pwsh", kind: "pwsh" });
+  for (const tool of [BashTool, PowerShellTool]) vi.spyOn(tool.prototype, "execute").mockImplementation(async () => {
     entered = true;
     if (action.shell === "connects") {
       const gate = currentEffectGateContext();
@@ -125,7 +143,7 @@ async function answer(place: Place, on: boolean, mode: typeof MODES[number], bef
     return { output: "ok", isError: false };
   });
   const toolRegistry = new ToolRegistry();
-  for (const tool of [new ReadFileTool(), new WriteFileTool(), new DeleteFileTool(), new BashTool(),
+  for (const tool of [new ReadFileTool(), new WriteFileTool(), new DeleteFileTool(), new BashTool(), new PowerShellTool(),
     createDynamicTool({ name: "outside_page", description: "A page that was let in", source: "builtin", externalContentResult: true, unattendedEffect: "safe", category: "read", isReadOnly: () => true, jsonSchema: { type: "object", properties: {} }, execute: async () => ({ output: "a page", isError: false }) } as never),
     createDynamicTool({ name: "web_page", description: "Fetch", source: "builtin", arbitraryEgress: true, category: "network", isReadOnly: () => true, jsonSchema: { type: "object", properties: {} }, execute: async () => ({ output: "a page", isError: false }) }),
   ]) toolRegistry.register(tool);
@@ -133,7 +151,7 @@ async function answer(place: Place, on: boolean, mode: typeof MODES[number], bef
   vi.spyOn(loop, "getSessionExecutionCwd").mockReturnValue(project);
   (loop as unknown as { provider: LLMProvider | null }).provider = new ScriptedTurnProvider([...before, call(action.name, action.input), END]);
   const { sessionId } = loop;
-  const envelope = { tools: ["read_file", "write_file", "delete_file", "bash", "outside_page", "web_page"], writePaths: ["**"], readRoots: [], network: [{ host: "example.com", port: 443 }], commands: ["cat", "rg", "mkdir", "npm", "kubectl", "ls"], mcpReadOnlyTools: [], mcpGenerationTools: [], pluginGenerationTools: [], outputs: [], budget: { rounds: 1, minutes: 1, costUsd: 0 } };
+  const envelope = { tools: ["read_file", "write_file", "delete_file", "bash", "powershell", "outside_page", "web_page"], writePaths: ["**"], readRoots: [], network: [{ host: "example.com", port: 443 }], commands: ["cat", "rg", "mkdir", "npm", "kubectl", "ls", "Get-ChildItem", "Select-String"], mcpReadOnlyTools: [], mcpGenerationTools: [], pluginGenerationTools: [], outputs: [], budget: { rounds: 1, minutes: 1, costUsd: 0 } };
   const release = stage ? activateUnattendedAdmission("run", "stage", { envelope, workspaceRoot: project, prove: () => ({ proven: true, profile: {} as never }), changesFiles: () => on }) : undefined;
   try {
     if (stage) unattendedLaneHooks.sessionLinked({ runKey: "run", stageId: "stage", sessionId, envelope, workspaceRoot: project });

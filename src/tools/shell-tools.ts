@@ -1,3 +1,5 @@
+import { isPathAllowed } from "../permissions/allowed-directories.js";
+import { runUnattendedGitLine, type UnattendedGitRun } from "./unattended-git.js";
 import { BASH_COMMAND_HELP } from "./bash-help.js";
 import { onDemandBuiltins } from "./on-demand-builtins.js";
 import { MAX_OUTPUT_CHARS, ShellOutputTail } from "./shell-output-tail.js";
@@ -135,7 +137,7 @@ import { MxcRuntimeRootError, MxcRuntimeRootRemovedError, MxcRuntimeRootUnsuppor
 import { observeMxcShellFilesystem, prepareMxcShellLaunch, type MxcParserPreparationStage, type MxcShellLaunch, type MxcShellPreparationStage } from "./mxc-shell-launch.js";
 import { deferWatchedReceipt } from "../permissions/windows-watched-rows.js";
 import { createContainedShellLifecycle } from "./contained-shell-lifecycle.js";
-import { buildMandatorySandboxWritePolicy, SANDBOX_LOADER_ENTRIES, SANDBOX_NAMED_ENTRIES } from "../permissions/sandbox-write-policy.js";
+import { buildMandatorySandboxWritePolicy, createSandboxWriteTest, SANDBOX_LOADER_ENTRIES, SANDBOX_NAMED_ENTRIES } from "../permissions/sandbox-write-policy.js";
 import { captureEffectNoApprover, currentEffectGateContext } from "../permissions/effect-enforcement.js";
 import { currentToolExecutionCwd } from "./execution-context.js";
 import {
@@ -2434,6 +2436,11 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
     if (disposableExecution && ctx.verifiedShellCommand !== undefined) {
       return { output: "Verified shell commands require a native host execution route.", isError: true };
     }
+    if (ctx.unattendedGit !== undefined && !disposableExecution && hostShellPlan.mode === "os-sandbox") {
+      if (ctx.preparedShellInvocation !== undefined) disposePreparedShellInvocation(ctx.preparedShellInvocation);
+      return runUnattendedGitLine(ctx.unattendedGit.line, unattendedGitRun(ctx, ctx.unattendedGit, resolvedCwd, timeoutSeconds, "bash",
+        (command, cwd, partContext) => this.executeTyped({ ...input, command, cwd }, partContext)));
+    }
     const cwdViolation = withSharedWindowsPathFacts(() => validateShellWorkingDirectory(
       resolvedCwd,
       ctx.cwd,
@@ -2481,7 +2488,7 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
       input.command,
       resolvedCwd,
       ctx.cwd,
-      ctx.extraAllowedDirectories,
+      checkedShellFolders(ctx),
       ctx.blockReadsOutsideWorkingDirectories === true,
       { ...preparedShellFacts(prepared), enclosingReadRoot: enclosingRepository?.root, answeredRoots: ctx.answeredRoots },
     ));
@@ -2583,7 +2590,7 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
         outputProgress, sessionId, hostSpawnAuthorization, hostShellPlan,
         backgroundable ? { start: startInBackground,
           headless: ctx.headless === true || currentEffectGateContext()?.permissionContext?.ownerUnattended === true } : undefined,
-        ctx.cwd, enclosingRepository, ctx.newRepositories,
+        ctx.cwd, enclosingRepository, ctx.newRepositories, ctx.isolatedRead,
       ), ctx.verifiedShellCommand, verifiedIdentity, ctx.abortSignal,
         { command: input.command, cwd: spawnCwd, plan: hostShellPlan });
       if (checked.refused) return checked.result;
@@ -3334,6 +3341,7 @@ function finalizationFault(label: string, settle: (result: SpawnResult) => void,
 }
 
 const MXC_SHELL_LABEL = "tool:powershell:mxc";
+const POWERSHELL_INSTALLATION_UNAVAILABLE = "trusted system installation is unavailable";
 
 function mxcSpawnFailure(details: string): ToolExecutionResult {
   return { output: `PowerShell spawn failed: ${details}`, isError: true, metadata: { sandboxed: false, sandboxAttempted: true, isolation: "unavailable" } };
@@ -3371,6 +3379,16 @@ interface PosixBackgroundOptions {
   headless: boolean;
 }
 
+/** The one command that fetches from Ave's private repository reads that folder, which every other isolated command is denied. */
+/** The folders beside the project that a command's text may name. The isolation still keeps the one private folder of this command read-only. */
+export function checkedShellFolders({ extraAllowedDirectories, isolatedRead }: Pick<ToolExecutionContext, "extraAllowedDirectories" | "isolatedRead">): readonly string[] {
+  return isolatedRead === undefined ? extraAllowedDirectories : [...extraAllowedDirectories, isolatedRead];
+}
+
+function withIsolatedRead({ allowRead, floorPierces }: Pick<ReturnType<typeof getBuiltinShellReadPolicy>, "allowRead" | "floorPierces">, folder: string | undefined) {
+  return folder === undefined ? { allowRead, floorPierces } : { allowRead: [...allowRead, folder], floorPierces: [...floorPierces, folder] };
+}
+
 async function runPosixContainerShell(input: {
   readonly command: string;
   readonly commandLine: string;
@@ -3381,6 +3399,7 @@ async function runPosixContainerShell(input: {
   readonly project?: string;
   readonly enclosingRepository?: EnclosingRepositoryGrant;
   readonly newRepositories?: readonly string[];
+  readonly isolatedRead?: string;
   readonly homePath: string;
   readonly env: Readonly<Record<string, string>>;
   readonly timeoutSeconds: number | undefined;
@@ -3449,7 +3468,7 @@ async function runPosixContainerShell(input: {
         ...(input.project === undefined ? {} : { project: input.project }),
         ...(input.enclosingRepository === undefined ? {} : { enclosingRepository: input.enclosingRepository }),
         ...(input.newRepositories === undefined ? {} : { newRepositories: input.newRepositories }),
-        allowRead: read.allowRead, allowWrite: writePaths, denyRead: read.denyRead, floorPierces: read.floorPierces,
+        ...withIsolatedRead(read, input.isolatedRead), allowWrite: writePaths, denyRead: read.denyRead,
         env: input.env, timeoutMs,
         backgroundable: input.background !== undefined,
         ...(backgroundShellId !== undefined && isValidSessionId(sessionId)
@@ -3723,6 +3742,7 @@ export async function spawnWithSandbox(
   project?: string,
   enclosingRepository?: EnclosingRepositoryGrant,
   newRepositories?: readonly string[],
+  isolatedRead?: string,
 ): Promise<SpawnResult> {
   const plan = suppliedPlan ?? getHostShellExecutionPlan();
   const releaseClaim = claimPreparedShellInvocation(prepared);
@@ -3748,6 +3768,7 @@ export async function spawnWithSandbox(
       ...(project === undefined ? {} : { project }),
       ...(enclosingRepository === undefined ? {} : { enclosingRepository }),
       ...(newRepositories === undefined ? {} : { newRepositories }),
+      ...(isolatedRead === undefined ? {} : { isolatedRead }),
       writePaths, readPaths: [...preparedShellExecutableReadPaths(prepared), shell.cmd], homePath, env: environment,
       timeoutSeconds: requestedTimeoutSeconds, toolName: "bash", toolUseId: preparedShellToolUseId(prepared), sessionId,
       signal, outputCaptureFactory, progress, ...(probe === undefined ? {} : { cwdProbe: probe }), spawnAuthorization,
@@ -4044,6 +4065,30 @@ function interactiveHint(command: string, output: string): string | null {
     );
   }
   return null;
+}
+
+/** A part starts with no proof made for the line: those name the line's text. Only the identity of a folder serves a part too, when it runs in the line's folder; elsewhere its own is taken at its start. */
+export function unattendedGitPartContext(ctx: ToolExecutionContext, lineCwd: string, folder: string, readable?: string): ToolExecutionContext {
+  return { ...ctx, unattendedGit: undefined, preparedShellInvocation: undefined, verifiedShellCommand: undefined, preCardPowerShellParse: undefined,
+    windowsNativeInvocation: undefined, verifiedHostRead: undefined, hostShellExecutionPermit: undefined,
+    windowsContainerShellCwd: canonicalizePathForMatch(folder) === canonicalizePathForMatch(lineCwd) ? ctx.windowsContainerShellCwd : undefined,
+    ...(readable === undefined ? {} : { isolatedRead: readable }) };
+}
+
+/** Each isolated part is a call of its own, so it passes every check of this tool again. */
+function unattendedGitRun(
+  ctx: ToolExecutionContext, work: UnattendedGitRun["work"], cwd: string, timeoutSeconds: number, dialect: "bash" | "powershell",
+  execute: (command: string, cwd: string, ctx: ToolExecutionContext) => Promise<ToolExecutionResult>,
+): UnattendedGitRun {
+  // A folder the command was sent to is a write root of that command alone: an earlier one may have written its settings from the folder above.
+  const roots = [ctx.cwd, ...ctx.extraAllowedDirectories];
+  const written = deriveSandboxWritePaths({ allowedDirectories: isPathAllowed(canonicalizePathForMatch(cwd), { directories: roots.map(path => canonicalizePathForMatch(path)) }) ? roots : [cwd, ...roots] }, boundarySessionOf(ctx));
+  return {
+    cwd, dialect, work: { runBegan: work.runBegan, addressRule: work.addressRule }, timeoutMs: resolveShellTimeoutMs(timeoutSeconds), signal: ctx.abortSignal,
+    folderViolation: folder => validateShellWorkingDirectory(folder, ctx.cwd, ctx.extraAllowedDirectories),
+    isolatedCanWrite: createSandboxWriteTest(written),
+    execute: (command, folder, readable) => execute(command, folder, unattendedGitPartContext(ctx, cwd, folder, readable)),
+  };
 }
 
 /** The session a sandboxed command is composed for: its Ave home read boundary re-opens that session's own stage workspace and no other. */
@@ -4560,6 +4605,15 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
     if (disposableExecution && ctx.verifiedShellCommand !== undefined) {
       return { output: "Verified shell commands require a native host execution route.", isError: true };
     }
+    if (ctx.unattendedGit !== undefined && !disposableExecution && hostShellPlan.mode === "os-sandbox") {
+      if (isWindowsContainerShell(hostShellPlan)) {
+        // The isolated steps of the line need this installation, as when Ave runs as administrator. Without it the remote is not asked.
+        await adoptOfferedWindowsInstallation(ctx.abortSignal);
+        if (resolveTrustedPowerShellExecutable() === null) return mxcSpawnFailure(POWERSHELL_INSTALLATION_UNAVAILABLE);
+      }
+      return runUnattendedGitLine(ctx.unattendedGit.line, unattendedGitRun(ctx, ctx.unattendedGit, resolvedCwd, input.timeoutSeconds, "powershell",
+        (command, cwd, partContext) => this.executeTyped({ ...input, command, cwd }, partContext)));
+    }
     const cwdViolation = withWindowsRuntimePathFacts(() => validateShellWorkingDirectory(
       resolvedCwd,
       ctx.cwd,
@@ -4695,7 +4749,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
       protectedReadPayload?.resolvedAst ?? commandAst,
       policyCwd,
       ctx.cwd,
-      ctx.extraAllowedDirectories,
+      checkedShellFolders(ctx),
       ctx.blockReadsOutsideWorkingDirectories === true,
       input.command,
       hostShellPlan.mode === "os-sandbox" && hostShellPlan.platform === "win32"
@@ -4788,7 +4842,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
           outputProgress,
           typeof ctx.metadata.toolUseId === "string" ? ctx.metadata.toolUseId : undefined,
           undefined, [...runtimeReads, ...currentGit.reads], verified, sessionId, hostSpawnAuthorization, commandReadPaths, markMxcTiming, workbookIdentity,
-          ctx.cwd, protectedReadPayload, enclosingRepository, ctx.windowsNativeInvocation, input.command,
+          ctx.cwd, protectedReadPayload, enclosingRepository, ctx.windowsNativeInvocation, input.command, ctx.isolatedRead,
         ), ctx.verifiedShellCommand, verifiedIdentity, ctx.abortSignal,
           { command: input.command, cwd: spawnCwd, plan: hostShellPlan });
         const block = sandboxBlockForResult(checked.result);
@@ -4802,7 +4856,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
         input.timeoutSeconds, hostShellPlan, ctx.abortSignal, outputCapture,
         outputProgress,
         typeof ctx.metadata.toolUseId === "string" ? ctx.metadata.toolUseId : undefined,
-        runtimeReads, verified, sessionId, hostSpawnAuthorization, ctx.cwd, enclosingRepository,
+        runtimeReads, verified, sessionId, hostSpawnAuthorization, ctx.cwd, enclosingRepository, ctx.isolatedRead,
       ), ctx.verifiedShellCommand, verifiedIdentity, ctx.abortSignal,
         { command: input.command, cwd: spawnCwd, plan: hostShellPlan });
       const block = sandboxBlockForResult(checked.result);
@@ -4899,7 +4953,7 @@ function isPurePowerShellMember({ type, member }: { type: string | null; member:
 }
 
 export function validatePowerShellAst(ast: PowerShellAstSummary): string | null {
-  return powerShellAstRefusal(ast)?.reason ?? null;
+  return powerShellAstRefusal(ast, false)?.reason ?? null;
 }
 
 /**
@@ -4916,11 +4970,13 @@ function bindsPowerShellPath(argument: PowerShellArgument, previous: PowerShellA
 }
 
 /** A dynamic filesystem operand is an unknown effect, reported only after every conclusive refusal. */
-function powerShellAstRefusal(ast: PowerShellAstSummary): { reason: string; unresolvedOperand?: true } | null {
+function powerShellAstRefusal(ast: PowerShellAstSummary, blockReadsOutsideWorkingDirectories: boolean): { reason: string; unresolvedOperand?: true } | null {
   const structural = validatePowerShellAstStructure(ast);
   if (structural) return { reason: structural };
   const names = ast.commands.map((command) => gatedPowerShellCommandNames(command.name ?? ""));
-  if (ast.commands.some((command, index) => (names[index] ?? []).some((name) => isDefinitePowerShellRecursion(name, command.arguments.slice(1))))) {
+  // As in Bash, a listing of subfolders is refused only where reading keeps to the working folders.
+  if (ast.commands.some((command, index) => (names[index] ?? []).some((name) => (blockReadsOutsideWorkingDirectories || name !== "get-childitem")
+    && isDefinitePowerShellRecursion(name, command.arguments.slice(1))))) {
     return { reason: POWERSHELL_RECURSIVE_TRAVERSAL_REASON };
   }
   const value = (argument: PowerShellArgument) => argument.kind === "parameter" ? argument.argument : argument;
@@ -5236,7 +5292,7 @@ function checkPowerShellAstPaths(
 ): ShellPathPolicyViolation | null {
   const cwdError = validateShellWorkingDirectory(cwd, sandboxRoot, extraAllowedDirectories, canonicalize);
   if (cwdError) return { kind: cwdError.startsWith("Sensitive") ? "sensitive-path" : "sandbox-boundary", reason: cwdError, path: cwd };
-  const refusal = powerShellAstRefusal(ast);
+  const refusal = powerShellAstRefusal(ast, blockReadsOutsideWorkingDirectories);
   if (refusal && !refusal.unresolvedOperand) {
     const variableCommand = refusal.reason === DYNAMIC_COMMAND_INVOCATION && ast.commands.some((command) => command.name === null
       && command.arguments[0]?.kind === "dynamic" && command.arguments[0].scriptBlock !== true);
@@ -5730,7 +5786,7 @@ export async function prepareContainedPowerShellVariableRead(parse: PreCardPower
       getBuiltinShellReadPolicy([cwd, ...writePaths, sandboxHome.path, ...linked.reads], undefined, sandboxHome.path, boundary, "mxc"));
     const sensitiveDenyWrite = await runWithSandboxWritePreflight(signal, () => withWindowsRuntimePathFacts(() => withLocalityDecision(getDefaultSensitiveWriteDenyPaths)));
     const { filesystem, vacantWriteDenies } = withWindowsRuntimePathFacts(() =>
-      powerShellMxcFilesystem([...writePaths, sandboxHome.path], readPolicy, sensitiveDenyWrite));
+      powerShellMxcFilesystem([...writePaths, sandboxHome.path], readPolicy, sensitiveDenyWrite, project));
     const policy = withWindowsRuntimePathFacts(() => boundary.run(() => observeMxcShellFilesystem({ cwd, filesystem, sandboxHome: sandboxHome.path,
       ...(physicalProject === undefined ? {} : { gitDiscovery: { project: physicalProject, vacantWriteDenies } }),
       ...(enclosingRepository === undefined ? {} : { enclosingRepository, enclosingReads: proof.enclosingReads }),
@@ -6093,6 +6149,7 @@ async function spawnPowerShellWithSandbox(
   spawnAuthorization: HostShellSpawnAuthorization | undefined = undefined,
   project?: string,
   enclosingRepository?: EnclosingRepositoryGrant,
+  isolatedRead?: string,
 ): Promise<ToolExecutionResult> {
   if (plan.substrate !== "mxc" || (plan.platform !== "linux" && plan.platform !== "darwin")) {
     return {
@@ -6126,6 +6183,7 @@ async function spawnPowerShellWithSandbox(
   try {
     return await runPosixContainerShell({
       command, plan, commandLine: `exec ${sandboxCommand}`, cwd, writePaths,
+      ...(isolatedRead === undefined ? {} : { isolatedRead }),
       ...(project === undefined ? {} : { project }),
       ...(enclosingRepository === undefined ? {} : { enclosingRepository }),
       readPaths: [executable, ...runtimeReadPaths, ...(verified === undefined ? [] : [verified.executable])],
@@ -6155,8 +6213,8 @@ async function spawnPowerShellWithSandbox(
  * @internal — called only for a plan whose substrate is `mxc`.
  */
 function powerShellMxcFilesystem(writePaths: readonly string[], readPolicy: ReturnType<typeof getBuiltinShellReadPolicy>,
-  sensitiveDenyWrite: Awaited<ReturnType<typeof getDefaultSensitiveWriteDenyPaths>>) {
-  const mandatory = withLocalityDecision(() => buildMandatorySandboxWritePolicy(writePaths, undefined, sensitiveDenyWrite));
+  sensitiveDenyWrite: Awaited<ReturnType<typeof getDefaultSensitiveWriteDenyPaths>>, project?: string) {
+  const mandatory = withLocalityDecision(() => buildMandatorySandboxWritePolicy(writePaths, undefined, sensitiveDenyWrite, [], undefined, project));
   return {
     filesystem: {
       allowWrite: [...mandatory.allowWrite, ...mandatory.closedGitContainers.flatMap(({ openStores }) => openStores)],
@@ -6206,6 +6264,7 @@ async function spawnPowerShellInMxc(
   windowsNativeInvocation?: WindowsNativeInvocation,
   /** What the model wrote, when `command` already carries Ave's additions. */
   modelCommand = command,
+  isolatedRead?: string,
 ): Promise<ToolExecutionResult> {
   if (detectMxcShellCapability() === undefined) {
     return mxcSpawnFailure("container shell route is no longer available");
@@ -6222,7 +6281,7 @@ async function spawnPowerShellInMxc(
   const systemExecutable = win32SystemBinary("WindowsPowerShell/v1.0/powershell.exe");
   if (installation === null || installation.kind !== "windows-powershell"
     || installation.assertStillValid === undefined || win32Path.normalize(installation.executable).toLowerCase() !== systemExecutable.toLowerCase()) {
-    return mxcSpawnFailure("trusted system installation is unavailable");
+    return mxcSpawnFailure(POWERSHELL_INSTALLATION_UNAVAILABLE);
   }
   const assertInterpreter = installation.assertStillValid;
   const interpreterWriteRoots = [requestedCwd, ...writePaths];
@@ -6337,7 +6396,8 @@ async function spawnPowerShellInMxc(
       withWindowsRuntimePathFacts(() => withLocalityDecision(getDefaultSensitiveWriteDenyPaths)));
     markParserTiming?.("sensitive-write-floor-ready");
     const { filesystem, vacantWriteDenies, narrowedWriteRoots } =
-      withWindowsRuntimePathFacts(() => powerShellMxcFilesystem(sandboxWritePaths, readPolicy, sensitiveDenyWrite));
+      withWindowsRuntimePathFacts(() => powerShellMxcFilesystem(sandboxWritePaths,
+        { ...readPolicy, ...withIsolatedRead(readPolicy, isolatedRead) }, sensitiveDenyWrite, projectDirectory));
     policyNotices = [...policyNotices, ...withheldWriteNotices(narrowedWriteRoots)];
     if (protectedRead && JSON.stringify(filesystem) !== JSON.stringify(protectedRead.filesystem)) {
       throw new MxcProtectedReadCoverageError(new Error("Container read scope changed"));

@@ -297,7 +297,7 @@ export function isReadOnlyShellLeaf(
   }
   if (!READ_ONLY_COMMANDS.has(verb) && !powerShellCmdlet) return false;
   if (["get-childitem", "gci", "dir"].includes(verb) && argv.slice(1).some(argument => argument.startsWith("-")
-    && !/^-(?:path|literalpath|filter|include|exclude|recurse|name|file|directory|depth|force|attributes|hidden|readonly|system|followlink|followsymlink)(?::|$)/iu.test(argument))) return false;
+    && !/^-(?:path|literalpath|filter|include|exclude|r(?:ec\w*)?|s|name|file|directory|depth|force|attributes|hidden|readonly|system|followlink|followsymlink)(?::|$)/iu.test(argument))) return false;
   // `tree -o FILE` writes the listing, and `tree -R` writes one listing per directory; the other options only print.
   if (verb === "tree" && argv.slice(1).some((arg) => shortClusterHas(arg, "oR"))) return false;
   if (verb === "file" && fileCompilesMagic(argv)) return false;
