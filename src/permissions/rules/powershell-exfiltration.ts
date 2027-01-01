@@ -36,7 +36,7 @@ import {
   type PowerShellTraversalValue,
 } from "../../shared/powershell-recursive-traversal.js";
 
-import { createPermissionPathEvidence, keepProjectEscapes, PROTECTED_ROOT_ENTRIES, resolvePathForPolicy, SENSITIVE_PATH_ENTRIES, SENSITIVE_PATH_PATTERNS, type PermissionPathEvidence } from "../sensitive-paths.js";
+import { createKeyMaterialPathMatcher, createPermissionPathEvidence, keepProjectEscapes, PROTECTED_ROOT_ENTRIES, resolvePathForPolicy, SENSITIVE_PATH_ENTRIES, SENSITIVE_PATH_PATTERNS, type PermissionPathEvidence } from "../sensitive-paths.js";
 import { aveHome } from "../../shared/ave-home.js";
 import { isPowerShellFilesystemSyntax, localDriveAlias, modelShellPath, powerShellProviderPathReadings } from "../../shared/shell-native-path.js";
 import { resolveShellFilesystemPath } from "../../shared/shell-filesystem-path.js";
@@ -866,6 +866,8 @@ interface StaticProgram {
   work?: WorkPlan;
   /** Set where the text is only commands of literal words, one behind the other, whatever their programs do. */
   shown?: WorkPlan;
+  /** Set where the text is work once its blocks and expressions are read as code, as the text of a script file is. */
+  code?: CodePlan & { /** The commands in those blocks, for the same judgement as the direct ones. */ inner: readonly StaticStage[] };
   /** An isolated read-only cmdlet whose unknown argv slots are typed patterns. */
   permissionPatternData?: true;
   literalEvaluation: StaticStage | null;
@@ -943,6 +945,162 @@ function planShownCommands(pipelines: readonly PsPipeline[]): WorkPlan | undefin
   return parts.length > 0 ? { kind: "sequence", parts } : undefined;
 }
 
+interface CodePlan {
+  plan: WorkPlan;
+  /** Commands judged completely here although words of them are no literals. */
+  read: ReadonlySet<PsCommand>;
+}
+
+// Calculations on what the pipeline hands on: `$_`, a property, a number, an operator, a type that holds plain values.
+const EXPRESSION_WORD = /^(?!.*(?:\+\+|--))(?:-[a-z]+|(?:\$(?:_|psitem|true|false|null)\b|\[(?:math|string|char|bool|int|long|double|decimal|datetime|timespan|version)\](?:::\w+)?|\.[a-z]\w*|\[-?\d+\]|\d+(?:\.+\d+)*(?:[kmgtp]b)?\b|[-+*/%,!])+)$/iu;
+// The text behind it is a pattern, not a file.
+const PATTERN_OPERATOR = /^-[ci]?(?:not)?(?:match|replace|split)$/iu;
+const EXPRESSION_HEAD = /^[$[\d!-]/u;
+// Methods of texts and dates. Any other may act on a file, a process or the shell itself; `Replace` of a listed file writes one.
+const VALUE_METHOD = /(?:\.(?:trim(?:start|end)?|split|substring|to(?:upper|lower)(?:invariant)?|tostring|startswith|endswith|contains|(?:last)?indexof|pad(?:left|right)|add(?:days|hours|minutes))|\.\w+\.replace|^\[\w+\]::\w+)$/iu;
+// `ForEach-Object Name` reads a property or calls the method of that name, so only plain properties pass.
+const EACH_WORD = /^(?:-(?:membername|process|begin|end)|(?:full|base|file)?name|extension|length|count|mode|(?:lastwrite|creation|lastaccess)time|line(?:number)?|path|key|value)$/iu;
+const LISTED_FILE = /^\$(?:_|psitem)(?:\.(?:fullname|name))?$/iu;
+
+/** Text whose only variable parts are `$_` and `$( )`; the code inside the latter is read on its own. */
+function readableQuote(raw: string): boolean {
+  return /^'(?:[^']|'')*'$/u.test(raw) || !/\$(?!\(|(?:_|psitem)(?!\w))/iu.test(raw);
+}
+
+// Source and document kinds. Any other ending may be a protected file's: `*.local` finds `.env.local`.
+const DOCUMENT_ENDING = /^\*\.(?:[cm]?[jt]s|[jt]sx|json[c5]?|mdx?|txt|rst|csv|tsv|html?|css|s[ac]ss|less|vue|svelte|svg|xml|ya?ml|toml|py|rb|php|go|rs|java|kts?|swift|cs|[ch]|cc|cpp|hpp|sql|graphql|sh|ps1)$/iu;
+
+/** Lists files of such endings (`-Include *.ts, *.js`) at the start of a pipeline, or keeps and orders some of those. An open listing may hold a protected file. */
+function keepsListing({ tokens }: PsCommand, place: number, listed = true): boolean {
+  const name = canonicalName(tokens[0]?.raw ?? "");
+  if (place > 0) return listed && (name === "where-object" || name === "sort-object");
+  let at = name === "get-childitem" ? tokens.findIndex(token => /^-(?:include|filter)$/iu.test(token.raw)) + 1 : 0;
+  const ending = (token?: PsToken) => token?.kind === "word" && DOCUMENT_ENDING.test(token.text);
+  while (at > 0 && ending(tokens[at]) && tokens[at + 1]?.raw === ",") at += 2;
+  return at > 0 && ending(tokens[at]);
+}
+
+/**
+ * The text with each block read like the command itself. An expression counts as code; a command in it needs the same plan as outside.
+ * A name given to a reading command is literal or comes from a listing Ave read. Everything else has no plan.
+ */
+function planPowerShellCode(pipelines: readonly PsPipeline[]): CodePlan | undefined {
+  const parts: WorkPlan[] = [];
+  const read = new Set<PsCommand>(), keyMaterial = createKeyMaterialPathMatcher();
+  const expression = (tokens: readonly PsToken[], listed: boolean): boolean => tokens.every((token, index) => {
+    if (token.kind === "group") return body(token, listed);
+    if (token.reason !== undefined || !token.nested.every(nested => statements(nested, listed))) return false;
+    if (token.quoted) return readableQuote(token.raw);
+    const next = tokens[index + 1];
+    return EXPRESSION_WORD.test(token.raw) && (next?.kind !== "group" || next.open !== "(" || !/\w$/u.test(token.raw) || /^-[a-z]+$/iu.test(token.raw) || VALUE_METHOD.test(token.raw));
+  });
+  const body = (group: PsGroup, listed: boolean): boolean => statements(group.body, listed);
+  /** Code of its own: a protected or secret file named in it keeps the question. */
+  const addCode = (tokens: readonly PsToken[]) => {
+    const words = tokens.filter((token, index) => token.kind === "word" && !PATTERN_OPERATOR.test(tokens[index - 1]?.raw ?? ""));
+    parts.push({ kind: "command", argv: [], unknown: false, targets: [], values: [], code: [words.map(token => token.raw).join(" ")] });
+  };
+  /** A cmdlet that only orders, picks, counts or lays out objects, with its blocks. */
+  const shapes = (name: string, tokens: readonly PsToken[], listed: boolean): boolean => tokens.every(token => token.kind === "group" ? body(token, listed)
+    : token.reason === undefined && token.nested.every(nested => statements(nested, listed)) &&
+      (token.quoted ? readableQuote(token.raw) : /^(?:[\w.,*?-]+|-\w+:(?:\w+|\$true|\$false))$/iu.test(token.raw)) &&
+      (name !== "foreach-object" || EACH_WORD.test(token.text)));
+  /** A reading command with lists, patterns or listed files among its words. */
+  const reads = (command: PsCommand, listed: boolean): ReturnType<typeof planWorkCommand> => {
+    const argv: string[] = [], operands: string[] = [], files: string[] = [];
+    let filtered = false;
+    for (const [index, token] of command.tokens.entries()) {
+      const previous = command.tokens[index - 1];
+      const option = previous?.kind === "word" && !previous.quoted ? previous.raw.toLowerCase() : "";
+      if (token.kind === "group") {
+        const files = token.body[0];
+        if (token.open !== "(" || token.body.length !== 1 || !files || !body(token, false)) return undefined;
+        if (!files.stages.every((stage, place) => keepsListing(stage, place))) return undefined;
+        argv.push(".");
+        continue;
+      }
+      if (previous?.kind === "group" && token.raw.startsWith(".")) {
+        if (!/^\.(?:full)?name$/iu.test(token.raw)) return undefined;
+        continue;
+      }
+      if (token.raw === "," && index > 1) continue;
+      const list = option === "," || option.endsWith(",");
+      if (!list) filtered = /^-(?:include|exclude|filter|pattern|replace)$/u.test(option);
+      const value = literalWordValue(token);
+      const flag = /^(-\w+):\$(?:true|false)$/iu.exec(token.raw)?.[1];
+      if (flag) argv.push(flag);
+      else if (listed && !token.quoted && LISTED_FILE.test(token.raw)) argv.push(".");
+      // A wildcard path keeps its card; the endings of a listing are no path.
+      else if (/[*?[]/u.test(value ?? token.raw) ? !filtered || value === undefined && !/^[\w.*?-]+$/u.test(token.raw) : value === undefined) return undefined;
+      else {
+        const word = value ?? token.raw;
+        // A provider drive (`Env:\`) is no folder.
+        if (!filtered && /^[^\\/]*:/u.test(word) && !/^[a-z]:[\\/]/iu.test(word)) return undefined;
+        if (index > 0 && !word.startsWith("-")) operands.push(word);
+        if (operands.at(-1) === word && !filtered) files.push(word);
+        if (!list) argv.push(value ?? "x");
+      }
+    }
+    const plan = planWorkCommand(argv, argv, "powershell", false);
+    return plan && { ...plan, operands, values: [...plan.values, ...files], code: [...plan.code ?? [], ...files.map(file => `"${file}"`)] };
+  };
+  const stage = (command: PsCommand, place: number, listed: boolean, computed: boolean, nested: boolean): boolean => {
+    const [head] = command.tokens;
+    if (!head) return false;
+    const argv = literalCommandArgv(command), raw = command.tokens.map(token => token.raw);
+    // A lone `?` is the alias, not a pattern.
+    if (raw[0] === "?") argv[0] = "?";
+    const keyword = place === 0 ? controlStatement(command, false) : undefined;
+    if (keyword === "if" || keyword === "else") {
+      read.add(command);
+      return command.tokens.every(token => token.kind === "group" ? body(token, listed) : !token.quoted && /^(?:if|elseif|else)$/iu.test(token.raw));
+    }
+    if (head.kind === "group" ? head.open !== "@{" : head.quoted || EXPRESSION_HEAD.test(head.raw)) {
+      read.add(command);
+      addCode(command.tokens);
+      return place === 0 && expression(command.tokens, listed);
+    }
+    const name = argv[0] === undefined || argv[0] !== raw[0] ? "" : canonicalName(argv[0]);
+    const effects = POWERSHELL_COMMAND_POLICIES[name]?.effects ?? [];
+    // `sort` is a program of its own outside Windows.
+    if (name === "" || POWERSHELL_KEYWORDS.has(head.raw.toLowerCase()) || effects.includes("network") || raw[0] === "sort" && process.platform !== "win32") return false;
+    if (effects.length === 1 && effects[0] === "dispatch" || name === "out-string") {
+      read.add(command);
+      addCode(command.tokens);
+      return shapes(name, command.tokens.slice(1), listed);
+    }
+    // A cmdlet takes a path from a property of what it is handed.
+    if (computed) return false;
+    const literal = ruleArgv(command) !== null && argv.every((word): word is string => word !== undefined) ? planWorkCommand(argv, raw, "powershell", place > 0) : undefined;
+    const plan = literal ?? (effects.length === 1 && effects[0] === "read" && POWERSHELL_COMMAND_POLICIES[name]?.credential === undefined ? reads(command, listed) : undefined);
+    if (!plan || nested && "enters" in plan) return false;
+    if (!literal) read.add(command);
+    // `*.env` finds `.env`, `*.pem` any key.
+    const endings = command.tokens.flatMap(token => token.kind === "word" && /^\*?\.\w+$/u.test(token.text) ? [token.text.replace("*", "")] : []);
+    if (endings.some(ending => keyMaterial(`x${ending}`))) return false;
+    parts.push({ ...plan, code: [...plan.code ?? [], ...endings, ...endings.map(ending => `"x${ending}"`)] });
+    return true;
+  };
+  const statements = (body: readonly PsPipeline[], outer: boolean): boolean => body.every(pipeline => {
+    const { stages, assign, compound, key, container } = pipeline;
+    if (assign.length > 0 || compound || key !== undefined && container !== "@{") return false;
+    if (key !== undefined) {
+      const value = stageCommand(pipeline, 0);
+      return stages.length === 1 && value !== null && read.add(value) && expression(value.tokens, outer);
+    }
+    let listed = outer, computed = false, files = true;
+    return stages.every((command, place) => {
+      if (!stage(command, place, listed, computed, body !== pipelines)) return false;
+      const name = canonicalName(command.tokens[0]?.raw ?? "");
+      files &&= place === 0 ? name === "get-childitem" : name === "where-object" || name === "sort-object";
+      listed = keepsListing(command, place, listed);
+      computed ||= !files && read.has(command) && !POWERSHELL_COMMAND_POLICIES[name]?.effects.includes("read");
+      return true;
+    });
+  });
+  return statements(pipelines, false) && parts.length > 0 ? { plan: { kind: "sequence", parts }, read } : undefined;
+}
+
 function staticProgram(pipelines: readonly PsPipeline[], analysis: PowerShellAnalysisContext): StaticProgram {
   const only = pipelines.length === 1 ? pipelines[0] : undefined;
   const verified = only !== undefined && only.stages.length === 1 && only.assign.length === 0
@@ -950,6 +1108,14 @@ function staticProgram(pipelines: readonly PsPipeline[], analysis: PowerShellAna
     && analysis.facts.get("unproven-comment") !== true
     ? analysis.facts.get("verified-argv-resolver") as VerifiedArgvResolver | undefined : undefined;
   const stages: StaticStage[] = [];
+  const inner: { command: PsCommand; stageIndex: number; pipelineId: number }[] = [];
+  let bodies = pipelines.length;
+  const staticStage = (command: PsCommand, argv: readonly (string | undefined)[], stageIndex: number, pipelineId: number, resolver?: VerifiedArgvResolver): StaticStage => {
+    const raw = command.tokens.map(token => token.raw);
+    return { command, argv, visible: command.tokens.map(token => token.kind === "word" ? token.text : undefined), raw,
+      name: argv[0] === undefined ? undefined : canonicalName(argv[0]), fedByPipeline: stageIndex > 0, pipelineId,
+      proof: resolver?.(argv, raw) ?? proveStaticArgv(argv, "powershell", raw, analysis.visits) };
+  };
   // Comments may carry directives processed before the startup prelude.
   // They remain visible to the lexer, but never supply positive argv proof.
   let dynamic = analysis.facts.get("unproven-comment") === true || analysis.facts.get("unproven-background") === true;
@@ -963,6 +1129,7 @@ function staticProgram(pipelines: readonly PsPipeline[], analysis: PowerShellAna
   while (pending.length > 0) {
     const { pipeline, depth, direct, inline, switchBody, pipelineId } = pending.pop()!;
     maximumDepth = Math.max(maximumDepth, depth);
+    if (!direct) bodies += 1;
     analysis.visits.staticNodes += 1;
     if (pipeline.assign.length > 0 || pipeline.compound || pipeline.key !== undefined || pipeline.container !== undefined) dynamic = true;
     for (let stageIndex = 0; stageIndex < pipeline.stages.length; stageIndex += 1) {
@@ -1000,18 +1167,14 @@ function staticProgram(pipelines: readonly PsPipeline[], analysis: PowerShellAna
       }
       if (direct && argv.length > 0) {
         if (ruleArgv(command) === null) dynamic = true;
-        const raw = command.tokens.map((token) => token.raw);
         const permissionPatternArgv = only?.stages.length === 1 && only.assign.length === 0
           && !only.compound && only.key === undefined && only.container === undefined
           && analysis.facts.get("unproven-comment") !== true
           && analysis.facts.get("unproven-background") !== true ? patternArgv(command, analysis) : undefined;
-        const stage: StaticStage = { command, argv, visible: command.tokens.map((token) => token.kind === "word" ? token.text : undefined), raw,
-          name: argv[0] === undefined ? undefined : canonicalName(argv[0]), fedByPipeline: stageIndex > 0, pipelineId,
-          proof: verified?.(argv, raw) ?? proveStaticArgv(argv, "powershell", raw, analysis.visits),
-          ...(permissionPatternArgv ? { permissionPatternArgv } : {}) };
+        const stage: StaticStage = { ...staticStage(command, argv, stageIndex, pipelineId, verified), ...(permissionPatternArgv ? { permissionPatternArgv } : {}) };
         if (stage.proof.kind === "unproven") dynamic = true;
         stages.push(stage);
-      }
+      } else if (!direct) inner.push({ command: stageCommand(pipeline, stageIndex) ?? command, stageIndex, pipelineId: bodies });
     }
   }
   analysis.requireAdditionalFrameDepth(maximumDepth - 1);
@@ -1024,7 +1187,8 @@ function staticProgram(pipelines: readonly PsPipeline[], analysis: PowerShellAna
   const readable = (dynamic || changes) && encodedReason === null && analysis.facts.get("unproven-comment") !== true && analysis.facts.get("unproven-background") !== true;
   const work = readable ? planPowerShellWork(pipelines) : undefined;
   const shown = readable && !work ? planShownCommands(pipelines) : undefined;
-  return { stages, nestedUpload, dynamic, literalEvaluation, encodedReason, ...(work ? { work } : {}), ...(shown ? { shown } : {}),
+  const code = readable && dynamic && !work && !shown && !(stages.length === 1 && stages[0]?.permissionPatternArgv) ? planPowerShellCode(pipelines) : undefined;
+  return { stages, nestedUpload, dynamic, literalEvaluation, encodedReason, ...(work ? { work } : {}), ...(shown ? { shown } : {}), ...(code ? { code: { ...code, inner: inner.map(({ command, stageIndex, pipelineId }) => staticStage(command, literalCommandArgv(command), stageIndex, pipelineId)) } } : {}),
     ...(stages.length === 1 && stages[0]?.permissionPatternArgv && encodedReason === null
       ? { permissionPatternData: true as const } : {}) };
 }
@@ -1683,8 +1847,8 @@ function inspectParsed(parsed: ParsedPowerShellCommand, cwd: string | undefined,
     childFlows.set(stage.command, childFlow);
     return childFlow;
   };
-  for (let index = 0; index < program.stages.length; index += 1) {
-    const originalStage = program.stages[index]!;
+  /** Collects the facts of one command; false past a limit. */
+  const inspectStage = (originalStage: StaticStage): boolean => {
     const stage = permissionEffectStage(originalStage);
     if (stage.pipelineId !== pipelineId) { pipelineId = stage.pipelineId; pipelineReadsPath = false; }
     const skipped = new Set(stage.proof.kind === "literal-evaluation" ? stage.proof.payloadIndexes : []);
@@ -1694,15 +1858,17 @@ function inspectParsed(parsed: ParsedPowerShellCommand, cwd: string | undefined,
     sensitive ??= native.sensitive;
     exfiltration ??= native.exfiltration ?? visiblePowerShellExfiltration(stage, stage.fedByPipeline, skipped);
     const childFlow = inspectStageBodies(originalStage);
-    if (childFlow.limited) return { ...shellFloorBudgetSignals(), sensitive, exfiltration };
+    if (childFlow.limited) return false;
     const stageNetwork = native.network || childFlow.network;
     const stageReadsPath = native.readsPath || childFlow.readsPath;
     if (stage.fedByPipeline && pipelineReadsPath && stageNetwork) exfiltration ??= "PowerShell pipeline sends file data to a network command";
     pipelineReadsPath ||= stageReadsPath;
     readsPath ||= stageReadsPath || POWERSHELL_COMMAND_POLICIES[stage.name ?? ""]?.effects.includes("read") === true;
     network ||= stageNetwork || POWERSHELL_COMMAND_POLICIES[stage.name ?? ""]?.effects.includes("network") === true;
-    if (stage.proof.kind === "static-complete" && stage.proof.dataOnly) work.unresolvedPath = unresolvedPath;
-  }
+    if (stage.proof.kind === "static-complete" && stage.proof.dataOnly || program.code?.read.has(originalStage.command)) work.unresolvedPath = unresolvedPath;
+    return true;
+  };
+  for (const stage of program.stages) if (!inspectStage(stage)) return { ...shellFloorBudgetSignals(), sensitive, exfiltration };
   for (const { stage } of permissionStages(pipelines, program)) {
     if (inspectStageBodies(stage).limited) return { ...shellFloorBudgetSignals(), sensitive, exfiltration };
   }
@@ -1716,8 +1882,14 @@ function inspectParsed(parsed: ParsedPowerShellCommand, cwd: string | undefined,
     ...(sensitive !== null || exfiltration !== null ? { outcome: "visible-floor" as const } : {}) };
   const signals = finalizeSignals(sensitive, exfiltration, program.dynamic && !program.permissionPatternData || program.encodedReason !== null || work.unresolvedPath,
     !work.unresolvedPath && program.literalEvaluation !== null && program.encodedReason === null);
-  if (program.work && !work.unresolvedPath && !network && signals.outcome === "unproven") signals.unregisteredProgramOnly = true;
-  return recordLiteralShellFlow(signals, { readsPath, network });
+  const flow = { readsPath, network };
+  if ((program.work ?? program.code) && !work.unresolvedPath && !network && signals.outcome === "unproven") {
+    // A command in a block is judged like a direct one; anything found there leaves the question.
+    const judged = program.code?.inner.every(inspectStage) ?? true;
+    if (judged && !work.unresolvedPath && !network && sensitive === null && exfiltration === null) signals.unregisteredProgramOnly = true;
+    work.unresolvedPath = false;
+  }
+  return recordLiteralShellFlow(signals, flow);
 }
 
 function applyStartupPolicy(signals: ShellFloorSignals, executionPlan?: HostShellExecutionPlan): ShellFloorSignals {
@@ -1837,6 +2009,10 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   work?: WorkPlan;
   /** The same for commands of literal words whose programs still leave the text unproven. */
   shown?: WorkPlan;
+  /** The same for a text whose blocks and expressions are code. */
+  code?: WorkPlan;
+  /** The paths of its commands, without the words of its expressions. */
+  commandPaths?: readonly PermissionPathEvidence[];
   credentialStore: string | null;
   unknownProtectedWrite?: string;
   evidenceLimitExceeded?: true;
@@ -1880,10 +2056,10 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     : staticProgramFor(parsed);
   // Track path uncertainty independently. The public unproven verdict still includes the missing program grammar.
   let unproven = parsed.analysisLimited || parsed.syntax.pipelines === null ||
-    program.dynamic && !program.permissionPatternData && !program.work && !program.shown || program.encodedReason !== null;
+    program.dynamic && !program.permissionPatternData && !(program.work ?? program.shown ?? program.code) || program.encodedReason !== null;
   // What a native program does with its words; it says nothing about how the text was read.
   let nativeUnproven = false;
-  let plan = native === undefined && !redirectFacts?.length ? program.work ?? program.shown : undefined;
+  let plan = native === undefined && !redirectFacts?.length ? program.work ?? program.shown ?? program.code?.plan : undefined;
   let credentialStore: string | null = null;
   let unknownProtectedWrite: string | undefined = fallback?.unknownProtectedWrite;
   let evidenceLimitExceeded = fallback?.unproven?.kind === "analysis-limit";
@@ -1988,7 +2164,22 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     if (binding) add(binding, "write", false, false, null);
   }
   let listsRoot = false;
+  // What a command read as code leaves open is no gap; its paths and refusals count as everywhere.
+  let before: readonly [boolean, boolean, boolean, WorkPlan | undefined] | undefined;
+  const commandPaths: PermissionPathEvidence[] = [];
+  let counted = 0, names = true;
+  const settle = () => {
+    if (before) [unproven, nativeUnproven, work.unresolvedPath, plan] = before;
+    // The words of an expression are text; the plan's own code reading judges them.
+    if (names) commandPaths.push(...paths.slice(counted));
+    counted = paths.length;
+  };
   for (const { stage: parsedStage, conditional, uncertainLocation } of stages) {
+    settle();
+    before = program.code?.read.has(parsedStage.command) ? [unproven, nativeUnproven, work.unresolvedPath, plan] : undefined;
+    // `?` names no files, like the `Where-Object` it stands for; its block has stages of its own.
+    if (before && parsedStage.raw[0] === "?") continue;
+    names = before === undefined || POWERSHELL_COMMAND_POLICIES[parsedStage.name ?? ""] !== undefined;
     const listedBefore = listsRoot;
     listsRoot = false;
     if (uncertainLocation) currentDirectory = null;
@@ -2165,9 +2356,10 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     }
     if (stage.argv.some((value) => value === undefined)) unproven = true;
   }
+  settle();
   const planned = plan && !unproven && !work.unresolvedPath && !unknownProtectedWrite && !evidenceLimitExceeded ? plan : undefined;
-  return { paths, unproven: unproven || nativeUnproven || (program.work ?? program.shown) !== undefined && program.dynamic, credentialStore, ...(unknownProtectedWrite ? { unknownProtectedWrite } : {}),
-    ...(!planned ? {} : program.shown ? { shown: planned } : nativeUnproven ? {} : { work: planned }),
+  return { paths, unproven: unproven || nativeUnproven || (program.work ?? program.shown ?? program.code) !== undefined && program.dynamic, credentialStore, ...(unknownProtectedWrite ? { unknownProtectedWrite } : {}),
+    ...(!planned ? {} : program.shown ? { shown: planned } : nativeUnproven ? {} : program.code ? { code: planned, commandPaths } : { work: planned }),
     ...(evidenceLimitExceeded ? { evidenceLimitExceeded: true as const } : {}), ...(createsRepository ? { createsRepository: true as const } : {}), ...(deletesDriveRoot ? { deletesDriveRoot: true as const } : {}),
     ...(gitWorkOnly && !unknownProtectedWrite ? { gitWorkOnly: true as const } : {}) };
 }

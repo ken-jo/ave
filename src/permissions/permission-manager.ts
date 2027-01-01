@@ -2313,7 +2313,8 @@ export class PermissionManager {
     const mayBeProjectWork = category === "shell" && (context.readInPersonsTurn === true || context.commandLineAllow === true);
     // In Allow a change in the project that can be restored goes on after content from outside (owner answers 2027-01-01).
     const mayBeProjectEdit = category === "write" && context.fileWritePolicy !== undefined && context.onlyReadContent === true && this.modeFor(context) === "allow"
-      && (context.readInPersonsTurn === true || this.isUnattendedCommandLineRun(context))
+      && (context.readInPersonsTurn === true || this.isUnattendedCommandLineRun(context)
+        || (context.headless === true || context.approvalSurface === "unavailable") && context.sessionId !== undefined && approvalConversationRoot(context.sessionId) === context.sessionId)
       && turnExtensionPolicyContext.getStore()?.withholdSessionAuthority !== true && registeredUnattendedStageOf(context.sessionId) === undefined;
     const mayBeProjectRead = category === "shell" && (context.onlyReadContent === true || context.readInPersonsTurn === true)
       && turnExtensionPolicyContext.getStore()?.withholdSessionAuthority !== true && registeredUnattendedStageOf(context.sessionId) === undefined;
@@ -2902,13 +2903,13 @@ export class PermissionManager {
       || context.onlyFileReads === true && shellExecution.runsSandboxed && !context.shellEscalated && floor === undefined);
     const readsPowerShell = !containedReadAnalysis && hostPlan?.platform === "win32" && isPowerShellStartupPinned(hostPlan.platform, hostPlan);
     const workPlan = toolName === "bash" ? parsed?.analysis.ok ? planBashWork(parsed.analysis.program) : undefined
-      : readsPowerShell ? powerShellPaths?.work : undefined;
+      : readsPowerShell ? powerShellPaths?.work ?? powerShellPaths?.code : undefined;
     // The commands of a PowerShell text of literal words that Ave reads completely, though not what each program does.
-    const shownPlan = workPlan ?? (toolName === "powershell" && readsPowerShell ? powerShellPaths?.shown : undefined);
-    const inProject = shownPlan && context.invocationCwd !== undefined ? createProjectMembership(context.invocationCwd) : undefined;
+    const shownPlan = toolName === "powershell" ? readsPowerShell ? powerShellPaths?.work ?? powerShellPaths?.shown : undefined : workPlan;
+    const inProject = (shownPlan ?? workPlan) && context.invocationCwd !== undefined ? createProjectMembership(context.invocationCwd) : undefined;
     const workDialect = toolName === "powershell" ? toolName : "bash";
     const staysInProject = (plan = workPlan) => context.invocationCwd !== undefined && conversationCwd !== undefined && plan !== undefined && inProject !== undefined &&
-      (shellPaths ?? powerShellPaths)?.paths.every(path => isPlainProjectPath(path, inProject)) === true &&
+      (plan === powerShellPaths?.code ? powerShellPaths?.commandPaths : (shellPaths ?? powerShellPaths)?.paths)?.every(path => isPlainProjectPath(path, inProject)) === true &&
       workStaysInProject(plan, conversationCwd, context.invocationCwd, workDialect);
     const isolatedRootCommand = nativeShell && !turnPolicy?.unattendedStage && !isStagedTurnSource(overlayTriggerOrigin) &&
       context.sessionId !== undefined && approvalConversationRoot(context.sessionId) === context.sessionId &&
