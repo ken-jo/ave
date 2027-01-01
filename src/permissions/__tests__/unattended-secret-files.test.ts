@@ -1,0 +1,54 @@
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { TEST_FOLDER_NAMES } from "../../shared/test-folder-names.js";
+import { allowKeyMaterialInspectionUnder } from "../sensitive-paths.js";
+import { closedSecretFiles, closedSecretNotices, isClosedSecretFile } from "../unattended-secret-files.js";
+
+const KEY = ["-----BEGIN PRIVATE", "KEY-----\nbWFkZSB1cA==\n"].join(" ");
+
+describe.skipIf(process.platform === "win32")("secret files that are closed while nobody is there", () => {
+  let project = "";
+  let withdraw = (): void => {};
+  const put = (file: string, text = KEY) => {
+    mkdirSync(dirname(join(project, file)), { recursive: true });
+    writeFileSync(join(project, file), text);
+  };
+  beforeEach(() => {
+    project = realpathSync(mkdtempSync(join(tmpdir(), "test-")));
+    withdraw = allowKeyMaterialInspectionUnder(() => [project]);
+  });
+  afterEach(() => { withdraw(); rmSync(project, { recursive: true, force: true }); });
+
+  it("finds the private keys, and the folders that must keep their place", async () => {
+    for (const file of ["a/b/tls.key", "root.pem", "c/id_rsa", ...TEST_FOLDER_NAMES.map(name => `x/${name}/deep/tls.key`), "x/Tests/id_rsa"]) put(file);
+    put("d/public.pem", "-----BEGIN CERTIFICATE-----\nbWFkZSB1cA==\n");
+    const found = await closedSecretFiles(project, [project], new AbortController().signal);
+    expect([...found.keyFiles ?? []].sort()).toEqual([join(project, "a/b/tls.key"), join(project, "root.pem")]);
+    expect(found.locked).toEqual({ folders: [join(project, "a"), join(project, "a/b"), join(project, "c")], wholly: [] });
+  });
+
+  it("closes every key ending in the project when there are too many to name", async () => {
+    for (let index = 0; index < 201; index++) put(`keys/${index}.pem`);
+    const found = await closedSecretFiles(project, [project], new AbortController().signal);
+    expect(found).toMatchObject({ keyFiles: undefined, locked: { folders: [join(project, "keys")] } });
+  });
+
+  it("closes .env files in a test folder too, and opens the keys there only below the project", () => {
+    for (const [file, closed] of [[".env", true], ["test/.env.local", true], [".env.example", false], ["test/id_rsa", false], ["id_rsa", true], ["../id_rsa", true], [".npmrc", false]] as const) {
+      expect(isClosedSecretFile(join(project, file), project), file).toBe(closed);
+    }
+  });
+
+  it("names a refused file, and otherwise the .env files beside a command that failed", () => {
+    put(".env", "A=1"); put(".env.example", "A="); put("open.txt", "open");
+    const say = (output: string, failed = true) => closedSecretNotices(output, project, project, failed).join("\n");
+    expect(say("cat: .env: Operation not permitted", false)).toContain(" .env.");
+    expect(say("SETTING is missing")).toContain(".env");
+    expect(say("SETTING is missing")).not.toContain(".env.example");
+    expect(say("SETTING is missing", false)).toBe("");
+    rmSync(join(project, ".env"));
+    expect(say("cat: open.txt: Operation not permitted")).toBe("");
+  });
+});

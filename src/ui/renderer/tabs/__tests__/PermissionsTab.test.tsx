@@ -916,6 +916,16 @@ describe("PermissionsTab — OS sandbox toggle and capability rendering", () => 
     });
   });
 
+  it.each(["darwin", "linux"] as const)("says which secret files programs cannot read with nobody there, only where that holds: %s", async platform => {
+    const ave = installApi([]);
+    ave.permission.sandboxCapability.mockResolvedValue({ ...await ave.permission.sandboxCapability(), platform });
+    await act(async () => { render(<PermissionsTab />); });
+    await screen.findByTestId("os-sandbox-toggle");
+    const line = screen.queryByTestId("permissions-unattended-secrets");
+    if (platform !== "darwin") { expect(line).toBeNull(); return; }
+    for (const name of [".npmrc", "test, tests, __tests__", "testdata"]) expect(line).toHaveTextContent(name);
+  });
+
   it.each([
     ["en", /this device’s network.*Direct connections.*local addresses are refused.*refuses unspecified addresses, and loopback addresses unless you typed that exact address, or pasted it alone, in the conversation.*Other destinations follow Ave’s network rules/u],
     ["ko", /이 기기의 네트워크.*로컬 주소로 직접 연결할 수 없습니다.*미지정 주소를 거부하고, 루프백 주소는 대화에 그 주소를 직접 입력하거나 그 주소만 붙여 넣은 경우에만 허용합니다.*그 밖의 목적지는 Ave의 네트워크 규칙을 따릅니다/u],

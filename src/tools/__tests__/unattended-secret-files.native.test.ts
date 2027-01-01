@@ -1,12 +1,19 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { execFileSync } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { detectNativePosixShellSupport, initializeRequiredPosixShell } from "../../__tests__/support/native-sandbox.js";
+import { COMMAND_LINE_ALLOW } from "../../__tests__/support/turn-start.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { allowKeyMaterialInspectionUnder } from "../../permissions/sensitive-paths.js";
 import { resetOsSandbox } from "../../permissions/os-sandbox.js";
+import { ApprovalGate } from "../../permissions/approval-gate.js";
+import { PermissionManager } from "../../permissions/permission-manager.js";
+import type { ToolPermissionContext } from "../executor-contract.js";
+import { ToolExecutor } from "../executor.js";
+import { ToolRegistry } from "../registry.js";
 import { BashTool } from "../shell-tools.js";
 
 const KEY = generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } });
@@ -93,5 +100,41 @@ describe.runIf(process.platform === "darwin")("secret files with nobody there", 
     const result = await inScript("echo A=1 > made/.env 2>/dev/null || { mkdir made && echo A=1 > made/.env; }; ls venv/.env && cat venv/.env/inside.txt");
     expect(result).toMatchObject({ isError: false, output: expect.stringContaining("inside") });
     expect(existsSync(join(project, "made/.env"))).toBe(true);
+  });
+
+  it("holds in each mode for a call that nobody is there to answer, and not with a person", async () => {
+    const call = async (command: string, mode: "allow" | "auto" | "strict", start: Partial<ToolPermissionContext>) => {
+      const gate = new ApprovalGate(null), registry = new ToolRegistry(), manager = new PermissionManager(join(project, "..", `${basename(project)}.json`));
+      manager.setMode(mode);
+      registry.register(new BashTool());
+      const permissionContext: ToolPermissionContext = { trustOrigin: "llm-tool-arg", ...start };
+      try {
+        const [result] = await new ToolExecutor(registry, undefined, manager, undefined, gate, undefined)
+          .executeAll([{ id: "call", name: "bash", input: { command } }], { sessionId: `secret-files-${mode}`, executionCwd: project, permissionContext });
+        return String(result?.content);
+      } finally { gate.disposeAll(); }
+    };
+    writeFileSync(join(project, "read.sh"), "cat .env; cat a.txt\n");
+    const nobody = { headless: true };
+    for (const mode of ["allow", "auto", "strict"] as const) {
+      const shown = await call(`grep -r ${MARK} .`, mode, nobody);
+      expect(shown, mode).toContain(`./a.txt:${MARK}`);
+      expect(shown, mode).not.toContain(`./.env:${MARK}`);
+      expect(shown, mode).toMatch(/(?:Not read|읽지 않음): .*\.env/u);
+    }
+    const commandLine = { approvalSurface: "unavailable", start: COMMAND_LINE_ALLOW } as const;
+    for (const [start, seen] of [[commandLine, 1], [{}, 2]] as const) {
+      const shown = await call("sh ./read.sh", "allow", start);
+      expect(shown.match(new RegExp(MARK, "gu")), shown).toHaveLength(seen);
+    }
+  });
+
+  it("names a tracked secret file that git may not read", async () => {
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: project, stdio: "pipe" });
+    git("init", "-q"); git("add", ".env");
+    writeFileSync(join(project, ".env"), `${MARK} changed\n`);
+    const result = await inScript("git add .env");
+    expect(result).toMatchObject({ isError: true });
+    expect(result.output).toMatch(/(?:Not read|읽지 않음): \.env\./u);
   });
 });
