@@ -78,10 +78,10 @@
     </p>
     <section class="grid" aria-label="Permission scenarios">
       <article class="scenario"><h2><span class="tag green">S1</span>Default workspace read</h2><p>Read inside the workspace is allowed without approval and still leaves audit context.</p></article>
-      <article class="scenario"><h2><span class="tag amber">S2</span>Strict read asks</h2><p>Strict mode asks for reads without invoking the reviewer.</p></article>
+      <article class="scenario"><h2><span class="tag green">S2</span>Default mode read</h2><p>Default mode runs an ordinary file read without a card and without the reviewer.</p></article>
       <article class="scenario"><h2><span class="tag amber">S3</span>Out-of-directory write</h2><p>Writes outside the allowed directory switch to directory-scope approval. A read of the same path is admitted without one — the directory list bounds what may be changed, and the sensitive-path deny-list bounds what may be seen.</p></article>
       <article class="scenario"><h2><span class="tag green">S4</span>Auto-review LOW mutation</h2><p>Low-risk foreground mutation can run inline with reviewer and audit disclosure.</p></article>
-      <article class="scenario"><h2><span class="tag amber">S5</span>Auto-review MED mutation</h2><p>Medium foreground mutation routes to the non-modal approval dock; the user remains the authority.</p></article>
+      <article class="scenario"><h2><span class="tag green">S5</span>Auto-review MED mutation</h2><p>Medium-risk foreground mutation runs without a card, like low risk; only high risk can reach the person.</p></article>
       <article class="scenario"><h2><span class="tag red">S6</span>Auto-review HIGH shell</h2><p>High-risk shell or deletion routes to approval and deny-once blocks execution.</p></article>
       <article class="scenario"><h2><span class="tag amber">S7</span>Reviewer disabled</h2><p>Modes without the LLM reviewer ask directly with clearer tool arguments.</p></article>
       <article class="scenario"><h2><span class="tag amber">S8</span>Reviewer missing</h2><p>Missing provider/model/key never silently allows; foreground asks and headless defers or denies.</p></article>
@@ -92,7 +92,7 @@
       <article class="scenario"><h2><span class="tag green">S13</span>Trusted metadata lookup</h2><p>Trusted read-only metadata lookup can pass auto-review LOW where policy permits.</p></article>
       <article class="scenario"><h2><span class="tag amber">S14</span>External content send</h2><p>Sending summaries, files, meeting notes, or user data explains destination and payload before approval.</p></article>
       <article class="scenario"><h2><span class="tag red">S15</span>Unknown or unsafe network</h2><p>Unknown host, non-HTTPS, broad token scope, or sensitive upload risk stays HIGH.</p></article>
-      <article class="scenario"><h2><span class="tag amber">S16</span>Headless network send</h2><p>Headless routines defer non-LOW network sends and expose them through the manual queue button.</p></article>
+      <article class="scenario"><h2><span class="tag amber">S16</span>Headless network send</h2><p>With nobody there, Auto runs a low or medium risk send and refuses a high one. The refusal is recorded, and nothing waits in a queue.</p></article>
     </section>
   </main>
 </body>

@@ -4,18 +4,18 @@ The [decision tree](permission-decision-tree.md) says what holds today. This fil
 
 A change to the tree names the sentence it replaces. That sentence moves here in the same commit, with the date and the sentence that replaced it. Reasons and comparisons belong in the commit message, mechanics in the [design notes](permission-policy-design.md#notes-for-the-decision-tree). Older wordings are in Git; the last text before the rewrite of 2027-01-01 is `docs/architecture/permission-decision-tree.md` at commit `9b4270bb9a`.
 
-## Questions for the owner
+## Owner answers of 2027-01-01
 
-Until an answer arrives the tree shows the rule in force and marks it ❓.
+Given by card on the cases the rewrite left open.
 
-| ❓ | Case | In force now | Recommendation |
-|---|---|---|---|
-| 1 | A schedule in Default reads `a.md`, then `b.md`, with nobody there. | The second read is refused; in Allow it runs. | Let reads in the project run in every mode. A job that may read one file is useless without the second. |
-| 2 | A command-line Allow run reads `~/notes.txt` outside the project, or `.env`. | Both run through the file tool; the same `cat` is refused. | Let the ordinary file run, refuse the secret one, and give `cat` the same two answers. |
-| 3 | Auto, person there: the agent edits a project file that can be restored. | The reviewer looks first and may cause a card; in Default the same edit runs. | Let it run. Auto should not ask more than Default. |
-| 4 | Allow, person there: after reading a web page the agent deletes, moves or copies a project file with the file tool. | Asks once; an edit of the same file runs. | Treat it like the edit wherever it can be restored. |
-| 5 | An MCP server installed from the marketplace starts on a computer that has no isolation. | Each start asks once, though "설치하는 것이 그 서버를 쓰겠다는 승인이다". | Show "runs without isolation here" on the installation page and do not ask at the start. |
-| 6 | No isolation, Default: the person answers "this conversation" on the card; the next command is `make`. | It asks again, because the answer covers only the missing isolation. | Let the answer cover later commands, except what asks once for another reason. |
+| Case | Answer |
+|---|---|
+| Nobody there, Default or Auto: a second project file is read | Project files keep being read. |
+| Command-line Allow run: a file outside the project, or a secret file, is read | Outside files are read, secret files are refused. |
+| Auto, person there: a restorable edit in the project | Runs, as in Default. |
+| Allow, after web content: the file tools delete, move or copy in the project | Runs like an edit; what cannot be restored and protected files keep asking. |
+| A marketplace MCP server starts without isolation | Said at installation, not asked afterwards; required isolation without a proof still does not start. |
+| "This conversation" on the card for missing isolation, then another command | Covers the later commands of the conversation; dangerous deletions, protected files and deny rules keep applying. |
 
 ## Collisions settled on 2027-01-01
 
@@ -64,6 +64,12 @@ The newer owner decision wins. What the code does was read as evidence only.
 | 2026-12-24 | the same words, for restorable edits in Allow | owner answer 2027-01-01 |
 | 2026-12-25 | "It holds on a computer whose isolation is off" for Git in Allow with nobody there | owner answer 2027-01-01 |
 | 2026-12-25 | "위험한 삭제 … 매번 한 번만 허용한다", for drive roots; the sentence itself stays | "드라이브루트삭제는 하네스수준에서 막읍시다" (2027-01-01) |
+| 2026-11-25 | "each start is 질문†", for marketplace MCP servers whose installation said so | owner answer 2027-01-01 |
+| 2026-11-25 | The session answer on the card for missing isolation "never satisfies an ordinary ask" | owner answer 2027-01-01 |
+| 2026-12-06 | With nobody there, a project file is read only as long as the turn read nothing | owner answer 2027-01-01 |
+| 2026-12-27 | Auto: "reviewer for attended requests with user intent" on a restorable project edit | owner answer 2027-01-01 |
+| 2026-12-31 | `copy_path`, `move_file` and `delete_file` "are refused there", after outside content in command-line Allow runs | owner answer 2027-01-01 |
+| 2026-12-31 | "프로젝트 밖 … 거절한다", for reading files with the file tools; the sentence itself stays | owner answer 2027-01-01 |
 | 2026-12-31 | "`git push` … always refused" in command-line Allow runs | owner answer 2027-01-01 |
 | 2026-12-31 | "These keep asking: … a shell … as the program, background starts" | owner answer 2027-01-01 |
 | 2026-12-31 | "새 네트워크 접속은 거절한다", for web pages and extension tools; the sentence itself stays | owner answer 2027-01-01 |
@@ -85,25 +91,21 @@ The newer owner decision wins. What the code does was read as evidence only.
 | 2026-12-10 to 2026-12-13 | App control, unattended failure report, work in the project folder, one grant for site and fetch, enclosing repository. |
 | 2026-12-17 to 2026-12-23 | Approved folders, page scripts, browser code mode, MCP routes, Windows programs, extension dependencies, paired computers. |
 | 2026-12-24 to 2026-12-31 | Allow mode, work after reading, project programs, command-line runs, addresses the person wrote. |
-| 2027-01-01 | Drive roots, skills, four answers by card, this rewrite. |
+| 2027-01-01 | Drive roots, skills, ten answers by card, refusals for form before the card, this rewrite. |
 
 ## Where the code differs
 
-Found by running 19,688 cases against commit `9b4270bb9a` and by reading. Each needs a change in the code or an answer above.
+Found by running 19,688 cases against commit `9b4270bb9a` and by reading. Left out is what the branch for the owner answers of 2027-01-01 changes: background starts and scripts through a shell, Git in Allow with nobody there, new connections of command-line runs, file tools with nobody there, edits after web content, and the six answers above.
 
-1. Background starts and `bash build.sh` ask in isolation.
-2. Everyday Git in Allow with isolation on: refused with nobody there, `git push` also in command-line runs; setting the author name is refused for everyone.
-3. Unpacking an archive outside the project runs in Allow with nobody there; deleting, moving and copying there did too.
-4. In Allow with a person there, an edit after web content and a file read asks once.
-5. After web content and a file read, `cat`, `ls` and `rg` ask once in isolation, and a second web page or an extension tool is refused in command-line Allow runs.
-6. Web content alone changes no answer; the question appears only after a file read as well.
-7. The same outside file asks once when it is written with `..` and follows the mode when written in full.
-8. A command over the analysis limit ends in an error in isolation instead of the card.
-9. A PowerShell deny rule that cannot be checked refuses only over the limit or when the text cannot be parsed.
-10. In Auto with nobody there, deleting, copying and moving project files ran without a saved approval.
-11. A paired phone gets a card for `npm test` in isolation; a paired computer does not.
-12. In isolation, `rm *.txt` asks once in Allow; the row for other commands lets it run.
-13. PowerShell: an unquoted `*.ts` as a path asks; code with `:`, `<` or `>` is refused; `-Recurse` listings and method calls are refused after the person allowed the card.
+1. After web content and a file read, `cat`, `ls` and `rg` ask once in isolation.
+2. Web content alone changes no answer; the question appears only after a file read as well.
+3. The same outside file asks once when it is written with `..` and follows the mode when written in full.
+4. `bash -c` with text Ave can read asks in isolation.
+5. A command over the analysis limit ends in an error in isolation instead of the card.
+6. A PowerShell deny rule that cannot be checked refuses only over the limit or when the text cannot be parsed.
+7. A paired phone gets a card for `npm test` in isolation; a paired computer does not.
+8. In isolation, `rm *.txt` asks once in Allow; the row for other commands lets it run.
+9. PowerShell: an unquoted `*.ts` as a path asks; code with `:`, `<` or `>` is refused; `-Recurse` listings and method calls are refused after the person allowed the card, instead of before it.
 
 The code also decides what no rule says: `sudo`, `su`, `doas`, `eval` and `curl … | sh` are refused before any card; writing to the system's temporary folder from isolation does not ask; only the file-reading tools, not `cat`, count as having read a file.
 

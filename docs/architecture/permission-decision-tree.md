@@ -1,12 +1,12 @@
 # Ave permission decision tree
 
-The one source for who is asked when. A change here needs an owner decision, names the sentence it replaces and moves that one to the [history](permission-decision-history.md). Conditions and mechanics are in the [design notes](permission-policy-design.md#notes-for-the-decision-tree); they may narrow how a rule is carried out, never change its answer. Korean sentences are the owner's words; the English beside them adds only what they leave open. ❓ marks a cell that waits for an [owner answer](permission-decision-history.md#questions-for-the-owner) and shows the rule in force until then.
+Who is asked when. A change here needs an owner decision, names the sentence it replaces and moves that one to the [history](permission-decision-history.md). Conditions and mechanics are in the [design notes](permission-policy-design.md#notes-for-the-decision-tree); they may narrow how a rule is carried out, never change its answer. Korean sentences are the owner's words; the English beside them adds only what they leave open.
 
 ## Words
 
 1. **Runs** (실행): no question. **Refused** (거부): does not run; the model gets the reason and the turn goes on.
 2. **Asks** (질문): a card, which a saved rule or an earlier answer can replace. **Reviewer** (검토): the automatic reviewer answers first. **Asks once** (한 번 질문): a person who is there answers, for this time; no rule, mode, reviewer or memory does, except where [Cards](#cards-and-answers) says so.
-3. **Person there** (사람 있음): the owner can answer now, here or over their own remote connection. An owner who is only away still counts: the card waits. **Nobody there** (사람 없음): no card can be answered, as in a command-line run, or a schedule or job with nobody at the computer.
+3. **Person there** (사람 있음): the owner can answer now, here or over their own remote connection. An owner who is away still counts: the card waits. **Nobody there** (사람 없음): no card can be answered, as in a command-line run, or a schedule or job with nobody at the computer.
 4. **Project** (프로젝트): the conversation's folder, its other project folders, and folders handed in with a run. A conversation without one uses its default work folder; a template stage uses its own workspace.
 5. **Isolated** (격리): a command held by a container that was proven for this start. **Host shell**: a command that is not.
 6. **Protected file** (보호 파일): a name on the [list](#files-and-folders) that this computer runs or obeys later. **Secret file** (비밀 파일): credentials and keys, such as `.env`.
@@ -50,8 +50,7 @@ flowchart TD
   K -->|"파일 읽기 · 설치한 스킬 · 읽기 전용 확장 도구 · 확장 화면의 자기 도구"| RUN
   K -->|"에이전트 탭의 새 사이트 · MCP 서버 스킬의 새 글"| P2
   K -->|"프로젝트 안의 되돌릴 수 있는 수정 · 격리된 프로젝트 작업 · 읽기만 하는 호스트 명령 · 에이전트 탭 조작"| W{"사람 있음?"}
-  W -->|"예, 그 밖"| RUN
-  W -->|"예, 오토의 파일 수정 ❓3"| RV
+  W -->|예| RUN
   W -->|아니오| NB
   K -->|"비밀 파일 읽기 · 되돌릴 수 없거나 프로젝트 밖인 수정 · 새 접속 · 그 밖의 확장 도구 · 그 밖의 명령"| M{"모드"}
   M -->|기본| P2
@@ -79,12 +78,13 @@ flowchart TD
   XA -->|"읽기 · 되돌릴 수 있는 변경"| RUN
   XA -->|"위험한 변경 · 권한 모드 변경"| P1
   XA -->|"메시지 보내기: 새 차례"| S
-  E["격리 없이 확장이나 MCP 서버 시작"] --> EB{"격리가 필수?"}
-  EB -->|예| DENY
-  EB -->|아니오| EP{"사람이 이 컴퓨터에 있음?"}
+  E["격리 없이 확장이나 MCP 서버 시작"] --> EB{"격리가 필수? 설치할 때 알렸나?"}
+  EB -->|필수| DENY
+  EB -->|"마켓플레이스 MCP 서버, 설치 때 알림"| V
+  EB -->|"그 밖"| EP{"사람이 이 컴퓨터에 있음?"}
   EP -->|아니오| DENY
   EP -->|"예, 이 정의를 이미 신뢰함"| V
-  EP -->|"예, 그 밖 ❓5"| ONCE
+  EP -->|"예, 그 밖"| ONCE
   classDef run fill:#d4f7d4,stroke:#2a2,color:#123
   classDef ask fill:#fff3c4,stroke:#c90,color:#321
   classDef rev fill:#dbe8ff,stroke:#36c,color:#123
@@ -97,18 +97,18 @@ flowchart TD
 
 ## Who asks when
 
-Deny rules come first, in every cell. "Nobody there" lists only the modes in which something runs; every other mode is refused. ‡: in Default and Auto the cell holds after a mere file read too.
+Deny rules come first, everywhere. "Nobody there" lists only the modes in which something runs; every other mode is refused, and so is a high risk from the reviewer. ‡: in Default and Auto the cell holds after a mere file read too.
 
 | Action | Default | Auto | Allow | After outside content | Nobody there |
 |---|---|---|---|---|---|
-| Read a file in the project | runs | runs | runs | runs | runs; Default and Auto only as the turn's first such read ❓1 |
-| Read a file outside the project | runs | runs | runs | asks once ‡ | runs ❓2 |
-| Read a secret file | asks | reviewer | runs | asks once ‡ | Allow: runs ❓2 |
+| Read a file in the project | runs | runs | runs | runs | runs |
+| Read a file outside the project | runs | runs | runs | asks once ‡ | runs |
+| Read a secret file | asks | reviewer | runs | asks once ‡ | Auto: reviewer; Allow: runs, but a command-line run refuses |
 | Load an installed skill | runs | runs | runs | runs | runs |
 | Load an MCP server's skill, new or changed text | asks once | asks once | asks once | asks once | refused |
-| Change a project file, restorable | runs | reviewer ❓3 | runs | asks once; Allow: runs ❓4 | Allow: runs; otherwise only with a saved project approval |
+| Change a project file, restorable | runs | runs | runs | asks once; Allow: runs | Allow: runs; otherwise only with a saved project approval |
 | Change a project file, not restorable | asks | reviewer | runs | asks once ‡ | Allow: runs; otherwise only with a saved project approval |
-| Change a secret file in the project | runs | reviewer | runs | asks once ‡ | refused |
+| Change a secret file in the project, restorable | runs | runs | runs | asks once ‡ | refused |
 | Change a file outside the project | asks | reviewer | runs | asks once ‡ | refused |
 | Change a protected file, a dangerous deletion, a link that leads out | asks once | asks once | asks once | asks once | refused |
 | Delete a drive root | refused | refused | refused | refused | refused |
@@ -121,15 +121,16 @@ Deny rules come first, in every cell. "Nobody there" lists only the modes in whi
 | Host shell, anything else | asks | reviewer | runs | asks once ‡ | only with a saved rule |
 | Command too long or complex to judge | asks once | asks once | asks once | asks once | refused |
 | Isolation wanted but not proven | asks once | asks once | asks once | asks once | refused, except the Git Bash rule in [Isolation](#isolation) |
-| Fetch a web page | asks | reviewer | runs | asks once ‡ | Allow: runs |
+| Fetch a web page | asks | reviewer | runs | asks once ‡ | Auto: reviewer; Allow: runs |
 | Web address of this computer that the person wrote | runs | runs | runs | runs | runs |
 | Agent's own browser tab: work in it | runs | runs | runs | runs | refused |
 | Agent's own browser tab: open a new site | asks | asks | asks | asks | refused |
 | Tab the person is logged in to, the person's terminal | conversation's choice, first: asks | same choice | same choice | asks once | refused |
 | Extension or MCP tool declared read-only | runs | runs | runs | asks once ‡ | runs |
 | Extension's own tool, called by its own page | runs | runs | runs | runs | runs |
-| Any other extension or MCP tool | asks | reviewer | runs | asks once ‡ | Allow: runs |
-| Start an extension or MCP server without isolation | asks once ❓5 | asks once ❓5 | asks once ❓5 | asks once | refused |
+| Any other extension or MCP tool | asks | reviewer | runs | asks once ‡ | Auto: reviewer; Allow: runs |
+| Start an extension or MCP server without isolation | asks once | asks once | asks once | asks once | refused |
+| The same for an MCP server from the marketplace whose installation said so | runs | runs | runs | runs | runs |
 | Command text that looks like an upload | asks | reviewer | runs | asks once ‡ | refused |
 | Whatever an ask rule names | asks | asks | asks | asks once | refused |
 | What the person allowed for this conversation | runs | runs | runs | runs | does not count |
@@ -156,7 +157,7 @@ Template stages that a schedule started have [their own rules](#templates-and-sc
 ### After reading
 
 - **Files** (2026-12-24): "사용자가 보낸 대화나 본인 컴퓨터가 맡긴 일에서는 파일을 읽었다는 이유만으로 다시 묻지 않는다. 작업 폴더 안의 되돌릴 수 있는 파일 수정과 격리된 명령은 읽기 전과 같은 규칙을 따른다. 웹, 외부 도구, 다른 에이전트에서 온 내용이 섞인 차례와 보호 파일, 폴더 밖, 네트워크, 격리되지 않은 셸은 지금처럼 묻는다."
-- **Isolated project work** is out of that last sentence (2026-12-31, "묻지 않기"), and so is, in Allow, a restorable edit in the project (owner answer 2027-01-01). Deleting, moving and copying with the file tools still asks once there until ❓4 is answered.
+- **Isolated project work** is out of that last sentence (2026-12-31, "묻지 않기"), and so is, in Allow, a restorable edit in the project (owner answer 2027-01-01). Deleting, moving and copying with the file tools counts as an edit; what cannot be restored still asks.
 - **Allow** (2026-12-24): "허용 모드에서는 파일을 읽었다는 이유만으로 묻거나 거부하지 않는다. 사람이 없는 실행과 격리되지 않은 명령도 읽기 전과 같은 규칙을 따른다. 웹, 외부 도구, 다른 에이전트에서 온 내용이 섞인 차례와 보호 파일은 지금처럼 다룬다."
 - **Allow, project work** (2026-12-31): "허용 모드에서도 웹이나 확장, 다른 에이전트의 내용을 읽은 뒤 격리된 프로젝트 작업은 기본 모드와 같게 묻지 않는다."
 - **Outside the folder** (2026-12-24): "파일을 읽은 뒤 작업 폴더 밖의 파일을 고칠 때 묻는 카드에서도 '이번 대화 동안 허용'을 고를 수 있다." Not for a deletion, a protected or a secret file.
@@ -169,7 +170,7 @@ Template stages that a schedule started have [their own rules](#templates-and-sc
 - Background starts and scripts run through a shell (`bash build.sh`) do not ask either (owner answer 2027-01-01).
 - **Moving and copying** (2026-12-25): "격리된 셸에서 프로젝트 안의 파일을 `mv`나 `cp`로 옮기거나 복사할 때는 묻지 않는다. 같은 이름의 파일을 덮어쓸 때도 같다. `*` 같은 패턴을 쓰거나 프로젝트 밖으로 나갈 때는 지금처럼 묻는다."
 - **Node, Bun, Python** (2026-12-31): "Windows의 격리된 셸은 이 컴퓨터에 설치된 Node, Bun, Python 폴더를 읽고 실행할 수 있다. 그 폴더에는 쓸 수 없고, 로그인 정보가 들어 있을 수 있는 설정 파일은 읽을 수 없다."
-- "Any other kind" in the table: shell text for a shell (`bash -c`), statements for a database, container programs, tools that work on a server, publishing, destructive forms (`rm -rf`, `git clean`, `terraform destroy`), an assignment that changes which program starts, and every path or option Ave cannot read. Joined commands are judged part by part.
+- "Any other kind" in the table: statements for a database, container programs, tools that work on a server, publishing, destructive forms (`rm -rf`, `git clean`, `terraform destroy`), an assignment that changes which program starts, and every path or option Ave cannot read. Joined commands, and text for a shell that Ave can read (`bash -c`), are judged part by part, like the commands themselves.
 - **Deny rules** also judge the fixed text that a command hands to another shell; ask and allow rules judge the command as written (2026-12-25). If Ave cannot tell whether a deny rule matches, it refuses.
 
 ### Git
@@ -181,8 +182,8 @@ Template stages that a schedule started have [their own rules](#templates-and-sc
 
 ### Isolation
 
-- Isolation is on by default. A stored "off" stays off. Each launch is proven anew; an unproven one never becomes a silent host run.
-- **Not proven**: the card offers this time, or this conversation if nothing else asks once. Without isolation, later commands then follow the host shell rows ❓6. A saved rule that matches the command exactly replaces the card while a person is there.
+- Isolation is on by default. A stored "off" stays off. Each launch is proven anew; an unproven one names its cause and never becomes a silent host run.
+- **Not proven**: the card offers this time, or this conversation if nothing else asks once. "This conversation" covers its later commands too; dangerous deletions, protected files and deny rules keep applying (owner answer 2027-01-01). A saved rule that matches the command exactly replaces the card while a person is there.
 - **Git Bash on Windows** is never isolated, so no rule on isolated work applies to it. Its card offers the command for this conversation or as a saved project rule (2026-12-03: “승인 후 실행”, “정확+접두사”). Such a rule also works with nobody there.
 - **Over the person's remote connection** (2026-12-24): “다만 사용자가 원격 연결로 연 대화에서는 그 대화를 연 컴퓨터에 카드가 뜨고, 컴퓨터 앞에 있을 때와 같게 이번 명령 한 번 또는 이번 대화 동안 허용할 수 있다.”
 - **Off for one conversation**: on macOS and Linux the person at this computer can choose that. It answers no card and passes to no helper.
@@ -192,8 +193,9 @@ Template stages that a schedule started have [their own rules](#templates-and-sc
 
 - **Both columns count**: with nobody there, what would ask after outside content is refused. Command-line Allow runs still do everyday Git, read web pages and use extension tools then.
 - **Back to the model** (2026-12-24): "승인할 사람이 없어 거부된 호출은 이유와 함께 모델에게 돌려주고, 차례는 계속된다. 같은 호출은 다시 시도하지 않는다."
+- **Project files keep being read** in Default and Auto, also after a file was read (owner answer 2027-01-01).
 - **Allow, files** (2026-12-24): "허용 모드에서는 사람이 없어도 작업 폴더와 허락한 폴더 안의 파일 수정을 저장된 승인 없이 한다. 보호 파일과 비밀 파일은 지금처럼 거부한다." Deleting, moving, copying and unpacking count as changing the place they write to or remove from.
-- **Command-line runs with Allow** (2026-12-31): "명령줄에서 허용으로 실행한 작업은 앞에 사람이 없어도 격리된 명령을 묻지 않고 실행한다. 프로젝트 밖, 보호된 파일, 새 네트워크 접속은 거절한다." Only the one turn the owner starts here counts, not a stored Allow mode, a helper or a schedule. The refusal of new connections is for shell commands; web pages and extension tools run (owner answer 2027-01-01).
+- **Command-line runs with Allow** (2026-12-31): "명령줄에서 허용으로 실행한 작업은 앞에 사람이 없어도 격리된 명령을 묻지 않고 실행한다. 프로젝트 밖, 보호된 파일, 새 네트워크 접속은 거절한다." Only the one turn the owner starts here counts, not a stored Allow mode, a helper or a schedule. The refusal of new connections is for shell commands; web pages and extension tools run. Such a run reads files outside the project, never secret ones (owner answers 2027-01-01).
 - **Their files** (2026-12-31): "명령줄에서 허용으로 실행한 작업은 웹이나 파일을 읽은 뒤에도 프로젝트 안의 파일을 묻지 않고 읽고 고친다. 보호된 파일은 거절한다. 확장 기능이나 다른 에이전트의 내용을 읽은 뒤에도 같다."
 - Such a run still refuses tools that work on a server (`gh`, `aws`, `kubectl`, `ssh`) unless they only read, database clients, container programs, publishing, commands that a rule names, and commands that no isolation holds, apart from everyday Git. After outside content and a file read it also refuses commands that delete.
 
@@ -204,7 +206,7 @@ Template stages that a schedule started have [their own rules](#templates-and-sc
 - **Agent's browser** (2026-11-08): the card for a new site offers this site, any site, or no, for this conversation. Helpers do not inherit it. Uploading a file there asks once.
 - **One answer** (2026-12-11): "fetch 는 두개를 묶도록하자. 그게맞겠다". Allowing this site also answers `web_fetch` to it, and the other way round; "any site" does not.
 - Scripts in a page (`browser_eval`) and fetches from it (`browser_fetch`) need this exact site allowed and a person there (2026-12-17). Browser steps written as code are judged one by one.
-- **The person's tabs and terminal** (2026-11-02) share one choice per conversation: 이 세션 모두 허용, 오토, 모두 질문. Deny and ask rules, sign-in, payment and the upload check come before it. What the person types there is theirs and never asked.
+- **The person's tabs and terminal** (2026-11-02) share one choice per conversation: 이 세션 모두 허용, 오토, 모두 질문. Deny and ask rules, sign-in, payment and the upload check come before it. What the person types there is never asked.
 - **Other programs** (2026-12-10, "원격 사용자도 응답 가능"): only listed commands. Changing the chat model counts as reversible only while another model reviews.
 - **Sharing a link** (2026-12-24): 아티팩트 링크 공유: 사용자가 직접 누른 때에만 그 아티팩트 하나를 ngrok 링크로, 프라이빗은 임시 번호를 아는 사람만, 퍼블릭은 링크를 가진 누구나 볼 수 있게 열고, 사용자가 중지하거나 정한 시간이 지나거나 Ave가 끝나면 닫는다. 짝지은 내 컴퓨터의 원격 연결에서 직접 누른 것도 포함한다. 그 밖의 LAN·Funnel·공개 링크는 계속 거부한다.
 
@@ -215,12 +217,13 @@ Template stages that a schedule started have [their own rules](#templates-and-sc
 - **Skills** (2027-01-01): "스킬은 설치할 때만 묻고, 설치된 뒤에는 묻지 않고 불러온다." "MCP 서버가 제공하는 스킬은 내용이 바뀌면 묻는다." A project's own skills load once the person trusts the project.
 - **Extension pages** (2026-12-24): 설치한 확장의 화면이 그 확장 자신의 도구를 부를 때는 묻지 않는다. 확장이 되돌릴 수 없다고 적은 도구, 다른 확장이나 Ave의 도구, 모델이 부르는 호출은 지금처럼 다룬다. (2026-12-25): "확장 화면이 대화에 글을 넣거나 Ave나 다른 확장의 도구를 부를 때는 지금처럼 확인한다."
 - **Read-only** is what the extension declares; each effect of the tool is still checked.
-- **MCP servers from the marketplace** (2026-12-25): 조직 정책이 없거나 사용자 승인 서버를 허용하면, 마켓플레이스에서 MCP 서버를 설치하는 것이 그 서버를 쓰겠다는 승인이다. 조직 정책이 금지하면 지금처럼 거부한다.
+- **MCP servers from the marketplace** (2026-12-25): 조직 정책이 없거나 사용자 승인 서버를 허용하면, 마켓플레이스에서 MCP 서버를 설치하는 것이 그 서버를 쓰겠다는 승인이다. 조직 정책이 금지하면 지금처럼 거부한다. The page also says when the server will run without isolation here; its starts then do not ask (owner answer 2027-01-01).
 - **Their data** (2026-12-25): "격리한 MCP 서버는 자기 데이터 폴더에 쓸 수 있다. 다른 서버의 데이터 폴더와 자기 프로그램이 있는 폴더에는 쓸 수 없다."
 - **Isolation per server** (2026-12-18): "on" waits for the proof and is refused without it; "off" needs the owner's choice for exactly this definition and the owner at this computer at each start. An isolated server reaches only the addresses and the one folder approved for it in Settings; anything else is refused, never asked.
-- **Starts without isolation**: each card is for one start. On Windows, where the container itself cannot hold a program, the person at this computer may also trust its exact definition (2026-12-03). Required isolation is never waived.
+- **Starts without isolation**: each card is for one start. On Windows, where the container itself cannot hold a program, the person at this computer may also trust its exact definition (2026-12-03). Required isolation without a proof never starts.
 - **An approved folder** (2026-12-17, "승인한 폴더만 허용 (권장)") gives one extension reading in that one folder, until withdrawn.
-- **Document engine** (2026-11-28): the person installs it like any app; it runs without isolation and gets only copies.
+- **Ave's own background features on Windows** (2026-11-25) run without isolation; a switch, on at first, ends that.
+- **Document engine** (2026-11-28): installed like any app, it runs without isolation and gets only copies.
 
 ### Remote people and computers
 
@@ -236,7 +239,7 @@ Template stages that a schedule started have [their own rules](#templates-and-sc
 
 - **Answers** (2026-12-24): asked "대화에서 '이번 대화 동안 허용'한 폴더와 파일은 그 대화가 부른 도우미 에이전트도 다시 묻지 않고 고치게 할까요?", the owner said "고치고". Allowed commands hold there too, and an answer on the helper's card is the conversation's answer.
 - **Edits** (2026-12-25): "대화를 위해 일하는 하위 에이전트가 작업 폴더 안에서 되돌릴 수 있게 고치는 것도 대화가 직접 고칠 때처럼 묻지 않는다." Isolated project work likewise.
-- **Reports** (2026-12-25): "대화를 위해 일하는 하위 에이전트가 파일만 읽고 보고한 내용은 대화가 파일을 읽은 것과 같이 다룬다." Any other report is outside content, and a helper starts with the outside content of the turn that started it.
+- **Reports** (2026-12-25): "대화를 위해 일하는 하위 에이전트가 파일만 읽고 보고한 내용은 대화가 파일을 읽은 것과 같이 다룬다." Any other report is outside content; a helper inherits its caller's outside content.
 - **No isolation** (2026-12-25): "격리 없이 실행을 허용한 것은 도우미에게 이어지지 않는다."
 - A helper of a schedule, a template or another computer inherits no answers, and no helper inherits the choice for the person's tabs and terminal.
 
@@ -244,25 +247,24 @@ Template stages that a schedule started have [their own rules](#templates-and-sc
 
 - **Scheduled stages** (2026-12-25): "예약 실행 단계는 묻지 않는다. 확정된 범위 안에서만 움직이고, 명령은 지금 모드를, 파일 수정은 저장된 프로젝트 승인을 따른다. 허용 모드에서는 파일 수정에 저장된 승인이 필요 없다. 그 밖의 허용 규칙과 승인은 쓰지 않는다. 거부 규칙은 그대로 적용하고, 물어야 하는 것은 거부한다." This depends on how the run started, not on who is there; its commands follow the table's last column.
 - The confirmed range only narrows: local reads in the stage's workspace and named folders, named domains, and named tools, which the reviewer may still refuse. It never holds a host shell, secrets, sign-in, the person's tabs, or a change of settings.
-- Nothing leaves a scheduled run. Publishing, sending, pushing and buying become outputs that a person approves one by one (2026-11-16).
+- Nothing leaves a scheduled run. Publishing, sending, pushing and buying become outputs a person approves one by one (2026-11-16).
 - A run starts only from the exact version the person confirmed. Confirming, approving a plan or attaching a schedule is the person's own act, here or over their own connection; it lets stages start and allows no tool.
 - Stages a person starts themselves follow the table. "Allow for this run" holds for all stages of that run (2026-11-16).
 
 ### Cards and answers
 
-- **For this conversation** (2026-12-25): "이번 대화 동안 허용한 폴더, 파일, 명령은 파일이나 웹, 확장의 내용을 읽은 뒤에도 다시 묻지 않는다. 격리되지 않은 명령도 같다. 아직 허용하지 않은 명령, 새 네트워크 접속, 다른 에이전트가 보낸 메시지가 섞인 차례는 지금처럼 묻는다." A command counts only in its exact text and folder. It ends with the conversation or when Ave restarts.
+- **For this conversation** (2026-12-25): "이번 대화 동안 허용한 폴더, 파일, 명령은 파일이나 웹, 확장의 내용을 읽은 뒤에도 다시 묻지 않는다. 격리되지 않은 명령도 같다. 아직 허용하지 않은 명령, 새 네트워크 접속, 다른 에이전트가 보낸 메시지가 섞인 차례는 지금처럼 묻는다." A command counts only in its exact text and folder, apart from the "not proven" card. It ends with the conversation or Ave's restart.
 - **Who may answer "asks once" beyond this time**: that conversation answer; the card for an edit outside the folder after a file read; the "not proven" card; a trusted definition on Windows; everyday Git in Allow. Nothing else.
-- **An answer counts only for the question shown** and is checked again just before it runs. A changed call, folder or program, or a withdrawn right, refuses it.
+- **Never a card, then a refusal**: a refusal for form, such as a PowerShell line its tool cannot run, comes before any card, with a person there or not.
+- **An answer counts only for the question shown**, checked again before it runs. A changed call, folder or program, or a withdrawn right, refuses it.
 - **Reviewer** (2026-10-30): a low or medium risk runs. On high, the model accepts the refusal, quotes once a message in which the person allowed it, or asks for a card. Errors and repeated refusals go to the card. The reviewer never sees "asks once" and never overrides a rule.
 - **Hooks** may block a call or change its input; they never allow one.
 - **Safety filter**: 안전 필터: 모델에 전달되는 도구 결과를 숨기거나 표시할 뿐, 어떤 권한 결정도 바꾸지 않는다.
-- **Saved memory** grants nothing, and as outside content it can only cause a question.
 
 ## Limits
 
 - **Unknown never means allowed.** An effect Ave cannot read asks. A judge that does not answer (a broken rule file, a silent helper) refuses, and no person can waive that.
-- **A start can fail before this tree**: isolation that cannot be set up names its cause and never switches to another way.
-- **Checks and use**: a program already running as the same user can change a file between Ave's check and its use. This is accepted.
+- **Checks and use**: a program already running as the same user can change a file between Ave's check and its use. Accepted.
 - **Upload check**: it reads the command text and is no wall. The wall is the isolation's own connection list; a host shell has none.
 - **Page scripts** the person allowed can reach any network and act on the page.
 - **Installed marketplace packages** stay when the company's source policy changes; that policy acts on installing and updating. Withdrawn versions are switched off.
