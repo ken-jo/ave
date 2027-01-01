@@ -1,10 +1,11 @@
 // Owner decision 2027-01-01: an isolated command may commit in a linked worktree whose main repository lies outside the project, when both name each other.
 // Real git in the real container.
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { detectNativePosixShellSupport, initializeRequiredPosixShell } from "../../__tests__/support/native-sandbox.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { resetOsSandbox } from "../../permissions/os-sandbox.js";
@@ -38,12 +39,12 @@ describe.runIf(posix)("an isolated command in a linked worktree", () => {
     if (!available && process.env.AVE_REQUIRE_SANDBOX_CASES === "1") {
       throw new Error(`AVE_REQUIRE_SANDBOX_CASES=1 but the ${platform} native shell detector refused the route: ${JSON.stringify(support)}`);
     }
-    if (available) await initializeRequiredPosixShell({ allowedDomains: [] });
   });
-  afterAll(async () => { if (available) await resetOsSandbox(); });
 
-  beforeEach((test) => {
+  beforeEach(async (test) => {
     if (!available) test.skip("The native confinement route is unavailable");
+    // Linux sets its runtime folder up anew for every test.
+    await initializeRequiredPosixShell({ allowedDomains: [] });
     root = realpathSync(mkdtempSync(join(tmpdir(), "ave-linked-worktree-")));
     main = join(root, "main");
     store = join(main, ".git");
@@ -59,7 +60,9 @@ describe.runIf(posix)("an isolated command in a linked worktree", () => {
     git(main, "worktree", "add", "-q", "-b", "topic", project);
     git(main, "worktree", "add", "-q", "-b", "side", other);
   });
-  afterEach(async () => { if (root !== "") await cleanupTmpDir(root); root = ""; });
+  afterEach(async () => {
+    try { if (available) await resetOsSandbox(); } finally { if (root !== "") await cleanupTmpDir(root); root = ""; }
+  });
 
   it("commits, amends and makes branches while another worktree is open", async () => {
     const trunk = git(main, "rev-parse", "trunk"), side = git(other, "rev-parse", "side");
@@ -91,12 +94,10 @@ describe.runIf(posix)("an isolated command in a linked worktree", () => {
   it.each([["gc", "project"], ["geometric", "project"], ["gc", "main"], ["geometric", "main"]])("leaves nothing half done when a commit starts git's own clean-up: %s, in %s", async (strategy, where) => {
     // The same in the main checkout as an ordinary project.
     if (where === "main") project = main;
-    const many = join(root, "many");
-    mkdirSync(many);
-    const files = Array.from({ length: 1500 }, (_, index) => join(many, `${index}`));
-    for (const file of files) writeFileSync(file, file.slice(many.length));
-    execFileSync("git", ["hash-object", "-w", "--stdin-paths"], { cwd: main, input: files.join("\n") });
-    // Git looks in this one folder to guess how many loose objects there are.
+    // Git guesses the number of loose objects from this one folder, so a few that fall into it are enough.
+    const few = Array.from({ length: 2000 }, (_, index) => `loose ${index}`)
+      .filter(text => createHash("sha1").update(`blob ${text.length}\0${text}`).digest("hex").startsWith("17"));
+    for (const text of few) execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: main, input: text });
     expect(readdirSync(join(store, "objects", "17")).length).toBeGreaterThan(1);
     for (const key of ["gc.auto", "maintenance.geometric-repack.auto"]) git(main, "config", key, "1");
     git(main, "config", "maintenance.strategy", strategy);
@@ -163,9 +164,9 @@ describe.runIf(posix)("an isolated command in a linked worktree", () => {
         await denyWrite(denied);
         expect(await commit(), denied).toMatchObject({ isError: true });
       }
-      // One closed branch stays as it is, also by a pattern that begins above the folder, and the others go on.
+      // One closed branch stays as it is, also by a pattern that begins above the folder, and the others go on. Linux holds paths only.
       const trunk = join(store, "refs", "heads", "trunk"), before = readFileSync(trunk, "utf8");
-      for (const denied of [trunk, join(main, "**", "trunk"), "**/trunk"]) {
+      for (const denied of [trunk, ...(process.platform === "darwin" ? [join(main, "**", "trunk"), "**/trunk"] : [])]) {
         await denyWrite(denied);
         expect(await inScript(`printf x > '${trunk}'`), denied).toMatchObject({ isError: true });
         expect(await inScript("git branch -f trunk HEAD"), denied).toMatchObject({ isError: true });
