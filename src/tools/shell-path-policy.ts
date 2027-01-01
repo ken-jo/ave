@@ -2602,6 +2602,8 @@ interface ShellWriteTargetProof {
   unmappedFile?: true;
   /** curl or wget sends text that a variable or a substitution adds to. */
   composedTransfer?: true;
+  /** A word of curl or wget holds something that the text does not show. */
+  unreadTransfer?: true;
   createsRepository?: true;
   deletesDriveRoot?: true;
   /** Control folders of the repositories the command creates where none was before. */
@@ -3050,6 +3052,7 @@ function findShellPathPolicyViolationInDecision(
         && (verb === "curl" || projectedSlots.programIndices?.has(index) || !projectedSlots.nonPathIndices.has(index) || projectedSlots.extraCandidates.some((path) => path.index === index)) ? [index] : []);
       if (targetProof && words.some((word, index) => argv[index] === undefined && (isTransferData(word, projectedSlots.transferValues?.get(index))
         || ["curl", "wget"].includes(verb) && isQuotedRemoteUrl(word) && word.parts.some((part) => part.kind === "substitution")))) targetProof.composedTransfer = true;
+      if (targetProof && ["curl", "wget"].includes(verb) && argv.includes(undefined)) targetProof.unreadTransfer = true;
       for (const unknown of unknowns) {
         if (isUnknownWriteTarget(verb, unknown, argv, knownArgv, projectedSlots, words[unknown])) onUnknownWrite?.(`${POSSIBLY_PROTECTED_WRITE}${words[unknown]?.source.raw ?? "unresolved operand"}`);
         else if (evidence && words[unknown]?.source.raw.startsWith("~/")) {
@@ -3185,6 +3188,8 @@ export function inspectPosixShellPermissionPaths(command: string, cwd: string, f
   /** It names an absolute path that is no folder of this computer, so it lies outside every project. */
   /** curl or wget sends text that a variable or a substitution adds to. */
   composedTransfer?: true;
+  /** A word of curl or wget holds something that the text does not show. */
+  unreadTransfer?: true;
   unmappedFile?: true;
 } {
   prepared ??= { command, analysis: analyzeShell(command, "bash", { totalTokens: MAX_SHELL_ANALYSIS_TOKENS }) };
@@ -3205,6 +3210,7 @@ export function inspectPosixShellPermissionPaths(command: string, cwd: string, f
     ...(targetProof.unresolvedFile ? { unresolvedFile: true as const } : {}),
     ...(targetProof.unmappedFile ? { unmappedFile: true as const } : {}),
     ...(targetProof.composedTransfer ? { composedTransfer: true as const } : {}),
+    ...(targetProof.unreadTransfer ? { unreadTransfer: true as const } : {}),
     ...(targetProof.gitWorkOnly && !targetProof.unresolvedFile && targetProof.commands > 0 && !unknownProtectedWrite ? { gitWorkOnly: true as const } : {}) };
 }
 
