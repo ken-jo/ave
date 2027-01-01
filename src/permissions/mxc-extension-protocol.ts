@@ -107,7 +107,7 @@ function overlapsDependency(path: string, root: string): boolean {
   return isWindowsPathAtOrUnder(path, root) || isWindowsPathAtOrUnder(root, path);
 }
 
-function isReleasableCommand(commandLine: string): boolean {
+export function isReleasableCommand(commandLine: string): boolean {
   return commandLine.length > 0 && !commandLine.includes("\0") && Buffer.byteLength(JSON.stringify(commandLine)) <= MXC_RELEASED_COMMAND_MAX_BYTES;
 }
 
