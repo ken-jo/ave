@@ -821,3 +821,9 @@ function toolResultIsStubbed(row: Extract<GenericMessage, { role: "tool_result" 
 function toolResultIsMarkable(row: Extract<GenericMessage, { role: "tool_result" }>): boolean {
   return !toolResultIsStubbed(row) && !isBoundedSkillReadResult(row);
 }
+
+/** When the conversation began, by the time its first message was stored with. 0, older than every file, when that is not known: its first messages were summarized. */
+export function conversationBegan(messages: readonly GenericMessage[]): number | undefined {
+  if (messages.length === 0) return undefined;
+  return messages.some(({ meta }) => meta?.compactBoundary === true) ? 0 : messages[0]?.meta?.createdAt ?? 0;
+}

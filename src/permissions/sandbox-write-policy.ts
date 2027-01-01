@@ -15,6 +15,7 @@ import { projectRulesDirectory } from "./rules/project-rule-files.js";
 import { PROTECTED_ROOT_ENTRIES, canonicalizePathForMatch, caseFoldForMatch } from "./sensitive-paths.js";
 import { sandboxQuarantineRoot } from "./sandbox-quarantine.js";
 import { t } from "../i18n/index.js";
+import { globToRegex } from "./linux-read-deny-glob-pattern.js";
 import { policyFloorRow, policyGrantRow, type PolicyGrantRow } from "./policy-model.js";
 
 // Git execution controls use platform-specific rules and the Linux post-command sweep; exclude .git from this shared floor so objects/refs remain writable without creating absent mountpoints. Keep .gitconfig and .githooks denied.
@@ -547,8 +548,10 @@ function addInheritedGitConfigHookPaths(workingDirectories: readonly string[], p
   }
 }
 
-function addInheritedGitHookPaths(roots: readonly string[], paths: Set<string>, routingPins: Set<string>, budget: GitMetadataBudget): void {
+/** Returns, per root, the nearest folder at or above it that holds a `.git`. */
+function addInheritedGitHookPaths(roots: readonly string[], paths: Set<string>, routingPins: Set<string>, budget: GitMetadataBudget): ReadonlyMap<string, string> {
   addInheritedGitConfigHookPaths(roots, paths, routingPins, budget);
+  const repositories = new Map<string, string>();
   for (const root of roots) {
     let current = root;
     for (let depth = 0; depth < MAX_REPOSITORY_ANCESTORS; depth += 1) {
@@ -558,6 +561,7 @@ function addInheritedGitHookPaths(roots: readonly string[], paths: Set<string>, 
       catch (error) { if (!isMissingPath(error)) throw error; }
       if (identity?.isSymbolicLink()) throw new Error("Linked sandbox Git markers are unsupported");
       if (identity?.isDirectory() || identity?.isFile()) {
+        repositories.set(root, current);
         let gitDir = marker;
         if (identity.isFile()) {
           const pointer = readGitMetadata(marker, budget) ?? "";
@@ -581,6 +585,7 @@ function addInheritedGitHookPaths(roots: readonly string[], paths: Set<string>, 
       if (depth === MAX_REPOSITORY_ANCESTORS - 1) throw new Error("Sandbox Git hook ancestry exceeds its depth limit");
     }
   }
+  return repositories;
 }
 
 function hasGitHead(directory: string): boolean {
@@ -861,6 +866,8 @@ export function buildMandatorySandboxWritePolicy(
   protectedRoutingPaths: readonly string[] = [],
   inheritedWriteDenies: readonly string[] = [],
   target?: "seatbelt",
+  /** The project of a contained Windows command. Without it every missing `.git` stays denied. */
+  project?: string,
 ): {
   allowWrite: string[];
   denyWrite: FilesystemPathEntry[];
@@ -918,7 +925,7 @@ export function buildMandatorySandboxWritePolicy(
   const mandatoryPaths = new Set(paths);
   const routingPins = new Set<string>();
   const roots = [...new Set(rootSnapshots.map(root => root.physical))];
-  addInheritedGitHookPaths(roots, paths, routingPins, budget);
+  const repositories = addInheritedGitHookPaths(roots, paths, routingPins, budget);
   const rootIdentities = new Map(roots.map(root => [root, gitEntryIdentity(root)] as const));
   const bareRoots = new Set(classifyNonRepositoryWriteRoots(roots, budget));
   const absent = new Set<string>();
@@ -983,7 +990,16 @@ export function buildMandatorySandboxWritePolicy(
   const withinRetained = (path: string): boolean => retained.some(root => isPhysicalPathWithin(root, path));
   const closedGitContainers = controls.containers.filter(({ path, parent }) => parent?.opened !== false && withinRetained(path))
     .map(({ path, openStores }) => ({ path, openStores: openStores.filter(withinRetained) }));
+  // A Windows container reads a write-denied absent name as unreadable, so git would not find a repository above it. Such a marker loses its deny
+  // when a folder above, up to an enclosing writable root, has a `.git`. The project's own marker never does.
+  const projectRoot = project === undefined ? undefined : resolvePolicyPath(project, process.cwd());
+  const enclosedVacantMarkers = new Set(projectRoot === undefined ? [] : windowsVacantGitMarkers.filter((marker) => {
+    const own = dirname(marker), repository = repositories.get(own);
+    return repository !== undefined && retained.some(root => isPhysicalPathWithin(root, repository))
+      && !(isPhysicalPathWithin(own, projectRoot) && isPhysicalPathWithin(projectRoot, own));
+  }));
   for (const path of discovered) {
+    if (enclosedVacantMarkers.has(path)) continue;
     // Revoked roots are read-only through the default filesystem jail. Never put a deny on their ancestor: it would also override retained child grants.
     if (retained.some(root => isPhysicalPathWithin(root, path) || isPhysicalPathWithin(path, root))
       || !roots.some(root => isPhysicalPathWithin(root, path))) {
@@ -1034,13 +1050,35 @@ export function buildMandatorySandboxWritePolicy(
   return {
     allowWrite: retained, denyWrite: backendEntries,
     windowsRequiredWriteDenies: [...windowsRequiredWriteDenies].map(nativeWriteDenyPath),
-    windowsVacantGitMarkers,
+    windowsVacantGitMarkers: windowsVacantGitMarkers.filter(marker => !enclosedVacantMarkers.has(marker)),
     windowsOwnWorktreeConfigs: [...windowsOwnWorktreeConfigs],
     routingPins: [...routingPins],
     narrowedWriteRoots: [...narrowed].map(([root, entry]) => ({ root, ...entry })),
     closedGitContainers,
     ...(process.platform === "linux" ? { gitControlSnapshot: restrictSandboxGitControlSnapshot(
       { roots: rootIdentities, bareRoots, markers, markerStores, stores, absent }, retained) } : {}),
+  };
+}
+
+/** Whether a command isolated to `writeRoots` can write a path, by the same denials its container gets. */
+export function createSandboxWriteTest(writeRoots: readonly string[]): (path: string) => boolean {
+  const fold = (path: string): string => caseFoldForMatch(canonicalizePathForMatch(path));
+  const within = (path: string, folder: string): boolean => path === folder || path.startsWith(folder.endsWith("/") ? folder : `${folder}/`);
+  const roots = writeRoots.map(fold);
+  let closed: ((path: string) => boolean) | undefined;
+  return path => {
+    const asked = fold(path);
+    if (!roots.some(root => within(asked, root))) return false;
+    if (closed === undefined) {
+      const { denyWrite, closedGitContainers } = withLocalityDecision(() => buildMandatorySandboxWritePolicy(writeRoots));
+      const isPattern = (entry: FilesystemPathEntry): entry is string => typeof entry === "string" && /[*?[\]]/u.test(entry);
+      const patterns = denyWrite.filter(isPattern).map(entry => new RegExp(globToRegex(entry), "u"));
+      const denied = denyWrite.filter(entry => !isPattern(entry)).map(entry => fold(typeof entry === "string" ? entry : entry.path));
+      const containers = closedGitContainers.map(entry => ({ path: fold(entry.path), open: entry.openStores.map(fold) }));
+      closed = at => denied.some(entry => within(at, entry)) || patterns.some(pattern => pattern.test(at))
+        || containers.some(entry => within(at, entry.path) && !entry.open.some(store => within(at, store)));
+    }
+    return !closed(asked);
   };
 }
 
