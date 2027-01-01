@@ -17,7 +17,7 @@ import {
 } from "./powershell-command-policy.js";
 import { literalRuleWord } from "./rule-specifier.js";
 import { MAX_LITERAL_COMMAND_LENGTH } from "./shell-prefix-values.js";
-import { type ShellCommandInput } from "./shell-prefix-policy.js";
+import type { ShellCommandInput } from "./shell-prefix-policy.js";
 import { encodedPowerShellExecutionReason } from "./powershell-encoded-command.js";
 import { inspectPosixShellCommand, inspectLiteralShellArgvFacts, literalNativeBoundary, sensitivePathInArgumentText, sensitivePathInLiteralArgumentText } from "./shell-exfiltration.js";
 import type { VerifiedArgvResolver } from "./verified-argv-authority.js";
@@ -327,7 +327,7 @@ class Lexer {
         if (previous && /[:=+]/.test(previous)) token.adjacent = true;
         const following = src[this.index];
         if (following && !/[\s;|&(){},=+\-<>]/.test(following)) throw new PsUnreadable("unsupported adjacent string fragment");
-        if (following && /[=+\-]/.test(following)) token.adjacent = true;
+        if (following && /[=+-]/.test(following)) token.adjacent = true;
         else if (previous === "=") token.optionValue = true;
         pushToken(token);
         continue;
@@ -2079,7 +2079,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   const add = (binding: FilesystemArgumentBinding, effect: "read" | "write", deleting = false, literalPath = false, directory = currentDirectory) => {
     // The FileSystem provider qualifier names the same file, so the remainder gets the ordinary floor checks.
     let value = binding.value.replace(/^(?:(?:Microsoft\.PowerShell\.Core\\)?FileSystem::)+/i, "");
-    if (effect === "write" && (binding.dynamic || !literalPath && /[*?\[\]]/.test(value))) {
+    if (effect === "write" && (binding.dynamic || !literalPath && /[*?[\]]/.test(value))) {
       unknownProtectedWrite ??= "The shell write target may resolve to a protected path.";
     }
     // A wildcard in a written folder is a file of that folder and each protected name it finds there; a redirect has no folder here.
@@ -2105,7 +2105,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
       }
       value = value.replace(homePrefix, environment.HOME);
     }
-    if (!literalPath && /[*?\[\]]/.test(value)) unproven = true;
+    if (!literalPath && /[*?[\]]/.test(value)) unproven = true;
     if (!inspectHostFiles) {
       // The guest runs Linux pwsh, whose provider reads `\` as a separator.
       for (const reading of powerShellProviderPathReadings(value, true)) {
@@ -2283,6 +2283,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     const sourceEffect = policy.sourceEffect ?? effect;
     const bindings = filesystemArgumentBindings(stage, stageEnvironment);
     unproven ||= bindings.unproven;
+    for (const upload of bindings.named.get("infile") ?? []) add(upload, "read");
     if (writes && bindings.splat) unknownProtectedWrite ??= "Runtime splatting may replace the shell write destination.";
     // `Get-ChildItem <root> | Remove-Item -Recurse` deletes what the stage before it lists.
     const removes = stage.name === "remove-item" && stage.raw.some((word) => /^-r[a-z]*(?::\$true)?$/iu.test(word));
@@ -2346,7 +2347,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
       if (!inspectHostFiles) {
         currentDirectory = null;
         unproven = true;
-      } else if (conditional || !target || target.dynamic || /[*?\[\]]/.test(target.value) || currentDirectory === null) currentDirectory = null;
+      } else if (conditional || !target || target.dynamic || /[*?[\]]/.test(target.value) || currentDirectory === null) currentDirectory = null;
       else {
         // A location with two possible readings has no single next directory.
         const [reading, alternate] = powerShellProviderPathReadings(target.value);
@@ -2454,7 +2455,7 @@ function traversalStage(pipeline: PsPipeline, stageIndex: number): TraversalStag
     return { name: target === undefined ? undefined : canonicalName(target), args: traversalArguments(tokens.slice(2)) };
   }
   // A digit-led word is a number unless it names a known command (`7z`).
-  if (head === undefined || head.kind === "group" || head.quoted || /^[$@\[(-]/.test(head.text)
+  if (head === undefined || head.kind === "group" || head.quoted || /^[$@[(-]/.test(head.text)
     || (/^\d/.test(head.text) && POWERSHELL_COMMAND_POLICIES[canonicalName(head.text)] === undefined)) return null;
   const literal = literalWordValue(head);
   const name = literal === undefined ? undefined : canonicalName(literal);

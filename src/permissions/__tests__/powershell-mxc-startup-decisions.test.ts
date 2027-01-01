@@ -92,11 +92,17 @@ describe("confined native shell startup decisions", () => {
     }
   });
 
+  it.each(["Set-Content -Path ../outside.txt -Value y", "New-Item -ItemType Directory -Path ../outside", "Get-Content ../outside.txt"])(
+    "gives a parent path the answer of the same place written in full: %s", command => {
+      const answer = ({ decision, reasonCode, forceModal }: ReturnType<typeof check>) => ({ decision, reasonCode, forceModal });
+      expect(answer(check(command, MXC_PLAN))).toEqual(answer(check(command.replace("..", root), MXC_PLAN)));
+    });
+
   it.each([
-    "Set-Content -Path ../outside.txt -Value y", "Remove-Item -Recurse child",
+    "Remove-Item -Recurse child",
     "Set-Content -Path x.txt -Value y; & $x", "& $x",
     "Set-Content -Path .git/config -Value y", "New-Item -ItemType SymbolicLink -Path d",
-    "New-Item -ItemType Directory -Path ../outside", "New-Item -ItemType Directory -Path .git/config",
+    "New-Item -ItemType Directory -Path .git/config",
     "New-Item -ItemType Directory -Path d -Name ../outside",
   ])("retains approval for external, destructive, opaque or protected actions: %s", command => {
     expect(check(command, MXC_PLAN).decision).toBe("ask");

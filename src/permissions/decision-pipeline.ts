@@ -371,9 +371,9 @@ export function decidePermission(request: PermissionDecisionRequest): Permission
       // The grant answers only this floor: the ordinary stages still decide without a reviewer, and a secret, a destructive command or a surface of the person keeps the floor's card.
       const { floor: _floor, floorSessionEligible: _eligible, reviewer: _reviewer, ...ordinary } = request;
       const decided = decidePermission(ordinary);
-      // Owner answer 2027-01-01: the yes for the conversation covers its later commands, so the mode's own card does not stand again.
+      // Owner answer 2027-01-01: the yes for the conversation covers its later commands, so the mode's own card does not stand again. Leaving the folders keeps its own card.
       const coveredCommand = decided.outcome === "ask" && request.tool.kind === "shell" && request.userOwnedSurface === undefined
-        && request.shell?.destructive === false && !request.secretRead && request.automationPause === undefined;
+        && request.shell?.destructive === false && !request.shell.escalated && !request.secretRead && request.automationPause === undefined;
       if (decided.outcome === "allow" || coveredCommand) return { outcome: "allow", reasonCode: "floor-session-allow", reason: request.rules.floorSession };
       if (decided.outcome === "deny") return decided;
     }

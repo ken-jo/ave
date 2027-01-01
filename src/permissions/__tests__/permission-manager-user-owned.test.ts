@@ -239,7 +239,7 @@ for (const surface of ["browser", "host-terminal"] as const) for (const choice o
       expect(result.reviewer).toBeUndefined();
       expect(result.pipelineRequest?.floor).toBeUndefined();
       expect(manager.checkDetailed(surface === "browser" ? "browser_action" : "terminal_run", "builtin", "shell", undefined, { ...context, headless: true }))
-        .toMatchObject({ decision: "deny", reasonCode: surface === "host-terminal" ? "host-terminal-turn" : "no-approver", reason: NO_APPROVER_MESSAGE });
+        .toMatchObject({ decision: "deny", reasonCode: "no-approver", reason: NO_APPROVER_MESSAGE });
       if (choice === "allow") {
         expect(manager.checkDetailed(surface === "browser" ? "browser_action" : "terminal_run", "builtin", "shell", undefined, { ...context, ruleSubject: { kind: "shell", dialect: "bash", command: "printf ready", cwd: directory } }))
           .toMatchObject({ decision: "allow", reasonCode: "user-owned-surface-allow" });

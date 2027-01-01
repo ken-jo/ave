@@ -139,11 +139,11 @@ describe("a path that one shell call was granted", () => {
   const shells = process.platform === "win32" ? ["bash", "powershell"] as const : ["bash"] as const;
   const cases = (["allow", "strict"] as const).flatMap((mode) => shells.map((tool) => [mode, tool] as const));
 
-  it.each(cases)("runs a command after the one grant it needs (%s, %s)", async (mode, tool) => {
+  it.each(cases)("runs a command after the one grant it needs, and in Allow without a card (%s, %s)", async (mode, tool) => {
     const command = tool === "bash" ? "echo x > ../out.txt" : "Set-Content ../out.txt x";
     const { ran, cards, grants } = await run(tool, command, mode);
     expect(ran).toEqual([command]);
-    expect(cards).toBe(1);
+    expect(cards).toBe(mode === "allow" ? 0 : 1);
     expect(grants.length).toBeLessThanOrEqual(1);
   });
 
