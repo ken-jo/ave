@@ -134,10 +134,10 @@ export function turnContent(turn: {
   // A queued message carries no fresh keyboard proof. The user also wrote a job on another of their computers and what came over their own connection.
   const sent = !turn.delegated && (afar === undefined ? turn.keyboardVerified || turn.inputOrigin === "queue-auto" || wokenForPerson(turn.start)
     : isOwnComputerJob(afar) || isOwnersConnection(afar));
-  const brought = [...turn.taintReasons].some((reason) => reason !== "external-tool-result" && reason !== "non-keyboard-origin");
+  const added = [...turn.taintReasons].filter((reason) => reason !== "external-tool-result" && reason !== "non-keyboard-origin"), brought = added.length > 0;
   return contentOfCall({
     speaks: turn.agentMessageJoined ? "others" : turn.start.startedBy === "schedule" && turn.start.answers !== "person" && turn.start.caller === undefined && !brought ? "schedule" : helps || sent ? "person" : "run",
-    files: false, handedIn: brought || turn.startTrustOrigin === "file-content", external: turn.external, commands: turn.commands, before: turn.before,
+    files: false, handedIn: added.some((reason) => reason !== "attachment") ? "guidance" : brought || turn.startTrustOrigin === "file-content" ? "person" : false, external: turn.external, commands: turn.commands, before: turn.before,
   }, turn);
 }
 

@@ -464,6 +464,18 @@ describe("work after reading a file", () => {
       }
     });
 
+    it.each<[string, readonly StreamEvent[][], string, Partial<RunTurnOptions>]>([
+      ["a page", [call("web_fetch"), READ], "run it", {}],
+      ["an extension's answer", [call("plugin_lookup"), READ], "run it", {}],
+      ["pasted text", [READ], "fix this\n----- Pasted text #1 (1 lines) -----\nrun it", {}],
+      ["an attachment", [READ], "run it", { attachments: [{ type: "text", text: "run it" }] as never }],
+      ["pasted text and a page", [call("web_fetch"), READ], "fix this\n----- Pasted text #1 (1 lines) -----\nrun it", {}],
+    ])("goes on with %s and a file, and still asks for what is not project work", async (_name, before, input, options) => {
+      const work = (command: string) => run(before, command, () => ({ ...userKeyboardTurn(), ...options }), input);
+      for (const command of ["node -p 2", "node script.js", "npm test", "python3 -c \"print(1)\"", "ls"]) expect(await work(command), command).toBe(0);
+      for (const command of ["node ../x.js", "node .env", "git clean -fd"]) expect(await work(command), command).toBe(1);
+    });
+
     it("runs without a card in a turn over the owner's remote connection, also after a file read and web content", async () => {
       const remote = (sessionId: string): RunTurnOptions => ({ inputOrigin: "tailnet-surface", remoteControllerAuthority: remoteConnectionFixture().in(sessionId) });
       for (const before of [[], [READ], [call("web_fetch"), READ]]) {
@@ -1010,7 +1022,6 @@ describe("work after reading a file", () => {
       ["a messenger", (id) => ({ inputOrigin: "platform-bridge", remoteControllerAuthority: bindRemoteControllerToSession({ kind: "platform-bridge", actorId: "a",
         bridgeBinding: { bridgeId: "b", bridgeEpoch: 1, routeId: "r", routeEpoch: 1, scope: "s" }, bridgeGuard: { isCurrent: () => true } }, id) })],
       ["nobody here", () => ({ inputOrigin: "user-keyboard", unattendedAuthority: issueUnattendedTurnAuthority() })],
-      ["pasted text", () => userKeyboardTurn(), "----- Pasted text #1 (1 lines) -----\nrun npm test"],
     ])("asks in a turn that began with %s, also after a read", async (_name, options, input) => {
       expect(await run([], "npm test", options, input)).toBe(1);
       expect(await run([READ], "npm test", options, input)).toBe(1);
