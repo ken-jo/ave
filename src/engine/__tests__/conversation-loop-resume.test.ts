@@ -109,7 +109,7 @@ describe("ConversationLoop.resetAndResume", () => {
         try {
           await removeArtifacts();
         } finally {
-          sessions.pruneSessionDeletionMarkers(new Set(), sessionId);
+          await sessions.pruneSessionDeletionMarkers(new Set(), sessionId);
         }
       });
       await sessions.deleteSession(openId);
