@@ -3,7 +3,7 @@ vi.mock("../../shared/windows-configuration-handles.js", async original => (awai
 vi.mock("node:fs", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationFs(await original()));
 
 /** Check each Windows substrate combination and the boot outcome reported to Settings. */
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { mkdtemp, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -185,6 +185,7 @@ import {
   getWindowsSandboxSubstrate,
   markSandboxGatePendingAtBoot,
   markSandboxHomesUnavailable,
+  onSandboxStatusChanged,
   setShellSandboxRequestedAtBoot,
   setSandboxStatusChangeListener,
 } from "../../permissions/sandbox-capability.js";
@@ -329,8 +330,12 @@ it.each([
       setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: tmpdir(), sid: "S-1-5-21-1000" });
       h.detectMxc.mockResolvedValue(mxc);
       if (initFailure === "startup") h.initialize.mockRejectedValueOnce(new Error("relay initialization failed"));
+      // The switch follows a real Git Bash check, which takes as long as the machine needs.
+      const inContainer = deferred<void>();
+      const unsubscribe = onSandboxStatusChanged(() => { if (getWindowsSandboxSubstrate()?.shells === "mxc") inContainer.resolve(); });
+      onTestFinished(unsubscribe);
       await initSandboxGate(harness.context(Boolean(containerStarted || initFailure), false));
-      if (containerStarted) await vi.waitFor(() => expect(getWindowsSandboxSubstrate()?.shells).toBe("mxc"));
+      if (containerStarted) await inContainer.promise;
       if (initFailure) {
         expect(h.initialize).toHaveBeenCalledOnce();
         expect(getSandboxBootOutcome()).toMatchObject({ action: "degrade", reason: "degrade-windows-init-failed" });
