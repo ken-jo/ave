@@ -59,7 +59,7 @@ import { inspectShellCommand } from "./rules/literal-shell-inspection.js";
 import { ShellFloorContext, shellFloorInputExceeded, shellFloorParserBudgetExceeded } from "./rules/shell-floor-policy.js";
 import { prepareShellFloorInput, type ShellFloorInput } from "./rules/shell-literal-data.js";
 import { inspectPowerShellCommand, inspectPowerShellPermissionPaths, isLiteralPowerShellPwdOrEcho, mayOpenListedSubfolders, parsePowerShellCommand, POWERSHELL_PROVIDER_VARIABLE_REASON,
-  powerShellProviderVariable, powerShellRuleShape, POWERSHELL_ALIAS_DEFINITION_REASON, POWERSHELL_DRIVE_MAPPING_REASON, POWERSHELL_DRIVE_REMOVAL_REASON, powerShellDriveMutation, sendsOnlyNamedFiles } from "./rules/powershell-exfiltration.js";
+  powerShellProviderVariable, powerShellRuleShape, POWERSHELL_ALIAS_DEFINITION_REASON, POWERSHELL_DRIVE_MAPPING_REASON, POWERSHELL_DRIVE_REMOVAL_REASON, powerShellDriveMutation, isOnePlainSend } from "./rules/powershell-exfiltration.js";
 import { isActiveBrokerGuestSubstrate, type DisposablePathPolicyRelaxation } from "./execution-router.js";
 import { getActiveWorkloadBrokerProjection, isWorkloadBrokerActive } from "../workload/runtime.js";
 import { analyzeShellForRules } from "./rules/shell-rule-matcher.js";
@@ -2777,15 +2777,17 @@ export class PermissionManager {
     // Owner decision 2027-01-02: "모드의 연결 규칙대로". With nobody there an isolated command that sends an ordinary project file gets the answer of any other one; its connection is judged apart.
     const nobodySends = !unattended && approvalUnavailable && shellExecution.runsSandboxed && !context.shellEscalated;
     // Looked up only behind the proof: a command that runs elsewhere must not touch this computer's folders.
-    const sendFolders = () => [context.invocationCwd ?? projectRulesCwd ?? analysisCwd ?? "", ...sanitizeAllowedDirectories(context.projectDirectories ?? [])].filter(Boolean).map((root) => createProjectMembership(root));
-    const sendsNamedProjectFiles = nobodySends && !brokerGuestRoute && (Boolean(shellSignals?.exfiltration) || shellPaths?.composedTransfer === true) && shellSignals?.sensitive === null && !secretRead && analysisCwd !== undefined
-      && (powerShellPaths?.sendsOnlyNamedFiles === true || parsed?.analysis.ok === true && sendsOnlyNamedFiles(parsed.analysis.program))
-      && ((folders) => shellTouches.every((touch) => isPlainTouch(touch) && !namesProtected(touch) && liesIn(touch, folders)
-        // `.ENV` holds the same as `.env`, also where the two are different files.
-        && isSensitivePath(touch.lexical.toLowerCase(), "read") === null))(sendFolders());
-    const sendsProjectFile = sendsNamedProjectFiles && Boolean(shellSignals?.exfiltration) && exfiltration?.reason === shellSignals?.exfiltration;
-    // Text that a variable or a substitution makes is sent only with the same proof.
-    if ((approvalUnavailable || unattended) && shellPaths?.composedTransfer && !sendsNamedProjectFiles) admissionDenial ??= { code: "no-approver", reason: NO_APPROVER_MESSAGE };
+    const ordinaryFilesOnly = () => {
+      const folders = [context.invocationCwd ?? projectRulesCwd ?? analysisCwd ?? "", ...sanitizeAllowedDirectories(context.projectDirectories ?? [])].filter(Boolean).map((root) => createProjectMembership(root));
+      // `.ENV` holds the same as `.env`, also where the two are different files.
+      return shellTouches.length > 0 && shellTouches.every((touch) => isPlainTouch(touch) && !namesProtected(touch) && liesIn(touch, folders) && isSensitivePath(touch.lexical.toLowerCase(), "read") === null);
+    };
+    const sendsProjectFile = nobodySends && !brokerGuestRoute && Boolean(shellSignals?.exfiltration) && exfiltration?.reason === shellSignals?.exfiltration && shellSignals?.sensitive === null && !secretRead && analysisCwd !== undefined
+      && (powerShellPaths?.onePlainSend === true || parsed?.analysis.ok === true && isOnePlainSend(parsed.analysis.program)) && ordinaryFilesOnly();
+    const sendAlone = nobodySends && !sendsProjectFile && !brokerGuestRoute && context.headless !== true && this.modeFor(context) !== "strict" && (context.floor === undefined || context.start?.commandLineAllow === true)
+      && Boolean(shellSignals?.exfiltration || shellPaths?.composedTransfer) && shellSignals?.sensitive === null && !secretRead && ordinaryFilesOnly();
+    // Text that a variable or a substitution makes is not sent with nobody there.
+    if ((approvalUnavailable || unattended) && shellPaths?.composedTransfer) admissionDenial ??= { code: "no-approver", reason: NO_APPROVER_MESSAGE };
     if (sendsProjectFile) exfiltration = undefined;
     if (shellAnalysisLimited) {
       floor ??= { code: "shell-analysis-limit", reason: context.shellUnresolvedOperand ? SHELL_UNRESOLVED_OPERAND_REASON : SHELL_ANALYSIS_LIMIT_REASON };
@@ -3087,7 +3089,7 @@ export class PermissionManager {
       paths: [...(context.paths ?? []), ...(shellPaths?.paths ?? []), ...(powerShellPaths?.paths ?? [])].map(({ lexical, canonical, runtimePath, effect }) => ({
         lexical, canonical, effect, ...(runtimePath === undefined ? {} : { runtimePath }),
       })),
-      admissionDenial, floor, exfiltration, rules, secretRead, manualRerun: context.manualRerun,
+      admissionDenial, floor, exfiltration, rules, secretRead, ...(sendAlone ? { sendAlone: true as const } : {}), manualRerun: context.manualRerun,
       ...(shellAnalysisLimited ? { shellAnalysisLimited: true as const } : {}),
       ...(floor?.code === "critical-delete" && floor.target !== undefined ? { pathFacts: { ...pathFacts, deletedRoot: floor.target } }
         : pathFacts.protectedEntry !== undefined || pathFacts.secretPattern !== undefined ? { pathFacts } : {}),

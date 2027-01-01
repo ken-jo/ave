@@ -431,8 +431,6 @@ interface OperandSlotClassification {
   /** Program roles that require exact expansion even when they contain no literal file effect. */
   programIndices?: ReadonlySet<number>;
   /** Values of a transfer option that may name a file, with the option and where the value starts in the word. */
-  /** An option of curl or wget that the tables do not know, so its value may name a file. */
-  unreadOption?: true;
   transferValues?: ReadonlyMap<number, { option: string; start: number }>;
   /** Fixed child command boundary owned by an execution wrapper. */
   childCommandIndex?: number;
@@ -882,15 +880,6 @@ function ambiguousTransferPath(): never {
   });
 }
 
-/** Whether every option of this curl or wget was read exactly, so that the files it sends are the ones the path reading names. */
-export function transferFilesAreKnown(argv: readonly string[]): boolean {
-  if (transferCommandVerb(argv[0] ?? "") === null) return false;
-  try {
-    const slots = classifyCommandOperandSlots(argv);
-    return slots.unreadOption === undefined && !slots.extraCandidates.some((candidate) => candidate.refuseAfterCheck);
-  } catch { return false; }
-}
-
 /** Split form delimiters without splitting quoted filenames or display names. */
 function splitFormValue(value: string, delimiter: string): string[] {
   const parts: string[] = [];
@@ -1058,7 +1047,6 @@ function classifyTransferOperandSlots(argv: readonly string[], verb: string, tab
   const transferValues = new Map<number, { option: string; start: number }>();
   const extraCandidates: ShellPathCandidate[] = [];
   let optionsEnded = false;
-  let unreadOption = false;
   let defaultConfigDisabled = verb === "curl" && (argv[1] === "-q" || argv[1] === "--disable");
   type OptionRole = keyof ShellOptionTable;
   const roles = new Map<string, OptionRole>();
@@ -1113,7 +1101,7 @@ function classifyTransferOperandSlots(argv: readonly string[], verb: string, tab
       const option = options[j]!;
       const role = roles.get(option);
       // Advance clusters only for proven flags; unknown arity keeps every possible value suffix path-checked.
-      if (role === undefined) { unreadOption = true; break; }
+      if (role === undefined) break;
       if (role === "flag") {
         if (equals >= 0 && (verb !== "wget" || !/^(on|off|yes|no|0|1)$/i.test(token.slice(equals + 1)))) ambiguousTransferPath();
         if (verb === "wget" && option === "--no-config" && (equals < 0 || /^(on|yes|1)$/i.test(token.slice(equals + 1)))) defaultConfigDisabled = true;
@@ -1160,7 +1148,7 @@ function classifyTransferOperandSlots(argv: readonly string[], verb: string, tab
     }
   }
   endTransfer();
-  return { nonPathIndices, programIndices, transferValues, extraCandidates, nestedCommands: [], dynamicExecution: null, defaultConfigDisabled, ...(unreadOption ? { unreadOption: true as const } : {}) };
+  return { nonPathIndices, programIndices, transferValues, extraCandidates, nestedCommands: [], dynamicExecution: null, defaultConfigDisabled };
 }
 
 // Classify non-path argv slots and embedded file references; -- ends options.

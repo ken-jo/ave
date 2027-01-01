@@ -2,7 +2,7 @@ import { windowsNativeInvocationFor, type WindowsNativeInvocation } from "../win
 import { withLocalityDecision } from "../../shared/local-path-io.js";
 import { literalGitRevisionArgv } from "./git-readonly-argv.js";
 import { effectiveShellWords } from "../../shared/shell-effective-command.js";
-import { analyzeShell, literalWord, type ShellCommand, type ShellStatement, type ShellWord } from "../../shared/shell-analysis.js";
+import { analyzeShell, literalWord, type ShellStatement, type ShellWord } from "../../shared/shell-analysis.js";
 import { literalShellBodies, literalShellFlow, recordLiteralShellFlow, type LiteralShellArgument, type LiteralBodyBudget } from "../../shared/shell-literal-bodies.js";
 // One bounded parse supplies both exact raw identity and a single static floor pass.
 // Runtime values, generated code, callbacks and file mutation are never simulated.
@@ -40,7 +40,7 @@ import { createKeyMaterialPathMatcher, createPermissionPathEvidence, keepProject
 import { aveHome } from "../../shared/ave-home.js";
 import { isPowerShellFilesystemSyntax, localDriveAlias, modelShellPath, powerShellProviderPathReadings } from "../../shared/shell-native-path.js";
 import { resolveShellFilesystemPath } from "../../shared/shell-filesystem-path.js";
-import { archiveProgram, CURRENT_BRANCH, type FolderListings, inspectImplicitGitWriteTargets, inspectPosixShellPermissionPaths, reachesDriveRoot, inspectUnknownNativeWriteArguments, inspectUnknownNativeWriteLocation, isProvenGitRead, protectedFilesFound, wildcardFilePattern, transferFilesAreKnown } from "../../tools/shell-path-policy.js";
+import { archiveProgram, CURRENT_BRANCH, type FolderListings, inspectImplicitGitWriteTargets, inspectPosixShellPermissionPaths, reachesDriveRoot, inspectUnknownNativeWriteArguments, inspectUnknownNativeWriteLocation, isProvenGitRead, protectedFilesFound, wildcardFilePattern } from "../../tools/shell-path-policy.js";
 import { shellQuote } from "../../lib/shell-resolver.js";
 import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
@@ -2053,8 +2053,8 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   /** The paths of its commands, without the words of its expressions. */
   commandPaths?: readonly PermissionPathEvidence[];
   credentialStore: string | null;
-  /** As `sendsOnlyNamedFiles` proves it for a Bash line. */
-  sendsOnlyNamedFiles?: true;
+  /** As `isOnePlainSend` for a Bash line. */
+  onePlainSend?: true;
   unknownProtectedWrite?: string;
   evidenceLimitExceeded?: true;
   /** A stage runs git init or git clone. */
@@ -2102,8 +2102,6 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   let nativeUnproven = false;
   let plan = native === undefined && !redirectFacts?.length ? program.work ?? program.shown ?? program.code?.plan : undefined;
   let credentialStore: string | null = null;
-  /** For each stage: a sender that was read exactly; undefined for a plain read of files that are named. */
-  const senders: (boolean | undefined)[] = [];
   let unknownProtectedWrite: string | undefined = fallback?.unknownProtectedWrite;
   let evidenceLimitExceeded = fallback?.unproven?.kind === "analysis-limit";
   let createsRepository = fallback?.createsRepository === true;
@@ -2271,9 +2269,6 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     // Ave runs Windows PowerShell on a Windows host and PowerShell 7 elsewhere, where `curl` is the program and no alias.
     const curlProgram = (process.platform !== "win32" || !inspectHostFiles) && stage.argv[0]?.toLowerCase() === "curl";
     const policy = stage.name === undefined ? undefined : POWERSHELL_COMMAND_POLICIES[curlProgram ? "curl.exe" : stage.name];
-    const webCmdlet = !curlProgram && stage.name !== undefined && HTTP_CMDLETS.has(stage.name);
-    const reads = stage.name === "get-content" || stage.name === "set-location";
-    senders.push(literalBodies.length === 0 && (reads ? stage.argv.every((value) => value !== undefined) && undefined : (webCmdlet || /^(?:curl|wget)(?:\.exe)?$/iu.test(stage.argv[0] ?? "")) && isKnownSender(stage.argv, webCmdlet)));
     const credential = policy?.credential;
     if (credential === true || (credential instanceof RegExp && credential.test(stage.visible.filter((value): value is string => value !== undefined).join(" ")))) {
       credentialStore ??= "Host credential store access";
@@ -2404,11 +2399,10 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     if (stage.argv.some((value) => value === undefined)) unproven = true;
   }
   settle();
-  const sendsKnown = senders.includes(true) && !senders.includes(false) && !unproven && program.code === undefined;
   const planned = plan && !unproven && !work.unresolvedPath && !unknownProtectedWrite && !evidenceLimitExceeded ? plan : undefined;
   return { paths, unproven: unproven || nativeUnproven || (program.work ?? program.shown ?? program.code) !== undefined && program.dynamic, credentialStore, ...(unknownProtectedWrite ? { unknownProtectedWrite } : {}),
     ...(!planned ? {} : program.shown ? { shown: planned } : nativeUnproven ? {} : program.code ? { code: planned, commandPaths } : { work: planned }),
-    ...(sendsKnown ? { sendsOnlyNamedFiles: true as const } : {}), ...(evidenceLimitExceeded ? { evidenceLimitExceeded: true as const } : {}), ...(createsRepository ? { createsRepository: true as const } : {}), ...(deletesDriveRoot ? { deletesDriveRoot: true as const } : {}),
+    ...(isOnePlainPowerShellSend(parsed.command, program.stages) ? { onePlainSend: true as const } : {}), ...(evidenceLimitExceeded ? { evidenceLimitExceeded: true as const } : {}), ...(createsRepository ? { createsRepository: true as const } : {}), ...(deletesDriveRoot ? { deletesDriveRoot: true as const } : {}),
     ...(gitWorkOnly && !unknownProtectedWrite ? { gitWorkOnly: true as const } : {}) };
 }
 
@@ -2678,48 +2672,92 @@ export function powerShellDriveMutation(input: PowerShellCommandInput): "alias" 
   return found;
 }
 
-/** Whether this curl or wget, or web cmdlet, sends only files that the path reading names. An option Ave cannot read may name any file. */
-function isKnownSender(argv: readonly (string | undefined)[], cmdlet: boolean): boolean {
-  const words = argv.filter((word): word is string => word !== undefined && !/[$`]/u.test(word));
-  if (words.length !== argv.length) return false;
-  return cmdlet ? words.every((word, index) => index === 0 || !/^[-\u2013-\u2015]/u.test(word) || HTTP_PARAMETER_NAMES.has(word.slice(1).replace(/:.*$/su, "").toLowerCase())) : transferFilesAreKnown(words);
-}
-const HTTP_PARAMETER_NAMES: ReadonlySet<string> = new Set((POWERSHELL_COMMAND_POLICIES["invoke-webrequest"]?.parameters ?? []).map((parameter) => parameter.replace(/\?$/u, "")));
+const PLAIN_FLAGS: ReadonlySet<string> = new Set(["--silent", "--show-error", "--fail", "--location", "--disable", "--quiet"]);
+const FILE_OPTIONS: ReadonlySet<string> = new Set(["-T", "--upload-file", "--post-file", "--body-file"]);
+const DATA_OPTIONS: ReadonlySet<string> = new Set(["-d", "--data", "--data-ascii", "--data-binary", "--json"]);
+const TEXT_OPTIONS: ReadonlySet<string> = new Set(["-X", "--request", "--method", "-H", "--header", "--data-raw", "--form-string", "--post-data", "--body-data"]);
 
-/** Proof that all a Bash line sends was read from files that it names: curl or wget, `cat` of written files, `cd`, and variables set from these. Any other command, redirect or variable is no proof. */
-export function sendsOnlyNamedFiles(program: ShellStatement): boolean {
-  const known = new Set<string>();
-  let sends = false;
-  const word = ({ parts }: ShellWord): string | undefined => {
-    const values = parts.map((part) => part.kind === "literal" ? part.value
-      : part.kind === "parameter" && part.quoted && part.index === undefined && known.has(part.name) || part.kind === "substitution" && !part.process && part.quoted && copies(part.body) ? "x" : undefined);
-    return values.includes(undefined) ? undefined : values.join("");
-  };
-  const copies = (body: ShellStatement): boolean => body.kind === "sequence" ? body.statements.length === 1 && body.statements.every(copies) : body.kind === "command" && body.assignments.length === 0 && body.redirects.length === 0 && isCat(body);
-  const isCat = ({ words }: ShellCommand): boolean => words.length > 1 && words.every(({ parts }, index) => parts.every((part) => part.kind === "literal") && (index === 0 ? parts.length === 1 && parts[0]?.kind === "literal" && parts[0].value === "cat" : !(parts[0]?.kind === "literal" && parts[0].value.startsWith("-"))));
-  /** What a pipeline or the right side of `&&` sets may never reach the rest of the line. */
-  const aside = (run: () => boolean): boolean => {
-    const before = [...known], result = run();
-    known.clear();
-    for (const name of before) known.add(name);
-    return result;
-  };
-  const proven = (statement: ShellStatement): boolean => {
-    if (statement.kind === "sequence") return statement.statements.every(proven);
-    if (statement.kind === "pipeline") return statement.statements.every((stage) => aside(() => proven(stage)));
-    if (statement.kind === "and") return proven(statement.left) && aside(() => proven(statement.right));
-    if (statement.kind !== "command") return false;
-    if (!statement.redirects.every(({ target, data, descriptor }) => !descriptor && data === undefined && target?.parts.every((part) => part.kind === "literal"))) return false;
-    if (statement.words.length === 0) return statement.assignments.every(({ name, value, elements, append }) => {
-      if (elements !== undefined || append || word(value) === undefined) return false;
-      known.add(name);
-      return true;
-    });
-    const argv = statement.words.map(word);
-    if (statement.assignments.length > 0) return false;
-    if (isCat(statement) || argv[0] === "cd" && argv.length === 2 && statement.words.every(({ parts }) => parts.every((part) => part.kind === "literal"))) return true;
+/** One curl or wget that sends a file, in the short form below. Every option that is not in these lists is out. */
+function isPlainTransfer(argv: readonly string[], piped: boolean): boolean {
+  const name = argv[0]?.replace(/\.exe$/u, "");
+  if (name !== "curl" && name !== "wget") return false;
+  let sends = false, address = false;
+  const file = (path: string): boolean => {
     sends = true;
-    return /^(?:\/usr\/bin\/)?(?:curl|wget)(?:\.exe)?$/u.test(argv[0] ?? "") && isKnownSender(argv, false);
+    return path === "-" ? piped && name === "curl" : path !== "" && path !== "." && !path.startsWith("-");
   };
-  return proven(program) && sends;
+  for (let index = 1; index < argv.length; index += 1) {
+    const word = argv[index] ?? "";
+    if (PLAIN_FLAGS.has(word) || /^-[sSfLq]+$/u.test(word)) continue;
+    if (/^https?:\/\//iu.test(word)) {
+      if (address) return false;
+      address = true;
+      continue;
+    }
+    const equals = name === "wget" && word.startsWith("--") ? word.indexOf("=") : -1;
+    const option = equals < 0 ? word : word.slice(0, equals), value = equals < 0 ? argv[index + 1] : word.slice(equals + 1);
+    if (equals < 0) index += 1;
+    if (value === undefined) return false;
+    if (FILE_OPTIONS.has(option)) { if (!file(value)) return false; }
+    else if (DATA_OPTIONS.has(option)) { if (value.startsWith("@") && !file(value.slice(1))) return false; }
+    else if (option === "--data-urlencode") {
+      const named = /^[^=@]*@(.*)$/su.exec(value)?.[1];
+      if (named !== undefined && !file(named)) return false;
+    } else if (option === "-F" || option === "--form") {
+      const field = /^[\w.-]+=([@<]?)([^;,"]*)$/u.exec(value);
+      if (!field || field[1] !== "" && !file(field[2] ?? "")) return false;
+    } else if (!TEXT_OPTIONS.has(option) || value.startsWith("@")) return false;
+  }
+  return sends && address;
+}
+
+/** The same for a web cmdlet, with its parameters written in full. */
+function isPlainWebCmdlet(argv: readonly string[], piped: boolean): boolean {
+  let sends = piped, address = false;
+  for (let index = 1; index < argv.length; index += 1) {
+    const word = argv[index] ?? "", parameter = word.toLowerCase();
+    if (parameter === "-usebasicparsing") continue;
+    const value = word.startsWith("-") ? argv[index + 1] : word;
+    if (word.startsWith("-")) index += 1;
+    if (value === undefined || word.startsWith("-") && !["-uri", "-method", "-infile", "-contenttype"].includes(parameter)) return false;
+    if (parameter === "-uri" || !word.startsWith("-")) {
+      if (address || !/^https?:\/\//iu.test(value)) return false;
+      address = true;
+    } else if (parameter === "-infile") {
+      if (piped || value === "" || value.startsWith("-")) return false;
+      sends = true;
+    }
+  }
+  return sends && address;
+}
+
+/** Whether a Bash line is one curl or wget that sends files it names, alone or behind `cat FILE |`, or with `< FILE`.
+ * It does not follow a line: with any other command, a variable, a substitution or a pattern the answer is no. */
+export function isOnePlainSend(program: ShellStatement): boolean {
+  const word = ({ parts, source }: ShellWord): string | undefined => parts.every((part) => part.kind === "literal") && !/[[\]{}~$`\\]|\.\./u.test(source.raw)
+    ? parts.map((part) => part.kind === "literal" ? part.value : "").join("") : undefined;
+  const line = program.kind === "sequence" && program.statements.length === 1 ? program.statements[0] : program;
+  const stages = line?.kind === "pipeline" ? line.statements : [line];
+  const commands = stages.flatMap((stage) => stage?.kind === "command" && stage.assignments.length === 0 && stage.testForm === undefined ? [stage] : []);
+  const sender = commands.at(-1);
+  if (sender === undefined || commands.length !== stages.length || commands.length > 2) return false;
+  const argvs = commands.map(({ words }) => words.map(word));
+  if (argvs.some((argv) => argv.includes(undefined))) return false;
+  const [input] = sender.redirects, source = argvs.length === 2 ? argvs[0] : undefined;
+  if (source && (source.length !== 2 || source[0] !== "cat" || source[1]?.startsWith("-") || commands[0]?.redirects.length !== 0)) return false;
+  if (input && (source || sender.redirects.length > 1 || input.effect !== "read" || input.descriptor || input.data || input.fileDescriptor || input.target === undefined || word(input.target) === undefined)) return false;
+  return isPlainTransfer(argvs.at(-1)?.flatMap((value) => value ?? []) ?? [], source !== undefined || input !== undefined);
+}
+
+/** The same for a PowerShell line, with `Get-Content FILE |` as the one pipe. */
+function isOnePlainPowerShellSend(text: string, stages: readonly { readonly argv: readonly (string | undefined)[] }[]): boolean {
+  const shown = text.trim().replace(/(['"])https?:\/\/[^'"$`{}[\]\\]*\1/iu, "https://address");
+  if (/[;&\r\n$`*?[\]{}()~,>]|\.\./u.test(shown) || shown.split("|").length !== stages.length || stages.length > 2) return false;
+  const argvs = stages.map(({ argv }) => argv.flatMap((value) => value ?? []));
+  if (argvs.some((argv, index) => argv.length !== stages[index]?.argv.length)) return false;
+  const source = argvs.length === 2 ? argvs[0] : undefined, sender = argvs.at(-1) ?? [];
+  if (source && (source.length !== 2 || source[0]?.toLowerCase() !== "get-content" || source[1]?.startsWith("-"))) return false;
+  const name = sender[0]?.toLowerCase() ?? "";
+  return ["invoke-webrequest", "invoke-restmethod", "iwr", "irm"].includes(name) ? isPlainWebCmdlet(sender, source !== undefined)
+    : name.endsWith(".exe") && isPlainTransfer([name, ...sender.slice(1)], source !== undefined);
 }
