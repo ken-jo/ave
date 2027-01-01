@@ -1437,19 +1437,28 @@ function readDenyCovering(denied: readonly FilesystemPathEntry[]): (canonicalPat
     }
     return match;
   };
+  const closes = (index: number, folder: string): boolean => {
+    const entry = denied[index] as FilesystemPathEntry;
+    if (typeof entry === "string" && (/[[\]]/.test(entry) || (process.platform === "win32" && entry.includes("%")))) return true;
+    const match = matcher(index, entry);
+    return match(folder) || match(`${folder}/`);
+  };
+  const answersOwner = {};
+  // The first entry, in list order, that closes this path or a folder above it; `denied.length` if none does. The paths of
+  // one list share their folders, so each folder is tested once.
+  const firstClosing = (path: string, answers: Map<string, number>): number => {
+    const known = answers.get(path);
+    if (known !== undefined) return known;
+    const parent = dirname(path);
+    const above = parent === path ? denied.length : firstClosing(parent, answers);
+    let index = 0;
+    while (index < above && !closes(index, path)) index += 1;
+    answers.set(path, index);
+    return index;
+  };
   return (canonicalPath) => withLocalityDecision(() => {
-    const candidates: string[] = [];
-    for (let candidate = canonicalPath; ; candidate = dirname(candidate)) {
-      candidates.push(candidate);
-      if (dirname(candidate) === candidate) break;
-    }
-    for (let index = 0; index < denied.length; index += 1) {
-      const entry = denied[index] as FilesystemPathEntry;
-      if (typeof entry === "string" && (/[[\]]/.test(entry) || (process.platform === "win32" && entry.includes("%")))) return entry;
-      const match = matcher(index, entry);
-      if (candidates.some((candidate) => match(candidate) || match(`${candidate}/`))) return typeof entry === "string" ? entry : entry.path;
-    }
-    return undefined;
+    const entry = denied[firstClosing(canonicalPath, matcherMemo<number>(answersOwner))];
+    return typeof entry === "object" ? entry.path : entry;
   });
 }
 
