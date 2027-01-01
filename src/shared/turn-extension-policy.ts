@@ -2,6 +2,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { RemoteControllerAuthority } from "./chat-origin.js";
 import type { ApprovalSurface } from "./authorization-required.js";
+import { startedOnCommandLine, type TurnStart } from "./turn-start.js";
 import type { PermissionCheckContext } from "../permissions/permission-manager.js";
 
 export interface TurnExtensionPolicy {
@@ -16,9 +17,8 @@ export interface TurnExtensionPolicy {
   readonly scheduleFiles?: { readonly sessionId: string; readonly projectRoot: string; readonly holds: () => boolean };
   /** Host-minted interim policy for a stage started by a schedule. */
   readonly unattendedStage?: true;
-  readonly ownerUnattended?: boolean;
-  /** The owner's own `--exec-approve=allow` turn. The turn of a sub-agent and a later turn resolve their policy without it. */
-  readonly commandLineAllow?: true;
+  /** Absent outside a turn. */
+  readonly start?: TurnStart;
   readonly approvalSurface?: ApprovalSurface;
   readonly remoteControllerAuthority?: RemoteControllerAuthority;
   readonly floor?: PermissionCheckContext["floor"];
@@ -71,7 +71,7 @@ export function resolveTurnExtensionPolicy(
 }
 
 const isUnattended = (policy: TurnExtensionPolicy | undefined): boolean => policy !== undefined
-  && (policy.headless === true || policy.ownerUnattended === true || policy.unattendedStage === true || policy.startedUnattended === true
+  && (policy.headless === true || startedOnCommandLine(policy.start) || policy.unattendedStage === true || policy.startedUnattended === true
     // Handed over from another computer: whoever wrote it is not here.
     || policy.remoteControllerAuthority?.kind === "own-computer");
 
@@ -118,6 +118,10 @@ export function sessionAuthorityWithheld(...sessionIds: ReadonlyArray<string | u
   if (turnExtensionPolicyContext.getStore()?.withholdSessionAuthority === true) return true;
   return sessionIds.some((id) => id !== undefined && (withheldSessions.has(id) || lifetimeWithheldSessions.has(id)));
 }
+
+/** Whether only a window that shows the chat right now can answer: in a command-line run, and where a schedule runs without the chat's answers. */
+export const ownerAway = (start: TurnStart | undefined): boolean =>
+  start?.answers === "window" || turnExtensionPolicyContext.getStore()?.withholdSessionAuthority === true;
 
 /** Outside controlled remote turns, hooks remain allowed. */
 export function areExternalTurnHooksAllowed(): boolean {

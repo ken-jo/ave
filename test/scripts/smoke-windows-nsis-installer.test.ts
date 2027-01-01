@@ -84,7 +84,7 @@ describe("native helpers of the installed release", () => {
       expect(() => assertHostedGitPlacement({ installDir }, {})).toThrow();
       writeFileSync(join(helpers, "ave_path_facts.dll"), "x");
       expect(() => assertHostedGitPlacement({ installDir }, {})).not.toThrow();
-      expect(() => assertHostedGitPlacement({ installDir }, prior("0.17.4"))).not.toThrow();
+      expect(() => assertHostedGitPlacement({ installDir }, prior("0.18.0"))).not.toThrow();
       expect(() => assertHostedGitPlacement({ installDir }, prior("0.17.3"))).toThrow();
       expect(() => assertHostedGitPlacement({ installDir }, prior("0.16.0"))).toThrow();
     } finally {

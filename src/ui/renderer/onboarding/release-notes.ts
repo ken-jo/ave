@@ -35,8 +35,8 @@ export const RELEASE_NOTES: Readonly<Record<ReleaseScenarioId, ReleaseNotes>> = 
       { titleKey: "releaseNotes.autoMemoryTitle", bodyKey: "releaseNotes.autoMemoryBody" },
     ],
   },
-  "release-0.17.4": {
-    version: "0.17.4",
+  "release-0.18.0": {
+    version: "0.18.0",
     items: [
       { titleKey: "releaseNotes.proxyTitle", bodyKey: "releaseNotes.proxyBody" },
       { titleKey: "releaseNotes.ownComputersTitle", bodyKey: "releaseNotes.ownComputersBody" },

@@ -22,18 +22,18 @@ this app does not serve.
 
 ## What To Declare
 
-Ave 0.17.4 serves protocol `"5"`. An extension that writes `destructiveHint` in a
+Ave 0.18.0 serves protocol `"5"`. An extension that writes `destructiveHint` in a
 tool's `annotations`, added in this release, declares:
 
 ```jsonc
 "extensions": {
   "ai.agent-connector.ave": {
-    "requires": { "hostProtocol": "5", "minAppVersion": "0.17.4" }
+    "requires": { "hostProtocol": "5", "minAppVersion": "0.18.0" }
   }
 }
 ```
 
-An extension that uses nothing added in 0.17.4 keeps its own minimum. One whose
+An extension that uses nothing added in 0.18.0 keeps its own minimum. One whose
 newest feature is `runtimeDependencies` or `publishWorkerOutput` declares
 `minAppVersion: "0.17.0"`. An extension whose newest feature is device-code authentication declares
 `minAppVersion: "0.16.0"`.
@@ -78,7 +78,7 @@ An extension repository copies the public types from an Ave git ref into
 - `schemas/plugin-manifest.schema.json`
 - `schemas/plugin-host-protocol/5/protocol.schema.json`
 
-The public-type copy requires no signature or sha256 pin. Use the `v0.17.4` git
+The public-type copy requires no signature or sha256 pin. Use the `v0.18.0` git
 tag for the contract that includes `destructiveHint` and the
 `worker-not-launchable` error, `v0.17.0` for `runtimeDependencies` and
 `publishWorkerOutput`, and `v0.16.0` for the device-code methods. The `v0.15.0`

@@ -1,4 +1,5 @@
 // Egress scopes must be among those offered by the gate. Grants belong to the egress store, never user-decision memory.
+import { nobodyToAsk, startedOnCommandLine } from "../shared/turn-start.js";
 import { isDirectRuleAsk } from "./decision-pipeline.js";
 import { bindPendingAnswerRequest, openPendingAnswerCard, personAnswerStands, saveStandingAnswerRule } from "./pending-answer-policy.js";
 import type { NetworkPermissionEvaluation, NetworkRuleScope, PermissionManager } from "./permission-manager.js";
@@ -48,9 +49,8 @@ export function createShellNetworkPermissionEvaluator(manager?: PermissionManage
       ...own,
       // What the turn read does not close an address that the user wrote.
       ...(request.typedOwnAddress && own?.typedAddressesHold && own.floor?.code === "other-principal" ? { floor: undefined } : {}),
-      headless: request.context.headless === true || request.context.approvalSurface === "unavailable",
+      headless: nobodyToAsk(request.context),
       approvalSurface: request.context.approvalSurface,
-      ownerUnattended: request.context.ownerUnattended ?? request.context.permissionContext?.ownerUnattended,
       projectRulesCwd: cwd, sessionId: request.context.sessionId,
     };
     const snapshot = (evaluated: NetworkPermissionEvaluation, rememberedGrant: EgressGrantScope | undefined) => {
@@ -65,7 +65,7 @@ export function createShellNetworkPermissionEvaluator(manager?: PermissionManage
     return {
       ...snapshot(evaluated, request.rememberedGrant),
       recheck: (rememberedGrant, approvalSurface) => snapshot(manager.checkLoadedNetworkPermission(destination, {
-        ...context, approvalSurface, headless: request.context.headless === true || approvalSurface === "unavailable",
+        ...context, approvalSurface, headless: nobodyToAsk({ headless: request.context.headless, approvalSurface }),
       }, evaluated.permission), rememberedGrant),
     };
   };
@@ -84,10 +84,10 @@ export function createApprovalGateEgressRequester(
     let recheckedRule: NetworkPermissionEvaluation["rule"];
     if (!permissionManager) throw new Error("Shell egress requires a permission manager");
     const cwd = request.workspaceRoot ?? process.cwd();
-    const headless = request.headless === true || request.approvalSurface === "unavailable";
+    const headless = nobodyToAsk(request);
     const evaluated = request.evaluation ?? await evaluateShellPermission({ destination: request.destination, network: request.network, scopes: request.scopes,
       context: { sessionId: request.sessionId, workspaceRoot: request.workspaceRoot, headless: request.headless,
-        ownerUnattended: request.ownerUnattended, approvalSurface: request.approvalSurface ?? (headless ? "unavailable" : "interactive"),
+        approvalSurface: request.approvalSurface ?? (headless ? "unavailable" : "interactive"),
         permissionContext: request.permissionContext, onNoApprover: request.onNoApprover } });
     if (evaluated.destination.host !== host || evaluated.destination.port !== port) throw new Error("Network permission destination changed");
     let permission = evaluated.permission;
@@ -137,7 +137,7 @@ export function createApprovalGateEgressRequester(
       // A grant is recorded by the egress grant store, never as a user-approval-store record, and the card must be answered by a person.
       durableApprovalRecordAllowed: false,
       forceExplicit: true,
-      ownerUnattended: request.ownerUnattended,
+      ownerUnattended: startedOnCommandLine(request.permissionContext?.start),
       toolApprovalWait: request.toolApprovalWait,
       ...(remoteControllerAuthority === undefined ? {} : {
         remoteControllerAuthority,

@@ -86,21 +86,42 @@ impl Rows {
     }
 }
 
+pub(super) enum Document {
+    Transcript,
+    Journal,
+    Metadata,
+}
+
 pub(super) fn chunks(
     input: Receiver<Option<Vec<u8>>>,
     until: Instant,
-    journal: bool,
+    document: Document,
 ) -> impl Iterator<Item = Vec<u8>> {
     let mut rows = Rows::default();
     std::iter::from_fn(move || {
         match input.recv_timeout(until.saturating_duration_since(Instant::now())) {
-            Ok(Some(bytes)) if journal && rows.tail.len() + bytes.len() <= ROW => {
+            Ok(Some(bytes)) if matches!(document, Document::Transcript) => {
+                Some(if rows.consume(&bytes) {
+                    bytes
+                } else {
+                    Vec::new()
+                })
+            }
+            Ok(Some(bytes)) if rows.tail.len() + bytes.len() <= ROW => {
                 rows.tail.extend_from_slice(&bytes);
                 Some(bytes)
             }
-            Ok(Some(bytes)) if !journal && rows.consume(&bytes) => Some(bytes),
-            Ok(None) if journal && crate::journal::valid_bytes(&rows.tail) => None,
-            Ok(None) if !journal && rows.tail.is_empty() => None,
+            Ok(None)
+                if match document {
+                    Document::Transcript => rows.tail.is_empty(),
+                    Document::Journal => crate::journal::valid_bytes(&rows.tail),
+                    Document::Metadata => {
+                        std::str::from_utf8(&rows.tail).is_ok_and(super::valid_object)
+                    }
+                } =>
+            {
+                None
+            }
             _ => Some(Vec::new()),
         }
     })
@@ -174,9 +195,48 @@ mod tests {
                 tx.send(None).unwrap();
             }
             drop(tx);
-            let mut stream = chunks(rx, Instant::now() + Duration::from_secs(1), false);
+            let mut stream = chunks(
+                rx,
+                Instant::now() + Duration::from_secs(1),
+                Document::Transcript,
+            );
             assert_eq!(stream.next().unwrap(), bytes);
             assert_eq!(stream.next(), Some(Vec::new()));
+        }
+    }
+
+    #[test]
+    fn metadata_needs_a_sealed_utf8_object_even_across_chunk_boundaries() {
+        for (data, seal, valid) in [
+            ("{\n \"title\":\"한글\"}".as_bytes(), true, true),
+            (b"{}".as_slice(), false, false),
+            (b"{}\n{}\n", true, false),
+            (b"[]", true, false),
+            (b"{bad}", true, false),
+            (b"{\"title\":\"\xff\"}", true, false),
+        ] {
+            let (tx, rx) = mpsc::channel();
+            for byte in data {
+                tx.send(Some(vec![*byte])).unwrap();
+            }
+            if seal {
+                tx.send(None).unwrap();
+            }
+            drop(tx);
+            let mut stream = chunks(
+                rx,
+                Instant::now() + Duration::from_secs(1),
+                Document::Metadata,
+            );
+            assert_eq!(
+                stream
+                    .by_ref()
+                    .take(data.len())
+                    .flatten()
+                    .collect::<Vec<_>>(),
+                data
+            );
+            assert_eq!(stream.next(), if valid { None } else { Some(Vec::new()) });
         }
     }
 

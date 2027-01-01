@@ -1,3 +1,4 @@
+import { startedOnCommandLine } from "../shared/turn-start.js";
 import { sameSurface, type SurfaceRef } from "./approval-surface-registry.js";
 import { logPermissionEvent, permissionLogDigestId, permissionLogId } from "../lib/permission-log.js";
 import type { SecretStore } from "../lib/protected-secret-store.js";
@@ -144,7 +145,7 @@ function trustedWindowsEligibility(input: WindowsExtensionRequest | undefined) {
   const session = trustedWindowsDesktopOwner.getStore();
   const policy = turnExtensionPolicyContext.getStore();
   if (input.kind === "plugin-hook" && (!input.hookInvocation || input.hookInvocation.sessionId !== session?.sessionId)) return undefined;
-  if (policy?.headless || policy?.ownerUnattended || policy?.remoteControllerAuthority || policy?.unattendedStage || policy?.floor
+  if (policy?.headless || startedOnCommandLine(policy?.start) || policy?.remoteControllerAuthority || policy?.unattendedStage || policy?.floor
     || (session ? sessionAuthorityWithheld(session.sessionId) : (policy !== undefined || input.waitingKey === undefined))) return undefined;
   const surface = session && services.surface(session.sessionId);
   if (session && !surface) return undefined;

@@ -1,4 +1,6 @@
 // Warn once when compaction uses an unknown-capacity fallback; isolate logger mocks from other suites.
+import { readFiles } from "../../../__tests__/support/turn-content.js";
+import { MESSAGE } from "../../../__tests__/support/turn-start.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // Hoisted mocks require hoisted doubles before imports evaluate.
@@ -267,7 +269,7 @@ describe("reasoning — a chat round on a model whose levels nobody states", () 
     await loop.whenProviderReady();
     loop.history.append({ role: "user", content: "reply" });
     await queryLoop(loop, "system", loop.resolveToolScope("reply"), undefined, undefined, null, {
-      inputOrigin: "user-keyboard", toolTrustOrigin: "user-keyboard", maxRounds: 1,
+      start: MESSAGE, contentNow: () => readFiles({ files: false }), onOtherContent: () => undefined, inputOrigin: "user-keyboard", toolTrustOrigin: "user-keyboard", maxRounds: 1,
     });
     expect(requests.bodies).toHaveLength(1);
     return requests.bodies[0]!;

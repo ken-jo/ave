@@ -1,3 +1,4 @@
+import { COMMAND_LINE } from "../../__tests__/support/turn-start.js";
 import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
 import "../../__tests__/support/trusted-powershell.js";
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from "vitest";
@@ -323,8 +324,8 @@ describe("PermissionManager (B1 persistence)", () => {
   it("keeps owner-away cards interactive and headless denies explicit", async () => {
     await pm.setModePersist("strict");
     await pm.addAlwaysAllowedPersist("write_report");
-    expect(pm.checkDetailed("write_report", "builtin", "write", undefined, { ownerUnattended: true }).decision).toBe("allow");
-    expect(pm.checkDetailed("write_other", "builtin", "write", undefined, { ownerUnattended: true }).decision).toBe("ask");
+    expect(pm.checkDetailed("write_report", "builtin", "write", undefined, { start: COMMAND_LINE }).decision).toBe("allow");
+    expect(pm.checkDetailed("write_other", "builtin", "write", undefined, { start: COMMAND_LINE }).decision).toBe("ask");
     expect(pm.checkDetailed("write_other", "builtin", "write", undefined, { headless: true })).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
   });
   it("uses approvalCacheKey for authority-sensitive allow-always cache hits", async () => {
