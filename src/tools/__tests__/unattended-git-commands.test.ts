@@ -274,6 +274,33 @@ describe.each(SHELLS)("the commands Ave builds for git in %s", (dialect) => {
     expect(git(project, "rev-parse", "origin/main", "theirs", "HEAD").split("\n")).toEqual(Array(3).fill(git(other, "rev-parse", "HEAD")));
   });
 
+  it("move no branch that changed in the last moment or that is in use, and name what is in the way", async () => {
+    git(project, "remote", "add", "origin", "ssh://git@example.test/remote.git");
+    git(project, "push", "-q", "origin", "HEAD:main", "HEAD:old");
+    git(project, "fetch", "-q");
+    git(project, "branch", "side");
+    git(project, "branch", "held");
+    theirs("new.txt", ":old");
+    const last = git(project, "commit-tree", "-p", "HEAD", "-m", "last moment", "HEAD^{tree}"), really = execute(dialect);
+    const late = await run(dialect, fetch({ refs: ["main:side"] }), {
+      execute: async (...command) => { git(project, "update-ref", "refs/heads/side", last); return really(...command); },
+    });
+    expect(late).toMatchObject({ isError: true, output: expect.stringContaining("cannot lock ref 'refs/heads/side'") });
+    expect(git(project, "rev-parse", "side")).toBe(last);
+    // Checked out in another working tree, then only held by a bisect there.
+    git(project, "worktree", "add", "-q", "tree", "held");
+    const inUse = { isError: true, output: expect.stringContaining("refusing to fetch into refs/heads/held") };
+    expect(await run(dialect, fetch({ refs: ["main:held"] }))).toMatchObject(inUse);
+    git(join(project, "tree"), "bisect", "start");
+    git(join(project, "tree"), "checkout", "-q", "--detach");
+    expect(await run(dialect, fetch({ refs: ["main:held"] }))).toMatchObject(inUse);
+    expect(git(project, "rev-parse", "held")).toBe(git(project, "rev-parse", "HEAD"));
+    git(project, "config", "fetch.prune", "true");
+    expect(await run(dialect, fetch())).toMatchObject({ isError: false, output: expect.stringContaining("Ave removes no refs here") });
+    theirs("newer.txt", "HEAD:old/x");
+    expect(await run(dialect, fetch())).toMatchObject({ isError: true, output: expect.stringContaining("refs/remotes/origin/old is in the way of origin/old/x") });
+  });
+
   it.runIf(!windows)("say why the hook stopped the push, and claim no more than is known", async () => {
     git(project, "remote", "add", "origin", "ssh://git@example.test/remote.git");
     hook("#!/bin/sh\necho no; exit 1\n");
@@ -380,23 +407,30 @@ it("end every pull as git pull does, whatever the settings and words choose", { 
   git(join(root, "other"), "reset", "-q", "--hard", base);
   git(join(root, "other"), "push", "-q", "-f", "origin", "HEAD:main");
   theirs("theirs.txt");
-  const set = (key: string, value: string | undefined) => { if (value !== undefined) git(root, "config", "--global", key, value); };
   const shown = (folder: string) => git(folder, "log", "--graph", "--format=%s", "HEAD").replaceAll(/Merge .*/gu, "merge") + git(folder, "status", "--porcelain");
   // `taken` is what the remote has withdrawn: a rebase leaves it out.
   // Starting programs is slow on Windows, and the choice is the same everywhere: there only what the settings choose where both sides have commits.
-  const states = !windows ? ["behind", "diverged", "on what was withdrawn"] : ["diverged"];
-  for (const state of states) for (const ff of [undefined, "true", "false", "only"]) for (const rebase of [undefined, "true", "merges"])
+  const rows: { state: string; flag?: string; settings: Record<string, string | undefined> }[] = [];
+  for (const state of !windows ? ["behind", "diverged", "on what was withdrawn"] : ["diverged"]) for (const ff of [undefined, "true", "false", "only"]) for (const rebase of [undefined, "true", "merges"])
     for (const flag of !windows && state !== "on what was withdrawn" ? [undefined, "--ff-only", "--no-ff", "--ff", "--no-rebase"] : [undefined]) for (const mergeFf of state === "behind" && flag === undefined ? [undefined, "false"] : [undefined]) {
+      rows.push({ state, flag, settings: { "pull.ff": ff, "pull.rebase": rebase, "merge.ff": mergeFf } });
+    }
+  // What a value means is git's to say.
+  for (const state of ["behind", "diverged"]) for (const [key, value] of [["pull.rebase", ""], ["pull.rebase", "Merges"], ["pull.rebase", "2"], ["pull.rebase", "other"], ["branch.main.rebase", "other"], ["pull.ff", ""], ["pull.ff", "ONLY"]] as const) {
+    rows.push({ state, settings: { [key]: value } });
+  }
+  for (const { state, flag, settings } of rows) {
       for (const folder of [project, twin]) {
         git(folder, "reset", "-q", "--hard", state === "on what was withdrawn" ? taken : base);
         if (state !== "behind") git(folder, "commit", "-q", "--allow-empty", "-m", "ours");
         git(folder, "update-ref", "refs/remotes/origin/main", taken);
       }
-      set("pull.ff", ff); set("pull.rebase", rebase); set("merge.ff", mergeFf);
+      const given = Object.entries(settings).filter(([, value]) => value !== undefined);
+      for (const [key, value] of given) git(root, "config", "--global", key, value ?? "");
       const plain = spawnSync("git", ["pull", "--no-edit", ...flag === undefined ? [] : [flag]], { cwd: twin, encoding: "utf8" });
       const ours = await run("bash", fetch({ merge: flag === undefined ? [] : [flag] }));
-      expect.soft({ failed: ours.isError, shown: shown(project) }, `${state}, pull.ff=${ff} pull.rebase=${rebase} merge.ff=${mergeFf} ${flag}\n${ours.output}\n${plain.stderr}`)
+      expect.soft({ failed: ours.isError, shown: shown(project) }, `${state}, ${JSON.stringify(settings)} ${flag}\n${ours.output}\n${plain.stderr}`)
         .toEqual({ failed: plain.status !== 0, shown: shown(twin) });
-      for (const [key, value] of [["pull.ff", ff], ["pull.rebase", rebase], ["merge.ff", mergeFf]] as const) if (value !== undefined) git(root, "config", "--global", "--unset", key);
+      for (const [key] of given) git(root, "config", "--global", "--unset", key);
     }
 });
