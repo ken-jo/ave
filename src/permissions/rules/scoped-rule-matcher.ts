@@ -57,7 +57,8 @@ function editPaths(subject: Extract<ScopedRuleSubject, { kind: "edit" }>, root: 
     const effect = subject.pathEffects?.[index] ?? "write";
     if (effect !== "read" && effect !== "write") throw new Error("Edit target has no valid path effect");
     const control = effect === "write" ? protectedControlEntryFor(lexical) ?? protectedControlEntryFor(canonical) : undefined;
-    const escaped = (isWithinRoot(root, lexical) || path.split(/[\\/]/).includes("..")) && !inProject(canonical);
+    // A path whose own words lead out (`../x`) is judged like the same place written in full.
+    const escaped = isWithinRoot(root, lexical) && !inProject(canonical);
     return { lexical, canonical, floor: escaped ? "Write path escapes the project" : control !== undefined ? `Protected control path: ${control}` : undefined,
       floorCode: escaped ? "project-escape" as const : control !== undefined ? "protected-path" as const : undefined };
   });

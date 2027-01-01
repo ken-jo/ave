@@ -58,6 +58,10 @@ const waitForAllBrokerCleanup = vi.fn(async () => {
 const stopAllHeldShells = vi.fn(async (_signal: AbortSignal) => {});
 const stopAllContainedBackground = vi.fn(async (_signal: AbortSignal) => {});
 
+vi.mock("../../memory/code-checkpoints.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../memory/code-checkpoints.js")>(),
+  saveFinishedCheckpointSteps: async () => { calls.push("saveFinishedCheckpointSteps"); },
+}));
 vi.mock("electron", () => ({ app: { exit: vi.fn() }, ipcMain: { handle: vi.fn() } }));
 vi.mock("../../lib/logger.js", () => ({
   createLogger: () => ({ info: (...a: unknown[]) => logInfo(...a), warn: (...a: unknown[]) => logWarn(...a), error: (...a: unknown[]) => logError(...a), debug: vi.fn() }),
@@ -940,6 +944,8 @@ describe("runAppShutdownCleanup ordering (critic M1)", () => {
       unloaded.resolve();
       expect(await cleanup).toBe("completed");
       expect(calls.indexOf("closeDocuments")).toBeLessThan(calls.indexOf("servicesShutdown"));
+      // An editor that closes may still have saved a file.
+      expect(calls.indexOf("closeDocuments")).toBeLessThan(calls.indexOf("saveFinishedCheckpointSteps"));
     } finally { running.settle(); unloaded.resolve(); }
   });
 

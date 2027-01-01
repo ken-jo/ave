@@ -18,12 +18,30 @@ declare module "vitest" {
 // Use real filesystem functions despite suite mocks; allow account-home mocks for guard tests.
 const nodeRequire = createRequire(import.meta.url);
 const { join, resolve, sep } = nodeRequire("node:path") as typeof import("node:path");
+const { lstatSync } = nodeRequire("node:fs") as typeof import("node:fs");
 
 export const AVE_HOME_ISOLATION_GUARD_ACTIVE: boolean = true;
 
-/** Only test-tmp may reside under the account's real Ave home. */
+/** Where the last allowed home resolved to, and the folder it was then. */
+let allowedHome: { spelling: string; folder: string; canonical: string } | undefined;
+
+/** Only test-tmp may reside under the account's real Ave home. The check runs on every call; only where the home resolves is kept, while it is the same folder. */
 export function checkResolvedAveHome(home: string): void {
-  refuseUnder(home, "resolve AVE_HOME to", [accountAveHome()]);
+  const folder = plainFolder(home);
+  const canonical = folder !== undefined && allowedHome?.spelling === home && allowedHome.folder === folder ? allowedHome.canonical : canonicalPath(home);
+  refuseUnder(home, "resolve AVE_HOME to", [accountAveHome()], undefined, undefined, undefined, canonical);
+  if (folder !== undefined) allowedHome = { spelling: home, folder, canonical };
+}
+
+/** The identity of an existing folder; undefined for a link, a junction, a missing path or a volume without file identities. */
+function plainFolder(path: string): string | undefined {
+  try {
+    const entry = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    return entry?.isDirectory() && entry.ino !== 0n ? `${entry.dev}:${entry.ino}` : undefined;
+  } catch {
+    // canonicalPath reports what cannot be read.
+    return undefined;
+  }
 }
 
 /** Sandbox cleanup must reject real-home paths, including those derived from HOME. */
@@ -106,10 +124,10 @@ function canonicalHome(home: string): string {
   return realAveHome.canonical;
 }
 
-function refuseUnder(path: string, action: string, realHomes: readonly string[], allowTestTmp = true, caseInsensitive = process.platform !== "linux", testTmpRoots?: readonly string[]): void {
+function refuseUnder(path: string, action: string, realHomes: readonly string[], allowTestTmp = true, caseInsensitive = process.platform !== "linux", testTmpRoots?: readonly string[], canonical = canonicalPath(path)): void {
   // Check both named and resolved paths so links cannot hide real-home access.
   const homes = [...new Set(realHomes.flatMap((home) => [home, canonicalHome(home)]))];
-  const paths = [resolve(path), canonicalPath(path)];
+  const paths = [resolve(path), canonical];
   // Treat Windows and macOS paths case-insensitively by default.
   const fold = (p: string) => (caseInsensitive ? p.toLowerCase() : p);
   const inside = (candidate: string, dir: string) =>

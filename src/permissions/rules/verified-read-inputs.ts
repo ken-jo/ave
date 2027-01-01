@@ -9,7 +9,7 @@ import { verifiedFileIdentity } from "../../shared/verified-file-identity.js";
 import { withWindowsPathInspection } from "../../shared/windows-boot-path-facts.js";
 import { inspectLocalWindowsDrive } from "../../shared/windows-drive-locality.js";
 import { WINDOWS_DRIVE_FIXED, windowsDriveType } from "../../shared/windows-drive-type.js";
-import { createPermissionPathEvidence } from "../sensitive-paths.js";
+import { createPermissionPathEvidence, escapesThroughLink } from "../sensitive-paths.js";
 import { captureShellWorkingDirectoryIdentity, type ShellWorkingDirectoryIdentity } from "../shell-working-directory-identity.js";
 import { containsReadControlCharacter, type VerifiedReadTarget } from "./verified-local-read-argv.js";
 
@@ -171,7 +171,7 @@ export async function inspectVerifiedReadInputs(cwd: string, targets: readonly V
     const allowed = (paths: readonly VerifiedReadPath[]) => withLocalityDecision(() =>
       paths.every(({ lexical, physical }) => {
         const policy = evidence({ lexical, canonical: physical, effect: "read" });
-        return !policy.admissionDenial && !policy.protectedControl && !policy.secret && !policy.projectEscape;
+        return !policy.admissionDenial && !policy.protectedControl && !policy.secret && !escapesThroughLink(policy);
       }) && (canRead?.(paths) ?? true));
 
     const signatures = new Map<string, string>();

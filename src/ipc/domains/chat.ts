@@ -866,14 +866,15 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
   });
   // A connected schedule's turn, through the host-submitted path goal revival uses. It runs only in a free tile (the main conversation
   // counts, with or without a window; an ask follows the approval gate's usual surface rules); a busy tile is skipped, never queued. The
-  // routine wiring's policy context carries the withheld session authority into runStreamedTurn, and ConversationLoop.runTurn keeps it
-  // for the turn (resolveTurnExtensionPolicy inherits it).
-  setRoutineChatWaker(async (sessionId, { input, displayText, scope }) => {
+  // schedule's task counts like the person's own message where a window shows the chat (owner decision 2027-01-01); elsewhere the turn runs
+  // without the chat's answers, and ConversationLoop.runTurn keeps that for the turn (resolveTurnExtensionPolicy inherits it).
+  setRoutineChatWaker(async (sessionId, { input, displayText, scope, withheld }) => {
     // The main conversation is a group too (registered before this waker), so this also finds a windowless main loop.
     const holder = groupHolding(sessionId);
     if (!holder) return { status: "not-open" };
     if (!isGroupActive(holder) || holder.surfaceRuntime.activity.isBusy() || holder.loop.hasActiveTurn()) return { status: "busy" };
     let needsApproval = false;
+    const watched = contentsOf(holder) !== undefined;
     const running = holder.surfaceRuntime.activity.tryTrackTurn(() => {
       const sink = holder.buildSink(holder.turns.allocateStreamId());
       const completion = deferTurnCompletion((event) => {
@@ -881,13 +882,14 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
         sink(event);
       });
       completion.publishAfterTurnSettles(holder.surfaceRuntime.activity.onTurnSettled);
-      return runStreamedTurn(
+      const run = () => runStreamedTurn(
         holder.loop,
         input,
         completion.sink,
         // Scheduled text is host-authored, not the user's keyboard; the row carries the scheduled-prompt marker.
-        { settingsService, inputOrigin: "agent-message", displayText, hostSubmitted: true, routineScope: scope },
+        { settingsService, inputOrigin: "agent-message", displayText, hostSubmitted: true, routineScope: scope, ...(watched ? { watchedSchedule: true as const } : {}) },
       );
+      return watched ? run() : withheld(run);
     });
     if (!running) return { status: "busy" };
     const reason = routineFailureWithHostDenial(routineTurnFailure(await running), needsApproval);

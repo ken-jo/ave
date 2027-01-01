@@ -63,6 +63,8 @@ export function McpRunSentence({ review, update }: { review: McpInstallReviewVie
   const key = review.isolation === null ? "gitMarketplace.mcp.runsElsewhere"
     : review.isolation === "on" ? "gitMarketplace.mcp.runsIsolated"
       : review.isolation === "blocked" ? "gitMarketplace.mcp.runsBlocked"
+        // Where the press approves the server, it also answers for these starts.
+        : review.isolation === "asks" && review.approves ? update ? "gitMarketplace.mcp.runsUnisolatedUpdate" : "gitMarketplace.mcp.runsUnisolated"
         : review.isolation === "asks" ? update ? "gitMarketplace.mcp.runsAsksUpdate" : "gitMarketplace.mcp.runsAsks"
           : update ? "gitMarketplace.mcp.runsOpenUpdate" : "gitMarketplace.mcp.runsOpen";
   return <p className="text-body-sm font-medium [word-break:keep-all]" data-testid="git-marketplace:mcp-runs">{t(key)}</p>;

@@ -53,7 +53,8 @@ describe("stage workspace session contract", () => {
       expect(route.slice(call, route.indexOf("});", call))).toMatch(/\bsessionId\b/u);
       expect(route).not.toContain("createAveHomeBoundarySnapshot(");
     }
-    expect(bashSection.match(/boundarySessionOf\(ctx\)/gu)).toHaveLength(1);
+    // Once for the start, and once for what an isolated command of the session may have written before Ave runs git outside.
+    expect(bashSection.match(/boundarySessionOf\(ctx\)/gu)).toHaveLength(2);
     // The parser and the workload each capture the session once and use it for both policies.
     expect(powershellSection.match(/const sessionId = boundarySessionOf\(ctx\);/gu)).toHaveLength(2);
     // The workload also checks that its prepared read belongs to the calling session, and whether that session is held to its folder.

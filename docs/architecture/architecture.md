@@ -2279,7 +2279,7 @@ memory UI has none.
 
 Changing these two sentences needs an owner decision. They came word for word from the [permission decision tree](permission-decision-tree.md) on 2026-12-25 and change no permission decision.
 
-- **Memory after external content (owner decision 2026-12-21):** a turn that took in any MCP or plugin tool result, a web search, web fetch or browser tool result, or another tool result Ave marks as external content cannot write or delete memory (`memory_write`, `memory_delete`) and gets no automatic memory capture, as Codex `memories.disable_on_external_context` does; the refusal names that reason and that the user can ask in a fresh turn. This only narrows the memory tools: every tool call's permission decision, the turn's trust origin and skill-memory evidence are unchanged.
+- **Memory after external content (owner decision 2026-12-21):** a turn that took in any MCP or plugin tool result, a web search, web fetch or browser tool result, or another tool result Ave marks as external content cannot write or delete memory (`memory_write`, `memory_delete`) and gets no automatic memory capture, as Codex `memories.disable_on_external_context` does; the refusal names that reason and that the user can ask in a fresh turn. This only narrows the memory tools; the permission decisions of a turn with outside content are in the [decision tree](permission-decision-tree.md#after-reading), and its trust origin and skill-memory evidence are unchanged.
 - **Memory note provenance (owner decision 2026-12-21):** a note in the user's `memories/` store enters prompts, or `memory_search` and `memory_read` results, only when its bytes match the digest Ave recorded in the Ave home trust manifest when it wrote them. A note without a matching digest is held out and listed, never deleted, grants nothing and does not make Ave home trust pending. Notes from before the digest existed are re-admitted once, at the first attended session with no pending Ave home review, only when Ave's own change history vouches for them.
 
 ## Insights
@@ -3141,8 +3141,8 @@ input. Revocation or shell exit releases it to the same live pane turn with
 a notice. Ending the pane retires its queue. Edited, staged and automatically
 submitted input cannot inherit the original keyboard proof.
 
-Browser and host-terminal choices use the same three-choice card, independently
-keyed by conversation and surface. Missing/dismissed choice means ask; choices
+Browser and host-terminal choices use the same three-choice card; one
+choice per conversation covers both. Missing/dismissed choice means ask; choices
 never persist across sessions. Auto reviews logical task/target consistency
 only, with normal-card fallback. Global mode and remembered generic grants do
 not bypass the choice; headless always denies. Admission, deny rules, genuine
@@ -3780,7 +3780,7 @@ never reaches `round-cap`.
 
 The [owner-approved permission decision tree](permission-decision-tree.md) is the sole source of decision order and the action-by-mode matrix. This document specifies evidence, execution boundaries and approval delivery; it does not define a second decision sequence.
 
-All builtin, plugin and MCP tools enter the same normalized decision pipeline. Callers supply evidence and execute the returned outcome; they do not own additional mode matrices. Argument rewriting finishes before authorization, and user script PreToolUse blocks before any target approval. The source affects display and diagnostics. Remote user equivalence additionally requires a current owner-identity match; the [decision tree](permission-decision-tree.md) owns pairing, existing-binding revalidation and live identity admission.
+All builtin, plugin and MCP tools enter the same normalized decision pipeline. Callers supply evidence and execute the returned outcome; they do not own additional mode matrices. Argument rewriting finishes before authorization, and user script PreToolUse may block the call or replace its input before any target approval. The source affects display and diagnostics. Remote user equivalence additionally requires a current owner-identity match; the [decision tree](permission-decision-tree.md) owns pairing, existing-binding revalidation and live identity admission.
 
 Builtin approval cards describe the requested action and its subject through one
 presentation mapping, checked against actual core and workflow tool registration.
@@ -3834,7 +3834,7 @@ parent handles reject reparse points, remain pinned against replacement, and
 must have matching final parent paths; bytes and security descriptors come from
 those same handles. Marketplace reads recheck trust even if file timestamps are
 unchanged, because a parent DACL change does not change file timestamps.
-Untrusted or malformed policy locks editing and requires approval. Settings
+Untrusted or malformed policy locks editing and refuses what it would have judged. Settings
 shows the path and cause, and the audit logger records the failure without policy
 contents. Other platforms retain their existing read behavior.
 
@@ -3874,7 +3874,7 @@ Path and identity rechecks detect ordinary creator conflicts and observed replac
 
 ### Sub-agent approval chain (three tiers)
 
-Child escalation and other-principal turns follow the forced one-shot floor in the [decision tree](permission-decision-tree.md). Reviewer, parent adjudication, away automation and remembered grants cannot substitute for the user's exact live approval. Without a human, the request denies with no-retry guidance. Parent/child ancestry, session ownership, trusted spawn provenance and turn liveness remain admission and effect checks. The historical three-decider sequence is superseded; the heading is retained for inbound links.
+Child escalation and other-principal turns follow the forced one-shot floor in the [decision tree](permission-decision-tree.md). Reviewer, parent adjudication, away automation and remembered grants cannot substitute for the user's exact live approval, except an answer already given for the conversation where the tree says so. Without a human, the request denies with no-retry guidance. Parent/child ancestry, session ownership, trusted spawn provenance and turn liveness remain admission and effect checks. The historical three-decider sequence is superseded; the heading is retained for inbound links.
 
 The [approval delivery contract](permission-policy-design.md#approval-delivery-and-execution-binding) specifies registered surfaces, exact-frame answers and one-use consent. A child cannot author its own approval facts or persist a rule. Recently denied is history, never a delayed approval of an ended child turn.
 
@@ -4009,8 +4009,8 @@ allowed). Each approval type maps the six choices onto its own store:
 | Shell | user-global deny rule (`Bash(...)` / `PowerShell(...)`) | session, project or user-global allow rule, the host-derived exact rule unless edited |
 | Network | user-global `Network(<host>[:<port>])` deny rule | the grant of that lifetime (This session, This project, Always); an edited rule is saved as a `Network(...)` host rule instead |
 | Exact tool approval | exact deny of this tool and input (edited in Settings) | exact approval for the conversation (answers `allow-session`), for the project folder, or everywhere (a user-global approval, owner decision 2026-10-25) |
-| Folder access | exact deny of this request (edited in Settings) | **Always allow this folder** = the parent-folder grant; session and project are not offered |
-| One-shot request | not offered | not offered |
+| Folder access | exact deny of this request (edited in Settings) | **Always allow this folder** = the parent-folder grant; after a file read also this conversation, see the [decision tree](permission-decision-tree.md#after-reading) |
+| One-shot request | not offered | not offered, except what the [decision tree](permission-decision-tree.md#cards-and-answers) lists |
 
 An exact tool approval is stored with one of three scopes: `session` (the
 root conversation), `persistent` (bound to the project folder's
@@ -4038,7 +4038,7 @@ invalid or non-matching rule fails with a named error (`invalid-rule`,
 `not-request-owner`) and the request stays pending. Deny rules may be
 wildcards. A saved exact or prefix allow rule lets matching commands run without
 asking, including host-shell runs outside the sandbox. The card explains the
-rule scope while editing. A forced one-shot request never offers remembered allow.
+rule scope while editing. A forced one-shot request offers a remembered allow only where the [decision tree](permission-decision-tree.md#cards-and-answers) lists one.
 
 The [builtin shell sandbox policy](permission-policy-design.md#os-shell-sandbox-policy)
 defines writes within project and temporary roots, mandatory control-file
@@ -4295,7 +4295,7 @@ The boot relay starts with no shared allow list, so the callback decides
 every connection: a plugin worker reaches its own extension's declared
 domains and the configured model endpoints, nothing else, and is never asked;
 a Bash or PowerShell call reaches a host a grant covers, and otherwise
-the person is asked on the approval dock with the shared decision row (owner
+the [decision tree](permission-decision-tree.md#who-asks-when) answers by mode; a card appears on the approval dock with the shared decision row (owner
 decisions 2026-10-25, five-choice network card and unified approval card):
 Deny, Always deny (a user-global `Network(...)` deny rule), Allow once,
 Allow for session (in memory; it ends when the conversation is deleted or the

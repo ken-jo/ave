@@ -32,6 +32,7 @@ import { hookChainFromDispatch } from "./pipeline/audit-entries.js";
 import { runScriptHook, scriptHookRefusal } from "./invocation-services.js";
 import { HookInputMutationRequest, attachHookControlContext, hookInfluenceContext } from "../hooks/hook-influence.js";
 import { canReadVerifiedShellPaths } from "./shell-path-policy.js";
+import { powerShellProgramRefusal } from "../permissions/rules/powershell-exfiltration.js";
 import type { VerifiedReadPath } from "../permissions/rules/verified-read-inputs.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { hostTerminalApprovalFacts } from "./pipeline/host-terminal-approval.js";
@@ -96,7 +97,7 @@ import { PermissionManager, requiredTier, type PermissionCheckContext, type Perm
 import { registeredUnattendedStageOf, reportUnattendedDenial, unattendedStageOf } from "../permissions/unattended-lane-registry.js";
 import {
   isRemoteControllerBoundToSession,
-  isRemoteConnection,
+  isOwnersConnection, isRemoteConnection,
   isRemoteUserOrigin,
   isOwnComputerJob,
   remoteControllerOriginOf,
@@ -1696,6 +1697,7 @@ async function runToolInvocationAttempt(
       disposableSubstrate,
       get disposableShellRoute() { return disposableShellRouteSelected(); },
       newRepositories: { controls: [] },
+      unattendedGit: {},
       guestCwd: isBrokerGuestRoutePlan(executionRoutePlan) ? executionRoutePlan.cwd : undefined,
       ...(permissionStoreError === undefined ? {} : { permissionStoreError }),
     };
@@ -2901,6 +2903,10 @@ async function runToolInvocationAttempt(
       await auditCurrentToolCall(sessionId, toolUse.name, source, trust, finalInput, msg, true, startTime, { decision: "deny", reason: auditReason, provenance: RULE_PROVENANCE }, Infinity, invocationPermissionContext, invocationCategory, executionCwd);
       return withHostShellExecutionPlan({ tool_use_id: toolUse.id, content: msg, is_error: true, hostRefused: true, durationMs });
     };
+    if (isCanonicalPowerShellTool(tool) && typeof finalInput.command === "string") {
+      const refusal = powerShellProgramRefusal(finalInput.command);
+      if (refusal !== undefined) return await denyStructuralShellCommand(`PowerShell command blocked: ${refusal}`, refusal);
+    }
     if (
       isCanonicalPowerShellTool(tool) &&
       executionRoutePlan?.route === "disposable-container" &&
@@ -2958,11 +2964,10 @@ async function runToolInvocationAttempt(
       ? []
       : extractTargetFilePaths(tool, finalInput, executionCwd);
     const pathEffect = requiredTier(invocationCategory);
-    // The one condition for a folder search with nobody here to check each file it opens: a template stage, a command-line Allow run, or any
-    // run that read something. The seal below and the file check of the authorization both follow it; Windows refuses one without the other.
+    // The one condition for a folder search with nobody here to check each file it opens: a template stage, or any run
+    // without a person, which never reads a secret file. The seal below and the file check of the authorization both follow it; Windows refuses one without the other.
     const checksSearchedFiles = canonicalFileTool?.name === "grep_files" && (registeredUnattendedStageOf(sessionId) !== undefined
-      || !brokeredFileRouteSelected && (invocationPermissionContext.headless === true || invocationPermissionContext.approvalSurface === "unavailable")
-        && (invocationPermissionContext.commandLineAllow === true || invocationPermissionContext.trustOrigin === "file-content" && !isOwnComputerJob(invocationPermissionContext.remoteControllerAuthority)));
+      || !brokeredFileRouteSelected && (invocationPermissionContext.headless === true || invocationPermissionContext.approvalSurface === "unavailable"));
     const nativeFileWrite = isCanonicalFileTool(tool) && invocationCategory === "write" && !brokeredFileRouteSelected;
     const initialPathJudgment = () => withLocalityDecision(() => {
       const expected = targetFilePaths.map((path) => resolveFileTarget(path));
@@ -3359,16 +3364,18 @@ async function runToolInvocationAttempt(
       sensitivePathsAdjacent: sensitivePathPattern ? [sensitivePathPattern] : [],
     });
 
+    const wokenBySchedule = invocationPermissionContext.wokenBySchedule === true;
     const readContent = {
-      trustOrigin: invocationPermissionContext.trustOrigin, approvalReasonPrefix, overlayTriggerOrigin,
-      // The owner over their remote connection reads as at this computer, and a job from their own computer reads on in its folder.
+      // The task of a schedule is the person's, so only what its run read stands against its calls.
+      trustOrigin: wokenBySchedule ? "file-content" as const : invocationPermissionContext.trustOrigin, approvalReasonPrefix, overlayTriggerOrigin,
+      // The owner over their own connection reads as at this computer, and a job from their own computer reads on in its folder.
       remoteController: invocationPermissionContext.remoteControllerAuthority !== undefined
-        && !isRemoteConnection(invocationPermissionContext.remoteControllerAuthority) && !isOwnComputerJob(invocationPermissionContext.remoteControllerAuthority),
+        && !isOwnersConnection(invocationPermissionContext.remoteControllerAuthority) && !isOwnComputerJob(invocationPermissionContext.remoteControllerAuthority),
       floorCode: invocationPermissionContext.floor?.code,
     };
     const onlyReadContent = isOnlyReadContent(readContent);
     const taintedProjectRead = !brokeredFileRouteSelected && isTaintedProjectReadExempt({
-      ...readContent, toolName: tool.name, source, category: invocationCategory, onlyFileReads: invocationPermissionContext.onlyFileReads === true,
+      ...readContent, toolName: tool.name, source, category: invocationCategory, onlyFileReads: wokenBySchedule || invocationPermissionContext.onlyFileReads === true,
       targetsClear: () => {
         const rawProjectRoots = [executionCwd, ...(permissionContext.projectDirectories ?? [])];
         const lexicalProjectRoots = rawProjectRoots.map((root) => caseFoldForMatch(foldCanonicalPathSeparators(resolveToolPathForPermission(root, executionCwd))));
@@ -3589,6 +3596,7 @@ async function runToolInvocationAttempt(
       withHostShellExecutionPlan,
       permissionResult,
       humanApproved: authorization.humanApproved,
+      scheduleFilesOn: authorization.scheduleFilesOn,
       approvedPolicyEpoch: authorization.approvedPolicyEpoch,
       permissionRecheckResult: authorization.permissionRecheckResult,
       checkCurrentPermission: authorization.checkCurrentPermission,

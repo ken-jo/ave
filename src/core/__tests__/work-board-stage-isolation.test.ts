@@ -10,7 +10,7 @@ import { boundStageWorkspace, isOwnStageWorkspacePath } from "../../permissions/
 import { buildHostShellExecutionPlan } from "../../permissions/host-shell-execution-plan.js";
 import * as sandboxCapability from "../../permissions/sandbox-capability.js";
 import type { ToolEffectResolver } from "../../permissions/tool-effect-evidence.js";
-import { unattendedStageOf } from "../../permissions/unattended-lane-registry.js";
+import { unattendedStageChangesFiles, unattendedStageOf } from "../../permissions/unattended-lane-registry.js";
 import { aveHome } from "../../shared/ave-home.js";
 import { autoStageOf, emptyStageEnvelope, runScopePermissions, stageOf } from "../../work-board/workflow/__tests__/stage-fixtures.js";
 import { stageRunHarness, unavailableOutputAdapter } from "../../work-board/workflow/__tests__/stage-run-harness.js";
@@ -22,9 +22,10 @@ const WORKSPACE_WAIT_MS = 5_000;
 const workspaceBound: Bound = expire => boundWait(expire, WORKSPACE_WAIT_MS);
 /** The provider the production wiring chose for the engine now running. */
 let production: StageWorkspaceProvider;
-async function withProductionParts(run: (h: Harness) => Promise<void>, effects?: ToolEffectResolver): Promise<void> {
+async function withProductionParts(run: (h: Harness) => Promise<void>, effects?: ToolEffectResolver,
+  scheduleChangesFiles?: (scheduleId: string, projectRoot: string) => boolean): Promise<void> {
   const h = await stageRunHarness({ observeRunWork: true, wiring: (store, { templates, waking }) => {
-    const parts = workflowEngineExtensions(store, templates, runScopePermissions(), unavailableOutputAdapter, effects);
+    const parts = workflowEngineExtensions(store, templates, runScopePermissions(), unavailableOutputAdapter, effects, undefined, scheduleChangesFiles);
     production = parts.workspace;
     const release = production.release.bind(production);
     const discard = production.discard.bind(production);
@@ -63,6 +64,40 @@ it("admits the real bound stage workspace for an all-tools schedule with measure
       child.finish();
       expect(await run).toMatchObject({ status: "completed" });
     }, { effectOf: () => "safe" });
+  } finally {
+    plan.mockRestore();
+  }
+});
+
+it("asks the schedule of the run, live and for the approved project, whether its stages may change files", async () => {
+  const plan = vi.spyOn(sandboxCapability, "getHostShellExecutionPlan").mockReturnValue({
+    ...buildHostShellExecutionPlan({
+      platform: process.platform, requestedSandbox: true, activeCapability: {
+        kind: "os-sandbox", platform: process.platform, confidence: "verified", reason: "Test boundary",
+        confines: { filesystem: true, process: true, network: true },
+      },
+    }),
+    substrate: "mxc",
+    egressProtocolCoverage: { dns: "brokered", rawIp: "blocked" },
+  });
+  let on = true;
+  const asked = vi.fn((_scheduleId: string, _projectRoot: string) => on);
+  try {
+    await withProductionParts(async h => {
+      const projectRoot = realpathSync.native(h.dir);
+      const scope = { kind: "project", projectRoot } as const;
+      const version = await h.confirm([autoStageOf("a", { toolScope: "all", envelope: emptyStageEnvelope() })], { scope });
+      const { source } = await h.attach(version, scope, "daily");
+      const id = await h.addItem(version, projectRoot);
+      const run = h.start(id, source);
+      const [child] = await h.untilLive(1);
+      expect(unattendedStageChangesFiles(child.sessionId)).toBe(true);
+      expect(asked).toHaveBeenLastCalledWith("daily", projectRoot);
+      on = false;
+      expect(unattendedStageChangesFiles(child.sessionId)).toBe(false);
+      child.finish();
+      expect(await run).toMatchObject({ status: "completed" });
+    }, { effectOf: () => "safe" }, asked);
   } finally {
     plan.mockRestore();
   }

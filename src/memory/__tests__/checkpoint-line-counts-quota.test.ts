@@ -28,14 +28,20 @@ describe("checkpoint line-count storage", () => {
   it("does not discard a fitting restore image to add informational counts at the quota boundary", async () => {
     const sessionId = randomUUID();
     const path = join(root, "source.txt");
-    await writeFile(path, "before\n");
+    // Larger than the mark, so that the ledger with the mark still fits the budget without it.
+    const original = "before\n".repeat(40);
+    await writeFile(path, original);
     await withCodeCheckpoint({ sessionId, messageId: "latest" }, async () => {
       await checkpointFileMutation([{ path, content: "after\n" }], async () => {
         await writeFile(path, "after\n");
         const directory = join(root, "state", "code-checkpoints");
         const names = await readdir(directory);
         const sizes = await Promise.all(names.map(async (name) => (await stat(join(directory, name))).size));
-        budget.bytes = sizes.reduce((sum, size) => sum + size, 0);
+        // The mark of the running edit leaves the ledger with the next write; the counts must not fit into its place.
+        const text = await readFile(join(directory, "turns.json"), "utf8");
+        const mark = text.length - text.replace(/,\s*"from": "[a-f0-9]{64}"/, "").length;
+        expect(mark).toBeGreaterThan(0);
+        budget.bytes = sizes.reduce((sum, size) => sum + size, 0) - mark;
       });
     });
     const ledger = JSON.parse(await readFile(join(root, "state", "code-checkpoints", "turns.json"), "utf8"));
@@ -47,7 +53,7 @@ describe("checkpoint line-count storage", () => {
     expect(ledger.turns[0].changes[0]).not.toHaveProperty("removedLines");
     budget.bytes = 64 * 1024 * 1024;
     expect(await restoreCodeCheckpoint(sessionId, "latest", { cwd: root, extraAllowedDirectories: [] })).toEqual({ ok: true });
-    expect(await readFile(path, "utf8")).toBe("before\n");
+    expect(await readFile(path, "utf8")).toBe(original);
   });
 
   it("writes the ledger once for each edit and keeps every line count", async () => {

@@ -162,6 +162,38 @@ describe("unsandboxed PowerShell runs unasked only on an exact PowerShell(...) r
     expect(powershell("$p = 'build'; Write-Output $p", true)).toMatchObject(ORDINARY_ASK);
   });
 
+  // The tree: "If Ave cannot tell whether a deny rule matches, it refuses."
+  it("refuses in every mode where a deny rule exists and the program that starts cannot be read", () => {
+    const answers = (command: string) => (["strict", "auto", "allow"] as const).flatMap((mode) => {
+      manager.setMode(mode);
+      return [true, false].map((sandboxed) => powershell(command, sandboxed).decision);
+    });
+    const unread = ["& $x test", "& $x", ". $x", "& (Get-Name) test", '& "$x" test', "$a = & $x", "$a=& $x", "return & $x", "1..3 | ForEach-Object { & $x }", "if ($a) { & $x }",
+      'Write-Output "$(& $x)"', "Invoke-Expression $x", "$x | iex", "pwsh -NoProfile -Command $x", "C:\\tools\\pwsh.exe -File $x", "cmd /c $x", "Start-Process $x"];
+    const readable = ["Get-Content $x", "Write-Output $x", "$x", "$x.Run()", "(Get-Date).Year", "$a = 1; git status", "pwsh -File build.ps1 $x", "node $x", "git $x"];
+    for (const command of [...unread, ...readable]) expect(answers(command), command).toContain("allow");
+    manager.setRules(([{ pattern: "PowerShell(npm test)", action: "deny" }] satisfies PermissionRule[]).map(withCurrentShellRuleVersion));
+    for (const command of unread) expect(new Set(answers(command)), command).toEqual(new Set(["deny"]));
+    for (const command of readable) expect(answers(command), command).toContain("allow");
+    // The rule names an argument, so an unread word in its place decides; a later or another one does not.
+    for (const command of ["npm $x", "if ($a) { npm test }"]) expect(new Set(answers(command)), command).toEqual(new Set(["deny"]));
+    for (const command of ["npm run $x", "npm run test $x"]) expect(answers(command), command).toContain("allow");
+  });
+
+  it("sees a denied program in the fixed text that another command runs", () => {
+    manager.setMode("allow");
+    const encoded = Buffer.from("npm test", "utf16le").toString("base64");
+    const runs = ["iex 'npm test'", "Invoke-Expression -Command 'npm test'", "iex npm test", "'npm test' | iex", "if ($a) { iex 'npm test' }", "iex \"iex 'npm test'\"", "cmd /c npm test", "cmd.exe /c 'npm test'",
+      "cmd /d /s /c 'cd sub && npm test'", "bash -c 'npm test'", "sh -lc 'cd sub; npm test'", "bash -c 'timeout 5 npm test'", "wsl npm test", "wsl -e bash -c 'npm test'", "powershell -Command npm test", "pwsh -NoProfile -c 'npm test'",
+      `powershell -EncodedCommand ${encoded}`, "powershell -Command \"cmd /c 'npm test'\"", "Start-Process npm test", "Start-Process npm -ArgumentList test", "Start-Process -FilePath npm -ArgumentList 'test' -Wait", "Start-Process cmd -ArgumentList '/c npm test'",
+      "Start-Process cmd '/c','npm test'"];
+    const other = ["iex 'npm run build'", "iex 'Write-Output \"npm test\"'", "cmd /c echo npm test", "bash -c 'echo npm test'", "bash x.sh 'npm test'", "pwsh -File x.ps1 'npm test'", "Start-Process code -ArgumentList 'npm test'", "Write-Output 'npm test'", "'npm test' | Set-Content x"];
+    for (const command of [...runs, ...other]) expect(powershell(command, true).decision, command).not.toBe("deny");
+    manager.setRules(([{ pattern: "PowerShell(npm test)", action: "deny" }] satisfies PermissionRule[]).map(withCurrentShellRuleVersion));
+    const answers = [...runs, ...other].map((command) => [command, powershell(command, true).decision === "deny"]);
+    expect(answers).toEqual([...runs.map((command) => [command, true]), ...other.map((command) => [command, false])]);
+  });
+
   it("runs a headless unsandboxed call on its exact rule and denies one without", () => {
     expect(powershell("Get-ChildItem src", false, { headless: true })).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
     manager.setRules(([{ pattern: "PowerShell(Get-ChildItem src)", action: "allow" }] satisfies PermissionRule[]).map(withCurrentShellRuleVersion));

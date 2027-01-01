@@ -157,6 +157,18 @@ describe("SchedulePanel", () => {
     expect(api.updateRoutine).toHaveBeenCalledWith("build", { prePrompt: "check it twice" });
   });
 
+  it("offers the files switch on a schedule that exists, off until the person turns it on", async () => {
+    const api = makeApi({ routines: [routine({ projectRoot: project.projectRoot })], occurrences: [{ routineId: "build", at: at(5, 9), status: "scheduled" }] });
+    const view = render(<SchedulePanel api={api} project={project} now={() => NOW} />);
+    fireEvent.click(await view.findByTestId("schedule-chip"));
+    const popover = await view.findByTestId("schedule-item-popover");
+    const toggle = within(popover).getByRole("switch", { name: "이 프로젝트의 파일을 고칠 수 있음" });
+    expect(toggle).not.toBeChecked();
+    fireEvent.click(toggle);
+    await act(async () => { fireEvent.click(within(popover).getByRole("button", { name: "저장" })); });
+    expect(api.updateRoutine).toHaveBeenCalledWith("build", { changesProjectFiles: true });
+  });
+
   it("shares Run now for a missed one-shot after the chat is relinked", async () => {
     const missed = routine({ schedule: { at: at(3, 9) }, resumedAt: at(4, 8), targetSessionId: "old" });
     const api = makeApi({
@@ -666,7 +678,7 @@ it.each(["{Enter}", "[Space]"])("guides a refused pointer attachment to keyboard
   const template = { id: "report", name: "Report", scope, currentVersion: 2, createdAt: at(3, 9), updatedAt: at(4, 9) };
   const pin = { templateId: template.id, version: 2, graphHash: "a".repeat(64) };
   api.listWorkflowTemplates = vi.fn(async () => ({ ok: true as const, value: [template] }));
-  api.getWorkflowTemplate = vi.fn(async () => ({ ok: true as const, value: { template, versions: [pin] } })) as unknown as AveApi["getWorkflowTemplate"];
+  api.getWorkflowTemplate = vi.fn(async () => ({ ok: true as const, value: { template, versions: [{ ...pin, stages: [] }] } })) as unknown as AveApi["getWorkflowTemplate"];
   const attach = vi.fn<AveApi["attachWorkflowTemplateSchedule"]>()
     .mockResolvedValueOnce({ ok: false, error: "user-keyboard-required" })
     .mockResolvedValueOnce({ ok: false, error: "scope-changed" });

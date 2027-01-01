@@ -12,11 +12,10 @@ it("documents both delivered trusted Windows launch causes in the architecture s
 
 it("documents the F decision as implemented", () => {
   const tree = readFileSync(new URL("../../../docs/architecture/permission-decision-tree.md", import.meta.url), "utf8");
-  const decision = tree.match(/\bF\{"[^"\n]+"\}/u)?.[0];
-  expect(decision).toContain("Windows");
-  expect(tree).toMatch(/^ {2}H -->\|[^\n]+\| F\{/mu);
-  expect(tree).toMatch(/^ {2}F -->\|예\| WT\{/mu);
-  expect(decision).not.toMatch(/구현 대기|pending implementation/iu);
+  expect(tree).toMatch(/^ {2}EP -->\|"예, 이 정의를 이미 신뢰함"\| V$/mu);
+  const rule = tree.split("\n").find(line => line.startsWith("- **Starts without isolation**"));
+  expect(rule).toContain("On Windows, where the container itself cannot hold a program, the person at this computer may also trust its exact definition");
+  expect(rule).not.toMatch(/구현 대기|pending implementation/iu);
 });
 
 it("states the Windows trusted host lifecycle limits verbatim", () => {

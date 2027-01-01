@@ -143,8 +143,10 @@ describe("shell confinement and escape rules", () => {
 
   it.each([
     ["rm -rf .", "critical-delete"], ["printf changed > .git/config", "protected-path"],
-    ["cat ../outside/notes.txt", "project-escape"],
+    ["cat leads-out/notes.txt", "project-escape"],
   ] as const)("retains mandatory %s evidence inside confinement", (command, code) => {
+    mkdirSync(join(root, "elsewhere"));
+    symlinkSync(join(root, "elsewhere"), join(dir, "leads-out"), "junction");
     for (const mode of ["strict", "auto", "allow"] as const) {
       manager.setMode(mode);
       manager.setRules(([{ pattern: "bash", action: "allow" }] as const).map(withCurrentShellRuleVersion));
@@ -229,7 +231,7 @@ describe("shell confinement and escape rules", () => {
     });
 
     it.each([
-      "Get-ChildItem -Recurse src", "gci -r src", "ls -Rec src", "dir -recurs src", "Get-ChildItem src -s",
+      "Get-ChildItem -Recurse src", "gci -r src", "ls -Rec src", "dir -recurs src", "Get-ChildItem src -s", "ls -Recurse src -Name", "ls -Recurse src -Depth 1", "dir -Recurse -File -Filter *.md src",
       "Get-ChildItem src -Depth 2", "gci src -de 1", "Get-ChildItem src -Recurse:$true",
       "gci -d 1 src", "tar --cr x.tar src", "tar --ap x.tar src", "tar --up x.tar src",
       "findstr /si term src", "findstr -si term src", "findstr /s/i term src", "findstr -s term src",
@@ -239,7 +241,7 @@ describe("shell confinement and escape rules", () => {
       "tar --lz4 -cf out.tar src", "tar --verb -czf out.tgz src", "tar --bzip2 -cf out.tbz src", "zip -r:$x a.zip src",
       "tar --file -t -c src", "tar --lz4 --file -t -c src", "tar -f -t -c src",
       "robocopy src out -s", "robocopy src out -e", "robocopy src out -mir",
-      "Get-ChildItem -r src | Select-String term", "Select-String term -Path (Get-ChildItem -Recurse src)",
+      "Get-ChildItem -Recurse src | Select-String term", "Get-ChildItem -r src | Select-String term", "Select-String term -Path (Get-ChildItem -Recurse src)",
       "if ($true) { gci -Recurse src }", "$files = gci -r src; Select-String term $files",
       "Remove-Item -Recurse build", "Copy-Item src out -Recurse", "robocopy src out /E",
       "tar cf x.tar d", "tar -czf x.tar d", "tar --create -f x.tar d", "tar -rf x.tar d", "tar -uf x.tar d", "& tar c .",
@@ -249,9 +251,9 @@ describe("shell confinement and escape rules", () => {
       expect(definitelyTraversesPowerShellRecursively(command)).toBe(true);
       expect(mayTraversePowerShellRecursively(command)).toBe(true);
       const result = checkPowerShell(command);
-      const staticGrammar = ["Get-ChildItem -Recurse src", "Get-ChildItem src -Depth 2", "Copy-Item src out -Recurse"].includes(command);
+      const readOnlyListing = ["Get-ChildItem -Recurse src", "gci -r src", "ls -Rec src", "dir -recurs src", "Get-ChildItem src -s", "ls -Recurse src -Name", "ls -Recurse src -Depth 1", "dir -Recurse -File -Filter *.md src", "Get-ChildItem src -Depth 2"].includes(command);
+      const staticGrammar = readOnlyListing || ["Copy-Item src out -Recurse", "Get-ChildItem -Recurse src | Select-String term", "Get-ChildItem -r src | Select-String term"].includes(command);
       const staticConfined = staticGrammar;
-      const readOnlyListing = ["Get-ChildItem -Recurse src", "Get-ChildItem src -Depth 2"].includes(command);
       expect(result).toMatchObject(readOnlyListing ? { decision: "allow", reasonCode: "read-only-shell" } : staticConfined
         ? { decision: "allow", reasonCode: "sandboxed-shell" }
         : { decision: "ask", reasonCode: "shell-approval" });
@@ -371,7 +373,9 @@ describe("shell confinement and escape rules", () => {
     expect(checkOn("mxc", "printf other")).toMatchObject({ decision: "allow" });
     expect(checkOn("mxc", "printf other")).toEqual(checkOn("os-sandbox", "printf other"));
     expect(checkOn("mxc", "env grep -R term .")).toMatchObject({ decision: "allow", reasonCode: "read-only-shell" });
-    expect(checkOn("mxc", "env grep -R term ../outside")).toMatchObject({ decision: "ask", forceModal: true, reasonCode: "project-escape" });
+    mkdirSync(join(root, "elsewhere"));
+    symlinkSync(join(root, "elsewhere"), join(dir, "leads-out"), "junction");
+    expect(checkOn("mxc", "env grep -R term leads-out/outside")).toMatchObject({ decision: "ask", forceModal: true, reasonCode: "project-escape" });
   });
 
   it("keeps a runtime-selected runner prefix unproven inside confinement", () => {

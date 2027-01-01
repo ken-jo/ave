@@ -149,7 +149,7 @@ it("starts a pressed install at once with its data folder", async () => {
   const { installer } = open();
   const { packageFiles: _files, ...run } = release("1.0.0", "a");
   const runtime = { transport: "stdio" as const, command: process.execPath, args: ["notes.js", "$DATA_DIR/notes.db"] };
-  await expect(installer.install({ ...run, runtime, packageFiles: null }, { switchSource: false, press: { definition: runtime, shownBefore: null } }))
+  await expect(installer.install({ ...run, runtime, packageFiles: null }, { switchSource: false, press: { definition: runtime, shownBefore: null, hostStartShown: false } }))
     .resolves.toMatchObject({ connectionWarning: null });
   expect(folders).toEqual([{ data: join(home, "mcp-data", "notes") }]);
 });

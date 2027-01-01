@@ -260,7 +260,7 @@ function requireLaneBehavior(fixture: EncodedCase): void {
       }
       expect.soft(foreground, `sandboxed=${sandboxed}, saved=${saved}`).toMatchObject(expected);
       if (!fixture.permissionFloor) expect.soft(foreground).not.toHaveProperty("forceModal");
-      expect.soft(headless, `headless, sandboxed=${sandboxed}, saved=${saved}`).toMatchObject(fixture.permissionFloor || fixture.exfiltration && !saved ? { decision: "deny", reasonCode: "no-approver" } : expected);
+      expect.soft(headless, `headless, sandboxed=${sandboxed}, saved=${saved}`).toMatchObject(fixture.permissionFloor || fixture.exfiltration && !saved || command.includes("Get-Content .env") ? { decision: "deny", reasonCode: "no-approver" } : expected);
     }
   }
 }
@@ -451,7 +451,8 @@ describe("managed shell startup configuration boundary", () => {
         expect(checkShellPermission(manager, cwd, SESSION_ID, command, "powershell", sandboxed))
           .toMatchObject({ decision: "allow", reasonCode: command === "printf ready" && sandboxed ? "read-only-shell" : "allow-mode" });
         expect(checkShellPermission(manager, cwd, SESSION_ID, command, "powershell", sandboxed, true))
-          .toMatchObject({ decision: "allow", reasonCode: command === "printf ready" && sandboxed ? "read-only-shell" : "allow-mode" });
+          .toMatchObject(command.includes(".env") ? { decision: "deny", reasonCode: "no-approver" }
+            : { decision: "allow", reasonCode: command === "printf ready" && sandboxed ? "read-only-shell" : "allow-mode" });
       }
     } finally { setProcessPlatform(original); }
   });
