@@ -1,4 +1,4 @@
-//! Remove only the three fixed session leaves under one revocable grant.
+//! Manage the deletion marker and remove the three fixed session leaves.
 //! A surviving transcript is the recovery signal for an interrupted deletion.
 use super::{
     admission,
@@ -8,8 +8,12 @@ use super::{
         home_and_user, open_directory, private_acl, regular, stamp, valid_session_id,
         verify_sessions,
     },
+    stage::{Stage, digest},
 };
-use crate::{directory::discard_home_entry, windows::*};
+use crate::{
+    directory::{discard_home_entry, rename_home_entry},
+    windows::*,
+};
 
 const REFUSED: &str = "Session deletion refused";
 // The sole host-owned conversation recreated immediately after clearing.
@@ -17,6 +21,110 @@ const SUGGESTIONS: &str = "5a660e57-0000-4000-8000-000000000001";
 
 fn require(ok: bool) -> Result<()> {
     if ok { Ok(()) } else { Err(REFUSED.into()) }
+}
+
+const BODY: &[u8; 5] = b"true\n";
+// FILE_APPEND_DATA lets the owner flush the marker without overwrite access.
+const APPEND: u32 = 4;
+
+fn verify_marker(file: &Handle) -> Result<()> {
+    require(size(file.raw()).map_err(Error::system(REFUSED))? == BODY.len() as i64)?;
+    let mut bytes = [0; BODY.len()];
+    seek(file.raw(), 0).map_err(Error::system(REFUSED))?;
+    read_exact(file.raw(), &mut bytes).map_err(Error::system(REFUSED))?;
+    require(&bytes == BODY)
+}
+
+/// Publish the deletion intent before cleanup, or retire precisely the intent
+/// observed by recovery or the schedule queue. No input controls a file name,
+/// marker content, or the choice of a replacement destination.
+pub(super) fn update_marker(home: &str, message: &str, grant: impl FnOnce() -> bool) -> Result<u8> {
+    require(message.len() <= 2048 && message.is_ascii())?;
+    let [
+        _,
+        sid,
+        root_id,
+        sessions_id,
+        id,
+        operation,
+        marker_id,
+        transcript_id,
+    ]: [&str; 8] = message
+        .split('\n')
+        .collect::<Vec<_>>()
+        .try_into()
+        .map_err(|_| REFUSED)?;
+    require(valid_session_id(id) && id != SUGGESTIONS && id.len() + ".meta.json".len() <= 255)?;
+    let clear = match operation {
+        "mark" => false,
+        "clear" if !marker_id.is_empty() => true,
+        _ => return Err(REFUSED.into()),
+    };
+    let (path, user) = home_and_user(Some(home), home, sid)?;
+    let chain = admission::pin_existing(&path, &user)?;
+    let root = chain.home();
+    let creation = Creation::new(&user.sid)?;
+    let sessions = open_directory(&creation, root, "sessions", false)?;
+    let marker_name = ascii(&format!(".{id}.deleted"));
+    let transcript_name = ascii(&format!("{id}.jsonl"));
+    let open = |name: &[u16], access| {
+        creation.relative(
+            &HomeOpen {
+                access: READ_ONLY | access,
+                share: SHARE_READ,
+                disposition: OPEN,
+                directory: false,
+                no_reparse: true,
+            },
+            &sessions,
+            name,
+            false,
+            REFUSED,
+        )
+    };
+    let marker = open(&marker_name, if clear { DELETE } else { APPEND })?;
+    let transcript = open(&transcript_name, 0)?;
+    let verify = || -> Result<()> {
+        chain.verify()?;
+        let acl = verify_sessions(root, root_id, &sessions, sessions_id, &user)?;
+        for (file, expected, name) in [
+            (&marker, marker_id, &marker_name),
+            (&transcript, transcript_id, &transcript_name),
+        ] {
+            if let Some(file) = file {
+                regular(file)?;
+                private_acl(read_descriptor(file)?.1, &user, Some((&acl, false)))?;
+                require(stamp(file)? == expected)?;
+            } else {
+                require(expected.is_empty() && open(name, 0)?.is_none())?;
+            }
+        }
+        if let Some(file) = &marker {
+            verify_marker(file)?;
+        }
+        Ok(())
+    };
+    verify()?;
+    if let Some(file) = &marker {
+        require(grant())?;
+        verify()?;
+        if clear {
+            require(discard_home_entry(file))?;
+        } else {
+            flush(file.raw()).map_err(Error::system(REFUSED))?;
+        }
+    } else {
+        let mut stage = Stage::prepare(&creation, &sessions, BODY, &digest(&mut &BODY[..])?)?;
+        stage.verify(&user.sid)?;
+        verify()?;
+        require(grant())?;
+        stage.verify(&user.sid)?;
+        verify()?;
+        rename_home_entry(&stage.handle, &sessions, &marker_name, false)
+            .map_err(Error::nt(REFUSED))?;
+        stage.remove = false;
+    }
+    Ok(b'C')
 }
 
 pub(super) fn retire_session(
@@ -78,7 +186,7 @@ pub(super) fn retire_session(
         creation.relative(
             &HomeOpen {
                 access: if marker {
-                    READ_ONLY
+                    READ_ONLY | APPEND
                 } else {
                     READ_ONLY | DELETE
                 },
@@ -135,11 +243,7 @@ pub(super) fn retire_session(
         };
         check(&marker, marker_id, ".deleted", Some(&acl))?;
         if let Some(file) = &marker {
-            require(size(file.raw()).map_err(Error::system(REFUSED))? == 5)?;
-            let mut bytes = [0; 5];
-            seek(file.raw(), 0).map_err(Error::system(REFUSED))?;
-            read_exact(file.raw(), &mut bytes).map_err(Error::system(REFUSED))?;
-            require(&bytes == b"true\n")?;
+            verify_marker(file)?;
         }
         check(&transfer, transfer_id, ".transfer", checkpoint_acl.as_ref())?;
         check(&metadata, metadata_id, ".meta.json", Some(&acl))?;
@@ -152,6 +256,9 @@ pub(super) fn retire_session(
     // while another observed leaf is still awaiting removal.
     for file in [transfer, metadata, transcript].into_iter().flatten() {
         require(discard_home_entry(&file))?;
+    }
+    if let Some(file) = marker {
+        flush(file.raw()).map_err(Error::system(REFUSED))?;
     }
     Ok(b'C')
 }
@@ -198,7 +305,32 @@ pub(super) fn exercise(home: &str, dir: &std::path::Path, proof: &str) -> std::i
     assert_eq!(replace_configuration(home, &request(), invalid), b'X');
     fs::write(&marker, b"null\n")?;
     assert_eq!(replace_configuration(home, &request(), invalid), b'X');
-    fs::write(&marker, b"true\n")?;
+    let update = |operation: &str| {
+        format!(
+            "session-marker-v1\n{proof}\n{id}\n{operation}\n{}\n{}",
+            version(&marker),
+            version(&transcript)
+        )
+    };
+    assert_eq!(replace_configuration(home, &update("clear"), invalid), b'X');
+    assert_eq!(replace_configuration(home, &update("mark"), invalid), b'X');
+    assert_eq!(fs::read(&marker)?, b"null\n");
+    crate::faults::move_fixture_entry(&marker, &dir.join("invalid-marker"))?;
+    let mark = update("mark");
+    assert_eq!(replace_configuration(home, &mark, || false), b'X');
+    assert!(!marker.exists());
+    assert_eq!(replace_configuration(home, &update("clear"), invalid), b'X');
+    assert_eq!(replace_configuration(home, &mark, || true), b'C');
+    assert_eq!(fs::read(&marker)?, b"true\n");
+    assert_eq!(replace_configuration(home, &mark, invalid), b'X');
+    assert_eq!(replace_configuration(home, &update("mark"), || true), b'C');
+    let clear = update("clear");
+    assert_eq!(replace_configuration(home, &clear, || false), b'X');
+    assert_eq!(fs::read(&marker)?, b"true\n");
+    assert_eq!(replace_configuration(home, &clear, || true), b'C');
+    assert!(!marker.exists());
+    assert_eq!(replace_configuration(home, &update("mark"), || true), b'C');
+    assert_eq!(replace_configuration(home, &clear, invalid), b'X');
     assert_eq!(
         replace_configuration(home, &request(), || {
             fs::write(&metadata, b"appeared").unwrap();
@@ -232,7 +364,17 @@ pub(super) fn exercise(home: &str, dir: &std::path::Path, proof: &str) -> std::i
     assert!(!transfer.exists() && !metadata.exists() && !transcript.exists());
     assert_eq!(fs::read(&marker)?, b"true\n");
     assert_eq!(replace_configuration(home, &request(), || true), b'C');
-    fs::write(&transcript, b"saved")?;
+    let prune = update("clear");
+    assert_eq!(
+        replace_configuration(home, &prune, || {
+            fs::write(&transcript, b"saved").unwrap();
+            true
+        }),
+        b'X'
+    );
+    assert!(marker.exists());
+    assert_eq!(replace_configuration(home, &update("clear"), || true), b'C');
+    assert!(!marker.exists());
     crate::faults::link_fixture_entry(&transcript, &metadata)?;
     assert_eq!(replace_configuration(home, &request(), invalid), b'X');
     assert_eq!(fs::read(&transcript)?, b"saved");
