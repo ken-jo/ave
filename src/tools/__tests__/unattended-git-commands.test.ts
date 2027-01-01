@@ -1,7 +1,7 @@
 // Every command Ave builds for an unattended git line goes through the same check as a command of the model, in both shells, and then really runs.
 // Only the isolation itself is left out; unattended-git.native.test.ts has it on macOS.
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync, rmSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -421,7 +421,7 @@ describe("a git line that Ave runs itself counts as a contact", () => {
 
   it("from just before git starts, so also when it fails on the way", async () => {
     // The remote goes away at the report. A git that had started before it would still find the remote.
-    expect(await contactsOf(line(fetch()), () => rmSync(remote, { recursive: true }))).toMatchObject({ result: { isError: true }, contacts: 1 });
+    expect(await contactsOf(line(fetch()), () => renameSync(remote, `${remote}.gone`))).toMatchObject({ result: { isError: true }, contacts: 1 });
   });
 
   it("when the answer of the remote is what stops a push", async () => {
