@@ -7,7 +7,7 @@
  * - list_files header: `root[\ttruncated][\tscan notice][\tskippedUnreadable=<json>]`. Entry: `relativePath\tsize` for a
  *   file, `relativePath/` for a directory, `relativePath\tsymlink` or `relativePath\tother`. With mtime
  *   requested, every entry gains a final mtime field (ISO-8601 UTC) and a directory shows `-` for size.
- * - glob_files header: `root\tpattern[\ttruncated][\tscan notice][\tskippedUnreadable=<json>]`. Entry: `relativePath`.
+ * - glob_files header: `root\tpattern[\ttruncated][\tscan notice][\tskippedUnreadable=<json>][\tno matches]`. Entry: `relativePath`.
  *   A partial local walk reports its scope even when the unreadable count is zero.
  * - A walk that used up its time says so in its scan notice, with the folder it had reached.
  *
@@ -118,8 +118,10 @@ export function renderGlobFilesText(input: {
   stoppedAt?: string;
   skippedUnreadable?: SkippedUnreadableSummary;
 }): string {
+  // A bare `root<TAB>name` line reads like a hit.
+  const none = input.relativePaths.length === 0 && !input.truncated && input.stoppedAt === undefined;
   return [
-    `${listingField(input.root)}\t${listingField(input.pattern)}${headerFlags(input.truncated, input.skippedUnreadable, timedOutNotice(input.stoppedAt, input.relativePaths.length, "Matches"))}`,
+    `${listingField(input.root)}\t${listingField(input.pattern)}${headerFlags(input.truncated, input.skippedUnreadable, timedOutNotice(input.stoppedAt, input.relativePaths.length, "Matches"))}${none ? "\tno matches" : ""}`,
     ...input.relativePaths.map(listingField),
   ].join("\n");
 }

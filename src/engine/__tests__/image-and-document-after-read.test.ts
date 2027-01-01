@@ -142,6 +142,22 @@ describe("an image or document after a file read", () => {
         expect(looked).not.toHaveBeenCalled();
       });
 
+      it("opens in the project for the schedule's own run, in its open chat as with nobody there, and no other file", async () => {
+        const name = `${extension === "png" ? "shot" : "table"}.${extension}`;
+        for (const headless of [false, true]) {
+          const schedule = { ...OWN_READS, onlyFileReads: undefined, headless, wokenBySchedule: true, trustOrigin: headless ? "file-content" : "agent-message" } as const;
+          const open = (path: string) => turnExtensionPolicyContext.run({ allowExternalHooks: true, headless, withholdSessionAuthority: true }, () => run(tool, { path }, schedule));
+          looked.mockClear();
+          await open(name);
+          expectRan(tool);
+          looked.mockClear();
+          for (const path of [join("..", name), ".env"]) await open(path);
+          expect(requestAndWait).toHaveBeenCalledTimes(headless ? 0 : 2);
+          expect(looked).not.toHaveBeenCalled();
+          requestAndWait.mockClear();
+        }
+      });
+
       it("stays refused in a scheduled job with nobody there", async () => {
         const path = `${extension === "png" ? "shot" : "table"}.${extension}`;
         // A scheduled turn is not the user's own, so the loop never marks it as holding file reads only.

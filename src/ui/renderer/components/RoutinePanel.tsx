@@ -6,6 +6,7 @@ import { Input } from "../../../components/ui/input.js";
 import { Label } from "../../../components/ui/label.js";
 import { NativeSelect, NativeSelectOption } from "../../../components/ui/native-select.js";
 import { ChatLinkField, useProjectChats } from "./schedule/chat-link.js";
+import { scheduleProjectName, ScheduleFilesSwitch } from "./schedule/ScheduleFilesSwitch.js";
 import { INPUT_ATTESTATION_REFUSED } from "../../../shared/chat-origin.js";
 import { formatIpcError } from "../format-ipc-error.js";
 import { Textarea } from "../../../components/ui/textarea.js";
@@ -20,6 +21,7 @@ import type { AveApi, PluginCardSummary } from "../types.js";
 import type { AddRoutineInput, InvalidRoutine, RoutineRecord, RoutineExecution, RepeatKind, RoutineSchedule } from "../../../shared/routines-types.js";
 import { isValidCronExpression } from "../../../routines/cron-evaluator.js";
 import { formatMediumDateTime } from "../../../shared/format-time.js";
+import type { ProjectIdentity } from "../../../shared/project-identity.js";
 import { packageRoutineSource, type AgentPluginRoutineTemplate } from "../../../shared/agent-plugin-routine-template.js";
 
 import { errorMessage } from "../../../shared/error-message.js";
@@ -89,12 +91,13 @@ interface AddRoutineModalProps {
   /** The slot the user clicked in the schedule grid; prefills date and time. */
   initialAt?: Date;
   /** The project the schedule panel lists the new item under. */
-  projectRoot?: string;
+  project?: ProjectIdentity;
 }
 
 // Exported for renderer tests — the modal owns the button → scope-payload mapping that we want to lock down (empty
 // selection MUST map to `{ mode: "deny-all" }`, not "inherit" / "allow all").
-export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: slotAt, projectRoot }: AddRoutineModalProps) {
+export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: slotAt, project }: AddRoutineModalProps) {
+  const projectRoot = project?.projectRoot;
   const [tab, setTab] = useState<InputTab>(template?.schedule?.repeat?.kind === "cron" ? "cron" : "form");
   const [trigger, setTrigger] = useState<"schedule" | "shutdown">(template?.trigger ?? "schedule");
   const [execution, setExecution] = useState<RoutineExecution>(template?.execution ?? "llm-session");
@@ -126,6 +129,8 @@ export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: sl
   // Optional: the chat the item enters when it fires. Only a scheduled turn has a chat to enter.
   const chats = useProjectChats(api, projectRoot);
   const [targetSessionId, setTargetSessionId] = useState("");
+  const filesProject = trigger === "schedule" && execution === "llm-session" ? scheduleProjectName(projectRoot, project, t) : undefined;
+  const [changesProjectFiles, setChangesProjectFiles] = useState(true);
   const connects = trigger === "schedule" && execution === "llm-session" && targetSessionId !== "";
 
   useEffect(() => {
@@ -225,6 +230,7 @@ export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: sl
       ...(template ? { source: packageRoutineSource(template) } : {}),
       ...(title.trim() ? { title: title.trim() } : {}),
       ...(connects ? { targetSessionId } : {}),
+      ...(filesProject !== undefined && changesProjectFiles ? { changesProjectFiles: true } : {}),
       ...(execution === "llm-session"
         ? {
             prePrompt: prePrompt.trim(),
@@ -302,7 +308,7 @@ export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: sl
         )}
 
         <Label className="mb-3 space-y-1">
-          <div className="text-micro font-medium text-muted-foreground">{t("routinePanel.triggerLabel")}</div>
+          <div className="break-keep text-micro font-medium text-muted-foreground">{t("routinePanel.triggerLabel")}</div>
           <NativeSelect value={trigger} onChange={(event) => { setTrigger(event.target.value as "schedule" | "shutdown"); if (event.target.value === "shutdown") setTab("form"); }}>
             <NativeSelectOption value="schedule">{t("routinePanel.triggerSchedule")}</NativeSelectOption>
             <NativeSelectOption value="shutdown">{t("routinePanel.onShutdown")}</NativeSelectOption>
@@ -331,7 +337,7 @@ export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: sl
         {tab !== "natural" && (
           <div className="mb-3 grid gap-3 sm:grid-cols-2">
             <Label className="space-y-1">
-              <div className="text-micro font-medium text-muted-foreground">{t("routinePanel.executionModeLabel")}</div>
+              <div className="break-keep text-micro font-medium text-muted-foreground">{t("routinePanel.executionModeLabel")}</div>
               <NativeSelect
                 className="w-full"
                 value={execution}
@@ -342,7 +348,7 @@ export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: sl
               </NativeSelect>
             </Label>
             <Label className="space-y-1">
-              <div className="text-micro font-medium text-muted-foreground">{t("routinePanel.titleLabel")}</div>
+              <div className="break-keep text-micro font-medium text-muted-foreground">{t("routinePanel.titleLabel")}</div>
               <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t("routinePanel.titlePlaceholder")} />
             </Label>
           </div>
@@ -353,16 +359,16 @@ export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: sl
           <div className="space-y-3">
             <div className="grid gap-3 sm:grid-cols-2">
               <Label className="space-y-1">
-                <div className="text-micro font-medium text-muted-foreground">{t("routinePanel.dateLabel")}</div>
+                <div className="break-keep text-micro font-medium text-muted-foreground">{t("routinePanel.dateLabel")}</div>
                 <Input type="date" value={atDate} onChange={(e) => setAtDate(e.target.value)} />
               </Label>
               <Label className="space-y-1">
-                <div className="text-micro font-medium text-muted-foreground">{t("routinePanel.timeLabel")}</div>
+                <div className="break-keep text-micro font-medium text-muted-foreground">{t("routinePanel.timeLabel")}</div>
                 <Input type="time" value={atTime} onChange={(e) => setAtTime(e.target.value)} />
               </Label>
             </div>
             <Label className="space-y-1">
-              <div className="text-micro font-medium text-muted-foreground">{t("routinePanel.repeatLabel")}</div>
+              <div className="break-keep text-micro font-medium text-muted-foreground">{t("routinePanel.repeatLabel")}</div>
               <NativeSelect
                 className="w-full"
                 value={repeatKind}
@@ -375,7 +381,7 @@ export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: sl
             </Label>
             {repeatKind === "interval" && (
               <Label className="space-y-1">
-                <div className="text-micro font-medium text-muted-foreground">{t("routinePanel.intervalMinutesLabel")}</div>
+                <div className="break-keep text-micro font-medium text-muted-foreground">{t("routinePanel.intervalMinutesLabel")}</div>
                 <Input
                   type="number"
                   min="1"
@@ -391,7 +397,7 @@ export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: sl
         {trigger === "schedule" && tab === "cron" && (
           <div className="space-y-3">
             <Label className="space-y-1">
-              <div className="text-micro font-medium text-muted-foreground">
+              <div className="break-keep text-micro font-medium text-muted-foreground">
                 {t("routinePanel.cronExpressionLabel")}
               </div>
               <Input
@@ -420,7 +426,7 @@ export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: sl
         {trigger === "schedule" && tab === "natural" && (
           <div className="space-y-3">
             <Label className="space-y-1">
-              <div className="text-micro font-medium text-muted-foreground">
+              <div className="break-keep text-micro font-medium text-muted-foreground">
                 {t("routinePanel.naturalLanguageLabel")}
               </div>
               <Textarea
@@ -456,7 +462,7 @@ export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: sl
             {execution === "llm-session" ? (
               <div className="space-y-3">
                 <Label className="space-y-1">
-                  <div className="text-micro font-medium text-muted-foreground">{t("routinePanel.llmPromptLabel")}</div>
+                  <div className="break-keep text-micro font-medium text-muted-foreground">{t("routinePanel.llmPromptLabel")}</div>
                   <Textarea
                     data-skill-memory-source="routine"
                     value={prePrompt}
@@ -468,7 +474,7 @@ export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: sl
                 </Label>
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
-                    <div className="text-micro font-medium text-muted-foreground">{t("routinePanel.allowedPluginsLabel")}</div>
+                    <div className="break-keep text-micro font-medium text-muted-foreground">{t("routinePanel.allowedPluginsLabel")}</div>
                     {allowedPluginIds.length > 0 && (
                       <Button
                         type="button"
@@ -511,7 +517,7 @@ export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: sl
             ) : (
               <div className="space-y-2">
                 <Label className="space-y-1">
-                  <div className="text-micro font-medium text-muted-foreground">{t("routinePanel.notificationTitleLabel")}</div>
+                  <div className="break-keep text-micro font-medium text-muted-foreground">{t("routinePanel.notificationTitleLabel")}</div>
                   <Input
                     value={notificationTitle}
                     onChange={(e) => setNotificationTitle(e.target.value)}
@@ -519,7 +525,7 @@ export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: sl
                   />
                 </Label>
                 <Label className="space-y-1">
-                  <div className="text-micro font-medium text-muted-foreground">{t("routinePanel.notificationBodyLabel")}</div>
+                  <div className="break-keep text-micro font-medium text-muted-foreground">{t("routinePanel.notificationBodyLabel")}</div>
                   <Input
                     value={notificationBody}
                     onChange={(e) => setNotificationBody(e.target.value)}
@@ -531,6 +537,10 @@ export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: sl
 
             {trigger === "schedule" && (
               <ChatLinkField value={targetSessionId} onChange={setTargetSessionId} chats={chats} disabled={execution !== "llm-session"} />
+            )}
+
+            {filesProject !== undefined && (
+              <ScheduleFilesSwitch project={filesProject} checked={changesProjectFiles} onChange={setChangesProjectFiles} disabled={submitting} />
             )}
 
             {error && <p className="text-body-sm text-destructive">{error}</p>}

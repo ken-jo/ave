@@ -147,6 +147,8 @@ export interface RoutineRecord {
   source?: string;
   /** The project the schedule panel lists this item under. Items stored before projects existed have none and show in every project. */
   projectRoot?: string;
+  /** The person's switch: runs may change, delete and move restorable files in `projectRoot` without a question. Absent means off. */
+  changesProjectFiles?: true;
   /** Who added it. Records stored before this field have none. */
   createdBy?: RoutineActor;
   /** Pause is reversible, unlike dismissedAt: a paused item is never due and does not catch up when resumed. */
@@ -172,6 +174,8 @@ export interface RoutineEditPatch {
   schedule?: RoutineSchedule;
   /** A chat to connect (or relink) to; null unlinks, so runs open a new chat again. */
   targetSessionId?: string | null;
+  /** The files switch: the person's own answer, never an agent's. */
+  changesProjectFiles?: boolean;
 }
 
 /** One projected future fire for the schedule grids. */
@@ -267,6 +271,8 @@ export interface AddRoutineInput {
   projectRoot: string;
   /** The renderer path always records "user"; the routine_schedule tool records "agent". */
   createdBy: RoutineActor;
+  /** The person's answer to the files switch. An agent's own input never sets it. */
+  changesProjectFiles?: boolean;
   /** 대화에 연결 (optional): the chat each run enters. */
   targetSessionId?: string;
 }

@@ -12,7 +12,7 @@ import { createAveHomeBoundarySnapshot } from "../ave-home-boundary-snapshot.js"
 import { aveHomeReadBoundaryCovering, getBuiltinShellReadPolicy } from "../os-sandbox.js";
 import { decidePermission } from "../decision-pipeline.js";
 import { PermissionManager } from "../permission-manager.js";
-import { bindStageWorkspace, boundStageWorkspace, createStageWorkspacesMatcher, isBoundStageWorkspacePath, isOwnStageWorkspacePath, unbindStageWorkspace } from "../stage-workspace-binding.js";
+import { bindStageWorkspace, boundStageWorkspace, createStageWorkspacesMatcher, isBoundStageWorkspacePath, isOwnStageWorkspacePath, protectedEntryInSession, unbindStageWorkspace } from "../stage-workspace-binding.js";
 import { endUnattendedStage, registerUnattendedStage } from "../unattended-lane-registry.js";
 import { emptyStageEnvelope } from "../../work-board/workflow/__tests__/stage-fixtures.js";
 import { legacyRunRootsOf, runRootOf } from "../../work-board/workflow/workspace-layout.js";
@@ -96,6 +96,12 @@ afterEach(() => {
 withTemporaryPolicyHome();
 
 describe("stage workspace binding", () => {
+  it("counts only the protected names below a stage's own workspace", () => {
+    const entries = (sessionId: string) => [own, join(own, "notes.md"), join(own, ".git", "config"), join(sibling, "notes.md"), join(home, "config", "x.json")].map(path => protectedEntryInSession(sessionId, path) !== undefined);
+    expect(entries(STAGE)).toEqual([false, false, true, true, true]);
+    expect(entries(OTHER)).toEqual([true, true, true, true, true]);
+  });
+
   it.each(["project-scoped", "board-only"] as const)("binds a %s stage at the workspace layout's run root", scope => {
     const project = scope === "project-scoped" ? join(dirname(home), "example-project") : undefined;
     const stage = join(runRootOf(home, project, 7, "layout-run"), "probe");
