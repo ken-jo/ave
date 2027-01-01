@@ -263,6 +263,9 @@ const PARSED = JSON.stringify({
   }],
 });
 
+/** For rows that check what a completed parse gives: a busy machine may outlast the product budget. */
+const COMPLETED_PARSE_BUDGET_MS = 60_000;
+
 let confirmationClock = 0;
 /** Moves past any interval an earlier shared-backend confirmation left behind, and holds the clock there. */
 function passConfirmationInterval(): void {
@@ -459,6 +462,7 @@ describe("builtin shell — Windows MXC containers", () => {
     const lookup = vi.spyOn(pathKindLauncher, "queryWindowsOemCodePage").mockResolvedValue(949);
     const cwd = realpathSync(mkdtempSync(join(tmpdir(), "ave-mxc-workspace-")));
     try {
+      _setPreCardParseBudgetForTest(COMPLETED_PARSE_BUDGET_MS);
       const plan = context("parser-code-page").hostShellExecutionPlan;
       if (!plan) throw new Error("Expected the container plan");
       expect(await parsePowerShellAstBeforeCard("Write-Output hi", cwd, plan, "parser-code-page")).toBeDefined();
@@ -609,6 +613,8 @@ describe("builtin shell — Windows MXC containers", () => {
   });
 
   afterEach(() => {
+    _setPreCardParseBudgetForTest();
+    vi.useRealTimers();
     setAgentTerminalObservationSink(undefined);
     vi.unstubAllEnvs();
     __resetActiveSandboxCapabilityForTest();
@@ -1127,12 +1133,15 @@ describe("builtin shell — Windows MXC containers", () => {
     const paused = pauseParserDirectoryHold();
     const parent = new AbortController();
     const cancelled = new Error("Parent cancelled");
+    // The budget stands still, so only the parent can end this parse.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const parsing = parsePowerShellAstBeforeCard("Get-Content $n", cwd, plan, "cancelled-parse", parent.signal);
     try {
       await paused.entered;
       parent.abort(cancelled);
       await expect(parsing).rejects.toBe(cancelled);
     } finally {
+      vi.useRealTimers();
       await Promise.all([parsing.catch(() => undefined), paused.release()]);
       rmSync(cwd, { recursive: true, force: true });
     }
@@ -1154,18 +1163,23 @@ describe("builtin shell — Windows MXC containers", () => {
       }, 300);
       return child;
     };
-    _setPreCardParseBudgetForTest(100);
+    const loweredBudgetMs = 100;
+    _setPreCardParseBudgetForTest(loweredBudgetMs);
     try {
       const plan = context("pre-card-gave-up").hostShellExecutionPlan;
       if (plan === undefined) throw new Error("Expected the container plan");
       const launch = childProcessMock.spawn.getMockImplementation();
       if (launch === undefined) throw new Error("Expected the launch mock");
       const paused = pauseParserDirectoryHold();
+      // The budget stands still until the parse is held, then the test ends it.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const parsing = parsePowerShellAstBeforeCard("Write-Output hi", cwd, plan, "pre-card-gave-up");
       try {
         await paused.entered;
+        await vi.advanceTimersByTimeAsync(loweredBudgetMs);
         expect(await parsing).toBeUndefined();
       } finally {
+        vi.useRealTimers();
         await paused.release();
       }
       childProcessMock.spawn.mockImplementation((file: string, args: readonly string[], options: unknown) =>
@@ -1183,7 +1197,6 @@ describe("builtin shell — Windows MXC containers", () => {
       expect(refused).toMatchObject({ isError: true });
       expect(refused.output).toContain("$n");
     } finally {
-      _setPreCardParseBudgetForTest();
       rmSync(cwd, { recursive: true, force: true });
     }
   });
@@ -1280,6 +1293,7 @@ describe("builtin shell — Windows MXC containers", () => {
       }
       return prepare?.(input, ...rest);
     });
+    _setPreCardParseBudgetForTest(COMPLETED_PARSE_BUDGET_MS);
     const plan = context("parser-text").hostShellExecutionPlan;
     if (plan === undefined) throw new Error("Expected the container plan");
     const parse = async (text: string) => launch === "before the card"
@@ -1519,6 +1533,7 @@ describe("builtin shell — Windows MXC containers", () => {
     let cwd: string;
     beforeEach(() => {
       bootMxcShells();
+      _setPreCardParseBudgetForTest(COMPLETED_PARSE_BUDGET_MS);
       cwd = realpathSync(mkdtempSync(join(tmpdir(), "ave-mxc-workspace-")));
     });
     afterEach(() => {
@@ -2092,13 +2107,18 @@ describe("builtin shell — Windows MXC containers", () => {
 
   it("runs one confirmation for overlapping and repeated ambiguous completions, and still revokes once the interval has passed", async () => {
     const { checkStart, owner, receipt, lossEpoch } = await issuedContainerEvidence();
-    const requested = vi.spyOn(backendEvidence, "recheckWindowsContainerBackendAfterShellFailure");
+    const recheck = backendEvidence.recheckWindowsContainerBackendAfterShellFailure;
+    const bothRequested = deferred<void>();
+    const requested = vi.spyOn(backendEvidence, "recheckWindowsContainerBackendAfterShellFailure").mockImplementation((dispatch) => {
+      if (requested.mock.calls.length === 2) bothRequested.resolve();
+      return recheck(dispatch);
+    });
+    const confirming = deferred<void>();
     let settleConfirmation!: (support: typeof START_OK) => void;
-    checkStart.mockImplementationOnce(() => new Promise((resolve) => { settleConfirmation = resolve; }));
+    checkStart.mockImplementationOnce(() => new Promise((resolve) => { settleConfirmation = resolve; confirming.resolve(); }));
     ambiguousCompletion();
     const overlapping = [executePowerShell(context("ps-mxc-overlap-1")), executePowerShell(context("ps-mxc-overlap-2"))];
-    await vi.waitFor(() => expect(requested).toHaveBeenCalledTimes(2));
-    await vi.waitFor(() => expect(checkStart).toHaveBeenCalled());
+    await Promise.all([bothRequested.promise, confirming.promise]);
     expect(checkStart).toHaveBeenCalledOnce();
     settleConfirmation(START_OK);
     for (const result of await Promise.all(overlapping)) expect(result.isError).toBe(true);
