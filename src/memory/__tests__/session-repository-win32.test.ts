@@ -173,6 +173,7 @@ describe("SessionRepository", () => {
         const epoch = vi.spyOn(core, "profileEpoch", "get").mockReturnValue(1);
         const restored = vi.spyOn(core, "profileRestored").mockImplementation(async () => {
           await Promise.resolve();
+          expect(existsSync(join(dir, "sessions", ".metadata-locks", `${id}.target.lock`))).toBe(false);
           expect(core.replaceConfiguration).not.toHaveBeenCalled();
           if (mode === "generation changed") repository.allowProjectRoot(projectRoot);
           epoch.mockReturnValue(2);
@@ -193,6 +194,34 @@ describe("SessionRepository", () => {
           .toEqual(["search-repair-v1", "metadata-v1"]);
         expect(JSON.parse(readFileSync(path, "utf8"))).toEqual(mode === "save" ? original : detached);
       });
+
+    it.runIf(process.platform === "win32")("keeps same-sidecar saves ordered across recovery without a disk lease", async () => {
+      const path = join(dir, "sessions", `${id}.meta.json`);
+      const held = vi.spyOn(core, "ownsProfile", "get").mockReturnValue(false);
+      const epoch = vi.spyOn(core, "profileEpoch", "get").mockReturnValue(1);
+      const titles: string[] = [];
+      mockSessionWrites().mockImplementation(async (message, grant, _signal, _limit, prepare) => {
+        prepare?.();
+        grant();
+        const body = message.split("\n").slice(8).join("\n");
+        titles.push(JSON.parse(body).title);
+        writeFileSync(path, body);
+        return "C";
+      });
+      let later: Promise<void> | undefined;
+      const restored = vi.spyOn(core, "profileRestored").mockImplementation(async () => {
+        expect(existsSync(join(dir, "sessions", ".metadata-locks", `${id}.target.lock`))).toBe(false);
+        later = repository.saveSessionMetadata(id, { title: "second" });
+        epoch.mockReturnValue(2);
+        held.mockReturnValue(true);
+        return true;
+      });
+      await repository.saveSessionMetadata(id, { title: "first" });
+      await later;
+      expect(restored).toHaveBeenCalledOnce();
+      expect(titles).toEqual(["first", "second"]);
+      expect(JSON.parse(readFileSync(path, "utf8")).title).toBe("second");
+    });
 
     it.runIf(process.platform === "win32").each(["refused", "old epoch", "core changed", "owner changed", "file changed", "detach file changed"])(
       "never transfers a pending metadata save across a failed recovery (%s)", async mode => {

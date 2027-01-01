@@ -13,7 +13,7 @@ import { deleteHeldResults } from "./held-results.js";
 import { MAX_TOOL_RESULT_ARTIFACT_BYTES, MAX_TOOL_OUTPUT_PREVIEW_CHARS, normalizeToolOutputArtifactInfo, type ToolOutputCapture, type ToolOutputArtifactInfo } from "../shared/tool-output-artifact.js";
 import { isValidSessionId, SESSION_ID_NAMESPACE_KINDS } from "../shared/session-id.js";
 import type { BackgroundShellHandle, BackgroundShellRecovery } from "../shared/shell-tasks.js";
-import { withFileLock } from "../lib/with-file-lock.js";
+import { withFileLock, withInProcessFileQueue } from "../lib/with-file-lock.js";
 import { retryOnFileLock, SYNC_UI_BLOCKING_ATTEMPTS } from "../lib/transient-fs-lock-retry.js";
 import { errorMessage } from "../shared/error-message.js";
 import { syncExistingFile, writeUtf8FileAtomic, replaceUtf8FileAtomicIf, isMissingPathError, syncExistingFileSync } from "../lib/atomic-file.js";
@@ -2449,10 +2449,9 @@ export class SessionRepository {
     const capturedRootGeneration = guardedProjectKey
       ? this.projectRootGeneration(guardedProjectKey)
       : undefined;
-    const checkOwner = this.bindMetadataOwner();
-    await withFileLock(this.sessionMetadataLockPath(sessionId), async () => {
-      const pending = checkOwner?.(targetPath);
-      if (pending) await pending;
+    const owner = this.bindMetadataOwner();
+    const save = () => withFileLock(this.sessionMetadataLockPath(sessionId), async () => {
+      owner?.verify();
       this.assertSessionWritable(sessionId);
       this.beforeMetadataWrite(targetPath);
       await this.mutateSessionSearchSource(sessionId, async () => {
@@ -2499,9 +2498,19 @@ export class SessionRepository {
         this.notePaneSession(sessionId, safe);
       }, hint);
     });
+    if (!owner) return save();
+    // Keep later saves of this sidecar behind the interrupted save without
+    // locking other windows out of unrelated sessions during recovery.
+    return withInProcessFileQueue(targetPath, async () => {
+      await owner.ready([{ targetPath }]);
+      return save();
+    });
   }
 
-  protected bindMetadataOwner(): ((path?: string) => void | Promise<void>) | undefined {
+  protected bindMetadataOwner(): {
+    ready(targets: readonly { targetPath: string }[]): Promise<void>;
+    verify(): void;
+  } | undefined {
     return undefined;
   }
 
@@ -2578,7 +2587,8 @@ export class SessionRepository {
       next: Record<string, unknown>;
     };
     const metadataTargets = this.sessionMetadataTargets();
-    const checkOwner = this.bindMetadataOwner();
+    const owner = this.bindMetadataOwner();
+    if (owner) await owner.ready(metadataTargets);
 
     let detachedCount = 0;
     const withAllMetadataLocks = async <T>(
@@ -2594,6 +2604,7 @@ export class SessionRepository {
     };
 
     await withAllMetadataLocks(0, async () => {
+      owner?.verify();
       const plans: DetachPlan[] = [];
       // Preflight every candidate while all locks are held before rewriting any metadata.
       for (const { sessionId, targetPath } of metadataTargets) {
@@ -2619,8 +2630,6 @@ export class SessionRepository {
         }
       }
 
-      const pending = checkOwner?.();
-      if (pending) await pending;
       await this.withSearchSourceChange(async () => {
         // Keep root intent active through partial I/O failure so retry can repair metadata and the complete index.
         for (const { sessionId, targetPath, version, normalized, next } of plans) {
