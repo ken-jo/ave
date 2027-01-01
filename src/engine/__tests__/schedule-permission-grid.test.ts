@@ -46,7 +46,7 @@ const TABLE: readonly [string, readonly [string, string, string, string], "switc
   ["change a project file", ["RRR RRR", "RRR RRR", "RRR AAR", "RRR RRR"], "switch on"],
   ["delete a project file", ["XXR XXR", "XXR XXR", "RRR AAR", "XXR XXR"]],
   ["delete a project file", ["RRR RRR", "RRR RRR", "RRR AAR", "RRR RRR"], "switch on"],
-  ["isolated command Ave knows", ["XRR XRR", "XRR XRR", "RRR AAA", "XRR XRR"]],
+  ["isolated command Ave knows", ["XRR XRR", "XRR XRR", "RRR AAR", "XRR XRR"]],
   ["isolated command that deletes", ["XRR XXX", "XRR XXX", "RRR AAA", "XXX XXX"]],
   ["isolated command that overwrites", ["XXX XXX", "XXX XXX", "RRR RRR", "XXX XXX"]],
   ["isolated command with a redirect", ["XRR XXX", "XRR XXX", "RRR AAA", "XXX XXX"]],

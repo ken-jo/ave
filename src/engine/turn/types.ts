@@ -190,7 +190,7 @@ export interface RunTurnOptions {
   compactTools?: true;
   /** The host-resolved allow-list for a scheduled wake of an open conversation. */
   routineScope?: import("../../shared/routines-types.js").RoutineScope;
-  /** Set by the host only: a window shows the chat that a schedule woke, so its task counts like the person's own message (rule "Open chat of a schedule"). */
+  /** Set by the host only: a window showed the chat when the schedule woke it, so its task counts like the person's own message (rule "A schedule in an open chat"). */
   watchedSchedule?: true;
   /** Request-local reasoning controls; never mutate persisted provider settings for a retry. */
   thinkingOverride?: Readonly<Pick<LLMVendorSettings, "enableThinking" | "thinkingBudgetTokens">>;

@@ -2393,10 +2393,10 @@ export class PermissionManager {
   }
 
   /** An isolated command that is proven to only read, surely reads only what it names, and names nothing but plain files of the project folders:
-   * it goes on like read_file and a build. With nobody there so does one that only makes folders. */
+   * it goes on like read_file and a build. So does one that only makes folders, with nobody there or in Allow. */
   private isIsolatedProjectRead(request: PermissionDecisionRequest, context: PermissionCheckContext): boolean {
     const workFolder = context.invocationCwd ?? context.projectRulesCwd;
-    const makesFolders = request.onlyMakesFolders === true && (context.headless === true || context.approvalSurface === "unavailable");
+    const makesFolders = request.onlyMakesFolders === true && (context.headless === true || context.approvalSurface === "unavailable" || this.modeFor(context) === "allow");
     if (workFolder === undefined || request.shell?.sandboxed !== true || !request.shell.readOnlyProven && !makesFolders || request.shell.unresolvedPath || request.exfiltration || request.secretRead
       || !["allow", "sandbox-auto"].includes(decidePermission(request).outcome) || !this.namesNoSecret(request, context)) return false;
     if (!makesFolders && context.ruleSubject?.kind === "shell" && context.ruleSubject.dialect === "bash" && !readsOnlyNamedFiles(context.ruleSubject.command, request.paths ?? [])) return false;
@@ -3030,7 +3030,7 @@ export class PermissionManager {
       ...(shellConversationSubject === undefined ? {} : { shellConversationSubject,
         ...(shellConversationGranted ? { shellConversationGranted: true as const } : {}) }),
       ...(inProjectReadOnly ? { inProjectReadOnly: true as const } : {}),
-      ...(nativeShell && command !== undefined && /^mkdir(?: -p)?(?: [\w./-]+)+$/u.test(command) ? { onlyMakesFolders: true as const } : {}),
+      ...(nativeShell && command !== undefined && /^mkdir(?: -p)?(?: [\w./][\w./-]*)+$/u.test(command) ? { onlyMakesFolders: true as const } : {}),
       ...(askRuleSubject === undefined ? {} : { askRuleSubject,
         ...(context.sessionId !== undefined && this.holdersFor(context.sessionId, context.remoteControllerAuthority).some((holder) => this.sessionRules.get(holder)?.askSubjects.has(askRuleSubject)) ? { askRuleGranted: true as const } : {}) }),
       ruleAnalysisAsk,

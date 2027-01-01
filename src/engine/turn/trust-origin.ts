@@ -120,7 +120,7 @@ interface PersonsTurn {
   /** A sub-agent that such a turn started works for the same conversation. */
   helper: boolean;
   /** The host woke the conversation with the report of its own helper, which took in nothing but files (owner decision 2026-12-25), or with the
-   * task of a schedule while a window shows the chat (owner decision 2027-01-01). */
+   * task of a schedule whose chat a window showed at the start (owner decision 2027-01-01). */
   wokenForPerson?: boolean;
   remoteControllerAuthority: RemoteControllerAuthority | undefined;
   approvalReasonPrefix: string | undefined;

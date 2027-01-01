@@ -839,10 +839,23 @@ describe("work after reading a file", () => {
       });
 
       it.each([
-        "node ../x.js", "node .env", "node .git/config", "mkdir out", "npm publish", "docker build .", "git push origin main", "terraform destroy -auto-approve",
+        "node ../x.js", "node .env", "node .git/config", "npm publish", "docker build .", "git push origin main", "terraform destroy -auto-approve",
         ...shell === "bash" ? ["rm -rf sub", "echo x > out.txt", "mv x.py ../y.py", "mv *.py sub", "npm test && mkdir out", "npm test > out.txt", "for i in 1; do npm test; done", "zsh -c 'npm test'"] : [],
       ])("keeps the card that Default gives there: %s", async (command) => {
         for (const mode of ["strict", "allow"] as const) expect(await cards(mode, MIXED, command), mode).toBe("card");
+      });
+
+      // A new folder holds nothing that could be lost, and it runs with nobody there, so Allow does not ask the person either (owner answers 2026-12-31
+      // and 2027-01-01). Default keeps its card.
+      it("makes a folder inside the project without a card, and asks for every other form", async () => {
+        await mkdir(join(root, "outside"), { recursive: true });
+        await symlink(join(root, "outside"), join(project, "link"), "junction");
+        expect(await cards("allow", MIXED, "mkdir out")).toBe("runs");
+        expect(await cards("strict", MIXED, "mkdir out")).toBe("card");
+        expect(await cards("allow", MIXED, "mkdir out", { options: { inputOrigin: "agent-message" } })).toBe("card");
+        for (const command of ["mkdir ../out", "mkdir link/out", "mkdir .vscode", "mkdir .git/hooks", "mkdir out > notes.md", "mkdir out; npm publish", "mkdir $HOME", "mkdir -m 777 out"]) {
+          expect(await cards("allow", MIXED, command), command).toBe("card");
+        }
       });
 
       it("keeps rules, other principals, a missing person and a missing isolation as they are", async () => {
