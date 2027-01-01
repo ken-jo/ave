@@ -9,6 +9,7 @@ import { ConversationShellRouteChangedError } from "../permissions/host-shell-ex
 import { inspectPowerShellPermissionPaths, mayDiscardToPowerShellNull, POWERSHELL_PROVIDER_VARIABLE_REASON, powerShellProviderVariable, readPowerShellTextCommands } from "../permissions/rules/powershell-exfiltration.js";
 import { redactTerminalOutput, redactTerminalText } from "../observation/terminal-adapter.js";
 import { TERMINAL_OBSERVATION_LIMITS } from "../shared/agent-observation.js";
+import { gitChildTrace, gitShNotStarted } from "../sandbox/git-sh-not-started.js";
 import { installedRuntimeNotStartedNote, resolveShellPathRuntimes, type ShellPathRuntimes } from "../sandbox/contained-path-runtime.js";
 import type { CommandNotRunReason, CommandRoute } from "../shared/agent-observation.js";
 import { currentAgentObservationIdentity, requireObservedCommandRoute } from "./agent-observation-context.js";
@@ -6271,6 +6272,8 @@ async function spawnPowerShellInMxc(
   let policyNotices: readonly string[];
   let deniedWriteRows: readonly string[] = [];
   let pathRuntimes: ShellPathRuntimes | undefined;
+  let gitTrace: ReturnType<typeof gitChildTrace>;
+  let shNotStarted = false;
   const cwd = cwdIdentity.realpath;
   const assertWorkingDirectory = (): void => {
     // Each synchronous check of this launch asks afresh, in the process's one path-facts session.
@@ -6296,7 +6299,8 @@ async function spawnPowerShellInMxc(
     cwdHold.assertHeld();
     if (parserResponse === undefined) markTiming?.("cwd-hold-ready");
     else markParserTiming?.("cwd-hold-ready");
-    const powerShellLaunch = preparePowerShellLaunch(launchedText, powerShellExecutionEnvironment(verified, buildSafeChildEnv({ ...sandboxHome.env, ...isolatedShellNpmEnv() })), sandboxHome);
+    if (parserResponse === undefined && protectedRead === undefined && verified === undefined) gitTrace = gitChildTrace(sandboxHome.path);
+    const powerShellLaunch = preparePowerShellLaunch(launchedText, powerShellExecutionEnvironment(verified, buildSafeChildEnv({ ...sandboxHome.env, ...isolatedShellNpmEnv(), ...gitTrace?.env })), sandboxHome);
     markParserTiming?.("powershell-ready");
     const sandboxWritePaths = [...writePaths, sandboxHome.path];
     const hostHome = process.env["USERPROFILE"] ?? process.env["HOME"];
@@ -6544,7 +6548,12 @@ async function spawnPowerShellInMxc(
       // A confirmed exit, or a spawn that failed with no pid, revokes the invocation and starts its disposal
       // at once; output finalization never holds its authority.
       lifecycle.jobStarted(new Promise<void>((resolve) => {
-        const ended = (): void => { resolve(); void lifecycle.dispose(); };
+        const ended = (): void => {
+          resolve();
+          void lifecycle.dispose();
+          // Authority has ended; the run's folder goes in a later microtask.
+          shNotStarted = gitShNotStarted(gitTrace?.file, spawned.exitCode);
+        };
         if (run !== undefined) void run.verdict.then(ended);
         else {
           spawned.once("exit", ended);
@@ -6615,8 +6624,10 @@ async function spawnPowerShellInMxc(
               watch.timedOut || watch.aborted || failedPin(pin) ? undefined : { code, signal: exitSignal }));
             const gitNote = absentGitMarkerNote(formatted, exitCode, deniedWriteRows, path => lstatSync(path, { throwIfNoEntry: false }) !== undefined);
             const runtimeNote = installedRuntimeNotStartedNote(formatted, exitCode, pathRuntimes?.installed ?? []);
+            const attended = gate !== undefined && !gate.headless && gate.approvalSurface !== "unavailable" && gate.permissionContext?.ownerUnattended !== true;
+            const shNote = shNotStarted && exitCode !== undefined ? t(attended ? "sandboxPolicy.gitShNotStarted" : "sandboxPolicy.gitShNotStartedUnattended") : undefined;
             const text = await annotateWithSandboxViolations(egressToken, formatted, undefined,
-              [...policyNotices, ...[gitNote, runtimeNote].filter(note => note !== undefined)], exitCode);
+              [...policyNotices, ...[gitNote, runtimeNote, shNote].filter(note => note !== undefined)], exitCode);
             completed = {
               output: watch.timedOut
                 ? `PowerShell command timed out after ${resolveShellTimeoutMs(timeoutSeconds) / 1000} seconds. ${TERMINAL_TAB_HINT}\n${text}`

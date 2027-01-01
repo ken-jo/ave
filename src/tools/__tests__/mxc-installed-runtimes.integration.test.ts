@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmdirSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -5,6 +6,7 @@ import { describe, expect, it, vi, type TestContext } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { requireMxcCapability } from "../../__tests__/support/mxc-capability.js";
 import { mxcShellCapability, planWindowsSandbox, windowsProxyOnlyCapability } from "../../boot/steps/windows-sandbox-plan.js";
+import { t } from "../../i18n/index.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { initializeOsSandbox, resetOsSandbox } from "../../permissions/os-sandbox.js";
 import { establishMxcRuntimeRoot, establishMxcSandboxHomesParent } from "../../permissions/mxc-runtime-root.js";
@@ -162,6 +164,29 @@ fs.writeFileSync("answers.json", JSON.stringify({
     } finally {
       vi.unstubAllEnvs();
       await cleanupTmpDir(base);
+    }
+  });
+});
+
+it.runIf(process.platform === "win32" && process.arch === "x64")("says that a commit, a submodule call and a local fetch need sh", { timeout: 300_000 }, async ({ skip }) => {
+  await inContainer(skip, async ({ project, run }) => {
+    const git = (...args: string[]): void => {
+      const { status, stderr } = spawnSync("git", args, { cwd: project, encoding: "utf8", windowsHide: true });
+      if (status !== 0) throw new Error(`git ${args[0]}: ${stderr}`);
+    };
+    git("init", "-q");
+    git("config", "user.name", "Alice Example");
+    git("config", "user.email", "alice@example.invalid");
+    writeFileSync(join(project, "a.txt"), "a");
+    git("add", "a.txt");
+    git("remote", "add", "origin", project.replaceAll("\\", "/"));
+    const note = t("sandboxPolicy.gitShNotStartedUnattended"); // This call has no approval surface.
+    expect((await run("git commit -m first")).output).not.toContain(note);
+    writeFileSync(join(project, ".git", "hooks", "pre-commit"), "#!/bin/sh\nexit 0\n");
+    for (const command of ["git commit --allow-empty -m second", "git submodule status", "git fetch"]) {
+      const result = await run(command);
+      expect(result, command).toMatchObject({ isError: true });
+      expect(result.output, command).toContain(note);
     }
   });
 });
