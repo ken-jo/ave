@@ -199,8 +199,8 @@ describe("host onboarding stays host-only", () => {
     expect(screen.getByRole("heading", { name: "0.17 새 기능" })).toBeTruthy();
     expect(screen.getByText("더 잘 연결되는 MCP 서버")).toBeTruthy();
     cleanup();
-    renderTab(model({ ...DEFAULT_TOUR_STATE, tipsEnabled: false }, { whatsNew: "release-0.17.4" }));
-    expect(screen.getByRole("heading", { name: "0.17.4 새 기능" })).toBeTruthy();
+    renderTab(model({ ...DEFAULT_TOUR_STATE, tipsEnabled: false }, { whatsNew: "release-0.18.0" }));
+    expect(screen.getByRole("heading", { name: "0.18.0 새 기능" })).toBeTruthy();
     expect(screen.getByText("내 컴퓨터끼리 일 맡기기")).toBeTruthy();
     cleanup();
     renderTab(model(DEFAULT_TOUR_STATE));
