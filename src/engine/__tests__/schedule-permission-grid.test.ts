@@ -58,6 +58,8 @@ const TABLE: readonly [string, readonly [string, string, string, string, string,
   // Without isolation only programs that Ave can verify run unasked. Git Bash on Windows has no such `ls`, so there it is asked like any other command.
   ["host shell, only reads", ["XXX XXX", "XXX XXX", HOST === "win32" ? "AVR AAA" : "RRR AAA", "XXX XXX", "XXX XXX", "AAA AAA"]],
   ["host shell, else", ["XXX XXX", "XXX XXX", "AVR AAA", "XXX XXX", "XXX XXX", "AAA AAA"]],
+  // "no window" refuses both git rows, although the rule says it runs as with nobody there. The PR "A schedule in an open chat without a window
+  // runs as with nobody there" follows and gives them the answers of "chat not open".
   ["plain push", ["XXR XXX", "XXR XXX", "AAR AAA", "XXX XXX", "XXX XXX", "AAA AAA"]],
   ["local git work", ["XXR XXX", "XXR XXX", "AAR AAA", "XXX XXX", "XXX XXX", "AAA AAA"]],
   ["web page", ["XVR XXX", "XVR XXX", "AVR AAA", "", "AAA AAA", "AAA AAA"]],
