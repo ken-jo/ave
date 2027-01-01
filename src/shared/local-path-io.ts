@@ -26,7 +26,7 @@ class Decision {
   failure?: { error: unknown; drive: string };
   readonly memos = new Map<object, Map<string, unknown>>();
   /** What `withSharedLookups` read in this decision, by lookup and exact path. A failed lookup is an answer too. */
-  readonly readings = new Map<string, { value: unknown } | { error: unknown }>();
+  readings = new Map<string, { value: unknown } | { error: unknown }>();
   sharesLookups = false;
   // A decision opened by a single lookup outside any running decision; it serves only the synchronous run that opened it.
   open = true;
@@ -152,6 +152,21 @@ function withLookupSharing<T>(shares: boolean, fn: () => T): T {
  */
 export function withSharedLookups<T>(fn: () => T): T {
   return withLookupSharing(true, fn);
+}
+
+/**
+ * `withSharedLookups` for `fn` alone: it starts with nothing read, and what it read is forgotten when it returns. Inside
+ * `withSharedLookups` it is part of that.
+ */
+export function withLookupsSharedOnce<T>(fn: () => T): T {
+  return withLocalityDecision(() => {
+    const decision = currentDecision();
+    if (decision.sharesLookups) return fn();
+    const previous = decision.readings;
+    decision.readings = new Map();
+    try { return withSharedLookups(fn); }
+    finally { decision.readings = previous; }
+  });
 }
 
 /** Runs `fn` on live lookups inside `withSharedLookups`: for opening a file, and for a value kept beyond the decision. */

@@ -33,6 +33,7 @@ import { JsonRpcPendingRequests } from "../lib/json-rpc-pending-request.js";
 import { CodexUserRuntimeError, type CodexResolvedRuntime } from "./codex-user-runtime.js";
 import { parseCodexPlanUsage } from "./subscription-plan-usage-parsers.js";
 import type { SubscriptionPlanUsageUpdate } from "../shared/subscription-plan-usage.js";
+import { killChild } from "../shared/process-signal.js";
 
 const MAX_MODEL_COUNT = 100;
 const MAX_PLAN_TYPE_LENGTH = 80;
@@ -416,7 +417,7 @@ export class CodexAppServerClient {
     }
     if (!hasCodexStdioStreams(child)) {
       try {
-        child.kill();
+        killChild(child);
       } catch {
         // The start failure is the user-facing result.
       }
@@ -463,7 +464,7 @@ export class CodexAppServerClient {
         return;
       }
       this.releaseTransport();
-      child.kill();
+      killChild(child);
     }, CODEX_ACCOUNT_IDLE_END_MS);
     this.idleTimer.unref?.();
   }
@@ -655,7 +656,7 @@ export class CodexAppServerClient {
     this.closeTransport(error, child);
     if (child && !child.killed) {
       try {
-        child.kill();
+        killChild(child);
       } catch {
         // Managed-child-processes still owns process-tree cleanup at shutdown.
       }

@@ -627,9 +627,6 @@ describe("ConversationLoop.manualCompact — Major Fix callbacks", () => {
     const longHistory = makeConversationLoopLongHistory(2000);
     const mem = resumeMemory(longHistory);
 
-    const loop = new ConversationLoop(resumeDeps({ memoryManager: mem }));
-    await loop.resetAndResume("08001f8f-a6f5-4bb9-820d-df1e8366af93");
-
     const fakeSummary = [
       "## Goal", "test goal",
       "## Constraints & Preferences", "none",
@@ -645,14 +642,9 @@ describe("ConversationLoop.manualCompact — Major Fix callbacks", () => {
       "## Last Tool Boundary", "none",
     ].join("\n");
 
-    const fakeProvider = {
-      vendor: "claude" as const,
-      streamTurn: async function* () {
-        yield { type: "text_delta" as const, text: fakeSummary };
-        yield { type: "message_complete" as const };
-      },
-    };
-    (loop as unknown as { provider: typeof fakeProvider }).provider = fakeProvider;
+    const loop = new ConversationLoop(resumeDeps({ memoryManager: mem, memoryReviewer: { review: async () => fakeSummary } }));
+    await loop.resetAndResume("08001f8f-a6f5-4bb9-820d-df1e8366af93");
+    (loop as unknown as { provider: unknown }).provider = { vendor: "claude", streamTurn: async function* () {} };
 
     const result = await loop.manualCompact();
 

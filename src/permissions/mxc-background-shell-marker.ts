@@ -11,6 +11,7 @@ import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { UUID_PATTERN } from "../shared/uuid.js";
 import { removeLinuxLauncherStateDir } from "./mxc-linux-raw-ip.js";
 import { currentMxcRuntimeHost, darwinRunnerStart, establishMxcRuntimeRoot, mxcRetainedRuntimeRoots, mxcRuntimeRootFloorPath, requireMxcContainerStartRoot, type MxcRuntimeHost } from "./mxc-runtime-root.js";
+import { signalProcessGroup } from "../shared/process-signal.js";
 
 const log = createLogger("mxc-background-shell-marker");
 const MARKER_NAME = "background-owner.json";
@@ -71,7 +72,7 @@ async function verifyLinuxShellExit(
     const proved = host.processStart(runner.pid) === runner.start &&
       readlinkSync(`/proc/${runner.pid}/exe`) === executable;
     if (!proved) throw new Error("Linux background launcher identity could not be confirmed");
-    try { process.kill(-runner.pid, "SIGKILL"); } catch (error) {
+    try { signalProcessGroup(runner.pid, "SIGKILL"); } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
     }
     const deadline = Date.now() + TOOL_TIMEOUT_POLICY.processTreeKillMs;

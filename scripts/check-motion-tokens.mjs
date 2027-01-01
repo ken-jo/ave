@@ -29,7 +29,7 @@ const TRANSITION_PROPERTIES = new Set([
  */
 const LAYOUT_TRANSITION_EXCEPTIONS = new Set([
   "src/styles.css|.ave-anim-expand|max-height",
-  // The composer field grows with its text (Motion row 13).
+  // The composer field grows with its text (Motion row 12).
   "src/styles.css|.ave-composer-grow|height",
 ]);
 

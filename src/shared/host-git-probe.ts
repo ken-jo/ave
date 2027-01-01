@@ -3,6 +3,7 @@ import { forceKillManagedChildProcess } from "../main/managed-child-processes.js
 import { spawnHostGitIfWorkspaceFree } from "./host-git.js";
 import { execProcessSync } from "./sync-process.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
+import { killChild } from "./process-signal.js";
 
 interface ProbeOutput {
   stdout: string;
@@ -75,7 +76,7 @@ function collectGitProbe(start: () => ChildProcess | "held" | "no-folder", deadl
       try {
         // The Windows tree kill runs asynchronously; elsewhere the undetached probe gets a plain signal, keeping sync child APIs off discovery.
         if (process.platform === "win32") void forceKillManagedChildProcess(child, "host git probe stopped");
-        else child.kill();
+        else killChild(child);
       } catch {
         // The probe has already settled as unavailable.
       }

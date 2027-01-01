@@ -42,6 +42,9 @@ import {
   type ChildLink,
 } from "../plugin-child-transport.js";
 import { observe, settle } from "./stream-turns.js";
+import { MADE_UP_PID, withoutRealSignals } from "../../../__tests__/support/made-up-child.js";
+
+withoutRealSignals();
 
 const invocationCorrelationId = trackInvocationCorrelations();
 
@@ -231,7 +234,7 @@ describe("host pipe loss", () => {
     vi.useFakeTimers();
     const { link, childToHost, fireGone } = recordedLink();
     const kill = vi.fn(() => true);
-    const child = { exitCode: null, signalCode: null, kill };
+    const child = { pid: MADE_UP_PID, exitCode: null, signalCode: null, kill };
     const transport = transportOver({
       ...link,
       terminate: () => { terminateChildProcess(child, TOOL_TIMEOUT_POLICY.pluginChildForceKillMs); },

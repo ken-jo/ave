@@ -69,7 +69,7 @@ export interface EffectGateContext {
   // Invocation-scoped `allow-once` descriptor keys (discarded when the frame pops).
   readonly onceGrants: Set<string>;
   readonly executionCwd?: string;
-  readonly permissionContext?: Pick<PermissionCheckContext, "admissionDenial" | "floor" | "exfiltration" | "manualRerun" | "ownerUnattended" | "remoteControllerAuthority" | "permissionStoreError">;
+  readonly permissionContext?: Pick<PermissionCheckContext, "admissionDenial" | "typedAddressesHold" | "floor" | "exfiltration" | "manualRerun" | "ownerUnattended" | "commandLineAllow" | "remoteControllerAuthority" | "permissionStoreError">;
   readonly abortSignal?: AbortSignal;
   /** Plugin work outside any tool call: never asks; only the background scope approved for this manifest runs. */
   readonly standalone?: true;
@@ -156,7 +156,7 @@ export function sameEffectAuthority(a: EffectGateContext | undefined, b: EffectG
     && a.unattributedApproval === b.unattributedApproval && a.ownExtensionPage === b.ownExtensionPage && a.executionCwd === b.executionCwd
     && pa.admissionDenial?.code === pb.admissionDenial?.code && pa.floor?.code === pb.floor?.code
     && (pa.exfiltration === undefined) === (pb.exfiltration === undefined)
-    && pa.manualRerun === pb.manualRerun && pa.ownerUnattended === pb.ownerUnattended
+    && pa.manualRerun === pb.manualRerun && pa.ownerUnattended === pb.ownerUnattended && pa.commandLineAllow === pb.commandLineAllow
     && sameRemoteController(pa.remoteControllerAuthority, pb.remoteControllerAuthority) && pa.permissionStoreError === pb.permissionStoreError;
 }
 

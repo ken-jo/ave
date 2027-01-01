@@ -235,6 +235,8 @@ export interface RunTurnOptions {
   replay?: { from: number; accept: () => void };
   /** The parts of this input a person is known to have typed or pasted, where the keyboard proof does not tell. It widens no permission. */
   typedText?: readonly string[];
+  /** The addresses of this computer in the input that were typed in the composer (`host port`). */
+  typedAddresses?: readonly string[];
   // Host-exit continuation is a host instruction; retain the original user request as the title source.
   resumesInterruptedTurn?: true;
   // Use the caller-announced ID for the same appended user row.

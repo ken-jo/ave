@@ -14,6 +14,7 @@ import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
 import { execProcessSync } from "./sync-process.js";
 import { windowsPathBatches, type WindowsPathBatch } from "./windows-paths/batches.js";
 import { decodeWindowsPathFacts, isFileDacl, type WindowsDacl, type WindowsDaclFacts, type WindowsFileDacl, type WindowsPathComponentFacts, type WindowsPathFacts } from "./windows-paths/decode.js";
+import { killChild } from "./process-signal.js";
 
 export { decodeWindowsPathFacts, type WindowsDacl, type WindowsDaclFacts, type WindowsPathFacts } from "./windows-paths/decode.js";
 
@@ -287,7 +288,7 @@ export function holdWindowsDirectory(path: string, forSupervisor = false, signal
     lossListeners.clear();
     child.stdin?.destroy();
     channel.destroy();
-    child.kill();
+    killChild(child);
     onLost?.();
     return closed;
   };
@@ -606,7 +607,7 @@ async function readSnapshots(paths: readonly string[], mode: "--dacl" | "--pin",
         if (settled) return false;
         settled = true;
         signal.removeEventListener("abort", expire);
-        if (failed) child.kill();
+        if (failed) killChild(child);
         child.stdin?.destroy();
         child.stdout.destroy();
         child.stderr.destroy();

@@ -262,7 +262,8 @@ describe("side-chat IPC domain", () => {
     const side = makeSideLoop();
     const owner = rendererContents();
     register(side, makeMainLoop());
-    await handlers.get(CHANNELS.sidechat.send)!(ev("file:///index.html", 1, owner), { input: "first" });
+    await handlers.get(CHANNELS.sidechat.send)!(ev("file:///index.html", 1, owner), { input: "first", typedAddresses: ["localhost 3000"] });
+    expect((side.runTurn.mock.calls[0] as unknown[])[3]).toMatchObject({ typedAddresses: ["localhost 3000"] });
     const event = source === "subframe"
       ? { sender: owner, senderFrame: { url: "file:///index.html" } }
       : ev("file:///index.html", 9);

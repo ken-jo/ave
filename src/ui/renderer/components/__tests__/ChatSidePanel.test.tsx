@@ -9,6 +9,7 @@ import { notifyWorkspaceFilesChanged } from "../../utils/workspace-files-signal.
 import { registerProjectAdded, registerProjectListRefresh } from "../../utils/project-list-signal.js";
 import { useLayoutEffect, useState, type ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { placeWindowsProjectRoots } from "../../../../__tests__/support/windows-project-roots.js";
 import type { ApprovalRequest, AveApi } from "../../types.js";
 import type { ChatPreviewTarget, WorkspaceFileItem } from "../../preview/preview-targets.js";
 import { TooltipProvider } from "../../../../components/ui/tooltip.js";
@@ -1007,6 +1008,7 @@ describe("ChatSidePanel", () => {
   });
 
   it("shows the folder it just added even when the host spells the added root differently", async () => {
+    placeWindowsProjectRoots();
     const pickRoot = vi.fn(async () => ({
       ok: true as const,
       added: "d:/ws/proj",

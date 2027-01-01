@@ -8,6 +8,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { TOOL_TIMEOUT_POLICY } from "../tool-timeout-policy.js";
+import { MADE_UP_PID, withoutRealSignals } from "../../__tests__/support/made-up-child.js";
+
+withoutRealSignals();
 
 /** One end of a private pipe: `push` is what the process wrote, `written` what it was sent. */
 class FakePipe extends Duplex {
@@ -21,7 +24,7 @@ class FakeHelper extends EventEmitter {
   readonly stdout = new PassThrough();
   readonly channel = new FakePipe();
   readonly stdio = [this.stdin, this.stdout, null, this.channel];
-  readonly pid = 4242;
+  readonly pid = MADE_UP_PID;
   exitCode: number | null = null;
   signalCode: NodeJS.Signals | null = null;
   readonly kill = vi.fn(() => { this.exit(1); return true; });
@@ -40,7 +43,7 @@ class FakeLauncher extends EventEmitter {
   readonly relay = new FakePipe();
   readonly report = new PassThrough();
   readonly stdio = [this.stdin, this.stdout, this.stderr, this.relay, this.report];
-  pid: number | undefined = 5151;
+  pid: number | undefined = MADE_UP_PID + 1;
   exitCode: number | null = null;
   signalCode: NodeJS.Signals | null = null;
   /** Write the record, let it arrive, then exit; `close` follows unless a descendant is said to keep the output open. */

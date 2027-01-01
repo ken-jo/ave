@@ -31,6 +31,9 @@ import type { PowerShellAstSummary } from "../powershell-ast.js";
 import { ToolRegistry } from "../registry.js";
 import * as shellLaunch from "../mxc-shell-launch.js";
 import { PowerShellTool } from "../shell-tools.js";
+import { MADE_UP_PID, withoutRealSignals } from "../../__tests__/support/made-up-child.js";
+
+withoutRealSignals();
 
 const LAUNCHER = "fixture-wxc-exec.exe";
 const SESSION = "enclosing-variable-read";
@@ -56,7 +59,7 @@ vi.mock("node:child_process", async importOriginal => {
     if (!String(args[0]).endsWith(LAUNCHER)) return Reflect.apply(actual.spawn, actual, args);
     const stdout = new PassThrough();
     const stderr = new PassThrough();
-    const started = Object.assign(new EventEmitter(), { stdout, stderr, stdin: new PassThrough(), pid: 4242, killed: false,
+    const started = Object.assign(new EventEmitter(), { stdout, stderr, stdin: new PassThrough(), pid: MADE_UP_PID, killed: false,
       exitCode: null as number | null, signalCode: null, kill: () => true });
     queueMicrotask(() => {
       stdout.end(child.outputs.shift() ?? "");

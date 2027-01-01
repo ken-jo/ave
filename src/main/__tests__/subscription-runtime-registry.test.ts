@@ -28,6 +28,9 @@ import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { collectAsyncIterable } from "../../__tests__/test-helpers.js";
 import { claimFakeRuntimeDirectories, createSubscriptionRuntimeNamespace } from "../../__tests__/support/subscription-runtime-namespace.js";
 import { RuntimeProcessFixture } from "./support/runtime-process.js";
+import { withoutRealSignals } from "../../__tests__/support/made-up-child.js";
+
+withoutRealSignals();
 
 const roots: string[] = [];
 

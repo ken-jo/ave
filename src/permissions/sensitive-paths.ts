@@ -44,6 +44,7 @@ import { isWindowsNetworkOrDevicePath, localDriveAlias, modelShellPath, withoutS
 import {
   admitLocalPath, admitLocalRoute, admitRouteAncestor, captureDriveLocality, decisionMemo, failedLocalityDrive, isLocalityFailure, type LocalFilesystemFacts, localFs, matcherMemo,
   type LocalRoute, openLocalityDecision, rethrowLocalityFailure, unprovenLookup, withLiveLookups, withLocalityDecision,
+  withLookupsSharedOnce,
 } from "../shared/local-path-io.js";
 import { isWindowsPathKindHelperUnavailable } from "../main/windows-paths/path-kind-launcher.js";
 import { projectLocalWindowsFilesystemPath } from "../shared/shell-filesystem-path.js";
@@ -859,6 +860,13 @@ export function createPermissionPathEvidence(
     if (native === undefined) observations.set(key, observation);
     return { lexical: path.lexical, canonical: path.canonical, effect: path.effect, ...observation };
   });
+}
+
+/** The root of the file system, of any drive or of a share, and the folders that hold mounted drives. A folder below one is ordinary. */
+export function isDriveRoot(path: string): boolean {
+  const slashed = path.replaceAll("\\", "/");
+  if (/^\/*(?:(?:volumes|mnt)(?:\/[^/]+)?|(?:run\/)?media(?:\/[^/]+){0,2})?\/*$/iu.test(slashed)) return slashed.startsWith("/");
+  return process.platform === "win32" && /^(?:\/\/[?.]\/)?(?:[a-z]:|(?:unc\/|\/\/)[^/?.][^/]*\/[^/]+)\/*$/iu.test(slashed);
 }
 
 /** Match filesystem roots, the OS home and project roots or their ancestors in either spelling.
@@ -1704,7 +1712,10 @@ function createPathSensitivityMatcher(
     }
     if (nameOnly) return null;
     // A relocated application root need not contain a literal namespace segment.
-    state.application ??= buildApplicationIndex();
+    // The rows share their parents, so each parent is looked up once per build. Builds that compare a witness with a fresh
+    // read stay live: a folder listing's own canonicalizer, and off Windows the rows kept beyond the decision.
+    state.application ??= process.platform === "win32" && matchingCanonicalize === canonicalizePathForMatch
+      ? withLookupsSharedOnce(buildApplicationIndex) : buildApplicationIndex();
     const application = state.application;
     const parent = foldedPath.slice(0, foldedPath.lastIndexOf("/"));
     const directories = applicationAt(application, parent);

@@ -115,6 +115,19 @@ describe("transfer configuration authority", () => {
     expect(check(`${command} https://example.invalid/`)).toBeNull();
   });
 
+  // The isolation gives each shell a configuration home of its own.
+  it.each([
+    ["curl", "CURL_HOME"], ["curl", "XDG_CONFIG_HOME"], ["wget", "WGETRC"], ["wget", "SYSTEM_WGETRC"],
+  ])("runs %s with the %s it started with, and refuses it once the command changes it", (program, name) => {
+    const started = process.platform === "win32" ? "C:/isolated/config" : "/isolated/config";
+    const run = (command: string) => check(`${command} https://example.invalid/`, false, { [name]: started });
+    for (const kept of [program, `${name}=${started} ${program}`, `uv run ${program}`]) expect(run(kept), kept).toBeNull();
+    for (const changed of [
+      `${name}=x ${program}`, `export ${name}=x; ${program}`, `env ${name}=x ${program}`, `${name}= ${program}`, `${name}=$UNKNOWN ${program}`,
+      `unset ${name}; ${program}`, `env -u ${name} ${program}`, `env -i ${program}`,
+    ]) expect(run(changed)?.reason, changed).toContain("configuration environment");
+  });
+
   it.each([
     ["curl", { CURL_HOME: "." }], ["curl", { XDG_CONFIG_HOME: "." }],
     ["wget", { WGETRC: "x" }], ["curl", { CURL_HOME: undefined }],

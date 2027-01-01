@@ -22,6 +22,7 @@ import { readSshConfig, sshPreflight, type SshConfigReader } from "./ssh-preflig
 import type { AskpassBroker } from "./askpass.js";
 import type { GitExecutable } from "./detect.js";
 import { hostPlatform } from "../../shared/platform.js";
+import { signalProcessGroup } from "../../shared/process-signal.js";
 
 export const GIT_TIMEOUTS_MS = {
   lsRemote: 20_000,
@@ -406,7 +407,7 @@ export class GitRunner {
 
       const signalGroup = (signal: NodeJS.Signals) => {
         try {
-          if (child.pid !== undefined) process.kill(-child.pid, signal);
+          if (child.pid !== undefined) signalProcessGroup(child.pid, signal);
         } catch {
           // The group is gone.
         }

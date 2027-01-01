@@ -1,3 +1,4 @@
+import { killChild } from "../../shared/process-signal.js";
 import type { Socket } from 'node:net';
 import { win32 } from 'node:path';
 import { acceptHostOverLoopback } from '../../plugins/isolation/child-loopback-link.js';
@@ -116,7 +117,7 @@ export async function runInferenceAccountTarget(socket: Socket, env: Readonly<Re
   child.stdout.pipe(socket, { end: false });
   try {
     await raceWithAbort(closed, ownerLeft.signal).catch(() => {
-      try { child.kill(); } catch { /* The job verdict decides whether teardown can proceed. */ }
+      try { killChild(child); } catch { /* The job verdict decides whether teardown can proceed. */ }
     });
     const exit = await runWithCeiling(async signal => {
       await raceWithAbort(closed, signal);

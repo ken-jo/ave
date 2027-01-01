@@ -16,6 +16,7 @@ import { acquireWindowsHomeRoot, strictHomeDacl } from "./windows-home-effect.js
 import { admitWindowsReparse, isOwnerOnlyDacl, isWindowsPrivateSystemRule, pinWindowsBootPaths, pinWindowsPaths, readWindowsBootDacls, readWindowsDacls, readWindowsFileSnapshot, windowsGrantingRules, windowsObjectKey, windowsOwnerRules, type WindowsDaclFacts, type WindowsPathFacts } from "./windows-path-facts.js";
 import { RESTART } from "./windows-paths/path-kind-errors.js";
 import { windowsSystemRoot } from "./windows-system-path.js";
+import { killChild } from "./process-signal.js";
 export { win32SystemBinary } from "./windows-system-path.js";
 import { AVE_HOME_CONFIGURATION_SOURCES_NAME, AVE_HOME_RUNTIME_DIRECTORY, AVE_HOME_TRUST_MANIFEST_NAME, isWindowsHomeRootForeignTraversal, isWindowsWorkspaceForeignWriter, WINDOWS_WORKSPACE_TRUSTED_WRITERS, isWindowsHomeRootSafe } from "./windows-home-boundary.js";
 import { fileIdentityKey } from "../lib/file-identity.js";
@@ -1124,7 +1125,7 @@ let boundaryRunsStopped = false;
 export function stopWindowsHomeBoundaryRuns(): number {
   boundaryRunsStopped = true;
   const stopped = boundaryRuns.size;
-  for (const child of boundaryRuns) child.kill();
+  for (const child of boundaryRuns) killChild(child);
   boundaryRuns.clear();
   return stopped;
 }

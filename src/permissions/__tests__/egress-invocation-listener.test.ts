@@ -35,7 +35,9 @@ async function startRecordingUpstream(): Promise<{
   server.on("connect", (req, socket: net.Socket) => {
     seen.push({ kind: "connect", target: req.url ?? "", auth: req.headers["proxy-authorization"] });
     if (req.url?.startsWith("denied.example")) {
-      socket.end("HTTP/1.1 403 Forbidden\r\nconnection: close\r\n\r\n");
+      // The text comes in a packet of its own.
+      socket.write("HTTP/1.1 403 Forbidden\r\ncontent-length: 12\r\nconnection: close\r\n\r\n");
+      setTimeout(() => socket.end("denied there"), 50);
       return;
     }
     socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
@@ -124,6 +126,25 @@ async function setup(identity: string): Promise<{ listener: InvocationProxyListe
   cleanups.push(listener.close);
   return { listener, upstream, refused };
 }
+
+it("passes on only the loopback host and port that the user wrote, and never a reserved port", async () => {
+  const upstream = await startRecordingUpstream();
+  cleanups.push(upstream.close);
+  const release = reserveTailnetListenerPort(4100);
+  cleanups.push(async () => release());
+  const listener = await openInvocationProxyListener({
+    interceptReservedPorts: true,
+    allowsLoopback: (host, port) => host === "127.0.0.1" && (port === 4000 || port === 4100),
+    upstream: () => ({ host: "127.0.0.1", port: upstream.port, proxyAuthorization: "one" }),
+  });
+  cleanups.push(listener.close);
+  const get = (authority: string) => rawRequest(listener.port, `GET http://${authority}/ HTTP/1.1\r\nHost: ${authority}\r\nConnection: close\r\n\r\n`);
+  expect(await get("127.0.0.1:4000")).toContain("upstream saw http://127.0.0.1:4000/");
+  for (const authority of ["127.0.0.1:4001", "127.0.0.1", "localhost:4000", "0.0.0.0:4000", "127.0.0.1:4100"]) {
+    expect(await get(authority), authority).toMatch(/^HTTP\/1\.1 403 /u);
+  }
+  expect(upstream.seen).toHaveLength(1);
+});
 
 it.each(["Windows extension holder", "POSIX shell"] as const)("attributes reserved ports through the %s proxy", async (route) => {
   const upstream = await startRecordingUpstream();
@@ -485,6 +506,7 @@ describe("openInvocationProxyListener", () => {
     const { listener } = await setup("Basic aWQ=");
     const reply = await rawRequest(listener.port, "CONNECT denied.example:443 HTTP/1.1\r\nHost: denied.example:443\r\n\r\n");
     expect(reply).toMatch(/^HTTP\/1\.1 403/);
+    expect(reply.endsWith("\r\n\r\ndenied there")).toBe(true);
   });
 
   it.each([
@@ -500,6 +522,8 @@ describe("openInvocationProxyListener", () => {
     const reply = await rawRequest(listener.port, payload);
     expect(reply).toMatch(/^HTTP\/1\.1 403/);
     expect(reply.toLowerCase()).toContain("x-ave-egress-refused: loopback destination");
+    expect(reply.toLowerCase()).toContain("\r\ncontent-length: 21\r\n");
+    expect(reply.endsWith("\r\n\r\nloopback destination\n")).toBe(true);
     expect(upstream.seen).toEqual([]);
     expect(refused).toHaveLength(1);
   });

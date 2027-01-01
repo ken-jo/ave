@@ -1,5 +1,9 @@
 import { configureSubscriptionProxy } from "../subscription-proxy.js";
 import { refuseNamespaceFileCreation } from "../../__tests__/support/feature-namespace.js";
+import { MADE_UP_PID, withoutRealSignals } from "../../__tests__/support/made-up-child.js";
+
+withoutRealSignals();
+vi.mock("../managed-child-processes.js", async original => (await import("../../__tests__/support/made-up-child.js")).withDirectTreeKill(await original()));
 vi.mock("../../shared/windows-path-facts.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
 vi.mock("../../shared/windows-configuration-handles.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationHandles(await original()));
 vi.mock("node:fs", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationFs(await original()));
@@ -506,7 +510,7 @@ describe("CodexConversationRuntime", () => {
     vi.spyOn(managedChildProcesses, "forceKillManagedChildProcess").mockImplementation(() => undefined);
     const harness = await createHarness((message, current) => {
       if (message.method === "initialize") {
-        current.child.pid = 123;
+        current.child.pid = MADE_UP_PID;
         reply(current.child, requestId(message), {});
       }
       if (message.method === "thread/start") {
@@ -534,6 +538,7 @@ describe("CodexConversationRuntime", () => {
     { phase: "process-exit", kind: "process", exitCode: null, signal: "SIGKILL", trigger: (child: FakeAppServerProcess) => child.emit("exit", null, "SIGKILL") },
   ] as const)("preserves $phase process diagnostics without runtime text", ({ trigger, ...transport }) => {
     const child = new FakeAppServerProcess();
+    if (transport.phase === "process-start") child.pid = undefined;
     const aborted = vi.fn();
     attachCodexStdioTransport(child as unknown as Parameters<typeof attachCodexStdioTransport>[0], vi.fn(), aborted);
     child.stderr.write("secret authentication and prompt\n");

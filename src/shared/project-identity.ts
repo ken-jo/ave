@@ -104,10 +104,27 @@ export function drivePathKey(value: unknown): string | undefined {
   return /^[a-z]:/.test(normalized) ? normalized.charAt(0).toUpperCase() + normalized.slice(1) : normalized;
 }
 
+/** The computer the roots are on: in a window the one it opened, elsewhere this process's own. */
+function rootsAreOnWindows(): boolean {
+  const opened = (globalThis as { avePlatform?: { platform?: string } }).avePlatform?.platform;
+  if (opened !== undefined) return opened === "win32";
+  return typeof process !== "undefined" && typeof process.platform === "string"
+    ? process.platform === "win32"
+    : /\bWindows NT\b/u.test(globalThis.navigator?.userAgent ?? "");
+}
+
+/**
+ * Whether two roots name the same folder. Only Windows folds case and reads `\` as a separator; elsewhere `a\b` and `A/b` are
+ * different folders. A `/x` root on Windows belongs to a Linux guest and keeps its case. Stored keys (`projectRootKey`) go by
+ * the text alone, so that they do not change with the computer that reads them.
+ */
 export function projectRootEquals(left: unknown, right: unknown): boolean {
-  const leftKey = projectRootKey(left);
-  const rightKey = projectRootKey(right);
-  return leftKey !== undefined && rightKey !== undefined && leftKey === rightKey;
+  const key = rootsAreOnWindows() ? projectRootKey : (value: unknown) => {
+    const root = trimmedString(value);
+    return root && (root.replace(/\/+$/g, "") || "/");
+  };
+  const leftKey = key(left);
+  return leftKey !== undefined && leftKey === key(right);
 }
 
 /** Compare absolute project roots whose host platform is known. */

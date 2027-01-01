@@ -16,6 +16,7 @@ import { createLogger } from "../lib/logger.js";
 import { aveHome } from "../shared/ave-home.js";
 import { errorMessage } from "../shared/error-message.js";
 import { HOLDER_LABEL_PREFIX, type SeatbeltHolderLabels } from "./seatbelt-profile.js";
+import { killChild } from "../shared/process-signal.js";
 
 const log = createLogger("holder-label-sweep");
 
@@ -155,7 +156,7 @@ export async function runHolderSweep(helper: HolderSweepHelper, mode: "sweep" | 
       return;
     }
     timer = setTimeout(() => {
-      child.kill("SIGKILL");
+      killChild(child, "SIGKILL");
       finish({ verified: false, reason: `the helper did not finish within ${timeoutMs} ms` });
     }, timeoutMs);
     child.stdout?.setEncoding("utf8").on("data", (chunk: string) => {

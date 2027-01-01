@@ -16,6 +16,9 @@ import { createTmpDirTracker } from "../../__tests__/support/tmp-dir-teardown.js
 import { configureHostResources, getHostResources } from "../../main/host-resources.js";
 import { windowsCommandLine } from "../../shared/windows-command-line.js";
 import { mxcHolderCommand } from "../mxc-holder-command.js";
+import { withoutRealSignals } from "../../__tests__/support/made-up-child.js";
+
+withoutRealSignals();
 
 const { hostPlatform } = vi.hoisted(() => ({ hostPlatform: process.platform }));
 const resourceLifecycle = vi.hoisted(() => ({ events: [] as ("configured" | "identity")[] }));

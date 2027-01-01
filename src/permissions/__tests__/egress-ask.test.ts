@@ -28,6 +28,7 @@ import { setProcessPlatform } from "../../__tests__/support/process-platform.js"
 import { EGRESS_GRANT_SCOPES } from "../../shared/egress-grant-scopes.js";
 import { _resetAveHomePrivacyForTest, ensureAveHomePrivate, setAveHomeConfigurationRefusedAtBoot } from "../../shared/ave-home.js";
 import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
+import { NO_APPROVER_MESSAGE } from "../headless-decisions.js";
 import { createApprovalGateEgressRequester, createShellNetworkPermissionEvaluator, EGRESS_APPROVAL_DENY_REASONS } from "../egress-approval.js";
 import { ApprovalGate, IPC_APPROVAL_REQUEST, type ApprovalRequest } from "../approval-gate.js";
 import { PermissionManager } from "../permission-manager.js";
@@ -225,6 +226,51 @@ describe("egress ask callback — refused home folder", () => {
     } finally {
       _resetAveHomePrivacyForTest();
     }
+  });
+});
+
+describe("egress ask callback — a run started with Allow on the command line", () => {
+  it("reaches an address saved for this project, and no new one or one allowed in another conversation", async () => {
+    await new PermissionManager(join(dir, "permissions.json")).addRulePersist({ pattern: "Network(saved.example:443)", action: "allow" }, { kind: "project", projectCwd: PROJECT });
+    const manager = new PermissionManager(join(dir, "permissions.json"));
+    manager.setMode("allow");
+    manager.addSessionRule("another-session", "Network(elsewhere.example:443)");
+    owners.set(SHELL_TOKEN, { ...interactiveShell, context: { ...interactiveShell.context, approvalSurface: "unavailable", ownerUnattended: true,
+      permissionContext: { ownerUnattended: true, commandLineAllow: true } } });
+    const gate = new ApprovalGate(null);
+    try {
+      answer = createApprovalGateEgressRequester(gate, manager);
+      const ask = bothPhases(rawCallback(undefined, createShellNetworkPermissionEvaluator(manager)));
+      const connection = listener(SHELL_TOKEN, ["140.82.112.3"]);
+      expect(await ask({ host: "saved.example", port: 443 }, connection)).toBe(true);
+      for (const host of ["new.example", "elsewhere.example"]) expect(await ask({ host, port: 443 }, connection), host).toEqual({ allow: false, reason: NO_APPROVER_MESSAGE });
+    } finally {
+      gate.disposeAll();
+      await manager.removeRulePersist({ pattern: "Network(saved.example:443)", action: "allow" }, { kind: "project", projectCwd: PROJECT });
+    }
+  });
+
+  it("refuses a new connection once, and lets a rule or an earlier grant answer without a card", async () => {
+    const manager = new PermissionManager(join(dir, "permissions.json"));
+    manager.setMode("allow");
+    const gate = new ApprovalGate(null);
+    const onNoApprover = vi.fn();
+    owners.set(SHELL_TOKEN, { ...interactiveShell, context: { ...interactiveShell.context, approvalSurface: "unavailable", ownerUnattended: true, onNoApprover,
+      permissionContext: { ownerUnattended: true, commandLineAllow: true } } });
+    answer = createApprovalGateEgressRequester(gate, manager);
+    const ask = bothPhases(rawCallback(undefined, createShellNetworkPermissionEvaluator(manager)));
+    const connection = listener(SHELL_TOKEN, ["140.82.112.3"]);
+    try {
+      expect(await ask({ host: "packages.example", port: 443 }, connection)).toEqual({ allow: false, reason: NO_APPROVER_MESSAGE });
+      expect(audit.map((row) => row.decision)).toEqual(["deny"]);
+      expect(onNoApprover).toHaveBeenCalledOnce();
+
+      await grants.grant("always", ["always"], { token: SHELL_TOKEN, sessionId: undefined, projectRoot: undefined, origin: "shell" }, { host: "granted.example", port: 443, network: "public" });
+      expect(await ask({ host: "granted.example", port: 443 }, connection)).toBe(true);
+      manager.setRules([{ pattern: "Network(ruled.example:443)", action: "allow" }]);
+      expect(await ask({ host: "ruled.example", port: 443 }, connection)).toBe(true);
+      expect(onNoApprover).toHaveBeenCalledOnce();
+    } finally { gate.disposeAll(); }
   });
 });
 
@@ -1440,6 +1486,43 @@ describe("egress ask callback — local, private and reserved destinations", () 
         : given === "this conversation" ? { allow: true, scope: "session" } : { allow: true, scope: "once", oneConnection: true };
       expect(await callback()(destination, listener(SHELL_TOKEN, [], "upstream"))).toEqual({ allow: false, reason: "denied by the user" });
       expect(cards()).toEqual(given === "no" ? ["public"] : ["public", "unverified"]);
+    });
+  });
+
+  describe("an address of this computer that the user typed, beside a yes, once", () => {
+    const own = { host: "127.0.0.1", port: 3000 };
+    const who = { attributionKey: SHELL_TOKEN, identity: "listener" as const };
+    const typed = (...addresses: string[]) => grants.setTypedOwnAddresses("session-1", addresses);
+    const local = { addresses: ["127.0.0.1"], resolution: "pinned" as const };
+
+    it("leaves the yes to the connection that it was given for", async () => {
+      answer = async () => ({ allow: true, scope: "once", oneConnection: true });
+      const raw = rawCallback();
+      const waiting = { ...who, connection: {} };
+      expect(await raw(own, { ...waiting, phase: "name" })).toBe(true);
+      expect(asked).toHaveLength(1);
+      typed("127.0.0.1 3000");
+      expect(await bothPhases(raw)(own, listener(SHELL_TOKEN, local.addresses))).toBe(true);
+      typed();
+      answer = async () => ({ allow: false, reason: "denied by the user" });
+      expect(await raw(own, { ...waiting, ...local, phase: "resolved" })).toBe(true);
+      expect(asked).toHaveLength(1);
+      expect(await bothPhases(raw)(own, listener(SHELL_TOKEN, local.addresses))).toMatchObject({ allow: false });
+      expect(asked).toHaveLength(2);
+    });
+
+    it("opens nothing more after a yes for another connection, and does not lend itself to a name that leads there", async () => {
+      typed("127.0.0.1 3000");
+      answer = async (request) => request.byName ? { allow: true, scope: "once", coversUnchecked: true } : { allow: false, reason: "denied by the user" };
+      const ask = callback();
+      expect(await ask({ host: "only-proxy.example", port: 3000 }, listener(SHELL_TOKEN, [], "upstream"))).toBe(true);
+      expect(await ask(own, listener(SHELL_TOKEN, local.addresses))).toBe(true);
+      expect(asked).toHaveLength(1);
+      expect(await ask({ host: "only-proxy.example", port: 3000 }, listener(SHELL_TOKEN, local.addresses, "upstream"))).toMatchObject({ allow: false });
+      expect(asked.map((request) => [request.destination.host, request.network])).toEqual([
+        ["only-proxy.example", "public"], ["only-proxy.example", "public"], ["only-proxy.example", "local"]]);
+      expect(await ask({ ...own, port: 3001 }, listener(SHELL_TOKEN, local.addresses))).toMatchObject({ allow: false });
+      expect(asked.at(-1)?.destination).toEqual({ ...own, port: 3001 });
     });
   });
 

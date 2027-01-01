@@ -1,6 +1,7 @@
 import { isAbsolute, sep } from "node:path";
 import { SHELL_BUILTINS } from "../../shared/shell-command-names.js";
-import { staticShellWord, type ShellCommand, type ShellStatement } from "../../shared/shell-analysis.js";
+import { expandShellTildePaths } from "../../shared/home-tilde.js";
+import { analyzeShell, staticShellWord, type ShellCommand, type ShellRedirect, type ShellStatement } from "../../shared/shell-analysis.js";
 import { commandLeaf } from "../../shared/shell-effective-command.js";
 import { resolveShellFilesystemPath } from "../../shared/shell-filesystem-path.js";
 import { isReadOnlyShellLeaf, selectsExecutionTarget } from "../reviewer/host-risk-inspector.js";
@@ -8,11 +9,14 @@ import { createPermissionPathEvidence, createProjectMembership, protectedControl
 import { ENVIRONMENT_SELECTORS } from "./git-readonly-argv.js";
 import { canonicalPowerShellName } from "./powershell-command-policy.js";
 import { proveStaticArgv } from "./shell-argument-grammar.js";
-import { isDestructiveShellArgv, noReusableRuleReason, programName, SHELLS, WRAPPER_SET } from "./shell-prefix-values.js";
+import { stripGlobalOptions } from "./shell-prefix-policy.js";
+import { changesServer, isDestructiveShellArgv, noReusableRuleReason, programName, SHELLS, WRAPPER_SET } from "./shell-prefix-values.js";
 
 /** Where a program takes code from its own arguments. A letter counts inside a cluster and with the code attached. */
 interface CodeOptions {
   code: string;
+  /** The only code letters that may stand together with their code in the next word; empty: the first one always owns the rest of its word. Unset: any may. */
+  joined?: string;
   long?: readonly string[];
   /** Letters that own the rest of the word, or the next one. */
   valued?: string;
@@ -20,23 +24,27 @@ interface CodeOptions {
   flags?: string;
   /** Letter that names the program itself; the program's own arguments follow. */
   names?: string;
+  /** Its code is shell text, or statements for a server: each one keeps its question. */
+  asks?: true;
 }
 
-const PYTHON: CodeOptions = { code: "c", valued: "WXQ", flags: "bBdEhiIOPqRsSuvVx?", names: "m" };
-const NODE: CodeOptions = { code: "ep", long: ["eval", "print"], valued: "rC", flags: "cihv" };
-const PERL: CodeOptions = { code: "eE", valued: "IMmr", flags: "acnpsStTuUwWXl0123456789" };
-const SHELL: CodeOptions = { code: "ce", long: ["command", "encodedcommand"] };
+const PYTHON: CodeOptions = { code: "c", joined: "", valued: "WXQ", flags: "bBdEhiIOPqRsSuvVx?", names: "m" };
+const NODE: CodeOptions = { code: "ep", joined: "pe", long: ["eval", "print"], valued: "rC", flags: "cihv" };
+const PERL: CodeOptions = { code: "eE", joined: "", valued: "IMmr", flags: "acnpsStTuUwWXl0123456789" };
+const SHELL: CodeOptions = { code: "ce", long: ["command", "encodedcommand"], asks: true };
 const OTHER: CodeOptions = { code: "ceE", long: ["eval", "command", "execute", "print", "expression"] };
+const SERVER: CodeOptions = { ...OTHER, asks: true };
 const NO_CODE: CodeOptions = { code: "" };
 const CODE_OPTIONS: ReadonlyMap<string, CodeOptions> = new Map([
   ...["python", "python2", "python3", "pypy", "pypy3", "ipython", "py", "pythonw"].map(name => [name, PYTHON] as const),
   ...["node", "nodejs", "tsx", "ts-node", "bun"].map(name => [name, NODE] as const),
   ...["perl", "ruby"].map(name => [name, PERL] as const),
-  ["php", { code: "rBRE", valued: "dcfFzSt", flags: "aCehilmnqsvw" }],
+  ["php", { code: "rBRE", joined: "", valued: "dcfFzSt", flags: "aCehilmnqsvw" }],
   // Their first operand is the program. The owner's rule treats it as an argument (2026-12-31).
   ...["awk", "gawk", "mawk", "nawk"].map(name => [name, NO_CODE] as const),
   ...["deno", "zx", "qjs", "irb", "lua", "luajit", "osascript", "rscript", "r", "julia", "tclsh", "wish", "expect", "jshell", "groovy",
-    "scala", "racket", "guile", "elixir", "erl", "escript", "runghc", "swift", "sqlite3", "psql", "mysql", "dc", "gdb", "lldb"].map(name => [name, OTHER] as const),
+    "scala", "racket", "guile", "elixir", "erl", "escript", "runghc", "swift", "sqlite3", "dc", "gdb", "lldb"].map(name => [name, OTHER] as const),
+  ...["psql", "mysql"].map(name => [name, SERVER] as const),
   ...SHELLS.map(name => [name, SHELL] as const),
 ]);
 const PACKAGE_CALL: CodeOptions = { code: "c", long: ["call"], valued: "p", flags: "qy" };
@@ -69,12 +77,17 @@ const RUNNER_FLAGS = new Set(["-y", "--yes", "-q", "--quiet", "--no-install", "-
 /** A chain with more starts than this is not read to its end, and asks. */
 const MAX_STARTS = 8;
 
+function carriesCommand(name: string): boolean {
+  return WRAPPER_SET.has(name) || SHELLS.includes(name);
+}
+
 /** Where the word after `from` may be: behind the options. The word after an unknown option may be its value, so both count. */
-function wordsAfterOptions(argv: readonly string[], from: number): number[] {
+function wordsAfterOptions(argv: readonly string[], from: number, skipped?: RegExp): number[] {
   const found: number[] = [];
   for (let index = from, mayBeValue = false; index < argv.length; index += 1) {
     const word = argv[index] ?? "";
     if (word.startsWith("-")) { mayBeValue = word !== "--" && !word.includes("=") && !RUNNER_FLAGS.has(word); continue; }
+    if (skipped?.test(word)) continue;
     found.push(index);
     if (!mayBeValue) break;
     mayBeValue = false;
@@ -101,61 +114,140 @@ function startsOf(argv: readonly string[], start: number): number[] {
   return [...after(verbs), ...after(["run"]).filter(index => program(index, new Set())), ...wordsAfterOptions(argv, start + 1).filter(index => program(index, MANAGER_WORDS))];
 }
 
-/** The command and, behind each runner in it, the command that it starts, every one under its plain name. */
-function startedCommands(argv: readonly string[]): string[][] {
+/** The place of the command behind a wrapper such as `timeout` or `env`, or behind `find -exec`. */
+function wrappedStarts(argv: readonly string[], start: number): number[] {
+  const name = plainName(argv[start] ?? "");
+  if (name === "find") return argv.flatMap((word, at) => at > start && /^-(?:exec|ok)(?:dir)?$/u.test(word) ? [at + 1] : []);
+  // `command -v git` only looks the program up.
+  if (name === "command" && /^-p?[vV]/u.test(argv[start + 1] ?? "")) return [];
+  return carriesCommand(name) ? wordsAfterOptions(argv, start + 1, /^(?:[\d.]+[smhd]?$|\w+=)/u) : [];
+}
+
+/** The command and, behind each runner in it, the command that it starts, every one under its plain name. With `wrappers`, also the command behind a wrapper. */
+function startedCommands(argv: readonly string[], wrappers = false): string[][] {
   // `-mpipx` is `-m pipx`.
   const words = argv.some(word => RUNS_MODULE.has(plainName(word))) ? argv.flatMap(word => /^-m\w/u.test(word) ? ["-m", word.slice(2)] : [word]) : argv;
   const starts = new Set([0]);
   for (const start of starts) {
     if (starts.size > MAX_STARTS) break;
-    for (const next of startsOf(words, start)) starts.add(next);
+    for (const next of [...startsOf(words, start), ...(wrappers ? wrappedStarts(words, start) : [])]) starts.add(next);
   }
   return [...starts].map(start => [plainName(words[start] ?? ""), ...words.slice(start + 1)]);
 }
 
-/** Whether these arguments hold code, name code elsewhere on the network, or leave the code to standard input. */
-function readsCode(words: readonly string[], options: CodeOptions, stdin: boolean): boolean {
+/** Code in the arguments or on standard input counts like a script file (owner decision 2026-12-31). `at`: the words that hold it. */
+interface CodeRead { asks: boolean; at: readonly number[]; stdin?: boolean }
+
+/** Where these arguments hold code, and whether that code, or code they name elsewhere on the network, asks. */
+function readsCode(words: readonly string[], options: CodeOptions, stdin: boolean): CodeRead {
+  const at: number[] = [];
+  const found = (asks: boolean): CodeRead => ({ asks, at });
   let mayBeValue = false;
   for (let index = 0; index < words.length; index += 1) {
     const word = words[index] ?? "";
-    if (word === "-") return options.code !== "";
-    if (word === "--") return stdin && index + 1 === words.length;
+    if (word === "-") return { ...found(options.asks === true), stdin: true };
+    if (word === "--" && index + 1 < words.length) return found(false);
     if (!word.startsWith("-")) {
-      if (word === "eval" || URL_WORD.test(word)) return true;
+      // Behind the code the words are the code's own arguments.
+      if (at.length > 0) return found(false);
+      if (word === "eval") return { asks: options.asks === true, at: [index + 1] };
+      if (URL_WORD.test(word)) return found(true);
       if (mayBeValue || word === "run") { mayBeValue = false; continue; }
-      return false;
+      return found(false);
     }
     mayBeValue = false;
     if (word.startsWith("--")) {
       const [name = ""] = word.slice(2).split("=", 1);
-      if (options.long?.includes(name.toLowerCase())) return true;
+      if (options.long?.includes(name.toLowerCase())) {
+        if (options.asks) return found(true);
+        at.push(word.includes("=") ? index : ++index);
+        continue;
+      }
       mayBeValue = !word.includes("=");
       continue;
     }
-    for (let at = 1; at < word.length; at += 1) {
-      const letter = word[at] ?? "";
-      if (options.code.includes(letter)) return true;
-      if (options.names?.includes(letter)) return false;
-      if (options.valued?.includes(letter)) { if (at + 1 === word.length) index += 1; break; }
+    for (let letterAt = 1; letterAt < word.length; letterAt += 1) {
+      const letter = word[letterAt] ?? "";
+      if (options.code.includes(letter)) {
+        if (options.asks) return found(true);
+        const rest = word.slice(letterAt + 1);
+        const joined = options.joined === undefined ? [...rest].every(next => options.code.includes(next)) : letter + rest === options.joined;
+        at.push(rest === "" || joined ? ++index : index);
+        break;
+      }
+      if (options.names?.includes(letter)) return found(false);
+      if (options.valued?.includes(letter)) { if (letterAt + 1 === word.length) index += 1; break; }
       if (!options.flags?.includes(letter)) mayBeValue = true;
     }
   }
-  return stdin && options.code !== "";
+  return { ...found(options.asks === true && stdin), stdin: stdin && options.code !== "" && at.length === 0 };
 }
 
-/** Code Ave cannot read: given in the arguments, or taken from standard input, by the program or by one it is told to start. */
-function runsUnreadCode(argv: readonly string[], stdin: boolean): boolean {
-  const [head = "", ...args] = argv;
-  const name = plainName(head);
-  const own = args.slice(0, args.includes("--") ? args.indexOf("--") : undefined);
-  if (["npx", "pnpx", "bunx"].includes(name) && readsCode(own, PACKAGE_CALL, false)) return true;
-  if (["npm", "pnpm", "yarn", "bun"].includes(name) && own.some(word => ["exec", "x", "dlx"].includes(word)) &&
-      own.some(word => /^(?:-[a-z]*c|--call(?:=|$))/u.test(word))) return true;
-  if (stdin && args.some((word, index) => /^(?:-f|--(?:make)?file=)-$/u.test(word) || word === "-" && /^(?:-f|--(?:make)?file)$/u.test(args[index - 1] ?? ""))) return true;
-  return argv.some((word, index) => {
-    const options = CODE_OPTIONS.get(plainName(word));
-    return options !== undefined && readsCode(argv.slice(index + 1), options, stdin);
-  });
+/** Shell text or code from the network, for the program or for one it is told to start; the words that hold other code; and the shell text of a package runner. */
+function codeRead(argv: readonly string[], stdin: boolean): CodeRead & { shell: readonly string[] } {
+  const at: number[] = [], shell: string[] = [];
+  for (const [name = "", ...args] of startedCommands(argv)) {
+    const own = args.slice(0, args.includes("--") ? args.indexOf("--") : undefined);
+    const call = ["npx", "pnpx", "bunx"].includes(name) ? readsCode(own, PACKAGE_CALL, false).at[0]
+      : ["npm", "pnpm", "yarn", "bun"].includes(name) && own.some(word => ["exec", "x", "dlx"].includes(word))
+        ? own.flatMap((word, index) => /^(?:-[a-z]*c|--call)$/u.test(word) ? [index + 1] : word.startsWith("--call=") ? [index] : [])[0] : undefined;
+    if (call === undefined) continue;
+    const text = args[call]?.replace(/^(?:--call=|-[a-bd-z]*c)/u, "");
+    if (!text) return { asks: true, at, shell };
+    at.push(argv.length - args.length + call);
+    shell.push(text);
+  }
+  let fromStdin = false;
+  for (let index = 0; index < argv.length; index += 1) {
+    const options = CODE_OPTIONS.get(plainName(argv[index] ?? ""));
+    if (!options || at.includes(index)) continue;
+    const read = readsCode(argv.slice(index + 1), options, stdin);
+    if (read.asks) return { ...read, shell };
+    at.push(...read.at.map(word => index + 1 + word));
+    fromStdin ||= read.stdin === true;
+  }
+  return { asks: false, at, shell, stdin: fromStdin };
+}
+
+/** The places in `argv` that hold code for an interpreter, or for one a runner starts. Where an option or a script's own argument could stand instead, none. */
+export function codeArgumentPlaces(argv: readonly string[]): number[] {
+  const found: number[] = [];
+  const starts = new Set([0]);
+  for (const start of starts) {
+    if (starts.size > MAX_STARTS) return [];
+    for (const next of startsOf(argv, start)) starts.add(next);
+    const name = plainName(argv[start] ?? "");
+    const options = CODE_OPTIONS.get(name);
+    // The letters of the last group also name files: `deno run -c deno.json`, `gdb -e program`.
+    if (options === undefined || options === OTHER && (name !== "deno" || argv[start + 1] !== "eval")) continue;
+    const words = argv.slice(start + 1);
+    const { at } = readsCode(words, options, false);
+    for (const holds of at) {
+      let place = holds;
+      if (options === OTHER) while (/^(?:-p|--print|--[a-z-]+=.*)$/u.test(words[place] ?? "")) place += 1;
+      // PowerShell hands over everything behind `--%` as one word, operands included.
+      if (place >= words.length || argv.slice(0, start + 1 + place).includes("--%")) break;
+      if (options !== OTHER && words.slice(0, place).some((word, index) => word.startsWith("-") ? codeLetterMayBeValue(word, options)
+        : !at.includes(index) && !(options.valued ?? "").includes(/^-[a-z]*([a-z])$/iu.exec(words[index - 1] ?? "")?.[1] ?? " "))
+        || words[place]?.startsWith("-") && codeLetterMayBeValue(words[place] ?? "", options)) break;
+      found.push(start + 1 + place);
+    }
+  }
+  return found;
+}
+
+/** Behind a letter or long option not known to stand alone, a letter for code may be that one's value: `ruby -Ke` names a character set. */
+function codeLetterMayBeValue(word: string, options: CodeOptions): boolean {
+  if (word.startsWith("--")) return options.joined === "" && !word.includes("=");
+  const letters = [...word.slice(1)];
+  const code = letters.findIndex(letter => options.code.includes(letter) || options.valued?.includes(letter));
+  return code > 0 && letters.slice(0, code).some(letter => !options.flags?.includes(letter));
+}
+
+/** Whether code names a protected or secret file. */
+export function codeNamesKeptFile(code: string, folder: string, project: string): boolean {
+  const evidenceFor = createPermissionPathEvidence(project);
+  return filesNamedIn(code).some(word => isKept(evidenceFor, word, folder));
 }
 
 /** Sends a package out under the owner's name; the person answers for each one. */
@@ -174,12 +266,171 @@ const DESTROYS_FILES = new Set(["truncate", "unlink", "shred", "dd"]);
 /** An unknown program that still asks: isolation does not answer for what it does, or Ave cannot tell what code it runs. */
 function unknownProgramAsks(argv: readonly string[], stdin: boolean): boolean {
   const commands = startedCommands(argv);
-  return commands.length > MAX_STARTS || commands.some((started, index) => {
+  return commands.length > MAX_STARTS || codeRead(argv, stdin).asks || commands.some((started, index) => {
     const [name = ""] = started;
     // Rules do not look behind a package runner, so what has rules or a question of its own asks there too.
-    return index > 0 && (name === "git" || WRAPPER_SET.has(name) || SHELLS.includes(name)) || CONTAINER_PROGRAMS.has(name) || DESTROYS_FILES.has(name)
-      || publishes(started) || runsUnreadCode(started, stdin);
+    return index > 0 && (name === "git" || WRAPPER_SET.has(name) || SHELLS.includes(name)) || CONTAINER_PROGRAMS.has(name) || DESTROYS_FILES.has(name) || publishes(started);
   });
+}
+
+// Their irreversible forms reach files here only, so the isolation answers for them.
+const LOSES_FILES_ONLY = new Set(["git", "truncate", "unlink", "mv", "cp", "tee", "install", "ln", "xattr", "rsync"]);
+
+/** Acts on a server, publishes, or hands the work to an engine outside the isolation: refused where nobody can answer. */
+function actsElsewhere(started: readonly string[]): boolean {
+  const [name = "", ...args] = started;
+  return CONTAINER_PROGRAMS.has(name) || CODE_OPTIONS.get(name) === SERVER && readsCode(args, SERVER, true).asks || changesServer(started)
+    || name === "git" && gitActsElsewhere(started) || !LOSES_FILES_ONLY.has(name) && noReusableRuleReason(started) !== null
+    || publishes(started) && namesUnknownProgram(started, "bash") && proveStaticArgv(started, "bash", started).kind !== "static-complete";
+}
+
+// Any other word is an alias, a program of its own or a command that sends something out.
+const GIT_WORK = new Set(("add am annotate apply archive bisect blame branch cat-file check-attr check-ignore check-ref-format checkout cherry cherry-pick clean clone commit commit-tree config count-objects "
+  + "describe diff diff-files diff-index diff-tree difftool fetch filter-branch for-each-ref format-patch fsck gc grep hash-object help init log ls-files ls-remote ls-tree maintenance merge merge-base merge-file "
+  + "merge-tree mergetool mktree mv name-rev notes pack-refs prune pull range-diff read-tree rebase reflog remote repack replace rerere reset restore rev-list rev-parse revert rm shortlog show show-branch show-ref "
+  + "sparse-checkout stash status stripspace submodule switch symbolic-ref tag update-index update-ref var verify-commit verify-tag version whatchanged worktree write-tree").split(" "));
+// Settings that start no program and name no other place. Any other one given for a single command may change what runs.
+const GIT_PLAIN_SETTING = /^(?:(?:user|author|committer|color|advice|status|init\.defaultbranch|(?:commit|tag)\.gpgsign|gc\.auto(?:detach)?|merge\.conflictstyle|pull\.(?:rebase|ff)|rebase\.autostash|protocol\.version|safe\.directory|log\.\w+|core\.(?:autocrlf|eol|safecrlf|quotepath|filemode|ignorecase|longpaths|precomposeunicode|abbrev))(?:[.=]|$)|(?:core\.pager=(?:cat)?|pager\.\w+=(?:cat|false)|diff\.(?:renames|renamelimit|algorithm|context|noprefix|mnemonicprefix|colormoved|indentheuristic)=\w*)$)/iu;
+const GIT_SETTING_VARIABLE = /^GIT_(?:CONFIG(?!_NOSYSTEM)\w*|EXEC_PATH)$/u;
+
+function gitActsElsewhere(argv: readonly string[]): boolean {
+  const [, command, ...rest] = stripGlobalOptions(argv);
+  const options = argv.slice(1, argv.length - rest.length - (command === undefined ? 0 : 1));
+  if (options.some((word, at) => /^--(?:config-env|exec-path=)/u.test(word) || word === "-c" && !GIT_PLAIN_SETTING.test(options[at + 1] ?? ""))) return true;
+  return command === undefined ? !options.some(word => /^(?:--version|--help|-[vh]|--exec-path)$/u.test(word)) : !GIT_WORK.has(command) && !(command === "lfs" && /^(?:pull|fetch|checkout|ls-files|status|track|env)$/u.test(rest[0] ?? ""));
+}
+
+/** What stands on a command's standard input: nothing, a text, or something Ave does not read. */
+type Input = { text: string } | "unread" | undefined;
+interface StartedCommand { argv: readonly string[]; input: Input; sets: readonly (readonly [name: string, value: string])[] }
+
+/** Every command that the statement shows, also in a loop, a subshell or a substitution. A word it does not show is empty. */
+function commandsIn(node: unknown, input: Input, found: StartedCommand[]): void {
+  if (typeof node !== "object" || node === null) return;
+  const redirects = "redirects" in node ? node.redirects as readonly ShellRedirect[] : [];
+  for (const { effect, data, fileDescriptor = 0 } of redirects) {
+    if (effect !== "read" || fileDescriptor !== 0) continue;
+    const text = data && staticShellWord(data);
+    input = text === undefined ? "unread" : { text };
+  }
+  if ("kind" in node && node.kind === "command") {
+    const { words, assignments } = node as ShellCommand;
+    found.push({ input, argv: words.map(word => word.parts.some(part => part.kind === "substitution" && part.process) ? "/dev/fd/63" : staticShellWord(word) ?? ""),
+      sets: assignments.map(({ name, value }) => [name, staticShellWord(value) ?? ""] as const) });
+  }
+  // A form without a grammar here, such as `case`, may hold any command.
+  if ("kind" in node && node.kind === "unsupported") found.push({ argv: ["bash"], input: "unread", sets: [] });
+  if ("kind" in node && node.kind === "pipeline") {
+    (node as Extract<ShellStatement, { kind: "pipeline" }>).statements.forEach((part, index) => { commandsIn(part, index > 0 ? "unread" : input, found); });
+    return;
+  }
+  for (const part of Object.values(node)) commandsIn(part, input, found);
+}
+
+/** The same for a plan, whose every command is already read. */
+function commandsOf(plan: WorkPlan, input: Input, found: StartedCommand[]): void {
+  if (plan.kind === "command") found.push({ argv: plan.argv, input, sets: [] });
+  else if ("parts" in plan) plan.parts.forEach((part, index) => { commandsOf(part, plan.kind === "pipeline" && index > 0 ? "unread" : input, found); });
+  else for (const part of [plan.left, plan.right]) commandsOf(part, input, found);
+}
+
+const STANDARD_INPUT = /^(?:\/dev\/stdin|\/dev\/fd\/\d+|\/proc\/self\/fd\/\d+)$/u;
+const OTHER_SHELLS = new Set(["pwsh", "powershell", "pwsh-preview", "cmd", "busybox"]);
+
+/** The text that a shell is given to run, "unread" where Ave does not see it, or undefined where it runs a script file. */
+function textForShell([name = "", ...args]: readonly string[], input: Input): Input {
+  const read = (word: string | undefined) => STANDARD_INPUT.test(word ?? "") ? word === "/dev/stdin" || word === "/dev/fd/0" ? input : "unread" : undefined;
+  if (name === "eval" || name === "trap") {
+    const words = args[0] === "--" ? args.slice(1) : args;
+    if (name === "trap" && (words.length < 2 || words[0] === "-" || /^-[lp]/u.test(words[0] ?? ""))) return undefined;
+    const text = name === "trap" ? words.slice(0, 1) : words;
+    return text.includes("") ? "unread" : { text: text.join(" ") };
+  }
+  if (name === "source" || name === ".") return read(args[0]);
+  if (!SHELLS.includes(name)) return undefined;
+  if (OTHER_SHELLS.has(name)) return input !== undefined && readsCode(args, SHELL, true).asks ? "unread" : undefined;
+  let code = false, stdin = false, at = 0;
+  for (; at < args.length; at += 1) {
+    const word = args[at] ?? "";
+    if (word === "--" || word === "-") { at += 1; break; }
+    if (word.startsWith("--")) { if (["--rcfile", "--init-file"].includes(word)) at += 1; else if (word === "--command") code = true; continue; }
+    if (!/^[-+]./u.test(word)) break;
+    if (word.startsWith("-")) { code ||= word.includes("c"); stdin ||= word.includes("s"); }
+    at += [...word.slice(1)].filter(letter => letter === "o" || letter === "O").length;
+  }
+  if (code) return args[at] ? { text: args[at] ?? "" } : "unread";
+  return stdin || at >= args.length ? input : read(args[at]);
+}
+
+/** Shell text that a program other than a shell is told to run. */
+function textForRunner([name = "", ...args]: readonly string[]): string | undefined {
+  if (name === "git") {
+    const [, command, ...rest] = stripGlobalOptions([name, ...args]) as readonly string[];
+    if (command === "submodule" && rest.includes("foreach")) return rest.slice(rest.indexOf("foreach") + 1).filter(word => word !== "--recursive").join(" ");
+    if (command === "bisect" && rest[0] === "run") return rest.slice(1).join(" ");
+    if (command === "rebase") return rest.map((word, at) => /^(?:-x|--exec)$/u.test(word) ? rest[at + 1] ?? "" : /^(?:-x|--exec=)(.+)$/su.exec(word)?.[1] ?? "").filter(Boolean).join("\n") || undefined;
+  }
+  return undefined;
+}
+
+export interface CommandLineText {
+  /** Every command the text starts, also behind wrappers and runners and in the shell text it hands on. */
+  commands: readonly (readonly string[])[];
+  /** The ones that stand in handed-on shell text. */
+  handedOn: readonly (readonly string[])[];
+  /** Acts on a server, publishes, reaches an engine outside the isolation, or hands on shell text that Ave cannot read. */
+  actsElsewhere: boolean;
+  /** Hands shell text to another shell: `bash -c`, `eval`, `npx -c`, a shell that reads its standard input. */
+  handsOnShellText: boolean;
+}
+
+/** What a command shows of the work it starts, for a run where nobody can answer: Bash text, or the plan of a PowerShell text that Ave reads completely. */
+export function readCommandLineText(program: ShellStatement | WorkPlan): CommandLineText {
+  const commands: (readonly string[])[] = [], handedOn: (readonly string[])[] = [];
+  let elsewhere = false, handsOn = false;
+  const visit = (statement: ShellStatement | WorkPlan, depth: number): void => {
+    const found: StartedCommand[] = [];
+    if (!("source" in statement)) commandsOf(statement, undefined, found);
+    else commandsIn(statement, undefined, found);
+    // A text that may be none is judged only where it reads as one.
+    const visitText = (text: string, certain: boolean): void => {
+      const analysis = depth < MAX_STARTS ? analyzeShell(text) : undefined;
+      if (analysis?.ok) visit(analysis.program, depth + 1);
+      else if (certain) elsewhere = true;
+    };
+    for (const { argv, input, sets } of found) {
+      const starts = startedCommands(argv, true);
+      const packageText = codeRead(argv, false).shell;
+      if (starts.length > MAX_STARTS || [...sets, ...argv.flatMap(word => { const [, name, value] = /^(\w+)=(.*)$/su.exec(word) ?? []; return name ? [[name, value ?? ""] as const] : []; })]
+        .some(([name, value]) => GIT_SETTING_VARIABLE.test(name) && value !== "/dev/null")) elsewhere = true;
+      handsOn ||= packageText.length > 0;
+      for (const text of packageText) visitText(text, true);
+      for (const started of starts) {
+        const [name = "", ...args] = started;
+        commands.push(started);
+        if (depth > 0) handedOn.push(started);
+        elsewhere ||= actsElsewhere(started);
+        const text = textForShell(started, input);
+        const own = textForRunner(started);
+        handsOn ||= name === "eval" || SHELLS.includes(name) && (text !== undefined || OTHER_SHELLS.has(name) && readsCode(args, SHELL, true).asks)
+          || TEXT_WRAPPERS.has(name) && args.some(word => word === "" || /\s/u.test(word));
+        if (text === "unread") elsewhere = true;
+        else if (typeof text === "object") visitText(text.text, true);
+        else if (carriesCommand(name)) for (const word of args) if (/\s/u.test(word)) visitText(word, false);
+        if (own !== undefined) visitText(own, true);
+      }
+    }
+  };
+  visit(program, 0);
+  return { commands, handedOn, actsElsewhere: elsewhere, handsOnShellText: handsOn };
+}
+
+// They take a command as one text.
+const TEXT_WRAPPERS = new Set(["su", "script", "sg", "runuser", "parallel", "flock", "watch"]);
+
+/** Deletes or overwrites files, or discards work, as the command itself says. */
+export function discardsFiles(argv: readonly string[]): boolean {
+  return ["rm", "rmdir", "unlink"].includes(argv[0] ?? "") || isDestructiveShellArgv(argv) || noReusableRuleReason(argv) !== null && !isPlainTransfer(argv, "bash");
 }
 
 type WorkDialect = "bash" | "powershell";
@@ -188,6 +439,11 @@ interface WorkCommand {
   argv: readonly string[];
   /** Ave has no grammar for the program, so each argument may name a path. */
   unknown: boolean;
+  /** The arguments of an unknown program without the code among them, and that code: text, as in a script file, but for the files it names. */
+  operands?: readonly string[];
+  code?: readonly string[];
+  /** The commands in the shell text of a package runner (`npx -c`). */
+  shell?: readonly WorkPlan[];
   /** The folder a `cd` names. */
   enters?: string;
   /** The words are only printed. */
@@ -249,7 +505,7 @@ function losesWork(argv: readonly string[]): boolean {
 
 export function planWorkCommand(
   argv: readonly string[], raw: readonly string[], dialect: WorkDialect, stdin: boolean,
-  targets: readonly string[] = [], assignments: readonly (readonly [name: string, value: string])[] = [], reads = false,
+  targets: readonly string[] = [], assignments: readonly (readonly [name: string, value: string])[] = [], reads = false, input: readonly string[] = [],
 ): WorkCommand | undefined {
   if (assignments.some(([name, value]) => STARTUP_VARIABLE.test(name) || ENVIRONMENT_SELECTORS.test(name) || selectsExecutionTarget(`${name}=${value}`))) return undefined;
   const command: WorkCommand = { kind: "command", argv, unknown: false, targets, values: assignments.map(([, value]) => value) };
@@ -264,8 +520,19 @@ export function planWorkCommand(
     return argv.length === 2 && folder !== undefined && !folder.startsWith("-") ? { ...command, enters: folder } : undefined;
   }
   if (reads) return command;
-  return proof.kind === "unproven" && proof.unregisteredProgram && namesUnknownProgram(argv, dialect) && !unknownProgramAsks(argv, stdin)
-    ? { ...command, unknown: true } : undefined;
+  if (proof.kind !== "unproven" || !proof.unregisteredProgram || !namesUnknownProgram(argv, dialect) || unknownProgramAsks(argv, stdin)) return undefined;
+  const read = codeRead(argv, stdin);
+  const shell = read.shell.map(planShellText);
+  if (!shell.every((plan): plan is WorkPlan => plan !== undefined)) return undefined;
+  return { ...command, unknown: true, shell, operands: argv.filter((_word, index) => index > 0 && !read.at.includes(index)),
+    code: [...argv.filter((_word, index) => shell.length === 0 && read.at.includes(index)), ...(read.stdin ? input : [])] };
+}
+
+/** A command that has a path grammar was judged only where it stands in the call itself, so inside a text it asks. */
+function planShellText(text: string): WorkPlan | undefined {
+  const analysis = analyzeShell(text);
+  const plan = analysis.ok ? planBashWork(analysis.program) : undefined;
+  return plan && every(plan, ({ unknown, prints, enters, argv }) => unknown || prints === true || enters !== undefined || argv.length === 0) ? plan : undefined;
 }
 
 function planBashCommand(command: ShellCommand, piped: boolean): WorkCommand | undefined {
@@ -279,19 +546,21 @@ function planBashCommand(command: ShellCommand, piped: boolean): WorkCommand | u
     if (text === undefined || elements || append) return undefined;
     assignments.push([name, text]);
   }
-  const targets: string[] = [];
+  const targets: string[] = [], input: string[] = [];
   let stdin = piped;
   for (const { effect, target, data, descriptor } of command.redirects) {
     if (effect === "read") stdin = true;
-    if (data && staticShellWord(data) === undefined) return undefined;
+    const text = data && staticShellWord(data);
+    if (data && text === undefined) return undefined;
+    if (text) input.push(text);
     if (!target || descriptor) continue;
-    const text = staticShellWord(target);
-    if (text === undefined) return undefined;
-    targets.push(text);
+    const file = staticShellWord(target);
+    if (file === undefined) return undefined;
+    targets.push(file);
   }
   // A read this shell runs without a card alone (`tail -20`), though its options have no grammar here.
   const reads = isReadOnlyShellLeaf(commandLeaf(command), { ignoreRedirects: true });
-  return planWorkCommand(argv, command.words.map(word => word.source.raw), "bash", stdin, targets, assignments, reads);
+  return planWorkCommand(argv, command.words.map(word => word.source.raw), "bash", stdin, targets, assignments, reads, input);
 }
 
 /** Undefined when any part asks by itself or was not read. Subshells, loops, background starts and functions are not planned. */
@@ -312,7 +581,7 @@ export function planBashWork(statement: ShellStatement, piped = false): WorkPlan
 
 /** Every command of the plan passes `test`. */
 function every(plan: WorkPlan, test: (command: WorkCommand) => boolean): boolean {
-  if (plan.kind === "command") return test(plan);
+  if (plan.kind === "command") return test(plan) && (plan.shell ?? []).every(text => every(text, test));
   return "parts" in plan ? plan.parts.every(part => every(part, test)) : every(plan.left, test) && every(plan.right, test);
 }
 
@@ -346,6 +615,27 @@ function possiblePaths(word: string): string[] {
   return paths.filter(path => path !== "" && path !== "/dev/null");
 }
 
+/** The words of code that read as a file name: with a folder, a leading dot or an opening quote. `item.key` is none. */
+function filesNamedIn(code: string): string[] {
+  return [...code.matchAll(/([)\]]?)(["'`]?)([\w.~/\\@+-]+)/gu)]
+    .filter(([, before, quote, word = ""]) => quote || /[\\/]/u.test(word) || /^[.~]/u.test(word) && !before)
+    .flatMap(([, , , word = ""]) => expandShellTildePaths(word));
+}
+
+function isKept(evidenceFor: ReturnType<typeof createPermissionPathEvidence>, word: string, folder: string): boolean {
+  const path = isAbsolute(word) ? word : `${folder}/${word}`;
+  const { secret, protectedControl } = evidenceFor({ lexical: path, canonical: path, runtimePath: path, effect: "read" });
+  return secret !== null || !!protectedControl || protectedControlEntryFor(path) !== undefined;
+}
+
+/** A word of handed-on shell text names a secret or protected file; the command's own path reading does not look into every such text. */
+export function namesKeptFile(commands: readonly (readonly string[])[], folder: string | undefined): boolean {
+  if (commands.length === 0) return false;
+  if (folder === undefined) return true;
+  const evidenceFor = createPermissionPathEvidence(folder);
+  return commands.some(argv => argv.slice(1).some(word => possiblePaths(word).flatMap(expandShellTildePaths).some(path => isKept(evidenceFor, path, folder))));
+}
+
 /**
  * Whether no operand of the plan can lead outside the project or to a protected or secret file. A `cd` that may have failed
  * leaves two folders to judge the later operands from.
@@ -363,13 +653,14 @@ export function workStaysInProject(plan: WorkPlan, start: string, project: strin
   };
   interface After { done: readonly string[]; any: readonly string[] }
   const union = (left: readonly string[], right: readonly string[]) => [...new Set([...left, ...right])];
-  const command = ({ argv, unknown, enters, prints, targets, values }: WorkCommand, folders: readonly string[]): After | undefined => {
-    const [head = "", ...args] = argv;
+  const command = ({ argv, unknown, operands = argv.slice(1), code = [], shell = [], enters, prints, targets, values }: WorkCommand, folders: readonly string[]): After | undefined => {
+    const [head = ""] = argv;
     // The command's own path reading judged a known command from one folder; judge it again where there may be another.
-    const words = unknown ? [...(/[\\/]/u.test(head) ? [head] : []), ...args] : prints || enters !== undefined || folders.length === 1 ? [] : args;
+    const words = unknown ? [...(/[\\/]/u.test(head) ? [head] : []), ...operands] : prints || enters !== undefined || folders.length === 1 ? [] : operands;
     const stays = folders.every(folder => [...words, ...values].every(word => possiblePaths(word).every(path => locate(path, folder) !== undefined))
       && targets.every(target => target === "/dev/null" || locate(target, folder, "write") !== undefined));
-    if (!stays) return undefined;
+    if (!stays || code.some(text => filesNamedIn(text).some(word => folders.some(folder => isKept(evidenceFor, word, folder))))) return undefined;
+    if (!shell.every(text => visit(text, folders) !== undefined)) return undefined;
     if (enters === undefined) return { done: folders, any: folders };
     const entered = folders.map(folder => locate(enters, folder));
     if (!entered.every((folder): folder is string => folder !== undefined)) return undefined;

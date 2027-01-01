@@ -17,6 +17,7 @@ import {
 import { removeExitedInstanceRoots as removeExitedInstanceRootsUnder } from "./runtime-instance-root.js";
 import { atOrUnder, type PosixFilesystemGrants, type PosixPolicyLookups } from "./mxc-posix.js";
 import { setWatchedPlaceholderOccupant } from "./windows-watched-rows.js";
+import { signalProcess, signalProcessGroup } from "../shared/process-signal.js";
 
 // `birth`: the birth time in ns where the filesystem reports one. A folder removed and made again can take the same
 // inode number at once; its birth time differs. Without one the identity is device and inode only (stated limit): a
@@ -186,8 +187,8 @@ const PROC_ORPHAN_HOLDER_OPS: MxcLinuxOrphanHolderOps = {
   },
   kill(pid) {
     // The outer bwrap leads its own group (the launch gate starts it detached); its namespace ends with it.
-    try { process.kill(-pid, "SIGKILL"); } catch {
-      try { process.kill(pid, "SIGKILL"); } catch { /* gone */ }
+    try { signalProcessGroup(pid, "SIGKILL"); } catch {
+      try { signalProcess(pid, "SIGKILL"); } catch { /* gone */ }
     }
   },
 };

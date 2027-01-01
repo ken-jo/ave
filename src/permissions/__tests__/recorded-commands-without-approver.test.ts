@@ -420,6 +420,6 @@ describe.each(Object.entries(ROUTES).filter(([route]) => !WINDOWS || route !== "
 
   it("keeps every other floor and a deny rule after a read", () => {
     expect(check("echo x > /app/.git/hooks/pre-commit", { ...route, ...NOBODY, ...READ })).toMatchObject({ decision: "deny", pipelineRequest: { floor: { code: "protected-path" } } });
-    expect(check("rm -rf /", { ...route, ...READ })).toMatchObject({ decision: "ask", reasonCode: "critical-delete" });
+    expect(check("rm -rf /", { ...route, ...READ })).toMatchObject({ decision: "deny", reasonCode: "drive-root-delete" });
   });
 });

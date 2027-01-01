@@ -562,6 +562,80 @@ describe("shell target operand roles", () => {
     expect(facts.paths).toContainEqual(expect.objectContaining({ canonical: join(project, ".git", "config"), effect: "write", protectedControl: ".git" }));
   });
 
+  const gitOutputs = [
+    "git -C .git/hooks diff --output=x", "git -C .git/hooks log --output x", "git -C .git -C hooks diff --output=x",
+    "git -c a.b=c -C .git diff --output=hooks/x", "git -C sub diff --output=../.git/hooks/x",
+  ];
+  it.each([
+    ...gitOutputs.map((command) => ["bash", command]), ["bash", "cd .git && git -C hooks diff --output=x"],
+    ...gitOutputs.map((command) => ["powershell", command]), ["powershell", "Set-Location .git; git -C hooks diff --output=x"],
+  ])("judges git's output file in the folder git works in (%s): %s", (shell, command) => {
+    mkdirSync(join(project, ".git", "hooks"), { recursive: true });
+    mkdirSync(join(project, "sub"));
+    const facts = shell === "bash" ? inspectShellPermissionPaths(command, project) : inspectPowerShellPermissionPaths(command, project);
+    expect(facts.paths).toContainEqual(expect.objectContaining({ canonical: join(project, ".git", "hooks", "x"), effect: "write", protectedControl: ".git" }));
+  });
+
+  it("leaves git's output file unresolved when the folder git works in is unknown", () => {
+    expect(inspectShellPermissionPaths('git -C "$FOLDER" diff --output=x', project).unknownProtectedWrite).toBeDefined();
+  });
+
+  const url = "https://example.invalid/x";
+  it.each([
+    `cd .vscode && curl -O ${url}`, `cd .vscode && curl -sSLO ${url}`, `cd .vscode && curl --remote-name ${url}`,
+    `cd .vscode && curl --remote-name-all ${url}`, `cd .vscode && curl -OJ ${url}`, `curl --output-dir .vscode -O ${url}`,
+    `cd .vscode && curl --output-dir ../sub -O ${url} --next -O ${url}`,
+  ])("judges the folder curl writes its own file name into: %s", (command) => {
+    for (const folder of ["sub", ".vscode"]) mkdirSync(join(project, folder));
+    const facts = inspectShellPermissionPaths(command, project);
+    expect(facts.paths).toContainEqual(expect.objectContaining({ canonical: expect.stringContaining(join(project, ".vscode")), effect: "write", protectedControl: ".vscode" }));
+  });
+
+  it.each([
+    [`curl -O https://example.invalid/a/.mcp.json`, ".mcp.json"], [`curl -sSLO 'https://example.invalid/.mcp.json?raw=a/b#c'`, ".mcp.json"],
+    [`curl --remote-name-all ${url} https://example.invalid/.mcp.json`, ".mcp.json"], [`curl -O --url https://example.invalid/.mcp.json`, ".mcp.json"],
+    [`curl -O ${url} --next -O https://example.invalid/.mcp.json`, ".mcp.json"], [`curl --output-dir sub -O https://example.invalid/.mcp.json`, "sub/.mcp.json"],
+    ["curl -O https://example.invalid/a/.mcp.json/", ".mcp.json"], ["curl -O 'https://example.invalid/.mcp.json/./?q=1'", ".mcp.json"],
+    ["curl -OJ https://example.invalid/.mcp.json", ".mcp.json"],
+  ])("judges the file curl names after its URL as a direct write: %s", (command, file) => {
+    mkdirSync(join(project, "sub"));
+    const direct = inspectShellPermissionPaths(`echo x > ${file}`, project).paths.find((path) => path.effect === "write");
+    expect(direct?.protectedControl).toBeDefined();
+    expect(inspectShellPermissionPaths(command, project).paths).toContainEqual(expect.objectContaining({
+      canonical: direct?.canonical, effect: "write", protectedControl: direct?.protectedControl,
+    }));
+  });
+
+  it.each(['curl -O "$URL"', "curl -O https://example.invalid/", `curl -OJ ${url}`])("judges the folder when no file name can be read: %s", (command) => {
+    expect(inspectShellPermissionPaths(command, project).paths).toContainEqual(expect.objectContaining({ canonical: project, effect: "write" }));
+  });
+
+  it.runIf(process.platform === "win32")("treats a drive's own folder as an unknown git folder", () => {
+    expect(inspectShellPermissionPaths("git -C C:sub diff --output=x", project).unknownProtectedWrite).toBeDefined();
+    expect(inspectShellPermissionPaths("git -C C:sub diff", project).unknownProtectedWrite).toBeUndefined();
+  });
+
+  it.runIf(process.platform === "win32")("judges the folder curl.exe writes its own file name into from PowerShell", () => {
+    mkdirSync(join(project, ".vscode"));
+    const facts = inspectPowerShellPermissionPaths(`Set-Location .vscode; curl.exe -sSLO ${url}`, project);
+    expect(facts.paths).toContainEqual(expect.objectContaining({ canonical: expect.stringContaining(join(project, ".vscode")), effect: "write", protectedControl: ".vscode" }));
+  });
+
+  it("judges only the output folder when curl is given one", () => {
+    for (const folder of ["sub", ".vscode"]) mkdirSync(join(project, folder));
+    const facts = inspectShellPermissionPaths(`cd .vscode && curl --output-dir '${join(project, "sub")}' -O ${url}`, project);
+    expect(facts.paths.filter((path) => path.effect === "write").map((path) => path.canonical)).toEqual([join(project, "sub"), join(project, "sub", "x")]);
+  });
+
+  it.each([
+    "git -C sub diff", "git -C sub log", "git -C sub diff --output=x.patch", `curl -O ${url}`, `curl -sSLO ${url}`,
+    "curl -O https://example.invalid/a/", `curl -OJ ${url}`, `cd .vscode && curl ${url}`, "tar -xf a.tar",
+  ])("finds no protected write in %s", (command) => {
+    for (const folder of ["sub", ".vscode"]) mkdirSync(join(project, folder));
+    const facts = inspectShellPermissionPaths(command, project);
+    expect(facts.paths.filter((path) => path.effect === "write" && path.protectedControl !== undefined)).toEqual([]);
+  });
+
   it.each(["python3 opaque.py .git/config", "unknown-tool .git/config", "python3 -c 'print(1)' .git/config", "./.git/helper"])("does not infer a mutation from opaque program data or loading: %s", command => {
     const facts = inspectShellPermissionPaths(command, project);
     expect(facts.unknownProtectedWrite).toBeUndefined();
@@ -637,7 +711,7 @@ describe("shell target operand roles", () => {
     expect(inspectShellPermissionPaths('$COMMAND > "$OUTPUT"; echo x > later.txt', project, { dialect: "bash", environment }).unknownProtectedWrite).toBeDefined();
   });
 
-  it.each(["strict", "auto", "allow"] as const)("retains critical deletion from inherited group stdin in %s", mode => {
+  it.each(["strict", "auto", "allow"] as const)("refuses a root deletion from inherited group stdin in %s", mode => {
     const manager = new PermissionManager(join(root, "permissions.json"));
     manager.setMode(mode);
     manager.setRules([{ pattern: "bash", action: "allow" }]);
@@ -646,8 +720,7 @@ describe("shell target operand roles", () => {
         ruleSubject: { kind: "shell", dialect: "bash", command: "( bash ) <<'EOF'\nrm -rf /\nEOF", cwd: project },
         shellExecution: { runsSandboxed: true }, headless,
       });
-      expect(result).toMatchObject(headless ? { decision: "deny", reasonCode: "no-approver" }
-        : { decision: "ask", reasonCode: process.platform === "win32" ? "protected-path" : "critical-delete", forceModal: true });
+      expect(result).toMatchObject({ decision: "deny", reasonCode: "drive-root-delete" });
       expect(result.reviewer).toBeUndefined();
     }
   });

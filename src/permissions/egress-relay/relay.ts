@@ -696,8 +696,9 @@ async function openRoute(lane: Lane, host: string, port: number, plainHttp: bool
   throw new TransportFailure("routing", "upstream routing changed during the connection decision");
 }
 
-function refusalHead(status: number, phrase: string, mark: string): string {
-  return `HTTP/1.1 ${status} ${phrase}\r\nContent-Type: text/plain\r\nX-Proxy-Error: ${mark}\r\nConnection: close\r\n\r\n`;
+// Windows PowerShell shows a refusal's text only when its length is given.
+function refusalReply(status: number, phrase: string, mark: string, body = ""): string {
+  return `HTTP/1.1 ${status} ${phrase}\r\nContent-Type: text/plain\r\nX-Proxy-Error: ${mark}\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`;
 }
 
 // The reply for a failed decision or dial; a transport failure is recorded here.
@@ -741,7 +742,7 @@ async function handleConnect(lane: Lane, req: http.IncomingMessage, client: Dupl
   const credential = checkCredential(lane, req.headers["proxy-authorization"]);
   if (credential === "missing") return end(PROXY_AUTH_REQUIRED);
   const target = parseAuthority(req.url ?? "");
-  if (target === undefined) return end(refusalHead(400, "Bad Request", "bad-request"));
+  if (target === undefined) return end(refusalReply(400, "Bad Request", "bad-request"));
   const { host, port } = target;
   let opened: Opened;
   try {
@@ -752,7 +753,7 @@ async function handleConnect(lane: Lane, req: http.IncomingMessage, client: Dupl
     opened = await openRoute(lane, host, port, false, pin);
   } catch (error) {
     const reply = failureReply(lane, host, port, error);
-    return end(`${refusalHead(reply.status, reply.phrase, reply.mark)}${reply.body}`);
+    return end(refusalReply(reply.status, reply.phrase, reply.mark, reply.body));
   }
   const upstream = opened.socket;
   if (client.destroyed || lane.ended) {
@@ -776,8 +777,9 @@ async function handleRequest(lane: Lane, req: http.IncomingMessage, res: http.Se
       res.destroy();
       return;
     }
-    res.writeHead(status, phrase, { "Content-Type": "text/plain", "X-Proxy-Error": mark, Connection: "close", ...extra });
-    res.end(`${body}\n`);
+    const text = `${body}\n`;
+    res.writeHead(status, phrase, { "Content-Type": "text/plain", "X-Proxy-Error": mark, "Content-Length": Buffer.byteLength(text), Connection: "close", ...extra });
+    res.end(text);
   };
   const credential = checkCredential(lane, req.headers["proxy-authorization"]);
   if (credential === "missing") {

@@ -4,9 +4,9 @@ import { remoteControllerAuthorityFor } from "./remote-controller-authority.js";
 import type { MainWindow } from "./main-window-host.js";
 // Shared runtime accessors return live values, never snapshots.
 import type { Tray, WebContents } from "electron";
-import { attachApprovalSurface, captureAnsweringSurface, surfaceForContents } from "./approval-surfaces.js";
+import { attachApprovalSurface, surfaceForContents } from "./approval-surfaces.js";
 import type { AppServices } from "../boot.js";
-import { updateApprovalSurface } from "../permissions/approval-surface-registry.js";
+import { registeredSurface, updateApprovalSurface } from "../permissions/approval-surface-registry.js";
 import { bootInstallNoticeIsEmpty, type BootInstallNoticeView, type GitMarketplaceDeepLink } from "../shared/git-marketplace.js";
 
 // Broadcast only to live main windows, never all windows, which includes remote-content viewers.
@@ -179,10 +179,11 @@ export function findSessionMainWindowContents(sessionId: string | undefined): We
   return holder && !holder.isDestroyed() && mainWindowForContents(holder) ? holder : null;
 }
 
-/** Resolve the exact holder again at each authorization check. Never substitute the focused window. */
+/** The registration of the window that holds the session, for an extension start. Resolve it again at each check and never
+ * substitute the focused window. A crashed renderer keeps it: the start may need no card, and a card has its own checks. */
 export function findSessionSurface(sessionId: string | undefined) {
   const holder = findSessionMainWindowContents(sessionId);
-  return holder ? captureAnsweringSurface(holder) : null;
+  return registeredSurface(surfaceForContents(holder));
 }
 
 /** The question gate receives only the registered address of the current recipient: the window that shows the conversation, here or on a paired computer. */

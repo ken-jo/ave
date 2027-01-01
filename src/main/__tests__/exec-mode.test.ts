@@ -529,6 +529,13 @@ describe("runExecTurn — stream-json output", () => {
     expect(harness.runTurn.mock.calls[0]![0]).toBe("prompt from stdin");
   });
 
+  it.each([["counts", "inline", ["localhost 3000"]], ["does not count", "stdin", []]] as const)("%s an address of this computer in a prompt from %s", async (_counts, from, addresses) => {
+    const text = "open http://localhost:3000/";
+    const harness = makeDeps(from === "stdin" ? { stdin: text } : {});
+    await runExecTurn(harness.deps, turnRequest({ prompt: from === "stdin" ? null : text }));
+    expect(harness.runTurn.mock.calls[0]?.[3]).toMatchObject({ typedAddresses: addresses });
+  });
+
   it("refuses an empty prompt", async () => {
     const harness = makeDeps({ stdin: "   \n" });
     const code = await runExecTurn(harness.deps, turnRequest({ prompt: null }));
@@ -581,6 +588,15 @@ describe("runExecTurn — headless approvals", () => {
       | { unattendedAuthority?: unknown }
       | undefined;
     expect(isIssuedUnattendedTurnAuthority(options?.unattendedAuthority)).toBe(true);
+  });
+
+  it("marks the authority only for a run that asked for Allow on the command line", async () => {
+    for (const approveMode of ["allow", "default"] as const) {
+      const harness = makeDeps();
+      await runExecTurn(harness.deps, turnRequest({ approveMode }));
+      const options = harness.runTurn.mock.calls[0]?.[3] as { unattendedAuthority?: { commandLineAllow?: true } } | undefined;
+      expect(options?.unattendedAuthority?.commandLineAllow, approveMode).toBe(approveMode === "allow" ? true : undefined);
+    }
   });
 
   it("mints a fresh authority per turn rather than sharing one across runs", async () => {
