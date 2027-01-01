@@ -134,7 +134,7 @@ function TerminalChangeAnnotation({ slot, names, command, actionable, sentence, 
   const full = textColumns(`# ⚠ ${sentence}`) + (actionable ? 1 + textColumns(button) : 0);
   const compact = textColumns("⚠") + (actionable ? 1 + textColumns(button) : 0);
   const form = slot.columns >= full ? "full" : slot.columns >= compact ? "compact" : "glyph";
-  const glyph = <span className={actionable ? "ave-mark-warning" : undefined}>⚠</span>;
+  const glyph = <span className={actionable ? "text-warning-fill" : undefined}>⚠</span>;
   return (
     <div className={`flex h-full min-w-0 items-center gap-2 overflow-hidden whitespace-nowrap font-mono text-dense leading-none ${actionable ? "text-muted-foreground" : "text-muted-foreground/(--opacity-strong)"}`}
       title={`${sentence}\n$ ${command}\n${names.join("\n")}`}

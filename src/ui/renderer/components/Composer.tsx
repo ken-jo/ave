@@ -1076,7 +1076,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       {isFull ? (
         <div
           data-testid="composer-limit-warning"
-          className="mt-1 text-caption ave-mark-destructive"
+          className="mt-1 text-caption text-foreground"
         >
           {t("composer.attachLimitWarning", { max: ATTACH_MAX_COUNT })}
         </div>

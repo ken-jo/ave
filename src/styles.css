@@ -508,6 +508,11 @@
   :is(.ave-mark-destructive, .ave-mark-warning, .ave-mark-success, .ave-mark-info):has(> svg)::before {
     content: none;
   }
+  /* Words inside a tinted element need no second mark: the tint and its edge are the mark. */
+  [class*="-wash"] :is(.ave-mark-destructive, .ave-mark-warning, .ave-mark-success, .ave-mark-info)::before,
+  :is(.ave-mark-destructive, .ave-mark-warning, .ave-mark-success, .ave-mark-info)[class*="-wash"]::before {
+    content: none;
+  }
   :is(.ave-mark-destructive, .ave-mark-warning, .ave-mark-success, .ave-mark-info) > svg {
     color: var(--ave-mark);
   }
