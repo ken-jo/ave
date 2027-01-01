@@ -3,6 +3,9 @@ import * as nativeImageEvidence from "../../permissions/rules/windows-shell-exec
 import * as imageHold from "../../permissions/mxc-supervisor-image-hold.js";
 import * as pathKindLauncher from "../../main/windows-paths/path-kind-launcher.js";
 import { prepareWindowsNativeInvocation } from "../../permissions/windows-native-invocation.js";
+import { MADE_UP_PID, withoutRealSignals } from "../../__tests__/support/made-up-child.js";
+
+withoutRealSignals();
 // Faked win32 on a POSIX host: no backend state to check here; a Windows host keeps its own.
 const { hostPlatform } = vi.hoisted(() => ({ hostPlatform: process.platform }));
 vi.mock("../../permissions/confinement-state-paths.js", async (original) => {
@@ -191,7 +194,7 @@ function fakeChild(output: string, code: number, diagnostics = ""): EventEmitter
   const child = new EventEmitter() as EventEmitter & Record<string, unknown>;
   const stdout = new PassThrough();
   const stderr = new PassThrough();
-  Object.assign(child, { stdout, stderr, stdin: new PassThrough(), exitCode: null, signalCode: null, pid: 4242, killed: false, kill: vi.fn(() => true) });
+  Object.assign(child, { stdout, stderr, stdin: new PassThrough(), exitCode: null, signalCode: null, pid: MADE_UP_PID, killed: false, kill: vi.fn(() => true) });
   queueMicrotask(() => {
     stdout.end(output);
     stderr.end(diagnostics);
@@ -2298,7 +2301,7 @@ describe("builtin shell — Windows MXC containers", () => {
       }
       // A running child (it has a pid) that reports an error and keeps running.
       const child = new EventEmitter() as EventEmitter & Record<string, unknown>;
-      Object.assign(child, { stdout: new PassThrough(), stderr: new PassThrough(), exitCode: null, signalCode: null, pid: 4242, kill: vi.fn(() => true) });
+      Object.assign(child, { stdout: new PassThrough(), stderr: new PassThrough(), exitCode: null, signalCode: null, pid: MADE_UP_PID, kill: vi.fn(() => true) });
       queueMicrotask(() => child.emit("error", Object.assign(new Error("kill EPERM"), { code: "EPERM" })));
       launcher = child;
       return child;
@@ -2359,7 +2362,7 @@ describe("builtin shell — Windows MXC containers", () => {
     const spawn = childProcessMock.spawn.getMockImplementation();
     if (spawn === undefined) throw new Error("Missing child spawn fixture");
     childProcessMock.spawn.mockImplementation((file: string, args: readonly string[], options: unknown) => {
-      if (/taskkill\.exe$/iu.test(file) && args.includes("4242")) {
+      if (/taskkill\.exe$/iu.test(file) && args.includes(String(MADE_UP_PID))) {
         kills.push({
           revoked: command.revoked(),
           egressLive: command.egressLive(),
@@ -2370,7 +2373,7 @@ describe("builtin shell — Windows MXC containers", () => {
       }
       if (file !== WXC_EXEC || args.includes(PARSER_REQUEST)) return spawn(file, args, options);
       const child = Object.assign(new EventEmitter(), {
-        stdout: new PassThrough(), stderr: new PassThrough(), exitCode: null as number | null, signalCode: null, pid: 4242, kill: vi.fn(() => true),
+        stdout: new PassThrough(), stderr: new PassThrough(), exitCode: null as number | null, signalCode: null, pid: MADE_UP_PID, kill: vi.fn(() => true),
       });
       launchers.push(child);
       started.resolve();
@@ -2568,7 +2571,7 @@ describe("builtin shell — Windows MXC containers", () => {
     childProcessMock.spawn.mockImplementation((file: string, args: readonly string[], options: unknown) => {
       if (file !== WXC_EXEC || args.includes(PARSER_REQUEST)) return spawn(file, args, options);
       const child = Object.assign(new EventEmitter(), {
-        stdout: new PassThrough(), stderr: new PassThrough(), exitCode: null as number | null, signalCode: null, pid: 4242, kill: vi.fn(() => true),
+        stdout: new PassThrough(), stderr: new PassThrough(), exitCode: null as number | null, signalCode: null, pid: MADE_UP_PID, kill: vi.fn(() => true),
       });
       child.once("exit", (code: number) => { child.exitCode = code; });
       queueMicrotask(() => child.emit("error", Object.assign(new Error("kill EPERM"), { code: "EPERM" })));

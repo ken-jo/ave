@@ -1,8 +1,10 @@
 import { spawn } from "node:child_process";
 import {
+  closeSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   rmSync,
   utimesSync,
@@ -182,6 +184,43 @@ describe("ensureElectronNativeModules", () => {
       ["start:one", "end:one", "start:two", "end:two"],
       ["start:two", "end:two", "start:one", "end:one"],
     ]).toContainEqual(events);
+  });
+
+  // Windows refuses to rename a folder while a file in it is open; elsewhere the first try succeeds.
+  it.each([
+    { held: "for a moment", sleeps: 2 },
+    { held: "longer than the retries", sleeps: 14 },
+  ])("reclaims a stale lock whose owner file another contender holds open $held", ({ sleeps }) => {
+    const dir = mkdtempSync(join(tmpdir(), "ave-native-held-lock-"));
+    tempDirs.push(dir);
+    const lockDir = join(dir, "native.lock");
+    const ownerPath = join(lockDir, "owner.json");
+    mkdirSync(lockDir);
+    writeFileSync(ownerPath, JSON.stringify({ pid: 2_147_483_647, token: "stale-owner" }), "utf8");
+    let reader: number | undefined = openSync(ownerPath, "r");
+    const close = () => {
+      if (reader !== undefined) closeSync(reader);
+      reader = undefined;
+    };
+    let slept = 0;
+    try {
+      const release = __internalForTests.acquireNativeModuleLock({
+        lockDir,
+        sleep: () => {
+          slept += 1;
+          // Nobody owns the lock while its stale folder is still there.
+          expect(JSON.parse(readFileSync(ownerPath, "utf8")).token).toBe("stale-owner");
+          if (slept === sleeps) close();
+        },
+      });
+      expect(slept).toBe(process.platform === "win32" ? sleeps : 0);
+      expect(JSON.parse(readFileSync(ownerPath, "utf8")).pid).toBe(process.pid);
+      expect(existsSync(`${lockDir}.reaper`)).toBe(false);
+      release();
+      expect(existsSync(lockDir)).toBe(false);
+    } finally {
+      close();
+    }
   });
 
   it("does not delete a successor generation after delayed owner publication", () => {

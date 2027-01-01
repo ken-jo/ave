@@ -92,6 +92,9 @@ import { installPythonSmoke, reportSmoke } from "./python-smoke-harness.js";
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { Writable } from "node:stream";
 import { promisify } from "node:util";
+import { MADE_UP_PID, withoutRealSignals } from "../../../__tests__/support/made-up-child.js";
+
+withoutRealSignals();
 
 useVerifiedAveHomePrivacy();
 
@@ -2019,7 +2022,7 @@ export const createPlugin = async (context) => {
       const release = vi.fn();
       const spawnWorker = vi.fn(async () => ({
         control: "output-only-v1" as const,
-        pid: 31337,
+        pid: MADE_UP_PID,
         stop: () => undefined,
         onStdout: () => undefined,
         onStderr: () => undefined,
@@ -2152,7 +2155,7 @@ export const createPlugin = async (context) => {
         };
         expect(spawnWorker).toHaveBeenCalledTimes(1);
         expect(spawned.control).toBe("output-only-v1");
-        expect(spawned.pid).toBe(31337);
+        expect(spawned.pid).toBe(MADE_UP_PID);
         // The plugin holds an id and two scalars behind four local methods; nothing that could be a `ChildProcess`.
         expect(spawned.fields).toEqual([
           "control",
@@ -2164,7 +2167,7 @@ export const createPlugin = async (context) => {
         ]);
 
         const chosen = (await instance.handlers.probe_worker_chosen!()) as { pid: number };
-        expect(chosen.pid).toBe(31337);
+        expect(chosen.pid).toBe(MADE_UP_PID);
         expect(spawnWorker).toHaveBeenCalledTimes(2);
         expect(spawnWorker).toHaveBeenLastCalledWith(expect.objectContaining({
           allowWritePaths: [fx.userRoot],

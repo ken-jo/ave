@@ -50,6 +50,7 @@ import type { openInvocationProxyListener } from "./egress-invocation-listener.j
 import {
   mxcProbeHelperWarning, mxcStartProbeHelper, resolveOptionalMxcProbeBootstrap, type MxcStartProbeHelper,
 } from "./mxc-holder-bootstrap.js";
+import { killChild } from "../shared/process-signal.js";
 
 // The stable MXC configuration schema version every request is written in. The launcher release is pinned separately in mxc-launcher-pins.json.
 const MXC_CONFIG_SCHEMA_VERSION = "1.0.0";
@@ -2366,7 +2367,7 @@ async function withHostMxcDeps<T extends MxcSupport>(
           });
           if (!watch) return;
           timer = setTimeout(() => {
-            if (child.exitCode === null && child.signalCode === null) stopped = child.kill("SIGTERM");
+            if (child.exitCode === null && child.signalCode === null) stopped = killChild(child, "SIGTERM");
           }, TOOL_TIMEOUT_POLICY.mxcStaticProbeStallMs);
           child.stdout?.once("data", disarm);
           child.stderr?.once("data", disarm);

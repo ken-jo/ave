@@ -1,6 +1,7 @@
 import type { ChildProcess } from "node:child_process";
 // Keep runtime imports independent of child-process code: spawn fixtures load this module inside their factory.
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
+import { killChild } from "../shared/process-signal.js";
 
 // The host exits after this long without a request; the next one starts a fresh host.
 export const WINDOWS_ACL_HOST_IDLE_MS = 30_000;
@@ -379,7 +380,7 @@ export class WindowsAclHost implements WindowsAclTransport {
     if (this.startup) clearTimeout(this.startup.timer);
     this.startup = undefined;
     this.clearIdleTimer();
-    try { child.kill(); } catch { /* An exited host has nothing left to kill. */ }
+    try { killChild(child); } catch { /* An exited host has nothing left to kill. */ }
     const pending = this.pending;
     this.pending = undefined;
     if (pending) {

@@ -13,6 +13,7 @@ import {
 import { removeLinuxLauncherStateDir } from "../permissions/mxc-linux-raw-ip.js";
 import { errorMessage } from "../shared/error-message.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
+import { killChild, signalProcessGroup } from "../shared/process-signal.js";
 
 const log = createLogger("linux-container-shell");
 
@@ -91,11 +92,11 @@ export function startMxcLinuxShell(
   const stop = () => {
     if (escalator !== undefined || child.exitCode !== null || child.signalCode !== null) return;
     cancelled = !timeout;
-    child.kill("SIGTERM");
+    killChild(child, "SIGTERM");
     escalator = setTimeout(() => {
       if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
-      try { process.kill(-child.pid, "SIGKILL"); } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ESRCH") child.kill("SIGKILL");
+      try { signalProcessGroup(child.pid, "SIGKILL"); } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") killChild(child, "SIGKILL");
       }
     }, TOOL_TIMEOUT_POLICY.mxcLinuxShellStopMs);
     escalator.unref();

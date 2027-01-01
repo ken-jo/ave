@@ -71,6 +71,9 @@ import {
 } from "./test-helpers.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import type { McpStdioServerConfig } from "../types.js";
+import { MADE_UP_PID, withoutRealSignals } from "../../__tests__/support/made-up-child.js";
+
+withoutRealSignals();
 
 const REAL_PLATFORM = process.platform;
 
@@ -256,7 +259,7 @@ describe("StdioTransport ordinary route", () => {
     const executable = join(root, "notes");
     writeFileSync(executable, "fixture");
     const lookup = vi.spyOn(hostPrograms, "resolveHostProgram").mockReturnValue(executable);
-    const child = Object.assign(new FakeChildProcess(), { pid: 12345 });
+    const child = Object.assign(new FakeChildProcess(), { pid: MADE_UP_PID });
     const group = mockMcpProcessGroup(child);
     child.responses = handshakeResponses("notes");
     let present = true;

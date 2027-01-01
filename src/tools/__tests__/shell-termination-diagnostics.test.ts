@@ -14,6 +14,9 @@ import { runAdmittedAgentWork } from "../../__tests__/support/agent-observation-
 import { ConversationShellRouteStore } from "../../permissions/conversation-shell-route-store.js";
 import { ConversationShellRouteChangedError } from "../../permissions/host-shell-execution-plan-issuance.js";
 import { getHostShellExecutionPlanAuditProjection } from "../../permissions/host-shell-execution-plan.js";
+import { MADE_UP_PID, withoutRealSignals } from "../../__tests__/support/made-up-child.js";
+
+withoutRealSignals();
 
 const HOST_PLATFORM = process.platform;
 
@@ -126,7 +129,7 @@ it.runIf(HOST_PLATFORM === "linux" || HOST_PLATFORM === "darwin").each([
   const child = childProcess();
   const channel = new PassThrough();
   const denyGrant = vi.spyOn(channel, "end");
-  Object.assign(child, { pid: 4242, stdio: [child.stdin, child.stdout, child.stderr, channel] });
+  Object.assign(child, { pid: MADE_UP_PID, stdio: [child.stdin, child.stdout, child.stderr, channel] });
   vi.mocked(spawn).mockImplementation((_command, args) => {
     if (args?.some((arg) => arg.endsWith(POWER_SHELL_AST_PARSER))) {
       const parser = childProcess();
