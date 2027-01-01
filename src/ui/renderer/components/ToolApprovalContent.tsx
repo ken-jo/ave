@@ -182,11 +182,14 @@ function protectedPathReason(entry: string | undefined, translate: typeof t): st
   return translate("toolApprovalDialog.reasonProtectedPath", { entry: revealHiddenCharacters(protectedEntryName(entry, translate), { lineBreaks: true }) });
 }
 
-/** Where an extension's host-mediated effect lands: the method, and its target when it names one. */
-function pluginEffectPlace(args: unknown): string {
-  const fields = typeof args === "object" && args !== null ? args as { methodPath?: unknown; target?: unknown } : {};
+/** An extension's host-mediated effect: its kind, and where it lands (the method, and its target when it names one). */
+function pluginEffect(args: unknown): { effect: string; where: string } {
+  const fields = typeof args === "object" && args !== null ? args as { effect?: unknown; methodPath?: unknown; target?: unknown } : {};
   const method = typeof fields.methodPath === "string" ? fields.methodPath : "";
-  return typeof fields.target === "string" && fields.target ? `${method} → ${fields.target}` : method;
+  return {
+    effect: typeof fields.effect === "string" ? fields.effect : "",
+    where: typeof fields.target === "string" && fields.target ? `${method} → ${fields.target}` : method,
+  };
 }
 
 /** The host's reason for asking, worded from its code. A protected entry is a list name (`.git`) or one of two host namespaces. */
@@ -226,14 +229,22 @@ function approvalAskReason(
     }
     case "protected-path": return protectedPathReason(request.reasonDetail?.protectedEntry, translate);
     // An extension's one-off operation and its host-mediated effect: the host text is an English audit literal.
-    case "plugin-operation": return translate("toolApprovalDialog.reasonPluginOperation", {
-      plugin: revealHiddenCharacters(request.sourcePluginId ?? "", { lineBreaks: true }),
-      operation: revealHiddenCharacters(request.approvalScope?.replace(/^operation:/u, "") ?? "", { lineBreaks: true }),
-    });
-    case "plugin-effect": return translate("toolApprovalDialog.reasonPluginEffect", {
-      plugin: revealHiddenCharacters(request.sourcePluginId ?? "", { lineBreaks: true }),
-      where: revealHiddenCharacters(pluginEffectPlace(request.args), { lineBreaks: true }),
-    });
+    // A sentence needs both of its names; without one the reason the request carries stands.
+    case "plugin-operation": {
+      const operation = request.approvalScope?.replace(/^operation:/u, "") ?? "";
+      return request.sourcePluginId && operation ? translate("toolApprovalDialog.reasonPluginOperation", {
+        plugin: revealHiddenCharacters(request.sourcePluginId, { lineBreaks: true }),
+        operation: revealHiddenCharacters(operation, { lineBreaks: true }),
+      }) : null;
+    }
+    case "plugin-effect": {
+      const { effect, where } = pluginEffect(request.args);
+      return request.sourcePluginId && effect && where ? translate("toolApprovalDialog.reasonPluginEffect", {
+        plugin: revealHiddenCharacters(request.sourcePluginId, { lineBreaks: true }),
+        effect: revealHiddenCharacters(effect, { lineBreaks: true }),
+        where: revealHiddenCharacters(where, { lineBreaks: true }),
+      }) : null;
+    }
     // No code, or one that belongs to another card (a user-owned surface's decision): the host's reason text stands.
     default: return null;
   }

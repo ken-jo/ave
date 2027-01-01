@@ -83,8 +83,17 @@ describe("an extension's own cards", () => {
       args: { effect: "file-write", methodPath: "storage.write", target: "notes/today.md" },
       reason: 'Plugin "acme" is about to perform a host-mediated file-write: storage.write → notes/today.md',
     }), vi.fn());
-    expect(screen.getByTestId("tool-approval-card").textContent).toContain(t("toolApprovalDialog.reasonPluginEffect", { plugin: "acme", where: "storage.write → notes/today.md" }));
+    expect(screen.getByTestId("tool-approval-card").textContent).toContain(t("toolApprovalDialog.reasonPluginEffect", { plugin: "acme", effect: "file-write", where: "storage.write → notes/today.md" }));
     expect(screen.getByTestId("tool-approval-card").textContent).not.toContain("host-mediated");
+  });
+
+  it("shows the carried reason when a coded request lacks one of the names its sentence needs", () => {
+    renderApproval(fileRequest({
+      toolName: "acme_export", source: "plugin", reasonCode: "plugin-operation", target: undefined, args: { format: "csv" },
+      reason: "Plugin 'acme' requests one execution of 'export'",
+    }), vi.fn());
+    expect(screen.getByTestId("tool-approval-card").textContent).toContain("Plugin 'acme' requests one execution of 'export'");
+    expect(screen.getByTestId("tool-approval-card").textContent).not.toContain("''");
   });
 
   it("shows the reason a request carries when it has no code", () => {

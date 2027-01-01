@@ -14,9 +14,10 @@ const MODE_LABEL_KEYS: Record<ExecutionModeDisplay, string> = {
   unknown: "permissionModeBadge.labelUnknown",
 };
 
-/** The mode as the mode picker names it. */
+/** The mode as the mode picker names it, with its noun. A value the picker does not know (a host with no mode) is shown as it is. */
 function modeLabel(policyMode: string): string {
-  return t(MODE_LABEL_KEYS[normalizeExecutionMode(policyMode)]);
+  const mode = normalizeExecutionMode(policyMode);
+  return mode === "unknown" ? policyMode : t("permissionEvaluationContextPanel.mode", { mode: t(MODE_LABEL_KEYS[mode]) });
 }
 
 // One path per line: a hidden character or a line break inside a path is spelled, so a row is always one whole path.
@@ -56,7 +57,7 @@ export function PermissionEvaluationContextPanel({
       </summary>
       <div className="border-t">
         <ReviewRow label={t("permissionEvaluationContextPanel.labelPolicy")}>
-          {t("permissionEvaluationContextPanel.mode", { mode: modeLabel(context.policyMode) })} · {t(context.headless ? "permissionEvaluationContextPanel.unattended" : "permissionEvaluationContextPanel.attended")}
+          {modeLabel(context.policyMode)} · {t(context.headless ? "permissionEvaluationContextPanel.unattended" : "permissionEvaluationContextPanel.attended")}
         </ReviewRow>
         <ReviewRow label={t("permissionEvaluationContextPanel.labelSource")}>
           {SOURCE_BADGE[context.source] ?? context.source} · {categoryLabel(context.category)} · {trustOriginLabel(context.trustOrigin)}

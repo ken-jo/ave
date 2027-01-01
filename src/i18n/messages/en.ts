@@ -4892,7 +4892,7 @@ export const en = {
 
   // permissionEvaluationContextPanel
   "permissionEvaluationContextPanel.noContext": "No working folder or allowed folders recorded",
-  "permissionEvaluationContextPanel.limits": "{mode} mode · working folder {cwd} · allowed folders: {count}",
+  "permissionEvaluationContextPanel.limits": "{mode} · working folder {cwd} · allowed folders: {count}",
   "permissionEvaluationContextPanel.mode": "{mode} mode",
   "permissionEvaluationContextPanel.attended": "running while you watch",
   "permissionEvaluationContextPanel.unattended": "running unattended",
@@ -7721,7 +7721,7 @@ export const en = {
   "toolApprovalDialog.reasonAutomationPaused": "Automatic approval is paused, so this needs your approval.",
   "toolApprovalDialog.reasonReviewRequired": "This request needs an automatic review before it runs.",
   "toolApprovalDialog.reasonPluginOperation": "The extension '{plugin}' asks to run '{operation}' once.",
-  "toolApprovalDialog.reasonPluginEffect": "The extension '{plugin}' is about to do this through Ave: {where}",
+  "toolApprovalDialog.reasonPluginEffect": "The extension '{plugin}' is about to do this through Ave ({effect}): {where}",
   "toolApprovalDialog.reasonReviewerHumanRequired": "The automatic review asked for your decision.",
   "toolApprovalDialog.reasonDestinationRuleAsk": "A saved site rule asks before the browser goes here.",
   "toolApprovalDialog.reasonRuleAnalysisAsk": "Ave could not fully match this command against your saved rules, so it asks you.",

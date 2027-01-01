@@ -167,11 +167,14 @@ describe("ApprovalGate", () => {
     const wc = makeMockWebContents();
     const gate = new ApprovalGate(testSurface(wc), undefined, 1_000);
     void gate.requestAndWait(makeRequest({
-      id: `host-card-${reasonCode}`, toolName: "write_file", reasonCode, forceExplicit: true,
+      id: `host-card-${reasonCode}`, toolName: "write_file", reasonCode, forceExplicit: true, source: "plugin", sourcePluginId: "acme", approvalScope: "operation:export",
       reason: "Plugin 'acme' requests one execution of 'export'",
     })).catch(() => undefined);
     const card = sentApprovalCards<ApprovalRequest>(wc).at(-1);
     expect(card?.reasonCode).toBe(reasonCode);
+    // The names the card's sentence is built from reach it too.
+    expect(card?.sourcePluginId).toBe("acme");
+    expect(card?.approvalScope).toBe("operation:export");
     // The English text stays in the request for the audit rows.
     expect(card?.reason).toBe("Plugin 'acme' requests one execution of 'export'");
   });
