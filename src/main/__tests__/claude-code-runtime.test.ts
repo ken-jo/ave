@@ -817,9 +817,16 @@ function shownText(events: readonly StreamEvent[]): string {
 }
 
 describe("an answer while it is written", () => {
+  interface Recorded {
+    readonly type: string;
+    readonly error?: unknown;
+    readonly event?: { readonly type: string; readonly message?: object; readonly delta?: { readonly stop_reason?: string | null } };
+    readonly abandoned_blocks?: object;
+    readonly message?: { readonly stop_reason?: string | null; readonly content: readonly object[] };
+  }
   // Records the CLI wrote for a local fake service, from the first request on; the session id is replaced.
   const recorded = JSON.parse(readFileSync(new URL("./fixtures/claude-code-partial-stream-2.1.351.json", import.meta.url), "utf8")) as
-    Record<"answer" | "continued" | "declinedOnce" | "retried" | "repeatedWhole" | "resumed" | "toolCut" | "gaveUp", { type: string }[]>;
+    Record<"answer" | "continued" | "declinedOnce" | "retried" | "repeatedWhole" | "resumed" | "toolCut" | "gaveUp", readonly Recorded[]>;
 
   async function turn(tools: readonly ToolSchema[] = []) {
     const h = await conversation(tools);
@@ -855,6 +862,60 @@ describe("an answer while it is written", () => {
     expect(shownText(await h.done)).toBe(text);
     // Only an answer that lost a part on the way takes text back.
     expect(h.events.some((event) => event.type === "text_replaced")).toBe(["retried", "repeatedWhole", "resumed"].includes(name));
+  });
+
+  // The recorded shapes with a finished call in every try: "old" in a broken one, "new" and "new too" in the answer that counts.
+  it.each([
+    ["continued", "aaa bbb ccc ddd"], ["retried", "again whole answer"], ["repeatedWhole", "non-stream answer"],
+    ["resumed", "done block again whole answer"], ["toolCut", "say again whole answer"],
+  ] as const)("runs each call of the valid answer once and none of a broken try (%s)", async (name, text) => {
+    const h = await turn([TOOL]);
+    const replies: string[] = [];
+    let tries = 0;
+    const calls = async (...ids: string[]) => {
+      const content = ids.map((id) => ({ type: "tool_use", id, name: HOST_TOOL, input: { path: id } }));
+      await h.send({ ...assistant(), message: { role: "assistant", id: `m${tries}`, stop_reason: null, content } });
+      arrive(ids);
+    };
+    const arrive = (ids: readonly string[]) => {
+      for (const id of ids) h.bridge.invoke("read_project_file", { path: id }, id).catch(() => { replies.push(id); });
+    };
+    for (const record of recorded[name]) {
+      const event = record.event;
+      if (record.type === "result") continue;
+      if (event?.type === "message_start") tries += 1;
+      if (event?.type === "message_start") await h.send({ ...record, event: { ...event, message: { ...event.message, id: `m${tries}` } } });
+      else if (record.abandoned_blocks) {
+        await calls("old");
+        await h.send(record);
+        // The CLI may wait for this answer before it asks again.
+        expect(replies).toEqual(["old"]);
+      } else if (event?.type === "message_delta" && event.delta?.stop_reason === "end_turn") {
+        await calls("new", "new too");
+        await h.send({ ...record, event: { ...event, delta: { ...event.delta, stop_reason: "tool_use" } } });
+      } else if (record.message?.stop_reason) {
+        const ids = ["new", "new too"];
+        // The bridge may see the calls before the record.
+        arrive(ids);
+        await h.send({ ...record, message: { ...record.message, id: "whole", stop_reason: "tool_use", content: [...record.message.content,
+          ...ids.map((id) => ({ type: "tool_use", id, name: HOST_TOOL, input: { path: id } }))] } });
+      } else if (record.type === "assistant") await h.send({ ...record, message: { ...record.message, id: `m${tries}` } });
+      else await h.send(record);
+    }
+    const events = await h.done;
+    expect(replies.includes("old")).toBe(name !== "continued");
+    expect(shownText(events)).toBe(text);
+    expect(events.filter(({ type }) => type === "tool_call")).toMatchObject([{ input: { path: "new" } }, { input: { path: "new too" } }]);
+    expect(events.at(-1)).toMatchObject({ type: "message_complete", stopReason: "tool_use" });
+  });
+
+  it("knows the recorded difference between a streamed record and a whole answer", () => {
+    const reasons = (name: keyof typeof recorded) => recorded[name]
+      .filter(({ type, error }) => type === "assistant" && !error).map(({ message }) => message?.stop_reason);
+    for (const name of ["answer", "continued", "declinedOnce", "retried", "resumed", "toolCut"] as const) {
+      expect(new Set(reasons(name))).toEqual(new Set([null]));
+    }
+    expect(reasons("repeatedWhole")).toEqual(["end_turn"]);
   });
 
   it("reports the failure after a part was shown and every repetition failed", async () => {

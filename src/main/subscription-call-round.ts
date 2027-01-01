@@ -4,13 +4,14 @@ import { randomUUID } from "node:crypto";
 import type { InvalidToolCallInput, StreamEvent } from "../engine/llm/types.js";
 import { createLogger } from "../lib/logger.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
-import type { SubscriptionEventQueue } from "./subscription-event-queue.js";
 import type { SubscriptionHostToolCall } from "./subscription-tool-bridge.js";
 
 /** Only for a program that starts its calls after the whole answer and does not say so. The model is told that calls may be missing. */
 export const CALL_QUIET_MS = 250;
 /** Without any sign for this long the program counts as dead: the turn fails and none of the calls runs. */
 export const CALL_SILENCE_LIMIT_MS = TOOL_TIMEOUT_POLICY.subAgentCeilingFloorMs;
+/** A program whose connection broke may wait for its calls before it asks again, and say nothing. After this time without a sign it gets a reply. */
+export const CALL_REPLY_MS = 120_000;
 /** The answer is complete, but an announced call has not reached the bridge. */
 const MISSING_CALL_MS = 1_000;
 const PROGRAM_STOP_MS = 500;
@@ -20,12 +21,12 @@ const MAX_HELD_BYTES = 4 * 1024 * 1024;
 
 const log = createLogger("subscription-calls");
 
-type Refusal = Omit<InvalidToolCallInput, "reason"> & { readonly reason: "unknown-tool" | "non-object" | "not-run" };
-const NOT_RUN: Refusal = { raw: "", rawChars: 0, reason: "not-run" };
+export type CallRefusal = Omit<InvalidToolCallInput, "reason"> & { readonly reason: "unknown-tool" | "non-object" | "not-run" };
+const NOT_RUN: CallRefusal = { raw: "", rawChars: 0, reason: "not-run" };
 
 interface Announcement {
   readonly name: string;
-  readonly refusal?: Refusal;
+  readonly refusal?: CallRefusal;
   /** The program answered this call itself, so it will not reach the bridge. */
   settled?: boolean;
 }
@@ -42,36 +43,33 @@ export interface SubscriptionCallRoundOptions {
   readonly announcedOnly?: () => boolean;
   /** The program starts its calls only after the whole answer, so a quiet time ends the round. */
   readonly endsByQuiet?: boolean;
+  /** The program notes the results of its calls only after the answer ended or broke off. A result before the end means that it broke off. */
+  readonly resultsFollowTheEnd?: boolean;
+  /** The program answers a call to an unknown tool itself. An answer with no other call does not end the turn. */
+  readonly answersUnknownTools?: boolean;
 }
 
 function logRefused(calls: readonly SubscriptionHostToolCall[], why: string): void {
   log.warn({ tools: calls.map(({ name }) => name) }, `tool call refused: reached the bridge ${why}`);
 }
 
-/** The events of a turn. When it fails, the calls that waited and did not run are named first, unless `stopped` says that nothing may follow. */
-export async function* readAnswer(queue: SubscriptionEventQueue, round: SubscriptionCallRound, stopped: () => boolean): AsyncIterable<StreamEvent> {
-  try {
-    for await (const event of queue) {
-      if (event.type === "error" && !stopped()) yield* round.drop();
-      yield event;
-    }
-  } catch (error) {
-    if (!stopped()) yield* round.drop();
-    throw error;
-  }
-}
-
+/** The calls of an answer. Only `SubscriptionAnswer` uses it, so that calls and text share one fate. */
 export class SubscriptionCallRound {
   private readonly announced = new Map<string, Announcement>();
   private readonly held: SubscriptionHostToolCall[] = [];
   private readonly rejections: ((error: Error) => void)[] = [];
   private heldBytes = 0;
+  /** So many of the held calls, from the first on, got a reply. The program may have asked again since. */
+  private repliedCalls = 0;
   private phase: "open" | "complete" | "closing" | "done" = "open";
   handedOver = false;
   private timer: NodeJS.Timeout | undefined;
   private scheduled: NodeJS.Immediate | undefined;
 
   constructor(private readonly options: SubscriptionCallRoundOptions) {}
+
+  /** The answer is not complete yet. */
+  get open(): boolean { return this.phase === "open"; }
 
   /** The calls are on their way to the engine; nothing of this answer follows. */
   get closed(): boolean { return this.phase === "closing" || this.phase === "done"; }
@@ -80,8 +78,9 @@ export class SubscriptionCallRound {
   get holding(): boolean { return !this.closed && this.held.length > 0; }
 
   /** From the program's stream, in the order of the answer. It never makes a call run. */
-  announce(id: string, name: string, refusal?: Refusal): void {
+  announce(id: string, name: string, refusal?: CallRefusal): void {
     if (this.closed || this.announced.has(id)) return;
+    this.passOver();
     // A wrong name goes into the history, which other providers read too; they take only these characters.
     const shown = refusal ? name.replace(/[^A-Za-z0-9_-]/gu, "_").slice(0, 64) || "unknown" : name;
     this.announced.set(id, { name: shown, ...(refusal ? { refusal: { ...refusal, raw: refusal.raw.slice(0, MAX_REFUSED_INPUT_CHARS) } } : {}) });
@@ -103,12 +102,17 @@ export class SubscriptionCallRound {
     this.announced.clear();
     this.held.length = 0;
     this.heldBytes = 0;
-    for (const reject of this.rejections.splice(0)) reject(new Error("subscription-host-tool-unavailable"));
+    this.reply();
+    this.repliedCalls = 0;
   }
 
   /** The answer is complete. A cut answer may hold half a call that looks whole, so none of its calls runs. */
   end(cut = false): void {
     if (this.phase !== "open" || this.announced.size + this.held.length === 0) return;
+    if (this.options.answersUnknownTools && this.held.length === 0 && [...this.announced.values()].every(({ refusal }) => refusal)) {
+      this.announced.clear();
+      return;
+    }
     if (cut) this.held.length = 0;
     this.phase = "complete";
     clearTimeout(this.timer);
@@ -127,9 +131,10 @@ export class SubscriptionCallRound {
   seen(): void {
     if (this.phase !== "open" || this.held.length === 0) return;
     clearTimeout(this.timer);
-    this.timer = this.options.endsByQuiet
-      ? setTimeout(() => this.endUnsaid(), CALL_QUIET_MS)
-      : setTimeout(() => { this.stop(); this.options.fail(); }, CALL_SILENCE_LIMIT_MS);
+    if (this.options.endsByQuiet) this.timer = setTimeout(() => this.endUnsaid(), CALL_QUIET_MS);
+    // The calls stay here. A program that still writes uses the reply only after the end of its answer, and then the turn ends.
+    else if (this.options.resultsFollowTheEnd && this.rejections.length > 0) this.timer = setTimeout(() => { this.reply(); this.repliedCalls = this.held.length; this.seen(); }, CALL_REPLY_MS);
+    else this.timer = setTimeout(() => { this.stop(); this.options.fail(); }, CALL_SILENCE_LIMIT_MS);
   }
 
   /** What is here is handed over, though the program did not say that its answer is complete. */
@@ -159,20 +164,33 @@ export class SubscriptionCallRound {
     const bytes = Buffer.byteLength(JSON.stringify(call.input), "utf8");
     const fits = this.held.length < MAX_HELD_CALLS && this.heldBytes + bytes <= MAX_HELD_BYTES;
     if (!fits && this.held.length >= 2 * MAX_HELD_CALLS) throw new Error("subscription-host-tool-unavailable");
+    this.passOver();
     // A call after the hand-over began, or one too many, is named to the model and does not run.
     const runs = fits && this.phase !== "closing";
     this.held.push(runs ? call : { ...call, input: {}, invalidInput: NOT_RUN });
     if (runs) this.heldBytes += bytes;
     if (this.phase === "closing") throw new Error("subscription-host-tool-unavailable");
+    const reply = new Promise<never>((_resolve, reject) => { this.rejections.push(reject); });
     this.seen();
     this.check();
-    return new Promise<never>((_resolve, reject) => { this.rejections.push(reject); });
+    return reply;
   }
 
   stop(): void {
     this.phase = "done";
     clearTimeout(this.timer);
     if (this.scheduled) clearImmediate(this.scheduled);
+  }
+
+  /** Tells the program that the calls it waits for did not run. */
+  private reply(): void {
+    for (const reject of this.rejections.splice(0)) reject(new Error("subscription-host-tool-unavailable"));
+  }
+
+  /** A new call after a reply may belong to a new try. So that two tries never both run, the calls with a reply are only named. */
+  private passOver(): void {
+    for (let index = 0; index < this.repliedCalls; index++) this.held[index] = { ...this.held[index] as SubscriptionHostToolCall, input: {}, invalidInput: NOT_RUN };
+    this.repliedCalls = 0;
   }
 
   private check(): void {
@@ -218,7 +236,7 @@ export class SubscriptionCallRound {
     const open = [...this.held];
     const events: StreamEvent[] = [];
     let missing = false;
-    const add = (name: string, call?: SubscriptionHostToolCall, refusal?: Refusal) => {
+    const add = (name: string, call?: SubscriptionHostToolCall, refusal?: CallRefusal) => {
       const invalidInput = refusal ?? call?.invalidInput;
       events.push({
         type: "tool_call", id: call?.id ?? `subscription_${randomUUID()}`, name,

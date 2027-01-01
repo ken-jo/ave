@@ -59,10 +59,10 @@ import {
   type CodexConversationRuntimeOptions,
   type CodexConversationTokenUsage,
 } from "./codex-conversation-runtime.js";
-import { SubscriptionAnswerText, type SubscriptionAnswerEvent } from "./subscription-answer-text.js";
+import { SubscriptionAnswer } from "./subscription-answer.js";
+import type { SubscriptionAnswerEvent } from "./subscription-answer-text.js";
 import { SUBSCRIPTION_SERVICE_FAILURE_CODES } from "./subscription-service-failure.js";
 import { isRecord } from "../shared/is-record.js";
-import { readAnswer, SubscriptionCallRound } from "./subscription-call-round.js";
 import { SubscriptionEventQueue } from "./subscription-event-queue.js";
 import { SubscriptionToolBridge } from "./subscription-tool-bridge.js";
 import { catalogChatModelIds } from "../shared/model-catalog/vendor-models.js";
@@ -78,6 +78,7 @@ import {
   validateAcpSubscriptionMcpServerConfigs,
 } from "./acp-subscription-runtime-config.js";
 import {
+  type AcpSubscriptionAnswerNotes,
   AcpSubscriptionSessionClient,
   AcpSubscriptionSessionError,
   type AcpSubscriptionHostRequestObservation,
@@ -117,7 +118,7 @@ export interface AcpSubscriptionTextSession {
     text: string,
     abortSignal?: AbortSignal,
     attachments?: readonly SubscriptionPromptAttachment[],
-    onToolAnnounced?: (id: string, tool: string, answerComplete: boolean) => void,
+    notes?: AcpSubscriptionAnswerNotes,
   ): AsyncIterable<StreamEvent>;
   cancelActiveTurn(): Promise<void>;
   stop(): Promise<void>;
@@ -138,7 +139,7 @@ export interface AcpSubscriptionSessionTransport {
     readonly text: string;
     readonly abortSignal?: AbortSignal;
     readonly attachments?: readonly SubscriptionPromptAttachment[];
-    readonly onToolAnnounced?: (id: string, tool: string, answerComplete: boolean) => void;
+    readonly notes?: AcpSubscriptionAnswerNotes;
   }): Promise<AcpSubscriptionPromptHandle>;
   cancelActivePrompt(): Promise<void>;
   stop(): Promise<void>;
@@ -287,9 +288,9 @@ export class AcpSubscriptionRuntimeRegistry {
         text: string,
         abortSignal?: AbortSignal,
         attachments?: readonly SubscriptionPromptAttachment[],
-        onToolAnnounced?: (id: string, tool: string, answerComplete: boolean) => void,
+        notes?: AcpSubscriptionAnswerNotes,
       ): AsyncIterable<StreamEvent> {
-        const prompt = await session.startPrompt({ text, abortSignal, attachments, ...(onToolAnnounced ? { onToolAnnounced } : {}) });
+        const prompt = await session.startPrompt({ text, abortSignal, attachments, ...(notes ? { notes } : {}) });
         for await (const event of prompt.events) yield event;
         await prompt.completion;
       },
@@ -806,9 +807,11 @@ class CodexSubscriptionTextSession implements SubscriptionTextSession {
     let aborted = false;
     let unsafeRequest = false;
     let saysEnd = false;
-    const answerCalls: { readonly callId: string; readonly tool: string; readonly input: string }[] = [];
-    const round = new SubscriptionCallRound({
+    const answer = new SubscriptionAnswer({
       announcedOnly: () => saysEnd,
+      // Checked in the source of 0.152.0, 0.153.4 and 0.178.0: Codex reports the end before it waits for its calls. After a break it also waits, then notes their results and only then asks again.
+      resultsFollowTheEnd: true,
+      answersUnknownTools: true,
       blocked: () => aborted || unsafeRequest || this.stopped,
       deliver: (calls, mayMiss) => deliverCalls(queue, calls, mayMiss),
       stopProgram: () => this.cancelActiveTurn(),
@@ -823,14 +826,16 @@ class CodexSubscriptionTextSession implements SubscriptionTextSession {
       void this.cancelActiveTurn().catch(() => undefined);
     };
     abortSignal?.addEventListener("abort", onAbort, { once: true });
-    this.bridge.setHandler((call) => round.hold(call));
+    this.bridge.setHandler((call) => answer.hold(call));
 
-    const answer = new SubscriptionAnswerText();
     const finishedItems = new Set<string>();
     let openItem: string | null = null;
     const pushAnswer = (events: readonly SubscriptionAnswerEvent[]) => {
-      round.seen();
-      if (!round.closed && !aborted) for (const event of events) queue.push(event);
+      if (!aborted) for (const event of events) queue.push(event);
+    };
+    const giveUp = () => {
+      openItem = null;
+      pushAnswer(answer.giveUp());
     };
     const turn = this.runtime.startTurn(
       {
@@ -844,7 +849,7 @@ class CodexSubscriptionTextSession implements SubscriptionTextSession {
         onTextDelta: (event) => {
           if (finishedItems.has(event.itemId)) return;
           // Codex does not announce every retry. A new message means that the open one will not be finished.
-          if (event.itemId !== openItem) pushAnswer(answer.settle(""));
+          if (openItem !== null && event.itemId !== openItem) giveUp();
           openItem = event.itemId;
           pushAnswer(answer.append(event.delta));
         },
@@ -852,17 +857,10 @@ class CodexSubscriptionTextSession implements SubscriptionTextSession {
           if (finishedItems.has(event.itemId)) return;
           finishedItems.add(event.itemId);
           openItem = null;
-          pushAnswer(answer.settle(event.text));
+          pushAnswer(answer.finishText(event.text));
         },
-        onRequestRetried: () => {
-          answerCalls.length = 0;
-          round.restart();
-          pushAnswer(answer.settle(""));
-        },
-        onReasoningDelta: (event) => {
-          round.seen();
-          if (!round.closed && !aborted) queue.push({ type: "reasoning_delta", text: event.delta });
-        },
+        onRequestRetried: giveUp,
+        onReasoningDelta: (event) => pushAnswer(answer.appendThinking(event.delta)),
         onServerRequest: (request) => {
           // App Server invokes onServerRequest before its dedicated dynamic callback. Native and future reverse RPC remain deny-only.
           if (request.kind === "dynamic-tool") return;
@@ -874,23 +872,19 @@ class CodexSubscriptionTextSession implements SubscriptionTextSession {
         },
         onRawEvent: (event) => {
           saysEnd = true;
-          if (event.kind === "call") answerCalls.push(event);
-          else if (event.kind === "answered") round.settle(event.callId);
-          if (event.kind !== "end") { round.seen(); return; }
-          // Codex answers a call to a tool that Ave does not offer itself. Beside a call to Ave it must be named, because the turn ends here.
-          const calls = answerCalls.splice(0);
-          if (!calls.some(({ tool }) => this.bridge.hostToolName(tool))) return;
-          for (const { callId, tool, input } of calls) {
-            const name = this.bridge.hostToolName(tool);
-            round.announce(callId, name ?? tool, name ? undefined : { raw: input, rawChars: input.length, reason: "unknown-tool" });
+          answer.seen();
+          if (event.kind === "end") answer.complete();
+          else if (event.kind === "answered") pushAnswer(answer.answered(event.callId));
+          else if (event.kind === "call") {
+            const name = this.bridge.hostToolName(event.tool);
+            answer.call(event.callId, name ?? event.tool, name ? undefined : { raw: event.input, rawChars: event.input.length, reason: "unknown-tool" });
           }
-          round.end();
         },
         onDynamicToolCall: (call) => {
-          const answer = this.bridge.invoke(call.tool, call.arguments, call.callId);
+          const reply = this.bridge.invoke(call.tool, call.arguments, call.callId);
           // A Codex that reports its calls has reported this one before it starts it. One that does not gets one call at a time.
-          if (!saysEnd) round.endUnsaid();
-          return answer;
+          if (!saysEnd) answer.completeUnsaid();
+          return reply;
         },
       },
     );
@@ -900,7 +894,7 @@ class CodexSubscriptionTextSession implements SubscriptionTextSession {
           queue.fail(abortError());
           return;
         }
-        if (round.closed) {
+        if (answer.closed) {
           if (unsafeRequest) {
             queue.fail(new SubscriptionRuntimeServiceError("subscription-operation-failed",
               subscriptionTransportFailure({ phase: "native-request", kind: "protocol" })));
@@ -909,7 +903,7 @@ class CodexSubscriptionTextSession implements SubscriptionTextSession {
           completed = true;
           return;
         }
-        if (result.status === "completed" && !round.holding) {
+        if (result.status === "completed" && !answer.holding) {
           completed = true;
           const subscriptionUsage = result.tokenUsage
             ? codexReportedSubscriptionUsage(this.selection, result.tokenUsage)
@@ -940,7 +934,7 @@ class CodexSubscriptionTextSession implements SubscriptionTextSession {
           queue.fail(abortError());
           return;
         }
-        if (!round.closed || unsafeRequest) {
+        if (!answer.closed || unsafeRequest) {
           const diagnosticFailure = aborted ? undefined : transportDiagnosticFailure(error);
           if (diagnosticFailure) {
             completed = true;
@@ -954,12 +948,12 @@ class CodexSubscriptionTextSession implements SubscriptionTextSession {
     );
 
     try {
-      yield* readAnswer(queue, round, () => aborted || unsafeRequest || this.stopped);
+      yield* answer.read(queue, () => aborted || unsafeRequest || this.stopped);
     } finally {
       this.bridge.setHandler(null);
       abortSignal?.removeEventListener("abort", onAbort);
-      const handedOver = round.handedOver && !unsafeRequest;
-      round.stop();
+      const handedOver = answer.handedOver && !unsafeRequest;
+      answer.stop();
       if (!completed && !handedOver) await this.cancelActiveTurn();
     }
   }
@@ -1016,7 +1010,7 @@ class BridgedAcpSubscriptionTextSession implements SubscriptionTextSession {
     // Grok Build starts the calls after the whole answer and says so. Without that sign, the quiet time ends the answer.
     let answerComplete = false;
     let allNamed = true;
-    const round = new SubscriptionCallRound({
+    const answer = new SubscriptionAnswer({
       endsByQuiet: true,
       blocked: () => aborted || transportFailed || this.isUnsafeHostRequest() || this.stopped,
       deliver: (calls, mayMiss) => deliverCalls(queue, calls, mayMiss),
@@ -1024,11 +1018,16 @@ class BridgedAcpSubscriptionTextSession implements SubscriptionTextSession {
       fail: () => queue.fail(new SubscriptionRuntimeServiceError("subscription-operation-failed")),
     });
     // Only with a call at the bridge: Grok Build answers a call that it refuses itself, and goes on.
-    const endIfHeld = () => { if (answerComplete && round.holding) round.end(); };
+    const endIfHeld = () => { if (answerComplete && answer.holding) answer.complete(); };
+    const begin = () => {
+      allNamed = true;
+      answerComplete = false;
+      answer.begin();
+    };
     const announce = (id: string, tool: string, complete: boolean) => {
       // The program writes the name, so it may only pick one of the offered tools.
       const name = this.bridge.hostToolName(tool) ?? this.bridge.hostToolName(tool.slice(tool.lastIndexOf("__") + 2));
-      if (name) round.announce(id, name);
+      if (name) answer.call(id, name);
       // A call under a name Ave does not know could be one of Ave's tools, so this answer ends by the quiet time.
       allNamed &&= name !== undefined;
       answerComplete = complete && allNamed;
@@ -1044,21 +1043,23 @@ class BridgedAcpSubscriptionTextSession implements SubscriptionTextSession {
     };
     abortSignal?.addEventListener("abort", onAbort, { once: true });
     this.bridge.setHandler((call) => {
-      const answer = round.hold(call);
+      const reply = answer.hold(call);
       endIfHeld();
-      return answer;
+      return reply;
     });
 
     void (async () => {
       try {
-        for await (const event of this.session.streamTurn(text, abortSignal, attachments, announce)) {
-          round.seen();
-          if (!round.closed && !aborted) queue.push(event);
+        for await (const event of this.session.streamTurn(text, abortSignal, attachments, { begin, announce })) {
+          // These programs never take a piece back, so each one is finished.
+          const shown = event.type === "text_delta" ? answer.finishText(event.text) : event.type === "reasoning_delta" ? answer.finishThinking(event.text) : [event];
+          answer.seen();
+          if (!answer.closed && !aborted) for (const part of shown) queue.push(part);
         }
-        if (!aborted && !round.closed && !round.holding && !transportFailed && !this.isUnsafeHostRequest()) {
+        if (!aborted && !answer.closed && !answer.holding && !transportFailed && !this.isUnsafeHostRequest()) {
           completed = true;
           queue.finish();
-        } else if (!aborted && (round.holding || this.isUnsafeHostRequest())) {
+        } else if (!aborted && (answer.holding || this.isUnsafeHostRequest())) {
           queue.fail(new SubscriptionRuntimeServiceError("subscription-operation-failed"));
         }
       } catch (error) {
@@ -1067,7 +1068,7 @@ class BridgedAcpSubscriptionTextSession implements SubscriptionTextSession {
           return;
         }
         // The cancel that ends a delivered tool round rejects the prompt. The round may not be read to its end yet.
-        if (round.closed && !this.isUnsafeHostRequest()) return;
+        if (answer.closed && !this.isUnsafeHostRequest()) return;
         transportFailed = true;
         const diagnosticFailure = transportDiagnosticFailure(error);
         if (diagnosticFailure) {
@@ -1081,12 +1082,12 @@ class BridgedAcpSubscriptionTextSession implements SubscriptionTextSession {
     })();
 
     try {
-      yield* readAnswer(queue, round, () => aborted || this.isUnsafeHostRequest() || this.stopped);
+      yield* answer.read(queue, () => aborted || this.isUnsafeHostRequest() || this.stopped);
     } finally {
       this.bridge.setHandler(null);
       abortSignal?.removeEventListener("abort", onAbort);
-      const handedOver = round.handedOver && !transportFailed && !this.isUnsafeHostRequest();
-      round.stop();
+      const handedOver = answer.handedOver && !transportFailed && !this.isUnsafeHostRequest();
+      answer.stop();
       if (!completed && !handedOver) await this.cancelActiveTurn();
     }
   }

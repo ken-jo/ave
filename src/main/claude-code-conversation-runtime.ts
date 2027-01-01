@@ -1,5 +1,5 @@
 // Main-owned print transport. Ave retains history and executes host tools.
-import { readAnswer, SubscriptionCallRound } from "./subscription-call-round.js";
+import { SubscriptionAnswer } from "./subscription-answer.js";
 import { SubscriptionEventQueue } from "./subscription-event-queue.js";
 import { SubscriptionProxyError, subscriptionProxyEnvironment } from "./subscription-proxy.js";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
@@ -171,7 +171,7 @@ export class ClaudeCodeConversationRuntime {
     };
     this.activeCancel = onAbort;
     signal?.addEventListener("abort", onAbort, { once: true });
-    const round = new SubscriptionCallRound({
+    const answer = new SubscriptionAnswer({
       announcedOnly: () => true,
       blocked: () => failure !== null || ended || this.stopped || signal?.aborted === true,
       deliver: (calls) => {
@@ -203,17 +203,14 @@ export class ClaudeCodeConversationRuntime {
       await writeFileAtomicAtPath(configPath, `${JSON.stringify({ mcpServers })}\n`);
       assertActive();
       const toolNames = claudeCodeMcpToolNames(bridge.tools);
-      const stream = new ClaudeCodeStream(toolNames, this.options.onPlanUsage, {
-        announce: (id, name, refusal) => round.announce(id, refusal ? name : bridge.hostToolName(name) ?? name, refusal),
-        settle: (id) => round.settle(id), restart: () => round.restart(), end: (cut) => round.end(cut),
-      });
+      const stream = new ClaudeCodeStream(toolNames, this.options.onPlanUsage, answer, (name) => bridge.hostToolName(name));
       completed = (stopReason) => {
         this.options.cacheMarks?.learn(stream.cacheLifetime);
         return { type: "message_complete", stopReason, ...(stream.context ? { subscriptionContext: stream.context } : {}) };
       };
       bridge.setHandler((call) => {
         if (!stream.initialized) throw operationFailed();
-        return round.hold(call);
+        return answer.hold(call);
       });
       const proxy = await subscriptionProxyEnvironment("claude");
       const executable = await this.options.resolveRuntime();
@@ -241,7 +238,7 @@ export class ClaudeCodeConversationRuntime {
             // Partial records repeat what the complete ones hold, with a frame around every few characters. Only the text kept from them counts.
             outputBytes += (message as { type?: unknown }).type === "stream_event" ? values.reduce((total, { text }) => total + Buffer.byteLength(text), 0) : bytes;
             if (outputBytes > CLAUDE_CODE_MAX_OUTPUT_BYTES) throw operationFailed();
-            if (!round.closed) for (const value of values) push(value);
+            for (const value of values) push(value);
           } catch (error) { fail(streamFailure(error)); }
         },
         onError: () => fail(operationFailed("output")),
@@ -290,7 +287,7 @@ export class ClaudeCodeConversationRuntime {
             throw !stream.initialized && code !== null && rejectedArguments
               ? new ClaudeCodeSubscriptionError("claude-code-runtime-incompatible", "arguments") : operationFailed("exit-code");
           }
-          if (round.finishWaiting()) return;
+          if (answer.programEnded()) return;
           stream.assertComplete();
           push(completed(stream.stopReason));
           ended = true;
@@ -300,7 +297,7 @@ export class ClaudeCodeConversationRuntime {
       if (!spawned.stdin || !spawned.stdout || !spawned.stderr) fail(operationFailed());
       assertActive();
       spawned.stdin!.end(blockInput ?? text, (error?: Error | null) => { if (error) fail(operationFailed()); });
-      yield* readAnswer(queue, round, () => this.stopped || signal?.aborted === true);
+      yield* answer.read(queue, () => this.stopped || signal?.aborted === true);
     } catch (error) {
       if (error instanceof CodexExecutableLocationError) throw claudeCodeLocationError();
       if (error instanceof ClaudeCodeSubscriptionError || error instanceof SubscriptionProxyError || (error instanceof Error && error.name === "AbortError")) throw error;
@@ -311,7 +308,7 @@ export class ClaudeCodeConversationRuntime {
       bridge.setHandler(null);
       signal?.removeEventListener("abort", onAbort);
       clearTimeout(timer);
-      round.stop();
+      answer.stop();
       try { await kill(); } finally {
         try { if (configPath) await fs.rm(configPath, { force: true }); }
         finally { this.running = false; }

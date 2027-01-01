@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StreamEvent } from "../../engine/llm/types.js";
+import { SubscriptionAnswer } from "../subscription-answer.js";
 import { SubscriptionEventQueue } from "../subscription-event-queue.js";
-import { CALL_QUIET_MS, CALL_SILENCE_LIMIT_MS, readAnswer, SubscriptionCallRound, type SubscriptionCallRoundOptions } from "../subscription-call-round.js";
+import { CALL_QUIET_MS, CALL_REPLY_MS, CALL_SILENCE_LIMIT_MS, SubscriptionCallRound, type SubscriptionCallRoundOptions } from "../subscription-call-round.js";
 
 const warn = vi.hoisted(() => vi.fn());
 vi.mock("../../lib/logger.js", () => ({ createLogger: () => ({ warn }) }));
@@ -140,16 +141,43 @@ describe("SubscriptionCallRound", () => {
 
   it("ends the turn when the end never comes, and names the calls that did not run", async () => {
     const queue = new SubscriptionEventQueue(() => new Error("overflow"));
-    const h = setup({ announcedOnly: () => true, fail: () => queue.fail(new Error("dead")) });
-    h.round.announce("a", "write"); h.call("write", "a");
+    const deliver = vi.fn();
+    const answer = new SubscriptionAnswer({
+      announcedOnly: () => true, blocked: () => false, deliver, stopProgram: () => undefined, fail: () => queue.fail(new Error("dead")),
+    });
+    answer.call("a", "write"); answer.hold({ id: "own", name: "write", input: {}, programCallId: "a" }).catch(() => undefined);
     const seen: StreamEvent[] = [];
-    const read = (async () => { for await (const event of readAnswer(queue, h.round, () => false)) seen.push(event); })();
+    const read = (async () => { for await (const event of answer.read(queue, () => false)) seen.push(event); })();
     const failed = expect(read).rejects.toThrow("dead");
     await vi.advanceTimersByTimeAsync(CALL_SILENCE_LIMIT_MS);
     await failed;
-    expect(h.delivered).toEqual([]);
-    expect(h.round.handedOver).toBe(false);
+    expect(deliver).not.toHaveBeenCalled();
+    expect(answer.handedOver).toBe(false);
     expect(seen).toMatchObject([{ type: "tool_call", name: "write", input: {}, invalidInput: { reason: "not-run" } }]);
+  });
+
+  it("gives a silent program a reply, and still runs the call when its answer ends", async () => {
+    const h = setup({ announcedOnly: () => true, resultsFollowTheEnd: true });
+    h.round.announce("a", "read");
+    const replied = vi.fn();
+    void h.round.hold({ id: "own-a", name: "read", input: {}, programCallId: "a" }).catch(replied);
+    await vi.advanceTimersByTimeAsync(CALL_REPLY_MS - 1);
+    expect(replied).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(replied).toHaveBeenCalledTimes(1);
+    expect(h.fail).not.toHaveBeenCalled();
+    h.round.end();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.shown()).toEqual([["read"]]);
+  });
+
+  it("never runs a call that got a reply beside a later one, even if the program does not say that it broke off", async () => {
+    const h = setup({ announcedOnly: () => true, resultsFollowTheEnd: true });
+    h.round.announce("old", "write"); h.call("write", "old");
+    await vi.advanceTimersByTimeAsync(CALL_REPLY_MS);
+    h.round.announce("new", "write"); h.call("write", "new"); h.round.end();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.shown()).toEqual([["write:not-run", "write"]]);
   });
 
   it("drops and answers the calls of a broken try, so that a call that writes runs once", async () => {

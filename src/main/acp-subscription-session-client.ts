@@ -195,10 +195,15 @@ export interface AcpSubscriptionSessionInfo {
   readonly sessionId: string;
 }
 
+/** What the program says about its answers. Id and tool are its words: they may name a call, never run one. */
+export interface AcpSubscriptionAnswerNotes {
+  begin(): void;
+  /** `answerComplete`: the program said that its answer is finished, and this is its last call. */
+  announce(id: string, tool: string, answerComplete: boolean): void;
+}
+
 export interface AcpSubscriptionPromptInput {
-  /** Called for each tool call the program announces. Id and tool are the program's words: they may name a call, never run one.
-   * `answerComplete`: the program said that its answer is finished, and this is its last call. */
-  readonly onToolAnnounced?: (id: string, tool: string, answerComplete: boolean) => void;
+  readonly notes?: AcpSubscriptionAnswerNotes;
   text: string;
   // Original image bytes permitted only after ACP initialize negotiation.
   attachments?: readonly SubscriptionPromptAttachment[];
@@ -232,7 +237,7 @@ interface StartedPrompt {
   abortListener?: () => void;
   cancelTimer?: NodeJS.Timeout;
   cancelling: boolean;
-  readonly onToolAnnounced?: (id: string, tool: string, answerComplete: boolean) => void;
+  readonly notes?: AcpSubscriptionAnswerNotes;
   /** Grok Build: the calls of the answer by position, as it streams them, until each is announced. */
   readonly streamedCalls: Map<number, string>;
   answerEnded: boolean;
@@ -404,7 +409,7 @@ export class AcpSubscriptionSessionClient {
       reject: rejectCompletion,
       ...(input.abortSignal ? { abortSignal: input.abortSignal } : {}),
       cancelling: false,
-      ...(input.onToolAnnounced ? { onToolAnnounced: input.onToolAnnounced } : {}),
+      ...(input.notes ? { notes: input.notes } : {}),
       streamedCalls: new Map(),
       answerEnded: false,
     };
@@ -756,6 +761,7 @@ export class AcpSubscriptionSessionClient {
     if (active.answerEnded || sessionUpdate === "response_started") {
       active.streamedCalls.clear();
       active.answerEnded = false;
+      active.notes?.begin();
     }
     if (sessionUpdate === "response_started") return;
     // A call without an id or beyond the limit is never crossed off, so this answer counts as not known to be complete.
@@ -773,7 +779,7 @@ export class AcpSubscriptionSessionClient {
     const wrapped = title === "use_tool" && isRecord(update.rawInput) ? boundedString(update.rawInput.tool_name, MAX_ANNOUNCED_TOOL_LENGTH) : null;
     const streamed = [...active.streamedCalls].find(([, known]) => known === id);
     if (streamed) active.streamedCalls.delete(streamed[0]);
-    active.onToolAnnounced?.(id, wrapped ?? title, streamed !== undefined && active.answerEnded && active.streamedCalls.size === 0);
+    active.notes?.announce(id, wrapped ?? title, streamed !== undefined && active.answerEnded && active.streamedCalls.size === 0);
   }
 
   private handleNotification(method: string, params: unknown): void {
