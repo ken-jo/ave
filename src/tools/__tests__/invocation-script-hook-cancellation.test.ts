@@ -1,3 +1,4 @@
+import { COMMAND_LINE } from "../../__tests__/support/turn-start.js";
 import { describe, expect, it, vi } from "vitest";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
@@ -15,11 +16,11 @@ describe("invocation hook cancellation boundary", () => {
     const manager = { runPermissionRequest: vi.fn((_payload: HookDispatchPayload, options?: RunOneHookOptions) => {
       runnerSignal = options?.abortSignal;
       expect(turnExtensionPolicyContext.getStore()?.floor).toBe(floor);
-      expect(turnExtensionPolicyContext.getStore()?.ownerUnattended).toBe(true);
+      expect(turnExtensionPolicyContext.getStore()?.start).toBe(COMMAND_LINE);
       return held.promise;
     }) };
-    const running = turnExtensionPolicyContext.run({ allowExternalHooks: true, ownerUnattended: true, floor, abortSignal: caller.signal }, () =>
-      runScriptHook(manager as never, "perm", "network_probe", "builtin", "network", {}, "hook-session", { trustOrigin: "user-keyboard", ownerUnattended: true }));
+    const running = turnExtensionPolicyContext.run({ allowExternalHooks: true, start: COMMAND_LINE, floor, abortSignal: caller.signal }, () =>
+      runScriptHook(manager as never, "perm", "network_probe", "builtin", "network", {}, "hook-session", { trustOrigin: "user-keyboard", start: COMMAND_LINE }));
     caller.abort(new Error("owner stopped"));
     expect(await running).toEqual({ decision: "deny", reason: "Hook execution cancelled", results: [] });
     expect(runnerSignal?.aborted).toBe(true);

@@ -1,4 +1,5 @@
 // Commands an agent sent in runs nobody attended (heredoc bodies shortened), each refused then although the mode was Allow.
+import { COMMAND_LINE } from "../../__tests__/support/turn-start.js";
 import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -31,7 +32,7 @@ const ROUTES = {
   "a container guest": { shellExecution: { runsSandboxed: true }, disposableShellRoute: true as const, guestCwd: "/app", disposableSubstrate: { authority: "workload-broker" as const, id: "a".repeat(64) } },
   "no isolation": { shellExecution: { runsSandboxed: false } },
 };
-const NOBODY = { approvalSurface: "unavailable" as const, ownerUnattended: true };
+const NOBODY = { approvalSurface: "unavailable" as const, start: COMMAND_LINE };
 const READ = { trustOrigin: "file-content" as const, floor: { code: "other-principal" as const, reason: "This principal requires local approval for the action.", fromFileReads: true as const } };
 
 function check(command: string, context: Parameters<PermissionManager["checkDetailed"]>[4], mode: "allow" | "auto" | "strict" = "allow") {
