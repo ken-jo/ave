@@ -24,8 +24,9 @@ export function mockPosixShellChild(onChildClose?: (code: number | null, signal:
   });
   prepare.mockImplementationOnce(async (input, lifecycle) => ({
     narrowedWriteRoots: [],
+    unheldRules: [],
     carvedReadLimitedAt: undefined,
-    proxyPort: 1,
+    fromWaiting: false, waits: undefined, proxyPort: 1,
     holdsHostGit: false,
     retryStop: async () => false,
     checkBackend: () => {},

@@ -1,3 +1,5 @@
+import { heldLinuxFileDenies } from "./linux-saved-file-denies.js";
+import type { IsolatedFileDeny } from "./rules/scoped-rule-matcher.js";
 import { type ChildProcess, execFile, spawn, type StdioOptions } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { accessSync, constants, realpathSync, statSync } from "node:fs";
@@ -586,6 +588,8 @@ export async function linuxHolderPolicyModel(input: {
   readonly programs: { readonly launcher: string; readonly helper: string };
   readonly runtimeRoot: string;
   readonly signal?: AbortSignal;
+  /** The person's saved rules this start holds, and the start's own folders. */
+  readonly fileDenies?: { readonly rules: readonly IsolatedFileDeny[]; readonly own: readonly string[] };
 }): Promise<{ readonly model: PolicyModel; readonly mandatory: ReturnType<typeof buildMandatorySandboxWritePolicy> }> {
   const sensitive = getDefaultSensitiveWriteDenyEntries();
   const routingPaths = sensitive.map(entry => typeof entry === "string" ? entry : entry.path);
@@ -596,16 +600,21 @@ export async function linuxHolderPolicyModel(input: {
   // The read boundaries a shell's caller states for it, which a holder caller never passes: the sensitive read floor,
   // the Ave home and the sandbox private roots (the same set as a macOS holder's floor).
   const denyRead = [...getDefaultSensitiveReadDenyPaths(), ...aveHomeReadBoundaryRoots(), ...appOwnedSandboxPrivateRoots()];
+  const saved = await heldLinuxFileDenies({
+    denies: input.fileDenies?.rules ?? [], own: [...(input.fileDenies?.own ?? []), posix.dirname(input.programs.launcher), posix.dirname(input.programs.helper)],
+    lookups: input.lookups, signal, allowRead: input.allowRead, allowWrite: mandatory.allowWrite, floorPierces: input.floorPierces,
+  });
+  if (saved.unheld.length > 0) log.warn({ count: saved.unheld.length }, "saved file rules cover too much to look up for this start");
   const reads = await projectLinuxSavedSessionDenies({
     denyRead, userDenyRead, lookups: input.lookups,
-    grants: ["/", ...input.allowRead, ...mandatory.allowWrite, ...input.floorPierces], signal,
+    grants: ["/", ...saved.allowRead, ...saved.allowWrite, ...saved.floorPierces], signal,
   });
   const literalRows = mandatory.denyWrite.map(entry => policyFloorRow(typeof entry === "string" ? entry : entry.path, "ro", "protected-name", true));
   return {
     mandatory,
     model: linuxContainerPolicyModel({
-      allowRead: input.allowRead, allowWrite: mandatory.allowWrite, denyRead: reads.denyRead, userDenyRead: reads.userDenyRead,
-      floorPierces: input.floorPierces, derivedRows: [...reads.rows, ...literalRows], closedGitContainers: mandatory.closedGitContainers,
+      allowRead: saved.allowRead, allowWrite: saved.allowWrite, denyRead: reads.denyRead, userDenyRead: reads.userDenyRead,
+      floorPierces: saved.floorPierces, derivedRows: [...saved.rows, ...reads.rows, ...literalRows], closedGitContainers: mandatory.closedGitContainers,
       programs: input.programs, runtimeRoot: input.runtimeRoot,
     }),
   };

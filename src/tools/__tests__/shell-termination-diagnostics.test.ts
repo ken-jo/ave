@@ -52,7 +52,7 @@ vi.mock("../mxc-posix-shell-launch.js", async () => {
     prepareMxcPosixShellLaunch: vi.fn(async (_input: unknown, lifecycle: import("../contained-shell-lifecycle.js").ContainedShellLifecycle) => {
       containerLaunch.prepared?.();
       return {
-        carvedReadLimitedAt: undefined, proxyPort: 1, narrowedWriteRoots: containerLaunch.narrowedWriteRoots,
+        carvedReadLimitedAt: undefined, proxyPort: 1, unheldRules: [], narrowedWriteRoots: containerLaunch.narrowedWriteRoots,
         // As the real route: macOS spends a permit at the workload's grant, Linux before start.
         spendsPermitAtGrant: process.platform !== "linux",
         start(_label: string, authorize: (grant: () => boolean) => Promise<boolean>) {

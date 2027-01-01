@@ -1,3 +1,4 @@
+import { bindExtensionFileDenies } from "../permissions/rules/scoped-rule-matcher.js";
 import type { SubscriptionConnectionReader } from "../engine/turn/active-chat-model.js";
 import type { ProviderFetch } from "../engine/llm/marketplace-provider-fetch.js";
 import { postNotice } from "./desktop-loopback.js";
@@ -113,6 +114,7 @@ export async function createPermissionManager(): Promise<PermissionManager> {
   ]);
 
   await permissionManager.loadRulesFromFile();
+  bindExtensionFileDenies(() => permissionManager.savedFileDeniesOfOpenProjects());
   return permissionManager;
 }
 

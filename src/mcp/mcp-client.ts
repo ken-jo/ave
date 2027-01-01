@@ -83,6 +83,7 @@ import {
   trackManagedChildProcess,
 } from "../main/managed-child-processes.js";
 import { canonicalizePathForMatch } from "../permissions/sensitive-paths.js";
+import { assertExtensionFoldersOpen, extensionFileDenies } from "../permissions/rules/scoped-rule-matcher.js";
 import { assertExtensionStartAllowed, getUserReadDenies, getUserWriteDenies, probeExtensionStart, userReadDenyCovering } from "../permissions/os-sandbox.js";
 import { grantInstalledStart, mcpStdioStartIdentity, mcpStdioStartKey, takeExtensionStartGrant } from "../permissions/extension-start-consent.js";
 import {
@@ -2152,6 +2153,7 @@ class StdioTransport implements McpTransport {
       if ([executable, script, this.config.cwd ?? this.config.sandboxRoot].some(path => path && denied(canonicalizePathForMatch(path)))) {
         throw new Error("mcp-policy-refused: Server path is denied");
       }
+      assertExtensionFoldersOpen(extensionFileDenies(), [executable, script, this.config.cwd ?? this.config.sandboxRoot].filter(path => path !== undefined));
     };
     const jobInput = () => ({
       attempt: this.attempt, args,

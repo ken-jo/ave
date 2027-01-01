@@ -2314,6 +2314,21 @@ describe("PermissionsTab unified permission rules", () => {
     expect(table).toHaveTextContent(healthy.pattern);
   });
 
+  it.each(["en", "ko"] as const)("says how far a saved file deny reaches, and that Read takes only deny, in %s", async (locale) => {
+    setLocale(locale);
+    const api = installApi([[]]);
+    const rules = [{ pattern: "Read(private/**)", action: "deny", scope: "user" }, { pattern: "Edit(locked/**)", action: "deny", scope: "user" },
+      { pattern: "Read(notes/**)", action: "allow", scope: "user", invalidReason: "read-takes-deny" }];
+    (api.permission.listScopedRules as unknown as ReturnType<typeof vi.fn>).mockResolvedValue({ rules, errors: [] });
+    await act(async () => { render(<PermissionsTab />); });
+    const table = await screen.findByTestId("permissions-rules-table");
+    const row = (pattern: string) => [...table.querySelectorAll("tr")].find(each => each.textContent?.includes(pattern));
+    expect(row("Read(private/**)")).toHaveTextContent(t("permissionsTab.readDenyReach"));
+    expect(row("Edit(locked/**)")).toHaveTextContent(t("permissionsTab.editDenyReach"));
+    expect(row("Read(notes/**)")).toHaveTextContent(t("permissionsTab.ruleReadTakesDeny"));
+    expect(row("Read(notes/**)")).not.toHaveTextContent(t("permissionsTab.readDenyReach"));
+  });
+
   it.each(["en", "ko"] as const)("says a saved exact or prefix shell rule runs matching commands outside the sandbox unasked in %s", async (locale) => {
     // Host-shell row of the permission decision tree (owner 2026-10-29): with the sandbox off or unavailable, a saved exact OR
     // prefix allow rule runs matching commands without asking; the approval card says the same.

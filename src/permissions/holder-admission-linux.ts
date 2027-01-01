@@ -48,12 +48,14 @@ export async function captureLinuxHolderRows(input: {
   readonly route: ProvenLinuxHolderRoute;
   readonly runtimeRoot: string;
   readonly signal?: AbortSignal;
+  readonly fileDenies?: Parameters<typeof linuxHolderPolicyModel>[0]["fileDenies"];
 }): Promise<LinuxHolderRows> {
   await prepareBirthTimeProbe();
   const base = posixPolicyLookups(getPolicyHome(), false);
   const { model, mandatory } = await linuxHolderPolicyModel({
     allowRead: input.readRoots, allowWrite: input.writeRoots, floorPierces: input.floorPierces, lookups: base,
     programs: input.route.programs, runtimeRoot: input.runtimeRoot, ...(input.signal === undefined ? {} : { signal: input.signal }),
+    ...(input.fileDenies === undefined ? {} : { fileDenies: input.fileDenies }),
   });
   const watchedRoots = linuxHolderWatchedRoots(mandatory.allowWrite, input.longLived, input.runtimeRoot);
   return Object.freeze({

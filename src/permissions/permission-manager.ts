@@ -56,7 +56,7 @@ import { parseShellFloorCommand } from "./rules/shell-exfiltration.js";
 import { inspectShellCommand } from "./rules/literal-shell-inspection.js";
 import { ShellFloorContext, shellFloorInputExceeded, shellFloorParserBudgetExceeded } from "./rules/shell-floor-policy.js";
 import { prepareShellFloorInput, type ShellFloorInput } from "./rules/shell-literal-data.js";
-import { inspectPowerShellCommand, inspectPowerShellPermissionPaths, isLiteralPowerShellPwdOrEcho, parsePowerShellCommand, POWERSHELL_PROVIDER_VARIABLE_REASON,
+import { inspectPowerShellCommand, inspectPowerShellPermissionPaths, isLiteralPowerShellPwdOrEcho, mayOpenListedSubfolders, parsePowerShellCommand, POWERSHELL_PROVIDER_VARIABLE_REASON,
   powerShellProviderVariable, powerShellRuleShape, POWERSHELL_ALIAS_DEFINITION_REASON, POWERSHELL_DRIVE_MAPPING_REASON, POWERSHELL_DRIVE_REMOVAL_REASON, powerShellDriveMutation } from "./rules/powershell-exfiltration.js";
 import { isActiveBrokerGuestSubstrate, type DisposablePathPolicyRelaxation } from "./execution-router.js";
 import { getActiveWorkloadBrokerProjection, isWorkloadBrokerActive } from "../workload/runtime.js";
@@ -817,7 +817,13 @@ export class PermissionManager {
   private reviewerDegradedToRule = false;
   // Retained persisted reviewer preference for settings round trips; mode owns routing.
   private blockReadsOutsideWorkingDirectories = false;
-  private policyGeneration = 0;
+  private currentPolicyGeneration = 0;
+  private policyChanged: (() => void) | null = null;
+  private get policyGeneration(): number { return this.currentPolicyGeneration; }
+  private set policyGeneration(generation: number) {
+    this.currentPolicyGeneration = generation;
+    this.policyChanged?.();
+  }
   // How many of those steps only added or dropped a memory-only allow rule of one conversation or one template run (`addSessionRule`,
   // `addRunRule`, `endRun`). Such a step changes nothing but what a fresh rule match returns, so an approval card that was open across it
   // can be judged again instead of refused (`getPolicyContextEpoch`).
@@ -1011,6 +1017,11 @@ export class PermissionManager {
     return this.blockReadsOutsideWorkingDirectories;
   }
 
+  /** Called at every change of mode, rules or routes, whether or not a window shows it. */
+  setOnPolicyChanged(fn: () => void): void {
+    this.policyChanged = fn;
+  }
+
   // Wire the permission-config fan-out. Called once at boot; see broadcastConfigChanged for what fires it.
   setBroadcastConfigChanged(fn: () => void): void {
     this.broadcastConfigChanged = fn;
@@ -1076,8 +1087,10 @@ export class PermissionManager {
   // Settings
 
   setMode(mode: ExecutionMode): void {
-    if (this.mode !== mode) this.modeGeneration += 1;
+    if (this.mode === mode) return;
+    this.modeGeneration += 1;
     this.mode = mode;
+    this.policyChanged?.();
   }
 
   getMode(): ExecutionMode {
@@ -1687,10 +1700,21 @@ export class PermissionManager {
     return evaluateScopedRules(subject, state.projectRoot, this.rules, state.rules);
   }
 
-  /** The saved file denies for one call in a loaded project, asked again at each call so that a new rule holds at once. */
-  savedFileDenies(projectCwd: string): SavedFileDenies | undefined {
+  /** The saved file denies for one call, asked again at each call so that a new rule holds at once. */
+  async savedFileDenies(projectCwd: string): Promise<SavedFileDenies | undefined> {
+    await this.refreshUserRulesIfChanged();
+    await this.projectRuleScopes.ensureLoaded(projectCwd);
     const state = this.projectRuleScopes.stateFor(projectCwd);
-    return state.ok ? savedFileDenies(state.projectRoot, this.rules, state.rules) : undefined;
+    if (!state.ok) throw state.error;
+    return savedFileDenies(state.projectRoot, this.rules, state.rules);
+  }
+
+  /** The saved file denies of every project that is open, for processes that serve all of them. */
+  savedFileDeniesOfOpenProjects(): readonly SavedFileDenies[] {
+    const projects = this.projectRuleScopes.loaded().map(({ projectRoot, rules }) => savedFileDenies(projectRoot, this.rules, rules));
+    // Without a project there is nothing a relative rule could mean.
+    const anywhere = this.rules.filter(rule => /^(?:Read|Edit)\((?:\/|[A-Za-z]:\/)/u.test(rule.pattern));
+    return [savedFileDenies("/", anywhere), ...projects].filter(denies => denies !== undefined);
   }
 
   // the project scope's persisted rules (Settings list), or its load error.
@@ -2346,14 +2370,17 @@ export class PermissionManager {
     const stage = registeredUnattendedStageOf(context.sessionId) !== undefined;
     const mayBeProjectRead = category === "shell" && (context.onlyReadContent === true || context.readInPersonsTurn === true)
       && (turnExtensionPolicyContext.getStore()?.withholdSessionAuthority !== true || context.wokenBySchedule === true || stage);
+    // After content from outside a search of the subfolders may read files that nobody saw, as in Bash.
+    const searchesSubfolders = (mayBeProjectWork || mayBeProjectRead) && context.onlyFileReads !== true && context.ruleSubject?.kind === "shell" && context.ruleSubject.dialect === "powershell"
+      && mayOpenListedSubfolders(context.ruleSubject.command);
     const mayLift = (mayBeAllowedCommand || afterReading || mayBeProjectWork || mayBeProjectEdit || mayBeScheduleEdit || mayBeProjectRead) && context.floor?.code === "other-principal" && source === "builtin";
     return withLocalityDecision(() => {
       if (mayLift) {
         const before = this.evaluatePermissionInDecision(toolName, source, category, overlayTriggerOrigin, { ...context, floor: undefined, floorSetAside: true, reportUnattendedDenials: false });
-        if (mayBeAllowedCommand && before.pipelineRequest?.shellConversationGranted || mayBeProjectWork && before.pipelineRequest?.shell?.projectWork && this.runsAfterOutsideContent(before.pipelineRequest, context) || afterReading && this.isWorkAfterReading(before.pipelineRequest, category, context)
+        if (mayBeAllowedCommand && before.pipelineRequest?.shellConversationGranted || mayBeProjectWork && !searchesSubfolders && before.pipelineRequest?.shell?.projectWork && this.runsAfterOutsideContent(before.pipelineRequest, context) || afterReading && this.isWorkAfterReading(before.pipelineRequest, category, context)
           || mayBeProjectEdit && this.isRestorableProjectEdit(before.pipelineRequest, context)
           || mayBeScheduleEdit && before.pipelineRequest?.fileWrite?.headlessEdit?.restorable && this.isRestorableProjectEdit(before.pipelineRequest, context)
-          || mayBeProjectRead && this.isIsolatedProjectRead(before.pipelineRequest, context)
+          || mayBeProjectRead && !searchesSubfolders && this.isIsolatedProjectRead(before.pipelineRequest, context)
           // Rule "Nobody there": only the run with Allow on the command line still does everyday git work after content from outside.
           || context.unattendedGit?.line !== undefined && this.isUnattendedCommandLineRun(context) && before.pipelineRequest !== undefined && this.runsAfterOutsideContent(before.pipelineRequest, context)) return before;
         // Outside the project the floor stays, so the person answers and no reviewer; the card may be answered for the conversation.

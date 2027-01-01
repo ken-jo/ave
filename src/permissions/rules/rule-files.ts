@@ -82,6 +82,10 @@ function assertStorableSpecifier(pattern: string, spec: RuleSpecifier, action: P
   if (spec.kind === "bash" && spec.gitBash !== undefined && action !== "allow") {
     throw new RuleSpecifierError(pattern, "Git Bash rules save an allow");
   }
+  // The Linux isolation looks a pattern up when a command starts; over the whole disk it could not.
+  if (process.platform === "linux" && action === "deny" && (spec.kind === "read" || spec.kind === "edit") && /^\/[^/]*[*?]/u.test(spec.path) && spec.path.includes("**")) {
+    throw new RuleSpecifierError(pattern, "on Linux a pattern with ** must begin inside a folder");
+  }
   if (spec.kind === "read" && action !== "deny") {
     throw new ReadRuleActionError(pattern, "a Read rule closes a file or folder; save it as a deny");
   }

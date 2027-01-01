@@ -109,6 +109,11 @@ export class ProjectRuleScopes {
     return state;
   }
 
+  /** The projects whose rules are loaded now. */
+  loaded(): readonly Extract<ProjectRuleState, { ok: true }>[] {
+    return [...this.states.values()].filter(state => state.ok);
+  }
+
   // Sync lookup for the decision path; throws when the project was never loaded.
   stateFor(projectCwd: string): ProjectRuleState {
     const location = projectRulesLocation(this.baseDir, projectCwd);

@@ -73,7 +73,7 @@ import {
   type ToolExecutionResult,
 } from "./base.js";
 import { buildHostShellChildEnv, buildSafeChildEnv, isolatedShellNpmEnv } from "./safe-env.js";
-import { assertPreparedShellAvailable, holdPreparedWindowsNativeImages, prepareShellInvocation, matchesPreparedShellInvocation, preparedShellFacts, preparedShellToolUseId, preparedShellCommand, preparedShellCwdProbe, bindPreparedShellExecutableReadPaths, preparedShellExecutableReadPaths, disposePreparedShellInvocation, claimPreparedShellInvocation, transferPreparedShellInvocation, type PreparedShellInvocation } from "./prepared-shell-invocation.js";
+import { assertPreparedShellAvailable, preparedWaitingShell, type ReservedShell, holdPreparedWindowsNativeImages, prepareShellInvocation, matchesPreparedShellInvocation, preparedShellFacts, preparedShellToolUseId, preparedShellCommand, preparedShellCwdProbe, bindPreparedShellExecutableReadPaths, preparedShellExecutableReadPaths, disposePreparedShellInvocation, claimPreparedShellInvocation, transferPreparedShellInvocation, type PreparedShellInvocation } from "./prepared-shell-invocation.js";
 import { POWER_SHELL_AST_PARSER, containedPowerShellAstParser, normalizePowerShellAstSummary, type PowerShellArgument, type PowerShellAstSummary } from "./powershell-ast.js";
 import { resolveShellFilesystemPath } from "../shared/shell-filesystem-path.js";
 import { powerShellProviderPathReadings } from "../shared/shell-native-path.js";
@@ -131,13 +131,14 @@ import { createAveHomeBoundarySnapshot } from "../permissions/ave-home-boundary-
 import { openEgressInvocation, type ShellEgressContext } from "../permissions/egress-invocations.js";
 import { isWindowsPathAtOrUnder, mayIndicateMxcShellStartupFailure, mxcLauncherBackendCause, MXC_BASH_UNAVAILABLE_MESSAGE, MxcProtectedReadCoverageError, type MxcProtectedReadScan, parseMxcLauncherBackendError, powerShellMxcCommandLine } from "../permissions/mxc-windows.js";
 import { recheckWindowsContainerBackendAfterShellFailure, type WindowsBackendObservation } from "../permissions/windows-confinement-evidence.js";
-import { prepareMxcPosixShellLaunch } from "./mxc-posix-shell-launch.js";
+import { prepareMxcPosixShellLaunch, type WaitingPosixShell } from "./mxc-posix-shell-launch.js";
+import { isReleasableCommand } from "../permissions/mxc-extension-protocol.js";
 import { MxcCwdChangedError } from "../permissions/mxc-shell-supervisor-client.js";
 import { isSeatbeltProfileTooLarge } from "../permissions/seatbelt-profile.js";
 import { MxcRuntimeRootError, MxcRuntimeRootRemovedError, MxcRuntimeRootUnsupportedFilesystemError } from "../permissions/mxc-runtime-root.js";
 import { observeMxcShellFilesystem, prepareMxcShellLaunch, type MxcParserPreparationStage, type MxcShellLaunch, type MxcShellPreparationStage } from "./mxc-shell-launch.js";
 import { deferWatchedReceipt } from "../permissions/windows-watched-rows.js";
-import { createContainedShellLifecycle } from "./contained-shell-lifecycle.js";
+import { createContainedShellLifecycle, WaitingShellLostError } from "./contained-shell-lifecycle.js";
 import { buildMandatorySandboxWritePolicy, createSandboxWriteTest, SANDBOX_LOADER_ENTRIES, SANDBOX_NAMED_ENTRIES } from "../permissions/sandbox-write-policy.js";
 import { captureEffectNoApprover, currentEffectGateContext } from "../permissions/effect-enforcement.js";
 import { currentToolExecutionCwd } from "./execution-context.js";
@@ -3390,6 +3391,33 @@ function withIsolatedRead({ allowRead, floorPierces }: Pick<ReturnType<typeof ge
   return folder === undefined ? { allowRead, floorPierces } : { allowRead: [...allowRead, folder], floorPierces: [...floorPierces, folder] };
 }
 
+/** Why a command cannot run in the shell that waits for it. These keep a start of their own. */
+function waitingShellMisfit(input: Parameters<typeof runPosixContainerShell>[0]): string | undefined {
+  return input.spawnAuthorization !== undefined ? "one-time permit" : input.background?.start ? "background" : input.newRepositories?.length
+    ? "new repository" : input.isolatedRead !== undefined ? "private folder" : isReleasableCommand(input.commandLine) ? undefined : "too long";
+}
+
+/** About the time of an ordinary start: a waiting shell that takes longer has no gain left to give. */
+const WAITING_SHELL_START_LIMIT_MS = 300;
+
+/** A shell already on its way holds the warm supervisor, so that a short wait for it is quicker than a start from cold. */
+function standingShell(reserved: ReservedShell, signal: AbortSignal | undefined): Promise<WaitingPosixShell | undefined> {
+  return new Promise((resolve) => {
+    const settle = (shell: WaitingPosixShell | undefined): void => {
+      clearTimeout(limit);
+      signal?.removeEventListener("abort", giveUp);
+      resolve(shell);
+    };
+    const giveUp = (): void => {
+      reserved.release();
+      settle(undefined);
+    };
+    const limit = setTimeout(giveUp, WAITING_SHELL_START_LIMIT_MS);
+    signal?.addEventListener("abort", giveUp, { once: true });
+    void reserved.ready.then(settle, giveUp);
+  });
+}
+
 async function runPosixContainerShell(input: {
   readonly command: string;
   readonly commandLine: string;
@@ -3416,6 +3444,9 @@ async function runPosixContainerShell(input: {
   readonly background?: PosixBackgroundOptions;
   readonly transferPreparation?: () => () => void | Promise<void>;
   readonly assertLaunchAvailable?: () => void;
+  readonly waiting?: ReservedShell;
+  /** Among `readPaths`: the programs the command names. */
+  readonly programReads?: readonly string[];
 }): Promise<SpawnResult> {
   const lifecycle = createContainedShellLifecycle();
   const label = `tool:${input.toolName}:mxc-posix`;
@@ -3444,6 +3475,13 @@ async function runPosixContainerShell(input: {
     let launchAvailabilityFailure: unknown;
     try {
       input.signal?.throwIfAborted();
+      const misfit = input.waiting === undefined ? undefined : waitingShellMisfit(input);
+      if (misfit !== undefined) {
+        shellTaskLog.debug({ reason: misfit }, "waiting shell not used");
+        input.waiting?.release();
+      }
+      const waiting = misfit === undefined && input.waiting !== undefined ? await standingShell(input.waiting, input.signal) : undefined;
+      input.signal?.throwIfAborted();
       const writePaths = [...input.writePaths, input.homePath];
       const boundary = createAveHomeBoundarySnapshot(input.sessionId);
       const read = withSharedLookups(() => getBuiltinShellReadPolicy(
@@ -3466,6 +3504,7 @@ async function runPosixContainerShell(input: {
           TOOL_TIMEOUT_POLICY.containedHeadlessBackgroundMaxMs)
         : 0;
       const launch = await boundary.run(() => prepareMxcPosixShellLaunch({
+        ...(waiting === undefined ? {} : { waiting, programReads: input.programReads ?? [] }),
         egressToken: egress.token, commandLine: input.commandLine, cwd: input.cwd,
         ...(input.project === undefined ? {} : { project: input.project }),
         ...(input.enclosingRepository === undefined ? {} : { enclosingRepository: input.enclosingRepository }),
@@ -3486,7 +3525,7 @@ async function runPosixContainerShell(input: {
           return withReleaseFailures({ output: refusal, isError: true, metadata: {} }, await lifecycle.dispose(), "code");
         }
       }
-      observation = startShellObservation(input.command, input.cwd, egress.token);
+      if (!launch.fromWaiting) observation = startShellObservation(input.command, input.cwd, egress.token);
       const route = currentAgentObservationIdentity() === undefined ? undefined : requireObservedCommandRoute();
       assertShellRemoteAuthority();
       assertManagedChildProcessAdmissionOpen(label);
@@ -3502,7 +3541,7 @@ async function runPosixContainerShell(input: {
           throw error;
         }
       };
-      const { child, completion, readiness } = launch.start(label, async grant => {
+      const run = launch.start(label, async grant => {
         const decision = await authorize(() => {
           assertLaunchAvailable();
           return grant();
@@ -3515,6 +3554,16 @@ async function runPosixContainerShell(input: {
         assertLaunchAvailable();
         return true;
       });
+      const { child, completion, readiness } = run;
+      if ("granted" in run) {
+        // A waiting shell that failed before its go ran nothing: the command starts a shell of its own, and shows one block.
+        void completion.catch(() => {});
+        if (await run.granted === "lost") {
+          input.signal?.throwIfAborted();
+          throw new WaitingShellLostError();
+        }
+        observation = startShellObservation(input.command, input.cwd, egress.token);
+      }
       if (input.transferPreparation) lifecycle.defer(input.transferPreparation());
       started = child.pid !== undefined;
       // Own the spawned supervisor even when output setup throws.
@@ -3681,6 +3730,10 @@ async function runPosixContainerShell(input: {
       }
     } catch (error) {
       lifecycle.revoke();
+      if (error instanceof WaitingShellLostError) {
+        logReleaseFailures(label, await lifecycle.dispose());
+        throw error;
+      }
       const failures = await runReleaseSteps([
         async () => { await collector?.finish(true); },
         () => {
@@ -3723,7 +3776,12 @@ async function runPosixContainerShell(input: {
     return withReleaseFailures(result, await lifecycle.dispose(), "code");
   };
   const settled = execute().finally(() => foregroundShellTasks.delete(taskId));
-  const result = await Promise.race([settled, handoff]);
+  let result: SpawnResult;
+  try { result = await Promise.race([settled, handoff]); }
+  catch (error) {
+    if (!(error instanceof WaitingShellLostError)) throw error;
+    return runPosixContainerShell({ ...input, waiting: undefined });
+  }
   if (routeChanged) {
     signal?.throwIfAborted();
     throw new ConversationShellRouteChangedError();
@@ -3769,6 +3827,7 @@ export async function spawnWithSandbox(
     const { shell, homePath, environment } = preparedShellCommand(prepared);
     if (!homePath) throw new Error("Sandbox shell preparation has no owned HOME");
     const { argv, probe } = preparedShellCwdProbe(prepared);
+    const waiting = preparedWaitingShell(prepared);
     return await runPosixContainerShell({
       command, plan, commandLine: `exec ${[shell.cmd, ...argv].map(shellQuote).join(" ")}`, cwd: resolvedCwd,
       ...(project === undefined ? {} : { project }),
@@ -3781,6 +3840,7 @@ export async function spawnWithSandbox(
       signal, outputCaptureFactory, progress, ...(probe === undefined ? {} : { cwdProbe: probe }), spawnAuthorization,
       assertLaunchAvailable: () => assertPreparedShellAvailable(prepared),
       ...(background === undefined ? {} : { background, transferPreparation: () => transferPreparedShellInvocation(prepared) }),
+      ...(waiting === undefined ? {} : { waiting, programReads: preparedShellExecutableReadPaths(prepared).filter((path) => path !== shell.cmd) }),
     });
   } finally { await releaseClaim(); await cwdHold?.dispose(); }
 }
@@ -4960,7 +5020,7 @@ function isPurePowerShellMember({ type, member }: { type: string | null; member:
 }
 
 export function validatePowerShellAst(ast: PowerShellAstSummary): string | null {
-  return powerShellAstRefusal(ast)?.reason ?? null;
+  return powerShellAstRefusal(ast, false)?.reason ?? null;
 }
 
 /**
@@ -4977,11 +5037,13 @@ function bindsPowerShellPath(argument: PowerShellArgument, previous: PowerShellA
 }
 
 /** A dynamic filesystem operand is an unknown effect, reported only after every conclusive refusal. */
-function powerShellAstRefusal(ast: PowerShellAstSummary): { reason: string; unresolvedOperand?: true } | null {
+function powerShellAstRefusal(ast: PowerShellAstSummary, blockReadsOutsideWorkingDirectories: boolean): { reason: string; unresolvedOperand?: true } | null {
   const structural = validatePowerShellAstStructure(ast);
   if (structural) return { reason: structural };
   const names = ast.commands.map((command) => gatedPowerShellCommandNames(command.name ?? ""));
-  if (ast.commands.some((command, index) => (names[index] ?? []).some((name) => isDefinitePowerShellRecursion(name, command.arguments.slice(1))))) {
+  // As in Bash, a listing of subfolders is refused only where reading keeps to the working folders.
+  if (ast.commands.some((command, index) => (names[index] ?? []).some((name) => (blockReadsOutsideWorkingDirectories || name !== "get-childitem")
+    && isDefinitePowerShellRecursion(name, command.arguments.slice(1))))) {
     return { reason: POWERSHELL_RECURSIVE_TRAVERSAL_REASON };
   }
   const value = (argument: PowerShellArgument) => argument.kind === "parameter" ? argument.argument : argument;
@@ -5297,7 +5359,7 @@ function checkPowerShellAstPaths(
 ): ShellPathPolicyViolation | null {
   const cwdError = validateShellWorkingDirectory(cwd, sandboxRoot, extraAllowedDirectories, canonicalize);
   if (cwdError) return { kind: cwdError.startsWith("Sensitive") ? "sensitive-path" : "sandbox-boundary", reason: cwdError, path: cwd };
-  const refusal = powerShellAstRefusal(ast);
+  const refusal = powerShellAstRefusal(ast, blockReadsOutsideWorkingDirectories);
   if (refusal && !refusal.unresolvedOperand) {
     const variableCommand = refusal.reason === DYNAMIC_COMMAND_INVOCATION && ast.commands.some((command) => command.name === null
       && command.arguments[0]?.kind === "dynamic" && command.arguments[0].scriptBlock !== true);
@@ -5791,7 +5853,7 @@ export async function prepareContainedPowerShellVariableRead(parse: PreCardPower
       getBuiltinShellReadPolicy([cwd, ...writePaths, sandboxHome.path, ...linked.reads], undefined, sandboxHome.path, boundary, "mxc"));
     const sensitiveDenyWrite = await runWithSandboxWritePreflight(signal, () => withWindowsRuntimePathFacts(() => withLocalityDecision(getDefaultSensitiveWriteDenyPaths)));
     const { filesystem, vacantWriteDenies } = withWindowsRuntimePathFacts(() =>
-      powerShellMxcFilesystem([...writePaths, sandboxHome.path], readPolicy, sensitiveDenyWrite));
+      powerShellMxcFilesystem([...writePaths, sandboxHome.path], readPolicy, sensitiveDenyWrite, project));
     const policy = withWindowsRuntimePathFacts(() => boundary.run(() => observeMxcShellFilesystem({ cwd, filesystem, sandboxHome: sandboxHome.path,
       ...(physicalProject === undefined ? {} : { gitDiscovery: { project: physicalProject, vacantWriteDenies } }),
       ...(enclosingRepository === undefined ? {} : { enclosingRepository, enclosingReads: proof.enclosingReads }),
@@ -6218,8 +6280,8 @@ async function spawnPowerShellWithSandbox(
  * @internal — called only for a plan whose substrate is `mxc`.
  */
 function powerShellMxcFilesystem(writePaths: readonly string[], readPolicy: ReturnType<typeof getBuiltinShellReadPolicy>,
-  sensitiveDenyWrite: Awaited<ReturnType<typeof getDefaultSensitiveWriteDenyPaths>>) {
-  const mandatory = withLocalityDecision(() => buildMandatorySandboxWritePolicy(writePaths, undefined, sensitiveDenyWrite));
+  sensitiveDenyWrite: Awaited<ReturnType<typeof getDefaultSensitiveWriteDenyPaths>>, project?: string) {
+  const mandatory = withLocalityDecision(() => buildMandatorySandboxWritePolicy(writePaths, undefined, sensitiveDenyWrite, [], undefined, project));
   return {
     filesystem: {
       allowWrite: [...mandatory.allowWrite, ...mandatory.closedGitContainers.flatMap(({ openStores }) => openStores)],
@@ -6402,7 +6464,7 @@ async function spawnPowerShellInMxc(
     markParserTiming?.("sensitive-write-floor-ready");
     const { filesystem, vacantWriteDenies, narrowedWriteRoots } =
       withWindowsRuntimePathFacts(() => powerShellMxcFilesystem(sandboxWritePaths,
-        { ...readPolicy, ...withIsolatedRead(readPolicy, isolatedRead) }, sensitiveDenyWrite));
+        { ...readPolicy, ...withIsolatedRead(readPolicy, isolatedRead) }, sensitiveDenyWrite, projectDirectory));
     policyNotices = [...policyNotices, ...withheldWriteNotices(narrowedWriteRoots)];
     if (protectedRead && JSON.stringify(filesystem) !== JSON.stringify(protectedRead.filesystem)) {
       throw new MxcProtectedReadCoverageError(new Error("Container read scope changed"));

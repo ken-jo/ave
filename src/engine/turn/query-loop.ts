@@ -25,6 +25,7 @@ import type { CachedChatRequest, GuidanceInjectionSource, PreflightGuardOptions,
 import { isUserTurnMessage, type GenericMessage, type LLMProvider, type LLMVendor, type MessageMeta, type TokenUsage, type TokenUsageByModel, type ToolCallBlock, type ToolSchema } from "../llm/types.js";
 import { selectAssistantWireThinkingBlocks } from "../llm/assistant-wire-content.js";
 import { takeReadPointer } from "../../tools/file-read-state.js";
+import { endWaitingShell, keepShellWaiting } from "../../tools/waiting-shells.js";
 import { claudeThinkingIsAdaptive } from "../llm/thinking-route.js";
 import { setTypedOwnAddresses } from "../../permissions/egress-runtime.js";
 import { typedOwnAddressesIn, typedOwnAddressMeta } from "../typed-own-address.js";
@@ -54,7 +55,7 @@ import type {
 import { CALL_TOOL_NAME, TOOL_SEARCH_TOOL_NAME } from "../../tools/registry.js";
 import { MAX_TOOL_SEARCH_PER_TURN } from "../../shared/tool-exposure-policy.js";
 import { EDIT_TEXT_SCOPE } from "./file-batch-tools.js";
-import { batchSearchWords, isFileBatchSchema, resolveBatchCalls } from "./file-batch-offer.js";
+import { batchSearchWords, isFileBatchSchema, offersBash, resolveBatchCalls } from "./file-batch-offer.js";
 import { offersResultRead, resolveResultReads } from "./result-read.js";
 import { forwardCalls, handleToolSearch, looksUpExtension, type OfferedTools } from "./on-demand-tools.js";
 import { admitApprovalAnswer, approvalFailureKind, type ApprovalFailureKind, type ApprovalRequestInput } from "../../permissions/approval-gate.js";
@@ -1262,6 +1263,14 @@ export async function queryLoop(
           onRequestStarted: (request) => {
             self.lastCompactionTurn = undefined;
             requestStarted = true;
+            // The answer may run a command: its shell starts while the model works.
+            if (offersBash(toolSchemas) && !bounds.remoteControllerAuthority) {
+              keepShellWaiting({
+                sessionId: effectiveSessionId, cwd: self.getSessionExecutionCwd(), additionalDirectories: self.getTurnAdditionalDirectories(),
+                route: () => self.deps.permissionManager?.selectConversationShellRoute(effectiveSessionId),
+                savedFileDenies: () => self.deps.permissionManager?.savedFileDenies(self.getSessionExecutionCwd()),
+              });
+            }
             // A prefill ends in a partial answer, so repeating it would not be a prefix of the conversation.
             const prefix = self.history.noteRequestSent(requestRows, request.continuationPrefill !== true && !!self.provider);
             self.lastSentSystemPromptSha256 = systemPromptSha256(request.systemPrompt, request.tools);
@@ -2504,6 +2513,7 @@ export async function queryLoop(
     });
     return withServingIdentity({ text: t("be_conversationLoop.toolRoundLimitExceeded"), toolCalls: allToolCalls, usage: turnUsage, stopReason: "round-cap" });
     } finally {
+      endWaitingShell(effectiveSessionId);
       rollbackPendingGuidance();
       const referenced = new Set(self.history.getMessages().map((message) => message.meta?.outputArtifact?.captureId));
       for (const capture of ownedOutputCaptures) {

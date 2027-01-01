@@ -984,7 +984,8 @@ export function PermissionsTab({
         await refreshRules();
       } else {
         const message = res.error === "invalid-pattern" || res.error === "invalid-rule" || res.error === "parse-error"
-          ? t("permissionsTab.rulePatternInvalid")
+          ? t(!/^(?:Read|Edit)\(/u.test(pattern) ? "permissionsTab.rulePatternInvalid"
+            : pattern.startsWith("Read(") && newAction !== "deny" ? "permissionsTab.ruleReadTakesDeny" : "permissionsTab.ruleFileSpelling")
           : res.error === "duplicate-rule" ? t("permissionsTab.ruleDuplicate")
             : ipcFailureText("rule add", res, (code) => t("permissionsTab.errorRuleAddFailed", { error: code ?? "-" }));
         setRuleInputError(message);
@@ -1756,10 +1757,15 @@ export function PermissionsTab({
                         ) : null}
                         {rule.invalidReason !== undefined ? (
                           <p data-testid="permissions-rule-invalid" className="break-normal whitespace-normal font-sans text-tiny text-destructive">
-                            {rule.invalidReason === "retired-host-terminal" ? t("permissionsTab.ruleRetiredHostTerminal") : t("permissionsTab.ruleInvalidWildcardNotAllowlisted")}
+                            {rule.invalidReason === "retired-host-terminal" ? t("permissionsTab.ruleRetiredHostTerminal")
+                              : rule.invalidReason === "read-takes-deny" ? t("permissionsTab.ruleReadTakesDeny") : t("permissionsTab.ruleInvalidWildcardNotAllowlisted")}
                           </p>
                         ) : rule.action === "allow" && rule.pattern.startsWith("Bash(") ? (
                           <p data-testid="permissions-shell-outside-sandbox" className="break-normal whitespace-normal font-sans text-tiny text-muted-foreground">{t("permissionsTab.shellOutsideSandbox")}</p>
+                        ) : rule.action === "deny" && /^(?:Read|Edit)\(/u.test(rule.pattern) ? (
+                          <p data-testid="permissions-file-deny-reach" className="break-normal whitespace-normal font-sans text-tiny text-muted-foreground">
+                            {rule.pattern.startsWith("Read(") ? t("permissionsTab.readDenyReach") : t("permissionsTab.editDenyReach")}
+                          </p>
                         ) : null}
                       </td>
                       <td className="px-3 py-2"><Badge variant={rule.action === "allow" ? "default" : "secondary"}>

@@ -20,7 +20,8 @@ import { getDefaultSensitiveWriteDenyEntries, runWithSandboxWritePreflight, seat
 import { assertConfiguredLauncherEnvironment, buildLauncherEnvironment } from "./launcher-environment.js";
 import { atOrUnder, canonicalPath, posixPathFoldsCase, posixPolicyLookups, singleReadPosixLookups, type PosixFilesystemGrants, type PosixPolicyLookups } from "./mxc-posix.js";
 import { buildPolicyModel, policyGrantRow, type PolicyFloorRow, type PolicyModel } from "./policy-model.js";
-import { buildSeatbeltHolderProfile, rankSeatbeltPolicy, type SeatbeltHolderLabels } from "./seatbelt-profile.js";
+import { seatbeltHoldsFileDeny, buildSeatbeltHolderProfile, rankSeatbeltPolicy, type SeatbeltHolderLabels } from "./seatbelt-profile.js";
+import type { IsolatedFileDeny } from "./rules/scoped-rule-matcher.js";
 import { buildSeatbeltSandboxWritePolicy, type ClosedGitContainer } from "./sandbox-write-policy.js";
 import { getPolicyHome } from "../shared/policy-home.js";
 
@@ -80,10 +81,12 @@ export interface SeatbeltHolderFloors {
   readonly routingPins?: readonly string[];
   readonly closedGitContainers?: readonly ClosedGitContainer[];
   readonly lookups: PosixPolicyLookups;
+  /** The person's saved rules this start holds, and the start's own folders. */
+  readonly fileDenies?: { readonly rules: readonly IsolatedFileDeny[]; readonly own: readonly string[] };
 }
 
 /** The host's floors for a start with these write roots: `seatbeltHolderFloorRows` plus the write-root protections. */
-export async function captureSeatbeltHolderFloors(input: Pick<SeatbeltHolderLaunchInput, "cwd" | "writeRoots">, signal?: AbortSignal): Promise<SeatbeltHolderFloors> {
+export async function captureSeatbeltHolderFloors(input: Pick<SeatbeltHolderLaunchInput, "cwd" | "writeRoots">, signal?: AbortSignal, fileDenies?: SeatbeltHolderFloors["fileDenies"]): Promise<SeatbeltHolderFloors> {
   const sensitive = getDefaultSensitiveWriteDenyEntries();
   const mandatory = await runWithSandboxWritePreflight(signal, () => withSharedLookups(() => buildSeatbeltSandboxWritePolicy(
     [...input.writeRoots], undefined, sensitive.map(entry => typeof entry === "string" ? entry : entry.path))));
@@ -102,6 +105,7 @@ export async function captureSeatbeltHolderFloors(input: Pick<SeatbeltHolderLaun
     routingPins: Object.freeze(mandatory.routingPins),
     closedGitContainers: Object.freeze(mandatory.closedGitContainers),
     lookups: { ...lookups, foldsCase },
+    ...(fileDenies === undefined ? {} : { fileDenies: { ...fileDenies, rules: fileDenies.rules.filter(seatbeltHoldsFileDeny) } }),
   };
 }
 
@@ -173,7 +177,8 @@ export function composeSeatbeltHolderLaunch(input: SeatbeltHolderLaunchInput, ho
     || (!inChain && ![...grants.readonly, ...grants.readwrite].some(coversCwd))) {
     throw new SeatbeltHolderLaunchError("cwd-ungranted", `Container holder working directory is outside its filesystem grants: ${cwd}`);
   }
-  const profile = buildSeatbeltHolderProfile({ model, grants, lookups, unixSocketRoots: [], routingPins: host.routingPins, closedGitContainers: host.closedGitContainers, proxyPort, labels: input.labels });
+  const profile = buildSeatbeltHolderProfile({ model, grants, lookups, unixSocketRoots: [], routingPins: host.routingPins, closedGitContainers: host.closedGitContainers, proxyPort, labels: input.labels,
+    ...(host.fileDenies === undefined ? {} : { fileDenies: host.fileDenies }) });
   const env = Object.freeze(holderEnvironment(input.env, input.network));
   const argv = Object.freeze(["-p", profile, HOLDER_SHELL, "-c", HOLDER_READY_SHIM, "ave-holder", input.command, ...input.args]);
   const record = { profile, argv, env, cwd, proxyPort };

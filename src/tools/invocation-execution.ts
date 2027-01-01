@@ -1524,7 +1524,7 @@ export async function executeAuthorizedToolInvocation(
     const finalExecutionRouteGrant = finalizeExecutionRouteGrant === undefined
       ? executionRouteGrant
       : await finalizeExecutionRouteGrant();
-    const fileDenies = services.permissionManager?.savedFileDenies(executionCwd);
+    const fileDenies = await services.permissionManager?.savedFileDenies(executionCwd);
     const ctx: ToolExecutionContext = {
       ...executionContext,
       ...(fileDenies === undefined ? {} : { savedFileDenies: fileDenies }),

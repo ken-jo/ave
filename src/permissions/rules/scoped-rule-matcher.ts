@@ -6,6 +6,7 @@ import { resolveToolPathForPermission } from "../../shared/tool-path-resolution.
 import { expandLeadingTilde } from "../../shared/home-tilde.js";
 import { isPathWithin } from "../../plugins/plugin-storage-containment.js";
 import { caseFoldForMatch, createProjectMembership, foldCanonicalPathSeparators, isAdmissionDeniedPath, protectedControlEntryFor, resolvePathForPolicy } from "../sensitive-paths.js";
+import { t } from "../../i18n/index.js";
 import { validateDirectoryAddition } from "../allowed-directories.js";
 import type { PathEffect } from "../allowed-directories.js";
 import type { PermissionFloorCode } from "../decision-pipeline.js";
@@ -69,9 +70,12 @@ const MAX_REFUSAL_LINES = 50;
 
 type FileRuleSpecifier = Extract<RuleSpecifier, { kind: "edit" | "read" }>;
 
+/** macOS opens one file by a composed and by a decomposed name, so a rule means both. */
+const sameName = (name: string): string => process.platform === "darwin" ? name.normalize("NFC") : name;
+
 function matchesEditPattern(spec: FileRuleSpecifier, pattern: string, path: string): boolean {
   const fullPattern = spec.recursive ? `${pattern.replace(/\/$/, "")}/**` : pattern;
-  return (spec.recursive && caseFoldForMatch(path) === caseFoldForMatch(pattern)) || globMatch(path, fullPattern);
+  return (spec.recursive && caseFoldForMatch(sameName(path)) === caseFoldForMatch(sameName(pattern))) || globMatch(sameName(path), sameName(fullPattern));
 }
 
 function editPattern(spec: FileRuleSpecifier, root: string): string {
@@ -176,9 +180,28 @@ export function isolatedFileDenies(denies: SavedFileDenies | undefined): readonl
     filePatterns(fileSpecifier(rule), denies.root).map(path => ({ rule, access, path, pattern: containsGlobMetacharacter(path) })))));
 }
 
+let knownFileDenies: () => readonly SavedFileDenies[] = () => [];
+
+/** The app's permission manager answers for the processes that belong to no conversation: extensions, their workers and MCP servers. */
+export function bindExtensionFileDenies(source: () => readonly SavedFileDenies[]): void {
+  knownFileDenies = source;
+}
+
+export function extensionFileDenies(): readonly IsolatedFileDeny[] {
+  return [...new Map(knownFileDenies().flatMap(isolatedFileDenies).map(deny => [JSON.stringify([deny.access, deny.path]), deny])).values()];
+}
+
+/** Such a process starts with the closed files closed. It cannot start when a rule closes its program or its whole folder. */
+export function assertExtensionFoldersOpen(denies: readonly IsolatedFileDeny[], needed: readonly string[]): void {
+  for (const path of needed) {
+    const rule = denies.find(deny => deny.access === "read" && (denyCovers(deny, path) || withLocalityDecision(() => denyCovers(deny, resolvePathForPolicy(path)))))?.rule;
+    if (rule !== undefined) throw new Error(t("sandboxPolicy.savedRuleStopsExtension", { rule, path }));
+  }
+}
+
 /** Whether a deny closes the whole folder at `path`, by its name or by a folder above it. */
 export function denyCovers(deny: IsolatedFileDeny, path: string): boolean {
-  return withFoldersAbove(foldCanonicalPathSeparators(path)).some(at => globMatch(at, deny.path));
+  return withFoldersAbove(foldCanonicalPathSeparators(path)).some(at => globMatch(sameName(at), sameName(deny.path)));
 }
 
 const REFUSED_ACCESS = /permission denied|operation not permitted|read-only file system|access (?:is denied|to the path)|\bE(?:ACCES|PERM|ROFS)\b/iu;

@@ -345,6 +345,8 @@ interface SeatbeltProfileInput {
   readonly routingPins?: readonly string[];
   readonly closedGitContainers?: readonly ClosedGitContainer[];
   readonly enclosingRepository?: EnclosingRepositoryGrant;
+  /** The person's saved rules for files, and the folders of this run that no rule of theirs is about. */
+  readonly fileDenies?: SavedFileDenyInput;
 }
 
 export function buildSeatbeltShellProfile(input: SeatbeltProfileInput & {
@@ -352,8 +354,6 @@ export function buildSeatbeltShellProfile(input: SeatbeltProfileInput & {
   readonly allowLocalPorts?: boolean;
   /** Absent `.git` folders this one command may create. */
   readonly newRepositories?: readonly string[];
-  /** The person's saved rules for files, and the folders of this run that no rule of theirs is about. */
-  readonly fileDenies?: { readonly rules: readonly IsolatedFileDeny[]; readonly own: readonly string[] };
 }): string {
   let profile = buildSeatbeltProfile(input, input.proxyPort);
   if (input.allowLocalPorts) {
@@ -361,8 +361,16 @@ export function buildSeatbeltShellProfile(input: SeatbeltProfileInput & {
   }
   // Last, so that it stands above the rules for every `.git`; create and unlink are named because those rules name them.
   for (const path of input.newRepositories ?? []) profile += `(allow file-write* file-write-create file-write-unlink (subpath ${seatbeltQuotedString(path)}))\n`;
-  if (input.fileDenies !== undefined) profile += savedFileDenyForms(input.fileDenies.rules, input.fileDenies.own, input.lookups);
+  if (input.fileDenies !== undefined) profile += savedFileDenyForms(input.fileDenies, input.lookups);
   return assertSeatbeltProfileSize(profile, "Container shell");
+}
+
+interface SavedFileDenyInput {
+  readonly rules: readonly IsolatedFileDeny[];
+  /** The run's own home and temporary folder. */
+  readonly own: readonly string[];
+  /** Where a shell starts. */
+  readonly shellFolder?: string;
 }
 
 /** What the baseline opens so that a program can start. A rule on one of these, or inside one, still closes it; only a rule on a folder above leaves it open. */
@@ -372,16 +380,22 @@ const SYSTEM_FOLDERS = ["/bin", "/sbin", "/usr/bin", "/usr/sbin", "/usr/lib", "/
 /** A saved pattern read as the file tools read it: brackets and braces are part of a name. */
 function savedPatternBody(pattern: string): string {
   return pattern.replace(/\*\*\/|\*\*|\*|\?|[^*?]+/gu, token => token === "**/" ? "(.*/)?" : token === "**" ? ".*" : token === "*" ? "[^/]*"
-    : token === "?" ? "[^/]" : escapeSeatbeltRegex(token));
+    // The filter reads bytes, so beside one ASCII character `?` takes a run of others: wider than the file tools, never narrower.
+    : token === "?" ? "([^/]|[^ -~/]+)" : escapeSeatbeltRegex(token));
 }
 
-function savedFileDenyFilter(deny: IsolatedFileDeny): string {
-  return deny.pattern ? regexFilter(`^${savedPatternBody(deny.path)}(/.*)?$`) : pathFilter("subpath", deny.path);
+/** One name in both forms the disk may keep it in. macOS opens the same file by either. */
+function storedNames(path: string): readonly string[] {
+  return [...new Set([path.normalize("NFC"), path.normalize("NFD")])];
+}
+
+function savedFileDenyFilters(deny: IsolatedFileDeny): readonly string[] {
+  return storedNames(deny.path).map(path => deny.pattern ? regexFilter(`^${savedPatternBody(path)}(/.*)?$`) : pathFilter("subpath", path));
 }
 
 /** Whether this system can hold a saved rule as written. */
 export function seatbeltHoldsFileDeny(deny: IsolatedFileDeny): boolean {
-  try { savedFileDenyFilter(deny); return true; }
+  try { savedFileDenyFilters(deny); return true; }
   catch (error) {
     if (error instanceof SeatbeltDenyError) return false;
     throw error;
@@ -393,8 +407,10 @@ export function seatbeltHoldsFileDeny(deny: IsolatedFileDeny): boolean {
  * reading cannot be changed or moved either, since under another name it would be open. The folders above a closed path, as far as
  * the rule names them, cannot be moved away.
  */
-function savedFileDenyForms(rules: readonly IsolatedFileDeny[], own: readonly string[], lookups: PosixPolicyLookups): string {
+function savedFileDenyForms({ rules, own, shellFolder }: SavedFileDenyInput, lookups: PosixPolicyLookups): string {
   const kept = [...new Set(own.flatMap(path => [path, canonicalPath(path, true, lookups)])), "/dev"];
+  // A program that starts reads the root folder. The shell of macOS keeps the text of a here-document in its working folder.
+  const unheld = [pathFilter("literal", "/"), ...(shellFolder === undefined ? [] : storedNames(shellFolder).map(path => regexFilter(`^${escapeSeatbeltRegex(path)}/sh-thd-[0-9]+$`)))];
   const groups = new Map<string, { operations: string; open: readonly string[]; filters: Set<string> }>();
   const moves = new Set<string>(), named = new Set<string>();
   for (const deny of rules) {
@@ -403,20 +419,20 @@ function savedFileDenyForms(rules: readonly IsolatedFileDeny[], own: readonly st
     const open = [...kept, ...covered];
     const key = JSON.stringify([operations, open]);
     const group = groups.get(key) ?? { operations, open, filters: new Set<string>() };
-    group.filters.add(savedFileDenyFilter(deny));
+    for (const filter of savedFileDenyFilters(deny)) group.filters.add(filter);
     groups.set(key, group);
     const wildcard = deny.path.search(/[*?]/u);
     for (let parent = posix.dirname(wildcard === -1 ? deny.path : `${deny.path.slice(0, wildcard)}x`); parent !== "/"; parent = posix.dirname(parent)) {
-      moves.add(pathFilter("literal", parent));
+      for (const path of storedNames(parent)) moves.add(pathFilter("literal", path));
     }
     // A folder named inside a pattern: moved away, what it holds would match no more.
     if (wildcard !== -1) for (let end = deny.path.indexOf("/", wildcard); end !== -1; end = deny.path.indexOf("/", end + 1)) {
       const folder = deny.path.slice(0, end);
-      if (!/[*?]/u.test(posix.basename(folder))) named.add(regexFilter(`^${savedPatternBody(folder)}$`));
+      if (!/[*?]/u.test(posix.basename(folder))) for (const path of storedNames(folder)) named.add(regexFilter(`^${savedPatternBody(path)}$`));
     }
   }
   const outside = (filters: ReadonlySet<string>, open: readonly string[]) => `(require-all (require-any ${[...filters].join(" ")}) ${
-    open.map(path => `(require-not ${pathFilter("subpath", path)})`).join(" ")})`;
+    [...open.map(path => pathFilter("subpath", path)), ...unheld].map(filter => `(require-not ${filter})`).join(" ")})`;
   const forms = [...groups.values()].map(({ operations, open, filters }) => `(deny ${operations} ${outside(filters, open)})\n`);
   if (moves.size > 0) forms.push(`(deny ${MOVE_DENY} ${outside(moves, kept)})\n`);
   if (named.size > 0) forms.push(`(deny file-write-unlink ${outside(named, kept)})\n`);
@@ -444,7 +460,7 @@ export function buildSeatbeltHolderProfile(input: SeatbeltProfileInput & {
   if (!names.every(name => HOLDER_LABEL.test(name)) || new Set(names).size !== names.length) {
     throw new SeatbeltDenyError("profile-reserved-name", "Container holder labels are malformed");
   }
-  const profile = buildSeatbeltProfile(input, input.proxyPort);
+  const profile = buildSeatbeltProfile(input, input.proxyPort) + (input.fileDenies === undefined ? "" : savedFileDenyForms(input.fileDenies, input.lookups));
   const withLabels = `${profile}(deny mach-lookup (global-name-prefix ${JSON.stringify(HOLDER_LABEL_PREFIX)}))
 (allow mach-lookup ${names.map(name => `(global-name ${JSON.stringify(name)})`).join(" ")})
 `;
