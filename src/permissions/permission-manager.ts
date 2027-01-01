@@ -2315,12 +2315,15 @@ export class PermissionManager {
     const mayBeProjectEdit = category === "write" && context.fileWritePolicy !== undefined && context.onlyReadContent === true && this.modeFor(context) === "allow"
       && (context.readInPersonsTurn === true || this.isUnattendedCommandLineRun(context))
       && turnExtensionPolicyContext.getStore()?.withholdSessionAuthority !== true && registeredUnattendedStageOf(context.sessionId) === undefined;
-    const mayLift = (mayBeAllowedCommand || afterReading || mayBeProjectWork || mayBeProjectEdit) && context.floor?.code === "other-principal" && source === "builtin";
+    const mayBeProjectRead = category === "shell" && (context.onlyReadContent === true || context.readInPersonsTurn === true)
+      && turnExtensionPolicyContext.getStore()?.withholdSessionAuthority !== true && registeredUnattendedStageOf(context.sessionId) === undefined;
+    const mayLift = (mayBeAllowedCommand || afterReading || mayBeProjectWork || mayBeProjectEdit || mayBeProjectRead) && context.floor?.code === "other-principal" && source === "builtin";
     return withLocalityDecision(() => {
       if (mayLift) {
         const before = this.evaluatePermissionInDecision(toolName, source, category, overlayTriggerOrigin, { ...context, floor: undefined, floorSetAside: true, reportUnattendedDenials: false });
         if (mayBeAllowedCommand && before.pipelineRequest?.shellConversationGranted || mayBeProjectWork && before.pipelineRequest?.shell?.projectWork && this.runsAfterOutsideContent(before.pipelineRequest, context) || afterReading && this.isWorkAfterReading(before.pipelineRequest, category, context)
-          || mayBeProjectEdit && this.isRestorableProjectEdit(before.pipelineRequest, context)) return before;
+          || mayBeProjectEdit && this.isRestorableProjectEdit(before.pipelineRequest, context)
+          || mayBeProjectRead && this.isIsolatedProjectRead(before.pipelineRequest, context)) return before;
         // Outside the project the floor stays, so the person answers and no reviewer; the card may be answered for the conversation.
         if (category === "write" && context.fileWritePolicy?.insideProject === false && context.onlyFileReads && context.conversationAnswers !== undefined
           && this.asksOnlyAfterReading(before.pipelineRequest, context)) context = { ...context, conversationOffered: true };
@@ -2371,6 +2374,17 @@ export class PermissionManager {
     if (!request || request.floor || request.admissionDenial || request.exfiltration || request.secretRead || request.manualRerun ||
         request.headless && !isOwnComputerJob(context.remoteControllerAuthority) || request.unattended || request.routineTurn || request.ownerAway || request.userOwnedSurface) return false;
     return this.namesNoSecret(request, context);
+  }
+
+  /** An isolated command that is proven to only read, and names nothing but plain files of the project folders: it goes on like read_file and a build. */
+  private isIsolatedProjectRead(request: PermissionDecisionRequest, context: PermissionCheckContext): boolean {
+    const workFolder = context.invocationCwd ?? context.projectRulesCwd;
+    if (workFolder === undefined || request.shell?.sandboxed !== true || !request.shell.readOnlyProven || request.shell.unresolvedPath || request.exfiltration || request.secretRead
+      || decidePermission(request).outcome !== "allow" || !this.namesNoSecret(request, context)) return false;
+    const members = [workFolder, ...sanitizeAllowedDirectories(context.projectDirectories ?? [])].map((root) => createProjectMembership(root));
+    const inProject = (path: string): boolean => members.some((contains) => contains(path)) && protectedControlEntryFor(path) === undefined;
+    return inProject((context.ruleSubject?.kind === "shell" ? context.ruleSubject.cwd : undefined) ?? workFolder)
+      && (request.paths ?? []).every((path) => [path.lexical, path.canonical, path.runtimePath ?? path.canonical].every(inProject));
   }
 
   private namesNoSecret(request: PermissionDecisionRequest, context: PermissionCheckContext): boolean {

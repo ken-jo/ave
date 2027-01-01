@@ -559,6 +559,22 @@ describe("work after reading a file", () => {
       };
       const MIXED = [call("web_fetch"), READ];
 
+      it("goes on reading the project in isolation, with nobody here too, and asks for any other file", async () => {
+        const reads = shell === "bash" ? ["ls", "pwd", "cat notes.md", "rg x .", "cat notes.md | head -5"] : ["Get-ChildItem"];
+        const others = ["../outside/o.md", ".env", ".git/config", join(root, "outside", "o.md")].map((path) => `${shell === "bash" ? "cat" : "Get-Content"} ${path}`);
+        for (const mode of ["strict", "allow"] as const) for (const before of [MIXED, [READ, call("plugin_lookup")]]) {
+          for (const command of reads) {
+            expect(await cards(mode, before, command), `${mode} ${command}`).toBe("runs");
+            expect(await cards(mode, before, command, { overrides: { approvalSurface: "unavailable" } }), `nobody ${mode} ${command}`).toBe("runs");
+          }
+          for (const command of others) {
+            expect(await cards(mode, before, command), `${mode} ${command}`).toBe("card");
+            expect(await cards(mode, before, command, { overrides: { approvalSurface: "unavailable" } }), `nobody ${mode} ${command}`).toBe("refused");
+          }
+        }
+        expect(await cards("allow", MIXED, reads[0] ?? "", { options: { inputOrigin: "agent-message" } })).toBe("card");
+      });
+
       it.runIf(shell === "bash")("asks for a command over the analysis limit instead of ending the turn with an error", async () => {
         const command = `${Array.from({ length: 40 }, (_, at) => `cd d${at} || cd e${at}`).join("; ")}; cat x`;
         for (const mode of ["strict", "allow"] as const) for (const before of [[], MIXED]) expect(await cards(mode, before, command), mode).toBe("card");
