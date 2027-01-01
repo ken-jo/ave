@@ -559,6 +559,12 @@ describe("work after reading a file", () => {
       };
       const MIXED = [call("web_fetch"), READ];
 
+      it.runIf(shell === "bash")("asks for a command over the analysis limit instead of ending the turn with an error", async () => {
+        const command = `${Array.from({ length: 40 }, (_, at) => `cd d${at} || cd e${at}`).join("; ")}; cat x`;
+        for (const mode of ["strict", "allow"] as const) for (const before of [[], MIXED]) expect(await cards(mode, before, command), mode).toBe("card");
+        expect(await cards("allow", [], command, { overrides: { approvalSurface: "unavailable" } })).toBe("refused");
+      });
+
       it.each(["web_fetch", "mcp_lookup", "plugin_lookup", "agent_spawn"])("runs isolated project work without a card after a file read and %s", async (source) => {
         for (const before of [[READ, call(source)], [call(source), READ]]) {
           expect(await cards("allow", before, "npm test")).toBe("runs");
