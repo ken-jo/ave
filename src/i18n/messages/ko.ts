@@ -7409,7 +7409,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "commandRoute.reason.sandbox-off": "샌드박스 꺼짐",
   "commandRoute.reason.explicit-host": "호스트 실행 요청",
   "commandRoute.reason.git-bash-host": "Git Bash는 컨테이너에서 시작할 수 없음",
-  "commandRoute.approvalReason.git-bash-host": "컨테이너에서 셸을 시작할 수 없어, 저장된 규칙과 일치하지 않으면 실행할 때마다 로컬 승인이 필요합니다. 여기서는 Ave가 미리 확인할 수 있고, 시작하는 프로그램 파일이 같은 파일인지 확인되는 명령만 규칙으로 저장합니다.",
+  "commandRoute.approvalReason.git-bash-host": "컨테이너에서 셸을 시작할 수 없어, 저장된 규칙과 일치하지 않으면 실행할 때마다 로컬 승인이 필요합니다. 여기서는 Ave가 미리 확인할 수 있고, 시작하는 프로그램이 같은 파일인지 확인할 수 있는 디스크(NTFS)에 있는 명령만 규칙으로 저장합니다.",
   "commandRoute.authorization.approved-once": "이 명령에 한해 승인됨",
   "commandRoute.authorization.saved-project-rule": "저장된 프로젝트 규칙과 일치",
   "commandRoute.authorization.conversation-allow": "이 대화 동안 허용됨",
