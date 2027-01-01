@@ -181,11 +181,25 @@ describe("ordered admission, floors and explicit rules", () => {
       }
     }
   }
-  for (const [index, mode] of MODES.entries()) {
-    it(`a sandbox-unavailable session grant passes only that floor, and the ordinary stages still decide, in ${mode}`, () => {
+  for (const mode of MODES) {
+    // Owner answer 2027-01-01: a yes for the conversation on the no-isolation card covers the later commands of that conversation.
+    it(`a sandbox-unavailable session grant covers later commands, in ${mode}`, () => {
+      const evidence = request({ mode, tool: SHELL, shell: { ...SAFE_SHELL, sandboxed: false }, floor: { code: "sandbox-unavailable", reason: "No sandbox." },
+        floorSessionEligible: true, rules: { floorSession: "Session grant." } });
+      expect(decidePermission(evidence)).toMatchObject({ outcome: "allow", reasonCode: "floor-session-allow" });
+      // Allow mode answers these by itself, as with isolation.
+      const ownAnswer = mode === "allow" ? "allow" : "ask-forced";
+      expect(decidePermission({ ...evidence, shell: { ...evidence.shell!, destructive: true } }).outcome).toBe(ownAnswer);
+      expect(decidePermission({ ...evidence, secretRead: true }).outcome).toBe(ownAnswer);
+      expect(decidePermission({ ...evidence, rules: { ...evidence.rules, ask: "Ask rule." } }).outcome).toBe("ask-forced");
+      expect(decidePermission({ ...evidence, rules: { ...evidence.rules, deny: "Deny rule." } }).outcome).toBe("deny");
+      expect(decidePermission({ ...evidence, floor: { code: "protected-path", reason: "Protected." } }).outcome).toBe("ask-forced");
+      expect(decidePermission({ ...evidence, manualRerun: true }).outcome).toBe("ask-forced");
+    });
+    it(`a sandbox-unavailable session grant passes only that floor, in ${mode}`, () => {
       const evidence = request({ mode, tool: SHELL, shell: { ...SAFE_SHELL, sandboxed: false }, floor: { code: "sandbox-unavailable", reason: "No sandbox." },
         floorSessionEligible: true, rules: { floorSession: "Session grant." }, reviewer: { status: "success", level: "low" } });
-      expect(decidePermission(evidence).outcome).toBe(["ask-forced", "ask-forced", "allow"][index]);
+      expect(decidePermission(evidence).outcome).toBe("allow");
       expect(decidePermission({ ...evidence, rules: { ...evidence.rules, allow: "Allow rule." } })).toMatchObject({ outcome: "allow", reasonCode: "floor-session-allow" });
       expect(decidePermission({ ...evidence, rules: { ...evidence.rules, allow: "Allow rule." }, floorSessionEligible: undefined }).outcome).toBe("ask-forced");
       expect(decidePermission({ ...evidence, rules: { ...evidence.rules, allow: "Allow rule." }, headless: true }).outcome).toBe("deny");
