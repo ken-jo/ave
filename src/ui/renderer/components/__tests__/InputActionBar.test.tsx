@@ -193,10 +193,10 @@ function renderBar(overrides: Partial<BarProps & RowProps> = {}, width?: number,
     <TooltipProvider>
       <div data-testid="composer-frame" style={{ width }}>
         <ConversationModelContext.Provider value={conversation}>
-          <InputActionBar {...barProps} statusSlot={<ComposerStatusRow {...rowProps} />} />
+          <InputActionBar {...barProps} statusSlot={<ComposerStatusRow {...rowProps} />} trailingSlot={<span data-testid="ring-slot" />} />
         </ConversationModelContext.Provider>
       </div>
-      <ComposerSandboxRow statusRow={rowProps.statusRow} ringSlot={<span data-testid="ring-slot" />} />
+      <ComposerSandboxRow statusRow={rowProps.statusRow} />
     </TooltipProvider>,
   );
 }
@@ -458,7 +458,7 @@ describe("InputActionBar (unified bar)", () => {
     }
   });
 
-  it("renders the status sub-row in reversed order: ring (left) before permission · model · dot", () => {
+  it("keeps the status row on one line and the context ring beside the turn control", () => {
     const { getByTestId } = renderBar();
     const row = getByTestId("iab-status-row");
     expect(row).toHaveClass("flex-nowrap", "whitespace-nowrap");
@@ -467,8 +467,11 @@ describe("InputActionBar (unified bar)", () => {
     expect(getByTestId("iab-status-model").textContent).toContain("gpt-5.4");
     expect(getByTestId("iab-status-model").querySelector("svg")).toBeTruthy();
     const ringHost = getByTestId("iab-status-ring");
-    expect(getByTestId("iab-sandbox-row")).toContainElement(ringHost);
+    const trailing = getByTestId("iab-trailing");
+    expect(trailing).toContainElement(ringHost);
+    expect(trailing.firstElementChild).toBe(ringHost);
     expect(row).not.toContainElement(ringHost);
+    expect(getByTestId("iab-sandbox-row")).not.toContainElement(ringHost);
     expect(ringHost.querySelector('[data-testid="ring-slot"]')).toBeTruthy();
   });
 
@@ -1487,7 +1490,7 @@ function ComposerWithCard() {
     <TooltipProvider>
       <ConversationModelContext.Provider value={CONVERSATION}>
         <ComposerStatusRow statusRow={statusRow} onOpenPermissions={vi.fn()} enableThinkingChat={false} onToggleThinking={vi.fn()} onOpenModelSettings={vi.fn()} />
-        <ComposerSandboxRow statusRow={statusRow} ringSlot={null} />
+        <ComposerSandboxRow statusRow={statusRow} />
       </ConversationModelContext.Provider>
     </TooltipProvider>
   );

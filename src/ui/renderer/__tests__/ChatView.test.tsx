@@ -294,7 +294,7 @@ describe("ChatView", () => {
     });
   });
 
-  it("keeps tasks first in the action row and the context ring below the composer", async () => {
+  it("keeps tasks first in the action row and the context ring beside the turn control", async () => {
     const { container, emitSessionTasksChanged } = await renderApp({
       hasApiKey: true,
       history: {
@@ -334,8 +334,8 @@ describe("ChatView", () => {
       expect(statusRow?.contains(chip)).toBe(true);
       expect(statusRow?.firstElementChild).toBe(chip);
       expect(ring).not.toBeNull();
-      expect(frame?.contains(ring)).toBe(false);
-      expect(within(container).getByTestId("iab-sandbox-row").firstElementChild).toBe(ring);
+      expect(frame?.contains(ring)).toBe(true);
+      expect(within(container).getByTestId("iab-trailing").firstElementChild).toBe(ring);
     });
   });
 
