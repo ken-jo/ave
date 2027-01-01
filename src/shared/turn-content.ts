@@ -22,6 +22,12 @@ export interface TurnContent {
   readonly before: "nothing" | "commands" | "external";
 }
 
+/** Where a text comes from that something adds to the turn by itself. "installed": what an extension, a server or a skill says of itself, and saved memory. */
+export type AddedTextOrigin = "host" | "person" | "installed" | "outside";
+
+/** A text that does not say where it comes from counts as outside content. */
+export const isOutsideText = (added: { readonly origin?: AddedTextOrigin }): boolean => added.origin === undefined || added.origin === "outside";
+
 /** The record as it holds for one call, which carries its own origin. A call outside a turn, such as a denied one that is run again, has only that origin. */
 export const contentOfCall = (content: TurnContent | undefined, call: {
   trustOrigin: string; approvalReasonPrefix: string | undefined; stagedOrigin: string | null | undefined; remoteControllerAuthority?: RemoteControllerAuthority | undefined;

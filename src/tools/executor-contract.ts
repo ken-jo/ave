@@ -70,6 +70,8 @@ export interface ToolResult {
   refusedBeforeRun?: true;
   /** A helper's answer that holds nothing but what files gave, or nothing of the helper at all. Set for builtin tools only. */
   onlyFileReads?: true;
+  /** Something outside, such as the hook of an extension, added a text to this result, whatever the tool is. */
+  outsideText?: true;
   /** The command read a secret file, so its output counts like the content of a file (owner answer 2027-01-01). */
   readSecretFile?: true;
   /** How often this exact call was refused for want of an approver since something could last change in this turn. */

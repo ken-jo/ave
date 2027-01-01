@@ -175,7 +175,7 @@ export function continuedTurnHeldOtherInput(messages: readonly GenericMessage[])
 const hostRunResults = new WeakMap<ToolResult, { use: ToolUseBlock; origin: ToolTrustOrigin }>();
 
 /** Only host decoration preserves evidence, bound to the same invocation even if ids repeat. */
-export function decorateToolResult(result: ToolResult, changes: Pick<ToolResult, "content" | "is_error">): ToolResult {
+export function decorateToolResult(result: ToolResult, changes: Pick<ToolResult, "content" | "is_error" | "outsideText">): ToolResult {
   if (!("trustOriginAfter" in result)) return { ...result, ...changes };
   const evidence = hostRunResults.get(result);
   const { trustOriginAfter: _untrusted, ...rest } = result;

@@ -439,7 +439,7 @@ async function runTurnInSpan(
         reason: promptGate.reason,
       });
       const hookContext = hookInfluenceContext.getStore()?.context ?? [];
-      const refusal = hookContext.length ? `${refusalText}\n\n${hookContext.join("\n\n")}` : refusalText;
+      const refusal = hookContext.length ? `${refusalText}\n\n${hookContext.map(({ text }) => text).join("\n\n")}` : refusalText;
       callbacks?.onTextDelta?.(refusal);
       callbacks?.onTurnComplete?.(refusal);
       log.warn(
@@ -719,12 +719,12 @@ async function runTurnInSpan(
     userTurnAppended = true;
     const influence = hookInfluenceContext.getStore();
     if (influence) {
-      influence.onContext = (text) => {
+      influence.onContext = ({ text }) => {
         memoryCaptureTaint.add("staged-guidance");
         const row = self.history.append({ role: "user", content: text, meta: { hostInjectionId: randomUUID(), withinTurn: true, hostInputKind: "guidance" } });
         callbacks?.onGuidanceInjected?.(text, { messageId: row.meta.messageId });
       };
-      for (const text of influence.context) influence.onContext(text);
+      for (const added of influence.context) influence.onContext(added);
     }
     self.tracer.step("HISTORY_APPEND", {
       role: "user",

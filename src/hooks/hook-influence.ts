@@ -1,23 +1,34 @@
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
+import type { AddedTextOrigin } from "../shared/turn-content.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { redactForLLM } from "../audit/dlp-filter.js";
 import { MAX_HOOK_CONTEXT_CHARS, hookInvocationFailureReason, type ScriptHookInvocationResult } from "./script-hook-types.js";
 
+/** A text that a hook adds. */
+export interface HookText {
+  readonly text: string;
+  readonly origin: AddedTextOrigin;
+}
+
 export interface HookInfluenceScope {
-  readonly context: string[];
-  onContext?: (context: string) => void;
+  readonly context: HookText[];
+  onContext?: (context: HookText) => void;
 }
 
 export const hookInfluenceContext = new AsyncLocalStorage<HookInfluenceScope>();
-const controlContext = new WeakMap<object, readonly string[]>();
+const controlContext = new WeakMap<object, readonly HookText[]>();
 
-export function attachHookControlContext(control: object, context: readonly string[]): void {
+export function attachHookControlContext(control: object, context: readonly HookText[]): void {
   controlContext.set(control, Object.freeze([...context]));
 }
 
-export function hookContextForControl(control: object): readonly string[] {
+export function hookContextForControl(control: object): readonly HookText[] {
   return controlContext.get(control) ?? [];
 }
+
+/** A command in the settings is the person's, or their organization's; an extension or a web address is not. */
+export const hookTextOrigin = ({ hookSource, pluginOwner, handlerType }: Pick<ScriptHookInvocationResult, "hookSource" | "pluginOwner" | "handlerType">): AddedTextOrigin =>
+  hookSource === "plugin" || pluginOwner !== undefined || handlerType === "http" ? "outside" : "person";
 
 export function recordHookExecutionAudit(sessionId: string, results: readonly ScriptHookInvocationResult[]): void {
   for (const hook of results) {
@@ -48,10 +59,11 @@ export function recordHookContext(results: readonly ScriptHookInvocationResult[]
   const scope = hookInfluenceContext.getStore();
   if (!scope) return;
   for (const result of results) {
-    const context = attributedHookContext(result);
-    if (context && !scope.context.includes(context)) {
-      scope.context.push(context);
-      scope.onContext?.(context);
+    const text = attributedHookContext(result);
+    if (text && !scope.context.some((known) => known.text === text)) {
+      const added = { text, origin: hookTextOrigin(result) };
+      scope.context.push(added);
+      scope.onContext?.(added);
     }
   }
 }

@@ -856,7 +856,7 @@ export class ConversationLoop {
       rolePrompt: view.rolePrompt ?? null,
     }, memoryQuery, originSource, memoryUse) ?? [];
     if (this.permissionManager?.conversationShellRoute(this.sessionId) !== "host") return items;
-    return [...items, { key: "hostShell", text: t("shellExecution.conversationHostContext") }];
+    return [...items, { key: "hostShell", origin: "host", text: t("shellExecution.conversationHostContext") }];
   }
 
   /** The turn-context block this turn would write, measured against the copies still in history. */

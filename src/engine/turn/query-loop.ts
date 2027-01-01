@@ -1,4 +1,5 @@
-import { floorFromFileReads, holdsOnlyFiles, type TurnContent } from "../../shared/turn-content.js";
+import { floorFromFileReads, holdsOnlyFiles, isOutsideText, type TurnContent } from "../../shared/turn-content.js";
+import type { HookText } from "../../hooks/hook-influence.js";
 import { nobodyToAsk, startedOnCommandLine, type TurnStart } from "../../shared/turn-start.js";
 import { reasonToLeave, refusesImages, type StuckWatch } from "../orchestrator.js";
 import type { LeaveReason } from "../../shared/orchestrator.js";
@@ -188,7 +189,7 @@ export async function queryLoop(
       stuckWatch?: StuckWatch;
       /** Set while the turn runs on an easy model the orchestrator chose: moves it to the hard one, true when it did. */
       leaveEasy?: (reason: LeaveReason) => Promise<boolean>;
-      onStopHook?: (state: { toolCount: number; stopHookActive: boolean }) => Promise<string | undefined>;
+      onStopHook?: (state: { toolCount: number; stopHookActive: boolean }) => Promise<HookText | undefined>;
     },
   ): Promise<{
     text: string;
@@ -505,6 +506,8 @@ export async function queryLoop(
     };
     let toolTrustOrigin = bounds.toolTrustOrigin;
     const onOtherCommandContent = (): void => { bounds.onOtherContent("commands"); loopsWithOtherCommandContent.add(self); };
+    /** Something outside added a text by itself. It weighs on the turn and on memory like the answer of a web page. */
+    const onOutsideText = (): void => { bounds.onMemoryCaptureTaint?.("external-tool-result"); bounds.onOtherContent("external"); };
     // Staged origin only tightens; non-user guidance forces remaining write, shell, and network calls to ask.
     let stagedOrigin = overlayTriggerOrigin;
     // Activation writes, reads, and clears must use the same overridden session ID as sessionContext.
@@ -967,6 +970,7 @@ export async function queryLoop(
             turnContextBaseline(baseline),
           );
           if (rendered.text !== undefined) texts.push(rendered.text);
+          if (rendered.outside) onOutsideText();
           emitted = rendered.emitted;
         }
         if (progressNudgeText !== undefined) texts.push(progressNudgeText);
@@ -1771,10 +1775,11 @@ export async function queryLoop(
               callbacks?.onError?.(t("be_conversationLoop.stopHookContinuationCap", { max: MAX_STOP_HOOK_CONTINUATIONS }));
             } else if (assistantRoundsRun < effectiveMaxRounds) {
               stopHookContinuationsRun += 1;
+              if (isOutsideText(feedback)) onOutsideText();
               self.history.append({
                 role: "user",
-                content: t("be_conversationLoop.stopHookFeedback", { reason: feedback }),
-                meta: { hostInjectionId: randomUUID(), withinTurn: true, displayText: feedback, hostInputKind: "stop-hook-feedback" },
+                content: t("be_conversationLoop.stopHookFeedback", { reason: feedback.text }),
+                meta: { hostInjectionId: randomUUID(), withinTurn: true, displayText: feedback.text, hostInputKind: "stop-hook-feedback" },
               });
               continue;
             }
@@ -2370,6 +2375,7 @@ export async function queryLoop(
       // A web or extension call the host refused before it ran mixed nothing in, so it does not count for that rule; nor does a helper's answer
       // that holds nothing but what files gave.
       if (tookExternal(toolUsesForExecutor.filter((_, index) => toolResults[index]?.refusedBeforeRun !== true && toolResults[index]?.onlyFileReads !== true))) bounds.onOtherContent("external");
+      if (toolResults.some((result) => result.outsideText)) onOutsideText();
       if (turnTookMemoryContent(self.history.getMessages())
         // The output of a command an earlier turn started.
         || loopsWithOtherCommandContent.has(self) && toolUsesForExecutor.some(({ name }) =>

@@ -3,7 +3,7 @@ import { stopHookBlockFeedback } from "../../hooks/hook-contract.js";
 import type { ConversationLoopDeps } from "./types.js";
 import { createLogger } from "../../lib/logger.js";
 import { errorMessage } from "../../shared/error-message.js";
-import { recordHookContext, recordHookExecutionAudit } from "../../hooks/hook-influence.js";
+import { recordHookContext, recordHookExecutionAudit, type HookText } from "../../hooks/hook-influence.js";
 
 const log = createLogger("ave");
 
@@ -43,7 +43,7 @@ export async function fireContinuableStop(
   payload: import("../../hooks/script-hook-types.js").LifecycleEventPayload,
   sessionIdOverride?: string,
   cwd?: string,
-): Promise<string | undefined> {
+): Promise<HookText | undefined> {
     const manager = deps.scriptHookManager;
     if (!manager) return undefined;
     try {

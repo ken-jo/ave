@@ -102,7 +102,7 @@ describe("user hook event contract", () => {
       // Only a deliberate block may continue a stopped run; failures never do.
       const feedback = ({ block: "Policy requires a focused correction before proceeding.", decision: "Review required" } as Record<string, string>)[mode];
       expect(invocation.blockFeedback).toBe(feedback);
-      expect(stopHookBlockFeedback(result)).toBe(feedback);
+      expect(stopHookBlockFeedback(result)?.text).toBe(feedback);
     });
   }
 
