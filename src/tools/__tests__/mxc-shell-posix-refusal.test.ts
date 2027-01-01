@@ -22,6 +22,8 @@ import * as policyHome from "../../shared/policy-home.js";
 import * as filesystem from "../../shared/shell-filesystem-path.js";
 import { createContainedShellLifecycle } from "../contained-shell-lifecycle.js";
 import { prepareMxcPosixShellLaunch, startWaitingPosixShell } from "../mxc-posix-shell-launch.js";
+import { createPrivateReadHome } from "../../permissions/sandbox-process-home.js";
+import { forgetIssuedContainerHome, issuePrivateRead, liveSandboxProcessHomes, recordIssuedContainerHome } from "../../permissions/sandbox-home-registry.js";
 
 const harness = vi.hoisted(() => ({
   route: { kind: "os-sandbox", platform: "darwin", confidence: "verified", reason: "Contained shell" },
@@ -108,7 +110,7 @@ afterEach(async () => {
   }
 });
 
-const prepare = (options: { backgroundable?: boolean; cwdIdentity?: ReturnType<typeof captureShellWorkingDirectoryIdentity> } = {}) =>
+const prepare = (options: Partial<Parameters<typeof prepareMxcPosixShellLaunch>[0]> = {}) =>
   prepareMxcPosixShellLaunch({
     cwd, egressToken: invocation.token, commandLine: "printf control", env: { PATH: "/usr/bin:/bin" },
     allowRead: [cwd], allowWrite: [cwd], denyRead: [], floorPierces: [], timeoutMs: 0,
@@ -428,6 +430,55 @@ describe("POSIX container launch requests and refusals", () => {
   });
 });
 
+describe("a private folder of Ave for one command", () => {
+  let home = "";
+  let folder = "";
+  const make = (parent: string): void => {
+    home = join(parent, "ave-sandbox-home-private");
+    folder = join(home, "bundle-1");
+    mkdirSync(folder, { recursive: true });
+    recordIssuedContainerHome(home, parent);
+    liveSandboxProcessHomes.add(home);
+  };
+  beforeEach(() => make(join(root, "homes")));
+  afterEach(() => { liveSandboxProcessHomes.delete(home); forgetIssuedContainerHome(home); });
+
+  posixIt("is granted to the one launch that claims it", async () => {
+    const privateRead = issuePrivateRead(home, folder);
+    await expect(prepare({ privateRead, denyRead: [dirname(home)] })).resolves.toBeDefined();
+    await expect(prepare({ privateRead, denyRead: [dirname(home)] })).rejects.toThrow("not issued for this command");
+  });
+
+  posixIt.each([
+    ["the command may write there", () => ({ allowWrite: [cwd, home] })],
+    ["a deny lies in it", () => { mkdirSync(join(folder, "closed")); return { denyRead: [join(folder, "closed")] }; }],
+    ["it lies in the runtime folder", () => { liveSandboxProcessHomes.delete(home); forgetIssuedContainerHome(home); make(join(dirname(runtimeRoot), "homes")); return {}; }],
+  ])("refuses the launch when %s", async (_case, options) => {
+    const more = options();
+    await expect(prepare({ privateRead: issuePrivateRead(home, folder), ...more })).rejects.toThrow("Private folder cannot be granted");
+  });
+
+  posixIt("is granted from a HOME Ave makes for its own files, until that is cleaned up", async () => {
+    // The temp folder is reached through a link, as on macOS.
+    mkdirSync(join(root, "real"));
+    symlinkSync(join(root, "real"), join(root, "temp"));
+    vi.stubEnv("TMPDIR", join(root, "temp"));
+    const own = createPrivateReadHome();
+    const bundle = join(own.path, "bundle-1");
+    mkdirSync(bundle);
+    const late = issuePrivateRead(own.path, bundle);
+    try { await expect(prepare({ privateRead: issuePrivateRead(own.path, bundle) })).resolves.toBeDefined(); } finally { await own.cleanup({ waitForRemoval: true }); }
+    await expect(prepare({ privateRead: late })).rejects.toThrow("Private folder");
+  });
+
+  it("refuses the launch when its HOME was given back", async () => {
+    const privateRead = issuePrivateRead(home, folder);
+    liveSandboxProcessHomes.delete(home);
+    await expect(prepare({ privateRead })).rejects.toThrow("no longer held");
+    expect(harness.startSupervisor).not.toHaveBeenCalled();
+  });
+});
+
 describe("a macOS shell that waits for its command", () => {
   let waitingLife: ReturnType<typeof createContainedShellLifecycle>;
   const waitingReads = (): string[] => [cwd, "/bin/bash"];
@@ -456,7 +507,7 @@ describe("a macOS shell that waits for its command", () => {
     });
     return started;
   }
-  const command = (waiting: Awaited<ReturnType<typeof startWaitingPosixShell>>, options: { allowRead?: string[]; allowWrite?: string[]; denyRead?: string[]; programReads?: string[]; cwd?: string } = {}) =>
+  const command = (waiting: Awaited<ReturnType<typeof startWaitingPosixShell>>, options: { allowRead?: string[]; allowWrite?: string[]; denyRead?: string[]; programReads?: string[]; cwd?: string; privateRead?: ReturnType<typeof issuePrivateRead> } = {}) =>
     prepareMxcPosixShellLaunch({
       ...waitInput(), egressToken: invocation.token, commandLine: "exec /bin/bash -c ls", timeoutMs: 5000, backgroundable: true, waiting, ...options,
     }, lifecycle);
@@ -516,6 +567,32 @@ describe("a macOS shell that waits for its command", () => {
     expect(JSON.parse(started[1]?.request ?? "").process).toMatchObject({ commandLine: "exec /bin/bash -c ls", timeout: 5000 });
     started[1]?.exit();
     await run.completion;
+  });
+
+  posixIt("starts a command with a private folder on its own, even when the folder counts among its programs", async () => {
+    const started = supervisors();
+    const home = join(root, "homes", "ave-sandbox-home-private");
+    const folder = join(home, "bundle-1");
+    mkdirSync(folder, { recursive: true });
+    recordIssuedContainerHome(home, dirname(home));
+    liveSandboxProcessHomes.add(home);
+    try {
+      const closed = { denyRead: [dirname(home)] };
+      const waiting = await startWaitingPosixShell({ ...waitInput(), ...closed }, waitingLife);
+      const launch = await command(waiting, { ...closed, privateRead: issuePrivateRead(home, folder), programReads: [folder] });
+      expect(waitingLife.signal.aborted).toBe(true);
+      const run = launch.start("test:waiting", authorize, () => true);
+      expect("granted" in run).toBe(false);
+      await vi.waitFor(() => expect(started[1]?.granted).toEqual([undefined]));
+      expect(started[0]?.granted).toEqual([]);
+      expect(started[0]?.request).not.toContain("bundle-1");
+      expect(started[1]?.request).toContain("bundle-1");
+      lifecycle.revoke();
+      await run.completion;
+    } finally {
+      liveSandboxProcessHomes.delete(home);
+      forgetIssuedContainerHome(home);
+    }
   });
 
   posixIt("does not count the command's own programs as a difference", async () => {

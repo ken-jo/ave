@@ -34,7 +34,8 @@ import {
 import { buildPolicyModel, isPolicyFloorRow, isPolicyGrantRow, policyFloorRow, policyGrantRow, requiredWriteDenyRow, type PolicyFloorRow, type PolicyModel } from "../permissions/policy-model.js";
 import { SANDBOX_BARE_REPOSITORY_ENTRIES } from "../permissions/sandbox-write-policy.js";
 import { requireMxcContainerStartRoot } from "../permissions/mxc-runtime-root.js";
-import { assertIssuedContainerHomeInPlace, heldIssuedContainerHome, isIssuedContainerHome, issuedContainerHome } from "../permissions/sandbox-home-registry.js";
+import { assertIssuedContainerHomeInPlace, claimPrivateRead, heldIssuedContainerHome, heldPrivateRead, isIssuedContainerHome, issuedContainerHome,
+  type PrivateReadGrant } from "../permissions/sandbox-home-registry.js";
 import { holdGitFolders } from "../permissions/windows-directory-hold.js";
 import { claimMxcWatchedRows, hasWatchedWork, sweepWatchedRows, WatchedQuarantineError } from "../permissions/windows-watched-rows.js";
 import type { ContainedShellLifecycle } from "./contained-shell-lifecycle.js";
@@ -121,6 +122,8 @@ export interface PrepareMxcShellLaunchInput {
   readonly filesystem: Omit<MxcShellPolicyLists, "protectedFloor" | "userDenyRead">;
   /** The HOME the host created for this invocation: the one directory under the container runtime root it is granted. */
   readonly sandboxHome?: string;
+  /** The one private folder of Ave this one command may read, never write. A launch that cannot grant it is refused. */
+  readonly privateRead?: PrivateReadGrant;
   /** The child's secret-stripped environment. */
   readonly env: Readonly<Record<string, string>>;
   readonly timeoutMs: number;
@@ -173,7 +176,7 @@ function matchesRankedPath({ path, obligation }: MxcRankedPath, facts: WindowsPa
 }
 
 type MxcShellFilesystemInput = Pick<PrepareMxcShellLaunchInput,
-  "cwd" | "filesystem" | "sandboxHome" | "rowScope" | "gitDiscovery" | "matchedFolders" | "protectedReadScan" | "assertWorkingDirectory"> & {
+  "cwd" | "filesystem" | "sandboxHome" | "rowScope" | "gitDiscovery" | "matchedFolders" | "protectedReadScan" | "assertWorkingDirectory" | "privateRead"> & {
   readonly enclosingRepository?: EnclosingRepositoryGrant;
   /** The named targets of a scanned read in the enclosing repository. Only these are granted, not its root. */
   readonly enclosingReads?: readonly string[];
@@ -270,6 +273,12 @@ export function observeMxcShellFilesystem(input: MxcShellFilesystemInput, assert
     if ([...extraRead, ...extraWrite].some(path => insideBoundary(path) || insideClosedRoot(path))) {
       throw new Error("Enclosing repository overlaps protected state");
     }
+    const privateFolder = input.privateRead === undefined ? undefined : heldPrivateRead(input.privateRead);
+    if (privateFolder !== undefined && (scan !== undefined || scope !== undefined || insideBoundary(privateFolder.folder)
+      || !insideOwnWindowsSandboxHome(privateFolder.folder, privateFolder.home) || protectedReadDenyMatcher(userDenyRead)(privateFolder.folder) !== undefined)) {
+      throw new Error("Private folder cannot be granted to this command");
+    }
+    const privateRows = privateFolder === undefined ? [] : [privateFolder.folder];
     const writeDenies = enclosing === undefined ? [] : getUserWriteDenies();
     if (writeDenies.some(entry => typeof entry === "string" && (!winPath.isAbsolute(entry) || /[*?[\]{}]/u.test(entry)))) {
       throw new Error("Enclosing repository cannot represent the configured write deny");
@@ -281,9 +290,9 @@ export function observeMxcShellFilesystem(input: MxcShellFilesystemInput, assert
       ...writeDenies.map(entry => policyFloorRow(typeof entry === "string" ? entry : entry.path, "ro", "protected-name", true)),
     ];
     const model = shellPolicyModel({ ...scopedFilesystem, allowWrite, allowRead, denyRead, protectedFloor, userDenyRead }, enclosingControls);
-    const overlayModel = enclosing === undefined ? model : buildPolicyModel({
+    const overlayModel = enclosing === undefined && privateFolder === undefined ? model : buildPolicyModel({
       floors: model.rows.filter(isPolicyFloorRow), userGrants: [], extensionManifests: [],
-      launchGrants: [...model.rows.filter(isPolicyGrantRow), ...extraRead.map(path => policyGrantRow(path, "ro", "launch-grant", true)),
+      launchGrants: [...model.rows.filter(isPolicyGrantRow), ...[...extraRead, ...privateRows].map(path => policyGrantRow(path, "ro", "launch-grant", true)),
         ...extraWrite.map(path => policyGrantRow(path, "rw", "launch-grant", true))],
     });
     const grants = rankMxcFilesystem(overlayModel,
@@ -298,6 +307,12 @@ export function observeMxcShellFilesystem(input: MxcShellFilesystemInput, assert
         ...(enclosing === undefined ? {} : { gitLayouts: [...(scan.gitLayouts ?? []), enclosing], namedReads }),
         requiredPaths: [...(scan.requiredPaths ?? []), resolvePathForPolicy(input.cwd), ...(issuedHome === undefined ? [] : [issuedHome.home])],
       }, input.matchedFolders);
+    for (const folder of privateRows) {
+      if (!grants.readonly.some(row => windowsPathKey(row) === windowsPathKey(folder)) || grants.denied.some(row => isWindowsPathAtOrUnder(row, folder))
+        || grants.readwrite.some(row => isWindowsPathAtOrUnder(row, folder) || isWindowsPathAtOrUnder(folder, row))) {
+        throw new Error("Private folder cannot be granted to this command");
+      }
+    }
     if (enclosing !== undefined) {
       const has = (rows: readonly string[], path: string) => rows.some(row => windowsPathKey(row) === windowsPathKey(path));
       const protects = (path: string) => {
@@ -360,6 +375,10 @@ const MXC_TIMEOUT_MARGIN_MS = 30_000;
 export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, lifecycle: ContainedShellLifecycle): Promise<MxcShellLaunch> {
   const markTiming = input.markParserTiming ?? input.markTiming;
   const issuedHome = issuedContainerHome(input.sandboxHome);
+  if (input.privateRead !== undefined) {
+    claimPrivateRead(input.privateRead);
+    if (input.preparedReadPolicy !== undefined) throw new Error("Private folder cannot be granted to this command");
+  }
   const capability = detectMxcShellCapability();
   if (capability === undefined) throw new Error("Container shell route is unavailable");
   // Before anything is allocated: a runtime root that was not proved private refuses every container start.
