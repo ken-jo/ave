@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerBuiltinTools, registerRequestPluginMetaTool, registerToolSearchMetaTool } from "../tools.js";
 import { bootstrapCoreServices } from "../services.js";
 import { SubAgentRunner, exactToolScope } from "../../engine/subagent-runner.js";
-import { makeSubagentLoopDeps, patchLoopProvider } from "../../engine/__tests__/support/subagent-loop-fixtures.js";
+import { makeChildMetadataStore, makeSubagentLoopDeps, patchLoopProvider } from "../../engine/__tests__/support/subagent-loop-fixtures.js";
 import { workBoardOriginSessionId } from "../../shared/work-board-types.js";
 import { makeBasicConversationLoopDeps, said, toolRound } from "../../engine/__tests__/support/conversation-loop-fixtures.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
@@ -179,7 +179,7 @@ it("exposes exactly the scheduled read-only stage tools from the boot registry",
       parentDeps: makeSubagentLoopDeps(registry), toolRegistry: registry,
       subAgentMemoryManager: {
         ...makePromptMemorySource(),
-        sessions: { saveSession: async () => {}, saveSessionMetadata: async () => {} },
+        sessions: { saveSession: async () => {}, ...makeChildMetadataStore() },
       } as unknown as ConstructorParameters<typeof SubAgentRunner>[0]["subAgentMemoryManager"],
     });
     const result = await runner.spawn({

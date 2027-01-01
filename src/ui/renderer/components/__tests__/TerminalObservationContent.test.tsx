@@ -191,11 +191,21 @@ describe("agent terminal observation view", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
     expect(screen.getByTestId("terminal-observation-duration").textContent).toBe("· 14s");
     await emit(snapshot(2, [command({ startedAt: start, status: "failed", exitCode: 7, finishedAt: Date.now(), durationMs: 14_200 })]));
-    expect(screen.getByTestId("terminal-observation-status").textContent).toBe("에이전트 실행 완료");
+    expect(screen.getByTestId("terminal-observation-status").textContent).toBe("실패");
     expect(screen.getByTestId("terminal-observation-command-row").textContent).toContain("종료 코드 7");
     await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
     expect(screen.getByTestId("terminal-observation-duration").textContent).toBe("· 14s");
   });
+
+  it.each([["failed", "실패"], ["cancelled", "취소됨"], ["interrupted", "관찰 중지"]] as const)(
+    "says %s on top in the words of the command's own row", async (status, words) => {
+      await open();
+      await emit(snapshot(1, [command({ status, exitCode: null, finishedAt: Date.now(), durationMs: 10 })]));
+      const top = screen.getByTestId("terminal-observation-status");
+      expect(top.textContent).toBe(words);
+      expect(top.parentElement?.querySelector("svg")).toBeInstanceOf(SVGElement);
+      expect(screen.getByTestId("terminal-observation-command-row").textContent).toContain(words);
+    });
 
   it("releases and immediately hides the previous conversation when the session changes", async () => {
     const result = await open();

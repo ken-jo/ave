@@ -134,7 +134,7 @@ export async function projectLinuxSavedSessionDenies(input: {
       && (atOrUnder(canonicalBase, root, false) || atOrUnder(root, canonicalBase, false));
     if ((user && overlapsSessionRoot) || (generated.has(entry) && !user)) projected.set(entry, { pattern, user, walkFromRoot });
   }
-  const grants = input.grants.map(path => canonicalPath(path, false, lookups));
+  const grants = input.grants.map(path => canonicalPath(path, true, lookups));
   const listings: GlobWalkListings = new Map();
   const rows = await finishInTurns((function* () {
     const rows: ReturnType<typeof policyFloorRow>[] = [];
@@ -537,6 +537,10 @@ export function linuxContainerPolicyModel(input: {
   // Every Ave process's root, not only this one's: each has its own beside the others.
   const runtimeArea = mxcRuntimeRootsArea(runtimeRoot, "linux");
   const denyRead = input.denyRead.includes(runtimeArea) ? input.denyRead : [...input.denyRead, runtimeArea];
+  const lookups = posixPolicyLookups(getPolicyHome(), false);
+  // `app/[id]` is an everyday folder name. A grant always names one folder. What Ave closes does when it is there; what a
+  // person wrote as a pattern stays one.
+  const named = (path: string) => lookups.exists(path);
   const floors = [
     ...input.derivedRows,
     ...getDefaultSensitiveWriteDenyEntries().map(entry => policyFloorRow(typeof entry === "string" ? entry : entry.path, "ro", "protected-name", true)),
@@ -544,11 +548,10 @@ export function linuxContainerPolicyModel(input: {
       typeof entry === "string" ? entry : entry.path, "ro", "protected-name", typeof entry !== "string" && entry.literal === true,
     )),
     ...[input.programs.launcher, input.programs.helper].map(path => policyFloorRow(posix.dirname(path), "ro", "protected-name", true)),
-    ...denyRead.map(path => policyFloorRow(path, "denied", "read-boundary", false)),
-    ...protectedFloor.map(path => policyFloorRow(path, "denied", "secrets", false)),
+    ...denyRead.map(path => policyFloorRow(path, "denied", "read-boundary", named(path))),
+    ...protectedFloor.map(path => policyFloorRow(path, "denied", "secrets", named(path))),
     ...userDenyRead.map(path => policyFloorRow(path, "denied", "user-deny", false)),
   ];
-  const lookups = posixPolicyLookups(getPolicyHome(), false);
   const physical = (path: string) => canonicalPath(path, true, lookups);
   const floorPaths = floors.map(row => physical(row.path));
   const writableRoots = input.allowWrite.map(physical).filter(root => lookups.exists(root)
@@ -565,10 +568,10 @@ export function linuxContainerPolicyModel(input: {
     userGrants: [],
     extensionManifests: [],
     launchGrants: [
-      ...input.allowWrite.map(path => policyGrantRow(path, "rw", "launch-grant", false)),
-      ...["/", ...independentReads].map(path => policyGrantRow(path, "ro", "launch-grant", false)),
+      ...input.allowWrite.map(path => policyGrantRow(path, "rw", "launch-grant", true)),
+      ...["/", ...independentReads].map(path => policyGrantRow(path, "ro", "launch-grant", true)),
       ...closedGitContainerRows(input.closedGitContainers ?? []),
-      ...input.floorPierces.map(path => policyGrantRow(path, "ro", "floor-pierce", false)),
+      ...input.floorPierces.map(path => policyGrantRow(path, "ro", "floor-pierce", true)),
     ],
   });
 }

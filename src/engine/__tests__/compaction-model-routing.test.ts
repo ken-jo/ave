@@ -52,7 +52,7 @@ function makeLoop(selected = false) {
   vi.mocked(createProvider).mockImplementation((config: ProviderConfig) => providerFor(config.vendor));
   const subscriptionProviderFactory = vi.fn((selection: SubscriptionChatRuntimeSelection) => providerFor("openai", selection));
   const sessions = {
-    saveSession: vi.fn(), listSessions: vi.fn(() => []), loadSessionMetadata: vi.fn(() => null), saveSessionMetadata: vi.fn(async () => undefined),
+    saveSession: vi.fn(), listSessions: vi.fn(() => []), loadSessionMetadata: vi.fn(() => null), updateSessionMetadata: vi.fn(async () => undefined),
   };
   const loop = new ConversationLoop({
     settingsService: { get: (key: string) => key === "llm" ? llm : DEFAULT_SETTINGS.marketplace, getSecret: vi.fn(() => "route-secret"), getSecrets(keys: readonly string[]) { return readSecretsThrough(this, keys); }, },

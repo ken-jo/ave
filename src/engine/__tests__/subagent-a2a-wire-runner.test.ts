@@ -390,7 +390,7 @@ describe("SubAgentRunner A2A wire security contract", () => {
       ConversationLoop.prototype,
       "getSessionProjectRoot",
     ).mockReturnValue(binding.project.root);
-    const originalSave = store.sessions.saveSessionMetadata.bind(store.sessions);
+    const originalUpdate = store.sessions.updateSessionMetadata.bind(store.sessions);
     let signalWorkingSave!: () => void;
     const workingSaveEntered = new Promise<void>((resolve) => {
       signalWorkingSave = resolve;
@@ -399,19 +399,12 @@ describe("SubAgentRunner A2A wire security contract", () => {
     const workingSaveGate = new Promise<void>((resolve) => {
       releaseWorkingSave = resolve;
     });
-    let heldWorkingSave = false;
-    vi.spyOn(store.sessions, "saveSessionMetadata").mockImplementation(
+    // Pause the first transition before taking its lock so detach can win.
+    vi.spyOn(store.sessions, "updateSessionMetadata").mockImplementationOnce(
       async (...args) => {
-        const metadata = args[1];
-        if (
-          !heldWorkingSave &&
-          metadata.subAgentTaskState === "TASK_STATE_WORKING"
-        ) {
-          heldWorkingSave = true;
-          signalWorkingSave();
-          await workingSaveGate;
-        }
-        await originalSave(...args);
+        signalWorkingSave();
+        await workingSaveGate;
+        await originalUpdate(...args);
       },
     );
     const runTurn = vi
@@ -755,6 +748,72 @@ describe("SubAgentRunner A2A wire security contract", () => {
       expect(runTurn).not.toHaveBeenCalled();
     },
   );
+
+  it("preserves writes made during spawn and resume when committing the child state", async () => {
+    const runner = makeRunner();
+    const binding = makeBinding();
+    let childId = "";
+    vi.spyOn(ConversationLoop.prototype, "runTurn")
+      .mockImplementationOnce(async () => {
+        await store.sessions.updateSessionMetadata(childId, current => ({ ...current, summaryPreamble: "compacted" }));
+        return INPUT_REQUIRED_TURN;
+      })
+      .mockImplementationOnce(async () => {
+        await store.sessions.updateSessionMetadata(childId, current => ({ ...current, title: "renamed", modelPick: { pinned: true } }));
+        return COMPLETED_TURN;
+      });
+    const waiting = await runner.spawnFromA2AWire(
+      { messageText: "Start the work." }, binding,
+      { onDurablyLinked: async ({ childSessionId }) => { childId = childSessionId; } },
+    );
+    expect(waiting.ok).toBe(true);
+    expect(store.sessions.loadSessionMetadata(childId)).toMatchObject({
+      summaryPreamble: "compacted", subAgentTaskState: "TASK_STATE_INPUT_REQUIRED",
+    });
+    vi.spyOn(ConversationLoop.prototype, "getSessionProjectRoot").mockReturnValue(binding.project.root);
+    const resumed = await runner.resumeFromA2AWire(
+      { resumeId: childId, messageText: "continue" }, { handlerId: binding.handlerId },
+    );
+    expect(resumed.ok).toBe(true);
+    expect(store.sessions.loadSessionMetadata(childId)).toMatchObject({
+      title: "renamed", modelPick: { pinned: true }, summaryPreamble: "compacted",
+      sourceTools: ["noop", "read_tool_result_chunk"],
+      a2aWireHandlerId: binding.handlerId, subAgentTaskState: "TASK_STATE_COMPLETED",
+      budgetResumeCount: 1, resumeCount: 1, questionAnswerCount: 0,
+      cumulativeRounds: waiting.turnCount + resumed.turnCount,
+    });
+  });
+
+  it.each([
+    { sourceTools: [] },
+    { a2aWireHandlerId: "wire-handler-b" },
+    { originSessionId: "329f3d04-8ef3-40cf-96b8-4201fa3d1ce2", a2aWireInternalOrigin: "329f3d04-8ef3-40cf-96b8-4201fa3d1ce2" },
+    { cumulativeRounds: 9 },
+    { subAgentTaskState: "TASK_STATE_CANCELED", subAgentSuspensionReason: undefined, subAgentSuspensionPrompt: undefined },
+  ] satisfies Partial<SessionMetadata>[])("rejects a resume superseded before WORKING by %j", async (change) => {
+    const originSessionId = "2eb454b8-ed84-4261-8f58-4f486ee05f13";
+    const resumeId = makeResumeId(originSessionId);
+    const binding = makeBinding();
+    await saveWaitingMetadata(resumeId, originSessionId, {
+      a2aWireHandlerId: binding.handlerId, a2aWireInternalOrigin: originSessionId,
+    });
+    vi.spyOn(ConversationLoop.prototype, "getSessionProjectRoot").mockReturnValue(binding.project.root);
+    const runTurn = vi.spyOn(ConversationLoop.prototype, "runTurn").mockResolvedValue(COMPLETED_TURN);
+    const update = store.sessions.updateSessionMetadata.bind(store.sessions);
+    let superseded: SessionMetadata | null = null;
+    vi.spyOn(store.sessions, "updateSessionMetadata").mockImplementationOnce(async (...args) => {
+      await update(resumeId, current => ({ ...current, ...change }));
+      superseded = store.sessions.loadSessionMetadata(resumeId);
+      await update(...args);
+    });
+    const resumed = await makeRunner().resumeFromA2AWire(
+      { resumeId, messageText: "continue" }, { handlerId: binding.handlerId },
+    );
+    expect(resumed.ok).toBe(false);
+    expect(runTurn).not.toHaveBeenCalled();
+    expect(superseded).not.toBeNull();
+    expect(store.sessions.loadSessionMetadata(resumeId)).toEqual(superseded);
+  });
 
   it("preserves an explicit empty tool scope across INPUT_REQUIRED and wire resume", async () => {
     const runTurn = vi
@@ -1267,17 +1326,18 @@ describe("SubAgentRunner A2A wire security contract", () => {
         return await turn;
       },
     );
-    const originalSave = store.sessions.saveSessionMetadata.bind(store.sessions);
+    const originalUpdate = store.sessions.updateSessionMetadata.bind(store.sessions);
     let canceledSaveAttempts = 0;
-    vi.spyOn(store.sessions, "saveSessionMetadata").mockImplementation(
-      async (...args) => {
-        if (args[1].subAgentTaskState === "TASK_STATE_CANCELED") {
+    vi.spyOn(store.sessions, "updateSessionMetadata").mockImplementation(
+      (id, edit, options) => originalUpdate(id, current => {
+        const next = edit(current);
+        if (next?.subAgentTaskState === "TASK_STATE_CANCELED") {
           canceledSaveAttempts += 1;
           if (canceledSaveAttempts <= 2)
             throw new Error("simulated canceled metadata failure");
         }
-        await originalSave(...args);
-      },
+        return next;
+      }, options),
     );
     const cleanupTerminalRecipientMailbox = vi.fn(async () => ({
       ok: true as const,

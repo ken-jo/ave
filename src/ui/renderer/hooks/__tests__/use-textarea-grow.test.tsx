@@ -50,6 +50,17 @@ describe("useTextareaGrow", () => {
     expect(field.style.transition).toBe("");
   });
 
+  it("gives whole lines their exact height when the browser rounds the measured one down", () => {
+    scrollHeight.mockImplementation(() => 66);
+    const computed = vi.spyOn(window, "getComputedStyle").mockReturnValue(
+      { lineHeight: "17.5px", paddingTop: "7px", paddingBottom: "7px" } as CSSStyleDeclaration);
+    try {
+      expect(render(<Field text={"one\ntwo\nthree"} />).getByTestId("field").style.height).toBe("66.5px");
+    } finally {
+      computed.mockRestore();
+    }
+  });
+
   it("does nothing when the text did not change the height", () => {
     contentHeight = 32;
     scrollHeight.mockImplementation(() => contentHeight);

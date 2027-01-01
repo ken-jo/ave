@@ -154,17 +154,19 @@ export class PostTurnHookChain {
     try {
       if (this.deps.memoryManager && (detector.newTitle || ctx.extensionToolsHeldBack)) {
         const sessions = this.deps.memoryManager.sessions;
-        const sessionMeta = sessions.loadSessionMetadata(ctx.sessionId) ?? {};
-        if (detector.newTitle || !sessionMeta.extensionToolsHeldBack) {
-          await sessions.saveSessionMetadata(ctx.sessionId, {
-            ...sessionMeta,
-            ...(detector.newTitle ? { title: detector.newTitle } : {}),
-            ...(ctx.extensionToolsHeldBack ? { extensionToolsHeldBack: true } : {}),
-          });
-        }
-        if (detector.newTitle) {
+        const { sessionId, extensionToolsHeldBack } = ctx;
+        const { newTitle } = detector;
+        await sessions.updateSessionMetadata(sessionId, (current) => {
+          if (!newTitle && current?.extensionToolsHeldBack) return undefined;
+          return {
+            ...current,
+            ...(newTitle ? { title: newTitle } : {}),
+            ...(extensionToolsHeldBack ? { extensionToolsHeldBack: true } : {}),
+          };
+        });
+        if (newTitle) {
           // No user content in logs: the id and the title's length only.
-          log.info("update-title: session %s title set (%d chars)", ctx.sessionId, detector.newTitle.length);
+          log.info("update-title: session %s title set (%d chars)", sessionId, newTitle.length);
         }
       }
     } catch (err) {

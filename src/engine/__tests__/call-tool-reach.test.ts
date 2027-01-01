@@ -11,7 +11,7 @@ import { getLocale, setLocale } from "../../i18n/index.js";
 import { SubAgentRunner } from "../subagent-runner.js";
 import { makePromptMemorySource } from "../../prompts/__tests__/test-helpers.js";
 import { makeBasicConversationLoopDeps, makeTurnJournalStore, ENOUGH_TO_HOLD_BACK } from "./support/conversation-loop-fixtures.js";
-import { makeSubagentLoopDeps, patchLoopProvider } from "./support/subagent-loop-fixtures.js";
+import { makeChildMetadataStore, makeSubagentLoopDeps, patchLoopProvider } from "./support/subagent-loop-fixtures.js";
 
 const previousLocale = getLocale();
 beforeEach(() => { setLocale("en"); });
@@ -94,7 +94,7 @@ describe("call_tool reaches what this run is offered, and nothing else", () => {
       parentDeps: makeSubagentLoopDeps(toolRegistry, { permissionManager: makeBasicConversationLoopDeps({}).permissionManager }), toolRegistry,
       subAgentMemoryManager: {
         ...makePromptMemorySource(),
-        sessions: { ...makeTurnJournalStore(), saveSession: async () => undefined, saveSessionMetadata: async () => undefined, listSessions: () => [], listSessionsPage: () => [] },
+        sessions: { ...makeTurnJournalStore(), saveSession: async () => undefined, ...makeChildMetadataStore(), listSessions: () => [], listSessionsPage: () => [] },
         load: () => undefined,
       } as never,
     });
