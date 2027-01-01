@@ -17,6 +17,7 @@ import {
   type ApprovalGate,
   type ApprovalPort,
   isHostApprovalControllerRevoked,
+  isHostApprovalTimeoutDecision,
 } from "./approval-gate.js";
 import type { EgressApprovalAnswer, EgressApprovalRequester, ShellNetworkPermissionEvaluator } from "./egress-ask.js";
 
@@ -28,7 +29,7 @@ function exactNetworkRule(host: string, port: number): string | null {
 
 export const EGRESS_APPROVAL_DENY_REASONS = {
   denied: "denied by the user",
-  timeout: "network approval timed out",
+  unanswered: (host: string) => `nobody answered the question about ${host}`,
   rejected: "network approval answer was rejected",
   cancelled: "network approval was cancelled",
 } as const;
@@ -168,7 +169,9 @@ export function createApprovalGateEgressRequester(
     const outcome = approvalFailureKind(decision);
     if (outcome === "unavailable") {
       request.onNoApprover?.();
-      return { allow: false, reason: NO_APPROVER_MESSAGE, settledRefusal: true };
+      // An owner-away card that ran out reads as "no approver", but it was waited for like any other.
+      return { allow: false, reason: NO_APPROVER_MESSAGE, settledRefusal: true,
+        ...(isHostApprovalTimeoutDecision(decision) ? { unanswered: "owner-away" as const } : {}) };
     }
     if ((answer?.choice === "allow-once" || directAsk && answer?.choice === "allow-session") && decision.egressScope !== undefined && request.scopes.includes(decision.egressScope)) {
       if (forced && decision.egressScope !== "once") return { allow: false, reason: "A forced network approval is valid for one connection only." };
@@ -188,7 +191,7 @@ export function createApprovalGateEgressRequester(
       return { allow: true, scope: decision.egressScope, ...(forced ? { oneConnection: true as const } : {}),
         ...(request.byName && decision.egressScope === "once" ? { coversUnchecked: true as const } : {}) };
     }
-    if (outcome === "expired") return { allow: false, reason: EGRESS_APPROVAL_DENY_REASONS.timeout, settledRefusal: true };
+    if (outcome === "expired") return { allow: false, reason: EGRESS_APPROVAL_DENY_REASONS.unanswered(host), settledRefusal: true, unanswered: "person" };
     if (outcome === "cancelled") {
       const interrupted = request.abortSignal?.aborted && decision.rememberPattern === undefined;
       return { allow: false, reason: EGRESS_APPROVAL_DENY_REASONS.cancelled, ...(interrupted ? {} : { settledRefusal: true }) };

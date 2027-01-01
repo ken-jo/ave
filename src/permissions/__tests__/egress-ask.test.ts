@@ -1284,10 +1284,34 @@ describe("egress ask callback — shell calls", () => {
     signals.set(SHELL_TOKEN, controller.signal);
     answer = async (request) => {
       expect(request.abortSignal).toBe(controller.signal);
-      return { allow: false, reason: "network approval timed out" };
+      return { allow: false, reason: "network approval was cancelled" };
     };
     expect(await callback()({ host: "github.com", port: 443 }, listener(SHELL_TOKEN)))
-      .toEqual({ allow: false, reason: "network approval timed out" });
+      .toEqual({ allow: false, reason: "network approval was cancelled" });
+  });
+
+  it.each([
+    ["person", "nobody answered the question about github.com", "github.com"],
+    ["owner-away", EGRESS_DENY_REASONS.headless, undefined],
+  ] as const)("asks nothing more in a command after a card that ran out (%s), and answers every later connection with the same reason", async (unanswered, reason, unansweredHost) => {
+    const observations = vi.spyOn(terminalObservation, "observeAgentTerminalEgressDecision").mockClear();
+    try {
+      answer = async () => ({ allow: false, reason, settledRefusal: true, unanswered });
+      const ask = callback();
+      for (const host of ["github.com", "other.example", "github.com"]) {
+        expect(await ask({ host, port: 443 }, listener(SHELL_TOKEN))).toEqual({ allow: false, reason });
+      }
+      expect(asked).toHaveLength(1);
+      expect(observations.mock.calls.map(([, decision]) => decision.unansweredHost)).toEqual([unansweredHost, unansweredHost, unansweredHost]);
+      // Another command asks for itself.
+      signals.set(SHELL_TOKEN, new AbortController().signal);
+      answer = async () => ({ allow: false, reason: "denied by the user", humanDenied: true });
+      expect(await ask({ host: "github.com", port: 443 }, listener(SHELL_TOKEN))).toEqual({ allow: false, reason: "denied by the user" });
+      expect(await ask({ host: "other.example", port: 443 }, listener(SHELL_TOKEN))).toEqual({ allow: false, reason: "denied by the user" });
+      expect(asked).toHaveLength(3);
+    } finally {
+      observations.mockRestore();
+    }
   });
 
   it("denies without asking when asks are off, but keeps granted hosts", async () => {

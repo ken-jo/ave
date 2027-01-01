@@ -361,7 +361,7 @@ describe("shell egress human fallback termination", () => {
     const answer = createRequester(gate, permissionManager)(egressRequest());
     await cardSent(wc);
     permissionManager.setMode("strict");
-    await expect(answer).resolves.toEqual({ allow: false, reason: EGRESS_APPROVAL_DENY_REASONS.timeout, settledRefusal: true });
+    await expect(answer).resolves.toEqual({ allow: false, reason: "nobody answered the question about github.com", settledRefusal: true, unanswered: "person" });
   });
 
   // The one rule for answered cards (pending-answer-policy.ts): a sibling stage's "Allow for this run" leaves the answer standing.

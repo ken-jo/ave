@@ -309,7 +309,8 @@ export function TerminalObservationCommands({ observation, commands = observatio
                       <span data-testid="terminal-observation-decision-basis">{t("terminalObservation.decisionBasis", { basis: t(labels.basis) })}</span>
                       <span data-testid="terminal-observation-decision-scope">{t("terminalObservation.decisionScope", { scope: t(labels.scope) })}</span>
                     </div>
-                    {decision.reason ? <p>{decision.reason}</p> : null}
+                    {decision.unansweredHost ? <p>{t("terminalObservation.unanswered", { host: decision.unansweredHost })}</p>
+                      : decision.reason ? <p>{decision.reason}</p> : null}
                   </li>;
                 })}
               </ul> : null}
