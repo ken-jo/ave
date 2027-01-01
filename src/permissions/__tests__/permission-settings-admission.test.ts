@@ -9,6 +9,8 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
 import { AveHomeConfigurationUntrustedError, ensureAveHomePrivate, _resetAveHomePrivacyForTest } from "../../shared/ave-home.js";
+import { admitLocalRoute } from "../../shared/local-path-io.js";
+import { setWindowsDriveQueryForTest } from "../../shared/windows-drive-locality.js";
 import { migrateAveHomeConfiguration } from "../../shared/ave-home-configuration.js";
 import { createPermissionManager } from "../../boot/conversation.js";
 import { SettingsService } from "../../data/settings-store.js";
@@ -27,6 +29,7 @@ import { permissionsFilePath } from "../permissions-store.js";
 import { _resetAveHomeTrustForTest, evaluateAveHomeTrustAtBoot, readAveHomeInputSync } from "../../shared/ave-home-trust.js";
 import { writeUtf8FileAtomicSync } from "../../lib/atomic-file.js";
 
+vi.unmock("../../shared/windows-drive-locality.js");
 vi.mock("../permission-settings-store.js", async (importOriginal) => {
   const store = await importOriginal<typeof import("../permission-settings-store.js")>();
   return { ...store, readPermissionSettings: vi.fn(store.readPermissionSettings) };
@@ -292,5 +295,20 @@ describe("how often one call reads the permission settings", () => {
     const during = manager.getPolicyEpoch();
     expect(during).not.toBe(before);
     expect(reads).toHaveBeenCalledTimes(2);
+  });
+
+  it.runIf(process.platform === "win32")("answers that the settings could not be read when a drive query fails during the reading", async () => {
+    const manager = await createPermissionManager();
+    const before = manager.getPolicyEpoch();
+    setWindowsDriveQueryForTest(() => { throw new Error("drive query failed"); });
+    try {
+      vi.mocked(readPermissionSettings).mockImplementationOnce(() => {
+        admitLocalRoute("C:\\settings.json");
+        throw new Error("the failed query did not stop the reading");
+      });
+      expect(manager.getPolicyEpoch()).not.toBe(before);
+    } finally {
+      setWindowsDriveQueryForTest();
+    }
   });
 });

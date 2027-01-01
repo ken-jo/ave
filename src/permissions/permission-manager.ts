@@ -140,7 +140,7 @@ import type { ExecutionMode } from "../shared/permission-mode.js";
 import type { ApprovalSurface } from "../shared/authorization-required.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { isLexicallyWithinSandbox } from "../sandbox/path-validator.js";
-import { rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
+import { isLocalityFailure, rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
 import { t } from "../i18n/index.js";
 import { windowsDenyUnenforceableAtBoot, windowsObligationsApply } from "./admitted-obligation.js";
 import { createSerialQueue } from "../lib/with-file-lock.js";
@@ -1145,6 +1145,10 @@ export class PermissionManager {
   getPolicyContextEpoch(): string {
     // The same refreshes as `getPolicyEpoch`, so the two are read of one state whichever is asked first.
     this.refreshSettingsErrors();
+    return this.policyContextIdentity();
+  }
+
+  private policyContextIdentity(): string {
     return `${this.policyGeneration + this.modeGeneration - this.memoryRuleGeneration}:${this.projectRuleScopes.getRevision()}:${this.mode}`;
   }
 
@@ -1156,10 +1160,15 @@ export class PermissionManager {
 
   /** One decision, so that both questions may be answered from one reading of the settings. */
   private refreshSettingsErrors(): void {
-    withLocalityDecision(() => {
-      this.refreshPermissionStoreError();
-      this.refreshReviewerSettingsError();
-    });
+    try {
+      withLocalityDecision(() => {
+        this.refreshPermissionStoreError();
+        this.refreshReviewerSettingsError();
+      });
+    } catch (error) {
+      // A failed drive query spoils the whole decision. Both questions have recorded by then that the settings could not be read.
+      if (!isLocalityFailure(error)) throw error;
+    }
   }
 
   private refreshReviewerSettingsError(): string | undefined {
@@ -2140,10 +2149,8 @@ export class PermissionManager {
       ...(decision.reviewRequired ? { reviewer: { route: request.headless ? "headless" as const : "foreground-auto" as const } } : {}),
     };
     // Both identities of one moment, from one reading of the settings.
-    const { policyEpoch, policyContextEpoch } = withLocalityDecision(() => {
-      const epoch = this.requestPolicyEpoch(request);
-      return { policyEpoch: epoch, policyContextEpoch: unattended ? epoch : this.getPolicyContextEpoch() };
-    });
+    const policyEpoch = this.requestPolicyEpoch(request);
+    const policyContextEpoch = unattended ? policyEpoch : this.policyContextIdentity();
     const kind = request.tool.kind;
     const category = kind === "file-write" ? "write" : kind === "mcp" ? "network" : kind;
     const followsChat = (decision.reviewRequired || request.reviewer !== undefined) &&
