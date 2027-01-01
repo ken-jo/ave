@@ -2724,7 +2724,9 @@ export class PermissionManager {
     if (insideShellProject !== undefined) for (const touch of shellTouches) {
       const beyondProject = touch.secret !== null || !isApprovedShellOperand(touch.lexical, "lexical") || !isApprovedShellOperand(touch.canonical, "canonical") ||
         !ownStagePath(touch.lexical, touch.runtimePath ?? touch.canonical) && namesProtected(touch);
-      if (touch.effect === "read" && touch.secret === null) readsBeyondProject ||= beyondProject;
+      // A stage reads the protected files of its workspace by command as by tool.
+      if (beyondProject && unattended !== undefined && touch.effect === "read" && touch.secret === null && isApprovedShellOperand(touch.lexical, "lexical") && isApprovedShellOperand(touch.canonical, "canonical")) readsProtected = true;
+      else if (touch.effect === "read" && touch.secret === null) readsBeyondProject ||= beyondProject;
       else headlessTargetBlocked ||= beyondProject;
     }
     noteTouches(judgeTouches(shellTouches, {
