@@ -81,7 +81,9 @@ describe.each(SHELLS)("the commands Ave builds for git in %s", (dialect) => {
       git(project, "commit", "-q", "--allow-empty", "-m", message);
       const pushed = await run(dialect, push({ refs: ["HEAD:refs/heads/main", "HEAD:refs/heads/unmapped"], upstream: true }), over);
       expect(pushed, pushed.output).toMatchObject({ isError: false });
+      // The answer first: it names what stopped the refs.
       expect(pushed.output).not.toContain("could not be moved");
+      expect(git(project, "rev-parse", "refs/remotes/origin/main"), pushed.output).toBe(git(project, "rev-parse", "HEAD"));
     }
     const head = git(project, "rev-parse", "HEAD");
     expect(git(remote, "for-each-ref", "--format=%(refname) %(objectname)")).toBe(`refs/heads/main ${head}\nrefs/heads/unmapped ${head}`);
@@ -123,7 +125,11 @@ describe.each(SHELLS)("the commands Ave builds for git in %s", (dialect) => {
     expect(built.map(command => /^git '(?:-c' '[^']*' ')?(\w+)'/u.exec(command)?.[1])).toEqual(expect.arrayContaining(["hook", "fetch", "pull"]));
   });
 
-  it.runIf(!windows)("delete no ref of the project in a fetch or a pull, whatever fetch.prune and fetch.pruneTags say", async () => {
+  it.runIf(!windows).each([
+    ["the person's settings", "--global", "fetch.prune", "fetch.pruneTags"],
+    ["the project's settings", "--local", "fetch.prune", "fetch.pruneTags"],
+    ["the remote's settings", "--local", "remote.origin.prune", "remote.origin.pruneTags"],
+  ])("delete no ref of the project in a fetch or a pull when %s ask for it", async (_name, scope, ...keys) => {
     git(project, "remote", "add", "origin", "ssh://git@example.test/remote.git");
     git(project, "push", "-q", "origin", "HEAD:main", "HEAD:gone");
     git(project, "remote", "add", "other", "ssh://git@other.test/remote.git");
@@ -133,7 +139,7 @@ describe.each(SHELLS)("the commands Ave builds for git in %s", (dialect) => {
     git(other, "commit", "-q", "--allow-empty", "-m", "theirs");
     git(other, "tag", "theirs");
     git(other, "push", "-q", "origin", "HEAD:main", "theirs", ":gone");
-    for (const key of ["fetch.prune", "fetch.pruneTags"]) git(root, "config", "--global", key, "true");
+    for (const key of keys) git(project, "config", scope, key, "true");
     const names = (): string[] => git(project, "for-each-ref", "--format=%(refname)").split("\n");
     const before = names();
     for (const step of [fetch(), fetch({ flags: ["--tags"] }), fetch({ refs: ["main"] }), fetch({ merge: ["--no-rebase"], refs: ["main"] })]) {
