@@ -3022,8 +3022,12 @@ export class PermissionManager {
     const inApprovedStage = stageWorktreeRead && conversationEligible && ownStagePath(conversationCwd)
       && insideApprovedRoot(conversationCwd, context.approvedRoots ?? [], true);
     const verifiedHostRead = hostReadProven && (stageWorktreeRead ? inApprovedStage : hostPlan?.platform !== "win32" || inApprovedProject);
+    const gitProject = context.invocationCwd ?? projectRulesCwd ?? ruleSubject?.cwd;
+    const inGitProject = gitProject === undefined ? () => false : createProjectMembership(gitProject);
+    const gitReadsElsewhere = headless && (shellPaths?.projectGitRead || powerShellPaths?.projectGitRead)
+      && [...(shellPaths?.paths ?? []), ...(powerShellPaths?.paths ?? [])].some((path) => !inGitProject(path.lexical) || !inGitProject(path.canonical));
     // Only on a computer whose isolation is off. A PowerShell profile could give `git` another meaning, as for a saved rule without a person.
-    const gitWorkOnly = everydayGit.allowed && hostPlan?.requestedSandbox === false && (shellPaths?.gitWorkOnly === true || powerShellPaths?.gitWorkOnly === true
+    const gitWorkOnly = everydayGit.allowed && hostPlan?.requestedSandbox === false && !gitReadsElsewhere && (shellPaths?.gitWorkOnly === true || powerShellPaths?.gitWorkOnly === true
       && isPowerShellStartupPinned(hostPlan?.platform ?? process.platform, hostPlan));
     // PowerShell aliases can be redefined by a profile. The literal proof requires pinned startup.
     const pinnedPowerShellRead = parsedPowerShell !== undefined &&

@@ -698,7 +698,7 @@ describe("contained project work", () => {
         "$env:OUT='../z'; make", "$env:PATH='../bin'; make", "$env:PATH='sub'; make", "$env:NODE_OPTIONS='--require=./build.js'; npm test",
         "powershell -Command make", "cmd /c make", "Invoke-Expression make", "& $X build", "Start-Process make",
         "Copy-Item *.txt sub; make", "Remove-Item -Recurse sub; make", "make; git clean -fd", "make; curl https://example.invalid", "python -c 'run(\"x\")'", "$env:PATH='sub'; python -c run",
-        "../outside/check.ps1", ".\\.git\\check.ps1", ".\\scripts\\check.ps1 $X", "git status", "git status; make", "spps x; make", "cd..", "cd..; cp a.txt b.txt", "cd..; tool --out=z", "C:; cp a.txt b.txt", "C:; make", "more a.txt", "$env:LESSOPEN='./a.txt'; less a.txt", "ipmo ./a.txt", "saps make", "iex make", "mount x", "& .\\scripts\\check.ps1", ". .\\scripts\\check.ps1",
+        "../outside/check.ps1", ".\\.git\\check.ps1", ".\\scripts\\check.ps1 $X", "spps x; make", "cd..", "cd..; cp a.txt b.txt", "cd..; tool --out=z", "C:; cp a.txt b.txt", "C:; make", "more a.txt", "$env:LESSOPEN='./a.txt'; less a.txt", "ipmo ./a.txt", "saps make", "iex make", "mount x", "& .\\scripts\\check.ps1", ". .\\scripts\\check.ps1",
         "cd sub; Copy-Item ../a.txt ../../z; make", "cd sub; Get-Content ../../z | make", "cd leads-out; make", "cd .git; tool config", "make > .git/config", "$env:X=$(make); npm test", "$X='1'; make", "make *.txt", "make; ssh host", "New-Item -ItemType SymbolicLink -Path l -Target ../outside; tool l/z",
         "Copy-Item a.txt b.txt; git clean -fd", "Copy-Item a.txt b.txt; Copy-Item .env c.txt", "tool --% -x", "tool 'a\" ../z'", "Get-Unknown sub", "Import-Module ./a.txt", "make &", "make; node -e run &", "foreach ($i in 1) { make }", "function make { npm test }; make",
       ].map(command => ["powershell", command] as const),
@@ -706,6 +706,55 @@ describe("contained project work", () => {
       for (const mode of ["strict", "auto"] as const) {
         manager.setMode(mode);
         expect(projectCommand(command, {}, dialect).decision, mode).not.toBe("allow");
+      }
+    });
+
+    describe.each(["bash", "powershell"] as const)("git reads in %s", dialect => {
+      const answers = (command: string, extra: PermissionCheckContext = {}) => (["strict", "auto"] as const).map(mode => {
+        manager.setMode(mode);
+        return projectCommand(command, extra, dialect).decision;
+      });
+
+      it.each([
+        "git status", "git status --short", "git log --oneline -5", "git log -p -1", "git diff", "git diff --stat HEAD~1", "git diff HEAD~3..HEAD -- a.txt", "git show HEAD^", "git rev-parse HEAD",
+        "git branch --show-current", "git blame a.txt", "git ls-files", "git remote -v", "git rev-list --count HEAD", "git merge-base --is-ancestor a b", "git --version",
+        "git worktree list --porcelain", "git stash list", "git grep -n foo", "git grep -C3 foo -- sub", "git --no-pager log -1",
+        "git -C sub status", "git -C sub --no-pager diff -- ../a.txt", "git -C sub -C .. log",
+        "git status; git log -1", "git status; make", "cd sub; git status", "git diff | make",
+      ])("runs: %s", command => { expect(answers(command)).toEqual(["allow", "allow"]); });
+
+      it.each([
+        "git -c alias.x=!y x", "git -c core.pager=x log", "git -C sub -c core.pager=x log", "git --git-dir=x log", "git -p log", "git -C -C --git-dir=x log", "git -C sub", "git --version log", "git lg",
+        "git diff --output=x", "git --no-pager diff --output=../x", "git stash list --output=x", "git diff --ext-diff", "git grep --ext-diff foo", "git diff --textconv", "git log --textconv",
+        "git grep -O foo", "git grep -Oless foo", "git grep -nOless foo", "git grep --open-files-in-pager=x foo", "git grep --open foo", "git grep --no-index foo", "git grep -f a.txt", "git grep --textconv foo",
+        "git diff -- .env", "git -C sub diff -- ../.env", "git show HEAD:key.pem", "git grep foo -- .env", "git -C ~/.ssh log", "git -C $X status", "git -C leads-out status", "git -C sub diff -- ../leads-out/x",
+        "git worktree add ../w", "git worktree prune", "git stash", "git stash drop", "git -C sub add c.txt", "git --no-pager push", "git branch new", "git status; git push",
+      ])("still asks: %s", command => { expect(answers(command)).not.toContain("allow"); });
+
+      it("finds each `-C` folder from the one before", () => {
+        symlinkSync(join(root, "outside"), join(dir, "sub", "out"), "junction");
+        expect(answers("git -C sub -C out log")).not.toContain("allow");
+        expect(answers("git -C sub diff -- out/x")).not.toContain("allow");
+      });
+    });
+
+    it.each(["tool log leads-out", "git log ../outside", "git -C ../outside status", "git -C sub diff -- ../../outside/x", "cd ../outside; git status", "$env:GIT_DIR='x'; git status", "$env:GIT_PAGER='x'; git log", "git diff 'a\" \"--output=x'", "git grep 'a\" \"-Oless' foo"])(
+      "still asks in powershell: %s", command => { expect(projectCommand(command, {}, "powershell").decision).not.toBe("allow"); });
+
+    it("keeps the settings of another repository away from git without isolation and a person", async () => {
+      const plan = buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: false, activeCapability: { kind: "none", confidence: "verified", platform: "win32", reason: "fixture unavailable" } });
+      await manager.ensureProjectRulesLoaded(dir);
+      manager.setMode("allow");
+      for (const dialect of ["bash", "powershell"] as const) {
+        const runs = (command: string) => projectCommand(command, { headless: true, shellExecution: { runsSandboxed: false }, hostShellExecutionPlan: plan }, dialect).decision;
+        if (dialect === "bash") for (const command of ["git grep foo", "git -C sub log", "git rev-list HEAD", "cd ../outside; git log"]) expect(runs(command), `${dialect} ${command}`).toBe("allow");
+        for (const command of ["git -C ../outside status", "git -C ../outside log", "git -C ../outside grep foo", "cd ../outside; git grep foo", "cd ../outside; git --no-pager log", "cd ../outside; git stash list"]) expect(runs(command), `${dialect} ${command}`).toBe("deny");
+      }
+    });
+
+    it("does not run a git read in PowerShell for nobody there or outside the isolation", () => {
+      for (const extra of [{ headless: true }, { start: COMMAND_LINE }, { trustOrigin: "file-content" }, { shellExecution: { runsSandboxed: false }, hostShellExecutionPlan: undefined }] satisfies PermissionCheckContext[]) {
+        expect(projectCommand("git status", extra, "powershell").decision, JSON.stringify(extra)).not.toBe("allow");
       }
     });
 

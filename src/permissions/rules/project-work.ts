@@ -5,7 +5,7 @@ import { expandShellTildePaths } from "../../shared/home-tilde.js";
 import { analyzeShell, staticShellWord, type ShellCommand, type ShellRedirect, type ShellStatement } from "../../shared/shell-analysis.js";
 import { commandLeaf } from "../../shared/shell-effective-command.js";
 import { resolveShellFilesystemPath } from "../../shared/shell-filesystem-path.js";
-import { isReadOnlyShellLeaf, selectsExecutionTarget } from "../reviewer/host-risk-inspector.js";
+import { isReadOnlyGitLeaf, isReadOnlyShellLeaf, selectsExecutionTarget } from "../reviewer/host-risk-inspector.js";
 import { createPermissionPathEvidence, createProjectMembership, protectedControlEntryFor } from "../sensitive-paths.js";
 import { isPlainProjectPath } from "../touches.js";
 import { ENVIRONMENT_SELECTORS } from "./git-readonly-argv.js";
@@ -628,7 +628,8 @@ export function planWorkCommand(
     const folder = argv[1];
     return argv.length === 2 && folder !== undefined && !folder.startsWith("-") ? { ...command, enters: folder } : undefined;
   }
-  if (reads) return command;
+  // Bash hands its answer in; PowerShell asks the same check here.
+  if (reads || dialect === "powershell" && argv[0] === "git" && namesProgram(argv, dialect) && isReadOnlyGitLeaf(argv)) return command;
   if (proof.kind !== "unproven" || !proof.unregisteredProgram || !namesUnknownProgram(argv, dialect) || unknownProgramAsks(argv, stdin)) return undefined;
   const read = codeRead(argv, stdin);
   const shell = read.shell.map(planShellText);

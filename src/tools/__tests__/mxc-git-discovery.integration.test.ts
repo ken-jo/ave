@@ -986,4 +986,33 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
     expect(moved.filter(entry => !entry.isDirectory()).map(entry => entry.name), measured.output).toEqual([]);
   });
 
+  it("keeps a tracked file behind a deny rule closed to the git reads", timeout, async ({ skip }) => {
+    await ready(skip);
+    const project = join(base, "denied-tracked-file");
+    const [denied, open] = [join(project, "denied.txt"), join(project, "open.txt")];
+    const [kept, shown] = [randomUUID(), randomUUID()];
+    mkdirSync(project);
+    git(project, "init", "-q");
+    for (const file of [denied, open]) writeFileSync(file, "first\n");
+    git(project, "add", ".");
+    git(project, "commit", "-q", "-m", "first version");
+    writeFileSync(denied, `${kept}\n`);
+    writeFileSync(open, `${shown}\n`);
+    await osSandbox.resetOsSandbox();
+    try {
+      await osSandbox.initializeOsSandbox({ allowedDomains: [], windows: { externalConfinement: true }, denyRead: [denied] }, async () => false);
+      const outputs: Record<string, string> = {};
+      for (const command of ["git status --short", "git log -p -1", "git diff", "git diff -- open.txt", "git grep -h -e - -- denied.txt", "Get-Content denied.txt"]) {
+        outputs[command] = (await run(project, command)).output;
+        expect(outputs[command], command).not.toContain(kept);
+      }
+      expect(outputs["git status --short"]).toContain("open.txt");
+      expect(outputs["git log -p -1"]).toContain("first version");
+      expect(outputs["git diff -- open.txt"]).toContain(shown);
+    } finally {
+      await osSandbox.resetOsSandbox();
+      started = undefined;
+    }
+  });
+
 });

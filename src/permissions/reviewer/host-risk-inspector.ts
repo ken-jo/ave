@@ -4,6 +4,7 @@ import type { PreparedShellAnalysis } from "../../shared/shell-analysis.js";
 import { stripCommandPath, tokenizeShell, type ShellLeaf } from "../../shared/shell-tokenizer.js";
 import { extractShellCommands } from "../../shared/shell-command-fields.js";
 import { hasNetworkTarget } from "./network-target.js";
+import { stripGlobalOptions } from "../rules/shell-prefix-policy.js";
 import { classifySedArgumentSlots } from "../../shared/shell-sed-arguments.js";
 import { parseTarListing } from "../../shared/shell-tar-listing.js";
 import type { ToolSource } from "../../shared/permission-review-status.js";
@@ -54,7 +55,7 @@ const MUTATING_SHORT_LETTERS: ReadonlyMap<string, ReadonlySet<string>> = new Map
 const READ_ONLY_GIT_SUBCOMMANDS: ReadonlySet<string> = new Set([
   "status", "log", "diff", "show", "rev-parse",
   "describe", "blame", "shortlog", "ls-files", "ls-tree", "cat-file",
-  "for-each-ref", "reflog", "whatchanged",
+  "for-each-ref", "reflog", "whatchanged", "rev-list", "merge-base",
 ]);
 
 // Unknown inspection flags escalate to shell; output, external driver, ordering and executable-selection options can write or execute and are deliberately excluded.
@@ -109,7 +110,20 @@ const GIT_INSPECTION_READ_ONLY_FLAGS: ReadonlySet<string> = new Set([
   "--committish", "--summary-only", "--numbered", "--email", "--group",
   "--incremental", "--line-number", "--score-debug", "--show-name",
   "--show-number", "--reverse-order", "--indent-heading",
+  // merge-base forms
+  "--is-ancestor", "--fork-point", "--octopus", "--independent",
 ]);
+
+// `git grep` reads the flags differently: `-O` starts a pager and `-f` reads patterns from a file, so neither they nor `--no-index` are listed.
+const GIT_GREP_READ_ONLY_FLAGS: ReadonlySet<string> = new Set([
+  "--cached", "--untracked", "--text", "--ignore-case", "--word-regexp", "--invert-match", "--full-name",
+  "--extended-regexp", "--basic-regexp", "--perl-regexp", "--fixed-strings", "--line-number", "--column",
+  "--files-with-matches", "--name-only", "--files-without-match", "--null", "--only-matching", "--count",
+  "--color", "--no-color", "--break", "--heading", "--show-function", "--function-context", "--context",
+  "--after-context", "--before-context", "--max-count", "--max-depth", "--recursive", "--no-recursive",
+  "--and", "--or", "--not", "--all-match", "--quiet",
+]);
+const GIT_GREP_READ_ONLY_CLUSTER = /^-(?:[aIiwvhHEGPFnlLzocpWqr]*(?:e.*|[ABCm]?\d*))$/u;
 
 // Short-flag letters that keep an inspection subcommand read-only, matched per letter so clusters (`-sn`) and glued values (`-U5`, `-M50%`) are covered. Same allow-list discipline: a letter outside this set escalates. `o` is deliberately absent — `-o` is `--output` for the diff family and `-O<orderfile>` reads a caller-named file.
 const GIT_INSPECTION_READ_ONLY_SHORT_LETTERS: ReadonlySet<string> = new Set([
@@ -144,6 +158,9 @@ const GIT_READ_ONLY_FLAGS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   // `git remote` / `git remote -v` / `git remote show <name>` are reads. `git remote add`, `git remote remove`, `git remote set-url` mutate.
   ["remote", new Set(["-v", "--verbose", "show", "get-url"])],
 ]);
+
+// Flags of `git worktree list`; the other worktree commands write.
+const GIT_WORKTREE_LIST_FLAGS: ReadonlySet<string> = new Set(["--porcelain", "-v", "--verbose", "-z"]);
 
 // Escalate env assignments that select an interpreter, pager, editor, driver or preload; stripping them can hide the real execution. Ordinary tuning assignments remain inert, so constrain known execution-selecting names rather than all env variables.
 const EXECUTION_SELECTING_ENV_NAMES: ReadonlySet<string> = new Set([
@@ -344,8 +361,20 @@ export function selectsExecutionTarget(assignment: string): boolean {
 
 // True when the git leaf (full argv, `argv[0] === "git"`) is read-only. Unconditionally-read subcommands pass immediately. Ambiguous subcommands (`config`, `tag`, `branch`, `remote`) are read-only ONLY when EVERY post-subcommand token is a flag listed in GIT_READ_ONLY_FLAGS — any non-flag operand or write-mode flag escalates to shell. Default-strict: unlisted subcommands (including `commit`, `push`, `merge`, …) are shell.
 export function isReadOnlyGitLeaf(argv: readonly string[]): boolean {
+  if (argv[1] === "--version") return argv.length === 2;
+  // `-C <folder>` is a `cd` of git's own, whose folder path containment judges, and `--no-pager` starts one program less. Every other option before the subcommand escalates.
+  const words = stripGlobalOptions(argv) as readonly string[];
+  if (words.length < argv.length) {
+    const options = argv.slice(1, argv.length - words.length + 1);
+    return options.every((token, index) => token === "--no-pager" || token === "-C" || options[index - 1] === "-C" && !token.startsWith("-"))
+      && isReadOnlyGitLeaf(words);
+  }
   const sub = argv[1];
   if (typeof sub !== "string") return false;
+  if (sub === "grep") return argv.slice(2).every((token) => !token.startsWith("-") || token === "--"
+    || (token.startsWith("--") ? GIT_GREP_READ_ONLY_FLAGS.has(token.replace(/=.*$/su, "")) : GIT_GREP_READ_ONLY_CLUSTER.test(token)));
+  if (sub === "worktree") return argv[2] === "list" && argv.slice(3).every((token) => GIT_WORKTREE_LIST_FLAGS.has(token));
+  if (sub === "stash") return argv[2] === "list" && argv.slice(3).every(isReadOnlyGitInspectionToken);
   if (READ_ONLY_GIT_SUBCOMMANDS.has(sub)) {
     // `git reflog expire` / `git reflog delete` rewrite the reflog; only its show/list/exists forms read. Any such word escalates, wherever it sits.
     if (sub === "reflog" && argv.slice(2).some((t) => t === "expire" || t === "delete")) return false;

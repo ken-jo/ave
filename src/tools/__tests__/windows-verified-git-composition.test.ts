@@ -307,7 +307,6 @@ it.runIf(process.platform === "win32" && git !== undefined && bash !== undefined
           unbindStageWorkspace(SESSION_ID);
           await keepsCard("git status", { workspace: stage });
         }
-        await keepsCard("git status", { name: "powershell" });
         await keepsCard("git status", { context: { trustOrigin: "agent-message" } });
         const previousCards = cards.length;
         check.mockClear();

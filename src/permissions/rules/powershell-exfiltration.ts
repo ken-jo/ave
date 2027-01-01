@@ -40,7 +40,7 @@ import { createKeyMaterialPathMatcher, createPermissionPathEvidence, keepProject
 import { aveHome } from "../../shared/ave-home.js";
 import { isPowerShellFilesystemSyntax, localDriveAlias, modelShellPath, powerShellProviderPathReadings } from "../../shared/shell-native-path.js";
 import { resolveShellFilesystemPath } from "../../shared/shell-filesystem-path.js";
-import { archiveProgram, CURRENT_BRANCH, type FolderListings, inspectImplicitGitWriteTargets, inspectPosixShellPermissionPaths, reachesDriveRoot, inspectUnknownNativeWriteArguments, inspectUnknownNativeWriteLocation, isProvenGitRead, protectedFilesFound, wildcardFilePattern } from "../../tools/shell-path-policy.js";
+import { archiveProgram, CURRENT_BRANCH, type FolderListings, inspectImplicitGitWriteTargets, inspectPosixShellPermissionPaths, reachesDriveRoot, inspectUnknownNativeWriteArguments, inspectUnknownNativeWriteLocation, isProjectGitRead, isProvenGitRead, protectedFilesFound, wildcardFilePattern } from "../../tools/shell-path-policy.js";
 import { shellQuote } from "../../lib/shell-resolver.js";
 import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
@@ -907,6 +907,17 @@ function patternArgv(command: PsCommand, analysis: PowerShellAnalysisContext): r
 // A literal value given to an environment variable. A bare word there is a command.
 const ENVIRONMENT_VALUE = /^\$env:(\w+)\s*=\s*(?:'([^'\u2018-\u201b]*)'|"([^"$`\u201c-\u201e]*)"|(\d+))$/iu;
 
+/** A tilde inside a bare word is no home folder: `HEAD~1` is a revision. A word with a path separator stays unread. */
+function withRevisions(argv: readonly (string | undefined)[], raw: readonly string[]): (string | undefined)[] {
+  return argv.map((value, index) => value ?? (/^[\w.^-]+~[\w.^~-]*$/u.test(raw[index] ?? "") ? raw[index] : undefined));
+}
+
+/** The words of a command, with the revisions a proven git read names. */
+function workArgv(argv: (string | undefined)[], raw: readonly string[]): (string | undefined)[] {
+  const revisions = withRevisions(argv, raw);
+  return isProvenGitRead(revisions) ? revisions : argv;
+}
+
 /** The next statement runs whether or not this one failed, however they are joined: the order is all that is read here. */
 function planPowerShellWork(pipelines: readonly PsPipeline[]): WorkPlan | undefined {
   const parts: WorkPlan[] = [];
@@ -921,8 +932,8 @@ function planPowerShellWork(pipelines: readonly PsPipeline[]): WorkPlan | undefi
       continue;
     }
     const commands = stages.map((stage, index) => {
-      const argv = literalCommandArgv(stage);
       const raw = stage.tokens.map(token => token.raw);
+      const argv = workArgv(literalCommandArgv(stage), raw);
       return ruleArgv(stage) !== null && argv[0] === raw[0] && argv.every((word): word is string => word !== undefined)
         ? planWorkCommand(argv, raw, "powershell", index > 0) : undefined;
     });
@@ -1047,7 +1058,7 @@ function planPowerShellCode(pipelines: readonly PsPipeline[]): CodePlan | undefi
   const stage = (command: PsCommand, place: number, listed: boolean, computed: boolean, nested: boolean): boolean => {
     const [head] = command.tokens;
     if (!head) return false;
-    const argv = literalCommandArgv(command), raw = command.tokens.map(token => token.raw);
+    const raw = command.tokens.map(token => token.raw), argv = workArgv(literalCommandArgv(command), raw);
     // A lone `?` is the alias, not a pattern.
     if (raw[0] === "?") argv[0] = "?";
     const keyword = place === 0 ? controlStatement(command, false) : undefined;
@@ -2060,6 +2071,8 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   deletesDriveRoot?: true;
   /** Nothing but everyday git work and the creation of repositories, by the rules of Allow mode. */
   gitWorkOnly?: true;
+  /** One of its git reads is one that isProjectGitRead keeps to the project. */
+  projectGitRead?: true;
 } {
   const parsed = asPowerShellCommand(input);
   budget.tokens.count += parsed.context.visits.grammarRecords;
@@ -2112,6 +2125,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   const stageEnvironment: Readonly<Record<string, string | undefined>> = stages.length === 1 ? environment : Object.fromEntries(unknown.map((name) => [name, undefined]));
   // Names this command defines as an alias or function can run a cmdlet, so their arguments may be provider paths.
   const inlineCommandNames = inlineDefinedCommandNames(stages.map(({ stage }) => stage));
+  let projectGitRead = false;
   let gitWorkOnly = fallback === undefined && parsed.syntax.pipelines !== null && stages.length > 0 && assigned.length === 0 && (redirectFacts ?? []).length === 0;
   let currentDirectory: string | null = initialDirectory;
   const listings: FolderListings = new Map();
@@ -2271,12 +2285,12 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     if (credential === true || (credential instanceof RegExp && credential.test(stage.visible.filter((value): value is string => value !== undefined).join(" ")))) {
       credentialStore ??= "Host credential store access";
     }
-    // A tilde inside a bare word is no home folder: `HEAD~1` is a revision. A word with a path separator stays unread.
-    const revisions = stage.argv.map((value, index) => value ?? (/^[\w.^-]+~[\w.^~-]*$/u.test(stage.raw[index] ?? "") ? stage.raw[index] : undefined));
+    const revisions = withRevisions(stage.argv, stage.raw);
     let gitWork = /^(?:cd|Set-Location)$/iu.test(stage.raw[0] ?? "") || isProvenGitRead(revisions);
     const implicitWrite = inspectImplicitGitWriteTargets(stage.argv, currentDirectory, stageEnvironment, (path, _label, directory, effect) => add({ value: path, dynamic: false }, effect, false, false, directory), undefined,
       { inspectHostFiles, holdsNoRepository: options.holdsNoRepository, everydayGit: options.everydayGit, written: stage.raw, onRepositoryCreation: () => { createsRepository = true; },
         onGitWork: () => { gitWork = stage.raw[0] === "git"; } });
+    projectGitRead ||= isProjectGitRead(revisions);
     gitWorkOnly &&= gitWork && (isProvenGitRead(revisions) ? revisions : stage.argv).every((value, index) => value !== undefined || CURRENT_BRANCH.test(stage.raw[index] ?? ""));
     unknownProtectedWrite ??= implicitWrite;
     if (stage.proof.kind === "static-complete" && stage.proof.dataOnly) continue;
@@ -2401,7 +2415,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   return { paths, unproven: unproven || nativeUnproven || (program.work ?? program.shown ?? program.code) !== undefined && program.dynamic, credentialStore, ...(unknownProtectedWrite ? { unknownProtectedWrite } : {}),
     ...(!planned ? {} : program.shown ? { shown: planned } : nativeUnproven ? {} : program.code ? { code: planned, commandPaths } : { work: planned }),
     ...(evidenceLimitExceeded ? { evidenceLimitExceeded: true as const } : {}), ...(createsRepository ? { createsRepository: true as const } : {}), ...(deletesDriveRoot ? { deletesDriveRoot: true as const } : {}),
-    ...(gitWorkOnly && !unknownProtectedWrite ? { gitWorkOnly: true as const } : {}) };
+    ...(gitWorkOnly && !unknownProtectedWrite ? { gitWorkOnly: true as const } : {}), ...(projectGitRead ? { projectGitRead: true as const } : {}) };
 }
 
 export function inspectPowerShellCommand(input: PowerShellCommandInput, cwd?: string, budget: LiteralBodyBudget = { tokens: { count: 0 }, depth: 0 }, executionPlan?: HostShellExecutionPlan, context?: ShellFloorContext): ShellFloorSignals {
