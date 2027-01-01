@@ -2334,6 +2334,8 @@ describe("PermissionsTab unified permission rules", () => {
     (api.permission.addRule as unknown as ReturnType<typeof vi.fn>).mockResolvedValue({ ok: true, rule: { pattern: "Read(**/*.md)", action: "deny" }, placesBeyondLimit: 2198 });
     await act(async () => { render(<PermissionsTab />); });
     fireEvent.change(screen.getByTestId("permissions-rule-pattern-input"), { target: { value: "Read(**/*.md)" } });
+    fireEvent.click(screen.getByTestId("permissions-rule-action"));
+    fireEvent.click(screen.getByRole("option", { name: t("permissionsTab.actionDeny") }));
     await act(async () => { fireEvent.click(screen.getByTestId("permissions-rule-add")); });
     expect(screen.getByTestId("permissions-rule-input-error")).toHaveTextContent(t("permissionsTab.ruleFindsTooMuch", { count: 2198 }));
   });

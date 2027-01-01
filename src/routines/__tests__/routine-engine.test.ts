@@ -1,3 +1,4 @@
+import { COMMAND_LINE } from "../../__tests__/support/turn-start.js";
 import { getLocale, loadLocaleMessages, setLocale, t } from "../../i18n/index.js";
 /**
  * RoutineEngine.runRoutine — unit tests.
@@ -45,10 +46,10 @@ describe("RoutineEngine.runRoutine", () => {
       pairedShareGuard: { isCurrent: () => current, refreshCurrent: async () => current },
     }, "parent-session") : undefined;
     const floor = { code: "other-principal" as const, reason: "External guidance" };
-    const policy = { allowExternalHooks: false, headless: true, ownerUnattended: true, floor, remoteControllerAuthority: authority };
+    const policy = { allowExternalHooks: false, headless: true, start: COMMAND_LINE, floor, remoteControllerAuthority: authority };
     const observe = () => {
       const delegated = turnExtensionPolicyContext.getStore();
-      expect(delegated).toMatchObject({ allowExternalHooks: false, headless: true, ownerUnattended: true, floor });
+      expect(delegated).toMatchObject({ allowExternalHooks: false, headless: true, start: COMMAND_LINE, floor });
       expect(delegated?.remoteControllerAuthority).toBeUndefined();
       expect(isRemoteControllerAuthorityCurrent(delegated?.remoteControllerAuthority)).toBe(true);
     };

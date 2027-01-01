@@ -1,4 +1,5 @@
 import { savedFileDenies } from "../../permissions/rules/scoped-rule-matcher.js";
+import { COMMAND_LINE } from "../../__tests__/support/turn-start.js";
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { connect } from "node:net";
@@ -124,7 +125,7 @@ function launchSession(mode: typeof MODES[number]) {
   invocation = openEgressInvocation({
     kind: "shell", toolName: "bash", toolUseId: undefined, requiresListener: true,
     context: {
-      sessionId, workspaceRoot: cwd, headless: mode === "headless", ownerUnattended: mode === "unattended",
+      sessionId, workspaceRoot: cwd, headless: mode === "headless", permissionContext: mode === "unattended" ? { start: COMMAND_LINE } : {},
       approvalSurface: mode === "attended" ? "interactive" : "unavailable",
     },
   });

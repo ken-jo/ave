@@ -3,7 +3,7 @@ import { MemoryManager } from "../../memory/memory-manager.js";
 import { TEST_OWNER } from "./routines-fixture.js";
 // Schedule panel store contract: project scope, creator, user edits, pause and resume.
 import { withRoutinesStore } from "./support/routines-store.js";
-import { describe, it, expect, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { RoutinesStore } from "../routines-store.js";
@@ -260,6 +260,10 @@ describe("RoutinesStore — pause and resume", () => {
 });
 
 describe("RoutinesStore — a re-save that only looks different is not a new schedule", () => {
+  // One minute for the whole row: a run that crosses into the next one fires again, and rightly.
+  beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"] }); });
+  afterEach(() => { vi.useRealTimers(); });
+
   it("re-saving a cron item with reordered keys does not fire the same minute twice", withRoutinesStore(async ({ store }) => {
     const r = await store.add({ ...TEST_OWNER, trigger: "schedule", execution: "llm-session", prePrompt: "p",
       schedule: { repeat: { kind: "cron", expression: "* * * * *" } } });

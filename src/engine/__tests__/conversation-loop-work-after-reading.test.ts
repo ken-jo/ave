@@ -1,3 +1,4 @@
+import { COMMAND_LINE_ALLOW } from "../../__tests__/support/turn-start.js";
 import { t } from "../../i18n/index.js";
 // Rule "Work after reading" (docs/architecture/permission-decision-tree.md, owner decision 2026-12-24): reading a file does not by itself
 // make the turn's next in-folder write ask. The turn's real path decides which other content is in it.
@@ -764,7 +765,7 @@ describe("work after reading a file", () => {
         for (const flag of [true, false]) expect(await ran("mkdir out", { before: [call("web_fetch")], options: nobody(flag) }), `${flag}`).toBe(flag || shell === "bash" || process.platform === "win32");
         for (const rule of ["deny", "ask"] as const) for (const command of ["npm test", ...shell === "bash" ? ["for i in 1; do npm test; done"] : []]) expect(await ran(command, { rule }), rule).toBe(false);
         // A sub-agent that the run started.
-        await turnExtensionPolicyContext.run({ allowExternalHooks: true, ownerUnattended: true, commandLineAllow: true }, async () => {
+        await turnExtensionPolicyContext.run({ allowExternalHooks: true, start: COMMAND_LINE_ALLOW }, async () => {
           expect(await ran("npm test", { helper: true, options: () => ({ inputOrigin: "llm-tool-arg" }) })).toBe(false);
         });
         vi.mocked(sandboxCapability.getHostShellExecutionPlan).mockImplementation(() =>
@@ -1217,7 +1218,7 @@ describe("work after reading a file", () => {
     });
 
     it("refuses edits in a sub-agent, and everything in a template stage of such a run", async () => {
-      const inherited = { allowExternalHooks: true, ownerUnattended: true, commandLineAllow: true as const };
+      const inherited = { allowExternalHooks: true, start: COMMAND_LINE_ALLOW };
       await turnExtensionPolicyContext.run(inherited, async () => {
         for (const [index, tool] of inside(".").entries()) expect(await ran(tool, { helper: true, options: () => ({ inputOrigin: "llm-tool-arg" }) }), tool[0]).toBe(index < 4);
       });
@@ -1235,7 +1236,7 @@ describe("work after reading a file", () => {
     });
 
     it("refuses once another agent's message is in the turn", async () => {
-      await turnExtensionPolicyContext.run({ allowExternalHooks: true, ownerUnattended: true, commandLineAllow: true }, async () => {
+      await turnExtensionPolicyContext.run({ allowExternalHooks: true, start: COMMAND_LINE_ALLOW }, async () => {
         for (const tool of inside(".")) expect(await ran(tool, { options: () => ({ inputOrigin: "agent-message" }) }), tool[0]).toBe(false);
       });
     });

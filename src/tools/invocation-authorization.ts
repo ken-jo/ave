@@ -1,3 +1,5 @@
+import { floorFromFileReads, typedAddressesHoldIn } from "../shared/turn-content.js";
+import { startedOnCommandLine } from "../shared/turn-start.js";
 import type { ApprovalPort } from "../permissions/approval-gate.js";
 import { HEADLESS_HOST_RULE_REASON_CODE, HEADLESS_HOST_RULE_REQUIRED_CODE, isDirectRuleAsk, isNoApproverDenial, isProjectFileEdit, otherPrincipalFloor, permissionFloorCode, RULE_ASK_NO_APPROVER_CODE } from "../permissions/decision-pipeline.js";
 import type { CommandRoute } from "../shared/agent-observation.js";
@@ -39,7 +41,7 @@ import { preparedShellFacts, type PreparedShellInvocation } from "./prepared-she
 import { isCanonicalTerminalRunTool, terminalCommandScopeOf, type HostTerminalCommandScope } from "./terminal-run.js";
 import { scopedRuleSubjectFor } from "./pipeline/scoped-rule-subject.js";
 import { approvalCacheKeyIdentity, canonicalStringify, captureApprovalWorkingDirectory, getUserApprovalGeneration, lookupUserDecision, recordApproval } from "../permissions/user-approval-store.js";
-import { sessionAuthorityWithheld, turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
+import { ownerAway, sessionAuthorityWithheld, turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import { approvalCardRuleVerdict, classifyApprovalRuleVerdict } from "./pipeline/approval-memory-skip.js";
 import { createPluginReadjudicationBasis } from "../permissions/plugin-readjudication-evidence.js";
 import { hostTerminalApprovalFacts } from "./pipeline/host-terminal-approval.js";
@@ -100,7 +102,7 @@ import { EXACT_HOST_RULE_REASON_CODE, GIT_BASH_HOST_RULE_REASON_CODE, NO_APPROVE
 import { completeVerifiedShellRepositoryProbe } from "../permissions/verified-shell-command.js";
 import { screenEgressRequest } from "../permissions/reviewer/risk-classifier.js";
 import { isCanonicalWebFetchTool } from "./web-fetch.js";
-import { isTypedOwnAddressUrl, typedAddressesHoldIn } from "../permissions/egress-runtime.js";
+import { isTypedOwnAddressUrl } from "../permissions/egress-runtime.js";
 
 const log = createLogger("executor");
 
@@ -331,12 +333,12 @@ export async function authorizeToolInvocation(
     : undefined;
   const otherPrincipal = invocationPermissionContext.otherPrincipal === true || approvalReasonPrefix !== undefined;
   const floor = context.floor ?? (otherPrincipal
-    ? otherPrincipalFloor("another principal's request requires local allow-once approval", approvalReasonPrefix === undefined ? invocationPermissionContext.floorFromFileReads : undefined)
+    ? otherPrincipalFloor("another principal's request requires local allow-once approval", approvalReasonPrefix === undefined ? floorFromFileReads(invocationPermissionContext.content) : undefined)
     : undefined);
   // An address of this computer that the user wrote is opened without a question, whatever the turn read since.
   const typedOwnAddress = (): boolean => isCanonicalWebFetchTool(tool) && typeof finalInput.url === "string"
     && isTypedOwnAddressUrl(sessionId, URL.parse(finalInput.url));
-  const typedAddressesHold = typedAddressesHoldIn(invocationPermissionContext.trustOrigin, approvalReasonPrefix, overlayTriggerOrigin);
+  const typedAddressesHold = typedAddressesHoldIn(invocationPermissionContext);
   let hostTerminalRuleVersions: AuthorizedInvocation["hostTerminalRuleVersions"];
   let checkCurrentHostTerminalPermission: AuthorizedInvocation["checkCurrentHostTerminalPermission"];
   let initialPermission: (() => InitialPermission) | undefined;
@@ -395,8 +397,7 @@ export async function authorizeToolInvocation(
     const approvalScope = approvalMemory?.kind === "key" ? approvalMemory.scope : undefined;
     const turnPolicy = turnExtensionPolicyContext.getStore();
     if (fileWritePolicy?.insideProject && scopedRuleSubject?.kind === "edit" && isProjectFileEdit(tool) &&
-        (invocationPermissionContext.headless || invocationPermissionContext.ownerUnattended ||
-          turnPolicy?.withholdSessionAuthority || registeredUnattendedStageOf(sessionId)) &&
+        (invocationPermissionContext.headless || ownerAway(invocationPermissionContext.start) || registeredUnattendedStageOf(sessionId)) &&
         (approvalScope?.kind === "path" || approvalScope?.kind === "paths" && tool.name === "apply_patch")) {
       try {
         const generation = getUserApprovalGeneration();
@@ -426,7 +427,6 @@ export async function authorizeToolInvocation(
       fileWritePolicy: fileWritePolicy && projectApprovalGeneration !== undefined ? { ...fileWritePolicy, projectApprovalGeneration } : fileWritePolicy,
       floor: floor?.code === "other-principal" && typedAddressesHold && typedOwnAddress() ? undefined : floor,
       ...(context.taintedProjectRead ? { taintedProjectRead: true as const } : {}),
-      ...(context.onlyReadContent ? { onlyReadContent: true as const } : {}),
       admissionDenial: context.admissionDenial
         ?? browserExactOriginAdmissionDenial(
           tool,
@@ -1060,7 +1060,7 @@ export async function authorizeToolInvocation(
                   ),
                 }),
           category: "tool" as const,
-          ownerUnattended: invocationPermissionContext.ownerUnattended === true,
+          ownerUnattended: startedOnCommandLine(invocationPermissionContext.start),
           toolName: toolUse.name,
           toolCategory: invocationCategory,
           // Attribute the modal and every audit row to the conversation whose
