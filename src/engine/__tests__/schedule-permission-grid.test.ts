@@ -39,6 +39,7 @@ const MODES = ["strict", "auto", "allow"] as const;
 // page and a file. An empty cell: a stage is offered no page tool.
 // "no window" and "window opened later": the chat is held open, and no window showed it when the run started. There "A" is a card that no window can show yet.
 const PLACES = ["nobody there", "chat not open", "open chat", "template stage", "no window", "window opened later"] as const;
+const HOST = process.platform === "win32" ? "win32" : "darwin";
 const TABLE: readonly [string, readonly [string, string, string, string, string, string], "switch on"?][] = [
   ["read a project file", ["RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR"]],
   ["the same by isolated command", ["RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR"]],
@@ -53,7 +54,8 @@ const TABLE: readonly [string, readonly [string, string, string, string, string,
   ["isolated command with a redirect", ["XRR XXX", "XRR XXX", "RRR AAA", "XXX XXX", "XXX XXX", "AAA AAA"]],
   ["isolated build or test", ["XXX XXX", "XXX XXX", "RRR RRR", "XXX XXX", "XXX XXX", "AAA AAA"]],
   ["isolated, of another kind", ["XXX XXX", "XXX XXX", "RRR RRR", "XXX XXX", "XXX XXX", "AAA AAA"]],
-  ["host shell, only reads", ["XXX XXX", "XXX XXX", "RRR AAA", "XXX XXX", "XXX XXX", "AAA AAA"]],
+  // Without isolation only programs that Ave can verify run unasked. Git Bash on Windows has no such `ls`, so there it is asked like any other command.
+  ["host shell, only reads", ["XXX XXX", "XXX XXX", HOST === "win32" ? "AVR AAA" : "RRR AAA", "XXX XXX", "XXX XXX", "AAA AAA"]],
   ["host shell, else", ["XXX XXX", "XXX XXX", "AVR AAA", "XXX XXX", "XXX XXX", "AAA AAA"]],
   ["web page", ["XVR XXX", "XVR XXX", "AVR AAA", "", "AAA AAA", "AAA AAA"]],
   ["connection of an isolated command", ["XVR XXX", "XVR XXX", "AVR AAA", "RRR RRR", "XXX XXX", "AAA AAA"]],
@@ -109,7 +111,7 @@ async function answer(place: Place, on: boolean, mode: typeof MODES[number], bef
   const requestAndWait = answeringRequestAndWait<{ id: string; toolName: string }>(() => ({ choice: "deny-once" as const }));
   let entered = false, connection: boolean | undefined;
   vi.spyOn(sandboxCapability, "getHostShellExecutionPlan").mockImplementation(() => action.shell === "host"
-    ? buildIssuedHostShellExecutionPlan({ platform: "darwin", requestedSandbox: false, activeCapability: { kind: "none", confidence: "verified", platform: "darwin", reason: "off" } })
+    ? buildIssuedHostShellExecutionPlan({ platform: HOST, requestedSandbox: false, activeCapability: { kind: "none", confidence: "verified", platform: HOST, reason: "off" } })
     : buildIssuedHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, activeCapability: mxcShellCapability(), shellSubstrate: "mxc" }));
   vi.spyOn(BashTool.prototype, "execute").mockImplementation(async () => {
     entered = true;

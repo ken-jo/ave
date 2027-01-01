@@ -1,6 +1,7 @@
 // Persist source as idempotency identity and enforce its length at the tool boundary.
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 
+import { t } from "../../i18n/index.js";
 import { createRoutineScheduleTool } from "../routine-schedule.js";
 import {
   MAX_CRON_EXPR_LENGTH,
@@ -9,6 +10,12 @@ import {
 } from "../../main/routines-store.js";
 import { futureIso, tempRoutinesStore } from "../../main/__tests__/routines-fixture.js";
 import { toolExecutionContext as ctx } from "./tool-context-fixture.js";
+
+// The name of the project comes from the saved settings of the real home; here it is handed in, so that the test reads no home.
+const workspaceProject = vi.hoisted(() => vi.fn(() => ({ project: null as { isDefault: boolean } | null, authorized: false })));
+vi.mock("../../main/project-root-authorization.js", async (original) => ({
+  ...await original<typeof import("../../main/project-root-authorization.js")>(), resolveAuthorizedWorkspaceProject: workspaceProject,
+}));
 
 // A conversation in a project, as every routine_schedule call needs.
 const ANY_PROJECT = { projectRootForSession: () => "/work/project", chatForSession: () => undefined, removeRoutine: async () => false };
@@ -25,6 +32,8 @@ describe("routine_schedule tool — the files switch", () => {
       const tool = createRoutineScheduleTool(store, ANY_PROJECT);
       const offered = (raw: unknown) => tool.scheduleFilesProject?.(raw, { sessionId: "chat" });
       expect(offered(input)).toBe("project");
+      workspaceProject.mockReturnValueOnce({ project: { isDefault: true }, authorized: true });
+      expect(offered(input)).toBe(t("be_routineSchedule.defaultProject"));
       expect(offered({ ...input, execution: "notification-only" })).toBeUndefined();
       expect(offered({ action: "update", routineId: "r1", prePrompt: "x" })).toBeUndefined();
       expect(tool.scheduleFilesProject?.(input, {})).toBeUndefined();
