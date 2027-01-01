@@ -426,7 +426,7 @@ function textForRunner([name = "", ...args]: readonly string[]): string | undefi
 export interface CommandLineText {
   /** Every command the text starts, also behind wrappers and runners and in the shell text it hands on. */
   commands: readonly (readonly string[])[];
-  /** The ones that stand in handed-on shell text. */
+  /** The ones that stand in handed-on shell text; words that may only be arguments are not in it. */
   handedOn: readonly (readonly string[])[];
   /** Acts on a server, publishes, reaches an engine outside the isolation, or hands on shell text that Ave cannot read. */
   actsElsewhere: boolean;
@@ -438,14 +438,14 @@ export interface CommandLineText {
 export function readCommandLineText(program: ShellStatement | WorkPlan): CommandLineText {
   const commands: (readonly string[])[] = [], handedOn: (readonly string[])[] = [];
   let elsewhere = false, handsOn = false;
-  const visit = (statement: ShellStatement | WorkPlan, depth: number, standard: Input): void => {
+  const visit = (statement: ShellStatement | WorkPlan, depth: number, standard: Input, runs: boolean): void => {
     const found: StartedCommand[] = [];
     if (!("source" in statement)) commandsOf(statement, standard, found);
     else commandsIn(statement, standard, found);
     // A text that may be none is judged only where it reads as one.
     const visitText = (text: string, certain: boolean, rest: Input): void => {
       const analysis = depth < MAX_STARTS ? analyzeShell(text) : undefined;
-      if (analysis?.ok) visit(analysis.program, depth + 1, rest);
+      if (analysis?.ok) visit(analysis.program, depth + 1, rest, runs && certain);
       else if (certain) elsewhere = true;
     };
     for (const { argv, input, sets } of found) {
@@ -458,7 +458,7 @@ export function readCommandLineText(program: ShellStatement | WorkPlan): Command
       for (const started of starts) {
         const [name = "", ...args] = started;
         commands.push(started);
-        if (depth > 0) handedOn.push(started);
+        if (depth > 0 && runs) handedOn.push(started);
         elsewhere ||= actsElsewhere(started);
         const given = textForShell(started, input);
         const text = given === "none" ? undefined : given;
@@ -472,7 +472,7 @@ export function readCommandLineText(program: ShellStatement | WorkPlan): Command
       }
     }
   };
-  visit(program, 0, undefined);
+  visit(program, 0, undefined, true);
   return { commands, handedOn, actsElsewhere: elsewhere, handsOnShellText: handsOn };
 }
 

@@ -575,7 +575,9 @@ describe("work after reading a file", () => {
       // Owner answer 2027-01-01. The commands that need the server or the repository's settings have their own route.
       it("runs everyday git of the repository in Allow without Allow on the command line", async () => {
         execFileSync("git", ["init", "-q", project]);
-        for (const command of ["git add notes.md", `git add notes.md ${and} git commit -m x`, `git checkout -b f ${and} git merge main`, ...shell === "bash" ? ["git init sub"] : []]) {
+        for (const command of ["git add notes.md", `git add notes.md ${and} git commit -m x`, `git checkout -b f ${and} git merge main`, 
+          // The isolation on Windows and PowerShell cannot make a repository.
+          ...shell === "bash" && process.platform !== "win32" ? ["git init sub"] : []]) {
           for (const before of [[], [READ]]) expect(await ran(command, { before, options: nobody(false) }), command).toBe(true);
           expect(await ran(command, { before: [call("web_fetch"), READ], options: nobody(false) }), command).toBe(false);
           for (const mode of ["strict", "auto"] as const) expect(await ran(command, { mode, options: nobody(false) }), `${mode} ${command}`).toBe(false);
