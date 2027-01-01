@@ -84,6 +84,7 @@
       "src/api/app-command-runner.ts",
       "src/engine/__tests__/conversation-loop-work-after-reading.test.ts",
       "src/engine/__tests__/image-and-document-after-read.test.ts",
+      "src/engine/__tests__/schedule-permission-grid.test.ts",
       "src/engine/__tests__/typed-own-address.native.test.ts",
       "src/engine/__tests__/typed-own-address.test.ts",
       "src/engine/safety-filter.ts",
