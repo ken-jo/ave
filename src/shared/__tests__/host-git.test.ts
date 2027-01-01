@@ -366,7 +366,7 @@ describe("host git starts only where the hold is asked", () => {
         && /if \(authorizeEnvironment === undefined \|\| \(child\.pid !== undefined && authorizeEnvironment\(child\.pid\)\)\) \{\s*writeLinuxShellEnvironment\(child, bytes\);/u.test(linux)],
       ["macOS contained Bash", containedCheck
         && /^\{\s*const decision = await authorize\(\(\) => \{\s*assertLaunchAvailable\(\);\s*return grant\(\);\s*\}\);/u.test(macosCallback)
-        && /startMxcShellSupervisor\([^;]+,\s*async \(grant\) => \{[\s\S]*?return authorize\(\(command\) => \{\s*assertAdmission\(\);\s*enclosing\?\.verify\(\);\s*return grant\(command\);/u.test(bridge)
+        && /startMxcShellSupervisor\([^;]+,\s*async \(grant\) => \{[\s\S]*?return authorize\(\(command\) => \{\s*assertAdmission\(\);\s*enclosing\?\.verify\(\);\s*linked\?\.verify\(\);\s*return grant\(command\);/u.test(bridge)
         && /used\.go\([^;]+, \(grant\) => authorize\(\(\) => \{\s*assertAdmission\(\);\s*enclosing\?\.verify\(\);\s*return grant\(\(\) => \{\s*if \(!samePrograms\(\)\)\s*return false;\s*egress\.activate\(\);\s*return true;\s*\}\);\s*\}\)/u.test(bridge)
         && /const grant = \(command\?: MxcReleasedCommand\): boolean => \{[\s\S]*?void channel\.send\(\{ type: "spawn-authorized", \.\.\.\(command === undefined \? \{\} : \{ command \}\) \}\)\.catch\(handleFailure\);\s*return true;\s*\};\s*void authorize\(grant\)/u.test(macos)],
     ];

@@ -11,8 +11,11 @@ import { BashTool } from "../shell-tools.js";
 it.runIf(process.platform === "darwin" || process.platform === "linux").for<[string, (project: string) => string]>([
   ["a file", project => join(project, "sub", "closed.txt")],
   ["a folder", project => join(project, "sub", "deep")],
-  ["a pattern above the file", project => join(project, "**", "closed.txt")],
-  ["a pattern for any place", () => "**/closed.txt"],
+  // Linux mounts real paths and looks up no pattern for writing.
+  ...process.platform === "darwin" ? [
+    ["a pattern above the file", project => join(project, "**", "closed.txt")],
+    ["a pattern for any place", () => "**/closed.txt"],
+  ] satisfies [string, (project: string) => string][] : [],
 ])("keeps an isolated command from writing what the person closed: %s", async ([, deny], test) => {
   const { platform, support } = await detectNativePosixShellSupport();
   if (support.state !== "available") {
