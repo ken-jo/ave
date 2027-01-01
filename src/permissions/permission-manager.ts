@@ -811,7 +811,13 @@ export class PermissionManager {
   private reviewerDegradedToRule = false;
   // Retained persisted reviewer preference for settings round trips; mode owns routing.
   private blockReadsOutsideWorkingDirectories = false;
-  private policyGeneration = 0;
+  private currentPolicyGeneration = 0;
+  private policyChanged: (() => void) | null = null;
+  private get policyGeneration(): number { return this.currentPolicyGeneration; }
+  private set policyGeneration(generation: number) {
+    this.currentPolicyGeneration = generation;
+    this.policyChanged?.();
+  }
   // How many of those steps only added or dropped a memory-only allow rule of one conversation or one template run (`addSessionRule`,
   // `addRunRule`, `endRun`). Such a step changes nothing but what a fresh rule match returns, so an approval card that was open across it
   // can be judged again instead of refused (`getPolicyContextEpoch`).
@@ -1001,6 +1007,11 @@ export class PermissionManager {
     return this.blockReadsOutsideWorkingDirectories;
   }
 
+  /** Called at every change of mode, rules or routes, whether or not a window shows it. */
+  setOnPolicyChanged(fn: () => void): void {
+    this.policyChanged = fn;
+  }
+
   // Wire the permission-config fan-out. Called once at boot; see broadcastConfigChanged for what fires it.
   setBroadcastConfigChanged(fn: () => void): void {
     this.broadcastConfigChanged = fn;
@@ -1066,8 +1077,10 @@ export class PermissionManager {
   // Settings
 
   setMode(mode: ExecutionMode): void {
-    if (this.mode !== mode) this.modeGeneration += 1;
+    if (this.mode === mode) return;
+    this.modeGeneration += 1;
     this.mode = mode;
+    this.policyChanged?.();
   }
 
   getMode(): ExecutionMode {

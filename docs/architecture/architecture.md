@@ -4470,6 +4470,26 @@ carries only its path and SHA-256, and the supervisor refuses altered bytes.
 Each invocation keeps the isolated HOME and temp allocation used by the wrap.
 The host removes request staging after the supervisor exits.
 
+When a model request goes out in a turn that offers Bash, one macOS shell
+starts ahead inside the rules an ordinary command would get, and waits for its
+command. Until the go it runs only the supervisor's folder check and its wait:
+no profile or rc file and nothing of the project. Its proxy address drops every
+connection until the go, and for good after the shell ends. At the command, the
+host works out that command's request afresh with the waiting shell's home and
+address and compares the two as text, without command and limit. The programs
+the command names are left out of the comparison: the read policy keeps only
+paths no deny covers, and the container's `/` read already opens those. If the
+texts and the working folder's identity match, the command travels with the
+grant over the control channel, after every check an ordinary start makes at
+that point. Any difference or doubt ends the waiting shell, and the command
+starts its own. A command is never sent twice: only a shell that was sent no
+grant counts as lost. One-time permits, background starts, a new repository's
+`.git`, commands over the frame limit, other working folders and commands that
+may read on the host do not use it. A conversation has one waiting shell at
+most and the app two. It ends with the turn, a stop, a change of folder, mode,
+rules, route or sandbox status, sleep, the change to battery and quit; none
+starts on battery.
+
 Ave owns the entire Seatbelt profile. Its baseline denies by default and
 allows process creation, same-sandbox signals, sysctl reads, selected
 system services, file metadata, and fixed system paths and devices. The

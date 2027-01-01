@@ -7,6 +7,10 @@ import { NotificationService } from "../../main/notification-service.js";
 import { makeBasicConversationLoopDeps } from "./support/conversation-loop-fixtures.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 import { deferred } from "../../__tests__/support/deferred.js";
+import { BashTool } from "../../tools/shell-tools.js";
+import { endWaitingShell, keepShellWaiting } from "../../tools/waiting-shells.js";
+
+vi.mock("../../tools/waiting-shells.js", () => ({ endWaitingShell: vi.fn(), keepShellWaiting: vi.fn() }));
 
 function makeHarness(notificationService?: NotificationService): { loop: ConversationLoop; toolRegistry: ToolRegistry } {
   const toolRegistry = new ToolRegistry();
@@ -370,5 +374,38 @@ describe("a failed turn's notification", () => {
     const stop = new AbortController();
     const { cues } = await run(async function* () { stop.abort(); yield { type: "error", error: "aborted" }; }, stop);
     expect(cues).toEqual([]);
+  });
+});
+
+describe("the shell that waits with a request", () => {
+  async function turn(bash: boolean, stream: () => AsyncIterable<StreamEvent>) {
+    vi.clearAllMocks();
+    const { loop, toolRegistry } = makeHarness();
+    if (bash) toolRegistry.register(new BashTool());
+    const order: string[] = [];
+    vi.mocked(keepShellWaiting).mockImplementation(() => { order.push("keep"); });
+    vi.mocked(endWaitingShell).mockImplementation(() => { order.push("end"); });
+    (loop as { provider: LLMProvider }).provider = { vendor: "openai" as const, streamTurn: stream };
+    await loop.runTurn("ask", undefined, undefined, { ...userKeyboardTurn() });
+    return { loop, order };
+  }
+
+  it.each<[string, () => AsyncIterable<StreamEvent>]>([
+    ["answered", async function* () {
+      yield { type: "text_delta", text: "Done." };
+      yield { type: "message_complete", stopReason: "end_turn", usage: { inputTokens: 1, outputTokens: 1 } } as StreamEvent;
+    }],
+    ["failed", async function* () { yield { type: "text_delta", text: "So" }; throw new Error("synthetic provider failure"); }],
+  ])("starts with the request and ends with the turn that %s", async (_name, stream) => {
+    const { loop, order } = await turn(true, stream);
+    expect(order[0]).toBe("keep");
+    expect(order.at(-1)).toBe("end");
+    expect(keepShellWaiting).toHaveBeenCalledWith(expect.objectContaining({ sessionId: loop.getSessionId(), cwd: loop.getSessionExecutionCwd() }));
+    expect(endWaitingShell).toHaveBeenLastCalledWith(loop.getSessionId());
+  });
+
+  it("does not start for a turn that has no shell", async () => {
+    await turn(false, async function* () { yield { type: "text_delta", text: "So" }; throw new Error("synthetic provider failure"); });
+    expect(keepShellWaiting).not.toHaveBeenCalled();
   });
 });

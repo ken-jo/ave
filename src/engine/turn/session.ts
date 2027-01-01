@@ -18,6 +18,7 @@ import { projectBasename, projectRootEquals } from "../../shared/project-identit
 import { createWorkspaceRootRevocationFilter } from "../../permissions/workspace-root-lifecycle.js";
 import { createDlpSafeUuid } from "../../shared/dlp-safe-id.js";
 import { CompressionStatus } from "../../shared/compact-status.js";
+import { endWaitingShell } from "../../tools/waiting-shells.js";
 
 const log = createLogger("ave");
 
@@ -60,6 +61,7 @@ function commitProjectContext(
   { projectRoot, projectName, projectIsDefault }: ReturnType<typeof planProjectContext>,
   directories: string[],
 ): void {
+  if (self.sessionProjectRoot !== projectRoot) endWaitingShell(self.sessionId, "folder");
   self.sessionProjectRoot = projectRoot;
   self.sessionProjectName = projectName;
   self.sessionProjectIsDefault = projectIsDefault;
