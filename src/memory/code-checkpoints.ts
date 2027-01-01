@@ -135,11 +135,19 @@ async function settleSteps(turns: Turn[]): Promise<boolean> {
   return settled;
 }
 
-/** At an ordinary quit: a person's edit outside a turn has no later ledger write that would record it as finished. */
-export async function saveFinishedCheckpointSteps(): Promise<void> {
-  await exclusive(async () => {
-    if (finishedSteps.size > 0) await save(await load());
-  }).catch((error: unknown) => log.warn("finished checkpoint steps were not saved: %s", (error as Error).message));
+/**
+ * At an ordinary quit: a person's edit outside a turn has no later ledger write that would record it as finished.
+ * Bounded, because a file change stuck in the system holds the queue and the steps of the quit after this one must still
+ * run. A mark that is not saved is settled from the file at the next use.
+ */
+export async function saveFinishedCheckpointSteps(waitMs = 1_000): Promise<void> {
+  if (finishedSteps.size === 0) return;
+  const saved = exclusive(async () => { await save(await load()); })
+    .catch((error: unknown) => log.warn("finished checkpoint steps were not saved: %s", (error as Error).message));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<"timed-out">((done) => { timer = setTimeout(() => done("timed-out"), waitMs); });
+  if (await Promise.race([saved, limit]) === "timed-out") log.warn("finished checkpoint steps were not saved within %d ms", waitMs);
+  clearTimeout(timer);
 }
 
 function stagedPathFor(path: string): string {

@@ -575,6 +575,41 @@ describe("native file-tool code checkpoints", () => {
     expect(await openSteps()).toBe(0);
   });
 
+  it("does not hold up a quit behind a change that is stuck", async () => {
+    await writeFile(file, "A");
+    await turn("message", async () => { await read(); await write("B"); });
+    let release = () => {};
+    const stuck = new Promise<void>((done) => { release = done; });
+    const stuckPath = join(root, "stuck.txt");
+
+    // Nothing is waiting to be saved: the quit does not join the queue at all.
+    let entered = () => {};
+    const running = new Promise<void>((done) => { entered = done; });
+    const change = turn("running", () => checkpointFileMutation([{ path: stuckPath, content: "new" }], async () => { entered(); await stuck; await writeFile(stuckPath, "new"); }));
+    await running;
+    await saveFinishedCheckpointSteps(60_000);
+    release();
+    await change;
+
+    // A finished edit waits behind a change whose file cannot be looked at: the quit goes on after its limit.
+    expect(await saveUserFileEdit(file, createHash("sha256").update("B").digest("hex"), Buffer.from("mine"), () => false)).toMatchObject({ ok: true });
+    let releaseLook = () => {};
+    const look = new Promise<void>((done) => { releaseLook = done; });
+    const lstat = fsPromises.lstat;
+    const spy = vi.spyOn(fsPromises, "lstat").mockImplementation((async (...args: Parameters<typeof lstat>) => {
+      if (args[0] === stuckPath) await look;
+      return lstat(...args);
+    }) as typeof lstat);
+    syncBuiltinESMExports();
+    try {
+      const waiting = saveUserFileEdit(stuckPath, createHash("sha256").update("new").digest("hex"), Buffer.from("later"), () => false);
+      await saveFinishedCheckpointSteps(50);
+      expect(await openSteps()).toBe(1);
+      releaseLook();
+      expect(await waiting).toMatchObject({ ok: true });
+    } finally { releaseLook(); spy.mockRestore(); syncBuiltinESMExports(); }
+  });
+
   it("refuses when someone put back the content from before a finished change", async () => {
     await writeFile(file, "A");
     await turn("first", async () => { await read(); await write("B"); });
