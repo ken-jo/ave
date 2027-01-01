@@ -690,25 +690,25 @@ describe("prepareMxcShellLaunch", () => {
   });
   describe.runIf(process.platform === "win32").each(["NTFS", null])("a change between preparation and release on a volume named %s", (fileSystem) => {
     const pattern = `${WS}\\**\\*.pem`;
-    const changes: ReadonlyArray<readonly [string, { denyRead?: string[]; denyWrite?: string[] }, () => void, string?]> = [
-      ["a missing denied name appears", { denyWrite: [`${WS}\\.envrc`] }, () => onDrive(`${WS}\\.envrc`, "file")],
-      ["a new file matches a closed pattern", { denyRead: [pattern] }, () => { onDrive(`${WS}\\keys\\new.pem`, "file"); later(`${WS}\\keys`); }],
+    const changes: ReadonlyArray<readonly [string, { denyRead?: string[]; denyWrite?: string[] }, () => void, string]> = [
+      ["a missing denied name appears", { denyWrite: [`${WS}\\.envrc`] }, () => onDrive(`${WS}\\.envrc`, "file"), "Target identity changed"],
+      ["a new file matches a closed pattern", { denyRead: [pattern] }, () => { onDrive(`${WS}\\keys\\new.pem`, "file"); later(`${WS}\\keys`); }, "Target identity changed"],
       ["a new link matches a closed pattern", { denyRead: [pattern] },
         () => { onDrive(`${WS}\\keys\\linked.pem`, "link", String.raw`C:\elsewhere`); later(`${WS}\\keys`); }, "Windows sandbox obligations cannot be enforced"],
-      ["the user closes a folder", {}, () => h.userDenies.mockReturnValue([`${WS}\\keys`])],
-      ["a folder above the grant is replaced", {}, () => h.replaced.add(winPath.dirname(WS).toLowerCase())],
+      ["the user closes a folder", {}, () => h.userDenies.mockReturnValue([`${WS}\\keys`]), "Target identity changed"],
+      ["a folder above the grant is replaced", {}, () => h.replaced.add(winPath.dirname(WS).toLowerCase()), "Target identity changed"],
     ];
     const prepare = async (piped: boolean, denies: { denyRead?: string[]; denyWrite?: string[] }, lifecycle: ReturnType<typeof createContainedShellLifecycle>) => {
+      h.fileSystem = fileSystem;
       relay();
       onDrive(`${WS}\\keys`);
       onDrive(String.raw`C:\elsewhere`);
       return prepareMxcShellLaunch({ ...INPUT, ...(piped ? { commandLine: "x".repeat(25_000) } : {}),
         filesystem: { ...INPUT.filesystem, ...denies } }, lifecycle);
     };
-    beforeEach(() => { h.fileSystem = fileSystem; });
     afterEach(() => { h.userDenies.mockReturnValue([]); });
 
-    it.each(changes)("refuses each policy write of a piped launch when %s", async (_name, denies, change, refusal = "Target identity changed") => {
+    it.each(changes)("refuses each policy write of a piped launch when %s", async (_name, denies, change, refusal) => {
       const pipe = vi.spyOn(policyPipe, "openMxcPolicyPipe").mockResolvedValue({ bindChild: () => {}, release: async () => {} });
       const lifecycle = createContainedShellLifecycle();
       try {
@@ -723,7 +723,7 @@ describe("prepareMxcShellLaunch", () => {
       } finally { await lifecycle.dispose(); }
     });
 
-    it.each(changes)("refuses activation of an inline launch when %s", async (_name, denies, change, refusal = "Target identity changed") => {
+    it.each(changes)("refuses activation of an inline launch when %s", async (_name, denies, change, refusal) => {
       const lifecycle = createContainedShellLifecycle();
       try {
         const launch = await prepare(false, denies, lifecycle);
@@ -850,7 +850,7 @@ describe("prepareMxcShellLaunch", () => {
       const root = String.raw`C:\work`;
       const store = `${root}\\.git`;
       const repository = { root, marker: store, markerFile: false, gitdir: store, common: store, movementPins: [], verify: () => {},
-        rows: { writableRoots: [], controls: [] } };
+        rows: { writableRoots: [], readonlyCarrier: undefined, controls: [], fileSlots: [], subtreeSlots: [] } };
       const handedOver = { filesystem: INPUT.filesystem, gitDiscovery: { project: WS, vacantWriteDenies: [] }, enclosingRepository: repository };
       beforeEach(() => {
         onDrive(store);
@@ -859,7 +859,7 @@ describe("prepareMxcShellLaunch", () => {
       const hold = () => {
         const lost: Array<() => void> = [];
         const release = vi.fn(async () => {});
-        return { lost, release, held: { isHeld: () => true, onLoss: (run: () => void) => { lost.push(run); return () => {}; }, release } };
+        return { lost, release, held: { isHeld: () => true, onLoss: (run: () => void) => { lost.push(run); return () => {}; }, release } as unknown as windowsPathFacts.HeldWindowsDirectory };
       };
 
       it("ranks once, checks that policy under the directory holds, and ends the launch when a hold is lost", async () => {
