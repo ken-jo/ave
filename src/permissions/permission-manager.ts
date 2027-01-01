@@ -277,6 +277,8 @@ export interface PermissionCheckContext {
   taintedProjectRead?: true;
   /** What tools returned is all that stands against the call: no other principal's message, staged source or remote controller. */
   onlyReadContent?: true;
+  /** The schedule's own task is what runs here, and no other agent, app or suggestion speaks in the turn; see `onlyScheduleSpeaks`. */
+  wokenBySchedule?: true;
   /** What the turn read does not close an address of this computer that the user wrote; absent where another agent or an app speaks. */
   typedAddressesHold?: true;
   // Rule "Work after reading": the turn's only other principal is what its own built-in file reads returned.
@@ -2316,11 +2318,12 @@ export class PermissionManager {
     const mayBeProjectEdit = category === "write" && context.fileWritePolicy !== undefined && context.onlyReadContent === true && this.modeFor(context) === "allow"
       && (context.readInPersonsTurn === true || this.isUnattendedCommandLineRun(context)
         || (context.headless === true || context.approvalSurface === "unavailable") && context.sessionId !== undefined && approvalConversationRoot(context.sessionId) === context.sessionId)
-      && turnExtensionPolicyContext.getStore()?.withholdSessionAuthority !== true && registeredUnattendedStageOf(context.sessionId) === undefined;
+      && (turnExtensionPolicyContext.getStore()?.withholdSessionAuthority !== true || context.wokenBySchedule === true) && registeredUnattendedStageOf(context.sessionId) === undefined;
     // Nothing a run read, files, pages or extension answers, stops the changes that the person's switch on its schedule allows (owner decision 2027-01-01).
     const mayBeScheduleEdit = category === "write" && context.onlyReadContent === true && scheduleFilesMembership(context) !== undefined;
+    // A schedule reads its project with or without that switch, in its open chat as with nobody there (owner decision 2027-01-01).
     const mayBeProjectRead = category === "shell" && (context.onlyReadContent === true || context.readInPersonsTurn === true)
-      && turnExtensionPolicyContext.getStore()?.withholdSessionAuthority !== true && registeredUnattendedStageOf(context.sessionId) === undefined;
+      && (turnExtensionPolicyContext.getStore()?.withholdSessionAuthority !== true || context.wokenBySchedule === true) && registeredUnattendedStageOf(context.sessionId) === undefined;
     const mayLift = (mayBeAllowedCommand || afterReading || mayBeProjectWork || mayBeProjectEdit || mayBeScheduleEdit || mayBeProjectRead) && context.floor?.code === "other-principal" && source === "builtin";
     return withLocalityDecision(() => {
       if (mayLift) {
@@ -2463,9 +2466,9 @@ export class PermissionManager {
     const nativeShell = isNativeShellRequest({ kind: category, name: toolName, source });
     const headlessShellExecution = headlessOwnerRun && context.nativeToolLaunch === true && nativeShell && !context.disposableShellRoute;
     // Every built-in file tool that writes carries a file policy. A template stage deletes, copies, moves and unpacks within its confirmed envelope.
-    const headlessProjectEdit = category === "write" && (unattended === undefined
-      ? headlessOwnerRun && source === "builtin" && (context.fileWritePolicy !== undefined || isProjectFileEdit({ name: toolName, source }))
-      : isProjectFileEdit({ name: toolName, source }));
+    // Deleting, moving and copying count as an edit, in a template stage too.
+    const headlessProjectEdit = category === "write" && source === "builtin" && (unattended !== undefined || headlessOwnerRun)
+      && (context.fileWritePolicy !== undefined || isProjectFileEdit({ name: toolName, source }));
     const headless = approvalUnavailable || headlessShellExecution || headlessProjectEdit;
     let floor = context.floor;
     if (gitBashHost && headless && context.trustOrigin === "agent-message") {
@@ -2558,7 +2561,7 @@ export class PermissionManager {
     });
     // Rule "Tainted project read", also with nobody here (owner answer 2027-01-01); a protected name keeps the floor even though reads elsewhere skip it.
     if (context.taintedProjectRead && category === "read" && floor?.code === "other-principal" && floor === context.floor && !context.secretRead &&
-      (!headless || turnPolicy?.withholdSessionAuthority !== true) && unattended === undefined && !isStagedTurnSource(overlayTriggerOrigin ?? null) && context.paths !== undefined && context.paths.length > 0 &&
+      (!headless || turnPolicy?.withholdSessionAuthority !== true || context.wokenBySchedule === true) && unattended === undefined && !isStagedTurnSource(overlayTriggerOrigin ?? null) && context.paths !== undefined && context.paths.length > 0 &&
       context.paths.every((path) => {
         const evidence = withoutOwnStageFloor(evidenceForPath(path), path.runtimePath);
         return path.effect === "read" && !evidence.admissionDenial && !escapesThroughLink(evidence) && !evidence.protectedControl && evidence.secret === null &&

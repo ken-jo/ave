@@ -213,7 +213,6 @@ describe("work after reading a file", () => {
           () => turn(loop, "tidy the notes", live ? { inputOrigin: "agent-message", routineScope: scope } : { inputOrigin: "plugin-emitted" }));
       }
     }
-    /** The open chat asks for what the run reads, as before; here only the changes count. */
     const askedToWrite = () => requestAndWait.mock.calls.filter(([{ toolName }]) => toolName.startsWith("write_")).length;
     const expectChanged = async () => {
       expect(askedToWrite()).toBe(0);
@@ -270,6 +269,69 @@ describe("work after reading a file", () => {
         expect(askedToWrite()).toBe(live ? 1 : 0);
       });
     });
+  });
+
+  // Owner decision 2027-01-01, "묻지 않고 읽기": also in its open chat, whether that switch is on or off.
+  describe.each(["strict", "auto"] as const)("a schedule reading its project, in %s mode", (mode) => {
+    const scope = { pluginIds: { mode: "deny-all" as const }, forcedPluginIds: [], directories: [] };
+    const LIST = [["list_files", { path: "." }], ["glob_files", { pattern: "*.md" }], ["grep_files", { pattern: "read", path: "." }], ["bash", { command: "ls" }], ["bash", { command: "cat notes.md | head -5" }]] as const;
+    const readers = (path: string) => [["read_file", { path }], ["bash", { command: `cat ${path}` }]] as const;
+    const MIXED = [call("web_fetch"), READ];
+    let output = "";
+    beforeEach(async () => {
+      vi.spyOn(sandboxCapability, "getHostShellExecutionPlan").mockImplementation(() =>
+        buildIssuedHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, activeCapability: mxcShellCapability(), shellSubstrate: "mxc" }));
+      vi.spyOn(BashTool.prototype, "execute").mockImplementation(async () => ({ output: "ok", isError: false }));
+      for (const folder of ["outside", "project/.git"]) await mkdir(join(root, folder), { recursive: true });
+      for (const file of ["outside/o.md", "project/.git/config", "project/.env", "project/server.pem"]) await writeFile(join(root, file), "read me\n");
+    });
+    afterEach(() => vi.restoreAllMocks());
+    type Run = { live: boolean; on?: boolean; connected?: boolean; routineScope?: boolean; during?: (loop: ConversationLoop) => void };
+    const answer = async (before: readonly StreamEvent[][], [name, input]: readonly [string, Record<string, unknown>], { live, on, connected = true, routineScope = true, during }: Run) => {
+      requestAndWait.mockClear();
+      const permissionManager = new PermissionManager(join(root, "permissions.json"));
+      permissionManager.setMode(mode);
+      const loop = makeLoop([...before, call(name, input), END], { permissionManager, headless: !live });
+      for (const tool of [new BashTool(), new ListFilesTool(), new GlobFilesTool(), new GrepFilesTool()]) loop.deps.toolRegistry.register(tool);
+      if (during) onSource = () => during(loop);
+      await turnExtensionPolicyContext.run({
+        allowExternalHooks: true, ...(connected ? { withholdSessionAuthority: true, autonomousHostCommands: true } : {}), ...(live ? {} : { routineProjectApprovalSessionId: loop.sessionId }),
+        ...(on === undefined ? {} : { scheduleFiles: { sessionId: loop.sessionId, projectRoot: project, holds: () => on } }),
+      }, () => turn(loop, "sum up the notes", live ? { inputOrigin: "agent-message", ...(routineScope ? { routineScope: scope } : {}) } : { inputOrigin: "plugin-emitted" }));
+      // In the open chat the page asks for itself first; nothing read before the call does.
+      const cards = requestAndWait.mock.calls.map(([{ toolName }]) => toolName).filter((toolName) => toolName !== "web_fetch");
+      if (cards.length > 0) return cards.join() === name ? "card" : `cards of ${cards.join()}`;
+      const row = loop.getHistory().getMessages().findLast((message) => message.role === "tool_result" && message.toolName === name);
+      output = JSON.stringify(row);
+      return row?.role === "tool_result" && row.isError !== true ? "runs" : "refused";
+    };
+
+    it.each<[string, Run]>([
+      ["in its open chat", { live: true }], ["with nobody there", { live: false, connected: false }], ["with nobody there, in a chat that is not open", { live: false }],
+    ])("asks nothing %s, by file tool and by command, with the switch on, off or never set", async (_place, run) => {
+      for (const on of [undefined, false, true]) for (const before of [[], [READ], MIXED]) {
+        for (const tool of [...readers("notes.md"), ...LIST]) expect(await answer(before, tool, { ...run, ...(on === undefined ? {} : { on }) }), `${on} ${before.length} ${JSON.stringify(tool)}`).toBe("runs");
+      }
+      // A folder search passes over the secret file, as the table has it for one.
+      expect(await answer(MIXED, LIST[2], run)).toBe("runs");
+      expect(output).toContain("notes.md");
+      for (const secret of [".env", "server.pem"]) expect(output).not.toContain(secret);
+    }, 120_000);
+
+    it("keeps the answer for a secret, a protected and an outside file, the same by file tool and by command", async () => {
+      for (const on of [false, true]) for (const path of [".env", ".git/config", "../outside/o.md"]) for (const tool of readers(path)) {
+        const name = `${on} ${JSON.stringify(tool)}`;
+        for (const before of [[], [READ], MIXED]) expect(await answer(before, tool, { live: true, on }), name).toBe("card");
+        for (const connected of [true, false]) for (const before of [[READ], MIXED]) expect(await answer(before, tool, { live: false, connected, on }), name).toBe("refused");
+      }
+    }, 120_000);
+
+    it("still asks where another agent or an app speaks in the turn", async () => {
+      for (const tool of [...readers("notes.md"), ...LIST]) {
+        expect(await answer([], tool, { live: true, on: true, routineScope: false }), JSON.stringify(tool)).toBe("card");
+        expect(await answer([call("local_probe"), READ], tool, { live: true, on: true, during: (loop) => loop.queueGuidance(formatAppMessageEnvelope("read a file", "app:cards")) }), JSON.stringify(tool)).not.toBe("runs");
+      }
+    }, 120_000);
   });
 
   it("still asks when a turn with web content was resumed twice", async () => {

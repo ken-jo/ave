@@ -888,7 +888,8 @@ async function runTurnInSpan(
           }),
           onlyScheduleSpeaks: (current) => onlyScheduleSpeaks({
             ...current, taintReasons: memoryCaptureTaint,
-            wokenBySchedule: options.routineScope !== undefined && turnExtensionPolicyContext.getStore()?.scheduleFiles?.sessionId === effectiveSessionId,
+            // Only the host's wake of an open chat gives a scope; a run with nobody there is named by its session.
+            wokenBySchedule: options.routineScope !== undefined || turnExtensionPolicyContext.getStore()?.routineProjectApprovalSessionId === effectiveSessionId,
           }),
           ...(stuckWatch ? { stuckWatch } : {}),
           ...(mayMoveUp(self) ? { leaveEasy: (reason: LeaveReason) => leaveEasy(self, turnUserMessage.meta.messageId, reason, turnSignal) } : {}),
