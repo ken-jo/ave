@@ -54,7 +54,9 @@ export function SidebarPreviewProvider({ children }: { children: ReactNode }) {
     revision.current += 1;
     if (leaving && activeRef.current) warmUntil.current = Date.now() + 100;
     else if (!leaving) warmUntil.current = 0;
-    activeRef.current?.setShown(false);
+    // A wheel event must cancel pending hover, but should never enqueue another closed state.
+    if (!activeRef.current) return;
+    activeRef.current.setShown(false);
     activeRef.current = null;
     setActive(null);
   }, []);

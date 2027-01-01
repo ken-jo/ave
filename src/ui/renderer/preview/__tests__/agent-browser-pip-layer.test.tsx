@@ -137,6 +137,29 @@ describe("window agent browser previews", () => {
     expect(layer.className).toContain("z-30");
     decision.remove(); composer.remove();
   });
+  it("stops checking the chat layout with no browser surfaces and measures again on reopening", async () => {
+    const bounds = vi.spyOn(region, "getBoundingClientRect");
+    show(); activate();
+    expect(cards()).toHaveLength(1);
+    await act(async () => { withdrawLiveWebTabs(source); });
+    expect(screen.queryByTestId("agent-browser-pip-layer")).toBeNull();
+    bounds.mockClear();
+    await act(async () => {
+      requestWebSurfaceLayout();
+      window.dispatchEvent(new Event("resize"));
+      region.classList.add("changed");
+    });
+    expect(bounds).not.toHaveBeenCalled();
+
+    bounds.mockReturnValue(new DOMRect(30, 165, 1100, 500));
+    act(() => {
+      publishLiveWebTabs(source, new Set([TAB]));
+      setWebSurfaceSlot(TAB, slot);
+      setWebSurfaceUrl(TAB, "https://example.test/");
+    });
+    expect(screen.getByTestId("agent-browser-pip-layer").style.top).toBe("165px");
+    expect(cards()).toHaveLength(1);
+  });
   it("takes its bounds from the measured body below the header and updates when the header grows", () => {
     show(); activate();
     const layer = screen.getByTestId("agent-browser-pip-layer");

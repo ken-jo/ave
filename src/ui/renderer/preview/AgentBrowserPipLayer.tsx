@@ -153,7 +153,8 @@ export function AgentBrowserPipLayer({ api, onOpen }: { api: AveApi; onOpen: (ta
   const observations = useBrowserObservations();
   const surfaces = useSyncExternalStore(subscribeWebSurfaces, getWebSurfaces);
   const [children, setChildren] = useState<ReadonlyMap<string, PipChild>>(new Map());
-  const [area, setArea] = useState(availableArea);
+  const hasSurfaces = surfaces.length > 0;
+  const [area, setArea] = useState<BrowserPipArea>({ left: 0, top: 0, width: 0, height: 0 });
   const [visibleTabs, setVisibleTabs] = useState<readonly string[]>([]);
   const [dismissed, setDismissed] = useState<ReadonlyMap<string, string>>(new Map());
   const [measurements, setMeasurements] = useState<PipMeasurements | null>(null);
@@ -181,16 +182,27 @@ export function AgentBrowserPipLayer({ api, onOpen }: { api: AveApi; onOpen: (ta
       return new Map(previous).set(childSessionId, nextTitle === undefined ? { type } : { type, title: nextTitle });
     });
   }), [api]);
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (!hasSurfaces) return;
+    // An unchanged functional update can sit in React's pending queue until the next
+    // render. Compare before dispatch, especially during transcript scrolling.
+    let previous: BrowserPipArea | undefined;
+    let tabs: string[] | undefined;
     const check = () => {
       const next = availableArea();
-      setArea((previous) => previous.width === next.width && previous.height === next.height
-        && previous.left === next.left && previous.top === next.top ? previous : next);
+      if (!previous || previous.width !== next.width || previous.height !== next.height
+        || previous.left !== next.left || previous.top !== next.top) {
+        previous = next;
+        setArea(next);
+      }
       const visible = getWebSurfaces().filter(({ tabId }) => {
         const slot = getWebSurfaceSlot(tabId);
         return slot !== null && isElementShown(slot);
       }).map(({ tabId }) => tabId);
-      setVisibleTabs((previous) => previous.length === visible.length && previous.every((id, index) => id === visible[index]) ? previous : visible);
+      if (!tabs || tabs.length !== visible.length || tabs.some((id, index) => id !== visible[index])) {
+        tabs = visible;
+        setVisibleTabs(visible);
+      }
     };
     check();
     const off = subscribeWebSurfaceLayout(check);
@@ -200,8 +212,9 @@ export function AgentBrowserPipLayer({ api, onOpen }: { api: AveApi; onOpen: (ta
     const timer = window.setInterval(check, LAYOUT_POLL_MS);
     window.addEventListener("resize", check);
     return () => { off(); observer.disconnect(); window.clearInterval(timer); window.removeEventListener("resize", check); };
-  }, []);
+  }, [hasSurfaces]);
   useLayoutEffect(() => {
+    if (!hasSurfaces) return;
     const layer = layerRef.current; const probe = measureRef.current;
     if (!layer || !probe) return;
     const measure = () => {
@@ -224,7 +237,7 @@ export function AgentBrowserPipLayer({ api, onOpen }: { api: AveApi; onOpen: (ta
     measure();
     const observer = new ResizeObserver(measure); observer.observe(layer); observer.observe(probe);
     return () => observer.disconnect();
-  }, [area]);
+  }, [area, hasSurfaces]);
   const candidates = unavailable ? [] : observations.flatMap((event) => {
     if (event.kind !== "action" || event.after.action === "tab-close") return [];
     const tabId = event.after.rendererTabId;
@@ -242,6 +255,7 @@ export function AgentBrowserPipLayer({ api, onOpen }: { api: AveApi; onOpen: (ta
   const overflow = plan.summaryCount > 0 ? candidates[shownCount] : undefined;
   // Packing can move the summary without resizing it.
   const setOverflowOccluder = useWebSurfaceOccluder(JSON.stringify([measurements, plan]));
+  if (!hasSurfaces) return null;
   return <div ref={layerRef} data-testid="agent-browser-pip-layer"
     className="pointer-events-none fixed z-30 flex flex-col-reverse items-end gap-2 overflow-hidden p-8 pb-12"
     style={{ left: area.left, top: area.top, width: area.width, height: area.height }}>
