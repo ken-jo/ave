@@ -1,3 +1,5 @@
+import { floorFromFileReads, onlyFileReads, onlyReadContent, readInPersonsTurn } from "../../../shared/turn-content.js";
+import type { RemoteControllerAuthority } from "../../../shared/chat-origin.js";
 import { issueUnattendedTurnAuthority } from "../../../shared/authorization-required.js";
 import { turnExtensionPolicyContext, type TurnExtensionPolicy } from "../../../shared/turn-extension-policy.js";
 import { COMMAND_LINE, COMMAND_LINE_ALLOW, MESSAGE } from "../../../__tests__/support/turn-start.js";
@@ -11,8 +13,7 @@ import {
   RunTrustCell,
   rationaleProvenanceFor,
   summarizePermissionUserIntent,
-  onlyFileReadsAddedContent,
-  onlyScheduleSpeaks,
+  turnContent,
   turnStartOf,
 } from "../trust-origin.js";
 
@@ -56,23 +57,6 @@ describe("surface-user trust origin", () => {
     )).toBeUndefined();
   });
 
-});
-
-describe("a turn that a schedule woke", () => {
-  const woken: Parameters<typeof onlyScheduleSpeaks>[0] = {
-    wokenBySchedule: true, approvalReasonPrefix: undefined, stagedOrigin: null, agentMessageJoined: false,
-    taintReasons: new Set(["non-keyboard-origin", "external-tool-result"]),
-  };
-
-  it("holds only the schedule's task, whatever the run read", () => expect(onlyScheduleSpeaks(woken)).toBe(true));
-
-  it.each<[string, Partial<typeof woken>]>([
-    ["another agent's message", { agentMessageJoined: true }],
-    ["another agent's message at its start", { taintReasons: new Set(["non-keyboard-origin", "a2a-causal-context"]) }],
-    ["staged text", { stagedOrigin: "app:cards" }],
-    ["a remote agent's request", { approvalReasonPrefix: "A remote agent asked for this." }],
-    ["a turn no schedule woke", { wokenBySchedule: false }],
-  ])("does not with %s", (_name, change) => expect(onlyScheduleSpeaks({ ...woken, ...change })).toBe(false));
 });
 
 describe("run trust", () => {
@@ -198,49 +182,53 @@ describe("run trust", () => {
   });
 });
 
-describe("onlyFileReadsAddedContent", () => {
-  const turn = {
-    inputOrigin: "user-keyboard", keyboardVerified: true, delegated: false, helper: false, remoteControllerAuthority: undefined, startTrustOrigin: "llm-tool-arg",
-    trustOrigin: "file-content", approvalReasonPrefix: undefined, stagedOrigin: null, taintReasons: new Set(), tookOtherContent: false,
-  } satisfies Parameters<typeof onlyFileReadsAddedContent>[0];
+describe("the record of what is in a turn", () => {
+  const typed = {
+    start: MESSAGE, inputOrigin: "user-keyboard", keyboardVerified: true, delegated: false, helper: false, remoteControllerAuthority: undefined, startTrustOrigin: "llm-tool-arg",
+    trustOrigin: "file-content", wokenForPerson: false, approvalReasonPrefix: undefined, stagedOrigin: null, agentMessageJoined: false, taintReasons: [], external: false, commands: false, before: "nothing",
+  } satisfies Parameters<typeof turnContent>[0];
+  type Change = { [K in keyof typeof typed]?: Parameters<typeof turnContent>[0][K] };
+  const helper: Change = { inputOrigin: "llm-tool-arg", keyboardVerified: false, delegated: true, helper: true, taintReasons: ["non-keyboard-origin"] };
+  const afar: Change = { inputOrigin: "tailnet-surface", keyboardVerified: false };
+  const woken: Change = { ...helper, helper: false, delegated: false, inputOrigin: "agent-message", trustOrigin: "agent-message", start: { startedBy: "schedule", answers: "window" }, taintReasons: ["non-keyboard-origin", "external-tool-result"] };
+  const unattended: Change = { ...woken, inputOrigin: "plugin-emitted", trustOrigin: "file-content", start: { startedBy: "message", answers: "nobody" } };
+  const phone = remoteConnectionFixture({ phone: true }).authority;
+  const stranger = { kind: "tailnet-controller" } as RemoteControllerAuthority;
+  const facts = (change: Change) => {
+    const content = turnContent({ ...typed, ...change });
+    return [content.speaks, ...Object.entries({ onlyFileReads, readInPersonsTurn, floorFromFileReads, onlyReadContent }).flatMap(([name, holds]) => holds(content) ? [name] : [])];
+  };
+  const ALL = ["onlyFileReads", "readInPersonsTurn", "floorFromFileReads", "onlyReadContent"];
+  const FOREIGN = { startTrustOrigin: "file-content" } as const;
 
-  it("holds for a turn the user typed or queued", () => {
-    expect(onlyFileReadsAddedContent(turn)).toBe(true);
-    expect(onlyFileReadsAddedContent({ ...turn, inputOrigin: "queue-auto", keyboardVerified: false, taintReasons: new Set(["non-keyboard-origin"]) })).toBe(true);
-  });
-
-  it("holds after a web or extension call the host refused before it ran, which only the memory rule counts", () => {
-    expect(onlyFileReadsAddedContent({ ...turn, taintReasons: new Set(["external-tool-result"]) })).toBe(true);
-  });
-
-  it("holds for a helper of the conversation, and for no other sub-agent", () => {
-    const helper = { ...turn, inputOrigin: "llm-tool-arg" as const, keyboardVerified: false, delegated: true, helper: true, taintReasons: new Set(["non-keyboard-origin"] as const) };
-    expect(onlyFileReadsAddedContent(helper)).toBe(true);
-    for (const change of [{ helper: false }, { tookOtherContent: true }, { trustOrigin: "agent-message" }, { inputOrigin: "agent-message" }, { inputOrigin: "own-computer" },
-      { approvalReasonPrefix: "A remote agent asked for this." }, { stagedOrigin: "app:cards" }, { remoteControllerAuthority: remoteConnectionFixture().authority }]) {
-      expect(onlyFileReadsAddedContent({ ...helper, ...change } as typeof turn)).toBe(false);
-    }
-  });
-
-  it("holds for a turn the owner sent over their remote connection", () => {
-    const sent = { ...turn, inputOrigin: "tailnet-surface" as const, keyboardVerified: false };
-    expect(onlyFileReadsAddedContent({ ...sent, remoteControllerAuthority: remoteConnectionFixture().authority })).toBe(true);
-    expect(onlyFileReadsAddedContent({ ...sent, remoteControllerAuthority: remoteConnectionFixture({ phone: true }).authority })).toBe(true);
-  });
-
-  it.each<[string, Partial<typeof turn> | Record<string, unknown>]>([
-    ["an unverified origin", { inputOrigin: "surface-user", keyboardVerified: false }],
-    ["a queued message with an attachment", { inputOrigin: "queue-auto", keyboardVerified: false, taintReasons: new Set(["non-keyboard-origin", "attachment"]) }],
-    ["a routine, owner-away or sub-agent turn", { delegated: true }],
-    ["a remote controller", { remoteControllerAuthority: { kind: "tailnet-controller" } }],
-    ["content at the start of the turn", { startTrustOrigin: "file-content" }],
-    ["an agent's message", { trustOrigin: "agent-message" }],
-    ["an approval reason", { approvalReasonPrefix: "A remote agent asked for this." }],
-    ["a staged source", { stagedOrigin: "app:cards" }],
-    ["external tool output, saved memory or an open command", { tookOtherContent: true }],
-  ])("does not hold with %s", (_name, change) => {
-    expect(onlyFileReadsAddedContent({ ...turn, ...change } as typeof turn)).toBe(false);
-  });
+  it.each<[string, Change, string, string[]]>([
+    ["a file in a typed turn", {}, "person", ALL],
+    ["a file in a queued turn", { inputOrigin: "queue-auto", keyboardVerified: false, taintReasons: ["non-keyboard-origin"] }, "person", ALL],
+    ["a file, and a page that was refused before it ran", { taintReasons: ["external-tool-result"] }, "person", ALL],
+    ["a file in a helper of the conversation", helper, "person", ALL],
+    ["a file in the owner's turn from another computer", { ...afar, remoteControllerAuthority: remoteConnectionFixture().authority }, "person", ALL],
+    ["a file in the owner's turn from a phone", { ...afar, remoteControllerAuthority: phone }, "person", ALL],
+    ["nothing", { trustOrigin: "llm-tool-arg" }, "person", []],
+    ["a page and a file", { external: true }, "person", ["readInPersonsTurn", "onlyReadContent"]],
+    ["a command's output and a file", { commands: true }, "person", ["readInPersonsTurn", "floorFromFileReads", "onlyReadContent"]],
+    ["a file after an interrupted turn that ran commands", { before: "commands" }, "person", ["floorFromFileReads", "onlyReadContent"]],
+    ["a file after an interrupted turn that read a page", { before: "external" }, "person", ["onlyReadContent"]],
+    ["pasted text", FOREIGN, "person", ["onlyReadContent"]],
+    ["an attachment in a queued message", { inputOrigin: "queue-auto", keyboardVerified: false, taintReasons: ["attachment"] }, "person", ["onlyReadContent"]],
+    ["a file in a turn nobody typed", { inputOrigin: "surface-user", keyboardVerified: false }, "run", ["floorFromFileReads", "onlyReadContent"]],
+    ["a file in another sub-agent", { delegated: true }, "run", ["floorFromFileReads", "onlyReadContent"]],
+    ["a file in a run with nobody there", unattended, "run", ["floorFromFileReads", "onlyReadContent"]],
+    ["a file in a stranger's turn", { remoteControllerAuthority: stranger }, "remote", ["floorFromFileReads"]],
+    ["another agent's message", { trustOrigin: "agent-message" }, "others", []],
+    ["another agent's request", { approvalReasonPrefix: "A remote agent asked for this." }, "others", []],
+    ["an app's suggestion", { stagedOrigin: "app:cards" }, "others", []],
+    ["a schedule's task", woken, "schedule", ["onlyReadContent"]],
+    ["a schedule's task and a file", { ...woken, trustOrigin: "file-content" }, "schedule", ["floorFromFileReads", "onlyReadContent"]],
+    ["a schedule's task and another agent's message", { ...woken, agentMessageJoined: true }, "others", []],
+    ["a schedule's task and an app's text", { ...woken, stagedOrigin: "app:cards" }, "others", []],
+    ["a schedule's task that another agent sent on", { ...woken, taintReasons: ["a2a-causal-context"] }, "others", []],
+    ["a schedule's task in a chat the person watches", { ...woken, wokenForPerson: true, trustOrigin: "file-content", start: { startedBy: "schedule", answers: "person" } }, "person", ALL],
+  ])("with %s", (_name, change, speaks, holds) => expect(facts(change)).toEqual([speaks, ...holds]));
 });
 
 describe("the record of a turn's start", () => {

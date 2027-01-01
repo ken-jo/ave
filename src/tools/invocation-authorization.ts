@@ -1,3 +1,4 @@
+import { floorFromFileReads } from "../shared/turn-content.js";
 import { startedOnCommandLine } from "../shared/turn-start.js";
 import type { ApprovalPort } from "../permissions/approval-gate.js";
 import { HEADLESS_HOST_RULE_REASON_CODE, HEADLESS_HOST_RULE_REQUIRED_CODE, isDirectRuleAsk, isNoApproverDenial, isProjectFileEdit, otherPrincipalFloor, permissionFloorCode, RULE_ASK_NO_APPROVER_CODE } from "../permissions/decision-pipeline.js";
@@ -332,7 +333,7 @@ export async function authorizeToolInvocation(
     : undefined;
   const otherPrincipal = invocationPermissionContext.otherPrincipal === true || approvalReasonPrefix !== undefined;
   const floor = context.floor ?? (otherPrincipal
-    ? otherPrincipalFloor("another principal's request requires local allow-once approval", approvalReasonPrefix === undefined ? invocationPermissionContext.floorFromFileReads : undefined)
+    ? otherPrincipalFloor("another principal's request requires local allow-once approval", approvalReasonPrefix === undefined ? floorFromFileReads(invocationPermissionContext.content) : undefined)
     : undefined);
   // An address of this computer that the user wrote is opened without a question, whatever the turn read since.
   const typedOwnAddress = (): boolean => isCanonicalWebFetchTool(tool) && typeof finalInput.url === "string"
@@ -426,7 +427,6 @@ export async function authorizeToolInvocation(
       fileWritePolicy: fileWritePolicy && projectApprovalGeneration !== undefined ? { ...fileWritePolicy, projectApprovalGeneration } : fileWritePolicy,
       floor: floor?.code === "other-principal" && typedAddressesHold && typedOwnAddress() ? undefined : floor,
       ...(context.taintedProjectRead ? { taintedProjectRead: true as const } : {}),
-      ...(context.onlyReadContent ? { onlyReadContent: true as const } : {}),
       admissionDenial: context.admissionDenial
         ?? browserExactOriginAdmissionDenial(
           tool,

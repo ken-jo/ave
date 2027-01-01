@@ -1,3 +1,4 @@
+import { floorFromFileReads, onlyFileReads as readOnlyFiles } from "../shared/turn-content.js";
 import { nobodyToAsk, startedOnCommandLine } from "../shared/turn-start.js";
 import { RunTrustCell } from "../engine/turn/trust-origin.js";
 import type { ApprovalPort } from "../permissions/approval-gate.js";
@@ -1532,9 +1533,9 @@ export async function executeAuthorizedToolInvocation(
     if (!await refreshRemoteControllerBoundToSession(invocationPermissionContext.remoteControllerAuthority, sessionId)) throw new Error("remote-controller-revoked");
     if (context.refreshApprovedInvocation && !await context.refreshApprovedInvocation()) throw new Error("Approval authority expired");
     // Whatever lets a command start after outside content, a host it then contacts is decided with the floor of the turn.
-    const liftedFloor = invocationPermissionContext.onlyFileReads
+    const liftedFloor = readOnlyFiles(invocationPermissionContext.content)
       || permissionResult?.pipelineRequest?.shell !== undefined && invocationPermissionContext.otherPrincipal
-      ? otherPrincipalFloor("This principal requires local approval for the action.", invocationPermissionContext.floorFromFileReads) : undefined;
+      ? otherPrincipalFloor("This principal requires local approval for the action.", floorFromFileReads(invocationPermissionContext.content)) : undefined;
     // Only a contained start keeps outside content away until a network contact reports it.
     if (commandRoute !== undefined && commandRoute.kind !== "contained") invocationPermissionContext.onOtherCommandContent?.();
     let execution: ReturnType<Tool["execute"]>;

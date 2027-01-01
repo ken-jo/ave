@@ -1,3 +1,4 @@
+import { floorFromFileReads } from "../shared/turn-content.js";
 import { nobodyToAsk, startedOnCommandLine } from "../shared/turn-start.js";
 import { decorateToolResult } from "../engine/turn/trust-origin.js";
 import type { ApprovalPort } from "../permissions/approval-gate.js";
@@ -39,7 +40,7 @@ import { hostTerminalApprovalFacts } from "./pipeline/host-terminal-approval.js"
 import { checkpointMutationIdentity, isCodeCheckpointAvailable, withRequiredCodeCheckpoint } from "../memory/code-checkpoints.js";
 import { resolveToolPathForPermission } from "../shared/tool-path-resolution.js";
 import { areProjectWriteTargetsInside } from "./project-write-scope.js";
-import { areProjectReadTargetsClear, isOnlyReadContent, isTaintedProjectReadExempt } from "./tainted-project-read.js";
+import { areProjectReadTargetsClear, isTaintedProjectReadExempt } from "./tainted-project-read.js";
 import type { ConversationShellRouteSelection } from "../permissions/conversation-shell-route-store.js";
 import { assertIssuedConversationShellRoute, ConversationShellRouteChangedError } from "../permissions/host-shell-execution-plan-issuance.js";
 import { hasVerifiedHostRead, prepareVerifiedShellCommand, requiresVerifiedHostReadDecision, type VerifiedShellCommand } from "../permissions/verified-shell-command.js";
@@ -96,8 +97,7 @@ import { ToolUnavailableError, trustFromSource } from "./types.js";
 import { PermissionManager, requiredTier, type PermissionCheckContext, type PermissionCheckResult } from "../permissions/permission-manager.js";
 import { registeredUnattendedStageOf, reportUnattendedDenial, unattendedStageOf } from "../permissions/unattended-lane-registry.js";
 import {
-  isRemoteControllerBoundToSession,
-  isOwnersConnection, isRemoteConnection,
+  isRemoteConnection, isRemoteControllerBoundToSession,
   isRemoteUserOrigin,
   isOwnComputerJob,
   remoteControllerOriginOf,
@@ -1912,7 +1912,7 @@ async function runToolInvocationAttempt(
             ruleSubject: scopedRuleSubjectFor(tool, finalInput, executionCwd, canonicalTargets),
             fileWritePolicy: { insideProject: false, destinationInsideProject: readsIntoProject, checkpointAvailable: false, directoryApproved: false },
           }),
-          ...(approvalReasonPrefix || invocationPermissionContext.otherPrincipal ? { floor: otherPrincipalFloor("This action requires the user's approval.", approvalReasonPrefix ? undefined : invocationPermissionContext.floorFromFileReads) } : {}),
+          ...(approvalReasonPrefix || invocationPermissionContext.otherPrincipal ? { floor: otherPrincipalFloor("This action requires the user's approval.", approvalReasonPrefix ? undefined : floorFromFileReads(invocationPermissionContext.content)) } : {}),
       });
       let originalDirectoryPermission: PermissionCheckResult | undefined;
       const checkDirectoryPermission = (): PermissionCheckResult => withLocalityDecision(() => {
@@ -3358,18 +3358,8 @@ async function runToolInvocationAttempt(
       sensitivePathsAdjacent: sensitivePathPattern ? [sensitivePathPattern] : [],
     });
 
-    const wokenBySchedule = invocationPermissionContext.wokenBySchedule === true;
-    const readContent = {
-      // The task of a schedule is the person's, so only what its run read stands against its calls.
-      trustOrigin: wokenBySchedule ? "file-content" as const : invocationPermissionContext.trustOrigin, approvalReasonPrefix, overlayTriggerOrigin,
-      // The owner over their own connection reads as at this computer, and a job from their own computer reads on in its folder.
-      remoteController: invocationPermissionContext.remoteControllerAuthority !== undefined
-        && !isOwnersConnection(invocationPermissionContext.remoteControllerAuthority) && !isOwnComputerJob(invocationPermissionContext.remoteControllerAuthority),
-      floorCode: invocationPermissionContext.floor?.code,
-    };
-    const onlyReadContent = isOnlyReadContent(readContent);
     const taintedProjectRead = !brokeredFileRouteSelected && isTaintedProjectReadExempt({
-      ...readContent, toolName: tool.name, source, category: invocationCategory, onlyFileReads: wokenBySchedule || invocationPermissionContext.onlyFileReads === true,
+      content: invocationPermissionContext.content, floorCode: invocationPermissionContext.floor?.code, toolName: tool.name, source, category: invocationCategory,
       targetsClear: () => {
         const rawProjectRoots = [executionCwd, ...(permissionContext.projectDirectories ?? [])];
         const lexicalProjectRoots = rawProjectRoots.map((root) => caseFoldForMatch(foldCanonicalPathSeparators(resolveToolPathForPermission(root, executionCwd))));
@@ -3381,7 +3371,6 @@ async function runToolInvocationAttempt(
     const authorization = await authorizeToolInvocation({
       hostTerminalReapproval: hostTerminalReapproval !== undefined,
       ...(taintedProjectRead ? { taintedProjectRead: true as const } : {}),
-      ...(onlyReadContent ? { onlyReadContent: true as const } : {}),
       ...(checksSearchedFiles ? { checksSearchedFiles: true as const } : {}),
       pluginRuntimeInstance: generationLease?.generation.state.runtime.instance,
       directoryAuthorization,

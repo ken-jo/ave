@@ -5,7 +5,8 @@ import type { ApprovalSurface } from "./authorization-required.js";
  * It does not say that a window can take a card now: the executor asks that for each call. Memory capture does not read it.
  */
 export interface TurnStart {
-  /** A turn of a sub-agent in a command-line run counts as started there too. */
+  /** A turn of a sub-agent in a command-line run counts as started there too. "message" is none of the other two: also a stage, a continued goal,
+   * a job from another computer and a routine that the person started by hand. Give these their own names before a rule tells them apart. */
   readonly startedBy: "command-line" | "schedule" | "message";
   /** "window": only a window that shows the chat at that moment can take a card. "nobody": the host has no place to ask. */
   readonly answers: "person" | "window" | "nobody";

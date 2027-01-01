@@ -1,3 +1,4 @@
+import { readFiles } from "../../__tests__/support/turn-content.js";
 import { COMMAND_LINE } from "../../__tests__/support/turn-start.js";
 import { trackInvocationCorrelations, collectPermissionEvents } from "../../__tests__/support/permission-events.js";
 import { reviewerJudgeOutcomeForTest } from "../../__tests__/support/reviewer-judge.js";
@@ -277,7 +278,7 @@ describe("executor broker shell route", () => {
       sessionId: "guest-without-host-sandbox", executionCwd: root,
       permissionContext: {
         trustOrigin: "file-content", approvalSurface: "unavailable", headless: true,
-        otherPrincipal: true, ...(fromFileReads ? { floorFromFileReads: true as const } : {}),
+        otherPrincipal: true, content: readFiles({ speaks: "run", external: !fromFileReads }),
       },
     });
     broker.execute.mockResolvedValueOnce(successfulBrokerResponse("guest completed"));

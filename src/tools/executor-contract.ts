@@ -126,14 +126,8 @@ export interface ToolPermissionContext {
   manualRerun?: boolean;
   /** Host provenance; never inferred from argument text. */
   otherPrincipal?: boolean;
-  /** Host provenance: the content of the turn's own built-in file reads is its only other principal (rule "Work after reading"). */
-  onlyFileReads?: true;
-  /** Host provenance: the person's own turn read files; pages, extensions or memory may have come in as well (rule "Work after reading"). */
-  readInPersonsTurn?: true;
-  /** Host provenance, whoever started the turn: only its own file reads make it another principal's (rule "Reading in Allow mode"). */
-  floorFromFileReads?: true;
-  /** Host provenance: the schedule's own task woke this conversation, and no other agent's message joined it (rule "Files of a schedule"). */
-  wokenBySchedule?: true;
+  /** Host provenance: whose words are in the turn and what came in. Absent for a call outside a turn. */
+  content?: PermissionCheckContext["content"];
   /** The turn learns that a command contacted a host or ran without isolation, so its output can be another principal's. */
   onOtherCommandContent?: () => void;
   admissionDenial?: PermissionDecisionRequest["admissionDenial"];

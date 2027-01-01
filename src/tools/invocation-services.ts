@@ -1,3 +1,4 @@
+import { floorFromFileReads } from "../shared/turn-content.js";
 import { otherPrincipalFloor } from "../permissions/decision-pipeline.js";
 import type { InvocationTerminal } from "./invocation-ledger.js";
 import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
@@ -130,7 +131,7 @@ export async function runScriptHook(
     headless: context.headless, start: context.start, approvalSurface: context.approvalSurface,
     remoteControllerAuthority: context.remoteControllerAuthority,
     abortSignal: controller.signal,
-    floor: context.floor ?? (context.otherPrincipal ? otherPrincipalFloor("This principal requires local approval for the action.", context.floorFromFileReads) : inherited?.floor),
+    floor: context.floor ?? (context.otherPrincipal ? otherPrincipalFloor("This principal requires local approval for the action.", floorFromFileReads(context.content)) : inherited?.floor),
   }, async () => {
     controller.signal.throwIfAborted();
     const options = { abortSignal: controller.signal, cwd: currentToolExecutionCwd() ?? process.cwd() };

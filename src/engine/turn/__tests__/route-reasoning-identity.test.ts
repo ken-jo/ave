@@ -1,3 +1,4 @@
+import { readFiles } from "../../../__tests__/support/turn-content.js";
 import { MESSAGE } from "../../../__tests__/support/turn-start.js";
 import type { RunTurnOptions } from "../types.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -63,7 +64,7 @@ async function requestOn(route: "child" | "preset" | "generic" | "sdk-capped", e
   await loop.whenProviderReady();
   loop.history.append({ role: "user", content: "reply" });
   const result = await queryLoop(loop, "system", loop.resolveToolScope("reply"), undefined, undefined, null, {
-    start: MESSAGE, inputOrigin: "user-keyboard", toolTrustOrigin: "user-keyboard", maxRounds: 1, thinkingOverride,
+    start: MESSAGE, contentNow: () => readFiles({ files: false }), onOtherContent: () => undefined, inputOrigin: "user-keyboard", toolTrustOrigin: "user-keyboard", maxRounds: 1, thinkingOverride,
   });
   expect(state.bodies).toHaveLength(1);
   expect(result.modelSettings).toBeDefined();
@@ -151,7 +152,7 @@ it("records reasoning independently of a dormant endpoint on an SDK-managed rout
   loop.provider = { vendor: "vertex-ai", streamTurn };
   loop.history.append({ role: "user", content: "reply" });
   const result = await queryLoop(loop, "system", loop.resolveToolScope("reply"), undefined, undefined, null, {
-    start: MESSAGE, inputOrigin: "user-keyboard", toolTrustOrigin: "user-keyboard", maxRounds: 1,
+    start: MESSAGE, contentNow: () => readFiles({ files: false }), onOtherContent: () => undefined, inputOrigin: "user-keyboard", toolTrustOrigin: "user-keyboard", maxRounds: 1,
   });
   expect(streamTurn).toHaveBeenCalledTimes(1);
   expect(state.bodies).toHaveLength(0);

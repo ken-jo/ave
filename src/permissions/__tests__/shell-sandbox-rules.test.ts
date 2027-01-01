@@ -1,3 +1,4 @@
+import { readFiles } from "../../__tests__/support/turn-content.js";
 import { COMMAND_LINE } from "../../__tests__/support/turn-start.js";
 import { testSurface } from "../../__tests__/support/approval-surface.js";
 import "../../__tests__/support/trusted-powershell.js";
@@ -759,7 +760,7 @@ describe("contained project work", () => {
       for (const mode of ["strict", "auto"] as const) {
         manager.setMode(mode);
         const answer = (command: string, dialect: "bash" | "powershell" = "bash") =>
-          projectCommand(command, { trustOrigin: "file-content", readInPersonsTurn: true }, dialect).decision;
+          projectCommand(command, { trustOrigin: "file-content", content: readFiles() }, dialect).decision;
         expect(answer("cd sub && npm test | tail -20"), mode).toBe("allow");
         expect(answer("cp a.txt b.txt && npm test"), mode).toBe("allow");
         expect(answer("cd sub; npm test", "powershell"), mode).toBe("allow");
