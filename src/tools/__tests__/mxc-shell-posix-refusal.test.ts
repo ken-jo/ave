@@ -20,6 +20,8 @@ import * as policyHome from "../../shared/policy-home.js";
 import * as filesystem from "../../shared/shell-filesystem-path.js";
 import { createContainedShellLifecycle } from "../contained-shell-lifecycle.js";
 import { prepareMxcPosixShellLaunch } from "../mxc-posix-shell-launch.js";
+import { createPrivateReadHome } from "../../permissions/sandbox-process-home.js";
+import { forgetIssuedContainerHome, issuePrivateRead, liveSandboxProcessHomes, recordIssuedContainerHome } from "../../permissions/sandbox-home-registry.js";
 
 const harness = vi.hoisted(() => ({
   route: { kind: "os-sandbox", platform: "darwin", confidence: "verified", reason: "Contained shell" },
@@ -106,7 +108,7 @@ afterEach(async () => {
   }
 });
 
-const prepare = (options: { backgroundable?: boolean; cwdIdentity?: ReturnType<typeof captureShellWorkingDirectoryIdentity> } = {}) =>
+const prepare = (options: Partial<Parameters<typeof prepareMxcPosixShellLaunch>[0]> = {}) =>
   prepareMxcPosixShellLaunch({
     cwd, egressToken: invocation.token, commandLine: "printf control", env: { PATH: "/usr/bin:/bin" },
     allowRead: [cwd], allowWrite: [cwd], denyRead: [], floorPierces: [], timeoutMs: 0,
@@ -421,6 +423,55 @@ describe("POSIX container launch requests and refusals", () => {
     const launch = await prepare();
     lifecycle.revoke();
     expect(() => launch.start("test:refusal", authorize, () => true)).toThrow(/aborted/iu);
+    expect(harness.startSupervisor).not.toHaveBeenCalled();
+  });
+});
+
+describe("a private folder of Ave for one command", () => {
+  let home = "";
+  let folder = "";
+  const make = (parent: string): void => {
+    home = join(parent, "ave-sandbox-home-private");
+    folder = join(home, "bundle-1");
+    mkdirSync(folder, { recursive: true });
+    recordIssuedContainerHome(home, parent);
+    liveSandboxProcessHomes.add(home);
+  };
+  beforeEach(() => make(join(root, "homes")));
+  afterEach(() => { liveSandboxProcessHomes.delete(home); forgetIssuedContainerHome(home); });
+
+  posixIt("is granted to the one launch that claims it", async () => {
+    const privateRead = issuePrivateRead(home, folder);
+    await expect(prepare({ privateRead, denyRead: [dirname(home)] })).resolves.toBeDefined();
+    await expect(prepare({ privateRead, denyRead: [dirname(home)] })).rejects.toThrow("not issued for this command");
+  });
+
+  posixIt.each([
+    ["the command may write there", () => ({ allowWrite: [cwd, home] })],
+    ["a deny lies in it", () => { mkdirSync(join(folder, "closed")); return { denyRead: [join(folder, "closed")] }; }],
+    ["it lies in the runtime folder", () => { liveSandboxProcessHomes.delete(home); forgetIssuedContainerHome(home); make(join(dirname(runtimeRoot), "homes")); return {}; }],
+  ])("refuses the launch when %s", async (_case, options) => {
+    const more = options();
+    await expect(prepare({ privateRead: issuePrivateRead(home, folder), ...more })).rejects.toThrow("Private folder cannot be granted");
+  });
+
+  posixIt("is granted from a HOME Ave makes for its own files, until that is cleaned up", async () => {
+    // The temp folder is reached through a link, as on macOS.
+    mkdirSync(join(root, "real"));
+    symlinkSync(join(root, "real"), join(root, "temp"));
+    vi.stubEnv("TMPDIR", join(root, "temp"));
+    const own = createPrivateReadHome();
+    const bundle = join(own.path, "bundle-1");
+    mkdirSync(bundle);
+    const late = issuePrivateRead(own.path, bundle);
+    try { await expect(prepare({ privateRead: issuePrivateRead(own.path, bundle) })).resolves.toBeDefined(); } finally { await own.cleanup({ waitForRemoval: true }); }
+    await expect(prepare({ privateRead: late })).rejects.toThrow("Private folder");
+  });
+
+  it("refuses the launch when its HOME was given back", async () => {
+    const privateRead = issuePrivateRead(home, folder);
+    liveSandboxProcessHomes.delete(home);
+    await expect(prepare({ privateRead })).rejects.toThrow("no longer held");
     expect(harness.startSupervisor).not.toHaveBeenCalled();
   });
 });
