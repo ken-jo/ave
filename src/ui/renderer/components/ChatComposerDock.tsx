@@ -560,7 +560,14 @@ export function ChatComposerDock({
         {workerChoice}
         <InputActionBar
           {...(givesWork ? { sendLabel: t("givenWork.give") } : {})}
-          trailingSlot={ringSlot}
+          // The running shell count comes and goes during a turn. It has a place of its own in the row that is always there, so
+          // neither the box nor the cells beside it move when it does.
+          trailingSlot={<>
+            <span className="inline-flex min-w-[5rem] shrink-0 justify-end" data-testid="iab-shell-tasks-slot">
+              {currentSessionId && <ComposerShellTasksHelp api={api} sessionId={currentSessionId} composerRef={composerRef} />}
+            </span>
+            {ringSlot}
+          </>}
           statusSlot={
             <ComposerStatusRow
               key={currentSessionId}
@@ -616,9 +623,7 @@ export function ChatComposerDock({
           onCancel={onCancel}
         />
           </ComposerFrame>
-          <ComposerSandboxRow statusRow={inputStatusRow}>
-            {currentSessionId && <ComposerShellTasksHelp api={api} sessionId={currentSessionId} composerRef={composerRef} />}
-          </ComposerSandboxRow>
+          <ComposerSandboxRow statusRow={inputStatusRow} />
         </div>
       </div>
       <QuestionOverlay

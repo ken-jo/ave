@@ -216,6 +216,36 @@ function useRunningClock(runningId: string | undefined): number {
 
 export type TerminalObservationState = ReturnType<typeof useTerminalObservation>;
 
+/**
+ * The place of a shell call's commands before its first observation arrives: the same box as one running command, so the
+ * section's coming moves nothing. It says nothing to a screen reader; the tool row above already says the call is running.
+ */
+export function TerminalObservationPending({ command }: { command: string }) {
+  const { t } = useTranslation();
+  return (
+    <section className="my-2 min-w-0 shrink-0 rounded border px-3 py-2" data-testid="terminal-observation-pending" aria-hidden="true">
+      <div className="flex min-w-0 items-center gap-2 rounded-md bg-agent/(--opacity-subtle) px-2.5 py-1.5 text-dense text-agent">
+        <span className="ave-working-pulse h-1.5 w-1.5 shrink-0 rounded-full bg-current" />
+        <span className="shrink-0 font-medium">{t("terminalObservation.running")}</span>
+        <span>·</span>
+        <span className="min-w-0 truncate font-mono">{command}</span>
+      </div>
+      <ol className="mt-1">
+        <li className="min-w-0">
+          <span className="invisible mt-1 inline-block rounded px-1.5 py-0.5 text-dense font-medium">{t("terminalObservation.isolatedLabel")}</span>
+          <div className="py-1">
+            <div className="flex flex-wrap items-center gap-2 text-dense">
+              <span className="text-muted-foreground">›</span>
+              <span className="min-w-0 flex-1 truncate font-mono">{command}</span>
+              <span className="invisible flex w-full min-w-0 gap-2 pl-3 text-tiny">.</span>
+            </div>
+          </div>
+        </li>
+      </ol>
+    </section>
+  );
+}
+
 /** Read-only command presentation; callers select commands by their authenticated tool identity. */
 export function TerminalObservationCommands({ observation, commands = observation.commands, view }: {
   observation: TerminalObservationState; commands?: TerminalObservedCommand[]; view?: TranscriptView;

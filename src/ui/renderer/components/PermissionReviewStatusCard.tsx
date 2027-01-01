@@ -1,5 +1,7 @@
 import { Loader } from "../../../components/ui/loader.js";
-import { AlertTriangle, CheckCircle2, ShieldQuestion } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ShieldQuestion, Wrench } from "lucide-react";
+import { Badge } from "../../../components/ui/badge.js";
+import { getToolDisplayName } from "../utils/tool-display.js";
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
 import { t } from "../../../i18n/runtime.js";
 import { useTranslation } from "../../../i18n/react.js";
@@ -78,8 +80,16 @@ export function PermissionReviewStatusCard({
     entry.source === "mcp" ? "MCP" :
     entry.source === "builtin" ? tComp("permissionReviewStatusCard.sourceBuiltin") :
     tComp("permissionReviewStatusCard.sourceUnknown");
+  const reason = variant === "attached" ? entry.reason : undefined;
+  // The chip is the same in both places; only the element that carries the entry's identity differs.
+  const chipClass = `inline-flex min-w-0 max-w-full items-center gap-1 rounded border px-1.5 py-0.5 text-tiny [&_svg]:h-3 [&_svg]:w-3 ${toneClass(entry)}`;
+  const chipBody = (
+    <>
+      <StatusIcon entry={entry} />
+      <span className="min-w-0 truncate font-medium">{statusLabel(entry)}</span>
+    </>
+  );
   if (variant === "attached") {
-    const reason = entry.reason;
     const chip = (
       <div
         data-testid="permission-review-status-card"
@@ -87,10 +97,9 @@ export function PermissionReviewStatusCard({
         data-variant="attached"
         {...liveRegion}
         tabIndex={reason ? 0 : undefined}
-        className={`inline-flex min-w-0 max-w-full items-center gap-1 rounded border px-1.5 py-0.5 text-tiny [&_svg]:h-3 [&_svg]:w-3 ${toneClass(entry)}`}
+        className={chipClass}
       >
-        <StatusIcon entry={entry} />
-        <span className="min-w-0 truncate font-medium">{statusLabel(entry)}</span>
+        {chipBody}
       </div>
     );
     if (!reason) return chip;
@@ -101,6 +110,8 @@ export function PermissionReviewStatusCard({
       </Tooltip>
     );
   }
+  // Until its call can be identified the verdict is a transcript row of its own. It is drawn as the tool row it will sit on: the
+  // same row box, the tool's name and source first, then the chip. When the row arrives, the verdict is already where it stays.
   return (
     <div
       data-transcript-row={rowKey}
@@ -108,17 +119,18 @@ export function PermissionReviewStatusCard({
       data-status={entry.status}
       data-variant="standalone"
       {...liveRegion}
-      className={`w-full max-w-full min-w-0 rounded-md border px-3 py-2 text-micro${enter ? " ave-anim-message-in" : ""} ${toneClass(entry)}`}
+      className={`w-full max-w-full min-w-0 rounded-md text-dense text-muted-foreground${enter ? " ave-anim-message-in" : ""}`}
     >
-      <div className="flex min-w-0 items-center gap-2">
-        <StatusIcon entry={entry} />
-        <span className="shrink-0 font-semibold">{statusLabel(entry)}</span>
-        <span className="min-w-0 truncate text-muted-foreground">
-          {entry.toolName} · {source}
+      <div className="flex w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5">
+        <span className="flex min-w-0 max-w-full items-center gap-2">
+          <Wrench className="h-3 w-3 flex-shrink-0" aria-hidden="true" />
+          <span className="min-w-0 truncate font-medium" title={entry.toolName}>{getToolDisplayName(entry.toolName)}</span>
+          <Badge variant="outline" className="max-w-[160px] shrink-0 truncate px-1 py-0 text-tiny">{source}</Badge>
         </span>
+        <span className={chipClass}>{chipBody}</span>
       </div>
       {entry.approvalPurpose?.confidence === "sufficient" && (
-        <div className="mt-1 min-w-0 truncate pl-5 text-dense text-muted-foreground">
+        <div className="min-w-0 truncate px-3 pb-1.5 text-dense text-muted-foreground">
           {tComp("permissionReviewStatusCard.purposeLabel")} {entry.approvalPurpose.text}
         </div>
       )}

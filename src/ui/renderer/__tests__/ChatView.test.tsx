@@ -747,7 +747,8 @@ describe("ChatView", () => {
     });
 
     await waitFor(() => {
-      expect(container.textContent).toContain("first_permission_tool");
+      // The waiting verdict is drawn as the tool row it will join: the tool by its display name, its raw name on hover.
+      expect(container.querySelector('[title="first_permission_tool"]')).not.toBeNull();
       expect(container.textContent).toContain("익스텐션");
       expect(container.textContent).toContain("첫 번째 승인 목적");
     });
@@ -772,10 +773,10 @@ describe("ChatView", () => {
     });
 
     await waitFor(() => {
-      expect(container.textContent).toContain("second_permission_tool");
+      expect(container.querySelector('[title="second_permission_tool"]')).not.toBeNull();
       expect(container.textContent).toContain("내장");
       expect(container.textContent).toContain("두 번째 승인 목적");
-      expect(container.textContent).not.toContain("first_permission_tool");
+      expect(container.querySelector('[title="first_permission_tool"]')).toBeNull();
       expect(container.textContent).not.toContain("첫 번째 승인 목적");
     });
   });

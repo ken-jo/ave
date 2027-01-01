@@ -27,7 +27,7 @@ import { highlightText } from "../utils/html-preview.js";
 import { trustOriginLabel } from "../utils/trust-origin-label.js";
 import { isTurnStartEntry } from "../utils/classify-turn-entries.js";
 import { formatHhMm } from "../../../shared/format-time.js";
-import { TerminalObservationCommands, useTerminalObservation } from "./TerminalObservationContent.js";
+import { TerminalObservationCommands, TerminalObservationPending, useTerminalObservation } from "./TerminalObservationContent.js";
 import { BrowserToolPageLines, browserPageTrail } from "./BrowserToolPageLine.js";
 import { SafetyFilterSummary } from "./SafetyFilterNote.js";
 import { AssistantCard } from "./AssistantCard.js";
@@ -168,6 +168,12 @@ type ToolGroupEntry = Extract<ChatEntry, { kind: "tool_group" }>;
 // two revisions share a compact fingerprint. Weak keys never retain history.
 const revisions = new WeakMap<object, number>();
 let nextRevision = 0;
+/** The command a shell call carries, as its input names it; empty when it names none. */
+function shellCommandText(input: unknown): string {
+  const command = typeof input === "object" && input !== null ? (input as { command?: unknown }).command : undefined;
+  return typeof command === "string" ? command : "";
+}
+
 function objectRevision(value: object) {
   let revision = revisions.get(value);
   if (revision === undefined) {
@@ -534,10 +540,16 @@ function renderTurn({
   // and a filtered group can disappear without reparenting any surviving row.
   const rendered: React.ReactElement[] = [];
   const pushTerminalCommands = (groups: ChatEntry[], key: string): void => {
-    if (terminalObservation.commands.length === 0) return;
-    const toolIds = new Set(groups.flatMap((entry) => entry.kind === "tool_group" ? entry.tools.flatMap((tool) => tool.toolUseId ? [tool.toolUseId] : []) : []));
+    const tools = groups.flatMap((entry) => entry.kind === "tool_group" ? entry.tools : []);
+    const toolIds = new Set(tools.flatMap((tool) => tool.toolUseId ? [tool.toolUseId] : []));
     const commands = terminalObservation.commands.filter((command) => toolIds.has(command.toolUseId));
-    if (commands.length > 0) rendered.push(<TerminalObservationCommands view={view} key={key} observation={terminalObservation} commands={commands} />);
+    if (commands.length > 0) {
+      rendered.push(<TerminalObservationCommands view={view} key={key} observation={terminalObservation} commands={commands} />);
+      return;
+    }
+    // A running shell call's commands arrive a moment after its row. Their place is kept from the start, so they move nothing when they come.
+    const starting = terminalObservation.sessionId ? tools.find((tool) => tool.status === "running" && (tool.name === "bash" || tool.name === "powershell")) : undefined;
+    if (starting) rendered.push(<TerminalObservationPending key={key} command={shellCommandText(starting.input)} />);
   };
   // Pages the agent opened, and what the safety filter held back, stay reachable below the turn's work, which folds away when the turn ends.
   const pushBrowserPages = (groups: ChatEntry[], key: string): void => {
@@ -1059,6 +1071,7 @@ function renderTurn({
                 : hasCleanFinalResponse
             )}
             progressLabel={groupIsActiveTurn ? progressLabel : undefined}
+            latest={last}
             revision={JSON.stringify([currentSessionId, processingDisplayLevel, searchHighlight, groupSearchRevision, groupRevisions])}
             forceOpen={workGroupsForceOpen || groupHasPermissionReview || groupHasCurrentSearchMatch}
           >

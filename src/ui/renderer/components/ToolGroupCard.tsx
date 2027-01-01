@@ -373,18 +373,23 @@ function SingleToolInline({
           <Wrench className="h-3 w-3 flex-shrink-0" />
           <span className="min-w-0 truncate font-medium">{getToolCallLabel(tool.name, tool.input)}</span>
           <ToolSourceBadge tool={tool} />
-          <ToolSandboxBadge mode={sandbox} />
         </button>
+        {/* What comes later stands after what is already there, in the order it comes: the verdict, then where the call runs.
+            So neither pushes anything aside when it arrives. */}
         {review && <PermissionReviewStatusCard entry={review} variant="attached" />}
-        {isRunning ? (
-          <Loader size={12} />
-        ) : (
-          tool.safetyFilter ? <SafetyFilterBadge mark={tool.safetyFilter} /> : <ToolStatusBadge status={tool.status} />
-        )}
-        {isRunning
-          ? <RunningDurationBadge startedAt={tool.startedAt} />
-          : <ToolDurationBadge durationMs={tool.durationMs} />}
-        {open ? <ChevronDown className="h-3 w-3 flex-shrink-0" /> : <ChevronRight className="h-3 w-3 flex-shrink-0" />}
+        <ToolSandboxBadge mode={sandbox} />
+        {/* State, time and the fold mark keep the row's right end from the first moment: a late label on the left cannot move them. */}
+        <span className="ml-auto flex shrink-0 items-center gap-2">
+          {isRunning ? (
+            <Loader size={12} />
+          ) : (
+            tool.safetyFilter ? <SafetyFilterBadge mark={tool.safetyFilter} /> : <ToolStatusBadge status={tool.status} />
+          )}
+          {isRunning
+            ? <RunningDurationBadge startedAt={tool.startedAt} />
+            : <ToolDurationBadge durationMs={tool.durationMs} />}
+          {open ? <ChevronDown className="h-3 w-3 flex-shrink-0" /> : <ChevronRight className="h-3 w-3 flex-shrink-0" />}
+        </span>
       </div>
       <WorkflowOutputRefusal tool={tool} />
       <SafetyFilterNote mark={tool.safetyFilter} sessionId={sessionId} open={open} />

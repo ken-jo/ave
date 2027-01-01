@@ -94,7 +94,7 @@ test('session-tasks-panel appears inside ChatView after session-tasks:changed ev
   expect(geometry.chipTop).toBeLessThan(geometry.frameBottom);
 });
 
-test('the running shell count below the composer opens this session’s commands and output in one click', async ({ app, mainWindow, t }, testInfo) => {
+test('the running shell count in the composer opens this session’s commands and output in one click', async ({ app, mainWindow, t }, testInfo) => {
   const sessionId = await currentSessionId(mainWindow);
   const task: ShellTask = {
     shellId: 'fixture-shell', command: 'fixture command', status: 'running', startedAt: new Date().toISOString(),
@@ -107,8 +107,9 @@ test('the running shell count below the composer opens this session’s commands
       ? [{ ...task, output: outputFor === task.shellId ? 'fixture output' : '' }]
       : []);
   }, { channel: CHANNELS.chat.listShellTasks, sessionId, task });
+  // The count stands in the action row, in a place kept for it, so the box does not move when a command starts.
   const bottom = mainWindow.getByTestId('iab-sandbox-row');
-  const button = bottom.getByTestId('composer-shell-tasks-button');
+  const button = mainWindow.getByTestId('composer-frame').getByTestId('iab-shell-tasks-slot').getByTestId('composer-shell-tasks-button');
   await expect(button).toHaveAccessibleName(t('shellTasks.title'));
   await expect(button).toContainText('1');
   await expect(bottom.getByTestId('token-progress-ring')).toHaveCount(0);
