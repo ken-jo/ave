@@ -1,7 +1,9 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import fs, { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { foldersOfClosedFiles } from "../closed-file-folders.js";
 import { PermissionManager } from "../permission-manager.js";
 import { assertExtensionFoldersOpen, bindExtensionFileDenies, closedByName, closedForReading, extensionFileDenies, isolatedFileDenies,
   rulesBehindRefusals, savedFileDenies, savedRulesNotHeldReason } from "../rules/scoped-rule-matcher.js";
@@ -152,4 +154,23 @@ describe("a command without isolation", () => {
 it("puts the rule into its messages as it is written", () => {
   expect(savedRulesNotHeldReason(["Read(**/*.md)"])).toMatch(/[^{]Read\(\*\*\/\*\.md\)[^}]/u);
   expect(() => assertExtensionFoldersOpen(isolatedFileDenies(deny("Read(**)")), [join(project, "run.js")])).toThrow(/[^{]Read\(\*\*\)[^}].*run\.js(?!\})/u);
+});
+
+it.skipIf(process.platform === "win32")("finds the folders of closed files where the rule can meet a write folder, and reads no other", async () => {
+  const beside = join(root, "beside");
+  for (const folder of [join(project, "a/b"), join(beside, "c")]) {
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, "key.txt"), "");
+  }
+  const look = async (rule: string) => foldersOfClosedFiles(isolatedFileDenies(deny(rule)), [project, beside], new AbortController().signal);
+  const reads = vi.spyOn(fs, "readdirSync");
+  syncBuiltinESMExports();
+  try {
+    expect(await look("Read(**/key.txt)")).toEqual({ folders: [join(project, "a"), join(project, "a/b")], wholly: [] });
+    expect(reads.mock.calls.map(([path]) => String(path)).filter(path => path.startsWith(beside))).toEqual([]);
+  } finally {
+    reads.mockRestore();
+    syncBuiltinESMExports();
+  }
+  expect((await look(`Read(${root}/**/key.txt)`)).folders).toEqual([join(beside, "c"), join(project, "a"), join(project, "a/b")]);
 });
