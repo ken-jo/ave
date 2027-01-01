@@ -1,3 +1,4 @@
+import { closedSecretNotices } from "../permissions/unattended-secret-files.js";
 import { nobodyToAsk, startedOnCommandLine } from "../shared/turn-start.js";
 import { isPathAllowed } from "../permissions/allowed-directories.js";
 import { runUnattendedGitLine, type UnattendedGitRun } from "./unattended-git.js";
@@ -2593,7 +2594,7 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
         outputProgress, sessionId, hostSpawnAuthorization, hostShellPlan,
         backgroundable ? { start: startInBackground,
           headless: ctx.headless === true || startedOnCommandLine(currentEffectGateContext()?.permissionContext?.start) } : undefined,
-        ctx.cwd, enclosingRepository, ctx.newRepositories, ctx.isolatedRead, ctx.savedFileDenies,
+        ctx.cwd, enclosingRepository, ctx.newRepositories, ctx.isolatedRead, ctx.savedFileDenies, ctx.secretsClosedIn,
       ), ctx.verifiedShellCommand, verifiedIdentity, ctx.abortSignal,
         { command: input.command, cwd: spawnCwd, plan: hostShellPlan });
       if (checked.refused) return checked.result;
@@ -3430,6 +3431,7 @@ async function runPosixContainerShell(input: {
   readonly newRepositories?: readonly string[];
   readonly isolatedRead?: string;
   readonly savedFileDenies?: SavedFileDenies;
+  readonly secretsClosedIn?: string;
   readonly homePath: string;
   readonly env: Readonly<Record<string, string>>;
   readonly timeoutSeconds: number | undefined;
@@ -3512,6 +3514,7 @@ async function runPosixContainerShell(input: {
         ...withIsolatedRead(read, input.isolatedRead), allowWrite: writePaths, denyRead: read.denyRead,
         env: input.env, timeoutMs, ownHome: input.homePath,
         ...(input.savedFileDenies === undefined ? {} : { savedFileDenies: input.savedFileDenies }),
+        ...(input.secretsClosedIn === undefined ? {} : { secretsClosedIn: input.secretsClosedIn }),
         backgroundable: input.background !== undefined,
         ...(backgroundShellId !== undefined && isValidSessionId(sessionId)
           ? { backgroundHandle: { sessionId, shellId: backgroundShellId } } : {}),
@@ -3706,6 +3709,8 @@ async function runPosixContainerShell(input: {
         const policyNotices = [...read.policyNotices,
           ...(launch.carvedReadLimitedAt?.map(folder => t("sandboxPolicy.carvedReadLimited", { folder })) ?? []),
           ...withheldWriteNotices(launch.narrowedWriteRoots),
+          ...(input.secretsClosedIn === undefined || process.platform !== "darwin" ? []
+            : closedSecretNotices(collector.format(), input.cwd, input.secretsClosedIn, exit.code !== 0)),
           ...rulesBehindRefusals(collector.format(), input.cwd, input.savedFileDenies).map(rule => t("sandboxPolicy.savedRuleRefused", { rule })),
           ...(cleanupNotice === undefined ? [] : [cleanupNotice]),
         ];
@@ -3809,6 +3814,7 @@ export async function spawnWithSandbox(
   newRepositories?: readonly string[],
   isolatedRead?: string,
   savedFileDenies?: SavedFileDenies,
+  secretsClosedIn?: string,
 ): Promise<SpawnResult> {
   const plan = suppliedPlan ?? getHostShellExecutionPlan();
   const releaseClaim = claimPreparedShellInvocation(prepared);
@@ -3837,6 +3843,7 @@ export async function spawnWithSandbox(
       ...(newRepositories === undefined ? {} : { newRepositories }),
       ...(isolatedRead === undefined ? {} : { isolatedRead }),
       ...(savedFileDenies === undefined ? {} : { savedFileDenies }),
+      ...(secretsClosedIn === undefined ? {} : { secretsClosedIn }),
       writePaths, readPaths: [...preparedShellExecutableReadPaths(prepared), shell.cmd], homePath, env: environment,
       timeoutSeconds: requestedTimeoutSeconds, toolName: "bash", toolUseId: preparedShellToolUseId(prepared), sessionId,
       signal, outputCaptureFactory, progress, ...(probe === undefined ? {} : { cwdProbe: probe }), spawnAuthorization,

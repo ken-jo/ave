@@ -1,0 +1,87 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { generateKeyPairSync } from "node:crypto";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { detectNativePosixShellSupport, initializeRequiredPosixShell } from "../../__tests__/support/native-sandbox.js";
+import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { allowKeyMaterialInspectionUnder } from "../../permissions/sensitive-paths.js";
+import { resetOsSandbox } from "../../permissions/os-sandbox.js";
+import { BashTool } from "../shell-tools.js";
+
+const KEY = generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } });
+const MARK = "made-up-word";
+const CLOSED = [".env", ".env.local", "sub/.env.production", "id_rsa", "sub/id_ed25519", "server.pem", "sub/tls.key", "test/.env"];
+const OPEN = [".env.example", ".npmrc", "public.pem", "id_rsa.pub", "test/server.pem", "pkg/__tests__/id_rsa", "pkg/fixtures/deep/tls.key", "a.txt"];
+
+describe.runIf(process.platform === "darwin")("secret files with nobody there", () => {
+  let available = true;
+  let project = "";
+  let withdraw = (): void => {};
+  beforeAll(async () => {
+    const { platform, support } = await detectNativePosixShellSupport();
+    available = support.state === "available";
+    if (!available && process.env.AVE_REQUIRE_SANDBOX_CASES === "1") throw new Error(`The ${platform} native shell detector refused the route: ${JSON.stringify(support)}`);
+  });
+  beforeEach(async test => {
+    if (!available) test.skip("The native confinement route is unavailable");
+    project = realpathSync(mkdtempSync(join(tmpdir(), "ave-secret-files-")));
+    for (const file of [...CLOSED, ...OPEN]) {
+      mkdirSync(dirname(join(project, file)), { recursive: true });
+      const key = /\.(?:pem|key)$|id_(?:rsa|ed25519)$/u.test(file);
+      writeFileSync(join(project, file), file === "public.pem" ? KEY.publicKey : `${key ? KEY.privateKey : ""}${MARK}\n`);
+    }
+    await initializeRequiredPosixShell({ allowedDomains: [] });
+    // As the app does for a registered project: only there a key file is looked into.
+    withdraw = allowKeyMaterialInspectionUnder(() => [project]);
+  });
+  afterEach(async () => { withdraw(); try { await resetOsSandbox(); } finally { if (project !== "") await cleanupTmpDir(project); project = ""; } });
+
+  const inScript = (script: string, nobodyThere = true) => {
+    writeFileSync(join(project, "try.sh"), `${script}\n`);
+    return new BashTool().execute({ command: "sh ./try.sh", timeoutSeconds: 30 }, {
+      cwd: project, extraAllowedDirectories: [], metadata: {}, ...(nobodyThere ? { secretsClosedIn: project } : {}) });
+  };
+  const readable = (output: string) => [...CLOSED, ...OPEN].filter((_, index) => output.includes(`open-${index};`));
+  const probe = [...CLOSED, ...OPEN].map((file, index) => `cat '${file}' > /dev/null 2>&1 && echo 'open-${index};'`).join("\n") + "\ntrue";
+
+  it("closes them for every program, and nothing else", async () => {
+    expect(readable((await inScript(probe)).output)).toEqual(OPEN);
+    expect(readable((await inScript(probe, false)).output)).toEqual([...CLOSED, ...OPEN]);
+  });
+
+  it("names the file and the reason, also in a search through folders", async () => {
+    const one = await inScript("cat .env");
+    expect(one).toMatchObject({ isError: true, metadata: { sandboxed: true } });
+    expect(one.output).not.toContain(MARK);
+    expect(one.output).toMatch(/(?:Not read|읽지 않음): \.env\./u);
+    const search = await inScript(`grep -r ${MARK} .`);
+    expect(search.output).toContain("a.txt");
+    for (const file of CLOSED) expect(search.output, file).not.toContain(`./${file}:`.replace(/:$/u, `:${MARK}`));
+    expect(search.output).toMatch(/(?:Not read|읽지 않음): .*sub\/\.env\.production/u);
+  });
+
+  it("names the files that could have held a setting when the program says nothing of them", async () => {
+    const result = await inScript("cat .env 2> /dev/null || { echo 'SETTING is missing'; exit 3; }");
+    expect(result.output).toContain(".env, .env.local");
+    expect(result.output).not.toContain(".env.example");
+    expect((await inScript("cat .env 2> /dev/null; echo fine")).output).not.toContain(".env");
+  });
+
+  it("lets none be reached under another name", async () => {
+    for (const command of ["mv .env other && cat other", "ln .env other && cat other", "cp .env other && cat other", "mv server.pem other && cat other", "ln -s .env other && cat other"]) {
+      const result = await inScript(command);
+      expect(result, command).toMatchObject({ isError: true });
+      expect(result.output, command).not.toContain(MARK);
+    }
+    expect(readFileSync(join(project, ".env"), "utf8")).toContain(MARK);
+  });
+
+  it("still writes a new one and runs in a folder of that name", async () => {
+    mkdirSync(join(project, "venv/.env"), { recursive: true });
+    writeFileSync(join(project, "venv/.env/inside.txt"), "inside\n");
+    const result = await inScript("echo A=1 > made/.env 2>/dev/null || { mkdir made && echo A=1 > made/.env; }; ls venv/.env && cat venv/.env/inside.txt");
+    expect(result).toMatchObject({ isError: false, output: expect.stringContaining("inside") });
+    expect(existsSync(join(project, "made/.env"))).toBe(true);
+  });
+});

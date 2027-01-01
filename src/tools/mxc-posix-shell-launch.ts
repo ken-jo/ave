@@ -1,3 +1,4 @@
+import { closedSecretFiles } from "../permissions/unattended-secret-files.js";
 import { hostExecutable } from "../main/host-resources.js";
 import { createHash } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
@@ -68,6 +69,8 @@ interface PreparePosixShellInput extends Pick<PrepareMxcShellLaunchInput, "comma
   readonly savedFileDenies?: SavedFileDenies;
   /** The HOME Ave made for this run, its temp folder inside: no rule of the person is about it. */
   readonly ownHome?: string;
+  /** The project of a command that runs with nobody there: no program reads a secret file. */
+  readonly secretsClosedIn?: string;
   readonly backgroundable?: boolean;
   readonly backgroundHandle?: BackgroundShellHandle;
 }
@@ -275,6 +278,9 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
     if (unattended) onRefused?.("Unattended shell");
     const candidate = unattended ? undefined
       : input.enclosingRepository ?? await discoverEnclosingRepository(input.project, input.cwd, lifecycle.signal, onRefused);
+    const { canonical } = posixPolicyLookups(hostHome, false);
+    const secrets = input.secretsClosedIn === undefined ? undefined
+      : await closedSecretFiles(canonical(input.secretsClosedIn), input.allowWrite.filter(path => path !== input.ownHome).map(path => canonical(path)), lifecycle.signal);
     // The write policy and the profile are one synchronous decision, so that they name the same few hundred paths from
     // one reading of each.
     return runWithSandboxWritePreflight(lifecycle.signal, () => withSharedLookups(() => {
@@ -298,6 +304,7 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
         model: seatbeltModel(overlay), lookups, proxyUrl: listener.url, allowLocalPorts: seatbeltLocalPortsEnabled(),
         routingPins: [...mandatory.routingPins, ...linked?.paths ?? []], closedGitContainers: mandatory.closedGitContainers, enclosingRepository: overlay, newRepositories,
         ...(heldRules.length === 0 ? {} : { fileDenies: { rules: heldRules, own } }),
+        ...(secrets === undefined ? {} : { closedSecrets: { files: secrets, own } }),
       });
       // A write root the profile cannot hold loses its write grant, and the command result names it. Its deny rows stay.
       const seatbeltBaseline = (): ReturnType<typeof seatbeltRequest> => {

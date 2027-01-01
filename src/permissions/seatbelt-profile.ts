@@ -1,3 +1,6 @@
+import { ENV_TEMPLATE_NAMES } from "./sensitive-paths.js";
+import { KEY_FILE_NAMES, type ClosedSecretFiles } from "./unattended-secret-files.js";
+import { TEST_FOLDER_NAMES } from "../shared/test-folder-names.js";
 import { denyCovers, type IsolatedFileDeny } from "./rules/scoped-rule-matcher.js";
 import type { ClosedGitContainer } from "./sandbox-write-policy.js";
 import type { EnclosingRepositoryGrant } from "./enclosing-repository-discovery.js";
@@ -347,6 +350,8 @@ interface SeatbeltProfileInput {
   readonly enclosingRepository?: EnclosingRepositoryGrant;
   /** The person's saved rules for files, and the folders of this run that no rule of theirs is about. */
   readonly fileDenies?: SavedFileDenyInput;
+  /** Only with nobody there, with the run's own folders. */
+  readonly closedSecrets?: { readonly files: ClosedSecretFiles; readonly own: readonly string[] };
 }
 
 export function buildSeatbeltShellProfile(input: SeatbeltProfileInput & {
@@ -361,6 +366,7 @@ export function buildSeatbeltShellProfile(input: SeatbeltProfileInput & {
   }
   // Last, so that it stands above the rules for every `.git`; create and unlink are named because those rules name them.
   for (const path of input.newRepositories ?? []) profile += `(allow file-write* file-write-create file-write-unlink (subpath ${seatbeltQuotedString(path)}))\n`;
+  if (input.closedSecrets !== undefined) profile += closedSecretForms(input.closedSecrets.files, input.closedSecrets.own, input.lookups);
   if (input.fileDenies !== undefined) profile += savedFileDenyForms(input.fileDenies, input.lookups);
   return assertSeatbeltProfileSize(profile, "Container shell");
 }
@@ -437,6 +443,17 @@ function savedFileDenyForms({ rules, own, shellFolder }: SavedFileDenyInput, loo
   if (moves.size > 0) forms.push(`(deny ${MOVE_DENY} ${outside(moves, kept)})\n`);
   if (named.size > 0) forms.push(`(deny file-write-unlink ${outside(named, kept)})\n`);
   return forms.join("");
+}
+
+/** Secret files no program reads while nobody is there to agree. Writing a new one stays possible; moving or linking one away does not. */
+function closedSecretForms({ project, keyFiles }: ClosedSecretFiles, own: readonly string[], lookups: PosixPolicyLookups): string {
+  const any = (names: Iterable<string>) => `(${[...names].map(escapeSeatbeltRegex).join("|")})`;
+  const tests = regexFilter(`^${escapeSeatbeltRegex(project)}/(.*/)?${any(TEST_FOLDER_NAMES)}/`);
+  const keys = [regexFilter(`/${any(KEY_FILE_NAMES)}$`), ...keyFiles?.flatMap(path => storedNames(path).map(name => pathFilter("literal", name)))
+    ?? [regexFilter(`^${escapeSeatbeltRegex(project)}/.*\\.(pem|key)$`)]];
+  const kept = [...new Set(own.flatMap(path => [path, canonicalPath(path, true, lookups)]))].map(path => `(require-not ${pathFilter("subpath", path)})`).join(" ");
+  const closed = `(require-any (require-all ${regexFilter("/\\.env(\\.[^/]*)?$")} (require-not ${regexFilter(`/${any(ENV_TEMPLATE_NAMES)}$`)})) (require-all (require-any ${keys.join(" ")}) (require-not ${tests})))`;
+  return `(deny file-read* file-read-data file-write-unlink file-link (require-all (vnode-type REGULAR-FILE) ${closed} ${kept}))\n`;
 }
 
 /** One holder start's label names (`holder-label-sweep.ts`): its own, its app run's, and its instance's. */

@@ -110,6 +110,8 @@ export interface ToolExecutionContext {
   blockReadsOutsideWorkingDirectories?: boolean;
   /** The saved rules that close files for reading or changing, for this call. */
   savedFileDenies?: import("../permissions/rules/scoped-rule-matcher.js").SavedFileDenies;
+  /** The project of a call that nobody is there to answer for: the isolation closes its secret files. */
+  secretsClosedIn?: string;
   /** A person approved this call after shell analysis exhausted its budget. The shell tool accepts that approval for the analysis limit only. */
   shellAnalysisLimitAdmitted?: true;
   /**

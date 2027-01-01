@@ -219,19 +219,22 @@ const REFUSED_ACCESS = /permission denied|operation not permitted|read-only file
 /** The saved rules behind the refusals a command's output names with their paths. */
 export function rulesBehindRefusals(output: string, cwd: string, denies: SavedFileDenies | undefined): readonly string[] {
   if (denies === undefined) return [];
-  const lines = output.split(/\r?\n/u).filter(line => REFUSED_ACCESS.test(line)).slice(0, MAX_REFUSAL_LINES);
-  if (lines.length === 0) return [];
   return withLocalityDecision(() => {
     const judges = [closedByName(denies, "read"), closedByName(denies, "edit")].filter(judge => judge !== undefined);
-    const words = new Set(lines.flatMap(line => [
+    return [...new Set(refusedPaths(output, cwd).flatMap(path =>
+      judges.map(judge => judge(path) ?? judge(resolvePathForPolicy(path))).filter(rule => rule !== undefined)))];
+  });
+}
+
+/** What may be a path in the lines of an output that say an access was refused. */
+export function refusedPaths(output: string, cwd: string): readonly string[] {
+  const lines = output.split(/\r?\n/u).filter(line => REFUSED_ACCESS.test(line)).slice(0, MAX_REFUSAL_LINES);
+  if (lines.length === 0) return [];
+  const words = new Set(lines.flatMap(line => [
       ...[...line.matchAll(/'([^']+)'|"([^"]+)"|`([^`]+)`/gu)].map(match => match[1] ?? match[2] ?? match[3] ?? ""),
       ...line.split(/:\s+|\s+/u), ...line.split(/:\s+/u),
     ].map(word => word.replace(/^['"`(]+|['"`),:;]+$/gu, "")).filter(word => word !== "" && !/[\0]/u.test(word))));
-    return [...new Set([...words].flatMap(word => {
-      const path = resolveToolPathForPermission(word, cwd);
-      return judges.map(judge => judge(path) ?? judge(resolvePathForPolicy(path))).filter(rule => rule !== undefined);
-    }))];
-  });
+  return withLocalityDecision(() => [...words].map(word => resolveToolPathForPermission(word, cwd)));
 }
 
 // One precedence calculation across the existing global and project stores.

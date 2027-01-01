@@ -1529,6 +1529,7 @@ export async function executeAuthorizedToolInvocation(
     const ctx: ToolExecutionContext = {
       ...executionContext,
       ...(fileDenies === undefined ? {} : { savedFileDenies: fileDenies }),
+      ...(nobodyToAsk(invocationPermissionContext) ? { secretsClosedIn: executionCwd } : {}),
       ...(context.fileTargetSeal === undefined ? {} : { fileTargetSeal: context.fileTargetSeal }),
       ...(context.authorizeGrepCandidate === undefined ? {} : { authorizeGrepCandidate: context.authorizeGrepCandidate }),
       ...(context.imageTargetPath === undefined ? {} : { imageTargetPath: context.imageTargetPath }),

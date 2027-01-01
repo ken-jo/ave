@@ -7,6 +7,7 @@ import { HomePrivacyFixCommand, homePrivacyReasonText } from "../components/perm
 import { SandboxStatusBadge } from "../components/SandboxStatusBadge.js";
 import { SandboxRestartDialog } from "../components/SandboxRestartDialog.js";
 import { hostPlatform } from "../utils/host-platform.js";
+import { TEST_FOLDER_NAMES } from "../../../shared/test-folder-names.js";
 import { Badge } from "../../../components/ui/badge.js";
 import { Button } from "../../../components/ui/button.js";
 import { Switch } from "../../../components/ui/switch.js";
@@ -1161,6 +1162,11 @@ export function PermissionsTab({
               <p className="text-dense text-muted-foreground">
                 {t(hostPlatform() === "win32" ? "permissionsTab.osSandboxShellHintWindows" : "permissionsTab.osSandboxShellHint")}
               </p>
+              {sandboxCapability?.platform === "darwin" ? (
+                <p data-testid="permissions-unattended-secrets" className="text-dense text-muted-foreground">
+                  {t("permissionsTab.unattendedSecretFiles", { folders: TEST_FOLDER_NAMES.join(", ") })}
+                </p>
+              ) : null}
               {shellStatusError ? (
                 <p role="alert" data-testid="os-sandbox-shell-status-error" className="text-dense text-destructive">
                   {t("permissionsTab.osSandboxShellStatusError")}
