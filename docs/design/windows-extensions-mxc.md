@@ -388,7 +388,7 @@ Before release, retain a tested 0.0.80 fallback installation and separate integr
 [A13]: https://github.com/ken-jo/ave/blob/874882e51a1d76185ca81e9675ae05286b4078c3/src/boot/steps/windows-sandbox-plan.ts#L1-L99 "Boot selection and capability reporting"
 [A14]: https://github.com/ken-jo/ave/blob/874882e51a1d76185ca81e9675ae05286b4078c3/src/permissions/mxc-windows.ts#L271-L411 "Filesystem ranking and current shell request"
 [A15]: https://github.com/ken-jo/ave/blob/874882e51a1d76185ca81e9675ae05286b4078c3/package.json#L128-L294 "Runtime dependencies, Electron range and packaging/unpack rules"
-[A16]: https://github.com/ken-jo/ave/blob/874882e51a1d76185ca81e9675ae05286b4078c3/docs/architecture/permission-decision-tree.md#L15-L145 "Decision order, per-effect decisions, forced asks and headless behavior"
+[A16]: https://github.com/ken-jo/ave/blob/874882e51a1d76185ca81e9675ae05286b4078c3/docs/architecture/permission-decision-tree.md#the-tree "Decision order, per-effect decisions, forced asks and headless behavior"
 [A17]: https://github.com/ken-jo/ave/blob/874882e51a1d76185ca81e9675ae05286b4078c3/src/shared/sandbox-capability-info.ts#L252-L275 "Current substrate contract"
 [A19]: https://github.com/ken-jo/ave/blob/874882e51a1d76185ca81e9675ae05286b4078c3/docs/architecture/architecture.md#L1683-L1692 "Worker stdin liveness and host death contract"
 [A20]: https://github.com/ken-jo/ave/blob/874882e51a1d76185ca81e9675ae05286b4078c3/src/permissions/egress-invocations.ts#L38-L118 "Holder roles, offline network policy and owner lifetime"

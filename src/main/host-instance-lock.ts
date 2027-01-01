@@ -66,7 +66,12 @@ async function acquire(): Promise<void> {
     }
     if (!database) throw new AveHomeConfigurationNotOwnerError();
     processLock = database;
-    setAveHomeConfigurationOwner({ hasSingleInstanceLock: isHostInstanceLockHeld });
+    setAveHomeConfigurationOwner({
+      hasSingleInstanceLock: isHostInstanceLockHeld,
+      // The reader survives a lost Rust peer. It cannot authorize a write.
+      hasProfileReader: () => core !== undefined && core === windowsQueryCore()
+        && processLock?.open === true && processLock.inTransaction,
+    });
   } catch (error) {
     database?.close();
     const code = (error as { code?: string }).code;

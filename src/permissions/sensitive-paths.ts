@@ -758,8 +758,15 @@ export interface PermissionPathEvidence {
   // An operand under the project (or using parent traversal) resolves outside it.
   // An ordinary absolute external target alone is not an escape.
   projectEscape: boolean;
+  /** The words of the path lead out of the project by themselves (`../x`), through no link. */
+  parentPathOnly?: true;
   // Shell inspectors set this only for parsed deletion operands; native callers know tool intent.
   deleteIntent?: true;
+}
+
+/** A link leads the path out of the project. A path whose own words lead out gets the answer of the same place written in full. */
+export function escapesThroughLink(path: Pick<PermissionPathEvidence, "projectEscape" | "parentPathOnly">): boolean {
+  return path.projectEscape && path.parentPathOnly !== true;
 }
 
 /**
@@ -812,7 +819,7 @@ export function createPermissionPathEvidence(
   const matchers = new Map<PathEffect, { secret: (path: string) => string | null; admission: (path: string) => string | null }>();
   const owner = {};
   return path => withLocalityDecision(() => {
-    const observations = matcherMemo<Pick<PermissionPathEvidence, "secret" | "admissionDenial" | "protectedControl" | "projectEscape">>(owner);
+    const observations = matcherMemo<Pick<PermissionPathEvidence, "secret" | "admissionDenial" | "protectedControl" | "projectEscape" | "parentPathOnly">>(owner);
     const lexical = normalize(path.lexical);
     const canonical = normalize(path.canonical);
     // A device or share spelling is judged as the drive path it names and, since no spelling proves that identity, also as
@@ -856,11 +863,13 @@ export function createPermissionPathEvidence(
     const secretLexical = native === undefined ? lexical : path.lexical;
     const secretCanonical = canonical;
     const named = normalize(localDriveAlias(path.lexical) ?? path.lexical);
+    const projectEscape = unmapped || (within(named) || named.split("/").includes("..")) && !inProject(canonical);
     const observation = {
       secret: secretMatcher(secretLexical) ?? (secretCanonical === secretLexical ? null : secretMatcher(secretCanonical)) ?? opaque ?? null,
       admissionDenial: matcher.admission(lexical) ?? (canonical === lexical ? null : matcher.admission(canonical)),
       protectedControl: path.effect === "write" ? protectedControlEntryFor(lexical, matchingCanonicalize, { inspectHostFiles }) ?? protectedControlEntryFor(canonical, matchingCanonicalize, { inspectHostFiles }) ?? opaque : undefined,
-      projectEscape: unmapped || (within(named) || named.split("/").includes("..")) && !inProject(canonical),
+      projectEscape,
+      ...(projectEscape && !unmapped && !within(posix.normalize(named)) ? { parentPathOnly: true as const } : {}),
     };
     // Content and inode can change at an unchanged native name; only name-based evidence is reusable.
     if (native === undefined) observations.set(key, observation);
@@ -1082,30 +1091,36 @@ function sameChainEntry(left: ChainEntry | undefined, right: ChainEntry, compare
 }
 
 // Record each entry from the volume root that resolving `path` passes through, and each entry of the targets of links on
-// the way. False when the walk meets what it cannot vouch for, or would touch what resolution never touches: a network or
-// device location, a drive mapped to one, a target with "..", a drive-relative or root-relative target, or too many links.
-function recordResolutionChain(path: string, read: (path: string) => ChainEntry | undefined, entries: Map<string, ChainEntry>, links = { count: 0 }): boolean {
+// the way. Returns where the recorded entries lead: a link to something missing stays as spelled, as in resolution. Undefined
+// when the walk meets what it cannot vouch for, or would touch what resolution never touches: a network or device location,
+// a drive mapped to one, a target with "..", a drive-relative or root-relative target, or too many links.
+function recordResolutionChain(path: string, read: (path: string) => ChainEntry | undefined, entries: Map<string, ChainEntry>, links = { count: 0 }): { path: string; missing: boolean } | undefined {
   const resolved = pathResolve(path);
   if (process.platform === "win32" ? !/^[A-Za-z]:\\/u.test(resolved)
-    : !resolved.startsWith("/")) return false;
+    : !resolved.startsWith("/")) return undefined;
   const { root } = parse(resolved);
   const names = resolved.slice(root.length).split(sep).filter(Boolean);
   let prefix = root;
-  for (const name of ["", ...names]) {
+  let reached = root;
+  for (const [index, name] of ["", ...names].entries()) {
     if (name) prefix = join(prefix, name);
+    const asSpelled = { path: join(reached, ...names.slice(Math.max(index - 1, 0))), missing: true };
     const key = process.platform === "win32" ? prefix.charAt(0).toUpperCase() + prefix.slice(1) : prefix;
     const entry = read(key);
-    if (entry === undefined) return false;
+    if (entry === undefined) return undefined;
     entries.set(key, entry);
-    if (entry === null) return true;
-    if (entry.link === undefined) continue;
+    if (entry === null) return asSpelled;
+    if (entry.link === undefined) { reached = join(reached, name); continue; }
     const target = entry.link;
-    if (++links.count > MAX_WALK_UP || target.split(/[\\/]/u).includes("..")) return false;
+    if (++links.count > MAX_WALK_UP || target.split(/[\\/]/u).includes("..")) return undefined;
     const absolute = process.platform === "win32" ? /^[A-Za-z]:[\\/]/u.test(target) : target.startsWith("/");
-    if (!absolute && (isAbsolute(target) || /^[A-Za-z]:/u.test(target))) return false;
-    if (!recordResolutionChain(absolute ? target : join(dirname(key), target), read, entries, links)) return false;
+    if (!absolute && (isAbsolute(target) || /^[A-Za-z]:/u.test(target))) return undefined;
+    const end = recordResolutionChain(absolute ? target : join(dirname(key), target), read, entries, links);
+    if (end === undefined) return undefined;
+    if (end.missing) return asSpelled;
+    reached = end.path;
   }
-  return true;
+  return { path: reached, missing: false };
 }
 
 // Share witness samples across cache lookups for one row. Validate both the requested and canonical chains.
@@ -1416,16 +1431,17 @@ function applicationPaths(home: string, entries: readonly SensitiveEntry[], cano
  * the route of every link target. An entry is the same when its identity, type and link target are; a missing name must
  * still be missing. Realpath depends on nothing else, so a row created, removed, replaced or retargeted, or a link above
  * it retargeted, rebuilds the list, while writes beside the rows do not. Change times are not compared, so no timestamp
- * granularity is relied on. A list is kept only when the walk could vouch for every route, read the same after resolving
- * as before, and spelled every name in ASCII: on a normalization-insensitive volume a rename between Unicode forms keeps
- * the identity but changes the spelling realpath returns. A home whose routes cannot be shared that way (a non-ASCII name,
- * a link the walk cannot vouch for) is remembered as such for its spelling and platform, and its rows are then resolved
- * per check without a witness, as before the list was shared; it is not tried again until the configured home changes.
+ * granularity is relied on.
  *
- * Accepted risk (security review 2026-12-21): a process of the same user that can write the home or its parent may swap a
- * row's directory for a link and rename it back while the list is being built. Identity, type and link target then read
- * the same before and after, and the wrong row is kept until the witness changes, where per-check resolution misjudged one
- * check. Winning that race needs write access to the home, which confined children do not have.
+ * A list is kept only when the recorded entries themselves lead to the resolved home and to every resolved row, read the same
+ * after resolving as before, and spell every name in ASCII: on a normalization-insensitive volume a rename between Unicode
+ * forms keeps the identity but changes the spelling realpath returns. A lookup that failed while the list was built shows as
+ * a difference: this check uses the rows as resolved, nothing is kept, and the next check builds again.
+ *
+ * A home whose routes cannot be shared that way (a non-ASCII name, a link the walk cannot vouch for, or a list that could not
+ * be kept twice in a row, as where one volume has two paths or an entry can never be read) is remembered as such for its
+ * spelling and platform, and its rows are then resolved per check without a witness; it is not tried again until the
+ * configured home changes.
  */
 const ADMISSION_ENTRY_SET: ReadonlySet<SensitiveEntry> = new Set(ADMISSION_PATH_ENTRIES);
 let sharedApplicationRows: {
@@ -1438,6 +1454,8 @@ let sharedApplicationRows: {
 } | undefined;
 const sharedApplicationRowsOwner = {};
 let unshareableApplicationRows: { home: string; platform: NodeJS.Platform } | undefined;
+// The home whose last list could not be kept.
+let unkeptApplicationHome: string | undefined;
 
 function sharedApplicationPaths(admissionOnly: boolean): ApplicationPath[] {
   const home = aveHome();
@@ -1457,26 +1475,42 @@ function sharedApplicationPaths(admissionOnly: boolean): ApplicationPath[] {
     const all = applicationPaths(canonicalizePathForMatch(home), SENSITIVE_PATH_ENTRIES, canonicalizePathForMatch);
     return admissionOnly ? all.filter(path => ADMISSION_ENTRY_SET.has(path.entry)) : all;
   }
+  // The list outlives the decision, so nothing in it may come from a lookup the decision made before.
+  return withLiveLookups(() => keepApplicationPaths(home, admissionOnly));
+}
+
+function keepApplicationPaths(home: string, admissionOnly: boolean): ApplicationPath[] {
   const readings = new Map<string, ChainEntry | undefined>();
   const read = (path: string): ChainEntry | undefined => {
     if (!readings.has(path)) readings.set(path, readChainEntry(path));
     return readings.get(path);
   };
   const recorded = new Map<string, ChainEntry>();
+  const record = (path: string): string | undefined => {
+    const end = recordResolutionChain(path, read, recorded);
+    return end && caseFoldForMatch(foldCanonicalPathSeparators(end.path));
+  };
   // The home's route is read before it is resolved, and each row's route before the row is resolved.
-  let vouched = recordResolutionChain(home, read, recorded);
+  const homeEnd = record(home);
   const canonicalHome = canonicalizePathForMatch(home);
-  for (const entry of SENSITIVE_PATH_ENTRIES) {
-    if (entry.anchor !== "ave-home") continue;
-    vouched = vouched && recordResolutionChain(pathResolve(canonicalHome, ...entry.segments), read, recorded);
-  }
+  const ends = SENSITIVE_PATH_ENTRIES.filter(entry => entry.anchor === "ave-home").map(entry => record(pathResolve(canonicalHome, ...entry.segments)));
   const all = applicationPaths(canonicalHome, SENSITIVE_PATH_ENTRIES, canonicalizePathForMatch);
   const admission = all.filter(path => ADMISSION_ENTRY_SET.has(path.entry));
   const witness = [...recorded];
-  if (!vouched || witness.some(([path, entry]) => NON_ASCII.test(path) || (entry?.link !== undefined && NON_ASCII.test(entry.link)))) {
+  const homeExact = homeEnd === caseFoldForMatch(canonicalHome);
+  const readAll = ![...readings.values()].includes(undefined);
+  // Without a failed read, a walk that stopped met a route it can never vouch for. Behind a misread home it says nothing.
+  const refused = readAll && (homeEnd === undefined || (homeExact && ends.includes(undefined)));
+  if (refused || witness.some(([path, entry]) => NON_ASCII.test(path) || (entry?.link !== undefined && NON_ASCII.test(entry.link)))) {
     unshareableApplicationRows = { home, platform: process.platform };
-  } else if (witness.every(([path, entry]) => sameChainEntry(readChainEntry(path), entry, false))) {
+  } else if (homeExact && all.every((row, index) => row.base === ends[index])
+    && witness.every(([path, entry]) => sameChainEntry(readChainEntry(path), entry, false))) {
     sharedApplicationRows = { home, platform: process.platform, all, admission, witness };
+    unkeptApplicationHome = undefined;
+  } else if (unkeptApplicationHome === home) {
+    unshareableApplicationRows = { home, platform: process.platform };
+  } else {
+    unkeptApplicationHome = home;
   }
   return admissionOnly ? admission : all;
 }

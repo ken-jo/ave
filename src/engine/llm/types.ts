@@ -534,8 +534,9 @@ export interface InvalidToolCallInput {
    * `non-object` — the arguments were readable but are not an object. Covers
    * both a value that was never text (a number, a boolean, an array) and text
    * that parsed cleanly into a non-object such as `[1,2,3]`.
+   * `unknown-tool` — the request did not offer a tool of this name.
    */
-  reason: "unparsable-json" | "non-object";
+  reason: "unparsable-json" | "non-object" | "unknown-tool";
   /** Length of the emitted arguments before bounding. */
   rawChars: number;
 }

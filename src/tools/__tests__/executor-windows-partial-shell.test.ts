@@ -1,3 +1,4 @@
+import { COMMAND_LINE } from "../../__tests__/support/turn-start.js";
 import { remoteConnectionFixture } from "../../__tests__/support/remote-connection.js";
 import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { trackInvocationCorrelations, collectPermissionEvents } from "../../__tests__/support/permission-events.js";
@@ -724,7 +725,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     ])("refuses %s before the card whether or not the parser answers", async (command) => {
       const { content, cards, executed } = await answerWithoutParser(command);
       expect({ cards, executed }).toEqual({ cards: 0, executed: 0 });
-      expect(content).toMatch(/dynamic (?:path )?argument is not allowed: \$.*Use a literal/su);
+      expect(content).toMatch(command.endsWith("| iex") ? /running text from a pipe is not allowed/u : /dynamic (?:path )?argument is not allowed: \$.*Use a literal/su);
     });
 
     it.each([
@@ -1268,7 +1269,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
         const cardsBefore = cards.length;
 
         hasRecipient.mockReturnValue(true);
-        const [ownerAway] = await run("owner-away-attended", command, { ownerUnattended: true });
+        const [ownerAway] = await run("owner-away-attended", command, { start: COMMAND_LINE });
         expect(ownerAway?.is_error).toBe(true);
         expect(cards).toHaveLength(cardsBefore + 1);
 
@@ -1289,7 +1290,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
         check.mockRestore();
 
         hasRecipient.mockReturnValue(false);
-        const [ownerAwaySaved] = await run("owner-away-detached", command, { ownerUnattended: true });
+        const [ownerAwaySaved] = await run("owner-away-detached", command, { start: COMMAND_LINE });
         const [routineSaved] = await turnExtensionPolicyContext.run(routine, () => run("routine-detached", command));
         expect(ownerAwaySaved?.is_error).toBeUndefined();
         expect(routineSaved?.is_error).toBeUndefined();
@@ -1545,11 +1546,11 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       const latestDecision = () => check.mock.results.at(-1)?.value;
       expect((await harness.run("git-read-local", command))?.is_error).toBeUndefined();
       expect(latestDecision()).toMatchObject({ decision: "allow", reasonCode: "verified-host-read" });
-      await harness.run("git-read-away", command, { context: { ownerUnattended: true } });
+      await harness.run("git-read-away", command, { context: { start: COMMAND_LINE } });
       expect(latestDecision()).toMatchObject({ decision: "ask" });
       const cardsBeforeHeadless = harness.cards.length;
       expect((await harness.run("git-read-away-headless", command, { context: {
-        ownerUnattended: true, approvalSurface: "unavailable",
+        start: COMMAND_LINE, approvalSurface: "unavailable",
       } }))?.is_error).toBe(true);
       expect(latestDecision()).toMatchObject({ decision: "deny", reasonCode: "headless-host-rule-required" });
       expect(harness.cards).toHaveLength(cardsBeforeHeadless);
@@ -1739,7 +1740,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       expect(harness.cards).toHaveLength(1);
       expect(harness.execute).toHaveBeenCalledTimes(2);
       // One excluded part keeps the whole command once-only.
-      for (const command of ["sort -r && eval echo hi", "sort -r; $CMD hi", "sort -r && sort ../x", "sort -r | cat ~/.ssh/id_rsa",
+      for (const command of ["sort -r && eval echo hi", "sort -r; $CMD hi", "sort -r | cat ~/.ssh/id_rsa",
         "sort -r && rm -rf sub", "sort -r; sort $(echo x)"]) {
         expect((await harness.run("compound", command))?.is_error, command).toBe(true);
         expect(harness.cards.at(-1)?.shellRule?.conversationAllowed, command).toBeUndefined();
@@ -1762,8 +1763,8 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       expect((await harness.run("runtime", "echo $HOME"))?.is_error).toBeUndefined();
       expect(harness.cards).toHaveLength(1);
       expect(harness.execute).toHaveBeenCalledTimes(2);
-      // Code-running builtins, hidden commands, unproven paths, a project escape and a secret keep the once-only card.
-      for (const command of ["eval echo hi", "$CMD hi", "sort $(echo ../x)", "sort $" + "{X:-../y}", "sort $PWD/../x", "cat $HOME/.ssh/id_rsa"]) {
+      // Code-running builtins, hidden commands, unproven paths and a secret keep the once-only card.
+      for (const command of ["eval echo hi", "$CMD hi", "sort $(echo ../x)", "sort $" + "{X:-../y}", "cat $HOME/.ssh/id_rsa"]) {
         expect((await harness.run("runtime", command))?.is_error, command).toBe(true);
         expect(harness.cards.at(-1)?.shellRule?.conversationAllowed, command).toBeUndefined();
       }
@@ -2229,17 +2230,16 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       await partialRun(pm, later.gate, registry, { command: "echo later-host", host: true });
       expect(later.cards()).toHaveLength(0);
       expect(execute).toHaveBeenCalledTimes(3);
-      // A command no rule covers keeps the floor's card.
+      // The yes also covers a command that no rule names.
       await partialRun(pm, later.gate, registry, { command: "printf uncovered" });
-      expect(later.cards()).toHaveLength(1);
-      expect(defined(later.cards()[0], "approval card").allowedChoices).toEqual(["allow-once", "deny-once"]);
-      expect(execute).toHaveBeenCalledTimes(3);
+      expect(later.cards()).toHaveLength(0);
+      expect(execute).toHaveBeenCalledTimes(4);
 
       // Another conversation asks again.
       const other = cardGate("deny-once");
       await partialRun(pm, other.gate, registry, { sessionId: "partial-shell-other", host });
       expect(other.cards()).toHaveLength(1);
-      expect(execute).toHaveBeenCalledTimes(3);
+      expect(execute).toHaveBeenCalledTimes(4);
     });
 
   // Nobody can answer the ask, so a headless run is denied whatever rule or mode covers the command.

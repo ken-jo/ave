@@ -37,12 +37,12 @@ const MATRIX: readonly (readonly [string, string, string, string, string])[] = [
   ["New-Item -ItemType Directory -Path d", SANDBOX, SANDBOX, SANDBOX, SANDBOX], // main: ASK, ALLOW, ASK, ALLOW
   ["Copy-Item src out -Recurse", SANDBOX, SANDBOX, SANDBOX, SANDBOX], // main: ASK, ALLOW, =, =
   ["Get-Content x.txt", SANDBOX, SANDBOX, SANDBOX, SANDBOX], // main: ASK, ALLOW, =, =
-  ["Set-Content -Path ../outside.txt -Value y", ESCAPE, ESCAPE, ESCAPE, ESCAPE],
+  ["Set-Content -Path up/outside.txt -Value y", ESCAPE, ESCAPE, ESCAPE, ESCAPE],
   // pwsh on Linux and macOS reads `\` as a separator too. main on a POSIX host: SANDBOX in every column.
-  [String.raw`Remove-Item ..\x`, ESCAPE, ESCAPE, ESCAPE, ESCAPE],
-  [String.raw`Set-Content ..\x -Value a`, ESCAPE, ESCAPE, ESCAPE, ESCAPE],
-  [String.raw`Copy-Item a ..\x`, ESCAPE, ESCAPE, ESCAPE, ESCAPE],
-  [String.raw`Remove-Item sub\..\..\x`, ESCAPE, ESCAPE, ESCAPE, ESCAPE],
+  [String.raw`Remove-Item up\x`, ESCAPE, ESCAPE, ESCAPE, ESCAPE],
+  [String.raw`Set-Content up\x -Value a`, ESCAPE, ESCAPE, ESCAPE, ESCAPE],
+  [String.raw`Copy-Item a up\x`, ESCAPE, ESCAPE, ESCAPE, ESCAPE],
+  [String.raw`Remove-Item sub\..\up\x`, ESCAPE, ESCAPE, ESCAPE, ESCAPE],
   ["Set-Content -Path C:/outside/x.txt -Value y", SANDBOX, SANDBOX, SANDBOX, SANDBOX], // main: ASK, ALLOW, =, =
   ["Set-Content -Path ~/x.txt -Value y", PROTECTED, PROTECTED, PROTECTED, PROTECTED],
   ["Set-Content -Path .git/config -Value y", PROTECTED, PROTECTED, PROTECTED, PROTECTED],
@@ -103,6 +103,8 @@ beforeAll(() => {
   mkdirSync(project);
   mkdirSync(join(project, "sub"));
   vi.stubEnv("AVE_HOME", join(project, "profile"));
+  // A link that leads out of the project; a path whose own words lead out (`../x`) is an ordinary outside path.
+  symlinkSync(root, join(project, "up"), process.platform === "win32" ? "junction" : "dir");
 });
 afterEach(() => setProcessPlatform(originalPlatform));
 afterAll(async () => { vi.unstubAllEnvs(); await cleanupTmpDir(root); });
@@ -157,11 +159,11 @@ describe("PowerShell decision matrix", () => {
 // The sandboxed route on main also ran them without a card: sandbox-auto, or read-only-shell for the recursive listing.
 describe("PowerShell backslash parent paths on an unsandboxed POSIX route", () => {
   it.each([
-    String.raw`Remove-Item ..\x`, String.raw`Set-Content ..\x -Value a`, String.raw`Copy-Item a ..\x`,
-    String.raw`Write-Output a > ..\x`, String.raw`Out-File -FilePath ..\x`, String.raw`Get-Content ..\x`, "Get-ChildItem -Recurse ..\\",
+    String.raw`Remove-Item up\x`, String.raw`Set-Content up\x -Value a`, String.raw`Copy-Item a up\x`,
+    String.raw`Write-Output a > up\x`, String.raw`Out-File -FilePath up\x`, String.raw`Get-Content up\x`, "Get-ChildItem -Recurse up\\",
     // Cmdlets the policy table does not list.
-    String.raw`Compress-Archive -Path a -DestinationPath ..\x`, String.raw`Microsoft.PowerShell.Archive\Compress-Archive -Path a -DestinationPath ..\x`,
-    String.raw`Start-Transcript -Path ..\x`, String.raw`Set-Acl ..\x`, String.raw`Get-FileHash ..\x`,
+    String.raw`Compress-Archive -Path a -DestinationPath up\x`, String.raw`Microsoft.PowerShell.Archive\Compress-Archive -Path a -DestinationPath up\x`,
+    String.raw`Start-Transcript -Path up\x`, String.raw`Set-Acl up\x`, String.raw`Get-FileHash up\x`,
   ])("%s", command => {
     expect([classify(command, "darwin", "strict", false), classify(command, "darwin", "allow", false)]).toEqual([ESCAPE, ESCAPE]);
   });
@@ -174,7 +176,7 @@ describe("PowerShell indirect cmdlet parent paths on POSIX host routes", () => {
     "function f { Compress-Archive -Path a -DestinationPath $args[0] }; f {x}",
     ". Remove-Item {x}",
     ". Compress-Archive -Path a -DestinationPath {x}",
-  ].flatMap(template => ["../x", String.raw`..\x`].map(parent => template.replace("{x}", parent)));
+  ].flatMap(template => ["up/x", String.raw`up\x`].map(parent => template.replace("{x}", parent)));
   it.each(commands)("%s", command => {
     expect([false, "explicit-host"].flatMap(route => (["strict", "allow"] as const).map(mode => classify(command, "darwin", mode, route as false | "explicit-host"))))
       .toEqual([ESCAPE, ESCAPE, ESCAPE, ESCAPE]);
@@ -184,14 +186,14 @@ describe("PowerShell indirect cmdlet parent paths on POSIX host routes", () => {
 // The common-parameter grammar belongs to cmdlets; on an archive program it read `-d` as -Debug and dropped the target.
 // An alias definition refuses before any card, ahead of the path it would reach.
 describe("PowerShell alias definitions on POSIX host routes", () => {
-  it.each(["Set-Alias z Remove-Item; z ../x", "Set-Alias z Compress-Archive; z -Path a -DestinationPath ../x"])("%s", command => {
+  it.each(["Set-Alias z Remove-Item; z up/x", "Set-Alias z Compress-Archive; z -Path a -DestinationPath up/x"])("%s", command => {
     expect([false, "explicit-host"].flatMap(route => (["strict", "allow"] as const).map(mode => classify(command, "darwin", mode, route as false | "explicit-host"))))
       .toEqual(Array(4).fill("deny/powershell-alias-definition/project-escape/deny"));
   });
 });
 
 describe("PowerShell archive program options on POSIX host routes", () => {
-  it.each(["unzip a.zip -d ../x", String.raw`unzip a.zip -d ..\x`])("%s", command => {
+  it.each(["unzip a.zip -d up/x", String.raw`unzip a.zip -d up\x`])("%s", command => {
     expect([false, "explicit-host"].flatMap(route => (["strict", "allow"] as const).map(mode => classify(command, "darwin", mode, route as false | "explicit-host"))))
       .toEqual([ESCAPE, ESCAPE, ESCAPE, ESCAPE]);
   });
@@ -223,7 +225,7 @@ describe("PowerShell provider-qualified variables on Windows", () => {
     ["$x = 1", [ASK, REVIEWED, ALLOW]], ["$script:x = 1", [ASK, REVIEWED, ALLOW]], ["$global:y", [ASK, REVIEWED, ALLOW]],
     ["Write-Output $using:x", [ASK, REVIEWED, ALLOW]],
     ["Get-Content mount.txt; Write-Output $env:PATH", [ASK, REVIEWED, ALLOW]], ["git log --grep mount; Write-Output $env:PATH", [ASK, REVIEWED, ALLOW]], ["Write-Output $env:PATH", [ASK, REVIEWED, ALLOW]], ["$env:FOO = '1'", [ASK, REVIEWED, ALLOW]],
-    ["Set-Content -Path ../outside.txt -Value y", [ESCAPE, ESCAPE, ESCAPE]],
+    ["Set-Content -Path up/outside.txt -Value y", [ESCAPE, ESCAPE, ESCAPE]],
     // main: ASK, REVIEWED, ALLOW for the drive-relative targets
     ["md C:y", [PROTECTED, PROTECTED, PROTECTED]], ["md -Path C:y", [PROTECTED, PROTECTED, PROTECTED]],
     ["mkdir C:y", [PROTECTED, PROTECTED, PROTECTED]], ["mkdir -Path C:y", [PROTECTED, PROTECTED, PROTECTED]],
@@ -717,6 +719,15 @@ describe.runIf(process.platform === "win32")("PowerShell command spellings again
 // both host routes (Default showed the ordinary shell card); `7z e a.7z -o"../x"` already asked.
 const HOST_ROUTES = (command: string, dialect: "powershell" | "bash" = "powershell") =>
   ([false, "explicit-host"] as const).flatMap(route => (["strict", "allow"] as const).map(mode => classify(command, "darwin", mode, route, dialect)));
+// "Same place, same answer": an outside path typed with `..` gets the answer of the same path written in full.
+describe("Parent paths and the same place written in full", () => {
+  it.each(["Set-Content -Path {x} -Value y", "Remove-Item {x}", "Copy-Item a {x}", "Get-Content {x}", "tar -xf a.tar -C {x}", "touch {x}", "cat {x}", "cp a {x}", "rm {x}", "node {x}"])("%s", template => {
+    const outside = join(root, "x").replaceAll("\\", "/");
+    for (const dialect of ["powershell", "bash"] as const) for (const typed of ["../x", "sub/../../x", "./../x"]) {
+      expect(HOST_ROUTES(template.replace("{x}", typed), dialect), typed).toEqual(HOST_ROUTES(template.replace("{x}", outside), dialect));
+    }
+  });
+});
 // A drive-relative target (`C:x`) names the per-drive working directory, which the host never captured. Bash strips the
 // backslashes of an unquoted `C:\x\out`, which lands on the same spelling. main ran these with no card in Allow.
 const WIN_HOST = (command: string) => (["strict", "allow"] as const).map(mode => classify(command, "win32", mode, false, "bash"));
@@ -732,9 +743,9 @@ describe("Drive-relative write targets on the Windows host route", () => {
 
 describe("PowerShell archive output directories on POSIX host routes", () => {
   it.each([
-    "7z x a.7z -o../x", String.raw`7z x a.7z -o..\x`, "7zr x a.7z -o../x", "tar -x -f a.tar --directory=../x", "tar.exe -x -f a.tar --directory=../x",
-    "tar -xf a.tar --dir=../x", "tar -xfa.tar -C../x", "tar -xf a.tar --one-top-level=../x", "unzip a.zip -d../x",
-    "bsdtar -xf a.tar -C../x", "gtar -xf a.tar --directory=../x", "bsdunzip a.zip -d../x",
+    "7z x a.7z -oup/x", String.raw`7z x a.7z -oup\x`, "7zr x a.7z -oup/x", "tar -x -f a.tar --directory=up/x", "tar.exe -x -f a.tar --directory=up/x",
+    "tar -xf a.tar --dir=up/x", "tar -xfa.tar -Cup/x", "tar -xf a.tar --one-top-level=up/x", "unzip a.zip -dup/x",
+    "bsdtar -xf a.tar -Cup/x", "gtar -xf a.tar --directory=up/x", "bsdunzip a.zip -dup/x",
   ])("%s", command => {
     expect(HOST_ROUTES(command)).toEqual([ESCAPE, ESCAPE, ESCAPE, ESCAPE]);
   });
@@ -808,7 +819,7 @@ describe("Privilege-escalation wrappers on POSIX host routes", () => {
 
   // Ignoring -D would leave `out` inside the project; the named directory moves it outside.
   it("resolves the operand's target in the directory -D names", () => {
-    expect([...HOST_ROUTES("run0 -D ../x tar -xf a.tar -C out"), ...HOST_ROUTES("run0 -D ../x tar -xf a.tar -C out", "bash")])
+    expect([...HOST_ROUTES("run0 -D up/x tar -xf a.tar -C out"), ...HOST_ROUTES("run0 -D up/x tar -xf a.tar -C out", "bash")])
       .toEqual(Array(8).fill(ESCAPE));
   });
 
@@ -846,7 +857,7 @@ describe("Archive extractions with members kept under the target", () => {
     expect([...HOST_ROUTES(command), ...HOST_ROUTES(command, "bash")]).toEqual([ASK, ALLOW, ASK, ALLOW, ASK, ALLOW, ASK, ALLOW]);
   });
 
-  it.each(["star -x -f a.tar C=../x", "cpio -i --no-absolute-filenames -D ../x -F a.cpio"])("%s", command => {
+  it.each(["star -x -f a.tar C=up/x", "cpio -i --no-absolute-filenames -D up/x -F a.cpio"])("%s", command => {
     expect([...HOST_ROUTES(command), ...HOST_ROUTES(command, "bash")]).toEqual(Array(8).fill(ESCAPE));
   });
 });

@@ -22,6 +22,11 @@ pub fn move_fixture_entry(
 }
 
 #[cfg(test)]
+pub fn unlink_fixture_entry(path: &std::path::Path) -> std::io::Result<()> {
+    std::fs::remove_file(path)
+}
+
+#[cfg(test)]
 pub fn remove_fixture_directory(path: &std::path::Path) -> std::io::Result<()> {
     std::fs::remove_dir(path)
 }

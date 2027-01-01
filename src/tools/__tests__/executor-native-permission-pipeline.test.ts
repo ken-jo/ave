@@ -1,4 +1,6 @@
+import { COMMAND_LINE } from "../../__tests__/support/turn-start.js";
 import { testSurface } from "../../__tests__/support/approval-surface.js";
+import { NO_APPROVER_MESSAGE } from "../../permissions/decision-pipeline.js";
 import { trackInvocationCorrelations, collectPermissionEvents } from "../../__tests__/support/permission-events.js";
 import { useConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
 useConfigurationOwner();
@@ -388,7 +390,7 @@ describe("native invocation permission evidence", () => {
   it.each([
     { scope: "session", mode: "strict" }, { scope: "persistent", mode: "strict" },
     { scope: "session", mode: "strict" }, { scope: "session", mode: "auto" },
-  ] as const)("honors a $scope grant in $mode before headless human fallback", async ({ scope, mode }) => {
+  ] as const)("refuses a secret file with nobody there despite a $scope grant in $mode", async ({ scope, mode }) => {
     manager.setMode(mode);
     const path = join(project, ".env");
     await writeFile(path, "FIXTURE_SECRET=remembered-value\n");
@@ -397,13 +399,11 @@ describe("native invocation permission evidence", () => {
       workingDirectoryIdentity: captureApprovalWorkingDirectory(project).identity,
     });
     const execute = vi.spyOn(readTool, "execute");
-    const resolveMemory = vi.spyOn(manager, "resolveRememberedPermission");
     const dispatch = vi.spyOn(manager, "dispatchReviewer");
     const [result] = await run(executor(), "read_file", { path }, { headless: true });
-    expect(result.is_error, result.content).not.toBe(true);
-    expect(execute).toHaveBeenCalledOnce();
-    expect(resolveMemory).toHaveBeenCalledOnce();
-    expect(resolveMemory.mock.results[0]?.value).toMatchObject({ decision: "allow", reasonCode: "remembered-approval" });
+    expect(result.is_error, result.content).toBe(true);
+    expect(result.content).toContain(NO_APPROVER_MESSAGE);
+    expect(execute).not.toHaveBeenCalled();
     expect(dispatch).not.toHaveBeenCalled();
     expect(requests).toHaveLength(0);
   });
@@ -713,13 +713,13 @@ describe("native invocation permission evidence", () => {
     expect(manager.recheckPermission(issued).pipelineRequest?.pathFacts).toEqual({ secretPattern: "**/.env" });
   });
 
-  it.each(["symlink", "parent-segment"] as const)("forces a %s escape despite an existing outside grant", async (boundary) => {
+  it("forces a symlink escape despite an existing outside grant", async () => {
     manager.setMode("allow");
     const dispatch = reviewer();
     const outside = join(root, "outside.txt");
     await writeFile(outside, "outside resource");
-    if (boundary === "symlink") await symlink(outside, join(project, "linked.txt"));
-    const path = boundary === "symlink" ? "linked.txt" : "../outside.txt";
+    await symlink(outside, join(project, "linked.txt"));
+    const path = "linked.txt";
     expect(process.cwd()).not.toBe(project);
     const check = vi.spyOn(manager, "checkDetailed");
     const execute = vi.spyOn(readTool, "execute");
@@ -729,9 +729,7 @@ describe("native invocation permission evidence", () => {
     expect(dispatch).not.toHaveBeenCalled();
     expect(requests).toHaveLength(1);
     expect(requests[0]).toMatchObject({ category: "tool", forceExplicit: true, allowedChoices: ["allow-once", "deny-once"], reasonCode: "project-escape" });
-    // Only a link has a second location; a parent-segment operand is already spelled where it lands.
-    if (boundary === "symlink") expect(requests[0]?.target).toEqual({ filePath: join(project, "linked.txt"), canonicalPath: outside });
-    else expect(requests[0]?.target).toEqual({ filePath: outside });
+    expect(requests[0]?.target).toEqual({ filePath: join(project, "linked.txt"), canonicalPath: outside });
     expect(check.mock.results.at(-1)?.value).toMatchObject({ reasonCode: "project-escape", pipelineRequest: {
       floor: { code: "project-escape" }, paths: [{ canonical: canonicalForMatch(outside), effect: "read" }],
     } });
@@ -885,12 +883,12 @@ describe("native invocation permission evidence", () => {
       expect(requests[0]).toMatchObject({ reasonCode: "project-escape", forceExplicit: true, allowedChoices: ["allow-once", "deny-once"] });
     });
 
-    it("still forces a parent-segment operand that leaves the project", async () => {
+    it("reads a parent-segment operand that leaves the project like the same place written in full", async () => {
       await writeFile(join(root, "sibling.txt"), "outside resource");
       const check = vi.spyOn(manager, "checkDetailed");
       await run(executor(), "read_file", { path: "../sibling.txt" }, { executionCwd: linkedProject, additionalDirectories: [root] });
-      expect(check.mock.results.at(-1)?.value).toMatchObject({ reasonCode: "project-escape" });
-      expect(requests).toHaveLength(1);
+      expect(check.mock.results.at(-1)?.value).toMatchObject({ decision: "allow", reasonCode: "ordinary-read" });
+      expect(requests).toHaveLength(0);
     });
   });
 
@@ -1190,7 +1188,7 @@ describe("native invocation permission evidence", () => {
     const realExecutor = new ToolExecutor(registry, hookRunner, manager, undefined, gate, hooks, undefined, () => lifecycle);
     const execute = vi.spyOn(writeTool, "execute");
     const options = { sessionId, executionCwd: project, permissionContext: { trustOrigin: "llm-tool-arg" as const,
-      ...(change === "owner-away-no-approver" ? { ownerUnattended: true, approvalSurface: "unavailable" as const } : {}),
+      ...(change === "owner-away-no-approver" ? { start: COMMAND_LINE, approvalSurface: "unavailable" as const } : {}),
       additionalDirectories: [], getAdditionalDirectories: () => directories,
       onSessionDirectoryGrant: (directory: string) => { directories = [...new Set([...directories, directory])]; } } };
     const initial = await realExecutor.executeConversationBatch([{ id: "outside-folder-resume", name: "write_file", input: { path, content: "approved exact effect" } }], { ...options, rationaleRuntime: coordinator });

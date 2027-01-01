@@ -684,7 +684,7 @@ describe("host shells under an unverifiable Ave home boundary", () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
-  it.each(DIALECTS)("a floor session grant does not satisfy the ordinary ask after the boundary state changes for $toolName", async (dialect) => {
+  it.each(DIALECTS)("a floor session grant also answers the ordinary ask after the boundary state changes for $toolName", async (dialect) => {
     publishBoundary("boundary-unlisted");
     const execute = vi.fn();
     const registry = probe(dialect.create, execute);
@@ -695,14 +695,13 @@ describe("host shells under an unverifiable Ave home boundary", () => {
     expect(granted.saves).toEqual([expect.objectContaining({ ok: true })]);
     expect(execute).toHaveBeenCalledOnce();
 
-    // A verified home: the grant was for the boot-privacy state, so the explicit host on the unavailable sandbox still shows its card.
+    // A verified home: the yes was for commands without isolation, so it covers the explicit host on the unavailable sandbox too.
     setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: HOME, sid: "S-1-5-21-1-2-3-1001" });
     // A literal echo in the project runs without a card once home privacy is verified (owner decision 2026-12-07), so bash uses printf.
     const ordinary = cardGate("deny-once");
     await sessionRun(dialect, "host", "boundary-leak", dialect.toolName === "bash" ? "printf boundary" : dialect.command)(pm, ordinary.gate, registry);
-    expect(ordinary.cards()).toHaveLength(1);
-    expect(defined(ordinary.cards()[0], "ordinary card").executionPlan).toMatchObject({ executionRequest: "host" });
-    expect(execute).toHaveBeenCalledOnce();
+    expect(ordinary.cards()).toHaveLength(0);
+    expect(execute).toHaveBeenCalledTimes(2);
   });
 
   it.each(DIALECTS)("a floor session grant from $toolName covers later shells of the conversation: other commands, dialects, plans and background runs", async (dialect) => {
@@ -754,7 +753,7 @@ describe("host shells under an unverifiable Ave home boundary", () => {
     expect(execute).toHaveBeenCalledTimes(later.length + 2);
   });
 
-  it.each(["strict", "auto"] as const)("after the grant the ordinary %s-mode ask still brings the floor's card, and leaving the folders the out-of-directory card", async (mode) => {
+  it.each(["strict", "auto"] as const)("after the grant the ordinary %s-mode ask stays away, and leaving the folders still brings the out-of-directory card", async (mode) => {
     publishBoundary("boundary-link");
     const dialect = DIALECTS[0];
     const execute = vi.fn();
@@ -767,8 +766,7 @@ describe("host shells under an unverifiable Ave home boundary", () => {
     for (const command of [dialect.command, dialect.other]) {
       const asked = cardGate("deny-once");
       await sessionRun(dialect, "default", "boundary-ordinary", command)(pm, asked.gate, registry);
-      expect(asked.cards(), command).toHaveLength(1);
-      expect(defined(asked.cards()[0], "card").allowedChoices).toEqual(["allow-once", "deny-once"]);
+      expect(asked.cards(), command).toHaveLength(0);
     }
     const outside = cardGate("deny-once");
     await new ToolExecutor(registry, undefined, pm, undefined, outside.gate).executeAll(
@@ -777,7 +775,7 @@ describe("host shells under an unverifiable Ave home boundary", () => {
     );
     expect(outside.cards()[0]).toMatchObject({ kind: "out-of-allowed-dir", allowedChoices: ["allow-once", "deny-once"] });
     expect(pm.dispatchReviewer).not.toHaveBeenCalled();
-    expect(execute).toHaveBeenCalledOnce();
+    expect(execute).toHaveBeenCalledTimes(3);
   });
 
   it.each(DIALECTS)("keeps the card once-only when another forced floor also applies for $toolName", async (dialect) => {

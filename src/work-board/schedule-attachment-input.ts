@@ -4,11 +4,11 @@ import type { ScheduleAttachmentRequest } from "../shared/workflow-template-type
 import { hasTemplateKeys, isGraphHash, isTemplateId, isTemplateScope, isTemplateVersion } from "./template-graph.js";
 
 export function parseScheduleAttachmentRequest(raw: unknown): ScheduleAttachmentRequest | null {
-  if (!hasTemplateKeys(raw, ["templateId", "version", "graphHash", "expectedScope", "scheduleId", "schedule"])
+  if (!hasTemplateKeys(raw, ["templateId", "version", "graphHash", "expectedScope", "scheduleId", "schedule", "changesProjectFiles"])
     || !isTemplateId(raw.templateId) || !isTemplateVersion(raw.version) || !isGraphHash(raw.graphHash)
-    || !isTemplateScope(raw.expectedScope)) return null;
-  const { templateId, version, graphHash, expectedScope, scheduleId, schedule } = raw;
-  const pin = { templateId, version, graphHash, expectedScope };
+    || !isTemplateScope(raw.expectedScope) || (raw.changesProjectFiles !== undefined && typeof raw.changesProjectFiles !== "boolean")) return null;
+  const { templateId, version, graphHash, expectedScope, scheduleId, schedule, changesProjectFiles } = raw;
+  const pin = { templateId, version, graphHash, expectedScope, ...(changesProjectFiles === undefined ? {} : { changesProjectFiles: changesProjectFiles === true }) };
   if (scheduleId === undefined) return isAttachmentSchedule(schedule) ? { ...pin, schedule } : null;
   return isTemplateId(scheduleId) && schedule === undefined ? { ...pin, scheduleId } : null;
 }

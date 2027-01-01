@@ -225,15 +225,43 @@ export function parseChangelog(source: string): Release[] {
  */
 const FIRST_RELEASE = "v0.14.0";
 
-let cached: Release[] | null = null;
+/** `v1.2.3` as numbers; null for any other name. */
+function versionOf(name: string): number[] | null {
+  const m = /^v(\d+)\.(\d+)\.(\d+)$/u.exec(name);
+  return m && m.slice(1).map(Number);
+}
 
-/** Ave's releases, newest first, as the file lists them: from the top down to FIRST_RELEASE. */
-export function releases(): Release[] {
-  if (!cached) {
+/**
+ * The releases that people can download. The file names a release as soon as
+ * its version PR is merged, before it is published or even when it never is.
+ */
+export function publishedReleases(all: Release[], published: string | undefined): Release[] {
+  const newest = versionOf(published ?? "");
+  if (!newest) throw new Error(`AVE_PUBLISHED_RELEASE must name the newest published release, got ${published ?? "nothing"}; build with \`bun run build\``);
+  const shown = all.filter((r) => {
+    const version = versionOf(r.name);
+    if (!version) throw new Error(`CHANGELOG.md: ${r.name} is no version`);
+    const at = version.findIndex((n, i) => n !== newest[i]);
+    return at < 0 || version[at]! < newest[at]!;
+  });
+  if (!shown.length) throw new Error(`CHANGELOG.md lists no release up to ${published}`);
+  return shown;
+}
+
+let listed: Release[] | null = null;
+
+/** Ave's releases, newest first, as the file lists them: from the top down to FIRST_RELEASE, published or not. */
+export function listedReleases(): Release[] {
+  if (!listed) {
     const all = parseChangelog(readFileSync(FILE, "utf8"));
     const first = all.findIndex((r) => r.name === FIRST_RELEASE);
     if (first < 0) throw new Error(`CHANGELOG.md has no ${FIRST_RELEASE} release`);
-    cached = all.slice(0, first + 1);
+    listed = all.slice(0, first + 1);
   }
-  return cached;
+  return listed;
+}
+
+/** The releases the site shows. `bun run dev` asks nobody, so there it is every listed one. */
+export function releases(): Release[] {
+  return process.env.NODE_ENV === "development" ? listedReleases() : publishedReleases(listedReleases(), process.env.AVE_PUBLISHED_RELEASE);
 }

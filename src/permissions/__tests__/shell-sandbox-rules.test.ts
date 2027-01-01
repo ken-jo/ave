@@ -1,3 +1,5 @@
+import { readFiles } from "../../__tests__/support/turn-content.js";
+import { COMMAND_LINE } from "../../__tests__/support/turn-start.js";
 import { testSurface } from "../../__tests__/support/approval-surface.js";
 import "../../__tests__/support/trusted-powershell.js";
 import { _resetAveHomePrivacyForTest, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
@@ -143,8 +145,10 @@ describe("shell confinement and escape rules", () => {
 
   it.each([
     ["rm -rf .", "critical-delete"], ["printf changed > .git/config", "protected-path"],
-    ["cat ../outside/notes.txt", "project-escape"],
+    ["cat leads-out/notes.txt", "project-escape"],
   ] as const)("retains mandatory %s evidence inside confinement", (command, code) => {
+    mkdirSync(join(root, "elsewhere"));
+    symlinkSync(join(root, "elsewhere"), join(dir, "leads-out"), "junction");
     for (const mode of ["strict", "auto", "allow"] as const) {
       manager.setMode(mode);
       manager.setRules(([{ pattern: "bash", action: "allow" }] as const).map(withCurrentShellRuleVersion));
@@ -229,7 +233,7 @@ describe("shell confinement and escape rules", () => {
     });
 
     it.each([
-      "Get-ChildItem -Recurse src", "gci -r src", "ls -Rec src", "dir -recurs src", "Get-ChildItem src -s",
+      "Get-ChildItem -Recurse src", "gci -r src", "ls -Rec src", "dir -recurs src", "Get-ChildItem src -s", "ls -Recurse src -Name", "ls -Recurse src -Depth 1", "dir -Recurse -File -Filter *.md src",
       "Get-ChildItem src -Depth 2", "gci src -de 1", "Get-ChildItem src -Recurse:$true",
       "gci -d 1 src", "tar --cr x.tar src", "tar --ap x.tar src", "tar --up x.tar src",
       "findstr /si term src", "findstr -si term src", "findstr /s/i term src", "findstr -s term src",
@@ -239,7 +243,7 @@ describe("shell confinement and escape rules", () => {
       "tar --lz4 -cf out.tar src", "tar --verb -czf out.tgz src", "tar --bzip2 -cf out.tbz src", "zip -r:$x a.zip src",
       "tar --file -t -c src", "tar --lz4 --file -t -c src", "tar -f -t -c src",
       "robocopy src out -s", "robocopy src out -e", "robocopy src out -mir",
-      "Get-ChildItem -r src | Select-String term", "Select-String term -Path (Get-ChildItem -Recurse src)",
+      "Get-ChildItem -Recurse src | Select-String term", "Get-ChildItem -r src | Select-String term", "Select-String term -Path (Get-ChildItem -Recurse src)",
       "if ($true) { gci -Recurse src }", "$files = gci -r src; Select-String term $files",
       "Remove-Item -Recurse build", "Copy-Item src out -Recurse", "robocopy src out /E",
       "tar cf x.tar d", "tar -czf x.tar d", "tar --create -f x.tar d", "tar -rf x.tar d", "tar -uf x.tar d", "& tar c .",
@@ -249,9 +253,9 @@ describe("shell confinement and escape rules", () => {
       expect(definitelyTraversesPowerShellRecursively(command)).toBe(true);
       expect(mayTraversePowerShellRecursively(command)).toBe(true);
       const result = checkPowerShell(command);
-      const staticGrammar = ["Get-ChildItem -Recurse src", "Get-ChildItem src -Depth 2", "Copy-Item src out -Recurse"].includes(command);
+      const readOnlyListing = ["Get-ChildItem -Recurse src", "gci -r src", "ls -Rec src", "dir -recurs src", "Get-ChildItem src -s", "ls -Recurse src -Name", "ls -Recurse src -Depth 1", "dir -Recurse -File -Filter *.md src", "Get-ChildItem src -Depth 2"].includes(command);
+      const staticGrammar = readOnlyListing || ["Copy-Item src out -Recurse", "Get-ChildItem -Recurse src | Select-String term", "Get-ChildItem -r src | Select-String term"].includes(command);
       const staticConfined = staticGrammar;
-      const readOnlyListing = ["Get-ChildItem -Recurse src", "Get-ChildItem src -Depth 2"].includes(command);
       expect(result).toMatchObject(readOnlyListing ? { decision: "allow", reasonCode: "read-only-shell" } : staticConfined
         ? { decision: "allow", reasonCode: "sandboxed-shell" }
         : { decision: "ask", reasonCode: "shell-approval" });
@@ -371,7 +375,9 @@ describe("shell confinement and escape rules", () => {
     expect(checkOn("mxc", "printf other")).toMatchObject({ decision: "allow" });
     expect(checkOn("mxc", "printf other")).toEqual(checkOn("os-sandbox", "printf other"));
     expect(checkOn("mxc", "env grep -R term .")).toMatchObject({ decision: "allow", reasonCode: "read-only-shell" });
-    expect(checkOn("mxc", "env grep -R term ../outside")).toMatchObject({ decision: "ask", forceModal: true, reasonCode: "project-escape" });
+    mkdirSync(join(root, "elsewhere"));
+    symlinkSync(join(root, "elsewhere"), join(dir, "leads-out"), "junction");
+    expect(checkOn("mxc", "env grep -R term leads-out/outside")).toMatchObject({ decision: "ask", forceModal: true, reasonCode: "project-escape" });
   });
 
   it("keeps a runtime-selected runner prefix unproven inside confinement", () => {
@@ -487,7 +493,7 @@ describe("contained project work", () => {
       const command = "npm test";
       setApprovalConversationRootResolver(id => id === "child" ? "chat" : id);
       for (const extra of [
-        { headless: true }, { ownerUnattended: true }, { trustOrigin: "file-content" }, { sessionId: "child" },
+        { headless: true }, { start: COMMAND_LINE }, { trustOrigin: "file-content" }, { sessionId: "child" },
         { nativeToolLaunch: undefined },
         { hostShellExecutionPlan: { ...plan() } }, { hostShellExecutionPlan: undefined }, { shellExecution: { runsSandboxed: false } },
       ] satisfies PermissionCheckContext[]) expect(checkPS(command, extra).decision, JSON.stringify(extra)).not.toBe("allow");
@@ -516,7 +522,7 @@ describe("contained project work", () => {
     expect(projectCommand(command).decision).toBe("allow");
     setApprovalConversationRootResolver(id => id === "child" ? "chat" : id);
     for (const extra of [
-      { headless: true }, { ownerUnattended: true }, { trustOrigin: "file-content" }, { sessionId: "child" },
+      { headless: true }, { start: COMMAND_LINE }, { trustOrigin: "file-content" }, { sessionId: "child" },
       { nativeToolLaunch: undefined },
       { shellExecution: { runsSandboxed: false }, hostShellExecutionPlan: undefined },
       { hostShellExecutionPlan: buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, activeCapability: windowsProxyOnlyCapability() }) },
@@ -754,7 +760,7 @@ describe("contained project work", () => {
       for (const mode of ["strict", "auto"] as const) {
         manager.setMode(mode);
         const answer = (command: string, dialect: "bash" | "powershell" = "bash") =>
-          projectCommand(command, { trustOrigin: "file-content", readInPersonsTurn: true }, dialect).decision;
+          projectCommand(command, { trustOrigin: "file-content", content: readFiles() }, dialect).decision;
         expect(answer("cd sub && npm test | tail -20"), mode).toBe("allow");
         expect(answer("cp a.txt b.txt && npm test"), mode).toBe("allow");
         expect(answer("cd sub; npm test", "powershell"), mode).toBe("allow");
@@ -798,7 +804,7 @@ describe("contained project work", () => {
         const unavailable = { kind: "none", confidence: "verified", platform: "win32", reason: "fixture unavailable" } as const;
         for (const extra of [
           ...(["plugin-emitted", "app-emitted", "mcp-prompt-emitted", "plugin-prompt-emitted", "agent-message", "file-content", "tailnet-surface", "platform-bridge", "queue-auto"] as const).map(trustOrigin => ({ trustOrigin })),
-          { headless: true }, { ownerUnattended: true }, { sessionId: "child" }, { shellEscalated: true },
+          { headless: true }, { start: COMMAND_LINE }, { sessionId: "child" }, { shellEscalated: true },
           { ...issued(false, unavailable), shellExecution: { runsSandboxed: false } }, { ...issued(true, unavailable), shellExecution: { runsSandboxed: false } }, issued(true, windowsProxyOnlyCapability()),
         ] satisfies PermissionCheckContext[]) expect(projectCommand(command, extra, dialect).decision, JSON.stringify(extra)).not.toBe("allow");
         expect(projectCommand(command, {}, dialect, "overlay:meeting-detection").decision).not.toBe("allow");

@@ -2,7 +2,7 @@ import { windowsNativeInvocationFor, type WindowsNativeInvocation } from "../win
 import { withLocalityDecision } from "../../shared/local-path-io.js";
 import { literalGitRevisionArgv } from "./git-readonly-argv.js";
 import { effectiveShellWords } from "../../shared/shell-effective-command.js";
-import { literalWord } from "../../shared/shell-analysis.js";
+import { analyzeShell, literalWord } from "../../shared/shell-analysis.js";
 import { literalShellBodies, literalShellFlow, recordLiteralShellFlow, type LiteralShellArgument, type LiteralBodyBudget } from "../../shared/shell-literal-bodies.js";
 // One bounded parse supplies both exact raw identity and a single static floor pass.
 // Runtime values, generated code, callbacks and file mutation are never simulated.
@@ -16,12 +16,12 @@ import {
   PowerShellStructuralLimitError,
 } from "./powershell-command-policy.js";
 import { literalRuleWord } from "./rule-specifier.js";
-import { MAX_LITERAL_COMMAND_LENGTH } from "./shell-prefix-values.js";
-import { type ShellCommandInput } from "./shell-prefix-policy.js";
+import { MAX_LITERAL_COMMAND_LENGTH, SHELLS } from "./shell-prefix-values.js";
+import type { ShellCommandInput } from "./shell-prefix-policy.js";
 import { encodedPowerShellExecutionReason } from "./powershell-encoded-command.js";
 import { inspectPosixShellCommand, inspectLiteralShellArgvFacts, literalNativeBoundary, sensitivePathInArgumentText, sensitivePathInLiteralArgumentText } from "./shell-exfiltration.js";
 import type { VerifiedArgvResolver } from "./verified-argv-authority.js";
-import { planShownCommand, planWorkCommand, type WorkPlan } from "./project-work.js";
+import { planShownCommand, planWorkCommand, readCommandLineText, type WorkPlan } from "./project-work.js";
 import { proveStaticArgv, type StaticArgvProof } from "./shell-argument-grammar.js";
 import { shellFloorBudgetSignals, type ShellFloorSignals, ShellFloorContext } from "./shell-floor-policy.js";
 import { MAX_SHELL_ANALYSIS_TOKENS } from "../../shared/shell-analysis-limits.js";
@@ -327,7 +327,7 @@ class Lexer {
         if (previous && /[:=+]/.test(previous)) token.adjacent = true;
         const following = src[this.index];
         if (following && !/[\s;|&(){},=+\-<>]/.test(following)) throw new PsUnreadable("unsupported adjacent string fragment");
-        if (following && /[=+\-]/.test(following)) token.adjacent = true;
+        if (following && /[=+-]/.test(following)) token.adjacent = true;
         else if (previous === "=") token.optionValue = true;
         pushToken(token);
         continue;
@@ -1623,6 +1623,84 @@ export function powerShellRuleShape(input: PowerShellCommandInput, options?: { r
   return shape;
 }
 
+// Commands whose argument is itself the program or the code to run.
+const STARTS_ITS_ARGUMENT = new Set(["invoke-expression", "start-process", "powershell", "pwsh", "cmd", "bash", "sh", "wsl"]);
+
+const MAX_STARTED_TEXTS = 8;
+
+/** The commands that a command of literal words starts from a fixed text it gets: `iex 'x'`, `pwsh -Command x`, `cmd /c x`, `bash -c x`, `Start-Process x y`. */
+function startedFromWords(name: string, argv: readonly string[], depth: number): (string | null)[][] {
+  const args = argv.slice(1);
+  const after = (option: RegExp): string[] | undefined => {
+    const at = args.findIndex((word) => option.test(word));
+    return at < 0 ? undefined : args.slice(at + 1);
+  };
+  const text = (command: string): (string | null)[][] => depth >= MAX_STARTED_TEXTS ? [[null]] : powerShellStartedCommands(parsePowerShellCommand(command), depth + 1) ?? [[null]];
+  const command = (words: readonly string[]): (string | null)[][] => words.length === 0 ? [] : [[...words],
+    ...depth >= MAX_STARTED_TEXTS ? [[null]] : startedFromWords(canonicalName(words[0] ?? "").replace(/\.exe$/u, ""), words, depth + 1)];
+  if (name === "invoke-expression") return args.length === 0 ? [] : text((after(/^-c/iu) ?? args).join(" "));
+  if (name === "powershell" || name === "pwsh") {
+    const encoded = after(/^-e(?:c|nc.*)?$/iu)?.[0];
+    if (encoded !== undefined) return text(Buffer.from(encoded, "base64").toString("utf16le"));
+    const given = after(/^[-/]c(?:o[a-z]*)?$/iu);
+    return given === undefined || given.length === 0 ? [] : text(given.join(" "));
+  }
+  if (name === "cmd") return (after(/^\/[ck]$/iu) ?? []).join(" ").split(/&&?|\|\|?|[\r\n]/u)
+    .flatMap((part) => command(part.trim().replace(/^[@"(]+|[")]+$/gu, "").split(/\s+/u).filter(Boolean)));
+  if (name === "start-process") {
+    const given = after(/^-a[a-z]*$/iu);
+    const file = after(/^-f[a-z]*$/iu)?.[0] ?? (args[0]?.startsWith("-") ? undefined : args[0]);
+    if (file === undefined) return [];
+    const words = given ?? args.slice(args.indexOf(file) + 1);
+    const end = words.findIndex((word) => /^-(?:no|wait|pass|work|win|verb|red|cred|load|use|env)[a-z]*$/iu.test(word));
+    return command([file, ...(end < 0 ? words : words.slice(0, end)).flatMap((word) => word.split(/[\s,]+/u)).filter(Boolean)]);
+  }
+  if (!SHELLS.includes(name) && name !== "wsl") return [];
+  const words = name === "wsl" ? args.filter((word) => word !== "-e" && word !== "--exec" && word !== "--") : [...argv];
+  const analysis = analyzeShell(words.map(shellQuote).join(" "));
+  return [...name === "wsl" && words.length > 0 ? [words] : [], ...analysis.ok ? readCommandLineText(analysis.program).handedOn.map((found) => [...found]) : [[null]]];
+}
+
+/**
+ * Every command the text starts, nested ones included, without its call operator. A word Ave cannot read is null; a null first word is a program it
+ * cannot name. A bare `$x`, a value or a method call is no command. Undefined when the text itself cannot be read.
+ */
+export function powerShellStartedCommands(parsed: ParsedPowerShellCommand, depth = 0): (string | null)[][] | undefined {
+  if (parsed.analysisLimited || parsed.syntax.pipelines === null) return undefined;
+  const started: (string | null)[][] = [];
+  // The reader takes the `&` of `$a = & $x` for a background sign and leaves `$x` alone, so there a word it cannot read may be the program.
+  const split = parsed.facts.get("unproven-background") === true;
+  const visit = (pipelines: readonly PsPipeline[]): void => {
+    for (const pipeline of pipelines) for (const [index, { tokens: all }] of pipeline.stages.entries()) {
+      // An assignment in front (`$a = & $x`) is not part of the command.
+      const command = stageCommand(pipeline, index);
+      if (command === null) started.push([null]);
+      const tokens = command?.tokens ?? [];
+      const called = tokens[0]?.raw === "&" || tokens[0]?.raw === ".";
+      const words = called ? tokens.slice(1) : tokens;
+      const argv = words.map((token) => literalWordValue(token) ?? null);
+      if (argv.length > 0 && (called || split && index === 0 && argv[0] === null || typeof argv[0] === "string" && words[0]?.kind === "word" && !words[0].quoted)) {
+        started.push(argv);
+        const name = canonicalName(argv[0] ?? "").replace(/\.exe$/u, "");
+        // `pwsh -File x.ps1 $a` names its program; `iex $x` and `$x | iex` do not.
+        const named = argv.findIndex((word, index) => index > 1 && word !== null && /^-f(?:ile(?:path)?)?$/iu.test(argv[index - 1] ?? ""));
+        const unread = argv.indexOf(null);
+        // `'text' | iex` hands on the text.
+        const before = index > 0 ? pipeline.stages[index - 1]?.tokens : undefined;
+        const piped = before?.length === 1 && before[0]?.kind === "word" && before[0].quoted ? literalWordValue(before[0]) : undefined;
+        if (STARTS_ITS_ARGUMENT.has(name) && (unread > 0 && (named < 0 || unread < named) || name === "invoke-expression" && argv.length === 1 && piped === undefined)) started.push([null]);
+        else if (argv.every((word) => word !== null)) started.push(...startedFromWords(name, name === "invoke-expression" && argv.length === 1 ? [...argv, piped ?? ""] : argv, depth));
+      }
+      for (const token of all) {
+        if (token.kind === "word") token.nested.forEach(visit);
+        else visit(token.body);
+      }
+    }
+  };
+  visit(parsed.syntax.pipelines);
+  return started;
+}
+
 /** A single canonical command has no expression, wrapper, pipeline or shell suffix. */
 export function literalStandalonePowerShellArgv(parsed: ParsedPowerShellCommand): readonly string[] | undefined {
   const pipeline = parsed.syntax.pipelines?.[0];
@@ -2040,7 +2118,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   const add = (binding: FilesystemArgumentBinding, effect: "read" | "write", deleting = false, literalPath = false, directory = currentDirectory) => {
     // The FileSystem provider qualifier names the same file, so the remainder gets the ordinary floor checks.
     let value = binding.value.replace(/^(?:(?:Microsoft\.PowerShell\.Core\\)?FileSystem::)+/i, "");
-    if (effect === "write" && (binding.dynamic || !literalPath && /[*?\[\]]/.test(value))) {
+    if (effect === "write" && (binding.dynamic || !literalPath && /[*?[\]]/.test(value))) {
       unknownProtectedWrite ??= "The shell write target may resolve to a protected path.";
     }
     // A wildcard in a written folder is a file of that folder and each protected name it finds there; a redirect has no folder here.
@@ -2066,7 +2144,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
       }
       value = value.replace(homePrefix, environment.HOME);
     }
-    if (!literalPath && /[*?\[\]]/.test(value)) unproven = true;
+    if (!literalPath && /[*?[\]]/.test(value)) unproven = true;
     if (!inspectHostFiles) {
       // The guest runs Linux pwsh, whose provider reads `\` as a separator.
       for (const reading of powerShellProviderPathReadings(value, true)) {
@@ -2084,7 +2162,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     if (effect === "write" && !binding.dynamic && uncRelative !== undefined
       && (!isUncPath(cwd) || win32.isAbsolute(uncRelative) || uncRelative === ".." || uncRelative.startsWith("..\\"))) {
       // A parsed external share write has a known boundary even when the share is unavailable locally.
-      paths.push({ ...evidenceForPath({ lexical: value, canonical: resolvePathForPolicy(value), effect }), projectEscape: true,
+      paths.push({ ...evidenceForPath({ lexical: value, canonical: resolvePathForPolicy(value), effect }), projectEscape: true, parentPathOnly: undefined,
         ...(deleting ? { deleteIntent: true as const } : {}) });
       return;
     }
@@ -2105,7 +2183,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
         const network = error instanceof Error && "code" in error && error.code === "ENETWORKSHAREPATH";
         if (network && (effect === "write" || deleting)) {
           const target = absolute ? value : win32.resolve(base, value);
-          paths.push({ ...evidenceForPath({ lexical: target, canonical: resolvePathForPolicy(target), effect }), projectEscape: true,
+          paths.push({ ...evidenceForPath({ lexical: target, canonical: resolvePathForPolicy(target), effect }), projectEscape: true, parentPathOnly: undefined,
             ...(deleting ? { deleteIntent: true as const } : {}) });
           return;
         }
@@ -2244,6 +2322,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     const sourceEffect = policy.sourceEffect ?? effect;
     const bindings = filesystemArgumentBindings(stage, stageEnvironment);
     unproven ||= bindings.unproven;
+    for (const upload of bindings.named.get("infile") ?? []) add(upload, "read");
     if (writes && bindings.splat) unknownProtectedWrite ??= "Runtime splatting may replace the shell write destination.";
     // `Get-ChildItem <root> | Remove-Item -Recurse` deletes what the stage before it lists.
     const removes = stage.name === "remove-item" && stage.raw.some((word) => /^-r[a-z]*(?::\$true)?$/iu.test(word));
@@ -2307,7 +2386,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
       if (!inspectHostFiles) {
         currentDirectory = null;
         unproven = true;
-      } else if (conditional || !target || target.dynamic || /[*?\[\]]/.test(target.value) || currentDirectory === null) currentDirectory = null;
+      } else if (conditional || !target || target.dynamic || /[*?[\]]/.test(target.value) || currentDirectory === null) currentDirectory = null;
       else {
         // A location with two possible readings has no single next directory.
         const [reading, alternate] = powerShellProviderPathReadings(target.value);
@@ -2415,7 +2494,7 @@ function traversalStage(pipeline: PsPipeline, stageIndex: number): TraversalStag
     return { name: target === undefined ? undefined : canonicalName(target), args: traversalArguments(tokens.slice(2)) };
   }
   // A digit-led word is a number unless it names a known command (`7z`).
-  if (head === undefined || head.kind === "group" || head.quoted || /^[$@\[(-]/.test(head.text)
+  if (head === undefined || head.kind === "group" || head.quoted || /^[$@[(-]/.test(head.text)
     || (/^\d/.test(head.text) && POWERSHELL_COMMAND_POLICIES[canonicalName(head.text)] === undefined)) return null;
   const literal = literalWordValue(head);
   const name = literal === undefined ? undefined : canonicalName(literal);
@@ -2444,13 +2523,13 @@ function unresolvedOperand(argument: PowerShellTraversalArgument): boolean {
   return argument.kind === "dynamic" || (argument.kind === "literal" && /[*?[]/.test(argument.value));
 }
 
-function someTraversalStage(parsed: ParsedPowerShellCommand, predicate: (stage: TraversalStage) => boolean): boolean {
+function someTraversalStage(parsed: ParsedPowerShellCommand, predicate: (stage: TraversalStage, place: number) => boolean): boolean {
   const pending = [...parsed.syntax.pipelines!];
   while (pending.length > 0) {
     const pipeline = pending.pop()!;
     for (let stageIndex = 0; stageIndex < pipeline.stages.length; stageIndex += 1) {
       const stage = traversalStage(pipeline, stageIndex);
-      if (stage !== null && predicate(stage)) return true;
+      if (stage !== null && predicate(stage, stageIndex)) return true;
       for (const token of pipeline.stages[stageIndex]!.tokens) {
         if (token.kind === "group") pending.push(...token.body);
         else for (const body of token.nested) pending.push(...body);
@@ -2458,6 +2537,41 @@ function someTraversalStage(parsed: ParsedPowerShellCommand, predicate: (stage: 
     }
   }
   return false;
+}
+
+/** Hand on or count what a listing names, and open no file. */
+const KEEPS_NAMES = new Set(["get-childitem", "where-object", "foreach-object", "sort-object", "select-object", "measure-object", "group-object", "format-table", "format-list", "out-string"]);
+
+/** Whether the command walks the subfolders and may open what it finds: a search of a folder, like `grep -r`. What has no name is unread and asks by itself. */
+export function mayOpenListedSubfolders(input: PowerShellCommandInput): boolean {
+  const parsed = asPowerShellCommand(input);
+  if (parsed.analysisLimited || parsed.syntax.pipelines === null) return false;
+  return someTraversalStage(parsed, (stage) => stage.name === "get-childitem" && stageDefinitelyTraverses(stage)) && someTraversalStage(parsed, ({ name }) => name !== undefined && !KEEPS_NAMES.has(name));
+}
+
+// The Bash check (bash-ast-validator.ts) refuses these too; the last three run a pipe's text in PowerShell's own way.
+const ESCALATORS = new Set(["sudo", "su", "doas"]);
+const PIPED_SHELLS = new Set(["sh", "bash", "dash", "zsh", "ksh", "fish", "powershell", "pwsh", "invoke-expression"]);
+
+/** Why a program is refused as in Bash: it raises rights, or it is a shell that runs what a pipe hands it. */
+export function refusedPowerShellProgram(name: string, piped: boolean, args: readonly { kind: string; name?: string }[]): string | undefined {
+  const program = canonicalName(name).replace(/\.exe$/u, "");
+  if (ESCALATORS.has(program)) return "raising rights is not allowed";
+  return piped && PIPED_SHELLS.has(program) && !args.some((argument) => argument.kind === "parameter" && /^[a-z]*c/iu.test(argument.name ?? ""))
+    ? "running text from a pipe is not allowed" : undefined;
+}
+
+/** The same answer from the text alone, for the place before any card. */
+export function powerShellProgramRefusal(input: PowerShellCommandInput): string | undefined {
+  const parsed = asPowerShellCommand(input);
+  const pipelines = parsed.syntax.pipelines ?? parsed.syntax.permissionPipelines;
+  if (parsed.analysisLimited || pipelines === undefined) return undefined;
+  let reason: string | undefined;
+  someTraversalStage({ ...parsed, syntax: { pipelines } }, ({ name, args }, place) => {
+    reason = refusedPowerShellProgram(name ?? "", place > 0, args);
+    return reason !== undefined;
+  });
+  return reason;
 }
 
 /** Definite: some command element certainly walks a tree (the host block's rule). Unparsed input is undecided, not definite. */

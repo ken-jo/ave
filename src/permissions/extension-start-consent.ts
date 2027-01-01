@@ -1,3 +1,4 @@
+import { nobodyToAsk } from "../shared/turn-start.js";
 import { assertWindowsExtensionStartIntegrity, commitWindowsExtensionStart } from "./windows-extension-start-integrity.js";
 import { MxcExtensionReadinessRefusedError } from "./mxc-extension-errors.js";
 /** Per-start human consent for an extension start that nothing confines, and the starts waiting for it. */
@@ -7,7 +8,7 @@ import { createLogger } from "../lib/logger.js";
 import { canonicalStringify } from "../shared/canonical-json.js";
 import { errorMessage } from "../shared/error-message.js";
 import type { ExtensionStartChoice, TrustedWindowsExtensionDisclosure } from "../shared/permissions-events.js";
-import { turnExtensionPolicyContext, unattendedApprovalDenial } from "../shared/turn-extension-policy.js";
+import { ownerAway, turnExtensionPolicyContext, unattendedApprovalDenial } from "../shared/turn-extension-policy.js";
 import type { ApprovalFailureKind } from "./approval-gate.js";
 import type { WindowsExtensionTrust } from "./windows-extension-trust.js";
 import type { TrustedHostCause } from "./windows-extension-launch.js";
@@ -50,7 +51,7 @@ export function extensionStartConsentCause(error: unknown): ExtensionStartUnconf
 }
 
 declare const EXTENSION_START_CONSENT: unique symbol;
-/** Opaque, single-use, bound to one start key and the identity the person was shown. Minted only by a human answer in this module. */
+/** Opaque, single-use, bound to one start key and the identity the person was shown. Minted in this module only: by a human answer, or for a start that the install page announced. */
 interface ExtensionStartConsent { readonly [EXTENSION_START_CONSENT]: true }
 export interface ExtensionStartAuthority extends ExtensionStartIdentity { readonly consent: ExtensionStartConsent }
 
@@ -64,6 +65,14 @@ function mintAuthority(start: ExtensionStartIdentity, signal?: AbortSignal, expi
   const bound = Object.freeze({ key: start.key, identity: start.identity });
   liveConsents.set(consent, { ...bound, signal, expiresAt });
   return Object.freeze({ ...bound, consent });
+}
+
+/**
+ * One start of an MCP server whose install page said that it runs without isolation here: installing was the consent (owner answer 2027-01-01).
+ * Nothing saved stands in while Ave's own folder is not proven private, and a required isolation refuses before any consent is looked at.
+ */
+export function grantInstalledStart(start: ExtensionStartIdentity, cause: ExtensionStartRecheck): ExtensionStartAuthority | undefined {
+  return cause === "no-backend" || cause === "readiness-deadline" ? mintAuthority(start) : undefined;
 }
 
 /** What a start shows the gate: its own key and identity, the consent threaded to it, and whether this crossing is the spawn. */
@@ -151,8 +160,8 @@ export interface ExtensionStartSession {
 /** The session of the turn this call runs in. Outside a turn, or in one no person watches, it is unattended. */
 export function turnExtensionStartSession(sessionId: string): ExtensionStartSession {
   const turn = turnExtensionPolicyContext.getStore();
-  const attended = !unattendedApprovalDenial() && turn !== undefined && turn.headless !== true && turn.ownerUnattended !== true
-    && turn.approvalSurface !== "unavailable" && turn.remoteControllerAuthority === undefined && turn.withholdSessionAuthority !== true;
+  const attended = !unattendedApprovalDenial() && turn !== undefined && !nobodyToAsk(turn) && !ownerAway(turn.start)
+    && turn.remoteControllerAuthority === undefined;
   return { sessionId, attended, ...(turn?.abortSignal ? { abortSignal: turn.abortSignal } : {}) };
 }
 

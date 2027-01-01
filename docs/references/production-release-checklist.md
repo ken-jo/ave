@@ -281,6 +281,10 @@ Perform on each platform artifact before uploading:
 - [ ] Telemetry ON -> daily batch POST is observed and verified to contain no PII
 - [ ] Offline startup -> app boots normally and auto-update fails quietly
 
+## After publishing
+
+- [ ] Run Web Deploy and check the new version on the website ([steps](../development/release-process.md#show-the-release-on-the-website)).
+
 ## Rollback Procedure
 
 1. If a blocker is found in the new version, immediately move the GitHub Release back to `draft`

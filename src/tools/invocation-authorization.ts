@@ -1,3 +1,5 @@
+import { floorFromFileReads, typedAddressesHoldIn } from "../shared/turn-content.js";
+import { startedOnCommandLine } from "../shared/turn-start.js";
 import type { ApprovalPort } from "../permissions/approval-gate.js";
 import { HEADLESS_HOST_RULE_REASON_CODE, HEADLESS_HOST_RULE_REQUIRED_CODE, isDirectRuleAsk, isNoApproverDenial, isProjectFileEdit, otherPrincipalFloor, permissionFloorCode, RULE_ASK_NO_APPROVER_CODE } from "../permissions/decision-pipeline.js";
 import type { CommandRoute } from "../shared/agent-observation.js";
@@ -39,7 +41,7 @@ import { preparedShellFacts, type PreparedShellInvocation } from "./prepared-she
 import { isCanonicalTerminalRunTool, terminalCommandScopeOf, type HostTerminalCommandScope } from "./terminal-run.js";
 import { scopedRuleSubjectFor } from "./pipeline/scoped-rule-subject.js";
 import { approvalCacheKeyIdentity, canonicalStringify, captureApprovalWorkingDirectory, getUserApprovalGeneration, lookupUserDecision, recordApproval } from "../permissions/user-approval-store.js";
-import { sessionAuthorityWithheld, turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
+import { ownerAway, sessionAuthorityWithheld, turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import { approvalCardRuleVerdict, classifyApprovalRuleVerdict } from "./pipeline/approval-memory-skip.js";
 import { createPluginReadjudicationBasis } from "../permissions/plugin-readjudication-evidence.js";
 import { hostTerminalApprovalFacts } from "./pipeline/host-terminal-approval.js";
@@ -100,7 +102,7 @@ import { EXACT_HOST_RULE_REASON_CODE, GIT_BASH_HOST_RULE_REASON_CODE, NO_APPROVE
 import { completeVerifiedShellRepositoryProbe } from "../permissions/verified-shell-command.js";
 import { screenEgressRequest } from "../permissions/reviewer/risk-classifier.js";
 import { isCanonicalWebFetchTool } from "./web-fetch.js";
-import { isTypedOwnAddressUrl, typedAddressesHoldIn } from "../permissions/egress-runtime.js";
+import { isTypedOwnAddressUrl } from "../permissions/egress-runtime.js";
 
 const log = createLogger("executor");
 
@@ -196,6 +198,8 @@ export interface AuthorizedInvocation {
   outcome: "authorized";
   /** The person's standing answer this action rests on; undefined when the policy decided it. */
   humanApproved: StandingAnswer | undefined;
+  /** The person left the files switch on the card of a proposed schedule on. */
+  scheduleFilesOn: boolean;
   approvedPolicyEpoch?: string;
   permissionRecheckResult?: PermissionCheckResult;
   checkCurrentPermission?: () => PermissionCheckResult;
@@ -301,6 +305,7 @@ export async function authorizeToolInvocation(
     throw new Error("Directory authorization carries no standing answer for this action");
   }
   let personAsked = false;
+  let scheduleFilesOn = false;
   let approvedPolicyEpoch = humanApproved ? services.permissionManager?.getPolicyEpoch() : undefined;
   let permissionRecheckResult: PermissionCheckResult | undefined;
   if (context.directoryAuthorization !== undefined) {
@@ -328,12 +333,12 @@ export async function authorizeToolInvocation(
     : undefined;
   const otherPrincipal = invocationPermissionContext.otherPrincipal === true || approvalReasonPrefix !== undefined;
   const floor = context.floor ?? (otherPrincipal
-    ? otherPrincipalFloor("another principal's request requires local allow-once approval", approvalReasonPrefix === undefined ? invocationPermissionContext.floorFromFileReads : undefined)
+    ? otherPrincipalFloor("another principal's request requires local allow-once approval", approvalReasonPrefix === undefined ? floorFromFileReads(invocationPermissionContext.content) : undefined)
     : undefined);
   // An address of this computer that the user wrote is opened without a question, whatever the turn read since.
   const typedOwnAddress = (): boolean => isCanonicalWebFetchTool(tool) && typeof finalInput.url === "string"
     && isTypedOwnAddressUrl(sessionId, URL.parse(finalInput.url));
-  const typedAddressesHold = typedAddressesHoldIn(invocationPermissionContext.trustOrigin, approvalReasonPrefix, overlayTriggerOrigin);
+  const typedAddressesHold = typedAddressesHoldIn(invocationPermissionContext);
   let hostTerminalRuleVersions: AuthorizedInvocation["hostTerminalRuleVersions"];
   let checkCurrentHostTerminalPermission: AuthorizedInvocation["checkCurrentHostTerminalPermission"];
   let initialPermission: (() => InitialPermission) | undefined;
@@ -392,8 +397,7 @@ export async function authorizeToolInvocation(
     const approvalScope = approvalMemory?.kind === "key" ? approvalMemory.scope : undefined;
     const turnPolicy = turnExtensionPolicyContext.getStore();
     if (fileWritePolicy?.insideProject && scopedRuleSubject?.kind === "edit" && isProjectFileEdit(tool) &&
-        (invocationPermissionContext.headless || invocationPermissionContext.ownerUnattended ||
-          turnPolicy?.withholdSessionAuthority || registeredUnattendedStageOf(sessionId)) &&
+        (invocationPermissionContext.headless || ownerAway(invocationPermissionContext.start) || registeredUnattendedStageOf(sessionId)) &&
         (approvalScope?.kind === "path" || approvalScope?.kind === "paths" && tool.name === "apply_patch")) {
       try {
         const generation = getUserApprovalGeneration();
@@ -423,7 +427,6 @@ export async function authorizeToolInvocation(
       fileWritePolicy: fileWritePolicy && projectApprovalGeneration !== undefined ? { ...fileWritePolicy, projectApprovalGeneration } : fileWritePolicy,
       floor: floor?.code === "other-principal" && typedAddressesHold && typedOwnAddress() ? undefined : floor,
       ...(context.taintedProjectRead ? { taintedProjectRead: true as const } : {}),
-      ...(context.onlyReadContent ? { onlyReadContent: true as const } : {}),
       admissionDenial: context.admissionDenial
         ?? browserExactOriginAdmissionDenial(
           tool,
@@ -991,6 +994,7 @@ export async function authorizeToolInvocation(
         const editsFiles = isProjectFileEdit(tool) && approvalMemory?.kind === "key" && !approvalMemory.key.startsWith("apply_patch-delete:");
         const fileAnswerOffered = editsFiles && permissionResult.pipelineRequest?.conversationOffered === true && !isDirectRuleAsk(permissionResult.reasonCode);
         const approvalRequestId = context.cardRequestId ?? randomUUID();
+        const scheduleFilesProject = source === "builtin" ? tool.scheduleFilesProject?.(finalInput, { sessionId }) : undefined;
         const approvalCard = services.permissionManager ? openPendingAnswerCard(services.permissionManager, permissionResult,
           () => checkCurrentPermission?.() ?? { decision: "deny", reason: "Permission manager is unavailable" }, "stale-refused",
           { gate: services.approvalGate, requestId: approvalRequestId, action: cardAction, uses: ["rule-save", ...answerUses] }) : undefined;
@@ -1056,7 +1060,7 @@ export async function authorizeToolInvocation(
                   ),
                 }),
           category: "tool" as const,
-          ownerUnattended: invocationPermissionContext.ownerUnattended === true,
+          ownerUnattended: startedOnCommandLine(invocationPermissionContext.start),
           toolName: toolUse.name,
           toolCategory: invocationCategory,
           // Attribute the modal and every audit row to the conversation whose
@@ -1125,6 +1129,7 @@ export async function authorizeToolInvocation(
               permissionResult.pipelineRequest?.userOwnedSurface?.kind === "host-terminal"
             ? { userOwnedSurfaceReviewFallback: true as const, reasonCode: undefined } : {}),
           evaluationContext,
+          ...(scheduleFilesProject === undefined ? {} : { scheduleFiles: { project: scheduleFilesProject } }),
         };
 
         const permHook = await runScriptHook(
@@ -1365,6 +1370,7 @@ export async function authorizeToolInvocation(
         // Out-of-directory approvals are handled earlier by invocation-runner
         // and retain their explicit reviewed-parent persistence contract.
         humanApproved = surfaceResolution.answer;
+        scheduleFilesOn = scheduleFilesProject !== undefined && services.approvalGate.consumeScheduleFilesAnswer(decision);
         approvedPolicyEpoch = services.permissionManager?.getPolicyEpoch();
         // Without a permission manager no card is judged, so the allow carries no standing answer and reaches no permit.
         if (services.permissionManager ? humanApproved !== undefined : manuallyApproved) permissionResult = answeredPermission({
@@ -1406,6 +1412,7 @@ export async function authorizeToolInvocation(
   return {
     outcome: "authorized",
     humanApproved,
+    scheduleFilesOn,
     approvedPolicyEpoch,
     permissionRecheckResult,
     checkCurrentPermission,

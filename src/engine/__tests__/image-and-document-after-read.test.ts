@@ -1,5 +1,6 @@
 // Rule "Work after reading" (docs/architecture/permission-decision-tree.md) for images and documents: having read a file does
 // not by itself make the next look at a project image or document ask, under the tool names and through the grouped `read`.
+import { readFiles } from "../../__tests__/support/turn-content.js";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdir, mkdtemp, realpath, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -28,7 +29,7 @@ import { said, toolRound } from "./support/conversation-loop-fixtures.js";
 beforeAll(() => configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false }));
 
 // The turn's permission context after nothing but its own file reads added content (query-loop).
-const OWN_READS = { trustOrigin: "file-content", otherPrincipal: true, onlyFileReads: true, additionalDirectories: [] } as const;
+const OWN_READS = { trustOrigin: "file-content", otherPrincipal: true, content: readFiles(), additionalDirectories: [] } as const;
 const ONE_TIME = { allowedChoices: ["allow-once", "deny-once"], forceExplicit: true };
 const PAGE = { kind: "page", page: 1 };
 
@@ -112,19 +113,21 @@ describe("an image or document after a file read", () => {
         expectAsked(tool);
       });
 
-      it("still asks once in a turn that another agent or a phone guides, or that holds other content", async () => {
+      it("still asks once in a turn that another agent guides or that holds other content, and not in one from the owner's phone", async () => {
         const path = `${extension === "png" ? "shot" : "table"}.${extension}`;
         const phone = remoteConnectionFixture({ phone: true }).in(sessionId);
         for (const [context, options] of [
-          [{ ...OWN_READS, trustOrigin: "agent-message", onlyFileReads: undefined }, {}],
-          [{ ...OWN_READS, onlyFileReads: undefined }, {}],
+          [{ ...OWN_READS, trustOrigin: "agent-message" }, {}],
+          [{ ...OWN_READS, content: readFiles({ external: true }) }, {}],
           [OWN_READS, { approvalReasonPrefix: "A remote agent asked for this." }],
-          [{ ...OWN_READS, remoteControllerAuthority: phone }, {}],
         ] as const) {
           requestAndWait.mockClear();
           await run(tool, { path }, context, options);
           expectAsked(tool);
         }
+        requestAndWait.mockClear();
+        await run(tool, { path }, { ...OWN_READS, remoteControllerAuthority: phone });
+        expect(requestAndWait).not.toHaveBeenCalled();
       });
 
       it("runs in the folder of a job from the user's own computer with nobody there, and is refused elsewhere", async () => {
@@ -140,10 +143,26 @@ describe("an image or document after a file read", () => {
         expect(looked).not.toHaveBeenCalled();
       });
 
+      it("opens in the project for the schedule's own run, in its open chat as with nobody there, and no other file", async () => {
+        const name = `${extension === "png" ? "shot" : "table"}.${extension}`;
+        for (const headless of [false, true]) {
+          const schedule = { ...OWN_READS, content: readFiles({ speaks: "schedule" }), headless, trustOrigin: "file-content" } as const;
+          const open = (path: string) => turnExtensionPolicyContext.run({ allowExternalHooks: true, headless, withholdSessionAuthority: true }, () => run(tool, { path }, schedule));
+          looked.mockClear();
+          await open(name);
+          expectRan(tool);
+          looked.mockClear();
+          for (const path of [join("..", name), ".env"]) await open(path);
+          expect(requestAndWait).toHaveBeenCalledTimes(headless ? 0 : 2);
+          expect(looked).not.toHaveBeenCalled();
+          requestAndWait.mockClear();
+        }
+      });
+
       it("stays refused in a scheduled job with nobody there", async () => {
         const path = `${extension === "png" ? "shot" : "table"}.${extension}`;
         // A scheduled turn is not the user's own, so the loop never marks it as holding file reads only.
-        const scheduled = { ...OWN_READS, onlyFileReads: undefined, headless: true };
+        const scheduled = { ...OWN_READS, content: readFiles({ speaks: "run" }), headless: true };
         expect(await turnExtensionPolicyContext.run({ allowExternalHooks: true, headless: true, withholdSessionAuthority: true },
           () => run(tool, { path }, scheduled))).toMatchObject({ is_error: true });
         expect(requestAndWait).not.toHaveBeenCalled();

@@ -20,13 +20,14 @@ permissions:
   actions: read
 concurrency:
   # The event is part of the group so the nightly run on main never cancels,
-  # and is never cancelled by, the run of a push to main. A push groups
-  # by ref and commit, so a second merge never cancels the first merge's
-  # run, and tagging a merge commit (a push of the same sha to a tag
-  # ref) never cancels that commit's main run. A pull
-  # request still cancels its own superseded run.
-  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'push' && format('{0}-{1}', github.ref, github.sha) || github.ref }}
-  cancel-in-progress: true
+  # and is never cancelled by, the run of a push to main. Pushes to main share
+  # one group: the run in progress finishes, the newest push waits, and GitHub
+  # cancels an older one that still waits. Nothing is left untested, because a
+  # push runs the full suite on its whole tree, not on its difference. A tag is
+  # its own ref, so no other push cancels a release's run. A pull request still
+  # cancels its own superseded run.
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 jobs:
   build:
     name: Plan the CI suites
@@ -2213,6 +2214,9 @@ jobs:
           src/tools/__tests__/session-read-shell.test.ts
           src/tools/__tests__/bash-sandbox-home.native.test.ts
           src/tools/__tests__/command-line-allow.native.test.ts
+          src/tools/__tests__/unattended-git.native.test.ts
+          src/tools/__tests__/linked-worktree-commit.native.test.ts
+          src/tools/__tests__/person-write-deny.native.test.ts
           src/tools/__tests__/deleted-allowed-folder.native.test.ts
           src/engine/__tests__/typed-own-address.native.test.ts
           src/tools/__tests__/shell-native-termination.test.ts
@@ -2440,6 +2444,9 @@ jobs:
           src/tools/__tests__/session-read-shell.test.ts
           src/tools/__tests__/bash-sandbox-home.native.test.ts
           src/tools/__tests__/command-line-allow.native.test.ts
+          src/tools/__tests__/unattended-git.native.test.ts
+          src/tools/__tests__/linked-worktree-commit.native.test.ts
+          src/tools/__tests__/person-write-deny.native.test.ts
           src/tools/__tests__/deleted-allowed-folder.native.test.ts
           src/tools/__tests__/shell-native-termination.test.ts
           src/tools/__tests__/host-script-policy.test.ts

@@ -1,3 +1,4 @@
+import { COMMAND_LINE } from "../../__tests__/support/turn-start.js";
 import { getLocale, loadLocaleMessages, setLocale, t } from "../../i18n/index.js";
 /**
  * RoutineEngine.runRoutine — unit tests.
@@ -11,7 +12,7 @@ import type { ToolCallMeta } from "../../tools/executor-contract.js";
 import { RoutineEngine } from "../routine-engine.js";
 import { planWorkspaceRootRevocation } from "../../engine/turn/session.js";
 import { bindRemoteControllerToSession, isRemoteControllerAuthorityCurrent } from "../../shared/chat-origin.js";
-import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
+import { resolveTurnExtensionPolicy, turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import { setWindowsDriveQueryForTest } from "../../shared/windows-drive-locality.js";
 import { isDefaultWorkspaceRoot } from "../../main/default-workspace-root.js";
 import { configureHostResources } from "../../main/host-resources.js";
@@ -45,10 +46,10 @@ describe("RoutineEngine.runRoutine", () => {
       pairedShareGuard: { isCurrent: () => current, refreshCurrent: async () => current },
     }, "parent-session") : undefined;
     const floor = { code: "other-principal" as const, reason: "External guidance" };
-    const policy = { allowExternalHooks: false, headless: true, ownerUnattended: true, floor, remoteControllerAuthority: authority };
+    const policy = { allowExternalHooks: false, headless: true, start: COMMAND_LINE, floor, remoteControllerAuthority: authority };
     const observe = () => {
       const delegated = turnExtensionPolicyContext.getStore();
-      expect(delegated).toMatchObject({ allowExternalHooks: false, headless: true, ownerUnattended: true, floor });
+      expect(delegated).toMatchObject({ allowExternalHooks: false, headless: true, start: COMMAND_LINE, floor });
       expect(delegated?.remoteControllerAuthority).toBeUndefined();
       expect(isRemoteControllerAuthorityCurrent(delegated?.remoteControllerAuthority)).toBe(true);
     };
@@ -475,8 +476,8 @@ describe("RoutineEngine.runRoutine — a schedule connected to a chat", () => {
   });
 
   it.each([
-    { targetSessionId: TARGET, locale: "en", explicitAskNotice: "A person must approve this request. Run it in an attended session.", editRule: "Edit rule", approval: "persistent project approval", shellRule: "project allow rule", attended: "attended session" },
-    { targetSessionId: undefined, locale: "ko", explicitAskNotice: "이 요청은 사람이 승인해야 합니다. 승인할 수 있는 세션에서 실행하세요.", editRule: "편집 규칙", approval: "영구 승인", shellRule: "프로젝트 허용 규칙", attended: "승인할 수 있는 세션" },
+    { targetSessionId: TARGET, locale: "en", explicitAskNotice: "A person must approve this request. Run it in an attended session.", editRule: "Can change files in this project", approval: "needs someone here", shellRule: "project allow rule", attended: "attended session" },
+    { targetSessionId: undefined, locale: "ko", explicitAskNotice: "이 요청은 사람이 승인해야 합니다. 승인할 수 있는 세션에서 실행하세요.", editRule: "이 프로젝트의 파일을 고칠 수 있음", approval: "승인할 사람", shellRule: "프로젝트 허용 규칙", attended: "승인할 수 있는 세션" },
   ] as const)("gives one localized remedy per refused call and leaves the fire needing attention ($locale)", async ({ targetSessionId, locale, explicitAskNotice, editRule, approval, shellRule, attended }) => {
     await loadLocaleMessages(locale);
     const previousLocale = getLocale();
@@ -505,6 +506,18 @@ describe("RoutineEngine.runRoutine — a schedule connected to a chat", () => {
     expect(shellNotice).toContain(shellRule);
     expect(shellNotice).toContain(attended);
     expect(result.failureReason).toBe("routine-approval-needed");
+  });
+
+  it.each([TARGET, undefined])("hands the files switch to the run's own session only (chat %s)", async (targetSessionId) => {
+    const holds = () => true;
+    let seen: unknown;
+    const loop = { ...makeLoop(), loadSession: vi.fn(async () => true), runTurn: vi.fn(async () => {
+      seen = resolveTurnExtensionPolicy(undefined, true).scheduleFiles;
+      return { text: "", toolCalls: [], route: "llm", stopReason: "end_turn" };
+    }) };
+    const engine = new RoutineEngine({ createConversationLoop: () => loop as never });
+    const result = await engine.runRoutine({ id: "r", trigger: "schedule", prePrompt: "tidy", projectFiles: { projectRoot: "/work/notes", holds }, ...(targetSessionId ? { targetSessionId } : {}) });
+    expect(seen).toEqual({ projectRoot: "/work/notes", holds, sessionId: result.sessionId });
   });
 
   it("skips without a turn when another conversation holds the chat", async () => {

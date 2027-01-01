@@ -6,7 +6,8 @@ import { MxcIntegrityError } from "../../scripts/lib/mxc-sdk-integrity.mjs";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { MxcExtensionChannel, type MxcFramePayload } from "./mxc-extension-channel.js";
 import { MxcProcessContractError, MxcSupervisorLostError } from "./mxc-extension-errors.js";
-import { CONTAINER_SHELL_CWD_GRANT, containerShellWorkingDirectoryPrelude } from "../tools/host-shell-cwd-guard.js";
+import type { MxcReleasedCommand } from "./mxc-extension-protocol.js";
+import { CONTAINER_SHELL_CWD_GRANT, containerShellWorkingDirectoryPrelude, waitingShellPrelude } from "../tools/host-shell-cwd-guard.js";
 import { mapSeatbeltShellRequest, SEATBELT_ENV_NAME, type SeatbeltShellRequest } from "./mxc-macos-request.js";
 import { MxcNativeProcess, seatbeltCleanupUnverified } from "./mxc-native-process.js";
 import { capturePosixDirectoryIdentity, sameShellWorkingDirectoryIdentity, type ShellWorkingDirectoryIdentity } from "./directory-identity.js";
@@ -37,6 +38,11 @@ async function loadRequest(frame: ShellStart) {
   };
   if (wire.process.cwd !== cwdIdentity.realpath) throw new MxcProcessContractError("Staged shell cwd is not its identity's path");
   const request = mapSeatbeltShellRequest(wire);
+  if (frame.awaitsCommand) {
+    // Nothing to run and no limit of its own yet: both come with the release.
+    if (request.command !== "" || request.timeoutMs !== 0) throw new MxcProcessContractError("A waiting shell was staged with a command");
+    return { request: { ...request, command: waitingShellPrelude(cwdIdentity) }, cwdIdentity };
+  }
   // The workload checks its inherited cwd before the staged command, under the SDK's /bin/sh.
   return { request: { ...request, command: containerShellWorkingDirectoryPrelude(cwdIdentity) + request.command }, cwdIdentity };
 }
@@ -73,7 +79,8 @@ export async function serveMxcShellSupervisor(
   let ownerLost = false;
   let contractFailed = false;
   let watchdog: ReturnType<typeof setTimeout> | undefined;
-  let awaitingGrant: (() => void) | undefined;
+  let awaitsCommand = false;
+  let awaitingGrant: ((command: MxcReleasedCommand | undefined) => void) | undefined;
   let stopRequested!: () => void;
   const stopSignal = new Promise<void>((resolve) => { stopRequested = resolve; });
   let resolveTerminal!: (receipt: ShellReceipt) => void;
@@ -168,20 +175,28 @@ export async function serveMxcShellSupervisor(
     // Nothing is forwarded before the verdict, so no output can precede or forge it.
     const verdict = await readCwdVerdict(output).catch(() => undefined);
     let granted = false;
+    let released: MxcReleasedCommand | undefined;
     if (verdict === "R" && !stopping) {
-      const grant = new Promise<void>((resolve) => { awaitingGrant = resolve; });
+      const grant = new Promise<void>((resolve) => { awaitingGrant = (command) => { released = command; resolve(); }; });
       try { await channel.send({ type: "shell-cwd-verified" }); } catch { handleFailure(); }
       await Promise.race([grant, stopSignal, terminal]);
       awaitingGrant = undefined;
       granted = !stopping;
     }
     if (granted) {
-      workload.stdin.end(CONTAINER_SHELL_CWD_GRANT);
+      workload.stdin.end(CONTAINER_SHELL_CWD_GRANT + (released === undefined ? "" : `${released.commandLine}\0`));
     } else {
       // No grant: the prelude reads end of file and exits before user code.
       workload.stdin.end();
       if (verdict === undefined && !stopping) handleFailure();
     }
+    // The SDK counts its own limit from the start, before the command was known: a released command is timed from here.
+    let expired = false;
+    const limit = granted && released !== undefined && released.timeoutMs > 0 ? setTimeout(() => {
+      if (workload.state !== "running") return;
+      expired = true;
+      void workload.dispose({ drainOutput: false }).catch(() => resolveTerminal(CLEANUP_UNVERIFIED));
+    }, released.timeoutMs) : undefined;
     const streams = Promise.all([forward({ [Symbol.asyncIterator]: () => output }, stdout), errors]);
     void streams.then(() => workload.checkExitNow()).catch(handleFailure);
     if (stopping) stop();
@@ -198,24 +213,27 @@ export async function serveMxcShellSupervisor(
       // A refusal is read from the verdict byte, never from the workload's exit status.
       if (!granted && verdict === "C" && !stopping) return CWD_CHANGED;
       if (!granted && verdict === "ended" && !stopping) return ENDED_BEFORE_CHECK;
-      return stopping ? stopped() : { type: "exit", exitCode: result.exitCode, timedOut: result.timedOut };
+      return stopping ? stopped() : { type: "exit", exitCode: result.exitCode, timedOut: result.timedOut || expired };
     } catch (error) {
       await owned.dispose({ drainOutput: false }).catch(() => {});
       if (error instanceof MxcSupervisorLostError) {
         return { type: "error", code: "supervisor-lost", message: "Native shell completion is unverified" };
       }
       return CLEANUP_UNVERIFIED;
+    } finally {
+      clearTimeout(limit);
     }
   }
   const controls = (async () => {
     for await (const frame of channel.frames()) {
       if (frame.type === "stop") stop();
-      else if (frame.type === "spawn-authorized" && awaitingGrant !== undefined) {
+      else if (frame.type === "spawn-authorized" && awaitingGrant !== undefined && (frame.command !== undefined) === awaitsCommand) {
         const resolve = awaitingGrant;
         awaitingGrant = undefined;
-        resolve();
+        resolve(frame.command);
       } else if (frame.type === "shell-start" && !starting && !stopping) {
         starting = true;
+        awaitsCommand = frame.awaitsCommand === true;
         void start(frame).then(resolveTerminal, async () => {
           handleFailure();
           if (owned) await owned.dispose({ drainOutput: false }).catch(() => {});

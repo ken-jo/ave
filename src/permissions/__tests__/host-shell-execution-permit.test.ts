@@ -661,8 +661,8 @@ describe("explicit host execution permit from a matching exact allow rule (unsan
     const mint = (decision: PermissionCheckResult, plan = marked, bound = binding, manager = pm) => mintHostShellExecutionPermit({
       plan, answer: undefined, floorSessionDecision: decision, permissionManager: manager, binding: bound,
     });
-    // The grant answers only the floor: a command no rule allows keeps the floor's card in the default mode; the allow mode then decides.
-    expect(floorDecision("echo unruled")).toMatchObject({ decision: "ask", reasonCode: "sandbox-unavailable" });
+    // Owner answer 2027-01-01: the grant covers later commands in every mode, no saved rule needed.
+    expect(floorDecision("echo unruled")).toMatchObject({ decision: "allow", reasonCode: "floor-session-allow" });
     pm.setMode("allow");
 
     const decision = floorDecision();
@@ -684,9 +684,6 @@ describe("explicit host execution permit from a matching exact allow rule (unsan
       expect(later, command).toMatchObject({ decision: "allow", reasonCode: "floor-session-allow" });
       expect(mint(later, marked, hostBinding(marked, { command, toolName: dialect })), command).toBeDefined();
     }
-    // Another floor in the same command still asks on its own card.
-    expect(floorDecision("echo x > .git/config")).toMatchObject({ decision: "ask" });
-    expect(floorDecision("echo x > .git/config").reasonCode).not.toBe("floor-session-allow");
     // An ordinary exact session rule for the same command never answers the floor.
     pm.addSessionRule("rule-session", "Bash(echo one-shot)");
     expect(floorDecision("echo one-shot", "rule-session")).toMatchObject({ decision: "ask", reasonCode: "sandbox-unavailable" });

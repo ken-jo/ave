@@ -70,6 +70,8 @@ export interface ToolResult {
   refusedBeforeRun?: true;
   /** A helper's answer that holds nothing but what files gave, or nothing of the helper at all. Set for builtin tools only. */
   onlyFileReads?: true;
+  /** The command read a secret file, so its output counts like the content of a file (owner answer 2027-01-01). */
+  readSecretFile?: true;
   /** How often this exact call was refused for want of an approver since something could last change in this turn. */
   unansweredRefusals?: number;
   uiPayload?: McpUiPayload;
@@ -124,12 +126,8 @@ export interface ToolPermissionContext {
   manualRerun?: boolean;
   /** Host provenance; never inferred from argument text. */
   otherPrincipal?: boolean;
-  /** Host provenance: the content of the turn's own built-in file reads is its only other principal (rule "Work after reading"). */
-  onlyFileReads?: true;
-  /** Host provenance: the person's own turn read files; pages, extensions or memory may have come in as well (rule "Work after reading"). */
-  readInPersonsTurn?: true;
-  /** Host provenance, whoever started the turn: only its own file reads make it another principal's (rule "Reading in Allow mode"). */
-  floorFromFileReads?: true;
+  /** Host provenance: whose words are in the turn and what came in. Absent for a call outside a turn. */
+  content?: PermissionCheckContext["content"];
   /** The turn learns that a command contacted a host or ran without isolation, so its output can be another principal's. */
   onOtherCommandContent?: () => void;
   admissionDenial?: PermissionDecisionRequest["admissionDenial"];
@@ -139,10 +137,7 @@ export interface ToolPermissionContext {
   paths?: PermissionCheckContext["paths"];
   secretRead?: boolean;
   headless?: boolean;
-  // Native --exec uses headless review but honors the local owner's explicit rules and durable grants first.
-  ownerUnattended?: boolean;
-  /** Host provenance: the owner's own run that the command line started with Allow. */
-  commandLineAllow?: true;
+  start?: PermissionCheckContext["start"];
   /** Host-owned UI capability, independent of routine/headless tool scope. */
   approvalSurface?: ApprovalSurface;
   /** Host panel calls retain their execution session but deliver cards through the main-window lane. */
@@ -173,6 +168,8 @@ export interface ToolPermissionContext {
   guestPathIsAbsent?: (path: string) => boolean;
   /** Filled by the check: the control folders of new repositories that this one isolated command may create. */
   newRepositories?: { controls: readonly string[] };
+  /** Filled by the check: how Ave runs this one line of everyday git work that nobody watches, its remote parts outside the isolation. */
+  unattendedGit?: Partial<import("./unattended-git-line.js").UnattendedGitWork>;
   /** Host-derived app identity and optional opaque one-shot grant. Never copied into tool metadata. */
   pluginOperation?: PluginOperationInvocationContext;
   /** The installed extension whose own page makes this call; bound by the host, never by the page. */

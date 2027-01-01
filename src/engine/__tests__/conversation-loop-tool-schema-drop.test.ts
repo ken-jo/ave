@@ -6,7 +6,7 @@ import { BashTool, PowerShellTool } from "../../tools/shell-tools.js";
 import { createCallTool } from "../../tools/call-tool.js";
 import { createToolSearchTool } from "../../tools/tool-search.js";
 import { rebuildToolSchemas } from "../turn/tool-scope.js";
-import { batchSearchWords, resolveBatchCalls } from "../turn/file-batch-offer.js";
+import { batchSearchWords, resolveBatchCalls, offersBash } from "../turn/file-batch-offer.js";
 import { ConversationLoop } from "../conversation-loop.js";
 import type { LLMProvider, StreamEvent, StreamTurnParams, ToolCallBlock, TurnSummary,
 } from "../llm/types.js";
@@ -355,6 +355,14 @@ describe("desktop file and shell offer", () => {
   const files = (count: number) => Array.from({ length: count }, (_, index) => ({ mode: "file", path: `item-${index}` }));
   const read = { id: "request", name: "read", input: { items: files(24) } };
 
+  it("knows whether a request may run Bash, under either name of the tool", () => {
+    const { registry, schemas, scope } = fixture();
+    expect(schemas.map(({ name }) => name)).not.toContain("bash");
+    expect(offersBash(schemas)).toBe(true);
+    expect(offersBash(rebuildToolSchemas(registry, { ...scope, fileBatches: undefined }))).toBe(true);
+    expect(offersBash(schemas.filter(({ name }) => name !== "shell"))).toBe(false);
+  });
+
   it("binds dialects to the exact builtin and honors a later visibility denial", () => {
     const trusted = vi.spyOn(installations, "resolveTrustedPowerShellExecutable").mockReturnValue({ executable: "fixed", kind: "pwsh" });
     const { registry, schemas, resolve, scope } = fixture();
@@ -391,6 +399,13 @@ describe("desktop file and shell offer", () => {
       expect(result.calls.map(call => call.id)).toEqual(["request"]);
       expect(result.refusals.has("request")).toBe(true);
     }
+  });
+  it("runs a document read that says beside the selection that it wants no image", () => {
+    const { resolve } = fixture();
+    const item = { mode: "document", path: "minutes.docx", selection: { kind: "page", page: 1 }, includeImage: false };
+    const { calls, refusals } = resolve([{ ...read, input: { items: [item] } }]);
+    expect([...refusals]).toEqual([]);
+    expect(calls).toMatchObject([{ id: "request", name: "read_document", fileBatch: { keys: ["mode", "path", "selection"] } }]);
   });
   it("refuses only the malformed item of a read, under its own id and in its place", () => {
     const { resolve } = fixture();
