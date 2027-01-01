@@ -55,9 +55,12 @@ process.exit(require("node:child_process").spawnSync("git", [service.slice(4), $
     const answers: string[] = [];
     // Every call is a run of its own, unless the case goes on with the one before.
     let manager = new PermissionManager(join(root, "permissions.json"));
+    let nested = false;
     const newRun = async (began?: number) => {
       await new Promise(resolve => setTimeout(resolve, 20));
       manager = new PermissionManager(join(root, "permissions.json"));
+      // Only macOS keeps isolated commands from the settings of a repository nested in the project. Elsewhere its address needs a saved rule.
+      if (nested && process.platform !== "darwin") await manager.addRulePersist({ pattern: "WebFetch(domain:example.test)", action: "allow" }, { kind: "user" });
       manager.beginPermissionTurn("unattended-git", began);
     };
     const run = async (command: string, mode: "allow" | "strict" = "allow", by: keyof typeof WATCHED_BY = "nobody", sameRun = false, { session = "unattended-git", signal }: { session?: string; signal?: AbortSignal } = {}) => {
@@ -173,10 +176,7 @@ process.exit(require("node:child_process").spawnSync("git", [service.slice(4), $
 
     // A shallow repository and a linked working tree push and fetch as well.
     execFileSync("rm", [join(project, ".git", "hooks", "pre-push")]);
-    // Only macOS keeps isolated commands from the settings of a repository nested in the project. Elsewhere its address needs a saved rule.
-    const allowNested = async () => { if (process.platform !== "darwin") await manager.addRulePersist({ pattern: "WebFetch(domain:example.test)", action: "allow" }, { kind: "user" }); };
-    await newRun();
-    await allowNested();
+    nested = true;
     git(project, "clone", "-q", "--depth", "1", `file://${remote}`, "shallow");
     git(join(project, "shallow"), "remote", "set-url", "origin", "ssh://git@example.test/remote.git");
     git(project, "worktree", "add", "-q", "tree", "-b", "tree");
@@ -204,8 +204,6 @@ process.exit(require("node:child_process").spawnSync("git", [service.slice(4), $
     execFileSync("rm", ["-rf", join(project, "made"), join(project, "plant.cjs"), join(project, "shallow")]);
 
     // History that an isolated command forged: `side` is a commit the remote has, and its planted text names the remote's newest commit as its parent.
-    await newRun();
-    await allowNested();
     const forged = join(project, "forged"), forgedHead = () => remoteHead("forged");
     git(root, "clone", "-q", remote, forged);
     const commit = (message: string) => { git(forged, "commit", "-q", "--allow-empty", "-m", message); return git(forged, "rev-parse", "HEAD"); };
