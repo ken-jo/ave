@@ -20,6 +20,8 @@ import {
   isHostApprovalControllerRevoked,
   isHostApprovalTimeoutDecision,
 } from "./approval-gate.js";
+import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
+import { approvalWaitLeftMs } from "../tools/executor-ceiling.js";
 import type { EgressApprovalAnswer, EgressApprovalRequester, ShellNetworkPermissionEvaluator } from "./egress-ask.js";
 
 // The exact host rule for one destination, or null for an address literal, which the host grammar does not name. A canonical host name that does not parse is a contract violation and throws.
@@ -31,6 +33,7 @@ function exactNetworkRule(host: string, port: number): string | null {
 export const EGRESS_APPROVAL_DENY_REASONS = {
   denied: "denied by the user",
   unanswered: (host: string) => `nobody answered the question about ${host}`,
+  waitUsedUp: (host: string) => `this command has already waited ${TOOL_TIMEOUT_POLICY.commandQuestionWaitMs / 60_000} minutes for answers, so Ave did not ask about ${host}`,
   rejected: "network approval answer was rejected",
   cancelled: "network approval was cancelled",
 } as const;
@@ -114,6 +117,10 @@ export function createApprovalGateEgressRequester(
       return { allow: false, reason: permission.reason };
     }
     if (headless) { request.onNoApprover?.(); return { allow: false, reason: NO_APPROVER_MESSAGE }; }
+    // No card that would close before anyone can read it.
+    if (approvalWaitLeftMs(request.toolApprovalWait) < 1_000) {
+      return { allow: false, reason: EGRESS_APPROVAL_DENY_REASONS.waitUsedUp(host), settledRefusal: true, unanswered: "wait-used-up" };
+    }
     const recheckDestination = () => {
       const current = evaluated.recheck(undefined, request.approvalSurface ?? "interactive");
       recheckedRule = current.rule;

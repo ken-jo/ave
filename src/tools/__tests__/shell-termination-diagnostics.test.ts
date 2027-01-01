@@ -520,17 +520,21 @@ describe.each(["darwin", "linux"] as const)("%s container shell completion", (pl
       expect(await pending).toMatchObject({ ok: false, reason: "user-abort" });
     });
 
-    it.each(["in the foreground", "in the background"])("names the host nobody answered for in the result of a command %s, also when it printed nothing about it", async (place) => {
+    it.each([
+      ["in the foreground", "person", "sandboxPolicy.connectionUnanswered"],
+      ["in the background", "person", "sandboxPolicy.connectionUnanswered"],
+      ["in the foreground", "wait-used-up", "sandboxPolicy.connectionWaitUsedUp"],
+    ] as const)("names the host without an answer in the result of a command %s (%s), also when it printed nothing about it", async (place, why, key) => {
       const { pending, context } = await start();
       if (place === "in the background") {
         const moved = controlShellTask("card-session", "background");
         if (!moved.ok) throw new Error(moved.error);
       }
-      context.onUnanswered?.("github.com");
-      context.onUnanswered?.("later.example");
+      context.onUnanswered?.("github.com", why);
+      context.onUnanswered?.("later.example", why);
       containerLaunch.settle?.({ ...exited, code: 22 });
       const { output } = await value(pending);
-      const notice = t("sandboxPolicy.connectionUnanswered", { host: "github.com" });
+      const notice = t(key, { host: "github.com", minutes: 15 });
       if (place === "in the foreground") expect(output).toContain(notice);
       else await vi.waitFor(() => expect(JSON.stringify(manager.list("card-session"))).toContain(notice));
     });

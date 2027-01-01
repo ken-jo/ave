@@ -2509,7 +2509,7 @@ describe("builtin shell — Windows MXC containers", () => {
       if (owner?.kind !== "shell") throw new Error("No shell invocation");
       const answered = deferred<void>();
       const asked = owner.context.toolApprovalWait?.(() => answered.promise);
-      owner.context.onUnanswered?.("github.com");
+      owner.context.onUnanswered?.("github.com", "person");
       await vi.advanceTimersByTimeAsync(minutes * 60_000);
       answered.resolve();
       await asked;

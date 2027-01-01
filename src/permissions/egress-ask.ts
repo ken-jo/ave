@@ -75,8 +75,8 @@ export type EgressApprovalAnswer =
   | { readonly allow: true; readonly scope: EgressGrantScope; readonly oneConnection?: true; readonly coversUnchecked?: true }
   | { readonly allow: false; readonly outcome: "controller-revoked" }
   | { readonly allow: false; readonly outcome?: never; readonly reason: string; readonly humanDenied?: true; readonly settledRefusal?: true;
-      // The card was shown and ran out: the invocation gets no further card.
-      readonly unanswered?: "person" | "owner-away";
+      // The card was shown and ran out: the invocation gets no further card. "wait-used-up": no card was shown.
+      readonly unanswered?: "person" | "owner-away" | "wait-used-up";
       readonly recheckRefusal?: { readonly kind: "recheck-failed" }
         | { readonly kind: "denied"; readonly rule?: NetworkPermissionEvaluation["rule"] } };
 
@@ -150,6 +150,8 @@ interface Decision {
   readonly provisional?: true;
   // The host whose card nobody answered. This refusal follows from it.
   readonly unansweredHost?: string;
+  // The host not asked about, because the command had no time left to wait for answers.
+  readonly unaskedHost?: string;
   // Names nobody: no record, observation or audit row carries the key or owner.
   readonly unattributed?: true;
   readonly onAllow?: () => Decision | undefined;
@@ -364,10 +366,11 @@ export function createEgressAskCallback(deps: EgressAskDeps): SandboxAskCallback
         ? networkDenial({ permission: { reason: answer.reason }, rule: recheck.rule })
         : deny(recheck?.kind === "recheck-failed" ? "policy" : "prompt", answer.reason);
       const refusal: AskAnswer = { allow: false,
-        decision: answer.unanswered === "person" ? { ...decision, unansweredHost: destination.host } : decision,
+        decision: answer.unanswered === "person" ? { ...decision, unansweredHost: destination.host }
+          : answer.unanswered === "wait-used-up" ? { ...decision, unaskedHost: destination.host } : decision,
         ...(answer.humanDenied || answer.settledRefusal ? { settledRefusal: true as const } : {}) };
-      if (answer.unanswered !== undefined) unansweredRefusals.set(identity, refusal);
-      if (answer.unanswered === "person") owner.context.onUnanswered?.(destination.host);
+      if (answer.unanswered === "person" || answer.unanswered === "owner-away") unansweredRefusals.set(identity, refusal);
+      if (answer.unanswered === "person" || answer.unanswered === "wait-used-up") owner.context.onUnanswered?.(destination.host, answer.unanswered);
       return refusal;
     }
     // A scope the card did not offer is the requester's bug, not a grant.
@@ -638,6 +641,7 @@ export function createEgressAskCallback(deps: EgressAskDeps): SandboxAskCallback
       host: String(host), port: isValidEgressPort(port) ? port : null, decision: decision.allow ? "allow" : "deny",
       basis: decision.basis, scope: decision.scope, reason: decision.reason,
       ...(decision.unansweredHost === undefined ? {} : { unansweredHost: decision.unansweredHost }),
+      ...(decision.unaskedHost === undefined ? {} : { unaskedHost: decision.unaskedHost }),
     });
     try {
       deps.audit({

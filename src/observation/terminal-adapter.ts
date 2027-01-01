@@ -264,7 +264,8 @@ export class TerminalObservationAdapter implements ObservationAdapter {
     command.decisions.push({ kind: "egress", host: redactTerminalText(decision.host, 256), port: decision.port,
       decision: decision.decision, basis: decision.basis, scope: decision.scope,
       reason: decision.reason === null ? null : redactTerminalText(decision.reason, 512),
-      ...(decision.unansweredHost === undefined ? {} : { unansweredHost: redactTerminalText(decision.unansweredHost, 256) }), attribution: binding.attribution, ts: Date.now() });
+      ...(decision.unansweredHost === undefined ? {} : { unansweredHost: redactTerminalText(decision.unansweredHost, 256) }),
+      ...(decision.unaskedHost === undefined ? {} : { unaskedHost: redactTerminalText(decision.unaskedHost, 256) }), attribution: binding.attribution, ts: Date.now() });
     command.decisions.splice(0, Math.max(0, command.decisions.length - TERMINAL_OBSERVATION_LIMITS.maxDecisions));
     this.changed(binding.sessionId);
   }

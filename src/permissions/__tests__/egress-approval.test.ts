@@ -13,6 +13,7 @@ import { PermissionManager, type ReviewerDispatchResult } from "../permission-ma
 import { ApprovalGate, type ApprovalRequest, type ApprovalRequestInput } from "../approval-gate.js";
 import { createApprovalGateEgressRequester as createRequester, EGRESS_APPROVAL_DENY_REASONS } from "../egress-approval.js";
 import type { EgressShellApprovalRequest } from "../egress-ask.js";
+import { openCommandClock } from "../../tools/executor-ceiling.js";
 import { sentApprovalCards } from "../../__tests__/test-helpers.js";
 import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
 
@@ -363,6 +364,21 @@ describe("shell egress human fallback termination", () => {
     await cardSent(wc);
     permissionManager.setMode("strict");
     await expect(answer).resolves.toEqual({ allow: false, reason: "nobody answered the question about github.com", settledRefusal: true, unanswered: "person" });
+  });
+
+  it("opens no card once the command has waited its full time for answers, and says so", async () => {
+    const answered = vi.fn(answeringRequestAndWait((request: ApprovalRequestInput) => ({ requestId: request.id, choice: "allow-once" as const, egressScope: "once" as const })));
+    const ask = (waitMs: number) => {
+      const { clock, approvalWait } = openCommandClock();
+      const limit = clock.limit(60_000, () => {}, waitMs);
+      onTestFinished(limit.stop);
+      return createRequester({ requestAndWait: answered }, permissionManager)(egressRequest({ toolApprovalWait: approvalWait }));
+    };
+    await expect(ask(999)).resolves.toEqual({ allow: false, settledRefusal: true, unanswered: "wait-used-up",
+      reason: "this command has already waited 15 minutes for answers, so Ave did not ask about github.com" });
+    expect(answered).not.toHaveBeenCalled();
+    await expect(ask(60_000)).resolves.toMatchObject({ allow: true });
+    expect(answered).toHaveBeenCalledOnce();
   });
 
   // The one rule for answered cards (pending-answer-policy.ts): a sibling stage's "Allow for this run" leaves the answer standing.
