@@ -151,7 +151,7 @@ describe.runIf(process.platform === "win32")("sign-in for a selected server", ()
 
   it.each(["upgrade", "restart"] as const)("publishes a reviewed OAuth approval only after sign-in and connection on %s", async (scenario) => {
     const { id } = config;
-    const approve = () => {};
+    const approve = () => ({ hostStartShown: false });
     if (scenario === "upgrade") {
       await owner.addConfig({ id, transport: "stdio", command: process.execPath }, { replaceExisting: false, approve });
       expect(governance.getApproval(id)?.transport).toBe("stdio");
