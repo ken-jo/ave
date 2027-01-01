@@ -60,7 +60,9 @@ async function placesOf(
   const rest = deny.path.slice(fixed.length);
   if (!deny.pattern) spelled.push(...otherForms(fixed));
   else if (ASCII.test(rest)) for (const folder of otherForms(fixed)) {
-    spelled.push(...(await lookUpPattern(`${folder}${rest}`, writes, signal, round)).found.filter(path => denyCovers(deny, path)));
+    // A linked folder in the fixed part is the folder it leads to, as where the rule spells its name as it is kept.
+    const there = { ...deny, path: `${physical(folder)}${rest}` }, others = await lookUpPattern(there.path, writes, signal, round);
+    spelled.push(...others.found.filter(path => denyCovers(there, path)), ...others.unlistable);
   }
   else for (const root of writes) if (denyReaches(deny, root)) {
     for (const { path } of await closedPathsBelow(root, [deny], signal, round)) if (physical(path) === path) spelled.push(path);

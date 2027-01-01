@@ -183,6 +183,17 @@ it("refuses the start with the file's name when a closed file was deleted since 
   } finally { rmSync(folder, { recursive: true, force: true }); }
 });
 
+it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)("reads a pattern below a folder kept in the other form like one below a folder spelled as it is", async () => {
+  // As a Linux disk leaves the rule: its own form of the name leads nowhere there.
+  const below = async (name: string, rest: string) => closed(await held("", { denies: [{ rule: "Read(x)", access: "read", path: `${project}/${name.normalize("NFC")}${rest}`, pattern: true }] }));
+  symlinkSync("a", join(project, "링크".normalize("NFD")));
+  expect(await below("링크", "/*.txt")).toContain("a/key.txt");
+  const shut = join(project, "비밀".normalize("NFD"), "shut");
+  mkdirSync(shut, { recursive: true });
+  chmodSync(shut, 0o000);
+  try { expect((await below("비밀", "/**/*.txt")).map(path => path.normalize("NFC"))).toContain("비밀/shut"); } finally { chmodSync(shut, 0o755); }
+});
+
 it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)("closes a folder it may not list as a whole", async () => {
   chmodSync(join(project, "a/b"), 0);
   try { expect(closed(await held("Read(**/key.txt)"))).toContain("a/b"); } finally { chmodSync(join(project, "a/b"), 0o700); }
