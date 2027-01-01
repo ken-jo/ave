@@ -15,6 +15,7 @@ import { projectRulesDirectory } from "./rules/project-rule-files.js";
 import { PROTECTED_ROOT_ENTRIES, canonicalizePathForMatch, caseFoldForMatch } from "./sensitive-paths.js";
 import { sandboxQuarantineRoot } from "./sandbox-quarantine.js";
 import { t } from "../i18n/index.js";
+import { globToRegex } from "./linux-read-deny-glob-pattern.js";
 import { policyFloorRow, policyGrantRow, type PolicyGrantRow } from "./policy-model.js";
 
 // Git execution controls use platform-specific rules and the Linux post-command sweep; exclude .git from this shared floor so objects/refs remain writable without creating absent mountpoints. Keep .gitconfig and .githooks denied.
@@ -1056,6 +1057,28 @@ export function buildMandatorySandboxWritePolicy(
     closedGitContainers,
     ...(process.platform === "linux" ? { gitControlSnapshot: restrictSandboxGitControlSnapshot(
       { roots: rootIdentities, bareRoots, markers, markerStores, stores, absent }, retained) } : {}),
+  };
+}
+
+/** Whether a command isolated to `writeRoots` can write a path, by the same denials its container gets. */
+export function createSandboxWriteTest(writeRoots: readonly string[]): (path: string) => boolean {
+  const fold = (path: string): string => caseFoldForMatch(canonicalizePathForMatch(path));
+  const within = (path: string, folder: string): boolean => path === folder || path.startsWith(folder.endsWith("/") ? folder : `${folder}/`);
+  const roots = writeRoots.map(fold);
+  let closed: ((path: string) => boolean) | undefined;
+  return path => {
+    const asked = fold(path);
+    if (!roots.some(root => within(asked, root))) return false;
+    if (closed === undefined) {
+      const { denyWrite, closedGitContainers } = withLocalityDecision(() => buildMandatorySandboxWritePolicy(writeRoots));
+      const isPattern = (entry: FilesystemPathEntry): entry is string => typeof entry === "string" && /[*?[\]]/u.test(entry);
+      const patterns = denyWrite.filter(isPattern).map(entry => new RegExp(globToRegex(entry), "u"));
+      const denied = denyWrite.filter(entry => !isPattern(entry)).map(entry => fold(typeof entry === "string" ? entry : entry.path));
+      const containers = closedGitContainers.map(entry => ({ path: fold(entry.path), open: entry.openStores.map(fold) }));
+      closed = at => denied.some(entry => within(at, entry)) || patterns.some(pattern => pattern.test(at))
+        || containers.some(entry => within(at, entry.path) && !entry.open.some(store => within(at, store)));
+    }
+    return !closed(asked);
   };
 }
 
