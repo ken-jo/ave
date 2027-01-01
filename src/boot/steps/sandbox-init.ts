@@ -303,7 +303,6 @@ export async function initSandboxGate(
       detectSandboxCapability,
       setWindowsSandboxSubstrate,
       getWindowsSandboxSubstrate,
-      getSandboxGeneration,
       posixContainerOnlyCapability,
       getLinuxHolderSupport,
       getExtensionHolderReadiness,
@@ -465,11 +464,10 @@ export async function initSandboxGate(
         // the original listener has observed the entire packet window.
         if (settled.shells === "mxc" && measurement && !egress) {
           const route = lastPublished;
-          const generation = getSandboxGeneration();
           void measurement.then(result => {
             if (result?.rawIp !== "blocked"
               || startupSignal?.aborted || getWindowsSandboxSubstrate() !== route
-              || getSandboxGeneration() !== generation || !windowsInputs.isLauncherCurrent()
+              || !windowsInputs.isLauncherCurrent()
               || !isWindowsRelayCurrent?.()) return;
             windowsShellEgress = shellEgress(result);
             publishWindows({ ...settled, shellEgressProtocolCoverage: windowsShellEgress.coverage });

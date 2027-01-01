@@ -183,11 +183,13 @@ import {
   getSandboxGeneration,
   getWindowsMxcShellEgressMeasurement,
   getWindowsSandboxSubstrate,
+  markMcpServerWrapped,
   markSandboxGatePendingAtBoot,
   markSandboxHomesUnavailable,
   onSandboxStatusChanged,
   setShellSandboxRequestedAtBoot,
   setSandboxStatusChangeListener,
+  unmarkMcpServerWrapped,
 } from "../../permissions/sandbox-capability.js";
 
 const ORIGINAL_PLATFORM = process.platform;
@@ -1481,7 +1483,7 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     expect(getWindowsSandboxSubstrate()).toMatchObject({ shells: "none", extensions: "none" });
   });
 
-  it.each(["blocked", "arrived", "reset", "relay lost", "disabled", "invalidated", "failed"] as const)(
+  it.each(["blocked", "arrived", "reset", "relay lost", "disabled", "invalidated", "failed", "MCP server started"] as const)(
     "settles a verified start while its packet watch is pending (%s)", async scenario => {
       setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: tmpdir(), sid: "S-1-5-21-1000" });
       h.detectMxc.mockResolvedValue(MXC_OK);
@@ -1504,6 +1506,11 @@ describe("initSandboxGate — Windows MXC substrate", () => {
       expect(h.startProbe).toHaveBeenCalledOnce();
       expect(getWindowsMxcShellEgressMeasurement()).toBeUndefined();
       expect(getHostShellExecutionPlan().egressProtocolCoverage.rawIp).toBe("unknown");
+      const proven = scenario === "blocked" || scenario === "MCP server started";
+      if (scenario === "MCP server started") {
+        const owner = markMcpServerWrapped("started-meanwhile");
+        onTestFinished(() => unmarkMcpServerWrapped("started-meanwhile", owner));
+      }
       const generation = getSandboxGeneration();
       if (scenario === "reset") __resetWindowsSandboxSubstrateForTest();
       if (scenario === "relay lost") h.runtimeActive.mockReturnValue(false);
@@ -1515,8 +1522,8 @@ describe("initSandboxGate — Windows MXC substrate", () => {
       if (scenario === "failed") watch.resolve(Promise.reject(new Error("measurement failed")));
       else watch.resolve({ ...MXC_OK, rawIpProbe });
       await afterQueuedCallbacks();
-      expect(getWindowsMxcShellEgressMeasurement()?.coverage.rawIp).toBe(scenario === "blocked" ? "blocked" : undefined);
-      if (scenario === "blocked" || scenario === "arrived") {
+      expect(getWindowsMxcShellEgressMeasurement()?.coverage.rawIp).toBe(proven ? "blocked" : undefined);
+      if (proven || scenario === "arrived") {
         expect(getSandboxGeneration()).toBe(generation);
         expect(read()).toBe("enabled-with-recovery");
       }
