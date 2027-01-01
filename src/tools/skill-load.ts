@@ -163,7 +163,8 @@ export function createSkillLoadTool(deps: SkillLoadToolDeps): Tool {
 
       try {
       // Editable skill bodies and bundled names/sizes must match approved material; any change requires approval again.
-      const alreadyApproved = skill.localOrigin !== undefined || await deps.approvals.isApproved(
+      // A shipped text is part of the app: loading it is the plain read of the decision tree, in every mode and with nobody here.
+      const alreadyApproved = skill.localOrigin !== undefined || skill.shipped === true || await deps.approvals.isApproved(
         approvalRecordKey(skill),
         skillApprovalMaterial(skill),
       );

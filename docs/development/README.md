@@ -471,6 +471,8 @@ Load-bearing:
 
 - First `skill_load` is approval-gated with a sha256 hash binding over the
   approval material (body, plus the resource manifest for a bundled skill).
+  A skill that Ave ships, read from the app or from its unchanged copy in Ave's
+  home, is part of the app and loads without a card; a changed copy asks.
   Bundled approvals live in their own record-key namespace (`<name>#bundled`),
   so the two material encodings can never be confused for one another.
 - Bodies reach the model only as the `skill_load` tool_result inside a fenced

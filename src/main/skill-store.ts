@@ -213,6 +213,8 @@ export interface LoadedSkill extends SkillComponentFields {
   pluginOwner?: PluginSkillOwner;
   agentPluginOwner?: { packageName: string; version: string; digest: string };
   localOrigin?: LocalContentOrigin;
+  /** The text is the one this app ships. Set by {@link SkillStore.load} only. */
+  shipped?: true;
   // Bundled files shipped next to SKILL.md (stage-3). Metadata only — contents load on demand through `skill_read`. Always present; empty for flat skills.
   resources: readonly SkillResourceRef[];
 }
@@ -761,12 +763,20 @@ export class SkillStore {
       log.warn(`skill load: duplicate skill id "${name}" exists as both directory and flat file; refusing ambiguous load`);
       return null;
     }
-    if (loaded[0]) return loaded[0];
+    if (loaded[0]) return this.markShipped(loaded[0]);
     const packageDir = this.packageDirs.get(name);
-    if (packageDir) return this.loadPackageSkill(name, packageDir);
+    if (packageDir) return this.markShipped(await this.loadPackageSkill(name, packageDir));
     return this.bundledDir
-      ? (await this.scanDir(this.bundledDir)).find((skill) => skill.name === name && basename(skill.filePath) === "SKILL.md") ?? null
+      ? this.markShipped((await this.scanDir(this.bundledDir)).find((skill) => skill.name === name && basename(skill.filePath) === "SKILL.md") ?? null)
       : null;
+  }
+
+  /** Marks the text Ave ships, read from the app or from the unchanged copy in Ave's home. The files of a bundle count only in the app. */
+  private async markShipped(skill: LoadedSkill | null): Promise<LoadedSkill | null> {
+    if (!skill || !this.bundledDir) return skill;
+    const shipped = (await this.scanDir(this.bundledDir)).some((own) => own.name === skill.name && own.sourceDigest === skill.sourceDigest
+      && (own.filePath === skill.filePath || own.resources.length === 0 && skill.resources.length === 0));
+    return shipped ? { ...skill, shipped: true } : skill;
   }
 
   // Resolve a plugin Skill only from an already-admitted immutable generation.
