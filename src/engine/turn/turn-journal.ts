@@ -36,6 +36,8 @@ export class TurnJournal {
   private readonly partialIntervalMs: number;
   private readonly now: () => number;
   private chain: Promise<void> = Promise.resolve();
+  private observed = 0;
+  private savedResults: { through: number; rows: WeakSet<object> } | undefined;
   private open = false;
   private roundRowId: string | undefined;
   private pendingPartial: (() => { content: string; thought?: string }) | undefined;
@@ -89,11 +91,15 @@ export class TurnJournal {
   }
 
   private onAppend(message: StoredMessage): void {
+    const sequence = ++this.observed;
     const endedRoundId = message.role === "assistant" ? this.roundEnded() : undefined;
     // Persist replacement rows before clearing partials or a crash can lose both copies.
     const write = () => {
       this.chain = this.chain.then(async () => {
-        const persisted = await this.syncRows();
+        // Keep each settlement barrier, even if an earlier write already persisted this result.
+        if (message.role === "tool_result" && this.savedResults &&
+            sequence <= this.savedResults.through && this.savedResults.rows.has(message)) return;
+        const persisted = await this.syncRows(sequence);
         if (persisted && endedRoundId !== undefined && message.meta.messageId !== endedRoundId) {
           await this.clearPartialIfStill(endedRoundId);
         }
@@ -120,6 +126,7 @@ export class TurnJournal {
 
   private async clearPartialIfStill(roundId: string): Promise<void> {
     if (!this.open || this.lastWrittenPartialId !== roundId) return;
+    this.savedResults = undefined;
     try {
       await this.store.sessions.writeTurnPartial(this.sessionId, this.startedAt, undefined);
       this.lastWrittenPartialId = undefined;
@@ -158,6 +165,7 @@ export class TurnJournal {
     this.writeReadRound();
     this.chain = this.chain.then(async () => {
       if (!this.open) return;
+      this.savedResults = undefined;
       try {
         await this.store.sessions.writeTurnPartial(this.sessionId, this.startedAt, partial);
         this.lastWrittenPartialId = messageId;
@@ -167,11 +175,24 @@ export class TurnJournal {
     });
   }
 
-  private async syncRows(): Promise<boolean> {
+  private async syncRows(sequence = this.observed): Promise<boolean> {
     // Read under the transcript lock so queued appends cannot overwrite a newer save.
     if (!this.open) return false;
     try {
-      await this.store.sessions.appendSessionProgress(this.sessionId, () => this.history.getMessages());
+      this.savedResults = undefined;
+      let covered: TurnJournal["savedResults"];
+      const status = await this.store.sessions.appendSessionProgress(this.sessionId, () => {
+        const rows = this.history.getMessages();
+        // Siblings can arrive out of call order. Only cover exact rows present at the locked read.
+        covered = undefined;
+        if (this.observed > sequence && rows.at(-1)?.role === "tool_result") {
+          const tail = new WeakSet<object>();
+          for (let i = rows.length - 1; i >= 0 && rows[i].role === "tool_result"; i--) tail.add(rows[i]);
+          covered = { through: this.observed, rows: tail };
+        }
+        return rows;
+      });
+      if (status === "appended" || status === "rewritten") this.savedResults = covered;
       return true;
     } catch (err) {
       log.warn("turn progress append failed: %s", err);

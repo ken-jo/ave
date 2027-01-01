@@ -9,6 +9,7 @@ import { ConversationHistory } from "../../conversation-history.js";
 import { MemoryManager } from "../../../memory/memory-manager.js";
 import { turnInflightPath } from "../../../memory/session-turn-journal.js";
 import { TurnJournal, interruptRunningTurnsForExit, isHostExitAbort, onlyReadsFiles, registerRunningTurn } from "../turn-journal.js";
+import { deferred } from "../../../__tests__/support/deferred.js";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 
 vi.mock("node:fs", async (importOriginal) => {
@@ -135,13 +136,16 @@ describe("TurnJournal rounds that only read files", () => {
   const round = (...names: string[]) => ({
     role: "assistant" as const, content: "", toolCalls: names.map((name, index) => ({ id: `call-${index}`, name, input: {} })),
   });
-  const openJournal = async () => {
+  const result = (i: number) => ({
+    role: "tool_result" as const, toolUseId: `call-${i}`, toolName: "read_file", content: `result-${i}`,
+  });
+  const openJournal = async (ack?: (attempt: number) => Promise<"appended" | "rewritten" | "unchanged">) => {
     const store = fakeStore();
     const history = new ConversationHistory();
     const rows: number[] = [];
     store.sessions.appendSessionProgress.mockImplementation((async (_session: string, read: () => unknown[]) => {
       rows.push(read().length);
-      return "appended";
+      return ack ? ack(rows.length) : "appended";
     }) as never);
     const journal = new TurnJournal(store as never, SESSION, history);
     await journal.begin();
@@ -156,11 +160,104 @@ describe("TurnJournal rounds that only read files", () => {
     expect(rows).toEqual([]);
     history.append({ role: "tool_result", toolUseId: "call-0", toolName: "read_file", content: "text" });
     await vi.advanceTimersByTimeAsync(0);
-    // The first write already holds both rows; the second finds nothing new.
-    expect(rows).toEqual([2, 2]);
+    expect(rows).toEqual([2]);
     history.append(round("read_file"));
     await journal.settled();
     expect(rows.at(-1)).toBe(3);
+  });
+
+  it("shares a successful write across out-of-order siblings but still performs the final sync", async () => {
+    const { history, journal, rows } = await openJournal(async () => "rewritten");
+    history.append(round(...Array(6).fill("read_file")));
+    const waits = [5, 0, 4, 1, 3, 2].map((i) => {
+      history.appendToolResult(result(i));
+      return journal.settled();
+    });
+    await Promise.all(waits);
+    expect(rows).toEqual([7]);
+    expect(history.getMessages().slice(1).map((m) => m.content)).toEqual(
+      [0, 1, 2, 3, 4, 5].map((i) => result(i).content),
+    );
+    await journal.end();
+    expect(rows).toEqual([7, 7]);
+  });
+
+  it("waits for a sibling inserted before an earlier result after the locked read", async () => {
+    const first = deferred<void>();
+    const second = deferred<void>();
+    const read = [deferred<void>(), deferred<void>()];
+    const { history, journal, rows } = await openJournal(async (attempt) => {
+      read[attempt - 1].resolve();
+      await (attempt === 1 ? first : second).promise;
+      return "appended";
+    });
+    history.append(round("read_file", "read_file"));
+    history.appendToolResult(result(1));
+    await read[0].promise;
+    expect(rows).toEqual([2]);
+    history.appendToolResult(result(0));
+    const done = vi.fn();
+    const pending = journal.settled().then(done);
+    first.resolve();
+    await read[1].promise;
+    expect(rows).toEqual([2, 3]);
+    expect(done).not.toHaveBeenCalled();
+    second.resolve();
+    await pending;
+    expect(done).toHaveBeenCalledOnce();
+  });
+
+  it.each(["failure", "unchanged"])("retries a queued result after %s", async (reason) => {
+    const { history, journal, rows } = await openJournal(async (attempt) => {
+      if (attempt > 1) return "appended";
+      if (reason === "failure") throw new Error("append failed");
+      return "unchanged";
+    });
+    history.append(round("read_file"));
+    history.appendToolResult(result(0));
+    await journal.settled();
+    expect(rows).toEqual([2, 2]);
+  });
+
+  it("does not infer coverage from a save that skipped the history callback", async () => {
+    const store = fakeStore();
+    const history = new ConversationHistory();
+    const journal = new TurnJournal(store, SESSION, history);
+    await journal.begin();
+    history.append(round("read_file"));
+    history.appendToolResult(result(0));
+    await journal.settled();
+    expect(store.sessions.appendSessionProgress).toHaveBeenCalledTimes(2);
+  });
+
+  it("retains successful, denied and cancelled siblings and the partial sidecar on interruption", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ave-journal-interrupted-"));
+    const mm = new MemoryManager({ aveDir: dir });
+    const history = new ConversationHistory();
+    try {
+      history.append({ role: "user", content: "three reads" });
+      await mm.sessions.saveSession(SESSION, history.getMessages());
+      const journal = new TurnJournal(mm, SESSION, history, { partialIntervalMs: 0 });
+      await journal.begin();
+      history.append(round("read_file", "read_file", "read_file"));
+      history.appendToolResult({ ...result(1), content: "denied", isError: true });
+      history.appendToolResult(result(0));
+      history.appendToolResult({ ...result(2), content: "stopped", isError: true, meta: { toolDisplay: { cancelled: true } } });
+      vi.useFakeTimers();
+      journal.notePartial(() => ({ content: "partial response" }));
+      vi.advanceTimersByTime(0);
+      vi.useRealTimers();
+      await journal.settled();
+      mm.sessions.endTurnJournal(SESSION);
+      expect(mm.sessions.loadSession(SESSION)?.slice(2)).toMatchObject([
+        { toolUseId: "call-0", content: "result-0" },
+        { toolUseId: "call-1", content: "denied", isError: true },
+        { toolUseId: "call-2", content: "stopped", isError: true, meta: { toolDisplay: { cancelled: true } } },
+        { content: "partial response", meta: { interruptedBy: "host-exit" } },
+      ]);
+    } finally {
+      await cleanupTmpDir(dir);
+    }
   });
 
   it("does not keep the calls of a slow read in memory, nor past the end of the turn", async () => {
