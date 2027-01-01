@@ -47,7 +47,8 @@ export function createWorkClock(parent?: WorkClock): WorkClock {
         remainingMs -= now - resumedAt;
         if (remainingMs <= 0) return end("work");
         if (questionEndMs === undefined || hardEnd !== undefined) return;
-        // Questions never end the work sooner than it would have ended without them.
+        // A card never shortens a command below its own limit; 15 minutes after the first card is the end of the waiting, not of the work.
+        // Past both, the command ends, also when no card is open and working time is left.
         const ownEndMs = startedAt + limitMs - now;
         hardEnd = setTimeout(() => end(ownEndMs > questionEndMs ? "work" : "question"), Math.max(questionEndMs, ownEndMs));
       },
