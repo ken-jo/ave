@@ -2522,7 +2522,7 @@ describe("builtin shell — Windows MXC containers", () => {
       await launcher.killed;
       launcher.exit(1);
       const { output } = await execution;
-      expect(output).toContain(t("terminalObservation.unanswered", { host: "github.com" }));
+      expect(output).toContain(t("sandboxPolicy.connectionUnanswered", { host: "github.com" }));
       expect(output).toContain(ending === "the working time" ? "timed out after 7 seconds" : t("sandboxPolicy.commandQuestionEnd", { minutes: 15 }));
     } finally {
       vi.useRealTimers();

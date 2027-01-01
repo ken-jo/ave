@@ -6064,6 +6064,7 @@ export const en = {
   "sandboxPolicy.containerShellCancelled": "Shell command cancelled.",
   "sandboxPolicy.containerShellTimedOut": "Shell command timed out after {seconds} seconds.",
   "sandboxPolicy.commandQuestionEnd": "The command was ended {minutes} minutes after its first connection question opened. That is the longest it may wait for answers; a larger `timeoutSeconds` does not change it.",
+  "sandboxPolicy.connectionUnanswered": "Nobody answered the question about {host}.",
   "sandboxPolicy.containerShellNoExitCode": "The shell ended by a signal or before it started, so it reported no exit code.",
   "sandboxPolicy.absentGitMarker": "Ave: this folder is not a git repository, and the isolated shell cannot look above it for one. `git init` or `git clone` here runs outside the sandbox after approval.",
   "sandboxPolicy.gitNeedsSh": "Ave: this git command needs sh, and sh could not be started in the Windows isolation.",

@@ -657,7 +657,7 @@ function onShellEnd(
 
 /** What the result says about a host nobody answered for: most programs do not print why their connection was refused. */
 function unansweredNotices(host: string | undefined): string[] {
-  return host === undefined ? [] : [t("terminalObservation.unanswered", { host })];
+  return host === undefined ? [] : [t("sandboxPolicy.connectionUnanswered", { host })];
 }
 
 function questionEndNotice(): string {

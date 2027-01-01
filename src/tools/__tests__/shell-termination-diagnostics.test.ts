@@ -506,7 +506,7 @@ describe.each(["darwin", "linux"] as const)("%s container shell completion", (pl
       context.onUnanswered?.("later.example");
       containerLaunch.settle?.({ ...exited, code: 22 });
       const { output } = await value(pending);
-      const notice = t("terminalObservation.unanswered", { host: "github.com" });
+      const notice = t("sandboxPolicy.connectionUnanswered", { host: "github.com" });
       if (place === "in the foreground") expect(output).toContain(notice);
       else await vi.waitFor(() => expect(JSON.stringify(manager.list("card-session"))).toContain(notice));
     });

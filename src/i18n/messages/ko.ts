@@ -6066,6 +6066,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "sandboxPolicy.containerShellCancelled": "셸 명령을 취소했습니다.",
   "sandboxPolicy.containerShellTimedOut": "셸 명령이 {seconds}초 후 시간 초과되었습니다.",
   "sandboxPolicy.commandQuestionEnd": "연결을 묻는 첫 질문이 뜬 뒤 {minutes}분이 지나 명령을 끝냈습니다. 답을 기다릴 수 있는 시간은 여기까지이며, `timeoutSeconds`를 늘려도 달라지지 않습니다.",
+  "sandboxPolicy.connectionUnanswered": "{host} 연결을 묻는 질문에 아무도 답하지 않았습니다.",
   "sandboxPolicy.containerShellNoExitCode": "셸이 신호를 받았거나 시작 전에 끝나 종료 코드를 보고하지 않았습니다.",
   "sandboxPolicy.absentGitMarker": "Ave: 이 폴더는 git 저장소가 아니며, 격리된 셸은 상위 폴더에서 저장소를 찾을 수 없습니다. 여기서 `git init` 또는 `git clone`은 승인 후 샌드박스 밖에서 실행됩니다.",
   "sandboxPolicy.gitNeedsSh": "Ave: 이 git 명령에는 sh가 필요하지만 Windows 격리 안에서 sh를 시작할 수 없었습니다.",
