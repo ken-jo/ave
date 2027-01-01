@@ -790,6 +790,22 @@ describe("permission manager pipeline integration", () => {
     });
   });
 
+  it.each(["rm -rf .", "rm -rf .git", "rm .git/config", "rm -rf /", "find . -delete", "git reset --hard"])("answers %s behind a runner like the bare command", (deletion) => {
+    // Decided here only; no command runs.
+    const answers = (command: string) => (["strict", "auto", "allow"] as const).flatMap((mode) => {
+      manager.setMode(mode);
+      return ([undefined, "unavailable"] as const).map((approvalSurface) => {
+        const { decision, reasonCode } = manager.checkDetailed("bash", "builtin", "shell", undefined, { ruleSubject: { kind: "shell", dialect: "bash", command, cwd: directory }, invocationCwd: directory, shellExecution: { runsSandboxed: true }, ...(approvalSurface ? { approvalSurface } : {}) });
+        return `${decision} ${reasonCode}`;
+      });
+    });
+    const bare = answers(deletion);
+    for (const runner of ["flock f", "flock f setsid", "exec", "npx", "xargs", "xargs -n1", "watch", "arch -arm64"]) expect(answers(`${runner} ${deletion}`), runner).toEqual(bare);
+    expect(answers(`find . -exec ${deletion} ';'`)).toEqual(bare);
+    // A container has files of its own, and printed text deletes nothing.
+    for (const other of ["docker exec c", "flock f echo"]) expect(answers(`${other} ${deletion}`), other).not.toEqual(bare);
+  });
+
   it.each(["strict", "auto", "allow"] as const)("routes an upload guardrail without forcing a card in %s", mode => {
     manager.setMode(mode);
     const context: PermissionCheckContext = {
