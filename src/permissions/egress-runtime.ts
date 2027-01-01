@@ -11,7 +11,6 @@ import { createApprovalGateEgressRequester, createShellNetworkPermissionEvaluato
 import { createEgressAskCallback } from "./egress-ask.js";
 import { canonicalEgressHost, EgressGrantStore, egressGrantFilePath } from "./egress-grants.js";
 import { isEgressRelayListener } from "./egress-relay/relay.js";
-import { isStagedTurnSource } from "../shared/staged-origins.js";
 import { isTailnetListenerPort } from "../shared/tailnet-listener-port.js";
 import { maskSensitiveData } from "../audit/dlp-filter.js";
 import { egressIdentityStrength } from "./egress-identity.js";
@@ -67,11 +66,6 @@ export function isTypedOwnAddress(sessionId: string | undefined, host: string, p
 
 export function isTypedOwnAddressUrl(sessionId: string | undefined, url: URL | null): boolean {
   return url !== null && isTypedOwnAddress(sessionId, url.hostname, Number(url.port || (url.protocol === "https:" ? 443 : 80)));
-}
-
-// What a turn read lifts for such an address: files, pages and extensions, not the message of another agent or an app.
-export function typedAddressesHoldIn(trustOrigin: string | undefined, approvalReasonPrefix: string | undefined, overlayTriggerOrigin: string | null | undefined): boolean {
-  return trustOrigin !== "agent-message" && approvalReasonPrefix === undefined && !isStagedTurnSource(overlayTriggerOrigin ?? null);
 }
 
 // Drop a deleted conversation's "This session" hosts (owner 2026-10-25: session scope dies with the session).

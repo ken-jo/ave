@@ -1,3 +1,4 @@
+import { COMMAND_LINE } from "../../__tests__/support/turn-start.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -45,10 +46,10 @@ describe("delegated session controller boundary", () => {
           pairedShareGuard: { isCurrent: () => current, refreshCurrent: async () => current },
         }, "parent-session") : undefined;
         const floor = { code: "other-principal" as const, reason: "External guidance" };
-        const parentPolicy = { allowExternalHooks: false, headless: true, ownerUnattended: true, floor, remoteControllerAuthority: authority };
+        const parentPolicy = { allowExternalHooks: false, headless: true, start: COMMAND_LINE, floor, remoteControllerAuthority: authority };
         const observe = () => {
           const childPolicy = turnExtensionPolicyContext.getStore();
-          expect(childPolicy).toMatchObject({ allowExternalHooks: false, headless: true, ownerUnattended: true, floor });
+          expect(childPolicy).toMatchObject({ allowExternalHooks: false, headless: true, start: COMMAND_LINE, floor });
           expect(childPolicy?.remoteControllerAuthority).toBeUndefined();
           expect(isRemoteControllerAuthorityCurrent(childPolicy?.remoteControllerAuthority)).toBe(true);
         };

@@ -1,3 +1,4 @@
+import { COMMAND_LINE, COMMAND_LINE_ALLOW } from "../../__tests__/support/turn-start.js";
 import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { collectPermissionEvents } from "../../__tests__/support/permission-events.js";
 // The egress ask on the approval dock: the `egress-host` request shape the gate accepts, the answers it honours (desktop window, allow-once, a scope the card offered) and how the requester maps them back (egress-approval.ts).
@@ -305,12 +306,12 @@ describe("shell egress uses the common decision pipeline", () => {
   it("a run started with Allow on the command line connects only where a rule already allows it", async () => {
     permissionManager.setMode("allow");
     const { gate, wc } = makeGate();
-    const nobody = { ownerUnattended: true, approvalSurface: "unavailable" as const };
+    const nobody = { approvalSurface: "unavailable" as const };
     const ask = (permissionContext: EgressShellApprovalRequest["permissionContext"]) => createRequester(gate, permissionManager)(egressRequest({ ...nobody, permissionContext }));
-    await expect(ask({ ownerUnattended: true })).resolves.toMatchObject({ allow: true });
-    await expect(ask({ ownerUnattended: true, commandLineAllow: true })).resolves.toEqual({ allow: false, reason: "Nobody can approve this request; do not retry." });
+    await expect(ask({ start: COMMAND_LINE })).resolves.toMatchObject({ allow: true });
+    await expect(ask({ start: COMMAND_LINE_ALLOW })).resolves.toEqual({ allow: false, reason: "Nobody can approve this request; do not retry." });
     permissionManager.setRules([{ pattern: "Network(github.com:443)", action: "allow" }]);
-    await expect(ask({ ownerUnattended: true, commandLineAllow: true })).resolves.toMatchObject({ allow: true });
+    await expect(ask({ start: COMMAND_LINE_ALLOW })).resolves.toMatchObject({ allow: true });
     expect(sentApprovalCards(wc)).toEqual([]);
   });
 
@@ -323,7 +324,7 @@ describe("shell egress uses the common decision pipeline", () => {
 describe("shell egress human fallback termination", () => {
   it("returns no-retry text when an owner-away wait ends without an approver", async () => {
     const gate = { requestAndWait: vi.fn(async (request: ApprovalRequestInput) => ({ requestId: request.id, choice: "deny-once" as const, rememberPattern: "Nobody can approve this request; do not retry." })) };
-    await expect(createRequester(gate, permissionManager)(egressRequest({ ownerUnattended: true }))).resolves.toEqual({ allow: false, reason: "Nobody can approve this request; do not retry.", settledRefusal: true });
+    await expect(createRequester(gate, permissionManager)(egressRequest({ permissionContext: { start: COMMAND_LINE } }))).resolves.toEqual({ allow: false, reason: "Nobody can approve this request; do not retry.", settledRefusal: true });
     expect(gate.requestAndWait).toHaveBeenCalledWith(expect.objectContaining({ ownerUnattended: true }));
   });
 

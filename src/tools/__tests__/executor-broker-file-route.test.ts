@@ -1,3 +1,4 @@
+import { COMMAND_LINE } from "../../__tests__/support/turn-start.js";
 import { NO_APPROVER_MESSAGE } from "../../permissions/decision-pipeline.js";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -425,7 +426,7 @@ describe("executor canonical file workload-broker route", () => {
     const manager = new PermissionManager(join(root, "permissions.json"));
     manager.setMode("allow");
     const [result] = await new ToolExecutor(registry, undefined, manager).executeAll([{ id: "c", name, input }], {
-      executionCwd: "/git", sessionId: "unattended", permissionContext: { trustOrigin: "user-keyboard", approvalSurface: "unavailable", headless: true, ownerUnattended: true },
+      executionCwd: "/git", sessionId: "unattended", permissionContext: { trustOrigin: "user-keyboard", approvalSurface: "unavailable", headless: true, start: COMMAND_LINE },
     });
     expect(result?.is_error === true, result?.content).toBe(!runs);
     expect(broker.execute).toHaveBeenCalledTimes(runs ? 1 : 0);
@@ -442,7 +443,7 @@ describe("executor canonical file workload-broker route", () => {
     const manager = new PermissionManager(join(root, "permissions.json"));
     manager.setMode(mode);
     const [result] = await new ToolExecutor(registry, undefined, manager).executeAll([{ id: "w", name: "write_file", input: { path, content: "x" } }], {
-      executionCwd: "/git", sessionId: "unattended", permissionContext: { trustOrigin: "user-keyboard", approvalSurface: "unavailable", headless: true, ownerUnattended: true },
+      executionCwd: "/git", sessionId: "unattended", permissionContext: { trustOrigin: "user-keyboard", approvalSurface: "unavailable", headless: true, start: COMMAND_LINE },
     });
     expect(result?.is_error === true, result?.content).toBe(!written);
     expect(broker.execute).toHaveBeenCalledTimes(written ? 1 : 0);
@@ -489,7 +490,7 @@ describe("executor canonical file workload-broker route", () => {
     const manager = new PermissionManager(join(root, "permissions.json"));
     manager.setMode("allow");
     const [result] = await new ToolExecutor(registry, undefined, manager).executeAll([{ id: "init", name: "bash", input: { command: "git init" } }], {
-      executionCwd: "/git", sessionId: "unattended", permissionContext: { trustOrigin: "user-keyboard", approvalSurface: "unavailable", headless: true, ownerUnattended: true },
+      executionCwd: "/git", sessionId: "unattended", permissionContext: { trustOrigin: "user-keyboard", approvalSurface: "unavailable", headless: true, start: COMMAND_LINE },
     });
     const operations = broker.execute.mock.calls.map(([, operation]) => operation as string);
     expect(operations, result?.content).toEqual(ran ? ["file.list", "shell.run"] : ["file.list"]);

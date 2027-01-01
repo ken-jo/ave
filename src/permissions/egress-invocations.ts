@@ -18,7 +18,6 @@ export interface ShellEgressOwner {
 // Where a shell call runs, for the egress ask and its grants.
 export interface ShellEgressContext {
   readonly headless?: boolean;
-  readonly ownerUnattended?: boolean;
   readonly toolApprovalWait?: ToolApprovalWait;
   readonly permissionContext?: EffectGateContext["permissionContext"];
   readonly onNoApprover?: () => void;

@@ -1,3 +1,4 @@
+import { nobodyToAsk } from "../shared/turn-start.js";
 import { assertWindowsExtensionStartIntegrity, commitWindowsExtensionStart } from "./windows-extension-start-integrity.js";
 import { MxcExtensionReadinessRefusedError } from "./mxc-extension-errors.js";
 /** Per-start human consent for an extension start that nothing confines, and the starts waiting for it. */
@@ -7,7 +8,7 @@ import { createLogger } from "../lib/logger.js";
 import { canonicalStringify } from "../shared/canonical-json.js";
 import { errorMessage } from "../shared/error-message.js";
 import type { ExtensionStartChoice, TrustedWindowsExtensionDisclosure } from "../shared/permissions-events.js";
-import { turnExtensionPolicyContext, unattendedApprovalDenial } from "../shared/turn-extension-policy.js";
+import { ownerAway, turnExtensionPolicyContext, unattendedApprovalDenial } from "../shared/turn-extension-policy.js";
 import type { ApprovalFailureKind } from "./approval-gate.js";
 import type { WindowsExtensionTrust } from "./windows-extension-trust.js";
 import type { TrustedHostCause } from "./windows-extension-launch.js";
@@ -159,8 +160,8 @@ export interface ExtensionStartSession {
 /** The session of the turn this call runs in. Outside a turn, or in one no person watches, it is unattended. */
 export function turnExtensionStartSession(sessionId: string): ExtensionStartSession {
   const turn = turnExtensionPolicyContext.getStore();
-  const attended = !unattendedApprovalDenial() && turn !== undefined && turn.headless !== true && turn.ownerUnattended !== true
-    && turn.approvalSurface !== "unavailable" && turn.remoteControllerAuthority === undefined && turn.withholdSessionAuthority !== true;
+  const attended = !unattendedApprovalDenial() && turn !== undefined && !nobodyToAsk(turn) && !ownerAway(turn.start)
+    && turn.remoteControllerAuthority === undefined;
   return { sessionId, attended, ...(turn?.abortSignal ? { abortSignal: turn.abortSignal } : {}) };
 }
 

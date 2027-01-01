@@ -1,3 +1,4 @@
+import { COMMAND_LINE } from "../../__tests__/support/turn-start.js";
 import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -44,7 +45,7 @@ async function fixture() {
     { id: "owner-away-action", name: "network_probe", input: {} },
   ], {
     sessionId: "owner-away-session", executionCwd: root,
-    permissionContext: { trustOrigin: "user-keyboard", headless, ownerUnattended: !headless },
+    permissionContext: { trustOrigin: "user-keyboard", headless, start: headless ? undefined : COMMAND_LINE },
   });
   return { gate, surface, shown: shown.promise, execute, run };
 }

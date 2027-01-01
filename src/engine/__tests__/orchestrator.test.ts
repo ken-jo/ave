@@ -14,6 +14,7 @@ import type { LLMSettings } from "../../data/settings-store.js";
 import { createProviderTransport } from "../../main/provider-transport.js";
 import { SystemPromptBuilder } from "../../prompts/system-prompt-builder.js";
 import { createAgentSpawnTool } from "../../tools/agent-spawn.js";
+import { answerHeldResult, keepForPerson } from "../../memory/held-results.js";
 import { MemoryManager } from "../../memory/memory-manager.js";
 import type { ChatRouteRef } from "../../shared/chat-route.js";
 import type { DecisionModelEntry } from "../../shared/decision-model.js";
@@ -484,6 +485,28 @@ describe("an easy model that cannot be reached", () => {
     expect(loop.modelPick?.raised).toEqual({ reason: "easy-unavailable", model: HARD, messageId: rows.at(-2)?.meta?.messageId });
     await send(loop, "More.");
     expect(models.at(-1)).toBe(HARD);
+  });
+
+  it("hands the hard one the held-back result that the person chose to show, and keeps counting it", async () => {
+    const { down, models, openLoop, callTool } = host();
+    const loop = await openLoop();
+    const held = randomUUID();
+    keepForPerson(loop.getSessionId(), held, { source: "example.com", toolName: "web_fetch", content: "the text that was held back", canShow: true }, async () => undefined);
+    expect(await answerHeldResult(loop.getSessionId(), held, "shown")).toBe(true);
+    const requests: string[] = [];
+    const provide = vi.mocked(createProvider).getMockImplementation();
+    assert(provide);
+    vi.mocked(createProvider).mockImplementation((config) => {
+      const provider = provide(config);
+      return { ...provider, streamTurn: (params) => { requests.push(JSON.stringify(params.messages)); return provider.streamTurn(params); } };
+    });
+    const calls = vi.spyOn(loop.toolExecutor, "executeAll");
+    down.set(EASY, 1234);
+    callTool("a");
+    await send(loop, "Do it.");
+    expect(models).toEqual([EASY, HARD, HARD]);
+    for (const request of requests) expect(request.split("the text that was held back")).toHaveLength(2);
+    expect(calls.mock.calls[0]?.[1]?.permissionContext?.content).toMatchObject({ speaks: "person", commands: true });
   });
 
   /** The easy model on its own address, asked by the real client. */
