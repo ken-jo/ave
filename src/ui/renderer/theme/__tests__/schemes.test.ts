@@ -229,10 +229,11 @@ describe("curated color schemes", () => {
       // The glass tint paints `surface` over the material; opaque selected rows and dot rings sit on the card.
       const tint = rgbHex(theme.surfaces.surface);
       const card = rgbHex(theme.tokens.card);
-      const tones = ["destructive", "warning", "success", "info", "emphasis", "signal", "signal-fill"] as const;
-      // Every text colour, the signal included, stays body-text readable on glass; only the signal's graphic (its dot,
-      // halo, ring and badge fill) is solved to the 3:1 a graphic needs.
-      const floor = (tone: (typeof tones)[number]) => tone === "signal-fill" ? ROLE_FLOOR.graphic : ROLE_FLOOR.text;
+      const tones = ["destructive", "warning", "success", "info", "emphasis", "signal", "signal-fill",
+        "destructive-fill", "warning-fill", "success-fill", "info-fill"] as const;
+      // Every text colour, the signal included, stays body-text readable on glass; the graphics (the signal's dot, halo,
+      // ring and badge fill, and the meaning marks) are solved to the 3:1 a graphic needs.
+      const floor = (tone: (typeof tones)[number]) => tone.endsWith("-fill") ? ROLE_FLOOR.graphic : ROLE_FLOOR.text;
       const [minimumMaterial, maximumMaterial] = scheme.shell === "dark" ? [0, 140] as const : [168, 255] as const;
       for (const tone of tones) {
         expect(rgbHex(theme.glassStatus[tone]), tone).not.toBe(rgbHex(theme.tokens.foreground));
@@ -400,8 +401,8 @@ describe("curated color schemes", () => {
       const marks = meanings.map((name) => [name, rgbHex(tokens[`${name}-fill`])] as const);
       for (const [name, mark] of marks) {
         expect(contrastRatio(mark, rgbHex(tokens[`${name}-wash`])), `${name} mark on its tint`).toBeGreaterThanOrEqual(3);
-        // The signal always carries a shape too, so the marks are held a little less far from it than from each other.
-        expect(statusDistance(mark, rgbHex(tokens.signal)), `${name} vs signal`).toBeGreaterThanOrEqual(0.05);
+        // The Signal rule's own floor: 0.06 from every status, also for a red-green deficient viewer.
+        expect(statusDistance(mark, rgbHex(tokens.signal)), `${name} vs signal`).toBeGreaterThanOrEqual(SIGNAL_MIN_CVD_DISTANCE);
       }
       for (const [i, [a, colorA]] of marks.entries()) {
         for (const [b, colorB] of marks.slice(i + 1)) {

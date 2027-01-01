@@ -1551,11 +1551,11 @@ html[data-glass] .ave-glass-tint {
   --info: var(--glass-info);
   --info-foreground: var(--glass-info-foreground);
   --emphasis: var(--glass-emphasis);
-  /* On the material a mark takes the status colour already solved for it; the tints are not drawn on glass. */
-  --destructive-fill: var(--glass-destructive);
-  --warning-fill: var(--glass-warning);
-  --success-fill: var(--glass-success);
-  --info-fill: var(--glass-info);
+  /* On the material a mark takes its own glass value: 3:1 on the worst glass ground, the same hue as elsewhere. */
+  --destructive-fill: var(--glass-destructive-fill);
+  --warning-fill: var(--glass-warning-fill);
+  --success-fill: var(--glass-success-fill);
+  --info-fill: var(--glass-info-fill);
   --signal: var(--glass-signal);
   --signal-fill: var(--glass-signal-fill);
   --signal-foreground: var(--glass-signal-foreground);

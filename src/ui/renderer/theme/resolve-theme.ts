@@ -205,8 +205,8 @@ const MARK_CHROMA = [0.13, 0.19] as const;
 const AMBER_HUES = [80, 92] as const;
 /** What the marks keep from each other and from the signal, in normal and in red-green deficient vision, where lightness allows. */
 const STATUS_MARK_DISTANCE = 0.08;
-/** How far a mark may move from its own lightness to reach that distance; information, the least urgent, moves least. */
-const MARK_REACH = { warning: 0.16, destructive: 0.16, success: 0.16, info: 0.12 } as const;
+/** How far a mark may move from its own lightness to reach that distance. */
+const MARK_REACH = 0.16;
 /** Caution first: it keeps the lightest, most amber mark, and the others move off it. */
 const MEANINGS = ["warning", "destructive", "success", "info"] as const;
 /** The tint: the lightness of a ground, with the chroma that lets it read as its hue instead of as grey or beige. */
@@ -218,7 +218,7 @@ export function statusDistance(a: string, b: string): number {
 }
 
 function statusMarks(sources: Readonly<Record<(typeof MEANINGS)[number], string>>, surfaces: readonly string[], card: string, foreground: string, muted: string,
-  signal: string, dark: boolean, label: string): Record<string, string> {
+  signal: string, dark: boolean, label: string, material: readonly string[] = []): Record<string, string> {
   const out: Record<string, string> = {};
   const placed = [signal];
   const ground = hexToOklch(card);
@@ -239,7 +239,8 @@ function statusMarks(sources: Readonly<Record<(typeof MEANINGS)[number], string>
     }
     if (wash === undefined) throw new Error(`Unreadable tint: ${label}/${name}-wash`);
     // A graphic: 3:1 on every ground it is drawn on, its own tint included.
-    const grounds = [...surfaces, wash];
+    // On the window material a mark is also drawn on the glass ground; tints are opaque and are not.
+    const grounds = [...surfaces, wash, ...material];
     const at = (l: number) => oklchToHex({ l, c, h });
     const clears = (hex: string) => grounds.every((surface) => contrastRatio(hex, surface) >= 3);
     let l: number = dark ? MARK_LIGHTNESS.dark : MARK_LIGHTNESS.light;
@@ -251,7 +252,7 @@ function statusMarks(sources: Readonly<Record<(typeof MEANINGS)[number], string>
     // deficient eye. Each mark after the first moves further from the ground until it is told apart from those placed.
     const nearest = (hex: string) => Math.min(...placed.map((other) => statusDistance(hex, other)));
     let mark = at(l), distance = nearest(mark);
-    for (let moved = 0.005; distance < STATUS_MARK_DISTANCE && moved <= MARK_REACH[name]; moved += 0.005) {
+    for (let moved = 0.005; distance < STATUS_MARK_DISTANCE && moved <= MARK_REACH; moved += 0.005) {
       const candidate = at(l + (dark ? moved : -moved));
       if (!clears(candidate)) continue;
       const found = nearest(candidate);
@@ -483,7 +484,12 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
   glassHex.signal = readableColor(SIGNAL_SOURCE, [...surfaces, glassGround], 4.5, dark, `${scheme.id}/glass-signal`);
   const glassSignalFill = signalColor([...surfaces, glassGround], glassStatuses, 3, dark, `${scheme.id}/glass-signal-fill`);
   if (contrastRatio(readableOn(glassSignalFill), glassSignalFill) < 4.5) throw new Error(`Unreadable glass signal badge: ${scheme.id}`);
+  // The meaning marks on the material: the same derivation with the worst glass ground among the grounds and the glass
+  // signal as the neighbour, so a mark on the sidebar is the hue it is elsewhere and not the darkened text colour.
+  const glassMarks = statusMarks({ warning: palette.yellow, destructive: palette.red, success: palette.green, info: palette.blue },
+    surfaces, surfaceHex.card, foreground, muted, glassSignalFill, dark, `${scheme.id}/glass`, [glassGround]);
   const glassStatus = Object.fromEntries([
+    ...MEANINGS.map((name) => [`${name}-fill`, hexToTriple(glassMarks[`${name}-fill`] as string)]),
     ...Object.entries(glassHex).flatMap(([key, color]) => [
       [key, hexToTriple(color)],
       ...(key === "emphasis" || key === "signal" ? [] : [[`${key}-foreground`, hexToTriple(readableOn(color))]]),
