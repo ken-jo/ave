@@ -7,6 +7,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { changesServer } from "../../permissions/rules/shell-prefix-values.js";
 import { ConversationLoop } from "../conversation-loop.js";
 import type { LLMProvider, StreamEvent } from "../llm/types.js";
@@ -291,7 +292,8 @@ describe("work after reading a file", () => {
       ])("gives the answer of Allow mode to a text that hides a part: %s", async (command) => {
         await mkdir(join(project, "sub"));
         for (const before of [[], [call("web_fetch"), READ]]) expect(await ran(command, { before }), `${before.length}`).toBe(true);
-        expect(await ran(command, { options: nobody(false) })).toBe(false);
+        // Without the flag only everyday git goes on.
+        expect(await ran(command, { options: nobody(false) })).toBe(command.startsWith("git"));
       });
 
       it.runIf(shell === "bash").each([
@@ -487,7 +489,7 @@ describe("work after reading a file", () => {
       );
 
       it.runIf(shell === "powershell")("keeps a PowerShell line of literal words refused without the flag and beside a rule it cannot check", async () => {
-        for (const mode of ["strict", "auto", "allow"] as const) expect(await ran("git commit -m x", { mode, options: nobody(false) }), mode).toBe(false);
+        for (const mode of ["strict", "auto", "allow"] as const) expect(await ran("gh pr merge 1", { mode, options: nobody(false) }), mode).toBe(false);
         for (const rule of ["deny", "ask"] as const) expect(await ran("git commit -m x", { rule }), rule).toBe(false);
       });
 
@@ -512,6 +514,18 @@ describe("work after reading a file", () => {
       it.runIf(shell === "bash")("refuses a text whose program a rule cannot check", async () => {
         expect(await ran("X=npm; $X test")).toBe(true);
         for (const rule of ["deny", "ask"] as const) expect(await ran("X=npm; $X test", { rule }), rule).toBe(false);
+      });
+
+      // Owner answer 2027-01-01. The commands that need the server or the repository's settings have their own route.
+      it("runs everyday git of the repository in Allow without Allow on the command line", async () => {
+        execFileSync("git", ["init", "-q", project]);
+        for (const command of ["git add notes.md", `git add notes.md ${and} git commit -m x`, `git checkout -b f ${and} git merge main`, ...shell === "bash" ? ["git init sub"] : []]) {
+          for (const before of [[], [READ]]) expect(await ran(command, { before, options: nobody(false) }), command).toBe(true);
+          expect(await ran(command, { before: [call("web_fetch"), READ], options: nobody(false) }), command).toBe(false);
+          for (const mode of ["strict", "auto"] as const) expect(await ran(command, { mode, options: nobody(false) }), `${mode} ${command}`).toBe(false);
+        }
+        for (const command of ["git push origin main", "git push --force origin main", "git fetch origin", "git pull", "git config core.hooksPath x", "git reset --hard", "git clean -fd",
+          "git branch -D f", `git add notes.md ${and} npm test`, `git -C ../outside add o.md`]) expect(await ran(command, { options: nobody(false) }), command).toBe(false);
       });
 
       it("stays refused without Allow on the command line, for a rule and without isolation", async () => {

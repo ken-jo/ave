@@ -425,6 +425,13 @@ export function readCommandLineText(program: ShellStatement | WorkPlan): Command
   return { commands, handedOn, actsElsewhere: elsewhere, handsOnShellText: handsOn };
 }
 
+const GIT_WITH_SERVER_OR_SETTINGS = new Set(["clone", "config", "fetch", "ls-remote", "pull", "push", "remote", "submodule"]);
+
+/** The git commands of the text neither speak to a server nor change the repository's settings. */
+export function isLocalGit(program: ShellStatement | WorkPlan): boolean {
+  return readCommandLineText(program).commands.every(argv => argv[0] !== "git" || !GIT_WITH_SERVER_OR_SETTINGS.has(stripGlobalOptions(argv)[1] ?? ""));
+}
+
 // They take a command as one text.
 const TEXT_WRAPPERS = new Set(["su", "script", "sg", "runuser", "parallel", "flock", "watch"]);
 
