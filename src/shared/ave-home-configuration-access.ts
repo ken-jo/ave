@@ -3,6 +3,7 @@ import { isValidSessionId } from "./session-id.js";
 import { check, runChecksAsync, runChecksSync, type Checks } from "./sync-async-checks.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { windowsQueryCore } from "../main/windows-paths/query-core.js";
+import { CoreProtocolError } from "../core-protocol/errors.js";
 import { commitWindowsCoreReplacement, fitsNativePermissionsWrite, type WindowsConfigurationReplacement } from "./ave-home-configuration-rename.js";
 import { getWindowsPathFactsWorkerEntry, readWindowsInspectionConfiguration, renameWindowsConfiguration, withWindowsDesktopPathFacts, withWindowsPathInspection } from "./windows-boot-path-facts.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
@@ -29,7 +30,7 @@ import { openWindowsConfigurationHandles, windowsConfigurationDirectoryEntries, 
 
 const OWNERSHIP_KEY = Symbol.for("ave.configuration-ownership");
 interface ConfigurationOwnership {
-  owner: { hasSingleInstanceLock(): boolean } | undefined;
+  owner: { hasSingleInstanceLock(): boolean; hasProfileReader?(): boolean } | undefined;
   busyHomes: Map<string, number>;
   queues: Map<string, SerialQueue>;
 }
@@ -45,7 +46,7 @@ export class AveHomeConfigurationNotOwnerError extends Error {
   }
 }
 
-export function setAveHomeConfigurationOwner(owner: { hasSingleInstanceLock(): boolean } | undefined): void {
+export function setAveHomeConfigurationOwner(owner: ConfigurationOwnership["owner"]): void {
   if (ownership.owner !== owner) revokeWindowsConfigurationRenames();
   ownership.owner = owner;
 }
@@ -192,22 +193,65 @@ function regularIdentity(path: string): string | null {
   return `${file.volumeSerial}:${file.fileId}:${file.changeTime}`;
 }
 
-function bindSessionAuthority(home: string) {
+function captureSessionAuthority(home: string) {
   const core = windowsQueryCore();
   if (!core) return;
   const seal = getWindowsConfigurationWriteSeal();
   const primary = aveHome();
   if (home.toLowerCase() !== primary.toLowerCase() && home.toLowerCase() !== seal?.home.toLowerCase()) return;
-  if (!core.ownsProfile || seal?.kind !== "sealed" || seal.home !== home || home !== primary) throw new Error("Unverified session destination");
+  if (seal?.kind !== "sealed" || seal.home !== home || home !== primary) throw new Error("Unverified session destination");
   const owner = bindOwner();
-  const current = () => {
-    owner();
+  const host = ownership.owner;
+  const verifyOwner = () => {
+    if (!host || host !== ownership.owner) throw new AveHomeConfigurationNotOwnerError();
     const live = getWindowsConfigurationWriteSeal();
-    if (core !== windowsQueryCore() || !core.ownsProfile || aveHome() !== home || live?.kind !== "sealed" || live.home !== home
+    if (core !== windowsQueryCore() || aveHome() !== home || live?.kind !== "sealed" || live.home !== home
       || live.rootIdentity !== seal.rootIdentity || live.sid !== seal.sid) throw new Error("Session owner changed");
   };
-  owner();
-  return { core, seal, current, owner };
+  const current = () => {
+    verifyOwner();
+    owner();
+    if (!core.ownsProfile) throw new Error("Session owner changed");
+  };
+  return { core, seal, current, owner, verifyOwner };
+}
+
+function bindSessionAuthority(home: string) {
+  const scope = captureSessionAuthority(home);
+  if (scope && !scope.core.ownsProfile) throw new Error("Unverified session destination");
+  scope?.owner();
+  return scope;
+}
+
+// A restart can outlast the file lease. Wait without any disk locks, then
+// recheck the captured owner and sidecars under the ordinary metadata locks.
+export function bindWindowsMetadataOwner(home: string) {
+  const scope = captureSessionAuthority(home);
+  if (!scope) return;
+  const { core, current, verifyOwner } = scope;
+  let originals: Map<string, string | null> | undefined;
+  return {
+    async ready(targets: readonly { targetPath: string }[]) {
+      if (core.ownsProfile) return current();
+      verifyOwner();
+      // Only inspect identities while the original host still holds its reader.
+      if (!ownership.owner?.hasProfileReader?.()) scope.owner();
+      const epoch = core.profileEpoch;
+      if (epoch === undefined) throw new Error("Session owner unavailable");
+      originals = new Map(targets.map(({ targetPath }) => [targetPath, regularIdentity(targetPath)]));
+      if (!await core.profileRestored() || core.profileEpoch === undefined || core.profileEpoch === epoch) {
+        throw new Error("Session owner unavailable");
+      }
+      current();
+    },
+    verify() {
+      current();
+      if (!originals) return;
+      for (const [path, original] of originals) {
+        if (original !== regularIdentity(path)) throw new Error("Session source changed during recovery");
+      }
+    },
+  };
 }
 
 /** Runs a whole save again after its core was lost and replaced. Every identity
@@ -660,10 +704,21 @@ export function bindWindowsJournal(home: string, id: string, writable: () => voi
  * preparing artifacts. A different document must never inherit this grant. */
 export function bindWindowsSessionWrite(home: string, sessionId: string, targetPath: string,
   assertWritable: () => void, archiveNumber?: number) {
+  return bindSessionReplacement(home, sessionId, targetPath, assertWritable, { kind: "session", archiveNumber });
+}
+
+export function bindWindowsMetadataWrite(home: string, sessionId: string, targetPath: string, assertWritable: () => void) {
+  return bindSessionReplacement(home, sessionId, targetPath, assertWritable, { kind: "metadata" })?.replace;
+}
+
+function bindSessionReplacement(home: string, sessionId: string, targetPath: string, assertWritable: () => void,
+  document: { kind: "session"; archiveNumber?: number } | { kind: "metadata" }) {
   const scope = bindSessionOwner(home, sessionId, assertWritable);
   if (!scope) return;
   const { seal, current, publish } = scope;
-  if (targetPath !== join(home, "sessions", `${sessionId}.jsonl`)) throw new Error("Unverified session destination");
+  const archiveNumber = document.kind === "session" ? document.archiveNumber : undefined;
+  const name = sessionId + (document.kind === "session" ? ".jsonl" : ".meta.json");
+  if (name.length > 255 || targetPath !== join(home, "sessions", name)) throw new Error("Unverified session destination");
   const stamp = () => {
     const directory = windowsHandleMetadata(dirname(targetPath));
     if (!directory || (directory.attributes & 0x410) !== 0x10) throw new Error("Unverified sessions directory");
@@ -699,11 +754,22 @@ export function bindWindowsSessionWrite(home: string, sessionId: string, targetP
     const stream = bytes > 1024 * 1024;
     if (stream) verifyUnchanged();
     else current();
-    if (!bytes || !lines.endsWith("\n")) throw new Error("Invalid transcript framing");
-    const header = [stream ? "session-stream-v1" : "session-v1", seal.sid, seal.rootIdentity, expected.directory, sessionId, expected.target,
+    if (!bytes || (document.kind === "session" && !lines.endsWith("\n"))) throw new Error("Invalid transcript framing");
+    if (document.kind === "metadata" && bytes > 32 * 1024 * 1024) throw new Error("Session metadata too large");
+    const header = [document.kind + (stream ? "-stream-v1" : "-v1"), seal.sid, seal.rootIdentity, expected.directory, sessionId, expected.target,
       String(bytes), createHash("sha256").update(lines).digest("base64")].join("\n");
     const message = stream ? header : `${header}\n${lines}`;
-    return publish(targetPath, lines, () => message, stream);
+    const write = () => publish(targetPath, lines, () => message, stream);
+    if (document.kind !== "metadata") return write();
+    const epoch = scope.core.profileEpoch;
+    return write().catch(async (error: unknown) => {
+      // withRenameClaim turns any lost post-grant receipt into AVE_RENAME_UNCONFIRMED.
+      // Reprepare only a pre-grant peer loss while the metadata lock is still held.
+      if (!(error instanceof CoreProtocolError) || error.code !== "peer-lost" || epoch === undefined
+        || !await scope.core.profileRestored() || scope.core.profileEpoch === epoch) throw error;
+      verifyUnchanged();
+      await write();
+    });
   };
   return { verifyUnchanged, replace };
 }

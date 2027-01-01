@@ -3,10 +3,11 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { t } from "../../i18n/index.js";
 import { foldersOfClosedFiles } from "../closed-file-folders.js";
 import { PermissionManager } from "../permission-manager.js";
 import { assertExtensionFoldersOpen, bindExtensionFileDenies, closedByName, closedForReading, extensionFileDenies, isolatedFileDenies,
-  mayTellTranslated, rulesBehindRefusals, savedFileDenies, savedRulesNotHeldReason } from "../rules/scoped-rule-matcher.js";
+  heldFolderNotices, mayTellTranslated, rulesBehindRefusals, savedFileDenies, savedRulesNotHeldReason, unfinishedLookUpNotices } from "../rules/scoped-rule-matcher.js";
 
 let root: string;
 let project: string;
@@ -176,11 +177,59 @@ it.skipIf(process.platform === "win32")("finds the folders of closed files where
   const reads = vi.spyOn(fs, "readdirSync");
   syncBuiltinESMExports();
   try {
-    expect(await look("Read(**/key.txt)")).toEqual({ folders: [join(project, "a"), join(project, "a/b")], wholly: [] });
+    expect(await look("Read(**/key.txt)")).toMatchObject({ folders: [join(project, "a"), join(project, "a/b")], wholly: [], unfinished: [] });
     expect(reads.mock.calls.map(([path]) => String(path)).filter(path => path.startsWith(beside))).toEqual([]);
   } finally {
     reads.mockRestore();
     syncBuiltinESMExports();
   }
   expect((await look(`Read(${root}/**/key.txt)`)).folders).toEqual([join(beside, "c"), join(project, "a"), join(project, "a/b")]);
+  const shared = await foldersOfClosedFiles(isolatedFileDenies(deny("Read(/**/key.txt)")), [realpathSync(tmpdir()), project], new AbortController().signal);
+  expect(shared.folders).toEqual([join(project, "a"), join(project, "a/b")]);
+});
+
+it.skipIf(process.platform === "win32")("names the rule and the closed file when a folder could not be moved", async () => {
+  const held = (rule: string) => foldersOfClosedFiles(isolatedFileDenies(deny(rule)), [project], new AbortController().signal);
+  mkdirSync(join(project, "a/b"), { recursive: true });
+  writeFileSync(join(project, "a/b/key.txt"), "");
+  const refused = "mv: rename a to c: Operation not permitted", path = join(project, "a/b/key.txt");
+  for (const rule of ["Read(**/key.txt)", "Read(a/b/key.txt)"])
+    expect(heldFolderNotices(refused, project, await held(rule), false)).toEqual([t("sandboxPolicy.closedFileHoldsFolder", { rule, path })]);
+  expect(heldFolderNotices("mv: cannot move 'a' to 'c': Device or resource busy", project, await held("Read(**/key.txt)"), false)).toHaveLength(1);
+  expect(heldFolderNotices("mv: a: 명령을 허용하지 않음", project, await held("Read(**/key.txt)"), true)).toHaveLength(1);
+  expect(heldFolderNotices("mv: rename c to d: Operation not permitted", project, await held("Read(**/key.txt)"), false)).toEqual([]);
+  for (let index = 0; index < 401; index++) {
+    mkdirSync(join(project, `many/${index}`), { recursive: true });
+    writeFileSync(join(project, `many/${index}/key.txt`), "");
+  }
+  mkdirSync(join(project, "many/free"));
+  expect(heldFolderNotices("mv: rename many/free to many/e: Operation not permitted", project, await held("Read(**/key.txt)"), false))
+    .toEqual([t("sandboxPolicy.foldersHeldAsWhole", { rule: "Read(**/key.txt)", path: join(project, "many") })]);
+});
+
+it.skipIf(process.platform === "win32")("goes on from where a look-up ran out of time, and says so once", async () => {
+  for (let index = 0; index < 300; index++) mkdirSync(join(project, `wide/${index}`), { recursive: true });
+  writeFileSync(join(project, "wide/299/key.txt"), "");
+  await new Promise(resolve => setTimeout(resolve, 80));
+  const look = () => foldersOfClosedFiles(isolatedFileDenies(deny("Read(**/key.txt)")), [project], new AbortController().signal);
+  const list = fs.readdirSync, late = new AbortController();
+  let listed = 0;
+  const reads = vi.spyOn(fs, "readdirSync").mockImplementation(((...args: Parameters<typeof list>) => {
+    if (++listed === 200) late.abort(new DOMException("too late", "TimeoutError"));
+    return list(...args);
+  }) as typeof list);
+  const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(late.signal);
+  syncBuiltinESMExports();
+  try {
+    const first = await look();
+    expect(first).toMatchObject({ wholly: [project], unfinished: [{ rule: "Read(**/key.txt)", path: project }] });
+    expect([unfinishedLookUpNotices(first), unfinishedLookUpNotices(first)]).toEqual([[t("sandboxPolicy.lookUpUnfinished", { rule: "Read(**/key.txt)", path: project })], []]);
+    const before = listed;
+    expect(await look()).toMatchObject({ folders: [join(project, "wide"), join(project, "wide/299")], wholly: [] });
+    expect(listed - before).toBeLessThanOrEqual(302 - 199);
+  } finally {
+    reads.mockRestore();
+    timeout.mockRestore();
+    syncBuiltinESMExports();
+  }
 });

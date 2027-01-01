@@ -1,15 +1,14 @@
 import { lstatSync, readdirSync } from "node:fs";
 import { posix } from "node:path";
 import { t } from "../i18n/index.js";
-import { foldersAbove, type LockedFolders } from "./closed-file-folders.js";
-import { lookUpNames, newLookUpRound } from "./kept-pattern-look-up.js";
+import { foldersAbove, withoutSharedTemporaryFolders, type LockedFolders } from "./closed-file-folders.js";
+import { lookThrough, newLookUpRound } from "./kept-pattern-look-up.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
 import { TEST_FOLDER_NAMES } from "../shared/test-folder-names.js";
 import { atOrUnder } from "./mxc-posix.js";
 import { policyFloorRow, type PolicyFloorRow } from "./policy-model.js";
 import { refusedPaths } from "./rules/scoped-rule-matcher.js";
-import { baseAllowedDirectories } from "./base-allowed-directories.js";
-import { isSensitivePath, resolvePathForPolicy } from "./sensitive-paths.js";
+import { isSensitivePath } from "./sensitive-paths.js";
 
 export const KEY_FILE_NAMES = ["id_rsa", "id_dsa", "id_ed25519", "id_ecdsa"] as const;
 const SECRET_NAMES = new RegExp(`^(?:\\.env(?:\\..*)?|${KEY_FILE_NAMES.join("|")}|.*\\.(?:pem|key))$`, "iu");
@@ -25,6 +24,8 @@ export interface ClosedSecretFiles {
   readonly keyFiles: readonly string[];
   /** The folders above the key files: moved into a folder named for tests, or elsewhere, the keys would be open. */
   readonly locked: LockedFolders;
+  /** The folders above all of them, to say why one could not be moved: Linux holds these too. */
+  readonly held: LockedFolders;
 }
 
 function inTestFolder(path: string, project: string): boolean {
@@ -32,20 +33,27 @@ function inTestFolder(path: string, project: string): boolean {
   return names[0] !== ".." && names.some(name => TEST_FOLDER_NAMES.some(test => test === name.toLowerCase()));
 }
 
+function* secretNamesIn(folders: Iterable<readonly [folder: string, names: readonly string[] | undefined]>): Generator<undefined, readonly string[], undefined> {
+  const found: string[] = [];
+  for (const [folder, names] of folders) {
+    for (const name of names ?? []) if (SECRET_NAMES.test(name)) found.push(posix.join(folder, name));
+    yield;
+  }
+  return found;
+}
+
 /** Refuses the start when the files are too many or cannot all be looked at: a guess by name would close certificates too. */
 export async function closedSecretFiles(project: string, writes: readonly string[], signal: AbortSignal): Promise<ClosedSecretFiles> {
-  // Every command may write in the shared temporary folders, which hold what all programs of this computer leave there.
-  const shared = withLocalityDecision(() => new Set(baseAllowedDirectories().map(path => resolvePathForPolicy(path))));
-  const roots = [...new Set([project, ...writes.filter(path => !shared.has(path))])], round = newLookUpRound();
+  const roots = new Set([project, ...withoutSharedTemporaryFolders(writes)]), round = newLookUpRound();
   try {
     const found: [string, string][] = [];
-    for (const root of roots) for (const path of await lookUpNames(root, SECRET_NAMES, signal, round)) found.push([root, path]);
+    for (const root of roots) for (const path of await lookThrough(root, "secret names", signal, round, secretNamesIn)) found.push([root, path]);
     // A folder may have such a name too, as the `.env` of a Python environment.
     const closed = withLocalityDecision(() => found.filter(([, path]) => isClosedSecretFile(path, project) && lstatSync(path, { throwIfNoEntry: false })?.isDirectory() === false));
     const keys = closed.filter(([, path]) => !isEnvName(path));
     const byContent = [...new Set(keys.map(([, path]) => path).filter(path => /\.(?:pem|key)$/iu.test(path)))];
     if (byContent.length > MAX_KEY_PATHS) throw new Error(t("sandboxPolicy.tooManySecretFiles"));
-    return { project, files: [...new Set(closed.map(([, path]) => path))], keyFiles: byContent, locked: foldersAbove(keys, []) };
+    return { project, files: [...new Set(closed.map(([, path]) => path))], keyFiles: byContent, locked: foldersAbove(keys.map(([root, path]) => ({ root, path })), []), held: foldersAbove(closed.map(([root, path]) => ({ root, path })), []) };
   } catch (error) {
     signal.throwIfAborted();
     if (error instanceof DOMException && error.name === "TimeoutError") throw new Error(t("sandboxPolicy.tooManySecretFiles"), { cause: error });

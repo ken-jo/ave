@@ -1,3 +1,4 @@
+import { foldersAbove } from "../closed-file-folders.js";
 import { ChildProcess, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -51,7 +52,7 @@ const FLOORS: readonly PolicyFloorRow[] = [
   policyFloorRow(AVE_HOME, "denied", "read-boundary", true),
   policyFloorRow("/workspace/.git/hooks", "ro", "protected-name", true),
 ];
-const host = (floors = FLOORS): SeatbeltHolderFloors => ({ fileDenies: { rules: [], own: [], locked: { folders: [], wholly: [] } }, floors, allowWrite: ["/workspace"], lookups });
+const host = (floors = FLOORS): SeatbeltHolderFloors => ({ fileDenies: { rules: [], own: [], locked: foldersAbove([], []) }, floors, allowWrite: ["/workspace"], lookups });
 let counter = 0;
 const labels = () => {
   counter += 1;
@@ -177,7 +178,7 @@ describe("macOS holder launch", () => {
         const lookups = posixPolicyLookups(parent, true);
         const allowWrite = [parent, cwd];
         const holder = composeSeatbeltHolderLaunch(input({ cwd, readRoots: [], writeRoots: allowWrite, network: "offline" }),
-          { fileDenies: { rules: [], own: [], locked: { folders: [], wholly: [] } }, floors: [], lookups, allowWrite });
+          { fileDenies: { rules: [], own: [], locked: foldersAbove([], []) }, floors: [], lookups, allowWrite });
         const model = shellPolicyModel({ allowRead: [], allowWrite, denyRead: [], denyWrite: [], protectedFloor: [] }, [], true);
         const { request } = buildSeatbeltShellRequest({ model, lookups, cwd, commandLine: "true", env: {},
           timeoutMs: 5000, proxyUrl: "http://127.0.0.1:9000" });

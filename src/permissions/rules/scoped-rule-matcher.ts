@@ -1,11 +1,12 @@
 import { admitLocalRoute, localFs, withLocalityDecision } from "../../shared/local-path-io.js";
 import { dirname, isAbsolute, sep } from "node:path";
-import { globMatch, containsGlobMetacharacter } from "../../lib/glob-matcher.js";
+import { compileGlobMatcher, globMatch, containsGlobMetacharacter } from "../../lib/glob-matcher.js";
 import { resolveShellFilesystemPath } from "../../shared/shell-filesystem-path.js";
 import { resolveToolPathForPermission } from "../../shared/tool-path-resolution.js";
 import { expandLeadingTilde } from "../../shared/home-tilde.js";
 import { isPathWithin } from "../../plugins/plugin-storage-containment.js";
 import { caseFoldForMatch, createProjectMembership, foldCanonicalPathSeparators, isAdmissionDeniedPath, protectedControlEntryFor, resolvePathForPolicy } from "../sensitive-paths.js";
+import type { LockedFolders } from "../closed-file-folders.js";
 import { t } from "../../i18n/index.js";
 import { validateDirectoryAddition } from "../allowed-directories.js";
 import type { PathEffect } from "../allowed-directories.js";
@@ -217,10 +218,23 @@ export function savedRulesNotHeldReason(unheld: readonly string[]): string {
 
 /** Whether a deny closes the whole folder at `path`, by its name or by a folder above it. */
 export function denyCovers(deny: IsolatedFileDeny, path: string): boolean {
-  return withFoldersAbove(foldCanonicalPathSeparators(path)).some(at => globMatch(sameName(at), sameName(deny.path)));
+  return withFoldersAbove(foldCanonicalPathSeparators(path)).some(denyNames(deny));
 }
 
-const REFUSED_ACCESS = /permission denied|operation not permitted|read-only file system|access (?:is denied|to the path)|\bE(?:ACCES|PERM|ROFS)\b/iu;
+/** Whether a deny can name anything in a folder: the words before its first wildcard lead there or begin in it. */
+export function denyReaches(deny: IsolatedFileDeny, folder: string): boolean {
+  const fold = (path: string) => `${caseFoldForMatch(sameName(path)).replace(/\/+$/u, "")}/`;
+  const fixed = fold(deny.path.slice(0, deny.path.slice(0, deny.path.search(/[*?]/u)).lastIndexOf("/") + 1)), at = fold(folder);
+  return fixed.startsWith(at) || at.startsWith(fixed);
+}
+
+/** Whether a deny names a path itself, for many paths: what lies in a folder it names is not asked here. */
+export function denyNames(deny: IsolatedFileDeny): (path: string) => boolean {
+  const names = compileGlobMatcher(sameName(deny.path));
+  return path => names(sameName(path));
+}
+
+const REFUSED_ACCESS = /permission denied|operation not permitted|read-only file system|device or resource busy|access (?:is denied|to the path)|\bE(?:ACCES|BUSY|PERM|ROFS)\b/iu;
 
 /** `cat: key.txt: <reason>`, as programs report in every language. */
 const PROGRAM_ERROR = /^[^\s:][^:]*: .+: \D[^:]*$/u;
@@ -255,6 +269,35 @@ export function refusedPaths(output: string, cwd: string, translated: boolean): 
     ...pathsOf(line => REFUSED_ACCESS.test(line)),
     ...(translated ? pathsOf(line => !REFUSED_ACCESS.test(line) && PROGRAM_ERROR.test(line)).filter(path => localFs.exists(admitLocalRoute(path).verdict)) : []),
   ]);
+}
+
+/** Why a command could not move, remove or replace a folder that a closed file keeps in its place. */
+export function heldFolderNotices(output: string, cwd: string, held: LockedFolders | undefined, translated: boolean): readonly string[] {
+  if (held === undefined) return [];
+  return withLocalityDecision(() => [...new Set(refusedPaths(output, cwd, translated).flatMap(path => {
+    const folder = resolvePathForPolicy(path), by = held.heldBy(folder);
+    if (by === undefined) return [];
+    const { rule, path: closed } = by, inside = folder.startsWith(`${closed}/`);
+    if (inside && !isFolder(folder)) return [];
+    // A secret file that was refused itself is named by its own notice.
+    if (rule === undefined) return folder === closed ? [] : [t(inside ? "sandboxPolicy.foldersHeldForSecrets" : "sandboxPolicy.secretFileHoldsFolder", { path: closed })];
+    if (folder === closed) return [t("sandboxPolicy.savedRuleRefused", { rule })];
+    return [t(inside ? "sandboxPolicy.foldersHeldAsWhole" : "sandboxPolicy.closedFileHoldsFolder", { rule, path: closed })];
+  }))]);
+}
+
+function isFolder(path: string): boolean {
+  try { return localFs.stat(admitLocalRoute(path).verdict).isDirectory(); } catch { return false; }
+}
+
+const toldUnfinished = new Set<string>();
+
+/** Says once which folder took too long to look through, and for which rule. */
+export function unfinishedLookUpNotices(held: LockedFolders | undefined): readonly string[] {
+  return (held?.unfinished ?? []).filter(({ rule, path }) => {
+    const key = JSON.stringify([rule, path]);
+    return !toldUnfinished.has(key) && toldUnfinished.add(key);
+  }).map(({ rule, path }) => t("sandboxPolicy.lookUpUnfinished", { rule: rule ?? "", path }));
 }
 
 // One precedence calculation across the existing global and project stores.

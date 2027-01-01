@@ -1,21 +1,15 @@
 // One table of spellings for a saved `Read(...)` or `Edit(...)` deny: the file tools and an isolated command close the same files, and
 // an ordinary command still runs.
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { beforeAll, describe, expect, it } from "vitest";
-import { detectNativePosixShellSupport, initializeRequiredPosixShell } from "../../__tests__/support/native-sandbox.js";
-import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
-import { resetOsSandbox } from "../../permissions/os-sandbox.js";
+import { describe, expect, it } from "vitest";
 import { closedByName, closedForReading, savedFileDenies } from "../../permissions/rules/scoped-rule-matcher.js";
 import { withLocalityDecision } from "../../shared/local-path-io.js";
-import { BashTool } from "../shell-tools.js";
+import { DECOMPOSED, FILES, MAC, requiredIsolation, withProject, write } from "./support/closed-file-project.js";
 
-const MAC = process.platform === "darwin";
-/** The Linux container takes no project folder with a bracket in its name, with or without a rule. */
-const BRACKETS = MAC ? "ave-[id]-" : "ave-id-";
-const DECOMPOSED = "décor/été.txt".normalize("NFD");
-const FILES: readonly string[] = ["open.txt", "sub/secret.txt", "sub/other.md", "sub/deep/secret.txt", "app/[id]/page.txt", "이름/비밀.txt", DECOMPOSED];
+/** A relative rule also holds in a folder with brackets in its name. */
+const BRACKETS = "ave-[id]-";
 const SUB: readonly string[] = ["sub/secret.txt", "sub/other.md", "sub/deep/secret.txt"];
 
 /** The rule's body, and the files of the project it closes. */
@@ -49,8 +43,6 @@ const SPELLINGS: readonly [string, (project: string) => string, readonly string[
   ["/dev/**", () => "/dev/**", []],
 ];
 
-/** Ave judges a redirect by its path before the isolation does, so the rows write through a program. */
-const write = (path: string): string => `PATH=/usr/bin:/bin perl -e 'my $p = shift; open(F, ">>", $p) or die "$p: $!\\n"; print F "x"' ${path}`;
 /** Takes a temporary file, a here-document and its home into use. */
 const ORDINARY = `cat <<X
 word
@@ -59,37 +51,11 @@ PATH=/usr/bin:/bin perl -MFile::Temp=tempfile -e 'my ($f, $n) = tempfile(TMPDIR 
 my $h = "$ENV{HOME}/own"; open(H, ">", $h) or die $!; print H "home\\n"; close H; open(H, "<", $h) or die $!; print <H>' && ls /usr/bin > /dev/null && echo done`;
 
 describe.runIf(MAC || process.platform === "linux")("saved file denies in the isolation", () => {
-  let available = true;
-  beforeAll(async () => {
-    const { platform, support } = await detectNativePosixShellSupport();
-    available = support.state === "available";
-    if (!available && process.env.AVE_REQUIRE_SANDBOX_CASES === "1") {
-      throw new Error(`AVE_REQUIRE_SANDBOX_CASES=1 but the ${platform} native shell detector refused the route: ${JSON.stringify(support)}`);
-    }
-  });
-
-  /** A relative rule also holds in a folder with brackets in its name. No absolute rule can spell one. */
-  async function withProject(folder: string, body: (project: string, run: (kind: "Read" | "Edit", rule: string, command: string) => ReturnType<BashTool["execute"]>) => Promise<void>): Promise<void> {
-    const project = realpathSync(mkdtempSync(join(tmpdir(), folder)));
-    try {
-      for (const file of FILES) {
-        mkdirSync(dirname(join(project, file)), { recursive: true });
-        writeFileSync(join(project, file), "kept\n");
-      }
-      symlinkSync("sub/secret.txt", join(project, "link.txt"));
-      await initializeRequiredPosixShell({ allowedDomains: [] });
-      await body(project, (kind, rule, command) => new BashTool().execute({ command, timeoutSeconds: 30 }, {
-        cwd: project, extraAllowedDirectories: [], metadata: {},
-        savedFileDenies: savedFileDenies(project, [{ pattern: `${kind}(${rule})`, action: "deny" }]),
-      }));
-    } finally {
-      try { await resetOsSandbox(); } finally { await cleanupTmpDir(project); }
-    }
-  }
+  const isolation = requiredIsolation();
 
   it.for(SPELLINGS.flatMap(([name, body, closed]) => (["Read", "Edit"] as const).map(kind => [`${kind}: ${name}`, kind, body, closed] as const)))(
     "%s", async ([, kind, body, closed], test) => {
-      if (!available) test.skip("The native confinement route is unavailable");
+      if (!isolation.available) test.skip("The native confinement route is unavailable");
       await withProject(/^[/]/u.test(body("/")) && body("/") !== body("/x") ? "ave-id-" : BRACKETS, async (project, run) => {
         const rule = body(project);
         const denies = savedFileDenies(project, [{ pattern: `${kind}(${rule})`, action: "deny" }]);
@@ -112,7 +78,7 @@ describe.runIf(MAC || process.platform === "linux")("saved file denies in the is
 
   it.for([["Read", "sub/secret.txt"], ["Read", "**/secret.txt"], ["Edit", "sub/secret.txt"], ["Edit", "**/secret.txt"]] as const)(
     "names %s(%s), and the file is not reached under another name", async ([kind, rule], test) => {
-      if (!available) test.skip("The native confinement route is unavailable");
+      if (!isolation.available) test.skip("The native confinement route is unavailable");
       await withProject(BRACKETS, async (project, run) => {
         const commands = kind === "Read"
           ? ["cat $d/secret.txt", "mv $d/secret.txt moved.txt && cat moved.txt", "ln $d/secret.txt hard.txt && cat hard.txt", "cp $d/secret.txt copy.txt && cat copy.txt"]
@@ -131,7 +97,7 @@ describe.runIf(MAC || process.platform === "linux")("saved file denies in the is
     });
 
   it("keeps the folder of a closed file where it is", async test => {
-    if (!available) test.skip("The native confinement route is unavailable");
+    if (!isolation.available) test.skip("The native confinement route is unavailable");
     await withProject(BRACKETS, async (_project, run) => {
       for (const rule of ["sub/secret.txt", "**/deep/*.txt"]) {
         const result = await run("Read", rule, `d=sub; mv ${rule.startsWith("**") ? "$d/deep" : "$d"} away && cat away/secret.txt`);
@@ -157,7 +123,7 @@ describe.runIf(MAC || process.platform === "linux")("saved file denies in the is
   ];
   it.for(MOVES.flatMap(([rule, move, now]) => (["Read", "Edit"] as const).map(kind => [`${kind}(${rule}): ${move}`, kind, rule, move, now] as const)))(
     "keeps the folders of a closed file in their place: %s", async ([, kind, rule, move, now], test) => {
-      if (!available) test.skip("The native confinement route is unavailable");
+      if (!isolation.available) test.skip("The native confinement route is unavailable");
       await withProject("ave-moves-", async (project, run) => {
         for (const [file, text] of [["conf/a/key.txt", "closed\n"], ["conf/b/open.txt", "open\n"], ["src/a/x.txt", "x\n"]] as const) {
           mkdirSync(dirname(join(project, file)), { recursive: true });
@@ -179,7 +145,7 @@ describe.runIf(MAC || process.platform === "linux")("saved file denies in the is
     });
 
   it.runIf(MAC)("keeps every folder of a large entry in its place, and moves those beside it", async test => {
-    if (!available) test.skip("The native confinement route is unavailable");
+    if (!isolation.available) test.skip("The native confinement route is unavailable");
     await withProject("ave-many-", async (project, run) => {
       for (let index = 0; index < 401; index++) {
         mkdirSync(join(project, `packages/p${index}`), { recursive: true });
@@ -193,7 +159,7 @@ describe.runIf(MAC || process.platform === "linux")("saved file denies in the is
   });
 
   it("holds a rule that closes hundreds of files", async test => {
-    if (!available) test.skip("The native confinement route is unavailable");
+    if (!isolation.available) test.skip("The native confinement route is unavailable");
     await withProject("ave-hundreds-", async (project, run) => {
       mkdirSync(join(project, "many"));
       for (let index = 0; index < 600; index++) writeFileSync(join(project, `many/${index}.key`), "closed\n");

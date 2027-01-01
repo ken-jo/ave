@@ -26,6 +26,7 @@ export function mockPosixShellChild(onChildClose?: (code: number | null, signal:
     narrowedWriteRoots: [],
     unheldRules: [],
     carvedReadLimitedAt: undefined,
+    heldFolders: [],
     fromWaiting: false, waits: undefined, proxyPort: 1,
     holdsHostGit: false,
     retryStop: async () => false,

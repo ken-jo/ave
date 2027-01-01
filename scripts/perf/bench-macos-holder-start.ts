@@ -32,7 +32,7 @@ try {
     const launch = composeSeatbeltHolderLaunch({
       command: "/bin/cat", args: [], cwd: root, env: { PATH: "/usr/bin:/bin", HOME: root },
       readRoots: [], writeRoots: [root], network: "offline", labels: newHolderLabels(root),
-    }, { floors: [], allowWrite: [root], lookups, fileDenies: { rules: [], own: [root], locked: { folders: [], wholly: [] } } });
+    }, { floors: [], allowWrite: [root], lookups, fileDenies: { rules: [], own: [root], locked: { folders: [], wholly: [], unfinished: [], heldBy: () => undefined } } });
     spawns = 0;
     const start = performance.now();
     const holder = await startSeatbeltHolderNow(launch, {

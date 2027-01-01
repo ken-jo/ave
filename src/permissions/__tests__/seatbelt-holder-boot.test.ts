@@ -1,5 +1,6 @@
 // The holder boot sequence through the real chain and the real helper: the three controls, the boot sweep, the
 // watcher, and the gate holder starts wait on.
+import { foldersAbove } from "../closed-file-folders.js";
 import { spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -141,7 +142,7 @@ describe.runIf(NATIVE)("macOS holder boot sequence", () => {
     const launch = composeSeatbeltHolderLaunch({
       command: "/bin/sh", args: ["-c", "exec /bin/sleep 30"], cwd: root, env: { PATH: "/bin" }, readRoots: [], writeRoots: [root],
       network: "offline", labels: newHolderLabels(home),
-    }, { fileDenies: { rules: [], own: [], locked: { folders: [], wholly: [] } }, floors: [], allowWrite: [root], lookups });
+    }, { fileDenies: { rules: [], own: [], locked: foldersAbove([], []) }, floors: [], allowWrite: [root], lookups });
     const started = startSeatbeltHolder(launch, {
       label: "test:gated", helper, launchers: measureSeatbeltHolderLaunchers(), admittedDigest: launch.digest, assertStillValid: () => {},
     }).then((holder) => { order.push("holder started"); return holder; });

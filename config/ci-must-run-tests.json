@@ -107,6 +107,7 @@
       "src/tools/__tests__/command-line-allow.native.test.ts",
       "src/tools/__tests__/unattended-git.native.test.ts",
       "src/tools/__tests__/linked-worktree-commit.native.test.ts",
+      "src/tools/__tests__/closed-file-folders.native.test.ts",
       "src/tools/__tests__/saved-file-denies.native.test.ts",
       "src/tools/__tests__/unattended-secret-files.native.test.ts",
       "src/tools/__tests__/unattended-git-killed-host.test.ts",

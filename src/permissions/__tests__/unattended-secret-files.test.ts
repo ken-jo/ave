@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { t } from "../../i18n/index.js";
 import { TEST_FOLDER_NAMES } from "../../shared/test-folder-names.js";
+import { heldFolderNotices } from "../rules/scoped-rule-matcher.js";
 import { allowKeyMaterialInspectionUnder } from "../sensitive-paths.js";
 import { closedSecretFiles, closedSecretNotices, isClosedSecretFile, linuxSecretFileRows } from "../unattended-secret-files.js";
 
@@ -27,7 +28,9 @@ describe.skipIf(process.platform === "win32")("secret files that are closed whil
     put("d/public.pem", "-----BEGIN CERTIFICATE-----\nbWFkZSB1cA==\n");
     const found = await closedSecretFiles(project, [project], new AbortController().signal);
     expect([...found.keyFiles].sort()).toEqual([join(project, "a/b/tls.key"), join(project, "root.pem")]);
-    expect(found.locked).toEqual({ folders: [join(project, "a"), join(project, "a/b"), join(project, "c")], wholly: [] });
+    expect(found.locked).toMatchObject({ folders: [join(project, "a"), join(project, "a/b"), join(project, "c")], wholly: [] });
+    expect(heldFolderNotices("mv: rename a to d2: Operation not permitted", project, found.held, false))
+      .toEqual([t("sandboxPolicy.secretFileHoldsFolder", { path: join(project, "a/b/tls.key") })]);
   });
 
   it("closes each key by itself, never a certificate, and refuses the command when there are too many keys", async () => {
