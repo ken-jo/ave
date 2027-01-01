@@ -1193,6 +1193,39 @@ describe("ConversationLoop queryLoop", () => {
     expect(invalidDecisions[0]!.data?.rawChars).toBe(20);
   });
 
+  it("tells the model which calls of a broken answer did not run, and when calls may be missing", async () => {
+    const execute = vi.fn(async () => ({ output: "ok", isError: false }));
+    const toolRegistry = new ToolRegistry();
+    toolRegistry.register(createDynamicTool({
+      name: "noop", description: "no-op tool", source: "builtin", category: "read", isReadOnly: () => true,
+      jsonSchema: { type: "object", properties: {} }, execute,
+    }));
+    const provider = new FakeProvider([
+      [
+        { type: "tool_call", id: "held", name: "noop", input: {}, invalidInput: { raw: "", rawChars: 0, reason: "not-run" } },
+        { type: "error", error: "subscription-operation-failed" },
+      ],
+      [
+        { type: "tool_call", id: "one", name: "noop", input: {} }, { type: "tool_call", id: "two", name: "noop", input: {} },
+        { type: "message_complete", stopReason: "tool_use", callsMayBeMissing: true },
+      ],
+      [{ type: "text_delta", text: "done" }, { type: "message_complete", stopReason: "end_turn" }],
+    ]);
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({ toolRegistry }));
+    (loop as { provider: LLMProvider | null }).provider = provider;
+
+    expect((await loop.runTurn("go", {}, undefined, { ...userKeyboardTurn() })).stopReason).toBe("stream-error");
+    expect(execute).not.toHaveBeenCalled();
+    const dropped = t("be_conversationLoop.toolCallsDropped", { names: "noop x1" });
+    expect(loop.getHistory().getMessages()).toContainEqual(expect.objectContaining({ role: "assistant", content: dropped }));
+
+    await loop.runTurn("again", {}, undefined, { ...userKeyboardTurn() });
+    expect(execute).toHaveBeenCalledTimes(2);
+    const note = t("be_conversationLoop.toolCallsMayBeMissing");
+    const results = loop.getHistory().getMessages().flatMap((m) => m.role === "tool_result" ? [m.content] : []);
+    expect(results.map((content) => content.includes(note))).toEqual([false, true]);
+  });
+
   it("never runs a call the provider marked as unknown, and ends the turn when such calls keep coming", async () => {
     const execute = vi.fn(async () => ({ output: "ok", isError: false }));
     const toolRegistry = new ToolRegistry();

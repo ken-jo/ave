@@ -334,8 +334,6 @@ export interface CodexConversationCallbacks {
   onServerRequest?: (request: CodexConversationServerRequest) => void;
   // Executes only a known Ave dynamic tool for the active thread and turn.
   onDynamicToolCall?: CodexConversationDynamicToolHandler;
-  // Names a call of the answer, in order. It never executes one.
-  onDynamicToolAnnounced?: (callId: string, tool: string) => void;
   // Raw events of the active turn. Codex calls them internal, so they may order, name and time the calls of an answer, never run one.
   onRawEvent?: (event: CodexRawAnswerEvent) => void;
 }
@@ -1529,8 +1527,6 @@ export class CodexConversationRuntime {
       return false;
     }
     // item/started is descriptive only: it neither binds a provisional ID nor executes a tool. The reverse RPC above waits for authoritative identity.
-    const callId = boundedIdentifier(item.id);
-    if (callId) this.noteCalls(active, turnId, () => active.callbacks.onDynamicToolAnnounced?.(callId, tool));
     return true;
   }
 

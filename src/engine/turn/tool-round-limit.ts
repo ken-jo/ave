@@ -55,9 +55,13 @@ export function holdCallsOverLimit(calls: readonly ToolCallBlock[], limit: numbe
 export function overLimitText(calls: readonly ToolCallBlock[], call: ToolCallBlock, limit: number): string {
   const over = calls.filter(({ invalidInput }) => invalidInput?.reason === "over-limit");
   if (over[0] !== call) return t("be_conversationLoop.toolCallOverLimit");
+  return t("be_conversationLoop.toolCallsOverLimit", { limit, count: over.length, names: countedNames(over.map(({ name }) => name)) });
+}
+
+export function countedNames(calls: readonly string[]): string {
   const counts = new Map<string, number>();
-  for (const { name } of over) counts.set(name, (counts.get(name) ?? 0) + 1);
+  for (const name of calls) counts.set(name, (counts.get(name) ?? 0) + 1);
   const names = [...counts].slice(0, MAX_NAMES).map(([name, count]) => `${name} x${count}`);
   if (counts.size > MAX_NAMES) names.push("…");
-  return t("be_conversationLoop.toolCallsOverLimit", { limit, count: over.length, names: names.join(", ") });
+  return names.join(", ");
 }

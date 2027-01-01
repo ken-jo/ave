@@ -80,6 +80,10 @@ class FakeAcpAgent extends EventEmitter {
     })}\n`);
   }
 
+  notify(method: string, params: Record<string, unknown>): void {
+    this.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`);
+  }
+
   hostRequest(id: number, method: string, params: Record<string, unknown>): void {
     this.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
   }
@@ -659,7 +663,26 @@ describe("AcpSubscriptionSessionClient", () => {
     }
     agent.sessionUpdate("another-session", { sessionUpdate: "tool_call", toolCallId: "d", title: "read" });
     await nextTurn();
-    expect(onToolAnnounced.mock.calls).toEqual([["a", "ave-host-tools__read"]]);
+    expect(onToolAnnounced.mock.calls).toEqual([["a", "ave-host-tools__read", false]]);
+  });
+
+  it("knows the last call of an answer from what Grok Build reports", async () => {
+    const onToolAnnounced = vi.fn();
+    const { client, agent } = createHarness("grok-build", { mcpServers: AVE_BRIDGE_MCP });
+    await client.start();
+    await client.startPrompt({ text: "read", onToolAnnounced });
+    const report = (update: Record<string, unknown>) => agent.notify("_x.ai/session_notification", { sessionId: "session-123", update });
+    const streamed = (index: number, id?: string) => report({ sessionUpdate: "tool_call_delta_chunk", tool_index: index, ...(id ? { tool_call_id: id } : {}) });
+    const announced = (id: string) => agent.sessionUpdate("session-123", {
+      sessionUpdate: "tool_call", toolCallId: id, title: "use_tool", rawInput: { tool_name: "ave-host-tools__read", tool_input: {} },
+    });
+    report({ sessionUpdate: "response_started" }); streamed(0, "a"); streamed(1, "b"); report({ sessionUpdate: "response_completed" });
+    announced("a"); announced("b");
+    // No end reported, then a call without an id.
+    report({ sessionUpdate: "response_started" }); streamed(0, "c"); announced("c");
+    report({ sessionUpdate: "response_started" }); streamed(0, "d"); streamed(-1); report({ sessionUpdate: "response_completed" }); announced("d");
+    await nextTurn();
+    expect(onToolAnnounced.mock.calls).toEqual([["a", false], ["b", true], ["c", false], ["d", false]].map(([id, last]) => [id, "ave-host-tools__read", last]));
   });
 
   it.each([

@@ -961,7 +961,7 @@ describe("SubscriptionRuntimeService", () => {
           name: "read_project_file",
           input: { path: "README.md" },
         },
-        { type: "message_complete", stopReason: "tool_use" },
+        { type: "message_complete", stopReason: "tool_use", callsMayBeMissing: true },
       ]);
       // An answer could let the agent start another model request. The stop of the bridge releases the call.
       expect(steps).toEqual(["cancelled"]);
@@ -1040,9 +1040,10 @@ describe("SubscriptionRuntimeService", () => {
       await expect(iterator.next()).rejects.toMatchObject({ code: "subscription-operation-failed" });
     }, ({ reject, hostRequest }) => { hostRequest(); reject(new Error("closed")); }));
 
-    it("delivers no tool call when the transport fails before the round is delivered", () => toolTurn(async ({ iterator, callTool, reject }) => {
+    it("runs no tool call when the transport fails before the round is delivered, and names it", () => toolTurn(async ({ iterator, callTool, reject }) => {
       callTool();
       reject(new Error("closed"));
+      await expect(iterator.next()).resolves.toMatchObject({ value: { type: "tool_call", input: {}, invalidInput: { reason: "not-run" } } });
       await expect(iterator.next()).rejects.toMatchObject({ code: "subscription-operation-failed" });
     }));
 
@@ -1184,6 +1185,7 @@ describe("SubscriptionRuntimeService", () => {
     type CallbackProbe = {
       onTextDelta?: (event: { delta: string }) => void;
       onReasoningDelta?: (event: { delta: string }) => void;
+      onRawEvent?: (event: CodexRawAnswerEvent) => void;
     };
     let callbacks: CallbackProbe | undefined;
     const { promise: turnStarted, resolve: signalTurnStart } = deferred<void>();
@@ -1226,11 +1228,14 @@ describe("SubscriptionRuntimeService", () => {
       }
 
       const answered = vi.fn();
+      callbacks.onRawEvent?.({ kind: "call", callId: "call-1", tool: HOST_TOOL.name, input: "{}" });
       void Promise.resolve(bridgeHandler({
         id: "subscription_test_tool",
         name: HOST_TOOL.name,
         input: { path: "README.md" },
+        programCallId: "call-1",
       })).then(answered, answered);
+      callbacks.onRawEvent?.({ kind: "end" });
       await vi.waitFor(() => expect(textRuntime.interrupt).toHaveBeenCalled());
       callbacks.onTextDelta?.({ delta: "late text" });
       callbacks.onReasoningDelta?.({ delta: "late reasoning" });
@@ -1263,21 +1268,24 @@ describe("SubscriptionRuntimeService", () => {
     type Turn = {
       readonly iterator: AsyncIterator<StreamEvent>;
       readonly call: (id: string, path: unknown, announced?: boolean) => void;
-      readonly announce: (id: string, tool?: string) => void;
+      readonly announce: (id: string, tool?: string, complete?: boolean) => void;
       readonly complete: () => void;
+      readonly retry: () => void;
       readonly controller: AbortController;
       readonly cancel: ReturnType<typeof vi.fn>;
     };
     async function severalCalls(run: (turn: Turn) => Promise<void>) {
       const started = deferred<void>();
-      let announce: (id: string, tool?: string) => void = () => undefined;
+      let announce: (id: string, tool?: string, complete?: boolean) => void = () => undefined;
+      let retry: () => void = () => undefined;
+      let codexCall: ((call: { callId: string; tool: string; arguments: unknown }) => Promise<string>) | undefined;
       let complete: () => void = () => undefined;
       const cancel = vi.fn(async () => undefined);
       const pending = new Promise<never>(() => undefined);
       const session = {
         provider: "grok-build" as const,
-        streamTurn: (_text: string, _signal?: AbortSignal, _attachments?: unknown, onToolAnnounced?: (id: string, title: string) => void) => {
-          announce = (id) => onToolAnnounced?.(id, `ave-host-tools__${HOST_TOOL.name}`);
+        streamTurn: (_text: string, _signal?: AbortSignal, _attachments?: unknown, onToolAnnounced?: (id: string, tool: string, answerComplete: boolean) => void) => {
+          announce = (id, _tool, last = false) => onToolAnnounced?.(id, `ave-host-tools__${HOST_TOOL.name}`, last);
           started.resolve();
           return { [Symbol.asyncIterator]: () => ({ next: () => pending }) };
         },
@@ -1288,7 +1296,9 @@ describe("SubscriptionRuntimeService", () => {
         openTextSession: vi.fn(async () => session), stopAll: vi.fn(async () => undefined),
       } as unknown as AcpSubscriptionRuntimeRegistry;
       const textRuntime = {
-        startTurn: vi.fn((_input: unknown, callbacks: { onDynamicToolAnnounced?: (id: string, tool: string) => void; onRawEvent?: (event: CodexRawAnswerEvent) => void }) => {
+        startTurn: vi.fn((_input: unknown, callbacks: { onRequestRetried?: () => void; onDynamicToolCall?: typeof codexCall; onRawEvent?: (event: CodexRawAnswerEvent) => void }) => {
+          codexCall = callbacks.onDynamicToolCall;
+          retry = () => callbacks.onRequestRetried?.();
           announce = (id, tool = HOST_TOOL.name) => callbacks.onRawEvent?.({ kind: "call", callId: id, tool, input: "{}" });
           complete = () => callbacks.onRawEvent?.({ kind: "end" });
           started.resolve();
@@ -1311,9 +1321,10 @@ describe("SubscriptionRuntimeService", () => {
           iterator: { next: vi.fn(() => iterator.next()).mockImplementationOnce(() => first) },
           call: (id, path, announced = true) => {
             if (announced) announce(id);
-            void bridge.invoke(HOST_TOOL.name, path === undefined ? "none" : { path }, provider === "codex" ? id : undefined).catch(() => undefined);
+            const input = path === undefined ? "none" : { path };
+            void (codexCall?.({ callId: id, tool: HOST_TOOL.name, arguments: input }) ?? bridge.invoke(HOST_TOOL.name, input)).catch(() => undefined);
           },
-          announce: (id, tool) => announce(id, tool), complete: () => complete(), controller, cancel,
+          announce: (id, tool, last) => announce(id, tool, last), complete: () => complete(), retry: () => retry(), controller, cancel,
         });
       } finally {
         await service.stop();
@@ -1355,9 +1366,45 @@ describe("SubscriptionRuntimeService", () => {
       await expect(iterator.next()).rejects.toMatchObject({ code: "subscription-operation-failed" });
     }));
 
-    it("runs calls that the program did not announce", () => severalCalls(async ({ iterator, call }) => {
+    it("runs calls that the program did not announce, and says that more may be missing", () => severalCalls(async ({ iterator, call }) => {
       call("1", "a", false); call("2", "b", false);
-      expect(await read(iterator)).toEqual(["a", "b", "message_complete"]);
+      const events: StreamEvent[] = [];
+      for (let next = await iterator.next(); !next.done; next = await iterator.next()) events.push(next.value);
+      // A Codex without reports gets one call at a time.
+      expect(events).toMatchObject([
+        { input: { path: "a" } },
+        provider === "codex" ? { input: {}, invalidInput: { reason: "not-run" } } : { input: { path: "b" } },
+        { type: "message_complete", callsMayBeMissing: true },
+      ]);
+    }));
+
+    it.runIf(provider === "codex")("waits for the end of the answer, however long the next call takes", () => severalCalls(async ({ iterator, call, complete, cancel }) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        call("1", "a");
+        await vi.advanceTimersByTimeAsync(31_000);
+        expect(cancel).not.toHaveBeenCalled();
+        call("2", "b");
+        complete();
+        expect(await read(iterator)).toEqual(["a", "b", "message_complete"]);
+      } finally {
+        vi.useRealTimers();
+      }
+    }));
+
+    it.runIf(provider === "codex")("runs nothing of a try that Codex sends again", () => severalCalls(async ({ iterator, call, complete, retry }) => {
+      call("1", "a"); retry(); call("2", "a");
+      complete();
+      expect(await read(iterator)).toEqual(["a", "message_complete"]);
+    }));
+
+    it.runIf(provider === "grok-build")("takes the end that Grok Build reports", () => severalCalls(async ({ iterator, call, announce }) => {
+      announce("1"); announce("2", undefined, true);
+      call("1", "a", false); call("2", "b", false);
+      const events: StreamEvent[] = [];
+      for (let next = await iterator.next(); !next.done; next = await iterator.next()) events.push(next.value);
+      expect(events).toMatchObject([{ input: { path: "a" } }, { input: { path: "b" } }, { type: "message_complete" }]);
+      expect(events.at(-1)).not.toHaveProperty("callsMayBeMissing");
     }));
   });
 

@@ -1,5 +1,5 @@
 // Main-owned print transport. Ave retains history and executes host tools.
-import { SubscriptionCallRound } from "./subscription-call-round.js";
+import { readAnswer, SubscriptionCallRound } from "./subscription-call-round.js";
 import { SubscriptionEventQueue } from "./subscription-event-queue.js";
 import { SubscriptionProxyError, subscriptionProxyEnvironment } from "./subscription-proxy.js";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
@@ -172,7 +172,7 @@ export class ClaudeCodeConversationRuntime {
     this.activeCancel = onAbort;
     signal?.addEventListener("abort", onAbort, { once: true });
     const round = new SubscriptionCallRound({
-      announcedOnly: true,
+      announcedOnly: () => true,
       blocked: () => failure !== null || ended || this.stopped || signal?.aborted === true,
       deliver: (calls) => {
         for (const call of calls) push(call);
@@ -300,7 +300,7 @@ export class ClaudeCodeConversationRuntime {
       if (!spawned.stdin || !spawned.stdout || !spawned.stderr) fail(operationFailed());
       assertActive();
       spawned.stdin!.end(blockInput ?? text, (error?: Error | null) => { if (error) fail(operationFailed()); });
-      yield* queue;
+      yield* readAnswer(queue, round, () => this.stopped || signal?.aborted === true);
     } catch (error) {
       if (error instanceof CodexExecutableLocationError) throw claudeCodeLocationError();
       if (error instanceof ClaudeCodeSubscriptionError || error instanceof SubscriptionProxyError || (error instanceof Error && error.name === "AbortError")) throw error;

@@ -458,6 +458,18 @@ describe("CLI conversation boundary", () => {
     expect(child.kill).toHaveBeenCalledTimes(1);
   });
 
+  it("waits for the end of the answer while the next call is still being written", async () => {
+    const h = await conversation([TOOL]); const done = collect(h.runtime.streamTurn("x")); const child = await arrivalBeforeCompletion(h.started, done);
+    child.send(init([HOST_TOOL])); child.send(start("m")); child.send(answerOf("m", use("a")));
+    void h.bridge.invoke("read_project_file", { path: "a" }, "a").catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(child.kill).not.toHaveBeenCalled();
+    child.send(answerOf("m", use("b")));
+    void h.bridge.invoke("read_project_file", { path: "b" }, "b").catch(() => undefined);
+    child.send(partial({ type: "message_delta", delta: { stop_reason: "tool_use" } }));
+    expect(await done).toEqual([callIn("a"), callIn("b"), { type: "message_complete", stopReason: "tool_use" }]);
+  });
+
   it("runs only the calls of the last try of an answer", async () => {
     const h = await conversation([TOOL]); const done = collect(h.runtime.streamTurn("x")); const child = await arrivalBeforeCompletion(h.started, done);
     child.send(init([HOST_TOOL])); child.send(start("old")); child.send(answerOf("old", use("a")));
@@ -507,6 +519,7 @@ describe("CLI conversation boundary", () => {
     expect(child.kill).not.toHaveBeenCalled();
     const answered = vi.fn();
     void h.bridge.invoke("read_project_file", { path: "a" }).then(answered, answered);
+    child.send(partial({ type: "message_delta", delta: { stop_reason: "tool_use" } }));
     const events = await done;
     expect(events).toEqual([{ type: "tool_call", id: expect.any(String), name: "read_project_file", input: { path: "a" } },
       { type: "message_complete", stopReason: "tool_use" }]);
@@ -525,6 +538,7 @@ describe("CLI conversation boundary", () => {
     child.send(partial({ type: "message_start", message: { ...message, content: [] } }));
     child.send({ ...assistant(), message }); child.send({ ...assistant(), message });
     void h.bridge.invoke("read_project_file", { path: "a" }).catch(() => undefined);
+    child.send(partial({ type: "message_delta", delta: { stop_reason: "tool_use" } }));
     expect((await done).at(-1)).toEqual({
       type: "message_complete", stopReason: "tool_use", subscriptionContext: { model: "claude-opus-5-5", inputTokens: 735, cacheReadTokens: 700, cacheWriteTokens: 30 },
     });
@@ -732,6 +746,21 @@ describe("CLI conversation boundary", () => {
     expect(await failure).toBeInstanceOf(Error); expect(child.kill).toHaveBeenCalledTimes(1); expect(readdirSync(h.runtimeTempDir)).toEqual([]);
   });
 
+  it("runs no waiting call when the end of the answer never comes, and names it", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const h = await conversation([TOOL]); const events: unknown[] = [];
+    const failure = rejection((async () => { for await (const event of h.runtime.streamTurn("x")) events.push(event); })());
+    const child = await h.started;
+    child.send(init([HOST_TOOL])); child.send(start("m")); child.send(answerOf("m", use("a")));
+    void h.bridge.invoke("read_project_file", { path: "a" }, "a").catch(() => undefined);
+    await new Promise((resolve) => setImmediate(resolve));
+    await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.subAgentCeilingFloorMs - 1_000);
+    expect(child.kill).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await failure).toBeInstanceOf(Error);
+    expect(events).toEqual([notRun]);
+  });
+
   it("does not replay a native session when supplied the next full history envelope", async ({ signal }) => {
     vi.useFakeTimers();
     let gate = { entered: deferred<void>(), released: deferred<void>() };
@@ -914,6 +943,7 @@ describe("an answer while it is written", () => {
     await h.send(assistant([{ type: "tool_use", id: "announced", name: HOST_TOOL, input: { path: "a" } }]));
     const answered = vi.fn();
     void h.bridge.invoke("read_project_file", { path: "a" }).then(answered, answered);
+    await h.send(partial({ type: "message_delta", delta: { stop_reason: "tool_use" } }));
     expect(await h.done).toEqual([{ type: "text_delta", text: "I look" },
       { type: "tool_call", id: expect.any(String), name: "read_project_file", input: { path: "a" } }, { type: "message_complete", stopReason: "tool_use" }]);
     expect(h.child.kill).toHaveBeenCalledTimes(1);

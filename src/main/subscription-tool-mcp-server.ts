@@ -295,7 +295,8 @@ function requestBridge(
     path: `${url.pathname}${url.search}`,
     port: Number(url.port),
     protocol: "http:",
-    timeout: TOOL_TIMEOUT_POLICY.mcpRequestDefaultMs,
+    // A call waits at Ave until the whole answer is written.
+    timeout: method === "POST" ? TOOL_TIMEOUT_POLICY.subAgentCeilingFloorMs : TOOL_TIMEOUT_POLICY.mcpRequestDefaultMs,
   };
   return new Promise<unknown>((resolveRequest, rejectRequest) => {
     let settled = false;

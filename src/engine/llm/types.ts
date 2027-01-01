@@ -574,6 +574,8 @@ export type StreamEvent =
   | {
       type: "message_complete";
       stopReason: "end_turn" | "tool_use" | "max_tokens";
+      /** A connected program did not say that these are all calls of its answer. */
+      callsMayBeMissing?: true;
       usage?: TokenUsage;
       /** Separate non-billable subscription telemetry for this provider round. */
       subscriptionUsage?: SubscriptionUsageTelemetry;

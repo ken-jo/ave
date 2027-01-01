@@ -62,7 +62,7 @@ import {
 import { SubscriptionAnswerText, type SubscriptionAnswerEvent } from "./subscription-answer-text.js";
 import { SUBSCRIPTION_SERVICE_FAILURE_CODES } from "./subscription-service-failure.js";
 import { isRecord } from "../shared/is-record.js";
-import { SubscriptionCallRound } from "./subscription-call-round.js";
+import { readAnswer, SubscriptionCallRound } from "./subscription-call-round.js";
 import { SubscriptionEventQueue } from "./subscription-event-queue.js";
 import { SubscriptionToolBridge } from "./subscription-tool-bridge.js";
 import { catalogChatModelIds } from "../shared/model-catalog/vendor-models.js";
@@ -117,7 +117,7 @@ export interface AcpSubscriptionTextSession {
     text: string,
     abortSignal?: AbortSignal,
     attachments?: readonly SubscriptionPromptAttachment[],
-    onToolAnnounced?: (id: string, title: string) => void,
+    onToolAnnounced?: (id: string, tool: string, answerComplete: boolean) => void,
   ): AsyncIterable<StreamEvent>;
   cancelActiveTurn(): Promise<void>;
   stop(): Promise<void>;
@@ -138,7 +138,7 @@ export interface AcpSubscriptionSessionTransport {
     readonly text: string;
     readonly abortSignal?: AbortSignal;
     readonly attachments?: readonly SubscriptionPromptAttachment[];
-    readonly onToolAnnounced?: (id: string, title: string) => void;
+    readonly onToolAnnounced?: (id: string, tool: string, answerComplete: boolean) => void;
   }): Promise<AcpSubscriptionPromptHandle>;
   cancelActivePrompt(): Promise<void>;
   stop(): Promise<void>;
@@ -287,7 +287,7 @@ export class AcpSubscriptionRuntimeRegistry {
         text: string,
         abortSignal?: AbortSignal,
         attachments?: readonly SubscriptionPromptAttachment[],
-        onToolAnnounced?: (id: string, title: string) => void,
+        onToolAnnounced?: (id: string, tool: string, answerComplete: boolean) => void,
       ): AsyncIterable<StreamEvent> {
         const prompt = await session.startPrompt({ text, abortSignal, attachments, ...(onToolAnnounced ? { onToolAnnounced } : {}) });
         for await (const event of prompt.events) yield event;
@@ -752,9 +752,9 @@ function codexReportedSubscriptionUsage(
   });
 }
 
-function deliverCalls(queue: SubscriptionEventQueue, calls: readonly StreamEvent[]): void {
+function deliverCalls(queue: SubscriptionEventQueue, calls: readonly StreamEvent[], mayMiss: boolean): void {
   for (const call of calls) queue.push(call);
-  queue.push({ type: "message_complete", stopReason: "tool_use" });
+  queue.push({ type: "message_complete", stopReason: "tool_use", ...(mayMiss ? { callsMayBeMissing: true } : {}) });
   queue.finish();
 }
 
@@ -767,8 +767,6 @@ class CodexSubscriptionTextSession implements SubscriptionTextSession {
     private readonly selection: SubscriptionChatRuntimeSelection,
     private readonly onUnsafeRequest: (kind: string) => void,
     private readonly bridge: SubscriptionToolBridge,
-    /** Kept across sessions: whether this Codex says when an answer is complete. */
-    private readonly endSignal: { trusted: boolean },
   ) {}
 
   streamTurn(
@@ -807,16 +805,15 @@ class CodexSubscriptionTextSession implements SubscriptionTextSession {
     let completed = false;
     let aborted = false;
     let unsafeRequest = false;
-    let endPromised = false;
+    let saysEnd = false;
     const answerCalls: { readonly callId: string; readonly tool: string; readonly input: string }[] = [];
     const round = new SubscriptionCallRound({
+      announcedOnly: () => saysEnd,
       blocked: () => aborted || unsafeRequest || this.stopped,
-      deliver: (calls) => deliverCalls(queue, calls),
+      deliver: (calls, mayMiss) => deliverCalls(queue, calls, mayMiss),
       stopProgram: () => this.cancelActiveTurn(),
       fail: () => queue.fail(new SubscriptionRuntimeServiceError("subscription-operation-failed",
         ...(unsafeRequest ? [subscriptionTransportFailure({ phase: "native-request", kind: "protocol" })] : []))),
-      endPromised: () => endPromised && this.endSignal.trusted,
-      onPromiseBroken: () => { this.endSignal.trusted = false; },
     });
     const onAbort = () => {
       if (aborted) return;
@@ -857,7 +854,11 @@ class CodexSubscriptionTextSession implements SubscriptionTextSession {
           openItem = null;
           pushAnswer(answer.settle(event.text));
         },
-        onRequestRetried: () => pushAnswer(answer.settle("")),
+        onRequestRetried: () => {
+          answerCalls.length = 0;
+          round.restart();
+          pushAnswer(answer.settle(""));
+        },
         onReasoningDelta: (event) => {
           round.seen();
           if (!round.closed && !aborted) queue.push({ type: "reasoning_delta", text: event.delta });
@@ -871,13 +872,8 @@ class CodexSubscriptionTextSession implements SubscriptionTextSession {
           this.onUnsafeRequest(request.kind);
           this.runtime.stop();
         },
-        onDynamicToolAnnounced: (callId, tool) => {
-          // The raw events name the calls in the order of the answer; this one comes when Codex starts a call.
-          if (!endPromised) round.announce(callId, this.bridge.hostToolName(tool) ?? tool);
-        },
         onRawEvent: (event) => {
-          // After the end of one answer nothing is promised until the next one shows itself.
-          endPromised = event.kind !== "end";
+          saysEnd = true;
           if (event.kind === "call") answerCalls.push(event);
           else if (event.kind === "answered") round.settle(event.callId);
           if (event.kind !== "end") { round.seen(); return; }
@@ -890,7 +886,12 @@ class CodexSubscriptionTextSession implements SubscriptionTextSession {
           }
           round.end();
         },
-        onDynamicToolCall: (call) => this.bridge.invoke(call.tool, call.arguments, call.callId),
+        onDynamicToolCall: (call) => {
+          const answer = this.bridge.invoke(call.tool, call.arguments, call.callId);
+          // A Codex that reports its calls has reported this one before it starts it. One that does not gets one call at a time.
+          if (!saysEnd) round.endUnsaid();
+          return answer;
+        },
       },
     );
     void turn.then(
@@ -953,11 +954,11 @@ class CodexSubscriptionTextSession implements SubscriptionTextSession {
     );
 
     try {
-      for await (const event of queue) yield event;
+      yield* readAnswer(queue, round, () => aborted || unsafeRequest || this.stopped);
     } finally {
       this.bridge.setHandler(null);
       abortSignal?.removeEventListener("abort", onAbort);
-      const handedOver = round.closed && !unsafeRequest;
+      const handedOver = round.handedOver && !unsafeRequest;
       round.stop();
       if (!completed && !handedOver) await this.cancelActiveTurn();
     }
@@ -1012,17 +1013,23 @@ class BridgedAcpSubscriptionTextSession implements SubscriptionTextSession {
     let completed = false;
     let aborted = false;
     let transportFailed = false;
-    // No sign of the end of an answer here. Grok Build sends all calls of an answer together, after the whole answer.
+    // Grok Build starts the calls after the whole answer and says so. Without that sign, the quiet time ends the answer.
+    let answerComplete = false;
     const round = new SubscriptionCallRound({
+      endsByQuiet: true,
       blocked: () => aborted || transportFailed || this.isUnsafeHostRequest() || this.stopped,
-      deliver: (calls) => deliverCalls(queue, calls),
+      deliver: (calls, mayMiss) => deliverCalls(queue, calls, mayMiss),
       stopProgram: () => this.cancelActiveTurn(),
       fail: () => queue.fail(new SubscriptionRuntimeServiceError("subscription-operation-failed")),
     });
-    const announce = (id: string, title: string) => {
-      // The program writes the title, so it may only pick one of the offered tools.
-      const name = this.bridge.hostToolName(title) ?? this.bridge.hostToolName(title.slice(title.lastIndexOf("__") + 2));
+    // Only with a call at the bridge: Grok Build answers a call that it refuses itself, and goes on.
+    const endIfHeld = () => { if (answerComplete && round.holding) round.end(); };
+    const announce = (id: string, tool: string, complete: boolean) => {
+      // The program writes the name, so it may only pick one of the offered tools.
+      const name = this.bridge.hostToolName(tool) ?? this.bridge.hostToolName(tool.slice(tool.lastIndexOf("__") + 2));
       if (name) round.announce(id, name);
+      answerComplete = complete;
+      endIfHeld();
     };
     const onAbort = () => {
       if (aborted) return;
@@ -1032,7 +1039,11 @@ class BridgedAcpSubscriptionTextSession implements SubscriptionTextSession {
       void this.cancelActiveTurn().catch(() => undefined);
     };
     abortSignal?.addEventListener("abort", onAbort, { once: true });
-    this.bridge.setHandler((call) => round.hold(call));
+    this.bridge.setHandler((call) => {
+      const answer = round.hold(call);
+      endIfHeld();
+      return answer;
+    });
 
     void (async () => {
       try {
@@ -1066,11 +1077,11 @@ class BridgedAcpSubscriptionTextSession implements SubscriptionTextSession {
     })();
 
     try {
-      for await (const event of queue) yield event;
+      yield* readAnswer(queue, round, () => aborted || this.isUnsafeHostRequest() || this.stopped);
     } finally {
       this.bridge.setHandler(null);
       abortSignal?.removeEventListener("abort", onAbort);
-      const handedOver = round.closed && !transportFailed && !this.isUnsafeHostRequest();
+      const handedOver = round.handedOver && !transportFailed && !this.isUnsafeHostRequest();
       round.stop();
       if (!completed && !handedOver) await this.cancelActiveTurn();
     }
@@ -1103,7 +1114,6 @@ export class SubscriptionRuntimeService {
   private readonly planUsage = new SubscriptionPlanUsageStore();
   private readonly safelyVerified = new Set<SubscriptionRuntimeId>();
   private readonly safetyEpochByProvider = new Map<SubscriptionRuntimeId, number>();
-  private readonly codexEndSignal = { trusted: true };
   private readonly activeSessions = new Set<SubscriptionTextSession>();
   // One per service: what an answered request showed about the CLI's cache markers holds for the next conversation too.
   private readonly claudeCodeCacheMarks = new ClaudeCodeCacheMarks(
@@ -1584,7 +1594,6 @@ export class SubscriptionRuntimeService {
             effectiveSelection,
             (kind) => this.rejectUnsafeRequest("codex", kind),
             bridge,
-            this.codexEndSignal,
           ), safetyEpoch);
         }
         if (isClaudeCodeSubscriptionProviderId(effectiveSelection.provider)) {

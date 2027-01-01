@@ -78,7 +78,7 @@ import { currentHostTerminalTurn } from "../../tools/host-terminal-turn.js";
 import { clearTurnDenials, clearUnansweredInTurn, UNANSWERED_REPEAT_LIMIT } from "../../tools/pipeline/turn-denials.js";
 import { t } from "../../i18n/index.js";
 import { createLogger } from "../../lib/logger.js";
-import { holdCallsOverLimit, overLimitText, toolRoundLimit } from "./tool-round-limit.js";
+import { countedNames, holdCallsOverLimit, overLimitText, toolRoundLimit } from "./tool-round-limit.js";
 import { getLlmVendorSettings } from "../../shared/llm-vendor-defaults.js";
 import { apiRoundLlmSettings } from "./round-llm-settings.js";
 import { planReasoning } from "../llm/reasoning-plan.js";
@@ -1197,9 +1197,12 @@ export async function queryLoop(
         thought: carryThoughtAtStreamStart + streamedThought,
       });
       // A failed round's shown text stays above the notice that ends the turn. Not marked interrupted: nobody stopped it.
-      const keepShownText = () => {
-        const { content } = renderPartial();
-        if (content.trim() === "") return;
+      const keepShownText = (droppedCalls: readonly string[] = []) => {
+        const shown = renderPartial().content;
+        // The next request shows the model this row, so it learns here that its calls did nothing.
+        const dropped = droppedCalls.length > 0 ? t("be_conversationLoop.toolCallsDropped", { names: countedNames(droppedCalls) }) : "";
+        const content = [shown, dropped].filter((part) => part.trim() !== "").join("\n\n");
+        if (content === "") return;
         self.history.append({
           role: "assistant",
           content,
@@ -1496,7 +1499,7 @@ export async function queryLoop(
         }
         callbacks?.onError?.(stream.userMessage, "stream-error", stream.classification);
         // A declined answer stays out: later requests keep being declined while its text is in them.
-        if (stream.classification !== "refusal") keepShownText();
+        if (stream.classification !== "refusal") keepShownText(stream.droppedCalls);
         self.history.append({
           role: "assistant",
           content: stream.userMessage,
@@ -1545,7 +1548,7 @@ export async function queryLoop(
       // Keep cache reads and writes separate for their distinct prices.
       if (stream.usage) recordProviderUsage(stream.usage, true);
 
-      const { text: streamText, thought: thoughtContent, thinkingBlocks: roundThinkingBlocks, thoughtVendor, toolCalls: writtenToolCalls } = stream;
+      const { text: streamText, thought: thoughtContent, thinkingBlocks: roundThinkingBlocks, thoughtVendor, toolCalls: writtenToolCalls, callsMayBeMissing } = stream;
       // A terminal frame can accompany malformed arguments. Never execute it or leave an
       // unanswered call in the journal. Let the model correct it within the same round budget.
       const conflictingStop = scope.fileBatches && stream.stopReason === "end_turn" && writtenToolCalls.length > 0;
@@ -2108,7 +2111,8 @@ export async function queryLoop(
           ? { ...withPointer, directoryInstructions: directoryInstructions.attached }
           : withPointer;
         const misfit = tr.is_error === true && tr.refusedBeforeRun !== true ? misfits.get(tr.tool_use_id) : undefined;
-        const content = misfit === undefined ? tr.content : `${tr.content}\n\n${misfit}`;
+        const notes = [misfit, callsMayBeMissing && tr.tool_use_id === toolUsesForExecutor.at(-1)?.id ? t("be_conversationLoop.toolCallsMayBeMissing") : undefined];
+        const content = [tr.content, ...notes.filter((note) => note !== undefined)].join("\n\n");
         noteFirstBrowserResult(toolUse?.name, self.history.appendToolResult({
           role: "tool_result",
           toolUseId: tr.tool_use_id,
