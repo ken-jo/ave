@@ -143,6 +143,7 @@ describe.runIf(NATIVE)("native Linux shell container boundary", () => {
 
   async function prepare(commandLine: string, options: {
     readonly allowRead?: readonly string[]; readonly allowWrite?: readonly string[]; readonly denyRead?: readonly string[];
+    readonly cwd?: string;
     readonly env?: Readonly<Record<string, string>>; readonly timeoutMs?: number; readonly backgroundable?: boolean;
   } = {}) {
     const lease = createContainedShellLifecycle();
@@ -151,7 +152,7 @@ describe.runIf(NATIVE)("native Linux shell container boundary", () => {
       context: { approvalSurface: "unavailable", sessionId: undefined, workspaceRoot: work } });
     lease.onRevoke(invocation.release);
     const launch = await prepareMxcPosixShellLaunch({
-      commandLine, egressToken: invocation.token, cwd: work,
+      commandLine, egressToken: invocation.token, cwd: options.cwd ?? work,
       allowRead: options.allowRead ?? [], allowWrite: options.allowWrite ?? [work, home],
       denyRead: options.denyRead ?? [], floorPierces: [], timeoutMs: options.timeoutMs ?? 12_000,
       backgroundable: options.backgroundable,
@@ -168,6 +169,18 @@ describe.runIf(NATIVE)("native Linux shell container boundary", () => {
     child.stderr.setEncoding("utf8").on("data", (value: string) => { stderr += value; });
     return completion.then(exit => ({ ...exit, stdout, stderr }));
   }
+
+  it.each(["[id]", "{a,b}", "what?", "all*"])("starts in a folder that is really named %s", async name => {
+    const folder = join(work, "app", name), closed = join(folder, "closed");
+    mkdirSync(closed, { recursive: true });
+    writeFileSync(join(closed, "key.txt"), "closed-word");
+    writeFileSync(join(folder, "open.txt"), "open-word");
+    const { launch } = await prepare("cat open.txt; echo written > new.txt; cat closed/key.txt", { cwd: folder, allowWrite: [folder, home], denyRead: [closed] });
+    const result = await run(launch);
+    expect(result.stdout, result.stderr).toContain("open-word");
+    expect(readFileSync(join(folder, "new.txt"), "utf8")).toBe("written\n");
+    expect(`${result.stdout}${result.stderr}`).not.toContain("closed-word");
+  });
 
   it("blocks a live office pipe from the holder, offline holder and shell while the host connects", async (context) => {
     const office = selectOfficeFixture(process.env.AVE_REQUIRE_SANDBOX_CASES === "1");
