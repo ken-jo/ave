@@ -151,24 +151,32 @@ describe.each(SHELLS)("the commands Ave builds for git in %s", (dialect) => {
     expect(throughShell()).toEqual([]);
   });
 
-  it("bring what was fetched into the project, also nothing, and into a shallow one", async () => {
+  const fetched = async (cwd: string, over: Partial<Extract<UnattendedGitStep, { kind: "fetch" }>> = {}): Promise<void> => {
+    const result = await run(dialect, fetch(over), { cwd });
+    expect(result, result.output).toMatchObject({ isError: false });
+    expect(result.output).not.toContain("FETCH_HEAD was not written");
+  };
+  const pushedWithHousekeeping = (): void => {
     git(project, "remote", "add", "origin", "ssh://git@example.test/remote.git");
     for (const name of ["a", "b", "c"]) git(project, "commit", "-q", "--allow-empty", "-m", name);
     git(project, "push", "-q", "origin", "HEAD:main", "HEAD:old");
     // Housekeeping is due each time.
     for (const key of ["gc.autoDetach", "maintenance.autoDetach"]) git(root, "config", "--global", key, "false");
     git(root, "config", "--global", "gc.auto", "1");
-    const fetched = async (cwd: string, over: Partial<Extract<UnattendedGitStep, { kind: "fetch" }>> = {}): Promise<void> => {
-      const result = await run(dialect, fetch(over), { cwd });
-      expect(result, result.output).toMatchObject({ isError: false });
-      expect(result.output).not.toContain("FETCH_HEAD was not written");
-    };
-    await fetched(project);
-    expect(git(project, "rev-parse", "origin/old")).toBe(git(project, "rev-parse", "HEAD"));
-    await fetched(project);
+  };
+  const shallowClone = (): string => {
     const shallow = join(project, "shallow");
     git(project, "clone", "-q", "--depth", "1", `file://${toForwardSlashes(remote).replace(/^(?!\/)/u, "/")}`, shallow);
     git(shallow, "remote", "set-url", "origin", "ssh://git@example.test/remote.git");
+    return shallow;
+  };
+
+  it("bring what was fetched into the project, also nothing, and into a shallow one", async () => {
+    pushedWithHousekeeping();
+    await fetched(project);
+    expect(git(project, "rev-parse", "origin/old")).toBe(git(project, "rev-parse", "HEAD"));
+    await fetched(project);
+    const shallow = shallowClone();
     const tip = theirs("new.txt", ":old");
     await fetched(shallow);
     expect(git(shallow, "rev-list", "--count", "origin/main")).toBe("2");
@@ -180,8 +188,18 @@ describe.each(SHELLS)("the commands Ave builds for git in %s", (dialect) => {
     expect(git(project, "rev-parse", "FETCH_HEAD")).toBe(tip);
     await fetched(project, { refs: ["main"] });
     expect(readFileSync(join(project, ".git", "FETCH_HEAD"), "utf8")).toBe(`${tip}\t\tbranch 'main' of ssh://example.test/remote\n`);
-    // Without a name it lists everything fetched, and the project has each object. A linked working tree and a nested repository have a file of their own, and
-    // the shallow one asks for one branch only.
+    expect(git(project, "fsck", "--connectivity-only")).toBe("");
+    expect(throughShell()).toEqual([]);
+  });
+
+  // A linked working tree and a nested repository have a file of their own, and the shallow one asks for one branch only.
+  it("list everything fetched where no name was given, with each object in the project, its linked working tree and a shallow one", async () => {
+    pushedWithHousekeeping();
+    git(project, "fetch", "-q", "origin");
+    const shallow = shallowClone();
+    theirs("new.txt", ":old");
+    for (const cwd of [project, shallow]) git(cwd, "fetch", "-q", "origin");
+    git(project, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
     git(project, "worktree", "add", "-q", "--detach", "tree");
     const other = join(root, "other");
     git(other, "tag", "-a", "-m", "one", "one");
