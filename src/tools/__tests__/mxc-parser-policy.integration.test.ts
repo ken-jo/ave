@@ -61,16 +61,14 @@ const HOME_FLOOR_NAMES = [
   ".vscode", ".yarn", ".yarnrc.yml", ".zprofile", ".zshrc", "bunfig.toml", "lefthook.yml", "mise.toml",
 ];
 
-// The parser's working directory and HOME, read back from its one write grant and one read grant.
+// The parser works in its own HOME, its one grant.
 function expectMinimalParserPolicy(launch: Launch): void {
   expect(launch.discovery).toBeUndefined();
   const [home = ""] = launch.grants.readwrite;
-  const [cwd = ""] = launch.grants.readonly;
   expect(launch.grants.readwrite).toEqual([home]);
-  expect(launch.grants.readonly).toEqual([cwd]);
-  expect(cwd).toMatch(/\\ave-ps-parse-[^\\]+$/u);
+  expect(launch.grants.readonly).toEqual([]);
   expect(launch.grants.denied.map(path => path.slice(home.length + 1)).sort()).toEqual([...HOME_FLOOR_NAMES].sort());
-  const related = (path: string) => [cwd, home].some(root => isWindowsPathAtOrUnder(path, root) || isWindowsPathAtOrUnder(root, path));
+  const related = (path: string) => isWindowsPathAtOrUnder(path, home) || isWindowsPathAtOrUnder(home, path);
   expect(launch.rows.filter(path => !related(path))).toEqual([]);
 }
 
@@ -79,7 +77,7 @@ async function parseOnce(project: string): Promise<void> {
 }
 
 describe.runIf(process.platform === "win32")("MXC pre-card parser policy", () => {
-  it("gives the parser only its working directory and HOME", TIMEOUT, async (testContext) => {
+  it("gives the parser only its HOME", TIMEOUT, async (testContext) => {
     await inContainer(testContext.skip, () => [], async ({ project, launches }) => {
       await parseOnce(project);
       const all = launches();

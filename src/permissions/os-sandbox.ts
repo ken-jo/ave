@@ -260,7 +260,7 @@ const windowsDocumentsPathScope = new AsyncLocalStorage<{
   readonly resolvePath: () => string;
 }>();
 
-function scopedWindowsDocumentsPath(): (() => string) | undefined {
+export function scopedWindowsDocumentsPath(): (() => string) | undefined {
   const scope = windowsDocumentsPathScope.getStore();
   return scope?.session === sandboxSession ? scope?.resolvePath : undefined;
 }
@@ -1289,6 +1289,11 @@ export function getProtectedReadDenyFloor(): readonly string[] {
  */
 export function getHostReadDenyFloor(): readonly string[] {
   return [...getProtectedReadDenyPaths(), mxcRuntimeRootFloorPath()];
+}
+
+/** The settings object in force. A new one stands for every change of policy. */
+export function getSandboxPolicySettings(): Pick<TrustedSandboxSettings, "userDataDir" | "denyRead" | "denyWrite"> | undefined {
+  return _baseTrustedSettings;
 }
 
 /** The read denies the user configured, which no host pierce covers. */

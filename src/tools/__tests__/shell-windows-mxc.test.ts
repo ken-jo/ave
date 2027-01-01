@@ -1,4 +1,5 @@
 import type { ChildProcess } from "node:child_process";
+import { _resetParserContainerRulesForTest } from "../parser-container-rules.js";
 import * as nativeImageEvidence from "../../permissions/rules/windows-shell-executable.js";
 import * as imageHold from "../../permissions/mxc-supervisor-image-hold.js";
 import * as pathKindLauncher from "../../main/windows-paths/path-kind-launcher.js";
@@ -582,6 +583,7 @@ describe("builtin shell — Windows MXC containers", () => {
   });
 
   beforeEach(() => {
+    _resetParserContainerRulesForTest();
     vi.mocked(holdHostShellSpawnDirectory).mockImplementation(async (_authorization, identity) => ({
       assertHeld() {}, command: (executable, args) => ({ executable, args: [...args] }),
       launcherArgs: identity === undefined ? [] : ["--hold"],
@@ -921,7 +923,7 @@ describe("builtin shell — Windows MXC containers", () => {
           expect(vi.getTimerCount()).toBe(0);
           expect(pending.size).toBe(1);
           expect(existsSync(parseDirectory)).toBe(true);
-          expect(sandboxHomeMock.onCleanup).toHaveBeenCalledTimes(run);
+          expect(sandboxHomeMock.onCleanup).toHaveBeenCalledTimes(2 * run);
 
           // The parser ceiling settles while the acquisition is still waiting for the helper's close.
           await vi.advanceTimersByTimeAsync(400);
@@ -933,8 +935,8 @@ describe("builtin shell — Windows MXC containers", () => {
           expect(outcome).toHaveBeenCalledOnce();
           expect(helper.child.kill).toHaveBeenCalledOnce();
           expect(existsSync(parseDirectory)).toBe(false);
-          expect(sandboxHomeMock.onCleanup).toHaveBeenCalledTimes(run + 1);
-          const home = sandboxHomeMock.onCleanup.mock.calls[run]?.[0];
+          expect(sandboxHomeMock.onCleanup).toHaveBeenCalledTimes(2 * run + 2);
+          const home = sandboxHomeMock.onCleanup.mock.lastCall?.[0];
           if (home === undefined) throw new Error("Expected the sandbox home cleanup");
           expect(existsSync(home)).toBe(false);
           expect(mxcLaunchMock.prepare).not.toHaveBeenCalled();
@@ -1627,7 +1629,7 @@ describe("builtin shell — Windows MXC containers", () => {
       bootMxcShells();
       const result = await executePowerShell({ ...context("ps-mxc-floor"), cwd: workspace, extraAllowedDirectories: [workspace] });
       expect(result.isError).toBe(false);
-      const [launch] = mxcLaunchMock.prepare.mock.calls[0] as [{ filesystem: { allowWrite: string[]; denyWrite: string[]; allowRead: string[]; denyRead: string[]; floorPierces?: string[] } }];
+      const [launch] = mxcLaunchMock.prepare.mock.lastCall as unknown as [{ filesystem: { allowWrite: string[]; denyWrite: string[]; allowRead: string[]; denyRead: string[]; floorPierces?: string[] } }];
       const { filesystem } = launch;
       expect(filesystem.allowWrite).toContain(workspace);
       const pathKey = (path: string) => path.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
@@ -2607,6 +2609,41 @@ describe("builtin shell — Windows MXC containers", () => {
     expect(egressInvocationOwner(container.token())).toBeUndefined();
     expect(existsSync(container.home())).toBe(false);
     expect(childProcessMock.spawn.mock.calls.some(([, args]) => (args as readonly string[]).includes("eyJ9"))).toBe(false);
+  });
+
+  it.runIf(ORIGINAL_PLATFORM === "win32")("gives a later parser the rules a fresh preparation gives it, in any session and project", async () => {
+    bootMxcShells();
+    const project = () => realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-parser-rules-")));
+    const [one, two] = [project(), project()];
+    const compose = vi.spyOn(osSandbox, "getBuiltinShellReadPolicy");
+    const parserOf = async (session: string, cwd: string, command: string) => {
+      mxcLaunchMock.prepare.mockClear();
+      expect((await executePowerShell({ ...context(session), cwd, extraAllowedDirectories: [cwd] }, command)).isError).toBe(false);
+      const { cwd: folder, sandboxHome, filesystem, rowScope } = (mxcLaunchMock.prepare.mock.calls[0] as unknown as [PrepareMxcShellLaunchInput])[0];
+      const name = win32.basename(sandboxHome);
+      const text = JSON.stringify({ folder, filesystem, rowScope });
+      return { folder, sandboxHome, filesystem, text: text.replaceAll(name, "HOME").replaceAll(name.toLowerCase(), "home") };
+    };
+    try {
+      const first = await parserOf("parser-rules-a", one, "Write-Output a");
+      expect(compose).toHaveBeenCalledTimes(2);
+      const later = await parserOf("parser-rules-b", two, "Write-Output b");
+      expect(compose).toHaveBeenCalledTimes(3);
+      _resetParserContainerRulesForTest();
+      const fresh = await parserOf("parser-rules-b", two, "Write-Output b");
+      expect(compose).toHaveBeenCalledTimes(5);
+      expect(later.text).toBe(fresh.text);
+      expect(later.sandboxHome).not.toBe(first.sandboxHome);
+      for (const parser of [first, later, fresh]) {
+        expect(parser.folder).toBe(parser.sandboxHome);
+        expect(parser.filesystem.allowWrite).toEqual([parser.sandboxHome]);
+        expect(JSON.stringify(parser.filesystem)).not.toContain("mxc-parser-rules-");
+      }
+      const loading = await parserOf("parser-rules-b", two, "# using\nWrite-Output b");
+      expect(loading.folder).toBe(two);
+    } finally {
+      for (const folder of [one, two]) rmSync(folder, { recursive: true, force: true });
+    }
   });
 
   it.each(["launch environment", "read policy"] as const)("releases the isolated HOME when the %s cannot be built", async (stage) => {
