@@ -2309,13 +2309,16 @@ export class PermissionManager {
     const mayBeAllowedCommand = category === "shell" && context.conversationAnswers !== undefined && context.trustOrigin === "file-content";
     const afterReading = allowedForConversation || context.onlyFileReads === true && (category === "write" || category === "shell");
     const mayBeProjectWork = category === "shell" && (context.readInPersonsTurn === true || context.commandLineAllow === true);
-    const mayBeUnattendedEdit = category === "write" && isProjectFileEdit({ name: toolName, source }) && context.onlyReadContent === true && this.isUnattendedCommandLineRun(context);
-    const mayLift = (mayBeAllowedCommand || afterReading || mayBeProjectWork || mayBeUnattendedEdit) && context.floor?.code === "other-principal" && source === "builtin";
+    // In Allow a change in the project that can be restored goes on after content from outside (owner answers 2027-01-01).
+    const mayBeProjectEdit = category === "write" && context.fileWritePolicy !== undefined && context.onlyReadContent === true && this.modeFor(context) === "allow"
+      && (context.readInPersonsTurn === true || this.isUnattendedCommandLineRun(context))
+      && turnExtensionPolicyContext.getStore()?.withholdSessionAuthority !== true && registeredUnattendedStageOf(context.sessionId) === undefined;
+    const mayLift = (mayBeAllowedCommand || afterReading || mayBeProjectWork || mayBeProjectEdit) && context.floor?.code === "other-principal" && source === "builtin";
     return withLocalityDecision(() => {
       if (mayLift) {
         const before = this.evaluatePermissionInDecision(toolName, source, category, overlayTriggerOrigin, { ...context, floor: undefined, floorSetAside: true, reportUnattendedDenials: false });
         if (mayBeAllowedCommand && before.pipelineRequest?.shellConversationGranted || mayBeProjectWork && before.pipelineRequest?.shell?.projectWork && this.runsAfterOutsideContent(before.pipelineRequest, context) || afterReading && this.isWorkAfterReading(before.pipelineRequest, category, context)
-          || mayBeUnattendedEdit && this.isRestorableProjectEdit(before.pipelineRequest)) return before;
+          || mayBeProjectEdit && this.isRestorableProjectEdit(before.pipelineRequest, context)) return before;
         // Outside the project the floor stays, so the person answers and no reviewer; the card may be answered for the conversation.
         if (category === "write" && context.fileWritePolicy?.insideProject === false && context.onlyFileReads && context.conversationAnswers !== undefined
           && this.asksOnlyAfterReading(before.pipelineRequest, context)) context = { ...context, conversationOffered: true };
@@ -2331,10 +2334,11 @@ export class PermissionManager {
       && context.sessionId !== undefined && registeredUnattendedStageOf(context.sessionId) === undefined && approvalConversationRoot(context.sessionId) === context.sessionId;
   }
 
-  /** The edit runs without the floor of what was read, stays in the project folders, and can be undone. */
-  private isRestorableProjectEdit(request: PermissionDecisionRequest): boolean {
+  /** The change runs without the floor of what was read, stays in the project folders, can be undone, and copies no secret or protected file. */
+  private isRestorableProjectEdit(request: PermissionDecisionRequest, context: PermissionCheckContext): boolean {
     const decision = decidePermission(request);
-    return decision.outcome === "allow" && decision.requiresCodeCheckpoint === true && request.fileWrite?.insideProject === true;
+    return decision.outcome === "allow" && decision.requiresCodeCheckpoint === true && request.fileWrite?.insideProject === true && !request.secretRead
+      && this.namesNoSecret(request, context) && !(request.paths ?? []).some((path) => [path.lexical, path.canonical].some((spelling) => protectedControlEntryFor(spelling) !== undefined));
   }
 
   /** The request runs without a card. With a person here it would in Default as well: after content from outside no mode answers more for
@@ -2364,6 +2368,10 @@ export class PermissionManager {
   private asksOnlyAfterReading(request: PermissionCheckResult["pipelineRequest"], context: PermissionCheckContext): request is PermissionDecisionRequest {
     if (!request || request.floor || request.admissionDenial || request.exfiltration || request.secretRead || request.manualRerun ||
         request.headless && !isOwnComputerJob(context.remoteControllerAuthority) || request.unattended || request.routineTurn || request.ownerAway || request.userOwnedSurface) return false;
+    return this.namesNoSecret(request, context);
+  }
+
+  private namesNoSecret(request: PermissionDecisionRequest, context: PermissionCheckContext): boolean {
     const evidenceFor = createPermissionPathEvidence(context.invocationCwd ?? context.projectRulesCwd ?? process.cwd());
     return (request.paths ?? []).every((path) => evidenceFor(path).secret === null);
   }

@@ -706,7 +706,8 @@ describe("work after reading a file", () => {
     });
     let content = "";
     /** Whether the call ran; a refusal must be the one that nobody can approve, and no card may show. */
-    const ran = async ([name, input]: Call, { before = [WEB, READ], options = commandLine(), mode = "allow", rule, helper, joins, deps = {} }: {
+    const ran = async ([name, input]: Call, { before = [WEB, READ], options = commandLine(), mode = "allow", rule, helper, joins, card = false, deps = {} }: {
+      card?: boolean;
       joins?: (loop: ConversationLoop) => string;
       before?: readonly StreamEvent[][]; options?: (sessionId: string) => RunTurnOptions; mode?: "strict" | "auto" | "allow"; rule?: { pattern: string; action: "deny" | "ask" }; helper?: boolean; deps?: Record<string, unknown>;
     } = {}): Promise<boolean> => {
@@ -722,7 +723,7 @@ describe("work after reading a file", () => {
       if (rule) loop.deps.permissionManager?.setRules([rule]);
       await turn(loop, "do it", options(loop.sessionId));
       if (joins) expect(queued).toEqual(["queued"]);
-      expect(requestAndWait).not.toHaveBeenCalled();
+      expect(requestAndWait.mock.calls.filter(([request]) => request.toolName === name), `${name} ${JSON.stringify(input)}`).toHaveLength(card ? 1 : 0);
       const result = loop.getHistory().getMessages().findLast((row) => row.role === "tool_result" && row.toolName === name);
       if (result?.role !== "tool_result") throw new Error("the call has no result");
       content = String(result.content);
@@ -792,15 +793,36 @@ describe("work after reading a file", () => {
       expect(await ran(["read_file", { path: ".env" }], { before: [], options: commandLine(false) })).toBe(true);
     });
 
-    it("deletes through a patch only what can be restored, and nothing after a page and a file", async () => {
-      const patch: Call = ["apply_patch", { patch: "*** Begin Patch\n*** Delete File: notes.md\n*** End Patch" }];
-      const mixed: Call = ["apply_patch", { patch: "*** Begin Patch\n*** Add File: out.md\n+new\n*** Delete File: notes.md\n*** End Patch" }];
-      const moved: Call = ["apply_patch", { patch: "*** Begin Patch\n*** Update File: notes.md\n*** Move to: out.md\n@@\n-read me\n+changed\n*** End Patch" }];
-      expect(await ran(patch, { before: [READ] })).toBe(true);
-      for (const before of [[WEB, READ], [READ, WEB]]) for (const tool of [patch, mixed, moved, ["delete_file", { path: "notes.md" }]] as const) expect(await ran(tool, { before }), tool[0]).toBe(false);
+    const away: readonly Call[] = [
+      ["delete_file", { path: "notes.md" }], ["copy_path", { sourcePath: "notes.md", destinationPath: "out.md" }],
+      ["apply_patch", { patch: "*** Begin Patch\n*** Delete File: notes.md\n*** End Patch" }],
+      ["apply_patch", { patch: "*** Begin Patch\n*** Add File: out.md\n+new\n*** Delete File: notes.md\n*** End Patch" }],
+      ["apply_patch", { patch: "*** Begin Patch\n*** Update File: notes.md\n*** Move to: out.md\n@@\n-read me\n+changed\n*** End Patch" }],
+    ];
+    // Owner answers 2027-01-01: in Allow a restorable change in the project does not ask after content from outside, with a person here too.
+    it.each(["web_fetch", "plugin_lookup", "mcp_lookup", "agent_spawn"])("changes, deletes and copies in the project in Allow with a person here after %s and a file", async (source) => {
+      const person = { deps: { approvalSurface: undefined }, options: userKeyboardTurn };
+      for (const before of [[call(source), READ], [READ, call(source)]]) {
+        for (const tool of [...inside(".").slice(4), ...away]) {
+          expect(await ran(tool, { ...person, before }), tool[0]).toBe(true);
+          await ran(tool, { ...person, before, mode: "strict", card: true });
+        }
+        for (const path of ["../outside/o.md", ".env", ".git/config"]) {
+          await ran(["write_file", { path, content: "changed" }], { ...person, before, card: true });
+          await ran(["copy_path", { sourcePath: path, destinationPath: "out.md" }], { ...person, before, card: true });
+        }
+      }
+      await ran(inside(".")[4], { ...person, card: true, options: () => ({ inputOrigin: "agent-message" }) });
       const available = vi.spyOn(codeCheckpoints, "isCodeCheckpointAvailable").mockResolvedValue(false);
       onTestFinished(() => available.mockRestore());
-      expect(await ran(inside(".")[4])).toBe(false);
+      for (const tool of [inside(".")[4], away[0]]) await ran(tool, { ...person, card: true });
+    });
+
+    it("deletes and copies only what can be restored, whatever was read before", async () => {
+      for (const before of [[READ], [WEB, READ], [READ, WEB]]) for (const tool of away) expect(await ran(tool, { before }), tool[0]).toBe(true);
+      const available = vi.spyOn(codeCheckpoints, "isCodeCheckpointAvailable").mockResolvedValue(false);
+      onTestFinished(() => available.mockRestore());
+      for (const tool of [inside(".")[4], ...away]) expect(await ran(tool), tool[0]).toBe(false);
     });
 
     const refused: readonly Call[] = [
