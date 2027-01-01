@@ -127,7 +127,7 @@ import { createAveHomeBoundarySnapshot } from "../permissions/ave-home-boundary-
 import { openEgressInvocation, type ShellEgressContext } from "../permissions/egress-invocations.js";
 import { isWindowsPathAtOrUnder, mayIndicateMxcShellStartupFailure, mxcLauncherBackendCause, MXC_BASH_UNAVAILABLE_MESSAGE, MxcProtectedReadCoverageError, type MxcProtectedReadScan, parseMxcLauncherBackendError, powerShellMxcCommandLine } from "../permissions/mxc-windows.js";
 import { recheckWindowsContainerBackendAfterShellFailure, type WindowsBackendObservation } from "../permissions/windows-confinement-evidence.js";
-import { prepareMxcPosixShellLaunch } from "./mxc-posix-shell-launch.js";
+import { prepareMxcPosixShellLaunch, type WaitingPosixShell } from "./mxc-posix-shell-launch.js";
 import { isReleasableCommand } from "../permissions/mxc-extension-protocol.js";
 import { MxcCwdChangedError } from "../permissions/mxc-shell-supervisor-client.js";
 import { isSeatbeltProfileTooLarge } from "../permissions/seatbelt-profile.js";
@@ -3377,11 +3377,25 @@ function waitingShellMisfit(input: Parameters<typeof runPosixContainerShell>[0])
     ? "new repository" : isReleasableCommand(input.commandLine) ? undefined : "too long";
 }
 
-/** A shell already on its way holds the warm supervisor, so that waiting for it is quicker than a start from cold. */
-async function standingShell(reserved: ReservedShell, signal: AbortSignal | undefined) {
-  signal?.addEventListener("abort", reserved.release, { once: true });
-  try { return await reserved.ready; }
-  finally { signal?.removeEventListener("abort", reserved.release); }
+/** About the time of an ordinary start: a waiting shell that takes longer has no gain left to give. */
+const WAITING_SHELL_START_LIMIT_MS = 300;
+
+/** A shell already on its way holds the warm supervisor, so that a short wait for it is quicker than a start from cold. */
+function standingShell(reserved: ReservedShell, signal: AbortSignal | undefined): Promise<WaitingPosixShell | undefined> {
+  return new Promise((resolve) => {
+    const settle = (shell: WaitingPosixShell | undefined): void => {
+      clearTimeout(limit);
+      signal?.removeEventListener("abort", giveUp);
+      resolve(shell);
+    };
+    const giveUp = (): void => {
+      reserved.release();
+      settle(undefined);
+    };
+    const limit = setTimeout(giveUp, WAITING_SHELL_START_LIMIT_MS);
+    signal?.addEventListener("abort", giveUp, { once: true });
+    void reserved.ready.then(settle, giveUp);
+  });
 }
 
 async function runPosixContainerShell(input: {

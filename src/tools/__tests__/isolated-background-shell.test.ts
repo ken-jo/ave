@@ -383,10 +383,20 @@ describe.skipIf(process.platform === "win32")("isolated background Bash", () => 
       await start;
     });
 
+    it("starts a shell of the command's own when the waiting one hangs in its start", async () => {
+      const release = vi.fn();
+      waiting.reserved = { release, ready: new Promise(() => {}) };
+      const run = fixture(undefined, undefined, undefined, "grant");
+      const result = await run.start(false);
+      expect(result.isError).toBe(false);
+      expect(release).toHaveBeenCalled();
+      expect(vi.mocked(prepareMxcPosixShellLaunch).mock.calls.map(([input]) => input.waiting)).toEqual([undefined]);
+    });
+
     it("lets a stop end the wait for a shell that is still starting", async () => {
       const ready = deferred<undefined>();
       const asked = deferred<void>();
-      const release = vi.fn(() => ready.resolve(undefined));
+      const release = vi.fn();
       waiting.reserved = { release, get ready() { asked.resolve(); return ready.promise; } };
       const run = fixture();
       const start = run.start(false);
