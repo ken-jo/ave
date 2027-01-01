@@ -40,7 +40,7 @@ const entries: Readonly<Record<string, readonly string[]>> = {
   "src/tools/file-read-core.ts": ["assertReadableInDecision(inputPath", "assertReadableInDecision(path"],
   "src/tools/guarded-file-transfer.ts": ["ensureFileAccess(path, context", "containsPath(source.path, lexicalDestination)", "containsPath(source.path, this.summary.destinationPath)"],
   "src/tools/file-tools.ts": ["policy.admissionDenied(path)", "opts.skip(path)"],
-  "src/tools/grep-search.ts": ["policy.admissionDenied(path)", "checkBoundSearchPath(path, cwd, roots, policy)", "judgedPathNamesOpenedFile(judged, opened)", "admissionDeniedFilePattern(root)", "localFs.stat(route)"],
+  "src/tools/grep-search.ts": ["rules.refuses(", "rules.locate(", "judgedPathNamesOpenedFile(file.judged, file.opened)", "admissionDeniedFilePattern(root)", "localFs.stat(route)"],
   "src/ipc/domains/workspace.ts": ["isSensitiveEntry(sensitivePath)", "listedEntryType(ent, full)"],
   // The registered-roots reader moved here from the workspace channel so the headless host can list projects too.
   "src/permissions/workspace-authorized-roots.ts": ["sanitizeRuntimeAllowedDirectories(additional)"],
