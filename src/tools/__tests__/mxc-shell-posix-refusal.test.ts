@@ -256,8 +256,9 @@ describe("POSIX container launch requests and refusals", () => {
     // Captured from the macOS launch path at e9fe029116; the profile's own write denies name the wildcard alone since.
     const fixture = new URL("../../permissions/__tests__/fixtures/seatbelt-shell-request-baseline.txt", import.meta.url);
     // Unattended launches suppress system configuration even without the repository overlay.
-    const expectedEnv = mode === "unattended"
-      ? ["PATH=/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_SYSTEM=/dev/null"] : ["PATH=/usr/bin:/bin"];
+    const expectedEnv = ["PATH=/usr/bin:/bin", ...(mode === "unattended" ? ["GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_SYSTEM=/dev/null"] : []),
+      // Git's own clean-up ends before the command does.
+      "GIT_CONFIG_KEY_0=gc.autoDetach", "GIT_CONFIG_VALUE_0=false", "GIT_CONFIG_KEY_1=maintenance.autoDetach", "GIT_CONFIG_VALUE_1=false", "GIT_CONFIG_COUNT=2"];
     const expected = readFileSync(fixture, "utf8")
       .replace('["PATH=/usr/bin:/bin"]', JSON.stringify(expectedEnv))
       .replace("<TMP_ANCESTOR_PINS>", serializedPins)
