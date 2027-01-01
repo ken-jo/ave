@@ -615,7 +615,7 @@ describe("the fixed text given to a nested shell (owner decision 2026-12-25)", (
     expect(answer("pwsh -c 'git push origin'", "Bash(git push *)").decision).toBe("deny");
     expect(answer("pwsh -c 'git $verb'", "Bash(git push *)").decision).toBe("deny");
     expect(answer("pwsh -c 'git status'", "Bash(git push *)").decision).toBeNull();
-    expect(answer("pwsh -c 'rm x'", "Bash(rm *)")).toMatchObject({ maybe: "rm", pattern: "Bash(rm *)" });
+    expect(answer("pwsh -c 'Remove-Item x'", "Bash(rm *)")).toMatchObject({ maybe: "Remove-Item", pattern: "Bash(rm *)" });
   });
 
   it("gives ask and allow rules nothing", () => {
