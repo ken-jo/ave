@@ -912,7 +912,6 @@ function joinedEntries(records: readonly ContentLine[], input: GrepFilesInput, p
   return entries;
 }
 
-/** The results for one file a scheduled search listed: authorized before it is opened, and sealed until its results count. */
 /** Search each file at `group` by itself, all at one time, and judge them together afterwards. */
 async function searchFilesAlone(search: BoundSearch, files: readonly (OpenedFile | undefined)[], group: readonly number[], results: GrepEntry[][]): Promise<void> {
   const searched: { index: number; file: OpenedFile; found: BoundResult; size: number }[] = [];
