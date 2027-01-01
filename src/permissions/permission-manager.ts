@@ -2746,7 +2746,7 @@ export class PermissionManager {
     const shellText = ruleSubject === undefined || brokerGuestRoute ? undefined : ruleSubject.dialect === "bash" ? parsed?.analysis.ok ? parsed.analysis.program : undefined
       : powerShellPaths?.work ?? powerShellPaths?.shown ?? powerShellPaths?.code;
     const unnamedSecret = shellText === undefined || analysisCwd === undefined || secretRead ? undefined
-      : readsUnnamedSecret(readCommandLineText(shellText).commands, analysisCwd, [...(shellPaths?.paths ?? []), ...(powerShellPaths?.paths ?? [])].filter((path) => path.effect === "read"));
+      : readsUnnamedSecret(readCommandLineText(shellText), analysisCwd, [...(shellPaths?.paths ?? []), ...(powerShellPaths?.paths ?? [])].filter((path) => path.effect === "read"));
     secretRead ||= unnamedSecret?.named === true;
     const searchesSecret = unnamedSecret?.searched === true;
     if ((category === "read" || category === "shell") && (secretRead || searchesSecret) && approvalUnavailable) admissionDenial ??= { code: "no-approver", reason: NO_APPROVER_MESSAGE };

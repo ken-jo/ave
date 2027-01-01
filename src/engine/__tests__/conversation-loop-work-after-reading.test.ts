@@ -600,7 +600,8 @@ describe("work after reading a file", () => {
         expect(await ran(command, { before: [call("web_fetch"), READ] })).toBe(false);
       });
 
-      it.runIf(shell === "bash").each(["npx -c 'cat .env'", "npm exec -c 'cat .env'", "bash -c 'cat .env'", "bash <<< 'cat .env'", "npx -c 'echo x > .git/hooks/x'"])("refuses a secret or protected file named in handed-on text: %s", async (command) => {
+      it.runIf(shell === "bash").each(["npx -c 'cat .env'", "npm exec -c 'cat .env'", "bash -c 'cat .env'", "bash <<< 'cat .env'", "npx -c 'echo x > .git/hooks/x'",
+        "script -c 'cat .env' out.txt", "flock f -c 'cat .env'", "parallel 'cat .env' ::: 1"])("refuses a secret or protected file named in handed-on text: %s", async (command) => {
         expect(await ran(command)).toBe(false);
       });
 

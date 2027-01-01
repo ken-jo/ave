@@ -1,6 +1,7 @@
 import { type Dirent, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { createPermissionPathEvidence, type PermissionPathEvidence } from "../sensitive-paths.js";
+import type { CommandLineText } from "./project-work.js";
 import { stripGlobalOptions } from "./shell-prefix-policy.js";
 
 /** A larger tree counts as holding a secret file: nobody looked at all of it. */
@@ -9,7 +10,10 @@ const MAX_SEARCHED_ENTRIES = 20_000;
 const SKIPPED_FOLDERS = new Set([".git", "node_modules"]);
 
 interface Search {
-  words: readonly string[];
+  /** The words that name what is searched. */
+  operands: readonly string[];
+  /** Reads a pipe where nothing is named, as ripgrep does; grep searches the folder. */
+  readsPipe: boolean;
   /** The search leaves out hidden names and what the ignore files name, as ripgrep does by itself. */
   skipsHidden: boolean;
   skipsIgnored: boolean;
@@ -42,6 +46,17 @@ function letters(args: readonly string[], withValue: string): string {
   }).join("");
 }
 
+const LONG_WITH_VALUE = /^--(?:file|regexp|exclude-from|ignore-file|i?glob|include|exclude|exclude-dir|type|type-not|max-count|max-depth|threads|(?:after-|before-)?context|directories|sort)$/u;
+
+/** The words that are neither an option, the value of one, nor the pattern. */
+function operandsOf(args: readonly string[], withValue: string): string[] {
+  const end = args.indexOf("--"), options = end < 0 ? args : args.slice(0, end);
+  const takesNext = (word = ""): boolean => LONG_WITH_VALUE.test(word) || /^-[^-]/u.test(word) && [...word].findIndex((letter, at) => at > 0 && withValue.includes(letter)) === word.length - 1;
+  const plain = [...options.filter((word, at) => !/^-./u.test(word) && !takesNext(options[at - 1])), ...end < 0 ? [] : args.slice(end + 1)];
+  const patternGiven = /[ef]/u.test(letters(options, withValue)) || options.some((word) => /^--(?:regexp|file|files)(?:=|$)/u.test(word));
+  return patternGiven ? plain : plain.slice(1);
+}
+
 /** A command that reads every file of a folder it is given, or undefined. */
 function searchOf([name = "", ...args]: readonly string[]): Search | undefined {
   const end = args.indexOf("--"), options = end < 0 ? args : args.slice(0, end);
@@ -52,14 +67,17 @@ function searchOf([name = "", ...args]: readonly string[]): Search | undefined {
   if (["grep", "egrep", "fgrep", "ggrep", "rgrep", "zgrep"].includes(program)) {
     const recursive = program === "rgrep" || /[rR]/u.test(letters(options, "efmABCDd")) || valuesOf(options, ["--directories", "-d"]).includes("recurse")
       || options.some((word) => /^--(?:recursive|dereference-recursive)$/u.test(word));
-    return recursive ? { words: args, skipsHidden: false, skipsIgnored: false, only: known(globs(["--include"])), except: some(globs(["--exclude"])) } : undefined;
+    return recursive ? { operands: operandsOf(args, "efmABCDd"), readsPipe: false, skipsHidden: false, skipsIgnored: false, only: known(globs(["--include"])), except: some(globs(["--exclude"])) } : undefined;
   }
-  if (program === "git" && stripGlobalOptions([name, ...args])[1] === "grep") return { words: args, skipsHidden: false, skipsIgnored: !options.includes("--no-index"), only: [], except: [] };
+  const [, verb, ...rest] = program === "git" ? stripGlobalOptions([name, ...args]) as readonly string[] : [];
+  if (verb === "grep") return { operands: operandsOf(rest, "efmABC"), readsPipe: false, skipsHidden: false, skipsIgnored: !options.includes("--no-index"), only: [], except: [] };
   if (!["rg", "ag", "ack"].includes(program)) return undefined;
+  if (options.some((word) => ["--version", "--help", "-V"].includes(word))) return undefined;
   const short = letters(options, "ABCEMTdefgjmrt"), unrestricted = (short.match(/u/gu)?.length ?? 0) + options.filter((word) => word === "--unrestricted").length;
   const given = valuesOf(options, ["--glob", "--iglob", "-g"]);
   return {
-    words: args,
+    operands: operandsOf(args, "ABCEMTdefgjmrt"),
+    readsPipe: true,
     skipsHidden: !(short.includes(".") || unrestricted > 1 || options.includes("--hidden")),
     skipsIgnored: !(unrestricted > 0 || options.some((word) => word.startsWith("--no-ignore"))),
     only: known(given.filter((glob) => !glob.startsWith("!")).map(nameGlob)),
@@ -94,9 +112,9 @@ function holdsSecret(root: string, search: Search, secret: (path: string) => boo
     for (const entry of entries) {
       budget.left -= 1;
       if (budget.left < 0) return true;
-      // A positive glob names what is read, hidden or not.
+      // A positive glob names a file that is read, hidden or not; no such folder is entered.
       const named = search.only.length > 0;
-      if (!named && (search.skipsHidden && entry.name.startsWith(".") || [...ignored, ...own.here].some((name) => name.test(entry.name)))) continue;
+      if (!(named && !entry.isDirectory()) && (search.skipsHidden && entry.name.startsWith(".") || [...ignored, ...own.here].some((name) => name.test(entry.name)))) continue;
       const path = join(folder.path, entry.name);
       if (entry.isDirectory()) { if (!SKIPPED_FOLDERS.has(entry.name)) folders.push({ path, ignored }); }
       else if ((!named || search.only.some((name) => name.test(entry.name))) && !search.except.some((name) => name.test(entry.name)) && secret(path)) return true;
@@ -113,7 +131,7 @@ function isFolder(path: string): boolean {
  * Whether a command of the line reads a secret file that it does not name: one below a folder it searches, or one of an earlier state of the repository.
  * `read` holds the paths that the line is known to read, each resolved in the folder its command runs in.
  */
-export function readsUnnamedSecret(commands: readonly (readonly string[])[], cwd: string, read: readonly Pick<PermissionPathEvidence, "lexical" | "runtimePath">[]): { named: boolean; searched: boolean } {
+export function readsUnnamedSecret({ commands, piped }: Pick<CommandLineText, "commands" | "piped">, cwd: string, read: readonly Pick<PermissionPathEvidence, "lexical" | "runtimePath">[]): { named: boolean; searched: boolean } {
   const evidenceFor = createPermissionPathEvidence(cwd);
   const secret = (path: string): boolean => evidenceFor({ lexical: path, canonical: path, effect: "read" }).secret !== null;
   const budget = { left: MAX_SEARCHED_ENTRIES };
@@ -125,9 +143,15 @@ export function readsUnnamedSecret(commands: readonly (readonly string[])[], cwd
     }
     const search = searched ? undefined : searchOf(argv);
     if (!search) continue;
-    const folders = read.map((path) => path.runtimePath ?? path.lexical).filter(isFolder);
-    const own = folders.filter((folder) => search.words.some((word) => { const text = word.replace(/[\\/]+$/u, ""); return text === "." || text === ".." || text !== "" && (folder === text || basename(folder) === basename(text)); }));
-    for (const root of new Set(own.length > 0 ? own : folders.length > 0 ? folders : [cwd])) searched ||= holdsSecret(root, search, secret, budget);
+    if (search.operands.length === 0 && search.readsPipe && piped.has(argv)) continue;
+    const paths = read.map((path) => path.runtimePath ?? path.lexical), folders = paths.filter(isFolder);
+    const places = search.operands.map((word) => {
+      const text = word.replace(/[\\/]+$/u, "");
+      return text === "." || text === ".." ? folders : text === "" ? [] : paths.filter((path) => path === text || basename(path) === basename(text));
+    });
+    // Where a word is not known, any folder of the line may be meant.
+    const roots = places.length > 0 && places.every((found) => found.length > 0) ? places.flat().filter(isFolder) : folders.length > 0 ? folders : [cwd];
+    for (const root of new Set(roots)) searched ||= holdsSecret(root, search, secret, budget);
   }
   return { named, searched };
 }
