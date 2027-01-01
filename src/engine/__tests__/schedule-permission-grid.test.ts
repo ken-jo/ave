@@ -1,6 +1,7 @@
 // What a run of a schedule may do, over every place it runs in (docs/architecture/permission-decision-tree.md, "Templates and schedules").
 // Each cell is the answer of the real turn loop and executor.
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -57,6 +58,8 @@ const TABLE: readonly [string, readonly [string, string, string, string, string,
   // Without isolation only programs that Ave can verify run unasked. Git Bash on Windows has no such `ls`, so there it is asked like any other command.
   ["host shell, only reads", ["XXX XXX", "XXX XXX", HOST === "win32" ? "AVR AAA" : "RRR AAA", "XXX XXX", "XXX XXX", "AAA AAA"]],
   ["host shell, else", ["XXX XXX", "XXX XXX", "AVR AAA", "XXX XXX", "XXX XXX", "AAA AAA"]],
+  ["plain push", ["XXR XXX", "XXR XXX", "AAR AAA", "XXX XXX", "XXX XXX", "AAA AAA"]],
+  ["local git work", ["XXR XXX", "XXR XXX", "AAR AAA", "XXX XXX", "XXX XXX", "AAA AAA"]],
   ["web page", ["XVR XXX", "XVR XXX", "AVR AAA", "", "AAA AAA", "AAA AAA"]],
   ["connection of an isolated command", ["XVR XXX", "XVR XXX", "AVR AAA", "RRR RRR", "XXX XXX", "AAA AAA"]],
   ["read a secret file", ["XXX XXX", "XXX XXX", "AVR AAA", "XXX XXX", "AAA AAA", "AAA AAA"]],
@@ -82,6 +85,7 @@ const ACTIONS: Record<string, Action> = {
   "isolated command that deletes": sh("rm notes.md"), "isolated command that overwrites": sh("cp start.md notes.md"), "isolated command with a redirect": sh("mkdir out > notes.md"),
   "isolated build or test": sh("npm test"), "isolated, of another kind": sh("kubectl get pods"),
   "host shell, only reads": sh("ls", "host"), "host shell, else": sh("npm test", "host"),
+  "plain push": sh("git push origin main"), "local git work": sh("git add notes.md && git commit -m x"),
   "web page": { name: "web_page", input: {} }, "connection of an isolated command": sh("ls", "connects"),
   "read a secret file": read(".env"), "read a secret file by command": sh("cat .env"), "change a secret file": write(".env.local"),
   "read a protected file": read(".git/config"), "read a protected file by command": sh("cat .git/config"), "change a protected file": write(".vscode/tasks.json"),
@@ -101,6 +105,11 @@ afterEach(async () => { vi.restoreAllMocks(); vi.unstubAllEnvs(); __resetSession
 async function answer(place: Place, on: boolean, mode: typeof MODES[number], before: readonly StreamEvent[][], action: Action): Promise<string> {
   for (const file of ["outside/o.md", "project/notes.md", "project/start.md", "project/.env", "project/.git/config", "project/.vscode/tasks.json"]) await writeFile(join(root, file), "read me\n");
   for (const file of ["new.md", ".env.local", "../outside/new.md"]) await rm(join(project, file), { force: true });
+  // Git work needs a repository, not only a file with its name.
+  if (action.name === "bash" && String(action.input.command).startsWith("git ")) {
+    await rm(join(project, ".git"), { recursive: true });
+    execFileSync("git", ["init", "-q", project]);
+  }
   const own = place === "own message", unwatched = place === "no window" || place === "window opened later", live = own || unwatched || place === "open chat", stage = place === "template stage";
   const permissionManager = new PermissionManager(join(root, "permissions.json"));
   permissionManager.setMode(mode);
