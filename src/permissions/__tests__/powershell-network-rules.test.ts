@@ -162,6 +162,24 @@ describe("unsandboxed PowerShell runs unasked only on an exact PowerShell(...) r
     expect(powershell("$p = 'build'; Write-Output $p", true)).toMatchObject(ORDINARY_ASK);
   });
 
+  // The tree: "If Ave cannot tell whether a deny rule matches, it refuses."
+  it("refuses in every mode where a deny rule exists and the program that starts cannot be read", () => {
+    const answers = (command: string) => (["strict", "auto", "allow"] as const).flatMap((mode) => {
+      manager.setMode(mode);
+      return [true, false].map((sandboxed) => powershell(command, sandboxed).decision);
+    });
+    const unread = ["& $x test", "& $x", ". $x", "& (Get-Name) test", '& "$x" test', "$a = & $x", "$a=& $x", "return & $x", "1..3 | ForEach-Object { & $x }", "if ($a) { & $x }",
+      'Write-Output "$(& $x)"', "Invoke-Expression $x", "$x | iex", "pwsh -NoProfile -Command $x", "C:\\tools\\pwsh.exe -File $x", "cmd /c $x", "Start-Process $x"];
+    const readable = ["Get-Content $x", "Write-Output $x", "$x", "$x.Run()", "(Get-Date).Year", "$a = 1; git status", "pwsh -File build.ps1 $x", "node $x", "git $x"];
+    for (const command of [...unread, ...readable]) expect(answers(command), command).toContain("allow");
+    manager.setRules(([{ pattern: "PowerShell(npm test)", action: "deny" }] satisfies PermissionRule[]).map(withCurrentShellRuleVersion));
+    for (const command of unread) expect(new Set(answers(command)), command).toEqual(new Set(["deny"]));
+    for (const command of readable) expect(answers(command), command).toContain("allow");
+    // The rule names an argument, so an unread word in its place decides; a later or another one does not.
+    for (const command of ["npm $x", "if ($a) { npm test }"]) expect(new Set(answers(command)), command).toEqual(new Set(["deny"]));
+    for (const command of ["npm run $x", "npm run test $x"]) expect(answers(command), command).toContain("allow");
+  });
+
   it("runs a headless unsandboxed call on its exact rule and denies one without", () => {
     expect(powershell("Get-ChildItem src", false, { headless: true })).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
     manager.setRules(([{ pattern: "PowerShell(Get-ChildItem src)", action: "allow" }] satisfies PermissionRule[]).map(withCurrentShellRuleVersion));

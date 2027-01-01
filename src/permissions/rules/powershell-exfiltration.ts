@@ -1459,6 +1459,45 @@ export function powerShellRuleShape(input: PowerShellCommandInput, options?: { r
   return shape;
 }
 
+// Commands whose argument is itself the program or the code to run.
+const STARTS_ITS_ARGUMENT = new Set(["invoke-expression", "start-process", "powershell", "pwsh", "cmd", "bash", "sh", "wsl"]);
+
+/**
+ * Every command the text starts, nested ones included, without its call operator. A word Ave cannot read is null; a null first word is a program it
+ * cannot name. A bare `$x`, a value or a method call is no command. Undefined when the text itself cannot be read.
+ */
+export function powerShellStartedCommands(parsed: ParsedPowerShellCommand): (string | null)[][] | undefined {
+  if (parsed.analysisLimited || parsed.syntax.pipelines === null) return undefined;
+  const started: (string | null)[][] = [];
+  // The reader takes the `&` of `$a = & $x` for a background sign and leaves `$x` alone, so there a word it cannot read may be the program.
+  const split = parsed.facts.get("unproven-background") === true;
+  const visit = (pipelines: readonly PsPipeline[]): void => {
+    for (const pipeline of pipelines) for (const [index, { tokens: all }] of pipeline.stages.entries()) {
+      // An assignment in front (`$a = & $x`) is not part of the command.
+      const command = stageCommand(pipeline, index);
+      if (command === null) started.push([null]);
+      const tokens = command?.tokens ?? [];
+      const called = tokens[0]?.raw === "&" || tokens[0]?.raw === ".";
+      const words = called ? tokens.slice(1) : tokens;
+      const argv = words.map((token) => literalWordValue(token) ?? null);
+      if (argv.length > 0 && (called || split && index === 0 && argv[0] === null || typeof argv[0] === "string" && words[0]?.kind === "word" && !words[0].quoted)) {
+        started.push(argv);
+        const name = canonicalName(argv[0] ?? "").replace(/\.exe$/u, "");
+        // `pwsh -File x.ps1 $a` names its program; `iex $x` and `$x | iex` do not.
+        const named = argv.findIndex((word, index) => index > 1 && word !== null && /^-f(?:ile(?:path)?)?$/iu.test(argv[index - 1] ?? ""));
+        const unread = argv.indexOf(null);
+        if (STARTS_ITS_ARGUMENT.has(name) && (unread > 0 && (named < 0 || unread < named) || name === "invoke-expression" && argv.length === 1)) started.push([null]);
+      }
+      for (const token of all) {
+        if (token.kind === "word") token.nested.forEach(visit);
+        else visit(token.body);
+      }
+    }
+  };
+  visit(parsed.syntax.pipelines);
+  return started;
+}
+
 /** A single canonical command has no expression, wrapper, pipeline or shell suffix. */
 export function literalStandalonePowerShellArgv(parsed: ParsedPowerShellCommand): readonly string[] | undefined {
   const pipeline = parsed.syntax.pipelines?.[0];
