@@ -4,7 +4,7 @@ import { createPermissionPathEvidence, type PermissionPathEvidence } from "../se
 import { stripGlobalOptions } from "./shell-prefix-policy.js";
 
 /** A larger tree counts as holding a secret file: nobody looked at all of it. */
-const MAX_SEARCHED_ENTRIES = 50_000;
+const MAX_SEARCHED_ENTRIES = 20_000;
 /** Installed packages and git's own store hold no secret file of the person. */
 const SKIPPED_FOLDERS = new Set([".git", "node_modules"]);
 

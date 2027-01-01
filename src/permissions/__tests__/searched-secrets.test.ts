@@ -48,6 +48,15 @@ describe("a command that searches a folder (owner answers 11 and 12)", () => {
     expect(answer("rg x .").decision).toBe("deny");
   });
 
+  it("counts a tree that is too large to look at as holding one", () => {
+    for (let folder = 0; folder < 21; folder += 1) {
+      mkdirSync(join(root, "src", `d${folder}`));
+      for (let file = 0; file < 1000; file += 1) writeFileSync(join(root, "src", `d${folder}`, `${file}`), "");
+    }
+    expect(answer("grep -r x .").decision).toBe("deny");
+    expect(answer("grep -r x src/d1").decision).toBe("allow");
+  }, 120_000);
+
   it("judges a file of an earlier state by its path", () => {
     for (const command of ["git show HEAD:.env", "git show HEAD~2:src/.env", "git cat-file -p main:./.env", "git -C . show HEAD:.env"]) {
       expect(answer(command), command).toMatchObject({ decision: "deny", reasonCode: "no-approver", pipelineRequest: { secretRead: true } });
