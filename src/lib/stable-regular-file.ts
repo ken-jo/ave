@@ -1,4 +1,4 @@
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, type BigIntStats } from "node:fs";
 import { platform } from "node:process";
 import { isMissingPathError } from "./atomic-file.js";
 import { platformFor } from "../shared/platform.js";
@@ -21,7 +21,11 @@ export function readStableRegularFileUtf8(
     platformFor(platform).posixOpenFlags(constants.O_NOFOLLOW | constants.O_NONBLOCK);
   let fd: number | undefined;
   try {
+    let seen: BigIntStats;
     try {
+      // Looked at before it is opened: Windows has no flag that keeps an open from following a link.
+      seen = lstatSync(filePath, { bigint: true });
+      if (!seen.isFile()) throw new Error(`${label} path is not a stable regular file`);
       fd = openSync(filePath, flags);
     } catch (error) {
       if (isMissingPathError(error)) return null;
@@ -30,7 +34,7 @@ export function readStableRegularFileUtf8(
     const before = fstatSync(fd, { bigint: true });
     const pathAtOpen = lstatSync(filePath, { bigint: true });
     if (!before.isFile() || pathAtOpen.isSymbolicLink() ||
-        !pathAtOpen.isFile() || !sameIdentity(pathAtOpen, before)) {
+        !pathAtOpen.isFile() || !sameIdentity(pathAtOpen, before) || !sameIdentity(seen, before)) {
       throw new Error(`${label} path is not a stable regular file`);
     }
     if (requirePrivateOwnerFile) {

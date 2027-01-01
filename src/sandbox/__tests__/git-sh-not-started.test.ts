@@ -55,7 +55,7 @@ describe("the record of a run", () => {
     expect(gitShNotStarted(recorded(HOOK_NOT_STARTED), 1)).toBe("probable");
     expect(gitShNotStarted(recorded(HOOK_NOT_STARTED), 0)).toBeUndefined();
     expect(gitShNotStarted(join(home, "none"), 1)).toBeUndefined();
-    expect(gitShNotStarted(recorded(HOOK_NOT_STARTED + " ".repeat(1024 * 1024)), 1)).toBeUndefined();
+    expect(gitShNotStarted(recorded(HOOK_NOT_STARTED + " ".repeat(256 * 1024)), 1)).toBeUndefined();
   });
 
   it("keeps a target the person set", () => {

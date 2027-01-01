@@ -6064,7 +6064,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "sandboxPolicy.gitNeedsSh": "Ave: 이 git 명령에는 sh가 필요하지만 Windows 격리 안에서 sh를 시작할 수 없었습니다.",
   "sandboxPolicy.gitProbablyNeedsSh": "Ave: 이 git 명령에는 아마 훅이나 스크립트 때문에 sh가 필요한 것 같으며, Windows 격리 안에서는 sh가 시작되지 않습니다.",
   "sandboxPolicy.gitShNobodyThere": "격리 밖 실행을 승인할 사람이 없으니 이것을 이유로 보고하세요. --no-verify는 사용하지 마세요.",
-  "sandboxPolicy.gitShThroughBash": "승인을 요청하는 Bash 도구로 실행하세요. --no-verify는 사용하지 마세요.",
+  "sandboxPolicy.gitShThroughBash": "승인을 요청할 수 있는 Bash 도구로 실행하세요. --no-verify는 사용하지 마세요.",
   "sandboxPolicy.installedRuntimeClosedByRule": "Ave: {program}은(는) 이 컴퓨터에 설치되어 있지만 읽기 차단 규칙 {rule} 때문에 격리된 셸에서 열 수 없습니다. 다시 설치하지 마세요.",
   "sandboxPolicy.installedRuntimeNotStarted": "Ave: {program}은(는) 이 컴퓨터에 설치되어 있지만 격리된 셸에서 시작할 수 없었습니다. 다시 설치하지 마세요.",
   "sandboxPolicy.containerStartRefused": "macOS 샌드박스 컨테이너가 셸 명령 시작을 거부했습니다.",

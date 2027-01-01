@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { readStableRegularFileUtf8 } from "../lib/stable-regular-file.js";
 
-const MAX_TRACE_BYTES = 1024 * 1024;
+const MAX_TRACE_BYTES = 256 * 1024;
 /** Windows ends a program of Git's sh runtime with 0xC0000142 in the container. Git reports the low byte of an exit code. */
 const SH_NOT_STARTED = 0xC0000142 & 0xFF;
 

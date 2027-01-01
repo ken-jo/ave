@@ -6062,7 +6062,7 @@ export const en = {
   "sandboxPolicy.gitNeedsSh": "Ave: this git command needs sh, and sh could not be started in the Windows isolation.",
   "sandboxPolicy.gitProbablyNeedsSh": "Ave: this git command probably needs sh, for a hook or a script, and sh does not start in the Windows isolation.",
   "sandboxPolicy.gitShNobodyThere": "Nobody is available to approve it outside the isolation: report this as the reason. Do not use --no-verify.",
-  "sandboxPolicy.gitShThroughBash": "Run it through the Bash tool, which asks for approval. Do not use --no-verify.",
+  "sandboxPolicy.gitShThroughBash": "Run it through the Bash tool, which may ask for approval. Do not use --no-verify.",
   "sandboxPolicy.installedRuntimeClosedByRule": "Ave: {program} is installed on this computer, but the read rule {rule} keeps it closed to the isolated shell. Do not install it again.",
   "sandboxPolicy.installedRuntimeNotStarted": "Ave: {program} is installed on this computer, but it could not be started from the isolated shell. Do not install it again.",
   "sandboxPolicy.containerStartRefused": "The macOS sandbox container refused to start the shell command.",
