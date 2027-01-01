@@ -1254,16 +1254,26 @@ export class SessionRepository {
   protected replaceSessionFile(
     path: string,
     body: string,
-    { version, canCommit }: { version?: string; canCommit?: () => boolean } = {},
+    { version, canCommit, metadataId }: { version?: string; canCommit?: () => boolean; metadataId?: string } = {},
   ): Promise<boolean> {
     let checkVersion = version !== undefined;
-    return replaceUtf8FileAtomicIf(path, body, () => {
+    const stillCurrent = () => {
       const current = fileVersion(path);
       if (checkVersion && current !== version) throw new Error("Session source changed during replacement");
       version = current;
       checkVersion = true;
       return canCommit?.() ?? true;
-    });
+    };
+    if (metadataId !== undefined) {
+      const replace = this.bindMetadataReplacement(metadataId, path, stillCurrent);
+      if (replace) return replace(body);
+    }
+    return replaceUtf8FileAtomicIf(path, body, stillCurrent);
+  }
+
+  protected bindMetadataReplacement(_sessionId: string, _target: string, _current: () => boolean):
+    ((body: string) => Promise<boolean>) | undefined {
+    return undefined;
   }
 
   /** Reconcile only saved result rows. No command output is recovered from the launcher. */
@@ -2477,6 +2487,7 @@ export class SessionRepository {
             this.rememberDetachedWireTerminal(sessionId, safe);
           }
           const committed = await this.replaceSessionFile(targetPath, JSON.stringify(safe, null, 2), {
+            metadataId: sessionId,
             canCommit: () => shouldDetachProject || !guardedProjectKey
               || capturedRootGeneration === this.projectRootGeneration(guardedProjectKey),
           });
@@ -2603,7 +2614,7 @@ export class SessionRepository {
       await this.withSearchSourceChange(async () => {
         // Keep root intent active through partial I/O failure so retry can repair metadata and the complete index.
         for (const { sessionId, targetPath, version, normalized, next } of plans) {
-          await this.replaceSessionFile(targetPath, JSON.stringify(next, null, 2), { version });
+          await this.replaceSessionFile(targetPath, JSON.stringify(next, null, 2), { version, metadataId: sessionId });
           const sessionTombstones = this.detachedProjectRootsBySession.get(sessionId)
             ?? new Set<string>();
           sessionTombstones.add(key);

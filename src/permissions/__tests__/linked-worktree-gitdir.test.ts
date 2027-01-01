@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, isAbsolute } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,7 +7,7 @@ import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import * as policyHome from "../../shared/policy-home.js";
 import { getBuiltinShellReadPolicy, initializeOsSandbox, resetOsSandbox } from "../os-sandbox.js";
-import { linkedWorktreeGitReads, validateLinkedWorktreeGitdir } from "../linked-worktree-gitdir.js";
+import { linkedWorktreeGitReads, linkedWorktreeGitWrites, validateLinkedWorktreeGitdir } from "../linked-worktree-gitdir.js";
 
 let base: string;
 let main: string;
@@ -190,6 +190,31 @@ describe("realhome-linked-gitdir", () => {
     } finally {
       await resetOsSandbox();
     }
+  });
+
+  it("names the folders a commit writes, and nothing when one of them may not be opened", () => {
+    const names = ["objects", "refs/heads", "logs/refs/heads"].map(name => join(common, name));
+    const writes = linkedWorktreeGitWrites([worktree], () => true);
+    expect(writes?.paths.map(key)).toEqual([gitdir, ...names].map(key));
+    expect(() => writes?.verify()).not.toThrow();
+    expect(linkedWorktreeGitWrites([base], () => true)).toBeUndefined();
+    expect(linkedWorktreeGitWrites([worktree, base], () => true)).toBeUndefined();
+    for (const closed of [gitdir, ...names]) expect(linkedWorktreeGitWrites([worktree], path => key(path) !== key(closed))).toBeUndefined();
+  });
+
+  it("refuses the start when a side stopped naming the other, or a folder is another one than before", () => {
+    const check = () => {
+      const writes = linkedWorktreeGitWrites([worktree], () => true);
+      if (writes === undefined) throw new Error("The fixture was not admitted");
+      return () => writes.verify();
+    };
+    const replaced = check();
+    renameSync(join(common, "refs", "heads"), join(base, "heads"));
+    mkdirSync(join(common, "refs", "heads"));
+    expect(replaced).toThrow(/changed before the command started/u);
+    const renamed = check();
+    writeFileSync(join(gitdir, "gitdir"), `${join(base, "elsewhere", ".git")}\n`);
+    expect(renamed).toThrow(/changed before the command started/u);
   });
 
   it.runIf(process.platform === "win32")("denies a gitfile that names a UNC share", () => {
