@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { accessSync, closeSync, constants, existsSync, fchmodSync, lstatSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { hasControlChars } from "../../shared/display-safe-text.js";
@@ -46,7 +47,7 @@ const REF_OPERAND = /^(?![-+:])[^\s:]+(?::(?!-)[^\s:]+)?$/u;
 // Only phrases git itself writes are shown: a sign-in program can write its secrets to the same output.
 const KNOWN_FAILURE = new RegExp(`${SIGN_IN_FAILURE.source}|could not resolve host|repository not found|has no upstream branch|does not match any|couldn't find remote ref|refusing to fetch into|(?:connection|operation) timed out|unable to access|not currently on a branch|cannot lock ref`, "iu");
 
-interface Setting { own: boolean; key: string; value: string }
+interface Setting { own: boolean; origin: string; key: string; value: string }
 interface Repository { common: string; top: string; settings: Setting[]; hooks: { folder: string; own: boolean }; ownAddress: boolean }
 /** A repository of Ave's own. `refs`: its refs before the remote was reached. */
 interface Mirror { folder: string; remote: string; url: string; refs: readonly string[] }
@@ -67,20 +68,24 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
     return code === 0 ? stdout.replace(/\n$/u, "") : refuse(otherwise);
   };
 
-  /** Nothing an isolated command could have written may choose a program, other settings, another address or other objects for git here. */
-  async function inspect(): Promise<Repository> {
-    const [top = "", common = "", control = ""] = (await read(["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "--absolute-git-dir"], "No repository was found in this folder.")).split("\n");
-    const fields = (await read(["config", "--null", "--show-scope", "--show-origin", "--includes", "--list"], "The settings of the repository could not be read.")).split("\0");
+  async function readSettings(folder = host.cwd): Promise<Setting[]> {
+    const fields = (await read(["config", "--null", "--show-scope", "--show-origin", "--includes", "--list"], "The settings of the repository could not be read.", folder)).split("\0");
     const settings: Setting[] = [];
     for (let at = 0; at + 2 < fields.length; at += 3) {
       const [scope = "", origin = "", entry = ""] = fields.slice(at, at + 3);
-      if (scope === "command") continue;
-      const own = scope !== "system" && scope !== "global";
       const [key = "", ...value] = entry.split("\n");
-      const shown = `${key.slice(0, key.indexOf("."))}${key.slice(key.lastIndexOf("."))}`;
-      if (own && DECIDES_FOR_GIT.test(key)) refuse(`The repository's own settings hold ${shown}, which Ave does not follow outside the isolation.`);
+      if (scope !== "command") settings.push({ own: scope !== "system" && scope !== "global", origin, key, value: value.join("\n") });
+    }
+    return settings;
+  }
+
+  /** Nothing an isolated command could have written may choose a program, other settings, another address or other objects for git here. */
+  async function inspect(): Promise<Repository> {
+    const [top = "", common = "", control = ""] = (await read(["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "--absolute-git-dir"], "No repository was found in this folder.")).split("\n");
+    const settings = await readSettings();
+    for (const { own, origin, key } of settings) {
+      if (own && DECIDES_FOR_GIT.test(key)) refuse(`The repository's own settings hold ${shownKey(key)}, which Ave does not follow outside the isolation.`);
       if (!own && origin.startsWith("file:") && host.isolatedCanWrite(resolve(host.cwd, origin.slice(5)))) refuse("A git settings file of the user lies in a folder that isolated commands can write.");
-      settings.push({ own, key, value: value.join("\n") });
     }
     const objects = join(common, "objects");
     const linked = (folder: string): boolean => lstatSync(folder).isSymbolicLink() || readdirSync(folder, { withFileTypes: true }).some(entry => entry.isSymbolicLink());
@@ -145,8 +150,13 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
     const wanted = new Set([...["url", "pushurl", "fetch", "push", "tagopt", "mirror"].map(name => `remote.${remote}.${name}`),
       ...["remote", "merge", "pushremote"].map(name => `branch.${current}.${name}`), "push.default", "remote.pushdefault"]);
     const entries = settings.filter(({ own, key }) => own && wanted.has(key));
-    writeFileSync(join(control, "config"), [readFileSync(join(control, "config"), "utf8"), "[core]\n\tlogAllRefUpdates = false", ...entries.map(configLine),
-      configLine({ own: true, key: `remote.${remote}.followremotehead`, value: "never" })].join("\n"));
+    writeFileSync(join(control, "config"), [readFileSync(join(control, "config"), "utf8"), // A commit graph or an index over the packs says again what the objects say, and an isolated command could have written it.
+      "[core]\n\tlogAllRefUpdates = false\n\tcommitGraph = false\n\tmultiPackIndex = false\n[pack]\n\tuseBitmaps = false", ...entries.map(configLine), configLine({ key: `remote.${remote}.followremotehead`, value: "never" })].join("\n"));
+    // Settings the person keeps for some folders only (`includeIf "gitdir:"`) do not reach the private repository.
+    const persons = (from: readonly Setting[]): Setting[] => from.filter(({ own, key }) => !own && DECIDES_FOR_GIT.test(key) && !/^include/u.test(key));
+    const here = persons(settings), there = persons(await readSettings(folder));
+    const missed = here.find(({ key, value }, at) => there[at]?.key !== key || there[at].value !== value) ?? there[here.length];
+    if (missed) refuse(`The user's git settings give ${shownKey(missed.key)} for this folder only. Ave cannot follow that when nobody is there.`);
     writeFileSync(join(control, "objects", "info", "alternates"), `${join(common, "objects")}\n`);
     const shallow = holdDir(common).readFile("shallow")?.toString("latin1").split("\n").filter(id => COMMIT_ID.test(id)) ?? [];
     if (shallow.length > 0) writeFileSync(join(control, "shallow"), `${shallow.join("\n")}\n`);
@@ -161,7 +171,9 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
     if (!("url" in found)) return refuse("The remote has no single https or ssh address.");
     const rule = await host.addressRule(pushHost(found.url));
     if (rule === "refuse") refuse("The user's rules do not allow a connection to this address.");
-    if (!ownAddress && rule !== "allow") refuse("The settings of this repository were written during this conversation, so its address is a new connection, and nobody is there to allow it.");
+    if (!ownAddress && rule !== "allow") {
+      refuse(`${host.runBegan === 0 ? "Ave no longer knows when this conversation began" : "The settings of this repository were written during this conversation"}, so its address is a new connection, and nobody is there to allow it. A saved rule for the host allows it.`);
+    }
     return { folder, remote, url: withoutUrlSecrets(found.url), refs: await refsIn(folder) };
   }
 
@@ -180,20 +192,44 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
     return commands.length === 0 ? { ok: true, output: "" } : host.runIsolatedGit(commands, folder);
   }
 
-  /** Writes settings without following a link: into a new file beside the real one, which then takes its name. */
+  /**
+   * Whether the remote's `old` really is an ancestor of `id`. Git believes a stored object, and an isolated command could have put another text under
+   * its id, so every commit on the way is checked against its id.
+   */
+  async function follows(folder: string, id: string, old: string): Promise<boolean> {
+    const ids = await read(["rev-list", "--ancestry-path", `${old}..${id}`], "The commits to push could not be read.", folder);
+    const { code, stdout } = await host.git.run(folder, ["cat-file", "--batch"], { ...remoteGitCall(host.timeoutMs), exact: "latin1", stdin: `${ids}\n`, ...(host.signal ? { signal: host.signal } : {}) });
+    const all = Buffer.from(code === 0 ? stdout : "", "latin1"), parents = new Map<string, string[]>();
+    for (let at = 0; at < all.length;) {
+      const line = all.indexOf("\n", at), [name = "", type, size = ""] = all.toString("latin1", at, line).split(" ");
+      const text = all.subarray(line + 1, line + 1 + Number(size));
+      if (line < 0 || type !== "commit" || createHash(name.length === 64 ? "sha256" : "sha1").update(`commit ${size}\0`).update(text).digest("hex") !== name) return refuse("The repository holds a commit whose text does not belong to its id.");
+      parents.set(name, [...(text.toString("latin1").split("\n\n", 1)[0] ?? "").matchAll(/^parent ([0-9a-f]+)$/gmu)].map(([, parent = ""]) => parent));
+      at = line + 2 + Number(size);
+    }
+    const seen = new Set([id]);
+    for (const at of seen) for (const parent of parents.get(at) ?? []) seen.add(parent);
+    return seen.has(old);
+  }
+
+  /** Writes settings without following a link: into a new file, which then takes the name of the real one. */
   async function writeSettings({ common }: Repository, entries: readonly (readonly [key: string, value: string])[]): Promise<void> {
     const folder = holdDir(common), path = join(common, "config");
     const version = folder.fileVersion("config"), text = folder.readFile("config");
     if (version === undefined || text === undefined) return refuse("The settings of the repository could not be read.");
     const was = lstatSync(path), stood = host.runBegan !== undefined && was.ctimeMs < host.runBegan || writtenByAve.get(path) === version;
-    const copy = join(mkdtempSync(join(host.privateFolder, "settings-")), "config");
+    const own = mkdtempSync(join(host.privateFolder, "settings-")), copy = join(own, "config");
     writeFileSync(copy, text);
     for (const [key, value] of entries) await read(["config", "--file", copy, key, value], "The settings of the repository could not be written.");
-    const { fd, id } = folder.createFile("config.ave", { replace: true });
-    try { writeFileSync(fd, readFileSync(copy)); fchmodSync(fd, was.mode & 0o777); } finally { closeSync(fd); }
-    await folder.replaceFileFrom("config", folder, "config.ave", id, () => { if (folder.fileVersion("config") !== version) refuse("The settings of the repository changed meanwhile."); });
-    const written = folder.fileVersion("config");
-    if (stood && written !== undefined) writtenByAve.set(path, written);
+    // The new file waits where no isolated command can write. Only a project on another disk needs it beside the real one.
+    const staged = lstatSync(own).dev === lstatSync(common).dev ? holdDir(own) : folder;
+    const { fd, id } = staged.createFile("config.ave", { replace: true }), written = readFileSync(copy);
+    try { writeFileSync(fd, written); fchmodSync(fd, was.mode & 0o777); } finally { closeSync(fd); }
+    await folder.replaceFileFrom("config", staged, "config.ave", id, () => { if (folder.fileVersion("config") !== version) refuse("The settings of the repository changed meanwhile."); });
+    // Only what Ave wrote is remembered as its own. A later write changes the version.
+    const after = folder.fileVersion("config");
+    if (folder.readFile("config")?.equals(written) !== true) refuse("The settings of the repository changed meanwhile.");
+    if (stood && after !== undefined) writtenByAve.set(path, after);
   }
 
   async function push(asked: Extract<UnattendedGitStep, { kind: "push" }>): Promise<UnattendedGitResult> {
@@ -218,6 +254,7 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
       const before = /^([0-9a-f]{4,64})\.\./u.exec(row.summary)?.[1];
       const old = before === undefined ? "0".repeat(id.length) : await read(["rev-parse", "--verify", "--quiet", `${before}^{object}`], "A ref of the remote could not be read.", at);
       if (!COMMIT_ID.test(id) || !COMMIT_ID.test(old) || !row.to.startsWith("refs/")) refuse("A ref to push could not be read.");
+      if (before !== undefined && !await follows(at, id, old)) refuse("Ave does not push what overwrites or deletes at the remote when nobody is there.");
       updates.push({ ...row, id, old });
     }
     let output = "";
@@ -290,8 +327,11 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
 
 const versionAt = (path: string): string | undefined => holdDir(dirname(path)).fileVersion(basename(path));
 
+/** A setting by its name, without the middle part: that can be an address. */
+const shownKey = (key: string): string => `${key.slice(0, key.indexOf("."))}${key.slice(key.lastIndexOf("."))}`;
+
 /** One setting in the form git reads back as the same value. */
-function configLine({ key, value }: Setting): string {
+function configLine({ key, value }: Pick<Setting, "key" | "value">): string {
   const quoted = (text: string): string => `"${text.replace(/["\\]/gu, "\\$&").replace(/\n/gu, "\\n").replace(/\t/gu, "\\t")}"`;
   const first = key.indexOf("."), last = key.lastIndexOf(".");
   return `[${key.slice(0, first)}${first === last ? "" : ` ${quoted(key.slice(first + 1, last))}`}]\n\t${key.slice(last + 1)} = ${quoted(value)}\n`;

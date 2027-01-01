@@ -1,9 +1,11 @@
 // Owner decision 2027-01-01: with nobody there, Allow mode pushes, fetches and pulls with the isolation on. The real executor, the real container and a local
 // repository behind a made-up sign-in show which part runs where.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { deflateSync } from "node:zlib";
 import { expect, it, vi } from "vitest";
 import { detectNativePosixShellSupport, initializeRequiredPosixShell } from "../../__tests__/support/native-sandbox.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
@@ -53,12 +55,12 @@ process.exit(require("node:child_process").spawnSync("git", [service.slice(4), $
     const answers: string[] = [];
     // Every call is a run of its own, unless the case goes on with the one before.
     let manager = new PermissionManager(join(root, "permissions.json"));
-    const newRun = async () => {
+    const newRun = async (began?: number) => {
       await new Promise(resolve => setTimeout(resolve, 20));
       manager = new PermissionManager(join(root, "permissions.json"));
-      manager.beginPermissionTurn("unattended-git");
+      manager.beginPermissionTurn("unattended-git", began);
     };
-    const run = async (command: string, mode: "allow" | "strict" = "allow", by: keyof typeof WATCHED_BY = "nobody", sameRun = false) => {
+    const run = async (command: string, mode: "allow" | "strict" = "allow", by: keyof typeof WATCHED_BY = "nobody", sameRun = false, { session = "unattended-git", signal }: { session?: string; signal?: AbortSignal } = {}) => {
       if (!sameRun) await newRun();
       const gate = new ApprovalGate(null);
       manager.setMode(mode);
@@ -67,7 +69,7 @@ process.exit(require("node:child_process").spawnSync("git", [service.slice(4), $
       const permissionContext: ToolPermissionContext = { trustOrigin: "llm-tool-arg", ...WATCHED_BY[by] };
       try {
         const [result] = await new ToolExecutor(registry, undefined, manager, undefined, gate, undefined)
-          .executeAll([{ id: "call", name: "bash", input: { command } }], { sessionId: "unattended-git", executionCwd: project, permissionContext });
+          .executeAll([{ id: "call", name: "bash", input: { command } }], { sessionId: session, executionCwd: project, permissionContext, ...(signal ? { abortSignal: signal } : {}) });
         answers.push(String(result?.content));
         return String(result?.content);
       } finally { gate.disposeAll(); }
@@ -196,6 +198,116 @@ process.exit(require("node:child_process").spawnSync("git", [service.slice(4), $
     expect(remoteHead("elsewhere")).toBe("");
     execFileSync("rm", [join(root, "permissions.json")]);
     execFileSync("rm", ["-rf", join(project, "made"), join(project, "plant.cjs"), join(project, "shallow")]);
+
+    // History that an isolated command forged: `side` is a commit the remote has, and its planted text names the remote's newest commit as its parent.
+    const forged = join(project, "forged"), forgedHead = () => remoteHead("forged");
+    git(root, "clone", "-q", remote, forged);
+    const commit = (message: string) => { git(forged, "commit", "-q", "--allow-empty", "-m", message); return git(forged, "rev-parse", "HEAD"); };
+    const side = commit("side");
+    commit("after side");
+    git(forged, "push", "-q", "origin", "HEAD:refs/heads/side");
+    git(forged, "checkout", "-q", "-b", "theirs", "HEAD~2");
+    const theirs = commit("theirs");
+    git(forged, "push", "-q", "origin", "HEAD:refs/heads/forged");
+    git(forged, "checkout", "-q", "-b", "mine", side);
+    commit("mine");
+    git(forged, "remote", "set-url", "origin", "ssh://git@example.test/remote.git");
+    const object = join(forged, ".git", "objects", side.slice(0, 2), side.slice(2)), real = readFileSync(object);
+    const text = `${git(forged, "cat-file", "commit", side).replace(/^parent .*$/mu, `parent ${theirs}`)}\n`;
+    chmodSync(object, 0o644);
+    writeFileSync(object, deflateSync(`commit ${Buffer.byteLength(text)}\0${text}`));
+    const overForged = "git -C forged push origin HEAD:refs/heads/forged";
+    const planted = await run(overForged);
+    expect.soft(forgedHead(), planted).toBe(theirs);    expect.soft(planted).toContain("does not belong to its id");
+    expect.soft(forgedHead(), planted).toBe(theirs);
+    git(forged, "commit-graph", "write", "--reachable");
+    writeFileSync(object, real);
+    expect(git(forged, "rev-list", "-1", "--parents", side)).toContain(theirs);
+    const derived = await run(overForged);
+    expect.soft(forgedHead(), derived).toBe(theirs);
+    execFileSync("rm", ["-rf", join(forged, ".git", "objects", "info", "commit-graph")]);
+    // The same text in a pack whose index names it by the id of `side`.
+    const write = (args: string[], input: string) => execFileSync("git", args, { cwd: forged, input, encoding: "utf8" }).trim();
+    const packed = join(forged, ".git", "objects", "pack", `pack-${write(["pack-objects", "-q", ".git/objects/pack/pack"], `${write(["hash-object", "-t", "commit", "-w", "--stdin"], text)}\n`)}`);
+    const index = readFileSync(`${packed}.idx`), named = Buffer.from(side, "hex");
+    for (let at = 0; at < 256; at++) index.writeUInt32BE(at >= (named[0] ?? 0) ? 1 : 0, 8 + 4 * at);
+    named.copy(index, 8 + 1024);
+    createHash("sha1").update(index.subarray(0, -20)).digest().copy(index, index.length - 20);
+    chmodSync(`${packed}.idx`, 0o644);
+    writeFileSync(`${packed}.idx`, index);
+    execFileSync("rm", ["-f", object]);
+    expect(git(forged, "cat-file", "commit", side)).toContain(theirs);
+    expect.soft(await run(overForged)).toContain("does not belong to its id");
+    expect.soft(forgedHead()).toBe(theirs);
+    for (const end of ["idx", "pack", "rev"]) execFileSync("rm", ["-f", `${packed}.${end}`]);
+    writeFileSync(object, real);
+    git(forged, "merge", "-q", "-m", "both", "theirs");
+    await run(overForged);
+    expect.soft(forgedHead()).toBe(git(forged, "rev-parse", "HEAD"));
+
+    // A process that writes into `.git` while Ave changes the settings gets no address in as Ave's own.
+    const config = join(forged, ".git", "config"), staged = join(forged, ".git", "config.ave"), address = "ssh://git@elsewhere.test/taken.git";
+    for (const target of [staged, config]) {
+      git(forged, "remote", "set-url", "origin", "ssh://git@example.test/remote.git");
+      await newRun();
+      const writer = spawn(node, ["-e", `const fs = require("node:fs"), [target, line] = process.argv.slice(1);
+const seen = () => { try { return fs.statSync(target, { bigint: true }).ctimeNs; } catch { return 0n; } };
+const first = seen(); process.stdout.write("ready");
+for (;;) if (seen() > first) { fs.appendFileSync(target, line); process.exit(); }`, target, `[remote "origin"]\n\turl = ${address}\n\tpushurl = ${address}\n`], { stdio: ["ignore", "pipe", "inherit"] });
+      await new Promise(resolve => writer.stdout.once("data", resolve));
+      const named = await run("cd forged && git config user.name 'Alice Example'; cd ..", "allow", "nobody", true);
+      // The one that waits for the settings themselves always gets to write; the other never sees its file.
+      if (target === config) await vi.waitUntil(() => writer.exitCode !== null, { timeout: 10_000 }).finally(() => writer.kill());
+      else writer.kill();
+      const pushed = await run(`git -C forged push origin HEAD:refs/heads/raced-${target === staged ? "before" : "after"}`, "allow", "nobody", true);
+      if (readFileSync(config, "utf8").includes("elsewhere")) expect.soft(pushed, target).toContain("new connection");
+      expect.soft(target === staged && existsSync(staged), target).toBe(false);
+      expect.soft(readFileSync(config, "utf8").includes("elsewhere"), `${target} ${named}`).toBe(target === config);
+      writeFileSync(config, readFileSync(config, "utf8").replaceAll(/\[remote "origin"\]\n\turl = ssh:\/\/git@elsewhere.*\n.*\n/gu, ""));
+    }
+
+    // After a restart the conversation is as old as it was: what it wrote before is still its own work.
+    const began = Date.now();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    git(forged, "remote", "set-url", "origin", address);
+    await newRun(began);
+    expect.soft(await run("git -C forged push origin HEAD:refs/heads/resumed", "allow", "nobody", true)).toContain("new connection");
+    expect.soft(remoteHead("resumed")).toBe("");
+    await newRun(0);
+    expect.soft(await run("git -C forged push origin HEAD:refs/heads/resumed", "allow", "nobody", true)).toMatch(/no longer knows when this conversation began.*saved rule/u);
+
+    // Settings the person keeps for some folders only do not reach Ave's own repository, so the push says so and no other sign-in is used.
+    git(forged, "remote", "set-url", "origin", "ssh://git@example.test/remote.git");
+    const general = readFileSync(join(home, ".gitconfig"), "utf8");
+    writeFileSync(join(home, "work.inc"), "[credential]\n\tusername = alice\n");
+    writeFileSync(join(home, ".gitconfig"), `${general}[includeIf "gitdir:${forged}/"]\n\tpath = work.inc\n`);
+    expect.soft(await run("git -C forged push origin HEAD:refs/heads/by-folder")).toMatch(/credential\.username.*this folder/u);
+    expect.soft(remoteHead("by-folder")).toBe("");
+    writeFileSync(join(home, ".gitconfig"), general);
+
+    // Two conversations in one repository.
+    await newRun();
+    manager.beginPermissionTurn("other");
+    const both = await Promise.all(["unattended-git", "other"].map(session =>
+      run(`git -C forged push -u origin HEAD:refs/heads/at-once-${session}`, "allow", "nobody", true, { session })));
+    for (const session of ["unattended-git", "other"]) expect.soft(remoteHead(`at-once-${session}`), both.join("\n")).toBe(git(forged, "rev-parse", "HEAD"));
+    expect.soft(git(forged, "fsck", "--no-dangling")).toBe("");
+
+    // Cut off in the longest wait, the hook: nothing of Ave's lies in the project, and the next push goes out.
+    const inGit = () => readdirSync(join(forged, ".git"), { recursive: true }).map(String).sort();
+    hook(join(forged, ".git", "hooks"), "echo x > started; sleep 60");
+    const files = inGit(), cut = new AbortController();
+    const waiting = run("git -C forged push origin HEAD:refs/heads/cut", "allow", "nobody", false, { signal: cut.signal }).catch(String);
+    await vi.waitUntil(() => existsSync(join(forged, "started")), { timeout: 30_000 });
+    expect.soft(inGit()).toEqual(files);
+    cut.abort();
+    await waiting;
+    expect.soft(inGit()).toEqual(files);
+    expect.soft(remoteHead("cut")).toBe("");
+    execFileSync("rm", [join(forged, ".git", "hooks", "pre-push")]);
+    const next = await run("git -C forged push origin HEAD:refs/heads/cut");
+    expect.soft(remoteHead("cut"), next).toBe(git(forged, "rev-parse", "HEAD"));
+    execFileSync("rm", ["-rf", forged]);
 
     await refused("git config core.sshCommand 'touch ran' && git push origin HEAD:refs/heads/elsewhere", /./u);
     const strict = await run("git push origin HEAD:refs/heads/elsewhere", "strict");

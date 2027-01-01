@@ -97,6 +97,14 @@ describe("work after reading a file", () => {
     (loop as unknown as { provider: LLMProvider | null }).provider = new ScriptedTurnProvider(rounds);
     return loop;
   }
+  it.each([["earlier today", {}, 1_000], ["with its first messages summarized", { compactBoundary: true }, 0], ["new", undefined, undefined]] as const)("tells the permission check when a conversation began: %s", async (_name, meta, began) => {
+    const loop = makeLoop([END]), begin = vi.spyOn(loop.deps.permissionManager as PermissionManager, "beginPermissionTurn"), now = Date.now();
+    if (meta) loop.getHistory().restore([{ role: "user", content: "hello", meta: { createdAt: 1_000, ...meta } }, { role: "assistant", content: "hi", meta: { createdAt: 2_000 } }]);
+    await loop.runTurn("go on", undefined, undefined, { inputOrigin: "queue-auto" });
+    const at = begin.mock.calls[0]?.[1];
+    if (began === undefined) expect(at).toBeGreaterThanOrEqual(now);
+    else expect(at).toBe(began);
+  });
   const READ = call("read_file", { path: "notes.md" });
   const WRITE = call("write_file", { path: "out.md", content: "written" });
   const turn = (loop: ConversationLoop, input: string, options: RunTurnOptions) =>

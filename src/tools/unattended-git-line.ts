@@ -14,7 +14,7 @@ export type UnattendedGitLine =
   | { kind: "and" | "or"; left: UnattendedGitLine; right: UnattendedGitLine }
   | { kind: "sequence"; parts: readonly UnattendedGitLine[] };
 
-/** `runBegan`: when this process first ran a turn of the conversation. `addressRule`: what the person's saved rules say about a connection to a host. */
+/** `runBegan`: when the conversation began. `addressRule`: what the person's saved rules say about a connection to a host. */
 export interface UnattendedGitWork { line: UnattendedGitLine; runBegan: number | undefined; addressRule: (host: string) => Promise<"allow" | "refuse" | undefined> }
 
 /** Undefined when no part is remote, or when a part has a form that is not read here; the line then runs isolated as a whole. */

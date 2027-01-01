@@ -887,11 +887,12 @@ export class PermissionManager {
     return runSessionOf(sessionId) !== undefined ? sessionId : this.resolveJudgeRootSession(sessionId);
   }
 
-  beginPermissionTurn(sessionId: string): void {
+  /** `began`: when the conversation began, where that is earlier than its first turn in this process. */
+  beginPermissionTurn(sessionId: string, began = Infinity): void {
     this.judgeBreaker.beginTurn(this.judgeBreakerSession(sessionId));
-    if (!this.runsBegan.has(sessionId)) this.runsBegan.set(sessionId, Date.now());
+    if (!this.runsBegan.has(sessionId)) this.runsBegan.set(sessionId, Math.min(Date.now(), began));
   }
-  /** When this process first ran a turn of each conversation. */
+  /** When each conversation that this process ran a turn of began. */
   private readonly runsBegan = new Map<string, number>();
 
   // A stage session linked to its run: its own reviewer count starts here. Its turns never pass the depth-0 reset.
@@ -2683,8 +2684,8 @@ export class PermissionManager {
       const plan = powerShellPaths?.work ?? powerShellPaths?.shown;
       context.unattendedGit.line = !unattendedGitRoute ? undefined : shellPaths?.gitWorkOnly ? readUnattendedGitLine(program)
         : powerShellPaths?.gitWorkOnly && command !== undefined ? readUnattendedPowerShellGitLine(command, plan) : undefined;
-      context.unattendedGit.runBegan = context.sessionId === undefined ? undefined : this.runsBegan.get(context.sessionId);
       if (context.unattendedGit.line === undefined) heldSettings.push(...hostSettings);
+      else context.unattendedGit.runBegan = context.sessionId === undefined ? undefined : this.runsBegan.get(context.sessionId);
       if (unattendedGitRoute && (program ? pipesGitPush(program) : powerShellPaths && !powerShellPaths.gitWorkOnly && PIPED_POWERSHELL_GIT_PUSH.test(command ?? ""))) admissionDenial ??= { code: "contained-host-required", reason: PIPED_GIT_PUSH_REASON };
     }
     if (context.newRepositories) context.newRepositories.controls = shellExecution.runsSandboxed && shellPaths?.unknownProtectedWrite === undefined ? shellPaths?.newRepositories ?? [] : [];
