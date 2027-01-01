@@ -32,7 +32,7 @@ export const contentOfCall = (content: TurnContent | undefined, call: {
       : call.trustOrigin === "agent-message" && content?.speaks !== "schedule" ? "others" : content?.speaks ?? "run",
 });
 
-/** Rule "Project work" (docs/architecture/permission-decision-tree.md): the person's own turn read files, whatever else came in. */
+/** Rule "Project work": the person's own turn read files, whatever else came in. */
 export const readInPersonsTurn = (content: TurnContent | undefined): boolean => content?.files === true && isPersonsOwn(content);
 
 const isPersonsOwn = (content: TurnContent): boolean => content.speaks === "person" && !content.handedIn && content.before === "nothing";
