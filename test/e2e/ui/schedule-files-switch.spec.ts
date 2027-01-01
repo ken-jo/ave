@@ -73,15 +73,10 @@ for (const { on, linked, later } of [
       await page.keyboard.press("Escape");
 
       const card = page.getByTestId(TEST_IDS.approvalDock);
-      if (linked && !on) {
-        await page.getByText(chat, { exact: true }).first().click();
-        await expect(card.first()).toBeVisible({ timeout: 30_000 });
-        expect(existsSync(file)).toBe(false);
-        return;
-      }
       await expect.poll(() => model.toolResults().length, { timeout: 30_000 }).toBeGreaterThan(0);
       await expect(card).toHaveCount(0);
-      if (on) expect(readFileSync(file, "utf8")).toBe("tidy");
+      // In a chat that a window shows, the task counts like the person's own message, whatever the switch says.
+      if (on || linked) expect(readFileSync(file, "utf8")).toBe("tidy");
       else {
         expect(model.toolResults()[0]).toContain("Can change files in this project");
         expect(existsSync(file)).toBe(false);

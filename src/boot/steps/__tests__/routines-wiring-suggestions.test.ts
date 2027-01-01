@@ -294,9 +294,9 @@ describe("a schedule connected to a chat", () => {
   const connected = { ...routine, trigger: "schedule", prePrompt: "check the build", targetSessionId: TARGET };
   afterEach(() => setRoutineChatWaker(null));
 
-  it("refreshes the shell route status as a connected wake withholds and releases session authority", async () => {
+  it("refreshes the shell route status as a wake that no window shows withholds and releases session authority", async () => {
     const finish = deferred<RoutineChatWakeResult>();
-    setRoutineChatWaker(() => finish.promise);
+    setRoutineChatWaker((_id, { withheld }) => withheld(() => finish.promise));
     const { handlers, send } = wire(async () => ({ summary: "" }), { [TARGET]: {} });
     const observed: boolean[] = [];
     send.mockImplementation((channel) => {
@@ -311,7 +311,7 @@ describe("a schedule connected to a chat", () => {
     await vi.waitFor(() => expect(observed).toEqual([true, false]));
   });
 
-  it("runs in the open chat as a marked turn that withholds the chat's session allows", async () => {
+  it("runs in the open chat as a marked turn that leaves the chat's session allows to the waker", async () => {
     const wakes: Array<{ sessionId: string; input: string; displayText: string; withheld: boolean }> = [];
     setRoutineChatWaker(async (sessionId, turn) => {
       await Promise.resolve();
@@ -322,7 +322,7 @@ describe("a schedule connected to a chat", () => {
     handlers.llm!({ routine: connected });
     await vi.waitFor(() => expect(send).toHaveBeenCalledWith(ROUTINES.fired, expect.objectContaining({ routineSessionId: TARGET })));
     expect(wakes).toHaveLength(1);
-    expect(wakes[0]).toMatchObject({ sessionId: TARGET, input: "check the build", withheld: true });
+    expect(wakes[0]).toMatchObject({ sessionId: TARGET, input: "check the build", withheld: false });
     expect(wakes[0]!.displayText).toContain("Morning");
     expect(wakes[0]!.displayText).toContain("check the build");
     expect(routinesStore.recordRunOutcome).toHaveBeenCalledWith("routine-a", routine.lastFiredAt, { ok: true }, expect.objectContaining({ durationMs: expect.any(Number) }), TARGET, TARGET, routine.title);
@@ -401,7 +401,7 @@ describe("a connected schedule's withheld session, outside the turn's async cont
   it("does not honour the chat's session egress grant during the wake, and honours it again afterwards", async () => {
     const { outside } = await grantedStore();
     const during: Array<string | undefined> = [];
-    setRoutineChatWaker(async () => { during.push(await outside()); return { status: "ran" }; });
+    setRoutineChatWaker((_id, { withheld }) => withheld(async () => { during.push(await outside()); return { status: "ran" }; }));
     const { handlers, send } = wire(async () => ({ summary: "" }), { [TARGET]: {} });
     handlers.llm!({ routine: connected });
     await vi.waitFor(() => expect(send).toHaveBeenCalledWith(ROUTINES.fired, expect.anything()));
@@ -414,7 +414,7 @@ describe("a connected schedule's withheld session, outside the turn's async cont
     ["the chat is busy", async () => ({ status: "busy" }) as RoutineChatWakeResult],
   ])("releases the session when %s", async (_label, waker) => {
     const { outside } = await grantedStore();
-    setRoutineChatWaker(waker);
+    setRoutineChatWaker((_id, { withheld }) => withheld<RoutineChatWakeResult>(waker));
     const { handlers, routinesScheduler } = wire(async () => ({ summary: "" }), { [TARGET]: {} });
     handlers.llm!({ routine: connected });
     await vi.waitFor(() => expect(routinesScheduler.markStopped).toHaveBeenCalled());

@@ -220,7 +220,7 @@ describe("work after reading a file", () => {
     };
     const to = (path: string) => call("write_file", { path, content: "written" });
 
-    describe.each([["in its open chat", true], ["with nobody there", false]] as const)("%s", (_place, live) => {
+    describe.each([["in its chat that no window shows", true], ["with nobody there", false]] as const)("%s", (_place, live) => {
       // With nobody there only an extension tool declared read-only runs.
       const OUTSIDE = ["web_fetch", "mcp_lookup", ...(live ? ["plugin_lookup"] : [])];
       it.each([
@@ -271,7 +271,7 @@ describe("work after reading a file", () => {
     });
   });
 
-  // Owner decision 2027-01-01, "묻지 않고 읽기": also in its open chat, whether that switch is on or off.
+  // Owner decision 2027-01-01, "묻지 않고 읽기": whether that switch is on or off. A chat that a window shows is in schedule-permission-grid.test.ts.
   describe.each(["strict", "auto"] as const)("a schedule reading its project, in %s mode", (mode) => {
     const scope = { pluginIds: { mode: "deny-all" as const }, forcedPluginIds: [], directories: [] };
     const LIST = [["list_files", { path: "." }], ["glob_files", { pattern: "*.md" }], ["grep_files", { pattern: "read", path: "." }], ["bash", { command: "ls" }], ["bash", { command: "cat notes.md | head -5" }]] as const;
@@ -307,7 +307,7 @@ describe("work after reading a file", () => {
     };
 
     it.each<[string, Run]>([
-      ["in its open chat", { live: true }], ["with nobody there", { live: false, connected: false }], ["with nobody there, in a chat that is not open", { live: false }],
+      ["in its chat that no window shows", { live: true }], ["with nobody there", { live: false, connected: false }], ["with nobody there, in a chat that is not open", { live: false }],
     ])("asks nothing %s, by file tool and by command, with the switch on, off or never set", async (_place, run) => {
       for (const on of [undefined, false, true]) for (const before of [[], [READ], MIXED]) {
         for (const tool of [...readers("notes.md"), ...LIST]) expect(await answer(before, tool, { ...run, ...(on === undefined ? {} : { on }) }), `${on} ${before.length} ${JSON.stringify(tool)}`).toBe("runs");

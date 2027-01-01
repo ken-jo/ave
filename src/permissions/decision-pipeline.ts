@@ -37,6 +37,8 @@ export interface PermissionDecisionRequest {
   unattendedEffect?: ToolEffectEvidence;
   unattendedInputSummary?: string;
   unattendedCommand?: readonly string[];
+  /** The command only makes folders, so there is no file for a checkpoint to keep. */
+  onlyMakesFolders?: true;
   unattendedNetwork?: { host: string; port: number; sandboxed: boolean; connection?: true };
   rationaleAvailable?: boolean;
   sessionId?: string;

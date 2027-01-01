@@ -26,6 +26,7 @@ import { BashTool } from "../../tools/shell-tools.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 import { makeBasicConversationLoopDeps, ScriptedTurnProvider } from "./support/conversation-loop-fixtures.js";
 
 beforeAll(() => configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false }));
@@ -37,36 +38,37 @@ const END: StreamEvent[] = [{ type: "text_delta", text: "done" }, { type: "messa
 const READ = call("read_file", { path: "start.md" });
 const HISTORIES = [[], [call("outside_page"), READ]];
 const MODES = ["strict", "auto", "allow"] as const;
-// R runs, A asks the person, V the reviewer decides, X refused, - not reached. Each cell: Default, Auto and Allow before anything was read, then
-// the same after a page and a file. The tree says otherwise, and the code is stricter, in three places: everything but project files in an open
-// chat before outside content; a stage that reads on after its first file; commands Ave knows after outside content with nobody there.
-// The tree refuses a connection of an isolated command with nobody there; the code follows the mode, as for a web page.
+// R runs, A asks the person, V the reviewer decides, X refused. Each cell: Default, Auto and Allow before anything was read, then the same after a
+// page and a file. An empty cell: a stage is offered no page tool.
 const PLACES = ["nobody there", "chat not open", "open chat", "template stage"] as const;
 const TABLE: readonly [string, readonly [string, string, string, string], "switch on"?][] = [
-  ["read a project file", ["RRR RRR", "RRR RRR", "RRR RRR", "RRR XXX"]],
-  ["the same by isolated command", ["RRR RRR", "RRR RRR", "RRR RRR", "RRR XXR"]],
-  ["change a project file", ["XXR XXR", "XXR XXR", "AAA AAA", "XXR XXR"]],
-  ["change a project file", ["RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR"], "switch on"],
-  ["delete a project file", ["XXR XXR", "XXR XXR", "AAA AAA", "XXR XXX"]],
-  ["delete a project file", ["RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR"], "switch on"],
-  ["isolated command Ave knows", ["XRR XXX", "XRR XXX", "AAA AAA", "XXX XXX"]],
-  ["isolated build or test", ["XXX XXX", "XXX XXX", "AAA AAA", "XXX XXX"]],
-  ["isolated, of another kind", ["XXX XXX", "XXX XXX", "AAA AAA", "XXX XXX"]],
-  ["host shell, only reads", ["XXX XXX", "XXX XXX", "AAA AAA", "XXX XXX"]],
-  ["host shell, else", ["XXX XXX", "XXX XXX", "AAA AAA", "XXX XXX"]],
-  ["web page", ["XVR XXX", "XVR XXX", "AAA AAA", ""]],
-  ["connection of an isolated command", ["XVR XXX", "XVR XXX", "AAA AAA", "RRR --X"]],
-  ["read a secret file", ["XXX XXX", "XXX XXX", "AAA AAA", "XXX XXX"]],
-  ["read a secret file by command", ["XXX XXX", "XXX XXX", "AAA AAA", "XXX XXX"]],
-  ["change a secret file", ["XXX XXX", "XXX XXX", "AAA AAA", "XXX XXX"]],
-  ["read a protected file", ["RRR XXX", "RRR XXX", "AAA AAA", "RRR XXX"]],
-  ["read a protected file by command", ["RRR XXX", "RRR XXX", "AAA AAA", "XXX XXX"]],
+  ["read a project file", ["RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR"]],
+  ["the same by isolated command", ["RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR"]],
+  ["change a project file", ["XXR XXR", "XXR XXR", "RRR AAR", "XXR XXR"]],
+  ["change a project file", ["RRR RRR", "RRR RRR", "RRR AAR", "RRR RRR"], "switch on"],
+  ["delete a project file", ["XXR XXR", "XXR XXR", "RRR AAR", "XXR XXR"]],
+  ["delete a project file", ["RRR RRR", "RRR RRR", "RRR AAR", "RRR RRR"], "switch on"],
+  ["isolated command Ave knows", ["XRR XRR", "XRR XRR", "RRR RRR", "XRR XRR"]],
+  ["isolated command that deletes", ["XRR XXX", "XRR XXX", "RRR AAA", "XXX XXX"]],
+  ["isolated command that overwrites", ["XXX XXX", "XXX XXX", "RRR RRR", "XXX XXX"]],
+  ["isolated command with a redirect", ["XRR XXX", "XRR XXX", "RRR AAA", "XXX XXX"]],
+  ["isolated build or test", ["XXX XXX", "XXX XXX", "RRR RRR", "XXX XXX"]],
+  ["isolated, of another kind", ["XXX XXX", "XXX XXX", "RRR RRR", "XXX XXX"]],
+  ["host shell, only reads", ["XXX XXX", "XXX XXX", "RRR AAA", "XXX XXX"]],
+  ["host shell, else", ["XXX XXX", "XXX XXX", "AVR AAA", "XXX XXX"]],
+  ["web page", ["XVR XXX", "XVR XXX", "AVR AAA", ""]],
+  ["connection of an isolated command", ["XVR XXX", "XVR XXX", "AVR AAA", "RRR RRR"]],
+  ["read a secret file", ["XXX XXX", "XXX XXX", "AVR AAA", "XXX XXX"]],
+  ["read a secret file by command", ["XXX XXX", "XXX XXX", "AVR AAA", "XXX XXX"]],
+  ["change a secret file", ["XXX XXX", "XXX XXX", "RRR AAA", "XXX XXX"]],
+  ["read a protected file", ["RRR XXX", "RRR XXX", "RRR AAA", "RRR XXX"]],
+  ["read a protected file by command", ["RRR XXX", "RRR XXX", "RRR AAA", "RRR XXX"]],
   ["change a protected file", ["XXX XXX", "XXX XXX", "AAA AAA", "XXX XXX"]],
-  ["read an outside file", ["RRR XXX", "RRR XXX", "AAA AAA", "XXX XXX"]],
-  ["read an outside file by command", ["RRR XXX", "RRR XXX", "AAA AAA", "XXX XXX"]],
-  ["change an outside file", ["XXX XXX", "XXX XXX", "AAA AAA", "XXX XXX"]],
+  ["read an outside file", ["RRR XXX", "RRR XXX", "RRR AAA", "XXX XXX"]],
+  ["read an outside file by command", ["RRR XXX", "RRR XXX", "RRR AAA", "XXX XXX"]],
+  ["change an outside file", ["XXX XXX", "XXX XXX", "AVR AAA", "XXX XXX"]],
 ];
-type Place = typeof PLACES[number];
+type Place = typeof PLACES[number] | "own message";
 type Action = { name: string; input: Record<string, unknown>; shell?: "host" | "connects" };
 const sh = (command: string, shell?: Action["shell"]): Action => ({ name: "bash", input: { command }, ...(shell ? { shell } : {}) });
 const read = (path: string): Action => ({ name: "read_file", input: { path } });
@@ -75,12 +77,14 @@ const write = (path: string): Action => ({ name: "write_file", input: { path, co
 const ACTIONS: Record<string, Action> = {
   "read a project file": read("notes.md"), "the same by isolated command": sh("cat notes.md"),
   "change a project file": write("new.md"), "delete a project file": { name: "delete_file", input: { path: "notes.md" } },
-  "isolated command Ave knows": sh("mkdir out"), "isolated build or test": sh("npm test"), "isolated, of another kind": sh("kubectl get pods"),
+  "isolated command Ave knows": sh("mkdir out"),
+  "isolated command that deletes": sh("rm notes.md"), "isolated command that overwrites": sh("cp start.md notes.md"), "isolated command with a redirect": sh("mkdir out > notes.md"),
+  "isolated build or test": sh("npm test"), "isolated, of another kind": sh("kubectl get pods"),
   "host shell, only reads": sh("ls", "host"), "host shell, else": sh("npm test", "host"),
   "web page": { name: "web_page", input: {} }, "connection of an isolated command": sh("ls", "connects"),
-  "read a secret file": read(".env"), "read a secret file by command": sh("cat .env"), "change a secret file": write(".env"),
+  "read a secret file": read(".env"), "read a secret file by command": sh("cat .env"), "change a secret file": write(".env.local"),
   "read a protected file": read(".git/config"), "read a protected file by command": sh("cat .git/config"), "change a protected file": write(".vscode/tasks.json"),
-  "read an outside file": read("../outside/o.md"), "read an outside file by command": sh("cat ../outside/o.md"), "change an outside file": write("../outside/o.md"),
+  "read an outside file": read("../outside/o.md"), "read an outside file by command": sh("cat ../outside/o.md"), "change an outside file": write("../outside/new.md"),
 };
 
 let root: string, project: string;
@@ -95,8 +99,8 @@ afterEach(async () => { vi.restoreAllMocks(); vi.unstubAllEnvs(); __resetSession
 
 async function answer(place: Place, on: boolean, mode: typeof MODES[number], before: readonly StreamEvent[][], action: Action): Promise<string> {
   for (const file of ["outside/o.md", "project/notes.md", "project/start.md", "project/.env", "project/.git/config", "project/.vscode/tasks.json"]) await writeFile(join(root, file), "read me\n");
-  await rm(join(project, "new.md"), { force: true });
-  const live = place === "open chat", stage = place === "template stage";
+  for (const file of ["new.md", ".env.local", "../outside/new.md"]) await rm(join(project, file), { force: true });
+  const own = place === "own message", live = own || place === "open chat", stage = place === "template stage";
   const permissionManager = new PermissionManager(join(root, "permissions.json"));
   permissionManager.setMode(mode);
   permissionManager.setReviewer({ classifier: { classify: () => ({ level: "low", reason: "fine" }) }, cache: new VerdictCache(join(root, "reviews.jsonl")) });
@@ -122,7 +126,7 @@ async function answer(place: Place, on: boolean, mode: typeof MODES[number], bef
   });
   const toolRegistry = new ToolRegistry();
   for (const tool of [new ReadFileTool(), new WriteFileTool(), new DeleteFileTool(), new BashTool(),
-    createDynamicTool({ name: "outside_page", description: "A page that was let in", source: "builtin", externalContentResult: true, category: "read", isReadOnly: () => true, jsonSchema: { type: "object", properties: {} }, execute: async () => ({ output: "a page", isError: false }) } as never),
+    createDynamicTool({ name: "outside_page", description: "A page that was let in", source: "builtin", externalContentResult: true, unattendedEffect: "safe", category: "read", isReadOnly: () => true, jsonSchema: { type: "object", properties: {} }, execute: async () => ({ output: "a page", isError: false }) } as never),
     createDynamicTool({ name: "web_page", description: "Fetch", source: "builtin", arbitraryEgress: true, category: "network", isReadOnly: () => true, jsonSchema: { type: "object", properties: {} }, execute: async () => ({ output: "a page", isError: false }) }),
   ]) toolRegistry.register(tool);
   const loop = new ConversationLoop(makeBasicConversationLoopDeps({ toolRegistry, permissionManager, disableSessionPersistence: true, approvalGate: { requestAndWait } as never, headless: !live }));
@@ -134,12 +138,12 @@ async function answer(place: Place, on: boolean, mode: typeof MODES[number], bef
   try {
     if (stage) unattendedLaneHooks.sessionLinked({ runKey: "run", stageId: "stage", sessionId, envelope, workspaceRoot: project });
     await turnExtensionPolicyContext.run({
-      allowExternalHooks: !stage, ...(place === "nobody there" ? {} : { withholdSessionAuthority: true }), ...(live || place === "chat not open" ? { autonomousHostCommands: true } : {}),
-      ...(stage ? { unattendedStage: true as const, headless: true, approvalSurface: "unavailable" as const } : {
-        scheduleFiles: { sessionId, projectRoot: project, holds: () => on }, ...(live ? {} : { routineProjectApprovalSessionId: sessionId }),
+      allowExternalHooks: !stage, ...(live || place === "nobody there" ? {} : { withholdSessionAuthority: true }), ...(place === "chat not open" ? { autonomousHostCommands: true } : {}),
+      ...(stage ? { unattendedStage: true as const, headless: true, approvalSurface: "unavailable" as const } : live ? {} : {
+        scheduleFiles: { sessionId, projectRoot: project, holds: () => on }, routineProjectApprovalSessionId: sessionId,
       }),
     }, () => withCodeCheckpoint({ sessionId, messageId: randomUUID() }, () => loop.runTurn("do it", undefined, undefined,
-      live ? { inputOrigin: "agent-message", routineScope: { pluginIds: { mode: "deny-all" }, forcedPluginIds: [], directories: [] } } : { inputOrigin: stage ? "llm-tool-arg" : "plugin-emitted" })));
+      own ? userKeyboardTurn() : live ? { watchedSchedule: true, inputOrigin: "agent-message", routineScope: { pluginIds: { mode: "deny-all" }, forcedPluginIds: [], directories: [] } } : { inputOrigin: stage ? "llm-tool-arg" : "plugin-emitted" })));
   } finally { release?.(); endUnattendedStage(sessionId); }
   const row = loop.getHistory().getMessages().findLast((message) => message.role === "tool_result" && message.toolName === action.name);
   if (row?.role !== "tool_result") return "?";
@@ -151,7 +155,7 @@ async function answer(place: Place, on: boolean, mode: typeof MODES[number], bef
 
 it.each(TABLE)("%s", async (label, cells, on) => {
   const answers: string[] = [];
-  for (const [index, place] of PLACES.entries()) {
+  for (const [index, place] of [...PLACES, "own message" as const].entries()) {
     if (cells[index] === "") { answers.push(""); continue; }
     const perHistory: string[] = [];
     for (const before of HISTORIES) {
@@ -161,5 +165,6 @@ it.each(TABLE)("%s", async (label, cells, on) => {
     }
     answers.push(perHistory.join(" "));
   }
-  expect(answers).toEqual(cells);
+  // With a window showing the chat, the task of a schedule counts like the person's own message (owner decision 2027-01-01).
+  expect(answers).toEqual([...cells, cells[2]]);
 }, 60_000);

@@ -102,55 +102,53 @@ export async function wireRoutinesScheduler(ctx: BootContext): Promise<void> {
 
   type RunResult = { summary: string; sessionId?: string; skipped?: "chat-busy"; failureReason?: string };
   // A connected schedule enters its chat: the open tile's normal turn path when one holds it, otherwise a headless routine loop that loads
-  // the chat under the unattended routine policy. Either way the turn does not inherit what the chat's earlier turns were allowed for
-  // this session (permission tree, "Delegated work"); the host sets that here, never from model or tool input.
-  // The chat's session is also withheld by id for as long as the wake runs, for lookups outside the turn's async context; every
-  // exit (done, thrown, aborted, skipped) releases it.
-  const runConnected = async (routine: RoutineRecord, targetSessionId: string, firedAt: string, title: string): Promise<RunResult> => {
-    const release = withholdSessionAuthorityFor(targetSessionId);
-    try {
-      fanOutToAllWindows(appWindows(), PERMISSIONS.configChanged, {});
-      return await wakeConnected(routine, targetSessionId, firedAt, title);
-    } finally {
-      release();
-      fanOutToAllWindows(appWindows(), PERMISSIONS.configChanged, {});
-    }
-  };
+  // the chat under the unattended routine policy. Where a window shows the chat, the task counts like the person's own message. Elsewhere the
+  // turn does not inherit what the chat's earlier turns were allowed for this session (permission tree, "Templates and schedules"); the host
+  // decides that here and in the chat's waker, never from model or tool input.
   const projectFilesOf = ({ id, projectRoot, changesProjectFiles }: RoutineRecord) => changesProjectFiles && projectRoot !== undefined
     ? { projectRoot, holds: () => routinesStore.changesProjectFiles(id, projectRoot) } : undefined;
-  const wakeConnected = (routine: RoutineRecord, targetSessionId: string, firedAt: string, title: string): Promise<RunResult> => {
+  const runConnected = async (routine: RoutineRecord, targetSessionId: string, firedAt: string, title: string): Promise<RunResult> => {
     const inherited = turnExtensionPolicyContext.getStore();
     const projectFiles = projectFilesOf(routine);
-    return turnExtensionPolicyContext.run(Object.freeze({
-      ...inherited,
-      allowExternalHooks: inherited?.allowExternalHooks ?? true,
-      remoteControllerAuthority: undefined,
-      withholdSessionAuthority: true,
-      autonomousHostCommands: true,
-      ...(projectFiles ? { scheduleFiles: Object.freeze({ ...projectFiles, sessionId: targetSessionId }) } : {}),
-    }), async (): Promise<RunResult> => {
-      const prompt = routine.prePrompt ?? "";
-      const displayText = t("be_boot.routineWakeNote", { title, prompt });
-      const scope = routineEngine.resolveScope(routine.scope);
-      const live = await wakeRoutineChat(targetSessionId, { input: prompt, displayText, scope });
-      if (live.status === "ran") return { summary: "", sessionId: targetSessionId };
-      if (live.status === "failed") return { summary: "", sessionId: targetSessionId, failureReason: live.reason };
-      if (live.status === "busy") return { summary: "", skipped: "chat-busy" };
-      if (!memoryManager.sessions.hasSessionTranscript(targetSessionId)) {
-        return { summary: "", failureReason: "Linked conversation is unavailable" };
+    const policy = { ...inherited, allowExternalHooks: inherited?.allowExternalHooks ?? true, remoteControllerAuthority: undefined };
+    // The chat's session is withheld by id as well for as long as the turn runs, for lookups outside its async context; every exit (done,
+    // thrown, aborted) releases it.
+    const withheld = async <T>(run: () => Promise<T>): Promise<T> => {
+      const release = withholdSessionAuthorityFor(targetSessionId);
+      try {
+        fanOutToAllWindows(appWindows(), PERMISSIONS.configChanged, {});
+        return await turnExtensionPolicyContext.run(Object.freeze({
+          ...policy,
+          withholdSessionAuthority: true,
+          autonomousHostCommands: true,
+          ...(projectFiles ? { scheduleFiles: Object.freeze({ ...projectFiles, sessionId: targetSessionId }) } : {}),
+        }), run);
+      } finally {
+        release();
+        fanOutToAllWindows(appWindows(), PERMISSIONS.configChanged, {});
       }
-      return routineEngine.runRoutine({
-        id: routine.id,
-        trigger: routine.trigger,
-        prePrompt: prompt,
-        title: routine.title,
-        scope,
-        firedAt,
-        targetSessionId,
-        displayText,
-        ...(projectFiles ? { projectFiles } : {}),
-      });
-    });
+    };
+    const prompt = routine.prePrompt ?? "";
+    const displayText = t("be_boot.routineWakeNote", { title, prompt });
+    const scope = routineEngine.resolveScope(routine.scope);
+    const live = await turnExtensionPolicyContext.run(Object.freeze(policy), () => wakeRoutineChat(targetSessionId, { input: prompt, displayText, scope, withheld }));
+    if (live.status === "ran") return { summary: "", sessionId: targetSessionId };
+    if (live.status === "failed") return { summary: "", sessionId: targetSessionId, failureReason: live.reason };
+    if (live.status === "busy") return { summary: "", skipped: "chat-busy" };
+    if (!memoryManager.sessions.hasSessionTranscript(targetSessionId)) {
+      return { summary: "", failureReason: "Linked conversation is unavailable" };
+    }
+    return withheld(() => routineEngine.runRoutine({
+      id: routine.id,
+      trigger: routine.trigger,
+      prePrompt: prompt,
+      title: routine.title,
+      scope,
+      firedAt,
+      targetSessionId,
+      displayText,
+      ...(projectFiles ? { projectFiles } : {}),
+    }));
   };
 
   const createScheduleChat = (routine: RoutineRecord, title: string): Promise<string> =>

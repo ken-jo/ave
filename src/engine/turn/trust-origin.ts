@@ -119,8 +119,9 @@ interface PersonsTurn {
   delegated: boolean;
   /** A sub-agent that such a turn started works for the same conversation. */
   helper: boolean;
-  /** The host woke the conversation with the report of its own helper, which took in nothing but files (owner decision 2026-12-25). */
-  wokenByHelper?: boolean;
+  /** The host woke the conversation with the report of its own helper, which took in nothing but files (owner decision 2026-12-25), or with the
+   * task of a schedule while a window shows the chat (owner decision 2027-01-01). */
+  wokenForPerson?: boolean;
   remoteControllerAuthority: RemoteControllerAuthority | undefined;
   approvalReasonPrefix: string | undefined;
   stagedOrigin: string | null;
@@ -135,7 +136,7 @@ function isPersonsTurn(turn: PersonsTurn): boolean {
   // The user wrote the job on another of their computers, or sent the turn over their own connection; any other remote controller keeps the floor.
   const ownComputer = isOwnComputerJob(turn.remoteControllerAuthority) || isOwnersConnection(turn.remoteControllerAuthority);
   // A queued message is the user's own and carries no fresh keyboard proof.
-  return (turn.keyboardVerified || turn.inputOrigin === "queue-auto" || ownComputer || turn.wokenByHelper === true) && !turn.delegated && (turn.remoteControllerAuthority === undefined || ownComputer)
+  return (turn.keyboardVerified || turn.inputOrigin === "queue-auto" || ownComputer || turn.wokenForPerson === true) && !turn.delegated && (turn.remoteControllerAuthority === undefined || ownComputer)
     && turn.approvalReasonPrefix === undefined && !isStagedTurnSource(turn.stagedOrigin);
 }
 
