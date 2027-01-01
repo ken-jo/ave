@@ -17,6 +17,9 @@ import { resolveConversationTitle } from "../../../../shared/conversation-title.
 
 const APPROVAL_ARMING_DELAY_MS = 500;
 const APPROVAL_PANEL_SELECTOR = '[data-testid="tool-approval-panel"]';
+// The dock, or the card in it, takes the keyboard focus by itself when a request comes, so that the answer keys work. A box
+// the person did not move to must not look chosen: neither draws the focus outline. The controls inside keep theirs.
+const SELF_FOCUSED = "outline-none [&_[data-testid=tool-approval-panel]]:outline-none";
 
 function isTextField(element: Element): boolean {
   if (element instanceof HTMLInputElement) {
@@ -524,7 +527,7 @@ export const ApprovalDock = memo(function ApprovalDock({
       {...approvalKeyboard}
       tabIndex={-1}
       data-pip-reservation
-      className={`${chatSurface({ elevation: "signal", shape: "composer" })} pointer-events-auto absolute z-40 mx-auto flex min-w-0 max-w-[calc(var(--reading-column-max)-1.5rem)] flex-col overflow-x-hidden overflow-y-auto overscroll-contain text-input-bar-foreground`}
+      className={`${chatSurface({ elevation: "signal", shape: "composer" })} pointer-events-auto absolute z-40 mx-auto flex min-w-0 max-w-[calc(var(--reading-column-max)-1.5rem)] flex-col overflow-x-hidden overflow-y-auto overscroll-contain text-input-bar-foreground ${SELF_FOCUSED}`}
       style={{
         left: laneInsets === null ? "max(0.75rem, env(safe-area-inset-left, 0px))" : `${laneInsets.left}px`,
         right: laneInsets === null ? "max(0.75rem, env(safe-area-inset-right, 0px))" : `${laneInsets.right}px`,
@@ -649,7 +652,7 @@ export function ApprovalLaneCard({
   return (
     <section
       ref={cardScrollRef}
-      className={`${chatSurface({ elevation: "signal" })} pointer-events-auto flex ${FLOATING_LANE_ITEM_WIDTH} max-h-[min(100%,60dvh,28rem)] min-w-0 flex-col overflow-x-hidden overflow-y-auto overscroll-contain @max-[14rem]:max-h-[min(60dvh,28rem)] text-input-bar-foreground`}
+      className={`${chatSurface({ elevation: "signal" })} pointer-events-auto flex ${FLOATING_LANE_ITEM_WIDTH} max-h-[min(100%,60dvh,28rem)] min-w-0 flex-col overflow-x-hidden overflow-y-auto overscroll-contain @max-[14rem]:max-h-[min(60dvh,28rem)] text-input-bar-foreground ${SELF_FOCUSED}`}
       {...approvalKeyboard}
       data-testid={TEST_IDS.approvalLaneCard}
       data-signal="approval"
