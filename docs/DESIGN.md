@@ -468,8 +468,9 @@ One rule for the four, and the same shape the signal already has. A meaning is s
 - **Few colours.** Where no meaning is carried there is no colour: a developer control, a neutral count, the asking and
   the reviewing permission mode are ink. The mode that allows everything carries the caution mark.
 - **The text-capable colours** (`destructive`, `warning`, `success`, `info`) remain for the filled destructive button and
-  its ink, and for what is not yet moved; new code does not write words in them.
-- **Glass:** on the window material a mark takes the status colour already solved for it; tints are not drawn there.
+  its ink, and for plugins. No word, line, glyph or loose tint of the app is drawn in them; the gate below holds that.
+- **Glass:** on the window material a mark takes its own value, derived the same way with the worst glass ground among
+  its grounds, so it is the hue it is elsewhere. Tints are opaque and are drawn on an opaque card.
 - **Plugins** keep the projected status colours; the mark and tint are not part of the plugin contract.
 - **Words without a tint or line of their own** take `ave-mark-destructive|warning|success|info`: ink, with the mark
   before them, which is the element's own leading icon where it has one and a dot where it has none. An inner divider
