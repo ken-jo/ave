@@ -450,7 +450,8 @@ function buildSeatbeltProfile(input: SeatbeltProfileInput, proxyPort: number | n
     else readDenies.push(`(require-all ${subpath(path)} ${[...new Set(exceptions)].map(exception => `(require-not ${exception})`).join(" ")})`);
   }
   const openToWrites = [...effectiveWriteRoots, ...unixSocketRoots, "/dev"];
-  const meetsWrites = (path: string) => openToWrites.some(root => atOrUnder(path, root, true) || atOrUnder(root, path, true));
+  const foldedAtOrBelow = pathCoverage(true);
+  const meetsWrites = (path: string) => openToWrites.some(root => foldedAtOrBelow(path, root) || foldedAtOrBelow(root, path));
   addDeny(forms, FILE_READ_DENY, filtersFor("subpath", wholeDenies.filter(path => !meetsWrites(path))));
   addDeny(forms, READ_DENY, [...filtersFor("subpath", wholeDenies.filter(meetsWrites)), ...readDenies]);
 
