@@ -672,6 +672,13 @@ oversized response is a parser failure, never a partial proof. Native preflight
 is deferred on unpinned paths. A pinned path retains the original full-text
 literal-evaluation exact exception.
 
+Starting the command's container beside the parser was tried and is not done. A
+text run inside an already started PowerShell does not behave like `-Command`
+(exit codes, error texts, `$MyInvocation`). A small waiting program that starts
+PowerShell after the decision did in a trial outside a container. It would save
+an estimated 0.4 to 0.7 seconds, but a refused command throws the early
+container away. Look at it again when one command's file state is read only once.
+
 Nested launchers use one generic admission operation over declarative recipes
 in [verified-launcher-argv.ts](../../src/permissions/rules/verified-launcher-argv.ts).
 Every recipe must close executable installation, startup inputs, exact argv and
