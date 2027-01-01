@@ -195,19 +195,22 @@ export class ClaudeCodeConversationRuntime {
         this.options.cacheMarks?.learn(stream.cacheLifetime);
         return { type: "message_complete", stopReason, ...(stream.context ? { subscriptionContext: stream.context } : {}) };
       };
-      bridge.setHandler((call) => {
-        if (!stream.initialized || toolBoundary || failure || ended || this.stopped || signal?.aborted) throw operationFailed();
-        stream.acceptHostCall();
+      const endAtCall = (call: StreamEvent) => {
         toolBoundary = true;
         boundaryTask = setImmediate(() => {
           if (failure || ended || this.stopped || signal?.aborted) return;
-          push({ type: "tool_call", id: call.id, name: call.name, input: call.input });
+          push(call);
           push(completed("tool_use"));
           if (failure) return;
           ended = true;
           queue.finish();
           kill();
         });
+      };
+      bridge.setHandler((call) => {
+        if (!stream.initialized || toolBoundary || failure || ended || this.stopped || signal?.aborted) throw operationFailed();
+        stream.acceptHostCall();
+        endAtCall({ type: "tool_call", id: call.id, name: call.name, input: call.input });
         // An answer would let the CLI start another paid model request before it ends. The call stays open until its connection closes.
         return new Promise<never>(() => undefined);
       });
@@ -238,6 +241,7 @@ export class ClaudeCodeConversationRuntime {
             outputBytes += (message as { type?: unknown }).type === "stream_event" ? values.reduce((total, { text }) => total + Buffer.byteLength(text), 0) : bytes;
             if (outputBytes > CLAUDE_CODE_MAX_OUTPUT_BYTES) throw operationFailed();
             if (!toolBoundary) for (const value of values) push(value);
+            if (!toolBoundary && stream.refusedCall) endAtCall({ type: "tool_call", id: `subscription_${randomUUID()}`, input: {}, ...stream.refusedCall });
           } catch (error) { fail(streamFailure(error)); }
         },
         onError: () => fail(operationFailed("output")),

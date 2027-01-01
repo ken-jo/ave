@@ -403,6 +403,22 @@ describe("CLI conversation boundary", () => {
     }
   });
 
+  it.each([
+    ["a made-up name", "calculator_placeholder", {}, "calculator_placeholder", "unknown-tool"],
+    ["a built-in of the CLI", "Bash", { command: "x" }, "Bash", "unknown-tool"],
+    ["a name with Ave's prefix and other characters", "mcp__ave-host-tools__no such", {}, "no_such", "unknown-tool"],
+    ["arguments that are no object", HOST_TOOL, "a", "read_project_file", "non-object"],
+  ])("hands %s to the engine as a call that cannot run", async (_case, name, input, shown, reason) => {
+    const h = await conversation([TOOL]); const done = collect(h.runtime.streamTurn("x")); const child = await arrivalBeforeCompletion(h.started, done);
+    child.send(init([HOST_TOOL])); child.send(assistant([{ type: "tool_use", id: "call", name, input }]));
+    const events = await done;
+    expect(events).toEqual([
+      { type: "tool_call", id: expect.any(String), name: shown, input: {}, invalidInput: { raw: JSON.stringify(input), rawChars: JSON.stringify(input).length, reason } },
+      { type: "message_complete", stopReason: "tool_use" }]);
+    expect(child.kill).toHaveBeenCalledTimes(1);
+    await expect(h.bridge.invoke("read_project_file", { path: "b" })).rejects.toThrow();
+  });
+
   it("only a validated bridge call produces a host tool event", async () => {
     const h = await conversation([TOOL]); const done = collect(h.runtime.streamTurn("read file")); const child = await arrivalBeforeCompletion(h.started, done);
     const { args } = h.calls[0]!;

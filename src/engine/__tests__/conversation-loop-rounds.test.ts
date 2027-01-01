@@ -1185,6 +1185,49 @@ describe("ConversationLoop queryLoop", () => {
     expect(invalidDecisions[0]!.data?.rawChars).toBe(20);
   });
 
+  it("never runs a call the provider marked as unknown, and ends the turn when such calls keep coming", async () => {
+    const execute = vi.fn(async () => ({ output: "ok", isError: false }));
+    const toolRegistry = new ToolRegistry();
+    // The name exists in Ave, but this request did not offer it.
+    toolRegistry.register(createDynamicTool({
+      name: "noop", description: "no-op tool", source: "builtin", category: "write", isReadOnly: () => false,
+      jsonSchema: { type: "object", properties: {} }, execute,
+    }));
+    const unknown = (id: string): StreamEvent[] => [
+      { type: "tool_call", id, name: "noop", input: {}, invalidInput: { raw: "{}", rawChars: 2, reason: "unknown-tool" } },
+      { type: "message_complete", stopReason: "tool_use" },
+    ];
+    const provider = new FakeProvider(Array.from({ length: 9 }, (_, index) => unknown(`tu-${index}`)));
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({ toolRegistry }));
+    (loop as { provider: LLMProvider | null }).provider = provider;
+
+    const result = await loop.runTurn("go", {}, undefined, { ...userKeyboardTurn() });
+
+    expect(execute).not.toHaveBeenCalled();
+    expect(result.text).toBe(t("be_conversationLoop.endedAfterUnusableCalls", { count: 5 }));
+    const results = loop.getHistory().getMessages().flatMap((m) => m.role === "tool_result" ? [m.content] : []);
+    expect(results).toEqual(Array(5).fill(t("be_conversationLoop.toolCallUnknownTool", { name: "noop" })));
+  });
+
+  it("counts names that Ave does not know, and starts over after a call that runs", async () => {
+    const toolRegistry = new ToolRegistry();
+    toolRegistry.register(createDynamicTool({
+      name: "noop", description: "no-op tool", source: "builtin", category: "read", isReadOnly: () => true,
+      jsonSchema: { type: "object", properties: {} }, execute: async () => ({ output: "ok", isError: false }),
+    }));
+    const call = (name: string, index: number): StreamEvent[] => [
+      { type: "tool_call", id: `tu-${index}`, name, input: {} }, { type: "message_complete", stopReason: "tool_use" },
+    ];
+    const names = [...Array(4).fill("made_up"), "noop", ...Array(7).fill("made_up")] as string[];
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({ toolRegistry }));
+    (loop as { provider: LLMProvider | null }).provider = new FakeProvider(names.map(call));
+
+    const result = await loop.runTurn("go", {}, undefined, { ...userKeyboardTurn() });
+
+    expect(result.toolCalls.map((c) => c.name)).toEqual(names.slice(0, 10));
+    expect(result.text).toBe(t("be_conversationLoop.endedAfterUnusableCalls", { count: 5 }));
+  });
+
   it("contains truncated arguments end to end, from the raw provider part to the tool_result", async () => {
     // Start at raw stream parts to cover the adapter, collector, and loop together.
     const truncated = '{"command":"echo hel';

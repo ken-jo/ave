@@ -117,6 +117,8 @@ function isAcceptedPlugin(plugin: unknown): boolean {
     && !DISABLED_BUILT_IN_PLUGINS.has(plugin.name);
 }
 
+const HOST_TOOL_PREFIX = `mcp__${CLAUDE_CODE_MCP_SERVER_NAME}__`;
+
 // Validates each user-requested print stream. Tool announcements never authorize a host call. Ave supplies complete history on every round, so native
 // session ids are checked but never resumed.
 export class ClaudeCodeStream {
@@ -124,6 +126,8 @@ export class ClaudeCodeStream {
   private result = false;
   private announcedHostTool = false;
   private hostToolAccepted = false;
+  /** A call the model got wrong: the CLI can run nothing for it, and the engine answers it. */
+  refusedCall: { readonly name: string; readonly invalidInput: { raw: string; reason: "unknown-tool" | "non-object"; rawChars: number } } | undefined;
   private readonly answer = new SubscriptionAnswerText();
   /** Of the last request only: one print call can send several, and its result adds them up. */
   context: SubscriptionContextReport | undefined;
@@ -213,9 +217,11 @@ export class ClaudeCodeStream {
           if (typeof part.text !== "string") invalid("assistant");
           text += part.text;
         } else if (part.type === "tool_use") {
-          if (typeof part.name !== "string" || !this.isAllowedTool(part.name)
-            || typeof part.id !== "string" || !part.id || !isRecord(part.input)) invalid("assistant-tool");
-          if (this.allowedTools.has(part.name)) this.announcedHostTool = true;
+          // A request without tools has no one to answer a call.
+          if (typeof part.name !== "string" || !part.name || this.allowedTools.size === 0) invalid("assistant-tool");
+          if (!this.isAllowedTool(part.name)) this.refuseCall(part.name, "unknown-tool", part.input);
+          else if (!isRecord(part.input)) this.refuseCall(part.name, "non-object", part.input);
+          else if (this.allowedTools.has(part.name)) this.announcedHostTool = true;
         } else if (part.type === "thinking") {
           // The readable summary the service returns for display; it is empty where the service leaves it out.
           if (typeof part.thinking === "string") thinking += part.thinking;
@@ -268,6 +274,16 @@ export class ClaudeCodeStream {
       model: message.model, inputTokens: fresh + read + written,
       ...(statedRead === undefined ? {} : { cacheReadTokens: read }),
       ...(statedWritten === undefined ? {} : { cacheWriteTokens: written }),
+    };
+  }
+
+  private refuseCall(name: string, reason: "unknown-tool" | "non-object", input: unknown): void {
+    if (this.hostToolAccepted) return;
+    const raw = JSON.stringify(input) ?? "";
+    // The name goes into the history, which other providers read too; they take only these characters.
+    this.refusedCall ??= {
+      name: name.replace(HOST_TOOL_PREFIX, "").replace(/[^A-Za-z0-9_-]/gu, "_").slice(0, 64) || "unknown",
+      invalidInput: { raw: raw.slice(0, 200), reason, rawChars: raw.length },
     };
   }
 
