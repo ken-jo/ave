@@ -132,10 +132,11 @@ describe("TurnJournal partial snapshots", () => {
   });
 });
 
+const round = (...names: string[]) => ({
+  role: "assistant" as const, content: "", toolCalls: names.map((name, index) => ({ id: `call-${index}`, name, input: {} })),
+});
+
 describe("TurnJournal rounds that only read files", () => {
-  const round = (...names: string[]) => ({
-    role: "assistant" as const, content: "", toolCalls: names.map((name, index) => ({ id: `call-${index}`, name, input: {} })),
-  });
   const result = (i: number) => ({
     role: "tool_result" as const, toolUseId: `call-${i}`, toolName: "read_file", content: `result-${i}`,
   });
@@ -292,9 +293,6 @@ describe("TurnJournal rounds that only read files", () => {
 });
 
 describe("what a request and a change wait for", () => {
-  const answer = (...names: string[]) => ({
-    role: "assistant" as const, content: "", toolCalls: names.map((name, index) => ({ id: `call-${index}`, name, input: {} })),
-  });
   const result = (toolName: string) => ({ role: "tool_result" as const, toolUseId: "call-0", toolName, content: "text" });
   const settledNow = async (waiting: Promise<void>): Promise<boolean> => {
     let done = false;
@@ -321,13 +319,13 @@ describe("what a request and a change wait for", () => {
   it("sends the next request while the rows of a read are written, and holds a change until the mark and all rows are", async () => {
     const { history, order, mark, append, journal } = held();
     journal.begin();
-    for (let round = 0; round < 3; round += 1) {
-      history.append(answer("read_file"));
+    for (let read = 0; read < 3; read += 1) {
+      history.append(round("read_file"));
       history.append(result("read_file"));
       expect(await settledNow(journal.settledUnlessOnlyRead())).toBe(true);
     }
     expect(order).toEqual([]);
-    history.append(answer("write_file"));
+    history.append(round("write_file"));
     const change = journal.settled();
     expect(await settledNow(change)).toBe(false);
     mark.resolve();
@@ -344,7 +342,7 @@ describe("what a request and a change wait for", () => {
     mark.resolve();
     journal.begin();
     for (const names of [[name], ["read_file", name]]) {
-      history.append(answer(...names));
+      history.append(round(...names));
       history.append(result(name));
       expect(await settledNow(journal.settledUnlessOnlyRead())).toBe(false);
     }
@@ -356,7 +354,7 @@ describe("what a request and a change wait for", () => {
     const { history, mark, append, journal } = held();
     mark.resolve();
     journal.begin();
-    history.append(answer("read_file"));
+    history.append(round("read_file"));
     history.append(result("read_file"));
     expect(await settledNow(journal.settledUnlessOnlyRead())).toBe(true);
     history.append({ role: "user", content: "and this too" });
@@ -369,7 +367,7 @@ describe("what a request and a change wait for", () => {
     const { store, history, journal } = held();
     store.sessions.beginTurnJournal.mockImplementation((async () => { throw new Error("full"); }) as never);
     journal.begin();
-    history.append(answer("read_file"));
+    history.append(round("read_file"));
     await journal.settled();
     history.append(result("read_file"));
     await journal.end();
