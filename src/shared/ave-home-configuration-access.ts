@@ -221,23 +221,32 @@ function bindSessionAuthority(home: string) {
   return scope;
 }
 
-// Capture before queuing. Wait only inside the metadata locks, before the
-// search repair intent or any grant. Detach already versions every sidecar.
+// A restart can outlast the file lease. Wait without any disk locks, then
+// recheck the captured owner and sidecars under the ordinary metadata locks.
 export function bindWindowsMetadataOwner(home: string) {
   const scope = captureSessionAuthority(home);
   if (!scope) return;
   const { core, current, verifyOwner } = scope;
-  return (path?: string) => {
-    verifyOwner();
-    if (core.ownsProfile) return;
-    const epoch = core.profileEpoch;
-    if (epoch === undefined) throw new Error("Session owner unavailable");
-    const original = path && regularIdentity(path);
-    return core.profileRestored().then(restored => {
+  let originals: Map<string, string | null> | undefined;
+  return {
+    async ready(targets: readonly { targetPath: string }[]) {
+      verifyOwner();
+      if (core.ownsProfile) return;
+      const epoch = core.profileEpoch;
+      if (epoch === undefined) throw new Error("Session owner unavailable");
+      originals = new Map(targets.map(({ targetPath }) => [targetPath, regularIdentity(targetPath)]));
+      if (!await core.profileRestored() || core.profileEpoch === undefined || core.profileEpoch === epoch) {
+        throw new Error("Session owner unavailable");
+      }
       current();
-      if (!restored || core.profileEpoch === undefined || core.profileEpoch === epoch) throw new Error("Session owner unavailable");
-      if (path && original !== regularIdentity(path)) throw new Error("Session source changed during recovery");
-    });
+    },
+    verify() {
+      current();
+      if (!originals) return;
+      for (const [path, original] of originals) {
+        if (original !== regularIdentity(path)) throw new Error("Session source changed during recovery");
+      }
+    },
   };
 }
 
