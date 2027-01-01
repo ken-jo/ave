@@ -1,7 +1,7 @@
 // Every command Ave builds for an unattended git line goes through the same check as a command of the model, in both shells, and then really runs.
 // Only the isolation itself is left out; unattended-git.native.test.ts has it on macOS.
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync, rmSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -211,6 +211,46 @@ describe.each(SHELLS)("the commands Ave builds for git in %s", (dialect) => {
     expect(throughShell()).toEqual([]);
   });
 
+  it.each(["the person's settings", "the project's settings"])("change only the refs the remote changed, also where others change meanwhile and %s prune", async (where) => {
+    const inProject = where === "the project's settings";
+    git(project, "remote", "add", "origin", "ssh://git@example.test/remote.git");
+    git(project, "commit", "-q", "--allow-empty", "-m", "second");
+    const [first, second] = [git(project, "rev-parse", "HEAD^"), git(project, "rev-parse", "HEAD")];
+    git(project, "push", "-q", "origin", ...["main", "gone", "kept", "forced", "back"].map(name => `HEAD:${name}`), "HEAD:refs/tags/moved");
+    git(project, "config", "--add", "remote.origin.fetch", "+refs/heads/forced:refs/mine/forced");
+    git(project, "config", "--add", "remote.origin.fetch", "+refs/tags/moved:refs/tags/moved");
+    git(project, "fetch", "-q");
+    for (const key of ["fetch.prune", "fetch.pruneTags"]) git(project, "config", ...inProject ? [] : ["--global"], key, "true");
+    const tip = theirs("new.txt", ":gone", ":back", "HEAD:refs/tags/new", "HEAD:refs/tags/same", `+${first}:forced`, `+${first}:refs/tags/moved`, "HEAD:kept");
+    const before = execute(dialect);
+    const result = await run(dialect, fetch(), {
+      // Once while the remote is asked, and once more when the isolated git is about to start.
+      work: { runBegan: undefined, addressRule: async () => {
+        git(project, "update-ref", "refs/remotes/origin/kept", first);
+        git(project, "update-ref", "refs/remotes/origin/back", first);
+        git(project, "tag", "early");
+        return "allow";
+      } },
+      execute: async (...command) => { if (built.length === 0) git(project, "tag", "late"); return before(...command); },
+    });
+    expect(result, result.output).toMatchObject({ isError: false });
+    expect(result.output).toContain(`left as it is: refs/remotes/origin/kept${inProject ? "" : ", refs/remotes/origin/back"}\n`.trimEnd());
+    expect(Object.fromEntries(git(project, "for-each-ref", "--format=%(refname) %(objectname)", "refs/remotes", "refs/tags", "refs/mine").split("\n")
+      .filter(line => !line.includes("/origin/HEAD ")).map(line => line.split(" ")))).toEqual({
+      // Ave follows the person's wish to prune, not the project's.
+      ...inProject ? { "refs/remotes/origin/gone": second } : {},
+      "refs/mine/forced": first, "refs/remotes/origin/back": first, "refs/remotes/origin/forced": first, "refs/remotes/origin/kept": first, "refs/remotes/origin/main": tip,
+      "refs/tags/early": second, "refs/tags/late": second, "refs/tags/moved": first, "refs/tags/new": tip, "refs/tags/same": tip,
+    });
+    const noted = join(project, ".git", "FETCH_HEAD"), text = readFileSync(noted, "utf8");
+    theirs("newer.txt");
+    const dry = await run(dialect, fetch({ flags: ["--dry-run"] }));
+    expect(dry, dry.output).toMatchObject({ isError: false });
+    expect(readFileSync(noted, "utf8")).toBe(text);
+    expect(git(project, "rev-parse", "origin/main")).toBe(tip);
+    expect(throughShell()).toEqual([]);
+  });
+
   it.runIf(!windows)("say why the hook stopped the push, and claim no more than is known", async () => {
     git(project, "remote", "add", "origin", "ssh://git@example.test/remote.git");
     hook("#!/bin/sh\necho no; exit 1\n");
@@ -286,4 +326,37 @@ describe("the address of a repository with nobody there", () => {
     }
     expect(git(remote, "rev-parse", "refs/heads/main")).toBe(git(cwd, "rev-parse", "HEAD"));
   });
+});
+
+it("end every pull as git pull does, whatever the settings and words choose", { timeout: 300_000 }, async () => {
+  git(project, "remote", "add", "origin", "ssh://git@example.test/remote.git");
+  git(project, "commit", "-q", "--allow-empty", "-m", "base");
+  const base = git(project, "rev-parse", "HEAD");
+  git(project, "push", "-q", "-u", "origin", "HEAD:main");
+  const taken = theirs("taken.txt");
+  git(project, "fetch", "-q");
+  const twin = join(root, "twin");
+  cpSync(project, twin, { recursive: true });
+  git(join(root, "other"), "reset", "-q", "--hard", base);
+  git(join(root, "other"), "push", "-q", "-f", "origin", "HEAD:main");
+  theirs("theirs.txt");
+  const set = (key: string, value: string | undefined) => { if (value !== undefined) git(root, "config", "--global", key, value); };
+  const shown = (folder: string) => git(folder, "log", "--graph", "--format=%s", "HEAD").replaceAll(/Merge .*/gu, "merge") + git(folder, "status", "--porcelain");
+  // `taken` is what the remote has withdrawn: a rebase leaves it out.
+  // Starting programs is slow on Windows, and the choice is the same everywhere: there only what the settings choose where both sides have commits.
+  const states = !windows ? ["behind", "diverged", "on what was withdrawn"] : ["diverged"];
+  for (const state of states) for (const ff of [undefined, "true", "false", "only"]) for (const rebase of [undefined, "true", "merges"])
+    for (const flag of !windows && state !== "on what was withdrawn" ? [undefined, "--ff-only", "--no-ff", "--ff", "--no-rebase"] : [undefined]) for (const mergeFf of state === "behind" && flag === undefined ? [undefined, "false"] : [undefined]) {
+      for (const folder of [project, twin]) {
+        git(folder, "reset", "-q", "--hard", state === "on what was withdrawn" ? taken : base);
+        if (state !== "behind") git(folder, "commit", "-q", "--allow-empty", "-m", "ours");
+        git(folder, "update-ref", "refs/remotes/origin/main", taken);
+      }
+      set("pull.ff", ff); set("pull.rebase", rebase); set("merge.ff", mergeFf);
+      const plain = spawnSync("git", ["pull", "--no-edit", ...flag === undefined ? [] : [flag]], { cwd: twin, encoding: "utf8" });
+      const ours = await run("bash", fetch({ merge: flag === undefined ? [] : [flag] }));
+      expect.soft({ failed: ours.isError, shown: shown(project) }, `${state}, pull.ff=${ff} pull.rebase=${rebase} merge.ff=${mergeFf} ${flag}\n${ours.output}\n${plain.stderr}`)
+        .toEqual({ failed: plain.status !== 0, shown: shown(twin) });
+      for (const [key, value] of [["pull.ff", ff], ["pull.rebase", rebase], ["merge.ff", mergeFf]] as const) if (value !== undefined) git(root, "config", "--global", "--unset", key);
+    }
 });

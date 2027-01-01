@@ -43,7 +43,7 @@ beforeEach(() => {
 });
 afterEach(() => cleanupTmpDir(root));
 
-it.each([["sh", "#!/bin/sh\nexit 0\n"], ["env", "#!/usr/bin/env node\n"], ["bash", "#!C:/Program Files/Git/bin/bash.exe -e\r\n"], ["no program", "exit 0\n"], ["a line longer than git reads", `#!/${"long/".repeat(25)}node\n`]])(
+it.each([["sh", "#!/bin/sh\nexit 0\n"], ["env", "#!/usr/bin/env node\n"], ["bash", "#!C:/Program Files/Git/bin/bash.exe -e\r\n"], ["no program", "exit 0\n"], ["fish", "#!/usr/bin/fish\n"], ["busybox", "#!/bin/busybox sh\n"], ["sh and a tab", "#!/bin/sh\t-e\n"], ["a line longer than git reads", `#!/${"long/".repeat(25)}node\n`]])(
   "refuses a push whose pre-push hook starts through %s", async (_name, text) => {
     writeFileSync(hook(), text);
     expect(await run(push)).toEqual({ ok: false, output: "The project's pre-push hook needs sh, which does not run on Windows when nobody is there. Nothing was pushed." });

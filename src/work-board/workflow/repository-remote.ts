@@ -191,28 +191,39 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
   /**
    * An isolated git brings into the project what changed in the private repository, and `heads` as what was fetched. It reads a bundle file: from a folder
    * git would start its other half through sh, which does not run in the isolation on Windows. Ave writes the head of that file itself, because
-   * `git bundle` leaves out a ref whose commit the project already has, as after every push.
+   * `git bundle` leaves out a ref whose commit the project already has, as after every push. Each ref is named by itself, so nothing else in the project
+   * moves, whatever the settings say about pruning. `left`: refs that changed in the project meanwhile; they stay as they are.
    */
-  async function handOver({ folder, remote, refs, format }: Mirror, heads: readonly string[] = []): Promise<Ran> {
+  async function handOver({ folder, refs, format }: Mirror, heads: readonly string[] = []): Promise<Ran & { left: readonly string[] }> {
     const unread = "What was fetched could not be read.";
-    const before = new Set(refs), now = (await refsIn(folder)).filter(line => line !== ""), names = new Set(now.map(nameIn));
-    const changed = now.filter(line => !before.has(line)), gone = refs.filter(line => line !== "" && !names.has(nameIn(line)));
-    const tracking = `refs/remotes/${remote}/`;
-    const specs = new Set([...changed, ...gone].map(nameIn).map(name => name.startsWith(tracking) ? `+${tracking}*:${tracking}*` : name.startsWith("refs/tags/") ? "refs/tags/*:refs/tags/*" : `${name}:${name}`));
-    if (specs.size === 0 && heads.length === 0) return { ok: true, output: "", started: false };
+    const before = valuesOf(refs), now = valuesOf(await refsIn(folder));
+    const changed = [...now].filter(([name, id]) => before.get(name) !== id), gone = [...before.keys()].filter(name => !now.has(name));
+    if (changed.length === 0 && gone.length === 0 && heads.length === 0) return { ok: true, output: "", started: false, left: [] };
     const own = mkdtempSync(join(host.privateFolder, "bundle-")), bundle = join(own, "fetched.bundle");
-    const ids = new Set([...changed.map(line => line.slice(0, line.indexOf(" "))), ...heads]);
-    const pack = (await read(["pack-objects", "--revs", "--delta-base-offset", "-q", join(own, "pack")], unread, folder, [...ids, ...refs.filter(line => line !== "").map(line => `^${line.slice(0, line.indexOf(" "))}`), ""].join("\n"))).trim();
-    // Git may remove what it does not see here, also by the person's own setting, so it has to see everything that is left.
-    const listed = [...specs.size > 0 ? now : [], ...heads.map((id, at) => `${id} refs/ave/fetched-${at}`)];
+    const ids = new Set([...changed.map(([, id]) => id), ...heads]);
+    const pack = (await read(["pack-objects", "--revs", "--delta-base-offset", "-q", join(own, "pack")], unread, folder, [...ids, ...[...before.values()].map(id => `^${id}`), ""].join("\n"))).trim();
+    // The download took its time, so the refs of the project are read once more.
+    const there = valuesOf(await refsIn(host.cwd)), stands = (name: string): boolean => there.get(name) === before.get(name);
+    const left = [...changed.map(([name]) => name), ...gone].filter(name => !stands(name) && there.get(name) !== now.get(name));
+    const taken = changed.filter(([name]) => stands(name));
+    const listed = [...taken.map(([, id]) => id), ...heads].map((id, at) => `${id} refs/ave/${at}`);
     writeFileSync(bundle, `${format === "sha1" ? "# v2 git bundle\n" : `# v3 git bundle\n@object-format=${format}\n`}${listed.join("\n")}\n\n`);
     if (pack === "") {
       const none = Buffer.from("PACK\0\0\0\x02\0\0\0\0", "latin1");
       appendFileSync(bundle, Buffer.concat([none, createHash(format).update(none).digest()]));
     } else await pipeline(createReadStream(join(own, `pack-${pack}.pack`)), createWriteStream(bundle, { flags: "a" }));
-    const fetch = ["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head"];
-    return host.runIsolatedGit([...(specs.size > 0 ? [[...fetch, ...(gone.length > 0 ? ["--prune"] : []), bundle, ...specs]] : []),
-      ...(heads.length > 0 ? [[...fetch, bundle, ...heads.map((_id, at) => `refs/ave/fetched-${at}`)]] : [])], own);
+    // A ref that is new to the project overwrites none that was made in the last moment. One that moved does as the private repository's git decided.
+    const specs = [...taken.map(([name], at) => `${before.has(name) ? "+" : ""}refs/ave/${at}:${name}`), ...heads.map((_id, at) => `refs/ave/${taken.length + at}`)];
+    const done = await inParts([...gone.filter(stands).map(name => ["update-ref", "-d", name, before.get(name) ?? ""]),
+      ...inLines(specs.map(spec => [spec])).map(part => ["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", bundle, ...part.flat()])], own);
+    return { ...done, left };
+  }
+
+  /** A command line has a limit, so much work takes several. */
+  async function inParts(commands: readonly (readonly string[])[], folder?: string): Promise<Ran> {
+    let done: Ran = { ok: true, output: "", started: false };
+    for (const part of inLines(commands)) if (done.ok) done = await host.runIsolatedGit(part, folder);
+    return done;
   }
 
   /**
@@ -225,32 +236,44 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
     return true;
   }
 
-  /** What `git pull` does after its fetch. That command itself would fetch once more, and through sh. */
-  async function mergeWords({ settings }: Repository, flags: readonly string[], from: string): Promise<string[]> {
+  /**
+   * What `git pull` does after its fetch. That command itself would need sh for the remote, and from a file it writes the file's private name into the
+   * merge commit. `at` has the objects of both sides. `fork`: where the branch left the remote's, by the project's reflog before the fetch.
+   */
+  async function mergeWords({ settings }: Repository, flags: readonly string[], { at, id, from, fork }: { at: string; id: string; from: string; fork: string | undefined }): Promise<string[]> {
     const last = (key: string): string | undefined => settings.findLast(setting => setting.key === key)?.value.toLowerCase();
     const isOff = (value: string): boolean => ["false", "no", "off", "0"].includes(value), isOn = (value: string): boolean => ["", "true", "yes", "on", "1"].includes(value);
-    const chosen = flags.some(flag => /^--(?:ff|no-ff|ff-only)$/u.test(flag)), ff = last("pull.ff");
-    const rebase = flags.includes("--no-rebase") ? "false" : last(`branch.${await branch()}.rebase`) ?? last("pull.rebase");
-    if (rebase !== undefined && !isOff(rebase) && !chosen) {
-      const merges = ["merges", "m"].includes(rebase);
-      if (!merges && !isOn(rebase)) refuse("The git settings ask for a rebase that needs a person.");
-      return ["rebase", ...flags.filter(flag => flag === "--quiet" || flag === "--verbose"), ...(merges ? ["--rebase-merges"] : []), from];
+    const head = (await run(["rev-parse", "--verify", "--quiet", "HEAD"])).stdout.trim();
+    const holds = async (newer: string, older: string): Promise<boolean> => (await run(["merge-base", "--is-ancestor", older, newer], at)).code === 0;
+    const forward = head === "" || await holds(id, head);
+    const noRebase = flags.includes("--no-rebase"), rebase = noRebase ? "false" : last(`branch.${await branch()}.rebase`) ?? last("pull.rebase");
+    const setting = last("pull.ff"), chosen = flags.findLast(flag => /^--(?:ff|no-ff|ff-only)$/u.test(flag));
+    if (setting !== undefined && setting !== "only" && !isOn(setting) && !isOff(setting)) refuse("The git setting pull.ff has a value git does not know.");
+    // A choice on the command line is stronger than pull.ff=only, and that is stronger than a rebase.
+    const ff = chosen ?? (setting === undefined ? undefined : setting === "only" ? noRebase ? "--ff" : "--ff-only" : isOff(setting) ? "--no-ff" : "--ff");
+    const merge = (...how: string[]): string[] => ["merge", "--no-edit", ...flags.filter(flag => flag !== "--no-rebase" && flag !== "--no-edit" && flag !== chosen), ...how, from];
+    if (rebase === undefined || isOff(rebase) || ff === "--ff-only") {
+      // Without any choice git pull stops where both sides have commits of their own.
+      return ff !== undefined ? merge(ff) : rebase === undefined && !forward && !await holds(head, id) ? merge("--ff-only") : merge();
     }
-    // Without a choice git pull only moves forward.
-    const how = chosen ? [] : ff === "only" ? ["--ff-only"] : ff !== undefined ? [isOff(ff) ? "--no-ff" : "--ff"] : rebase === undefined ? ["--ff-only"] : [];
-    return ["merge", "--no-edit", ...flags.filter(flag => flag !== "--no-rebase" && flag !== "--no-edit"), ...how, from];
+    if (forward) return merge("--ff-only");
+    const merges = ["merges", "m"].includes(rebase);
+    if (!merges && !isOn(rebase)) refuse("The git settings ask for a rebase that needs a person.");
+    // What the remote has taken back does not come along.
+    const onto = fork !== undefined && (await run(["merge-base", "--octopus", head, id, fork], at)).stdout.trim() !== fork ? ["--onto", from, fork] : [from];
+    return ["rebase", ...flags.filter(flag => flag === "--quiet" || flag === "--verbose"), ...(merges ? ["--rebase-merges"] : []), ...onto];
   }
 
   /** After a push the project has every object, so an isolated git only sets the remote-tracking refs that git moved in the private repository. */
   async function track({ folder, remote, refs }: Mirror): Promise<Ran> {
-    const tracked = (lines: readonly string[]) => new Map(lines.map(line => line.split(" ")).flatMap(([id = "", name = ""]) => name.startsWith(`refs/remotes/${remote}/`) ? [[name, id] as const] : []));
-    const before = tracked(refs), now = tracked(await refsIn(folder));
-    const commands = [...[...now].filter(([name, id]) => before.get(name) !== id).map(words => ["update-ref", ...words]),
-      ...[...before.keys()].filter(name => !now.has(name)).map(name => ["update-ref", "-d", name])];
-    let done: Ran = { ok: true, output: "", started: false };
-    // A command line has a limit, so many refs take several.
-    for (let at = 0; done.ok && at < commands.length; at += 100) done = await host.runIsolatedGit(commands.slice(at, at + 100));
-    return done;
+    const before = valuesOf(refs), now = valuesOf(await refsIn(folder)), there = valuesOf(await refsIn(host.cwd));
+    const moved = [...new Set([...before.keys(), ...now.keys()])].filter(name => name.startsWith(`refs/remotes/${remote}/`) && before.get(name) !== now.get(name)
+      && there.get(name) === before.get(name));
+    // With the old value, so that what the project got meanwhile stays.
+    return inParts(moved.map(name => {
+      const id = now.get(name), old = before.get(name);
+      return id === undefined ? ["update-ref", "-d", name, old ?? ""] : ["update-ref", name, id, old ?? "0".repeat(id.length)];
+    }));
   }
 
   /**
@@ -385,19 +408,23 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
       if (code !== 0) return failed("fetch", url, stderr, output.map(line => `${line}\n`).join(""));
       const rows = stderr.split("\n").filter(line => /^ [ +*t=] \S.* -> \S+(?: {2}\([\w ]+\))?$/u.test(line) && !hasControlChars(line));
       output.push([`From ${url}`, ...rows].join("\n"));
+      if (asked.flags.includes("--dry-run")) continue;
       const fetched = join(at, ".git", "FETCH_HEAD");
       const noted = existsSync(fetched) ? readFileSync(fetched, "utf8") : "";
       const wanted = noted.split("\n").flatMap(line => [/^([0-9a-f]{40,64})\t\t(?:branch '(.+?)' of )?/u.exec(line) ?? []].filter(found => found.length > 0));
+      const [, id = "", branchName] = wanted[0] ?? [];
+      const tracking = `refs/remotes/${remote}/${branchName}`;
+      const fork = asked.merge === undefined || branchName === undefined ? "" : (await run(["merge-base", "--fork-point", tracking, "HEAD"])).stdout.trim();
       const handed = await handOver(own, wanted.map(([, id = ""]) => id));
       if (!handed.ok) return { ok: false, output: `${output.join("\n")}\n${handed.output}\nWhat was fetched could not be brought into the project.` };
+      if (handed.left.length > 0) output.push(`Changed in the project meanwhile and left as it is: ${handed.left.join(", ")}`);
       heads += noted;
       if (!await noteFetched(repository, heads)) output.push("FETCH_HEAD was not written.");
       if (asked.merge === undefined) continue;
       if (wanted.length !== 1) refuse("The fetch names no single branch to merge. Name the remote and the branch.");
-      const [, id = "", branchName] = wanted[0] ?? [];
-      const tracking = `refs/remotes/${remote}/${branchName}`;
       const known = (await refsIn(at)).includes(`${id} ${tracking}`);
-      merge = await mergeWords(repository, asked.merge, known ? await read(["rev-parse", "--abbrev-ref", tracking], "What was fetched could not be read.", at) : id);
+      const from = known ? await read(["rev-parse", "--abbrev-ref", tracking], "What was fetched could not be read.", at) : id;
+      merge = await mergeWords(repository, asked.merge, { at, id, from, fork: COMMIT_ID.test(fork) ? fork : undefined });
     }
     return { ok: true, output: output.join("\n"), ...(merge === undefined ? {} : { merge }) };
   }
@@ -426,7 +453,7 @@ function hookFailure({ started }: Ran): string {
 }
 
 // The programs of Git for Windows that start like sh, by the name git takes from a script's first line, of which it reads 99 bytes.
-const LIKE_SH = new Set(["", "sh", "bash", "dash", "ash", "ksh", "zsh", "env", "perl", "awk", "gawk", "sed"]);
+const LIKE_SH = new Set(["", "sh", "bash", "dash", "ash", "ksh", "mksh", "zsh", "csh", "tcsh", "fish", "busybox", "env", "perl", "awk", "gawk", "sed"]);
 
 /** Whether git on Windows starts the hook through sh or a program of its kind. What cannot be read counts as one. */
 function needsSh(folder: string, event: string): boolean {
@@ -436,12 +463,25 @@ function needsSh(folder: string, event: string): boolean {
   const start = bytes?.toString("latin1", 0, 99) ?? "";
   if (start.startsWith("MZ")) return false;
   const line = /^#!([^\r\n]*)\r?\n/u.exec(start)?.[1] ?? "";
-  const program = line.slice(Math.max(line.lastIndexOf("/"), line.includes("/") ? -1 : line.lastIndexOf("\\")) + 1).split(" ", 1)[0] ?? "";
+  const program = line.slice(Math.max(line.lastIndexOf("/"), line.includes("/") ? -1 : line.lastIndexOf("\\")) + 1).split(/[ \t]/u, 1)[0] ?? "";
   return !/[\\/]/u.test(line) || LIKE_SH.has(program.toLowerCase().replace(/\.exe$/u, ""));
 }
 
-/** The name in a line of `<id> <name>`. */
-const nameIn = (line: string): string => line.slice(line.indexOf(" ") + 1);
+/** What each ref points to, from lines of `<id> <name>`. */
+const valuesOf = (refs: readonly string[]): Map<string, string> => new Map(refs.filter(line => line !== "").map(line => [line.slice(line.indexOf(" ") + 1), line.slice(0, line.indexOf(" "))]));
+
+/** The commands in parts that fit a command line of an isolated PowerShell, which travels encoded. */
+function inLines(commands: readonly (readonly string[])[]): (readonly string[])[][] {
+  const parts: (readonly string[])[][] = [];
+  let length = Infinity;
+  for (const command of commands) {
+    const own = 60 + command.reduce((sum, word) => sum + word.length + 3, 0);
+    if (length + own > 7_000) { parts.push([]); length = 0; }
+    parts.at(-1)?.push(command);
+    length += own;
+  }
+  return parts;
+}
 const versionAt = (path: string): string | undefined => holdDir(dirname(path)).fileVersion(basename(path));
 
 /** A setting by its name, without the middle part: that can be an address. */
