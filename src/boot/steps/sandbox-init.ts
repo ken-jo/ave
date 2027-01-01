@@ -491,9 +491,8 @@ export async function initSandboxGate(
       // published route pending until both the inventory and real exit pass.
       const checkWindowsStart = async (inputs: WindowsBootInputs) => {
         if (inputs.pendingHost) {
-          const generation = getSandboxGeneration();
           const host = await inputs.pendingHost;
-          if (startupSignal?.aborted || getSandboxGeneration() !== generation || !canSettleWindowsRoute()) return;
+          if (startupSignal?.aborted || !canSettleWindowsRoute()) return;
           windowsBuild = host.windowsBuild;
           if (!inputs.isLauncherCurrent()) {
             settleWindowsStart({ mxc: { state: "unavailable", reason: "launcher-mismatch" }, sharedLoss: true });
@@ -507,8 +506,8 @@ export async function initSandboxGate(
         const result = await settleWindowsMxcStartProbe(inputs.launcherIdentity);
         if (startupSignal?.aborted) return;
         if (result.mxc.state === "available" && inputs.isLauncherCurrent() && at(result.mxc).shells === "mxc") {
-          const generation = getSandboxGeneration();
-          const current = () => generation === getSandboxGeneration() && getWindowsSandboxSubstrate() === lastPublished;
+          // This boot's own republish, such as an expired extension check, keeps the route: nothing else would settle it.
+          const current = () => getWindowsSandboxSubstrate() === lastPublished;
           if (!current() || !canSettleWindowsRoute()) return;
           await prepareWindowsBashAtBoot(startupSignal, () =>
             current() && inputs.isLauncherCurrent() && isWindowsRelayCurrent?.() === true);

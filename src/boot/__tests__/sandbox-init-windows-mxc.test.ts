@@ -1659,6 +1659,30 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     },
   );
 
+  it("still moves shells to the container when the extension deadline passes during Bash qualification", async () => {
+    setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: tmpdir(), sid: "S-1-5-21-1000" });
+    const resolver = await import("../../lib/shell-resolver.js");
+    const qualification = deferred<void>();
+    const preparing = vi.spyOn(resolver, "prepareWindowsBashAtBoot").mockReturnValueOnce(qualification.promise);
+    // The deadline passes only once the qualification is under way.
+    const expiry = vi.spyOn(TOOL_TIMEOUT_POLICY as { mxcExtensionReadinessMs: number }, "mxcExtensionReadinessMs", "get").mockReturnValue(300);
+    h.assertHolderRuntime.mockImplementation(() => {});
+    h.detectMxc.mockResolvedValue(MXC_OK);
+    try {
+      await initSandboxGate(harness.context(true, true));
+      expect(preparing).toHaveBeenCalledOnce();
+      expect(getWindowsSandboxSubstrate()).toMatchObject({ extensionPlan: { reason: "readiness-deadline" } });
+      qualification.resolve();
+      await afterQueuedCallbacks();
+      expect(isWindowsShellRoutePending()).toBe(false);
+      expect(getWindowsSandboxSubstrate()?.shells).toBe("mxc");
+    } finally {
+      expiry.mockRestore();
+      qualification.resolve();
+      preparing.mockRestore();
+    }
+  });
+
   it("holds shells while the PowerShell start probe is checking instead of taking the approved route", async () => {
     h.detectMxc.mockResolvedValue(MXC_OK);
     let finishProbe!: (value: unknown) => void;
