@@ -4,7 +4,7 @@ import "../../../../test/renderer/setup.js";
 import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from "vitest";
 import { act, render, fireEvent, waitFor } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
-import { ApprovalDock, ApprovalLaneCard, blockingSurfaceCovers, unattributedRequestLabel, unheldConversationName } from "../components/permissions/ApprovalDock.js";
+import { ApprovalDock, ApprovalLaneCard, blockingSurfaceCovers, unattributedRequestLabel, unheldConversationName, useUnheldConversationName } from "../components/permissions/ApprovalDock.js";
 import { FloatingRightLane } from "../components/FloatingRightLane.js";
 import { QuestionOverlay } from "../components/QuestionOverlay.js";
 import { makeMockAveApi } from "../../../../test/renderer/mock-ave-api.js";
@@ -1817,6 +1817,33 @@ describe("unattributed panel approval labels", () => {
     // A conversation the window's list does not hold, and a request of no conversation: the card's label stands.
     expect(unheldConversationName(request, undefined, t, "ko")).toEqual({});
     expect(unheldConversationName({}, { id, title: "분기 회의록 정리" }, t, "ko")).toEqual({});
+  });
+  it("reads the name of a conversation the window does not list from the host, and names nothing when the host cannot", async () => {
+    const id = "1a2b3c4d-0000-4000-8000-000000000000";
+    const Probe = ({ api, listed }: { api: Parameters<typeof useUnheldConversationName>[0]; listed?: { id: string; title: string } }) =>
+      <output data-testid="name">{JSON.stringify(useUnheldConversationName(api, { sessionId: id }, listed, t, "ko"))}</output>;
+    const name = (view: ReturnType<typeof render>) => JSON.parse(view.getByTestId("name").textContent ?? "{}") as Record<string, string>;
+    const history = vi.fn().mockResolvedValue({ ok: true, messages: [{ role: "user", content: "분기 회의록을 정리해 줘" }] });
+    const read = render(<Probe api={{ chatSessionHistory: history }} />);
+    expect(name(read)).toEqual({});
+    await waitFor(() => expect(name(read)).toEqual({ conversationTitle: "분기 회의록을 정리해 줘" }));
+    expect(history).toHaveBeenCalledTimes(1);
+    expect(history).toHaveBeenCalledWith(id);
+    read.unmount();
+    // A listed conversation is not asked about.
+    const unasked = vi.fn();
+    const listed = render(<Probe api={{ chatSessionHistory: unasked }} listed={{ id, title: "결제 모듈 검토" }} />);
+    expect(name(listed)).toEqual({ conversationTitle: "결제 모듈 검토" });
+    expect(unasked).not.toHaveBeenCalled();
+    listed.unmount();
+    // The host refuses or fails: the card's label stands.
+    for (const failing of [vi.fn().mockResolvedValue({ ok: false, messages: [] }), vi.fn().mockRejectedValue(new Error("unreadable"))]) {
+      const view = render(<Probe api={{ chatSessionHistory: failing }} />);
+      await waitFor(() => expect(failing).toHaveBeenCalledTimes(1));
+      await act(async () => { await Promise.resolve(); });
+      expect(name(view)).toEqual({});
+      view.unmount();
+    }
   });
   it("shows the title in quotation marks, or the start sentence as it is, in the review details of a lane card", () => {
     const named = render(<ApprovalLaneCard conversationLabel="어느 타일에도 열려 있지 않은 대화" conversationTitle="분기 회의록 정리"

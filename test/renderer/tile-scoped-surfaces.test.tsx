@@ -922,6 +922,23 @@ describe("a turn parked on an approval, with two tiles", () => {
     }
   });
 
+  it("names a conversation that no tile shows and the list does not hold by the title the host reads, in quotation marks", async () => {
+    const { container, api, emitApproval } = await renderApp({ hasApiKey: true });
+    const [, second] = await splitIntoTwoTiles(container);
+    vi.mocked(api.chatSessionHistory).mockResolvedValueOnce({ ok: true, sessionTitle: "분기 회의록 정리", messages: [] });
+
+    await act(async () => {
+      emitApproval(request({ id: "req-closed", sessionId: "closed-chat-session" }));
+    });
+    await waitFor(() => expect(laneCard(second!.element)).toHaveLength(1));
+    const card = laneCard(second!.element)[0]!;
+    // On the card: the window's own words. In the details: the conversation's name, and no id.
+    expect(card.querySelector('[data-testid="approval-conversation"]')?.textContent).toContain("어느 타일에도 열려 있지 않은 대화");
+    await waitFor(() => expect(card.querySelector('[data-testid="approval-conversation-id"]')?.textContent).toBe("“분기 회의록 정리”"));
+    expect(api.chatSessionHistory).toHaveBeenCalledWith("closed-chat-session");
+    expect(card.textContent).not.toContain("closed-chat-session");
+  });
+
   it.each([
     { sessionId: "background-plugin-chat", label: "익스텐션 요청 · mail-assistant" },
     { sessionId: undefined, label: "익스텐션 패널 요청 · mail-assistant" },

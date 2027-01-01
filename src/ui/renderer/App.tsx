@@ -90,7 +90,7 @@ import { WelcomeDialog } from "./components/WelcomeDialog.js";
 import { OnboardingEducation } from "./components/OnboardingEducation.js";
 import { GettingStartedRailButton } from "./components/sidebar/GettingStartedRailButton.js";
 import { DevConsoleToggle } from "./components/DevConsoleToggle.js";
-import { ApprovalLaneCard, ApprovalRequestStatus, unattributedRequestLabel, unheldConversationName } from "./components/permissions/ApprovalDock.js";
+import { ApprovalLaneCard, ApprovalRequestStatus, unattributedRequestLabel, useUnheldConversationName } from "./components/permissions/ApprovalDock.js";
 import { OverlayCardRegion } from "./components/OverlayCardRegion.js";
 import type { ApprovalRequest } from "./types.js";
 import type { UserApprovalHitPayload, UserApprovalVerdict } from "../../shared/permissions-events.js";
@@ -1048,6 +1048,8 @@ export function App() {
   });
   const workingSessions = useMemo(() => new Set([...selectWorkingSessionIds(tileSessions, sessions), ...sessions.filter((row) => row.running).map((row) => row.id)]), [tileSessions, sessions]);
   const laneApprovalHead = pendingAnswers.unattributed[0] ?? null;
+  const laneConversationName = useUnheldConversationName(api, laneApprovalHead,
+    laneApprovalHead?.sessionId === undefined ? undefined : sessionsById.get(laneApprovalHead.sessionId), t, locale);
   const queueCounts = useSidebarQueueCounts(api, liveGroupIds);
   const suggestionsPendingCount = useMemo(
     () => overlayQueue.filter((card) => isSuggestionsSession(card.originSessionId)).length,
@@ -2566,7 +2568,7 @@ export function App() {
         <ApprovalLaneCard
           queue={pendingAnswers.unattributed}
           conversationLabel={unattributedRequestLabel(laneApprovalHead, t)}
-          {...unheldConversationName(laneApprovalHead, laneApprovalHead.sessionId === undefined ? undefined : sessionsById.get(laneApprovalHead.sessionId), t, locale)}
+          {...laneConversationName}
           proposedChoice={
             approvalProposal?.requestId === laneApprovalHead.id ? approvalProposal.choice : null
           }

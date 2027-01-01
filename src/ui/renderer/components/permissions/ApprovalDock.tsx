@@ -735,6 +735,39 @@ export function unheldConversationName(
   }) };
 }
 
+/**
+ * The name of the conversation behind a request that no surface holds. The window's list knows the conversations it shows in
+ * the sidebar; one it does not list is read from the host, once for each request. While that answer is out, or when the
+ * host cannot read the conversation, nothing is named and the card's label stands.
+ */
+export function useUnheldConversationName(
+  api: { chatSessionHistory(sessionId: string): Promise<{ ok: boolean; sessionTitle?: string; routineTitle?: string; routineFiredAt?: string; messages: readonly unknown[] }> },
+  request: Pick<ApprovalRequest, "sessionId"> | null,
+  listed: { id: string; title: string; routineFiredAt?: string } | undefined,
+  t: (key: string, params?: Record<string, string | number>) => string,
+  locale: string,
+): { conversationTitle?: string; conversationStarted?: string } {
+  const sessionId = request?.sessionId;
+  const [read, setRead] = useState<{ id: string; title: string; routineFiredAt?: string } | null>(null);
+  const known = listed !== undefined;
+  useEffect(() => {
+    if (sessionId === undefined || known) return;
+    let current = true;
+    api.chatSessionHistory(sessionId).then((history) => {
+      if (!current || !history.ok) return;
+      setRead({
+        id: sessionId,
+        title: resolveConversationTitle({ sessionId, messages: history.messages, ...(history.sessionTitle ? { title: history.sessionTitle } : {}),
+          ...(history.routineTitle ? { routineTitle: history.routineTitle } : {}) }, t),
+        ...(history.routineFiredAt ? { routineFiredAt: history.routineFiredAt } : {}),
+      });
+    }, () => { /* The host could not read the conversation: the card's label stands. */ });
+    return () => { current = false; };
+  }, [api, sessionId, known, t]);
+  if (!request) return {};
+  return unheldConversationName(request, listed ?? (read !== null && read.id === sessionId ? read : undefined), t, locale);
+}
+
 /** Name the originating plugin, distinguishing panels from session-bound requests. */
 export function unattributedRequestLabel(
   request: Pick<ApprovalRequest, "sessionId" | "sourcePluginId" | "kind">,
