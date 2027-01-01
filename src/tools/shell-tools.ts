@@ -103,6 +103,8 @@ import {
   isNonPathColonOperand,
   nativeArchiveWriteTargets,
   type FolderListings,
+  findProgramTextViolation,
+  isWindowsProgramText,
   protectedFilesFound,
   wildcardFilePattern,
   type ShellPathPolicyViolation,
@@ -2480,7 +2482,7 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
       ctx.cwd,
       ctx.extraAllowedDirectories,
       ctx.blockReadsOutsideWorkingDirectories === true,
-      { ...preparedShellFacts(prepared), enclosingReadRoot: enclosingRepository?.root },
+      { ...preparedShellFacts(prepared), enclosingReadRoot: enclosingRepository?.root, answeredRoots: ctx.answeredRoots },
     ));
     if (
       commandPathViolation &&
@@ -4700,6 +4702,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
         : undefined,
       enclosingRepository?.root,
       ctx.windowsNativeInvocation,
+      ctx.answeredRoots,
     ));
     // The host preflight raised an unknown operand or analysis limit to the floor, and the user admitted it.
     const floorAdmitted = hostShellPlan.mode === "plain" && hostShellPlan.platform === "win32" && ctx.shellAnalysisLimitAdmitted === true &&
@@ -5169,8 +5172,9 @@ export function findPowerShellAstPathViolation(
   onReadPath?: (path: string) => void,
   enclosingReadRoot?: string,
   windowsNativeInvocation?: WindowsNativeInvocation,
+  answeredRoots?: ReadonlySet<string>,
 ): ShellPathPolicyViolation | null {
-  return withLocalityDecision(() => findPowerShellAstPathViolationInDecision(ast, cwd, sandboxRoot, extraAllowedDirectories, blockReadsOutsideWorkingDirectories, source, onReadPath, enclosingReadRoot, windowsNativeInvocation));
+  return withLocalityDecision(() => findPowerShellAstPathViolationInDecision(ast, cwd, sandboxRoot, extraAllowedDirectories, blockReadsOutsideWorkingDirectories, source, onReadPath, enclosingReadRoot, windowsNativeInvocation, answeredRoots));
 }
 
 /**
@@ -5205,8 +5209,9 @@ export function findPowerShellAstPathViolationInDecision(
   onReadPath?: (path: string) => void,
   enclosingReadRoot?: string,
   windowsNativeInvocation?: WindowsNativeInvocation,
+  answeredRoots?: ReadonlySet<string>,
 ): ShellPathPolicyViolation | null {
-  return checkPowerShellAstPaths(createShellPathCanonicalizer(), ast, cwd, sandboxRoot, extraAllowedDirectories, blockReadsOutsideWorkingDirectories, source, onReadPath, enclosingReadRoot, windowsNativeInvocation);
+  return checkPowerShellAstPaths(createShellPathCanonicalizer(), ast, cwd, sandboxRoot, extraAllowedDirectories, blockReadsOutsideWorkingDirectories, source, onReadPath, enclosingReadRoot, windowsNativeInvocation, answeredRoots);
 }
 
 export function _findPowerShellAstPathViolationForTest(
@@ -5224,6 +5229,7 @@ function checkPowerShellAstPaths(
   onReadPath?: (path: string) => void,
   enclosingReadRoot?: string,
   windowsNativeInvocation?: WindowsNativeInvocation,
+  answeredRoots?: ReadonlySet<string>,
 ): ShellPathPolicyViolation | null {
   const cwdError = validateShellWorkingDirectory(cwd, sandboxRoot, extraAllowedDirectories, canonicalize);
   if (cwdError) return { kind: cwdError.startsWith("Sensitive") ? "sensitive-path" : "sandbox-boundary", reason: cwdError, path: cwd };
@@ -5270,6 +5276,7 @@ function checkPowerShellAstPaths(
       return null;
     }
     const path = argument.value;
+    if (isWindowsProgramText(path)) return findProgramTextViolation(path, cwd, argument.text, sandboxRoot, extraAllowedDirectories, effect, blockReadsOutsideWorkingDirectories, canonicalize, enclosingReadRoot, answeredRoots);
     // A wildcard in a written folder is a file of that folder, and each protected name it finds there. A native program reads it in its own way.
     const pattern = (effect === "read" || providerPath) && !literalPath && !/^(?:~|[a-z][a-z0-9_-]*:(?![\\/]))/i.test(path) ? wildcardFilePattern(path) : undefined;
     if (pattern && !(networkUrls && isNetworkUrlOperand(path))) {
@@ -5294,7 +5301,7 @@ function checkPowerShellAstPaths(
         return { kind: "invalid-path", reason: "PowerShell path cannot be resolved", candidate: argument.text };
       }
       if (effect === "read") onReadPath?.(absolute);
-      const violation = findResolvedShellPathViolation(absolute, argument.text, sandboxRoot, extraAllowedDirectories, effect, blockReadsOutsideWorkingDirectories, canonicalize, undefined, enclosingReadRoot);
+      const violation = findResolvedShellPathViolation(absolute, argument.text, sandboxRoot, extraAllowedDirectories, effect, blockReadsOutsideWorkingDirectories, canonicalize, undefined, enclosingReadRoot, answeredRoots);
       if (violation) return writesOperands && effect === "write" && violation.kind === "sandbox-boundary" ? { ...violation, outsideWrite: true } : violation;
     }
     return null;
@@ -5493,12 +5500,12 @@ export function powerShellHostScriptReadPaths(ast: PowerShellAstSummary, source?
 
 export async function findPowerShellCommandPathViolation(
   input: string | readonly string[], cwd: string, sandboxRoot: string, extraAllowedDirectories: readonly string[],
-  blockReadsOutsideWorkingDirectories: boolean, enclosingReadRoot?: string,
+  blockReadsOutsideWorkingDirectories: boolean, enclosingReadRoot?: string, answeredRoots?: ReadonlySet<string>,
 ): Promise<ShellPathPolicyViolation | null> {
   const commands = typeof input === "string" ? [input] : input;
   if (process.platform !== "win32") {
     for (const command of commands) {
-      const violation = findPowerShellAstPathViolation(await parsePowerShellAst(command), cwd, sandboxRoot, extraAllowedDirectories, blockReadsOutsideWorkingDirectories, command, undefined, enclosingReadRoot);
+      const violation = findPowerShellAstPathViolation(await parsePowerShellAst(command), cwd, sandboxRoot, extraAllowedDirectories, blockReadsOutsideWorkingDirectories, command, undefined, enclosingReadRoot, undefined, answeredRoots);
       if (violation) return violation;
     }
     return null;
@@ -5507,7 +5514,8 @@ export async function findPowerShellCommandPathViolation(
   for (const command of commands) parsed.push({ command, ast: await parsePowerShellAst(command) });
   return withLocalityDecision(() => {
     for (const { command, ast } of parsed) {
-      const violation = findPowerShellAstPathViolationInDecision(ast, cwd, sandboxRoot, extraAllowedDirectories, blockReadsOutsideWorkingDirectories, command);
+      const violation = findPowerShellAstPathViolationInDecision(ast, cwd, sandboxRoot, extraAllowedDirectories, blockReadsOutsideWorkingDirectories, command,
+        undefined, undefined, undefined, answeredRoots);
       if (violation) return violation;
     }
     return null;

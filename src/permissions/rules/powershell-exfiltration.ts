@@ -36,7 +36,7 @@ import {
   type PowerShellTraversalValue,
 } from "../../shared/powershell-recursive-traversal.js";
 
-import { createPermissionPathEvidence, PROTECTED_ROOT_ENTRIES, resolvePathForPolicy, SENSITIVE_PATH_ENTRIES, SENSITIVE_PATH_PATTERNS, type PermissionPathEvidence } from "../sensitive-paths.js";
+import { createPermissionPathEvidence, keepProjectEscapes, PROTECTED_ROOT_ENTRIES, resolvePathForPolicy, SENSITIVE_PATH_ENTRIES, SENSITIVE_PATH_PATTERNS, type PermissionPathEvidence } from "../sensitive-paths.js";
 import { aveHome } from "../../shared/ave-home.js";
 import { isPowerShellFilesystemSyntax, localDriveAlias, modelShellPath, powerShellProviderPathReadings } from "../../shared/shell-native-path.js";
 import { resolveShellFilesystemPath } from "../../shared/shell-filesystem-path.js";
@@ -114,6 +114,8 @@ interface PsWord {
   quoted: boolean;
   // Adjacent bare/quoted fragments are retained for floor inspection, but their argv identity is not modeled.
   adjacent?: true;
+  // The whole value of the option before it (`--call='…'`).
+  optionValue?: true;
   // `$(…)` bodies inside the word or an expandable string.
   nested: PsPipeline[][];
   reason?: (typeof TOKEN_REASONS)[keyof typeof TOKEN_REASONS];
@@ -326,6 +328,7 @@ class Lexer {
         const following = src[this.index];
         if (following && !/[\s;|&(){},=+\-<>]/.test(following)) throw new PsUnreadable("unsupported adjacent string fragment");
         if (following && /[=+\-]/.test(following)) token.adjacent = true;
+        else if (previous === "=") token.optionValue = true;
         pushToken(token);
         continue;
       }
@@ -1509,7 +1512,13 @@ function literalStageBodies(stage: StaticStage) {
     }
     return token.open === "(" ? { kind: "parenthesized", values } : values;
   };
-  const argv = stage.command.tokens.map(argument);
+  // `--call='…'` is one word to the program; its parts are read as the option and its text.
+  const argv = stage.command.tokens.map((token, index, tokens) => {
+    const next = tokens[index + 1];
+    if (token.raw === "--call=" && next?.kind === "word" && next.optionValue) return "--call";
+    return token.kind === "word" && token.optionValue && tokens[index - 1]?.raw === "--call=" && token.nested.length === 0
+      ? literalRuleWord(token.raw, "powershell") : argument(token);
+  });
   if (argv.every((value): value is string => typeof value === "string")) {
     const words = argv.map((value, index) => literalWord(value, { raw: stage.raw[index]!, start: index, end: index + 1 }));
     const effective = effectiveShellWords(words);
@@ -1942,13 +1951,15 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     const nativeRoles = native !== undefined && stages.length === 1 && native.argv.length === stage.raw.length
       && native.argv.every((word, index) => word === stage.raw[index] && word === stage.argv[index]) ? native : undefined;
     const literalBodies = nativeRoles === undefined ? literalStageBodies(parsedStage) : [];
-    if (literalBodies.length) plan = undefined;
+    // The work plan reads npx with its text itself.
+    if (literalBodies.some((body) => !body.packageCall)) plan = undefined;
     for (const body of literalBodies) {
       const childBudget = { tokens: budget.tokens, depth: budget.depth + 1 };
       if (body.dialect === "powershell") {
         const nested = inspectPowerShellPermissionPaths(body.text, currentDirectory ?? (inspectHostFiles ? cwd : ""), stageEnvironment, childBudget, options);
-        paths.push(...nested.paths);
-        unproven ||= nested.unproven;
+        // The cmd reading beside a Bash one counts for what it finds, not for what it leaves open.
+        paths.push(...literalBodies.length > 1 ? keepProjectEscapes(nested.paths, cwd) : nested.paths);
+        if (literalBodies.length === 1) unproven ||= nested.unproven;
         credentialStore ??= nested.credentialStore;
         unknownProtectedWrite ??= nested.unknownProtectedWrite;
         evidenceLimitExceeded ||= nested.evidenceLimitExceeded === true;

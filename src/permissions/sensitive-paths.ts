@@ -790,6 +790,12 @@ export function createProjectMembership(projectRoot: string, canonicalize: (path
   });
 }
 
+/** Paths judged from a folder below the project, without the escape of those that stay inside the project. */
+export function keepProjectEscapes(paths: readonly PermissionPathEvidence[], projectRoot: string): PermissionPathEvidence[] {
+  const inProject = createProjectMembership(projectRoot, canonicalizePathForMatch);
+  return paths.map((path) => path.projectEscape && inProject(path.canonical) ? { ...path, projectEscape: false } : path);
+}
+
 /** Reuse matcher roots according to the platform's memo lifetime while retaining every lexical and canonical target. */
 export function createPermissionPathEvidence(
   projectRoot: string,

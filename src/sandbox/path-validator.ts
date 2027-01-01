@@ -25,6 +25,8 @@ import { expandLeadingTilde } from "../shared/home-tilde.js";
 export interface SandboxValidationResult {
   allowed: boolean;
   reason: string;
+  /** Where a path proven to lie outside really points. Absent when the path could not be proven. */
+  outside?: string;
 }
 
 /** Resolve missing paths through their nearest existing parent so future creation cannot bypass link containment. */
@@ -71,6 +73,7 @@ function validateInDecision(
   return {
     allowed: false,
     reason: `path ${resolved} is outside the sandbox boundary (${resolvedCwd})`,
+    outside: resolved,
   };
 }
 

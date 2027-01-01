@@ -249,6 +249,7 @@ export interface ExecutionStageContext {
   verifiedShellCommand?: import("../permissions/verified-shell-command.js").VerifiedShellCommand;
   hostShellRequiresExplicitApproval: boolean;
   invocationRuntimeAllowedDirectories: string[];
+  answeredRoots: ReadonlySet<string>;
   supportsA2AParentDelivery: boolean | undefined;
   spawnDepth: number | undefined;
   stageSubAgents: true | undefined;
@@ -327,6 +328,7 @@ export async function executeAuthorizedToolInvocation(
     verifiedShellCommand,
     hostShellRequiresExplicitApproval,
     invocationRuntimeAllowedDirectories,
+    answeredRoots,
     supportsA2AParentDelivery,
     spawnDepth,
     stageSubAgents,
@@ -1072,6 +1074,7 @@ export async function executeAuthorizedToolInvocation(
       })(),
     } : {}),
     extraAllowedDirectories: [...new Set(invocationRuntimeAllowedDirectories)],
+    ...(answeredRoots.size > 0 ? { answeredRoots } : {}),
     blockReadsOutsideWorkingDirectories,
     ...(shellAnalysisLimitAdmitted ? { shellAnalysisLimitAdmitted } : {}),
     headless: invocationPermissionContext.headless === true,

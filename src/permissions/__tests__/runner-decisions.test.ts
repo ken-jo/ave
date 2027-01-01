@@ -517,25 +517,19 @@ describe("shared runner decisions", () => {
   });
 
   it.each(INNER_UPLOADS)("retains the actual inner upload reason and enforced floor: %s", async (command) => {
-    const opaquePayload = /(?:\s-c\s|--call=)/.test(command);
-    if (opaquePayload) {
-      expect(shellExfiltrationSignal(command, CWD)).toBeNull();
-      expect(inspectPowerShellCommand(command, CWD)).toMatchObject({ exfiltration: null });
-    } else {
-      expect(shellExfiltrationSignal(command, CWD)).toMatch(/curl upload (?:of|from) a file/);
-      expect(inspectPowerShellCommand(command, CWD).exfiltration).toMatch(/curl upload (?:of|from) a file/);
-      for (const dialect of DIALECTS) {
-        const manager = runnerManager();
-        manager.setMode("allow");
-        const pending = checkCommand(manager, dialect, command);
-        expect(pending).toMatchObject({ decision: "allow", reasonCode: "allow-mode" });
-        expect(pending.forceModal).toBeUndefined();
-        expect(pending.pipelineRequest?.exfiltration?.reason).toMatch(/upload/);
-        expect(checkCommand(manager, dialect, command, false, true).decision).toBe("deny");
-        await manager.addAlwaysAllowedPersist(actionKey(dialect, command));
-        expect(checkCommand(manager, dialect, command)).toMatchObject({ decision: "allow", reasonCode: "remembered-approval" });
-        expect(checkCommand(manager, dialect, command, false, true)).toMatchObject({ decision: "allow", reasonCode: "remembered-approval" });
-      }
+    expect(shellExfiltrationSignal(command, CWD)).toMatch(/curl upload (?:of|from) a file/);
+    expect(inspectPowerShellCommand(command, CWD).exfiltration).toMatch(/curl upload (?:of|from) a file/);
+    for (const dialect of DIALECTS) {
+      const manager = runnerManager();
+      manager.setMode("allow");
+      const pending = checkCommand(manager, dialect, command);
+      expect(pending).toMatchObject({ decision: "allow", reasonCode: "allow-mode" });
+      expect(pending.forceModal).toBeUndefined();
+      expect(pending.pipelineRequest?.exfiltration?.reason).toMatch(/upload/);
+      expect(checkCommand(manager, dialect, command, false, true).decision).toBe("deny");
+      await manager.addAlwaysAllowedPersist(actionKey(dialect, command));
+      expect(checkCommand(manager, dialect, command)).toMatchObject({ decision: "allow", reasonCode: "remembered-approval" });
+      expect(checkCommand(manager, dialect, command, false, true)).toMatchObject({ decision: "allow", reasonCode: "remembered-approval" });
     }
   });
 

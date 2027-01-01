@@ -4,7 +4,7 @@ import { isEnclosingPath } from "../permissions/enclosing-repository-discovery.j
 import { randomUUID } from "node:crypto";
 import { readShellOptionValue as readOptionValue } from "../shared/shell-option-value.js";
 import { classifySedArgumentSlots } from "../shared/shell-sed-arguments.js";
-import { literalShellBodies, type LiteralBodyBudget } from "../shared/shell-literal-bodies.js";
+import { literalShellBodies, packageCallBodies, type LiteralBodyBudget } from "../shared/shell-literal-bodies.js";
 import { basename as hostBasename, dirname as hostDirname, isAbsolute, join, posix, sep, win32 } from "node:path";
 import { gitRevisionOperandIndices, readOnlyGitArguments } from "../permissions/rules/git-readonly-argv.js";
 import { isReadOnlyGitLeaf } from "../permissions/reviewer/host-risk-inspector.js";
@@ -17,9 +17,9 @@ import { pinSandboxLookups, validateSandboxPath, validateSandboxPaths } from "..
 import type { VerifiedReadPath } from "../permissions/rules/verified-read-inputs.js";
 import { observeWindowsShellDirectories } from "../permissions/admitted-obligation.js";
 import { admitLocalRoute, type LocalEntry, localFs, withLocalityDecision } from "../shared/local-path-io.js";
-import { canonicalizePathForMatch, caseFoldForMatch, foldCanonicalPathSeparators, isConfiguredSessionReadPath, isAdmissionDeniedPath, isDriveRoot, createProtectedNameTest, createPermissionPathEvidence, type PermissionPathEvidence } from "../permissions/sensitive-paths.js";
+import { canonicalizePathForMatch, caseFoldForMatch, foldCanonicalPathSeparators, isConfiguredSessionReadPath, isAdmissionDeniedPath, isDriveRoot, keepProjectEscapes, createProtectedNameTest, createPermissionPathEvidence, type PermissionPathEvidence } from "../permissions/sensitive-paths.js";
 import { fileCompilesMagic, isReadOnlyShellLeaf, longOptionAbbreviates, shortClusterHas } from "../permissions/reviewer/host-risk-inspector.js";
-import { pathEffectIsConfined, type PathEffect } from "../permissions/allowed-directories.js";
+import { localFilesystemRootKey, pathEffectIsConfined, type PathEffect } from "../permissions/allowed-directories.js";
 import { parseTarListing } from "../shared/shell-tar-listing.js";
 import { RECURSIVE_TRAVERSAL_COMMANDS, recursiveTraversalFlag } from "../shared/shell-recursive-traversal.js";
 import { resolveShellFilesystemPath } from "../shared/shell-filesystem-path.js";
@@ -139,16 +139,66 @@ export function findResolvedShellPathViolation(
   canonicalize: (path: string) => string = canonicalizePathForMatch,
   missingRevision?: string,
   enclosingReadRoot?: string,
+  answeredRoots?: ReadonlySet<string>,
 ): ShellPathPolicyViolation | null {
   const admission = checkResolvedShellPathAdmission(absolute, label, effect, canonicalize, missingRevision);
   if (admission !== undefined) return admission;
   if (!pathEffectIsConfined(effect, blockReadsOutsideWorkingDirectories)) return null;
   if (effect === "read" && enclosingReadRoot !== undefined && isEnclosingPath(absolute, enclosingReadRoot)
     && isEnclosingPath(canonicalize(absolute), enclosingReadRoot)) return null;
-  return checkShellPathBoundary(absolute, label, sandboxRoot, extraAllowedDirectories);
+  return checkShellPathBoundary(absolute, label, sandboxRoot, extraAllowedDirectories, answeredRoots);
 }
 
 // A null result admits an exempt read; undefined leaves containment to the caller.
+/** No Windows file name can hold these characters, so such an argument is program text (a jq filter, an awk program) and only the names written in it are paths. */
+export function isWindowsProgramText(argument: string): boolean {
+  return process.platform === "win32" && /[<>|"]/u.test(argument);
+}
+
+/** The words that literally name a file: no variable, wildcard, URL, regular-expression escape or lone operator. */
+function namesInProgramText(text: string): string[] {
+  return text.split(/[\s<>|"'`;&(){},=@]+/u).map((word) => word.replace(/^-\w(?=[./\\~])/u, "")).filter((word) =>
+    /[\p{L}\p{N}]|^\.\.(?:[\\/]|$)/u.test(word) && !/[$%!*?[\]^+]|^\\(?!\\)|^[\\/]{2}[^\\/]*$/u.test(word) && !SHELL_DEVICE_PATHS.has(word)
+    && !word.replace(/^[a-z]:(?=[\\/])/iu, "").includes(":"));
+}
+
+/** Judge each file that program text names as an operand of its own. */
+export function findProgramTextViolation(
+  text: string,
+  cwd: string,
+  label: string,
+  sandboxRoot: string,
+  extraAllowedDirectories: readonly string[],
+  effect: PathEffect,
+  blockReadsOutsideWorkingDirectories: boolean,
+  canonicalize: (path: string) => string,
+  enclosingReadRoot?: string,
+  answeredRoots?: ReadonlySet<string>,
+): ShellPathPolicyViolation | null {
+  const evidence = createPermissionPathEvidence(sandboxRoot, canonicalize);
+  for (const name of namesInProgramText(text)) {
+    let paths: readonly string[];
+    try {
+      paths = name.startsWith("~") ? expandShellTildePaths(name)
+        : [resolveShellFilesystemPath(name, cwd, /^\/[a-z](?:\/|$)/iu.test(name) ? { dialect: "bash" } : undefined)];
+    } catch (error) {
+      if (!(error instanceof Error) || !("code" in error)) throw error;
+      if (!isAbsolute(name)) continue;
+      return { kind: "invalid-path", candidate: label, reason: `Shell path policy: '${name}' in ${label} cannot be resolved` };
+    }
+    for (const path of paths) {
+      const { secret, protectedControl } = evidence({ lexical: path, canonical: canonicalize(path), effect });
+      if (secret !== null || protectedControl !== undefined) return { kind: "invalid-path", candidate: label, path,
+        reason: `Shell path policy: '${name}' in ${label} is a protected or secret file` };
+      const violation = findResolvedShellPathViolation(path, label, sandboxRoot, extraAllowedDirectories, effect,
+        blockReadsOutsideWorkingDirectories, canonicalize, undefined, enclosingReadRoot, answeredRoots);
+      // A relative word that is no valid file name is text.
+      if (violation && (violation.kind !== "invalid-path" || isAbsolute(name))) return violation;
+    }
+  }
+  return null;
+}
+
 function checkResolvedShellPathAdmission(
   absolute: string,
   label: string,
@@ -178,9 +228,13 @@ function checkShellPathBoundary(
   label: string,
   sandboxRoot: string,
   extraAllowedDirectories: readonly string[],
+  answeredRoots?: ReadonlySet<string>,
 ): ShellPathPolicyViolation | null {
   const check = validateSandboxPath(absolute, sandboxRoot, [...extraAllowedDirectories]);
   if (!check.allowed) {
+    const localRoot = check.outside === undefined ? undefined : localFilesystemRootKey(check.outside);
+    // Only the root itself: a path below it is judged, and asked for, on its own.
+    if (localRoot !== undefined && answeredRoots?.has(localRoot)) return null;
     return {
       kind: "sandbox-boundary",
       reason: `Sandbox: ${check.reason}`,
@@ -1201,6 +1255,8 @@ function classifyCommandOperandSlots(argv: readonly string[]): OperandSlotClassi
     if (uvRun) return uvRun;
   }
   if (verb === "git") return classifyGitCommitOperandSlots(argv);
+  const [call] = packageCallBodies(argv);
+  if (call) return { ...empty, nonPathIndices: new Set([call.index]), programIndices: new Set([call.index]) };
   if (verb === "sqlite3") return classifySqliteArgumentSlots(argv);
   if (verb === "sed") return classifySedArgumentSlots(argv);
   if (verb === "find") return classifyFindOperandSlots(argv, verbIndex);
@@ -2465,13 +2521,16 @@ function deletedFolders(verb: string, argv: readonly string[]): string[] {
     const cleans = argv[at] === "clean" && flags.every((flag) => /^(?:-[dfxX]+|--force)$/u.test(flag)) && flags.some((flag) => /^-[a-zA-Z]*d/u.test(flag));
     return cleans ? [argv.slice(0, at).filter((_, index) => argv[index - 1] === "-C").reduce((from, folder) => isAbsolute(folder) ? folder : `${from}/${folder}`, ".")] : [];
   }
-  if (name !== "cmd") return [];
-  const body = args.slice(args.findIndex((arg) => /^\/{1,2}[ck]$/iu.test(arg)) + 1).join(" ");
+  // Windows npx hands its text to cmd.
+  const call = packageCallBodies(argv).find((entry) => entry.dialect === "powershell");
+  if (name !== "cmd" && !call) return [];
+  const body = call?.text ?? args.slice(args.findIndex((arg) => /^\/{1,2}[ck]$/iu.test(arg)) + 1).join(" ");
   let entered = "";
   let named = "";
   return body.split(/[&|]+/u).flatMap((command) => {
+    // A cmd started inside the text is read in the same pass, however deep.
     // cmd takes switches joined to the command and to each other: `rd/s/q D:\`.
-    const [, head = "", rest = ""] = /^[\s@(]*([a-z]+)(.*?)[\s)]*$/iu.exec(command.replaceAll('"', "")) ?? [];
+    const [, head = "", rest = ""] = /^(?:[\s@(]|call\s|cmd(?:\.exe)?(?:\s*\/{1,2}[a-z])+\s)*([a-z]+)(.*?)[\s)]*$/iu.exec(command.replaceAll('"', "")) ?? [];
     const words = rest.trim().split(/\s+/u);
     const switches = words.filter((word) => /^(?:\/{1,2}[a-z](?::[a-z-]*)?)+$/iu.test(word));
     const operands = words.filter((word) => word !== "" && !switches.includes(word));
@@ -2555,7 +2614,7 @@ export function createShellPathCanonicalizer(): (path: string) => string {
 function findShellPathPolicyViolationInDecision(
   command: string, cwd: string, sandboxRoot: string, extraAllowedDirectories: readonly string[],
   blockReadsOutsideWorkingDirectories: boolean,
-  facts: ShellExecutionFacts & { readonly enclosingReadRoot?: string } = { dialect: "bash", environment: {} },
+  facts: ShellExecutionFacts & { readonly enclosingReadRoot?: string; readonly answeredRoots?: ReadonlySet<string> } = { dialect: "bash", environment: {} },
   evidence?: PermissionPathEvidence[],
   onUnknownWrite?: (reason: string) => void,
   targetProof?: ShellWriteTargetProof,
@@ -2589,7 +2648,7 @@ function findShellPathPolicyViolationInDecision(
     });
     return (folder, bare) => removed.some((path) => folder === path || folder.startsWith(path + (facts.guestPosixPaths ? "/" : sep))) || before(folder, bare);
   };
-  const { enclosingReadRoot } = facts;
+  const { enclosingReadRoot, answeredRoots } = facts;
   const native = windowsNativeInvocationFor(facts.windowsNativeInvocation, command, cwd, "bash");
   const canonicalize = createShellPathCanonicalizer();
   const opaqueEvidenceForPath = evidence ? createPermissionPathEvidence(sandboxRoot, undefined, { inspectHostFiles: false }) : undefined;
@@ -2621,6 +2680,11 @@ function findShellPathPolicyViolationInDecision(
       }
       const guestPath = resolveGuestShellPath(path, cwd);
       evidence.push({ ...opaqueEvidenceForPath!({ lexical: guestPath, canonical: guestPath, effect }), ...(deleting ? { deleteIntent: true as const } : {}) });
+      return;
+    }
+    if (!evidence && cwd !== null && isWindowsProgramText(path)) {
+      const violation = findProgramTextViolation(path, cwd, label, sandboxRoot, extraAllowedDirectories, effect, blockReadsOutsideWorkingDirectories, canonicalize, enclosingReadRoot, answeredRoots);
+      if (violation) throw new PathPolicyError(violation);
       return;
     }
     const missingRevision = role === "git-revision" && cwd !== null && /~\d+(?:[./]|$)/.test(path) && isMissingWindowsRevisionPath(cwd, path) ? path : undefined;
@@ -2699,7 +2763,7 @@ function findShellPathPolicyViolationInDecision(
       return;
     }
     if (pending) { pending.push({ absolute, label, effect, missingRevision }); return; }
-    const violation = findResolvedShellPathViolation(absolute, label, sandboxRoot, extraAllowedDirectories, effect, blockReadsOutsideWorkingDirectories, canonicalize, undefined, enclosingReadRoot);
+    const violation = findResolvedShellPathViolation(absolute, label, sandboxRoot, extraAllowedDirectories, effect, blockReadsOutsideWorkingDirectories, canonicalize, undefined, enclosingReadRoot, answeredRoots);
     if (violation) throw new PathPolicyError(violation);
   };
   // On Windows the resolved operands of every cwd state are judged after the walk, in walk order, so their lookups share one
@@ -2711,7 +2775,7 @@ function findShellPathPolicyViolationInDecision(
     const confined = pending.filter(entry => pathEffectIsConfined(entry.effect, blockReadsOutsideWorkingDirectories));
     if (confined.length > 0) pinSandboxLookups([...confined.map(entry => entry.absolute), sandboxRoot, ...extraAllowedDirectories]);
     for (const { absolute, label, effect, missingRevision } of pending.splice(0)) {
-      const violation = findResolvedShellPathViolation(absolute, label, sandboxRoot, extraAllowedDirectories, effect, blockReadsOutsideWorkingDirectories, canonicalize, missingRevision, enclosingReadRoot);
+      const violation = findResolvedShellPathViolation(absolute, label, sandboxRoot, extraAllowedDirectories, effect, blockReadsOutsideWorkingDirectories, canonicalize, missingRevision, enclosingReadRoot, answeredRoots);
       if (violation) return violation;
     }
     return null;
@@ -2761,11 +2825,13 @@ function findShellPathPolicyViolationInDecision(
       const {node, effective} = event;
       if (targetProof) targetProof.gitWorkOnly &&= runsAsPlainGit(event, facts.environment);
       const nativeRoles = matchesWindowsNativeBashEvent(native, event) ? native : undefined;
-      if (evidence && !nativeRoles?.directoryListing && !argumentView?.literalBodiesAlreadyInspected) for (const body of literalShellBodies(event.argv, event.dialect, effective.words.map(word => word.source.raw))) {
-        if (body.dialect !== "powershell") continue;
+      const bodies = evidence && !nativeRoles?.directoryListing && !argumentView?.literalBodiesAlreadyInspected
+        ? literalShellBodies(event.argv, event.dialect, effective.words.map(word => word.source.raw)) : [];
+      for (const body of bodies) {
+        if (!evidence || body.dialect !== "powershell") continue;
         if (!inspectPowerShellBody) throw new Error("Missing cross-dialect shell path inspector");
         const nested = inspectPowerShellBody(body.text, event.cwd ?? (facts.guestPosixPaths ? "" : cwd), event.environment, { tokens: literalBudget.tokens, depth: literalBudget.depth + 1 }, { inspectHostFiles: facts.guestPosixPaths !== true, holdsNoRepository: facts.holdsNoRepository, everydayGit: facts.everydayGit });
-        evidence.push(...nested.paths);
+        evidence.push(...bodies.length > 1 ? keepProjectEscapes(nested.paths, sandboxRoot) : nested.paths);
         if (nested.unknownProtectedWrite) onUnknownWrite?.(nested.unknownProtectedWrite);
         if (nested.createsRepository && targetProof) targetProof.createsRepository = true;
         if (nested.deletesDriveRoot && targetProof) targetProof.deletesDriveRoot = true;
@@ -3156,6 +3222,8 @@ export function inspectEmbeddedShellPrograms(event: ShellCommandEvent, suppliedS
       && literalShellBodies(literalArgv, event.dialect, words.map(word => word.source.raw), "").length > 0) decline("unresolved shell input program", event.inputRedirect.data);
     const bodies = literalShellBodies(literalArgv, event.dialect, words.map(word => word.source.raw), inputProgram);
     for (const body of bodies) {
+      // The cmd reading beside a Bash one adds path evidence only.
+      if (body.dialect === "powershell" && bodies.length > 1) continue;
       if (body.dialect === "powershell") decline("nested shell dialect is not supported", words[0]);
       event.inspectNested(body.text, body.dialect, nestedContext, words[body.index]?.source);
     }

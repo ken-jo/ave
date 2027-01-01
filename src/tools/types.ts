@@ -99,6 +99,8 @@ export interface ToolExecutionContext {
   /** User-authorized filesystem roots beyond `cwd` for this invocation. The executor derives this once from `permissions.additionalDirectories` and
    * every native file/shell tool reuses the same extra scope for its internal sandbox check. The full allow-list is `cwd ∪ extraAllowedDirectories`. */
   extraAllowedDirectories: readonly string[];
+  /** Local filesystem roots this call may name itself, by the answer given for it. They are no folder scope: nothing below one is allowed by it. */
+  answeredRoots?: ReadonlySet<string>;
   /** `permissions.blockReadsOutsideWorkingDirectories`; re-fence READ-tier path operands to the same allow-list writes are confined to. Threaded here because a shell tool re-runs the path policy on its own execution surface, and
    * running it with a different answer than the permission layer used would refuse at execute time exactly what the executor had just admitted. Absent is the shipped policy; reads are not confined; the setting ships off and has no UI. */
   blockReadsOutsideWorkingDirectories?: boolean;
