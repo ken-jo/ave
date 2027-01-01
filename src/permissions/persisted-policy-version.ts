@@ -5,6 +5,11 @@ import { readAveHomeInputSync } from "../shared/ave-home-trust.js";
 
 export const STALE_PERMISSION_POLICY = { code: "policy-changed", reason: "Permission policy changed before execution." } as const;
 
+/** The refusal of a start whose policy moved, naming the parts that did. */
+export function stalePermissionPolicy(parts: readonly string[]): { readonly code: "policy-changed"; readonly reason: string } {
+  return parts.length === 0 ? STALE_PERMISSION_POLICY : { code: "policy-changed", reason: `${STALE_PERMISSION_POLICY.reason} Changed: ${parts.join(", ")}.` };
+}
+
 export class StalePermissionPolicyError extends Error {
   constructor() {
     super(STALE_PERMISSION_POLICY.reason);

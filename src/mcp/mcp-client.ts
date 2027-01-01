@@ -2142,13 +2142,14 @@ class StdioTransport implements McpTransport {
     const launch = resolveHostLaunch(spawnCommand, baseEnv);
     const { command: executable, args, script } = launch;
     if (process.platform === "win32" && isWindowsBatchFile(executable)) throw batchFileRefusal(spawnCommand.command);
+    const closedFiles = await extensionFileDenies();
     const assertHostCreate = () => {
       this.assertLaunchCurrent();
       assertManagedChildProcessAdmissionOpen(`mcp:${this.config.id}`);
       if (this.hostChoice?.image !== reviewedHostImage(this.config, launch).identity) {
         throw new Error("mcp-trust-stale: Server executable changed");
       }
-      assertExtensionFoldersOpen(extensionFileDenies(), [executable, script, this.config.cwd ?? this.config.sandboxRoot].filter(path => path !== undefined));
+      assertExtensionFoldersOpen(closedFiles, [executable, script, this.config.cwd ?? this.config.sandboxRoot].filter(path => path !== undefined));
     };
     const jobInput = () => ({
       attempt: this.attempt, args,

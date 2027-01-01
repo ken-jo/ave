@@ -47,7 +47,7 @@ describe.runIf(process.platform !== "win32")("Linux holder request", () => {
 
   async function grantsFor(input: { allowRead?: string[]; allowWrite?: string[] } = {}) {
     const lookups = posixPolicyLookups(home, false);
-    const { model } = await linuxHolderPolicyModel({ allowRead: input.allowRead ?? [], allowWrite: input.allowWrite ?? [], floorPierces: [], lookups, programs, runtimeRoot });
+    const { model } = await linuxHolderPolicyModel({ fileDenies: { rules: [], own: [] }, allowRead: input.allowRead ?? [], allowWrite: input.allowWrite ?? [], floorPierces: [], lookups, programs, runtimeRoot });
     return { lookups, grants: rankPosixContainerRows(model, "bubblewrap", lookups) };
   }
 

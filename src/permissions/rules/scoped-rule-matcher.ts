@@ -181,15 +181,21 @@ export function isolatedFileDenies(denies: SavedFileDenies | undefined): readonl
     filePatterns(fileSpecifier(rule), denies.root).map(path => path.replace(/(?:\/\*\*)+$/u, "") || "/").map(path => ({ rule, access, path, pattern: containsGlobMetacharacter(path) })))));
 }
 
-let knownFileDenies: () => readonly SavedFileDenies[] = () => [];
+/** The files the person closed, as every start of an extension, worker or server must give them, with the start's own folders. */
+export interface StartFileDenies {
+  readonly rules: readonly IsolatedFileDeny[];
+  readonly own: readonly string[];
+}
+
+let knownFileDenies: () => Promise<readonly SavedFileDenies[]> = async () => [];
 
 /** The app's permission manager answers for the processes that belong to no conversation: extensions, their workers and MCP servers. */
-export function bindExtensionFileDenies(source: () => readonly SavedFileDenies[]): void {
+export function bindExtensionFileDenies(source: () => Promise<readonly SavedFileDenies[]>): void {
   knownFileDenies = source;
 }
 
-export function extensionFileDenies(): readonly IsolatedFileDeny[] {
-  return [...new Map(knownFileDenies().flatMap(isolatedFileDenies).map(deny => [JSON.stringify([deny.access, deny.path]), deny])).values()];
+export async function extensionFileDenies(): Promise<readonly IsolatedFileDeny[]> {
+  return [...new Map((await knownFileDenies()).flatMap(isolatedFileDenies).map(deny => [JSON.stringify([deny.access, deny.path]), deny])).values()];
 }
 
 /** Such a process starts with the closed files closed. It cannot start when a rule closes its program or its whole folder. */

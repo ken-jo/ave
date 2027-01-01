@@ -144,7 +144,7 @@ import { rethrowLocalityFailure, withLocalityDecision } from "../shared/local-pa
 import { t } from "../i18n/index.js";
 import { windowsDenyUnenforceableAtBoot, windowsObligationsApply } from "./admitted-obligation.js";
 import { createSerialQueue } from "../lib/with-file-lock.js";
-import { capturePersistedPolicyVersion, isPersistedPolicyVersionCurrent, persistedPolicyVersionForContent, STALE_PERMISSION_POLICY, type PersistedPolicyVersion } from "./persisted-policy-version.js";
+import { capturePersistedPolicyVersion, isPersistedPolicyVersionCurrent, stalePermissionPolicy, persistedPolicyVersionForContent, STALE_PERMISSION_POLICY, type PersistedPolicyVersion } from "./persisted-policy-version.js";
 import {
   batchWindowsShellWorkingDirectories,
   captureShellWorkingDirectoryIdentity,
@@ -749,6 +749,7 @@ function savedRuleOfCommand(denies: SavedFileDenies | undefined): ((path: Permis
   });
 }
 
+/** Tools that change a file by what it holds. */
 const CONTENT_EDIT_TOOLS: ReadonlySet<string> = new Set(["edit_file", "multi_edit", "apply_patch"]);
 
 /**
@@ -1172,6 +1173,14 @@ export class PermissionManager {
     this.refreshPermissionStoreError();
     this.refreshReviewerSettingsError();
     return `${this.policyGeneration - this.memoryRuleGeneration}:${this.projectRuleScopes.getRevision()}`;
+  }
+
+  /** Which parts of the policy moved since a decision was issued, by name only. */
+  private changedSince(issued: { request: PermissionDecisionRequest; policyEpoch: string; chatRuntimeGeneration?: number }): string[] {
+    const now = this.requestPolicyEpoch(issued.request).split(":");
+    const parts = ["saved rules or settings", "project rules", "mode"].filter((_, index) => issued.policyEpoch.split(":")[index] !== now[index]);
+    if (issued.chatRuntimeGeneration !== undefined && issued.chatRuntimeGeneration !== this.chatRuntimeReviewerGeneration) parts.push("reviewer");
+    return parts;
   }
 
   private refreshReviewerSettingsError(): string | undefined {
@@ -1714,9 +1723,13 @@ export class PermissionManager {
     return savedFileDenies(state.projectRoot, this.rules, state.rules);
   }
 
-  /** The saved file denies of every project that is open, for processes that serve all of them. */
-  savedFileDeniesOfOpenProjects(): readonly SavedFileDenies[] {
-    const projects = this.projectRuleScopes.loaded().map(({ projectRoot, rules }) => savedFileDenies(projectRoot, this.rules, rules));
+  /** The saved file denies for a process that serves every project: those given, and those with rules of their own. Rules that cannot be read fail its start. */
+  async savedFileDeniesOfProjects(known: readonly string[]): Promise<readonly SavedFileDenies[]> {
+    await this.refreshUserRulesIfChanged();
+    const stored = await listStoredProjectRules(dirname(this.permissionsFilePath));
+    if (stored.errors[0] !== undefined) throw new Error(`Permission rules could not be read: ${stored.errors[0].filePath}`);
+    const roots = new Set([...known, ...stored.files.map(file => file.projectRoot), ...this.projectRuleScopes.loaded().map(each => each.projectRoot)]);
+    const projects = await Promise.all([...roots].map(root => this.savedFileDenies(root)));
     // Without a project there is nothing a relative rule could mean.
     const anywhere = this.rules.filter(rule => /^(?:Read|Edit)\((?:\/|[A-Za-z]:\/)/u.test(rule.pattern));
     return [savedFileDenies("/", anywhere), ...projects].filter(denies => denies !== undefined);
@@ -1890,6 +1903,9 @@ export class PermissionManager {
 
   // The mode is not reloaded: a session-scoped mode deliberately differs from the file, and durable changes write both.
   private async reloadUserRules(): Promise<void> {
+    // Reading the same rules again is no change of policy: a call decided by them still stands.
+    const content = () => canonicalStringify({ rules: this.rules, allowed: [...this.alwaysAllowed], error: this.rulesLoadError?.message ?? null });
+    const before = content();
     const policyVersion = capturePersistedPolicyVersion(this.permissionsFilePath, { withheld: true });
     let file: Awaited<ReturnType<typeof readPermissionsFile>>;
     try {
@@ -1899,7 +1915,7 @@ export class PermissionManager {
       console.error(`[permission] ${error.message}`);
       this.rulesLoadError = error;
       this.userRulesVersion = undefined;
-      this.policyGeneration += 1;
+      if (content() !== before) this.policyGeneration += 1;
       return;
     }
     this.rules = this.baseRules.map((rule) => ({ ...rule }));
@@ -1911,7 +1927,7 @@ export class PermissionManager {
     this.userRulesVersion = loadedUserRulesVersion(policyVersion, file);
     this.persistedUserRules = file?.rules ?? [];
     this.rulesLoadError = undefined;
-    this.policyGeneration += 1;
+    if (content() !== before) this.policyGeneration += 1;
   }
 
   private mergeFileRules(file: PermissionsFile): void {
@@ -2110,7 +2126,7 @@ export class PermissionManager {
     }) : undefined;
     let { admissionDenial, floor } = hostTerminalContext ? this.hostTerminalEvidence(hostTerminalContext, evidence.admissionDenial, evidence.floor) : evidence;
     const approvalGeneration = evidence.fileWrite?.headlessEdit?.approvalGeneration;
-    if (approvalGeneration !== undefined && approvalGeneration !== getUserApprovalGeneration()) admissionDenial ??= STALE_PERMISSION_POLICY;
+    if (approvalGeneration !== undefined && approvalGeneration !== getUserApprovalGeneration()) admissionDenial ??= stalePermissionPolicy(["saved approvals"]);
     const browser = hostTerminalContext?.userOwnedBrowser;
     if (browser && (!isIssuedUserOwnedBrowserScope(browser) || browser.tabOpener !== "user" || typeof browser.tabId !== "string" || !Number.isInteger(browser.documentId) || !Number.isInteger(browser.controlGeneration))) {
       admissionDenial ??= { code: "invalid-browser-scope", reason: "The browser target is invalid or changed; nothing was done." };
@@ -2204,14 +2220,14 @@ export class PermissionManager {
       stale ||= windowsQueryCore() !== owner || !owner.ownsProfile || issued.request.unattended !== request.unattended ||
         facts !== policyEvidence(request, true);
       if (stale) {
-        const refused = Object.freeze({ ...request, admissionDenial: STALE_PERMISSION_POLICY });
+        const refused = Object.freeze({ ...request, admissionDenial: stalePermissionPolicy([...this.changedSince(issued), ...changedFacts(facts, policyEvidence(request, true))]) });
         refreshed = this.issueDecision(refused, hostTerminalContext, policyDecision(refused, "admission-denied"));
       } else {
         refreshed = this.issueDecision(request, hostTerminalContext, policyDecision(request, code), true, issued.native);
       }
     } else {
       refreshed = this.pipelineResult({ ...issued.request,
-        ...(stale ? { admissionDenial: STALE_PERMISSION_POLICY } : {}),
+        ...(stale ? { admissionDenial: stalePermissionPolicy(this.changedSince(issued)) } : {}),
       }, issued.hostTerminalContext);
     }
     const shellRule = issuedShellAllowRuleDecisions.get(result);
@@ -2281,7 +2297,8 @@ export class PermissionManager {
     const current = () => !signal?.aborted && windowsQueryCore() === owner && owner.ownsProfile &&
       issued.policyEpoch === this.requestPolicyEpoch(issued.request) && approvalGeneration === getUserApprovalGeneration() &&
       (issued.chatRuntimeGeneration === undefined || issued.chatRuntimeGeneration === this.chatRuntimeReviewerGeneration);
-    if (!current()) return refuse(evidence.admissionDenial ?? STALE_PERMISSION_POLICY);
+    const changed = () => [...this.changedSince(issued), ...(approvalGeneration === getUserApprovalGeneration() ? [] : ["saved approvals"])];
+    if (!current()) return refuse(evidence.admissionDenial ?? stalePermissionPolicy(changed()));
     try {
       const prepared = stage?.pipelineRequest ?? this.preparePipeline(evidence, issued.hostTerminalContext).request;
       const facts = policyEvidence(prepared, true);
@@ -2292,7 +2309,9 @@ export class PermissionManager {
       // No replay. Reobserve mutable admission, turn, surface and pause state,
       // then publish against the same epoch without another asynchronous gap.
       const { request, hostTerminalContext } = this.preparePipeline(evidence, issued.hostTerminalContext);
-      if (!current() || request.unattended !== prepared.unattended || facts !== policyEvidence(request, true)) return refuse(STALE_PERMISSION_POLICY);
+      if (!current() || request.unattended !== prepared.unattended || facts !== policyEvidence(request, true)) {
+        return refuse(stalePermissionPolicy([...changed(), ...changedFacts(facts, policyEvidence(request, true))]));
+      }
       const decision = policyDecision(request, code);
       const resolved = this.issueDecision(request, hostTerminalContext, decision, stage?.reportDenial, { owner, facts, code, remembered, manual, effect, attended });
       if (reviewer) resolved.reviewer = reviewer;
@@ -3782,6 +3801,12 @@ function redactVerdictReason(verdict: RiskVerdict): RiskVerdict {
 
 // The version a load may publish: the bytes it parsed must still be on disk, and for a trusted file they must describe the rules it
 // loaded. A withheld file loaded its restriction overlay, which no contents digest describes.
+/** The names of the facts that differ between two readings; what they hold is not said. */
+function changedFacts(before: string, now: string): string[] {
+  const [old, current] = [JSON.parse(before), JSON.parse(now)] as [Record<string, unknown>, Record<string, unknown>];
+  return Object.keys({ ...old, ...current }).filter(name => JSON.stringify(old[name]) !== JSON.stringify(current[name]));
+}
+
 function loadedUserRulesVersion(version: PersistedPolicyVersion | undefined, file: PermissionsFile | null): PersistedPolicyVersion | undefined {
   if (version === undefined || !isPersistedPolicyVersionCurrent(version)) return undefined;
   if (version.withheld === true) return version;

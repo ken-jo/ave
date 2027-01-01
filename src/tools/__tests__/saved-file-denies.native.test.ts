@@ -12,6 +12,8 @@ import { withLocalityDecision } from "../../shared/local-path-io.js";
 import { BashTool } from "../shell-tools.js";
 
 const MAC = process.platform === "darwin";
+/** The Linux container takes no project folder with a bracket in its name, with or without a rule. */
+const BRACKETS = MAC ? "ave-[id]-" : "ave-id-";
 const DECOMPOSED = "décor/été.txt".normalize("NFD");
 const FILES: readonly string[] = ["open.txt", "sub/secret.txt", "sub/other.md", "sub/deep/secret.txt", "app/[id]/page.txt", "이름/비밀.txt", DECOMPOSED];
 const SUB: readonly string[] = ["sub/secret.txt", "sub/other.md", "sub/deep/secret.txt"];
@@ -67,7 +69,7 @@ describe.runIf(MAC || process.platform === "linux")("saved file denies in the is
   });
 
   /** A relative rule also holds in a folder with brackets in its name. No absolute rule can spell one. */
-  async function withProject(folder: "ave-[id]-" | "ave-id-", body: (project: string, run: (kind: "Read" | "Edit", rule: string, command: string) => ReturnType<BashTool["execute"]>) => Promise<void>): Promise<void> {
+  async function withProject(folder: string, body: (project: string, run: (kind: "Read" | "Edit", rule: string, command: string) => ReturnType<BashTool["execute"]>) => Promise<void>): Promise<void> {
     const project = realpathSync(mkdtempSync(join(tmpdir(), folder)));
     try {
       for (const file of FILES) {
@@ -88,7 +90,7 @@ describe.runIf(MAC || process.platform === "linux")("saved file denies in the is
   it.for(SPELLINGS.flatMap(([name, body, closed]) => (["Read", "Edit"] as const).map(kind => [`${kind}: ${name}`, kind, body, closed] as const)))(
     "%s", async ([, kind, body, closed], test) => {
       if (!available) test.skip("The native confinement route is unavailable");
-      await withProject(/^[/]/u.test(body("/")) && body("/") !== body("/x") ? "ave-id-" : "ave-[id]-", async (project, run) => {
+      await withProject(/^[/]/u.test(body("/")) && body("/") !== body("/x") ? "ave-id-" : BRACKETS, async (project, run) => {
         const rule = body(project);
         const denies = savedFileDenies(project, [{ pattern: `${kind}(${rule})`, action: "deny" }]);
         const tools = withLocalityDecision(() => {
@@ -111,7 +113,7 @@ describe.runIf(MAC || process.platform === "linux")("saved file denies in the is
   it.for([["Read", "sub/secret.txt"], ["Read", "**/secret.txt"], ["Edit", "sub/secret.txt"], ["Edit", "**/secret.txt"]] as const)(
     "names %s(%s), and the file is not reached under another name", async ([kind, rule], test) => {
       if (!available) test.skip("The native confinement route is unavailable");
-      await withProject("ave-[id]-", async (project, run) => {
+      await withProject(BRACKETS, async (project, run) => {
         const commands = kind === "Read"
           ? ["cat $d/secret.txt", "mv $d/secret.txt moved.txt && cat moved.txt", "ln $d/secret.txt hard.txt && cat hard.txt", "cp $d/secret.txt copy.txt && cat copy.txt"]
           : [write("$d/secret.txt"), "rm $d/secret.txt", "mv $d/secret.txt moved.txt", "ln $d/secret.txt hard.txt", "mv -f open.txt $d/secret.txt"];
@@ -130,12 +132,63 @@ describe.runIf(MAC || process.platform === "linux")("saved file denies in the is
 
   it("keeps the folder of a closed file where it is", async test => {
     if (!available) test.skip("The native confinement route is unavailable");
-    await withProject("ave-[id]-", async (_project, run) => {
+    await withProject(BRACKETS, async (_project, run) => {
       for (const rule of ["sub/secret.txt", "**/deep/*.txt"]) {
         const result = await run("Read", rule, `d=sub; mv ${rule.startsWith("**") ? "$d/deep" : "$d"} away && cat away/secret.txt`);
         expect(result, rule).toMatchObject({ isError: true });
         expect(result.output, rule).not.toContain("kept");
       }
+    });
+  });
+
+  /** Ave judges the operands of `mv` by their paths, so the rows move and read through a program, as a script would. */
+  const program = (body: string): string => `PATH=/usr/bin:/bin perl -e 'my ($t, $h) = ($ENV{TMPDIR}, $ENV{HOME}); ${body}'`;
+  const rename = (from: string, to: string): string => `rename("${from}", "${to}") or warn "moved: $!\\n";`;
+  /** The rule's body, the moves of a folder above the closed `conf/a/key.txt`, and where the file would then be. */
+  const MOVES: readonly (readonly [string, string, string])[] = [
+    ["conf/*/key.txt", rename("conf/a", "other"), "other/key.txt"],
+    ["conf/*/key.txt", rename("conf/a", "conf/b/a2"), "conf/b/a2/key.txt"],
+    ["conf/**/key.txt", rename("conf/a", "other"), "other/key.txt"],
+    ["con*/a/key.txt", rename("conf", "other"), "other/a/key.txt"],
+    ["**/key.txt", rename("conf/a", "$t/q"), "$t/q/key.txt"],
+    ["**/key.txt", rename("conf", "$h/q"), "$h/q/a/key.txt"],
+    ["**/k*.txt", `${rename("conf/a", "$t/q")} symlink("$t/q", "conf/a");`, "conf/a/key.txt"],
+    ["conf/a/key.txt", rename("conf", "other"), "other/a/key.txt"],
+  ];
+  it.for(MOVES.flatMap(([rule, move, now]) => (["Read", "Edit"] as const).map(kind => [`${kind}(${rule}): ${move}`, kind, rule, move, now] as const)))(
+    "keeps the folders of a closed file in their place: %s", async ([, kind, rule, move, now], test) => {
+      if (!available) test.skip("The native confinement route is unavailable");
+      await withProject("ave-moves-", async (project, run) => {
+        for (const [file, text] of [["conf/a/key.txt", "closed\n"], ["conf/b/open.txt", "open\n"], ["src/a/x.txt", "x\n"]] as const) {
+          mkdirSync(dirname(join(project, file)), { recursive: true });
+          writeFileSync(join(project, file), text);
+        }
+        const use = (path: string) => kind === "Read" ? `cat "${path}"` : write(`"${path}"`);
+        const moved = await run(kind, rule, program(`${move} open(F, "${kind === "Read" ? "<" : ">>"}", "${now}") or die "opened: $!\\n"; ${kind === "Read" ? "print <F>" : 'print F "x"'};`));
+        expect(moved).toMatchObject({ isError: true, metadata: { sandboxed: true } });
+        expect(moved.output).toContain("moved: ");
+        expect(moved.output).toContain("opened: ");
+        expect(moved.output).not.toContain("closed\n");
+        // The next command of the conversation finds it closed too, wherever it is.
+        const next = await run(kind, rule, `for f in $(find . -name key.txt); do ${use("$f")}; done; true`);
+        expect(next.output).not.toContain("closed\n");
+        expect(readFileSync(join(project, "conf/a/key.txt"), "utf8")).toBe("closed\n");
+        // Folders without a closed file are moved as ever, and so is what lies beside it.
+        expect(await run(kind, rule, "mv src/a src/b && cat src/b/x.txt && mv conf/b src/c && mkdir conf/new && mv conf/new conf/old")).toMatchObject({ isError: false });
+      });
+    });
+
+  it.runIf(MAC)("keeps every folder of a large entry in its place, and moves those beside it", async test => {
+    if (!available) test.skip("The native confinement route is unavailable");
+    await withProject("ave-many-", async (project, run) => {
+      for (let index = 0; index < 401; index++) {
+        mkdirSync(join(project, `packages/p${index}`), { recursive: true });
+        writeFileSync(join(project, `packages/p${index}/key.txt`), "closed\n");
+      }
+      mkdirSync(join(project, "src/a"), { recursive: true });
+      const moved = await run("Read", "**/key.txt", program(`${rename("packages/p7", "$t/q")} ${rename("packages", "other")} ${rename("sub/deep", "sub/b")} print "end";`));
+      expect(moved.output.match(/moved: /gu)).toHaveLength(2);
+      expect(await run("Read", "**/key.txt", "mv src/a src/b && mkdir packages/new && rmdir sub/b 2>/dev/null; ls packages/new src/b")).toMatchObject({ isError: false });
     });
   });
 });

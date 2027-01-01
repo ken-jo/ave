@@ -141,7 +141,7 @@ describe.runIf(NATIVE)("macOS holder boot sequence", () => {
     const launch = composeSeatbeltHolderLaunch({
       command: "/bin/sh", args: ["-c", "exec /bin/sleep 30"], cwd: root, env: { PATH: "/bin" }, readRoots: [], writeRoots: [root],
       network: "offline", labels: newHolderLabels(home),
-    }, { floors: [], allowWrite: [root], lookups });
+    }, { fileDenies: { rules: [], own: [], locked: { folders: [], wholly: [] } }, floors: [], allowWrite: [root], lookups });
     const started = startSeatbeltHolder(launch, {
       label: "test:gated", helper, launchers: measureSeatbeltHolderLaunchers(), admittedDigest: launch.digest, assertStillValid: () => {},
     }).then((holder) => { order.push("holder started"); return holder; });

@@ -34,7 +34,7 @@ function launchOf(script: string, over: { network?: "offline" } = {}): SeatbeltH
   return composeSeatbeltHolderLaunch({
     command: "/bin/sh", args: ["-c", script], cwd: root, env: { PATH: "/usr/bin:/bin", HOME: root },
     readRoots: [], writeRoots: [root], network: over.network ?? "offline", labels: newHolderLabels(home),
-  }, { floors: [], allowWrite: [root], lookups });
+  }, { fileDenies: { rules: [], own: [], locked: { folders: [], wholly: [] } }, floors: [], allowWrite: [root], lookups });
 }
 
 function scriptedHelper(body: string): HolderSweepHelper {

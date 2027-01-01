@@ -1,7 +1,8 @@
 import { readdirSync } from "node:fs";
 import { posix } from "node:path";
 import { t } from "../i18n/index.js";
-import { lookUpPattern } from "./kept-pattern-look-up.js";
+import { foldersAbove, type LockedFolders } from "./closed-file-folders.js";
+import { lookUpPattern, type FolderStamps } from "./kept-pattern-look-up.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
 import { TEST_FOLDER_NAMES } from "../shared/test-folder-names.js";
 import { refusedPaths } from "./rules/scoped-rule-matcher.js";
@@ -16,6 +17,8 @@ export interface ClosedSecretFiles {
   readonly project: string;
   /** `*.pem` and `*.key` files that hold a private key, or undefined when they could not all be looked at: then every such name in the project is closed. */
   readonly keyFiles: readonly string[] | undefined;
+  /** The folders above the key files: moved into a folder named for tests, or elsewhere, the keys would be open. */
+  readonly locked: LockedFolders;
 }
 
 function inTestFolder(path: string, project: string): boolean {
@@ -23,16 +26,21 @@ function inTestFolder(path: string, project: string): boolean {
   return names[0] !== ".." && names.some(name => TEST_FOLDER_NAMES.some(test => test === name.toLowerCase()));
 }
 
-export async function closedSecretFiles(project: string, roots: readonly string[], signal: AbortSignal): Promise<ClosedSecretFiles> {
+export async function closedSecretFiles(project: string, writes: readonly string[], signal: AbortSignal): Promise<ClosedSecretFiles> {
+  const roots = [...new Set([project, ...writes])], seenNow: FolderStamps = new Map();
   try {
-    const found: string[] = [];
-    for (const root of new Set([project, ...roots])) for (const ending of ["pem", "key"]) found.push(...await lookUpPattern(`${root}/**/*.${ending}`, [root], signal));
-    const candidates = [...new Set(found)].filter(path => !inTestFolder(path, project));
-    const keyFiles = withLocalityDecision(() => candidates.filter(path => isSensitivePath(path, "read") !== null));
-    return { project, keyFiles: keyFiles.length > MAX_KEY_PATHS ? undefined : keyFiles };
+    const found: [string, string][] = [];
+    for (const root of roots) {
+      for (const name of ["*.pem", "*.key", ...KEY_FILE_NAMES]) {
+        for (const path of await lookUpPattern(`${root}/**/${name}`, [root], signal, seenNow)) if (!inTestFolder(path, project)) found.push([root, path]);
+      }
+    }
+    const keys = withLocalityDecision(() => found.filter(([, path]) => isSensitivePath(path, "read") !== null));
+    const byContent = [...new Set(keys.map(([, path]) => path).filter(path => /\.(?:pem|key)$/iu.test(path)))];
+    return { project, keyFiles: byContent.length > MAX_KEY_PATHS ? undefined : byContent, locked: foldersAbove(keys, []) };
   } catch (error) {
     signal.throwIfAborted();
-    if (error instanceof DOMException && error.name === "TimeoutError") return { project, keyFiles: undefined };
+    if (error instanceof DOMException && error.name === "TimeoutError") return { project, keyFiles: undefined, locked: foldersAbove([], roots) };
     throw error;
   }
 }

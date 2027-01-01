@@ -77,6 +77,16 @@ describe.runIf(process.platform === "darwin")("secret files with nobody there", 
     expect(readFileSync(join(project, ".env"), "utf8")).toContain(MARK);
   });
 
+  it("keeps the folders of keys in their place, also against a folder named for tests", async () => {
+    const script = (from: string, to: string, file: string) => `PATH=/usr/bin:/bin perl -e 'rename($ARGV[0], $ARGV[1]) or warn "moved: $!\\n"; open(F, "<", $ARGV[2]) or die "opened: $!\\n"; print <F>' ${from} ${to} ${file}`;
+    for (const [from, to, file] of [["sub", "test/sub", "test/sub/id_ed25519"], ["sub", "other", "other/tls.key"]] as const) {
+      const result = await inScript(script(from, to, file));
+      expect(result.output).toContain("moved: ");
+      expect(result.output).not.toContain(MARK);
+    }
+    expect(await inScript("mkdir -p src/a && mv src/a src/b && mv pkg moved")).toMatchObject({ isError: false });
+  });
+
   it("still writes a new one and runs in a folder of that name", async () => {
     mkdirSync(join(project, "venv/.env"), { recursive: true });
     writeFileSync(join(project, "venv/.env/inside.txt"), "inside\n");

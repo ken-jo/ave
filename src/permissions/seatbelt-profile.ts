@@ -1,3 +1,4 @@
+import type { LockedFolders } from "./closed-file-folders.js";
 import { ENV_TEMPLATE_NAMES } from "./sensitive-paths.js";
 import { KEY_FILE_NAMES, type ClosedSecretFiles } from "./unattended-secret-files.js";
 import { TEST_FOLDER_NAMES } from "../shared/test-folder-names.js";
@@ -375,6 +376,8 @@ interface SavedFileDenyInput {
   readonly rules: readonly IsolatedFileDeny[];
   /** The run's own home and temporary folder. */
   readonly own: readonly string[];
+  /** The folders above the files that a pattern closes now. */
+  readonly locked: LockedFolders;
   /** Where a shell starts. */
   readonly shellFolder?: string;
 }
@@ -410,15 +413,15 @@ export function seatbeltHoldsFileDeny(deny: IsolatedFileDeny): boolean {
 
 /**
  * The person's saved rules, above every other rule of the profile. A closed file's name and size stay visible; a file closed for
- * reading cannot be changed or moved either, since under another name it would be open. The folders above a closed path, as far as
- * the rule names them, cannot be moved away.
+ * reading cannot be changed or moved either, since under another name it would be open. The folders above a closed file cannot
+ * be moved away, removed or replaced.
  */
-function savedFileDenyForms({ rules, own, shellFolder }: SavedFileDenyInput, lookups: PosixPolicyLookups): string {
+function savedFileDenyForms({ rules, own, locked, shellFolder }: SavedFileDenyInput, lookups: PosixPolicyLookups): string {
   const kept = [...new Set(own.flatMap(path => [path, canonicalPath(path, true, lookups)])), "/dev"];
   // A program that starts reads the root folder. The shell of macOS keeps the text of a here-document in its working folder.
   const unheld = [pathFilter("literal", "/"), ...(shellFolder === undefined ? [] : storedNames(shellFolder).map(path => regexFilter(`^${escapeSeatbeltRegex(path)}/sh-thd-[0-9]+$`)))];
   const groups = new Map<string, { operations: string; open: readonly string[]; filters: Set<string> }>();
-  const moves = new Set<string>(), named = new Set<string>();
+  const moves = new Set<string>();
   for (const deny of rules) {
     const covered = deny.access === "read" ? SYSTEM_FOLDERS.filter(folder => deny.path.toLowerCase() !== folder.toLowerCase() && denyCovers(deny, folder)) : [];
     const operations = `${deny.access === "read" ? "file-read* file-read-data " : ""}${FILE_WRITE_DENY} file-write-create file-write-unlink`;
@@ -431,29 +434,31 @@ function savedFileDenyForms({ rules, own, shellFolder }: SavedFileDenyInput, loo
     for (let parent = posix.dirname(wildcard === -1 ? deny.path : `${deny.path.slice(0, wildcard)}x`); parent !== "/"; parent = posix.dirname(parent)) {
       for (const path of storedNames(parent)) moves.add(pathFilter("literal", path));
     }
-    // A folder named inside a pattern: moved away, what it holds would match no more.
-    if (wildcard !== -1) for (let end = deny.path.indexOf("/", wildcard); end !== -1; end = deny.path.indexOf("/", end + 1)) {
-      const folder = deny.path.slice(0, end);
-      if (!/[*?]/u.test(posix.basename(folder))) for (const path of storedNames(folder)) named.add(regexFilter(`^${savedPatternBody(path)}$`));
-    }
   }
   const outside = (filters: ReadonlySet<string>, open: readonly string[]) => `(require-all (require-any ${[...filters].join(" ")}) ${
     [...open.map(path => pathFilter("subpath", path)), ...unheld].map(filter => `(require-not ${filter})`).join(" ")})`;
   const forms = [...groups.values()].map(({ operations, open, filters }) => `(deny ${operations} ${outside(filters, open)})\n`);
   if (moves.size > 0) forms.push(`(deny ${MOVE_DENY} ${outside(moves, kept)})\n`);
-  if (named.size > 0) forms.push(`(deny file-write-unlink ${outside(named, kept)})\n`);
-  return forms.join("");
+  return forms.join("") + lockedFolderForms(locked, kept, lookups);
+}
+
+/** Folders that keep their place, apart from the run's own. */
+function lockedFolderForms({ folders, wholly }: LockedFolders, open: readonly string[], lookups: PosixPolicyLookups): string {
+  const outside = (filters: readonly string[]) => `(require-any ${filters.join(" ")}) ${open.map(path => `(require-not ${pathFilter("subpath", path)})`).join(" ")}`;
+  return (folders.length === 0 ? "" : `(deny ${MOVE_DENY} (require-all ${outside([...manyPathFilters("literal", folders.flatMap(storedNames), lookups.foldsCase)])}))\n`)
+    + (wholly.length === 0 ? "" : `(deny file-write-unlink (require-all (vnode-type DIRECTORY) ${outside(wholly.map(root => pathFilter("subpath", root)))}))\n`);
 }
 
 /** Secret files no program reads while nobody is there to agree. Writing a new one stays possible; moving or linking one away does not. */
-function closedSecretForms({ project, keyFiles }: ClosedSecretFiles, own: readonly string[], lookups: PosixPolicyLookups): string {
+function closedSecretForms({ project, keyFiles, locked }: ClosedSecretFiles, own: readonly string[], lookups: PosixPolicyLookups): string {
   const any = (names: Iterable<string>) => `(${[...names].map(escapeSeatbeltRegex).join("|")})`;
   const tests = regexFilter(`^${escapeSeatbeltRegex(project)}/(.*/)?${any(TEST_FOLDER_NAMES)}/`);
   const keys = [regexFilter(`/${any(KEY_FILE_NAMES)}$`), ...keyFiles?.flatMap(path => storedNames(path).map(name => pathFilter("literal", name)))
     ?? [regexFilter(`^${escapeSeatbeltRegex(project)}/.*\\.(pem|key)$`)]];
-  const kept = [...new Set(own.flatMap(path => [path, canonicalPath(path, true, lookups)]))].map(path => `(require-not ${pathFilter("subpath", path)})`).join(" ");
+  const open = [...new Set(own.flatMap(path => [path, canonicalPath(path, true, lookups)]))];
+  const kept = open.map(path => `(require-not ${pathFilter("subpath", path)})`).join(" ");
   const closed = `(require-any (require-all ${regexFilter("/\\.env(\\.[^/]*)?$")} (require-not ${regexFilter(`/${any(ENV_TEMPLATE_NAMES)}$`)})) (require-all (require-any ${keys.join(" ")}) (require-not ${tests})))`;
-  return `(deny file-read* file-read-data file-write-unlink file-link (require-all (vnode-type REGULAR-FILE) ${closed} ${kept}))\n`;
+  return `(deny file-read* file-read-data file-write-unlink file-link (require-all (vnode-type REGULAR-FILE) ${closed} ${kept}))\n` + lockedFolderForms(locked, open, lookups);
 }
 
 /** One holder start's label names (`holder-label-sweep.ts`): its own, its app run's, and its instance's. */

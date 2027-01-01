@@ -24,7 +24,7 @@ describe.skipIf(process.platform === "win32")("native shell termination observat
       const onChildClose = vi.fn();
       const result = route === "plain"
         ? await new BashTool().execute({ command, timeoutSeconds: 5 }, { cwd, extraAllowedDirectories: [], metadata: {} })
-        : await spawnWithSandbox(command, cwd, [cwd], 5, prepareSandboxFixture(command, cwd),
+        : await spawnWithSandbox(command, cwd, [cwd], 5, prepareSandboxFixture(command, cwd), undefined, undefined,
           undefined, undefined, undefined, undefined, undefined, mockPosixShellChild(onChildClose));
       expect(result).toMatchObject({ output: expected, isError: true });
       expect(result.output).not.toContain("OOM");

@@ -1,4 +1,4 @@
-import { assertExtensionFoldersOpen, extensionFileDenies } from "./rules/scoped-rule-matcher.js";
+import { assertExtensionFoldersOpen, extensionFileDenies, type StartFileDenies } from "./rules/scoped-rule-matcher.js";
 import { LINUX_HOLDER_BRIDGE_PORT } from "./mxc-linux.js";
 import type { WindowsExtensionInvocation } from "./windows-extension-launch.js";
 import type { WindowsExtensionAttempt } from "./windows-extension-lifecycle.js";
@@ -531,13 +531,13 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     }
   };
   // The person's saved rules, asked at this start. Windows does not hold them yet.
-  const extensionDenies = posixHolder ? extensionFileDenies() : [];
+  const extensionDenies = posixHolder ? await extensionFileDenies() : [];
   const ownFolders = [spec.home, spec.temp, ...(spec.stagingRoot === undefined ? [] : [spec.stagingRoot])];
   assertExtensionFoldersOpen(extensionDenies, [spec.command, spec.cwd].filter(path => !ownFolders.some(own => paths.atOrUnder(path, own))));
-  const fileDenies = extensionDenies.length === 0 ? undefined : { rules: extensionDenies, own: ownFolders };
+  const fileDenies: StartFileDenies = { rules: extensionDenies, own: ownFolders };
   // macOS: the host's floors for this start, captured once; the launch is composed from them before and after the lease.
   const seatbeltFloors: SeatbeltHolderFloors | undefined = darwin
-    ? await homeBoundary.run(() => captureSeatbeltHolderFloors({ cwd: spec.cwd, writeRoots: [...(spec.allowWrite ?? [])] }, spec.signal, fileDenies))
+    ? await homeBoundary.run(() => captureSeatbeltHolderFloors({ cwd: spec.cwd, writeRoots: [...(spec.allowWrite ?? [])] }, fileDenies, spec.signal))
     : undefined;
   const seatbeltInput = (network: SeatbeltHolderLaunchInput["network"], labels: SeatbeltHolderLaunchInput["labels"]): SeatbeltHolderLaunchInput => ({
     command: spec.command, args: spec.args, cwd: spec.cwd,
@@ -551,7 +551,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     ? await homeBoundary.run(() => linuxAdmission.captureLinuxHolderRows({
       readRoots: [...(spec.allowRead ?? [])], writeRoots: [...(spec.allowWrite ?? [])], floorPierces: [...(spec.floorPierces ?? [])],
       // A hook runs once; a plugin child, worker or server lives with its plugin (design 7.1).
-      longLived: spec.egressOwner.role !== "hook", ...linuxReadiness, ...(fileDenies === undefined ? {} : { fileDenies }), ...(spec.signal === undefined ? {} : { signal: spec.signal }),
+      longLived: spec.egressOwner.role !== "hook", ...linuxReadiness, fileDenies, ...(spec.signal === undefined ? {} : { signal: spec.signal }),
     }))
     : undefined;
   const labels = darwin ? newHolderLabels() : undefined;

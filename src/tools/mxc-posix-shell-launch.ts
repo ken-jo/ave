@@ -1,3 +1,4 @@
+import { foldersOfClosedFiles } from "../permissions/closed-file-folders.js";
 import { closedSecretFiles } from "../permissions/unattended-secret-files.js";
 import { hostExecutable } from "../main/host-resources.js";
 import { createHash } from "node:crypto";
@@ -66,11 +67,12 @@ interface PreparePosixShellInput extends Pick<PrepareMxcShellLaunchInput, "comma
   /** An identity already bound to this cwd, such as the approved directory of a permit; the staged one must equal it. */
   readonly cwdIdentity?: ShellWorkingDirectoryIdentity;
   /** The saved rules that close files for reading or changing, asked for this start. */
-  readonly savedFileDenies?: SavedFileDenies;
+  /** What the person closed. Every start must say it, `undefined` for no rule. */
+  readonly savedFileDenies: SavedFileDenies | undefined;
   /** The HOME Ave made for this run, its temp folder inside: no rule of the person is about it. */
   readonly ownHome?: string;
   /** The project of a command that runs with nobody there: no program reads a secret file. */
-  readonly secretsClosedIn?: string;
+  readonly secretsClosedIn: string | undefined;
   readonly backgroundable?: boolean;
   readonly backgroundHandle?: BackgroundShellHandle;
 }
@@ -278,9 +280,11 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
     if (unattended) onRefused?.("Unattended shell");
     const candidate = unattended ? undefined
       : input.enclosingRepository ?? await discoverEnclosingRepository(input.project, input.cwd, lifecycle.signal, onRefused);
-    const { canonical } = posixPolicyLookups(hostHome, false);
+    const asStored = posixPolicyLookups(hostHome, false);
+    const locked = await foldersOfClosedFiles(fileDenies, [...input.allowWrite.filter(path => !own.includes(path)), ...linkedWrites?.paths ?? []]
+      .map(path => asStored.canonical(path)), lifecycle.signal);
     const secrets = input.secretsClosedIn === undefined ? undefined
-      : await closedSecretFiles(canonical(input.secretsClosedIn), input.allowWrite.filter(path => path !== input.ownHome).map(path => canonical(path)), lifecycle.signal);
+      : await closedSecretFiles(asStored.canonical(input.secretsClosedIn), input.allowWrite.filter(path => !own.includes(path)).map(path => asStored.canonical(path)), lifecycle.signal);
     // The write policy and the profile are one synchronous decision, so that they name the same few hundred paths from
     // one reading of each.
     return runWithSandboxWritePreflight(lifecycle.signal, () => withSharedLookups(() => {
@@ -303,7 +307,7 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
         ...input, env: withForegroundGitCleanUp(overlay === undefined ? env : enclosingRepositoryEnvironment(env, overlay)),
         model: seatbeltModel(overlay), lookups, proxyUrl: listener.url, allowLocalPorts: seatbeltLocalPortsEnabled(),
         routingPins: [...mandatory.routingPins, ...linked?.paths ?? []], closedGitContainers: mandatory.closedGitContainers, enclosingRepository: overlay, newRepositories,
-        ...(heldRules.length === 0 ? {} : { fileDenies: { rules: heldRules, own } }),
+        ...(heldRules.length === 0 ? {} : { fileDenies: { rules: heldRules, own, locked } }),
         ...(secrets === undefined ? {} : { closedSecrets: { files: secrets, own } }),
       });
       // A write root the profile cannot hold loses its write grant, and the command result names it. Its deny rows stay.

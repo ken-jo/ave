@@ -17,17 +17,21 @@ function folderStamp(path: string): { text: string; changed: bigint } | undefine
   return info?.isDirectory() ? { text: `${info.dev}:${info.ino}:${info.ctimeNs}`, changed: info.ctimeNs } : undefined;
 }
 
-function* unchanged(kept: KeptLookUp): Generator<undefined, boolean, undefined> {
+function* unchanged(kept: KeptLookUp, seenNow: FolderStamps): Generator<undefined, boolean, undefined> {
   let seen = 0;
   for (const [path, stamp] of kept.folders) {
-    if (folderStamp(path)?.text !== stamp) return false;
+    if (!seenNow.has(path)) seenNow.set(path, folderStamp(path)?.text);
+    if (seenNow.get(path) !== stamp) return false;
     if (++seen % 256 === 0) yield;
   }
   return true;
 }
 
+/** What one start has read of its folders, so that its patterns look at each folder once. */
+export type FolderStamps = Map<string, string | undefined>;
+
 /** The paths a saved pattern names now. The result is kept as long as no folder it was read from has changed. */
-export async function lookUpPattern(pattern: string, grants: readonly string[], signal: AbortSignal): Promise<readonly string[]> {
+export async function lookUpPattern(pattern: string, grants: readonly string[], signal: AbortSignal, seenNow: FolderStamps): Promise<readonly string[]> {
   // Everything at any depth is closed with the entries of the first folder. The lookup reads `[` as a class of characters; in a
   // saved rule it is part of a name.
   const literal = pattern.replace(/\/\*\*\/\*$/u, "/*").replaceAll("[", "[[]");
@@ -36,7 +40,7 @@ export async function lookUpPattern(pattern: string, grants: readonly string[], 
   const limit = AbortSignal.any([signal, AbortSignal.timeout(LOOK_UP_MS)]);
   const key = JSON.stringify([literal, grants]);
   const kept = keptLookUps.get(key);
-  if (kept !== undefined && await finishInTurns(unchanged(kept), limit)) return kept.paths;
+  if (kept !== undefined && await finishInTurns(unchanged(kept, seenNow), limit)) return kept.paths;
   keptLookUps.delete(key);
   const started = BigInt(Date.now()) * 1_000_000n;
   const unlistable = new Set<string>();
