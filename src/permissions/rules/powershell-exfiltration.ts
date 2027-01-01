@@ -989,8 +989,8 @@ function planPowerShellCode(pipelines: readonly PsPipeline[]): CodePlan | undefi
   const body = (group: PsGroup, listed: boolean): boolean => statements(group.body, listed);
   /** Code of its own: a protected or secret file named in it keeps the question. */
   const addCode = (tokens: readonly PsToken[]) => {
-    const raw = tokens.map(token => token.raw);
-    parts.push({ kind: "command", argv: [], unknown: false, targets: [], values: [], code: [raw.filter((_word, index) => !PATTERN_OPERATOR.test(raw[index - 1] ?? "")).join(" ")] });
+    const words = tokens.filter((token, index) => token.kind === "word" && !PATTERN_OPERATOR.test(tokens[index - 1]?.raw ?? ""));
+    parts.push({ kind: "command", argv: [], unknown: false, targets: [], values: [], code: [words.map(token => token.raw).join(" ")] });
   };
   /** A cmdlet that only orders, picks, counts or lays out objects, with its blocks. */
   const shapes = (name: string, tokens: readonly PsToken[], listed: boolean): boolean => tokens.every(token => token.kind === "group" ? body(token, listed)
@@ -1053,7 +1053,7 @@ function planPowerShellCode(pipelines: readonly PsPipeline[]): CodePlan | undefi
     if (name === "" || POWERSHELL_KEYWORDS.has(raw[0]!.toLowerCase()) || effects.includes("network") || raw[0] === "sort" && process.platform !== "win32") return false;
     if (effects.length === 1 && effects[0] === "dispatch" || name === "out-string") {
       read.add(command);
-      addCode(command.tokens.filter(token => token.kind !== "group"));
+      addCode(command.tokens);
       return shapes(name, command.tokens.slice(1), listed);
     }
     // A cmdlet takes a path from a property of what it is handed.
@@ -1165,7 +1165,7 @@ function staticProgram(pipelines: readonly PsPipeline[], analysis: PowerShellAna
   const readable = (dynamic || changes) && encodedReason === null && analysis.facts.get("unproven-comment") !== true && analysis.facts.get("unproven-background") !== true;
   const work = readable ? planPowerShellWork(pipelines) : undefined;
   const shown = readable && !work ? planShownCommands(pipelines) : undefined;
-  const code = readable && dynamic && !work && !shown ? planPowerShellCode(pipelines) : undefined;
+  const code = readable && dynamic && !work && !shown && !(stages.length === 1 && stages[0]?.permissionPatternArgv) ? planPowerShellCode(pipelines) : undefined;
   return { stages, nestedUpload, dynamic, literalEvaluation, encodedReason, ...(work ? { work } : {}), ...(shown ? { shown } : {}), ...(code ? { code } : {}),
     ...(stages.length === 1 && stages[0]?.permissionPatternArgv && encodedReason === null
       ? { permissionPatternData: true as const } : {}) };
