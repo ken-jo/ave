@@ -472,7 +472,7 @@ describe("work after reading a file", () => {
 
       it.runIf(shell === "powershell").each([
         "git status; $x", "git $args", "git @args", "git status > out.txt", "git status | node x.js", "if ($true) { git status }", "& { git status }", "$x = git status", "curl http://127.0.0.1:4567/",
-        "git status; rm -r sub", "git status; Remove-Item sub -Recurse", "git status; bash x.sh", "git status; Invoke-Expression 'git status'", "git --% status", "git status &", "Set-Alias git npm; git publish",
+        "git status; rm -r sub", "git status; Remove-Item sub -Recurse", "git status; zsh x.sh", "git status; Invoke-Expression 'git status'", "git --% status", "git status &", "Set-Alias git npm; git publish",
         "function git { npm publish }; git status", "$env:PATH = 'x'; git status", "git status && git push", "Set-Location ..; git status",
       ])("leaves other PowerShell text as it is: %s", async (command) => {
         expect(await ran(command)).toBe(false);
@@ -552,21 +552,21 @@ describe("work after reading a file", () => {
         }
       });
 
-      it.each(["npm test", "python x.py", "node -e 'run()'", "python3 -c 'run()'", ...shell === "bash" ? ["mv x.py y.py", "cp x.py y.py", "cd . && npm test"] : []])("runs what Default runs there: %s", async (command) => {
+      it.each(["npm test", "python x.py", "node -e 'run()'", "python3 -c 'run()'", ...shell === "bash" ? ["mv x.py y.py", "cp x.py y.py", "cd . && npm test", "bash x.sh", "bash -c 'npm test'", "npm test &"] : []])("runs what Default runs there: %s", async (command) => {
         for (const mode of ["strict", "allow"] as const) expect(await cards(mode, MIXED, command), mode).toBe("runs");
       });
 
       it.each([
         "node ../x.js", "node .env", "node .git/config", "mkdir out", "npm publish", "docker build .", "git push origin main", "terraform destroy -auto-approve",
-        ...shell === "bash" ? ["rm -rf sub", "echo x > out.txt", "mv x.py ../y.py", "mv *.py sub", "npm test && mkdir out", "npm test > out.txt", "for i in 1; do npm test; done", "bash x.sh"] : [],
+        ...shell === "bash" ? ["rm -rf sub", "echo x > out.txt", "mv x.py ../y.py", "mv *.py sub", "npm test && mkdir out", "npm test > out.txt", "for i in 1; do npm test; done", "zsh -c 'npm test'"] : [],
       ])("keeps the card that Default gives there: %s", async (command) => {
         for (const mode of ["strict", "allow"] as const) expect(await cards(mode, MIXED, command), mode).toBe("card");
       });
 
-      it("keeps rules, background starts, other principals, a missing person and a missing isolation as they are", async () => {
+      it("keeps rules, other principals, a missing person and a missing isolation as they are", async () => {
         expect(await cards("allow", MIXED, "npm test", { rule: "deny" })).toBe("refused");
         expect(await cards("allow", MIXED, "npm test", { rule: "ask" })).toBe("card");
-        expect(await cards("allow", MIXED, "npm test", { background: true })).toBe("card");
+        expect(await cards("allow", MIXED, "npm test", { background: true })).toBe("runs");
         expect(await cards("allow", MIXED, "npm test", { options: { inputOrigin: "agent-message" } })).toBe("card");
         expect(await cards("allow", MIXED, "npm test", { overrides: { approvalSurface: "unavailable" } })).toBe("refused");
         vi.mocked(sandboxCapability.getHostShellExecutionPlan).mockImplementation(() =>

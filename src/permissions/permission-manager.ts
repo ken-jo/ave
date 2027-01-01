@@ -2913,7 +2913,7 @@ export class PermissionManager {
     const containedProjectWork = commandLineWork || isolatedRootCommand && (attendedCommand || literalCommandHere && isOwnComputerJob(context.remoteControllerAuthority)) && !routineTurn && !approvalUnavailable &&
       // With a person here Allow answers project work after content from outside as Default does; the command-line run has its own conditions above.
       (this.modeFor(context) !== "allow" || context.floorSetAside === true && context.commandLineAllow !== true) &&
-      !subject?.run_in_background && workPlan !== undefined &&
+      workPlan !== undefined &&
       (shellSignals?.unregisteredProgramOnly === true || shellSignals?.outcome === "static-complete" && hasTransfer(workPlan, workDialect)) &&
       // After a file read, a part that edits files keeps the question it has on its own.
       (context.trustOrigin !== "file-content" || onlyRunsAndTransfers(workPlan, workDialect)) && staysInProject();

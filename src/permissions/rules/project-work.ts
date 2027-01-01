@@ -515,6 +515,7 @@ export function planWorkCommand(
   if (assignments.some(([name, value]) => STARTUP_VARIABLE.test(name) || ENVIRONMENT_SELECTORS.test(name) || selectsExecutionTarget(`${name}=${value}`))) return undefined;
   const command: WorkCommand = { kind: "command", argv, unknown: false, targets, values: assignments.map(([, value]) => value) };
   if (argv.length === 0) return command;
+  if (SHELLS.includes(plainName(argv[0] ?? ""))) return planShellCommand(argv, command, stdin ? input.length === 1 ? { text: input[0] ?? "" } : "unread" : undefined);
   if (losesWork(argv) && !isPlainTransfer(argv, dialect)) return undefined;
   const proof = proveStaticArgv(argv, dialect, raw);
   if (proof.kind === "static-complete") {
@@ -549,6 +550,23 @@ export function planShownCommand(argv: readonly string[], raw: readonly string[]
   if (!shell.every((plan): plan is WorkPlan => plan !== undefined)) return undefined;
   return { ...command, unknown: true, shell, operands: argv.filter((_word, index) => index > 0 && !read.at.includes(index)),
     code: argv.filter((_word, index) => shell.length === 0 && read.at.includes(index)) };
+}
+
+// Ave reads Bash text, which these run alike.
+const SCRIPT_SHELLS = new Set(["sh", "bash", "dash"]);
+
+/** A script run through a shell counts like the script itself, and shell text like the commands in it (owner answer 2027-01-01). */
+function planShellCommand(argv: readonly string[], command: WorkCommand, input: Input): WorkCommand | undefined {
+  const [head = "", ...args] = argv;
+  const name = plainName(head);
+  if (!SCRIPT_SHELLS.has(name)) return undefined;
+  const text = textForShell([name, ...args], input);
+  if (text === undefined) return { ...command, unknown: true };
+  if (text === "unread") return undefined;
+  const analysis = analyzeShell(text.text);
+  const plan = analysis.ok ? planBashWork(analysis.program) : undefined;
+  const place = args.indexOf(text.text);
+  return plan && { ...command, unknown: true, shell: [plan], operands: args.filter((_word, index) => index !== place) };
 }
 
 /** A command that has a path grammar was judged only where it stands in the call itself, so inside a text it asks. */
@@ -586,7 +604,7 @@ function planBashCommand(command: ShellCommand, piped: boolean): WorkCommand | u
   return planWorkCommand(argv, command.words.map(word => word.source.raw), "bash", stdin, targets, assignments, reads, input);
 }
 
-/** Undefined when any part asks by itself or was not read. Subshells, loops, background starts and functions are not planned. */
+/** Undefined when any part asks by itself or was not read. Subshells, loops and functions are not planned. */
 export function planBashWork(statement: ShellStatement, piped = false): WorkPlan | undefined {
   switch (statement.kind) {
     case "command": return planBashCommand(statement, piped);
@@ -597,6 +615,11 @@ export function planBashWork(statement: ShellStatement, piped = false): WorkPlan
     case "and": case "or": {
       const left = planBashWork(statement.left, piped), right = left && planBashWork(statement.right, piped);
       return left && right ? { kind: statement.kind, left, right } : undefined;
+    }
+    case "background": {
+      // Like a pipeline of one: a `cd` in it changes no folder for what follows.
+      const body = planBashWork(statement.body, piped);
+      return body && { kind: "pipeline", parts: [body] };
     }
     default: return undefined;
   }
@@ -676,33 +699,36 @@ export function workStaysInProject(plan: WorkPlan, start: string, project: strin
   };
   interface After { done: readonly string[]; any: readonly string[] }
   const union = (left: readonly string[], right: readonly string[]) => [...new Set([...left, ...right])];
-  const command = ({ argv, unknown, operands = argv.slice(1), code = [], shell = [], enters, prints, targets, values }: WorkCommand, folders: readonly string[]): After | undefined => {
+  // Inside handed-on text no other reading judged the paths, so each end of a group of option letters may start one.
+  const joined = (word: string): string[] => /^-[^-]/u.test(word) ? [...word.slice(2)].map((_letter, at) => word.slice(at + 2)) : [];
+  const command = ({ argv, unknown, operands = argv.slice(1), code = [], shell = [], enters, prints, targets, values }: WorkCommand, folders: readonly string[], text: boolean): After | undefined => {
     const [head = ""] = argv;
     // The command's own path reading judged a known command from one folder; judge it again where there may be another.
-    const words = unknown ? [...(/[\\/]/u.test(head) ? [head] : []), ...operands] : prints || enters !== undefined || folders.length === 1 ? [] : operands;
+    const own = unknown ? [...(/[\\/]/u.test(head) ? [head] : []), ...operands] : prints || enters !== undefined || folders.length === 1 && !text ? [] : operands;
+    const words = text ? [...own, ...own.flatMap(joined)] : own;
     const stays = folders.every(folder => [...words, ...values].every(word => possiblePaths(word).every(path => locate(path, folder) !== undefined))
       && targets.every(target => target === "/dev/null" || locate(target, folder, "write") !== undefined));
     if (!stays || code.some(text => filesNamedIn(text).some(word => folders.some(folder => isKept(evidenceFor, word, folder))))) return undefined;
-    if (!shell.every(text => visit(text, folders) !== undefined)) return undefined;
+    if (!shell.every(part => visit(part, folders, true) !== undefined)) return undefined;
     if (enters === undefined) return { done: folders, any: folders };
     const entered = folders.map(folder => locate(enters, folder));
     if (!entered.every((folder): folder is string => folder !== undefined)) return undefined;
     return { done: [...new Set(entered)], any: union(folders, entered) };
   };
-  const visit = (node: WorkPlan, folders: readonly string[]): After | undefined => {
-    if (node.kind === "command") return command(node, folders);
-    if (node.kind === "pipeline") return node.parts.every(part => visit(part, folders) !== undefined) ? { done: folders, any: folders } : undefined;
+  const visit = (node: WorkPlan, folders: readonly string[], text = false): After | undefined => {
+    if (node.kind === "command") return command(node, folders, text);
+    if (node.kind === "pipeline") return node.parts.every(part => visit(part, folders, text) !== undefined) ? { done: folders, any: folders } : undefined;
     if (node.kind === "sequence") {
       let after: After = { done: folders, any: folders };
       for (const part of node.parts) {
-        const next = visit(part, after.any);
+        const next = visit(part, after.any, text);
         if (next === undefined || next.any.length > 8) return undefined;
         after = next;
       }
       return after;
     }
-    const left = visit(node.left, folders);
-    const right = left && visit(node.right, node.kind === "and" ? left.done : left.any);
+    const left = visit(node.left, folders, text);
+    const right = left && visit(node.right, node.kind === "and" ? left.done : left.any, text);
     return left && right && { done: node.kind === "and" ? right.done : union(left.done, right.done), any: union(left.any, right.any) };
   };
   return contains(start) && visit(plan, [start]) !== undefined;
