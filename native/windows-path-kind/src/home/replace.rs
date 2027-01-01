@@ -63,6 +63,68 @@ pub(super) fn private_acl(
     Ok(acl)
 }
 
+// An elevated host can leave its default group as the owner. Only use this
+// for the fixed transcript, metadata, session directory and turn journal
+// beneath a verified sessions directory. Keep a separate proof per object.
+// Control files and the sessions directory itself always use private_acl.
+#[derive(Default)]
+pub(super) struct SessionDataOwner(std::cell::OnceCell<bool>);
+
+impl SessionDataOwner {
+    pub(super) fn verify(&self, file: &Handle, user: &Identity, parent: &RawAcl) -> Result<()> {
+        regular(file)?;
+        self.check(read_descriptor(file)?.1, user, parent, false)
+            .map(|_| ())
+    }
+
+    pub(super) fn verify_directory(
+        &self,
+        dir: &Handle,
+        user: &Identity,
+        parent: &RawAcl,
+    ) -> Result<RawAcl> {
+        self.check(admission::read(dir)?.1, user, parent, true)
+    }
+
+    pub(super) fn requires_private_copy(&self) -> bool {
+        self.0.get() != Some(&false)
+    }
+
+    fn check(
+        &self,
+        descriptor: Snapshot,
+        user: &Identity,
+        parent: &RawAcl,
+        directory: bool,
+    ) -> Result<RawAcl> {
+        let elevated = descriptor.owner.as_deref() == Some(super::root::ADMINISTRATORS);
+        let verified = if elevated {
+            require(descriptor.control & DACL_PROTECTED == 0)?;
+            let Dacl::Present(actual) = descriptor.dacl else {
+                return Err(REFUSED.into());
+            };
+            let expected = inherited_acl(parent, directory, Some(super::root::ADMINISTRATORS));
+            require(actual == expected)?;
+            let mut grants = inherited_acl(
+                &super::root::private_acl(&user.sid),
+                directory,
+                Some(&user.sid),
+            );
+            if actual != grants {
+                grants.aces.swap(0, 1);
+            }
+            require(actual == grants)?;
+            actual
+        } else {
+            private_acl(descriptor, user, Some((parent, directory)))?
+        };
+        // A change of owner during the grant invalidates the operation
+        // even if both owners individually meet the rule.
+        require(*self.0.get_or_init(|| elevated) == elevated)?;
+        Ok(verified)
+    }
+}
+
 pub(super) fn private(handle: &Handle, user: &Identity) -> Result<RawAcl> {
     private_acl(admission::read(handle)?.1, user, None)
 }
@@ -278,13 +340,13 @@ fn write_stream(
     stage: &Handle,
     mut remaining: u64,
     chunks: &mut dyn Iterator<Item = Vec<u8>>,
-    journal: bool,
+    object: bool,
 ) -> Result<()> {
     let mut object_end = None;
     for chunk in chunks {
         require((1..=MAX_BODY_BYTES).contains(&chunk.len()) && !chunk.contains(&0))?;
         remaining = remaining.checked_sub(chunk.len() as u64).ok_or(REFUSED)?;
-        if journal {
+        if object {
             // The authenticated producer validates the JSON record. Check
             // its object envelope here even when chunks split UTF-8 scalars.
             let part = chunk.trim_ascii();
@@ -297,7 +359,7 @@ fn write_stream(
         }
         write_all(stage.raw(), &chunk).map_err(Error::system(REFUSED))?;
     }
-    require(remaining == 0 && (!journal || object_end == Some(b'}')))
+    require(remaining == 0 && (!object || object_end == Some(b'}')))
 }
 
 enum Source<'a> {
@@ -350,9 +412,9 @@ fn touch(home: &str, message: &str, grant: impl FnOnce() -> bool) -> Result<u8> 
     let bump = operation == "bump";
     let target = open(OPEN, if bump { WRITE_ATTRIBUTES } else { 0 })?;
     if let Some(target) = target {
+        let owner = SessionDataOwner::default();
         let check = |acl: &RawAcl| -> Result<()> {
-            regular(&target)?;
-            private_acl(read_descriptor(&target)?.1, &user, Some((acl, false)))?;
+            owner.verify(&target, &user, acl)?;
             require(stamp(&target)? == expected)
         };
         check(&parent)?;
@@ -407,10 +469,14 @@ fn replace(
     let repair = message.starts_with("search-repair-v1\n");
     let fixed = repair || message.starts_with("active-v1\n");
     let streamed_journal = message.starts_with("journal-stream-v1\n");
-    let stream = streamed_journal || message.starts_with("session-stream-v1\n");
+    let streamed_metadata = message.starts_with("metadata-stream-v1\n");
+    let streamed_transcript = message.starts_with("session-stream-v1\n");
+    let stream = streamed_journal || streamed_metadata || streamed_transcript;
     require(stream == chunks.is_some())?;
     let journal = streamed_journal || message.starts_with("journal-v1\n");
-    let session = stream || message.starts_with("session-v1\n") || journal || fixed;
+    let metadata = streamed_metadata || message.starts_with("metadata-v1\n");
+    let transcript = streamed_transcript || message.starts_with("session-v1\n");
+    let session = transcript || metadata || journal || fixed;
     let mut journal_proof = None;
     let session_name;
     let (
@@ -451,7 +517,9 @@ fn replace(
                 journal_proof = Some((id, next()?));
                 (sessions, journal::NAME)
             } else {
-                session_name = format!("{id}.jsonl");
+                let suffix = if metadata { ".meta.json" } else { ".jsonl" };
+                require(id.len() + suffix.len() <= 255)?;
+                session_name = format!("{id}{suffix}");
                 (sessions, session_name.as_str())
             }
         } else {
@@ -464,7 +532,7 @@ fn replace(
             require(
                 bytes > MAX_BODY_BYTES as u64
                     && bytes <= 9_007_199_254_740_991
-                    && (!journal || bytes <= journal::MAX_BYTES as u64)
+                    && (transcript || bytes <= journal::MAX_BYTES as u64)
                     && bytes.to_string() == length,
             )?;
             Source::Stream(bytes)
@@ -474,7 +542,7 @@ fn replace(
             require(if repair {
                 // A complete rebuild also covers legacy markers naming individual rows.
                 body == "true\n"
-            } else if session && !journal && !fixed {
+            } else if transcript {
                 body.ends_with('\n')
             } else {
                 body.trim().starts_with('{') && body.trim().ends_with('}')
@@ -554,7 +622,7 @@ fn replace(
         .as_ref()
         .map_or(boundary, |folder| &folder.handle);
     let (target_stamp, archive) = match target_stamp.split_once('@') {
-        Some((stamp, number)) if session && !journal && !fixed && !stamp.is_empty() => (
+        Some((stamp, number)) if transcript && !stamp.is_empty() => (
             stamp,
             Some(ArchivePair::pin(directory, name, number, &creation)?),
         ),
@@ -584,6 +652,7 @@ fn replace(
         require(marker_matches(&handle)? && stamp(&handle)? == marker_stamp)?;
         Some(handle)
     };
+    let data_owner = SessionDataOwner::default();
     let verify = || -> Result<()> {
         chain.verify()?;
         let session_acl = if session {
@@ -620,6 +689,10 @@ fn replace(
                         &creation,
                         target_stamp,
                     )?;
+                } else if session && !fixed {
+                    // Only a transcript, its metadata or its turn journal can reach this arm.
+                    data_owner.verify(&handle, &user, session_acl.as_ref().ok_or(REFUSED)?)?;
+                    return require(stamp(&handle)? == target_stamp);
                 } else {
                     regular(&handle)?;
                 }
@@ -678,7 +751,7 @@ fn replace(
                     write_all(stage.raw(), body).map_err(Error::system(REFUSED))?
                 }
                 Source::Stream(length) => {
-                    write_stream(&stage, length, chunks.ok_or(REFUSED)?, journal)?
+                    write_stream(&stage, length, chunks.ok_or(REFUSED)?, journal || metadata)?
                 }
                 Source::Staged { .. } => return Err(REFUSED.into()),
             }
@@ -767,6 +840,17 @@ mod tests {
     }
 
     #[test]
+    fn standalone_helper_never_accepts_session_metadata() {
+        let proof = "S-1\nr\nd\n12345678-1234-1234-1234-123456789abc\n";
+        let hash = "RBNvo1WzZ4oRRq0W9+hknpT7T8If536DEMBg9hyq/4o=";
+        let direct = format!("metadata-v1\n{proof}\n2\n{hash}\n{{}}");
+        let header = format!("metadata-stream-v1\n{proof}\n1048577\n{hash}");
+        let denied = || panic!("unbound metadata");
+        assert!(replace(None, &direct, None, denied).is_err());
+        assert!(replace(None, &header, Some(&mut std::iter::empty()), denied).is_err());
+    }
+
+    #[test]
     fn only_the_core_accepts_session_bodies() {
         let message = "session-v1\nS-1\nr\nd\n12345678-1234-1234-1234-123456789abc\n\n1\nAb\n\n";
         assert!(replace(None, message, None, || panic!("unbound session")).is_err());
@@ -797,6 +881,161 @@ mod tests {
             let mut extra = acl;
             extra.aces.push(root.aces[0].clone());
             assert!(check(snapshot(Some(user.sid.clone()), extra)).is_err());
+        }
+    }
+
+    #[test]
+    fn elevated_transcript_only_accepts_exact_inheritance_and_the_same_owner() {
+        use super::super::{
+            descriptor::DACL_PRESENT,
+            root::{ADMINISTRATORS, SYSTEM},
+        };
+        let user = Identity::current().unwrap();
+        let root = super::super::root::private_acl(&user.sid);
+        let parent = inherited_acl(&root, true, Some(&user.sid));
+        let expected = inherited_acl(&parent, false, Some(ADMINISTRATORS));
+        let snapshot = |owner: Option<&[u8]>, dacl| Snapshot {
+            owner: owner.map(Vec::from),
+            group: None,
+            control: DACL_PRESENT,
+            dacl,
+        };
+        let admin = || snapshot(Some(ADMINISTRATORS), Dacl::Present(expected.clone()));
+        let user_file = || snapshot(Some(&user.sid), Dacl::Present(expected.clone()));
+        assert!(private_acl(admin(), &user, Some((&parent, false))).is_err());
+        let proof = SessionDataOwner::default();
+        let accepts = |value| proof.check(value, &user, &parent, false).is_ok();
+        assert!(accepts(admin()) && accepts(admin()));
+        assert!(proof.requires_private_copy());
+        assert!(!accepts(user_file()));
+        let other = SessionDataOwner::default();
+        other.check(user_file(), &user, &parent, false).unwrap();
+        assert!(!other.requires_private_copy());
+        assert!(other.check(admin(), &user, &parent, false).is_err());
+        for owner in [None, Some(SYSTEM), Some(&[42u8][..])] {
+            assert!(!accepts(snapshot(owner, Dacl::Present(expected.clone()))));
+        }
+        for dacl in [
+            Dacl::Absent,
+            Dacl::Null,
+            Dacl::Present(root.clone()),
+            Dacl::Present(parent.clone()),
+        ] {
+            assert!(!accepts(snapshot(Some(ADMINISTRATORS), dacl)));
+        }
+        let mut protected = admin();
+        protected.control |= DACL_PROTECTED;
+        assert!(!accepts(protected));
+        let inherited = |acl: &RawAcl| {
+            snapshot(
+                Some(ADMINISTRATORS),
+                Dacl::Present(inherited_acl(acl, false, Some(ADMINISTRATORS))),
+            )
+        };
+        let mut reversed = parent.clone();
+        reversed.aces.reverse();
+        assert!(proof.check(admin(), &user, &reversed, false).is_err());
+        proof
+            .check(inherited(&reversed), &user, &reversed, false)
+            .unwrap();
+        let mut extra = parent.clone();
+        extra.aces.push(
+            super::super::root::private_acl(ADMINISTRATORS)
+                .aces
+                .into_iter()
+                .next()
+                .unwrap(),
+        );
+        let mut partial = parent.clone();
+        partial.aces[0].0[4] ^= 1;
+        let mut missing = parent.clone();
+        missing.aces.pop();
+        let folder = |acl: &RawAcl| {
+            snapshot(
+                Some(ADMINISTRATORS),
+                Dacl::Present(inherited_acl(acl, true, Some(ADMINISTRATORS))),
+            )
+        };
+        let owner = SessionDataOwner::default();
+        let inner = owner.check(folder(&parent), &user, &parent, true).unwrap();
+        assert!(private_acl(folder(&parent), &user, Some((&parent, true))).is_err());
+        assert!(owner.check(admin(), &user, &parent, true).is_err());
+        assert!(owner.check(folder(&parent), &user, &parent, false).is_err());
+        assert!(owner.check(inherited(&inner), &user, &inner, false).is_ok());
+        let mut changed = folder(&parent);
+        changed.owner = Some(user.sid.clone());
+        assert!(owner.check(changed, &user, &parent, true).is_err());
+        let mut protected_folder = folder(&parent);
+        protected_folder.control |= DACL_PROTECTED;
+        assert!(owner.check(protected_folder, &user, &parent, true).is_err());
+        for bad in [missing, extra, partial] {
+            assert!(owner.check(folder(&bad), &user, &bad, true).is_err());
+            assert!(proof.check(inherited(&bad), &user, &bad, false).is_err());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires AVE_TEST_TMP_ROOT and uses a simulated owner"]
+    fn simulated_owner_with_real_file_inheritance() {
+        use std::os::windows::ffi::OsStrExt;
+        let scratch = std::env::var_os("AVE_TEST_TMP_ROOT").expect("requires AVE_TEST_TMP_ROOT");
+        let parent = open_absolute(
+            &scratch.encode_wide().collect::<Vec<_>>(),
+            0x00100001,
+            SHARE_ALL,
+            0x02000000 | OPEN_REPARSE,
+        )
+        .unwrap();
+        let user = Identity::current().unwrap();
+        let creation = Creation::new(&user.sid).unwrap();
+        let name = format!("ave-inheritance-{}", unique_suffix().unwrap());
+        let root = super::super::recovery::open(
+            &creation,
+            &parent,
+            &ascii(&name),
+            CREATE,
+            true,
+            true,
+            true,
+        )
+        .unwrap()
+        .unwrap();
+        let sessions = std::path::PathBuf::from(scratch)
+            .join(&name)
+            .join("sessions");
+        let directory = open_directory(&creation, &root, "sessions", true).unwrap();
+        let acl = private_acl(
+            admission::read(&directory).unwrap().1,
+            &user,
+            Some((&private(&root, &user).unwrap(), true)),
+        )
+        .unwrap();
+        let id = "12345678-1234-1234-1234-123456789abc";
+        let folder = sessions.join(id);
+        std::fs::create_dir(&folder).unwrap();
+        // Keep the OS-produced ACLs. Substitute only the owner in memory.
+        let simulate = |path: &std::path::Path, parent: &RawAcl, directory| {
+            let file = open_absolute(
+                &path.as_os_str().encode_wide().collect::<Vec<_>>(),
+                READ_ONLY,
+                SHARE_ALL,
+                0x02000000 | OPEN_REPARSE,
+            )
+            .unwrap();
+            let mut snapshot = read_descriptor(&file).unwrap().1;
+            snapshot.owner = Some(super::super::root::ADMINISTRATORS.to_vec());
+            SessionDataOwner::default()
+                .check(snapshot, &user, parent, directory)
+                .unwrap()
+        };
+        let inner = simulate(&folder, &acl, true);
+        for (path, parent) in [
+            (sessions.join(format!("{id}.jsonl")), &acl),
+            (sessions.join(format!("{id}.meta.json")), &acl),
+            (folder.join(journal::NAME), &inner),
+        ] {
+            std::fs::write(&path, b"{}\n").unwrap();
+            simulate(&path, parent, false);
         }
     }
 
