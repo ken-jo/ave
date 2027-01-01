@@ -2,7 +2,7 @@ import { windowsNativeInvocationFor, type WindowsNativeInvocation } from "../win
 import { withLocalityDecision } from "../../shared/local-path-io.js";
 import { literalGitRevisionArgv } from "./git-readonly-argv.js";
 import { effectiveShellWords } from "../../shared/shell-effective-command.js";
-import { literalWord } from "../../shared/shell-analysis.js";
+import { analyzeShell, literalWord } from "../../shared/shell-analysis.js";
 import { literalShellBodies, literalShellFlow, recordLiteralShellFlow, type LiteralShellArgument, type LiteralBodyBudget } from "../../shared/shell-literal-bodies.js";
 // One bounded parse supplies both exact raw identity and a single static floor pass.
 // Runtime values, generated code, callbacks and file mutation are never simulated.
@@ -16,12 +16,12 @@ import {
   PowerShellStructuralLimitError,
 } from "./powershell-command-policy.js";
 import { literalRuleWord } from "./rule-specifier.js";
-import { MAX_LITERAL_COMMAND_LENGTH } from "./shell-prefix-values.js";
+import { MAX_LITERAL_COMMAND_LENGTH, SHELLS } from "./shell-prefix-values.js";
 import type { ShellCommandInput } from "./shell-prefix-policy.js";
 import { encodedPowerShellExecutionReason } from "./powershell-encoded-command.js";
 import { inspectPosixShellCommand, inspectLiteralShellArgvFacts, literalNativeBoundary, sensitivePathInArgumentText, sensitivePathInLiteralArgumentText } from "./shell-exfiltration.js";
 import type { VerifiedArgvResolver } from "./verified-argv-authority.js";
-import { planShownCommand, planWorkCommand, type WorkPlan } from "./project-work.js";
+import { planShownCommand, planWorkCommand, readCommandLineText, type WorkPlan } from "./project-work.js";
 import { proveStaticArgv, type StaticArgvProof } from "./shell-argument-grammar.js";
 import { shellFloorBudgetSignals, type ShellFloorSignals, ShellFloorContext } from "./shell-floor-policy.js";
 import { MAX_SHELL_ANALYSIS_TOKENS } from "../../shared/shell-analysis-limits.js";
@@ -1626,11 +1626,46 @@ export function powerShellRuleShape(input: PowerShellCommandInput, options?: { r
 // Commands whose argument is itself the program or the code to run.
 const STARTS_ITS_ARGUMENT = new Set(["invoke-expression", "start-process", "powershell", "pwsh", "cmd", "bash", "sh", "wsl"]);
 
+const MAX_STARTED_TEXTS = 8;
+
+/** The commands that a command of literal words starts from a fixed text it gets: `iex 'x'`, `pwsh -Command x`, `cmd /c x`, `bash -c x`, `Start-Process x y`. */
+function startedFromWords(name: string, argv: readonly string[], depth: number): (string | null)[][] {
+  const args = argv.slice(1);
+  const after = (option: RegExp): string[] | undefined => {
+    const at = args.findIndex((word) => option.test(word));
+    return at < 0 ? undefined : args.slice(at + 1);
+  };
+  const text = (command: string): (string | null)[][] => depth >= MAX_STARTED_TEXTS ? [[null]] : powerShellStartedCommands(parsePowerShellCommand(command), depth + 1) ?? [[null]];
+  const command = (words: readonly string[]): (string | null)[][] => words.length === 0 ? [] : [[...words],
+    ...depth >= MAX_STARTED_TEXTS ? [[null]] : startedFromWords(canonicalName(words[0] ?? "").replace(/\.exe$/u, ""), words, depth + 1)];
+  if (name === "invoke-expression") return args.length === 0 ? [] : text((after(/^-c/iu) ?? args).join(" "));
+  if (name === "powershell" || name === "pwsh") {
+    const encoded = after(/^-e(?:c|nc.*)?$/iu)?.[0];
+    if (encoded !== undefined) return text(Buffer.from(encoded, "base64").toString("utf16le"));
+    const given = after(/^[-/]c(?:o[a-z]*)?$/iu);
+    return given === undefined || given.length === 0 ? [] : text(given.join(" "));
+  }
+  if (name === "cmd") return (after(/^\/[ck]$/iu) ?? []).join(" ").split(/&&?|\|\|?|[\r\n]/u)
+    .flatMap((part) => command(part.trim().replace(/^[@"(]+|[")]+$/gu, "").split(/\s+/u).filter(Boolean)));
+  if (name === "start-process") {
+    const given = after(/^-a[a-z]*$/iu);
+    const file = after(/^-f[a-z]*$/iu)?.[0] ?? (args[0]?.startsWith("-") ? undefined : args[0]);
+    if (file === undefined) return [];
+    const words = given ?? args.slice(args.indexOf(file) + 1);
+    const end = words.findIndex((word) => /^-(?:no|wait|pass|work|win|verb|red|cred|load|use|env)[a-z]*$/iu.test(word));
+    return command([file, ...(end < 0 ? words : words.slice(0, end)).flatMap((word) => word.split(/[\s,]+/u)).filter(Boolean)]);
+  }
+  if (!SHELLS.includes(name) && name !== "wsl") return [];
+  const words = name === "wsl" ? args.filter((word) => word !== "-e" && word !== "--exec" && word !== "--") : [...argv];
+  const analysis = analyzeShell(words.map(shellQuote).join(" "));
+  return [...name === "wsl" && words.length > 0 ? [words] : [], ...analysis.ok ? readCommandLineText(analysis.program).handedOn.map((found) => [...found]) : [[null]]];
+}
+
 /**
  * Every command the text starts, nested ones included, without its call operator. A word Ave cannot read is null; a null first word is a program it
  * cannot name. A bare `$x`, a value or a method call is no command. Undefined when the text itself cannot be read.
  */
-export function powerShellStartedCommands(parsed: ParsedPowerShellCommand): (string | null)[][] | undefined {
+export function powerShellStartedCommands(parsed: ParsedPowerShellCommand, depth = 0): (string | null)[][] | undefined {
   if (parsed.analysisLimited || parsed.syntax.pipelines === null) return undefined;
   const started: (string | null)[][] = [];
   // The reader takes the `&` of `$a = & $x` for a background sign and leaves `$x` alone, so there a word it cannot read may be the program.
@@ -1650,7 +1685,11 @@ export function powerShellStartedCommands(parsed: ParsedPowerShellCommand): (str
         // `pwsh -File x.ps1 $a` names its program; `iex $x` and `$x | iex` do not.
         const named = argv.findIndex((word, index) => index > 1 && word !== null && /^-f(?:ile(?:path)?)?$/iu.test(argv[index - 1] ?? ""));
         const unread = argv.indexOf(null);
-        if (STARTS_ITS_ARGUMENT.has(name) && (unread > 0 && (named < 0 || unread < named) || name === "invoke-expression" && argv.length === 1)) started.push([null]);
+        // `'text' | iex` hands on the text.
+        const before = index > 0 ? pipeline.stages[index - 1]?.tokens : undefined;
+        const piped = before?.length === 1 && before[0]?.kind === "word" && before[0].quoted ? literalWordValue(before[0]) : undefined;
+        if (STARTS_ITS_ARGUMENT.has(name) && (unread > 0 && (named < 0 || unread < named) || name === "invoke-expression" && argv.length === 1 && piped === undefined)) started.push([null]);
+        else if (argv.every((word) => word !== null)) started.push(...startedFromWords(name, name === "invoke-expression" && argv.length === 1 ? [...argv, piped ?? ""] : argv, depth));
       }
       for (const token of all) {
         if (token.kind === "word") token.nested.forEach(visit);
