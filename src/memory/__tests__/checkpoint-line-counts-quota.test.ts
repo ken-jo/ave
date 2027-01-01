@@ -1,6 +1,6 @@
 import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
+import fsPromises, { mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { configureHostResources } from "../../main/host-resources.js";
 import { tmpdir } from "node:os";
@@ -48,5 +48,29 @@ describe("checkpoint line-count storage", () => {
     budget.bytes = 64 * 1024 * 1024;
     expect(await restoreCodeCheckpoint(sessionId, "latest", { cwd: root, extraAllowedDirectories: [] })).toEqual({ ok: true });
     expect(await readFile(path, "utf8")).toBe("before\n");
+  });
+
+  it("writes the ledger once for each edit and keeps every line count", async () => {
+    const sessionId = randomUUID();
+    const ledgerPath = join(root, "state", "code-checkpoints", "turns.json");
+    const stored = async () => JSON.parse(await readFile(ledgerPath, "utf8")).turns[0].changes as Array<Record<string, unknown>>;
+    const paths = ["one.txt", "two.txt", "three.txt"].map((name) => join(root, name));
+    for (const path of paths) await writeFile(path, "before\n");
+    const rename = vi.spyOn(fsPromises, "rename");
+    const ledgerWrites = () => rename.mock.calls.filter(([, destination]) => destination === ledgerPath).length;
+    try {
+      await withCodeCheckpoint({ sessionId, messageId: "latest" }, async () => {
+        const admitted = ledgerWrites();
+        for (const [index, path] of paths.entries()) {
+          await checkpointFileMutation([{ path, content: "after\nmore\n" }], async () => {
+            // The original is on disk before the edit runs.
+            expect((await stored()).map((change) => change.path)).toEqual(paths.slice(0, index + 1));
+            await writeFile(path, "after\nmore\n");
+          });
+        }
+        expect(ledgerWrites() - admitted).toBe(paths.length);
+      });
+    } finally { rename.mockRestore(); }
+    expect(await stored()).toEqual(paths.map((path) => expect.objectContaining({ path, addedLines: 2, removedLines: 1 })));
   });
 });

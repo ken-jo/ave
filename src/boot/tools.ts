@@ -100,7 +100,7 @@ export interface WorkflowToolDeps {
   personaPromptStore?: PersonaPromptStore;
   /** Per-session skill overlay registry. */
   skillOverlay?: SkillOverlay;
-  /** Persistent first-use skill approval allow-list. */
+  /** Answers to the cards of MCP server skills, bound to the exact text. */
   skillApprovalsStore?: SkillApprovalsStore;
   approvalGate?: ApprovalGate;
   /** Use OS proxy and certificate-store routing for built-in network tools. */

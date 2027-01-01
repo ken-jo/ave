@@ -1,4 +1,4 @@
-/** Recommend mode skills without loading them; skill_load must still enforce body-hash approval. */
+/** Recommend mode skills without loading them; the model calls skill_load, whose rules still hold. */
 
 import { t } from "../i18n/index.js";
 

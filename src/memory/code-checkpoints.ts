@@ -77,6 +77,20 @@ const liveChildren = new Map<string, number>();
 /** Those of {@link liveChildren} whose edits no turn records. */
 const unrecordedChildren = new Map<string, number>();
 const pendingUnavailable = new Map<string, DeferredSession>();
+/** Line counts of edits already made, kept until the next ledger write: display data that is not worth a durable write of its own. */
+const pendingCounts = new Map<string, { dir: string; addedLines: number; removedLines: number }>();
+const countsKey = (turn: TurnIdentity, change: StoredChange): string =>
+  JSON.stringify([namespace.dir, turn.sessionId, turn.messageId, change.path, change.before, change.beforeHash, change.afterHash]);
+function applyPendingCounts(turns: Turn[]): Turn[] {
+  if (pendingCounts.size === 0) return turns;
+  for (const turn of turns) {
+    for (const change of turn.changes) {
+      const counts = pendingCounts.get(countsKey(turn, change));
+      if (counts) { change.addedLines = counts.addedLines; change.removedLines = counts.removedLines; }
+    }
+  }
+  return turns;
+}
 export function _pendingUnavailableCountForTest(sessionId: string): number {
   return pendingUnavailable.get(childKey(sessionId))?.turns.size ?? 0;
 }
@@ -233,7 +247,7 @@ async function loadLedger(readOnly = false): Promise<Turn[]> {
     await quarantineLedger();
     return [];
   }
-  if (!Array.isArray(index.data)) return index.data.turns;
+  if (!Array.isArray(index.data)) return applyPendingCounts(index.data.turns);
   const turns: Turn[] = [];
   const images: string[] = [];
   try {
@@ -352,6 +366,7 @@ async function save(turns: Turn[], retained?: Turn): Promise<void> {
   await verifyNamespace();
   await namespace.writeJson(FILE_NAME, { version: 2, turns });
   for (const [key, pending] of pendingUnavailable) if (pending.dir === namespace.dir) pendingUnavailable.delete(key);
+  for (const [key, pending] of pendingCounts) if (pending.dir === namespace.dir) pendingCounts.delete(key);
   await sweepImages(turns).catch((error: unknown) => log.warn("checkpoint image cleanup failed: %s", (error as Error).message));
 }
 
@@ -814,7 +829,6 @@ async function checkpointMutation<T>(
       }
     };
     const recordVerifiedCounts = async () => {
-      let recorded = false;
       for (const change of changes) {
         if (!turn.changes.includes(change)) continue;
         const captures = turn.changes.filter((entry) => entry.path === change.path);
@@ -842,9 +856,8 @@ async function checkpointMutation<T>(
           else change.removedLines = previousRemoved;
           continue;
         }
-        recorded = true;
+        pendingCounts.set(countsKey(turn, change), { dir: namespace.dir, addedLines: counts.added, removedLines: counts.removed });
       }
-      if (recorded) await save(turns, turn);
     };
     if (!isWindows) {
       const removeUnchangedPosix = async () => {

@@ -1641,6 +1641,35 @@ for my $base (@ARGV) { for my $name (@names) { my $p = "$base/$name"; my @r;
     expect(outcomes[0]).toBe(outcomes[1]);
   });
 
+  it("reaches no listening Unix socket, in an open, fixed or closed folder or outside, local ports allowed or not", async () => {
+    const outside = mkdtempSync(join(root, "sock-"));
+    const folders = [project, join(project, "fixed-s"), join(project, "closed-s"), outside];
+    const servers: Server[] = [];
+    try {
+      for (const folder of folders) {
+        mkdirSync(folder, { recursive: true });
+        const server = createServer(socket => socket.end());
+        servers.push(server);
+        await new Promise<void>((resolve, reject) => server.once("error", reject).listen(join(folder, "s"), resolve));
+      }
+      const model = buildPolicyModel({
+        userGrants: [], extensionManifests: [],
+        floors: [policyFloorRow(folders[1] as string, "ro", "protected-name", true), policyFloorRow(folders[2] as string, "denied", "read-boundary", true)],
+        launchGrants: [policyGrantRow(project, "rw", "launch-grant", true)],
+      });
+      const command = `/usr/bin/perl -e ${quote(`use Socket; for (@ARGV) { socket(my $s, PF_UNIX, SOCK_STREAM, 0);
+        print connect($s, sockaddr_un($_)) ? "ok" : $! + 0, " " }`)} ${folders.map(folder => quote(join(folder, "s"))).join(" ")}`;
+      for (const [added, expected] of [["", "1 1 1 1"], ['(allow network-bind network-inbound (local ip "*:*"))\n', "1 1 1 1"],
+        // The control: the sockets answer once a rule opens them.
+        ["(allow network-outbound (remote unix-socket))\n", "ok ok ok ok"]] as const) {
+        const { staged } = await stageDirect(command, 20_000, request => { request.seatbelt.profileOverride += added; }, model);
+        const ran = await collectShell(startMxcShellSupervisor(staged, 20_000, undefined, () => {}, "test:unix-sockets", supervisor.location));
+        expect(ran, ran.stderr).toMatchObject({ code: 0, cleanupUnverified: false });
+        expect(ran.stdout.trim()).toBe(expected);
+      }
+    } finally { await Promise.all(servers.map(server => new Promise(resolve => server.close(resolve)))); }
+  });
+
   it("runs a row-cap request above one frame and refuses a staged file altered after its digest", async () => {
     // About 400 generated rows: an admitted folder with a denied child, 199 times, beside the project grant.
     const folders = Array.from({ length: 199 }, (_, index) => join(root, "rows", `r${index}-${"x".repeat(80)}`));

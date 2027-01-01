@@ -177,16 +177,40 @@ export function withLiveLookups<T>(fn: () => T): T {
 function lookup<T>(name: string, verdict: LocalPathVerdict, route: boolean, read: (path: string) => T): T {
   const path = use(verdict, route);
   const decision = verdict.decision as Decision;
-  if (!decision.sharesLookups) return read(path);
+  return decision.sharesLookups ? sharedReading(decision, name, path, read) : read(path);
+}
+
+/** POSIX only: the reading that found a folder above `path` absent, which is the answer for everything below it too. */
+function absentAbove(decision: Decision, path: string): { error: unknown } | undefined {
+  if (process.platform === "win32") return undefined;
+  for (let end = path.lastIndexOf("/"); end > 0; end = path.lastIndexOf("/", end - 1)) {
+    const above = decision.readings.get(`realpath\0${path.slice(0, end)}`);
+    if (above !== undefined) return "error" in above && (above.error as NodeJS.ErrnoException).code === "ENOENT" ? above : undefined;
+  }
+  return undefined;
+}
+
+function sharedReading<T>(decision: Decision, name: string, path: string, read: (path: string) => T): T {
   const key = `${name}\0${path}`;
   let reading = decision.readings.get(key);
   if (reading === undefined) {
-    try { reading = { value: read(path) }; }
-    catch (error) { reading = { error }; }
+    reading = name === "realpath" ? absentAbove(decision, path) : undefined;
+    if (reading === undefined) {
+      try { reading = { value: read(path) }; }
+      catch (error) { reading = { error }; }
+    }
     decision.readings.set(key, reading);
   }
   if ("error" in reading) throw reading.error;
   return reading.value as T;
+}
+
+/**
+ * The native realpath of a POSIX path, for the container policy builders that hold no verdict. Inside `withSharedLookups`
+ * it is the same one reading that `localFs.realpathNative` gives for the path.
+ */
+export function posixRealpath(path: string): string {
+  return active?.sharesLookups ? sharedReading(active, "realpath", path, (spelled) => realpathSync.native(spelled)) : realpathSync.native(path);
 }
 
 function currentDecision(): Decision {

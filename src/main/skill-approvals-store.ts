@@ -1,5 +1,5 @@
 // Approval binds an opaque record key to a hash of caller-selected material; bundled resources may be part of that material. Any mismatch or legacy
-// unhashed record requires re-approval, including user-edited seeded skills.
+// unhashed record requires a new answer. Only MCP server skills use it; records of other skills are ignored.
 import { resolve } from "node:path";
 import { aveHome } from "../shared/ave-home.js";
 import { withInProcessFileQueue } from "../lib/with-file-lock.js";
@@ -9,7 +9,7 @@ import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { readAveHomeInput } from "../shared/ave-home-trust.js";
 
 interface SkillApprovalRecord {
-  // Record key from the caller — a skill name, or `<name>#bundled`.
+  // Record key from the caller — `<skill selector>#mcp-execution`.
   name: string;
   // Hash of the approval material bound to that key.
   sha256: string;
