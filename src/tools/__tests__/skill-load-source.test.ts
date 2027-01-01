@@ -10,6 +10,7 @@ import { SkillOverlay } from "../../main/skill-overlay.js";
 import { SkillStore } from "../../main/skill-store.js";
 import { ApprovalGate } from "../../permissions/approval-gate.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
+import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import { ToolExecutor } from "../executor.js";
 import { ToolRegistry } from "../registry.js";
 import { createSkillLoadTool } from "../skill-load.js";
@@ -68,6 +69,12 @@ describe("who wrote a skill decides whether loading it asks", () => {
     copyFileSync(join(SHIPPED, "xlsx-edit", "SKILL.md"), join(user, "xlsx-edit", "SKILL.md"));
     writeFileSync(join(user, "xlsx-edit", "extra.md"), "other");
     expect(await load("xlsx-edit", "strict", true)).toBe("card");
+  });
+
+  it("loads only a shipped skill in an unattended stage", async () => {
+    const inStage = (name: string) => turnExtensionPolicyContext.run({ allowExternalHooks: false, unattendedStage: true }, () => load(name, "allow", true));
+    for (const name of ["data-summary", "xlsx-edit"]) expect(await inStage(name), name).toBe("loads");
+    for (const name of ["email-polish", "mine", "installed", "plugin:someone:skill", "missing"]) expect(await inStage(name), name).toBe("refused");
   });
 
   it("keeps a deny rule for a shipped skill", async () => {

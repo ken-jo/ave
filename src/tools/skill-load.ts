@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { t } from "../i18n/index.js";
 import { createDynamicTool, type Tool } from "./base.js";
 import type { LoadedSkill, SkillStore } from "../main/skill-store.js";
-import { SKILL_SELECTOR_ALLOWLIST, skillApprovalMaterial } from "../main/skill-store.js";
+import { SKILL_NAME_ALLOWLIST, SKILL_SELECTOR_ALLOWLIST, skillApprovalMaterial } from "../main/skill-store.js";
 import { parsePluginSkillSelector } from "../shared/plugin-skill-selector.js";
 import { renderSkillReadResult, type SkillOverlay } from "../main/skill-overlay.js";
 import type { SkillApprovalsStore } from "../main/skill-approvals-store.js";
@@ -104,7 +104,9 @@ export function createSkillLoadTool(deps: SkillLoadToolDeps): Tool {
       const skillName = typeof a.serverId === "string" && typeof a.uri === "string" ? mcpSkillSelector(a.serverId, a.uri)
         : typeof a.skillName === "string" ? a.skillName.trim() : "";
       const unattended = unattendedApprovalDenial();
-      if (unattended) return markHostRefusal({ output: JSON.stringify({ reasonCode: unattended, error: t("reasonCodes.unattended-approval-denied") }), isError: true });
+      const refusedUnattended = () => markHostRefusal({ output: JSON.stringify({ reasonCode: unattended, error: t("reasonCodes.unattended-approval-denied") }), isError: true });
+      // Only a plain name can be a skill Ave ships; whether it is one shows once the text is read.
+      if (unattended && !SKILL_NAME_ALLOWLIST.test(skillName)) return refusedUnattended();
       if (parseMcpSkillSelector(skillName) && (ctx.headless === true || turnExtensionPolicyContext.getStore()?.headless === true)) {
         return markHostRefusal({ output: JSON.stringify({ error: "MCP skills require an interactive conversation" }), isError: true });
       }
@@ -163,7 +165,8 @@ export function createSkillLoadTool(deps: SkillLoadToolDeps): Tool {
 
       try {
       // Editable skill bodies and bundled names/sizes must match approved material; any change requires approval again.
-      // A shipped text is part of the app: loading it is the plain read of the decision tree, in every mode and with nobody here.
+      if (unattended && !skill.shipped) return refusedUnattended();
+      // A shipped text loads without asking: the row "file read" of docs/architecture/permission-decision-tree.md (owner decision 2027-01-01).
       const alreadyApproved = skill.localOrigin !== undefined || skill.shipped === true || await deps.approvals.isApproved(
         approvalRecordKey(skill),
         skillApprovalMaterial(skill),
