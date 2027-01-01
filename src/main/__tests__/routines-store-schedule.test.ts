@@ -402,6 +402,40 @@ describe("RoutinesStore — 대화에 연결", () => {
     expect(recover.mock.calls).toEqual([[SESSION], [otherChat], [SESSION], [SESSION]]);
   }));
 
+  it("reports an unavailable deletion lease immediately without spending an attempt", withRoutinesStore(async ({ store, dir }) => {
+    await store.add(connected());
+    const path = join(dir, "routines.json");
+    const file = JSON.parse(readFileSync(path, "utf8"));
+    file.pendingChatDeletions = [{ chatId: SESSION, choice: "keep", scheduleIds: [] }];
+    writeFileSync(path, JSON.stringify(file));
+    const reopened = new RoutinesStore(path);
+    await expect(reopened.recoverChatDeletions(async () => {
+      throw new Error("Lease unavailable");
+    }, () => true)).resolves.toBe(1);
+    expect(JSON.parse(readFileSync(path, "utf8")).pendingChatDeletions).toEqual(file.pendingChatDeletions);
+    expect(reopened.list()).toMatchObject([{ chatDeletionStatus: "failed" }]);
+  }));
+
+  it("skips an exhausted record that was settled while another conversation waited", withRoutinesStore(async ({ store, dir }) => {
+    const other = "2c5f39cb-3fb2-42e3-994f-1127e4ddb538";
+    await store.add(connected());
+    const path = join(dir, "routines.json");
+    const file = JSON.parse(readFileSync(path, "utf8"));
+    file.pendingChatDeletions = [
+      { chatId: SESSION, choice: "keep", scheduleIds: [] },
+      { chatId: other, choice: "keep", scheduleIds: [], recoveryAttempts: 3 },
+    ];
+    writeFileSync(path, JSON.stringify(file));
+    const reopened = new RoutinesStore(path);
+    await expect(reopened.recoverChatDeletions(async (id, reserve) => {
+      expect(id).toBe(SESSION);
+      await reopened.deleteChat(other, async () => {}, () => false);
+      expect(await reserve()).toBe(true);
+      return false;
+    }, () => true)).resolves.toBe(0);
+    expect(reopened.isChatDeletionPending(other)).toBe(false);
+  }));
+
   it("waits for the marker owner before releasing the schedule queue", withRoutinesStore(async ({ store }) => {
     const order: string[] = [];
     await store.pruneChatDeletionMarkers(async () => {

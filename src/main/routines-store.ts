@@ -1329,9 +1329,13 @@ export class RoutinesStore {
   ): Promise<number> {
     if (!this.loaded) await this.load();
     let failed = 0;
-    for (const { chatId, recoveryAttempts } of this.pendingChatDeletions) {
+    for (const { chatId } of this.pendingChatDeletions) {
       await this.withChatDeletion(chatId, async () => {
-        let attempts = recoveryAttempts ?? 0;
+        // A direct retry can settle this record while an earlier chat waits.
+        const pending = this.pendingChatDeletions.find((entry) => entry.chatId === chatId);
+        if (!pending) return;
+        let attempts = pending.recoveryAttempts ?? 0;
+        let reserved = false;
         try {
           const reserve = () => withInProcessFileQueue(this.filePath, async () => {
             const file = await readFileOrEmpty(this.filePath);
@@ -1342,6 +1346,7 @@ export class RoutinesStore {
             deletion.recoveryAttempts = attempts + 1;
             await this.persist(file, false);
             attempts += 1;
+            reserved = true;
             return true;
           });
           const deleted = attempts < MAX_CHAT_DELETION_ATTEMPTS ? await recover(chatId, reserve) : undefined;
@@ -1353,15 +1358,17 @@ export class RoutinesStore {
         } catch (error) {
           log.warn("Conversation deletion recovery failed for %s (attempt %d): %s", chatId, attempts, errorMessage(error));
         }
-        const exhausted = attempts >= MAX_CHAT_DELETION_ATTEMPTS;
-        if (exhausted) failed += 1;
+        // A lease that could not be acquired has no attempt to count, but
+        // the user still needs to know the attached schedules are on hold.
+        const report = !reserved || attempts >= MAX_CHAT_DELETION_ATTEMPTS;
+        if (report) failed += 1;
         try {
           const disconnected = !hasTranscript(chatId);
-          if (exhausted || disconnected) this.showChatDeletion(chatId, disconnected, exhausted ? "failed" : "finalizing");
+          if (report || disconnected) this.showChatDeletion(chatId, disconnected, report ? "failed" : "finalizing");
         } catch (error) {
           log.warn("Conversation transcript could not be checked for %s: %s", chatId, errorMessage(error));
           this.showChatDeletion(chatId, false, "failed");
-          if (!exhausted) failed += 1;
+          if (!report) failed += 1;
         }
       });
     }
