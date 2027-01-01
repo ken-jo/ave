@@ -2,6 +2,7 @@ import { accessSync, constants, lstatSync, opendirSync, realpathSync, statSync }
 import { posix } from "node:path";
 import { reportedBirthTimeNs, sameFileIdentity } from "../lib/file-identity.js";
 import type { ContainerBackend } from "../shared/container-platform.js";
+import { posixRealpath } from "../shared/local-path-io.js";
 import { canonicalWhereItExists } from "./mxc-runtime-root.js";
 import { mxcPolicyRows, type MxcFilesystemGrants, type MxcPolicyRows, type MxcWatchedRow } from "./mxc-windows.js";
 import { userDenyCoversPierce, type PolicyModel } from "./policy-model.js";
@@ -17,7 +18,7 @@ export interface PosixPolicyLookups {
   /** Whether the path exists, without following a final link. */
   exists(path: string): boolean;
   /** Resolve the deepest existing ancestor and keep the missing suffix. */
-  canonical(path: string): string;
+  canonical(path: string, realpath?: (path: string) => string): string;
   /** List child names without following links, up to the requested bound. */
   children(path: string, limit: number): readonly string[];
   /** Whether the host account can read the path and search it if it is a directory. */
@@ -77,13 +78,13 @@ export function posixPolicyLookups(home: string, foldsCase: boolean): PosixPolic
   };
   return {
     home, foldsCase, exists,
-    canonical(path) {
+    canonical(path, realpath = realpathSync.native) {
       try {
-        return realpathSync.native(path);
+        return realpath(path);
       } catch (error) {
         // A dangling final link must not be admitted as a resolved child.
         if (!isAbsent(error) || exists(path)) throw error;
-        return canonicalWhereItExists(path);
+        return canonicalWhereItExists(path, undefined, realpath);
       }
     },
     children(path, limit) {
@@ -126,7 +127,8 @@ export function posixPolicyLookups(home: string, foldsCase: boolean): PosixPolic
 
 /**
  * The same lookups with each path resolved once, for one synchronous build of a profile: its rows name the same paths
- * many times. A failed lookup is not kept, and nothing outlives the build.
+ * many times, and absent ones climb the same ancestors. Of the failed lookups only an absent name is kept, and nothing
+ * outlives the build.
  */
 export function singleReadPosixLookups(lookups: PosixPolicyLookups): PosixPolicyLookups {
   const canonical = new Map<string, string>();
@@ -138,7 +140,21 @@ export function singleReadPosixLookups(lookups: PosixPolicyLookups): PosixPolicy
     readings.set(path, reading);
     return reading;
   };
-  return { ...lookups, canonical: once(canonical, path => lookups.canonical(path)), exists: once(exists, path => lookups.exists(path)) };
+  const resolved = new Map<string, { path: string } | { absent: unknown }>();
+  const realpath = (path: string): string => {
+    let reading = resolved.get(path);
+    if (reading === undefined) {
+      try { reading = { path: posixRealpath(path) }; }
+      catch (error) {
+        if (!isAbsent(error)) throw error;
+        reading = { absent: error };
+      }
+      resolved.set(path, reading);
+    }
+    if ("absent" in reading) throw reading.absent;
+    return reading.path;
+  };
+  return { ...lookups, canonical: once(canonical, path => lookups.canonical(path, realpath)), exists: once(exists, path => lookups.exists(path)) };
 }
 
 export class PosixContainerPolicyError extends Error {

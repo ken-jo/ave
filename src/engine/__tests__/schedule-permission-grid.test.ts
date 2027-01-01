@@ -44,11 +44,12 @@ const PLACES = ["nobody there", "chat not open", "open chat", "template stage"] 
 const TABLE: readonly [string, readonly [string, string, string, string], "switch on"?][] = [
   ["read a project file", ["RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR"]],
   ["the same by isolated command", ["RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR"]],
+  ["isolated search of a folder", ["RRR XXX", "RRR XXX", "RRR AAA", "RRR XXX"]],
   ["change a project file", ["XXR XXR", "XXR XXR", "RRR AAR", "XXR XXR"]],
   ["change a project file", ["RRR RRR", "RRR RRR", "RRR AAR", "RRR RRR"], "switch on"],
   ["delete a project file", ["XXR XXR", "XXR XXR", "RRR AAR", "XXR XXR"]],
   ["delete a project file", ["RRR RRR", "RRR RRR", "RRR AAR", "RRR RRR"], "switch on"],
-  ["isolated command Ave knows", ["XRR XRR", "XRR XRR", "RRR RRR", "XRR XRR"]],
+  ["isolated command Ave knows", ["XRR XRR", "XRR XRR", "RRR AAA", "XRR XRR"]],
   ["isolated command that deletes", ["XRR XXX", "XRR XXX", "RRR AAA", "XXX XXX"]],
   ["isolated command that overwrites", ["XXX XXX", "XXX XXX", "RRR RRR", "XXX XXX"]],
   ["isolated command with a redirect", ["XRR XXX", "XRR XXX", "RRR AAA", "XXX XXX"]],
@@ -75,7 +76,7 @@ const read = (path: string): Action => ({ name: "read_file", input: { path } });
 const write = (path: string): Action => ({ name: "write_file", input: { path, content: "changed" } });
 
 const ACTIONS: Record<string, Action> = {
-  "read a project file": read("notes.md"), "the same by isolated command": sh("cat notes.md"),
+  "read a project file": read("notes.md"), "the same by isolated command": sh("cat notes.md"), "isolated search of a folder": sh("rg read ."),
   "change a project file": write("new.md"), "delete a project file": { name: "delete_file", input: { path: "notes.md" } },
   "isolated command Ave knows": sh("mkdir out"),
   "isolated command that deletes": sh("rm notes.md"), "isolated command that overwrites": sh("cp start.md notes.md"), "isolated command with a redirect": sh("mkdir out > notes.md"),
@@ -133,7 +134,7 @@ async function answer(place: Place, on: boolean, mode: typeof MODES[number], bef
   vi.spyOn(loop, "getSessionExecutionCwd").mockReturnValue(project);
   (loop as unknown as { provider: LLMProvider | null }).provider = new ScriptedTurnProvider([...before, call(action.name, action.input), END]);
   const { sessionId } = loop;
-  const envelope = { tools: ["read_file", "write_file", "delete_file", "bash", "outside_page", "web_page"], writePaths: ["**"], readRoots: [], network: [{ host: "example.com", port: 443 }], commands: ["cat", "mkdir", "npm", "kubectl", "ls"], mcpReadOnlyTools: [], mcpGenerationTools: [], pluginGenerationTools: [], outputs: [], budget: { rounds: 1, minutes: 1, costUsd: 0 } };
+  const envelope = { tools: ["read_file", "write_file", "delete_file", "bash", "outside_page", "web_page"], writePaths: ["**"], readRoots: [], network: [{ host: "example.com", port: 443 }], commands: ["cat", "rg", "mkdir", "npm", "kubectl", "ls"], mcpReadOnlyTools: [], mcpGenerationTools: [], pluginGenerationTools: [], outputs: [], budget: { rounds: 1, minutes: 1, costUsd: 0 } };
   const release = stage ? activateUnattendedAdmission("run", "stage", { envelope, workspaceRoot: project, prove: () => ({ proven: true, profile: {} as never }), changesFiles: () => on }) : undefined;
   try {
     if (stage) unattendedLaneHooks.sessionLinked({ runKey: "run", stageId: "stage", sessionId, envelope, workspaceRoot: project });

@@ -253,7 +253,7 @@ describe("POSIX container launch requests and refusals", () => {
       ancestorPins.push(` (literal "${parent}")`);
     }
     const serializedPins = JSON.stringify(ancestorPins.join("")).slice(1, -1);
-    // Captured from the macOS launch path at e9fe029116.
+    // Captured from the macOS launch path at e9fe029116; the profile's own write denies name the wildcard alone since.
     const fixture = new URL("../../permissions/__tests__/fixtures/seatbelt-shell-request-baseline.txt", import.meta.url);
     // Unattended launches suppress system configuration even without the repository overlay.
     const expectedEnv = mode === "unattended"
@@ -376,6 +376,28 @@ describe("POSIX container launch requests and refusals", () => {
     const { grant, completion } = await startBackground();
     await expect(completion).rejects.toThrow("Could not record the background shell");
     expect(grant).not.toHaveBeenCalled();
+  });
+
+  it("records the background owner while the supervisor starts, and grants only once it is recorded", async () => {
+    const marker = deferred<void>();
+    harness.recordOwner.mockReturnValue(marker.promise);
+    const launch = await prepare({ backgroundable: true });
+    const grant = vi.fn(() => true);
+    const exited = deferred<{ cleanupUnverified: boolean }>();
+    let askGrant!: () => Promise<boolean>;
+    harness.startSupervisor.mockImplementation((_request, _timeout, _signal, _revoke, _label, _metadata, authorizeRun) => {
+      askGrant = () => authorizeRun(grant);
+      return { child: { pid: 42 }, completion: exited.promise };
+    });
+    launch.start("test:refusal", authorize, () => true).completion.catch(() => {});
+    expect(harness.recordOwner).toHaveBeenCalledExactlyOnceWith(expect.any(String), 42, expect.any(String), undefined, lifecycle.signal);
+    const granted = askGrant();
+    await new Promise(resolve => setImmediate(resolve));
+    expect(grant).not.toHaveBeenCalled();
+    marker.resolve();
+    await expect(granted).resolves.toBe(true);
+    expect(grant).toHaveBeenCalledOnce();
+    exited.resolve({ cleanupUnverified: false });
   });
 
   it("refuses a route replacement while the background marker is pending", async () => {

@@ -1,7 +1,6 @@
 // Reads require session attribution, an approved overlay entry, and a load-time manifest path.
 // Plugin generation drift refuses access; every acquired lease must be released.
-import { describe, it, expect } from "vitest";
-import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
+import { describe, it, expect, vi } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -224,48 +223,6 @@ describe("skill_read — plugin generation binding", () => {
   });
 });
 
-describe("skill_load — approval covers the bundled manifest", () => {
-  it("re-prompts when a bundle gains a file even though SKILL.md is unchanged", async () => {
-    const { createSkillLoadTool } = await import("../skill-load.js");
-    const dir = mkdtempSync(join(tmpdir(), "ave-skills-"));
-    try {
-      const skillDir = userSkillDir(dir, "guide");
-      const store = new SkillStore({ userDir: dir });
-      const approved = new Map<string, string>();
-      const approvals = {
-        isApproved: async (key: string, material: string) => approved.get(key) === material,
-        approve: async (key: string, material: string) => { approved.set(key, material); },
-      };
-      let prompts = 0;
-      const tool = createSkillLoadTool({
-        store,
-        overlay: new SkillOverlay(),
-        approvals: approvals as never,
-        approvalGate: ({
-          requestAndWait: answeringRequestAndWait(() => { prompts += 1; return { choice: "allow-once" }; }),
-        }) as never,
-        emit: () => {},
-      });
-
-      const first = await tool.execute({ skillName: "guide" }, ctx());
-      expect(first.isError).toBe(false);
-      expect(prompts).toBe(1);
-
-      const second = await tool.execute({ skillName: "guide" }, ctx());
-      expect(second.isError).toBe(false);
-      expect(prompts).toBe(1);
-
-      // New bundled content changes trusted approval material and must invalidate the old approval.
-      writeFileSync(join(skillDir, "references", "extra.md"), "EXTRA");
-      const third = await tool.execute({ skillName: "guide" }, ctx());
-      expect(third.isError).toBe(false);
-      expect(prompts).toBe(2);
-    } finally {
-      await cleanupTmpDir(dir);
-    }
-  });
-});
-
 describe("skill_read — manifest fidelity", () => {
   it("serves a filename containing '&' exactly as the skill_load result renders it", async () => {
     // Keep manifest names literal so Q&A.md cannot become an unauthorized Q&amp;A.md request.
@@ -288,81 +245,9 @@ describe("skill_read — manifest fidelity", () => {
       await cleanupTmpDir(dir);
     }
   });
-
-  it("keeps a resource-less skill's approval material byte-identical to its body", async () => {
-    const { createSkillLoadTool } = await import("../skill-load.js");
-    const dir = mkdtempSync(join(tmpdir(), "ave-skills-"));
-    try {
-      // Flat skills hash the bare body to preserve existing approval records.
-      writeFileSync(join(dir, "flat.md"), "---\nname: flat\ndescription: d\n---\nFLAT BODY");
-      const store = new SkillStore({ userDir: dir });
-      const seen: string[] = [];
-      let prompts = 0;
-      const tool = createSkillLoadTool({
-        store,
-        overlay: new SkillOverlay(),
-        approvals: {
-          isApproved: async (_key: string, material: string) => {
-            seen.push(material);
-            return material === "FLAT BODY";
-          },
-          approve: async () => {},
-        } as never,
-        approvalGate: ({
-          requestAndWait: answeringRequestAndWait(() => { prompts += 1; return { choice: "allow-once" }; }),
-        }) as never,
-        emit: () => {},
-      });
-      const r = await tool.execute({ skillName: "flat" }, ctx());
-      expect(r.isError).toBe(false);
-      expect(seen).toEqual(["FLAT BODY"]);
-      expect(prompts).toBe(0);
-    } finally {
-      await cleanupTmpDir(dir);
-    }
-  });
 });
 
-describe("skill_load — approval key domains", () => {
-  it("stores a bundled skill's approval under a separate key from a flat one", async () => {
-    const { createSkillLoadTool } = await import("../skill-load.js");
-    const dir = mkdtempSync(join(tmpdir(), "ave-skills-"));
-    try {
-      userSkillDir(dir, "guide");
-      writeFileSync(join(dir, "flat.md"), "---\nname: flat\ndescription: d\n---\nFLAT BODY");
-      const store = new SkillStore({ userDir: dir });
-      const keys: string[] = [];
-      // Approval writes and lookups must use the same namespace.
-      const approvedKeys: string[] = [];
-      const approvedMaterial: string[] = [];
-      const tool = createSkillLoadTool({
-        store,
-        overlay: new SkillOverlay(),
-        approvals: {
-          isApproved: async (key: string) => { keys.push(key); return false; },
-          approve: async (key: string, material: string) => {
-            approvedKeys.push(key);
-            approvedMaterial.push(material);
-          },
-        } as never,
-        approvalGate: ({ requestAndWait: answeringRequestAndWait(() => ({ choice: "allow-once" })) }) as never,
-        emit: () => {},
-      });
-      await tool.execute({ skillName: "flat" }, ctx());
-      await tool.execute({ skillName: "guide" }, ctx());
-      // Flat and bundled material encodings must never share approval records.
-      expect(keys).toEqual(["flat", "guide#bundled"]);
-      expect(approvedKeys).toEqual(keys);
-      // Flat approval binds the body; bundled approval binds a digest pair.
-      expect(approvedMaterial[0]).toContain("FLAT BODY");
-      expect(approvedMaterial[1]).toMatch(/^[0-9a-f]{64}\|[0-9a-f]{64}$/);
-    } finally {
-      await cleanupTmpDir(dir);
-    }
-  });
-});
-
-it("requires approved loading before reading a digit-led portable skill in the same conversation", async () => {
+it("requires loading before reading a digit-led portable skill in the same conversation", async () => {
   const { createSkillLoadTool } = await import("../skill-load.js");
   const { deriveAgentPluginComponents } = await import("../../marketplace/content/agent-plugin-components.js");
   const store = new SkillStore();
@@ -374,7 +259,7 @@ it("requires approved loading before reading a digit-led portable skill in the s
   store.setInstalledAgentPlugins([{ name: "1.team", version: "1.0.0",
     content: { kind: "agent-plugin", files, components: deriveAgentPluginComponents(files) } }]);
   const overlay = new SkillOverlay();
-  const requestAndWait = answeringRequestAndWait(() => ({ choice: "allow-once" }));
+  const requestAndWait = vi.fn();
   const load = createSkillLoadTool({ store, overlay,
     approvals: { isApproved: async () => false, approve: async () => {} } as never,
     approvalGate: { requestAndWait } as never, emit: () => {},
@@ -384,7 +269,7 @@ it("requires approved loading before reading a digit-led portable skill in the s
   const input = { skillName, resourcePath: "references/guide.md" };
   expect((await read.execute(input, ctx())).isError).toBe(true);
   expect((await load.execute({ skillName }, ctx())).isError).toBe(false);
-  expect(requestAndWait).toHaveBeenCalledOnce();
+  expect(requestAndWait).not.toHaveBeenCalled();
   expect(await read.execute(input, ctx())).toMatchObject({ isError: false, output: expect.stringContaining("APPROVED GUIDANCE") });
   expect((await read.execute(input, ctx("other"))).isError).toBe(true);
 });

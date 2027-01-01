@@ -69,7 +69,7 @@ import { compactRearmGrowth, contextBudgetForCurrentRuntime, requestPressure, ro
 import { apiRouteIdentity } from "./provider.js";
 import { dropToolResultImages, countRequestImages, applyRequestImageBound } from "../auto-compact.js";
 import { promptCacheLifetimeMs, writtenPromptCacheTtl } from "../llm/vercel/prompt-cache.js";
-import { isHostExitAbort } from "./turn-journal.js";
+import { isHostExitAbort, onlyReadsFiles } from "./turn-journal.js";
 import { HOST_EXIT_INTERRUPTION } from "../../memory/session-turn-journal.js";
 import { GUIDE_JOINED_MAX_CHARS, mergeGuidanceApprovalReasonPrefixes } from "./guidance-limits.js";
 import { isStagedTurnSource, parseStagedEnvelope } from "../../shared/staged-origins.js";
@@ -1672,8 +1672,9 @@ export async function queryLoop(
       });
       continuationCarryText = "";
       continuationCarryThought = "";
-      // Flush calls before tool execution so recovery can show interrupted work with unknown results.
-      if (roundJournal && persistedToolCalls.length > 0) await roundJournal.settled();
+      // Flush calls before tool execution so recovery can show interrupted work with unknown results. A round that only reads files
+      // has no such work: its calls are written with their results, which the next request waits for.
+      if (roundJournal && persistedToolCalls.length > 0 && !onlyReadsFiles(persistedToolCalls)) await roundJournal.settled();
 
       if (thoughtContent.length > 0) {
         self.tracer.step("REASONING_ACCUMULATE", { round: roundIndex, thoughtLen: thoughtContent.length });

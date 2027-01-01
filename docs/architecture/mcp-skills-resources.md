@@ -62,7 +62,8 @@ dropping unknown keys, or normalizing omitted fields into defaults.
 
 ## Consent and enforcement
 
-MCP skills start disabled. The existing `skill_load` card explicitly asks to
+MCP skills start disabled: unlike an installed skill, nobody installed them and
+their text is the server's to change. The `skill_load` card explicitly asks to
 opt in to instructions that may request host code execution. Only an affirmative,
 explicit user answer activates the skill; rejection, missing UI or unattended
 activation fails closed. Consent uses a separate approval-key namespace and

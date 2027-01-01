@@ -181,7 +181,7 @@ trust is what a component *is*:
 
 | Component | Class | What decides, and where it already exists |
 |---|---|---|
-| Skill (`SKILL.md`, `references/`, `assets/`) | instructions the model may load | the `skill_load` tool's approval gate (`src/tools/skill-load.ts:118-121`, `:208-222`) and the skill content limits (`src/marketplace/content/rules.ts:48-52`). A skill's `scripts/` are never executed by the loader; the model may run them only through the shell tool under the normal permission path, and the review sheet flags a skill that ships `scripts/` |
+| Skill (`SKILL.md`, `references/`, `assets/`) | instructions the model may load | the install review (an installed skill loads without a card) and the skill content limits (`src/marketplace/content/rules.ts:48-52`). A skill's `scripts/` are never executed by the loader; the model may run them only through the shell tool under the normal permission path, and the review sheet flags a skill that ships `scripts/` |
 | MCP server (`mcp.json`) | **code that spawns a process** (stdio) or a network peer (streamable HTTP) | governance Layer 1, deny by default (`src/mcp/mcp-governance.ts:77`, `:168-178`); an exact-fingerprint approval that never transfers to another version (`src/plugins/plugin-contribution-trust.ts:5`, `:21-28`; `src/mcp/plugin-mcp-projection.ts:23-30`); the sandbox wrap when the sandbox is on, fail-closed (`src/mcp/mcp-client.ts:2156-2172`); tool trust tier `low` like every MCP server (`src/tools/types.ts:83-90`; `src/mcp/mcp-tool-adapter.ts:24-27`). §3.2 |
 | Hook (`ai.agent-connector.ave/hooks.json`) | **code the host runs on its own events** | the `hooks.json` trust unit and lockfile (`src/hooks/hook-config-trust.ts:1-22`), the exact-generation approval for bundled hooks (`src/hooks/plugin-hook-projection.ts:14-31`), the closed event set (`src/hooks/script-hook-types.ts:56`, `:74-86`), the per-entry timeout and output caps (`:261`, `:264`), and the confinement §3.3 adds for bundled hooks. §3.3 |
 | Routine template (`ai.agent-connector.ave/routines.json`) | a suggestion for an unattended turn; **not a routine** | nothing runs from it. A routine exists only after the user creates one through the ordinary routine-creation flow with its approvals, and the user owns it (§3.4, owner decision 4) |
@@ -937,8 +937,8 @@ a third form beside the user name and the extension selector
 name always means a user skill; two packages with the same skill name coexist under
 different selectors; the turn-scope predicate, which parses only the `plugin:` form
 (`src/tools/pipeline/plugin-turn-scope.ts:45-60`), returns `null` for a plugin skill,
-which is correct because a plugin owns no tools to scope; and `skill_load` keeps its
-approval gate (`src/tools/skill-load.ts:158-167`, `:208-222`). Uninstalling the plugin
+which is correct because a plugin owns no tools to scope; and `skill_load` needs
+no card, because installing the plugin was the consent. Uninstalling the plugin
 removes its skills from the map; nothing was copied into `~/.ave/skills/`.
 
 ---
@@ -975,7 +975,7 @@ Two entry points produce the same draft:
   include by reference, and authored text for new skills, prompts and routine
   templates), `plugin_studio_read` (read a draft back), and `plugin_studio_validate`
   (run §4.4 and return diagnostics). They are `source: "builtin"` tools with the
-  `meta` category, approval-gated like `skill_load`, model-visible, and they write only
+  `meta` category, approval-gated, model-visible, and they write only
   under the draft directory (§4.3). They never install, publish, export, or read a
   secret. The conversation ends at the same review page as the form.
 

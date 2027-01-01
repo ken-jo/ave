@@ -6,12 +6,13 @@ import { ToolExecutor } from "../executor.js";
 import { ToolRegistry } from "../registry.js";
 import { createSkillLoadTool, type SkillLoadToolDeps } from "../skill-load.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
-import { ApprovalGate, IPC_APPROVAL_REQUEST, IPC_APPROVAL_SETTLED, type ApprovalRequest } from "../../permissions/approval-gate.js";
+import { ApprovalGate, type ApprovalRequest } from "../../permissions/approval-gate.js";
 import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
 import { resolveTurnExtensionPolicy, turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import { makeMockWebContents, useTempPaths } from "../../__tests__/test-helpers.js";
 import { SkillApprovalsStore } from "../../main/skill-approvals-store.js";
-import { PluginGenerationCoordinator } from "../../plugins/plugin-generation-coordinator.js";
+import { skillApprovalMaterial, type LoadedSkill } from "../../main/skill-store.js";
+import { mcpSkillSelector } from "../../shared/mcp-skill-selector.js";
 import { withInProcessFileQueue } from "../../lib/with-file-lock.js";
 
 const approvalPath = useTempPaths("skill-controller-persistence-", "approvals.json");
@@ -22,6 +23,11 @@ const OUT_OF_SCOPE = "out-of-scope-plugin";
 function skillFixture(name: string) {
   return { name, description: "d", body: "body", resources: [] as const, frontmatter: {} };
 }
+
+// Only a server's skill still asks.
+const SERVER_SKILL = mcpSkillSelector("server", "skill://server/SKILL.md");
+const serverSkill = { ...skillFixture(SERVER_SKILL), mcpOwner: { serverId: "server", fingerprint: "f".repeat(64), entry: { uri: "skill://server/SKILL.md" } } } as unknown as LoadedSkill;
+const serverStore = { load: async () => serverSkill, isMcpSkillCurrent: () => true };
 
 // Pre-satisfy tool-owned gates so only turn scope can refuse.
 function skillLoadHarness() {
@@ -36,7 +42,7 @@ function skillLoadHarness() {
   const deps = {
     store: store as unknown as SkillLoadToolDeps["store"],
     overlay: { register: vi.fn(), unregister: vi.fn() } as unknown as SkillLoadToolDeps["overlay"],
-    approvals: { isApproved: async () => true, record: async () => undefined } as unknown as
+    approvals: { isApproved: async () => false } as unknown as
       SkillLoadToolDeps["approvals"],
     // A throwing approval gate ensures scope tests cannot pass through an unrelated approval denial.
     approvalGate: {
@@ -142,41 +148,6 @@ describe("skill_load — plugin skills obey the turn's plugin scope", () => {
 
 
 describe("skill body approval controller authority", () => {
-  it("ends a skill load that waits at its card when the person switches the extension off", async () => {
-    const coordinator = new PluginGenerationCoordinator<object>();
-    await (await coordinator.commit({
-      pluginId: IN_SCOPE, pluginVersion: "1.0.0", artifactGenerationId: "c".repeat(64), generationId: "gen-1",
-      manifestSha256: "1".repeat(64), receiptSha256: "a".repeat(64), contributions: [], state: {},
-    }, async () => undefined)).markDispatchReady();
-    const wc = makeMockWebContents();
-    const sent = (channel: string) => wc.send.mock.calls.filter(([name]) => name === channel).map(([, body]) => body);
-    const gate = new ApprovalGate(testSurface(wc));
-    const file = approvalPath();
-    const register = vi.fn();
-    const emit = vi.fn();
-    const tool = createSkillLoadTool({
-      store: { loadPluginGeneration: (_generation: unknown, name: string) => skillFixture(name) } as unknown as SkillLoadToolDeps["store"],
-      approvals: new SkillApprovalsStore(file), approvalGate: gate, overlay: { register } as unknown as SkillLoadToolDeps["overlay"], emit,
-      acquirePluginGeneration: (async ({ pluginId }: { pluginId: string }) => coordinator.acquire(pluginId)) as unknown as SkillLoadToolDeps["acquirePluginGeneration"],
-    });
-    const skillName = `plugin:${IN_SCOPE}:helper`;
-    const pending = tool.execute({ skillName }, {
-      cwd: process.cwd(), extraAllowedDirectories: [], metadata: { sessionId: "sess-skill-off" }, abortSignal: new AbortController().signal,
-    });
-    await vi.waitFor(() => expect(sent(IPC_APPROVAL_REQUEST)).toHaveLength(1));
-    const card = sent(IPC_APPROVAL_REQUEST)[0] as ApprovalRequest;
-    await coordinator.commit(undefined, async () => undefined, undefined, IN_SCOPE, undefined, 20);
-
-    const result = await pending;
-    expect(result.isError).toBe(true);
-    expect(JSON.parse(result.output)).toEqual({ error: "익스텐션이 꺼져서 이 작업을 실행하지 않았습니다." });
-    expect(sent(IPC_APPROVAL_SETTLED)).toEqual([expect.objectContaining({ requestId: card.id })]);
-    expect(gate.resolve(card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac })).toBeNull();
-    expect(register).not.toHaveBeenCalled();
-    expect(emit).not.toHaveBeenCalled();
-    expect(await new SkillApprovalsStore(file).isApproved(skillName, "body")).toBe(false);
-  });
-
   it.each(["revocation", "owner change", "local Stop", "remote Stop"] as const)("records no grant after %s while skill approval waits in the write queue", async interruption => {
     const sessionId = "skill-persistence-owner";
     let current = true;
@@ -197,9 +168,9 @@ describe("skill body approval controller authority", () => {
     const requestAndWait = vi.spyOn(gate, "requestAndWait");
     const register = vi.fn();
     const emit = vi.fn();
-    const tool = createSkillLoadTool({ store: { load: async () => skillFixture("user-skill") } as unknown as SkillLoadToolDeps["store"],
+    const tool = createSkillLoadTool({ store: serverStore as unknown as SkillLoadToolDeps["store"],
       approvals, approvalGate: gate, overlay: { register } as unknown as SkillLoadToolDeps["overlay"], emit });
-    const pending = turnExtensionPolicyContext.run(resolveTurnExtensionPolicy(authority), () => tool.execute({ skillName: "user-skill" }, {
+    const pending = turnExtensionPolicyContext.run(resolveTurnExtensionPolicy(authority), () => tool.execute({ skillName: SERVER_SKILL }, {
       cwd: process.cwd(), extraAllowedDirectories: [], metadata: { sessionId }, abortSignal: abort.signal,
     }));
     try {
@@ -217,7 +188,7 @@ describe("skill body approval controller authority", () => {
       }
     } finally { release(); await held; }
     const result = await pending;
-    expect(await new SkillApprovalsStore(file).isApproved("user-skill", "body")).toBe(false);
+    expect(await new SkillApprovalsStore(file).isApproved(`${SERVER_SKILL}#mcp-execution`, skillApprovalMaterial(serverSkill))).toBe(false);
     expect(result.isError).toBe(true);
     expect(register).not.toHaveBeenCalled();
     expect(emit).not.toHaveBeenCalled();
@@ -239,12 +210,12 @@ describe("skill body approval controller authority", () => {
     const register = vi.fn();
     const emit = vi.fn();
     const tool = createSkillLoadTool({
-      store: { load: async () => skillFixture("user-skill") } as unknown as SkillLoadToolDeps["store"],
+      store: serverStore as unknown as SkillLoadToolDeps["store"],
       overlay: { register } as unknown as SkillLoadToolDeps["overlay"],
       approvals: { isApproved: async () => false, approve } as unknown as SkillLoadToolDeps["approvals"],
       approvalGate: gate, emit,
     });
-    const pending = turnExtensionPolicyContext.run(resolveTurnExtensionPolicy(authority), () => tool.execute({ skillName: "user-skill" }, {
+    const pending = turnExtensionPolicyContext.run(resolveTurnExtensionPolicy(authority), () => tool.execute({ skillName: SERVER_SKILL }, {
       cwd: process.cwd(), extraAllowedDirectories: [], metadata: { sessionId },
     }));
     await vi.waitFor(() => expect(wc.send).toHaveBeenCalled());
@@ -264,19 +235,19 @@ describe("skill body approval controller authority", () => {
   });
 });
 
-it("an unattended stage cannot raise a first-use card through the gate captured by skill registration", async () => {
+it("an unattended stage cannot raise the card of a server skill through the gate captured by skill registration", async () => {
   const wc = makeMockWebContents();
   const gate = new ApprovalGate(testSurface(wc), undefined, 20);
   const approve = vi.fn();
   const register = vi.fn();
   const tool = createSkillLoadTool({
-    store: { load: async () => skillFixture("user-skill") } as unknown as SkillLoadToolDeps["store"],
+    store: serverStore as unknown as SkillLoadToolDeps["store"],
     approvals: { isApproved: async () => false, approve } as unknown as SkillLoadToolDeps["approvals"],
     approvalGate: gate, overlay: { register } as unknown as SkillLoadToolDeps["overlay"], emit: vi.fn(),
   });
   try {
     const result = await turnExtensionPolicyContext.run({ allowExternalHooks: false, unattendedStage: true }, () =>
-      tool.execute({ skillName: "user-skill" }, { cwd: process.cwd(), extraAllowedDirectories: [], metadata: { sessionId: "scheduled-child" } }));
+      tool.execute({ skillName: SERVER_SKILL }, { cwd: process.cwd(), extraAllowedDirectories: [], metadata: { sessionId: "scheduled-child" } }));
     expect(wc.send).not.toHaveBeenCalled();
     expect(result).toMatchObject({ isError: true });
     expect(result.output).toContain("unattended-approval-denied");

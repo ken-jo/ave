@@ -78,6 +78,12 @@ async function reportMissingChildrenUnder(file: string): Promise<void> {
   }) as typeof filesystem.lstatSync);
 }
 
+/** Whether the profile refuses to create, remove or rename `path`, by a filter of its own or one it shares with its neighbours. */
+function heldInPlace(profile: string, path: string): boolean {
+  return profile.split("\n").filter(line => line.startsWith("(deny file-write-unlink file-write-create ")).some(line =>
+    line.includes(`(literal "${path}")`) || [...line.matchAll(/\(regex #"([^"]*)"\)/gu)].some(([, regex]) => new RegExp(regex as string, "u").test(path)));
+}
+
 describe("mandatory sandbox control-file writes", () => {
   let root: string;
   beforeEach(async () => {
@@ -144,7 +150,7 @@ describe("mandatory sandbox control-file writes", () => {
       lookups: posixPolicyLookups(root, true),
     });
     const profile = request.seatbelt.profileOverride;
-    expect(profile).toContain(`(literal "${entry}")`);
+    expect(heldInPlace(profile, entry)).toBe(true);
     expect(profile).toContain(`(subpath "${target}")`);
     if (process.env.AVE_REQUIRE_SANDBOX_CASES === "1") {
       const probe = [
@@ -195,7 +201,7 @@ describe("mandatory sandbox control-file writes", () => {
       }, { floors, lookups, allowWrite: mandatory.allowWrite, routingPins: mandatory.routingPins }).profile;
       for (const link of [bridge, nestedLink, entry]) {
         expect(mandatory.routingPins).toContain(link);
-        expect(profile).toContain(`(literal "${link}")`);
+        expect(heldInPlace(profile, link)).toBe(true);
       }
       expect(profile).toContain(`(subpath "${target}")`);
 
