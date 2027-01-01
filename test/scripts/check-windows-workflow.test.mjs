@@ -758,6 +758,11 @@ it("derives independent receipts for preparation, validation and shard jobs", as
   for (const [job, ids] of Object.entries(expected)) {
     const manifest = containedSteps(workflow, job);
     assert.deepEqual(manifest.map(({ id }) => id), ids);
+    if (job === "windows-dev-boot") {
+      const probe = "node --import tsx scripts/check-core-stdio.ts build-evidence/windows-core/x64/x86_64-pc-windows-msvc/release/ave-core.exe";
+      assert.deepEqual(manifest.filter(({ invocation }) => invocation.startsWith(probe)).map(({ invocation }) => invocation),
+        [probe, `${probe} --windows-sharing`, `${probe} --windows-recovery`]);
+    }
     const lines = windowsRunSteps(workflow).filter(({ jobId }) => jobId === job)
       .flatMap(({ lines }) => lines).filter(line => line.includes("run-in-job.mjs"))
       .map(line => line.trim().replace("node .github/scripts/run-in-job.mjs ", ""));
