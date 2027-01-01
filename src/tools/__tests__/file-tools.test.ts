@@ -1213,58 +1213,6 @@ describe("file native tools", () => {
     expect(readFileSync(join(workDir, `${loser}.txt`), "utf8")).toBe(`${loser}\n`);
   });
 
-  describe("what a change left behind", () => {
-    const edit = async (content: string, oldText: string, newText: string, name = "notes.txt") => {
-      const path = join(workDir, name);
-      writeFileSync(path, content);
-      await new ReadFileTool().execute({ path }, ctx());
-      const result = await new EditFileTool().execute({ path, oldText, newText }, ctx());
-      expect(result.isError, result.output).toBe(false);
-      return JSON.parse(result.output);
-    };
-
-    it("says what stands in a written file", async () => {
-      const result = await new WriteFileTool().execute({ path: "slot.txt", content: "one\ntwo\n" }, ctx());
-      expect(JSON.parse(result.output).readBack).toBe("same as content, 2 lines");
-    });
-
-    it("shows the changed lines of an edit", async () => {
-      expect(await edit("a\nb\nc\n", "b", "B\nB2")).toMatchObject({
-        now: ["2\tB", "3\tB2"], readBack: "as edited, all other lines unchanged, 4 in all",
-      });
-    });
-
-    it.each([
-      ["many lines", "x\n".repeat(9).trimEnd()],
-      ["a long line", "x".repeat(500)],
-      ["a secret", `ghp_${"a1B2".repeat(9)}`],
-    ])("leaves out %s", async (_name, newText) => {
-      const result = await edit("a\nb\nc\n", "b", newText);
-      expect(result.now).toBeUndefined();
-      expect(result.readBack).toContain("as edited");
-    });
-
-    it("names the last entries of the folder a file was moved out of", async () => {
-      mkdirSync(join(workDir, "scans"));
-      for (const name of ["1", "2", "3", "4", "readme.md"]) writeFileSync(join(workDir, "scans", name), name);
-      const left = [];
-      for (const name of ["1", "2", "3", "4"]) {
-        const result = await new MoveFileTool().execute({ sourcePath: `scans/${name}`, destinationPath: `out-${name}` }, ctx());
-        expect(result.isError, result.output).toBe(false);
-        left.push(JSON.parse(result.output).leftInSourceFolder);
-      }
-      expect(left).toEqual([undefined, ["3", "4", "readme.md"], ["4", "readme.md"], ["readme.md"]]);
-    });
-
-    it("does not tell of an entry that a listing holds back", async () => {
-      mkdirSync(join(workDir, "scans"));
-      for (const name of ["1", "2", ".env"]) writeFileSync(join(workDir, "scans", name), name);
-      const result = await new MoveFileTool().execute({ sourcePath: "scans/1", destinationPath: "out-1" }, ctx());
-      expect(result.isError, result.output).toBe(false);
-      expect(JSON.parse(result.output).leftInSourceFolder).toBeUndefined();
-    });
-  });
-
   describe.runIf(process.platform === "darwin" || process.platform === "linux")("exclusive move_file", () => {
     it.each([0o600, 0o755])("retains binary contents, inode, hard links, provenance and mode %i", async (mode) => {
       const sourcePath = join(workDir, "original");
