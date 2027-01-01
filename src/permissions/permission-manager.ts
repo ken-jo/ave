@@ -2888,13 +2888,13 @@ export class PermissionManager {
       || context.onlyFileReads === true && shellExecution.runsSandboxed && !context.shellEscalated && floor === undefined);
     const readsPowerShell = !containedReadAnalysis && hostPlan?.platform === "win32" && isPowerShellStartupPinned(hostPlan.platform, hostPlan);
     const workPlan = toolName === "bash" ? parsed?.analysis.ok ? planBashWork(parsed.analysis.program) : undefined
-      : readsPowerShell ? powerShellPaths?.work : undefined;
+      : readsPowerShell ? powerShellPaths?.work ?? powerShellPaths?.code : undefined;
     // The commands of a PowerShell text of literal words that Ave reads completely, though not what each program does.
-    const shownPlan = workPlan ?? (toolName === "powershell" && readsPowerShell ? powerShellPaths?.shown : undefined);
-    const inProject = shownPlan && context.invocationCwd !== undefined ? createProjectMembership(context.invocationCwd) : undefined;
+    const shownPlan = toolName === "powershell" ? readsPowerShell ? powerShellPaths?.work ?? powerShellPaths?.shown : undefined : workPlan;
+    const inProject = (shownPlan ?? workPlan) && context.invocationCwd !== undefined ? createProjectMembership(context.invocationCwd) : undefined;
     const workDialect = toolName === "powershell" ? toolName : "bash";
     const staysInProject = (plan = workPlan) => context.invocationCwd !== undefined && conversationCwd !== undefined && plan !== undefined && inProject !== undefined &&
-      (shellPaths ?? powerShellPaths)?.paths.every(path => isPlainProjectPath(path, inProject)) === true &&
+      (plan === powerShellPaths?.code ? powerShellPaths?.commandPaths : (shellPaths ?? powerShellPaths)?.paths)?.every(path => isPlainProjectPath(path, inProject)) === true &&
       workStaysInProject(plan, conversationCwd, context.invocationCwd, workDialect);
     const isolatedRootCommand = nativeShell && !turnPolicy?.unattendedStage && !isStagedTurnSource(overlayTriggerOrigin) &&
       context.sessionId !== undefined && approvalConversationRoot(context.sessionId) === context.sessionId &&
