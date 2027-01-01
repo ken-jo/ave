@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "v
 
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { configureHostResources } from "../../main/host-resources.js";
+import { inspectPowerShellPermissionPaths, parsePowerShellCommand, powerShellStartedCommands } from "../../permissions/rules/powershell-exfiltration.js";
 import * as powerShellStartup from "../../shared/powershell-startup-policy.js";
 import { findPowerShellAstPathViolation, findPowerShellCommandPathViolation, type PowerShellAstSummary } from "../shell-tools.js";
 
@@ -61,6 +62,27 @@ describe.runIf(process.platform === "win32")("switches of Windows programs in Po
     expect(await read("cmd /c npm test")).toBeNull();
   });
 
+  describe("a program's name that cmd ends at a slash", () => {
+    it.each([
+      ["node/temp/x.js", "node /temp/x.js"], ["python/temp/x.py", "python /temp/x.py"], ["more/temp/x", "more /temp/x"], ["node.exe/temp/x.js a", "node.exe /temp/x.js a"],
+      ["powershell/enc AAAA", "powershell /enc AAAA"], ["taskkill/im node.exe", "taskkill /im node.exe"], ["findstr/s word a.txt", "findstr /s word a.txt"],
+      ["robocopy/mir a b", "robocopy /mir a b"], ["sudo/x a", "sudo /x a"], ["echo a & node/temp/x.js", "echo a & node /temp/x.js"], ["(@node/temp/x.js)", "(@node /temp/x.js)"],
+      ["cmd/c node/temp/x.js", "cmd /c node /temp/x.js"], ["cmd /c cmd /c powershell/enc AAAA", "cmd /c cmd /c powershell /enc AAAA"],
+    ])("refuses %s as it refuses %s", (glued, spaced) => {
+      expect(check(["cmd", "/c", spaced])).not.toBeNull();
+      expect(check(["cmd", "/c", glued])?.reason.replaceAll(glued, spaced)).toBe(check(["cmd", "/c", spaced])?.reason);
+      expect(check(["cmd", "/c", ...glued.split(" ")])).not.toBeNull();
+      const shown = (text: string) => inspectPowerShellPermissionPaths(`cmd /c "${text}"`, root).paths.map(({ lexical, effect }) => [lexical, effect]);
+      expect(shown(glued)).toEqual(shown(spaced));
+      const started = (text: string) => powerShellStartedCommands(parsePowerShellCommand(`cmd /c "${text}"`));
+      expect(started(glued)?.slice(1)).toEqual(started(spaced)?.slice(1));
+    });
+
+    it.each([["tasklist/v"], ["findstr/i word a.txt"], ["dir/b src"], ["cmd/c npm test"]])("runs %s", (text) => expect(check(["cmd", "/c", text])).toBeNull());
+
+    it.each([[">nul powershell -enc AAAA"], ["2>nul node /temp/x.js"], ["src\\tool.exe/temp/x"], ["./tool/temp/x"]])("keeps %s", (text) => expect(check(["cmd", "/c", text])).not.toBeNull());
+  });
+
   describe("words that are names for a native program", () => {
     beforeAll(() => {
       writeFileSync(join(root, "kept.txt"), "");
@@ -84,5 +106,16 @@ describe.runIf(process.platform === "win32")("switches of Windows programs in Po
 
     it.each([["Get-Content", "web:x"], ["Get-Content", "HEAD~1"], ["Get-Content", "~"], [".\\run.ps1", "env:x"], ["Use-Tool", "env:x"]])("keeps PowerShell's own reading for %s %s", (...command) =>
       expect(check(command)).not.toBeNull());
+  });
+});
+
+describe.runIf(process.platform !== "win32")("a colon in a file name outside Windows", () => {
+  it("judges the whole name, which may be a link out of the project", () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "colon-names-")));
+    onTestFinished(() => cleanupTmpDir(root));
+    symlinkSync("/", join(root, "web:x"));
+    const summary: PowerShellAstSummary = { errors: [], unsupported: [], members: [], redirections: [], commands: [{ name: "tool", text: "tool web:x",
+      arguments: ["tool", "web:x"].map((text) => ({ kind: "literal" as const, text, value: text })) }] };
+    expect(findPowerShellAstPathViolation(summary, root, root, [], true)).not.toBeNull();
   });
 });

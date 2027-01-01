@@ -40,6 +40,7 @@ import { createKeyMaterialPathMatcher, createPermissionPathEvidence, keepProject
 import { aveHome } from "../../shared/ave-home.js";
 import { isPowerShellFilesystemSyntax, localDriveAlias, modelShellPath, powerShellProviderPathReadings } from "../../shared/shell-native-path.js";
 import { resolveShellFilesystemPath } from "../../shared/shell-filesystem-path.js";
+import { separateCmdPrograms } from "../../shared/windows-native-command-operands.js";
 import { archiveProgram, CURRENT_BRANCH, type FolderListings, inspectImplicitGitWriteTargets, inspectPosixShellPermissionPaths, reachesDriveRoot, inspectUnknownNativeWriteArguments, inspectUnknownNativeWriteLocation, isProvenGitRead, protectedFilesFound, wildcardFilePattern } from "../../tools/shell-path-policy.js";
 import { shellQuote } from "../../lib/shell-resolver.js";
 import { homedir } from "node:os";
@@ -1646,7 +1647,7 @@ function startedFromWords(name: string, argv: readonly string[], depth: number):
     return given === undefined || given.length === 0 ? [] : text(given.join(" "));
   }
   if (name === "cmd") return (after(/^\/[ck]$/iu) ?? []).join(" ").split(/&&?|\|\|?|[\r\n]/u)
-    .flatMap((part) => command(part.trim().replace(/^[@"(]+|[")]+$/gu, "").split(/\s+/u).filter(Boolean)));
+    .flatMap((part) => command(separateCmdPrograms(part.trim().replace(/^[@"(]+|[")]+$/gu, "")).split(/\s+/u).filter(Boolean)));
   if (name === "start-process") {
     const given = after(/^-a[a-z]*$/iu);
     const file = after(/^-f[a-z]*$/iu)?.[0] ?? (args[0]?.startsWith("-") ? undefined : args[0]);
