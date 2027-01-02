@@ -275,7 +275,7 @@ export function RemoteSurfacesTab({ api, sectionTarget = null, showAll = false }
         <section aria-labelledby="own-computer-moved" className="grid gap-3 rounded-lg bg-card p-4 text-body-sm shadow-(--depth-plane)" data-testid="own-computer-moved">
           <h3 id="own-computer-moved" className="font-semibold">{t("connections.movedTitle")}</h3>
           <p role="status">{t("connections.movedText", { names: moved.join(", ") })}</p>
-          <div><Button type="button" size="sm" onClick={() => { void renewKey(); }} data-testid="renew-work-key">{t("connections.newKey")}</Button></div>
+          <div><Button type="button" onClick={() => { void renewKey(); }} data-testid="renew-work-key">{t("connections.newKey")}</Button></div>
         </section>
       ) : null}
       {newcomers.map((computer) => (
@@ -286,8 +286,8 @@ export function RemoteSurfacesTab({ api, sectionTarget = null, showAll = false }
           onCut={() => change(() => api.ownComputers.cut(computer.id))}
         />
       ))}
-      {connections !== null && computers === null ? <p role="alert" className="text-body-sm text-destructive">{t("connections.unavailable")}</p> : null}
-      {failed ? <p role="alert" className="text-body-sm text-destructive">{t("ownComputers.changeFailed")}</p> : null}
+      {connections !== null && computers === null ? <p role="alert" className="text-body-sm ave-mark-destructive">{t("connections.unavailable")}</p> : null}
+      {failed ? <p role="alert" className="text-body-sm ave-mark-destructive">{t("ownComputers.changeFailed")}</p> : null}
       <Tabs value={tab} onValueChange={(next) => openTab(next as ConnectionTab)}>
         <TabsList aria-label={t("settingsContent.tabRemoteSurfaces")} className="h-auto max-w-full flex-wrap justify-start">
           {TABS.map(({ id, labelKey }) => <TabsTrigger key={id} value={id} data-testid={`connections-tab-${id}`}>{t(labelKey)}</TabsTrigger>)}
@@ -306,11 +306,11 @@ export function RemoteSurfacesTab({ api, sectionTarget = null, showAll = false }
               {computers ? <Rows>
                 {computers.tailscale && computers.available ? (
                   <Row name={t("connections.addComputerRow")} detail={t("connections.addComputerHint")}>
-                    <Button type="button" size="sm" variant="outline" onClick={() => { setAdding(true); void refresh(); }} data-testid="own-computers-add">{t("ownComputers.add")}</Button>
+                    <Button type="button" variant="outline" onClick={() => { setAdding(true); void refresh(); }} data-testid="own-computers-add">{t("ownComputers.add")}</Button>
                   </Row>
                 ) : (
                   <Row name={t("connections.needsTailscale")} detail={t("connections.needsTailscaleHint")}>
-                    <Button type="button" size="sm" variant="outline" onClick={() => setExpandedRowIds((open) => open.includes(TAILNET_ROW) ? open : [...open, TAILNET_ROW])}>{t("ownComputers.setUpTailscale")}</Button>
+                    <Button type="button" variant="outline" onClick={() => setExpandedRowIds((open) => open.includes(TAILNET_ROW) ? open : [...open, TAILNET_ROW])}>{t("ownComputers.setUpTailscale")}</Button>
                   </Row>
                 )}
               </Rows> : null}
@@ -334,14 +334,14 @@ export function RemoteSurfacesTab({ api, sectionTarget = null, showAll = false }
             <div className="grid gap-3">
               {computers ? <Rows>
                 <Row name={t("connections.giveRow")} detail={t(ngrok ? "connections.giveHintKey" : "connections.giveHint")}>
-                  {ngrok ? <Button type="button" size="sm" variant="outline" onClick={() => setWorkDialog("connect")} data-testid="enter-work-key">{t("connections.enterKey")}</Button> : null}
+                  {ngrok ? <Button type="button" variant="outline" onClick={() => setWorkDialog("connect")} data-testid="enter-work-key">{t("connections.enterKey")}</Button> : null}
                 </Row>
                 <Row name={t("connections.takeRow")} detail={t(ngrok || canPermit.length > 0 ? "connections.takeHint" : computers.incoming.length ? "connections.takeAllPermitted" : "connections.takeNeedsRemote")}>
-                  {ngrok || canPermit.length > 0 ? <Button type="button" size="sm" variant="outline" onClick={() => { setKeyFolders([]); setWorkDialog("grant"); }} data-testid="grant-work">{t("connections.grant")}</Button> : null}
+                  {ngrok || canPermit.length > 0 ? <Button type="button" variant="outline" onClick={() => { setKeyFolders([]); setWorkDialog("grant"); }} data-testid="grant-work">{t("connections.grant")}</Button> : null}
                 </Row>
                 {key && keyLeft ? (
                   <Row name={t("connections.keyWaiting")} detail={t("connections.keyLeft", { left: keyLeft })} way="ngrok">
-                    <Button type="button" size="sm" variant="outline" onClick={() => setWorkDialog("key")} data-testid="show-work-key">{t("connections.showKey")}</Button>
+                    <Button type="button" variant="outline" onClick={() => setWorkDialog("key")} data-testid="show-work-key">{t("connections.showKey")}</Button>
                   </Row>
                 ) : null}
               </Rows> : null}

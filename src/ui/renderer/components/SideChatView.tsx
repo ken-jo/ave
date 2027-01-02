@@ -14,7 +14,7 @@ import { Composer, ComposerFrame, captureComposerKeyboardIntent, composerDropZon
 import { BoundSurfaceChip, type BoundSurface } from "./BoundSurfaceChip.js";
 import { registerComposerTarget } from "../preview/composer-targets.js";
 import { ComposerApiKeyChip, ComposerVisionUnsupportedHint, resolveComposerRuntimeGates } from "./ChatComposerDock.js";
-import { AttachButton, ComposerShellTasksHelp, TurnControlButton } from "./InputActionBar.js";
+import { AttachButton, AttachLimitHint, ComposerShellTasksHelp, TurnControlButton } from "./InputActionBar.js";
 import { MessageQueuePanel } from "./MessageQueuePanel.js";
 import { GuideReplyShownContext } from "../onboarding/GuideShownMark.js";
 import { useSideChat } from "../hooks/use-side-chat.js";
@@ -606,7 +606,7 @@ function SideChatSession({
           type="button"
           variant="ghost"
           size="sm"
-          className="h-6 gap-1 px-1.5 text-dense"
+          className="gap-1"
           onClick={() => void startNew()}
           // Disabled mid-stream: starting a new session mutates the shared side loop; the main handler aborts the in-flight turn
           // first, but blocking the affordance avoids the surprising "New drops my streaming reply".
@@ -627,7 +627,7 @@ function SideChatSession({
         data-testid="side-chat-transcript"
       >
         {paneError ? (
-          <div className="text-micro text-destructive" role="alert" data-testid="side-chat-pane-error">{paneError}</div>
+          <div className="text-micro ave-mark-destructive" role="alert" data-testid="side-chat-pane-error">{paneError}</div>
         ) : null}
         {entries.length === 0 ? (
           // keep-all: Korean wraps between words, not inside one, in the narrow rail.
@@ -654,8 +654,8 @@ function SideChatSession({
         <Button
           type="button"
           size="sm"
-          variant="secondary"
-          className="absolute bottom-3 right-3 z-20 h-7 rounded-full px-2.5 text-dense shadow-(--depth-plane)"
+          variant="outline"
+          className="absolute bottom-3 right-3 z-20    shadow-(--depth-plane)"
           onClick={() => scrollChatToBottom("smooth")}
           data-testid="side-chat-jump-to-bottom"
         >
@@ -777,6 +777,7 @@ function SideChatSession({
                 runtimeImageAttachmentProvider ?? runtimeFileAttachmentProvider
               }
             />
+            {attachmentSlotsFull(attachments) ? <AttachLimitHint /> : null}
             <div className="ml-auto flex shrink-0 items-center gap-1.5">
               {sessionId && <ComposerShellTasksHelp api={shellTasksApi} sessionId={sessionId} composerRef={composerRef} />}
               <TurnControlButton

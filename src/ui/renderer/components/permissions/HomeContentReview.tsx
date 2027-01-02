@@ -75,11 +75,11 @@ export function HomeContentReview() {
   };
 
   if (review === null || (review.rows.length === 0 && review.unavailable === undefined && !approvedThisSession)) {
-    return error !== null ? <p role="alert" data-testid="home-trust-error" className="text-body-sm text-destructive">{error || t("permissionsTab.homeTrustActionFailed")}</p> : null;
+    return error !== null ? <p role="alert" data-testid="home-trust-error" className="text-body-sm ave-mark-destructive">{error || t("permissionsTab.homeTrustActionFailed")}</p> : null;
   }
   const snapshotId = review.snapshotId;
   return (
-    <section data-testid="home-trust-review" className="space-y-2 rounded-lg border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) p-3 text-body-sm">
+    <section data-testid="home-trust-review" className="space-y-2 rounded-lg border border-warning-fill bg-warning-wash p-3 text-body-sm">
       <h3 className="font-semibold">{t("permissionsTab.homeTrustTitle")}</h3>
       {review.unavailable !== undefined ? (
         <p data-testid="home-trust-unavailable" className="break-all">{review.unavailable === "recovery"
@@ -138,7 +138,7 @@ export function HomeContentReview() {
           <Button size="sm" variant="outline" onClick={() => setRestartOpen(true)}>{t("permissionsTab.sandboxRestartNow")}</Button>
         </div>
       )}
-      {error !== null && <p role="alert" data-testid="home-trust-error" className="text-body-sm text-destructive">{error || t("permissionsTab.homeTrustActionFailed")}</p>}
+      {error !== null && <p role="alert" data-testid="home-trust-error" className="text-body-sm ave-mark-destructive">{error || t("permissionsTab.homeTrustActionFailed")}</p>}
       <HoldWhileClosing>{removing !== null && (
 <Dialog open onOpenChange={(next) => { if (!next && !busy) setRemoving(null); }}>
         <DialogContent size="sm">
@@ -147,7 +147,7 @@ export function HomeContentReview() {
             <DialogDescription className="break-all">{t(removing?.damaged ? "permissionsTab.homeTrustRemoveDamagedDescription" : "permissionsTab.homeTrustRemoveDescription", { path: removing === null ? "" : removing.damaged ? shownKey(removing.key) : removing.path })}</DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button variant="secondary" disabled={busy} onClick={() => setRemoving(null)}>{t("permissionsTab.homeTrustRemoveCancel")}</Button>
+            <Button variant="outline" disabled={busy} onClick={() => setRemoving(null)}>{t("permissionsTab.homeTrustRemoveCancel")}</Button>
             <Button variant="destructive" data-testid="home-trust-remove-confirm" disabled={busy} onClick={() => {
               const row = removing;
               setRemoving(null);

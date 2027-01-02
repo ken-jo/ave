@@ -117,7 +117,7 @@ export function WorkflowDecisionCard({ review, itemId, stageName, api, onChanged
           <Button type="button" size="sm" variant="outline" {...decisionProps("reject")} onClick={() => void submit("reject")} disabled={disabled}>{t("workflowTemplates.rejectJoin")}</Button>
         </div>
       </>}
-      {error && <p role="alert" className="text-destructive">{t(error)}</p>}
+      {error && <p role="alert" className="ave-mark-destructive">{t(error)}</p>}
     </section>
   );
 }

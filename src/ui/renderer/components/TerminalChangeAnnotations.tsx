@@ -8,7 +8,7 @@ import { observeTerminalFileReview, publishTerminalFileReview, publishTerminalFi
 
 const REVIEW_REFRESH_MS = 1500;
 const ANNOTATION_NAMED_FILES = 2;
-const ANNOTATION_ACTION_CLASS = "shrink-0 text-warning hover:underline focus-visible:outline focus-visible:outline-1 focus-visible:outline-ring";
+const ANNOTATION_ACTION_CLASS = "shrink-0 ave-mark-warning hover:underline focus-visible:outline focus-visible:outline-1 focus-visible:outline-ring";
 const NO_ANCHORS = { subscribe: () => () => {}, version: () => 0 };
 
 /** Paths inside the terminal's physical cwd read as the user typed them (`Makefile`, `scripts/build.sh`). */
@@ -134,7 +134,7 @@ function TerminalChangeAnnotation({ slot, names, command, actionable, sentence, 
   const full = textColumns(`# ⚠ ${sentence}`) + (actionable ? 1 + textColumns(button) : 0);
   const compact = textColumns("⚠") + (actionable ? 1 + textColumns(button) : 0);
   const form = slot.columns >= full ? "full" : slot.columns >= compact ? "compact" : "glyph";
-  const glyph = <span className={actionable ? "text-warning" : undefined}>⚠</span>;
+  const glyph = <span className={actionable ? "text-warning-fill" : undefined}>⚠</span>;
   return (
     <div className={`flex h-full min-w-0 items-center gap-2 overflow-hidden whitespace-nowrap font-mono text-dense leading-none ${actionable ? "text-muted-foreground" : "text-muted-foreground/(--opacity-strong)"}`}
       title={`${sentence}\n$ ${command}\n${names.join("\n")}`}

@@ -59,17 +59,18 @@ export function TokenProgressRing({
 
   const strokeColor =
     pct < 50
-      ? "hsl(var(--success))"
+      ? "hsl(var(--success-fill))"
       : pct < 80
-        ? "hsl(var(--warning))"
-        : "hsl(var(--destructive))";
+        ? "hsl(var(--warning-fill))"
+        : "hsl(var(--destructive-fill))";
 
   const ring = (
-    // A peer of the command and attach buttons beside it: the same outline plate and box, the ring drawn at icon size.
+    // A readout, not a command: no plate (docs/DESIGN.md, Depth: no convex without a press), the dense box as its target.
     <Button
       type="button"
-      variant="outline"
+      variant="ghost"
       size="icon-sm"
+      className="text-muted-foreground"
       data-testid="token-progress-ring"
       title={t("tokenProgressRing.projectedInputTitle")}
       aria-label={t("tokenProgressRing.projectedInputAriaLabel", { pct: String(pct) })}
@@ -128,7 +129,7 @@ export function TokenProgressRing({
             </div>
           )}
           {typeof tpmPct === "number" && (
-            <div className={`flex justify-between gap-3 ${isTpmBound ? "text-warning" : "opacity-70"}`}>
+            <div className={`flex justify-between gap-3 ${isTpmBound ? "ave-mark-warning" : "opacity-70"}`}>
               <span>{t("tokenProgressRing.tpmLabel")}</span>
               <span>{formatTokensExact(tpmLimit!)} ({tpmPct}%)</span>
             </div>

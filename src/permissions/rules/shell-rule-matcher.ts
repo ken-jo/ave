@@ -8,9 +8,9 @@ import {
 import { isDestructiveShellText } from "../reviewer/risk-classifier.js";
 import { MAX_SHELL_ANALYSIS_TOKENS } from "../../shared/shell-analysis-limits.js";
 import { isShellFloorLiteralData } from "./shell-floor-policy.js";
+import { literalShellBodies } from "../../shared/shell-literal-bodies.js";
 import { isDestructiveShellArgv, noReusableRuleReason, MAX_LITERAL_COMMAND_LENGTH, SHELLS } from "./shell-prefix-values.js";
 import { errorMessage } from "../../shared/error-message.js";
-import { literalShellBodies } from "../../shared/shell-literal-bodies.js";
 import { readCommandLineText } from "./project-work.js";
 import { literalRuleWord, type RuleSpecifier } from "./rule-specifier.js";
 import { literalShellWord } from "./shell-exfiltration.js";
@@ -339,9 +339,10 @@ export type ShellRuleEvaluation = {
   | { decision: null; askMatch?: never }
 );
 
-/** The commands in the text that a shell gets on its standard input or from a wrapper, as the judgement of project work reads them. */
+/** The commands that the line hands on, in shell text or behind a carrier such as `npx`, as the judgement of project work reads them.
+ * For deny rules only (owner decision 2026-12-25); ask and allow rules judge the command as written. */
 function handedOnCommands(program: ShellStatement): readonly ShellRuleCommand[] {
-  return readCommandLineText(program).handedOn.map((argv) => ({ argv, rawWords: argv, raw: argv.join(" "), allowBlockers: [] }));
+  return readCommandLineText(program).carried.map((argv) => ({ argv, rawWords: argv, raw: argv.join(" "), allowBlockers: [] }));
 }
 
 /** These commands and those in the fixed text they give a nested shell. For deny rules only (owner decision 2026-12-25); ask and allow rules judge the command as written. */

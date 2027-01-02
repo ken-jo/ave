@@ -160,9 +160,8 @@ export function OverlayCard({
             {showNav && (
               <>
                 <Button
-                  size="sm"
+                  size="icon-sm"
                   variant="ghost"
-                  className="h-7 w-7 p-0"
                   data-testid="overlay-card-prev"
                   aria-label={t("overlayCard.prevAriaLabel")}
                   disabled={queueIndex <= 1}
@@ -171,9 +170,8 @@ export function OverlayCard({
                   <ChevronLeft className="h-3.5 w-3.5" />
                 </Button>
                 <Button
-                  size="sm"
+                  size="icon-sm"
                   variant="ghost"
-                  className="h-7 w-7 p-0"
                   data-testid="overlay-card-next"
                   aria-label={t("overlayCard.nextAriaLabel")}
                   disabled={queueIndex >= queueTotal}
@@ -186,7 +184,7 @@ export function OverlayCard({
             <Button
               size="sm"
               variant="ghost"
-              className="h-7 gap-1 px-2 text-micro"
+              className="gap-1"
               data-testid="routine-card-dismiss"
               aria-label={t("overlayCard.closeAriaLabel")}
               onClick={onDismiss}
@@ -274,7 +272,7 @@ export function OverlayCard({
               <Button
                 size="sm"
                 variant="ghost"
-                className="mt-1 h-6 gap-1 px-1 text-dense text-muted-foreground hover:text-foreground"
+                className="mt-1 gap-1 text-muted-foreground hover:text-foreground"
                 data-testid="overlay-card-expand-toggle"
                 aria-expanded={expanded}
                 onClick={() => onExpandedChange(!expanded)}
@@ -310,7 +308,7 @@ export function OverlayCard({
             <Button
               size="sm"
               variant="ghost"
-              className="h-7 text-micro text-muted-foreground hover:text-foreground"
+              className="text-muted-foreground hover:text-foreground"
               data-testid="overlay-card-disposition-never"
               onClick={dispositions.onNever}
             >
@@ -319,19 +317,18 @@ export function OverlayCard({
             <Button
               size="sm"
               variant="ghost"
-              className="h-7 text-micro text-muted-foreground hover:text-foreground"
+              className="text-muted-foreground hover:text-foreground"
               data-testid="overlay-card-disposition-later"
               onClick={dispositions.onLater}
             >
               {t("overlayCard.proposalLaterButton")}
             </Button>
             <Button
-              size="sm"
-              variant="default"
-              className="h-7 text-micro"
+ size="sm"
+ variant="default"
               data-testid="overlay-card-disposition-accept"
-              onClick={dispositions.onAccept}
-            >
+ onClick={dispositions.onAccept}
+>
               {primaryActionLabel ?? t("overlayCard.pluginPrimaryAction")}
             </Button>
           </div>
@@ -342,7 +339,7 @@ export function OverlayCard({
               <Button
                 size="sm"
                 variant="ghost"
-                className="h-7 text-micro text-muted-foreground hover:text-foreground"
+                className="text-muted-foreground hover:text-foreground"
                 data-testid="overlay-card-secondary-action"
                 onClick={secondaryAction.onClick}
               >
@@ -350,12 +347,11 @@ export function OverlayCard({
               </Button>
             ) : null}
             <Button
-              size="sm"
-              variant="default"
-              className="h-7 text-micro"
+ size="sm"
+ variant="default"
               data-testid="overlay-card-primary-action"
-              onClick={onPrimaryAction}
-            >
+ onClick={onPrimaryAction}
+>
               {primaryActionLabel ?? (kind === "plugin" || kind === "host" ? t("overlayCard.pluginPrimaryAction") : t("overlayCard.routinePrimaryAction"))}
             </Button>
           </div>

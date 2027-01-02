@@ -12,6 +12,6 @@ export function InstalledPluginAlerts({ api, pluginId, onOpen }: { api: AveApi; 
   const allOff = kinds.length > 0 && kinds.every((row) => !row.choice.enabled);
   return <div className="space-y-1 pt-2" data-testid="installed-plugin-alerts">
     <p className="text-micro">{failed ? t("alerts.loadFailed") : t(allOff ? "alerts.availableAllOff" : "alerts.available", { count: kinds.length })}</p>
-    <Button variant="outline" size="sm" onClick={() => onOpen(pluginId)}>{t("alerts.openSettings")}</Button>
+    <Button variant="outline" onClick={() => onOpen(pluginId)}>{t("alerts.openSettings")}</Button>
   </div>;
 }

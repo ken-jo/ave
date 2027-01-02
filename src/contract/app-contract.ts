@@ -93,13 +93,6 @@ export type PluginRegistryState = "readable" | "pending-review" | "unreadable";
 
 export const CHANNELS = {
   transcript: {
-    open: "ave:transcript:open",
-    read: "ave:transcript:read",
-    locate: "ave:transcript:locate",
-    ack: "ave:transcript:ack",
-    cancel: "ave:transcript:cancel",
-    close: "ave:transcript:close",
-    changed: "ave:transcript:changed",
     transfer: "ave:transcript:transfer",
   },
   chat: {
@@ -1020,12 +1013,6 @@ export function isPublicChannel(channel: string): channel is PublicChannel {
  */
 export const CHANNEL_GESTURE: Record<string, "required" | "none"> = {
   [CHANNELS.app.relaunch]: "required",
-  [CHANNELS.transcript.open]: "none",
-  [CHANNELS.transcript.read]: "none",
-  [CHANNELS.transcript.locate]: "none",
-  [CHANNELS.transcript.ack]: "none",
-  [CHANNELS.transcript.cancel]: "none",
-  [CHANNELS.transcript.close]: "none",
   // ── public subset (reads + chat send) — gesture: none ──
   [CHANNELS.chat.send]: "none",
   [CHANNELS.chat.sessions]: "none",

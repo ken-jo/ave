@@ -152,6 +152,8 @@ export interface ScriptHookInvocationResult {
   rawStdout: string;
   exitCode?: number;
   timedOut: boolean;
+  /** Set by the runner alone. Absent: the decision and its reason are the hook's own. Nothing reads the kind from a text. */
+  failure?: HookFailureReason;
   durationMs: number;
   // Only deliberate exit-2 or structured blocks carry continuation feedback; failures never continue Stop/SubagentStop runs.
   blockFeedback?: string;
@@ -172,18 +174,5 @@ export const MAX_HOOK_STDOUT_BYTES = 64 * 1024;
 
 export const MAX_HOOK_CONTEXT_CHARS = 10_000;
 
-export type HookFailureReason = "timeout" | "nonzero-exit" | "spawn-error" | "bad-output" | "request-failed" | "trust-changed" | "cancelled" | "admission-denied";
-
-export function hookInvocationFailureReason(result: ScriptHookInvocationResult): HookFailureReason | undefined {
-  if (result.timedOut) return "timeout";
-  if (result.decision !== "deny") return undefined;
-  if (result.exitCode !== undefined && result.exitCode !== 0 && result.exitCode !== 2) return "nonzero-exit";
-  if (result.reason.startsWith("hook exited non-zero")) return "nonzero-exit";
-  if (result.reason.startsWith("hook stdout")) return "bad-output";
-  if (result.reason.includes("Hook definition changed")) return "trust-changed";
-  if (result.reason === "Hook execution cancelled") return "cancelled";
-  if (result.reason === "HTTP hook request failed") return "request-failed";
-  if (result.reason.startsWith("hook command denied") || result.reason.startsWith("hook command admission failed")) return "admission-denied";
-  if (result.reason.startsWith("hook spawn error:") || result.reason.startsWith("failed to serialise hook payload:") || result.reason.startsWith("shell unavailable:") || result.reason.startsWith("sandbox unavailable")) return "spawn-error";
-  return undefined;
-}
+/** Why the host refused for a hook that did not answer. "host-error" is any other failure on the host's side. */
+export type HookFailureReason = "timeout" | "nonzero-exit" | "spawn-error" | "bad-output" | "request-failed" | "trust-changed" | "cancelled" | "admission-denied" | "host-error";

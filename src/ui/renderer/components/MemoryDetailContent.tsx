@@ -26,7 +26,7 @@ export function MemoryDetailContent({ detail, onOpenSession, onSameOrigin }: {
   };
   const phase = useLoadingReveal(!detail);
   if (!detail || phase !== "settled") return <LoadingStatus phase={phase} label={t("memorySearchPanel.loading")} />;
-  if (!detail.ok) return <p role="alert" className="text-micro text-destructive">{t("memorySearchPanel.detailFailed")}</p>;
+  if (!detail.ok) return <p role="alert" className="text-micro ave-mark-destructive">{t("memorySearchPanel.detailFailed")}</p>;
   const origin = detail.origin;
   const usage = [...detail.usage.entries].sort((a, b) => b.at.localeCompare(a.at));
   const visibleUsage = usage.filter((row) => via === "all" || row.via === via);
@@ -55,7 +55,7 @@ export function MemoryDetailContent({ detail, onOpenSession, onSameOrigin }: {
     });
   };
   return <div className="min-w-0 space-y-3">
-    {openFailed && <p role="alert" className="text-micro text-destructive">{t("memorySearchPanel.loadFailed")}</p>}
+    {openFailed && <p role="alert" className="text-micro ave-mark-destructive">{t("memorySearchPanel.loadFailed")}</p>}
     <Tabs defaultValue="overview">
       <TabsList className="flex w-full flex-wrap h-auto">
         <TabsTrigger value="overview">{t("memorySearchPanel.overview")}</TabsTrigger>
@@ -100,7 +100,7 @@ export function MemoryDetailContent({ detail, onOpenSession, onSameOrigin }: {
           {[...detail.history.entries].reverse().map((row, index) => <li key={`${row.at}-${index}`} className="space-y-1">
             <div className="flex flex-wrap justify-between gap-2"><span className="font-medium">{row.op === "created" ? t("memorySearchPanel.created") : row.op === "updated" ? t("memorySearchPanel.updated")
               : row.op === "retired" ? t("memorySearchPanel.historyRetired") : row.op === "restored" ? t("memorySearchPanel.historyRestored") : t("memorySaveNotice.delete")}</span><time dateTime={row.at} className="text-muted-foreground">{new Date(row.at).toLocaleString(locale)}</time></div>
-            {row.before !== undefined && <del className="block whitespace-pre-wrap break-words text-destructive">{row.before}</del>}
+            {row.before !== undefined && <del className="block whitespace-pre-wrap break-words ave-mark-destructive">{row.before}</del>}
             {row.after !== undefined && <ins className="block whitespace-pre-wrap break-words">{row.after}</ins>}
             {row.sessionId && <button type="button" disabled={!onOpenSession} className="underline text-muted-foreground" onClick={() => void open(row.sessionId!)}>{t("memorySearchPanel.changeConversation")}</button>}
           </li>)}

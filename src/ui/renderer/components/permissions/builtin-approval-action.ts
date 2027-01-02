@@ -11,6 +11,9 @@ interface BuiltinAction {
   readonly kind: "command" | "path" | "transfer" | "fields" | "spawn" | "upload" | "questions" | "patch";
   readonly fields: readonly string[];
   readonly context: MessageCatalogKey;
+  /** The sentence of an ask about a path outside the project, where "writes a file" would name another act. A transfer has one
+   * for each side that can lie outside, one for both, and one for a side that cannot be told. */
+  readonly outside?: MessageCatalogKey | { readonly source: MessageCatalogKey; readonly destination: MessageCatalogKey; readonly both: MessageCatalogKey; readonly either: MessageCatalogKey };
 }
 
 /** One presentation descriptor per registered builtin; boot-registry coverage rejects missing entries. */
@@ -24,10 +27,14 @@ export const BUILTIN_APPROVAL_ACTIONS = {
   append_file: { title: "toolApprovalDialog.fileActionTitle", kind: "path", fields: ["path","filePath"], context: "toolApprovalDialog.actionContext_file" },
   multi_edit: { title: "toolApprovalDialog.fileActionTitle", kind: "path", fields: ["path","filePath"], context: "toolApprovalDialog.actionContext_file" },
   apply_patch: { title: "toolApprovalDialog.patchActionTitle", kind: "patch", fields: ["patch"], context: "toolApprovalDialog.actionContext_file" },
-  copy_path: { title: "toolApprovalDialog.copyActionTitle", kind: "transfer", fields: ["sourcePath","destinationPath"], context: "toolApprovalDialog.actionContext_file" },
-  extract_archive: { title: "toolApprovalDialog.extractActionTitle", kind: "transfer", fields: ["archivePath","destinationPath"], context: "toolApprovalDialog.actionContext_file" },
-  move_file: { title: "toolApprovalDialog.moveActionTitle", kind: "transfer", fields: ["sourcePath","destinationPath"], context: "toolApprovalDialog.actionContext_file" },
-  delete_file: { title: "toolApprovalDialog.deleteActionTitle", kind: "path", fields: ["path","filePath"], context: "toolApprovalDialog.actionContext_file" },
+  copy_path: { title: "toolApprovalDialog.copyActionTitle", kind: "transfer", fields: ["sourcePath","destinationPath"], context: "toolApprovalDialog.actionContext_file",
+    outside: { source: "dockedApprovalCard.headlineCopyFrom", destination: "dockedApprovalCard.headlineCopyTo", both: "dockedApprovalCard.headlineCopyBoth", either: "dockedApprovalCard.headlineCopyEither" } },
+  extract_archive: { title: "toolApprovalDialog.extractActionTitle", kind: "transfer", fields: ["archivePath","destinationPath"], context: "toolApprovalDialog.actionContext_file",
+    outside: { source: "dockedApprovalCard.headlineExtractFrom", destination: "dockedApprovalCard.headlineExtractTo", both: "dockedApprovalCard.headlineExtractBoth", either: "dockedApprovalCard.headlineExtractEither" } },
+  move_file: { title: "toolApprovalDialog.moveActionTitle", kind: "transfer", fields: ["sourcePath","destinationPath"], context: "toolApprovalDialog.actionContext_file",
+    outside: { source: "dockedApprovalCard.headlineMoveFrom", destination: "dockedApprovalCard.headlineMoveTo", both: "dockedApprovalCard.headlineMoveBoth", either: "dockedApprovalCard.headlineMoveEither" } },
+  delete_file: { title: "toolApprovalDialog.deleteActionTitle", kind: "path", fields: ["path","filePath"], context: "toolApprovalDialog.actionContext_file",
+    outside: "dockedApprovalCard.headlineDelete" },
   view_image: { title: "toolApprovalDialog.viewImageActionTitle", kind: "path", fields: ["path","filePath"], context: "toolApprovalDialog.actionContext_file" },
   read_document: { title: "toolApprovalDialog.readDocumentActionTitle", kind: "path", fields: ["path","filePath"], context: "toolApprovalDialog.actionContext_file" },
   open_document: { title: "toolApprovalDialog.openDocumentActionTitle", kind: "path", fields: ["path","filePath"], context: "toolApprovalDialog.actionContext_file" },
@@ -112,6 +119,41 @@ function pathText(path: string): string {
 /** A path the host resolved is shown with one drive-letter spelling across every card. */
 function hostPathText(path: string): string {
   return pathText(displayHostPath(path));
+}
+
+/**
+ * The headline of an ask about a path outside the project, for a builtin whose act the category's sentence would misname:
+ * the card's title says "delete", "move", "copy" or "unpack", so its sentence says the same. Null leaves the category's sentence.
+ * Which side of a transfer lies outside is the host's fact: the paths it found outside, in the spelling of the transfer's own
+ * source and destination (src/tools/__tests__/executor-in-project-write.test.ts holds the spellings together). Where the
+ * host names only the one path it asks about, the sentence says no more than that path; where no side can be told, it says so.
+ */
+export function builtinOutsidePathHeadline(request: ApprovalRequest, t: TranslateFn): string | null {
+  if (request.source !== "builtin" || !Object.hasOwn(BUILTIN_APPROVAL_ACTIONS, request.toolName)) return null;
+  const descriptor: BuiltinAction = BUILTIN_APPROVAL_ACTIONS[request.toolName as keyof typeof BUILTIN_APPROVAL_ACTIONS];
+  if (descriptor.outside === undefined) return null;
+  if (typeof descriptor.outside === "string") return t(descriptor.outside);
+  const scope = request.approvalMemory?.kind === "key" ? request.approvalMemory.scope : undefined;
+  const asked = request.outOfAllowedDir?.candidatePath;
+  if (scope?.kind !== "transfer" || !asked) return t(descriptor.outside.either);
+  const outside = request.outOfAllowedDir?.outsidePaths ?? [asked];
+  const source = outside.includes(scope.sourcePath);
+  const destination = outside.includes(scope.destinationPath);
+  return t(source && destination ? descriptor.outside.both : source ? descriptor.outside.source : destination ? descriptor.outside.destination : descriptor.outside.either);
+}
+
+/**
+ * What an approved transfer does to a file that is already at its destination. A move can be asked to replace it; a copy and
+ * an unpacking refuse a destination that exists. The host knows the request's flag, not whether a file is there now, so the
+ * sentence is conditional.
+ */
+export function builtinReplacementNote(request: ApprovalRequest, t: TranslateFn): string | null {
+  if (request.source !== "builtin" || !Object.hasOwn(BUILTIN_APPROVAL_ACTIONS, request.toolName)) return null;
+  const descriptor: BuiltinAction = BUILTIN_APPROVAL_ACTIONS[request.toolName as keyof typeof BUILTIN_APPROVAL_ACTIONS];
+  if (descriptor.kind !== "transfer") return null;
+  const scope = request.approvalMemory?.kind === "key" ? request.approvalMemory.scope : undefined;
+  const replaces = scope?.kind === "transfer" ? scope.overwrite : isRecord(request.args) && request.args.overwrite === true;
+  return replaces ? t("toolApprovalDialog.replacesIfPresent") : null;
 }
 
 export function builtinApprovalAction(request: ApprovalRequest, t: TranslateFn): { title: string; primary: string } {

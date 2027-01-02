@@ -209,7 +209,7 @@ export function DiagnosticsSection({ defaultDateFrom, defaultDateTo }: Diagnosti
     return () => { restoreRefreshFocus.current = document.activeElement === button; };
   }, []);
   const refreshButton = (
-    <Button ref={refreshRef} data-settings-transient="true" size="sm" className="h-8 gap-1" variant="outline" onClick={() => void refreshLogs()}>
+    <Button ref={refreshRef} data-settings-transient="true" className="gap-1" variant="outline" onClick={() => void refreshLogs()}>
       {logErr && <RotateCw className="size-3" aria-hidden="true" />}
       {t("diagnosticsTab.logRefresh")}
     </Button>
@@ -235,22 +235,22 @@ export function DiagnosticsSection({ defaultDateFrom, defaultDateTo }: Diagnosti
         {consentLoading && <p role="status" className="text-dense text-muted-foreground">{t("diagnosticsTab.bundleConsentLoading")}</p>}
         {consentLoadError && (
           <div className="space-y-2">
-            <p role="alert" className="text-dense text-destructive">{consentLoadError}</p>
-            <Button data-settings-transient="true" size="sm" variant="outline" onClick={() => void loadConsent(true)} disabled={consentLoading}>{t("common.retry")}</Button>
+            <p role="alert" className="text-dense ave-mark-destructive">{consentLoadError}</p>
+            <Button data-settings-transient="true" variant="outline" onClick={() => void loadConsent(true)} disabled={consentLoading}>{t("common.retry")}</Button>
           </div>
         )}
-        {saveError && <p role="alert" className="text-dense text-destructive">{saveError}</p>}
+        {saveError && <p role="alert" className="text-dense ave-mark-destructive">{saveError}</p>}
         {includeCrashDumps === true && (
-          <p className="text-dense text-warning">{t("diagnosticsTab.bundleCrashDumpWarning")}</p>
+          <p className="text-dense ave-mark-warning">{t("diagnosticsTab.bundleCrashDumpWarning")}</p>
         )}
         <div className="flex items-center gap-2">
-          <Button data-settings-transient="true" size="sm" className="h-8" onClick={() => void handleExport()} disabled={exporting || saving || consentLoading || includeCrashDumps === null}>
+          <Button data-settings-transient="true" onClick={() => void handleExport()} disabled={exporting || saving || consentLoading || includeCrashDumps === null}>
             {exporting ? t("diagnosticsTab.bundleExporting") : t("diagnosticsTab.bundleExportButton")}
           </Button>
           {exportMsg && <span className="text-dense text-muted-foreground">{exportMsg}</span>}
         </div>
         {exportErr && (
-          <div className="rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-3 py-2 text-micro text-destructive">
+          <div className="rounded-md border border-destructive-fill bg-destructive-wash px-3 py-2 text-micro text-foreground [&>svg]:text-destructive-fill">
             {exportErr}
           </div>
         )}
@@ -263,7 +263,6 @@ export function DiagnosticsSection({ defaultDateFrom, defaultDateTo }: Diagnosti
         actions={
           <div className="flex items-center gap-2">
             <NativeSelect
-              size="sm"
               className="w-28"
               data-settings-transient="true"
               aria-label={t("diagnosticsTab.logLevel")}
@@ -282,9 +281,9 @@ export function DiagnosticsSection({ defaultDateFrom, defaultDateTo }: Diagnosti
         }
       >
         {logErr ? (
-          <div className="flex flex-wrap items-center gap-2 rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-3 py-2">
+          <div className="flex flex-wrap items-center gap-2 rounded-md border border-destructive-fill bg-destructive-wash px-3 py-2">
             <div role="alert" className="flex min-w-0 grow items-center gap-2 text-dense text-foreground">
-              <CircleAlert className="size-3.5 shrink-0 text-destructive" aria-hidden="true" />
+              <CircleAlert className="size-3.5 shrink-0 text-destructive-fill" aria-hidden="true" />
               <span className="[overflow-wrap:anywhere]">{logErr}</span>
             </div>
             {refreshButton}
@@ -303,13 +302,13 @@ export function DiagnosticsSection({ defaultDateFrom, defaultDateTo }: Diagnosti
         data-settings-section="diagnostics-crash"
         title={t("diagnosticsTab.crashSectionTitle")}
         actions={
-          <Button data-settings-transient="true" size="sm" className="h-8" variant="outline" onClick={() => void refreshCrashes()}>
+          <Button data-settings-transient="true" variant="outline" onClick={() => void refreshCrashes()}>
             {t("diagnosticsTab.logRefresh")}
           </Button>
         }
       >
         {crashErr && (
-          <div className="rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-3 py-2 text-micro text-destructive">
+          <div className="rounded-md border border-destructive-fill bg-destructive-wash px-3 py-2 text-micro text-foreground [&>svg]:text-destructive-fill">
             {crashErr}
           </div>
         )}

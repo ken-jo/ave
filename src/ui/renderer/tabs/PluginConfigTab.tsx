@@ -59,7 +59,7 @@ function HomePrivacyDoctorEntry({ subscribeToSettings }: { subscribeToSettings?:
 
   return (
     <section aria-labelledby="home-privacy-doctor-title" data-testid="ave-home-permissions-unverified"
-      className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-dense text-warning">
+      className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-dense text-foreground [&>svg]:text-warning-fill">
       <h3 id="home-privacy-doctor-title" className="font-semibold">{t("pluginConfigTab.homePrivacyDoctorTitle")}</h3>
       <p className="break-all">{error.path}</p>
       <p>{homePrivacyReasonText(error)}</p>
@@ -163,7 +163,7 @@ function PluginRuntimeArm({ plugin, surface }: { plugin: PluginCardSummary; surf
       data-testid={`plugin-config:doctor-arm:${plugin.id}`}
       data-arm={plugin.arm}
       data-confinement={plugin.confinement}
-      className="mt-1 break-words text-dense text-destructive/(--opacity-intense)"
+      className="mt-1 break-words text-dense ave-mark-destructive"
     >
       <span className="font-medium">{t("pluginConfigTab.runtimeArmLabel")}</span>: {line}
     </p>
@@ -231,15 +231,15 @@ function PluginPreparationStatusPanel({ plugin }: { plugin: PluginCardSummary })
     : t("pluginConfigTab.prepPhasePending");
   const message = status?.message ?? t("pluginConfigTab.preparingRuntime");
   return (
-    <div className="space-y-2 rounded-sm bg-warning/(--opacity-subtle) px-3 py-2" aria-live="polite">
+    <div className="space-y-2 rounded-sm bg-warning-wash px-3 py-2" aria-live="polite">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 space-y-0.5">
-          <div className="text-tiny font-medium uppercase text-warning">{t("pluginConfigTab.preparationStatusLabel")}</div>
+          <div className="text-tiny font-medium uppercase ave-mark-warning">{t("pluginConfigTab.preparationStatusLabel")}</div>
           <div className="text-micro font-medium text-foreground">{phaseLabel}</div>
           <div className="break-words text-dense text-muted-foreground">{message}</div>
         </div>
         {progressPct !== null && (
-          <div className="shrink-0 font-mono text-dense text-warning tabular-nums">{progressPct}%</div>
+          <div className="shrink-0 font-mono text-dense ave-mark-warning tabular-nums">{progressPct}%</div>
         )}
       </div>
       <div data-depth="sink" data-depth-role="track" className="h-1.5 w-full overflow-hidden rounded-full bg-sink shadow-(--depth-sink)">
@@ -247,7 +247,7 @@ function PluginPreparationStatusPanel({ plugin }: { plugin: PluginCardSummary })
             pulse, the one loop a running task may show. */}
         <div
           data-testid="plugin-preparation-progress-fill"
-          className={`ave-track-fill h-full rounded-full bg-warning ${progressPct === null ? "w-1/3 ave-working-pulse" : "w-full"}`}
+          className={`ave-track-fill h-full rounded-full bg-warning-fill ${progressPct === null ? "w-1/3 ave-working-pulse" : "w-full"}`}
           style={progressPct === null ? undefined : ({ "--progress": `${progressPct / 100}` } as CSSProperties)}
         />
       </div>
@@ -944,8 +944,8 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
       )}</HoldWhileClosing>
       <NoticeLiveRegion toast={banner} />
       {(configRead.error || Object.values(otherSettings).some((snapshot) => snapshot.error)) && (
-        <p role="alert" className="text-micro text-destructive">{t("pluginConfigTab.errorLoadConfig")}
-          <Button size="sm" variant="outline" onClick={() => setRegistryRevision((revision) => revision + 1)}>{t("common.retry")}</Button>
+        <p role="alert" className="text-micro ave-mark-destructive">{t("pluginConfigTab.errorLoadConfig")}
+          <Button variant="outline" onClick={() => setRegistryRevision((revision) => revision + 1)}>{t("common.retry")}</Button>
         </p>
       )}
       {banner && (
@@ -956,15 +956,13 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
 
       <div className="flex flex-wrap items-center justify-end gap-2">
         <Button
-          size="sm"
-          variant="outline"
-          className="h-7 text-micro"
+ variant="outline"
           data-testid="plugin-config:install-folder"
-          onClick={() => {
+ onClick={() => {
             requestDirectInstall();
             onNavigate?.("marketplace");
           }}
-        >
+>
           {t("pluginConfigTab.installFromFolder")}
         </Button>
       </div>
@@ -974,7 +972,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
           role="alert"
           data-testid="plugin-config:registry-unreadable"
           data-state={registryState}
-          className="space-y-0.5 rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-dense text-warning"
+          className="space-y-0.5 rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-dense text-foreground [&>svg]:text-warning-fill"
         >
           <p className="font-medium">{t("pluginConfigTab.registryUnreadableTitle")}</p>
           <p>
@@ -1022,7 +1020,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                       {p.loadStatus === "loaded" && (
                         <span
                           data-testid={`plugin-config:row-status:${p.id}`}
-                          className="inline-block rounded-full bg-success/(--opacity-soft) px-1.5 py-px text-tiny font-medium text-success"
+                          className="inline-block rounded-full bg-success-wash px-1.5 py-px text-tiny font-medium text-foreground [&>svg]:text-success-fill"
                         >
                           {t("pluginConfigTab.statusLoaded")}
                         </span>
@@ -1030,7 +1028,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                       {p.loadStatus === "preparing" && (
                         <span
                           data-testid={`plugin-config:row-status:${p.id}`}
-                          className="inline-block rounded-full bg-warning/(--opacity-soft) px-1.5 py-px text-tiny font-medium text-warning"
+                          className="inline-block rounded-full bg-warning-wash px-1.5 py-px text-tiny font-medium text-foreground [&>svg]:text-warning-fill"
                         >
                           {t(p.restarting ? "pluginConfigTab.statusRestarting" : "pluginConfigTab.statusPreparing")}
                         </span>
@@ -1038,7 +1036,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                       {p.loadStatus === "failed" && (
                         <span
                           data-testid={`plugin-config:row-status:${p.id}`}
-                          className="inline-block rounded-full bg-destructive/(--opacity-soft) px-1.5 py-px text-tiny font-medium text-destructive"
+                          className="inline-block rounded-full bg-destructive-wash px-1.5 py-px text-tiny font-medium text-foreground [&>svg]:text-destructive-fill"
                         >
                           {t("pluginConfigTab.statusFailed")}
                         </span>
@@ -1046,7 +1044,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                       {(p.stopping || p.enableKept) && (
                         <span
                           data-testid={`plugin-config:row-status:${p.id}`}
-                          className="inline-block rounded-full bg-warning/(--opacity-soft) px-1.5 py-px text-tiny font-medium text-warning"
+                          className="inline-block rounded-full bg-warning-wash px-1.5 py-px text-tiny font-medium text-foreground [&>svg]:text-warning-fill"
                         >
                           {t("pluginConfigTab.statusStopping")}
                         </span>
@@ -1066,7 +1064,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                           quiet for the happy-path. Click → detail panel handles login flow. */}
                       {p.auth && isRuntimeCallablePlugin(p) && authStatuses.get(p.id)?.kind === "unauthed" && (
                         <span
-                          className="inline-block rounded-full bg-destructive/(--opacity-soft) px-1.5 py-px text-tiny font-medium text-destructive"
+                          className="inline-block rounded-full bg-destructive-wash px-1.5 py-px text-tiny font-medium text-foreground [&>svg]:text-destructive-fill"
                           title={t("pluginConfigTab.unauthTitle")}
                         >
                           🔒 {t("pluginConfigTab.statusUnauthed")}
@@ -1074,7 +1072,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                       )}
                     </div>
                     {p.loadStatus === "preparing" && p.preparationStatus?.message && (
-                      <div className="mt-1 line-clamp-2 text-tiny text-warning/(--opacity-intense)">
+                      <div className="mt-1 line-clamp-2 text-tiny ave-mark-warning">
                         {p.preparationStatus.message}
                       </div>
                     )}
@@ -1100,7 +1098,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                       {selectedPluginStopping ? (
                         <span
                           data-testid={`plugin-config:detail-status:${selectedPlugin.id}`}
-                          className="inline-block rounded-full bg-warning/(--opacity-soft) px-1.5 py-px text-tiny font-medium text-warning"
+                          className="inline-block rounded-full bg-warning-wash px-1.5 py-px text-tiny font-medium text-foreground [&>svg]:text-warning-fill"
                         >
                           {/* Mounted only while stopping, so a screen reader announces the change. */}
                           <span role="status" data-testid={`plugin-config:stopping:${selectedPlugin.id}`}>
@@ -1111,14 +1109,14 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                         selectedPlugin.loadStatus === "loaded" ? (
                           <span
                             data-testid={`plugin-config:detail-status:${selectedPlugin.id}`}
-                            className="inline-block rounded-full bg-success/(--opacity-soft) px-1.5 py-px text-tiny font-medium text-success"
+                            className="inline-block rounded-full bg-success-wash px-1.5 py-px text-tiny font-medium text-foreground [&>svg]:text-success-fill"
                           >
                             {t("pluginConfigTab.statusLoaded")}
                           </span>
                         ) : selectedPlugin.loadStatus === "preparing" || selectedPlugin.enableKept ? (
                           <span
                             data-testid={`plugin-config:detail-status:${selectedPlugin.id}`}
-                            className="inline-block rounded-full bg-warning/(--opacity-soft) px-1.5 py-px text-tiny font-medium text-warning"
+                            className="inline-block rounded-full bg-warning-wash px-1.5 py-px text-tiny font-medium text-foreground [&>svg]:text-warning-fill"
                           >
                             {t(selectedPlugin.enableKept
                               ? "pluginConfigTab.statusStopping"
@@ -1127,7 +1125,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                         ) : selectedPlugin.loadStatus === "failed" ? (
                           <span
                             data-testid={`plugin-config:detail-status:${selectedPlugin.id}`}
-                            className="inline-block rounded-full bg-destructive/(--opacity-soft) px-1.5 py-px text-tiny font-medium text-destructive"
+                            className="inline-block rounded-full bg-destructive-wash px-1.5 py-px text-tiny font-medium text-foreground [&>svg]:text-destructive-fill"
                           >
                             {t("pluginConfigTab.statusFailed")}
                           </span>
@@ -1183,9 +1181,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                     {selectedPlugin.loadStatus === "failed" && (
                       selectedPlugin.installFailureKind === "incompatible-host-protocol" && protocolUpdatePath?.kind === "catalog" ? (
                         <Button
-                          size="sm"
                           variant="outline"
-                          className="h-7 text-micro px-2"
                           data-testid={`plugin-config:protocol-update-button:${selectedPlugin.id}`}
                           onClick={() => {
                             requestUpdateReview([{ key: protocolUpdatePath.key }]);
@@ -1196,9 +1192,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                         </Button>
                       ) : (
                         <Button
-                          size="sm"
                           variant="outline"
-                          className="h-7 text-micro px-2"
                           data-testid={`plugin-config:doctor:${selectedPlugin.id}`}
                           onClick={() => void handleDoctorPlugin(selectedPlugin)}
                           disabled={doctoringId === selectedPlugin.id}
@@ -1210,9 +1204,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                       )
                     )}
                     <Button
-                      size="sm"
                       variant="destructive"
-                      className="h-7 text-micro px-2"
                       data-testid={`plugin-config:remove:${selectedPlugin.id}`}
                       onClick={() => setUninstallTarget(selectedPlugin)}
                       disabled={saving}
@@ -1229,7 +1221,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                     data-testid={`plugin-config:lifecycle-quarantined:${selectedPlugin.id}`}
                     data-grants-retained={String(selectedPlugin.lifecycleQuarantined.grantsRetained)}
                     role="status"
-                    className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-dense text-warning"
+                    className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-dense text-foreground [&>svg]:text-warning-fill"
                   >
                     {t("pluginConfigTab.doctorLifecycleQuarantined")}
                     {selectedPlugin.lifecycleQuarantined.grantsRetained ? ` ${t("pluginConfigTab.doctorLifecycleQuarantinedGrants")}` : ""}
@@ -1240,7 +1232,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                   <p
                     data-testid={`plugin-config:ended-at-stop-limit:${selectedPlugin.id}`}
                     role="status"
-                    className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-dense text-warning"
+                    className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-dense text-foreground [&>svg]:text-warning-fill"
                   >
                     {t("pluginConfigTab.endedAtStopLimit")}
                     {selectedPlugin.loadStatus === "failed" ? ` ${t("pluginConfigTab.endedAtStopLimitSwitch")}` : ""}
@@ -1250,11 +1242,11 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                 {selectedPlugin.loadStatus === "failed" && !selectedPlugin.endedAtStopLimit && (
                   <div
                     data-testid={`plugin-config:doctor-panel:${selectedPlugin.id}`}
-                    className="rounded-md border border-destructive/(--opacity-muted) bg-destructive/(--opacity-subtle) px-3 py-2"
+                    className="rounded-md border border-destructive-fill bg-destructive-wash px-3 py-2"
                   >
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0 space-y-0.5">
-                        <p className="text-micro font-medium text-destructive">
+                        <p className="text-micro font-medium ave-mark-destructive">
                           {selectedPlugin.installFailureKind === "incompatible-app-version"
                             ? t("pluginConfigTab.doctorIncompatibleAppTitle")
                             : selectedPlugin.installFailureKind === "process-entry-unconfined"
@@ -1275,7 +1267,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                                       ? t("pluginConfigTab.doctorLoadCrashTitle")
                                       : t("pluginConfigTab.doctorTitle")}
                         </p>
-                        <p className="text-dense text-destructive/(--opacity-intense)">
+                        <p className="text-dense ave-mark-destructive">
                           {selectedPlugin.installFailureKind === "incompatible-app-version"
                             ? t("pluginConfigTab.doctorIncompatibleAppDescription")
                             : selectedPlugin.installFailureKind === "process-entry-unconfined"
@@ -1298,11 +1290,11 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                         </p>
                         <PluginRuntimeArm plugin={selectedPlugin} surface="doctor" />
                         {selectedPlugin.installFailureMessage ? (
-                          <div className="mt-2 rounded border border-destructive/(--opacity-muted) bg-background/(--opacity-muted) px-2 py-1.5">
-                            <p className="text-tiny font-medium uppercase tracking-wide text-destructive">
+                          <div className="mt-2 rounded border border-destructive-fill bg-background/(--opacity-muted) px-2 py-1.5">
+                            <p className="text-tiny font-medium uppercase tracking-wide ave-mark-destructive">
                               {t("pluginConfigTab.doctorFailureDetailLabel")}
                             </p>
-                            <p className="mt-1 break-words font-mono text-dense leading-snug text-destructive/(--opacity-intense)">
+                            <p className="mt-1 break-words font-mono text-dense leading-snug ave-mark-destructive">
                               {selectedPlugin.installFailureKind === "process-entry-unconfined"
                                 ? t("formatIpcError.processEntryUnconfined")
                                 : selectedPlugin.installFailureKind === "process-entry-requires-pinned-artifact"
@@ -1324,7 +1316,6 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                       </div>
                       {selectedPlugin.retryStartAvailable && !selectedPlugin.lifecycleQuarantined && !selectedPluginRuntimeLoaded && (
                         <Button
-                          size="sm"
                           variant="outline"
                           data-testid={`plugin-config:retry-start:${selectedPlugin.id}`}
                           disabled={retryingStart || doctoringId === selectedPlugin.id}
@@ -1385,7 +1376,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                       {contributionTrustError && (
                         <p
                           role="alert"
-                          className="text-dense text-destructive"
+                          className="text-dense ave-mark-destructive"
                           data-testid={`plugin-config:contribution-trust-error:${selectedPlugin.id}`}
                         >
                           {contributionTrustError}
@@ -1407,7 +1398,6 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                             <Button
                               size="sm"
                               variant={approved ? "outline" : "default"}
-                              className="h-7 px-2 text-micro"
                               disabled={trustUpdating === key}
                               onClick={() => void handleContributionTrust(row, !approved)}
                             >
@@ -1615,13 +1605,13 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                         {entries.map((entry) => (
                           <div key={entry.key} className="flex items-center gap-2">
                             <Input
-                              className="h-7 text-micro font-mono flex-[0_0_30%]"
+                              className="font-mono flex-[0_0_30%]"
                               data-settings-transient="true"
                               value={entry.key}
                               readOnly
                             />
                             <Input
-                              className="h-7 text-micro font-mono flex-1"
+                              className="font-mono flex-1"
                               {...(Object.hasOwn(savedConfig, entry.key)
                                 ? { "data-setting-id": `pluginConfig.${selectedPlugin.id}.${entry.key}` }
                                 : { "data-settings-transient": "true" })}
@@ -1630,8 +1620,6 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                             />
                             <Button
                               variant="danger"
-                              size="sm"
-                              className="h-7 text-micro px-2"
                               onClick={() => handleRemoveEntry(entry.key)}
                             >
                               {t("pluginConfigTab.deleteButton")}
@@ -1645,26 +1633,26 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
 
                     <div className="flex items-center gap-2">
                       <Input
-                        className="h-7 text-micro font-mono flex-[0_0_30%]"
+                        className="font-mono flex-[0_0_30%]"
                         data-settings-transient="true"
                         placeholder="key"
                         value={newKey}
                         onChange={(e) => setNewKey(e.target.value)}
                       />
                       <Input
-                        className="h-7 text-micro font-mono flex-1"
+                        className="font-mono flex-1"
                         data-settings-transient="true"
                         placeholder={t("pluginConfigTab.valuePlaceholder")}
                         value={newValue}
                         onChange={(e) => setNewValue(e.target.value)}
                       />
-                      <Button size="sm" className="h-7 text-micro px-2" onClick={handleAddEntry}>
+                      <Button onClick={handleAddEntry}>
                         {t("pluginConfigTab.addButton")}
                       </Button>
                     </div>
 
                     <div className="flex justify-end">
-                      <Button size="sm" onClick={() => void handleSave()} disabled={saving || !sourceToken}>
+                      <Button onClick={() => void handleSave()} disabled={saving || !sourceToken}>
                         {saving ? t("pluginConfigTab.savingLabel") : t("pluginConfigTab.saveButton")}
                       </Button>
                     </div>
@@ -1678,7 +1666,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
         </div>
       )}
       <SettingsControlActions section="plugin-config-installed" />
-      {alerts.failed && <div role="alert" className="text-micro text-destructive">{t("alerts.loadFailed")} <Button size="sm" variant="outline" onClick={() => void alerts.refresh()}>{t("alerts.retry")}</Button></div>}
+      {alerts.failed && <div role="alert" className="text-micro ave-mark-destructive">{t("alerts.loadFailed")} <Button variant="outline" onClick={() => void alerts.refresh()}>{t("alerts.retry")}</Button></div>}
       {/* Performance section — the former standalone plugin-perf tab was
           merged here ("성능만 병합"); it renders as a section below the
           config content and pulls its own perf stats via the api. */}

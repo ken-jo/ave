@@ -1,3 +1,4 @@
+import { Button } from "../../../components/ui/button.js";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { X } from "lucide-react";
 import { BrowserFavicon } from "./BrowserFavicon.js";
@@ -52,6 +53,6 @@ export function BrowserWorkspaceCard({ api, tab, visible, mode, active = false, 
   return <li ref={ref} className={`relative min-w-0 rounded border ${active ? `border-transparent ${SELECTED_ROW_RAISE}` : ""}`} data-tab-id={tab.tabId} data-active={active}>
     {onOpen ? <button type="button" className="block w-full min-w-0 p-2 text-left" aria-label={title} aria-pressed={active} onClick={onOpen}>{content}</button>
       : <div className="p-2">{content}</div>}
-    {onClose && <button type="button" className="absolute right-1 top-1 rounded p-1 hover:bg-accent" aria-label={t("chatPreviewRail.closeTab")} title={t("chatPreviewRail.closeTab")} onClick={onClose}><X aria-hidden="true" className="size-3.5" /></button>}
+    {onClose && <Button type="button" variant="ghost" size="icon-sm" className="absolute right-0.5 top-0.5" aria-label={t("chatPreviewRail.closeTab")} title={t("chatPreviewRail.closeTab")} onClick={onClose}><X aria-hidden="true" /></Button>}
   </li>;
 }
