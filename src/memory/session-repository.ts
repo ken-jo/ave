@@ -233,7 +233,7 @@ export interface FileSnapshot {
   tooLarge: boolean;
 }
 
-export function statPathIfPresent(path: string): Omit<FileSnapshot, "content" | "tooLarge"> | null {
+function statPathIfPresent(path: string): Omit<FileSnapshot, "content" | "tooLarge"> | null {
   let fd: number | null = null;
   try {
     fd = openSync(path, "r");
