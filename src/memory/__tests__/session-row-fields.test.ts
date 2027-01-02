@@ -7,6 +7,7 @@ import { MemoryManager } from "../memory-manager.js";
 import { toSessionListRow } from "../session-repository.js";
 import { sessionStorePath } from "../../shared/session-store-path.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { metadataIfReadable } from "../session-metadata-read.js";
 
 const SESSION = "aaaaaaaa-1111-2222-3333-444444444444";
 
@@ -32,7 +33,7 @@ describe("updateSessionRowFields", () => {
     });
     await mm.sessions.updateSessionRowFields(SESSION, { title: "이름 바꾼 대화" });
 
-    const metadata = mm.sessions.loadSessionMetadata(SESSION);
+    const metadata = metadataIfReadable(mm.sessions.readSessionMetadataStrict(SESSION));
     expect(metadata?.title).toBe("이름 바꾼 대화");
     expect(metadata?.projectRoot).toBe("/ws/alpha");
     expect(metadata?.projectName).toBe("alpha");
@@ -54,7 +55,7 @@ describe("updateSessionRowFields", () => {
     });
     await mm.sessions.updateSessionRowFields(SESSION, { archivedAt: null });
 
-    const metadata = mm.sessions.loadSessionMetadata(SESSION);
+    const metadata = metadataIfReadable(mm.sessions.readSessionMetadataStrict(SESSION));
     expect(metadata?.archivedAt).toBeUndefined();
     // Undefined leaves unread unchanged, allowing unarchive without marking read.
     expect(metadata?.unreadSince).toBe("2026-08-27T01:00:00.000Z");
@@ -63,7 +64,7 @@ describe("updateSessionRowFields", () => {
   it("keeps a title the user typed rather than cutting it to a few words", async () => {
     const typed = "회의록 정리와 후속 액션 아이템 추출까지 한 번에 처리한 대화";
     await mm.sessions.updateSessionRowFields(SESSION, { title: typed });
-    expect(mm.sessions.loadSessionMetadata(SESSION)?.title).toBe(typed);
+    expect(metadataIfReadable(mm.sessions.readSessionMetadataStrict(SESSION))?.title).toBe(typed);
   });
 
   it("refuses a malformed session id instead of writing somewhere else", async () => {
@@ -81,7 +82,7 @@ describe("saveSessionTasks", () => {
       { id: "b", content: "write report", status: "in_progress" },
     ]);
 
-    const metadata = mm.sessions.loadSessionMetadata(SESSION);
+    const metadata = metadataIfReadable(mm.sessions.readSessionMetadataStrict(SESSION));
     expect(metadata?.tasks).toEqual([
       { id: "a", content: "scan folder", status: "completed" },
       { id: "b", content: "write report", status: "in_progress" },
@@ -93,11 +94,11 @@ describe("saveSessionTasks", () => {
   it("survives a later field-level update and is dropped by an empty list", async () => {
     await mm.sessions.saveSessionTasks(SESSION, [{ id: "a", content: "one", status: "pending" }]);
     await mm.sessions.updateSessionRowFields(SESSION, { title: "renamed" });
-    expect(mm.sessions.loadSessionMetadata(SESSION)?.tasks).toEqual([{ id: "a", content: "one", status: "pending" }]);
+    expect(metadataIfReadable(mm.sessions.readSessionMetadataStrict(SESSION))?.tasks).toEqual([{ id: "a", content: "one", status: "pending" }]);
 
     await mm.sessions.saveSessionTasks(SESSION, []);
-    expect(mm.sessions.loadSessionMetadata(SESSION)?.tasks).toBeUndefined();
-    expect(mm.sessions.loadSessionMetadata(SESSION)?.title).toBe("renamed");
+    expect(metadataIfReadable(mm.sessions.readSessionMetadataStrict(SESSION))?.tasks).toBeUndefined();
+    expect(metadataIfReadable(mm.sessions.readSessionMetadataStrict(SESSION))?.title).toBe("renamed");
   });
 
   it("keeps only well-formed items when reading a sidecar", async () => {
@@ -109,7 +110,7 @@ describe("saveSessionTasks", () => {
         "not an item" as never,
       ],
     });
-    expect(mm.sessions.loadSessionMetadata(SESSION)?.tasks).toEqual([{ id: "ok", content: "fine", status: "pending" }]);
+    expect(metadataIfReadable(mm.sessions.readSessionMetadataStrict(SESSION))?.tasks).toEqual([{ id: "ok", content: "fine", status: "pending" }]);
   });
 });
 
@@ -159,9 +160,9 @@ describe("findPaneSession", () => {
 
   it("reads the pane back from the metadata it was saved in", async () => {
     await mm.sessions.saveSessionMetadata(SESSION, { sessionKind: "main", paneTabId: "terminal:w-2" });
-    expect(mm.sessions.loadSessionMetadata(SESSION)?.paneTabId).toBe("terminal:w-2");
+    expect(metadataIfReadable(mm.sessions.readSessionMetadataStrict(SESSION))?.paneTabId).toBe("terminal:w-2");
     await mm.sessions.saveSessionMetadata(SESSION, { sessionKind: "main", paneTabId: "" });
-    expect(mm.sessions.loadSessionMetadata(SESSION)?.paneTabId).toBeUndefined();
+    expect(metadataIfReadable(mm.sessions.readSessionMetadataStrict(SESSION))?.paneTabId).toBeUndefined();
     expect(mm.sessions.findPaneSession("terminal:w-2")).toBeUndefined();
   });
 });

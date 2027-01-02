@@ -81,6 +81,8 @@ import { checkpointFileMutation, restoreCodeCheckpoint, withCodeCheckpoint } fro
 import type { LoadedSkill } from "../../main/skill-store.js";
 import { t } from "../../i18n/index.js";
 import { TOO_LONG_REFUSALS } from "./support/too-long-refusals.js";
+import { metadataIfReadable } from "../../memory/session-metadata-read.js";
+import { storedMetadata } from "../../__tests__/support/stored-metadata.js";
 
 const SUBSCRIPTION_SELECTION = { kind: "subscription", provider: "codex" } as const;
 
@@ -2803,7 +2805,7 @@ describe("SubAgentRunner — resume metadata + subagent SessionKind (PR-B)", () 
         error: expect.stringContaining("provider not configured"),
       });
       expect(
-        subAgentMemoryManager.sessions.loadSessionMetadata(result.childSessionId),
+        metadataIfReadable(subAgentMemoryManager.sessions.readSessionMetadataStrict(result.childSessionId)),
       ).toMatchObject({
         sessionKind: "subagent",
         originSessionId: "b0590dc4-c31e-4ff6-8106-2b5f6d6325d9",
@@ -2846,9 +2848,9 @@ describe("SubAgentRunner — resume metadata + subagent SessionKind (PR-B)", () 
     );
     try {
       const result = await run();
-      const meta = subAgentMemoryManager.sessions.loadSessionMetadata(
+      const meta = metadataIfReadable(subAgentMemoryManager.sessions.readSessionMetadataStrict(
         result.childSessionId,
-      );
+      ));
       expect(meta).not.toBeNull();
       expect(meta?.sessionKind).toBe("subagent");
       expect(meta?.sourceTools).toEqual(["noop", "read_tool_result_chunk"]);
@@ -2885,9 +2887,9 @@ describe("SubAgentRunner — resume metadata + subagent SessionKind (PR-B)", () 
     );
     try {
       const result = await run();
-      const meta = subAgentMemoryManager.sessions.loadSessionMetadata(
+      const meta = metadataIfReadable(subAgentMemoryManager.sessions.readSessionMetadataStrict(
         result.childSessionId,
-      );
+      ));
       expect(meta?.sessionKind).toBe("subagent");
       expect(meta?.profileModel).toBeUndefined();
       expect(meta?.profileMode).toBeUndefined();
@@ -3013,7 +3015,7 @@ describe("SubAgentRunner A2A bus facade", () => {
         saveSessionMetadata: vi.fn(async () => {
           throw new Error("initial metadata write failed");
         }),
-        loadSessionMetadata: vi.fn(() => null),
+        readSessionMetadataStrict: vi.fn(() => storedMetadata(null)),
         hasSessionMetadataFile: vi.fn(() => false),
       },
     } as unknown as ConstructorParameters<
@@ -3567,7 +3569,7 @@ describe("SubAgentRunner completion mailbox single-shot", () => {
       ...sessionMemory,
       sessions: {
         ...sessionMemory.sessions,
-        hasSessionMetadataFile: (id: string) => sessionMemory.sessions.loadSessionMetadata(id) !== null,
+        hasSessionMetadataFile: (id: string) => metadataIfReadable(sessionMemory.sessions.readSessionMetadataStrict(id)) !== null,
         listSubAgentSessionsForOrigin: vi.fn(() => []),
       },
     } as unknown as ConstructorParameters<
@@ -3888,7 +3890,7 @@ describe("SubAgentRunner activity ordering", () => {
         onTerminal: (result: SubAgentSpawnResult) => {
           timeline.push("terminal");
           terminalResult = structuredClone(result);
-          terminalTaskState = memory.sessions.loadSessionMetadata(result.childSessionId)?.subAgentTaskState;
+          terminalTaskState = metadataIfReadable(memory.sessions.readSessionMetadataStrict(result.childSessionId))?.subAgentTaskState;
         },
       };
       const result = entry === "spawn"

@@ -3,6 +3,7 @@ import type { SessionSearchIndexPolicy, SessionSearchIndexPolicySource } from ".
 import { isAveHomePrivacyVerifiedAtBoot } from "../shared/ave-home.js";
 import { windowsExtensionPlan } from "../shared/sandbox-capability-info.js";
 import { mxcSandboxHomesParent } from "./mxc-runtime-root.js";
+import { getHostWxcExecIdentity, resolveHostWxcExecPath } from "./mxc-windows.js";
 import { checkExtensionRuntimeRootAfterPreparationFailure } from "./windows-extension-start-integrity.js";
 import {
   getSandboxHomesUnavailable,
@@ -125,11 +126,28 @@ export async function refreshWindowsBackgroundAdmission(scope: "all" | "switches
 }
 
 /** The session stores take a refreshed admission for each claimed batch of database work. */
-export function sessionSearchIndexPolicySource(getPreference: () => boolean | undefined): Required<Pick<SessionSearchIndexPolicySource, "refreshSearchIndexPolicy">> {
+export function sessionSearchIndexPolicySource(getPreference: () => boolean | undefined): Required<Pick<SessionSearchIndexPolicySource, "refreshSearchIndexPolicy" | "currentInteractiveSearchPolicy">> {
   return {
     refreshSearchIndexPolicy: async bootQuery => {
       const admission = await refreshWindowsBackgroundAdmission("all", bootQuery);
       return () => admission.searchIndexPolicy(getPreference());
+    },
+    currentInteractiveSearchPolicy: async () => {
+      // Use the process owner's exact successful start. Absence, failure and
+      // an in-flight check all require the ordinary admission path.
+      const owner = WINDOWS_BACKEND_EVIDENCE.container;
+      const receipt = owner.current();
+      if (receipt?.state !== "operational") return;
+      const preference = getPreference();
+      const admission = admissionOver(candidate => candidate === owner ? receipt.state : undefined);
+      try {
+        await resolveHostWxcExecPath(getHostWxcExecIdentity());
+      } catch {
+        if (owner.isCurrent(receipt)) owner.invalidate();
+        return () => "inactive";
+      }
+      return () => owner.isCurrent(receipt) && getPreference() === preference
+        ? admission.searchIndexPolicy(preference) : "inactive";
     },
   };
 }

@@ -253,9 +253,61 @@ pub(super) fn write_acl(
 #[repr(C)]
 struct IoStatus(usize, usize);
 
+// FileNamesInformation chains LONG-aligned records. Only the reported bytes
+// belong to this query, even when a previous batch filled more of the buffer.
+fn visit_batch(
+    mut buffer: &[u32],
+    mut remaining: usize,
+    visit: &mut impl FnMut(&[u16]) -> Result<()>,
+) -> Result<()> {
+    const HEADER: usize = 12;
+    const INVALID: &str = "Repair directory entry is invalid";
+    if remaining > std::mem::size_of_val(buffer) || remaining % 2 != 0 {
+        return Err(INVALID.into());
+    }
+    loop {
+        if remaining < HEADER {
+            return Err(INVALID.into());
+        }
+        let next = buffer[0] as usize;
+        let length = buffer[2] as usize;
+        let extent = if next == 0 { remaining } else { next };
+        if next % 4 != 0 || extent > remaining || length == 0 || length % 2 != 0
+            || length > extent.saturating_sub(HEADER)
+            // Padding may round the record to an 8-byte boundary.
+            || extent - HEADER - length >= 8
+        {
+            return Err(INVALID.into());
+        }
+        // The initialized words are aligned for u16. The name fits this
+        // record, not just the batch. Preserve raw UTF-16 and directory order.
+        let name =
+            unsafe { std::slice::from_raw_parts(buffer.as_ptr().add(3).cast::<u16>(), length / 2) };
+        if !matches!(name, [46] | [46, 46]) {
+            visit(name)?;
+        }
+        if next == 0 {
+            return Ok(());
+        }
+        remaining -= next;
+        buffer = &buffer[next / 4..];
+    }
+}
+
 pub(super) fn entries(handle: &Handle) -> Result<Vec<Vec<u16>>> {
-    let mut buffer = vec![0u32; 65536 / 4];
     let mut names = Vec::new();
+    visit_entries(handle, |name| {
+        names.push(name.to_vec());
+        Ok(())
+    })?;
+    Ok(names)
+}
+
+pub(super) fn visit_entries(
+    handle: &Handle,
+    mut visit: impl FnMut(&[u16]) -> Result<()>,
+) -> Result<()> {
+    let mut buffer = vec![0u32; 65536 / 4];
     let mut restart = 1;
     loop {
         let mut io = IoStatus(0, 0);
@@ -269,7 +321,7 @@ pub(super) fn entries(handle: &Handle) -> Result<Vec<Vec<u16>>> {
                 buffer.as_mut_ptr().cast(),
                 65536,
                 12,
-                1,
+                0,
                 null_mut(),
                 restart,
             )
@@ -277,22 +329,13 @@ pub(super) fn entries(handle: &Handle) -> Result<Vec<Vec<u16>>> {
         if status as u32 == 0x80000006 {
             break;
         }
-        if status < 0 {
+        if status != 0 {
             return Err(Error::nt("Repair directory enumeration failed")(status));
         }
         restart = 0;
-        let length = buffer[2] as usize;
-        if length % 2 != 0 || length > 65536 - 12 || length + 12 > io.1 {
-            return Err("Repair directory entry is invalid".into());
-        }
-        // The initialized u32 buffer is aligned, and the name is bounded by both returned extents.
-        let name =
-            unsafe { std::slice::from_raw_parts(buffer.as_ptr().add(3).cast::<u16>(), length / 2) };
-        if !matches!(name, [46] | [46, 46]) {
-            names.push(name.to_vec());
-        }
+        visit_batch(&buffer, io.1, &mut visit)?;
     }
-    Ok(names)
+    Ok(())
 }
 
 pub(super) fn ordinal(left: &[u16], right: &[u16]) -> Ordering {
@@ -311,4 +354,94 @@ pub(super) fn ordinal(left: &[u16], right: &[u16]) -> Ordering {
 
 pub(super) fn named(name: &[u16], expected: &str) -> bool {
     ordinal(name, &ascii(expected)) == Ordering::Equal
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_stop_at_the_reported_length_and_keep_raw_utf16() {
+        let records = [
+            16,
+            0,
+            2,
+            46, // .
+            16,
+            0,
+            4,
+            46 | (46 << 16), // ..
+            20,
+            0,
+            6,
+            0x0062_0061,
+            0xffff_d800, // ab + lone surrogate, padding
+            0,
+            0,
+            2,
+            0xffff_007a, // z
+            0,
+            0,
+            2,
+            120, // stale bytes
+        ];
+        let mut names = Vec::new();
+        visit_batch(&records, 66, &mut |name| {
+            names.push(name.to_vec());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(names, [vec![97, 98, 0xd800], vec![122]]);
+    }
+
+    #[test]
+    fn rejects_malformed_or_truncated_directory_batches() {
+        let mut records = [16, 0, 2, 120, 0, 0, 2, 121];
+        for bytes in [0, 10, 12, 14, 16, 26, 28, 29, 31, 34, usize::MAX] {
+            assert!(visit_batch(&records, bytes, &mut |_| Ok(())).is_err());
+        }
+        for next in [0, 4, 12, 14, 18, 28, 32, 36, u32::MAX - 3] {
+            records[0] = next;
+            assert!(visit_batch(&records, 30, &mut |_| Ok(())).is_err());
+        }
+        records[0] = 16;
+        for length in [0, 1, 6, u32::MAX - 1] {
+            records[2] = length;
+            assert!(visit_batch(&records, 30, &mut |_| Ok(())).is_err());
+        }
+    }
+
+    #[test]
+    fn enumeration_restarts_and_crosses_batch_boundaries() -> std::io::Result<()> {
+        use std::{fs, os::windows::ffi::OsStrExt, path::PathBuf};
+        let Some(scratch) = std::env::var_os("AVE_TEST_TMP_ROOT") else {
+            return Ok(());
+        };
+        let scratch = PathBuf::from(scratch);
+        assert!(scratch.is_absolute());
+        let path = scratch.join(format!(
+            "ave-entries-{}",
+            super::super::recovery::unique_suffix().unwrap()
+        ));
+        fs::create_dir(&path)?;
+        let mut expected = Vec::new();
+        for i in 0..400 {
+            let name = format!("{i:03}-\u{1f600}-{}", "x".repeat(84));
+            fs::File::create_new(path.join(&name))?;
+            expected.push(name.encode_utf16().collect::<Vec<_>>());
+        }
+        let root = open_root(
+            &path.as_os_str().encode_wide().collect::<Vec<_>>(),
+            READ_ONLY,
+            SHARE_ALL,
+        )
+        .unwrap();
+        let mut first = entries(&root).unwrap();
+        assert_eq!(entries(&root).unwrap(), first);
+        drop(root);
+        crate::faults::remove_fixture_tree(&path)?;
+        first.sort();
+        assert_eq!(first, expected);
+        Ok(())
+    }
 }

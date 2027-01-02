@@ -13,6 +13,7 @@ import {
 import { existsSync, lstatSync, readdirSync, readFileSync, type BigIntStats } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join, resolve } from "node:path";
+import { readFile } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import { UUID_PATTERN } from "../shared/uuid.js";
 import { aveHome } from "../shared/ave-home.js";
@@ -951,6 +952,12 @@ export type LoadedMainLayout =
   | { readonly kind: "read"; readonly layout: MainLayoutSnapshot | undefined }
   | { readonly kind: "unknown"; readonly reason: "no-file" | "unreadable" | "layout-refused" };
 
+/** The window reads these once at its start and writes them back whole, so after an unread start that would replace the stored ones. */
+const KEPT_AFTER_UNREAD_START = [
+  "mainLayout", "pinnedProjectRoots", "archivedProjectRoots", "projectLabels", "recentProjectRoots", "lastViewByProject",
+  "homeSeenAtByProject", "expandedProjectRoots",
+] as const satisfies readonly (keyof SystemSettings)[];
+
 /** What a read settings file holds of the layout: the stored system block and layout against what normalization kept of them. */
 function mainLayoutAsStored(holdsSettings: boolean, storedSystem: unknown, normalized: MainLayoutSnapshot | undefined): LoadedMainLayout {
   if (!holdsSettings) return { kind: "unknown", reason: "unreadable" };
@@ -1060,7 +1067,9 @@ export class SettingsService {
   private readonly managedMarketplace: boolean;
   /** The load found a recovery marker and did not settle it: a save under a hold stores one again. */
   private loadedMarker = false;
-  private marketplaceSelection: MarketplaceContentSelection["status"];
+  /** Why the file is there but could not be read. A damaged file is read, so it sets nothing here. */
+  private readFailure: unknown;
+  private marketplaceSelection!: MarketplaceContentSelection["status"];
   #committedMarketplaceSelectors: MarketplaceSettings["contentSelections"];
   private contentRepair = new Map<string, string | null>();
   private recoveryRecord?: ReadonlySet<string>;
@@ -1071,11 +1080,13 @@ export class SettingsService {
   private readonly settingsPath: string;
   private readonly secretsPath: string;
   private readonly secretStore: SecretDocumentStore;
-  private settings: AppSettings;
+  private settings!: AppSettings;
   /** The settings last written to disk (or loaded): what memory returns to when a save fails. */
-  private saved: AppSettings;
+  private saved!: AppSettings;
   /** What the load found of the window layout on disk; later writes do not change it. */
-  private readonly mainLayoutAsLoaded: LoadedMainLayout;
+  private mainLayoutAsLoaded!: LoadedMainLayout;
+  /** The start could not read the file, so the window holds defaults of {@link KEPT_AFTER_UNREAD_START} until the restart. */
+  private startUnread = false;
   /** Writes whose change is in memory but not yet on disk (see `commit`). */
   private unsaved: Array<{
     resolve: () => void;
@@ -1097,19 +1108,11 @@ export class SettingsService {
   /** Re-entered keys whose new value is written: the only ones read while their invalidation runs. */
   private readonly writtenReentries = new Set<string>();
 
-  constructor(options: SettingsServiceOptions) {
+  constructor(private readonly options: SettingsServiceOptions) {
     this.managedMarketplace = isWindows() || options.sealLegacyMarketplace === true;
     const dir = resolve(options.userDataPath);
     prepareAppSettingsDirectory(dir);
     this.settingsPath = settingsFilePath(options.userDataPath);
-    let absentInventory: boolean | undefined;
-    if (this.managedMarketplace) {
-      const path = marketplaceLedgerPath();
-      const snapshot = ContentLedger.settingsSnapshot(path, { status: "missing", settingsPath: this.settingsPath }, this);
-      this.pendingMarketplaceContent = snapshot.settingsJournal;
-      absentInventory = snapshot.absentInventory;
-      this.captureRecovery(path, absentInventory);
-    }
     this.secretsPath = resolve(dir, "ave-secrets.json");
     this.secretStore = new SecretDocumentStore({
       path: this.secretsPath,
@@ -1129,6 +1132,20 @@ export class SettingsService {
         this.secretStatesChanged(changed);
       },
     });
+    this.load();
+  }
+
+  /** Takes the values from disk, at the start and when a file that could not be read is back. */
+  private load(): void {
+    const { options } = this;
+    let absentInventory: boolean | undefined;
+    if (this.managedMarketplace) {
+      const path = marketplaceLedgerPath();
+      const snapshot = ContentLedger.settingsSnapshot(path, { status: "missing", settingsPath: this.settingsPath }, this);
+      this.pendingMarketplaceContent = snapshot.settingsJournal;
+      absentInventory = snapshot.absentInventory;
+      this.captureRecovery(path, absentInventory, new Map());
+    }
     const { settings: loaded, writeBack: needsWriteBack, mainLayout, marketplaceSelection } = this.loadSettings(
       options.appVersion, options.systemLocale, options.sealLegacyMarketplace === true, absentInventory,
     );
@@ -1143,6 +1160,32 @@ export class SettingsService {
     if (needsWriteBack) {
       void this.commit().catch(() => { /* best-effort — next load re-migrates */ });
     }
+  }
+
+  /** Fails with the read error while the values in memory are defaults because the file could not be read. */
+  assertRead(): void {
+    if (this.readFailure !== undefined) throw this.readFailure;
+  }
+
+  /** Loads a file that could not be read, once it can be, and tells the observers what changed. False while it still cannot be read. */
+  async readAgain(stopped: () => boolean): Promise<boolean> {
+    if (this.readFailure === undefined) return true;
+    this.startUnread = true;
+    // Asks without blocking; the load itself runs once.
+    try { await readFile(this.settingsPath); } catch { return false; }
+    if (stopped()) return false;
+    const { readFailure, settings: before } = this;
+    this.readFailure = undefined;
+    try { this.load(); }
+    catch (error) {
+      this.readFailure = readFailure;
+      throw error;
+    }
+    if (this.readFailure !== undefined) return false;
+    for (const key of this.changeListeners.keys()) {
+      if (key === "marketplaceContentRecoveryRequired" || !isDeepStrictEqual(before[key], this.settings[key])) this.notifySavedChange(key);
+    }
+    return true;
   }
 
   async migrateSecrets(): Promise<boolean> {
@@ -1281,6 +1324,7 @@ export class SettingsService {
     if (this.isMarketplaceSelectionUnavailable()) {
       throw new Error("Marketplace content recovery required for settings save");
     }
+    this.assertRead();
   }
 
   private captureRecovery(
@@ -1466,6 +1510,11 @@ export class SettingsService {
     partial: Parameters<SettingsService["patch"]>[0],
     { admission, notifyLlmListeners = false, validateMarketplaceContent }: NonNullable<Parameters<SettingsService["patch"]>[1]>,
   ): Promise<AppSettings> {
+    if (this.startUnread && partial.system) {
+      const system = { ...partial.system };
+      for (const key of KEPT_AFTER_UNREAD_START) delete system[key];
+      partial = { ...partial, system };
+    }
     const featurePatch = partial.features;
     if (featurePatch) {
       for (const key of WORKTREE_SEED_FIELDS) {
@@ -2294,6 +2343,8 @@ export class SettingsService {
       && (retained || this.contentRepair.size > 0 || this.recoveryRecord === undefined);
     let recoveryDirectory: BigIntStats | undefined;
     const missing = () => {
+      // Another program is replacing the file; defaults are for a start that found none.
+      if (this.startUnread) throw new Error("The settings file is missing while it is read again.");
       const defaults = structuredClone(DEFAULT_SETTINGS);
       defaults.appearance.language = normalizeLocale(systemLocale);
       defaults.appliedMigrations = [...KNOWN_MIGRATIONS];
@@ -2640,6 +2691,7 @@ export class SettingsService {
     } catch (error) {
       if (error instanceof LlmProviderSettingsError) throw error;
       if (managed && raw === undefined && (error as NodeJS.ErrnoException).code === "ENOENT") return missing();
+      this.readFailure = error;
       return unreadable();
     }
   }
@@ -2812,7 +2864,7 @@ export class SettingsService {
     }
   }
 
-  private notifySavedChange(key: "features" | "marketplaceContentRecoveryRequired"): void {
+  private notifySavedChange(key: keyof AppSettings | "marketplaceContentRecoveryRequired"): void {
     for (const listener of this.changeListeners.get(key) ?? []) {
       try {
         void Promise.resolve(listener()).catch(error => log.warn({ error }, "settings change listener failed"));

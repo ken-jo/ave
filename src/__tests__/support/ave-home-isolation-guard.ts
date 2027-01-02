@@ -1,7 +1,7 @@
 /** Resolve the test home seam here so every test process refuses paths outside its isolated home. */
 import { createRequire } from "node:module";
 import { homedir, userInfo } from "node:os";
-import { inject } from "vitest";
+import { inject, vi } from "vitest";
 import { canonicalPath } from "./test-tmp-root.js";
 
 export { canonicalPath };
@@ -67,12 +67,9 @@ export function checkSandboxStampTargets(paths: readonly string[]): void {
   }
   for (const path of paths) {
     const action = "stamp or grant sandbox target; constrain the test's deny/allow targets to fixtures:";
+    const sanctioned = [join(realAccountHome, ".ave", "test-tmp"), ...explicitTestTmpRoot()];
     // Windows runs keep TEMP under the profile (runTmpRoot in test-run-dirs.ts), so fixtures there are the run's own.
-    const sanctioned = [
-      join(realAccountHome, ".ave", "test-tmp"),
-      ...(process.platform === "win32" ? [join(realAccountHome, ".ave-test-tmp")] : []),
-      ...explicitTestTmpRoot(),
-    ];
+    if (process.platform === "win32") sanctioned.push(join(realAccountHome, ".ave-test-tmp"));
     refuseUnder(path, action, [resolve(realAccountHome)], true, true, sanctioned);
     if (realProgramData !== null) {
       refuseUnder(path, action, [resolve(realProgramData), resolve("C:\\ProgramData")], false, true);
@@ -93,10 +90,21 @@ export function testSandboxPrivateBase(): string | undefined {
   return base;
 }
 
+// Every resolution of the home asks for the account home, which costs a system call. Only the answer of Node's own
+// `userInfo` is kept, and used only while that one is in place: a test may replace it before this file loads or at any time after.
+const nodeUserInfo = userInfo === process.getBuiltinModule("node:os").userInfo && !vi.isMockFunction(userInfo) ? userInfo : undefined;
+let accountFolder: string | undefined;
+
+function accountFolderNow(): string {
+  if (userInfo !== nodeUserInfo) return userInfo().homedir;
+  accountFolder ??= userInfo().homedir;
+  return accountFolder;
+}
+
 function accountAveHome(): string {
   let accountHome: string;
   try {
-    accountHome = userInfo().homedir;
+    accountHome = accountFolderNow();
   } catch (error) {
     // Without an account-database entry, HOME is the only available home.
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;

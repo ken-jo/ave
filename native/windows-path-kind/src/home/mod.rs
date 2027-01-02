@@ -28,6 +28,8 @@ mod root;
 mod stage;
 #[allow(dead_code)]
 pub(crate) mod search_index;
+#[allow(dead_code)]
+pub(crate) mod session_catalog;
 #[cfg(test)]
 mod tests;
 mod walk;

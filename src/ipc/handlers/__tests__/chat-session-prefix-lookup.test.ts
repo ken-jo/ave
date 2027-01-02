@@ -23,10 +23,10 @@ function depsWithListSpy(): {
 }
 
 describe("session-id prefix lookup query vs the real chat-sessions handler", () => {
-  it("reaches the store with every kind and the widest page the handler allows", () => {
+  it("reaches the store with every kind and the widest page the handler allows", async () => {
     const { deps, listSessionsPage } = depsWithListSpy();
 
-    handleChatSessions(deps, { ...SESSION_ID_PREFIX_LOOKUP_QUERY });
+    await handleChatSessions(deps, { ...SESSION_ID_PREFIX_LOOKUP_QUERY });
 
     expect(listSessionsPage).toHaveBeenCalledTimes(1);
     expect(listSessionsPage.mock.calls[0]?.[0]).toMatchObject({
@@ -35,10 +35,10 @@ describe("session-id prefix lookup query vs the real chat-sessions handler", () 
     });
   });
 
-  it("is strictly wider than the handler's own defaults", () => {
+  it("is strictly wider than the handler's own defaults", async () => {
     const { deps, listSessionsPage } = depsWithListSpy();
 
-    handleChatSessions(deps, undefined);
+    await handleChatSessions(deps, undefined);
 
     const defaults = listSessionsPage.mock.calls[0]?.[0] as {
       kind: string;
@@ -50,10 +50,10 @@ describe("session-id prefix lookup query vs the real chat-sessions handler", () 
     expect(SESSION_ID_PREFIX_LOOKUP_QUERY.limit).toBeGreaterThan(defaults.limit);
   });
 
-  it("asks for exactly the limit the handler clamps to, never a trimmed one", () => {
+  it("asks for exactly the limit the handler clamps to, never a trimmed one", async () => {
     const { deps, listSessionsPage } = depsWithListSpy();
 
-    handleChatSessions(deps, { limit: SESSION_LIST_MAX_LIMIT + 1_000 });
+    await handleChatSessions(deps, { limit: SESSION_LIST_MAX_LIMIT + 1_000 });
 
     expect(
       (listSessionsPage.mock.calls[0]?.[0] as { limit: number }).limit,

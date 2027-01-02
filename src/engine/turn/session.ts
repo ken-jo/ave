@@ -20,6 +20,7 @@ import { createWorkspaceRootRevocationFilter } from "../../permissions/workspace
 import { createDlpSafeUuid } from "../../shared/dlp-safe-id.js";
 import { CompressionStatus } from "../../shared/compact-status.js";
 import { endWaitingShell } from "../../tools/waiting-shells.js";
+import { knownMetadata } from "../../memory/session-metadata-read.js";
 
 const log = createLogger("ave");
 
@@ -381,6 +382,8 @@ async function loadHeldSession(
   childMetadata?: SessionMetadata,
 ): Promise<boolean> {
     const sessions = self.deps.memoryManager.sessions;
+    // Read before anything of the outgoing chat changes: without it the chat would open as another kind, project and model.
+    const sessionMeta = childMetadata ?? knownMetadata(sessions.readSessionMetadataStrict(sessionId));
     const source = sessions.largeResumeSource?.(sessionId);
     const messages = source ? [] : childMetadata
       ? await sessions.loadChildForResume(sessionId, childMetadata)
@@ -422,7 +425,6 @@ async function loadHeldSession(
     self.sessionSource = "resume";
     // Rehydrate from the snapshot that authorized this child. The transition to
     // WORKING still checks the current binding under the metadata write lock.
-    const sessionMeta = childMetadata ?? sessions.loadSessionMetadata(sessionId);
     self.sessionKind = sessionMeta?.sessionKind ?? "main";
     self.sessionToolHelp = self.sessionKind === "main" ? sessionMeta?.toolHelp : undefined;
     self.sessionRoutineId = sessionMeta?.routineId ?? null;
@@ -508,7 +510,7 @@ export async function prepareLargeResume(self: ConversationLoop, target: string,
   const draft = draftLargeResume(self, onPlanning);
   const { messages, replay, count, commit, schedules, recentTurnStarts } = await pending.source(signal, draft.preview);
   check();
-  const metadata = pending.childMetadata ?? self.deps.memoryManager.sessions.loadSessionMetadata(target);
+  const metadata = pending.childMetadata ?? knownMetadata(self.deps.memoryManager.sessions.readSessionMetadataStrict(target));
   let rows: GenericMessage[];
   if (messages) {
     rows = withSummaryBoundary(messages as GenericMessage[], {
@@ -652,8 +654,8 @@ export async function branchFromCheckpoint(self: ConversationLoop, compactNum: n
     lastMessageRole: GenericMessage["role"] | null;
     shouldAutoContinue: boolean;
   }> {
-    const checkpoints = self.deps.memoryManager.sessions.loadSessionMetadata(self.sessionId)?.checkpoints ?? [];
-    const target = checkpoints.find((c) => c.compactNum === compactNum);
+    const metadata = knownMetadata(self.deps.memoryManager.sessions.readSessionMetadataStrict(self.sessionId));
+    const target = metadata?.checkpoints?.find((c) => c.compactNum === compactNum);
     if (!target) throw new Error(`Checkpoint #${compactNum} not found in session ${self.sessionId}`);
 
     // Branch from the pre-compact snapshot; main session files already contain rewritten post-compact history.

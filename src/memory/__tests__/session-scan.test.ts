@@ -13,6 +13,7 @@ import { liveTurnJournals, SessionRepository } from "../session-repository.js";
 import { WindowsSessionRepository } from "../session-repository-win32.js";
 import { SessionSearchIndex } from "../session-search-index.js";
 import { parseTurnInflightRecord, turnInflightPath, writeTurnInflightRecord } from "../session-turn-journal.js";
+import { metadataIfReadable } from "../session-metadata-read.js";
 
 const ID = "aaaaaaaa-1111-4222-8333-444444444444";
 const OTHER_ID = "bbbbbbbb-1111-4222-8333-444444444444";
@@ -85,7 +86,7 @@ describe("sequential session scan", () => {
       journal = parseTurnInflightRecord(readFileSync(journalPath, "utf8"));
       if (!journal) throw new TypeError("Invalid session journal");
     }
-    const checkpoints = sessions.loadSessionMetadata(sessionId)?.checkpoints ?? [];
+    const checkpoints = metadataIfReadable(sessions.readSessionMetadataStrict(sessionId))?.checkpoints ?? [];
     const latest = checkpoints.reduce((n, item) => Math.max(n, item.compactNum ?? -1), -1);
     let checkpointUser: unknown;
     if (latest >= 0 && !hasTranscriptUser(transcript)) {

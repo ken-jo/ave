@@ -377,6 +377,7 @@ describe("agent-plugin credential removal on Windows", () => {
           registerSource(kind, { ...source, list: () => source.list().map((server) => ({ ...server, auth: "oauth" })) }));
         const deps = {
           settingsService: settings, mcpManager: manager, getMainWindow: () => null,
+          pluginBundleLifecycle: wirePackageGenerations(manager),
           pluginPaths: { registryPath: join(home, "plugins", "registry.json") },
           pluginMarketplace: { listInstalledPackages: async () => [] },
         } as unknown as IpcDeps;

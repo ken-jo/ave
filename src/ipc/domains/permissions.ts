@@ -201,6 +201,14 @@ function runtimeInfoFromCapability(
   };
 }
 
+/** Extension isolation as the app shows it. On Windows the boot's substrate is the answer: the scope-level capability stays
+ * `none` there because reviewer decisions need evidence per process. Display only. */
+function reportedExtensionIsolation(): SandboxRuntimeCapabilityInfo {
+  return getWindowsSandboxSubstrate()?.extensions === "mxc"
+    ? { available: true, kind: "full", reason: "Extensions run in individual containers" }
+    : runtimeInfoFromCapability(detectPluginWorkerSandboxCapability());
+}
+
 const REVIEW_SUGGESTION_WINDOW_MS = 5 * 60 * 1000;
 const REVIEW_SUGGESTION_REPEAT_THRESHOLD = 3;
 const REVIEW_SUGGESTION_COOLDOWN_MS = 30 * 60 * 1000;
@@ -361,7 +369,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
       ? "Shell commands and extensions use individual containers when their routes are proven"
       : "OS sandbox is unavailable on this platform";
     // Per scope: the sandbox runtime is one runtime, but each scope is confined only when it was requested at boot, so a worker-only boot must not show shells as sandboxed (and the reverse).
-    const workerRuntime = runtimeInfoFromCapability(detectPluginWorkerSandboxCapability());
+    const workerRuntime = reportedExtensionIsolation();
     const boot = getSandboxBootOutcome();
     // The route a default host shell takes right now; the same plan the bash and powershell tools run under,
     // so "on" means shells are contained, not merely that the sandbox runtime is running (Windows Plan B runs shells plain).
@@ -638,8 +646,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     const review = getAveHomeTrustReview((key, bytes) => isDamagedAveHomeInput(key, bytes) || isDamagedRulesFile(key, bytes));
     if (review === undefined) return null;
     // Report the available isolation independently of what a later extension start is allowed to do.
-    const extensionsConfined = getWindowsSandboxSubstrate()?.extensions === "mxc" || detectPluginWorkerSandboxCapability().kind !== "none";
-    return { ...review, extensionsConfined } satisfies AveHomeTrustReviewView;
+    return { ...review, extensionsConfined: reportedExtensionIsolation().available } satisfies AveHomeTrustReviewView;
   });
 
   handleChange(PERMISSIONS.homeTrustApprove, async (body) => {

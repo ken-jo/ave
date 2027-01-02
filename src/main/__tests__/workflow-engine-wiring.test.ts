@@ -224,6 +224,39 @@ it("the production parts give a discard the project of each run whose record wen
   }
 });
 
+it("keeps a removed run waiting while its schedule cannot be read, and reads it again with the next removal", async () => {
+  const given: Map<string, string>[] = [];
+  const waiting: boolean[] = [];
+  let run = "";
+  const h = await stageRunHarness({ wiring: (store, harness) => {
+    const parts = workflowEngineExtensions(store, harness.templates, runScopePermissions(), unavailableOutputAdapter);
+    vi.spyOn(parts.workspace, "discard").mockImplementation(harness.waking(async (projects, waits) => {
+      given.push(rootsOf(projects));
+      waiting.push(waits?.(run) ?? false);
+      return [];
+    }));
+    return { ...parts, workspace: harness.workspace, workspaceBinding: undefined };
+  } });
+  try {
+    const B = "/projects/b";
+    const onB = await h.confirm([stageOf("a", { envelope: emptyStageEnvelope() })], { scope: { kind: "project", projectRoot: B } });
+    const attachment = await h.attach(onB, { kind: "project", projectRoot: B });
+    const scheduled = await h.addItem(onB, B);
+    void h.start(scheduled, attachment.source);
+    await h.untilLive(1);
+    run = (await h.item(scheduled)).runId ?? "";
+    vi.spyOn(h.templates, "getAttachment").mockRejectedValueOnce(Object.assign(new Error("busy"), { code: "EBUSY" }));
+    expect(await h.board.remove(scheduled)).toMatchObject({ status: "deleted" });
+    await h.untilWorkspaceCalls(() => { expect(waiting.at(-1)).toBe(true); }, "a discard that leaves the run waiting", 5_000);
+    expect(given.at(-1)?.has(run)).toBe(false);
+    h.board.onItemRemoved?.();
+    await h.untilWorkspaceCalls(() => { expect(given.at(-1)?.get(run)).toBe(B); }, "the project read again", 5_000);
+    expect(waiting.at(-1)).toBe(false);
+  } finally {
+    await h.cleanup();
+  }
+});
+
 /** The production parts with a provider whose discards are noted and take in hand the runs `taken` names; `announce` is a removal
  * the run store tells of, and resolves to what the discard it asked for was given, once that discard's answer is taken in. */
 async function withNotedDiscards(run: (announce: (runs: [runId: string, projectRoot: string][]) => Promise<Map<string, string> | undefined>, taken: string[]) => Promise<void>): Promise<void> {

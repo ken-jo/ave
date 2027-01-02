@@ -112,6 +112,7 @@ import type {
   ProviderRequestDiagnostics,
   WorkspaceRootRevocationOptions,
 } from "./turn/types.js";
+import { knownMetadata, metadataIfReadable } from "../memory/session-metadata-read.js";
 
 const log = createLogger("ave");
 export type { TurnCallbacks, TurnResult, ConversationLoopDeps, RunTurnOptions } from "./turn/types.js";
@@ -670,7 +671,8 @@ export class ConversationLoop {
   }
 
   get subAgentsOnHard(): boolean {
-    return this.deps.memoryManager.sessions.loadSessionMetadata(this.sessionId)?.subAgentsOnHard === true;
+    const metadata = metadataIfReadable(this.deps.memoryManager.sessions.readSessionMetadataStrict(this.sessionId));
+    return metadata?.subAgentsOnHard === true;
   }
 
   /** Whether the next sub-agents of this conversation get their model by their task. Those that run keep theirs. */
@@ -1212,8 +1214,8 @@ export class ConversationLoop {
   }
 
   public enterViewMode(compactNum: number): { messageIndexAtCreation: number } | null {
-    const checkpoints = this.deps.memoryManager.sessions.loadSessionMetadata(this.sessionId)?.checkpoints ?? [];
-    const target = checkpoints.find((c) => c.compactNum === compactNum);
+    const metadata = knownMetadata(this.deps.memoryManager.sessions.readSessionMetadataStrict(this.sessionId));
+    const target = metadata?.checkpoints?.find((c) => c.compactNum === compactNum);
     if (!target) return null;
     return { messageIndexAtCreation: target.messageCountAtTrigger };
   }
