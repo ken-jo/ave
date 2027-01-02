@@ -93,6 +93,7 @@ import { ShellCwdProbeFilter, type ShellCwdProbe } from "./shell-cwd-probe.js";
 import { createShellExecutableGuard, markShellExecutableRefusal, SHELL_EXECUTABLE_REFUSAL_MESSAGE } from "./shell-executable-guard.js";
 import { clearShellSessionCwd, recordShellSessionCwd } from "./shell-session-cwd.js";
 import { queryWindowsOemCodePage } from "../main/windows-paths/path-kind-launcher.js";
+import { cmdRunText, cmdTextCommands, isWindowsProgramSwitch } from "../shared/windows-native-command-operands.js";
 import { isWindowsNativeHost } from "../shared/windows-native-host.js";
 import { resolveOemLabel } from "./windows-output-decoder.js";
 import { WindowsOutputTranscript } from "./windows-output-transcript.js";
@@ -108,6 +109,7 @@ import {
   type FolderListings,
   findProgramTextViolation,
   isWindowsProgramText,
+  nativeNameParts,
   protectedFilesFound,
   wildcardFilePattern,
   type ShellPathPolicyViolation,
@@ -130,7 +132,7 @@ import { createAveHomeBoundarySnapshot } from "../permissions/ave-home-boundary-
 import { mayParseFromWorkingDirectory, parserContainerRules } from "./parser-container-rules.js";
 import { openEgressInvocation, type ShellEgressContext } from "../permissions/egress-invocations.js";
 import { isWindowsPathAtOrUnder, mayIndicateMxcShellStartupFailure, mxcLauncherBackendCause, MXC_BASH_UNAVAILABLE_MESSAGE, MxcProtectedReadCoverageError, type MxcProtectedReadScan, parseMxcLauncherBackendError, powerShellMxcCommandLine } from "../permissions/mxc-windows.js";
-import { recheckWindowsContainerBackendAfterShellFailure, type WindowsBackendObservation } from "../permissions/windows-confinement-evidence.js";
+import { recheckParserStart, recheckWindowsContainerBackendAfterShellFailure, type WindowsBackendObservation } from "../permissions/windows-confinement-evidence.js";
 import { prepareMxcPosixShellLaunch, type WaitingPosixShell } from "./mxc-posix-shell-launch.js";
 import { isReleasableCommand } from "../permissions/mxc-extension-protocol.js";
 import { MxcCwdChangedError } from "../permissions/mxc-shell-supervisor-client.js";
@@ -149,6 +151,7 @@ import {
   detectMxcShellCapability,
   isShellSandboxRequestedAtBoot,
   isWindowsShellRoutePending,
+  type SandboxCapability,
 } from "../permissions/sandbox-capability.js";
 import {
   getHostShellExecutionPlanAuditProjection,
@@ -4151,7 +4154,7 @@ function interactiveHint(command: string, output: string): string | null {
 
 /** A part starts with no proof made for the line: those name the line's text. Only the identity of a folder serves a part too, when it runs in the line's folder; elsewhere its own is taken at its start. */
 export function unattendedGitPartContext(ctx: ToolExecutionContext, lineCwd: string, folder: string, privateRead?: PrivateReadGrant): ToolExecutionContext {
-  return { ...ctx, unattendedGit: undefined, preparedShellInvocation: undefined, verifiedShellCommand: undefined, preCardPowerShellParse: undefined,
+  return { ...ctx, unattendedGit: undefined, preparedShellInvocation: undefined, verifiedShellCommand: undefined, preCardPowerShellParse: undefined, runningPowerShellParse: undefined,
     windowsNativeInvocation: undefined, verifiedHostRead: undefined, hostShellExecutionPermit: undefined,
     windowsContainerShellCwd: canonicalizePathForMatch(folder) === canonicalizePathForMatch(lineCwd) ? ctx.windowsContainerShellCwd : undefined,
     // For this one part alone: nothing comes from the line or another part.
@@ -4585,6 +4588,15 @@ function namesProviderPaths(name: string): boolean {
   return FILESYSTEM_COMMANDS.has(name) || bindsPowerShellProviderPaths(name);
 }
 
+/**
+ * How a command's operands are read. `provider`: a cmdlet, with PowerShell's drives and home folder. `windows-program`: a program that gets the words as
+ * they are, where a colon may belong to a name. `plain`: a path in every case, for a script that may hand its words to cmdlets and off Windows, where a colon is part of a file name.
+ */
+function operandGrammar(program: string, inCmdText: boolean): "provider" | "windows-program" | "plain" {
+  if (!inCmdText && namesProviderPaths(program)) return "provider";
+  return process.platform !== "win32" || program.endsWith(".ps1") ? "plain" : "windows-program";
+}
+
 const canonicalPowerShellTools = new WeakSet<object>();
 
 export function isCanonicalPowerShellTool(tool: unknown): tool is Tool & PowerShellTool {
@@ -4799,7 +4811,8 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
       if (parsesInMxc && mxcCwdIdentity == null) return notStarted(mxcSpawnFailure("working directory admission is unavailable"), "container-refused");
       // The parser's summary depends only on the text, so a pre-card parse of the same text, cwd and plan stands in for a second launch.
       const preCardParse = ctx.preCardPowerShellParse;
-      const preCardAst = takePreCardPowerShellParse(ctx, input.command, resolvedCwd, hostShellPlan);
+      const preCardAst = takePreCardPowerShellParse(ctx, input.command, resolvedCwd, hostShellPlan)
+        ?? await takeRunningPowerShellParse(ctx, input.command, resolvedCwd, hostShellPlan);
       const protectedRead = preCardParse === undefined ? undefined : protectedReadPayloads.get(preCardParse);
       if (protectedRead !== undefined) {
         protectedReadPayloads.delete(protectedRead.parse);
@@ -5386,6 +5399,7 @@ function checkPowerShellAstPaths(
   // Every literal operand is still checked, so a conclusive violation outranks an unresolved one.
   const listings: FolderListings = new Map();
   const WILDCARD_REFUSAL = "PowerShell provider, home or wildcard path requires an explicit ordinary path. A wildcard may stand only in the last part of a written path; otherwise name the files";
+  const LOCATION_REFUSAL = "PowerShell location or command-identity changes require a separate invocation";
   let unresolved: ShellPathPolicyViolation | null = refusal
     ? { kind: "dynamic-path", reason: `PowerShell command blocked: ${refusal.reason}`, unresolvedOperand: true } : null;
   // The effect below is "write" for every command not known to read; only a redirection or a cmdlet that writes each path it names is a certain write.
@@ -5449,6 +5463,52 @@ function checkPowerShellAstPaths(
     }
     return null;
   };
+  // A word that is a name for a Windows program is judged by its parts, every other one as a path.
+  const inspectOperand = (program: string, argument: PowerShellArgument, effect: "read" | "write", inCmdText = false): ShellPathPolicyViolation | null => {
+    const grammar = operandGrammar(program, inCmdText);
+    const parts = grammar === "windows-program" && argument.kind === "literal" && !isNetworkUrlOperand(argument.value) ? nativeNameParts(program, argument.value, cwd) : undefined;
+    for (const part of parts ?? []) {
+      let violation = findProgramTextViolation(part, cwd, argument.text, sandboxRoot, extraAllowedDirectories, effect, blockReadsOutsideWorkingDirectories, canonicalize, enclosingReadRoot, answeredRoots);
+      if (violation) return violation;
+      try {
+        violation = findResolvedShellPathViolation(resolveShellFilesystemPath(part, cwd), argument.text, sandboxRoot, extraAllowedDirectories, effect, blockReadsOutsideWorkingDirectories, canonicalize,
+          part.replaceAll("\\", "/"), enclosingReadRoot, answeredRoots);
+      } catch (error) {
+        if (!(error instanceof Error) || !("code" in error)) throw error;
+        return { kind: "invalid-path", reason: "PowerShell path cannot be resolved", candidate: argument.text };
+      }
+      // A part without folders that is no valid file name is text, such as the end of a sentence.
+      if (violation && (violation.kind !== "invalid-path" || /[\\/]/u.test(part))) return violation;
+    }
+    return parts === undefined ? inspect(argument, effect, false, inCmdText || !FILESYSTEM_COMMANDS.has(program), grammar === "provider") : null;
+  };
+  const inspectCmdText = (given: readonly (string | undefined)[], candidate: string): ShellPathPolicyViolation | null => {
+    const known = given.filter((word) => word !== undefined);
+    const commands = known.length < given.length ? undefined : cmdTextCommands(known);
+    if (commands === undefined) return { kind: "dynamic-path", reason: "PowerShell path argument is unresolved", candidate };
+    const text = known.join(" ");
+    let others = ` ${text} `;
+    for (const words of commands) {
+      if (words.some((word) => /^(?:cd|chdir|pushd|popd)$/iu.test(word))) return { kind: "dynamic-path", reason: LOCATION_REFUSAL, candidate };
+      const [program, ...rest] = words;
+      // These run another command behind words of their own, and a name that keeps a slash may end at it.
+      if (/^(?:call|for|if)$|\//iu.test(program ?? "")) return { kind: "dynamic-path", reason: "PowerShell path argument is unresolved", candidate };
+      // What a PowerShell line may not start, its cmd text may not start either.
+      const refused = program === undefined ? null : validatePowerShellAstStructure({ errors: [], unsupported: [], redirections: [], commands: [{ name: program, text: program,
+        ...(text.includes("|") ? { piped: true as const } : {}), arguments: rest.map((word) => word.startsWith("-") ? { kind: "parameter", text: word, name: word.slice(1) } : { kind: "literal", text: word, value: word }) }] })
+        ?? (isDefinitePowerShellRecursion(program.toLowerCase(), rest.map((value) => ({ kind: "literal", value }))) ? POWERSHELL_RECURSIVE_TRAVERSAL_REASON : null);
+      if (refused !== null) return { kind: "dynamic-path", reason: `PowerShell command blocked: ${refused}`, candidate };
+      for (const [index, word] of words.entries()) {
+        if (/^nul$/iu.test(word) || isWindowsProgramSwitch(words, index, true)) {
+          others = others.replace(/^nul$/iu.test(word) ? /[012]?>{1,2}\s*nul(?=[\s&|)])/iu : ` ${word} `, " ");
+          continue;
+        }
+        const violation = inspectOperand(program ?? "", { kind: "literal", text: word, value: word }, "write", true); if (violation) return violation;
+      }
+    }
+    // Code inside the text is read as in any other program text, without the words judged above.
+    return isWindowsProgramText(others) ? inspect({ kind: "literal", text: candidate, value: others.trim() }, "write", false, true, false) : null;
+  };
   const native = windowsNativeInvocationFor(windowsNativeInvocation, source, cwd, "powershell");
   const nullRedirects = ast.redirections.length > 0 && source !== undefined && mayDiscardToPowerShellNull(source);
   for (const redirect of ast.redirections) {
@@ -5469,7 +5529,7 @@ function checkPowerShellAstPaths(
       if (violation) return violation;
     }
     if (["set-location", "cd", "chdir", "sl", "push-location", "pushd", "pop-location", "popd", "set-alias", "new-alias", "import-module", "remove-module"].includes(name)) {
-      return { kind: "dynamic-path", reason: "PowerShell location or command-identity changes require a separate invocation", candidate: command.arguments[0]?.text };
+      return { kind: "dynamic-path", reason: LOCATION_REFUSAL, candidate: command.arguments[0]?.text };
     }
     if (["write-output", "echo", "write-host", "write-error", "write-warning", "write-verbose", "write-debug", "write-information", "start-sleep", "select-object", "measure-object", "format-list", "format-table", "out-string"].includes(name)) continue;
     // Property names, filters and script blocks only; each block's own commands and members are checked where they appear.
@@ -5514,9 +5574,16 @@ function checkPowerShellAstPaths(
       }
     }
     const codePlaces = codeArgumentPlaces(nativeWords.map(word => word ?? ""));
+    const cmdRun = process.platform === "win32" && /^cmd(?:\.(?:exe|com))?$/iu.test(nativeWords[0] ?? "") ? cmdRunText(nativeWords.slice(1)) : undefined;
+    // `cmd /c` takes everything behind it as text. Its paths are judged word by word, and the text of a runtime value is unknown.
+    if (cmdRun?.plain) {
+      const violation = inspectCmdText(cmdRun.words, command.text); if (violation) return violation;
+    }
     let positional = 0;
     for (let index = 1; index < command.arguments.length; index += 1) {
       if (nativeRoles?.nonPathIndices.includes(index)) continue;
+      if (process.platform === "win32" && isWindowsProgramSwitch(nativeWords, index)) continue;
+      if (cmdRun?.plain && index > cmdRun.at) continue;
       if (itemName?.indices.includes(index)) continue;
       if (process.platform === "win32" && (isGitSshRepository(nativeWords, index) || isNonPathColonOperand(nativeWords, index))) continue;
       const argument = command.arguments[index]!;
@@ -5541,7 +5608,7 @@ function checkPowerShellAstPaths(
         positional += 1;
         if (["set-content", "add-content", "set-item", "set-itemproperty"].includes(name) && positional > 1) continue;
       }
-      const violation = inspect(argument, index === 1 && runtimeReads.length > 0 ? "read" : effect, false, !FILESYSTEM_COMMANDS.has(name), namesProviderPaths(name)); if (violation) return violation;
+      const violation = inspectOperand(name, argument, index === 1 && runtimeReads.length > 0 ? "read" : effect); if (violation) return violation;
     }
     if (itemName !== undefined) {
       if (itemName.value === undefined) return { kind: "dynamic-path", reason: "PowerShell New-Item name argument is missing", candidate: command.text };
@@ -5726,6 +5793,18 @@ export interface PreCardPowerShellParse {
   readonly cwd: string;
   readonly plan: HostShellExecutionPlan;
   readonly ast: PowerShellAstSummary;
+}
+
+/** A contained parse that outlasted the wait before the card. It goes on, and the tool takes its answer instead of starting a second one. */
+export interface RunningPowerShellParse {
+  readonly command: string;
+  readonly cwd: string;
+  readonly plan: HostShellExecutionPlan;
+  readonly capability: SandboxCapability;
+  readonly sessionId: string | undefined;
+  /** Undefined when the parse ended without an answer. Never rejects. */
+  readonly answer: Promise<PowerShellAstSummary | undefined>;
+  stop(): void;
 }
 
 interface PinnedContainerParse {
@@ -5929,6 +6008,7 @@ function isContainedVariableReadCandidate(command: string): boolean {
  */
 export async function parsePowerShellAstBeforeCard(
   command: string, cwd: string, plan: HostShellExecutionPlan, sessionId: string | undefined, signal?: AbortSignal,
+  outlasting?: { readonly timeoutSeconds: number | undefined; keep(running: RunningPowerShellParse): void },
 ): Promise<PreCardPowerShellParse | undefined> {
   if (process.platform !== "win32") return undefined;
   const capability = detectMxcShellCapability();
@@ -5942,6 +6022,9 @@ export async function parsePowerShellAstBeforeCard(
       ? TOOL_TIMEOUT_POLICY.windowsPowerShellVariableReadPreCardParseMs
       : TOOL_TIMEOUT_POLICY.windowsPowerShellPreCardParseMs)
     : HOST_PRE_CARD_PARSE_BUDGET_MS;
+  // The tool reads a text that may load from the project in that folder, so this parse in a HOME does not stand in for it.
+  const keep = contained && !mayParseFromWorkingDirectory(command) ? outlasting : undefined;
+  const parserSeconds = keep === undefined ? budgetMs / 1000 : keep.timeoutSeconds ?? SHELL_DEFAULT_TIMEOUT_SECONDS;
   const parse = async (parseSignal: AbortSignal | undefined) => {
     // The parser starts in the HOME its launch gets anyway, so it needs no other folder.
     const home = createSandboxProcessHome();
@@ -5950,7 +6033,7 @@ export async function parsePowerShellAstBeforeCard(
       const identity = await withWindowsShellDirectory(parseCwd, () => captureShellWorkingDirectoryIdentity(parseCwd), parseSignal);
       if (identity == null) return undefined;
       const response = { ...parserResponseTo(command), home };
-      const result = await spawnPowerShellInMxc(containedPowerShellAstParser(), parseCwd, identity, [], budgetMs / 1000, plan, parseSignal,
+      const result = await spawnPowerShellInMxc(containedPowerShellAstParser(), parseCwd, identity, [], parserSeconds, plan, parseSignal,
         undefined, undefined, undefined, response, [], undefined, sessionId, undefined, [], startMxcPowerShellTiming());
       parseSignal?.throwIfAborted();
       if (result.isError) {
@@ -5967,11 +6050,20 @@ export async function parsePowerShellAstBeforeCard(
     if (contained) {
       // Include directory admission, launch, response decoding and cleanup in the elapsed budget.
       const cutoff = performance.now() + budgetMs;
-      const outcome = await runWithCeiling(parse, budgetMs, signal, "PowerShell pre-card parse");
+      const ended = new AbortController();
+      let answer: ReturnType<typeof parse> | undefined;
+      const outcome = await runWithCeiling((waiting) => {
+        if (keep === undefined) return parse(waiting);
+        answer = parse(signal === undefined ? ended.signal : AbortSignal.any([signal, ended.signal]));
+        return answer;
+      }, budgetMs, signal, "PowerShell pre-card parse");
       if (!outcome.ok && outcome.reason !== "ceiling") throw outcome.error;
       signal?.throwIfAborted();
       if (!outcome.ok || performance.now() >= cutoff) {
         logger.debug({ reason: "budget" }, "PowerShell pre-card parse unavailable");
+        if (answer !== undefined) {
+          keep?.keep({ command, cwd, plan, capability, sessionId, answer: answer.catch(() => undefined), stop: () => { ended.abort(); } });
+        }
         return undefined;
       }
       ast = outcome.value;
@@ -6111,6 +6203,29 @@ export function takePreCardPowerShellParse(ctx: ToolExecutionContext, command: s
   if (parse === undefined) return undefined;
   ctx.preCardPowerShellParse = undefined;
   return parse.command === command && parse.cwd === cwd && parse.plan === plan ? parse.ast : undefined;
+}
+
+/** The answer of a parse that was still running at the card, only while text, folder, plan, conversation and route are the same when it is used. */
+async function takeRunningPowerShellParse(ctx: ToolExecutionContext, command: string, cwd: string, plan: HostShellExecutionPlan): Promise<PowerShellAstSummary | undefined> {
+  const running = ctx.runningPowerShellParse;
+  if (running === undefined) return undefined;
+  ctx.runningPowerShellParse = undefined;
+  const current = (): boolean => running.command === command && running.cwd === cwd && running.plan === plan
+    && running.sessionId === boundarySessionOf(ctx) && running.capability === detectMxcShellCapability();
+  if (!current()) {
+    running.stop();
+    return undefined;
+  }
+  const stop = (): void => { running.stop(); };
+  ctx.abortSignal?.addEventListener("abort", stop, { once: true });
+  try {
+    if (ctx.abortSignal?.aborted === true) stop();
+    const ast = await running.answer;
+    ctx.abortSignal?.throwIfAborted();
+    return current() ? ast : undefined;
+  } finally {
+    ctx.abortSignal?.removeEventListener("abort", stop);
+  }
 }
 
 interface VerifiedPowerShellExecution {
@@ -6762,6 +6877,9 @@ async function spawnPowerShellInMxc(
         if (!watch.aborted && !watch.timedOut && exitSignal === null && !failedPin(pin) && mayIndicateMxcShellStartupFailure(code, shellDiagnostics)) {
           await recheckWindowsContainerBackendAfterShellFailure(backendObservation);
         }
+        // Only a parser starts without a proxy entry. One that wrote nothing may never have started, whatever it ended with;
+        // the fixed check decides, so a text can cause a check and never its result.
+        if (launch.proxyPort === 0 && stdoutBytes === 0 && !watch.aborted && !failedPin(pin)) void recheckParserStart();
         const metadata = { ...watch.metadata(), ...commandExitMetadata(code, pin), timedOut: watch.timedOut, sandboxed: true };
         let completed: SpawnResult = { output: "", isError: true, metadata };
         const failures = await runReleaseSteps([

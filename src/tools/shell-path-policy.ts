@@ -3,6 +3,7 @@ import { matchesWindowsNativeBashEvent, windowsNativeInvocationFor } from "../pe
 import { isEnclosingPath } from "../permissions/enclosing-repository-discovery.js";
 import { randomUUID } from "node:crypto";
 import { readShellOptionValue as readOptionValue } from "../shared/shell-option-value.js";
+import { cmdRunText, cmdTextPrograms } from "../shared/windows-native-command-operands.js";
 import { classifySedArgumentSlots } from "../shared/shell-sed-arguments.js";
 import { literalShellBodies, packageCallBodies, type LiteralBodyBudget } from "../shared/shell-literal-bodies.js";
 import { basename as hostBasename, dirname as hostDirname, isAbsolute, join, posix, sep, win32 } from "node:path";
@@ -104,6 +105,30 @@ function isMissingWindowsRevisionPath(cwd: string, revision: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * The parts around the colons of a word that a native program gets as text and that names no Windows path: `build:web`, `image:tag`, `HEAD~1`.
+ * Undefined for every other word, which stays a path: a drive or device, a `file:` or `shell:` address, a stream of an existing file, an option or `name=path`, a short name that exists.
+ * Git and docker have their own table for colons (`isNonPathColonOperand`), a message such as `fix: text` aside, and an address `user@host:path` is no plain name.
+ */
+export function nativeNameParts(program: string, word: string, cwd: string): string[] | undefined {
+  if (/:(?!\s|$)/u.test(word) && /^(?:git|docker)(?:\.exe)?$/iu.test(stripCommandPath(program)) || /@[^:]*:/u.test(word)) return undefined;
+  if (!/:|~\d/u.test(word) || /^[-~\\/]|^(?:file:|shell:|::)|:[\\/~]|[=$*?[\]<>|"]|(?:^|[^\w.-])[a-z]:/iu.test(word)) return undefined;
+  const entry = (name: string) => localFs.lstat(admitLocalRoute(join(cwd, name)).verdict);
+  const parts = word.split(":").filter(Boolean);
+  try {
+    // `file::name` is no stream.
+    const beforeStream = /^([^:]+):(?!:)/u.exec(word)?.[1];
+    if (beforeStream !== undefined && entry(beforeStream)?.isDirectory() === false) return undefined;
+    for (const part of parts) {
+      const folders = part.split(/[\\/]/u);
+      if (folders.some((name, index) => /~\d+(?:\.|$)/u.test(name) && entry(folders.slice(0, index + 1).join("/")) !== undefined)) return undefined;
+    }
+  } catch {
+    return undefined;
+  }
+  return parts;
 }
 
 // How a protected-write reason starts; the approval card tells the reasons apart by these.
@@ -2627,20 +2652,17 @@ function deletedFolders(verb: string, argv: readonly string[]): string[] {
   // Windows npx hands its text to cmd.
   const call = packageCallBodies(argv).find((entry) => entry.dialect === "powershell");
   if (name !== "cmd" && !call) return [];
-  const body = call?.text ?? args.slice(args.findIndex((arg) => /^\/{1,2}[ck]$/iu.test(arg)) + 1).join(" ");
+  const text = call ? [call.text] : cmdRunText(args)?.words ?? args;
   let entered = "";
   let named = "";
-  return body.split(/[&|]+/u).flatMap((command) => {
-    // A cmd started inside the text is read in the same pass, however deep.
-    // cmd takes switches joined to the command and to each other: `rd/s/q D:\`.
-    const [, head = "", rest = ""] = /^(?:[\s@(]|call\s|cmd(?:\.exe)?(?:\s*\/{1,2}[a-z])+\s)*([a-z]+)(.*?)[\s)]*$/iu.exec(command.replaceAll('"', "")) ?? [];
-    const words = rest.trim().split(/\s+/u);
+  // A cmd started inside the text is read in the same pass, however deep.
+  return cmdTextPrograms(text).commands.flatMap(([head = "", ...words]) => {
     const switches = words.filter((word) => /^(?:\/{1,2}[a-z](?::[a-z-]*)?)+$/iu.test(word));
     const operands = words.filter((word) => word !== "" && !switches.includes(word));
     if (/^(?:cd|chdir|pushd)$/iu.test(head)) entered = named = operands[0] ?? "";
     // `D:` alone goes to the folder last entered on that drive, or to its root.
-    if (/^[a-z]$/iu.test(head) && rest.trim() === ":") entered = named.toLowerCase().startsWith(`${head.toLowerCase()}:`) ? named : `${head}:\\`;
-    return /^(?:rd|rmdir|del|erase)$/iu.test(head) && switches.some((word) => /\/s(?:\/|$)/iu.test(word)) || /^format$/iu.test(head)
+    if (/^[a-z]:$/iu.test(head) && words.length === 0) entered = named.toLowerCase().startsWith(head.toLowerCase()) ? named : `${head}\\`;
+    return /^(?:rd|rmdir|del|erase)$/iu.test(head) && switches.some((word) => /\/s(?:\/|$)/iu.test(word)) || /^format(?:\.com)?$/iu.test(head)
       ? operands.map((operand) => isDriveRoot(entered) && /^(?:\.[\\/]*)?(?:\*(?:\.\*)?)?$/u.test(operand) ? entered : operand) : [];
   });
 }
