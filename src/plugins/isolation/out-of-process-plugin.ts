@@ -47,6 +47,7 @@ import {
 } from "../plugin-storage-layout.js";
 import { buildSafeChildEnv } from "../../tools/safe-env.js";
 import { terminateChildProcess } from "../../tools/terminate-child-process.js";
+import { programSearchPathPending } from "../../main/program-search-path.js";
 import { terminateManagedProcessGroup } from "../../main/managed-child-processes.js";
 import {
   isPathAllowed,
@@ -727,6 +728,8 @@ export function createOutOfProcessPluginFactory(
   }
 
   const factory = async (context: PluginRuntimeContext): Promise<RuntimePlugin> => {
+    const searchPath = programSearchPathPending();
+    if (searchPath) await searchPath;
     const directoryReadGrants = spec.captureDirectoryReadGrants?.();
     const hasDirectoryReadGrants = (directoryReadGrants?.grants.length ?? 0) > 0;
     const attempt = openWindowsExtensionAttempt(key);
