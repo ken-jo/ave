@@ -6,6 +6,8 @@ const SRC = join(__dirname, "../..");
 const LEDGER = "tools/invocation-ledger.ts";
 // Where the lifecycle events are declared, not emitted.
 const EVENT_DECLARATIONS = new Set(["hooks/hook-contract.ts", "hooks/script-hook-types.ts"]);
+// Where an event is put into words for the person, never emitted.
+const EVENT_LABELS = new Set(["i18n/messages/en.ts", "i18n/messages/ko.ts", "ui/renderer/utils/hook-event-label.ts"]);
 // Records beside an invocation's outcome (asks, grants, plugin operations, mode changes); the ledger refuses a terminal row there.
 const SIDE_RECORD_WRITERS = new Set([
   "boot/steps/plugin-tool-executor.ts",
@@ -58,7 +60,7 @@ function violations(file: string, source: string): string[] {
   const found: string[] = [];
   const code = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   if (/\bappendTerminalRow\s*\(/.test(code)) found.push(`${file}: terminal append`);
-  if (/["'`]PermissionDenied["'`]|\.PermissionDenied\b/.test(code) && !EVENT_DECLARATIONS.has(file)) found.push(`${file}: PermissionDenied emit`);
+  if (/["'`]PermissionDenied["'`]|\.PermissionDenied\b/.test(code) && !EVENT_DECLARATIONS.has(file) && !EVENT_LABELS.has(file)) found.push(`${file}: PermissionDenied emit`);
   if (/\bappendToolInvocationAudit\s*\(/.test(code) && !SIDE_RECORD_WRITERS.has(file)) found.push(`${file}: invocation audit append`);
   if (/\bappendDirectoryGrantRecord\s*\(/.test(code) && file !== DIRECTORY_GRANT_WRITER) found.push(`${file}: directory grant append`);
   if (/\bappendModeChangeRefusal\s*\(/.test(code) && file !== MODE_CHANGE_REFUSAL_WRITER) found.push(`${file}: mode change refusal append`);

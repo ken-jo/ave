@@ -2894,7 +2894,7 @@ export const en = {
   "formatIpcError.subscriptionModelNotSupported": "The selected model is unavailable. Choose a supported model in Settings.",
   "formatIpcError.missingPluginPromptEnvelope": "Template prompt source information is missing.",
   "formatIpcError.processEntryUnconfined": "This extension runs its own program and needs a supported OS sandbox that confines processes. Use a supported confined platform or a build that uses Ave's extension runtime.",
-  "formatIpcError.processEntryRequiresPinnedArtifact": "This extension runs its own program. Ave installs such an extension only from a marketplace release or archive whose content it can check has not changed, so this copy was refused. Install it from a marketplace that pins its release; a direct or local install of it is always refused.",
+  "formatIpcError.processEntryRequiresPinnedArtifact": "This extension runs its own program, so this copy was refused. Install it from a marketplace that pins its release. Ave installs such an extension only from a marketplace release or archive whose content it can check has not changed; a direct or local install of it is always refused.",
   "formatIpcError.pluginsMissing": "This routine cannot run because none of its allowed extensions are installed. Reinstall them or remove the routine.",
   "formatIpcError.invalidPath": "That path is not valid.",
   "formatIpcError.cannotRemoveDefaultRoot": "The default project folder can't be removed.",

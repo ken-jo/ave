@@ -2896,7 +2896,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "formatIpcError.subscriptionModelNotSupported": "선택한 모델을 사용할 수 없습니다. 설정에서 지원되는 모델을 선택하세요.",
   "formatIpcError.missingPluginPromptEnvelope": "템플릿 프롬프트의 출처 정보가 없습니다.",
   "formatIpcError.processEntryUnconfined": "이 익스텐션은 자체 프로그램을 실행하므로 프로세스를 격리할 수 있는 OS 샌드박스가 필요합니다. 지원되는 격리 환경이나 Ave 익스텐션 런타임용 빌드를 사용하세요.",
-  "formatIpcError.processEntryRequiresPinnedArtifact": "이 익스텐션은 자체 프로그램을 실행합니다. Ave는 배포본이 바뀌지 않았음을 확인할 수 있는 마켓플레이스 릴리스나 아카이브에서만 이런 익스텐션을 설치하므로 이 사본은 거부되었습니다. 릴리스를 고정한 마켓플레이스에서 설치하세요. 직접 설치나 로컬 설치는 항상 거부됩니다.",
+  "formatIpcError.processEntryRequiresPinnedArtifact": "이 익스텐션은 자체 프로그램을 실행하므로 이 사본은 거부되었습니다. 릴리스를 고정한 마켓플레이스에서 설치하세요. Ave는 배포본이 바뀌지 않았음을 확인할 수 있는 마켓플레이스 릴리스나 아카이브에서만 이런 익스텐션을 설치합니다. 직접 설치나 로컬 설치는 항상 거부됩니다.",
   "formatIpcError.pluginsMissing": "이 루틴에서 허용한 익스텐션이 모두 설치되어 있지 않아 실행할 수 없습니다. 익스텐션을 다시 설치하거나 루틴을 삭제해 주세요.",
   "formatIpcError.invalidPath": "경로가 올바르지 않습니다.",
   "formatIpcError.cannotRemoveDefaultRoot": "기본 프로젝트 폴더는 제거할 수 없습니다.",
