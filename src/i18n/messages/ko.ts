@@ -5242,6 +5242,8 @@ export const ko: Record<MessageCatalogKey, string> = {
   "permissionsTab.hookRowWhen": "언제",
   "permissionsTab.hookRowRuns": "실행",
   "permissionsTab.hookRowSource": "출처",
+  "permissionsTab.hookProgramMissing": "{program} 실행 파일을 사용할 수 없습니다. 프로그램을 설치하세요.",
+  "permissionsTab.hookProgramMissingBlocks": "{program} 실행 파일을 사용할 수 없어 이 훅이 검사하는 요청을 막습니다. 프로그램을 설치하거나 ‘사용 안 함’을 누르세요.",
   "permissionsTab.hookChangedBlocks": "바뀌었습니다. 확인할 때까지 이 훅이 검사하던 작업을 막습니다.",
   "permissionsTab.hookChangedWaits": "지난번 확인한 뒤 내용이 바뀌었습니다. 확인할 때까지 실행하지 않습니다.",
   "permissionsTab.hookChangeNotKept": "이전 내용이 저장되어 있지 않아 지금 내용만 보여 줍니다.",

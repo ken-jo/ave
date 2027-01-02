@@ -5240,6 +5240,8 @@ export const en = {
   "permissionsTab.hookRowWhen": "When",
   "permissionsTab.hookRowRuns": "Runs",
   "permissionsTab.hookRowSource": "From",
+  "permissionsTab.hookProgramMissing": "The {program} executable is unavailable. Install the program.",
+  "permissionsTab.hookProgramMissingBlocks": "The {program} executable is unavailable, so the requests this hook checks are refused. Install the program or choose “Do not use”.",
   "permissionsTab.hookChangedBlocks": "It changed. Until you confirm it, the work this hook checked is refused.",
   "permissionsTab.hookChangedWaits": "Its content changed since you last confirmed it. It does not run until you confirm it.",
   "permissionsTab.hookChangeNotKept": "The earlier content was not kept, so only the present content is shown.",

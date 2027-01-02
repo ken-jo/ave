@@ -33,6 +33,7 @@ import {
 } from "../main/managed-child-processes.js";
 import {
   DEFAULT_HOOK_TIMEOUT_MS,
+  isLoneShellScript,
   MAX_HOOK_STDOUT_BYTES,
   type HookEvent,
   type HookFailureReason, type ScriptHookInvocationResult,
@@ -136,11 +137,6 @@ export function runnableFromDiscovered(hook: DiscoveredHook): RunnableHook {
     source: "sh",
     commandIdentity: hook.sha256,
   };
-}
-
-// Only a lone .sh path uses interpreter resolution; generic argv, including sh ./x.sh, spawns directly.
-function isLegacyShellScript(command: string[]): boolean {
-  return command.length === 1 && command[0].toLowerCase().endsWith(".sh");
 }
 
 // Inject only hook metadata; buildSafeChildEnv supplies the secret-stripped environment.
@@ -310,7 +306,7 @@ export async function runOneHookScript(
   let spawnArgs: string[];
   let spawnEnv: NodeJS.ProcessEnv;
   let shellFlavor: string | undefined;
-  if (!confinement && isLegacyShellScript(runnable.command)) {
+  if (!confinement && isLoneShellScript(runnable.command)) {
     let shell;
     try {
       shell = resolveShell();

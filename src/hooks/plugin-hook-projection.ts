@@ -4,8 +4,9 @@ import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { hookRunLine } from "../shared/git-marketplace.js";
 import { homeAsTilde } from "../shared/home-tilde.js";
 import { parseHookConfig, type HookConfigEntry } from "./hook-config.js";
-import { hashHookCommandFiles } from "./hook-config-trust.js";
+import { hashHookCommandFiles, missingHookProgram } from "./hook-config-trust.js";
 import { isResolvedPathWithin } from "../plugins/plugin-storage-containment.js";
+import type { MissingHookProgram } from "./script-hook-types.js";
 import type { PluginHookOwner } from "./hook-registry.js";
 import type { ActivePluginGeneration } from "../plugins/plugin-generation-coordinator.js";
 import { resolveBundledArgv } from "../plugins/resolve-bundled-argv.js";
@@ -29,6 +30,7 @@ export interface PluginHookRun {
   event: string;
   matcher?: string;
   runs: string;
+  missing?: MissingHookProgram;
 }
 
 /** What the hook runs now. A file of the extension keeps its name inside the extension: the folder that Ave gives a version says nothing to a person. */
@@ -36,12 +38,16 @@ export function pluginHookRuns({ entries, confinement }: PreparedPluginHookProje
   const root = realpathSync(confinement.generationRoot);
   const shown = (text: string): string => isAbsolute(text) && isResolvedPathWithin(root, text)
     ? relative(root, text).split(sep).join("/") || "." : homeAsTilde(text);
-  return entries.map((entry) => ({
-    event: entry.event,
-    ...(entry.matcher ? { matcher: entry.matcher } : {}),
-    runs: hookRunLine({ ...entry, command: entry.command.map(shown),
-      ...(entry.env ? { env: Object.fromEntries(Object.entries(entry.env).map(([name, value]) => [name, shown(value)])) } : {}) }),
-  }));
+  return entries.map((entry) => {
+    const missing = missingHookProgram(entry, true);
+    return {
+      event: entry.event,
+      ...(entry.matcher ? { matcher: entry.matcher } : {}),
+      runs: hookRunLine({ ...entry, command: entry.command.map(shown),
+        ...(entry.env ? { env: Object.fromEntries(Object.entries(entry.env).map(([name, value]) => [name, shown(value)])) } : {}) }),
+      ...(missing ? { missing: { ...missing, program: shown(missing.program) } } : {}),
+    };
+  });
 }
 
 // Exact-generation trust records. A record names one generation; a new generation's hook is approved explicitly or carried forward by its approval digest.

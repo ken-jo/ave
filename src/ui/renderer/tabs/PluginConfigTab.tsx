@@ -48,6 +48,7 @@ import { errorMessage } from "../../../shared/error-message.js";
 import { useAlertKinds } from "../hooks/use-alert-kinds.js";
 import { hostPlatform } from "../utils/host-platform.js";
 import { hookEventLabel } from "../utils/hook-event-label.js";
+import { HookProgramMissing } from "../components/permissions/HookProgramMissing.js";
 import { revealHiddenCharacters } from "../../../shared/display-safe-text.js";
 
 type KV = { key: string; value: string };
@@ -1406,6 +1407,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                                       <dd>{hookEventLabel(t, run.event)}{run.matcher ? ` (${run.matcher})` : ""}</dd>
                                       <dt className="whitespace-nowrap text-muted-foreground">{t("permissionsTab.hookRowRuns")}</dt>
                                       <dd className="font-mono text-micro">{revealHiddenCharacters(run.runs, { lineBreaks: true })}</dd>
+                                      <HookProgramMissing missing={run.missing} inUse={approved} />
                                     </div>
                                   ))}
                                   <dt className="whitespace-nowrap text-muted-foreground">{t("permissionsTab.hookRowSource")}</dt>
