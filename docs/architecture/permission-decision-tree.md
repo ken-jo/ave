@@ -11,7 +11,7 @@ Who is asked when. A change here needs an owner decision, names the sentence it 
 5. **Isolated** (격리): a command held by a container that was proven for this start. **Host shell**: a command that is not.
 6. **Protected file** (보호 파일): a name on the [list](#files-and-folders) that this computer runs or obeys later. **Secret file** (비밀 파일): credentials and keys, such as `.env`.
 7. **Outside content** (바깥 내용): text in the turn from the web, an extension or MCP server, an app, a skill or saved memory. Alone it changes no answer: it counts from the moment the turn has also read a file with Ave's own reading tools. An attachment, marked pasted text and another agent's message count at once. ‡ marks where a file read alone counts.
-8. **New connection** (새 접속): to an address that no rule, earlier answer or message of the person allows.
+8. **New connection** (새 접속): to an address that no rule, earlier answer, message of the person or saved task of a schedule allows.
 9. **Restorable** (되돌릴 수 있음): Ave holds a checkpoint of the real file.
 10. **Modes**: **Default** (기본), **Auto** (오토), **Allow** (허용). A new installation starts in Default.
 
@@ -45,7 +45,7 @@ flowchart TD
   UL -->|"아니오 · 모름"| ASK
   U -->|아니오| R{"묻는 규칙 · 허용 규칙 · 기억한 답"}
   R -->|"묻는 규칙"| P2{"사람 있음?"}
-  R -->|"허용 규칙 · 기억한 답 (사람 있을 때) · 사용자가 적은 내 컴퓨터 주소"| RUN
+  R -->|"허용 규칙 · 기억한 답 (사람 있을 때) · 사용자가 메시지나 예약의 할 일에 적은 내 컴퓨터 주소"| RUN
   R -->|없음| K{"무슨 일?"}
   K -->|"파일 읽기 · 설치한 스킬 · 읽기 전용 확장 도구 · 확장 화면의 자기 도구"| RUN
   K -->|"에이전트 탭의 새 사이트 · MCP 서버 스킬의 새 글"| P2
@@ -217,7 +217,7 @@ Template stages that a schedule started have [their own rules](#templates-and-sc
 
 ### Network, browser and apps
 
-- **Addresses the person wrote** (2026-12-31): "사용자가 메시지에 직접 적은 내 컴퓨터의 웹 주소는 그 대화에서 묻지 않고 접속한다." "주소 하나만 붙여 넣은 것도 직접 적은 것으로 본다. 다른 글과 함께 붙여 넣은 주소는 보지 않는다." Exactly that host and port. Helpers, schedules and other conversations do not have it. Any other address of this computer is refused.
+- **Addresses the person wrote** (2026-12-31): "사용자가 메시지에 직접 적은 내 컴퓨터의 웹 주소는 그 대화에서 묻지 않고 접속한다." "주소 하나만 붙여 넣은 것도 직접 적은 것으로 본다. 다른 글과 함께 붙여 넣은 주소는 보지 않는다." Exactly that host and port. An address in the task text of a schedule counts for that schedule's own runs, in every mode and with nobody there, when the person wrote the text or saved it as it stands in Ave's window (2027-01-02); a text that an agent changed since does not. Helpers, template stages and other conversations do not have it. Any other address of this computer is refused.
 - Private addresses are new connections, remembered at most for the conversation. Link-local, metadata and multicast addresses are refused.
 - **Agent's browser** (2026-11-08): the card for a new site offers this site, any site, or no, for this conversation. Helpers do not inherit it. Uploading a file there asks once.
 - **One answer** (2026-12-11): "fetch 는 두개를 묶도록하자. 그게맞겠다". Allowing this site also answers `web_fetch` to it, and the other way round; "any site" does not.

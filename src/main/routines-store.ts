@@ -4,6 +4,7 @@ import { conversationDeleteCore } from "./conversation-delete-core.js";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { SHA256_HEX, sha256Hex } from "../lib/hex-digest-equal.js";
+import { ownAddressesIn } from "../shared/typed-own-address.js";
 import { isValidStoredRun, validTemplateSkip } from "../routines/run-shape.js";
 import { isValidCronExpression } from "../routines/cron-evaluator.js";
 import { readStoredJson, reportRoutineReadFailure, writeAuthorityFileAtomicAtPath } from "./storage/feature-namespace.js";
@@ -155,6 +156,7 @@ function isValidRecord(r: unknown): r is StoredRoutine {
   if (x.createdBy !== undefined && !isActor(x.createdBy)) return false;
   if (x.changesProjectFiles !== undefined && (x.changesProjectFiles !== true || !canChangeProjectFiles(x.trigger, x.execution))) return false;
   if (x.skillMemoryOwnerPromptDigest !== undefined && (typeof x.skillMemoryOwnerPromptDigest !== "string" || !SHA256_HEX.test(x.skillMemoryOwnerPromptDigest))) return false;
+  if (x.personPromptDigest !== undefined && (typeof x.personPromptDigest !== "string" || !SHA256_HEX.test(x.personPromptDigest))) return false;
   if (x.pausedAt !== undefined && typeof x.pausedAt !== "string") return false;
   if ((x.pausedAt === undefined) !== (x.pausedBy === undefined)
     || (x.pausedBy !== undefined && !isActor(x.pausedBy) && !(x.execution === "template-run" && x.pausedBy === "schedule-breaker"))) return false;
@@ -339,6 +341,11 @@ function queueChatDelivery(file: RoutinesFile, run: RoutineRun, title: string): 
 // Consolidated under ~/.ave/routine/ namespace (single directory for all routine data). Resolved through the feature-namespace helper so the
 // `~/.ave/<feature>/` location stays the single source of truth.
 const defaultPath = (): string => join(openFeatureNamespace("routine", undefined, { role: "authority" }).dir, "routines.json");
+
+/** The addresses of this computer in a task text that the person saved as it stands. */
+export function savedOwnAddressesOf({ prePrompt, personPromptDigest }: RoutineRecord): string[] {
+  return prePrompt && personPromptDigest === sha256Hex(prePrompt) ? ownAddressesIn(prePrompt) : [];
+}
 
 export function hasCurrentSkillMemoryRoutineEvidence(
   routine: RoutineRecord, digest: string | undefined, projectRoot: string,
@@ -933,6 +940,7 @@ export class RoutinesStore {
       execution: input.execution,
       prePrompt: input.prePrompt,
       ...(ownerTypedPrompt && input.createdBy === "user" && typeof input.prePrompt === "string" ? { skillMemoryOwnerPromptDigest: sha256Hex(input.prePrompt) } : {}),
+      ...(input.createdBy === "user" && !input.source && input.prePrompt ? { personPromptDigest: sha256Hex(input.prePrompt) } : {}),
       title: input.title,
       notificationTitle: input.notificationTitle,
       notificationBody: input.notificationBody,
@@ -1196,6 +1204,8 @@ export class RoutinesStore {
       if (patch.prePrompt !== undefined) {
         if (ownerTypedPrompt && r.createdBy === "user") next.skillMemoryOwnerPromptDigest = sha256Hex(patch.prePrompt);
         else if (r.prePrompt !== patch.prePrompt) delete next.skillMemoryOwnerPromptDigest;
+        if (by === "user") next.personPromptDigest = sha256Hex(patch.prePrompt);
+        else if (r.prePrompt !== patch.prePrompt) delete next.personPromptDigest;
         // The person allowed the files for the task they saw.
         if (by === "agent" && r.prePrompt !== patch.prePrompt) delete next.changesProjectFiles;
       }

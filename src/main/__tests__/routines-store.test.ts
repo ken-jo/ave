@@ -6,7 +6,7 @@ import { deferred, withTz } from "../../__tests__/test-helpers.js";
 import { mkdirSync, symlinkSync, unlinkSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { homedir, platform } from "node:os";
-import { RoutinesStore, MAX_PERSISTED_ROUTINES, MAX_LLM_SESSION_ROUTINES, MAX_CRON_EXPR_LENGTH, MAX_ROUTINE_SOURCE_LENGTH, MAX_ROUTINE_FAILURE_REASON_LENGTH } from "../routines-store.js";
+import { RoutinesStore, savedOwnAddressesOf, MAX_PERSISTED_ROUTINES, MAX_LLM_SESSION_ROUTINES, MAX_CRON_EXPR_LENGTH, MAX_ROUTINE_SOURCE_LENGTH, MAX_ROUTINE_FAILURE_REASON_LENGTH } from "../routines-store.js";
 import { futureIso, pastIso, tempRoutinesStore } from "./routines-fixture.js";
 import { withInProcessFileQueue } from "../../lib/with-file-lock.js";
 import { listRoutineOccurrences } from "../../routines/occurrences.js";
@@ -159,6 +159,28 @@ describe("RoutinesStore v2 — basic persistence", () => {
       notificationTitle: "scoped",
       scope: { pluginIds: { mode: "allow", ids: ["a_b"] }, forcedPluginIds: [], directories: [] },
     })).rejects.toThrow("must be valid plugin ids");
+  }));
+});
+
+describe("RoutinesStore v2 — addresses of this computer in a task text", () => {
+  it("count only in the text as the person saved it", withRoutinesStore(async ({ store, dir }) => {
+    const task = { ...TEST_OWNER, trigger: "schedule" as const, execution: "llm-session" as const, schedule: { at: futureIso() }, prePrompt: "Check http://localhost:3000 and tell me" };
+    const mine = await store.add({ ...task, createdBy: "user" });
+    const proposed = await store.add({ ...task, createdBy: "agent" });
+    const suggested = await store.add({ ...task, createdBy: "user", source: "suggestion:notes:daily" });
+    expect([mine, proposed, suggested].map(savedOwnAddressesOf)).toEqual([["localhost 3000"], [], []]);
+    const edit = async (id: string, patch: { title?: string; prePrompt?: string }, by?: "agent") => {
+      const saved = await store.edit(id, patch, undefined, undefined, by);
+      return saved && savedOwnAddressesOf(saved);
+    };
+    expect(await edit(proposed.id, { title: "x" })).toEqual([]);
+    expect(await edit(proposed.id, { prePrompt: task.prePrompt })).toEqual(["localhost 3000"]);
+    expect(await edit(mine.id, { title: "y" }, "agent")).toEqual(["localhost 3000"]);
+    const reloaded = new RoutinesStore(join(dir, "routines.json"));
+    await reloaded.load();
+    expect(reloaded.list().filter((row) => savedOwnAddressesOf(row).length > 0).map(({ id }) => id).sort()).toEqual([mine.id, proposed.id].sort());
+    expect(await edit(mine.id, { prePrompt: "Check http://localhost:4000" }, "agent")).toEqual([]);
+    expect(await edit(mine.id, { prePrompt: "Check http://localhost:4000" })).toEqual(["localhost 4000"]);
   }));
 });
 

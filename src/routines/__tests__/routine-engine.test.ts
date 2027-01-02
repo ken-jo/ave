@@ -512,12 +512,13 @@ describe("RoutineEngine.runRoutine — a schedule connected to a chat", () => {
     const holds = () => true;
     let seen: unknown;
     const loop = { ...makeLoop(), loadSession: vi.fn(async () => true), runTurn: vi.fn(async () => {
-      seen = resolveTurnExtensionPolicy(undefined, true).scheduleFiles;
+      const policy = resolveTurnExtensionPolicy(undefined, true);
+      seen = [policy.scheduleFiles, policy.scheduleOwnAddresses];
       return { text: "", toolCalls: [], route: "llm", stopReason: "end_turn" };
     }) };
     const engine = new RoutineEngine({ createConversationLoop: () => loop as never });
-    const result = await engine.runRoutine({ id: "r", trigger: "schedule", prePrompt: "tidy", projectFiles: { projectRoot: "/work/notes", holds }, ...(targetSessionId ? { targetSessionId } : {}) });
-    expect(seen).toEqual({ projectRoot: "/work/notes", holds, sessionId: result.sessionId });
+    const result = await engine.runRoutine({ id: "r", trigger: "schedule", prePrompt: "tidy", projectFiles: { projectRoot: "/work/notes", holds }, ownAddresses: ["localhost 3000"], ...(targetSessionId ? { targetSessionId } : {}) });
+    expect(seen).toEqual([{ projectRoot: "/work/notes", holds, sessionId: result.sessionId }, { sessionId: result.sessionId, addresses: ["localhost 3000"] }]);
   });
 
   it("skips without a turn when another conversation holds the chat", async () => {

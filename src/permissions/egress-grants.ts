@@ -301,6 +301,8 @@ export class EgressGrantStore {
   private readonly session = new Map<string, Map<string, string>>();
   // Session id to the addresses of this computer that its user wrote in a message; the conversation's messages own them.
   private readonly typedOwn = new Map<string, ReadonlySet<string>>();
+  // The same for the task text of the schedule whose turn runs. It is the schedule's own, so it holds while the chat's answers are withheld.
+  private readonly scheduleOwn = new Map<string, ReadonlySet<string>>();
   // Grant identity to the invocation tokens it let through (for closing them on revoke).
   private readonly uses = new Map<string, Set<string>>();
   private persistent: LoadedPersistentGrants | undefined;
@@ -340,8 +342,8 @@ export class EgressGrantStore {
     const key = destinationKey(destination);
     if (eligibleScopes.includes("once") && this.once.get(subject.token)?.has(key)) return "once";
     // A scheduled wake turn does not inherit the conversation's session grants.
-    if (eligibleScopes.includes("session") && subject.sessionId !== undefined && !sessionAuthorityWithheld(subject.sessionId, approvalConversationRoot(subject.sessionId))
-      && (this.session.get(subject.sessionId)?.has(key) || this.isTypedOwnAddress(subject.sessionId, destination))) return "session";
+    if (eligibleScopes.includes("session") && subject.sessionId !== undefined && (this.isTypedOwnAddress(subject.sessionId, destination)
+      || !sessionAuthorityWithheld(subject.sessionId, approvalConversationRoot(subject.sessionId)) && this.session.get(subject.sessionId)?.has(key))) return "session";
     if (!eligibleScopes.some(isPersistentScope)) return undefined;
     const loaded = this.persistent;
     if (loaded === undefined) return undefined;
@@ -363,13 +365,17 @@ export class EgressGrantStore {
   }
 
   // Replace the addresses of this computer (`host port`) that the messages of a conversation hold.
-  setTypedOwnAddresses(sessionId: string, addresses: readonly string[]): void {
-    if (addresses.length === 0) this.typedOwn.delete(sessionId);
-    else this.typedOwn.set(sessionId, new Set(addresses.map((address) => `${address} local`)));
+  setTypedOwnAddresses(sessionId: string, addresses: readonly string[], ofSchedule: readonly string[] = []): void {
+    for (const [held, now] of [[this.typedOwn, addresses], [this.scheduleOwn, ofSchedule]] as const) {
+      if (now.length === 0) held.delete(sessionId);
+      else held.set(sessionId, new Set(now.map((address) => `${address} local`)));
+    }
   }
 
   isTypedOwnAddress(sessionId: string, destination: EgressGrantDestination): boolean {
-    return !sessionAuthorityWithheld(sessionId, approvalConversationRoot(sessionId)) && this.typedOwn.get(sessionId)?.has(destinationKey(destination)) === true;
+    const key = destinationKey(destination);
+    return this.scheduleOwn.get(sessionId)?.has(key) === true
+      || !sessionAuthorityWithheld(sessionId, approvalConversationRoot(sessionId)) && this.typedOwn.get(sessionId)?.has(key) === true;
   }
 
   private isPersistentSourceCurrent(loaded: LoadedPersistentGrants): boolean {

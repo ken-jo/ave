@@ -1137,6 +1137,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_executor.unanswered.sandbox-unavailable": "원인: 이 명령을 격리해서 실행할 수 없습니다. {reason}",
   "be_executor.unanswered.shell-analysis-limit": "원인: 명령이 무엇을 건드리는지 확인할 수 없습니다. {reason}",
   "be_executor.unansweredIsolationSwitch": "격리 없이 실행해도 된다면 설정 › 권한에서 셸 샌드박스를 끌 수 있습니다.",
+  "be_executor.saveScheduleForOwnAddress": "사람이 없을 때는 이 컴퓨터의 웹 주소를 열지 않습니다. 예약을 열어 저장하면 적어 둔 주소를 열 수 있습니다.",
   "be_executor.headlessNoApprover": "이 작업에는 승인이 필요합니다. 승인할 수 있는 세션에서 실행하거나 설정 > 권한 > 권한 규칙에서 적용할 허용 규칙을 추가하세요.",
   "be_executor.permBlockDeny": "[권한 차단] 도구 '{name}' ({source}, trust:{trust}) — {reason}",
   "be_executor.permBlockHeadlessDeny": "[권한 차단 — headless] 도구 '{name}' ({source}) — {reason}",

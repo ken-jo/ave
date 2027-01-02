@@ -52,7 +52,7 @@ export function createShellNetworkPermissionEvaluator(manager?: PermissionManage
     const context = {
       ...own,
       // What the turn read does not close an address that the user wrote.
-      ...(request.typedOwnAddress && own?.typedAddressesHold && own.floor?.code === "other-principal" ? { floor: undefined } : {}),
+      ...(request.typedOwnAddress && own?.typedAddressesHold ? { ownAddress: true as const, ...(own.floor?.code === "other-principal" ? { floor: undefined } : {}) } : {}),
       headless: nobodyToAsk(request.context),
       approvalSurface: request.context.approvalSurface,
       projectRulesCwd: cwd, sessionId: request.context.sessionId,

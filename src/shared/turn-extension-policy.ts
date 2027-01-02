@@ -15,6 +15,8 @@ export interface TurnExtensionPolicy {
   readonly routineProjectApprovalSessionId?: string;
   /** The person's switch on the schedule that started this turn. It holds for that session only, so a helper of the run does not have it. */
   readonly scheduleFiles?: { readonly sessionId: string; readonly projectRoot: string; readonly holds: () => boolean };
+  /** The addresses of this computer in the task text that the person saved, for this run of the schedule alone. */
+  readonly scheduleOwnAddresses?: { readonly sessionId: string; readonly addresses: readonly string[] };
   /** Host-minted interim policy for a stage started by a schedule. */
   readonly unattendedStage?: true;
   /** Absent outside a turn. */
@@ -63,6 +65,7 @@ export function resolveTurnExtensionPolicy(
     ...(inherited?.routineProjectApprovalSessionId !== undefined
       ? { routineProjectApprovalSessionId: inherited.routineProjectApprovalSessionId } : {}),
     ...(inherited?.scheduleFiles !== undefined ? { scheduleFiles: inherited.scheduleFiles } : {}),
+    ...(inherited?.scheduleOwnAddresses !== undefined ? { scheduleOwnAddresses: inherited.scheduleOwnAddresses } : {}),
     ...(inherited?.unattendedStage ? { unattendedStage: true as const } : {}),
     // A turn started inside a scheduled wake (the woken turn itself, or a child it runs) keeps the host-set withhold.
     ...(inherited?.withholdSessionAuthority === true ? { withholdSessionAuthority: true } : {}),

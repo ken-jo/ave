@@ -2137,7 +2137,9 @@ export async function queryLoop(
       // What the person allowed for the conversation holds whatever came in, but not in a turn that a phone or a job started (owner decision 2026-12-24).
       const conversationAnswers = content.speaks === "person" && (bounds.remoteControllerAuthority === undefined || isRemoteConnection(bounds.remoteControllerAuthority))
         ? self.conversationAnswers() : undefined;
-      setTypedOwnAddresses(effectiveSessionId, typedOwnAddressesIn(self.history.getMessages(), effectiveSessionId));
+      const ofSchedule = turnExtensionPolicyContext.getStore()?.scheduleOwnAddresses;
+      setTypedOwnAddresses(effectiveSessionId, content.speaks === "schedule" ? [] : typedOwnAddressesIn(self.history.getMessages(), effectiveSessionId),
+        ofSchedule?.sessionId === effectiveSessionId ? ofSchedule.addresses : []);
       const executeOptions = {
           ...(advertisedToolNames ? { advertisedToolNames } : {}),
           onToolResult: async (result) => {
