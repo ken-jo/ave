@@ -40,7 +40,7 @@ import type { PathEffect } from "./allowed-directories.js";
 import { hostScriptWriteDenyPaths } from "../main/host-script-runtime.js";
 import { compileSensitivePathGlob } from "./sensitive-path-glob.js";
 import { mxcRuntimeRootFloorPath } from "./mxc-runtime-floor.js";
-import { isWindowsNetworkOrDevicePath, localDriveAlias, modelShellPath, withoutStreamSuffixes } from "../shared/shell-native-path.js";
+import { isWindowsNetworkOrDevicePath, localDriveAlias, modelShellPath, windowsOpensAs, withoutStreamSuffixes } from "../shared/shell-native-path.js";
 import {
   admitLocalPath, admitLocalRoute, admitRouteAncestor, captureDriveLocality, decisionMemo, failedLocalityDrive, isLocalityFailure, type LocalFilesystemFacts, localFs, matcherMemo,
   type LocalRoute, openLocalityDecision, rethrowLocalityFailure, unprovenLookup, withLiveLookups, withLocalityDecision,
@@ -710,8 +710,13 @@ export function createProtectedNameTest(): (name: string) => boolean {
 }
 
 export function protectedControlEntryFor(path: string, canonicalize: (path: string) => string = canonicalizePathForMatch, options: { inspectHostFiles?: boolean } = {}): string | undefined {
+  // Only the name as it is written proves a device or share name to be a path of a local drive; the name without its end does not.
+  const local = withoutStreamSuffixes(localDriveAlias(path) ?? path), opened = windowsOpensAs(local);
+  return protectedEntryAsNamed(local, canonicalize, options) ?? (opened === local ? undefined : protectedEntryAsNamed(opened, canonicalize, options));
+}
+
+function protectedEntryAsNamed(local: string, canonicalize: (path: string) => string, options: { inspectHostFiles?: boolean }): string | undefined {
   return withLocalityDecision(() => {
-    const local = withoutStreamSuffixes(localDriveAlias(path) ?? path);
     const normalized = normalizePath(local).normalize("NFC").toLowerCase().replace(/\/+$/u, "");
     const segments = normalized.split("/").filter(Boolean);
     const entry = PROTECTED_ROOT_ENTRIES.find((entry) => {
@@ -863,7 +868,8 @@ export function createPermissionPathEvidence(
     const secretLexical = native === undefined ? lexical : path.lexical;
     const secretCanonical = canonical;
     const named = normalize(localDriveAlias(path.lexical) ?? path.lexical);
-    const projectEscape = unmapped || (within(named) || named.split("/").includes("..")) && !inProject(canonical);
+    const opened = windowsOpensAs(path.canonical);
+    const projectEscape = unmapped || (within(named) || named.split("/").includes("..")) && (!inProject(canonical) || opened !== path.canonical && inspectHostFiles && !inProject(matchingCanonicalize(opened)));
     const observation = {
       secret: secretMatcher(secretLexical) ?? (secretCanonical === secretLexical ? null : secretMatcher(secretCanonical)) ?? opaque ?? null,
       admissionDenial: matcher.admission(lexical) ?? (canonical === lexical ? null : matcher.admission(canonical)),
@@ -1809,7 +1815,9 @@ function createPathSensitivityMatcher(
       memo.set("matcher", state);
     }
     const named = withoutStreamSuffixes(localDriveAlias(absPath) ?? absPath);
-    return matchSpelling(absPath, absPath, state) ?? (named === absPath ? null : matchSpelling(named, absPath, state));
+    const opened = windowsOpensAs(named);
+    return matchSpelling(absPath, absPath, state) ?? (named === absPath ? null : matchSpelling(named, absPath, state))
+      ?? (opened === named ? null : matchSpelling(opened, opened, state));
   });
 }
 

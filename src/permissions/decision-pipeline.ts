@@ -72,6 +72,8 @@ export interface PermissionDecisionRequest {
   // A literal `pwd` or `echo` in an approved project root, outside every retained floor.
   inProjectReadOnly?: true;
   secretRead?: boolean;
+  /** For the refusal text: the same file goes out when it is sent in a command of its own. */
+  sendAlone?: true;
   // Display-only: what the path evidence matched, for the card's reason line. No stage reads it.
   pathFacts?: { protectedEntry?: string; secretPattern?: string; deletedRoot?: string };
   fileWrite?: { insideProject: boolean; checkpointAvailable: boolean; directoryApproved?: boolean; headlessEdit?: { targetEligible: boolean; projectGrant?: string; approvalGeneration?: string; /** The grant is the files switch of a schedule: only what a checkpoint can restore. */ restorable?: true } };

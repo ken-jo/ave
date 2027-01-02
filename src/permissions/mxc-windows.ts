@@ -22,6 +22,7 @@ import { indexMxcPaths } from "./mxc-path-index.js";
 import { expandLeadingTilde } from "../shared/home-tilde.js";
 import { parseStrictJson } from "../shared/strict-json.js";
 import { assertMxcGitDiscoveryCeiling, gitDiscoveryParentRefused, hostSupportsVacantGitRows, measureMxcGitMarkers, type MxcGitDiscoveryScope } from "./mxc-git-discovery.js";
+import type { MxcPolicyRecord } from "./mxc-policy-record.js";
 import { admitWindowsReparse, pinWindowsPaths, windowsObjectKey, windowsPathKey } from "../shared/windows-path-facts.js";
 import { openMxcPolicyPipe } from "./mxc-policy-pipe.js";
 import { isPolicyFloorRow, userDenyCoversPierce, type PolicyModel, type PolicyRow } from "./policy-model.js";
@@ -1380,10 +1381,10 @@ export function isMxcReadPattern(path: string): boolean {
     : !/^[\\/]|:/u.test(spelling);
 }
 
-function* listMxcPatternDirectory(directory: string, strict = false): Iterable<MxcDirectoryEntry> {
+function* listMxcPatternDirectory(directory: string, strict = false, record?: MxcPolicyRecord): Iterable<MxcDirectoryEntry> {
   const route = admitLocalRoute(directory);
   if (route.followedLink) throw new Error("A directory changed while expanding a read deny");
-  if (localFs.lstat(route.verdict)?.isDirectory() !== true) {
+  if ((record === undefined ? localFs.lstat(route.verdict) : record.stamp(route.verdict.path))?.isDirectory() !== true) {
     if (strict) throw new Error("Listed directory changed");
     return;
   }
@@ -1395,7 +1396,9 @@ function* listMxcPatternDirectory(directory: string, strict = false): Iterable<M
         continue;
       }
       // A listing reports every reparse point as a link; lstat tells a real link from a placeholder directory.
-      const target = localFs.lstat(admitLocalPath(winPath.join(route.verdict.path, entry.name)));
+      const path = winPath.join(route.verdict.path, entry.name);
+      // A link can become a folder in place, which its own time shows and its parent's does not.
+      const target = record === undefined ? localFs.lstat(admitLocalPath(path)) : record.stamp(path);
       // Removed since the listing: nothing is left to deny.
       if (target === undefined) {
         if (strict) throw new Error("Listed reparse entry changed");
@@ -1460,7 +1463,7 @@ interface CanonicalPatternDeny extends SpelledPatternDeny {
 // A literal prefix is admitted the way a grant is, so the walk and the matcher use the final path the grants carry.
 // A prefix that cannot be admitted, or that overlaps a grant under the requested spelling but resolves outside every grant, refuses the launch.
 function canonicalPatternSpellings(patterns: readonly string[], grants: readonly AdmittedObligation[],
-  ordinary: readonly AdmittedObligation[] = grants): CanonicalPatternDeny[] {
+  ordinary: readonly AdmittedObligation[] = grants, record?: MxcPolicyRecord): CanonicalPatternDeny[] {
   const spelled = patterns.map((requested) => ({ requested, pattern: normalizedPatternSpelling(requested) }));
   const prefixes = [...new Set(spelled.filter(({ pattern }) => WINDOWS_ABSOLUTE.test(pattern)).map(({ pattern }) => literalPatternPrefix(pattern)))];
   // Each `~digit` prefix component with its parent: the component is a short name when it opens an object its parent does not list.
@@ -1469,6 +1472,9 @@ function canonicalPatternSpellings(patterns: readonly string[], grants: readonly
   const set = admitObligations({ purpose: "mxc-launch", principal: "mxc", rows: [...new Set([...prefixes, ...shortNames.flatMap(({ parent, child }) => [parent, child])])].map(path => ({
     spelling: { path, literal: true }, polarity: { effect: "allow", access: "lookup" }, source: "command-operand",
   })) });
+  record?.admit(set);
+  // Whether a name is a short name is asked of folders and names the record does not hold.
+  if (patterns.some(pattern => /~\d/.test(pattern))) record?.leaveUnchecked("short name pattern");
   const admitted = new Map(consumeObligations(set, "mxc-launch").map(entry => [entry.origin.row, entry]));
   const unresolved = new Map(set.unresolved.map(entry => [entry.origin.row, entry.reason]));
   return spelled.map(({ requested, pattern }) => {
@@ -1695,18 +1701,29 @@ function scanProtectedReadRows(
   return { denies, classes };
 }
 
+/** The rows a model asks a container policy for, as one text to compare. */
+export function mxcPolicyQuestion(model: PolicyModel): string {
+  const { rows, patterns, userPatterns, required, otherWriteDenies, ownWorktreeConfigs } = obligationRowsOf(model);
+  return JSON.stringify([rows, patterns, userPatterns, [...required], [...otherWriteDenies], [...ownWorktreeConfigs]]);
+}
+
 export function rankMxcFilesystem(
   model: PolicyModel,
   retainPaths?: (paths: readonly MxcRankedPath[]) => void,
   discoveryOrScan?: MxcGitDiscoveryScope | MxcProtectedReadScan,
   protectedReadScan?: MxcProtectedReadScan,
   matchedFolders: readonly MxcMatchedFolder[] = [],
+  record?: MxcPolicyRecord,
 ): MxcFilesystemGrants {
   const gitDiscovery = discoveryOrScan !== undefined && "project" in discoveryOrScan ? discoveryOrScan : undefined;
   const scan = discoveryOrScan !== undefined && "deadline" in discoveryOrScan ? discoveryOrScan : protectedReadScan;
   return withLocalityDecision(() => {
     const { patterns, userPatterns, required, otherWriteDenies, ownWorktreeConfigs, rows } = obligationRowsOf(model);
     const measured = gitDiscovery === undefined ? undefined : measureMxcGitMarkers(gitDiscovery);
+    record?.ask(mxcPolicyQuestion(model));
+    record?.observeMarkers(measured?.present ?? []);
+    // The scan judges each file by itself, such as its link count, which no folder shows.
+    if (scan !== undefined) record?.leaveUnchecked("protected read scan");
     const markers = measured?.markers ?? [];
     const discoveryRows = markers.map(({ path }): ObligationRow => ({
       spelling: { path, literal: true }, polarity: { effect: "deny", access: "write" }, source: "git-discovery",
@@ -1715,6 +1732,7 @@ export function rankMxcFilesystem(
       spelling: { path, literal: true }, polarity: { effect: "deny", access: "read" }, source: "protected-launch-read",
     }));
     const admitted = admitMxcObligationRows([...rows, ...discoveryRows, ...protectedMarkerDenies]);
+    record?.admit(admitted);
     const discovery = new Map(admitted.admitted.filter(entry => entry.origin.source === "git-discovery")
       .map(entry => [windowsPathKey(entry.target), entry]));
     for (const marker of markers) {
@@ -1725,7 +1743,7 @@ export function rankMxcFilesystem(
     }
     if (scan === undefined) {
       return rankAdmittedMxcFilesystem(admitted, patterns, userPatterns, required, otherWriteDenies, ownWorktreeConfigs, retainPaths, gitDiscovery,
-        undefined, undefined, undefined, undefined, matchedFolders);
+        undefined, undefined, undefined, undefined, matchedFolders, record);
     }
     try {
       scan.signal?.throwIfAborted();
@@ -1768,6 +1786,7 @@ function rankAdmittedMxcFilesystem(
   requiredPaths: readonly string[] = [],
   namedReads: readonly string[] = [],
   matchedFolders: readonly MxcMatchedFolder[] = [],
+  record?: MxcPolicyRecord,
 ): MxcFilesystemGrants {
   requireEnforceable(set);
   if (set.scope.principal !== "mxc") throw new TypeError("Filesystem obligations were issued for another principal");
@@ -1829,11 +1848,11 @@ function rankAdmittedMxcFilesystem(
       })();
     };
   };
-  const listForPatterns = spend === undefined ? (directory: string) => listMxcPatternDirectory(directory) : strictLister();
+  const listForPatterns = spend === undefined ? (directory: string) => listMxcPatternDirectory(directory, false, record) : strictLister();
   let patterns: CanonicalPatternDeny[] = [];
   let patternOutcomes: ReadonlyMap<string, PatternOutcome> = new Map();
   const patternDenies = requestedPatterns.length === 0 ? [] : withLocalityDecision(() => {
-    patterns = canonicalPatternSpellings(requestedPatterns, discoveryReach, baseAllows);
+    patterns = canonicalPatternSpellings(requestedPatterns, discoveryReach, baseAllows, record);
     for (const { requested, pattern } of patterns) {
       if (!userPatterns.includes(requested)) continue;
       const pierce = pierces.find(entry => userPatternCovers(pattern, entry.target));
@@ -1877,6 +1896,7 @@ function rankAdmittedMxcFilesystem(
       spelling: { path, literal: true }, polarity: { effect: "deny", access: "read" }, source: "settings",
     })) });
     requireEnforceable(matched);
+    record?.admit(matched);
     return consumeObligations(matched, "mxc-launch").filter(deny => deny.kind !== "missing");
   });
   const allows = baseAllows.filter(grant => !patternDenies.some(deny => within(deny, grant)));

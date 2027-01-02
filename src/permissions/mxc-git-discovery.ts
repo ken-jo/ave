@@ -89,6 +89,8 @@ export function assertMxcGitDiscoveryCeiling(directory: string | undefined): ass
 export function measureMxcGitMarkers({ project, cwd, onCeiling, enclosingRepository }: MxcGitDiscoveryScope): {
   readonly markers: readonly MxcGitMarker[];
   readonly protectedMarkers: readonly string[];
+  /** The project's own markers when one exists: it ends discovery there, and no marker row is made. */
+  readonly present?: readonly MxcGitMarker[];
 } {
   for (const directory of [project, cwd]) {
     if (!isLocalPhysicalSpelling(directory)) throw gitDiscoveryParentRefused(directory);
@@ -106,7 +108,7 @@ export function measureMxcGitMarkers({ project, cwd, onCeiling, enclosingReposit
   }
   const localParents = windowsPathKey(cwd) === windowsPathKey(project) ? [cwd] : [cwd, project];
   const local = measureMarkers(localParents);
-  if (local.some(marker => !marker.vacant)) return { markers: [], protectedMarkers };
+  if (local.some(marker => !marker.vacant)) return { markers: [], protectedMarkers, present: local };
   const interiorParents: string[] = [];
   for (let current = cwd; windowsPathKey(current) !== windowsPathKey(project);) {
     current = win32.dirname(current);

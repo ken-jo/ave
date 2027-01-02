@@ -327,6 +327,8 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
           read: response.read,
           collect(chunk) {
             chunks.push(Buffer.from(chunk));
+            // A pipe may deliver the answer in pieces.
+            try { JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { return; }
             responseArrived.resolve();
           },
         });
