@@ -17,7 +17,7 @@ import { buildShellRuleApproval, shellRuleCoversCommand } from "../rules/shell-r
 import { PermissionManager } from "../permission-manager.js";
 import { decidePermission } from "../decision-pipeline.js";
 import { buildHostShellExecutionPlan as buildPlan, type HostShellExecutionPlan } from "../host-shell-execution-plan.js";
-import { buildIssuedHostShellExecutionPlan as buildHostShellExecutionPlan } from "../../__tests__/support/issued-host-shell-plan.js";
+import { buildIssuedHostShellExecutionPlan as buildHostShellExecutionPlan, reissueHostShellExecutionPlans } from "../../__tests__/support/issued-host-shell-plan.js";
 import { __issueHostShellExecutionPlanForTest } from "../sandbox-capability.js";
 import { inspectPowerShellCommand, inspectPowerShellPermissionPaths } from "../rules/powershell-exfiltration.js";
 import { powerShellMxcCommandLine } from "../mxc-windows.js";
@@ -28,6 +28,7 @@ const CAPABILITY = { kind: "os-sandbox", confidence: "verified", platform: "win3
   confines: { filesystem: true, process: true, network: true } } as const;
 const MXC_PLAN = buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: true,
   shellSubstrate: "mxc", activeCapability: CAPABILITY });
+const HOST_PLAN = buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, executionMode: "host", shellSubstrate: "mxc", activeCapability: CAPABILITY });
 const WRITES = ["Set-Content -Path x.txt -Value y", "mkdir d", "New-Item -ItemType Directory -Path d"];
 const originalPlatform = process.platform;
 let root: string;
@@ -39,6 +40,12 @@ beforeEach(() => {
   vi.stubEnv("AVE_HOME", join(project, "profile"));
 });
 afterEach(async () => { setProcessPlatform(originalPlatform); vi.unstubAllEnvs(); await cleanupTmpDir(root); });
+
+/** A plan is good for the shell route it was issued for, which names the platform. */
+function pinPlatform(platform: NodeJS.Platform): void {
+  setProcessPlatform(platform);
+  reissueHostShellExecutionPlans(MXC_PLAN, HOST_PLAN);
+}
 
 function check(command: string, plan?: HostShellExecutionPlan) {
   const manager = new PermissionManager(join(root, "permissions.json"));
@@ -52,7 +59,7 @@ function check(command: string, plan?: HostShellExecutionPlan) {
 
 describe("confined native shell startup decisions", () => {
   // The classifier reads process.platform; pin it so every host tests the MXC route.
-  beforeEach(() => setProcessPlatform("win32"));
+  beforeEach(() => pinPlatform("win32"));
 
   it("pins the container command argv before its encoded payload", () => {
     const command = "Set-Content -Path x.txt -Value '-NoProfile'";
@@ -84,6 +91,7 @@ describe("confined native shell startup decisions", () => {
     ["unknown", undefined],
     ["unissued lookalike", { ...MXC_PLAN }],
   ] as const)("keeps writes unproven on the %s route", (_name, plan) => {
+    if (plan !== undefined && _name !== "unissued lookalike") reissueHostShellExecutionPlans(plan);
     expect(isPowerShellStartupPinned("win32", plan)).toBe(false);
     for (const command of WRITES) {
       // A capability that does not contain shells takes the no-confinement ask instead of the ordinary one.
@@ -147,7 +155,7 @@ const PROVIDER_TARGETS = [String.raw`HKCU:\Software\Foo`, String.raw`HKLM:\Softw
   String.raw`Microsoft.PowerShell.Core\Variable::x`, String.raw`Microsoft.PowerShell.Core\Environment::GITHUB_TOKEN`];
 describe("provider targets stay outside filesystem authority", () => {
   it.each(["win32", "darwin"] as const)("asks for provider writes on %s", platform => {
-    setProcessPlatform(platform);
+    pinPlatform(platform);
     for (const target of PROVIDER_TARGETS) for (const command of [
       `Remove-Item -Path ${target}`, `Move-Item ${target} ${target}Destination`,
       `New-Item -ItemType Directory -Path ${target}`, `Set-Content -Path ${target} -Value y`,
@@ -167,7 +175,7 @@ describe("provider targets stay outside filesystem authority", () => {
 
 describe("pinned reusable exact authority", () => {
   it("offers, validates and replays the full-text literal-evaluation rule only on the pinned route", () => {
-    setProcessPlatform("win32");
+    pinPlatform("win32");
     const command = "Invoke-Expression 'Get-Date'";
     const pattern = `PowerShell(${command})`;
     const card = buildShellRuleApproval("powershell", command, project, { allow: true, deny: true }, "fixture", undefined, MXC_PLAN);
@@ -188,7 +196,7 @@ describe("pinned reusable exact authority", () => {
   });
 
   it("names runtime evaluation when a native program has no argument grammar, on the pinned route", () => {
-    setProcessPlatform("win32");
+    pinPlatform("win32");
     expect(buildShellRuleApproval("powershell", "git log -3 --oneline", project, { allow: true, deny: true }, "fixture", undefined, MXC_PLAN))
       .toMatchObject({ exactRule: null, persistentAllowed: false, exactRuleUnavailable: "runtime-evaluation" });
     expect(buildShellRuleApproval("powershell", "Get-ChildItem -Path src", project, { allow: true, deny: true }, "fixture", undefined, MXC_PLAN))
@@ -199,7 +207,7 @@ describe("pinned reusable exact authority", () => {
 });
 
 it("keeps the plan host-only through the card and saved-rule validation", async () => {
-  setProcessPlatform("win32");
+  pinPlatform("win32");
   const command = "Invoke-Expression 'Get-Date'";
   const wc = { isDestroyed: () => false, send: vi.fn<(channel: string, payload: unknown) => void>() };
   const gate = new ApprovalGate(testSurface(wc));
@@ -230,7 +238,7 @@ it("keeps the plan host-only through the card and saved-rule validation", async 
 });
 
 describe("in-project PowerShell pwd and echo (owner decision 2026-12-07)", () => {
-  beforeEach(() => setProcessPlatform("win32"));
+  beforeEach(() => pinPlatform("win32"));
 
   function inProject(command: string, plan: HostShellExecutionPlan | undefined, cwd = project, extra: Record<string, unknown> = {}) {
     const manager = new PermissionManager(join(root, "permissions.json"));
@@ -260,8 +268,7 @@ describe("in-project PowerShell pwd and echo (owner decision 2026-12-07)", () =>
 });
 
 describe("repository creation on the contained route", () => {
-  beforeEach(() => setProcessPlatform("win32"));
-  const HOST_PLAN = buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, executionMode: "host", shellSubstrate: "mxc", activeCapability: CAPABILITY });
+  beforeEach(() => pinPlatform("win32"));
   // The destination resolves on the host path module, so the parent step is spelled with the host separator.
   const up = `..${sep}`;
   const cases = [
