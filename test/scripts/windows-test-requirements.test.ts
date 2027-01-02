@@ -104,6 +104,16 @@ describe("Windows pull request selection", () => {
     expect(windowsDefaultSelection(root, defaultSuites, "pull_request", plan)).toEqual(defaultSuites.filter(file => required.includes(file) || file === PORTABLE));
   });
 
+  it.each(["src/hooks/hook-discovery.ts", "src/boot/steps/hook-system-wiring.ts"])("keeps profile-backed hook checks on Windows for %s", path => {
+    const regressions = ["src/engine/__tests__/conversation-loop-resume.test.ts", "src/engine/turn/__tests__/hook-list.test.ts"];
+    const changedPaths = [path];
+    const affected = windowsDefaultSelection(root, defaultSuites, "pull_request", { ...traced([PORTABLE]), changedPaths });
+    expect([...affected].sort()).toEqual([PORTABLE, ...regressions].sort());
+    const full = windowsDefaultSelection(root, defaultSuites, "pull_request", { mode: "full", reason: "many suites", tests: [], changedPaths });
+    expect(full).toEqual(expect.arrayContaining(regressions));
+    expect(full.length).toBeLessThan(defaultSuites.length);
+  });
+
   it("selects through test-only and integration plans", () => {
     const testOnly = { mode: "affected", reason: "test-only diff: changed test files", tests: [PORTABLE], testOnlyFiles: [PORTABLE] } as CiSuitePlan;
     const integration = { ...traced([PORTABLE], "pull_request", "pull request into integration/core; integration base: traced selection, strict fallback at the main boundary; traced"), changedPaths: [SENSITIVE] };

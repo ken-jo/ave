@@ -159,6 +159,12 @@ export function windowsDefaultSelection(root, defaultSuites, eventName, plan) {
   if (!plan.testOnlyFiles) {
     const changed = plan.changedPaths;
     if (changed === undefined || changed.some(path => startsWithAny(path, EVERY_SUITE_INPUTS))) return defaultSuites;
+    // Hook discovery reaches the Windows profile reader through the conversation loop.
+    // Neither integration suite is named for Windows or has a platform guard.
+    if (changed.some(path => path.startsWith("src/hooks/") || path === "src/boot/steps/hook-system-wiring.ts")) {
+      impact.add("src/engine/__tests__/conversation-loop-resume.test.ts");
+      impact.add("src/engine/turn/__tests__/hook-list.test.ts");
+    }
     if (plan.mode === "full") for (const path of changed) impact.add(path);
     else if (plan.tracedEvent !== eventName) return defaultSuites;
     else if (!changed.some(path => startsWithAny(path, WINDOWS_SENSITIVE_DIRECTORIES) || WINDOWS_SENSITIVE_NAME.test(path))) {
