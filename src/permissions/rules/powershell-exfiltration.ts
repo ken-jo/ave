@@ -40,8 +40,8 @@ import {
 import { createPermissionPathEvidence, keepProjectEscapes, PROTECTED_ROOT_ENTRIES, resolvePathForPolicy, SENSITIVE_PATH_ENTRIES, SENSITIVE_PATH_PATTERNS, type PermissionPathEvidence } from "../sensitive-paths.js";
 import { aveHome } from "../../shared/ave-home.js";
 import { isPowerShellFilesystemSyntax, localDriveAlias, modelShellPath, powerShellProviderPathReadings } from "../../shared/shell-native-path.js";
-import { isWindowsProgramSwitch } from "../../shared/windows-native-command-operands.js";
 import { resolveShellFilesystemPath } from "../../shared/shell-filesystem-path.js";
+import { cmdRunWords, cmdTextPrograms, isWindowsProgramSwitch } from "../../shared/windows-native-command-operands.js";
 import { archiveProgram, CURRENT_BRANCH, type FolderListings, inspectImplicitGitWriteTargets, inspectPosixShellPermissionPaths, reachesDriveRoot, inspectUnknownNativeWriteArguments, inspectUnknownNativeWriteLocation, isProvenGitRead, protectedFilesFound, wildcardFilePattern } from "../../tools/shell-path-policy.js";
 import { shellQuote } from "../../lib/shell-resolver.js";
 import { homedir } from "node:os";
@@ -1026,7 +1026,7 @@ function readPowerShell(pipelines: readonly PsPipeline[], redirects: readonly Ps
       return program?.unknown ? [code, program] : [code];
     }
     // A fixed text that the command runs: each command in it is judged like a direct one.
-    return [code, ...startedFromWords(name, argv, 0).flatMap(({ words }) => words[0] == null ? [] : planNamedCommand(words.map((word) => word ?? undefined), words.map((word) => word ?? "$"), false, name === "cmd") ?? [])];
+    return [code, ...startedFromWords(name, argv, 0, argv.join(" ")).flatMap(({ words }) => words[0] == null ? [] : planNamedCommand(words.map((word) => word ?? undefined), words.map((word) => word ?? "$"), false, name === "cmd") ?? [])];
   };
   const visit = (body: readonly PsPipeline[]): void => {
     for (const pipeline of body) {
@@ -1584,7 +1584,7 @@ export interface StartedCommand { readonly words: readonly (string | null)[]; re
 const unreadStart = (written: string): StartedCommand => ({ words: [null], unread: written });
 
 /** The commands that a command of literal words starts from a fixed text it gets: `iex 'x'`, `pwsh -Command x`, `cmd /c x`, `bash -c x`, `Start-Process x y`. */
-function startedFromWords(name: string, argv: readonly string[], depth: number, texts?: ParsedPowerShellCommand[]): StartedCommand[] {
+function startedFromWords(name: string, argv: readonly string[], depth: number, source: string, texts?: ParsedPowerShellCommand[]): StartedCommand[] {
   const args = argv.slice(1);
   const after = (option: RegExp): string[] | undefined => {
     const at = args.findIndex((word) => option.test(word));
@@ -1594,10 +1594,10 @@ function startedFromWords(name: string, argv: readonly string[], depth: number, 
     if (depth >= MAX_STARTED_TEXTS) return [unreadStart(command)];
     const parsed = parsePowerShellCommand(command);
     texts?.push(parsed);
-    return powerShellStartedCommands(parsed, depth + 1, texts) ?? [unreadStart(command)];
+    return powerShellStartedCommands(parsed, depth + 1, `${source}\n${command}`, texts) ?? [unreadStart(command)];
   };
   const command = (words: readonly string[]): StartedCommand[] => words.length === 0 ? [] : [{ words },
-    ...depth >= MAX_STARTED_TEXTS ? [unreadStart(words.join(" "))] : startedFromWords(canonicalName(words[0] ?? "").replace(/\.exe$/u, ""), words, depth + 1, texts)];
+    ...depth >= MAX_STARTED_TEXTS ? [unreadStart(words.join(" "))] : startedFromWords(canonicalName(words[0] ?? "").replace(/\.exe$/u, ""), words, depth + 1, source, texts)];
   if (name === "invoke-expression") return args.length === 0 ? [] : text((after(/^-c/iu) ?? args).join(" "));
   if (name === "powershell" || name === "pwsh") {
     const encoded = after(/^-e(?:c|nc.*)?$/iu)?.[0];
@@ -1605,8 +1605,11 @@ function startedFromWords(name: string, argv: readonly string[], depth: number, 
     const given = after(/^[-/]c(?:o[a-z]*)?$/iu);
     return given === undefined || given.length === 0 ? [] : text(given.join(" "));
   }
-  if (name === "cmd") return (after(/^\/[ck]$/iu) ?? []).join(" ").split(/&&?|\|\|?|[\r\n]/u)
-    .flatMap((part) => command(part.trim().replace(/^[@"(]+|[")]+$/gu, "").split(/\s+/u).filter(Boolean)));
+  if (name === "cmd") {
+    const run = cmdRunWords(args) ?? [];
+    const { commands, exact } = cmdTextPrograms(run, source);
+    return [...commands.flatMap(command), ...exact ? [] : [unreadStart(run.join(" "))]];
+  }
   if (name === "start-process") {
     const given = after(/^-a[a-z]*$/iu);
     const file = after(/^-f[a-z]*$/iu)?.[0] ?? (args[0]?.startsWith("-") ? undefined : args[0]);
@@ -1626,7 +1629,7 @@ function startedFromWords(name: string, argv: readonly string[], depth: number, 
  * Every command the text starts, nested ones included, without its call operator. A word Ave cannot read is null; a null first word is a program it
  * cannot name. `texts` collects every PowerShell text the line hands on. A bare `$x`, a value or a method call is no command. Undefined when the text itself cannot be read.
  */
-export function powerShellStartedCommands(parsed: ParsedPowerShellCommand, depth = 0, texts?: ParsedPowerShellCommand[]): StartedCommand[] | undefined {
+export function powerShellStartedCommands(parsed: ParsedPowerShellCommand, depth = 0, source = parsed.command, texts?: ParsedPowerShellCommand[]): StartedCommand[] | undefined {
   const pipelines = allPipelines(parsed);
   if (pipelines === undefined) return undefined;
   const started: StartedCommand[] = [];
@@ -1659,7 +1662,7 @@ export function powerShellStartedCommands(parsed: ParsedPowerShellCommand, depth
       const before = index > 0 ? pipeline.stages[index - 1]?.tokens : undefined;
       const piped = before?.length === 1 && before[0]?.kind === "word" && before[0].quoted ? literalWordValue(before[0]) : undefined;
       if (STARTS_ITS_ARGUMENT.has(name) && (unread > 0 && (named < 0 || unread < named) || name === "invoke-expression" && argv.length === 1 && piped === undefined)) started.push(unreadStart(missing ?? words[0]?.raw ?? name));
-      else if (argv.every((word) => word !== null)) started.push(...startedFromWords(name, name === "invoke-expression" && argv.length === 1 ? [...argv, piped ?? ""] : argv, depth, texts));
+      else if (argv.every((word) => word !== null)) started.push(...startedFromWords(name, name === "invoke-expression" && argv.length === 1 ? [...argv, piped ?? ""] : argv, depth, source, texts));
     }
   }
   return started;
@@ -2601,7 +2604,7 @@ function opensListedFiles(parsed: ParsedPowerShellCommand): readonly string[] | 
 /** Whether the command may open files that only a listing names: a search of a folder, like `grep -r`. What has no name is unread and asks by itself. */
 export function searchesListedFiles(input: PowerShellCommandInput): boolean {
   const texts = [asPowerShellCommand(input)];
-  powerShellStartedCommands(texts[0]!, 0, texts);
+  powerShellStartedCommands(texts[0]!, 0, undefined, texts);
   return texts.some((parsed) => opensListedFiles(parsed) !== undefined
     || someTraversalStage(parsed, (stage) => stage.name === "get-childitem" && stageDefinitelyTraverses(stage)) && someTraversalStage(parsed, ({ name }) => name !== undefined && !KEEPS_NAMES.has(name)));
 }

@@ -4,6 +4,7 @@ import { wrapperCommand } from "../permissions/rules/shell-prefix-policy.js";
 import { isEncodedPowerShellParameter } from "../permissions/rules/powershell-encoded-command.js";
 import { stripCommandPath } from "./shell-effective-command.js";
 import { parseShellSyntax } from "./shell-parser.js";
+import { bareCmdText } from "./windows-native-command-operands.js";
 import { sep } from "node:path";
 
 interface LiteralShellBody {
@@ -24,16 +25,6 @@ function executableName(value: string): string {
 }
 
 const NPM_VALUE_OPTION = /^(?:-[a-z]*[pw]|--(?:before|cache|cafile|globalconfig|https?-proxy|include|location|loglevel|node-options|noproxy|omit|otp|package|prefix|proxy|registry|scope|script-shell|tag|userconfig|workspace))$/u;
-
-/** cmd text with each command bare: without the `(`, `@` and `call` before it and the `)` that closes such a group. */
-function bareCmdText(text: string): string {
-  let open = 0;
-  return text.replace(/"[^"]*"|(^\s*|[&|]\s*)((?:[@(]\s*|call\s+)+)|\)[\s)]*/giu, (found, before: string | undefined, lead: string | undefined, at: number) => {
-    if (lead !== undefined) { open += lead.split("(").length - 1; return before ?? ""; }
-    if (!found.startsWith(")") || !/^(?:$|[&|<>]|\d>)/u.test(text.slice(at + found.length, at + found.length + 2))) return found;
-    return found.replace(/\)/gu, (close) => { if (open === 0) return close; open -= 1; return ""; });
-  });
-}
 
 /** The command text of `npx -c`, `npx --call` and `npm exec -c`. On Windows cmd runs it: the text is read as that of `cmd /c`, and also as Bash where it parses. */
 export function packageCallBodies(argv: readonly LiteralShellArgument[]): LiteralShellBody[] {
