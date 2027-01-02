@@ -8,6 +8,8 @@ import { MAX_HOOK_CONTEXT_CHARS, type ScriptHookInvocationResult } from "./scrip
 export interface HookText {
   readonly text: string;
   readonly origin: AddedTextOrigin;
+  /** From a command in the person's own settings, not in those of a project or an organization. */
+  readonly ownHook?: true;
 }
 
 export interface HookInfluenceScope {
@@ -77,7 +79,8 @@ export function takeHookAnswers(results: readonly ScriptHookInvocationResult[]):
     }
     const text = attributedHookContext(result);
     if (text && !scope.context.some((known) => known.text === text)) {
-      const added = { text, origin: hookTextOrigin(result) };
+      const origin = hookTextOrigin(result);
+      const added: HookText = { text, origin, ...(origin === "person" && result.hookSource === "user" ? { ownHook: true } : {}) };
       scope.context.push(added);
       scope.onContext?.(added);
     }

@@ -164,6 +164,7 @@ Template stages that a schedule started have [their own rules](#templates-and-sc
 
 ### After reading
 
+- **Text that a hook adds** (2027-01-02): a hook command of the person's own settings speaks as the person, also when it adds to their message. A project's hook or an organization's that adds to the message does not: that text counts like another agent's message. What an extension or a web address answers is outside content.
 - **What counts as reading a file**: `read_file` and `grep_files`. So does a command that reads a secret file (`cat .env`, owner answer 2027-01-01); what any other command prints does not count.
 - **Files** (2026-12-24): "사용자가 보낸 대화나 본인 컴퓨터가 맡긴 일에서는 파일을 읽었다는 이유만으로 다시 묻지 않는다. 작업 폴더 안의 되돌릴 수 있는 파일 수정과 격리된 명령은 읽기 전과 같은 규칙을 따른다. 웹, 외부 도구, 다른 에이전트에서 온 내용이 섞인 차례와 보호 파일, 폴더 밖, 네트워크, 격리되지 않은 셸은 지금처럼 묻는다."
 - **Isolated project work** is out of that last sentence (2026-12-31, "묻지 않기"), also after pasted text or an attachment in the person's own message, and so is, in Allow or with nobody there for a schedule whose files switch is on, a restorable edit in the project (owner answers 2027-01-01). Deleting, moving and copying with the file tools counts as an edit; what cannot be restored still asks. A command that only makes a new folder inside the project goes on in Allow, and with nobody there where the mode runs it.
