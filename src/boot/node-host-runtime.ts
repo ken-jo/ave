@@ -10,7 +10,7 @@ import type { HostResources } from "../main/host-resources.js";
 import { ensureCorporateCaInjected } from "../main/corp-ca-runtime.js";
 import { readPersistedCorpCaConfigSync } from "../main/persisted-corp-ca.js";
 import { getRuntimeSensitiveKeyPaths, protectRuntimeSettingsPath } from "../permissions/sensitive-paths.js";
-import { settingsFilePath } from "../data/settings-store.js";
+import { secretsFilePath } from "../data/settings-file-path.js";
 import { openLocalityDecision, withLocalityDecision } from "../shared/local-path-io.js";
 import type { BootHost } from "./host-runtime.js";
 
@@ -32,7 +32,7 @@ export function createNodeHostFetchTransport(dispatcher: Dispatcher): HostFetchT
 export async function createNodeBootHost(options: NodeBootHostOptions): Promise<BootHost> {
   const encryption = createNodeSecretEncryption(options.keyFilePath);
   withLocalityDecision(getRuntimeSensitiveKeyPaths, openLocalityDecision(options.resourcePath));
-  await ensureCorporateCaInjected(readPersistedCorpCaConfigSync(options.userDataPath));
+  await ensureCorporateCaInjected(readPersistedCorpCaConfigSync());
   const ca = https.globalAgent.options.ca;
   const dispatcher = new EnvHttpProxyAgent({
     ...(ca ? { connect: { ca }, requestTls: { ca }, proxyTls: { ca } } : {}),
@@ -69,7 +69,7 @@ export async function createNodeBootHost(options: NodeBootHostOptions): Promise<
     relaunch: () => { throw new Error("relaunch-unsupported"); },
     close: async () => { await Promise.all([dispatcher.destroy(), providers.close(), closeProxyDoor()]); },
   };
-  const releaseSettingsPath = protectRuntimeSettingsPath(settingsFilePath(host.userDataPath), host.resourcePath);
+  const releaseSettingsPath = protectRuntimeSettingsPath(secretsFilePath(host.userDataPath), host.resourcePath);
   const close = host.close.bind(host);
   host.close = async () => {
     try { await close(); } finally { releaseSettingsPath(); }

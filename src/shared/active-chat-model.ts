@@ -14,8 +14,12 @@ type ActiveChatModelUnavailableReason =
   | "provider-withheld"
   | "no-model-selected";
 
+/** The settings file is there and cannot be read: which model was chosen is not known, and nothing is sent. */
+export type SettingsNotRead = { readonly kind: "none"; readonly reason: "settings-not-read"; readonly path: string };
+
 export type ActiveChatModel =
   | { readonly kind: "none"; readonly reason: ActiveChatModelUnavailableReason }
+  | SettingsNotRead
   | {
     readonly kind: "api";
     readonly vendor: LLMVendor;

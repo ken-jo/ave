@@ -4,7 +4,7 @@ Ave runs reviewed command and HTTP hooks through one trust and dispatch pipeline
 
 ## Configuration
 
-Configure user hooks in `~/.ave/hooks/hooks.json`. Legacy `pre-*.sh`, `post-*.sh`, and `perm-*.sh` files remain in that directory. Ave does not read the earlier folder `~/.config/ave/hooks`: move your files yourself, without `.lockfile.json`, and review them again. Application preferences remain in `ave-settings.json` under the application user-data directory. Hook source trust and administrator policy are separate from ordinary application preferences.
+Configure user hooks in `~/.ave/hooks/hooks.json`. Legacy `pre-*.sh`, `post-*.sh`, and `perm-*.sh` files remain in that directory. Ave does not read the earlier folder `~/.config/ave/hooks`: move your files yourself, without `.lockfile.json`, and review them again. Application preferences are in `~/.ave/config/ave-settings.json`. Hook source trust and administrator policy are separate from ordinary application preferences.
 
 ```json
 {

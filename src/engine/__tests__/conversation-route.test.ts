@@ -33,6 +33,7 @@ import { contextBudgetForCurrentRuntime } from "../turn/compaction.js";
 import type { TurnCallbacks } from "../turn/types.js";
 import { makeConversationLoopDeps } from "./conversation-loop-test-helpers.js";
 import { metadataIfReadable } from "../../memory/session-metadata-read.js";
+import { settingsFilePath } from "../../data/settings-file-path.js";
 
 vi.mock("../llm/provider-factory.js", async (original) => ({
   ...await original<typeof import("../llm/provider-factory.js")>(),
@@ -439,7 +440,7 @@ describe("a conversation route that cannot be used", () => {
     setupCommittedAveHome("ave-conversation-route-home-");
     const store = (settings: object) => {
       const home = process.env.AVE_HOME as string;
-      writeFileSync(resolveConfigurationFile(join(home, "ave-settings.json")), JSON.stringify(settings));
+      writeFileSync(settingsFilePath(), JSON.stringify(settings));
       const plain = (value: string) => ({ encoding: "plain-development", value });
       writeFileSync(resolveConfigurationFile(join(home, "ave-secrets.json")), JSON.stringify({
         version: 1, entries: { "llm.apiKey.claude": plain("claude-key"), "llm.apiKey.openai": plain("openai-key") },

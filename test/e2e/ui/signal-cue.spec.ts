@@ -21,6 +21,7 @@ import {
   MAIN_ENTRY, setWindowSize, teardownSeededElectron, type SeededElectronContext,
 } from "./seeded-electron.js";
 import { sendRendererEvent, withPageWindow } from "./renderer-events.js";
+import { e2eSettingsFile } from "./settings-file.js";
 
 // A conversation with history, so it has a sidebar row to carry the pending-answer badge.
 const SESSION_ID = "e3000000-cc22-4dd3-8ee4-ffffffffffff";
@@ -372,7 +373,7 @@ test("a terminal pane that asked for the user glows inside its half gutter", asy
     mkdirSync(join(aveHome, "workspace"), { recursive: true });
     // The terminal is the main pane's surface, in the default project (AVE_HOME/workspace, as the app resolves it).
     const terminal = { kind: "terminal", tabId, ordinal: 1, cwd: null, url: null, projectRoot: realpathSync(join(aveHome, "workspace")) };
-    writeFileSync(join(userData, "ave-settings.json"), JSON.stringify({
+    writeFileSync(e2eSettingsFile(aveHome), JSON.stringify({
       ...buildE2eBaseSettings(true, "en"),
       system: { mainLayout: {
         version: 2, tree: { kind: "leaf", chatGroupId: "main" }, focusedId: "main",

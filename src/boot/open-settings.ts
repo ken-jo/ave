@@ -20,7 +20,7 @@ export async function openSettings(options: SettingsServiceOptions): Promise<Set
   } catch (error) {
     if (!settings) throw error;
     log.warn({ err: error }, "boot: the settings cannot be read; nothing is sent until they can");
-    holdUntilSettingsRead(settingsFilePath(options.userDataPath));
+    holdUntilSettingsRead(settingsFilePath());
     return settings;
   }
 }

@@ -1,6 +1,6 @@
 import { t } from "../../../i18n/runtime.js";
 import { shortcutHint } from "../hooks/use-shortcuts.js";
-import type { ChatSetup } from "./chat-setup.js";
+import { settingsNotRead, type ChatSetup } from "./chat-setup.js";
 import type { SuggestedRepliesSnapshot } from "../hooks/use-suggested-replies.js";
 
 export function hasActiveSuggestedReplies(suggestedReplies: SuggestedRepliesSnapshot): boolean {
@@ -15,6 +15,7 @@ export function computeComposerPlaceholder(opts: {
   subscriptionPending?: boolean;
   subscriptionUnavailable?: boolean;
 }): string {
+  if (settingsNotRead(opts.setup)) return t("homePrivacy.settingsNotReadTitle");
   if (opts.subscriptionPending) return t("subscriptionProvidersSection.statusChecking");
   if (opts.subscriptionUnavailable) return t("formatIpcError.subscriptionChatUnavailable");
   if (opts.setup === "provider-withheld") return t("chatView.providerWithheldTitle");

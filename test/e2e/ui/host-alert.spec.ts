@@ -6,6 +6,7 @@ import { join } from "node:path";
 import type { AveApi } from "../../../src/ui/renderer/types.js";
 import { SUGGESTIONS_SESSION_ID } from "../../../src/shared/suggestions-session.js";
 import { MAIN_ENTRY, buildE2eBaseSettings, buildIsolatedElectronEnv, launchElectron } from "./seeded-electron.js";
+import { e2eSettingsFile } from "./settings-file.js";
 
 test("host deadline cards use built-in presentation and service-owned Settings", async ({}, testInfo) => {
   const root = mkdtempSync(join(tmpdir(), "ave-host-alert-"));
@@ -17,7 +18,7 @@ test("host deadline cards use built-in presentation and service-owned Settings",
     mkdirSync(userData, { recursive: true });
     mkdirSync(join(featureHome, "work-board"), { recursive: true });
     mkdirSync(join(featureHome, "sessions"), { recursive: true });
-    writeFileSync(join(userData, "ave-settings.json"), JSON.stringify({
+    writeFileSync(e2eSettingsFile(featureHome), JSON.stringify({
       ...buildE2eBaseSettings(true, "en"),
       alerts: {
         osNotificationsEnabled: true,

@@ -27,11 +27,12 @@ import { __resetTerminalsForTest, keepTerminalOutput, spawnTerminal } from "../.
 import {
   terminalScrollbackProfile, terminalScrollbackStore, unresolvedTerminalScrollbackProfile, type TerminalScrollbackStore,
 } from "../../../main/terminal/terminal-scrollback-store.js";
-import { SettingsService, settingsFilePath } from "../../../data/settings-store.js";
+import { SettingsService } from "../../../data/settings-store.js";
 import { createBootHostFixture, createDesktopHostFixture, unavailableSecretEncryption } from "../../../__tests__/support/host-runtime.js";
 import { getLocale, setLocale } from "../../../i18n/index.js";
 import { _resetAveHomePrivacyForTest, setAveHomeConfigurationRefusedAtBoot } from "../../../shared/ave-home.js";
 import { setupTerminalScrollback } from "../terminal-scrollback-setup.js";
+import { seedableSettingsFile } from "../../../__tests__/support/settings-file.js";
 
 /** Shown in the saved layout's pane. */
 const SHOWN = "terminal:0000c0de-1";
@@ -61,7 +62,7 @@ const fire = vi.fn(() => ({ accepted: true }));
 
 /** This run's settings, loaded from the file the previous run left: its text, or none at all. */
 const loadSettings = (file: string | null): SettingsService => {
-  if (file !== null) writeFileSync(settingsFilePath(userData), file, "utf-8");
+  if (file !== null) writeFileSync(seedableSettingsFile(), file, "utf-8");
   return new SettingsService({ userDataPath: userData, encryption: unavailableSecretEncryption });
 };
 /** The one-time migrations this build marks a fresh install with, so a file written here loads without a migration write. */
@@ -209,7 +210,7 @@ describe("kept terminal output at boot, when the layout on disk is not known", (
 
   it("deletes nothing when the settings file cannot be read", async () => {
     // Something is at the settings path but cannot be read as a file.
-    mkdirSync(settingsFilePath(userData));
+    mkdirSync(seedableSettingsFile());
     const settings = loadSettings(null);
     expect(settings.get("system").mainLayout).toBeUndefined();
     expect(settings.loadedMainLayout()).toEqual({ kind: "unknown", reason: "unreadable" });
@@ -244,7 +245,7 @@ describe("kept terminal output at boot, for what the layout does not speak for",
       const otherTab = "terminal:0000f00d-7";
       const otherStore = terminalScrollbackStore(terminalScrollbackProfile(otherUserData));
       await otherStore.save(otherTab, "other profile, closed\r\n");
-      writeFileSync(settingsFilePath(otherUserData), settingsWithSystem({ closeBehavior: "quit" }), "utf-8");
+      writeFileSync(seedableSettingsFile(), settingsWithSystem({ closeBehavior: "quit" }), "utf-8");
       const otherSettings = new SettingsService({ userDataPath: otherUserData, encryption: unavailableSecretEncryption });
       expect(otherSettings.loadedMainLayout()).toEqual({ kind: "read", layout: undefined });
       const otherBoot = { ...boot(otherSettings), host: createBootHostFixture({ userDataPath: otherUserData }) } as Parameters<typeof setupTerminalScrollback>[0];

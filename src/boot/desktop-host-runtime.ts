@@ -39,7 +39,7 @@ import type { DesktopProxy } from "./desktop-proxy.js";
 import { desktopResourcePath } from "../main/desktop-resource-path.js";
 import { queryWindowsDocumentsDirectory } from "../main/windows-paths/path-kind-launcher.js";
 import { relaunchDesktopHost } from "./desktop-relaunch.js";
-import { settingsFilePath } from "../data/settings-store.js";
+import { secretsFilePath } from "../data/settings-file-path.js";
 import { logStartStep } from "../main/start-step-log.js";
 import { protectRuntimeSettingsPath } from "../permissions/sensitive-paths.js";
 
@@ -152,7 +152,7 @@ export function createDesktopBootHost(projectRoot: string, proxy: DesktopProxy):
     },
   };
   logStartStep("first drive query");
-  const releaseSettingsPath = protectRuntimeSettingsPath(settingsFilePath(host.userDataPath), host.resourcePath);
+  const releaseSettingsPath = protectRuntimeSettingsPath(secretsFilePath(host.userDataPath), host.resourcePath);
   const releaseOAuthOpener = installOAuthLoginOpener(openLogin);
   const releaseApprovalCardPresenters = installApprovalCardPresenters(desktopCardPresenters(desktopApprovalCardPresenters));
   host.close = async () => { desktopCalls.close("main"); host.desktop?.powerMonitor.removeAllListeners(); releaseApprovalCardPresenters(); releaseOAuthOpener(); releaseSettingsPath(); };

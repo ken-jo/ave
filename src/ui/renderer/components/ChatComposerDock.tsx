@@ -15,7 +15,7 @@ import { NoticeLiveRegion, NoticeToast, StatusBar, type StatusBarProps } from ".
 import { Composer, ComposerFrame, type ComposerHandle, type ComposerProps } from "./Composer.js";
 import { ComposerSandboxRow, ComposerShellTasksHelp, ComposerStatusRow, InputActionBar } from "./InputActionBar.js";
 import { QuestionOverlay } from "./QuestionOverlay.js";
-import { enterOpensSetup, openChatSetup, type ChatSetup } from "../utils/chat-setup.js";
+import { enterOpensSetup, openChatSetup, settingsNotRead, type ChatSetup } from "../utils/chat-setup.js";
 import { computeComposerPlaceholder } from "../utils/composer-placeholder.js";
 import { attachmentSlotsFull, type Attachment } from "../types/attachments.js";
 import type { RefusedConversationDraft } from "../state/refused-conversation-drafts.js";
@@ -381,6 +381,7 @@ export function ChatComposerDock({
   onRevealChangedFile,
 }: ChatComposerDockProps) {
   const { t } = useTranslation();
+  const unreadSettings = settingsNotRead(setup);
   // Keep allocateN stable so mention acceptance and memoized keyboard handlers do not rebuild on every render.
   const allocateN = useCallback(() => ++attachmentNCounter.current, [attachmentNCounter]);
   const {
@@ -440,6 +441,7 @@ export function ChatComposerDock({
     >
       <div className={`${dockColumnClass} px-3`} data-testid="composer-queue-dock">
         {waitsAtComputer ? <WaitsAtComputer /> : null}
+        {unreadSettings ? <SettingsNotReadNotice path={unreadSettings.path} /> : null}
         <MessageQueuePanel
           store={messageQueueStore}
           onSendNow={onMessageQueueSendNow}
@@ -470,7 +472,7 @@ export function ChatComposerDock({
             the dock's overflow handling cannot clip the composer edge. */}
         {/* The column clips (`overflow-x-hidden` makes its y `auto`), so the frame keeps its focus outline's reach
             (2px plus a 2px offset) inside it on every side: `mx-3` and `mb-2` at the sides and bottom, `pt-1` on top. */}
-        <div className={`relative mx-3 mb-2 ${setup !== null || (emptyConversation && onNewChatForProject) ? "pt-9" : "pt-1"}`}>
+        <div className={`relative mx-3 mb-2 ${(setup !== null && !unreadSettings) || (emptyConversation && onNewChatForProject) ? "pt-9" : "pt-1"}`}>
           {/* Empty-state project selector — attached directly above the
               composer card, in the reserved strip it shares with the no-key
               chip. Offered only while the conversation is empty: a project is
@@ -497,7 +499,7 @@ export function ChatComposerDock({
               did claim height).
               `chatSetup` stays silent for a keyless-ready session and while the
               probe is unresolved. */}
-          {setup !== null ? (
+          {setup !== null && typeof setup !== "object" ? (
             <div
               className="absolute right-0 top-0 z-20"
               data-testid="composer-api-key-chip-slot"
@@ -667,8 +669,24 @@ function WaitsAtComputer() {
   );
 }
 
+/** Stands above the composer while the settings file cannot be read, in place of what only a read file can say. */
+export function SettingsNotReadNotice({ path }: { path: string }) {
+  const { t } = useTranslation();
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className={`${chatSurface()} mb-2 flex min-w-0 items-start gap-2 px-3 py-2 text-dense text-foreground`}
+      data-testid="settings-not-read"
+    >
+      <CircleAlert className="mt-0.5 h-3 w-3 shrink-0 text-signal" aria-hidden="true" />
+      <span className="min-w-0 break-words [overflow-wrap:anywhere]">{t("be_conversationLoop.settingsNotRead", { path })}</span>
+    </div>
+  );
+}
+
 interface ComposerApiKeyChipProps {
-  setup: ChatSetup;
+  setup: Exclude<ChatSetup, object>;
   onChooseModel?: (() => void) | undefined;
   subscriptionPendingProvider?: string;
   subscriptionRuntimePolicy?: SubscriptionRuntimeUiPolicy;

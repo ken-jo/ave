@@ -23,11 +23,12 @@ import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { ContentLedger } from "../../../marketplace/content/ledger.js";
 import { ContentStore } from "../../../marketplace/content/store.js";
 import { EMPTY_MARKETPLACE_POLICY } from "../../../marketplace/sources/policy.js";
-import { SettingsService, settingsFilePath, type AppSettings } from "../../../data/settings-store.js";
+import { SettingsService, type AppSettings } from "../../../data/settings-store.js";
 import { unavailableSecretEncryption } from "../../../__tests__/support/host-runtime.js";
 import { afterQueuedCallbacks, deferred } from "../../../__tests__/support/deferred.js";
 import { hasMarketplaceInstallInFlight } from "../../../marketplace/app/install-lifecycle.js";
 import { mutateMarketplaceProviderPresets } from "../settings.js";
+import { seedableSettingsFile } from "../../../__tests__/support/settings-file.js";
 
 vi.mock("electron", () => ({ ipcMain: { handle: vi.fn() }, app: { getPath: () => "/tmp/app-profile" } }));
 vi.mock("node:fs/promises", async (original) => {
@@ -97,7 +98,7 @@ async function providerPresetSettings() {
   presetDeps = { settingsService, getAppWindows: () => [],
     conversationLoop: { refreshProvider }, refreshSandboxNetworkConfig } as unknown as IpcDeps;
   return { settingsService, refreshProvider, refreshSandboxNetworkConfig,
-    stored: () => readFileSync(settingsFilePath(settingsRoot!), "utf8") };
+    stored: () => readFileSync(seedableSettingsFile(), "utf8") };
 }
 
 function invokePresetInstall(preset = PROVIDER_PRESET) {
