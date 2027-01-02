@@ -13,6 +13,7 @@ import { PermissionManager } from "../../../permissions/permission-manager.js";
 import { ApprovalGate, IPC_APPROVAL_REQUEST, type ApprovalRequest } from "../../../permissions/approval-gate.js";
 import { PermissionTestResources } from "../../../permissions/__tests__/test-resources.js";
 import { allowOnceCardAnswer } from "../../../__tests__/support/approval-card-answer.js";
+import { storedMetadata } from "../../../__tests__/support/stored-metadata.js";
 
 const permissionResources = new PermissionTestResources();
 const approvalGates = new Set<ApprovalGate>();
@@ -69,7 +70,7 @@ export function makeBasicConversationLoopDeps(
     settingsService: { get: () => fakeLlmSettings(), getSecret: () => "test-key" },
     systemPromptBuilder: { build: () => "system" },
     toolRegistry: new ToolRegistry(),
-    memoryManager: { sessions: { ...makeTurnJournalStore(), saveSession: () => {}, listSessions: () => [], loadSessionMetadata: () => null } },
+    memoryManager: { sessions: { ...makeTurnJournalStore(), saveSession: () => {}, listSessions: () => [], readSessionMetadataStrict: () => storedMetadata(null) } },
     ...makeConversationPermissionDeps(),
     ...overrides,
   } as unknown as ConversationLoopDeps;

@@ -29,6 +29,20 @@ export async function notifyHomeConfigurationPreserved(
   }
 }
 
+export async function notifySettingsRead(
+  notice: "unreadable" | "readAgain",
+  path: string,
+  ctx: Pick<BootContext, "host" | "notificationService">,
+): Promise<void> {
+  if (!ctx.host.desktop) return;
+  await postNotice(ctx.notificationService, {
+    kind: "system",
+    title: t(notice === "unreadable" ? "homePrivacy.settingsNotReadTitle" : "homePrivacy.settingsReadAgainTitle"),
+    body: notice === "unreadable" ? t("homePrivacy.settingsNotRead", { path }) : t("homePrivacy.settingsReadAgain"),
+    bypassFocusGate: true,
+  });
+}
+
 export async function notifyPermissionSettingsUnreadable(
   path: string,
   ctx: Pick<BootContext, "host" | "notificationService">,

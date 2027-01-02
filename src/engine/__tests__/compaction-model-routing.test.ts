@@ -25,6 +25,7 @@ import { applyTranscriptFrame } from "../../lib/chat-stream-state.js";
 import { serializeHistoryMessage } from "../../shared/chat-history.js";
 import { historyToEntries } from "../../ui/renderer/utils/history.js";
 import type { TurnCallbacks } from "../turn/types.js";
+import { storedMetadata } from "../../__tests__/support/stored-metadata.js";
 
 vi.mock("../llm/provider-factory.js", async (original) => ({
   ...await original<typeof import("../llm/provider-factory.js")>(),
@@ -52,7 +53,7 @@ function makeLoop(selected = false) {
   vi.mocked(createProvider).mockImplementation((config: ProviderConfig) => providerFor(config.vendor));
   const subscriptionProviderFactory = vi.fn((selection: SubscriptionChatRuntimeSelection) => providerFor("openai", selection));
   const sessions = {
-    saveSession: vi.fn(), listSessions: vi.fn(() => []), loadSessionMetadata: vi.fn(() => null), updateSessionMetadata: vi.fn(async () => undefined),
+    saveSession: vi.fn(), listSessions: vi.fn(() => []), readSessionMetadataStrict: vi.fn(() => storedMetadata(null)), updateSessionMetadata: vi.fn(async () => undefined),
   };
   const loop = new ConversationLoop({
     settingsService: { get: (key: string) => key === "llm" ? llm : DEFAULT_SETTINGS.marketplace, getSecret: vi.fn(() => "route-secret"), getSecrets(keys: readonly string[]) { return readSecretsThrough(this, keys); }, },

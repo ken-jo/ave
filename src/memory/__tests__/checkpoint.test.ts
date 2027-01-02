@@ -7,6 +7,7 @@ import { MemoryManager } from "../memory-manager.js";
 import { isValidSessionId } from "../../shared/session-id.js";
 import type { Checkpoint, SessionMetadata } from "../session-repository.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { metadataIfReadable } from "../session-metadata-read.js";
 
 function makeCheckpoint(overrides?: Partial<Checkpoint>): Checkpoint {
   return {
@@ -74,7 +75,7 @@ describe("appendCheckpoint", () => {
     const updated = mm.sessions.appendCheckpoint(meta, ckpt);
     await mm.sessions.saveSessionMetadata(sessionId, updated);
 
-    const loaded = mm.sessions.loadSessionMetadata(sessionId);
+    const loaded = metadataIfReadable(mm.sessions.readSessionMetadataStrict(sessionId));
     expect(loaded).not.toBeNull();
     expect(loaded!.checkpoints).toHaveLength(1);
     expect(loaded!.checkpoints![0].id).toBe("ckpt-0001");
@@ -99,7 +100,7 @@ describe("project metadata", () => {
       projectName: "beta",
     });
 
-    expect(mm.sessions.loadSessionMetadata(SESSION_A)).toMatchObject({
+    expect(metadataIfReadable(mm.sessions.readSessionMetadataStrict(SESSION_A))).toMatchObject({
       projectRoot: "C:\\workspace\\alpha",
       projectName: "alpha",
     });
@@ -161,7 +162,7 @@ describe("setSummaryPreamble", () => {
     const updated = mm.sessions.setSummaryPreamble({}, "context from previous session");
     await mm.sessions.saveSessionMetadata(sessionId, updated);
 
-    const loaded = mm.sessions.loadSessionMetadata(sessionId);
+    const loaded = metadataIfReadable(mm.sessions.readSessionMetadataStrict(sessionId));
     expect(loaded!.summaryPreamble).toBe("context from previous session");
   });
 });
@@ -192,7 +193,7 @@ describe("metadata validation", () => {
         ],
       });
 
-    const meta = mm.sessions.loadSessionMetadata(sessionId);
+    const meta = metadataIfReadable(mm.sessions.readSessionMetadataStrict(sessionId));
     expect(meta!.checkpoints).toHaveLength(1);
     expect(meta!.checkpoints![0].id).toBe("ckpt-valid");
   });
@@ -276,7 +277,7 @@ describe("normalizeCheckpoint range validation", () => {
           },
         ],
       });
-    const meta = mm.sessions.loadSessionMetadata(sessionId);
+    const meta = metadataIfReadable(mm.sessions.readSessionMetadataStrict(sessionId));
     expect(meta!.checkpoints).toBeUndefined();
   });
 
@@ -296,7 +297,7 @@ describe("normalizeCheckpoint range validation", () => {
           },
         ],
       });
-    const meta = mm.sessions.loadSessionMetadata(sessionId);
+    const meta = metadataIfReadable(mm.sessions.readSessionMetadataStrict(sessionId));
     expect(meta!.checkpoints).toBeUndefined();
   });
 
@@ -317,7 +318,7 @@ describe("normalizeCheckpoint range validation", () => {
           },
         ],
       });
-    const meta = mm.sessions.loadSessionMetadata(sessionId);
+    const meta = metadataIfReadable(mm.sessions.readSessionMetadataStrict(sessionId));
     expect(meta!.checkpoints).toBeUndefined();
   });
 
@@ -337,7 +338,7 @@ describe("normalizeCheckpoint range validation", () => {
           },
         ],
       });
-    const meta = mm.sessions.loadSessionMetadata(sessionId);
+    const meta = metadataIfReadable(mm.sessions.readSessionMetadataStrict(sessionId));
     expect(meta!.checkpoints).toBeUndefined();
   });
 
@@ -357,7 +358,7 @@ describe("normalizeCheckpoint range validation", () => {
           },
         ],
       });
-    const meta = mm.sessions.loadSessionMetadata(sessionId);
+    const meta = metadataIfReadable(mm.sessions.readSessionMetadataStrict(sessionId));
     expect(meta!.checkpoints).toBeUndefined();
   });
 });
@@ -368,7 +369,7 @@ describe("normalizeSessionMetadata — parentSessionId regex validation", () => 
     await mm.sessions.saveSession(sessionId, [{ role: "user", content: "msg" }]);
     const sessionsDir = join(dir, "sessions");
     writeSessionMetadataFixture(sessionsDir, sessionId, { sessionKind: "routine", routineId: "r1", parentSessionId: "../../../etc/passwd" });
-    const meta = mm.sessions.loadSessionMetadata(sessionId);
+    const meta = metadataIfReadable(mm.sessions.readSessionMetadataStrict(sessionId));
     expect(meta).not.toBeNull();
     expect(meta!.routineId).toBe("r1");
     expect(meta!.parentSessionId).toBeUndefined();
@@ -379,7 +380,7 @@ describe("normalizeSessionMetadata — parentSessionId regex validation", () => 
     await mm.sessions.saveSession(sessionId, [{ role: "user", content: "msg" }]);
     const sessionsDir = join(dir, "sessions");
     writeSessionMetadataFixture(sessionsDir, sessionId, { parentSessionId: SESSION_A });
-    const meta = mm.sessions.loadSessionMetadata(sessionId);
+    const meta = metadataIfReadable(mm.sessions.readSessionMetadataStrict(sessionId));
     expect(meta!.parentSessionId).toBe(SESSION_A);
   });
 });
@@ -391,7 +392,7 @@ describe("saveSessionMetadata — summaryPreamble truncation invariant", () => {
     const overlong = "z".repeat(12_000);
     await mm.sessions.saveSessionMetadata(sessionId, { summaryPreamble: overlong });
 
-    const loaded = mm.sessions.loadSessionMetadata(sessionId);
+    const loaded = metadataIfReadable(mm.sessions.readSessionMetadataStrict(sessionId));
     expect(loaded!.summaryPreamble!.length).toBe(8_000);
   });
 
@@ -409,7 +410,7 @@ describe("saveSessionMetadata — summaryPreamble truncation invariant", () => {
     await mm.sessions.saveSession(sessionId, [{ role: "user", content: "hello" }]);
     const exact = "a".repeat(8_000);
     await mm.sessions.saveSessionMetadata(sessionId, { summaryPreamble: exact });
-    const loaded = mm.sessions.loadSessionMetadata(sessionId);
+    const loaded = metadataIfReadable(mm.sessions.readSessionMetadataStrict(sessionId));
     expect(loaded!.summaryPreamble!.length).toBe(8_000);
   });
 });
@@ -419,7 +420,7 @@ describe("isValidSessionId helper — valid/invalid boundaries", () => {
     const sessionsDir = join(dir, "sessions");
     await mm.sessions.saveSession(SESSION_A, [{ role: "user", content: "msg" }]);
     writeSessionMetadataFixture(sessionsDir, SESSION_A, { parentSessionId: SESSION_B });
-    const meta = mm.sessions.loadSessionMetadata(SESSION_A);
+    const meta = metadataIfReadable(mm.sessions.readSessionMetadataStrict(SESSION_A));
     expect(meta!.parentSessionId).toBe(SESSION_B);
   });
 
@@ -427,7 +428,7 @@ describe("isValidSessionId helper — valid/invalid boundaries", () => {
     const sessionsDir = join(dir, "sessions");
     await mm.sessions.saveSession(SESSION_A, [{ role: "user", content: "msg" }]);
     writeSessionMetadataFixture(sessionsDir, SESSION_A, { parentSessionId: "f502abaa-afc9-46a6-863c-19c8bbe6013c" });
-    const meta = mm.sessions.loadSessionMetadata(SESSION_A);
+    const meta = metadataIfReadable(mm.sessions.readSessionMetadataStrict(SESSION_A));
     expect(meta!.parentSessionId).toBe("f502abaa-afc9-46a6-863c-19c8bbe6013c");
   });
 
@@ -435,7 +436,7 @@ describe("isValidSessionId helper — valid/invalid boundaries", () => {
     const sessionsDir = join(dir, "sessions");
     await mm.sessions.saveSession(SESSION_A, [{ role: "user", content: "msg" }]);
     writeSessionMetadataFixture(sessionsDir, SESSION_A, { parentSessionId: "../evil" });
-    const meta = mm.sessions.loadSessionMetadata(SESSION_A);
+    const meta = metadataIfReadable(mm.sessions.readSessionMetadataStrict(SESSION_A));
     expect(meta!.parentSessionId).toBeUndefined();
   });
 
@@ -443,7 +444,7 @@ describe("isValidSessionId helper — valid/invalid boundaries", () => {
     const sessionsDir = join(dir, "sessions");
     await mm.sessions.saveSession(SESSION_B, [{ role: "user", content: "msg" }]);
     writeSessionMetadataFixture(sessionsDir, SESSION_B, { parentSessionId: "session id" });
-    const meta = mm.sessions.loadSessionMetadata(SESSION_B);
+    const meta = metadataIfReadable(mm.sessions.readSessionMetadataStrict(SESSION_B));
     expect(meta!.parentSessionId).toBeUndefined();
   });
 
@@ -451,7 +452,7 @@ describe("isValidSessionId helper — valid/invalid boundaries", () => {
     const sessionsDir = join(dir, "sessions");
     await mm.sessions.saveSession(SESSION_C, [{ role: "user", content: "msg" }]);
     writeSessionMetadataFixture(sessionsDir, SESSION_C, { parentSessionId: "" });
-    const meta = mm.sessions.loadSessionMetadata(SESSION_C);
+    const meta = metadataIfReadable(mm.sessions.readSessionMetadataStrict(SESSION_C));
     expect(meta!.parentSessionId).toBeUndefined();
   });
 });
@@ -463,7 +464,7 @@ describe("normalizeSessionMetadata — read-side summaryPreamble truncation (def
     const sessionsDir = join(dir, "sessions");
     const overlong = "x".repeat(10_000);
     writeSessionMetadataFixture(sessionsDir, sessionId, { summaryPreamble: overlong });
-    const meta = mm.sessions.loadSessionMetadata(sessionId);
+    const meta = metadataIfReadable(mm.sessions.readSessionMetadataStrict(sessionId));
     expect(meta!.summaryPreamble!.length).toBe(8_000);
   });
 
@@ -473,7 +474,7 @@ describe("normalizeSessionMetadata — read-side summaryPreamble truncation (def
     const sessionsDir = join(dir, "sessions");
     const exact = "y".repeat(8_000);
     writeSessionMetadataFixture(sessionsDir, sessionId, { summaryPreamble: exact });
-    const meta = mm.sessions.loadSessionMetadata(sessionId);
+    const meta = metadataIfReadable(mm.sessions.readSessionMetadataStrict(sessionId));
     expect(meta!.summaryPreamble!.length).toBe(8_000);
   });
 });
@@ -614,15 +615,15 @@ describe("saveSession / loadSession — invalid sessionId protection", () => {
 
 describe("loadSessionMetadata — invalid sessionId throws", () => {
   it("throws for path-traversal sessionId (../etc/passwd)", () => {
-    expect(() => mm.sessions.loadSessionMetadata("../etc/passwd")).toThrow(/invalid sessionId/);
+    expect(() => mm.sessions.readSessionMetadataStrict("../etc/passwd")).toThrow(/Invalid session ID/);
   });
 
   it("throws for sessionId with a slash", () => {
-    expect(() => mm.sessions.loadSessionMetadata("a/b")).toThrow(/invalid sessionId/);
+    expect(() => mm.sessions.readSessionMetadataStrict("a/b")).toThrow(/Invalid session ID/);
   });
 
   it("throws for empty string sessionId", () => {
-    expect(() => mm.sessions.loadSessionMetadata("")).toThrow(/invalid sessionId/);
+    expect(() => mm.sessions.readSessionMetadataStrict("")).toThrow(/Invalid session ID/);
   });
 });
 
@@ -647,7 +648,7 @@ describe("round-trip — write then read preserves all new fields", () => {
     };
 
     await mm.sessions.saveSessionMetadata(sessionId, meta);
-    const loaded = mm.sessions.loadSessionMetadata(sessionId);
+    const loaded = metadataIfReadable(mm.sessions.readSessionMetadataStrict(sessionId));
 
     expect(loaded).not.toBeNull();
     expect(loaded!.routineId).toBe("r2");
@@ -680,7 +681,7 @@ describe("pruneCheckpointsDiscardedByRewind", () => {
 
     await mm.sessions.pruneCheckpointsDiscardedByRewind(SESSION_A, [question("the last message")]);
 
-    expect(mm.sessions.loadSessionMetadata(SESSION_A)?.checkpoints?.map((c) => c.compactNum)).toEqual([1, 2]);
+    expect(metadataIfReadable(mm.sessions.readSessionMetadataStrict(SESSION_A))?.checkpoints?.map((c) => c.compactNum)).toEqual([1, 2]);
     expect(mm.sessions.loadCheckpointSnapshot(SESSION_A, 1)).not.toBeNull();
     expect(mm.sessions.loadCheckpointSnapshot(SESSION_A, 2)).not.toBeNull();
   });
@@ -694,7 +695,7 @@ describe("pruneCheckpointsDiscardedByRewind", () => {
 
     await mm.sessions.pruneCheckpointsDiscardedByRewind(SESSION_A, [boundary(2), question("after the boundary")]);
 
-    expect(mm.sessions.loadSessionMetadata(SESSION_A)?.checkpoints?.map((c) => c.compactNum)).toEqual([1]);
+    expect(metadataIfReadable(mm.sessions.readSessionMetadataStrict(SESSION_A))?.checkpoints?.map((c) => c.compactNum)).toEqual([1]);
     expect(mm.sessions.loadCheckpointSnapshot(SESSION_A, 1)).not.toBeNull();
     expect(mm.sessions.loadCheckpointSnapshot(SESSION_A, 2)).toBeNull();
   });
@@ -720,7 +721,7 @@ describe("pruneCheckpointsDiscardedByRewind", () => {
 
     await mm.sessions.pruneCheckpointsDiscardedByRewind(SESSION_B, [boundary(3)]);
 
-    expect(mm.sessions.loadSessionMetadata(SESSION_B)?.checkpoints?.map((c) => c.id)).toEqual(["ckpt-manual"]);
+    expect(metadataIfReadable(mm.sessions.readSessionMetadataStrict(SESSION_B))?.checkpoints?.map((c) => c.id)).toEqual(["ckpt-manual"]);
   });
 
   it("deletes the pre-compact snapshot a dropped checkpoint owned", async () => {
@@ -741,10 +742,10 @@ describe("pruneCheckpointsDiscardedByRewind", () => {
     });
 
     await mm.sessions.pruneCheckpointsDiscardedByRewind(SESSION_A, [boundary(1)]);
-    expect(mm.sessions.loadSessionMetadata(SESSION_A)?.summaryPreamble).toBe("prior context summary");
+    expect(metadataIfReadable(mm.sessions.readSessionMetadataStrict(SESSION_A))?.summaryPreamble).toBe("prior context summary");
 
     await mm.sessions.pruneCheckpointsDiscardedByRewind(SESSION_A, [boundary(2)]);
-    expect(mm.sessions.loadSessionMetadata(SESSION_A)?.summaryPreamble).toBeUndefined();
+    expect(metadataIfReadable(mm.sessions.readSessionMetadataStrict(SESSION_A))?.summaryPreamble).toBeUndefined();
   });
 
   it("a session rewound to its opening message reloads empty, not carrying the discarded message back", async () => {

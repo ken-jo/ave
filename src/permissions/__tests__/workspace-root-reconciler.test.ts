@@ -17,6 +17,7 @@ import { SessionRepository } from "../../memory/session-repository.js";
 import { WindowsSessionRepository } from "../../memory/session-repository-win32.js";
 import { SessionSearchIndex } from "../../memory/session-search-index.js";
 import { detachWorkspaceRootSessions } from "../../memory/workspace-root-session-lifecycle.js";
+import { metadataIfReadable } from "../../memory/session-metadata-read.js";
 
 const tempSettings = useTempDirFile("ave-root-reconcile-", "settings.json");
 
@@ -384,7 +385,7 @@ describe("reconcileWorkspaceRoots", () => {
     });
     expect(result.removed).toHaveLength(1);
     expect(readPermissionSettings(path).permissions.pendingWorkspaceRootRemovals).toEqual([]);
-    expect(bootRepository.loadSessionMetadata(sessionId)?.projectRoot).toBeUndefined();
+    expect(metadataIfReadable(bootRepository.readSessionMetadataStrict(sessionId))?.projectRoot).toBeUndefined();
     const retainedIndex = new SessionSearchIndex(aveDir);
     expect(retainedIndex.open()).toBe(true);
     try {

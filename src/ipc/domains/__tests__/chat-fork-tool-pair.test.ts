@@ -2,6 +2,7 @@ import { installNativeChatWindow, invokeNativeChatHandler as invokeRegisteredHan
 // Forked files must preserve tool-call/result pairing before any reader loads them.
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { GenericMessage } from "../../../engine/llm/types.js";
+import { storedMetadata } from "../../../__tests__/support/stored-metadata.js";
 
 const CHANNEL = "ave:chat:fork";
 const ACTIVE_SESSION = "active-session";
@@ -43,7 +44,7 @@ function makeDeps(history: GenericMessage[]) {
       sessions: {
         saveSession: vi.fn(async () => undefined),
         saveSessionMetadata: vi.fn(async () => undefined),
-        loadSessionMetadata: vi.fn(() => null),
+        readSessionMetadataStrict: vi.fn(() => storedMetadata(null)),
         rehydrateToolResultArtifacts: vi.fn((_id: string, msgs: GenericMessage[]) => msgs),
         markMainActiveResume: vi.fn(async () => undefined),
       },
@@ -99,7 +100,7 @@ describe("ave:chat:fork — tool-pair invariant", () => {
   it("keeps the conversation's model route in the fork", async () => {
     const deps = await setup([{ role: "user", content: "hi" }]);
     const chatRoute = { kind: "subscription", provider: "codex", model: "plan-model" };
-    deps.memoryManager.sessions.loadSessionMetadata.mockReturnValue({ sessionKind: "main", chatRoute });
+    deps.memoryManager.sessions.readSessionMetadataStrict.mockReturnValue(storedMetadata({ sessionKind: "main", chatRoute }));
     await invokeRegisteredHandler<Promise<unknown>>(handlers, CHANNEL, -1, "main");
     const [forked, metadata] = deps.memoryManager.sessions.saveSessionMetadata.mock.calls[0];
     expect(forked).not.toBe(ACTIVE_SESSION);

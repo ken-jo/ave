@@ -31,6 +31,8 @@ import { aveHome } from "../../../shared/ave-home.js";
 import { requiredFixture } from "../../../__tests__/support/required-fixture.js";
 import { ChangeSignal } from "../../../lib/change-signal.js";
 import { mintHostDecisionProof } from "../../../main/workflow-template-decision.js";
+import { metadataIfReadable } from "../../../memory/session-metadata-read.js";
+import { storedMetadata } from "../../../__tests__/support/stored-metadata.js";
 
 withSourceHostResources();
 
@@ -119,7 +121,7 @@ function wire(
         touchSessionTranscript,
         wasSessionDeleted: (id: string) => memory?.sessions.wasSessionDeleted(id) ?? false,
         appendScheduleRunRecord,
-        loadSessionMetadata: (id: string) => chats[id] ?? memory?.sessions.loadSessionMetadata(id) ?? null,
+        readSessionMetadataStrict: (id: string) => (chats[id] ? undefined : memory?.sessions.readSessionMetadataStrict(id)) ?? storedMetadata(chats[id]),
         hasSessionTranscript: (id: string) => chats[id] !== undefined ? chats[id].noTranscript !== true : memory?.sessions.hasSessionTranscript(id) ?? false,
         saveSession: memory?.sessions.saveSession.bind(memory.sessions),
         updateSessionMetadata: memory?.sessions.updateSessionMetadata.bind(memory.sessions),
@@ -745,8 +747,8 @@ it("gives two fires admitted before the first link one chat and recreates it aft
     fire({ routine: { ...second } });
     await entered.promise;
     const chatId = requiredFixture(store.list()[0]?.targetSessionId);
-    expect(memory.sessions.loadSessionMetadata(chatId)).toMatchObject({ sessionKind: "main", title: "Morning check", projectRoot: TEST_OWNER.projectRoot });
-    expect(memory.sessions.loadSessionMetadata(chatId)?.routineId).toBeUndefined();
+    expect(metadataIfReadable(memory.sessions.readSessionMetadataStrict(chatId))).toMatchObject({ sessionKind: "main", title: "Morning check", projectRoot: TEST_OWNER.projectRoot });
+    expect(metadataIfReadable(memory.sessions.readSessionMetadataStrict(chatId))?.routineId).toBeUndefined();
     expect(run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ targetSessionId: chatId }));
     release.resolve();
     await live.runsRecorded(2);
@@ -849,7 +851,7 @@ it.each([false, true])("recovers an interrupted first fire after restart with pa
     await next.sentOn(ROUTINES.fired);
     const target = requiredFixture(afterDeletion.list()[0]?.targetSessionId);
     expect(run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ targetSessionId: target }));
-    expect(restarted.sessions.loadSessionMetadata(target)?.title).toBe("Morning check");
+    expect(metadataIfReadable(restarted.sessions.readSessionMetadataStrict(target))?.title).toBe("Morning check");
     if (deletePartial) {
       expect(target).not.toBe(partial);
       const fresh = new MemoryManager({ aveDir: dir });
@@ -883,7 +885,7 @@ it("keeps a transcript-only chat linked across a temporary miss, fire and store 
     expect(run).not.toHaveBeenCalled();
 
     await memory.sessions.saveSession(chat, []);
-    expect(memory.sessions.loadSessionMetadata(chat)).toBeNull();
+    expect(metadataIfReadable(memory.sessions.readSessionMetadataStrict(chat))).toBeNull();
     const reopened = new RoutinesStore(join(dir, "routines.json"));
     const recovered = wire(run, {}, reopened, undefined, memory);
     await recovered.ready;

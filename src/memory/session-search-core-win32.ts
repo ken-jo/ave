@@ -68,6 +68,41 @@ export async function publishWindowsIndex(owner: SearchOwner, current: (phase?: 
   }
 }
 
+/** Ranking is a hint. A lost owner still invalidates the entire read. */
+export async function readWindowsSessionCatalog(owner: SearchOwner, names: string[]) {
+  owner.current();
+  try {
+    const raw = await owner.read('{"catalog":"sessions-v1"}');
+    if (raw === "null" || raw === "false") return;
+    return decodeSessionCatalog(raw, names);
+  } catch {
+    return undefined;
+  } finally {
+    owner.current();
+  }
+}
+
+function decodeSessionCatalog(raw: string, names: string[]) {
+  if (Buffer.byteLength(raw) > 6 * 1024 * 1024) invalid();
+  const result = parseStrictJsonText(raw, {
+    maxDepth: 4, maxArrayItems: 20_000, maxNodes: 80_003, maxObjectMembers: 0, forbiddenKeys: new Set(),
+    nullPrototypeObjects: true, rejectNonFiniteNumbers: true, fail: invalid,
+  });
+  if (!Array.isArray(result) || result.length !== 2 || result[0] !== names.length) return invalid();
+  const rows = result[1];
+  if (!Array.isArray(rows) || rows.length < Math.min(names.length, 128)) return invalid();
+  const expected = new Set(names);
+  const files = rows.map(row => {
+    if (!Array.isArray(row) || row.length !== 3) return invalid();
+    const [id, size, time] = row;
+    if (typeof id !== "string" || !isValidSessionId(id) || !Number.isSafeInteger(size) || size < 0
+      || !Number.isSafeInteger(time) || Math.abs(time) > 8_640_000_000_000_000) return invalid();
+    if (!expected.delete(`${id}.jsonl`)) return invalid();
+    return { id, size, modifiedAt: new Date(time) };
+  });
+  return files;
+}
+
 function invalid(): never {
   throw new Error("Session index read unavailable");
 }

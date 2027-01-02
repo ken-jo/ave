@@ -320,7 +320,7 @@ export function buildInternalApiSurface() {
       >,
     load: async (sessionId: string) =>
       ipcRenderer.invoke(CHANNELS.sidechat.load, sessionId) as Promise<
-        | { ok: true; sessionId: string; messages: SerializedHistoryMessage[] }
+        | { ok: true; sessionId: string; messages: SerializedHistoryMessage[]; savedDetailsCopy?: string }
         | (SideChatOperationFailure & { messages: SerializedHistoryMessage[] })
       >,
     getSubAgentTranscript: async (request: SubAgentTranscriptRequest) =>
