@@ -58,6 +58,7 @@ describe("ConversationLoop currentAbortController lifecycle", () => {
       await finished.promise;
       await pending;
     }
+    expect(notify).toHaveBeenCalledOnce();
     expect(text).toEqual(["partial"]);
     expect(loop.getHistory().getMessages().at(-1)?.meta?.interrupted).toBe(true);
   });

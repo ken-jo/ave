@@ -230,11 +230,11 @@ describe("SessionRepository", () => {
       try {
         const save = preserveRecoveryCopy(copy, original, async () => {});
         if (mode.startsWith("changed")) await expect(save).rejects.toThrow("Recovery slot changed");
-        else expect(await save).toBe(mode === "identical" ? undefined : copy + ".2");
+        else expect(await save).toBe(mode === "identical" ? undefined : `${copy}.2`);
         expect(total).toBe(original.length);
         expect(readFileSync(copy).equals(existing)).toBe(true);
-        if (mode === "different tail") expect(readFileSync(copy + ".2").equals(original)).toBe(true);
-        else expect(existsSync(copy + ".2")).toBe(false);
+        if (mode === "different tail") expect(readFileSync(`${copy}.2`).equals(original)).toBe(true);
+        else expect(existsSync(`${copy}.2`)).toBe(false);
       } finally {
         observed.mockRestore();
       }
