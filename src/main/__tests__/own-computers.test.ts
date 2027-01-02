@@ -479,6 +479,30 @@ describe("ending a pairing", () => {
     expect(notices).toEqual(["saved"]);
   });
 
+  it.each(["a key was damaged", "the text was cut short"])("leaves the key of a computer that is cut off nowhere when %s", async (damage) => {
+    const { net, laptop } = await paired();
+    const attic = await net.host("attic");
+    const first = await bothScreens(laptop, attic);
+    await attic.receiver.allow(first.waiting.id);
+    await first.done;
+    const [office, other] = laptop.records.current().outgoing;
+    assert(office && other);
+    const keys = JSON.parse(laptop.saved.get("own-computer-keys-v1") ?? "{}") as Record<string, string>;
+    const copy = () => laptop.saved.get("own-computer-keys-v1-damaged") ?? "";
+    const everything = () => [...laptop.saved.values()].join();
+    laptop.saved.set("own-computer-keys-v1", damage === "a key was damaged" ? JSON.stringify({ ...keys, broken: "?" }) : JSON.stringify(keys).slice(0, -1));
+
+    await expect(laptop.sender.cut(office.id)).resolves.toBe(true);
+    expect(everything()).not.toContain(keys[office.id]);
+    expect(copy()).toBe(damage === "a key was damaged" ? JSON.stringify({ [other.id]: keys[other.id] }) : "");
+
+    // The copy an earlier save kept follows a withdrawal too.
+    laptop.saved.set("own-computer-keys-v1-damaged", JSON.stringify(keys));
+    await expect(laptop.sender.cut(other.id)).resolves.toBe(true);
+    expect(everything()).not.toContain(keys[other.id]);
+    expect(copy()).toBe("");
+  });
+
   it("can disconnect and pair again when the keys are damaged", async () => {
     const { laptop, office } = await paired();
     laptop.saved.set("own-computer-keys-v1", "not json");

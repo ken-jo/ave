@@ -74,15 +74,28 @@ export function createOwnComputerSender({ records, computers, secrets, send, now
     // Lost keys mean pairing again: each computer then shows as ended and can be removed.
     return { keys: {}, damaged: text };
   };
+  const storedCopy = () => secrets.read(DAMAGED_KEYS_NAME, KEYS_MAX_BYTES) || undefined;
+  /** The copy of damaged keys once `id` is withdrawn: only what the computers still paired need. Empty when none does, or when
+   * the text cannot be taken apart and could still hold the withdrawn key. */
+  const copyWithout = (id: string, text: string | undefined): string | undefined => {
+    if (text === undefined) return undefined;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch { /* The parser's message could quote a key. */ }
+    if (!isRecord(parsed)) return "";
+    const paired = new Set(records.current().outgoing.map((entry) => entry.id).filter((other) => other !== id));
+    const needed = Object.entries(parsed).filter(([other]) => paired.has(other));
+    return needed.length > 0 ? JSON.stringify(Object.fromEntries(needed)) : "";
+  };
   const updateKeys = createSerialQueue();
   const setKey = (id: string, key: string | undefined, validate?: () => void) => updateKeys(async () => {
     const saved = readKeys();
     if (!saved) throw new Error("The saved keys cannot be read now");
-    if (saved.damaged !== undefined) {
-      // Encrypted like the keys themselves, never a plain file.
-      await secrets.write(DAMAGED_KEYS_NAME, saved.damaged);
-      reportDamagedCopy();
-    }
+    // Encrypted like the keys themselves, never a plain file. A withdrawn key stays in no copy.
+    const copy = key === undefined ? copyWithout(id, saved.damaged ?? storedCopy()) : saved.damaged;
+    if (copy !== undefined) await secrets.write(DAMAGED_KEYS_NAME, copy);
+    if (copy && saved.damaged !== undefined) reportDamagedCopy();
     const { [id]: _previous, ...rest } = saved.keys;
     const next = JSON.stringify(key === undefined ? rest : { ...rest, [id]: key });
     validate?.();
