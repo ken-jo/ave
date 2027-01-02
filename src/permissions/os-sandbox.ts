@@ -50,6 +50,7 @@ import { canonicalizePathForMatch, caseFoldForMatch, createPathCanonicalizer, fo
 import { tailnetListenerPorts, TAILNET_LOOPBACK_DESTINATION } from "../shared/tailnet-listener-port.js";
 import { createLogger } from "../lib/logger.js";
 import { errorMessage } from "../shared/error-message.js";
+import { windowsProgramRoots } from "../shared/system-program-folders.js";
 import { t } from "../i18n/index.js";
 import { hostDirectoryFloorPierces } from "../plugins/sandbox-authority.js";
 import { resolvePluginPaths } from "../plugins/plugin-paths.js";
@@ -1520,15 +1521,7 @@ function windowsProfileHome(): string | undefined {
 }
 
 function windowsMachineRoots(): string[] {
-  const drive = process.env.SystemDrive ?? "C:";
-  return [
-    process.env.ProgramData ?? "C:\\ProgramData",
-    process.env.ProgramFiles ?? `${drive}\\Program Files`,
-    process.env["ProgramFiles(x86)"] ?? `${drive}\\Program Files (x86)`,
-    process.env.ProgramW6432, process.env.CommonProgramFiles,
-    process.env["CommonProgramFiles(x86)"], process.env.CommonProgramW6432,
-    process.env.SystemRoot ?? process.env.windir ?? `${drive}\\Windows`, process.env.windir,
-  ].filter((path): path is string => Boolean(path));
+  return [process.env.ProgramData || "C:\\ProgramData", ...windowsProgramRoots()];
 }
 
 /** Plugin envelopes name literal directories. Native path resolution stays at pinned admission. */

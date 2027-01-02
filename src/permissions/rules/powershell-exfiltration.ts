@@ -1581,6 +1581,8 @@ function linePipelines(syntax: LexedPowerShell): readonly PsPipeline[] | undefin
 
 // The cmdlets that read a file, and those that only cut, order, count, print or drop what the pipe gives them.
 const READS_OR_SHOWS = new Set(["get-content", "select-string", "where-object", "select-object", "sort-object", "measure-object", "group-object", "format-table", "format-list", "out-string", "out-null"]);
+// They open the place that a pipe hands them; `select-string` takes text as text.
+const OPENS_PIPED_NAMES = new Set(["get-content", "get-childitem", "set-location"]);
 
 /**
  * Whether a line that is fixed to the last word only reads: every command is one of these cmdlets or one that `program` knows as a reader. Only where no profile can give
@@ -1589,12 +1591,19 @@ const READS_OR_SHOWS = new Set(["get-content", "select-string", "where-object", 
 export function powerShellOnlyReads(parsed: ParsedPowerShellCommand, program: (argv: readonly string[]) => boolean): { writes: boolean } | undefined {
   const line = linePipelines(parsed.syntax);
   if (parsed.analysisLimited || line === undefined || line.length === 0 || ["unproven-quote-delimiter", "unproven-comment", "unproven-background"].some((fact) => parsed.facts.has(fact))) return undefined;
-  const reads = line.every(({ stages }) => stages.every(({ tokens }) => {
-    const argv = workArgv(tokens.map((token) => literalWordValue(token) ?? wildcardWordValue(token)), tokens.map((token) => token.raw));
-    if (!argv.every((word) => word !== undefined) || argv.length === 0) return false;
-    // `env:X` and `variable:x` are no files.
-    return READS_OR_SHOWS.has(canonicalName(argv[0] ?? "")) ? !argv.some((word) => /^(?:-\w+:)?\w{2,}:/u.test(word)) : program(argv);
-  }));
+  const reads = line.every(({ stages }) => {
+    // Whether the pipe carries the names of a listing, whose folder is judged. Any other name that arrives through a pipe is unknown.
+    let listed = false;
+    return stages.every(({ tokens }, place) => {
+      const argv = workArgv(tokens.map((token) => literalWordValue(token) ?? wildcardWordValue(token)), tokens.map((token) => token.raw));
+      if (!argv.every((word) => word !== undefined) || argv.length === 0) return false;
+      const name = canonicalName(argv[0] ?? "");
+      if (place > 0 && !listed && OPENS_PIPED_NAMES.has(name)) return false;
+      listed = name === "get-childitem" || name === "git" && argv[1] === "ls-files" && !argv.some((word) => word.startsWith("--format")) || listed && KEEPS_NAMES.has(name);
+      // `env:X` and `variable:x` are no files, and `./gc` is a program.
+      return READS_OR_SHOWS.has(name) && /^(?:Microsoft\.PowerShell\.\w+\\)?[\w-]+$/iu.test(argv[0] ?? "") ? !argv.some((word) => /^(?:-\w+:)?\w{2,}:/u.test(word)) : program(argv);
+    });
+  });
   return reads ? { writes: parsed.facts.has("filesystem-redirections") } : undefined;
 }
 
@@ -2260,7 +2269,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   gitWorkOnly?: true;
   /** One of its git reads is one that isProjectGitRead keeps to the project. */
   projectGitRead?: true;
-  /** Nothing but the missing grammar of a program leaves the line unproven: every place in it is known. */
+  /** Every place in the line is known, also where the missing grammar of a program leaves it unproven. */
   placed?: true;
 } {
   const parsed = asPowerShellCommand(input);
@@ -2686,7 +2695,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   settle();
   const plan = reading && !unplaced && !unknownProtectedWrite && !evidenceLimitExceeded ? reading.plan : undefined;
   const code = reading !== undefined && holdsCode(reading.plan);
-  return { paths, commandPaths: code ? commandPaths : paths, unproven: unproven || noGrammar || nativeUnproven || bodyUnproven, ...(noGrammar && !unproven && !nativeUnproven && !bodyUnproven ? { placed: true as const } : {}), credentialStore, ...(unknownProtectedWrite ? { unknownProtectedWrite } : {}), ...(openWrites.size > (unknownProtectedWrite ? 1 : 0) ? { openWrites: [...openWrites] } : {}),
+  return { paths, commandPaths: code ? commandPaths : paths, unproven: unproven || noGrammar || nativeUnproven || bodyUnproven, ...(!unproven && !nativeUnproven && !bodyUnproven && !unknownFolder ? { placed: true as const } : {}), credentialStore, ...(unknownProtectedWrite ? { unknownProtectedWrite } : {}), ...(openWrites.size > (unknownProtectedWrite ? 1 : 0) ? { openWrites: [...openWrites] } : {}),
     ...(plan ? { plan } : {}), ...(unknownFolder && reading && plansConnection(reading.plan) ? { sendsFromUnknownFolder: true as const } : {}),
     onePlainTransfer: onePlainPowerShellTransfer(parsed.command, program.stages), ...(unreadTransfer ? { unreadTransfer: true as const } : {}), ...(evidenceLimitExceeded ? { evidenceLimitExceeded: true as const } : {}), ...(createsRepository ? { createsRepository: true as const } : {}), ...(deletesDriveRoot ? { deletesDriveRoot: true as const } : {}),
     ...(gitWorkOnly && !unknownProtectedWrite ? { gitWorkOnly: true as const } : {}), ...(projectGitRead ? { projectGitRead: true as const } : {}) };

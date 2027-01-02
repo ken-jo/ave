@@ -3258,7 +3258,7 @@ export class PermissionManager {
     const isolatedGitWork = (isolatedRootCommand || confinedRootCommand && context.content?.speaks === "schedule") && headlessShellExecution && everydayGit.allowed && gitProgram !== undefined
       && (shellPaths?.gitWorkOnly === true || powerShellPaths?.gitWorkOnly === true) && (isLocalGit(gitProgram) || context.unattendedGit?.line !== undefined);
     // Ave has no grammar for most programs. Where the whole line only reads inside the project, that leaves nothing open.
-    const powerShellReads = isolatedPowerShell && parsedPowerShell !== undefined && !analysisLimited && !ruleProofLimited && (!powerShellPaths?.unproven || powerShellPaths.placed === true)
+    const powerShellReads = isolatedPowerShell && parsedPowerShell !== undefined && !analysisLimited && !ruleProofLimited && powerShellPaths?.placed === true
       ? powerShellOnlyReads(parsedPowerShell, (argv) => isReadOnlyCommand(argv.map(shellQuote).join(" "), undefined, "powershell")) : undefined;
     const unresolvedPath = !(isolatedGitWork && context.unattendedGit?.line !== undefined) && (shellPaths?.unproven != null && !commandLineWork || powerShellPaths?.unproven === true && !(powerShellReads?.writes === false && workPlan !== undefined && staysInProject()) && !containedProjectWork && !isolatedGitWork);
     const shellDestructive = ruleSubject !== undefined && !commandLineWork && !isolatedGitWork && Boolean((floorInput?.destructive ?? isDestructiveShellText(ruleSubject.command)) || (shellShape?.ok && shellShape.commands.some((leaf) => {

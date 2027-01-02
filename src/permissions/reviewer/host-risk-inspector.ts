@@ -1,7 +1,9 @@
 // Derive command/network risk from host evidence. A validated read declaration supplies only the ordinary fallback; containment and actual effects retain their own gates. Keep this pass free of I/O/global mutation (docs/architecture/architecture.md).
 import type { ToolCategory } from "../../tools/types.js";
 import type { PreparedShellAnalysis } from "../../shared/shell-analysis.js";
+import { namesCommandPath } from "../../shared/shell-effective-command.js";
 import { stripCommandPath, tokenizeShell, type ShellLeaf } from "../../shared/shell-tokenizer.js";
+import { isInstalledProgramPath } from "../../shared/system-program-folders.js";
 import { extractShellCommands } from "../../shared/shell-command-fields.js";
 import { hasNetworkTarget } from "./network-target.js";
 import { stripGlobalOptions } from "../rules/shell-prefix-policy.js";
@@ -162,10 +164,16 @@ const GIT_READ_ONLY_FLAGS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
 /** The reads that Ave knows by their own flags or behind an option of git itself. */
 export const PROJECT_GIT_READS: ReadonlySet<string> = new Set(["rev-list", "merge-base", "grep", "worktree", "stash"]);
 
-/** The words behind a git subcommand that name files or revisions: no options, and not the text that `git grep` looks for. */
+// Their next word is the text to look for.
+const GIT_SEARCH_VERBS: ReadonlySet<string> = new Set(["log", "show", "diff"]);
+const GIT_SEARCH_OPTIONS: ReadonlySet<string> = new Set(["--grep", "--author", "--committer", "-S", "-G"]);
+
+/** The words behind a git subcommand that name files or revisions: no options, and not the text that the command looks for. */
 export function gitPathWords(verb: string, rest: readonly string[]): string[] {
   const end = rest.includes("--") ? rest.indexOf("--") : rest.length;
-  if (verb !== "grep") return rest.filter((word, index) => index > end || !word.startsWith("-"));
+  if (verb !== "grep") {
+    return rest.filter((word, index) => index > end || !word.startsWith("-") && !(GIT_SEARCH_VERBS.has(verb) && GIT_SEARCH_OPTIONS.has(rest[index - 1] ?? "")));
+  }
   const operands: string[] = [];
   let textGiven = false;
   let index = 0;
@@ -322,7 +330,12 @@ export function isReadOnlyCommand(command: string, prepared?: PreparedShellAnaly
   const { leaves, parseError } = tokenizeShell(command, prepared);
   if (parseError) return false;
   if (leaves.length === 0) return false;
-  return leaves.every((leaf) => isReadOnlyShellLeaf(leaf, { dialect }));
+  return leaves.every((leaf) => !startsProgramByPath(leaf) && isReadOnlyShellLeaf(leaf, { dialect }));
+}
+
+/** Whether the command, or a runner in front of it, is a program that a path names outside the folders of the system. `./rg` may be any program, like `./tool`. */
+function startsProgramByPath({ argv, wrapperPrograms = [] }: ShellLeaf): boolean {
+  return [...argv.slice(0, 1), ...wrapperPrograms].some((word) => namesCommandPath(word) && !isInstalledProgramPath(word));
 }
 
 // Risk and path containment share leaf classification. Only containment may ignore redirect taint when judging verb operands separately: cat x > y reads x but writes y; whole-call risk must still reject the redirect.
@@ -436,6 +449,8 @@ export function isReadOnlyGitLeaf(argv: readonly string[]): boolean {
   if (READ_ONLY_GIT_SUBCOMMANDS.has(sub)) {
     // `git reflog expire` / `git reflog delete` rewrite the reflog; only its show/list/exists forms read. Any such word escalates, wherever it sits.
     if (sub === "reflog" && argv.slice(2).some((t) => t === "expire" || t === "delete")) return false;
+    // `git cat-file --batch` prints the objects that its input names, like the listed inputs above.
+    if (sub === "cat-file" && argv.some((token) => /^--batch(?:=|$)/u.test(token))) return false;
     // The subcommand name is not the whole answer: `git diff --output=~/.ssh/authorized_keys` writes, `git show --ext-diff` execs. Every FLAG must be in the read-only allow-list; non-flag tokens are revisions/pathspecs and are answered by path containment, not here.
     return argv.slice(2).every(isReadOnlyGitInspectionToken);
   }

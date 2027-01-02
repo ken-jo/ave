@@ -1239,19 +1239,29 @@ describe("work after reading a file", () => {
       // R runs, C asks, X is refused.
       const READS: Record<string, readonly string[]> = shell === "bash" ? {
         RRR: ["rg foo", "rg foo src notes.md", "rg -g '*.ts' foo | head -3", "grep -rn .env src | wc -l", "ag foo src", "ack foo src", "cd src; rg foo", "timeout 9 rg foo src", "if rg -q foo src; then echo y; fi", "cat src/*",
-          "git grep foo", "git log -p", "git diff", "git show HEAD", "git log --oneline | grep foo", "git diff --no-index sub .", "jq '.a[] | select(.b > 1)' data.json"],
-        RXR: ["bash -c 'rg foo src'", "npm test; rg foo src", "jq 'import \"a\" as $a; $a' data.json"],
+          "git grep foo", "git log -p", "git diff", "git show HEAD", "git log --oneline | grep foo", "git diff --no-index sub .", "jq '.a[] | select(.b > 1)' data.json",
+          "git log -p -- '*.ts'", "git log --grep '*.env'", "git diff -G '.*'", "git cat-file -p HEAD"],
+        // A program that a path names is judged like `./tool`, whatever its name.
+        RXR: ["./tool foo src", "./rg foo src", "src/rg foo", "./jq . data.json", "./timeout 9 rg foo src", "cat notes.md | ./sort", "bash -c 'rg foo src'", "npm test; rg foo src", "jq 'import \"a\" as $a; $a' data.json"],
         // These can start another program or write.
-        CXR: ["rg --pre cat foo src", "git grep -O foo", "git diff --ext-diff", "GIT_EXTERNAL_DIFF=x git diff", "git diff --output=x", "rg foo src > out.txt", "RIPGREP_CONFIG_PATH=x rg foo", "ACK_PAGER=x ack foo"],
+        CXR: ["rg --pre cat foo src", "git grep -O foo", "git diff --ext-diff", "GIT_EXTERNAL_DIFF=x git diff", "git diff --output=x", "rg foo src > out.txt", "RIPGREP_CONFIG_PATH=x rg foo", "ACK_PAGER=x ack foo",
+          // The input names what it prints.
+          "echo HEAD:.env | git cat-file --batch"],
         // Secret files and places outside, also as the files a search looks for.
-        CXX: ["rg foo .env src", "rg -g '.env*' foo", "grep -r --include=.env foo .", "jq . .env", "git show HEAD:.env", "git diff --no-index notes.md .env", "rg foo ../outside", "jq . ../outside/o.md", "grep -r foo .git"],
+        CXX: ["rg foo .env src", "rg -g '.env*' foo", "grep -r --include=.env foo .", "jq . .env", "git show HEAD:.env", "git diff --no-index notes.md .env", "rg foo ../outside", "jq . ../outside/o.md", "grep -r foo .git",
+          "git log -p -- '*.env'", "git diff -- '*.env'", "git grep foo -- '*.env'", "../outside/rg foo"],
       } : {
         RRR: ["rg foo src", "rg.exe foo src", "rg foo src | sort", "rg foo src | Select-Object -First 3", "rg foo src 2>$null", "ag foo src", "cd src; rg foo", "Get-ChildItem -Recurse | Select-String foo", "gci -r -Filter *.ts | sls foo",
-          "gci -r | gc", "Select-String foo src/*.ts", "findstr /s /i foo *.ts", "git grep foo", "git log -p", "git diff", "git show HEAD", "git log --oneline | Select-String foo", "jq .a data.json"],
+          "gci -r | gc", "Select-String foo src/*.ts", "findstr /s /i foo *.ts", "git grep foo", "git log -p", "git diff", "git show HEAD", "git log --oneline | Select-String foo", "jq .a data.json",
+          "gci -r | sort Name | gc", "git ls-files | gc", "gc notes.md | sls foo", "gc notes.md | rg foo", "Microsoft.PowerShell.Management\\Get-Content notes.md"],
         // With nobody there only a line that is fixed to the last word is proven to read.
-        RXR: ["if (rg foo src) { 1 }", "(rg foo src).Count", "$x = rg foo src; $x.Count", "& rg foo src", '& "$env:ProgramFiles\\Git\\cmd\\git.exe" status', "git ls-files | xargs grep foo", "gci -r | ForEach-Object { Get-Content $_.FullName }", "npm test; rg foo src"],
-        CXR: ["git diff --ext-diff", "git diff --output=x", "rg foo src > out.txt", "rg 'a\" \"--pre=x' src"],
-        CXX: ["rg foo .env src", "rg -g .env foo", "gci -r -Filter .env | sls foo", "findstr /s foo .env", "jq . .env", "git show HEAD:.env", "rg foo ../outside", "findstr /s foo ..\\*", "gci ../outside -Recurse | sls foo", "jq . ../outside/o.md"],
+        RXR: ["if (rg foo src) { 1 }", "(rg foo src).Count", "$x = rg foo src; $x.Count", "& rg foo src", '& "$env:ProgramFiles\\Git\\cmd\\git.exe" status', "git ls-files | xargs grep foo", "gci -r | ForEach-Object { Get-Content $_.FullName }", "npm test; rg foo src",
+          // Text through a pipe says nothing about the file that it names.
+          "gc notes.md | gc", "gci | gc | gc", "echo notes.md | gc", "jq -r .path data.json | gc", "rg -l foo | gc", "echo ..\\outside\\o.md | gc", "echo ../outside | cd; gc o.md",
+          "./tool foo src", ".\\rg foo src", "src/rg foo", ".\\node_modules\\.bin\\rg.exe foo", "./jq . data.json", ".\\gc notes.md"],
+        CXR: ["echo .env | gc", "Write-Output .env | gc", "echo .env | gci | gc", "echo C:/Users/me/.ssh/config | gc", "gc notes.md | gci", "echo HEAD:.env | git cat-file --batch", "git diff --ext-diff", "git diff --output=x", "rg foo src > out.txt", "rg 'a\" \"--pre=x' src"],
+        CXX: ["rg foo .env src", "rg -g .env foo", "gci -r -Filter .env | sls foo", "findstr /s foo .env", "jq . .env", "git show HEAD:.env", "rg foo ../outside", "findstr /s foo ..\\*", "gci ../outside -Recurse | sls foo", "jq . ../outside/o.md",
+          "'.env' | gc", "gci ../outside | gc", "git log -p -- '*.env'"],
       };
       it.runIf(shell === "bash" || process.platform === "win32").each(Object.keys(READS))("answers a command that reads the project after outside content as listed: %s", async (answers) => {
         for (const folder of ["src", "sub", ".git", "../outside"]) await mkdir(join(project, folder), { recursive: true });
