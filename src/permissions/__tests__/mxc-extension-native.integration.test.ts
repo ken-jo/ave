@@ -1,6 +1,6 @@
 // Native enforcement of the extension container request the host builds: the production request builder and supervisor
 // environment, run through the installed SDK. An unconfined run of the same script is the working control.
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -37,6 +37,8 @@ import { windowsSystemRoot } from "../../shared/windows-system-path.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { runOneHookScript } from "../../hooks/script-hook-runner.js";
 import { openMxcEgressLease } from "../egress-host-listener.js";
+import { closeExtensionFiles, rankExtensionFilesystem } from "../extension-closed-files.js";
+import { isolatedFileDenies, savedFileDenies } from "../rules/scoped-rule-matcher.js";
 import * as osSandbox from "../os-sandbox.js";
 import { admitMxcExtensionFilesystem } from "../os-sandbox.js";
 import { startEgressRelayService, stopEgressRelayService } from "../egress-relay/relay.js";
@@ -47,7 +49,7 @@ import { pinWindowsFilesystemConfig, windowsPinnedPaths } from "../windows-stamp
 import { planWindowsExtensionHolder } from "../mxc-extension-readiness.js";
 import { assertMxcStartAuthorization, createMxcStartAuthorization } from "../mxc-start-authorization.js";
 import { establishMxcRuntimeRoot } from "../mxc-runtime-root.js";
-import { assertHostWxcExecPin, getHostWxcExecIdentity, rankMxcRowsBySpelling } from "../mxc-windows.js";
+import { assertHostWxcExecPin, getHostWxcExecIdentity, rankMxcFilesystem, rankMxcRowsBySpelling } from "../mxc-windows.js";
 import { parseMxcHolderCommand } from "../mxc-holder-command.js";
 import * as sandboxCapability from "../sandbox-capability.js";
 import { publishWindowsExtensionBootLauncher } from "../windows-extension-start-integrity.js";
@@ -451,6 +453,133 @@ describe.runIf(process.platform === "win32")("native extension container filesys
         }
       }
     });
+
+  it("closes only the files of saved rules for an extension process", { timeout: 240_000 }, async (context) => {
+    configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
+    await requireMxcCapability(context.skip);
+    const systemRoot = process.env.SystemRoot ?? process.env.SYSTEMROOT ?? "C:\\Windows";
+    const shellDirectory = join(systemRoot, "System32", "WindowsPowerShell", "v1.0"), shell = join(shellDirectory, "powershell.exe");
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-mxc-extension-closed-")));
+    const granted = join(root, "granted"), deep = join(granted, "deep"), staging = join(root, "staging");
+    const home = join(staging, "home"), temp = join(staging, "temp");
+    try {
+      for (const directory of [deep, home, temp]) mkdirSync(directory, { recursive: true });
+      for (const name of ["key.txt", "fixed.txt", "open.txt"]) writeFileSync(join(deep, name), name);
+      const step = (label: string, action: string): string => `try { $null = ${action}; '${label}:OK' } catch { '${label}:DENIED' }`;
+      const script = ["open", "key", "fixed"].flatMap(name => {
+        const file = `'${join(deep, `${name}.txt`)}'`;
+        return [step(`read ${name}`, `[IO.File]::ReadAllText(${file})`), step(`write ${name}`, `[IO.File]::AppendAllText(${file}, '')`)];
+      }).join("; ");
+      const args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")];
+      const lines = (stdout = ""): string[] => stdout.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+      const control = spawnSync(shell, args, { encoding: "utf8", windowsHide: true });
+      expect(lines(control.stdout)).toEqual(["open", "key", "fixed"].flatMap(name => [`read ${name}:OK`, `write ${name}:OK`]));
+
+      const asked = { allowRead: [shellDirectory], allowWrite: [granted, staging], floorPierces: [] };
+      const rules = savedFileDenies(granted, ["Read(deep/key.txt)", "Edit(deep/fixed.txt)"].map(pattern => ({ pattern, action: "deny" as const })));
+      const { model } = admitMxcExtensionFilesystem(asked, { readRoots: [], writeRoots: [granted, staging], hostStorageRoots: [] });
+      const { grants } = rankExtensionFilesystem(model, await closeExtensionFiles({ rules: isolatedFileDenies(rules), own: [staging] }, asked),
+        from => ({ grants: rankMxcFilesystem(from), rows: [] }));
+      const request = buildMxcDiagnosticChildRequest({ command: shell, args, cwd: home, home, temp,
+        grants: { readwrite: grants.readwrite, readonly: grants.readonly, denied: grants.denied },
+        baseEnv: { SystemRoot: systemRoot, PATH: join(systemRoot, "System32") }, proxyUrl: "http://127.0.0.1:9" });
+      const base = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
+      const confined = runMxcRequest(mxcSupervisorEnvironment(base, join(root, "supervisor-state")), request);
+      expect(confined.threw).toBeUndefined();
+      expect(lines(confined.stdout)).toEqual(["read open:OK", "write open:OK", "read key:DENIED", "write key:DENIED", "read fixed:OK", "write fixed:DENIED"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.for(["reader", "writer"] as const)("keeps a file closed for a reader and a %s of one folder until both have stopped", { timeout: 240_000 }, async (other, context) => {
+    configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
+    await requireMxcCapability(context.skip);
+    const systemRoot = windowsSystemRoot();
+    const shellDirectory = join(systemRoot, "System32", "WindowsPowerShell", "v1.0"), shell = join(shellDirectory, "powershell.exe");
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-mxc-extension-shared-")));
+    const granted = join(root, "granted"), deep = join(granted, "deep"), key = join(deep, "key.txt"), open = join(deep, "open.txt");
+    const rules = isolatedFileDenies(savedFileDenies(granted, [{ pattern: "Read(deep/key.txt)", action: "deny" }]));
+    const accessList = (): string => {
+      const { status, stdout } = spawnSync(join(systemRoot, "System32", "icacls.exe"), [key], { encoding: "utf8", windowsHide: true });
+      expect(status).toBe(0);
+      return stdout;
+    };
+    // Each answers once per question file in its own folder, and ends after the file `stop`.
+    const start = async (name: string, use: "reader" | "writer") => {
+      const staging = join(root, name), home = join(staging, "home"), temp = join(staging, "temp");
+      for (const directory of [home, temp]) mkdirSync(directory, { recursive: true });
+      const script = `
+$ErrorActionPreference = 'Stop'
+function Step($label, $action) { try { $null = & $action; $label + ':OK' } catch { $label + ':DENIED' } }
+for ($turn = 1; -not [IO.File]::Exists('${join(home, "stop")}'); ) {
+  if (-not [IO.File]::Exists("${home}\\ask-$turn")) { [Threading.Thread]::Sleep(50); continue }
+  $answer = @(
+    (Step 'read open' { [IO.File]::ReadAllText('${open}') }), (Step 'write open' { [IO.File]::AppendAllText('${open}', '') }),
+    (Step 'read key' { [IO.File]::ReadAllText('${key}') }), (Step 'write key' { [IO.File]::AppendAllText('${key}', '') })) -join ','
+  [IO.File]::WriteAllText("${home}\\part", $answer)
+  [IO.File]::Move("${home}\\part", "${home}\\answer-$turn")
+  $turn++
+}`;
+      const asked = { allowRead: [shellDirectory, ...(use === "reader" ? [granted] : [])], allowWrite: [...(use === "writer" ? [granted] : []), staging], floorPierces: [] };
+      const { model } = admitMxcExtensionFilesystem(asked, { readRoots: asked.allowRead.slice(1), writeRoots: asked.allowWrite, hostStorageRoots: [] });
+      const { grants } = rankExtensionFilesystem(model, await closeExtensionFiles({ rules, own: [staging] }, asked),
+        from => ({ grants: rankMxcFilesystem(from), rows: [] }));
+      const request = buildMxcDiagnosticChildRequest({ command: shell, cwd: home, home, temp,
+        args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
+        grants: { readwrite: grants.readwrite, readonly: grants.readonly, denied: grants.denied },
+        baseEnv: { SystemRoot: systemRoot, PATH: join(systemRoot, "System32") }, proxyUrl: "http://127.0.0.1:9" });
+      const base = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
+      const runner = spawn(process.execPath, ["-e", RUNNER], { env: mxcSupervisorEnvironment(base, join(root, `${name}-state`)), windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+      let result = "", output = "", turn = 0, ended = false;
+      for (const stream of [runner.stdout, runner.stderr]) stream.setEncoding("utf8").on("data", (text: string) => { output += text; });
+      runner.stdout.on("data", (text: string) => { result += text; });
+      const closed = new Promise<void>(resolve => {
+        runner.once("error", error => { output += String(error); ended = true; resolve(); });
+        runner.once("close", () => { ended = true; resolve(); });
+      });
+      runner.stdin.on("error", () => { /* The end of the runner says why. */ });
+      runner.stdin.end(JSON.stringify(request));
+      return {
+        async ask(): Promise<string[]> {
+          const answer = join(home, `answer-${++turn}`);
+          writeFileSync(join(home, `ask-${turn}`), "");
+          await vi.waitFor(() => { if (!ended && !existsSync(answer)) throw new Error(`${name} has not answered: ${output}`); }, { timeout: 45_000, interval: 50 });
+          if (!existsSync(answer)) throw new Error(`${name} ended without an answer: ${output}`);
+          return readFileSync(answer, "utf8").split(",");
+        },
+        async stop(): Promise<string> {
+          writeFileSync(join(home, "stop"), "");
+          await closed;
+          return result;
+        },
+      };
+    };
+    const running: Awaited<ReturnType<typeof start>>[] = [];
+    try {
+      mkdirSync(deep, { recursive: true });
+      for (const file of [key, open]) writeFileSync(file, "made-up");
+      const before = accessList();
+      const first = await start("first", other);
+      running.push(first);
+      const second = await start("second", "reader");
+      running.push(second);
+      const reads = ["read open:OK", "write open:DENIED", "read key:DENIED", "write key:DENIED"];
+      expect(await first.ask()).toEqual(other === "writer" ? ["read open:OK", "write open:OK", "read key:DENIED", "write key:DENIED"] : reads);
+      expect(await second.ask()).toEqual(reads);
+      // Both were up at once: the first answers again after the second did.
+      expect((await first.ask())[2]).toBe("read key:DENIED");
+
+      expect(JSON.parse(await first.stop())).toMatchObject({ exitCode: 0 });
+      expect(await second.ask()).toEqual(reads);
+      expect(JSON.parse(await second.stop())).toMatchObject({ exitCode: 0 });
+      expect(accessList()).toBe(before);
+      expect(readFileSync(key, "utf8")).toBe("made-up");
+    } finally {
+      await Promise.allSettled(running.map(process => process.stop()));
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 
   it("denies writes outside the grant, through a grandchild and through a junction, and leaves nothing behind", { timeout: 240_000 }, async (context) => {
     configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });

@@ -16,9 +16,6 @@ import { mkdtempSync, mkdirSync, realpathSync, renameSync, rmSync, symlinkSync, 
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import * as hostPrograms from "../../shared/host-program-path.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
-
-withSourceHostResources();
 
 const spawnMock = vi.fn<
   (cmd: string, args?: readonly string[], opts?: unknown) => unknown

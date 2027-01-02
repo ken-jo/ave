@@ -34,9 +34,9 @@ describe("native PowerShell AST facts", () => {
     const write = command("Set-Content", [literal("../ab/root.txt"), literal("changed")]);
     const outside = command("Get-Content", [literal("../../outside.txt")]);
     expect(findPowerShellAstPathViolation(read, project, project, [], true)?.kind).toBe("sandbox-boundary");
-    expect(findPowerShellAstPathViolation(read, project, project, [], true, undefined, undefined, repo)).toBeNull();
+    expect(findPowerShellAstPathViolation(read, project, project, [], true, undefined, repo)).toBeNull();
     for (const ast of [write, outside]) {
-      expect(findPowerShellAstPathViolation(ast, project, project, [], true, undefined, undefined, repo)?.kind)
+      expect(findPowerShellAstPathViolation(ast, project, project, [], true, undefined, repo)?.kind)
         .toBe("sandbox-boundary");
     }
   });

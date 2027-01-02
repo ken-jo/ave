@@ -1,4 +1,3 @@
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { removeRoutineWithRuns, RoutinesStore, routineRunFromOutcome, type RoutineChatDelivery } from "../../../main/routines-store.js";
 import type { RoutineRunMetrics, RoutineRunOutcome } from "../../../shared/routines-types.js";
 import { ConversationLoop } from "../../../engine/conversation-loop.js";
@@ -33,8 +32,6 @@ import { ChangeSignal } from "../../../lib/change-signal.js";
 import { mintHostDecisionProof } from "../../../main/workflow-template-decision.js";
 import { metadataIfReadable } from "../../../memory/session-metadata-read.js";
 import { storedMetadata } from "../../../__tests__/support/stored-metadata.js";
-
-withSourceHostResources();
 
 type Handler = (event: { routine: Record<string, unknown> }) => void;
 

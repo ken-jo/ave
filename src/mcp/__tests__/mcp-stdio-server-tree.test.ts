@@ -5,7 +5,6 @@ import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { awaitSacrificialHostReady, spawnSacrificialHost } from "../../__tests__/support/sacrificial-host.js";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { __resetWrappedMcpServersForTest } from "../../permissions/sandbox-capability.js";
 import { launchGateFailure, launchGateKeepsEnvironment, spawnGatedManagedProcess } from "../../main/managed-child-processes.js";
 import { t } from "../../i18n/index.js";
@@ -13,8 +12,6 @@ import { ToolRegistry } from "../../tools/registry.js";
 import { reviewedHostImage } from "../stdio-route.js";
 import { McpClient } from "../mcp-client.js";
 import { buildPolicy, governanceWithPolicy, stdioApproval } from "./test-helpers.js";
-
-withSourceHostResources();
 
 /** Plain Node: the test runner itself is Electron. */
 const node = process.env.AVE_TEST_NODE_EXEC_PATH ?? process.execPath;

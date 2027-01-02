@@ -10,7 +10,6 @@ import { scheduleRunKey } from "../../shared/routines-types.js";
 import { normalizeSessionMetadata, SessionRepository } from "../session-repository.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { createCodeCheckpointEdit, createCodeCheckpointTurn } from "../../__tests__/support/code-checkpoint-turn.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import * as undo from "../code-checkpoints.js";
 import { syncExistingFile, writeFileAtomic, type syncExistingFileSync, writeUtf8FileAtomic, writeUtf8FileAtomicSync } from "../../lib/atomic-file.js";
 import { preserveRecoveryCopy } from "../../lib/recovery-copy.js";
@@ -900,7 +899,6 @@ describe("SessionRepository", () => {
   });
 
   describe("conversation deletion with undo history", () => {
-    withSourceHostResources();
     beforeEach(() => { vi.stubEnv("AVE_HOME", dir); });
     afterEach(() => { vi.unstubAllEnvs(); });
 

@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import * as authority from "../../shared/ave-home-authority.js";
 import { recoverLocalCaptureGenerations } from "../plugin-artifact-store.js";
 import type { EntryPluginManifest, PluginManifest } from "../types.js";
@@ -20,8 +19,6 @@ import { makeTestTreeWritable } from "./test-helpers.js";
 
 vi.mock("../../shared/windows-path-facts.js", async (original) =>
   (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
-
-withSourceHostResources();
 
 function manifest(overrides: Partial<EntryPluginManifest> = {}): PluginManifest {
   return {

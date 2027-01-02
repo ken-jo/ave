@@ -224,7 +224,8 @@ function MessageQueueRow({
   const editing = !locked && draft !== undefined;
   const modeKey = item.mode === "steer" ? "messageQueuePanel.modeSteer" : "messageQueuePanel.modeQueue";
   const ModeIcon = item.mode === "steer" ? CornerDownRight : ListEnd;
-  const deliveryTitle = sending ? t("messageQueuePanel.handoffInProgressTitle")
+  const deliveryTitle = item.afterStop ? t("messageQueuePanel.modeQueueTitle")
+    : sending ? t("messageQueuePanel.handoffInProgressTitle")
     : delivering ? t("messageQueuePanel.handedOffTitle") : t("messageQueuePanel.pausedTitle");
   const label = useMemo(() => sentMessageLabel(item.text), [item.text]);
   const sendNowLabel = t(running ? "messageQueuePanel.sendNowRunningAriaLabel" : "messageQueuePanel.sendNowAriaLabel", { text: label });
@@ -348,7 +349,7 @@ function MessageQueueRow({
             <span className="block truncate">{label}</span>
             {item.terminalWaiting && <span className="block break-words text-muted-foreground">{t("messageQueuePanel.terminalWaiting")}</span>}
           </span>
-          {item.mode && (
+          {item.mode && !item.afterStop && (
             <Badge
               variant="outline"
               className={`col-start-3 justify-self-end px-1.5 py-0 text-tiny @max-[360px]:px-1 @max-[360px]:py-0.5 ${selected ? "border-info-fill" : "border-ui-line"}`}
@@ -367,9 +368,9 @@ function MessageQueueRow({
                 variant={locked ? "info" : "warning"}
                 className="px-1.5 py-0 text-tiny"
                 title={deliveryTitle}
-                data-testid={sending ? "message-queue-row-handoff-in-progress" : delivering ? "message-queue-row-handed-off" : "message-queue-row-paused"}
+                data-testid={item.afterStop ? "message-queue-row-after-stop" : sending ? "message-queue-row-handoff-in-progress" : delivering ? "message-queue-row-handed-off" : "message-queue-row-paused"}
               >
-                {t(sending ? "messageQueuePanel.handoffInProgressBadge" : delivering ? "messageQueuePanel.handedOffBadge" : "messageQueuePanel.paused")}
+                {t(item.afterStop ? "composerBusyEnter.queueAction" : sending ? "messageQueuePanel.handoffInProgressBadge" : delivering ? "messageQueuePanel.handedOffBadge" : "messageQueuePanel.paused")}
               </Badge>
             )}
             {!locked && (

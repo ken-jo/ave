@@ -10,7 +10,6 @@ import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
 import { setReviewerForTest } from "../../__tests__/support/reviewer-judge.js";
 // Admission denials and forced approvals must precede tool execution.
 import { afterEach, describe, it, expect, vi, onTestFinished } from "vitest";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { hostFilesystemPath } from "../../__tests__/support/host-filesystem-path.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
@@ -85,8 +84,6 @@ import { approvalCacheKeyFor } from "../pipeline/display-mask.js";
 import { answeredApprovalDecision, answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
 
 const invocationCorrelationId = trackInvocationCorrelations();
-
-withSourceHostResources();
 
 async function waitForApprovalPayload<T>(
   wc: ReturnType<typeof makeMockWebContents>,
@@ -4487,7 +4484,7 @@ describe("ToolExecutor — script hook denial surfaces in audit hookChain (#811 
 
       // Match runtime hook results so source and commandIdentity are exercised through audit mapping.
       const denyingInvocation = {
-        hookPath: "/home/u/.config/ave/hooks/pre-block.sh",
+        hookPath: "/home/u/.ave/hooks/pre-block.sh",
         hookType: "pre" as const,
         decision: "deny" as const,
         reason: "blocked by SIEM policy",
@@ -4538,7 +4535,7 @@ describe("ToolExecutor — script hook denial surfaces in audit hookChain (#811 
       const chain = denyEntry?.hookChain as Array<Record<string, unknown>>;
       expect(chain).toHaveLength(1);
       expect(chain[0]).toMatchObject({
-        hookName: "/home/u/.config/ave/hooks/pre-block.sh",
+        hookName: "/home/u/.ave/hooks/pre-block.sh",
         hookType: "pre",
         event: "pre",
         action: "deny",

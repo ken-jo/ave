@@ -8,7 +8,6 @@ import { hasInstalledStateMutationInFlight } from "../../../main/installed-state
 import { parseContent } from "../kinds.js";
 import { treeDigest } from "../../resolve/plugin-ladder.js";
 import { EMPTY_MARKETPLACE_POLICY } from "../../sources/policy.js";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { unavailableSecretEncryption } from "../../../__tests__/support/host-runtime.js";
 import { SettingsService, settingsFilePath } from "../../../data/settings-store.js";
 import { marketplaceProviderPresetSecretKey } from "../../../shared/marketplace-package-assets.js";
@@ -38,7 +37,6 @@ vi.mock("../../../shared/ave-home-trust.js", async (original) => {
 });
 
 describe("content inventory loss", () => {
-  withSourceHostResources();
   const fixture = registerSupplementalMutationAdmissionFixture();
 
   it.skipIf(process.platform === "win32")("retains a retiring generation if the ledger disappears before cleanup", async () => {

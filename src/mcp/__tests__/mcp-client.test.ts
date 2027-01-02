@@ -16,7 +16,6 @@ import { EventEmitter } from "node:events";
 import { mkdtempSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { windowsAppAliasFixture } from "../../__tests__/support/windows-app-alias-fixture.js";
 import * as hostPrograms from "../../shared/host-program-path.js";
 import { AveHomeConfigurationRefusedWriteError, WindowsAveHomeDaclRefusedError } from "../../shared/ave-home.js";
@@ -73,7 +72,6 @@ import { installProgramsOnPath, withPlantedProgram, type ProgramsOnPath } from "
 let programs: ProgramsOnPath;
 beforeAll(() => { programs = installProgramsOnPath(["ave-mcp-fs", "ave-mcp-stubborn", "ave-mcp-broken-stdin"]); });
 afterAll(async () => { await programs.restore(); });
-withSourceHostResources();
 import { ToolRegistry } from "../../tools/registry.js";
 import {
   MCP_RESOURCE_MAX_CHARS,

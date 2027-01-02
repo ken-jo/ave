@@ -1,16 +1,18 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join as joined } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { t } from "../../i18n/index.js";
 import { TEST_FOLDER_NAMES } from "../../shared/test-folder-names.js";
 import { heldFolderNotices } from "../rules/scoped-rule-matcher.js";
+import { withSlashes } from "../kept-pattern-look-up.js";
 import { allowKeyMaterialInspectionUnder } from "../sensitive-paths.js";
 import { closedSecretFiles, closedSecretNotices, isClosedSecretFile, linuxSecretFileRows } from "../unattended-secret-files.js";
 
+const join = (...parts: string[]) => withSlashes(joined(...parts));
 const KEY = ["-----BEGIN PRIVATE", "KEY-----\nbWFkZSB1cA==\n"].join(" ");
 
-describe.skipIf(process.platform === "win32")("secret files that are closed while nobody is there", () => {
+describe("secret files that are closed while nobody is there", () => {
   let project = "";
   let withdraw = (): void => {};
   const put = (file: string, text = KEY) => {
@@ -54,7 +56,7 @@ describe.skipIf(process.platform === "win32")("secret files that are closed whil
     } finally { rmSync(beside, { recursive: true, force: true }); }
   });
 
-  it("gives Linux a row for each file, and refuses when they need more mounts than are left", async () => {
+  it.skipIf(process.platform === "win32")("gives Linux a row for each file, and refuses when they need more mounts than are left", async () => {
     for (const file of ["a/b/tls.key", "c/.env", "test/.env"]) put(file);
     mkdirSync(join(project, "venv/.env"), { recursive: true });
     const found = await closedSecretFiles(project, [project], new AbortController().signal);

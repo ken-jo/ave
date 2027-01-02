@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSy
 import { tmpdir } from "node:os";
 import { basename, dirname, join, parse } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { registerSourceHostResources, unregisterHostResources } from "../../__tests__/support/source-host-resources.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 
 const probe = vi.hoisted(() => ({
@@ -46,6 +47,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   }) as typeof actual.readdir };
 });
 
+import { configureHostResources, hostExecutable } from "../../main/host-resources.js";
 import { getRuntimeSensitiveKeyPaths, allowKeyMaterialInspection, isSensitivePath } from "../../permissions/sensitive-paths.js";
 import { admitLocalPath, admitLocalRoute, localFs, posixRealpath, withLiveLookups, withLocalityDecision, withLookupsSharedOnce, withSharedLookups } from "../../shared/local-path-io.js";
 import { createFilePathPolicy, createStageWorkspacesSkip } from "../file-access-policy.js";
@@ -364,7 +366,43 @@ describe("file search with shared lookups", () => {
   });
 });
 
+describe("the app's own script runtime in a write check", () => {
+  const scripts = () => join(base, "app", "dist", "skill-scripts");
+  const moved = () => join(base, "app", "moved-scripts");
+  const judge = (paths: string[]) => withLocalityDecision(() => paths.map(path => isSensitivePath(path, "write")));
+  beforeEach(() => {
+    rmSync(join(base, "app"), { recursive: true, force: true });
+    for (const folder of [join(base, "app", "resources"), scripts(), moved()]) mkdirSync(folder, { recursive: true });
+    configureHostResources({ resourcePath: join(base, "app", "resources"), isPackaged: false });
+  });
+  afterAll(() => registerSourceHostResources());
+
+  it("is resolved once for all paths of one decision", () => {
+    const lookups = (paths: string[]) => {
+      judge([at("warm.ts")]);
+      probe.asked = [];
+      expect(judge(paths)).toEqual(paths.map(() => null));
+      return probe.asked.filter(call => call === `realpath ${scripts()}` || call === `realpath ${hostExecutable()}`).length;
+    };
+    const one = lookups([at("n0.ts")]);
+    expect(one).toBeGreaterThan(0);
+    expect(lookups(Array.from({ length: 8 }, (_, index) => at(`n${index}.ts`)))).toBe(one);
+  });
+
+  it("is resolved again by the next decision", () => {
+    expect(judge([join(moved(), "x.mjs")])).toEqual([null]);
+    rmSync(scripts(), { recursive: true });
+    link(moved(), scripts());
+    expect(judge([join(moved(), "x.mjs")])).toEqual(["host-script-resources"]);
+  });
+});
+
 describe("folders of a tool call with shared lookups", () => {
+  // The write check resolves the app's own script runtime again for every path, outside the shared lookups counted here.
+  let restoreResources: () => void;
+  beforeAll(async () => { restoreResources = await unregisterHostResources(); });
+  afterAll(() => restoreResources());
+
   const folders = (shared: boolean) => {
     probe.shared = shared;
     probe.asked = [];

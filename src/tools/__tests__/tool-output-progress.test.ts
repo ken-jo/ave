@@ -2,7 +2,6 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 
 
 import { BashAstValidator } from "../../main/bash-ast-validator.js";
@@ -22,8 +21,6 @@ import {
   LIVE_OUTPUT_LIMIT_NOTICE,
   TOOL_OUTPUT_PROGRESS_METADATA_KEY,
 } from "../tool-output-progress.js";
-
-withSourceHostResources();
 
 describe("live output stream", () => {
   afterEach(() => {

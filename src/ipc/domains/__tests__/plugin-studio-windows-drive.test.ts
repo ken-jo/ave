@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { dialog, ipcMain } from "electron";
 import { expect, it, vi } from "vitest";
 import { setProcessPlatform } from "../../../__tests__/support/process-platform.js";
-import { registerSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
+import { unregisterHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { hostFrameEvent } from "../../../__tests__/test-helpers.js";
 import { CHANNELS } from "../../../contract/app-contract.js";
 import { windowsPathKindHelperIn } from "../../../main/windows-paths/path-kind-launcher.js";
@@ -78,10 +78,11 @@ it("requires host resources to preview a plugin folder on a Windows drive", asyn
     }) as typeof execFile);
 
     setProcessPlatform("win32");
+    const restoreResources = await unregisterHostResources();
     await expect(preview(hostFrameEvent())).resolves.toMatchObject({ ok: false, message: /: host-resources-unavailable$/u });
     expect(launch).not.toHaveBeenCalled();
 
-    registerSourceHostResources();
+    restoreResources();
     const registered = await preview(hostFrameEvent());
     expect(registered, JSON.stringify(registered)).toMatchObject({ ok: true, value: { name: "team-kit" } });
     expect(launch).toHaveBeenCalledWith(helper, ["C:"], expect.any(Object), expect.any(Function));

@@ -1,4 +1,3 @@
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { getHostShellExecutionPlan } from "../../permissions/sandbox-capability.js";
 import { existsSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,8 +7,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { getManagedChildProcessCount } from "../../main/managed-child-processes.js";
 import { backgroundShellManager as manager, BashTool } from "../shell-tools.js";
-
-withSourceHostResources();
 
 describe.skipIf(process.platform === "win32")("background shell descendant ownership", () => {
   let dir: string;

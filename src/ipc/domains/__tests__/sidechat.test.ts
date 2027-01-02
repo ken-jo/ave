@@ -1,6 +1,5 @@
 import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { EventEmitter } from "node:events";
 import type { IpcMainInvokeEvent } from "electron";
 import type { ChatStreamEvent } from "../../../lib/chat-stream-state.js";
@@ -209,7 +208,6 @@ function register(
   return { sideChatMemoryManager };
 }
 
-withSourceHostResources();
 beforeEach(() => {
   handlers.clear();
   sent.length = 0;
@@ -1778,6 +1776,61 @@ describe("host input queue through the side-chat adapter", () => {
       updateApprovalSurface({ kind: "release", sessionId: loop.getSessionId() });
     }
   });
+  it.each(["rail", "pane"] as const)("sends one typed %s draft after Stop and final persistence without resuming older rows", async kind => {
+    const owner = Object.assign(rendererContents(), { send: vi.fn() });
+    const event = ev("file:///index.html", 1, owner);
+    const rail = makeSideLoop();
+    const pane = makeSideLoop();
+    pane.getSessionId.mockReturnValue("8980a589-6913-4fa4-b0b4-c909ada6504d");
+    const surface = kind === "pane" ? { kind: "terminal", tabId: "terminal:0c3589aa-02" } : undefined;
+    const loop = kind === "rail" ? rail : pane;
+    const running = deferred<{ route: string; stopReason: string }>();
+    loop.runTurn.mockReturnValueOnce(running.promise);
+    const metadata = deferred<void>();
+    const store = makeSideChatStore();
+    store.sessions.saveSessionMetadata.mockReturnValueOnce(metadata.promise);
+    register(rail, makeMainLoop(), true, store, makePanePool(() => pane));
+    const send = handlers.get(CHANNELS.sidechat.send);
+    const abort = handlers.get(CHANNELS.sidechat.abort);
+    const queue = handlers.get(CHANNELS.sidechat.queueInput);
+    if (!send || !abort || !queue) throw new Error("Missing side chat handlers");
+    const command = (input: ConversationInputCommand, verifiedGesture = false) =>
+      queue(event, input, loop.getSessionId(), verifiedGesture) as Promise<ConversationInputReply>;
+    const sendRequestId = "c6053b0b-36df-4912-adf4-d042cbb601e3";
+    try {
+      const first = send(event, { input: "original", sendRequestId, surface, originSessionId: "11111111-2222-3333-4444-555555555555" });
+      await vi.waitFor(() => expect(loop.runTurn).toHaveBeenCalledOnce());
+      const snapshot = await command({ kind: "snapshot" });
+      if (!snapshot.ok) throw new Error(snapshot.error);
+      const { generation } = snapshot.snapshot;
+      expect(await command({ kind: "add", generation, mode: "queue", text: "older" })).toMatchObject({ ok: true });
+      const stopping = abort(event, { sendRequestId });
+      await vi.waitFor(() => expect(loop.abortCurrentTurn).toHaveBeenCalledOnce());
+      expect(await command({ kind: "snapshot" })).toMatchObject({ stopping: true, running: true, snapshot: { paused: true } });
+      const draft: ConversationInputCommand = { kind: "interrupt", generation, afterStop: true, ids: [], draft: { text: "next" } };
+      expect(await command(draft)).toEqual({ ok: false, error: "user-keyboard-required" });
+      expect(await command(draft, true)).toMatchObject({ ok: true, stopping: true, afterStopId: expect.any(String) });
+      expect(await command(draft, true)).toEqual({ ok: false, error: "queue-blocked" });
+      running.resolve({ route: "chat", stopReason: "interrupted" });
+      await vi.waitFor(() => expect(store.sessions.saveSessionMetadata).toHaveBeenCalledOnce());
+      expect(loop.runTurn).toHaveBeenCalledOnce();
+      metadata.resolve();
+      await Promise.all([first, stopping]);
+      await vi.waitFor(async () => expect(await command({ kind: "snapshot" })).toMatchObject({
+        running: false, snapshot: { paused: true, rows: [{ text: "older", delivery: { state: "pending" } }] },
+      }));
+      expect(loop.runTurn.mock.calls.map(([input]) => input)).toEqual(["original", "next"]);
+      expect(loop.runTurn.mock.calls[1]?.at(-1)).toMatchObject({ inputOrigin: "user-keyboard" });
+      expect(loop.abortCurrentTurn).toHaveBeenCalledOnce();
+      expect((kind === "rail" ? pane : rail).runTurn).not.toHaveBeenCalled();
+    } finally {
+      metadata.resolve();
+      running.resolve({ route: "chat", stopReason: "interrupted" });
+      owner.emit("did-navigate");
+      updateApprovalSurface({ kind: "release", sessionId: loop.getSessionId() });
+    }
+  });
+
   it.each(["rail", "pane"] as const)("keeps accepted Send Now first while %s readiness changes", async kind => {
     const owner = Object.assign(rendererContents(), { send: vi.fn() });
     const event = ev("file:///index.html", 1, owner);

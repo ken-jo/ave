@@ -1,4 +1,3 @@
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { installNativeChatWindow, invokeNativeChatHandler } from "../../../__tests__/support/native-chat-window.js";
 import { dialog } from "electron";
 import { describe, expect, it, vi } from "vitest";
@@ -43,7 +42,6 @@ vi.mock("node:child_process", async (importOriginal) => {
 });
 
 const OPEN = "11111111-1111-4111-8111-111111111111";
-withSourceHostResources();
 
 const DELETED = "66666666-6666-4666-8666-666666666666";
 

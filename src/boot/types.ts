@@ -220,7 +220,7 @@ export interface AppServices {
   /** system-level notification service. Auto-fires desktop notifications at lifecycle points (turn-end / routine / ask-user / approval / plugin /
    * system). Constructed AFTER main window exists in boot.ts. The LLM never sees this; it's a passive surface called by the host at trigger sites. */
   notificationService?: NotificationService;
-  /** Permission policy Layer 6 hook system runtime. Holds the trusted-hook list resolved from `~/.config/ave/hooks/` after boot-time hash verification and any explicit
+  /** Permission policy Layer 6 hook system runtime. Holds the trusted-hook list resolved from `~/.ave/hooks/` after boot-time hash verification and any explicit
    * `/permission hooks accept <name>` command. Executor / approval-gate consult this for pre/post/perm hooks. Absent when the hooks directory cannot be created (rare). */
   scriptHookManager?: import("../hooks/script-hook-manager.js").ScriptHookManager;
   /** Host requests use the injected system-aware transport so proxy and trust configuration are honored outside the engine.

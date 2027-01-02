@@ -9,7 +9,6 @@ import type { InstalledRecord } from "../../app/ports.js";
 import { resolveFolderRoot } from "../../net/source-input.js";
 import { createNodeFolderFs, type FolderFs } from "../folder-fs.js";
 import { FolderTree } from "../folder-tree.js";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 
 const SKILL = "---\nname: note\ndescription: A note skill\n---\nWrite notes.\n";
 const AUTHORITY = { capabilities: ["notes:read"], requires: { minAppVersion: "0.12.0", hostProtocol: "5" } };
@@ -267,8 +266,6 @@ describe("portable manifest folder admission", () => {
     await expect(previewOf(folder)).rejects.toMatchObject({ code: "SOURCE_INDEX_INVALID", message: expect.stringContaining("/name") });
   });
 });
-
-withSourceHostResources();
 
 it.runIf(windows)("enumerates a pinned Windows directory and refuses a junction to the same directory", async () => {
   const path = join(scratch, "ordinary");

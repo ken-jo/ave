@@ -3,11 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpath
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { KEPT_TEXT_FILE_BYTES, KEPT_TEXT_HOOK_BYTES, readAcceptedText, readHookText } from "../hook-accepted-text.js";
 import { acceptHookTrust, listHookTrustState, type HookTrustRow } from "../hook-trust-commands.js";
-
-withSourceHostResources();
 
 describe("the text of an accepted hook", () => {
   let root: string, hooksDir: string, lockfilePath: string, opts: { hooksDir: string; disabledDir: string; lockfilePath: string; showText: true };

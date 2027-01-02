@@ -16,21 +16,11 @@ vi.mock("../../permissions/os-sandbox.js", () => ({
 vi.mock("../../permissions/sensitive-paths.js", () => ({ getConfiguredSessionReadPolicy: () => ({ allowRead: [live.sessions], denyRead: [] }) }));
 vi.mock("../../shared/policy-home.js", () => ({ policyHomeAnchors: () => live.homes }));
 
-import { _resetParserContainerRulesForTest, mayParseFromWorkingDirectory, parserContainerRules } from "../parser-container-rules.js";
+import { _resetParserContainerRulesForTest, parserContainerRules } from "../parser-container-rules.js";
 
 const initial = { ...live };
 const home = (name: string, parent = "C:\\rt\\homes") => `${parent}\\${name}`;
 const rules = (path: string) => ({ allowWrite: [path], denyRead: [`${path}\\.ssh`, "C:\\Users\\alice\\.ssh", path.toLowerCase().replaceAll("\\", "/")] });
-
-describe("the text that may load from its folder while it is parsed", () => {
-  it.each([
-    "using module .\\x", "# note\nUSING assembly .\\x.dll", "u\u017Fing module .\\x", "<# a #>using namespace System",
-    "Configuration C { Import-DscResource -ModuleName .\\x }", "\"$(configuration C { })\"", "$a = { param($x) Configuration C { } }",
-  ])("is %j", (text) => expect(mayParseFromWorkingDirectory(text)).toBe(true));
-
-  it.each(["Get-ChildItem .\\src", ". .\\b.ps1", "#requires -Modules .\\x", "Import-Module .\\x", "us`ing module .\\x"])(
-    "is not %j", (text) => expect(mayParseFromWorkingDirectory(text)).toBe(false));
-});
 
 describe("the prepared rules of a parser in its own HOME", () => {
   beforeEach(() => {

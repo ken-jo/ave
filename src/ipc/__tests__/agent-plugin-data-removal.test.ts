@@ -1,4 +1,3 @@
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 // Confined servers may outlive uninstall; rename their data to tombstones for the next boot sweep.
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { existsSync, mkdtempSync } from "node:fs";
@@ -11,8 +10,6 @@ import { ContentLedger } from "../../marketplace/content/ledger.js";
 import { removeAgentPluginData } from "../domains/marketplace-content.js";
 import { TOMBSTONE_SUBDIR } from "../../plugins/installed-entry-layout.js";
 import { _resetConfinedProcessPhaseForTests, noteConfinedProcessesMayRun } from "../../lib/confined-process-phase.js";
-
-withSourceHostResources();
 
 describe("removeAgentPluginData", () => {
   let home: string;

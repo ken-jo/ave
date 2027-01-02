@@ -6,6 +6,7 @@ import { useSandboxCapability } from "../hooks/use-sandbox-capability.js";
 import { HomePrivacyFixCommand, homePrivacyReasonText } from "../components/permissions/HomePrivacyRepair.js";
 import { SandboxStatusBadge } from "../components/SandboxStatusBadge.js";
 import { SandboxRestartDialog } from "../components/SandboxRestartDialog.js";
+import { MAX_WINDOWS_CLOSED_FILES } from "../../../shared/windows-closed-files-limit.js";
 import { hostPlatform } from "../utils/host-platform.js";
 import { TEST_FOLDER_NAMES } from "../../../shared/test-folder-names.js";
 import { Badge } from "../../../components/ui/badge.js";
@@ -975,7 +976,9 @@ export function PermissionsTab({
         setNewPattern("");
         setRuleWarningPending(false);
         await refreshRules();
-        if (res.placesBeyondLimit !== undefined) setRuleInputError(t("permissionsTab.ruleFindsTooMuch", { count: res.placesBeyondLimit }));
+        if (res.placesBeyondLimit !== undefined) setRuleInputError(hostPlatform() === "win32"
+          ? t("permissionsTab.ruleFindsTooMuchWindows", { count: res.placesBeyondLimit, limit: MAX_WINDOWS_CLOSED_FILES })
+          : t("permissionsTab.ruleFindsTooMuch", { count: res.placesBeyondLimit }));
       } else {
         const message = res.error === "invalid-pattern" || res.error === "invalid-rule" || res.error === "parse-error"
           ? t(!/^(?:Read|Edit)\(/u.test(pattern) ? "permissionsTab.rulePatternInvalid"
@@ -1154,7 +1157,7 @@ export function PermissionsTab({
               <p className="text-dense text-muted-foreground">
                 {t(hostPlatform() === "win32" ? "permissionsTab.osSandboxShellHintWindows" : "permissionsTab.osSandboxShellHint")}
               </p>
-              {sandboxCapability?.platform === "darwin" || sandboxCapability?.platform === "linux" ? (
+              {sandboxCapability?.platform === "darwin" || sandboxCapability?.platform === "linux" || sandboxCapability?.platform === "win32" ? (
                 <p data-testid="permissions-unattended-secrets" className="text-dense text-muted-foreground">
                   {t("permissionsTab.unattendedSecretFiles", { folders: TEST_FOLDER_NAMES.join(", ") })}
                 </p>

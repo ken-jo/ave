@@ -15,6 +15,7 @@ import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 
 function fixture(windowsQuery = false, profile = false, policyReply = "reviewer-allow", onReplaced?: () => void, refusals = 0, indexReply = () => "ok") {
   const controlRequests: unknown[] = [];
+  const offerPolicy = vi.fn(() => true);
   const turns: [string, number][] = [];
   const refuseProfile = vi.fn(() => false);
   const children: {
@@ -47,7 +48,7 @@ function fixture(windowsQuery = false, profile = false, policyReply = "reviewer-
           protocolVersion: params.protocolVersion, coreVersion: "test",
           capabilities: { lifecycle: true, windowsQuery: windowsQuery && children.length === 1, windowsConfiguration: profile,
             windowsProfile: profile, windowsLocalApi: profile, windowsRemoteTurn: profile, windowsTurn: profile,
-            ...(params.sessionControl === true ? { sessionControl: true } : {}) }, instanceLock: "refused:not-requested",
+            ...(params.sessionControl === true ? { sessionControl: true, ...(offerPolicy() && { sessionPolicy: true }) } : {}) }, instanceLock: "refused:not-requested",
         } });
       } else if (method === "initialized") {
         send({ method: "core/ready", params: { services: "ready", bootStatus: {
@@ -64,7 +65,7 @@ function fixture(windowsQuery = false, profile = false, policyReply = "reviewer-
       } else if (method === "core/windowsTurn" || method === "core/sessionTurn") {
         turns.push([params.sessionId, params.ticket]);
         send({ id, result: { ticket: 1 } });
-      } else if (method === "core/windowsPolicy") {
+      } else if (method === "core/windowsPolicy" || method === "core/sessionPolicy") {
         send({ id, result: { decision: policyReply } });
       } else if (method === "core/windowsSessionIndex") {
         send({ id, result: { response: indexReply() } });
@@ -81,7 +82,7 @@ function fixture(windowsQuery = false, profile = false, policyReply = "reviewer-
   };
   const observe = vi.fn();
   const core = new CoreProcess(process.execPath, 5000, launch, profile ? "43003a005c006100" : undefined, false, onReplaced, observe);
-  return { core, children, launch, observe, refuseProfile, controlRequests, turns };
+  return { core, children, launch, observe, refuseProfile, controlRequests, offerPolicy, turns };
 }
 
 describe("private core lifetime", () => {
@@ -90,9 +91,24 @@ describe("private core lifetime", () => {
     const core = new CoreProcess(process.execPath, 5000, launch, undefined, false, undefined, undefined, true);
     await core.start();
     const accepted = core.sessionLocalApi(1, "check", "ab".repeat(32));
+    const policy = core.sessionPolicy(1, "{}");
     children[0].exit(1);
     await expect(accepted).rejects.toMatchObject({ code: "channel-closed" });
+    await expect(policy).rejects.toMatchObject({ code: "channel-closed" });
     await setImmediate();
+    expect(children[1].methods).toEqual(["initialize", "initialized"]);
+    await core.shutdown();
+  });
+
+  it("does not replay or switch to legacy policy when the replacement lacks it", async () => {
+    const { children, launch, offerPolicy } = fixture();
+    const core = new CoreProcess(process.execPath, 5000, launch, undefined, false, undefined, undefined, true);
+    await core.start();
+    await expect(core.sessionPolicy(1, "{}")).resolves.toBe("reviewer-allow");
+    offerPolicy.mockReturnValue(false);
+    children[0].exit(1);
+    await setImmediate();
+    await expect(core.sessionPolicy(2, "{}")).rejects.toMatchObject({ code: "channel-closed" });
     expect(children[1].methods).toEqual(["initialize", "initialized"]);
     await core.shutdown();
   });
@@ -107,6 +123,7 @@ describe("private core lifetime", () => {
       const count = methods?.length;
       const closed = { code: "channel-closed" };
       await expect(core.sessionTurn(epoch, "s", 0)).rejects.toMatchObject(closed);
+      await expect(core.sessionPolicy(epoch, "{}")).rejects.toMatchObject(closed);
       await expect(core.sessionLocalApi(epoch, "open", digest)).rejects.toMatchObject(closed);
       await expect(core.sessionRemoteTurn(epoch, "register", digest, 0)).rejects.toMatchObject(closed);
       expect(methods?.length).toBe(count);
@@ -128,7 +145,10 @@ describe("private core lifetime", () => {
       await expect(core.sessionTurn(epoch, "s", 0)).resolves.toBe(1);
       await expect(core.sessionLocalApi(epoch, "open", digest)).resolves.toBe(true);
       await expect(core.sessionRemoteTurn(epoch, "register", digest, 0)).resolves.toBe(42);
-      expect(children[epoch - 1].methods.slice(-3)).toEqual(["core/sessionTurn", "core/sessionLocalApi", "core/sessionRemoteTurn"]);
+      await expect(core.sessionPolicy(epoch, "{}")).resolves.toBe("reviewer-allow");
+      expect(children[epoch - 1].methods.slice(-4)).toEqual([
+        "core/sessionTurn", "core/sessionLocalApi", "core/sessionRemoteTurn", "core/sessionPolicy",
+      ]);
     }
     expect(controlRequests).toEqual([true, true]);
     await core.shutdown();
@@ -288,6 +308,50 @@ describe("private core lifetime", () => {
       expect(await idle).toBe(false);
       expect(await owner.recoverForInput(reader.signal, verify)).toBe(false);
       expect(children).toHaveLength(5);
+    } finally {
+      await owner.shutdown();
+    }
+  });
+
+  it.each(["success", "timeout", "refused", "unshared"])("retries only an unbound relay timeout on one new input (%s)", async scenario => {
+    const { launch, children } = fixture(false, true);
+    const owner = new SessionCore(process.execPath, () => {
+      const processChild = launch();
+      const count = children.length;
+      if (count === 2 || (count === 3 && scenario === "timeout")) {
+        (processChild.stdin as PassThrough).pause();
+        queueMicrotask(() => children[count - 1].exit(scenario === "refused" ? 1 : 75));
+      }
+      return processChild;
+    }, 1_000, "43003a005c006100", scenario !== "unshared");
+    try {
+      await owner.acquireProfile(() => {});
+      const former = owner.profileSignal;
+      children[0].exit(1);
+      await setImmediate();
+      expect(former.aborted).toBe(true);
+      expect(await owner.profileRestored()).toBe(false);
+      const eligible = scenario === "success" || scenario === "timeout";
+      expect(owner.canResumeOnInput).toBe(eligible);
+      expect(children).toHaveLength(2);
+      const verify = vi.fn();
+      const signal = new AbortController().signal;
+      expect(await owner.recoverForInput(AbortSignal.abort(), verify)).toBe(false);
+      expect(verify).not.toHaveBeenCalled();
+      const retry = () => owner.recoverForInput(signal, verify);
+      const restored = scenario === "success";
+      expect(await Promise.all([retry(), retry()])).toEqual([restored, restored]);
+      expect(verify).toHaveBeenCalledTimes(eligible ? 1 : 0);
+      expect(owner.canResumeOnInput).toBe(false);
+      if (restored) {
+        expect(owner.profileEpoch).toBe(3);
+        expect(children[2].nonce).not.toBe(children[0].nonce);
+        expect(children[2].methods).toEqual(["initialize", "initialized", "core/windowsProfile", "core/windowsProfile"]);
+        await expect(owner.localApi("check", "a".repeat(64), former)).rejects.toThrow("owner unavailable");
+      } else {
+        expect(await retry()).toBe(false);
+      }
+      expect(children).toHaveLength(eligible ? 3 : 2);
     } finally {
       await owner.shutdown();
     }

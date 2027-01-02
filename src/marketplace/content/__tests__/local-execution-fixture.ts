@@ -8,7 +8,6 @@ import { initializeAveHomeFixture } from "../../../__tests__/support/ave-home-pr
 import { useConfigurationOwner as registerConfigurationOwner } from "../../../__tests__/support/configuration-owner.js";
 import { setFixtureOwner } from "../../../__tests__/support/fixture-owner.js";
 import { unusedNetworkFetch } from "../../../__tests__/support/network-fetch-stubs.js";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { createConversationActivityCoordinator } from "../../../engine/conversation-activity-coordinator.js";
 import { ScriptHookManager } from "../../../hooks/script-hook-manager.js";
 import { AgentProfileStore } from "../../../main/agent-profile-store.js";
@@ -73,7 +72,6 @@ export function createLocalExecutionFixture(calls: LocalExecutionMockCalls) {
   let secrets: Map<string, string>;
   let scopeAllowed: boolean;
 
-  withSourceHostResources();
   registerConfigurationOwner();
 
   function startRuntime() {

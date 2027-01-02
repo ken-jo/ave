@@ -3,7 +3,6 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { transientFsLockDelayMs } from "../../lib/transient-fs-lock-retry.js";
 import { futureIso, TEST_OWNER } from "../../main/__tests__/routines-fixture.js";
 import { withRoutinesStore } from "../../main/__tests__/support/routines-store.js";
@@ -26,8 +25,6 @@ vi.mock("../../shared/abortable-deadline.js", async (original) => {
 });
 
 import { sleep } from "../../shared/abortable-deadline.js";
-
-withSourceHostResources();
 
 it("retries a locked session directory before removing the transcript and lets other schedules proceed", withRoutinesStore(async ({ store, dir }) => {
   const sessionId = "aaaaaaaa-1111-2222-3333-444444444444";

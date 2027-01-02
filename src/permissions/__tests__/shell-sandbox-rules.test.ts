@@ -6,7 +6,6 @@ import { _resetAveHomePrivacyForTest, setAveHomePrivacyAtBoot } from "../../shar
 import { withCurrentShellRuleVersion } from "../../shared/shell-rule-version.js";
 import { setReviewerForTest } from "../../__tests__/support/reviewer-judge.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { analysisLimitAnswer } from "../../__tests__/support/permission-lane.js";
 import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -27,13 +26,11 @@ import * as sandboxCapability from "../sandbox-capability.js";
 import { userPermissionContext } from "../../tools/__tests__/tool-context-fixture.js";
 import { VerdictCache } from "../reviewer/verdict-cache.js";
 import { makeRecentlyDeniedStore } from "../../__tests__/support/recently-denied.js";
-import { buildIssuedHostShellExecutionPlan as buildHostShellExecutionPlan } from "../../__tests__/support/issued-host-shell-plan.js";
+import { buildIssuedHostShellExecutionPlan as buildHostShellExecutionPlan, reissueHostShellExecutionPlans } from "../../__tests__/support/issued-host-shell-plan.js";
 import { mxcShellCapability, windowsProxyOnlyCapability } from "../../boot/steps/windows-sandbox-plan.js";
 import { definitelyTraversesPowerShellRecursively, inspectPowerShellCommand, inspectPowerShellPermissionPaths, mayTraversePowerShellRecursively, powerShellRuleShape } from "../rules/powershell-exfiltration.js";
 import { HEADLESS_HOST_RULE_REQUIRED_MESSAGE, NO_APPROVER_MESSAGE } from "../decision-pipeline.js";
 import { SHELL_ANALYSIS_LIMITS } from "../../shared/shell-parser.js";
-
-withSourceHostResources();
 
 
 let root: string;
@@ -756,7 +753,7 @@ describe("contained project work", () => {
         manager.setMode(mode);
         return projectCommand(command, place, dialect).decision;
       });
-      beforeEach(async () => { writeFileSync(join(dir, ".env"), "fixture"); await manager.ensureProjectRulesLoaded(dir); });
+      beforeEach(async () => { reissueHostShellExecutionPlans(off.hostShellExecutionPlan); writeFileSync(join(dir, ".env"), "fixture"); await manager.ensureProjectRulesLoaded(dir); });
       it.each(["show HEAD:.env", "show :.env", "grep '' HEAD:.env", "grep foo HEAD:id_rsa", "grep foo :0:.env", "grep foo HEAD~1:.env", "-C sub grep foo HEAD:.env", "log -p -- ':(glob).env'", "grep foo -- ':(top).env'",
         "grep foo -- ':(icase).ENV'", "grep foo -- ':(glob)**/.env'", "diff ':/.env'", "show 'HEAD^{/a:b}:.env'", "log -L1,5:.env", "stash list -p HEAD:.env", "stash list -p -- ':(top).env'", "grep foo '.e*'", "grep foo -- ':(top).e*'", "-C sub grep foo ':(top).e*'", "stash list -p -- '.[e]nv'"])("does not run git %s, which names a secret file, by itself", read => {
         for (const [index, place] of places.entries()) expect(answersOf(`git ${read}`, place).slice(0, index % 2 === 0 ? 2 : 3), String(index)).not.toContain("allow");
@@ -806,7 +803,7 @@ describe("contained project work", () => {
         for (const place of places) expect(answersOf(`git ${read}`, place)).toEqual(answersOf("git grep foo", place));
       });
       it.each(["show HEAD:a.txt", "grep foo -- ':!.env'", "grep foo -- ':(exclude).env'", "grep foo -- ':(glob)a.txt'"])("judges git %s by the file it names", read => {
-        expect(answersOf(`git ${read}`, {})).toEqual(dialect === "bash" ? ["allow", "allow", "allow"] : ["ask", "ask", "allow"]);
+        expect(answersOf(`git ${read}`, {})).toEqual(["allow", "allow", "allow"]);
       });
     });
 
@@ -863,10 +860,9 @@ describe("contained project work", () => {
       }
     });
 
-    it("does not run a git read in PowerShell for nobody there or outside the isolation", () => {
-      for (const extra of [{ headless: true }, { start: COMMAND_LINE }, { trustOrigin: "file-content" }, { shellExecution: { runsSandboxed: false }, hostShellExecutionPlan: undefined }] satisfies PermissionCheckContext[]) {
-        expect(projectCommand("git status", extra, "powershell").decision, JSON.stringify(extra)).not.toBe("allow");
-      }
+    it("runs a git read in PowerShell with nobody there only in the isolation", () => {
+      for (const extra of [{ headless: true }, { start: COMMAND_LINE }, { trustOrigin: "file-content" }] satisfies PermissionCheckContext[]) expect(projectCommand("git status", extra, "powershell").decision, JSON.stringify(extra)).toBe("allow");
+      expect(projectCommand("git status", { shellExecution: { runsSandboxed: false }, hostShellExecutionPlan: undefined }, "powershell").decision).not.toBe("allow");
     });
 
     // A PowerShell plan exists only on Windows; elsewhere this made-up one would meet path rules that do not split at a backslash.

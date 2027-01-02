@@ -4,7 +4,7 @@ Ave runs reviewed command and HTTP hooks through one trust and dispatch pipeline
 
 ## Configuration
 
-Configure user hooks in `~/.config/ave/hooks/hooks.json`. Legacy `pre-*.sh`, `post-*.sh`, and `perm-*.sh` files remain in that directory. Application preferences remain in `ave-settings.json` under the application user-data directory. Hook source trust and administrator policy are separate from ordinary application preferences.
+Configure user hooks in `~/.ave/hooks/hooks.json`. Legacy `pre-*.sh`, `post-*.sh`, and `perm-*.sh` files remain in that directory. Ave does not read the earlier folder `~/.config/ave/hooks`: move your files yourself, without `.lockfile.json`, and review them again. Application preferences remain in `ave-settings.json` under the application user-data directory. Hook source trust and administrator policy are separate from ordinary application preferences.
 
 ```json
 {
@@ -34,7 +34,7 @@ Administrator-managed hooks are trusted by policy and cannot be disabled through
 
 | Source | Location and review |
 | --- | --- |
-| User | `~/.config/ave/hooks/`; review the current script or `hooks.json` hash |
+| User | `~/.ave/hooks/`; review the current script or `hooks.json` hash |
 | System | `hooks/` beside the administrator policy file; reviewed as a non-managed source |
 | Project | `<project>/.ave/hooks/`; trust the project in the review surface, then trust each listed definition |
 | Managed | The administrator policy file's `hooks` field; trusted by policy |
@@ -222,7 +222,7 @@ Observe-only events retain their existing control-flow behavior on HTTP failures
 
 ## Example script
 
-Save this as `~/.config/ave/hooks/check-command.cjs`, then use the configuration above, review it, and enroll `hooks.json`. On the next matching `bash` invocation, authorize the hook command if shell policy asks. A blocked invocation surfaces the script's stderr in the tool result; lifecycle failures appear in the host log.
+Save this as `~/.ave/hooks/check-command.cjs`, then use the configuration above, review it, and enroll `hooks.json`. On the next matching `bash` invocation, authorize the hook command if shell policy asks. A blocked invocation surfaces the script's stderr in the tool result; lifecycle failures appear in the host log.
 
 ```js
 let input = "";

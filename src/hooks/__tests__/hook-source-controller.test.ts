@@ -95,6 +95,30 @@ describe("source-bound hook review", () => {
     expect(existsSync(marker)).toBe(false);
   });
 
+  it("does not load the person's own folder a second time as the hooks of a project above the Ave home", async () => {
+    const home = join(root, "home");
+    const layout = hookDirLayout(join(home, ".ave"));
+    writeExecutableHook(layout.hooksDir, "pre-own.sh");
+    const project = join(home, "work", "project");
+    mkdirSync(project, { recursive: true });
+    let runs = 0;
+    const { manager } = await wireHookSystem({ ...layout, policy: openPolicy(), authorizeCommand: async () => { runs += 1; return { decision: "allow", reason: "approved" }; } });
+    const row = listRuntimeHookTrustState(manager, home).disabled[0];
+    for (const folder of [home, project]) {
+      const listed = listRuntimeHookTrustState(manager, folder);
+      expect([...listed.active, ...listed.disabled].map((entry) => entry.sourceId)).toEqual(["user"]);
+    }
+    expect((await reviewRuntimeHookTrust(manager, { sourceId: "user", fileName: row.fileName, expectedSha256: row.sha256, action: "accept" }, home)).ok).toBe(true);
+    for (const cwd of [home, project]) {
+      runs = 0;
+      await manager.runPreToolUse({ toolName: "read_file", source: "builtin", category: "read", input: {}, sessionId: "own-folder", trustOrigin: "user-keyboard" }, { cwd });
+      expect(runs, cwd).toBe(1);
+    }
+    // A project below still brings its own hooks.
+    writeExecutableHook(join(project, ".ave", "hooks"), "pre-project.sh");
+    expect(listRuntimeHookTrustState(manager, project).active.map((entry) => entry.hookSource)).toEqual(["user", "project"]);
+  });
+
   it("rejects stale review and keeps a changed hook in its place until it is confirmed", async () => {
     const layout = hookDirLayout(root);
     writeExecutableHook(layout.hooksDir, "pre-review.sh");

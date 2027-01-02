@@ -39,8 +39,9 @@ function handleStaleRow(onStale: (() => void) | undefined) {
 function displayRows(state: ConversationInputState | undefined): readonly MessageQueueItem[] {
   return state?.snapshot.rows.map(row => ({
     ...row,
+    ...(state.afterStopId === row.id && { afterStop: true as const }),
     selected: row.selected && (row.delivery.state === "pending" || row.delivery.state === "paused"),
-    paused: state.snapshot.paused || row.delivery.state === "paused",
+    paused: state.afterStopId !== row.id && (state.snapshot.paused || row.delivery.state === "paused"),
     refusalReason: row.delivery.state === "paused" ? row.delivery.reason
       : row.delivery.state === "pending" ? row.delivery.steerRefusal : undefined,
     ...(row.delivery.state === "reserved" ? { handoffReservationId: row.delivery.requestId } : {}),
@@ -59,6 +60,8 @@ interface ConversationInputParams {
   attachments: Attachment[];
   attachmentNCounter?: { current: number };
   busyEnterMode?: "steer" | "queue";
+  /** The tile marks Stop immediately, before the host publishes the new queue state. */
+  answerStopping?: boolean;
   /** Present only on the chat bound to a terminal pane. */
   terminalInput?: TerminalBehaviorSettings["commandInput"] | undefined;
   registerQueueTestSeam?: boolean;
@@ -97,7 +100,7 @@ const typedOf = (composer: React.RefObject<ComposerHandle | null>): { typedAddre
 
 /** The view mirrors the host; only user actions invoke commands. */
 export function useConversationInput({
-  command, subscribe, composerRef, currentSessionId, question, appSource, draftIdentity, attachments, attachmentNCounter, busyEnterMode = "steer", terminalInput,
+  command, subscribe, composerRef, currentSessionId, question, appSource, draftIdentity, attachments, attachmentNCounter, busyEnterMode = "steer", answerStopping = false, terminalInput,
   setQuestion, setAttachments, restoreAppDraft, onAsk, guide, onAbort, onQueueInterrupt, interceptSubmit, draftInterceptedOnSubmit = false, chatSubmitBlocked,
   isSubmitLocked, isDepartureLocked, registerQueueTestSeam,
 }: ConversationInputParams) {
@@ -246,6 +249,9 @@ export function useConversationInput({
     ).length ?? 0) >= CONVERSATION_INPUT_MAX_ROWS;
   }, []);
   const streaming = state?.running === true;
+  const stopping = streaming && (answerStopping || state.stopping === true);
+  const isStopping = useCallback(() => stateRef.current?.running === true
+    && (answerStopping || stateRef.current.stopping === true), [answerStopping]);
   const held = state?.held === true;
   const hasUnsentQueueInput = useCallback(() => {
     const sessionId = draftRef.current.currentSessionId;
@@ -305,6 +311,11 @@ export function useConversationInput({
     const draft = draftRef.current;
     if (isSubmitBlocked() || !draft.question.trim() || submittedDrafts.current.has(draft)) return;
     if (commandRefusedFromAfar(draft.question)) return;
+    const afterStop = isStopping();
+    if (afterStop && (draft.appSource !== undefined || draft.attachments.length || draft.question.trimStart().startsWith("/"))) {
+      setNotice({ draft, error: fitsInText(draft.attachments) ? "queue-blocked" : "attachment-while-running" });
+      return;
+    }
     if (!fitsInText(draft.attachments)) {
       setNotice({ draft, error: "attachment-while-running" });
       return;
@@ -325,14 +336,13 @@ export function useConversationInput({
     submittedDrafts.current.add(draft);
     const terminalDelivery = terminalCommand && terminalMode ? { command: terminalCommand, mode: terminalMode } : undefined;
     const keyboard = draft.appSource === undefined ? intent ?? captureComposerKeyboardIntent() : undefined;
-    const mutation = {
-      kind: "add",
-      ...(terminalDelivery && { terminalDelivery }),
-      mode,
-      text,
-      ...(draft.appSource === undefined ? typedOf(composerRef) : { appSource: draft.appSource }),
-    } satisfies ConversationInputMutation;
-    if (mode === "queue") {
+    const source = draft.appSource === undefined ? typedOf(composerRef) : { appSource: draft.appSource };
+    // Only this new gesture may follow Stop. Never include selected rows or
+    // steer into the answer that's still being saved.
+    const mutation: ConversationInputMutation = afterStop
+      ? { kind: "interrupt", afterStop: true, ids: [], draft: { text, ...source } }
+      : { kind: "add", ...(terminalDelivery && { terminalDelivery }), mode, text, ...source };
+    if (mode === "queue" && !afterStop) {
       const settle = trackQueueDraft(draft.currentSessionId, {
         question: draft.question, appSource: draft.appSource, attachments: draft.attachments,
         releaseAttachments: retainDraftAttachments(draft.attachments),
@@ -348,7 +358,7 @@ export function useConversationInput({
       if (accepted) clearSubmittedDraft(draft, true);
       else submittedDrafts.current.delete(draft);
     });
-  }, [isSubmitBlocked, command, mutate, clearSubmittedDraft, queueIsFull, terminalCommand, terminalMode, composerRef]);
+  }, [isSubmitBlocked, isStopping, command, mutate, clearSubmittedDraft, queueIsFull, terminalCommand, terminalMode, composerRef]);
 
   const submitOtherMode = useCallback(() => {
     if (isSubmitLocked?.()) return;
@@ -382,7 +392,7 @@ export function useConversationInput({
   /** A suggestion card's sentence: the ordinary send, without the composer's draft or attachments. Call it from the click. */
   const sendSuggestion = useCallback(async (text: string): Promise<boolean> => {
     const intent = captureComposerKeyboardIntent();
-    if (isSubmitBlocked()) {
+    if (isSubmitBlocked() || isStopping()) {
       setNotice(queueRefusalMessage("queue-blocked"));
       return false;
     }
@@ -399,7 +409,7 @@ export function useConversationInput({
       }
     })();
     return outcome;
-  }, [isSubmitBlocked, mutate, busyEnterMode, onAsk]);
+  }, [isSubmitBlocked, isStopping, mutate, busyEnterMode, onAsk]);
 
   const interrupt = useCallback((ids: string[], includeDraft = false) => {
     if (isSubmitLocked?.()) return;
@@ -413,6 +423,11 @@ export function useConversationInput({
       return;
     }
     if (isSubmitBlocked()) return;
+    if (isStopping()) {
+      if (includeDraft && ids.length === 0) enqueue("queue");
+      else setNotice(queueRefusalMessage("queue-blocked"));
+      return;
+    }
     if (includeDraft && ids.length > 0 && draft.attachments.length > 0) {
       setNotice(t("messageQueuePanel.sendAttachmentSeparately"));
       return;
@@ -442,7 +457,7 @@ export function useConversationInput({
       if (accepted && text) clearSubmittedDraft(draft);
       if (!accepted && text) submittedDrafts.current.delete(draft);
     });
-  }, [isSubmitLocked, interceptSubmit, clearSubmittedDraft, isSubmitBlocked, sendDraft, mutate, onQueueInterrupt, queueIsFull, composerRef, t]);
+  }, [isSubmitLocked, interceptSubmit, clearSubmittedDraft, isSubmitBlocked, isStopping, enqueue, sendDraft, mutate, onQueueInterrupt, queueIsFull, composerRef, t]);
 
   const selectedRowIds = useCallback(() => stateRef.current?.snapshot.rows.filter(row => row.selected
     && (row.delivery.state === "pending" || row.delivery.state === "paused")).map(row => row.id) ?? [], []);
@@ -492,6 +507,10 @@ export function useConversationInput({
       event.preventDefault();
       event.stopImmediatePropagation();
       if (submittedDrafts.current.has(draft)) return;
+      if (isStopping()) {
+        setNotice({ draft, error: "queue-blocked" });
+        return;
+      }
       if (!fitsInText(draft.attachments)) {
         setNotice({ draft, error: "attachment-while-running" });
         return;
@@ -517,12 +536,13 @@ export function useConversationInput({
     };
     window.addEventListener("keydown", handleGuideKey, true);
     return () => window.removeEventListener("keydown", handleGuideKey, true);
-  }, [composerRef, guide, isSubmitBlocked, clearSubmittedDraft, withTyped]);
+  }, [composerRef, guide, isSubmitBlocked, isStopping, clearSubmittedDraft, withTyped]);
 
   return {
     store,
     hasUnsentQueueInput,
     streaming,
+    stopping,
     held,
     // Over the limit, the live-region notice is the fixed refusal, so it is announced once on crossing, not per keystroke;
     // the changing figure is `queueDraftOverLimit.count`, drawn outside the live region.
@@ -535,7 +555,7 @@ export function useConversationInput({
     refusedDrafts,
     canRestoreDraft,
     restoreRefusedDraft,
-    paused: state?.snapshot.paused === true,
+    paused: state?.snapshot.paused === true && (!state.afterStopId || rows.some(row => !row.afterStop)),
     handleComposerSend,
     sendSuggestion,
     terminalMode,

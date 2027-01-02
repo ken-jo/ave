@@ -11,7 +11,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import { SYNTHETIC_MXC_STAGING_PARENT } from "../../__tests__/support/mxc-staging-parent.js";
 import { escapeRegExp } from "../../shared/escape-reg-exp.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { prepareBundledMcpProjection } from "../plugin-mcp-projection.js";
 
 const state = vi.hoisted(() => ({
@@ -203,8 +202,6 @@ afterEach(() => {
   setProcessPlatform(REAL_PLATFORM);
   __resetWrappedMcpServersForTest();
 });
-
-withSourceHostResources();
 
 describe("contained MCP request", () => {
   it("launches a prepared Agent Plugin server through the existing Windows dispatcher", async () => {

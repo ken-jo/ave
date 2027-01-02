@@ -11,6 +11,8 @@ export interface MessageQueueItem {
   mode?: "steer" | "queue";
   paused?: boolean;
   refusalReason?: string;
+  /** Reserved by the host for the next turn while the stopped one finishes. */
+  afterStop?: true;
   /** Owns a guide request awaiting acceptance; these rows remain visible but cannot be sent again. */
   handoffReservationId?: string;
   /** Keep accepted guidance visible until delivered at the next round boundary; engine acceptance alone does not mean it is
@@ -19,7 +21,7 @@ export interface MessageQueueItem {
 }
 
 export function isQueueItemPending(item: MessageQueueItem): boolean {
-  return item.handedOffAs === undefined && item.handoffReservationId === undefined;
+  return !item.afterStop && item.handedOffAs === undefined && item.handoffReservationId === undefined;
 }
 
 export interface MessageQueueView {

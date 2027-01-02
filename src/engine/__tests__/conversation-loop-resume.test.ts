@@ -2,7 +2,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, statSync, utimesSync, wr
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, onTestFinished, vi } from "vitest";
+import * as hostResources from "../../main/host-resources.js";
 import { ConversationLoop } from "../conversation-loop.js";
 import type { ConversationLoopDeps } from "../conversation-loop.js";
 import type { GenericMessage } from "../llm/types.js";
@@ -27,6 +28,7 @@ import * as windowsPathFacts from "../../shared/windows-path-facts.js";
 import { resolveWindowsPathKindHelper } from "../../main/windows-paths/path-kind-launcher.js";
 import { readWindowsAdminPolicy } from "../../shared/windows-admin-policy.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
+import { unregisterHostResources } from "../../__tests__/support/source-host-resources.js";
 import { storedMetadata } from "../../__tests__/support/stored-metadata.js";
 
 const RESUME_SESSION_ID = "08001f8f-a6f5-4bb9-820d-df1e8366af93";
@@ -754,7 +756,8 @@ describe("ConversationLoop command routing", () => {
       if (policyState === "unavailable Windows snapshot") {
         const platform = process.platform;
         const policyPath = win32.join(process.env.ProgramData ?? "C:\\test-policy", "Ave", "policy.json");
-        // The unit fixture has no composed host resources. Exercise its native lookup without requiring a foreign kernel.
+        // Exercise the native lookup without composed resources or a foreign kernel.
+        const restoreResources = await unregisterHostResources();
         const snapshot = vi.spyOn(windowsPathFacts, "readWindowsDaclSnapshot").mockImplementation(async () => {
           resolveWindowsPathKindHelper();
           throw new Error("Unexpected native helper access");
@@ -770,7 +773,15 @@ describe("ConversationLoop command routing", () => {
         } finally {
           setProcessPlatform(platform);
           snapshot.mockRestore();
+          restoreResources();
         }
+      }
+      // Only after the pre-boot policy probe can the hook store use the real Windows path helper.
+      if (process.platform === "win32") {
+        const resources = vi.spyOn(hostResources, "getHostResources").mockReturnValue({
+          resourcePath: join(process.cwd(), "resources"), isPackaged: false,
+        });
+        onTestFinished(() => { resources.mockRestore(); });
       }
       mkdirSync(hooksDir, { recursive: true });
       const hookPath = join(hooksDir, "pre-demo.sh");

@@ -25,6 +25,8 @@ import * as sensitivePaths from "../sensitive-paths.js";
 import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
 import { createServiceClient } from "../../boot/steps/service-endpoint.js";
 import { configureHostResources } from "../../main/host-resources.js";
+import { readAveHomeConfigurationFile } from "../../shared/ave-home-configuration-access.js";
+import { AveHomeConfigurationUntrustedError } from "../../shared/ave-home.js";
 import * as pathFacts from "../../shared/windows-path-facts.js";
 import { entryPaths, writeDenyPaths } from "../../__tests__/support/filesystem-policy-paths.js";
 import { withTemporaryPolicyHome } from "../../__tests__/support/temporary-policy-home.js";
@@ -66,6 +68,17 @@ describe.skipIf(process.platform !== "win32")("Windows administrative policy tru
     expectTypeOf<Parameters<typeof readModelCatalogRefreshPolicy>>().toEqualTypeOf<[policyPath: string]>();
     expectTypeOf<Parameters<typeof loadMarketplacePolicy>>().toEqualTypeOf<[path?: string, platform?: NodeJS.Platform]>();
     expectTypeOf<Parameters<typeof createServiceClient>>().toEqualTypeOf<[fetchImpl: typeof fetch, stagingBase?: string]>();
+  });
+
+  it("refuses instead of finding no policy when the folder of a policy or a configuration file is a file", async () => {
+    await rm(join(root, "machine", "Ave"), { recursive: true });
+    await writeFile(join(root, "machine", "Ave"), "made up");
+    expect(await loadPolicy()).toMatchObject({ adminStatus: "invalid", requireExplicitApproval: true });
+    const folder = join(root, "folder");
+    await writeFile(folder, "made up");
+    setFixtureOwner(folder);
+    expect(() => readAveHomeConfigurationFile(join(folder, "settings.json"))).toThrow(AveHomeConfigurationUntrustedError);
+    expect(readAveHomeConfigurationFile(join(root, "settings.json"))).toBeUndefined();
   });
 
   it("retains a present explicit write deny on a machine-owned path and never stamps an absent one", async () => {

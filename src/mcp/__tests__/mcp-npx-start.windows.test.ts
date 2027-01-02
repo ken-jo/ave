@@ -6,7 +6,6 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { useVerifiedAveHomePrivacy as installVerifiedAveHomePrivacy } from "../../__tests__/support/ave-home-privacy.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { processExists } from "../../main/managed-child-processes.js";
 import { bindExtensionFileDenies, savedFileDenies } from "../../permissions/rules/scoped-rule-matcher.js";
 import { ToolRegistry } from "../../tools/registry.js";
@@ -36,7 +35,6 @@ if (process.argv[2] !== "package") {
 `;
 
 describe.runIf(process.platform === "win32")("an unconfined server saved as npx", () => {
-  withSourceHostResources();
   installVerifiedAveHomePrivacy();
   let root: string;
   let nodeDir: string;

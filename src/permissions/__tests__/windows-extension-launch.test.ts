@@ -14,7 +14,6 @@ import { ScriptHookManager } from "../../hooks/script-hook-manager.js";
 import { runOneHookScript } from "../../hooks/script-hook-runner.js";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
 import { deferred } from "../../__tests__/support/deferred.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { initializeAveHomeFixture } from "../../__tests__/support/ave-home-privacy.js";
 import { createConversationActivityCoordinator } from "../../engine/conversation-activity-coordinator.js";
 import { LocalExecution, type LocalExecutionCandidate } from "../../marketplace/content/local-execution.js";
@@ -57,6 +56,7 @@ import { localExtensionPrincipal } from "../../shared/local-extension-principal.
 import type { ApprovalRequestInput } from "../approval-gate.js";
 import { createExtensionStartAsker } from "../extension-start-asker.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { bindExtensionFileDenies, savedFileDenies } from "../rules/scoped-rule-matcher.js";
 
 vi.mock("../windows-extension-start-integrity.js", async original => ({
   ...await original<typeof import("../windows-extension-start-integrity.js")>(),
@@ -344,8 +344,6 @@ vi.mock("../windows-extension-trust.js", async (original) => {
   };
 });
 
-withSourceHostResources();
-
 describe.runIf(process.platform === "win32")("ordinary Windows target admission", () => {
   let cwd: string;
   let command: string;
@@ -420,6 +418,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     vi.stubEnv("AVE_PLUGIN_WORKER_CONFINEMENT", "");
   });
   afterEach(async () => {
+    bindExtensionFileDenies(async () => []);
     runtime.realDacls = false;
     runtime.launchAccount = undefined;
     setPluginWorkerConfinementRequestedAtBoot(false);
@@ -2036,6 +2035,20 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     await expect(begin({ ...input(), command: image, args: ["--no-warnings", "server.js"] })).rejects.toThrow();
     expect(runtime.spawn).not.toHaveBeenCalled();
     expect(ask).not.toHaveBeenCalled();
+  });
+
+  it.each(["before the card", "while the card waits"])("names the saved rule that closes what a start without isolation needs (%s)", async when => {
+    const rule = `Read(${cwd.replaceAll("\\", "/")}/**)`;
+    const save = () => bindExtensionFileDenies(async () => [savedFileDenies(cwd, [{ pattern: rule, action: "deny" }])].filter(denies => denies !== undefined));
+    const ask = vi.fn<NonNullable<Parameters<typeof setExtensionStartAsker>[0]>["ask"]>().mockImplementation(async ([request]) => {
+      save();
+      return new Map([[approvalKey(request), "yes"]]);
+    });
+    setExtensionStartAsker({ ask, notify: () => {} });
+    if (when === "before the card") save();
+    await expect(begin(input())).rejects.toThrow(rule);
+    expect(ask).toHaveBeenCalledTimes(when === "before the card" ? 0 : 1);
+    expect(runtime.spawn).not.toHaveBeenCalled();
   });
 
   it.each([
