@@ -3474,7 +3474,7 @@ describe("host input queue through the main chat adapter", () => {
     const guide = vi.fn((_text: string, _disposition: { onInjected(): void; onDropped(): void }) => "queued");
     const original = makeConversationLoop("fcb144f2-f6a1-4485-acdf-c8c6c18be477", []);
     const loop = Object.assign(original, {
-      getSessionEpoch: () => 1,
+      getSessionEpoch: (): number => 1,
       onProviderReadinessChanged: (listener: () => void) => {
         readinessListeners.add(listener);
         return () => { readinessListeners.delete(listener); };
