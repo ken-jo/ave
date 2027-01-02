@@ -74,6 +74,28 @@ describe("new message admission during writer recovery", () => {
     }
   });
 
+  it("requires a fresh proof for this session before requesting a manual recovery", async () => {
+    const { loop, runTurn } = makeLoop();
+    const owner = vi.spyOn(owners, "sessionTurnOwnerSignal").mockReturnValue(AbortSignal.abort());
+    const recover = vi.spyOn(owners, "restoreSessionInputOwner").mockRejectedValue(new Error("offline"));
+    const input = streamedKeyboardTurn(loop);
+    const sink = vi.fn();
+    const send = (keyboard: typeof input.keyboard) => runStreamedTurn(loop, "input", sink, { ...input, keyboard });
+    try {
+      await expect(send({ ...input.keyboard, intent: undefined })).rejects.toMatchObject({ code: "keyboard-intent-unavailable" });
+      await expect(send({ ...input.keyboard, sessionId: "other" })).rejects.toMatchObject({ code: "keyboard-intent-mismatch" });
+      expect(recover).not.toHaveBeenCalled();
+      await expect(send(input.keyboard)).rejects.toThrow("session-owner-unavailable");
+      await expect(send(input.keyboard)).rejects.toMatchObject({ code: "keyboard-intent-unavailable" });
+      expect(recover).toHaveBeenCalledOnce();
+      expect(runTurn).not.toHaveBeenCalled();
+      expect(sink).not.toHaveBeenCalled();
+    } finally {
+      owner.mockRestore();
+      recover.mockRestore();
+    }
+  });
+
   it("never waits for a new writer to resume a previous command", async () => {
     const { loop, runTurn } = makeLoop();
     const owner = vi.spyOn(owners, "sessionTurnOwnerSignal").mockReturnValue(AbortSignal.abort());

@@ -307,17 +307,25 @@ export function retainedSessionLock(): AbortSignal {
 
 /** Only an unstarted keyboard send can wait across a writer restart. The
  * original host must have retained the profile reader throughout the gap. */
-export async function restoreSessionInputOwner(): Promise<AbortSignal> {
+export async function restoreSessionInputOwner(checkInput: () => void, signal?: AbortSignal): Promise<AbortSignal> {
   const core = sessionCore();
   const epoch = core?.profileEpoch;
   if (!core || epoch === undefined) throw new Error("Session owner unavailable");
   const scope = captureSessionAuthority(aveHome());
   if (core === windowsQueryCore() && scope?.core !== core) throw new Error("Unverified profile");
   const host = retainedSessionLock();
-  if (!await core.profileRestored() || host.aborted || core !== sessionCore() || core.profileEpoch === epoch ||
-      core.profileEpoch === undefined || !ownership.owner?.hasProfileReader?.()) {
+  const live = signal ? AbortSignal.any([host, signal]) : host;
+  const check = () => {
+    live.throwIfAborted();
+    checkInput();
+    scope?.verifyOwner();
+    if (core !== sessionCore() || !ownership.owner?.hasProfileReader?.()) throw new Error("Session owner unavailable");
+  };
+  check();
+  if (!await core.recoverForInput(live, check) || core.profileEpoch === epoch || core.profileEpoch === undefined) {
     throw new Error("Session owner unavailable");
   }
+  check();
   scope?.current();
   return AbortSignal.any([core.profileSignal, host]);
 }
@@ -329,7 +337,7 @@ export function hasWindowsSessionOwner(home: string): boolean {
 
 export const sessionTurnOwner = Object.freeze({ begin: beginOwnedSessionTurn, signal: sessionTurnOwnerSignal });
 
-function beginOwnedSessionTurn(home: string, sessionId: string) {
+function beginOwnedSessionTurn(home: string, sessionId: string, stop?: AbortSignal) {
   const core = sessionCore();
   if (!core) return;
   if (core === windowsQueryCore()) {
@@ -339,7 +347,7 @@ function beginOwnedSessionTurn(home: string, sessionId: string) {
     retainedSessionLock().throwIfAborted();
   }
   if (!isValidSessionId(sessionId)) throw new Error("Invalid session destination");
-  return core.beginTurn(sessionId);
+  return core.beginTurn(sessionId, stop);
 }
 
 export function bindWindowsSessionSearch(home: string) {

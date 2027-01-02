@@ -280,7 +280,7 @@ describe("SessionRepository", () => {
       const epoch = vi.spyOn(core, "profileEpoch", "get").mockReturnValue(1);
       const next = new AbortController();
       vi.spyOn(core, "profileSignal", "get").mockReturnValue(next.signal);
-      vi.spyOn(core, "profileRestored").mockImplementation(async () => {
+      vi.spyOn(core, "recoverForInput").mockImplementation(async () => {
         if (outcome === "refused") return false;
         if (outcome === "replaced") setAveHomeConfigurationOwner({ ...host });
         if (outcome !== "unchanged") epoch.mockReturnValue(2);
@@ -288,10 +288,10 @@ describe("SessionRepository", () => {
         return true;
       });
       if (outcome !== "recovered") {
-        await expect(restoreSessionInputOwner()).rejects.toThrow();
+        await expect(restoreSessionInputOwner(() => {})).rejects.toThrow();
         return;
       }
-      const signal = await restoreSessionInputOwner();
+      const signal = await restoreSessionInputOwner(() => {});
       expect(signal.aborted).toBe(false);
       next.abort();
       expect(signal.aborted).toBe(true);

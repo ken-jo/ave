@@ -490,18 +490,31 @@ describe("local-api-server", () => {
         return true;
       });
       vi.spyOn(windows, "windowsQueryCore").mockReturnValue(core);
-      return { first, next, restored, auth, start: () => maybeStartLocalApiServer({ services: makeServices({}), ...START_ARGS }) };
+      return { first, next, core, restored, auth, start: () => maybeStartLocalApiServer({ services: makeServices({}), ...START_ARGS }) };
     }
     afterEach(async () => {
       try { await stopLocalApiServer(); } finally { vi.restoreAllMocks(); }
     });
 
-    it("replaces the bearer only after the retained profile returns", async () => {
-      const { first, next, auth, start } = listener();
+    it.each([false, true])("replaces the bearer only after the retained profile returns (paused %s)", async paused => {
+      const { first, next, auth, start, core } = listener();
       await start();
       const before = readInfo(home);
+      const gate = Promise.withResolvers<void>();
+      const wait = vi.spyOn(core, "listenerRestored");
+      if (paused) wait.mockImplementationOnce(async reader => {
+        await gate.promise;
+        return !reader.aborted && core.profileRestored();
+      });
       first.abort();
-      const result = await start();
+      const pending = start();
+      if (paused) {
+        await vi.waitFor(() => expect(wait).toHaveBeenCalledOnce());
+        expect(readInfo(home).port).toBe(0);
+        expect(auth).toHaveBeenCalledTimes(1);
+        gate.resolve();
+      }
+      const result = await pending;
       const after = readInfo(home);
       expect(result?.port).toBeGreaterThan(0);
       expect(after.port).toBe(result?.port);

@@ -47,6 +47,8 @@ export class SessionCore {
   #profileLifetime?: AbortController;
   #resumeFailed = false;
   #restoring?: Promise<boolean>;
+  #manualRestart?: Promise<boolean>;
+  #inputWake?: AbortController;
   get profileEpoch(): number | undefined { return this.#profileEpoch; }
   get ownsProfile(): boolean {
     return !this.closed && (this.#hostLock?.() ?? true) && this.#profileEpoch !== undefined && this.core?.state === "ready" && this.core.epoch === this.#profileEpoch;
@@ -112,6 +114,39 @@ export class SessionCore {
     return this.#restoring;
   }
 
+  // Only the caller of a new local input can authorize this restart. Check
+  // again after the old pipes drain, immediately before spawning a new epoch.
+  async recoverForInput(signal: AbortSignal, current: () => void): Promise<boolean> {
+    if (signal.aborted) return false;
+    if (await this.profileRestored()) return true;
+    if (signal.aborted || this.closed || this.#profileEpoch === undefined || this.#resumeFailed || this.#hostLock?.() === false) return false;
+    if (this.#manualRestart) return this.#manualRestart;
+    const core = this.core;
+    if (core?.state !== "paused") return false;
+    current();
+    if (signal.aborted) return false;
+    this.#manualRestart = core.restartForInput()
+      .then(() => this.profileRestored(), () => false)
+      .finally(() => { this.#manualRestart = undefined; });
+    this.#inputWake?.abort();
+    this.#inputWake = undefined;
+    return this.#manualRestart;
+  }
+
+  // A published listener can wait for a user-driven recovery, but cannot
+  // trigger one. No polling or timeout while the supervisor is paused.
+  async listenerRestored(reader: AbortSignal): Promise<boolean> {
+    while (!this.closed && !reader.aborted) {
+      if (await (this.#manualRestart ?? this.profileRestored())) return true;
+      if (this.#manualRestart) continue;
+      if (this.closed || reader.aborted || this.core?.state !== "paused" || this.#resumeFailed || this.#hostLock?.() === false) return false;
+      this.#inputWake ??= new AbortController();
+      const changed = AbortSignal.any([reader, this.#inputWake.signal]);
+      await new Promise<void>(resolve => changed.addEventListener("abort", () => resolve(), { once: true }));
+    }
+    return false;
+  }
+
   async #waitForProfile(): Promise<boolean> {
     const end = performance.now() + 2 * this.deadlineMs;
     while (!this.ownsProfile) {
@@ -123,11 +158,11 @@ export class SessionCore {
     return true;
   }
 
-  async beginTurn(sessionId: string): Promise<() => Promise<void>> {
+  async beginTurn(sessionId: string, stop?: AbortSignal): Promise<() => Promise<void>> {
     const core = this.core;
     const epoch = this.#profileEpoch;
     if (!core || epoch === undefined || !this.ownsProfile) throw new Error("Turn owner unavailable");
-    const ticket = await core.sessionTurn(epoch, sessionId, 0);
+    const ticket = await core.sessionTurn(epoch, sessionId, 0, stop);
     const current = () => core === this.core && epoch === this.#profileEpoch && this.ownsProfile;
     if (!current()) throw new Error("Turn owner changed");
     return async () => {
@@ -135,7 +170,7 @@ export class SessionCore {
       // ticket to its replacement, even if that process issued the same number.
       if (!current()) return;
       try {
-        await core.sessionTurn(epoch, sessionId, ticket);
+        await core.sessionTurn(epoch, sessionId, ticket, stop);
       } catch (error) {
         // Losing the epoch while awaiting the receipt retires the ticket.
         // A refusal from the same live writer is still an error.
@@ -184,6 +219,7 @@ export class SessionCore {
 
   shutdown(): Promise<void> | undefined {
     this.closed = true;
+    this.#inputWake?.abort();
     this.#profileLifetime?.abort(new HostExitAbortError());
     return this.core?.shutdown();
   }

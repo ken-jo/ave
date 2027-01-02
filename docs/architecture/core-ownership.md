@@ -27,9 +27,18 @@ a transport error. A missing receipt leaves the exit unconfirmed.
 The host supplies the launch function. After a ready process crashes,
 `CoreProcess` waits for the child and
 all pipes to close, then starts a fresh epoch with a new key. It permits
-three restarts within any five-minute window before profile reservation. A startup error, bad handshake,
-invalid protocol, deliberate shutdown or exhausted restart budget ends the
-attempt. No pending call transfers to the next epoch. Each credential is
+up to three automatic restarts within five minutes. A startup error, bad
+handshake, invalid protocol or deliberate shutdown ends the attempt. After
+the fourth recoverable loss the supervisor pauses. Only a verified, fresh
+local keyboard send can request one more start while the original host
+still holds its profile reader. Check the conversation and cancellation
+before launching and before admitting that send. The automatic budget
+stays spent. A previously published loopback listener waits for recovery
+and rotates its credential. It cannot initiate recovery.
+
+Stopping a turn allows 500 ms for the pending admission or release receipt
+once earlier requests have drained. The original deadline still applies.
+A timeout retires the epoch. No pending call transfers to the next epoch. Each credential is
 valid for one child only. A fresh connection starts with no pending grant.
 
 ## Session control on Windows, macOS and Linux
@@ -423,8 +432,8 @@ Before enabling the service by default:
   distinguishes a lost core from user cancellation and host shutdown.
   Test a stalled peer separately from an exited peer. The development
   trial observed a stop delayed by 10.5 seconds on a stalled peer. Test
-  the fourth loss in five minutes and the restart instructions after
-  automatic recovery stops. Check the missing or replaced executable
+  the fourth loss in five minutes, rejection of replay and recovery on
+  a fresh verified send after automatic recovery stops. Check the missing or replaced executable
   message without disclosing the local path.
 - [ ] **Listeners.** Confirm event streams and incomplete requests close on
   loss. Check a second loss during registration, bind and discovery publication.
