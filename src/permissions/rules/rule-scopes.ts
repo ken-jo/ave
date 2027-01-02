@@ -368,7 +368,7 @@ export function shellDenyOnBoundedPrefix(input: {
   parsedPowerShell?: ParsedPowerShellCommand | undefined;
   analysisLimited?: boolean;
   ruleScopes: ReadonlyArray<readonly PermissionRule[]>;
-}): { pattern?: string; /** What the person and the model read about the match, where the pattern alone does not say it. */ detail?: string; unreadable?: true; analysisRefused?: true } {
+}): { pattern?: string; unreadable?: true; analysisRefused?: true } {
   const { command, dialect, cwd, parsed, parsedPowerShell, ruleScopes } = input;
   if (dialect === "bash" && command.length > SHELL_FLOOR_INPUT_LIMIT + SHELL_LITERAL_DATA_LIMIT) return {};
   const denies = ruleScopes.map((scope) => scope.filter((rule) => rule.action === "deny"));
@@ -378,7 +378,7 @@ export function shellDenyOnBoundedPrefix(input: {
     const bounded = parsed?.analysis.ok ? { parsed }
       : bashBoundedDenyPrefix(command);
     const evaluated = evaluateShellRules(bounded.parsed ?? parsed ?? { command, analysis: { ok: false, reason: "No completed shell statement" }, facts: new Map() }, rules, cwd);
-    if (evaluated.decision === "deny") return { pattern: evaluated.pattern, ...(evaluated.maybe === undefined ? {} : { detail: `${evaluated.pattern}: "${evaluated.maybe}" in the text for PowerShell or cmd may start the denied command` }) };
+    if (evaluated.decision === "deny") return { pattern: evaluated.pattern };
     if ("firstStatementLimited" in bounded && bounded.firstStatementLimited) return { analysisRefused: true };
     return evaluated.analysisComplete ? {} : { unreadable: true };
   }

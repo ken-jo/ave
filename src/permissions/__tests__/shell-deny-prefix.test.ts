@@ -22,7 +22,7 @@ it("uses the bounded deny scan once and feeds it the decision's rule scopes", ()
   expect(uses).toEqual(["permissions/permission-manager.ts"]);
   const source = readFileSync(new URL("../permission-manager.ts", import.meta.url), "utf8");
   expect(source).toMatch(/shellDenyOnBoundedPrefix\(\{[\s\S]*?ruleScopes[,\s]/);
-  expect(source).toMatch(/rules\.deny = deny\?\.pattern \?\? shellDeny\?\.detail \?\? shellDeny\?\.pattern/);
+  expect(source).toMatch(/rules\.deny = deny\?\.pattern \?\? shellDeny\?\.pattern/);
 });
 
 describe.each([
