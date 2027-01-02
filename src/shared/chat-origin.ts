@@ -248,6 +248,15 @@ export interface UserKeyboardIntent {
   userActivation: true;
 }
 
+/** A host binds one decision to one submission, independently of how its answer ends. */
+export type InputAdmissionDecision =
+  | { requestId: string; status: "accepted" }
+  | { requestId: string; status: "refused"; reason: string };
+export interface InputAdmission {
+  requestId: string;
+  settle: (decision: InputAdmissionDecision) => void;
+}
+
 /** Internal handoff failures. Desktop decisions keep their existing public refusal. */
 export class InputAttestationError extends Error {
   constructor(readonly code: "attestation-surface-mismatch" | "keyboard-intent-unavailable" | "keyboard-intent-mismatch"

@@ -911,6 +911,7 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
     if (!holder) return { status: "not-open" };
     if (!isGroupActive(holder) || holder.surfaceRuntime.activity.isBusy() || holder.loop.hasActiveTurn()) return { status: "busy" };
     let needsApproval = false;
+    let admitted = false;
     const watched = contentsOf(holder) !== undefined;
     const running = holder.surfaceRuntime.activity.tryTrackTurn(() => {
       const sink = holder.buildSink(holder.turns.allocateStreamId());
@@ -924,12 +925,14 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
         input,
         completion.sink,
         // Scheduled text is host-authored, not the user's keyboard; the row carries the scheduled-prompt marker.
-        { settingsService, inputOrigin: "agent-message", displayText, hostSubmitted: true, routineScope: scope, ...(watched ? { watchedSchedule: true as const } : {}) },
+        { settingsService, inputOrigin: "agent-message", displayText, hostSubmitted: true, routineScope: scope,
+          onInputAccepted: () => { admitted = true; }, ...(watched ? { watchedSchedule: true as const } : {}) },
       );
       return watched ? run() : withheld(run);
     });
     if (!running) return { status: "busy" };
-    const reason = routineFailureWithHostDenial(routineTurnFailure(await running), needsApproval);
+    const result = await running;
+    const reason = routineFailureWithHostDenial(admitted ? routineTurnFailure(result) : t("be_routineEngine.inputRefused"), needsApproval);
     return reason === undefined ? { status: "ran" } : { status: "failed", reason };
   });
   // Scope secondary tile ids by window so independently numbered renderers never share loops.

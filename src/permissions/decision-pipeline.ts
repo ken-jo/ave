@@ -127,6 +127,34 @@ const SHELL_CONVERSATION_REASON = "You allowed this command for this conversatio
 export const SHELL_ANALYSIS_LIMIT_REASON = "Shell path analysis ran out of budget, so nothing is proven about where this command reads or writes; it needs your approval.";
 export const SHELL_UNRESOLVED_OPERAND_REASON = "A path in this shell command is only known when it runs, so nothing is proven about where it reads or writes; it needs your approval.";
 
+// New inputs require a wire field by default. Name the projections whose keys
+// differ and explicitly exclude local-only facts. No raw values are copied.
+type WireFields<T, Names> = {
+  [K in keyof T as K extends keyof Names ? Names[K] & string : K]-?: boolean | string;
+};
+type PolicyInput = PermissionDecisionRequest;
+type PolicyEvidence = Record<string, boolean | string> & WireFields<PolicyInput, {
+  tool: "kind"; ownExtensionPage: "ownPage"; headlessGitBashHost: "headlessGit";
+  unattendedEffect: "insideEnvelope"; unattendedInputSummary: never; unattendedCommand: "insideEnvelope";
+  onlyMakesFolders: "writePath"; unattendedNetwork: "networkConnection"; paths: "writePath";
+  routineTurn: "routine"; automationPause: "paused"; admissionDenial: "admissionDenied";
+  floorSessionEligible: "eligible"; competingFloor: "competing"; rules: "deny";
+  ruleAnalysisAsk: "analysis" | "analysisText"; askRuleGranted: "askGranted"; shellConversationGranted: "conversation";
+  inProjectReadOnly: "projectRead"; secretRead: "secret"; fileWrite: "insideProject"; shell: "shellKnown";
+  reviewer: "reviewed"; manualRerun: "manual"; userOwnedSurface: "surface";
+  sessionId: never; ownerAway: never; shellAnalysisLimited: never; conversationOffered: never;
+  askRuleSubject: never; shellConversationSubject: never; sendAlone: never; pathFacts: never;
+}> & WireFields<NonNullable<PolicyInput["shell"]>, {
+  sandboxed: "sandbox"; readOnlyProven: "readOnly"; getsOwnAddress: "writtenAddress";
+  verifiedHostRead: "verified"; headlessTargetBlocked: "blocked"; headlessExecution: "execution"; gitWorkOnly: "git";
+  // The host resolves these into the admission and proof flags before deciding.
+  buildRefused: never; unresolvedPath: never;
+}> & WireFields<NonNullable<PolicyInput["rules"]>, {
+  exactHostRule: "exactRule"; gitBashHostRule: "gitRule"; savedHostAllow: "savedHost";
+}> & WireFields<NonNullable<PolicyInput["fileWrite"]>, {
+  checkpointAvailable: "checkpoint"; headlessEdit: "edit"; directoryApproved: never;
+}> & WireFields<NonNullable<PolicyInput["reviewer"]>, { level: "risk"; status: "success" }>;
+
 // Keep paths, raw arguments, session identities, credentials, rule text and
 // reviewer prose local. Send only typed observations of this frozen request.
 export function policyEvidence(r: PermissionDecisionRequest, projections = false): string {
@@ -193,7 +221,10 @@ export function policyEvidence(r: PermissionDecisionRequest, projections = false
     blocked: !!shell?.headlessTargetBlocked,
     execution: !!shell?.headlessExecution,
     git: !!shell?.gitWorkOnly,
-  });
+    projectWork: !!shell?.projectWork,
+    writtenAddress: shell?.getsOwnAddress === "written",
+    transfersByMode: !!shell?.transfersByMode,
+  } satisfies PolicyEvidence);
 }
 
 export function policyDecision(request: PermissionDecisionRequest, code: string): PermissionPipelineDecision {
@@ -267,6 +298,7 @@ function renderDecision(request: PermissionDecisionRequest, code: string): Permi
     case "network-approval": return { outcome: "ask", reasonCode: code, reason: "This network action requires approval." };
     case "allow-mode": return { outcome: "allow", reasonCode: code, reason: "The mode allows this action." };
     case "read-only-shell": return { outcome: "allow", reasonCode: code, reason: "The sandboxed shell action is proven read-only." };
+    case "written-address": return { outcome: "sandbox-auto", reasonCode: "sandboxed-shell", reason: "The command only gets an address that the user wrote." };
     case "sandboxed-shell": return { outcome: "sandbox-auto", reasonCode: code, reason: "The sandbox confines this shell action." };
     case "restorable-write": return { outcome: "allow", reasonCode: "project-write", reason: "The project write can be restored." };
     case "project-write": return { outcome: "allow", reasonCode: code, reason: "Allow mode edits files in the working and allowed folders." };

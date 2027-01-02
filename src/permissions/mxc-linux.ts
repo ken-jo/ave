@@ -27,6 +27,7 @@ import { MxcHolderStartRefusedError, MxcProcessCleanupError } from "./mxc-extens
 import {
   establishLinuxCaptureFolder, isLinuxLauncherExitUnverified, linuxHolderLaunchDigest, startLinuxHolder, translateLinuxHolderRequest,
 } from "./mxc-linux-holder-launch.js";
+import { SYSTEM_TOOL_DIRS } from "../shared/system-program-folders.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { INVOCATION_PROXY_REFUSED_STATUS, openInvocationProxyListener, openInvocationProxySocketListener } from "./egress-invocation-listener.js";
 import {
@@ -62,7 +63,6 @@ import { killChild } from "../shared/process-signal.js";
 
 const runFile = promisify(execFile);
 const log = createLogger("mxc-linux");
-const SYSTEM_TOOL_DIRS = ["/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin"];
 const LINUX_TOOLS = ["bwrap", "slirp4netns", "unshare", "nsenter", "ip", "iptables", "ip6tables", "iptables-restore", "ip6tables-restore"];
 const PROXY_VARIABLES = /^(?:https?|all|no|ftp)_proxy$/iu;
 

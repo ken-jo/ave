@@ -1,10 +1,13 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { beforeAll, expect, it } from "vitest";
+import { configureHostResources } from "../../../main/host-resources.js";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 import type { ConversationLoop } from "../../conversation-loop.js";
 import { handlePermissionCommand } from "../commands.js";
+
+beforeAll(() => configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false }));
 
 it.each(["active", "disabled"] as const)("shows matcher refusal reasons in the %s hook list", async (state) => {
   const root = mkdtempSync(join(tmpdir(), "ave-hook-list-"));

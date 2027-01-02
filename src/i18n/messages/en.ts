@@ -216,6 +216,7 @@ export const en = {
   "tailnetWorkReviews.sending": "Sending…",
   "tailnetWorkReviews.alreadyReceived": "This request was already received.",
   "tailnetWorkReviews.received": "Request received.",
+  "tailnetWorkReviews.sendUnconfirmed": "Delivery is uncertain. To prevent a duplicate, this request is blocked. Check the conversation on your computer.",
   "tailnetWorkReviews.sendFailed": "Could not send the message.",
   "tailnetWorkReviews.cancelling": "Requesting cancellation…",
   "tailnetWorkReviews.cancelled": "Cancellation requested.",
@@ -1474,6 +1475,7 @@ export const en = {
   "be_rolePresets.defaultName": "Default",
 
   // be_routineEngine
+  "be_routineEngine.inputRefused": "The scheduled message was not accepted.",
   "be_routineEngine.summaryTagMissing": "[summary format missing]",
   "be_routineEngine.runRoutineError": "Routine error: {message}",
 
@@ -1661,6 +1663,8 @@ export const en = {
   "be_systemPromptBuilder.toolUseStrategy": "## Tool Use Strategy\n\n### Calling tools\nCall tools that do not depend on each other together in one message. Wait for dependent results. Once you have enough information, stop calling tools and answer. Use the conversation and <ave-agents-context>, <ave-memory-index>, or <ave-user-memory> before calling tools. Fix a failed call's input. Limit identical retries to two.\n\nFor a requested extension tool or workboard, **do not use agent_spawn**. Call the visible tool directly or activate its extension with request_plugin first.\n\n{fileTools}\n- Use extract_archive({archivePath, destinationPath}) for tar or gzip-compressed tar extraction only. ZIP extraction and archive creation have no built-in equivalent. Recursive shell copying and shell archive mutation remain blocked.\n- Keep the source/archive path and the intended final destination. destinationPath names the new entry itself; the tool never appends a source basename. When translating a shell command that names a parent directory, first determine the intended new child path. Both paths must be within admitted roots and pass existing write approvals. The destination must be absent and its parent must already exist; these tools do not overwrite or merge. Do not delete an existing destination or choose another name to work around a refusal.\n- Symlinks, hard links and special entries fail the operation. A destination can be partly visible while work runs; report completion only after a successful result. On failure, report any incomplete cleanup and residual paths instead of claiming partial success.\n\n{choices} {tracking}",
 
   // be_telegramBridge
+  "be_telegramBridge.inputRefused": "Ave did not accept this message. Please send it again.",
+  "be_telegramBridge.receiptUnavailable": "Ave could not confirm delivery. Check the conversation on your desktop before sending again.",
   "be_telegramBridge.conversationNotShared": "Ave isn't sharing a conversation with you right now, so this message wasn't delivered. On the desktop, open the shared conversation or share the one you have open.",
   "be_telegramBridge.commandsNotSupported": "This bridge doesn't take commands — send a plain message instead. Anything starting with a slash is ignored before it reaches the assistant.",
   "be_telegramBridge.paired": "Paired with Ave on your desktop. Nothing is shared with this chat yet — share a conversation from the desktop to continue it from here.",
@@ -2266,6 +2270,7 @@ export const en = {
   "chatView.emptyState": "Ave agent is ready. Enter a question or use /command.",
   "chatView.jumpToBottom": "Jump to bottom",
   "chatView.transcriptLabel": "Conversation",
+  "chatView.reconnecting": "Reconnecting...",
   "chatView.responseComplete": "Response complete",
   "chatView.laterMessages": "Load newer messages",
   "chatView.loadingLater": "Loading newer messages…",
@@ -3174,6 +3179,7 @@ export const en = {
   "formatIpcError.checkpointNotFound": "The checkpoint could not be found.",
   "formatIpcError.sessionMismatch": "The session does not match.",
   "formatIpcError.turnStoppedBeforeStart": "Stopped before the message was sent.",
+  "formatIpcError.sessionOwnerRetry": "The conversation was interrupted. Check the conversation and resend the message if it did not appear.",
   "formatIpcError.sessionOwnerUnavailable": "Message not sent. The conversation store is unavailable. Try again after restarting Ave.",
   "formatIpcError.queueNotEmpty": "This conversation still has queued messages.",
   "formatIpcError.streamingActive": "A response is still being generated. Stop it or wait for it to finish, then send again.",
@@ -6295,6 +6301,9 @@ export const en = {
   "sandboxPolicy.gitNeedsSh": "Ave: this git command needs sh, and sh could not be started in the Windows isolation.",
   "sandboxPolicy.gitProbablyNeedsSh": "Ave: this git command probably needs sh, for a hook or a script, and sh does not start in the Windows isolation.",
   "sandboxPolicy.gitNeedsSsh": "Ave: this git command needs ssh, and Git's own ssh does not start in the Windows isolation.",
+  "sandboxPolicy.gitNeedsSavedSignIn": "Ave: this git command needs a sign-in, and git cannot use the saved one in the Windows isolation.",
+  "sandboxPolicy.gitSignInOnHost": "Resend the same command with executionMode: \"host\" and a justification.",
+  "sandboxPolicy.gitSignInUnavailable": "The saved sign-in cannot be used here: report this as the reason.",
   "sandboxPolicy.gitShNobodyThere": "Nobody is available to approve it outside the isolation: report this as the reason. Do not use --no-verify.",
   "sandboxPolicy.gitShThroughBash": "Run it through the Bash tool, which may ask for approval. Do not use --no-verify.",
   "sandboxPolicy.installedRuntimeClosedByRule": "Ave: {program} is installed on this computer, but the read rule {rule} keeps it closed to the isolated shell. Do not install it again.",

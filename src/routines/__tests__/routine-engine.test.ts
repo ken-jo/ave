@@ -28,8 +28,9 @@ function makeLoop(opts: { text?: string; throws?: boolean } = {}) {
     deps: { settingsService: { get: () => undefined } },
     getSessionId: vi.fn(() => "test-session-id"),
     startRoutineConversation: vi.fn(async () => "test-session-id"),
-    runTurn: vi.fn(async () => {
+    runTurn: vi.fn(async (_prompt: string, callbacks: TurnCallbacks) => {
       if (opts.throws) throw new Error("loop crashed");
+      callbacks.onInputAdmitted?.();
       return { text: opts.text ?? "루틴 완료 메시지", toolCalls: [], route: "llm" };
     }),
     cleanupSession: vi.fn(async (): Promise<void> => {}),
@@ -54,7 +55,8 @@ describe("RoutineEngine.runRoutine", () => {
       expect(isRemoteControllerAuthorityCurrent(delegated?.remoteControllerAuthority)).toBe(true);
     };
     const loop = makeLoop();
-    loop.runTurn.mockImplementation(async () => {
+    loop.runTurn.mockImplementation(async (_prompt, callbacks) => {
+      callbacks.onInputAdmitted?.();
       observe();
       current = false;
       await Promise.resolve();
@@ -109,6 +111,7 @@ describe("RoutineEngine.runRoutine", () => {
     const loop = {
       ...makeLoop(),
       runTurn: vi.fn(async (_prompt: string, callbacks: TurnCallbacks) => {
+        callbacks.onInputAdmitted?.();
         const meta: ToolCallMeta = { groupId: "routine-turn", toolUseId: "host-call", displayOrder: 0, hostDenial: HEADLESS_HOST_RULE_REQUIRED_CODE };
         callbacks.onToolEnd?.("bash", HEADLESS_HOST_RULE_REQUIRED_MESSAGE, true, meta, undefined, 0);
         callbacks.onToolEnd?.("bash", HEADLESS_HOST_RULE_REQUIRED_MESSAGE, true, meta, undefined, 0);
@@ -136,8 +139,7 @@ describe("RoutineEngine.runRoutine", () => {
   });
 
   it("returns missing-tag marker when runTurn returns no <summary> tag", async () => {
-    const loop = makeLoop();
-    loop.runTurn.mockResolvedValueOnce({ text: "", toolCalls: [], route: "llm" });
+    const loop = makeLoop({ text: "" });
     const engine = new RoutineEngine({ createConversationLoop: () => loop as any });
 
     const result = await engine.runRoutine({ id: "schedule", trigger: "schedule", prePrompt: "" });
@@ -444,6 +446,39 @@ describe("RoutineEngine workspace lifecycle", () => {
 describe("RoutineEngine.runRoutine — a schedule connected to a chat", () => {
   const TARGET = "22222222-2222-4222-8222-222222222222";
 
+  it.each([TARGET, undefined])("requires a fresh admission for every scheduled fire (chat %s)", async (targetSessionId) => {
+    const loop = { ...makeLoop({ text: "<summary>ok</summary>" }), loadSession: vi.fn(async () => true) };
+    const engine = new RoutineEngine({ createConversationLoop: () => loop as never });
+    const fire = () => engine.runRoutine({ id: "scheduled", trigger: "schedule", prePrompt: "check", ...(targetSessionId ? { targetSessionId } : {}) });
+    expect((await fire()).failureReason).toBeUndefined();
+    loop.runTurn.mockResolvedValueOnce({ text: "<summary>not accepted</summary>", toolCalls: [], route: "llm" });
+    expect(await fire()).toMatchObject({ failureReason: t("be_routineEngine.inputRefused"), summary: "" });
+    loop.runTurn.mockRejectedValueOnce(new Error("test refusal"));
+    expect(await fire()).toMatchObject({ failureReason: "test refusal" });
+    expect(loop.cleanupSession).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(["round-cap", "max_tokens", "input-required", "stream-error"])("preserves standalone scheduled results after admission (%s)", async (stopReason) => {
+    const loop = { ...makeLoop(), runTurn: vi.fn(async (_prompt: string, callbacks: TurnCallbacks) => {
+      callbacks.onInputAdmitted?.();
+      return { text: "<summary>partial</summary>", toolCalls: [], route: "llm", stopReason };
+    }) };
+    const engine = new RoutineEngine({ createConversationLoop: () => loop as never });
+    const result = await engine.runRoutine({ id: "scheduled", trigger: "schedule", prePrompt: "check" });
+    expect(result.failureReason).toBeUndefined();
+    expect(result.summary).toBe("partial");
+  });
+
+  it("records a failed connected answer separately from a refused scheduled message", async () => {
+    const loop = { ...makeLoop(), loadSession: vi.fn(async () => true), runTurn: vi.fn(async (_prompt: string, callbacks: TurnCallbacks) => {
+      callbacks.onInputAdmitted?.();
+      return { text: "", toolCalls: [], route: "llm", stopReason: "stream-error" };
+    }) };
+    const engine = new RoutineEngine({ createConversationLoop: () => loop as never });
+    expect(await engine.runRoutine({ id: "scheduled", trigger: "schedule", prePrompt: "check", targetSessionId: TARGET }))
+      .toMatchObject({ failureReason: "stream-error" });
+  });
+
   it("loads the connected chat instead of starting a routine conversation, and runs the same unattended turn", async () => {
     const loop = { ...makeLoop({ text: "<summary>checked</summary>" }), loadSession: vi.fn(async () => true), getSessionId: vi.fn(() => TARGET) };
     const engine = new RoutineEngine({ createConversationLoop: () => loop as never });
@@ -462,22 +497,30 @@ describe("RoutineEngine.runRoutine — a schedule connected to a chat", () => {
     const loop = { ...makeLoop(), runTurn, loadSession: vi.fn(async () => true), getSessionId: vi.fn(() => TARGET) };
     const engine = new RoutineEngine({ createConversationLoop: () => loop as never });
     const fire = () => engine.runRoutine({ id: "linked", trigger: "schedule", prePrompt: "check", ...(targetSessionId ? { targetSessionId } : {}) });
-    runTurn.mockResolvedValueOnce({ ...turn, allToolCallsRefused: true });
+    runTurn.mockImplementationOnce(async (_prompt, callbacks) => {
+      callbacks.onInputAdmitted?.();
+      return { ...turn, allToolCallsRefused: true };
+    });
     expect(await fire()).toMatchObject({ failureReason: "routine-tool-calls-blocked" });
     runTurn.mockImplementationOnce(async (_prompt, callbacks) => {
+      callbacks.onInputAdmitted?.();
       callbacks.onToolEnd?.("write_file", "blocked", true, {
         groupId: "routine-turn", toolUseId: "write", displayOrder: 0, hostDenial: "no-approver",
       }, undefined, 0);
       return { ...turn, allToolCallsRefused: true };
     });
     expect(await fire()).toMatchObject({ failureReason: "routine-approval-needed" });
-    runTurn.mockResolvedValueOnce(turn);
+    runTurn.mockImplementationOnce(async (_prompt, callbacks) => {
+      callbacks.onInputAdmitted?.();
+      return turn;
+    });
     expect((await fire()).failureReason).toBeUndefined();
   });
 
   it("names once in its record the hook or the rules file that refused its calls", async () => {
     const notice = "The hook pre-guard.sh judges this call";
     const loop = { ...makeLoop(), runTurn: vi.fn(async (_prompt: string, callbacks: TurnCallbacks) => {
+      callbacks.onInputAdmitted?.();
       for (const toolUseId of ["one", "two"]) {
         callbacks.onToolEnd?.("write_file", "blocked", true, { groupId: "routine-turn", toolUseId, displayOrder: 0, refusalNotice: notice }, undefined, 0);
       }
@@ -499,6 +542,7 @@ describe("RoutineEngine.runRoutine — a schedule connected to a chat", () => {
     const loop = {
       ...makeLoop(), loadSession: vi.fn(async () => true), getSessionId: vi.fn(() => TARGET),
       runTurn: vi.fn(async (_prompt: string, callbacks: TurnCallbacks) => {
+        callbacks.onInputAdmitted?.();
         const denied = (toolUseId: string): ToolCallMeta => ({ groupId: "routine-turn", toolUseId, displayOrder: 0, hostDenial: "no-approver" });
         callbacks.onToolEnd?.("write_file", "blocked", true, denied("write"), undefined, 0);
         callbacks.onToolEnd?.("write_file", "blocked", true, denied("write"), undefined, 0);

@@ -103,6 +103,25 @@ async function renderBusyComposer(beforeAdd: (input: Extract<ConversationInputCo
   return { textarea: field(), field, type, sendAfter, rows, command, switchSession };
 }
 
+it("distinguishes the pending keyboard draft from a new one with identical text", async () => {
+  const pending = deferred<void>();
+  const onAsk = vi.fn<Parameters<typeof useConversationInput>[0]["onAsk"]>(() => pending.promise);
+  const { result, rerender } = renderHook((draftIdentity: object) => useConversationInput({
+    composerRef: useRef<ComposerHandle>(null), currentSessionId: "session", question: DRAFT.text, attachments: NO_ATTACHMENTS,
+    draftIdentity, setQuestion: vi.fn(), setAttachments: vi.fn(), onAsk, onAbort: vi.fn(),
+  }), { initialProps: DRAFT });
+  act(() => {
+    result.current.handleComposerSend(captureComposerKeyboardIntent());
+    result.current.handleComposerSend(captureComposerKeyboardIntent());
+  });
+  expect(onAsk).toHaveBeenCalledOnce();
+  const current = onAsk.mock.calls[0][2]?.canReplaceDraft;
+  expect(current?.()).toBe(true);
+  rerender({ ...DRAFT });
+  expect(current?.()).toBe(false);
+  await act(async () => { pending.resolve(); });
+});
+
 it("hands over a typing proof with a composer message and an edit, and none with a suggestion card", async () => {
   const command = vi.fn(async (_input: ConversationInputCommand, _intent?: unknown): Promise<ConversationInputReply> =>
     ({ ok: true, sessionId: "session", snapshot: queue.snapshot(), held: false, running: true, revision: 1 }));

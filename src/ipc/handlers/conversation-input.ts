@@ -151,6 +151,7 @@ function queueRefusal(result: unknown): string | undefined {
   if (result instanceof Error) {
     switch (result.message) {
       case "session-owner-paused":
+      case "session-owner-retry":
       case "session-owner-unavailable":
       case "turn-cancelled-before-start":
         return result.message;

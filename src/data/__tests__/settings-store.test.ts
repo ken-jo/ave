@@ -52,7 +52,6 @@ import {
   freshAllVendorBlocks,
   getLlmVendorSettings,
   llmImageInputKey,
-  OPENAI_COMPATIBLE_VENDOR_PRESETS,
 } from "../../shared/llm-vendor-defaults.js";
 import { modelDeprecationForRoute } from "../../shared/model-deprecation.js";
 import { llmModelListCacheKey, MAX_CACHED_LLM_MODEL_IDS } from "../../shared/llm-model-list.js";
@@ -4224,7 +4223,7 @@ describe("retired model profile (design model-capability-catalog §6.1)", () => 
 
   it("keeps an explicitly picked shipped default when a later catalog deprecates it", async () => {
     const catalog = activeModelCatalog();
-    const model = OPENAI_COMPATIBLE_VENDOR_PRESETS.deepseek.defaultModel;
+    const model = "deepseek-flash";
     const service = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
     expect(getLlmVendorSettings(service.get("llm").vendors, "deepseek").model).toBe("");
     await service.patch({ llm: { provider: "deepseek", vendors: { deepseek: { model } } } });

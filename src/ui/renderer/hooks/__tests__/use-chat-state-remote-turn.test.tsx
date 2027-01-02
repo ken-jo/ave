@@ -26,6 +26,18 @@ describe("useChatState — remote-origin turn rendering", () => {
     if ("title" in subAgentReport) expect(result.current.entries[0]).toHaveProperty("subAgentTitle", "worker");
   });
 
+  it("removes a restored connection status without changing transcript history", () => {
+    const { result, dispatch } = setup();
+    const entries = result.current.entries;
+    dispatch({ type: "resume_progress", streamId: 4, stage: "reconnecting" });
+    expect(result.current.resumeProgress).toEqual({ stage: "reconnecting" });
+    dispatch({ type: "resume_progress", streamId: 3, stage: "reconnected" });
+    expect(result.current.resumeProgress).toEqual({ stage: "reconnecting" });
+    dispatch({ type: "resume_progress", streamId: 4, stage: "reconnected" });
+    expect(result.current.resumeProgress).toBeUndefined();
+    expect(result.current.entries).toBe(entries);
+  });
+
   it("renders the response to steering after an intermediate provider end turn", () => {
     const { result, dispatch } = setup();
     dispatch({ type: "assistant_round", streamId: 1, stopReason: "end_turn", continuesForGuidance: true, text: "Initial reply" });

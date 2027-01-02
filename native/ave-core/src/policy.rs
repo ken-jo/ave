@@ -110,6 +110,9 @@ struct Evidence {
     blocked: bool,
     execution: bool,
     git: bool,
+    project_work: bool,
+    written_address: bool,
+    transfers_by_mode: bool,
 }
 
 type Code = &'static str;
@@ -170,17 +173,31 @@ impl Evidence {
     }
 
     fn contained(&self) -> Option<Code> {
-        if !self.sandbox || self.escalated || self.unproven || self.destructive {
+        if !self.sandbox || self.escalated {
+            return None;
+        }
+        if self.written_address {
+            return Some("written-address");
+        }
+        if self.unproven || self.destructive {
             return None;
         }
         if self.read_only {
             return Some("read-only-shell");
         }
-        self.in_folder().then_some("sandboxed-shell")
+        (self.in_folder() || self.project_work).then_some("sandboxed-shell")
+    }
+
+    fn shell_held(&self) -> bool {
+        self.analysis_text || self.exfiltration || self.secret || self.blocked
+    }
+
+    fn answers_transfer_by_mode(&self) -> bool {
+        self.transfers_by_mode && !self.written_address && self.sandbox && !self.escalated && !self.shell_held()
     }
 
     fn headless_shell(&self) -> Code {
-        if self.analysis_text || self.exfiltration || self.secret || self.blocked {
+        if self.shell_held() {
             return "no-approver";
         }
         self.contained().unwrap_or("no-approver")
@@ -230,14 +247,20 @@ impl Evidence {
         if !self.inside_envelope {
             return "outside-envelope";
         }
-        if self.native_shell && self.headless_shell() == "no-approver" {
+        let transfer = self.answers_transfer_by_mode();
+        let contained = self.native_shell && (!transfer || self.mode == Mode::Strict);
+        if contained && self.headless_shell() == "no-approver" {
             return "no-approver";
         }
         if self.edit {
             return self.project_edit();
         }
         let review = self.external && !(self.kind == Kind::Network && self.network_connection)
-            || shell && !self.native_shell && (self.unproven || self.destructive);
+            || if transfer {
+                self.mode == Mode::Auto
+            } else {
+                shell && !contained && (self.unproven || self.destructive)
+            };
         if !review {
             return "unattended-envelope";
         }
@@ -366,6 +389,9 @@ impl Evidence {
             };
         }
         if self.headless && self.execution {
+            if self.answers_transfer_by_mode() {
+                return self.by_mode("shell-approval", reviewed);
+            }
             return self.headless_shell();
         }
         if self.analysis {
@@ -576,10 +602,50 @@ mod tests {
     }
 
     #[test]
+    fn native_shell_proofs_do_not_override_holds_or_escalation() {
+        let mut e: Evidence = serde_json::from_str(VALID).unwrap();
+        e.kind = Kind::Shell;
+        e.native_shell = true;
+        e.shell_known = true;
+        e.headless = true;
+        e.execution = true;
+        e.mode = Mode::Strict;
+        e.project_work = true;
+        assert_eq!(e.verdict(), "no-approver");
+        e.sandbox = true;
+        assert_eq!(e.verdict(), "sandboxed-shell");
+        e.destructive = true;
+        assert_eq!(e.verdict(), "no-approver");
+        e.destructive = false;
+        e.project_work = false;
+        e.written_address = true;
+        assert_eq!(e.verdict(), "written-address");
+        e.escalated = true;
+        assert_eq!(e.verdict(), "no-approver");
+        e.escalated = false;
+        e.written_address = false;
+        e.transfers_by_mode = true;
+        e.unproven = true;
+        assert_eq!(e.verdict(), "no-approver");
+        e.mode = Mode::Auto;
+        e.reviewed = false;
+        assert_eq!(e.verdict(), "review-required");
+        e.blocked = true;
+        assert_eq!(e.verdict(), "no-approver");
+        e.blocked = false;
+        e.mode = Mode::Allow;
+        e.deny = true;
+        assert_eq!(e.verdict(), "rule-deny");
+    }
+
+    #[test]
     fn requires_complete_evidence() {
         assert_eq!(decide(VALID).as_deref(), Some("reviewer-allow"));
         for malformed in [
             VALID.replace("\"admissionDenied\":false,", ""),
+            VALID.replace("\"projectWork\":false,", ""),
+            VALID.replace("\"writtenAddress\":false,", ""),
+            VALID.replace("\"transfersByMode\":false,", ""),
             VALID.replace('{', "{\"extra\":0,"),
             VALID.replace('{', "{\"success\":true,"),
             VALID.replace("\"shellKnown\":false", "\"intent\":false"),

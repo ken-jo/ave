@@ -803,7 +803,7 @@ describe("contained project work", () => {
         for (const place of places) expect(answersOf(`git ${read}`, place)).toEqual(answersOf("git grep foo", place));
       });
       it.each(["show HEAD:a.txt", "grep foo -- ':!.env'", "grep foo -- ':(exclude).env'", "grep foo -- ':(glob)a.txt'"])("judges git %s by the file it names", read => {
-        expect(answersOf(`git ${read}`, {})).toEqual(dialect === "bash" ? ["allow", "allow", "allow"] : ["ask", "ask", "allow"]);
+        expect(answersOf(`git ${read}`, {})).toEqual(["allow", "allow", "allow"]);
       });
     });
 
@@ -860,10 +860,9 @@ describe("contained project work", () => {
       }
     });
 
-    it("does not run a git read in PowerShell for nobody there or outside the isolation", () => {
-      for (const extra of [{ headless: true }, { start: COMMAND_LINE }, { trustOrigin: "file-content" }, { shellExecution: { runsSandboxed: false }, hostShellExecutionPlan: undefined }] satisfies PermissionCheckContext[]) {
-        expect(projectCommand("git status", extra, "powershell").decision, JSON.stringify(extra)).not.toBe("allow");
-      }
+    it("runs a git read in PowerShell with nobody there only in the isolation", () => {
+      for (const extra of [{ headless: true }, { start: COMMAND_LINE }, { trustOrigin: "file-content" }] satisfies PermissionCheckContext[]) expect(projectCommand("git status", extra, "powershell").decision, JSON.stringify(extra)).toBe("allow");
+      expect(projectCommand("git status", { shellExecution: { runsSandboxed: false }, hostShellExecutionPlan: undefined }, "powershell").decision).not.toBe("allow");
     });
 
     // A PowerShell plan exists only on Windows; elsewhere this made-up one would meet path rules that do not split at a backslash.
