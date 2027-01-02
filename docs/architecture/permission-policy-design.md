@@ -3261,10 +3261,10 @@ paths with it, and the composers of the isolation turn the same list into rows, 
 - A command without isolation is refused when it names a file closed for reading, or writes one closed for changing. What its programs open is not held.
 - Not held either: another name (hard link) that a file had before the rule or the command, a folder that a command makes itself and moves, a version stored in Git, and what the person opens or attaches.
 - **Secret files with nobody there (owner decisions 2027-01-01 and 2027-01-02), macOS and Linux.** When nobody can answer for a command, its programs
-  cannot read `.env` files other than templates, `id_rsa` and its siblings, and `*.pem` and `*.key` files that hold a private key. The names are the
-  list by which reading a secret file asks. They cannot be moved or linked away, nor can a folder that holds such a
-  key; a new one can be written. A file that holds only certificates is no secret. With more than 400 keys on macOS, more than 1,000 files and folders on Linux, or a look-up over ten
-  seconds, the command is refused with the reason. Key files in the project and its write folders, apart from the shared temporary folders, are looked up when the command starts. macOS closes the names of `.env` files and of
+  cannot read or change a secret file. Which files are secret, the list for Ave's own read tool decides, with two exceptions: `.npmrc`, and keys in a folder named for tests.
+  So `.netrc` or a project's `.aws` folder count, and a `*.pem` or `*.key` only if it holds a private key. They cannot be deleted, moved, replaced or linked away, nor can a folder that
+  holds one that is no `.env` file be moved. A new one can be made; on macOS nothing can be added to it in a second step. A file that holds only certificates is no secret. With more than 400 of them closed by their path on macOS, more than 1,000 files and folders on Linux, or a look-up over ten
+  seconds, the command is refused with the reason. Secret files in the project and its write folders, apart from the shared temporary folders, are looked up when the command starts. macOS closes the names of `.env` files and of
   `id_rsa` and its siblings everywhere, so also for files that appear later; Linux closes the files that the look-up finds.
   Known limits: a `*.pem` or `*.key` file elsewhere on the disk stays open, since programs need the certificates there; where Ave may not look into files, outside the
   projects it knows, and for a file over 1 MiB, such a name counts as a key; on Linux also any other secret file outside

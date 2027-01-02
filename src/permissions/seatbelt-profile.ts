@@ -449,15 +449,15 @@ function lockedFolderForms({ folders, wholly }: LockedFolders, open: readonly st
     + (wholly.length === 0 ? "" : `(deny file-write-unlink (require-all (vnode-type DIRECTORY) ${outside(wholly.map(root => pathFilter("subpath", root)))}))\n`);
 }
 
-/** Secret files no program reads while nobody is there to agree. Writing a new one stays possible; moving or linking one away does not. */
-function closedSecretForms({ project, keyFiles, locked }: ClosedSecretFiles, own: readonly string[], lookups: PosixPolicyLookups): string {
+/** Secret files no program reads or changes while nobody is there to agree. Making a new one stays possible; adding to it then does not. */
+function closedSecretForms({ project, byPath, locked }: ClosedSecretFiles, own: readonly string[], lookups: PosixPolicyLookups): string {
   const any = (names: Iterable<string>) => `(${[...names].map(escapeSeatbeltRegex).join("|")})`;
   const tests = regexFilter(`^${escapeSeatbeltRegex(project)}/(.*/)?${any(TEST_FOLDER_NAMES)}/`);
-  const keys = [regexFilter(`/${any(KEY_FILE_NAMES)}$`), ...manyPathFilters("literal", keyFiles.flatMap(storedNames), lookups.foldsCase)];
+  const paths = manyPathFilters("literal", byPath.flatMap(storedNames), lookups.foldsCase);
   const open = [...new Set(own.flatMap(path => [path, canonicalPath(path, true, lookups)]))];
   const kept = open.map(path => `(require-not ${pathFilter("subpath", path)})`).join(" ");
-  const closed = `(require-any (require-all ${regexFilter("/\\.env(\\.[^/]*)?$")} (require-not ${regexFilter(`/${any(ENV_TEMPLATE_NAMES)}$`)})) (require-all (require-any ${keys.join(" ")}) (require-not ${tests})))`;
-  return `(deny file-read* file-read-data file-write-unlink file-link (require-all (vnode-type REGULAR-FILE) ${closed} ${kept}))\n${lockedFolderForms(locked, open, lookups)}`;
+  const closed = `(require-any (require-all ${regexFilter("/\\.env(\\.[^/]*)?$")} (require-not ${regexFilter(`/${any(ENV_TEMPLATE_NAMES)}$`)})) (require-all ${regexFilter(`/${any(KEY_FILE_NAMES)}$`)} (require-not ${tests})) ${[...paths].join(" ")})`;
+  return `(deny file-read* file-read-data file-write-data file-write-unlink file-link (require-all (vnode-type REGULAR-FILE) ${closed} ${kept}))\n${lockedFolderForms(locked, open, lookups)}`;
 }
 
 /** One holder start's label names (`holder-label-sweep.ts`): its own, its app run's, and its instance's. */

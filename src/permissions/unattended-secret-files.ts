@@ -8,24 +8,20 @@ import { TEST_FOLDER_NAMES } from "../shared/test-folder-names.js";
 import { atOrUnder } from "./mxc-posix.js";
 import { policyFloorRow, type PolicyFloorRow } from "./policy-model.js";
 import { refusedPaths } from "./rules/scoped-rule-matcher.js";
-import { isSensitivePath } from "./sensitive-paths.js";
-
-/** Whether the isolation closes secret files to programs with nobody there. Windows opens here, once its container closes them too. */
-export const isolationClosesSecretFiles = (platform: NodeJS.Platform | undefined): boolean => platform === "darwin" || platform === "linux";
+import { createProtectedNameTest, createSensitivePathMatcher, isSensitivePath } from "./sensitive-paths.js";
 
 export const KEY_FILE_NAMES = ["id_rsa", "id_dsa", "id_ed25519", "id_ecdsa"] as const;
-const SECRET_NAMES = new RegExp(`^(?:\\.env(?:\\..*)?|${KEY_FILE_NAMES.join("|")}|.*\\.(?:pem|key))$`, "iu");
-/** More keys than this would outgrow the profile of macOS. */
-const MAX_KEY_PATHS = 400;
+/** More files closed by their path than this would outgrow the profile of macOS. */
+const MAX_CLOSED_PATHS = 400;
 
-/** What a command may not read while nobody is there to agree. The names of `.env` files and of `KEY_FILE_NAMES` are closed anywhere. */
+/** What a command may not read or change while nobody is there to agree. The names of `.env` files and of `KEY_FILE_NAMES` are closed anywhere. */
 export interface ClosedSecretFiles {
   readonly project: string;
   /** Every file it closes now in the project and the write folders. */
   readonly files: readonly string[];
-  /** Those of them named `*.pem` or `*.key`, which are closed for the private key they hold and never for the name alone. */
-  readonly keyFiles: readonly string[];
-  /** The folders above the key files: moved into a folder named for tests, or elsewhere, the keys would be open. */
+  /** Those of them that macOS closes by their path: every one but the names above. A `*.pem` or `*.key` is closed for the private key it holds. */
+  readonly byPath: readonly string[];
+  /** The folders above all but the `.env` files: moved into a folder named for tests, or elsewhere, the keys would be open. */
   readonly locked: LockedFolders;
   /** The folders above all of them, to say why one could not be moved: Linux holds these too. */
   readonly held: LockedFolders;
@@ -37,9 +33,21 @@ function inTestFolder(path: string, project: string): boolean {
 }
 
 function* secretNamesIn(folders: Iterable<readonly [folder: string, names: readonly string[] | undefined]>): Generator<undefined, readonly string[], undefined> {
-  const found: string[] = [];
+  const found: string[] = [], secret = createSensitivePathMatcher("read", undefined, undefined, { inspectKeyMaterial: false }), test = createProtectedNameTest();
+  // Most names of a large project come many times, such as `index.js`.
+  const known = new Map<string, boolean>(), named = (name: string): boolean => {
+    const answer = known.get(name) ?? test(name);
+    known.set(name, answer);
+    return answer;
+  };
   for (const [folder, names] of folders) {
-    for (const name of names ?? []) if (SECRET_NAMES.test(name)) found.push(posix.join(folder, name));
+    // In most folders only a file with a name of the list can be secret; in `.ssh` and the like every one is.
+    const all = folder.split("/").some(named) && secret(posix.join(folder, "any")) !== null;
+    for (const name of names ?? []) {
+      if (!all && !named(name)) continue;
+      const path = posix.join(folder, name);
+      if (secret(path) !== null) found.push(path);
+    }
     yield;
   }
   return found;
@@ -54,9 +62,9 @@ export async function closedSecretFiles(project: string, writes: readonly string
     // A folder may have such a name too, as the `.env` of a Python environment.
     const closed = withLocalityDecision(() => found.filter(([, path]) => isClosedSecretFile(path, project) && lstatSync(path, { throwIfNoEntry: false })?.isDirectory() === false));
     const keys = closed.filter(([, path]) => !isEnvName(path));
-    const byContent = [...new Set(keys.map(([, path]) => path).filter(path => /\.(?:pem|key)$/iu.test(path)))];
-    if (byContent.length > MAX_KEY_PATHS) throw new Error(t("sandboxPolicy.tooManySecretFiles"));
-    return { project, files: [...new Set(closed.map(([, path]) => path))], keyFiles: byContent, locked: foldersAbove(keys.map(([root, path]) => ({ root, path })), []), held: foldersAbove(closed.map(([root, path]) => ({ root, path })), []) };
+    const byPath = [...new Set(keys.map(([, path]) => path).filter(path => !KEY_FILE_NAMES.some(key => key === posix.basename(path).toLowerCase())))];
+    if (byPath.length > MAX_CLOSED_PATHS) throw new Error(t("sandboxPolicy.tooManySecretFiles"));
+    return { project, files: [...new Set(closed.map(([, path]) => path))], byPath, locked: foldersAbove(keys.map(([root, path]) => ({ root, path })), []), held: foldersAbove(closed.map(([root, path]) => ({ root, path })), []) };
   } catch (error) {
     signal.throwIfAborted();
     if (error instanceof DOMException && error.name === "TimeoutError") throw new Error(t("sandboxPolicy.tooManySecretFiles"), { cause: error });
@@ -79,13 +87,15 @@ function isEnvName(path: string): boolean {
   return /^\.env(?:\.|$)/iu.test(posix.basename(path));
 }
 
-/** Whether the isolation closes this path while nobody is there. */
+/**
+ * Whether the isolation closes this path while nobody is there: what Ave's own read tool holds for secret, but for two
+ * answers of the owner (2027-01-02). Package managers read `.npmrc`, and the keys in a folder named for tests stay open.
+ */
 export function isClosedSecretFile(path: string, project: string): boolean {
-  const pattern = isSensitivePath(path, "read");
-  if (pattern === null) return false;
   const name = posix.basename(path).toLowerCase();
-  if (isEnvName(path)) return true;
-  return (KEY_FILE_NAMES.some(key => key === name) || /\.(?:pem|key)$/u.test(name)) && !inTestFolder(path, project);
+  if (name === ".npmrc" || isSensitivePath(path, "read") === null) return false;
+  const key = KEY_FILE_NAMES.some(each => each === name) || /\.(?:pem|key)$/u.test(name);
+  return !key || !inTestFolder(path, project);
 }
 
 /** What the result of a command says about secret files that its programs were refused. */

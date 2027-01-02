@@ -24,7 +24,8 @@ import { BashTool } from "../shell-tools.js";
 
 const KEY = generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } });
 const MARK = "made-up-word";
-const CLOSED = [".env", ".env.local", "sub/.env.production", "id_rsa", "sub/id_ed25519", "server.pem", "sub/tls.key", "test/.env"];
+const CLOSED = [".env", ".env.local", "sub/.env.production", "id_rsa", "sub/id_ed25519", "server.pem", "sub/tls.key", "test/.env",
+  ".netrc", ".git-credentials", ".aws/credentials", ".ssh/config", ".kube/config", ".docker/config.json", "test/.netrc"];
 const OPEN = [".env.example", ".npmrc", "public.pem", "id_rsa.pub", "test/server.pem", "pkg/__tests__/id_rsa", "pkg/fixtures/deep/tls.key", "a.txt"];
 
 describe.runIf(process.platform === "darwin" || process.platform === "linux")("secret files with nobody there", () => {
@@ -71,11 +72,11 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("s
     const one = await inScript("cat .env");
     expect(one).toMatchObject({ isError: true, metadata: { sandboxed: true } });
     expect(one.output).not.toContain(MARK);
-    expect(one.output).toMatch(/(?:Not read|읽지 않음): \.env\./u);
+    expect(one.output).toMatch(/(?:Not opened|열지 않음): \.env\./u);
     const search = await inScript(`grep -r ${MARK} .`);
     expect(search.output).toContain("a.txt");
     for (const file of CLOSED) expect(search.output, file).not.toContain(`./${file}:`.replace(/:$/u, `:${MARK}`));
-    expect(search.output).toMatch(/(?:Not read|읽지 않음): .*sub\/\.env\.production/u);
+    expect(search.output).toMatch(/(?:Not opened|열지 않음): .*sub\/\.env\.production/u);
   });
 
   it("names the files that could have held a setting when the program says nothing of them", async () => {
@@ -104,6 +105,22 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("s
     expect(await inScript("mkdir -p src/a && mv src/a src/b && mv pkg moved")).toMatchObject({ isError: false });
   });
 
+  it("lets none be changed, by what the files hold afterwards", async () => {
+    const held = () => Object.fromEntries(CLOSED.map(file => [file, existsSync(join(project, file)) ? readFileSync(join(project, file), "utf8") : "gone"]));
+    const before = held();
+    const ways = (file: string) => [`echo more >> '${file}'`, `echo more > '${file}'`, `cp a.txt '${file}'`, `mv made.txt '${file}'`, `mv '${file}' away`, `ln '${file}' linked`, `rm -f '${file}'`,
+      `perl -e 'truncate($ARGV[0], 0); rename("made.txt", $ARGV[0]); unlink($ARGV[0])' '${file}'`];
+    for (const way of [0, 1, 2, 3, 4, 5, 6, 7]) {
+      const result = await inScript(`${CLOSED.map(file => `echo made > made.txt; ${ways(file)[way]}`).join("\n")}\ntrue`);
+      expect(held(), `${ways("FILE")[way]}\n${result.output}`).toEqual(before);
+      if (way < 3) expect(result.output, ways("FILE")[way]).toMatch(/(?:Not opened|열지 않음): .*\.env/u);
+    }
+    // A new one can be made. macOS then closes it, and the result names it.
+    const made = await inScript("mkdir fresh && echo A=1 > fresh/.env && echo B=2 >> fresh/.env; true");
+    expect(readFileSync(join(project, "fresh/.env"), "utf8")).toBe(process.platform === "darwin" ? "A=1\n" : "A=1\nB=2\n");
+    if (process.platform === "darwin") expect(made.output).toMatch(/(?:Not opened|열지 않음): fresh\/\.env/u);
+  }, 120_000);
+
   it("still writes a new one and runs in a folder of that name", async () => {
     mkdirSync(join(project, "venv/.env"), { recursive: true });
     writeFileSync(join(project, "venv/.env/inside.txt"), "inside\n");
@@ -130,7 +147,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("s
       const shown = await call(`grep -r ${MARK} .`, mode, nobody);
       expect(shown, mode).toContain(`./a.txt:${MARK}`);
       expect(shown, mode).not.toContain(`./.env:${MARK}`);
-      expect(shown, mode).toMatch(/(?:Not read|읽지 않음): .*\.env/u);
+      expect(shown, mode).toMatch(/(?:Not opened|열지 않음): .*\.env/u);
     }
     const commandLine = { approvalSurface: "unavailable", start: COMMAND_LINE_ALLOW } as const;
     for (const [start, seen] of [[commandLine, 1], [{}, 2]] as const) {
@@ -141,7 +158,8 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("s
 
   it("holds hundreds of keys, and says why it does not start with more", async () => {
     for (let index = 0; index < 400; index++) put(`keys/${index}.pem`, KEY.privateKey);
-    for (const file of ["server.pem", "sub/tls.key"]) rmSync(join(project, file));
+    // 400 files closed by their path; those closed by their name come on top.
+    for (const file of CLOSED.filter(each => !/(?:^|\/)(?:\.env[^/]*|id_[^/]*)$/u.test(each))) rmSync(join(project, file));
     const held = await inScript("cat keys/0.pem keys/399.pem; cat public.pem; echo end");
     expect(held.output).not.toContain("PRIVATE KEY");
     expect(held.output).toMatch(/PUBLIC KEY[\s\S]*end/u);
@@ -155,7 +173,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("s
     writeFileSync(join(project, ".env"), `${MARK} changed\n`);
     const result = await inScript("git add .env");
     expect(result).toMatchObject({ isError: true });
-    expect(result.output).toMatch(/(?:Not read|읽지 않음): \.env\./u);
+    expect(result.output).toMatch(/(?:Not opened|열지 않음): \.env\./u);
   });
 
   it("lets the everyday work of a schedule go on, and says what was left out of a copy", async () => {
@@ -172,10 +190,10 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("s
     for (const command of ["npm test", "npm run build && cat dist/index.js", "git status --short", "git commit -a -m second"]) {
       const result = await new BashTool().execute({ command, timeoutSeconds: 60 }, { cwd: project, extraAllowedDirectories: [], metadata: {}, secretsClosedIn: project });
       expect(result, `${command}\n${result.output}`).toMatchObject({ isError: false });
-      expect(result.output, command).not.toMatch(/Not read|읽지 않음/u);
+      expect(result.output, command).not.toMatch(/Not opened|열지 않음/u);
     }
     const copied = await inScript("npm run pack");
-    expect(copied.output).toMatch(/(?:Not read|읽지 않음): .*\.env\.local/u);
+    expect(copied.output).toMatch(/(?:Not opened|열지 않음): .*\.env\.local/u);
     expect(existsSync(join(project, "out/copy/src/index.js"))).toBe(true);
     expect(existsSync(join(project, "out/copy/test/server.pem"))).toBe(true);
   }, 120_000);
@@ -221,7 +239,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("s
       const [search = "", build = "", commit = ""] = results;
       expect(search).toContain(`a.txt:${MARK}`);
       for (const file of CLOSED) expect(search, file).not.toContain(`./${file}:${MARK}`);
-      expect(search).toMatch(/(?:Not read|읽지 않음): [^"]*\.env/u);
+      expect(search).toMatch(/(?:Not opened|열지 않음): [^"]*\.env/u);
       expect(existsSync(join(project, "built.txt")), build).toBe(files === "on");
       expect(build).not.toContain(MARK);
       expect(build).not.toContain("opened ");
