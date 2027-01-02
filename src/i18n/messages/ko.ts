@@ -3984,7 +3984,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "extensionStartCard.invalid": "시작 목록이 빠진 요청이라 거부만 할 수 있습니다.",
   "extensionStart.cardReadinessDeadline": "컨테이너 확인이 제한 시간 안에 끝나지 않았습니다. {question}",
   "extensionStart.declinedReadinessDeadline": "{name}은(는) 시작되지 않았습니다. 컨테이너 확인이 제한 시간 안에 끝나지 않았고, OS 격리 없이 실행하는 것을 거부하셨습니다. Ave를 다시 시작해 확인을 다시 실행하세요.",
-  "extensionStart.notStartedPluginUnconfined": "{name}은(는) 시작되지 않았습니다. 플러그인의 컨테이너 안에서 실행되어야 하는데, 컨테이너가 준비되기 전에 플러그인이 OS 격리 없이 시작되었습니다. Ave를 다시 시작해 둘 다 격리된 상태로 실행하세요.",
+  "extensionStart.notStartedPluginUnconfined": "{name}은(는) 시작되지 않았습니다. 확장 기능의 컨테이너 안에서 실행되어야 하는데, 컨테이너가 준비되기 전에 확장 기능이 OS 격리 없이 시작되었습니다. 확장 기능을 껐다 켜서 둘 다 격리된 상태로 실행하세요.",
   "extensionStart.notStartedReadinessDeadline": "{name}은(는) 시작되지 않았습니다. 컨테이너 확인이 제한 시간 안에 끝나지 않아 OS 격리 없이 실행되는데 승인한 사람이 없습니다. Ave를 다시 시작해 확인을 다시 실행하세요.",
   "extensionStart.declinedNoBackend": "{name}은(는) 시작되지 않았습니다. 사용할 수 있는 격리 컨테이너가 없고, OS 격리 없이 실행하는 것을 거부하셨습니다. 이유는 설정 > 권한에서 확인하세요.",
   "extensionStart.declinedHomePrivacy": "{name}은(는) 시작되지 않았습니다. OS 격리 없이 실행하는 것을 거부하셨습니다. 격리된 상태로 실행하려면 설정 > 권한에 표시된 Ave 폴더 권한을 고친 뒤 Ave를 다시 시작하세요.",

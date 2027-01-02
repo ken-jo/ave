@@ -46,7 +46,9 @@ Starts from then on use the native entry. A start that was waiting for an
 answer runs there without a card, and an approval given for a start without
 isolation is not used again. Running extensions keep the start they had. A
 worker of a plugin that runs without a container has no container to join: it is
-refused, and a notice tells the person to restart Ave.
+refused, and a notice tells the person to turn the plugin off and on. A plugin
+start that began before the change and has not made its process yet begins
+again once, from its preparation.
 
 Republishing the substrate for an unrelated change, such as the shell probe
 settling, keeps the identical extension plan object. Admission receipts and live

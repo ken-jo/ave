@@ -90,10 +90,9 @@ import {
   type ResolveApiKeyPurpose,
   type ResolveApiKeyVendor,
 } from "../../../main/host-api/resolve-api-key.js";
-import { spawnWorker, withWorkerCommand, WorkerNotLaunchableError } from "../../../permissions/worker-spawn.js";
+import { isUnconfinedPluginCall, spawnWorker, withWorkerCommand, WorkerNotLaunchableError } from "../../../permissions/worker-spawn.js";
 import { extensionStartIdentity, pluginStartLabel, refuseWorkerOfUnconfinedPlugin, runExtensionStart, turnExtensionStartSession, workerStartKey } from "../../../permissions/extension-start-consent.js";
 import { probeExtensionStart } from "../../../permissions/os-sandbox.js";
-import { liveMxcPluginChildHolder } from "../../../permissions/mxc-holder-lifetime.js";
 import { isMxcExtensionBackendSelected } from "../../../sandbox/wrap-bundled-command.js";
 import { declaredHostDirectoryFloorPierces } from "../../../plugins/sandbox-authority.js";
 import { routeExternalUrl } from "./external-url.js";
@@ -295,8 +294,6 @@ export function createHostApiFactory(
       },
     };
     const hostIncarnation = incarnation;
-    // The container check can pass after this plugin was started without a container; its workers then have none to run in.
-    const startedPastDeadline = process.platform === "win32" && probeExtensionStart("worker") === "readiness-deadline";
     // Admit host notifications only while this incarnation is live and runtime shutdown has not begun.
     const acceptsHostNotification = (): boolean =>
       hostIncarnation.isActive() && !pluginRuntime.isShuttingDown();
@@ -942,15 +939,17 @@ export function createHostApiFactory(
           ...turnExtensionStartSession(call.sessionId),
           ...(call.abortSignal ? { abortSignal: call.abortSignal } : {}),
         };
-        const recheck = () => startedPastDeadline && isMxcExtensionBackendSelected() && liveMxcPluginChildHolder(pluginId) === undefined
+        // What the plugin's own process was made with, not what the plan says now.
+        const pluginUnconfined = isUnconfinedPluginCall();
+        const recheck = () => pluginUnconfined && isMxcExtensionBackendSelected()
           ? "plugin-unconfined" : probeExtensionStart("worker");
         const pending = {
           key: workerStartKey(pluginId, workerSpec.workerId), kind: "worker", recheck,
           label: `${pluginStartLabel(pluginId, manifest.name)} / ${workerSpec.workerId}`,
         } as const;
-        if (startedPastDeadline && recheck() === "plugin-unconfined") {
+        if (recheck() === "plugin-unconfined") {
           refuseWorkerOfUnconfinedPlugin({ ...pending, identity: extensionStartIdentity(workerSpec), cause: "readiness-deadline" });
-          throw new WorkerNotLaunchableError("the plugin was started without a container before the container was ready; restart Ave to run both isolated");
+          throw new WorkerNotLaunchableError("the plugin was started without a container before the container was ready; turn the plugin off and on to run both isolated");
         }
         const worker = await runExtensionStart(
           pending,

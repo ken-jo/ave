@@ -26,6 +26,7 @@ import {
 } from "../../isolation/host-api-wire.js";
 import { unavailableSecretEncryption } from "../../../__tests__/support/host-runtime.js";
 import { pluginChildEntryPath } from "../../../__tests__/support/plugin-child-entry.js";
+import { isUnconfinedPluginCall } from "../../../permissions/worker-spawn.js";
 import { ScriptHookManager } from "../../../hooks/script-hook-manager.js";
 import { PersonaPromptStore } from "../../../main/persona-prompt-store.js";
 import { SkillStore } from "../../../main/skill-store.js";
@@ -370,6 +371,29 @@ describe("prepared artifact install identity", () => {
       retained: "incumbent",
     });
     await expect(runtime.call("python_candidate_ping")).resolves.toBe("pong");
+  });
+
+  it.runIf(process.platform === "win32")("tells the host API that a worker is asked for by a plugin whose process has no container", async () => {
+    const root = await mkdtemp(join(tmpdir(), "ave-unconfined-worker-"));
+    roots.push(root);
+    const prepared = await writePreparedPlugin(root, "worker-asker", "worker-asker", (toolName) => `export default async function createPlugin(context) {
+  return { handlers: { ${toolName}: async () => {
+    try { await context.hostApi.spawnWorker({ workerId: "w", command: "node", control: "output-only-v1" }); } catch {}
+    return "asked";
+  } } };
+}
+`);
+    const asked: boolean[] = [];
+    const runtime = makeTestPluginRuntime(
+      { rootDir: root, registryPath: join(root, "plugins", "registry.json"), pluginsRoot: join(root, "plugins") },
+      { installReceiptCacheRoot: join(root, "cache"), createHostApi: (...args) => ({
+        ...createNoopHostApiForTests(...args),
+        spawnWorker: async () => { asked.push(isUnconfinedPluginCall()); throw new Error("no worker in this test"); },
+      }) },
+    );
+    await (await runtime.activatePreparedArtifact({ installId: "worker-asker", ...prepared, durableCommit: async () => "committed" })).retirement;
+    await runtime.call("worker_asker_ping");
+    expect(asked).toEqual([true]);
   });
 
   it("passes fresh provenance into production-shaped HostApi creation and publishes it after commit", async () => {
