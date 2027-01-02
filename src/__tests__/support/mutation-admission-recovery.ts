@@ -2,13 +2,13 @@ import { contentInstallRecords } from "../../marketplace/app/ports.js";
 import { readdir, rm } from "node:fs/promises";
 import { existsSync, promises as fs, readFileSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import * as storeModule from "../../marketplace/content/store.js";
 import * as ledgerModule from "../../marketplace/content/ledger.js";
 import * as removalModule from "../../marketplace/content/removal.js";
 import { EMPTY_MARKETPLACE_POLICY } from "../../marketplace/sources/policy.js";
-import { SettingsService, settingsFilePath } from "../../data/settings-store.js";
+import { SettingsService } from "../../data/settings-store.js";
 import { unavailableSecretEncryption } from "./host-runtime.js";
 import { marketplaceProviderPresetSecretKey } from "../../shared/marketplace-package-assets.js";
 import { deferred } from "./deferred.js";
@@ -18,6 +18,7 @@ import { createContentActivation } from "../../ipc/domains/marketplace-content.j
 import type { IpcDeps } from "../../ipc/types.js";
 import * as homeTrust from "../../shared/ave-home-trust.js";
 import { PROVIDER_PRESET, reopenRecovery, recoveryRuntime, retainProvider, stagedMessaging, stagedProvider, registerMutationAdmissionFixture } from "./mutation-admission-fixture.js";
+import { seedableSettingsFile } from "./settings-file.js";
 
 const { ContentStore } = storeModule;
 
@@ -77,7 +78,7 @@ export async function checkRecoverySource(
   const { root } = fixture;
   const packages = join(root, "packages");
   const ledgerPath = join(packages, "ledger.json");
-  const path = settingsFilePath(root);
+  const path = seedableSettingsFile();
   const recordPath = join(packages, "recovery-identities.json");
   const recordKey = "provider:other-router";
   const corruptRecord = '{"version":1,"keys":["invalid"]}';
@@ -200,8 +201,8 @@ export async function checkRecoverySource(
     }
     assertRecord(keys);
     if (source === "U") {
-      const backups = (await readdir(root)).filter((name) => name.endsWith(".bak"));
-      expect(backups.map((name) => readFileSync(join(root, name)))).toEqual([corrupt]);
+      const backups = (await readdir(dirname(seedableSettingsFile()))).filter((name) => name.endsWith(".bak"));
+      expect(backups.map((name) => readFileSync(join(dirname(seedableSettingsFile()), name)))).toEqual([corrupt]);
     }
   }
   const target = hasSelector ? messaging : payload === "valid name" ? provider
@@ -265,7 +266,7 @@ export async function checkRecoveryMatrix(
   const { root } = fixture;
   const packageRoot = join(root, "packages");
   const ledgerPath = join(packageRoot, "ledger.json");
-  const path = settingsFilePath(root);
+  const path = seedableSettingsFile();
   const options = { userDataPath: root, encryption: unavailableSecretEncryption, secretPolicy: "development" } as const;
   // Windows always manages marketplace settings. POSIX manages them only when sealed, as the app boots, which the
   // UUID fixture install needs; its sealed ledger moves away with the setup packages below.
@@ -405,7 +406,7 @@ export async function checkRecoveryMatrix(
     expect(readFileSync(secrets)).toEqual(secretBytes);
     if (held) expect(readFileSync(join(retained, evidenceFile))).toEqual(file.data);
     if (missingFileAction) {
-      expect((await readdir(root)).filter((name) => name.endsWith(".bak"))).toEqual([]);
+      expect((await readdir(dirname(seedableSettingsFile()))).filter((name) => name.endsWith(".bak"))).toEqual([]);
       expect(existsSync(ledgerPath)).toBe(false);
       const probe = vi.spyOn(ledgerModule.ContentLedger.prototype, "refreshMissingInventory");
       try {
@@ -456,9 +457,9 @@ export async function checkRecoveryMatrix(
     expect(persisted.marketplace.contentSelections ?? {}).toEqual({});
     expect(persisted.marketplace.contentProviderKeyRevisions ?? {}).toEqual({});
   }
-  const backups = (await readdir(root)).filter((name) => name.endsWith(".bak"));
+  const backups = (await readdir(dirname(seedableSettingsFile()))).filter((name) => name.endsWith(".bak"));
   const backupRequired = held && (marker === "absent" || !!selections || legacy) || !held && !!selections;
-  expect(backups.map((name) => readFileSync(join(root, name)))).toEqual(backupRequired ? [original] : []);
+  expect(backups.map((name) => readFileSync(join(dirname(seedableSettingsFile()), name)))).toEqual(backupRequired ? [original] : []);
   expect(readFileSync(secrets)).toEqual(secretBytes);
   if (held) expect(readFileSync(join(packageDir, evidenceFile))).toEqual(file.data);
   if (step === "save") {

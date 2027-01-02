@@ -1,3 +1,4 @@
+import { holdUntilSettingsRead, settingsWereRead } from "../../../data/settings-read-state.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DEFAULT_SETTINGS } from "../../../data/settings-defaults.js";
@@ -162,6 +163,14 @@ describe("main's active chat model", () => {
       kind: "none",
       reason: "no-connected-provider",
     });
+  });
+
+  it("names the settings file while it cannot be read, whatever the defaults would say", async () => {
+    holdUntilSettingsRead("/home/example/.ave/config/ave-settings.json");
+    try {
+      expect(await resolveMainActiveChatModel(fakeSettings({ secrets: { "llm.apiKey.openai": "fixture-key" } })))
+        .toEqual({ kind: "none", reason: "settings-not-read", path: "/home/example/.ave/config/ave-settings.json" });
+    } finally { settingsWereRead(); }
   });
 
   it("names the withheld provider before a missing model, and only while that provider is the one selected", async () => {

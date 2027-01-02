@@ -7,6 +7,7 @@ import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { isEditorCommandSetting, splitEditorCommand } from "../../shared/editor-command.js";
 import { buildEditorArgv, editorEnvironment, launchEditor, resolveEditorProgram } from "../editor-command.js";
 import { canonicalizePathForMatch, caseFoldForMatch, isSensitivePath } from "../../permissions/sensitive-paths.js";
+import { settingsFilePath } from "../../data/settings-file-path.js";
 
 describe("splitEditorCommand", () => {
   it("splits on blanks, keeps quoted blanks in one word, and leaves backslashes alone", () => {
@@ -99,14 +100,9 @@ describe("resolveEditorProgram and launchEditor", () => {
 });
 
 describe("the editor command's trust boundary", () => {
-  it("keeps the settings file that stores it on the sensitive write and read floor at the default profile locations", () => {
-    for (const path of [
-      "/Users/alice/Library/Application Support/Ave/ave-settings.json",
-      "/home/alice/.config/Ave/ave-settings.json",
-    ]) {
-      const key = caseFoldForMatch(canonicalizePathForMatch(path));
-      expect(isSensitivePath(key, "write"), path).not.toBeNull();
-      expect(isSensitivePath(key, "read"), path).not.toBeNull();
-    }
+  it("keeps the settings file that stores it on the sensitive write and read floor", () => {
+    const key = caseFoldForMatch(canonicalizePathForMatch(settingsFilePath()));
+    expect(isSensitivePath(key, "write")).not.toBeNull();
+    expect(isSensitivePath(key, "read")).not.toBeNull();
   });
 });

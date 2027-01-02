@@ -7,7 +7,7 @@ import { check, runChecksAsync, runChecksSync, type Checks } from "./sync-async-
 import { protectWindowsHome } from "./windows-home-protection.js";
 import { recoverWindowsConfigurationMarker, runWindowsHomeBoot } from "./windows-home-boot.js";
 import { assertWindowsNativeHost, decodeWindowsNativeReply, runWindowsNative } from "./windows-native-host.js";
-import { closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, unlinkSync } from "node:fs";
+import { chmodSync, closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { checkResolvedAveHome } from "./ave-home-test-guard.js";
@@ -1504,6 +1504,13 @@ export function ensureAveHomePrivate(
         let handle: number;
         try {
           mkdirSync(directory, { mode: 0o700, recursive: true });
+          // The mode that the next step sets cannot be set on a folder that does not open.
+          const found = lstatSync(directory);
+          if (found.isDirectory() && found.uid !== process.geteuid!()) {
+            throw new AveHomeConfigurationUntrustedError(directory,
+              `The folder is owned by another account. Fix it with: sudo chown "$(id -u)" ${posixShellQuote(directory)}`);
+          }
+          if (found.isDirectory() && (found.mode & 0o700) !== 0o700) chmodSync(directory, 0o700);
           handle = openSync(directory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
         } catch (error) {
           const code = (error as NodeJS.ErrnoException).code;

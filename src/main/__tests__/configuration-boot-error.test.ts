@@ -181,7 +181,7 @@ function startDesktopStartup({ recovery = false, pendingImport = IPC_BRIDGE, spl
     configureWindowsQueryCore: vi.fn(), registerShutdownHook: vi.fn(), setServices: vi.fn(), configureAppZoom: vi.fn(), SPLASH_HANDOFF_STATUS_KEY: "",
     installTurnEventLoopTrace: vi.fn(), readDevelopmentEnvVar: vi.fn(), installSecuritySettingsGestureTracking: vi.fn(),
     desktopSecretEncryption: {}, refreshApplicationMenu: vi.fn(), ensureTray: vi.fn(),
-    setRendererReloadReady, reconcileOsIntegrationOnBoot: vi.fn(), isPendingRendererReload: () => recovery,
+    setRendererReloadReady, whenSettingsRead: vi.fn(), reconcileOsIntegrationOnBoot: vi.fn(), isPendingRendererReload: () => recovery,
     waitForMinimumBootstrapSplash: vi.fn(), activateWindowsDesktopPathFacts: vi.fn(), loadInitialMainInterface,
     getPendingAveUri: vi.fn(),
   });

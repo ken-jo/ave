@@ -24,6 +24,7 @@ import {
   type FixtureManifest,
   type FixtureRegistryEntry,
 } from "../../fixtures/e2e-plugins/seed.js";
+import { e2eSettingsFile } from "./settings-file.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -219,7 +220,7 @@ export const test = base.extend<ElectronFixtures & ElectronOptions>({
         }
       : baseSettings;
     fs.writeFileSync(
-      path.join(userDataDir, "ave-settings.json"),
+      e2eSettingsFile(aveHome),
       JSON.stringify(
         initialSettings,
         null,
@@ -232,7 +233,7 @@ export const test = base.extend<ElectronFixtures & ElectronOptions>({
     const liveKey = process.env.AVE_SMOKE_OPENROUTER_KEY?.trim();
     if (liveKey) {
       const settings = JSON.parse(
-        fs.readFileSync(path.join(userDataDir, "ave-settings.json"), "utf-8"),
+        fs.readFileSync(e2eSettingsFile(aveHome), "utf-8"),
       ) as { llm?: { provider?: string; vendors?: Record<string, unknown> } };
       settings.llm = {
         ...settings.llm,
@@ -248,7 +249,7 @@ export const test = base.extend<ElectronFixtures & ElectronOptions>({
         },
       };
       fs.writeFileSync(
-        path.join(userDataDir, "ave-settings.json"),
+        e2eSettingsFile(aveHome),
         JSON.stringify(settings, null, 2) + "\n",
         "utf-8",
       );

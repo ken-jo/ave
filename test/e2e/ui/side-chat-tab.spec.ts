@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { buildE2eBaseSettings, buildE2eSecrets, buildIsolatedElectronEnv, launchElectron } from "./seeded-electron";
 import { TEST_IDS, chatSidePanelLauncherTestId } from "../../../src/shared/test-ids.js";
 import { CHANNELS } from "../../../src/contract/app-contract.js";
+import { e2eSettingsFile } from "./settings-file.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../../..");
@@ -25,7 +26,7 @@ test.describe("side-chat tab", () => {
     userDataDir = mkdtempSync(resolve(tmpdir(), "ave-side-chat-user-data-"));
     tempHome = mkdtempSync(resolve(tmpdir(), "ave-side-chat-home-"));
     writeFileSync(
-      resolve(userDataDir, "ave-settings.json"),
+      e2eSettingsFile(resolve(tempHome, ".ave")),
       JSON.stringify(buildE2eBaseSettings(true), null, 2) + "\n",
       "utf-8",
     );

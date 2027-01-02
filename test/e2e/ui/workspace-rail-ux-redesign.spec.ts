@@ -10,6 +10,7 @@ import type { AgentSpawnEvent } from "../../../src/shared/subagent-events.js";
 import { TEST_IDS, chatSidePanelLauncherTestId } from "../../../src/shared/test-ids.js";
 import { FONT_SIZE_SCALE_VALUES } from "../../../src/shared/appearance-font.js";
 import { showFileColumns } from "./document-preview-flow.js";
+import { e2eSettingsFile } from "./settings-file.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../../..");
@@ -63,7 +64,7 @@ test.describe("workspace rail UX redesign", () => {
     mkdirSync(workspaceDir, { recursive: true });
     writeFileSync(resolve(workspaceDir, "architecture.md"), "# Architecture\n\nmarker\n", "utf-8");
     writeFileSync(
-      resolve(userDataDir, "ave-settings.json"),
+      e2eSettingsFile(resolve(tempHome, ".ave")),
       JSON.stringify(buildE2eBaseSettings(true), null, 2) + "\n",
       "utf-8",
     );

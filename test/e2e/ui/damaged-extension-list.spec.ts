@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { makeTestT } from "./i18n.js";
 import { openInlineSettings } from "./inline-settings.js";
 import { buildE2eBaseSettings, buildIsolatedElectronEnv, MAIN_ENTRY, launchElectron } from "./seeded-electron.js";
+import { e2eSettingsFile } from "./settings-file.js";
 
 const t = makeTestT("ko");
 const KEY = "plugins/registry.json";
@@ -24,7 +25,7 @@ for (const [damage, text] of [
     const aveHome = join(root, "profile");
     mkdirSync(userData, { recursive: true });
     mkdirSync(aveHome);
-    writeFileSync(join(userData, "ave-settings.json"), JSON.stringify(buildE2eBaseSettings(true, "ko")));
+    writeFileSync(e2eSettingsFile(aveHome), JSON.stringify(buildE2eBaseSettings(true, "ko")));
     const registryPath = join(aveHome, "plugins", "registry.json");
     let app: ElectronApplication | undefined;
     const start = async (): Promise<{ app: ElectronApplication; page: Page }> => {

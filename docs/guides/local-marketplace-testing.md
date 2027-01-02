@@ -63,7 +63,7 @@ server it does not list is refused with `PACKAGE_POLICY_BLOCKED` unless its
 `globalRules` set `allowUserApprovedServers: true`. Boot and required installs
 have no press and always need a listed server.
 
-A development home whose first source sync failed with "Content provenance unavailable" (builds from early December 2026, never released) recovers on its own after one restart, as long as the source's remote is still on the commit of the unpinned snapshot and settings were not saved while it was stuck. If it stays stuck, quit Ave, delete the unpinned `$AVE_HOME/marketplaces/<id>/snapshots/<commit>.json` of a source whose `state.json` has `"pinnedCommit": null`, and remove `marketplaceContentRecoveryRequired` from `ave-settings.json` in the app's user data folder. Keep the `ave-settings.json.recovery-*.bak` backup.
+A development home whose first source sync failed with "Content provenance unavailable" (builds from early December 2026, never released) recovers on its own after one restart, as long as the source's remote is still on the commit of the unpinned snapshot and settings were not saved while it was stuck. If it stays stuck, quit Ave, delete the unpinned `$AVE_HOME/marketplaces/<id>/snapshots/<commit>.json` of a source whose `state.json` has `"pinnedCommit": null`, and remove `marketplaceContentRecoveryRequired` from `$AVE_HOME/config/ave-settings.json`. Keep the `ave-settings.json.recovery-*.bak` backup.
 
 ## The End-To-End Test
 

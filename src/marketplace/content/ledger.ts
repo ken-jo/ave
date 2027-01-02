@@ -34,6 +34,7 @@ import { digestOf, readInstalledFiles } from "./installed-files.js";
 import { proveRemoval, removeContent, replaceContentDocumentIf, replaceContentDocumentSyncIf } from "./removal.js";
 import { parseConsentFingerprint, assertRetiredThemeConsent, type ConsentFingerprint } from "../updates/consent-record.js";
 import { resolvePackageLifecycle, type PackageLifecycle, type RepairTarget } from "./package-lifecycle.js";
+import { unreadSettingsPath } from "../../data/settings-read-state.js";
 import { isRecord } from "../../shared/is-record.js";
 import type { FolderAgentPluginReceipt } from "./installed-agent-plugin-projection.js";
 
@@ -1247,7 +1248,7 @@ export class ContentLedger {
   /** The files are gone, but the settings service keeps its pause for this run. */
   get restartEndsPause(): boolean {
     const settings = this.selections?.();
-    return this.missing && !this.pendingReview && !this.lostInventory
+    return unreadSettingsPath() === undefined && this.missing && !this.pendingReview && !this.lostInventory
       && settings?.status === "unavailable" && settings.retainedPayload === true && !settings.repair?.size;
   }
 

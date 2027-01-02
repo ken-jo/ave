@@ -17,6 +17,7 @@ import {
   TriggerDenyAuditThrottle,
   formatPluginPendingPrompt,
 } from "../boot/steps/plugin-runtime/trigger-gate.js";
+import { unreadSettingsPath } from "../data/settings-read-state.js";
 import { createLogger } from "../lib/logger.js";
 import { errorMessage } from "../shared/error-message.js";
 import { alertIdFor, loadInstallSecret } from "./identity.js";
@@ -118,7 +119,8 @@ export class AlertsService {
     return this.loading;
   }
 
-  private async ready(): Promise<void> {
+  /** Loads the ledger and registers the declarations that waited for it or for the settings. */
+  async ready(): Promise<void> {
     await this.load();
     if (this.deferred.size === 0) return;
     // Republish only current declarations. Never replay an earlier raise.
@@ -152,7 +154,8 @@ export class AlertsService {
     let registration: Promise<Registration> | undefined;
     const isCurrent = () => this.registrations.get(pluginId) === registration && isReady();
     const publish = () => {
-      if (!this.secret) {
+      // The choices of the person are in the settings: without them a registration would save defaults.
+      if (!this.secret || unreadSettingsPath() !== undefined) {
         this.deferred.set(pluginId, publish);
         return Promise.resolve();
       }
@@ -161,10 +164,21 @@ export class AlertsService {
         const resolved = await this.resolve(pluginId, kinds);
         return { ...resolved, pluginLabel: resolvePluginDisplayName(pluginId, manifest.name), reasoning: manifest.alerts?.reasoning ?? "" };
       });
-      this.registrations.set(pluginId, registration);
+      const current = registration;
+      this.registrations.set(pluginId, current);
       return this.mutate(async () => {
-        await registration;
-        if (this.registrations.get(pluginId) !== registration) return;
+        try {
+          await current;
+        } catch (error) {
+          // The save was refused: the next use registers again.
+          if (this.registrations.get(pluginId) === current) {
+            this.registrations.delete(pluginId);
+            registration = undefined;
+            this.deferred.set(pluginId, publish);
+          }
+          throw error;
+        }
+        if (this.registrations.get(pluginId) !== current) return;
         this.migration.register(pluginId, kinds, config, isCurrent);
         await this.migration.run();
         this.deps.kindsChanged?.();
