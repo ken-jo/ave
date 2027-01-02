@@ -12,13 +12,26 @@ type Projection = IndexedSessionInput | { remove: string };
 // A batch may contain several commands. Serialize at the transaction boundary,
 // including reads, so a queued command never observes an unpublished generation.
 let pending: Promise<void> | undefined;
+let sealing: Promise<void> | undefined;
+let finishSeal: (() => void) | undefined;
+
+function finishTransaction(): void {
+  finishSeal?.();
+  finishSeal = undefined;
+  sealing = undefined;
+}
 
 export function runWindowsIndex<T>(work: () => Promise<T>): Promise<T> {
   const result = pending ? pending.then(work) : work();
-  const tail = result.then(() => {}, () => {});
+  const tail = result.then(finishTransaction, finishTransaction);
   pending = tail;
   void tail.then(() => { if (pending === tail) pending = undefined; });
   return result;
+}
+
+/** Do not wait for a read, an inventory pass, a rebuild or the rest of the queue. */
+export function sealingWindowsUpdate(): Promise<void> | undefined {
+  return sealing;
 }
 
 export async function windowsIndexIdle(): Promise<void> {
@@ -67,6 +80,9 @@ export async function publishWindowsIndex(owner: SearchOwner, current: () => voi
       count++;
     }
     await flush();
+    // Only this transaction can be running. Include the caller's conditional
+    // marker retirement after commit, even when later work is already queued.
+    if (!rebuild && generation === undefined) sealing = new Promise<void>(resolve => { finishSeal = resolve; });
     await send("seal", { sequence, count });
     await send("commit");
   } catch (error) {

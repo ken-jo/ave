@@ -1,3 +1,4 @@
+import { publishWindowsIndex, runWindowsIndex, sealingWindowsUpdate, type SearchOwner } from "../session-search-core-win32.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import * as home from "../../shared/ave-home.js";
 import { readWindowsDacls } from "../../shared/windows-path-facts.js";
@@ -47,6 +48,29 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 vi.mock("../../lib/atomic-file.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../lib/atomic-file.js")>();
   return { ...actual, syncExistingFile: vi.fn(actual.syncExistingFile), writeUtf8FileAtomic: vi.fn(actual.writeUtf8FileAtomic) };
+});
+
+it.each(["row", "rebuild", "inventory", "revoked"])("only joins an incremental commit and its marker on quit (%s)", async kind => {
+  const events: string[] = [];
+  const owner: SearchOwner = {
+    current: () => {},
+    read: async () => "null",
+    repairStamp: () => undefined,
+    update: async raw => {
+      const { op } = JSON.parse(raw);
+      if (sealingWindowsUpdate()) events.push(op);
+      return kind === "revoked" && op === "seal" ? "refused" : "ok";
+    },
+  };
+  const work = runWindowsIndex(async () => {
+    await publishWindowsIndex(owner, owner.current, kind === "rebuild", [{ remove: "a" }], kind === "inventory" ? "v" : undefined);
+    if (sealingWindowsUpdate()) events.push("retire");
+  });
+  const next = runWindowsIndex(async () => { expect(sealingWindowsUpdate()).toBeUndefined(); });
+  if (kind === "revoked") await expect(work).rejects.toThrow();
+  else await work;
+  await next;
+  expect(events).toEqual(kind === "row" ? ["seal", "commit", "retire"] : kind === "revoked" ? ["seal", "abort"] : []);
 });
 
 describe("SessionRepository", () => {
@@ -601,6 +625,55 @@ describe("SessionRepository", () => {
       expect(readFileSync(marker, "utf8")).toBe("true");
       expect(existsSync(join(dir, "search", "index.db"))).toBe(false);
     });
+
+    it.runIf(process.platform === "win32").each(["clean", "during", "after"])(
+      "retires only a fully published repair at shutdown (%s)", async timing => {
+        const marker = join(dir, "sessions", ".search-repair.json");
+        writeFileSync(marker, "true");
+        const refresh = vi.fn(async () => () => "enabled" as const);
+        const store = new WindowsSessionRepository({ aveDir: dir, refreshSearchIndexPolicy: refresh });
+        repository = store;
+        const mainId = "dddddddd-1111-2222-3333-444444444444";
+        mockSessionWrites().mockImplementation(async (message, grant, _signal, _limit, prepare) => {
+          const fields = message.split("\n");
+          expect(fields[4]).toBe(mainId);
+          prepare?.();
+          grant();
+          writeFileSync(join(dir, "sessions", `${mainId}.jsonl`), fields.slice(8).join("\n"));
+          return "C";
+        });
+        const save = () => store.saveSession(mainId, [{ role: "user", content: "late message", meta: { messageId: mainId } }]);
+        const events: string[] = [];
+        let first = true;
+        let recovered = false;
+        vi.spyOn(core, "updateSessionIndex").mockImplementation(async request => {
+          const command = JSON.parse(request);
+          events.push(command.op);
+          if (command.op === "seal" && first) {
+            first = false;
+            if (timing === "during") await save();
+            store.closeSearchIndex();
+            if (timing === "after") await save();
+          }
+          if (command.op === "clear") rmSync(marker);
+          if (command.op === "rows" && command.rows.some((r: { content: string }) => r.content.includes("late message"))) recovered = true;
+          return command.op === "check" ? "present" : "ok";
+        });
+        await store.verifyOrRebuildSearchIndex();
+        await store.searchIndexIdle();
+        expect(await store.searchSessionsIncludingHistory("late")).toEqual({ unanswered: "unavailable" });
+        expect(refresh).toHaveBeenCalledOnce();
+        const clean = timing === "clean";
+        expect(events).toEqual(clean ? ["begin", "seal", "commit", "clear"] : ["begin", "seal", "commit"]);
+        expect(existsSync(marker)).toBe(!clean);
+        events.length = 0;
+        repository = new WindowsSessionRepository({ aveDir: dir, refreshSearchIndexPolicy: refresh });
+        await repository.verifyOrRebuildSearchIndex();
+        expect(events).toEqual(clean ? ["check"] : ["begin", "rows", "seal", "commit", "clear"]);
+        expect(recovered).toBe(!clean);
+        expect(existsSync(marker)).toBe(false);
+      },
+    );
 
     it.runIf(process.platform === "win32")("publishes a full repair marker through the owner before rebuilding a named legacy marker", async () => {
       const marker = join(dir, "sessions", ".search-repair.json");

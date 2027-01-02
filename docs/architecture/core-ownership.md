@@ -96,6 +96,15 @@ The host projects admitted session rows. The profile owner validates and
 applies those rows in an isolated database, checks the sealed transaction
 and publishes the index. Each batch has an unpredictable token and
 ordered parts. A matching single row can skip database replacement.
+When a Windows store closes, it stops scheduling index work and retains
+the rows still owed by later saves. If a foreground incremental update
+has already sent its seal, normal shutdown gives that transaction up to
+one second to finish its commit and conditional marker cleanup before
+retiring the sandbox and profile owner. The existing shutdown deadline
+can cut this short. No search, inventory, rebuild or queued transaction
+gets this grace period. Publication still checks live authority. An
+unfinished update leaves a repair marker for recovery at the next boot.
+
 Before the first source mutation the profile owner creates a durable
 search repair marker if none exists. Creation cannot replace an existing
 record of outstanding rows. Marker cleanup requires a matching file

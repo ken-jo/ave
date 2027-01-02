@@ -52,6 +52,7 @@ export class WindowsSessionRepository extends SessionRepository {
   private livePartialWrites = 0;
   private searchIndexState: "current" | "publishing" | "stale" | "discarded" = "current";
   private searchIndexChecked = false;
+  private searchClosed = false;
   private localIndexIdentity?: string;
   /** Conversations whose last save failed, and whether the person was told. */
   private readonly unsaved = new Map<string, boolean>();
@@ -69,16 +70,19 @@ export class WindowsSessionRepository extends SessionRepository {
   }
 
   override closeSearchIndex(): void {
+    this.searchClosed = true;
     this.cancelSearchReconciliation();
     // The last close can checkpoint the WAL. Release handles inside admitted operations, never at shutdown.
     this.admission?.close();
     this.searchSourceRevision++;
-    this.pendingSearchWrites.clear();
+    // A publication can still be sealing an earlier snapshot. Its completion
+    // must see every later write, or it could erase their only recovery marker.
     this.lastProjection = undefined;
   }
 
   private withSearchIndexPolicy(work: SearchIndexWork, read?: { bootQuery?: symbol; signal?: AbortSignal }): void {
-    if (this.admission) this.admission.enqueue(work, read);
+    if (this.searchClosed) work(() => "inactive", () => "inactive");
+    else if (this.admission) this.admission.enqueue(work, read);
     else work(this.getSearchIndexPolicy, this.getSearchIndexPolicy);
   }
 
@@ -156,7 +160,7 @@ export class WindowsSessionRepository extends SessionRepository {
 
   override searchSessions(query: string, options: Pick<ListSessionsOptions, "kind" | "routineId" | "projectRoot" | "includeUnscoped"> = {}): SessionSearchEntry[] {
     // Require two code points; exactly two use LIKE because trigram MATCH requires three.
-    if ([...query.trim()].length < 2) return [];
+    if (this.searchClosed || [...query.trim()].length < 2) return [];
     // The synchronous compatibility API cannot acquire a native read. Never
     // open a second SQLite connection on behalf of an attached profile.
     if (!this.admission) {
@@ -448,6 +452,9 @@ export class WindowsSessionRepository extends SessionRepository {
       if (admit() !== policy || this.searchSourceWrites || revision !== this.searchSourceRevision) throw new Error("Session projection changed");
     };
     return runWindowsIndex(async () => {
+      // The marker already covers queued projections. Only a publication
+      // that began before shutdown may use the remaining owner lifetime.
+      if (this.searchClosed && reason === "write") return;
       current();
       if (reason !== "write" || policy === "paused" || this.needsNativeSync(policy)) {
         await this.syncNativeIndex(owner, policy, current, readPolicy, reason);

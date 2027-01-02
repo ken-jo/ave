@@ -632,6 +632,50 @@ describe("runAppShutdownCleanup ordering (critic M1)", () => {
     }
   });
 
+  it.each(["normal", "incomplete", "stalled"] as const)("settles admitted index work before retiring its owner (%s)", async mode => {
+    getServices.mockReturnValue(mode === "incomplete" ? undefined : makeServices());
+    vi.resetModules();
+    const shutdown = await configuredShutdown();
+    const windows = await import("../windows-paths/query-core.js");
+    const index = await import("../../memory/session-search-core-win32.js");
+    const core = new windows.WindowsQueryCore("unused", "");
+    const active = vi.spyOn(core, "ownsProfile", "get").mockReturnValue(true);
+    const retire = vi.spyOn(core, "shutdown").mockImplementation(async () => { calls.push("ownerClosed"); });
+    const selected = vi.spyOn(windows, "windowsQueryCore").mockReturnValue(core);
+    const admitted = deferred<void>();
+    const settling = deferred<void>();
+    const snapshot = vi.spyOn(index, "sealingWindowsUpdate").mockImplementation(() => {
+      settling.resolve();
+      return admitted.promise;
+    });
+    if (mode === "stalled") vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const stopping = mode === "incomplete"
+      ? shutdown.runIncompleteBootShutdown()
+      : shutdown.runAppShutdownCleanup({ reason: "before-quit", exitOnTimeout: false });
+    try {
+      await settling.promise;
+      await afterQueuedCallbacks();
+      expect(retire).not.toHaveBeenCalled();
+      if (mode === "stalled") {
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(logWarn).toHaveBeenCalledWith("shutdown: session index still pending at owner retirement");
+      } else {
+        admitted.resolve();
+      }
+      await expect(stopping).resolves.toBe("completed");
+      expect(retire).toHaveBeenCalledOnce();
+      expect(calls.indexOf("ownerClosed")).toBeLessThan(calls.indexOf("closeFileLogSink"));
+    } finally {
+      admitted.resolve();
+      if (mode === "stalled") vi.useRealTimers();
+      await stopping;
+      snapshot.mockRestore();
+      selected.mockRestore();
+      retire.mockRestore();
+      active.mockRestore();
+    }
+  });
+
   it.each(["normal", "incomplete"] as const)("waits for marketplace construction and close during %s shutdown", async (mode) => {
     getServices.mockReturnValue(mode === "normal" ? makeServices() : undefined);
     vi.resetModules();
