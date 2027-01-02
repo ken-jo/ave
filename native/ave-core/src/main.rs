@@ -1,3 +1,6 @@
+// The host supplies the pipes. Neither the relay nor the shared owner needs a console.
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 //! Private core services and a separate per-command Windows job role.
 #[cfg(windows)]
 mod journal;
