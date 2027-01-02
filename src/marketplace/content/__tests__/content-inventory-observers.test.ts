@@ -4,7 +4,6 @@ import { describe, expect, it, vi } from "vitest";
 import {
   recoveryRuntime, registerMutationAdmissionFixture, stagedMessaging,
 } from "../../../__tests__/support/mutation-admission-fixture.js";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { SettingsService } from "../../../data/settings-store.js";
 import * as authority from "../../../main/storage/feature-namespace.js";
 import { AGENT_NAME, AGENT_ASSET, SOURCE_ID, OAUTH_KEY, ENCRYPTION, observeOAuth, stageAgent } from "../../../__tests__/support/content-evidence-fixture.js";
@@ -30,7 +29,6 @@ const payloads = [
 ] as const;
 
 describe("content absence across observers", () => {
-  withSourceHostResources();
   const fixture = registerMutationAdmissionFixture();
   const cuts = ["before-bootstrap", "after-seal", "after-store-open"] as const;
   const cases = [...payloads, { shape: "unknown-root-entry" }, { shape: "oauth-only" }].flatMap((evidence) =>

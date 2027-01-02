@@ -21,7 +21,7 @@ import * as cwdIdentity from "../../permissions/shell-working-directory-identity
 import { _retireWindowsRuntimePathFactsForTest, stopWindowsRuntimePathFacts, withWindowsRuntimePathFacts } from "../../shared/windows-boot-path-facts.js";
 import { pinWindowsPaths } from "../../shared/windows-path-facts.js";
 import * as localFacts from "../../shared/windows-paths/local-facts.js";
-import { _setPreCardParseBudgetForTest, findPowerShellAstPathViolation, parsePowerShellAstBeforeCard } from "../shell-tools.js";
+import { findPowerShellAstPathViolation, parsePowerShellAstBeforeCard } from "../shell-tools.js";
 
 // A build ships the warm path-facts worker beside its main bundle; these rows build it from source into their own directory.
 const workerHome = vi.hoisted(() => ({ dir: undefined as string | undefined }));
@@ -55,8 +55,6 @@ const TIMEOUT = { timeout: TOOL_TIMEOUT_POLICY.shellDefaultMs + TOOL_TIMEOUT_POL
 
 describe.runIf(process.platform === "win32")("host-plan PowerShell parse before the card", () => {
   // These rows check what a completed parse sees; a cold container start may outlast the product budget.
-  beforeEach(() => _setPreCardParseBudgetForTest(TIMEOUT.timeout));
-  afterEach(() => _setPreCardParseBudgetForTest());
   it("parses in the container from an empty directory of its own", TIMEOUT, async (testContext) => {
     configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
     const base = realpathSync(mkdtempSync(join(tmpdir(), "ave-pre-card-")));
@@ -90,7 +88,7 @@ describe.runIf(process.platform === "win32")("host-plan PowerShell parse before 
     }
   });
 
-  it("finds a variable path operand before the card on the container plan and admits the pipe and literal forms", TIMEOUT, async (testContext) => {
+  it("finds a variable path operand of a host line before its card and admits the pipe and literal forms", TIMEOUT, async (testContext) => {
     configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
     const base = realpathSync(mkdtempSync(join(tmpdir(), "ave-pre-card-")));
     const project = join(base, "project");
@@ -105,20 +103,19 @@ describe.runIf(process.platform === "win32")("host-plan PowerShell parse before 
       setWindowsSandboxSubstrate(substrate, mxcShellCapability());
       setActiveSandboxCapability(windowsProxyOnlyCapability(substrate));
       setShellSandboxRequestedAtBoot(true);
-      const plan = getHostShellExecutionPlan("default");
-      expect(plan).toMatchObject({ platform: "win32", substrate: "mxc" });
+      const plan = getHostShellExecutionPlan("host");
       const verdicts: Record<string, string | null> = {};
-      for (const command of CONTAINER_ROWS) {
+      for (const command of PARSED_ROWS) {
         const parsed = await parsePowerShellAstBeforeCard(command, project, plan, "pre-card");
         if (parsed === undefined) throw new Error("the contained parse returned nothing");
         const violation = findPowerShellAstPathViolation(parsed.ast, project, project, [], false, command);
         verdicts[command] = violation === null ? null : `${violation.kind}: ${violation.reason}`;
       }
       expect(verdicts).toEqual({
-        [CONTAINER_ROWS[0]]: "dynamic-path: PowerShell command blocked: dynamic path argument is not allowed: $n",
-        [CONTAINER_ROWS[1]]: "dynamic-path: PowerShell command blocked: dynamic path argument is not allowed: $n",
-        [CONTAINER_ROWS[2]]: null,
-        [CONTAINER_ROWS[3]]: null,
+        [PARSED_ROWS[0]]: "dynamic-path: PowerShell command blocked: dynamic path argument is not allowed: $n",
+        [PARSED_ROWS[1]]: "dynamic-path: PowerShell command blocked: dynamic path argument is not allowed: $n",
+        [PARSED_ROWS[2]]: null,
+        [PARSED_ROWS[3]]: null,
       });
     } finally {
       vi.restoreAllMocks();
@@ -159,7 +156,7 @@ describe.runIf(process.platform === "win32")("host-plan PowerShell parse with a 
     vi.stubGlobal("__AVE_WINDOWS_PATH_KIND_SHA256__", windowsPeImageDigest(readFileSync(join(native, "ave-path-kind.exe"))));
     vi.stubGlobal("__AVE_WINDOWS_PATH_FACTS_SHA256__", windowsPeImageDigest(readFileSync(join(native, "ave_path_facts.dll"))));
   };
-  const containerPlan = async (skip: Parameters<typeof requireMxcCapability>[0]) => {
+  const hostPlan = async (skip: Parameters<typeof requireMxcCapability>[0]) => {
     const started = await requireMxcCapability(skip);
     vi.spyOn(policyHome, "policyHomeAnchors").mockReturnValue([join(base, "policy-home")]);
     establishMxcRuntimeRoot();
@@ -169,20 +166,18 @@ describe.runIf(process.platform === "win32")("host-plan PowerShell parse with a 
     setWindowsSandboxSubstrate(substrate, mxcShellCapability());
     setActiveSandboxCapability(windowsProxyOnlyCapability(substrate));
     setShellSandboxRequestedAtBoot(true);
-    return getHostShellExecutionPlan("default");
+    return getHostShellExecutionPlan("host");
   };
   const parseAll = async (project: string, plan: ReturnType<typeof getHostShellExecutionPlan>) => {
     const parsed: unknown[] = [];
-    for (const command of CONTAINER_ROWS) parsed.push((await parsePowerShellAstBeforeCard(command, project, plan, "pre-card"))?.ast ?? null);
+    for (const command of PARSED_ROWS) parsed.push((await parsePowerShellAstBeforeCard(command, project, plan, "pre-card"))?.ast ?? null);
     return parsed;
   };
   beforeEach(() => {
-    _setPreCardParseBudgetForTest(TIMEOUT.timeout);
     configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
     base = realpathSync(mkdtempSync(join(tmpdir(), "ave-pre-card-warm-")));
   });
   afterEach(async () => {
-    _setPreCardParseBudgetForTest();
     // The worker entry belongs to this test's temporary build. Retire its
     // generation before removing the executable and its source directory.
     await _retireWindowsRuntimePathFactsForTest(AbortSignal.timeout(TOOL_TIMEOUT_POLICY.windowsAclRequestMs));
@@ -200,7 +195,7 @@ describe.runIf(process.platform === "win32")("host-plan PowerShell parse with a 
   it("parses identically with async inventory and live native seal checks", TIMEOUT, async (testContext) => {
     const project = join(base, "project");
     mkdirSync(project);
-    const plan = await containerPlan(testContext.skip);
+    const plan = await hostPlan(testContext.skip);
     // Every working-directory check the parse makes, warm or cold.
     const directoryChecks = vi.spyOn(cwdIdentity, "matchesShellWorkingDirectoryIdentity");
     const coldFrom = helperUse.oneShots;
@@ -225,7 +220,7 @@ describe.runIf(process.platform === "win32")("host-plan PowerShell parse with a 
   it("parses exactly as without the session when its helper dies in the middle of a parse", TIMEOUT, async (testContext) => {
     const project = join(base, "project");
     mkdirSync(project);
-    const plan = await containerPlan(testContext.skip);
+    const plan = await hostPlan(testContext.skip);
     const cold = await parseAll(project, plan);
     await enable();
     let killed = 0;
@@ -237,7 +232,7 @@ describe.runIf(process.platform === "win32")("host-plan PowerShell parse with a 
     });
     const oneShotsFrom = helperUse.oneShots;
     expect(await parseAll(project, plan)).toEqual(cold);
-    expect(killed).toBeGreaterThanOrEqual(CONTAINER_ROWS.length);
+    expect(killed).toBeGreaterThanOrEqual(PARSED_ROWS.length);
     // The launch checks are independent of the dead inventory process.
     expect(helperUse.oneShots).toBe(oneShotsFrom);
   });
@@ -245,7 +240,7 @@ describe.runIf(process.platform === "win32")("host-plan PowerShell parse with a 
   it("parses exactly as without the session when its helper dies before a working-directory check", TIMEOUT, async (testContext) => {
     const project = join(base, "project");
     mkdirSync(project);
-    const plan = await containerPlan(testContext.skip);
+    const plan = await hostPlan(testContext.skip);
     const cold = await parseAll(project, plan);
     await enable();
     let killed = 0;
@@ -256,7 +251,7 @@ describe.runIf(process.platform === "win32")("host-plan PowerShell parse with a 
     });
     const oneShotsFrom = helperUse.oneShots;
     expect(await parseAll(project, plan)).toEqual(cold);
-    expect(killed).toBeGreaterThanOrEqual(CONTAINER_ROWS.length);
+    expect(killed).toBeGreaterThanOrEqual(PARSED_ROWS.length);
     expect(helperUse.oneShots).toBe(oneShotsFrom);
   });
 
@@ -278,18 +273,18 @@ describe.runIf(process.platform === "win32")("host-plan PowerShell parse with a 
   it("refuses to parse once the session is closed, where the cold parse succeeds", TIMEOUT, async (testContext) => {
     const project = join(base, "project");
     mkdirSync(project);
-    const plan = await containerPlan(testContext.skip);
-    const cold = await parsePowerShellAstBeforeCard(CONTAINER_ROWS[3], project, plan, "pre-card");
+    const plan = await hostPlan(testContext.skip);
+    const cold = await parsePowerShellAstBeforeCard(PARSED_ROWS[3], project, plan, "pre-card");
     expect(cold?.ast).toBeDefined();
     await enable();
     await stopWindowsRuntimePathFacts(AbortSignal.timeout(TOOL_TIMEOUT_POLICY.windowsAclRequestMs));
     const oneShotsFrom = helperUse.oneShots;
-    expect(await parsePowerShellAstBeforeCard(CONTAINER_ROWS[3], project, plan, "pre-card")).toBeUndefined();
+    expect(await parsePowerShellAstBeforeCard(PARSED_ROWS[3], project, plan, "pre-card")).toBeUndefined();
     expect(helperUse.oneShots).toBe(oneShotsFrom);
   });
 });
 
-const CONTAINER_ROWS = [
+const PARSED_ROWS = [
   "$n = Get-ChildItem -Name -Filter *.csv | Select-Object -First 1; Get-Content $n",
   "$n = 's.csv'; Set-Content $n 'x'",
   "Get-ChildItem -Filter *.csv | Select-Object -First 1 | Get-Content",

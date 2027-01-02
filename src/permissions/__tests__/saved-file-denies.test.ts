@@ -30,6 +30,13 @@ describe("saving a file rule", () => {
     await expect(manager.addRulePersist({ pattern: "Read(notes/**)", action }, { kind: "user" })).rejects.toThrow(/Read/u);
   });
 
+  it("takes a rule on a share only where that is a place, and only to close", async () => {
+    const add = (pattern: string, action: "allow" | "deny") => new PermissionManager(store).addRulePersist({ pattern, action }, { kind: "user" });
+    await expect(add("Edit(//host/share/x)", "allow")).rejects.toThrow("Edit(//host/share/x)");
+    if (process.platform === "win32") await expect(add("Read(//host/share/**)", "deny")).resolves.not.toThrow();
+    else await expect(add("Read(//host/share/**)", "deny")).rejects.toThrow("Read(//host/share/**)");
+  });
+
   it("takes no hand-written Read allow into force, and says why", async () => {
     const row = { pattern: "Read(notes/**)", action: "allow" };
     writeFileSync(store, JSON.stringify({ version: 1, mode: "strict", updatedAt: new Date().toISOString(), rules: [row] }));
@@ -39,7 +46,7 @@ describe("saving a file rule", () => {
     expect((await manager.listScopedRules()).rules).toContainEqual(expect.objectContaining({ ...row, invalidReason: "read-takes-deny" }));
   });
 
-  it.each(["Read(~/x)", "Read(a[bc].txt)", "Edit(a{b,c})", "Read(a/../b)", "Read(//host/x)"])("refuses %s, which no side could hold", async pattern => {
+  it.each(["Read(~/x)", "Read(a[bc].txt)", "Edit(a{b,c})", "Read(a/../b)", "Read(//host)", "Read(//h*st/x)", "Read(//?/x)", "Read(//localhost/c$/x)", "Read(a//b)", "Read(//host/x//y)"])("refuses %s, which no side could hold", async pattern => {
     await expect(new PermissionManager(store).addRulePersist({ pattern, action: "deny" }, { kind: "user" })).rejects.toThrow();
   });
 

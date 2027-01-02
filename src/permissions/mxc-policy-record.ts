@@ -148,9 +148,7 @@ export class MxcPolicyRecord {
   }
 
   private objectDifference(granted: { readonly paths: readonly string[]; readonly facts: string }): string | undefined {
-    const files = new Set([...this.objects.values()].filter(entry => entry.kind === "file").map(entry => windowsPathKey(entry.target)));
-    // The helper cannot open a name below a file. While the file is the same object, nothing exists below it.
-    const objects = [...this.objects.values()].filter(entry => entry.kind !== "missing" || !files.has(windowsPathKey(entry.anchorTarget)));
+    const objects = [...this.objects.values()];
     const paths = [...new Set([...granted.paths, ...objects.map(entry => entry.target), ...this.markers.map(marker => marker.path)])];
     // The drive mappings are read again before anything on them is opened.
     for (const root of new Set(paths.map(path => win32.parse(path).root))) admitLocalPath(root);

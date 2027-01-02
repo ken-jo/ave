@@ -9,7 +9,6 @@ import { onTestFinished, afterEach, beforeEach, describe, expect, it, vi } from 
 import { applyUnansweredCardCloseMinutes, DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES } from "../../shared/unanswered-card-close.js";
 import { t } from "../../i18n/index.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { captureTerminalCommands } from "../../__tests__/support/terminal-observation.js";
 import { runAdmittedAgentWork } from "../../__tests__/support/agent-observation-admission.js";
 import { ConversationShellRouteStore } from "../../permissions/conversation-shell-route-store.js";
@@ -107,9 +106,6 @@ import { en } from "../../i18n/messages/en.js";
 import { ko } from "../../i18n/messages/ko.js";
 import { POWER_SHELL_AST_PARSER } from "../powershell-ast.js";
 import { BashTool, PowerShellTool, backgroundShellManager as manager, createBashOutputTool, controlShellTask, createBashKillTool, endShellSession } from "../shell-tools.js";
-
-// The Windows Ave home read boundary pins its entries through the native helper.
-withSourceHostResources();
 
 function childProcess() {
   return Object.assign(new ChildProcess(), {

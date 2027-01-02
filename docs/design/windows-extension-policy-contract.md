@@ -257,6 +257,14 @@ directory, including a nested write root. A vacant deny with a missing parent
 also stays refused. The same rule runs at admission, in the validity recheck,
 and at the shared native launch boundary.
 
+Denies that come only from the person's saved `Read(...)` and `Edit(...)` rules
+are left out of this check and of the co-holder check below (owner decision
+2027-01-02): the start has them closed at the path the rule names. They are
+told apart by a mark that the row carries from the rule on. This check runs on
+the grants ranked without the saved rules, and the co-holder check counts every
+path that is not closed by saved rules alone, so any other deny at the same
+place still refuses. Every other check sees them like any deny.
+
 MXC holder staging therefore gets no `.ave` carrier. The staging deny
 list names the absent `<staging>\.ave`, which covers `.ave\commands` and
 `.ave\hooks`. Every floor entry under a fresh staging root or MCP sandbox is

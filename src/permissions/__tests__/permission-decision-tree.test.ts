@@ -40,7 +40,7 @@ const ANSWERS = [
   ["Extension or MCP tool declared read-only", "runs", "runs", "runs", "asks once ‡", "runs"],
   ["Extension's own tool, called by its own page", "runs", "runs", "runs", "runs", "runs"],
   ["Any other extension or MCP tool", "asks", "reviewer", "runs", "asks once ‡", "Auto: reviewer; Allow: runs"],
-  ["Start a hook the person reviewed or approved when installing it, unchanged, in isolation", "runs", "runs", "runs", "runs", "runs"],
+  ["Start a hook the person reviewed or approved when installing it, unchanged, in isolation ([Hooks](#cards-and-answers))", "runs", "runs", "runs", "runs", "runs"],
   ["Start an extension or MCP server without isolation", "asks once", "asks once", "asks once", "asks once", "refused"],
   ["The same for an MCP server from the marketplace whose installation said so", "runs", "runs", "runs", "runs", "runs"],
   ["Command text that looks like an upload", "asks", "reviewer", "runs", "asks once ‡", "isolated, one plain command that sends ordinary project files: Auto: reviewer; Allow: runs; command-line runs: [see there](#nobody-there); otherwise refused"],

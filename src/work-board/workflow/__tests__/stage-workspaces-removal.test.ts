@@ -2,7 +2,6 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { holdDir, type OwnedDir } from "../owned-fs.js";
 import type { RunRef } from "../stage-workspace.js";
 import { createStageWorkspaceProvider } from "../stage-workspaces.js";
@@ -24,8 +23,6 @@ const host = {
   removed: undefined as ((dir: OwnedDir, name: string) => void) | undefined,
   unreadable: [] as string[],
 };
-
-withSourceHostResources();
 
 beforeEach(() => {
   base = mkdtempSync(join(tmpdir(), "stage-removal-"));

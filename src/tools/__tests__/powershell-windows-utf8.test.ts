@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { powerShellMxcCommandLine } from "../../permissions/mxc-windows.js";
 import { WIN32_POWERSHELL_UTF8_CONSOLE } from "../../shared/powershell-startup-policy.js";
 import { WriteFileTool } from "../file-tools.js";
@@ -40,8 +39,6 @@ function runContainedParser(command: string): Buffer {
 }
 
 describe.runIf(process.platform === "win32")("Windows PowerShell host UTF-8 contract", () => {
-  withSourceHostResources();
-
   it("parses non-ASCII literals from stdin and returns them intact", () => {
     const command = String.raw`New-Item -ItemType Directory -Path '.\사진 정리'`;
     const stdout = runHostPowerShell(POWER_SHELL_AST_PARSER, command);

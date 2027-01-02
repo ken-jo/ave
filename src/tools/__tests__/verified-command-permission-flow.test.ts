@@ -1,5 +1,4 @@
 import { testSurface } from "../../__tests__/support/approval-surface.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { t } from "../../i18n/index.js";
 import { stabilizeFixtureAncestorStats } from "../../__tests__/support/fixture-ancestor-stats.js";
@@ -37,7 +36,6 @@ vi.mock("../../permissions/verified-shell-command.js", { spy: true });
 vi.mock("../../permissions/rules/verified-read-inputs.js", { spy: true });
 vi.mock("../../shared/verified-executable.js", () => ({ resolveVerifiedExecutable: vi.fn(), resolveVerifiedExecutableAsync: vi.fn() }));
 vi.mock("../../lib/shell-resolver.js", { spy: true });
-withSourceHostResources();
 const originalPlatform = process.platform;
 const COMMAND = "bash --noprofile --norc -p -c 'printf ready'";
 const EXACT_RULE = "Bash(bash --noprofile --norc -p -c 'printf ready')";

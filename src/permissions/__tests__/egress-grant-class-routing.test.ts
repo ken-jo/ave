@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import type { SandboxAskCallback } from "../sandbox-config-types.js";
 import { connect, createServer, type Socket, type AddressInfo } from "node:net";
 import { mkdtempSync, realpathSync } from "node:fs";
@@ -46,7 +45,6 @@ const SHELL: EgressInvocationOwner = {
 };
 const directories: string[] = [];
 
-withSourceHostResources();
 beforeEach(async (context) => {
   if (process.platform !== "win32" && !(await sandboxCasesRun())) context.skip("sandbox backend is unavailable");
 });

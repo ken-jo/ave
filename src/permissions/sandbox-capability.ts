@@ -174,11 +174,17 @@ export function waitForShellRouteSettled(signal?: AbortSignal, timeoutMs = TOOL_
   });
 }
 
-const recordIssuedHostShellExecutionPlan = claimHostShellExecutionPlanIssuer(getSandboxGeneration);
+/** What a shell plan was judged for, by value. The containment epoch alone misses a changed request and another container of the same strength. */
+function shellRouteIdentity(): string {
+  return JSON.stringify([getShellContainmentEpoch(), _shellSandboxRequestedAtBoot, isWindowsShellRoutePending(), _windowsSubstrate?.shells,
+    detectMxcShellCapability() ?? detectShellSandboxCapability()]);
+}
 
-// Issue a fixture plan under the live generation, or a given one. @internal — tests only.
-export function __issueHostShellExecutionPlanForTest(plan: HostShellExecutionPlan, generation = getSandboxGeneration()): HostShellExecutionPlan {
-  recordIssuedHostShellExecutionPlan(plan, generation);
+const recordIssuedHostShellExecutionPlan = claimHostShellExecutionPlanIssuer(shellRouteIdentity);
+
+// Issue a fixture plan for the live shell route, or a given one. @internal — tests only.
+export function __issueHostShellExecutionPlanForTest(plan: HostShellExecutionPlan, shellRoute = shellRouteIdentity()): HostShellExecutionPlan {
+  recordIssuedHostShellExecutionPlan(plan, getSandboxGeneration(), shellRoute);
   return plan;
 }
 
@@ -723,7 +729,7 @@ export function getHostShellExecutionPlan(
     homePrivacyVerified: isAveHomePrivacyVerifiedAtBoot(),
     shellStartPending: isWindowsShellRoutePending(),
   });
-  recordIssuedHostShellExecutionPlan(plan, generation, selection);
+  recordIssuedHostShellExecutionPlan(plan, generation, shellRouteIdentity(), selection);
   return plan;
 }
 

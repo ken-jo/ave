@@ -1,9 +1,11 @@
 // A local server approved in Settings, confined on Windows from a user folder: the real manager, supervisor, container and relay.
+import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { createInterface } from "node:readline";
 import { afterEach, beforeAll, describe, expect, it, type TestContext, vi } from "vitest";
 import { initializeAveHomeFixture, protectAveHomeFixture } from "../../__tests__/support/ave-home-privacy.js";
 import { makeMcpTrustManager } from "../../__tests__/support/mcp-trust.js";
@@ -24,6 +26,10 @@ import { publishWindowsExtensionBootLauncher } from "../../permissions/windows-e
 import { _resetAveHomePrivacyForTest, aveHome } from "../../shared/ave-home.js";
 import { setAveHomeConfigurationOwner } from "../../shared/ave-home-configuration-access.js";
 import { errorMessage } from "../../shared/error-message.js";
+import { windowsSystemRoot } from "../../shared/windows-system-path.js";
+import { spawnMxcBundledHolder } from "../../sandbox/wrap-bundled-command.js";
+import { initializeOsSandbox, resetOsSandbox } from "../../permissions/os-sandbox.js";
+import { bindExtensionFileDenies, savedFileDenies } from "../../permissions/rules/scoped-rule-matcher.js";
 import { isWindowsPathAtOrUnder } from "../../shared/windows-paths/containment.js";
 import { mcpSelectionPath } from "../windows-mcp-selection.js";
 
@@ -144,7 +150,9 @@ interface ApprovedServer {
 }
 
 /** Copy a server into a user folder, approve it as Settings does and run the case against the confined process. */
-async function withApprovedServer(context: TestContext, id: string, run: (server: ApprovedServer) => Promise<void>): Promise<void> {
+async function withApprovedServer(context: TestContext, id: string, run: (server: ApprovedServer) => Promise<void>,
+  /** Before the start, with the folder the server may write. */
+  prepare?: (approved: string) => Promise<void>): Promise<void> {
   const trace = traceMxcNativeSupervisor(id);
   if (trace) context.onTestFinished(trace.finish);
   const sourceResources = { resourcePath: join(process.cwd(), "resources"), isPackaged: false };
@@ -195,6 +203,7 @@ async function withApprovedServer(context: TestContext, id: string, run: (server
       router: async () => ({ routes: [{ kind: "http", host: "127.0.0.1", port: upstream.port }] }),
     });
 
+    await prepare?.(approved);
     await manager.addConfig({ id, transport: "stdio", command, args: [entry, journal] });
     const review = (await manager.getManagementState()).servers[id];
     if (!review) throw new Error("The saved server has no Settings review");
@@ -230,6 +239,8 @@ async function withApprovedServer(context: TestContext, id: string, run: (server
     try {
       await manager.disconnectAll();
     } finally {
+      bindExtensionFileDenies(async () => []);
+      await resetOsSandbox();
       process.execPath = executable;
       configureHostResources(sourceResources);
       sandboxCapability.__resetWindowsSandboxSubstrateForTest();
@@ -307,6 +318,84 @@ describe.runIf(process.platform === "win32")("a local MCP server approved in Set
       expect(upstream.seen).toEqual([target, target]);
       expect((await manager.getManagementState()).servers[id]?.blockedSites).toEqual([OTHER_SITE]);
     });
+  });
+
+  /** Made-up files in the folder the server may write, closed by these saved rules. */
+  const withRules = (...rules: string[]) => async (approved: string): Promise<void> => {
+    mkdirSync(join(approved, "deep"));
+    for (const name of ["key.txt", "fixed.txt", "open.txt"]) writeFileSync(join(approved, "deep", name), name);
+    bindExtensionFileDenies(async () => [savedFileDenies(approved, rules.map(pattern => ({ pattern, action: "deny" as const })))].filter(denies => denies !== undefined));
+  };
+
+  const accessList = (file: string): string => {
+    const { status, stdout } = spawnSync(join(windowsSystemRoot(), "System32", "icacls.exe"), [file], { encoding: "utf8", windowsHide: true });
+    expect(status).toBe(0);
+    return stdout;
+  };
+
+  it("starts with only the files closed that the person closed", { timeout: 240_000 }, async context => {
+    await withApprovedServer(context, "settings-closed", async ({ id, approved, ask }) => {
+      expect(sandboxCapability.isMcpServerWrapped(id)).toBe(true);
+      const file = (name: string): string => join(approved, "deep", name);
+      expect(await ask("read", { file: file("open.txt") })).toEqual({ ok: true, text: "open.txt" });
+      expect(await ask("write", { file: file("open.txt"), text: "changed" })).toEqual({ ok: true });
+      expect(await ask("read", { file: file("key.txt") })).toEqual(REFUSED);
+      expect(await ask("write", { file: file("key.txt"), text: "changed" })).toEqual(REFUSED);
+      expect(await ask("read", { file: file("fixed.txt") })).toEqual({ ok: true, text: "fixed.txt" });
+      expect(await ask("write", { file: file("fixed.txt"), text: "changed" })).toEqual(REFUSED);
+      expect(["open.txt", "key.txt", "fixed.txt"].map(name => readFileSync(file(name), "utf8"))).toEqual(["changed", "key.txt", "fixed.txt"]);
+    }, withRules("Read(deep/key.txt)", "Edit(deep/fixed.txt)"));
+  });
+
+  it.for(["reads", "writes"] as const)("starts beside another one that %s the same folder, and the file stays closed for both", { timeout: 240_000 }, async (use, context) => {
+    let listBefore = "";
+    await withApprovedServer(context, `settings-beside-${use}`, async ({ manager, command, entry, approved, ask }) => {
+      const key = join(approved, "deep", "key.txt"), open = join(approved, "deep", "open.txt");
+      const folders = [dirname(entry), ...(use === "reads" ? [approved] : [])];
+      const second = await spawnMxcBundledHolder({
+        label: "second", command, args: [entry, "second.log"], baseEnv: { SYSTEMROOT: windowsSystemRoot(), PATH: join(windowsSystemRoot(), "System32") }, holderEnv: {},
+        allowRead: folders, ownedReadRoots: folders, allowWrite: use === "writes" ? [approved] : [],
+        egressOwner: { kind: "worker", role: "mcp-server", pluginId: undefined, instanceId: "second" },
+      });
+      try {
+        const answers = createInterface({ input: second.process.stdout })[Symbol.asyncIterator]();
+        const askSecond = async (op: "read" | "write", input: { file: string; text?: string }): Promise<unknown> => {
+          second.process.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { arguments: { op, ...input } } })}\n`);
+          const line = await answers.next();
+          if (line.done === true) throw new Error("The second server ended without an answer");
+          return JSON.parse(JSON.parse(line.value).result.content[0].text);
+        };
+        expect(await ask("read", { file: key })).toEqual(REFUSED);
+        expect(await askSecond("read", { file: key })).toEqual(REFUSED);
+        expect(await ask("read", { file: open })).toEqual({ ok: true, text: "open.txt" });
+        expect(await askSecond("read", { file: open })).toEqual({ ok: true, text: "open.txt" });
+        expect(await askSecond("write", { file: open, text: "open.txt" })).toEqual(use === "writes" ? { ok: true } : REFUSED);
+
+        await manager.disconnectAll();
+        expect(await askSecond("read", { file: key })).toEqual(REFUSED);
+        expect(await askSecond("read", { file: open })).toEqual({ ok: true, text: "open.txt" });
+      } finally { await second.release(); }
+      expect(accessList(key)).toBe(listBefore);
+      expect(readFileSync(key, "utf8")).toBe("key.txt");
+    }, async approved => {
+      await withRules("Read(deep/key.txt)")(approved);
+      listBefore = accessList(join(approved, "deep", "key.txt"));
+    });
+  });
+
+  it("does not start when a rule closes its whole folder, and names the rule", { timeout: 240_000 }, async context => {
+    const run = vi.fn(async () => {});
+    await expect(withApprovedServer(context, "settings-closed-folder", run, withRules("Read(**)"))).rejects.toThrow("Read(**)");
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("does not start with a deny of another source at the same place", { timeout: 240_000 }, async context => {
+    const run = vi.fn(async () => {});
+    await expect(withApprovedServer(context, "settings-older-deny", run, async approved => {
+      await withRules("Read(deep/key.txt)")(approved);
+      await initializeOsSandbox({ allowedDomains: [], denyRead: [join(approved, "deep", "key.txt")], windows: { externalConfinement: true } }, async () => false);
+    })).rejects.toThrow("did not start");
+    expect(run).not.toHaveBeenCalled();
   });
 
   it("keeps a file in its HOME across a stop and a new start", { timeout: 240_000 }, async context => {

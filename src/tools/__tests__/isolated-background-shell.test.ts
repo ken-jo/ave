@@ -7,7 +7,6 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { applyUnansweredCardCloseMinutes, DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES } from "../../shared/unanswered-card-close.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { createEgressAskCallback } from "../../__tests__/support/egress-permission.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { runAdmittedAgentWork } from "../../__tests__/support/agent-observation-admission.js";
 import { ConversationShellRouteStore } from "../../permissions/conversation-shell-route-store.js";
 import { ConversationShellRouteChangedError } from "../../permissions/host-shell-execution-plan-issuance.js";
@@ -45,7 +44,6 @@ vi.mock("../prepared-shell-invocation.js", async importOriginal => {
     },
   };
 });
-withSourceHostResources();
 
 const owner = { sessionId: "6e32bdf1-085f-4cea-8f3a-947755d5d237", turnId: "background-turn", toolUseId: "background-invocation" };
 const route = { kind: "contained", backend: "seatbelt" } as const;

@@ -5,7 +5,6 @@ import { withCurrentShellRuleVersion } from "../../shared/shell-rule-version.js"
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { requiredFixture } from "../../__tests__/support/required-fixture.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { powerShellLiteral } from "../../__tests__/support/powershell-ast.js";
 import * as childProcess from "node:child_process";
 import { ChildProcess, execFileSync } from "node:child_process";
@@ -73,8 +72,6 @@ import { userPermissionContext } from "./tool-context-fixture.js";
 
 vi.mock("node:child_process", { spy: true });
 vi.mock("node:fs", { spy: true });
-
-withSourceHostResources();
 
 type Substrate = "sandbox-active" | "sandbox-unavailable" | "sandbox-off";
 

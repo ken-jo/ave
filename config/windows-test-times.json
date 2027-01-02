@@ -2411,7 +2411,6 @@
     "src/tools/__tests__/mxc-own-computer-job.integration.test.ts": 82,
     "src/tools/__tests__/mxc-parser-policy.integration.test.ts": 210,
     "src/tools/__tests__/mxc-pipe-lifetime.integration.test.ts": 86,
-    "src/tools/__tests__/mxc-protected-read.integration.test.ts": 1654,
     "src/tools/__tests__/mxc-sandbox-home-isolation.integration.test.ts": 271,
     "src/tools/__tests__/mxc-shell-launch-cwd.test.ts": 272,
     "src/tools/__tests__/mxc-shell-launch.test.ts": 6466,

@@ -43,7 +43,6 @@ import { translate } from "../../../i18n/translate.js";
 import { ENTRY_SUBJECT, failureText, warningText } from "../../../ui/renderer/tabs/git-marketplace/labels.js";
 import { afterQueuedCallbacks, deferred } from "../../../__tests__/support/deferred.js";
 import { setupCommittedAveHome } from "../../../__tests__/support/committed-ave-home.js";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { aveHome } from "../../../shared/ave-home.js";
 import { ScriptHookManager } from "../../../hooks/script-hook-manager.js";
 import { ContentLedger, installPayloadDir } from "../../../marketplace/content/ledger.js";
@@ -304,7 +303,6 @@ describe("the press on Install", () => {
 });
 
 describe("agent-plugin credential removal on Windows", () => {
-  withSourceHostResources();
   useConfigurationOwner();
 
   it.runIf(process.platform === "win32").each(["none", "grant deletion", "index write", "grant deletion after rollback"] as const)(
@@ -1817,7 +1815,6 @@ describe("git marketplace IPC boundary", () => {
 });
 
 describe("portable agent plugin lifecycle", () => {
-  withSourceHostResources();
   setupCommittedAveHome("portable-content");
   it.each(["notes.review", "7notes", "con"])("activates, reopens and removes %s through the installed content runtime and Marketplace IPC", async (name) => {
     const home = aveHome();

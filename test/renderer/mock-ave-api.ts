@@ -932,6 +932,7 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
       return () => notificationClickedHandlers.delete(handler);
     }),
     notifyClick: vi.fn(async () => ({ ok: true })),
+    revealNoticeFile: vi.fn(async () => "shown" as const),
 
     starredList: vi.fn(async () => starred),
     listStarred: vi.fn(async () => starred),

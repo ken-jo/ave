@@ -12,6 +12,7 @@ import { authorizeTrustedWindowsStart, getTrustedWindowsRetry, trustedWindowsDes
 import { isMxcHostLimitation, MxcExternalImageLimitationError, MxcImagePathUnverifiedError, MxcProcessContractError, MxcWritableDenyAncestorError, WindowsExtensionDefinitionChangedError, type MxcHostLimitation, type ProtectedNameScope } from "./mxc-extension-errors.js";
 import { assertMxcExtensionSupervisorArtifacts } from "./mxc-extension-process.js";
 import { getUserReadDenies, getUserWriteDenies, userReadDenyCovering } from "./os-sandbox.js";
+import { assertExtensionFoldersOpen, extensionFileDenies } from "./rules/scoped-rule-matcher.js";
 import { canonicalizePathForMatch } from "./sensitive-paths.js";
 import type { WindowsPlatformIncompatibilityCode } from "./mxc-windows.js";
 import { getExtensionBackendPlan, getWindowsSandboxSubstrate } from "./sandbox-capability.js";
@@ -219,10 +220,14 @@ async function startTrustedWindowsExtension<T>(
   };
   const launch = adapter.readDefinition();
   const startKey = input.kind === "plugin-hook" ? JSON.stringify([input.kind, launch.source, input.componentId]) : `${input.kind}:${input.componentId}`;
+  // Without isolation a saved rule holds no single file, but one over what the start needs refuses it, as in the container.
+  let savedDenies = await extensionFileDenies();
   const assertLaunchAllowed = () => {
     const { scripts = [], bootstrapArchive } = launch;
     input.assertDenyRules?.();
-    assertPathsAllowed([launch.command, launch.cwd, ...scripts, ...(bootstrapArchive ? [bootstrapArchive] : []),
+    const needed = [launch.command, launch.cwd, ...scripts, ...(bootstrapArchive ? [bootstrapArchive] : [])];
+    assertExtensionFoldersOpen(savedDenies, needed);
+    assertPathsAllowed([...needed,
       ...(limitation?.scope.flatMap(entry => entry.kind === "required-protected-name" ? [entry.denied] : []) ?? [])]);
   };
   assertLaunchAllowed();
@@ -273,6 +278,9 @@ async function startTrustedWindowsExtension<T>(
       session: { sessionId: session.sessionId, attended: true, abortSignal: signal }, trust,
     });
     if (!permit) throw refusal();
+    // The person may have saved a rule while the card waited.
+    savedDenies = await extensionFileDenies();
+    assertExtensionFoldersOpen(savedDenies, [definition.image.path, definition.cwd.path]);
     const assertDefinitionCurrent = (prepared?: WindowsExtensionInvocation) => {
       signal.throwIfAborted();
       input.assertCurrent();

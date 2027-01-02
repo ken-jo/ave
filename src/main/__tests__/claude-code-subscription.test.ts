@@ -208,18 +208,16 @@ describe("the cache marker across accounts", () => {
   it.each([
     ["a sign-out", (service: SubscriptionRuntimeService) => service.logout("claude-code")],
     ["a new sign-in", (service: SubscriptionRuntimeService) => service.startLogin("claude-code", "browser")],
-  ])("forgets the lifetime and the refusals on %s", async (_name, change) => {
+  ])("starts again with one hour and no refusals on %s", async (_name, change) => {
     const { service, opened } = await claudeService();
     await service.openTextSession({ kind: "subscription", provider: "claude-code" });
     const marks = requiredFixture(opened[0]?.cacheMarks);
-    marks.learn("1h");
-    expect(marks.take()).toBe("1h");
+    marks.learn("5m");
+    expect(marks.take()).toBe("5m");
     marks.refused(); marks.refused();
     expect(marks.take()).toBeUndefined();
     await change(service);
-    expect(marks.take()).toBeUndefined();
-    marks.learn("5m");
-    expect(marks.take()).toBe("5m");
+    expect(marks.take()).toBe("1h");
   });
 });
 

@@ -19,9 +19,6 @@ import { PluginBundleLifecycle } from "../../plugins/plugin-bundle-lifecycle.js"
 import { ToolExecutor } from "../executor.js";
 import { ToolRegistry } from "../registry.js";
 import { userPermissionContext } from "./tool-context-fixture.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
-
-withSourceHostResources();
 
 const URL_OF_SERVER = "https://mcp.example.test/rpc";
 const DIGEST = "b".repeat(64);

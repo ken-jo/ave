@@ -16,7 +16,6 @@ import { deferred } from "../../__tests__/support/deferred.js";
 import { planWindowsExtensionHolder } from "../../permissions/mxc-extension-readiness.js";
 import { __issueHostShellExecutionPlanForTest } from "../../permissions/sandbox-capability.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { commitWindowsExtensionStart, publishWindowsExtensionBootLauncher } from "../../permissions/windows-extension-start-integrity.js";
 
 const state = vi.hoisted(() => ({
@@ -177,8 +176,6 @@ function fakeHolder(run: FakeRun = {}) {
   };
   return { holder, input: () => input };
 }
-
-withSourceHostResources();
 
 beforeEach(() => {
   setProcessPlatform("win32");

@@ -2,9 +2,11 @@
 import { t } from "../../i18n/index.js";
 import { isEntryMissing } from "../../lib/entry-state.js";
 import { isAveHomeInputRecorded, readAveHomeInput, type AveHomeInput, type AveHomeTrustReason } from "../../shared/ave-home-trust.js";
+import { classifyWindowsSpelling } from "../../shared/windows-paths/spelling.js";
 import type { PermissionRule } from "../permission-manager.js";
 import { isShellExecutableIdentity } from "./git-bash-executable.js";
 import {
+  namesShare,
   ENFORCED_RULE_KINDS,
   RuleSpecifierError,
   formatRuleSpecifier,
@@ -138,7 +140,16 @@ export function validatePermissionRule(rule: unknown): PermissionRule {
   return candidate as unknown as PermissionRule;
 }
 
+function isOtherComputer(path: string): boolean {
+  const spelling = classifyWindowsSpelling(path, "win32");
+  return spelling.kind === "share" && !spelling.loopback;
+}
+
 function assertStorableSpecifier(pattern: string, spec: RuleSpecifier, action: PermissionRuleAction): void {
+  // Only a rule that closes may name a share, and only where such a name is a place. A share of this computer is a second name of a local drive.
+  if (namesShare(spec) && (action !== "deny" || process.platform !== "win32" || !isOtherComputer(pattern.slice(pattern.indexOf("(") + 1)))) {
+    throw new RuleSpecifierError(pattern, "path must be normalized");
+  }
   if (formatRuleSpecifier(spec) !== pattern) {
     throw new RuleSpecifierError(pattern, `not in canonical form (expected ${formatRuleSpecifier(spec)})`);
   }

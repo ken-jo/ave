@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRationaleHostRuntime } from "../../__tests__/support/rationale-host-runtime.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { toolUseAnswer } from "../../__tests__/support/standing-answer.js";
 import { t } from "../../i18n/index.js";
@@ -15,8 +14,6 @@ import { authorizeToolInvocation, type AuthorizationStageContext } from "../invo
 import type { InvocationRunnerServices } from "../invocation-services.js";
 import { userPermissionContext } from "./tool-context-fixture.js";
 import { answeredApprovalDecision, answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
-
-withSourceHostResources();
 
 
 let directory: string;

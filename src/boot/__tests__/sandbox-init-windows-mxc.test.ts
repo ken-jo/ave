@@ -16,7 +16,6 @@ import { setProcessPlatform } from "../../__tests__/support/process-platform.js"
 import { MxcCapabilityUnavailableError, MxcImagePathUnverifiedError } from "../../permissions/mxc-extension-errors.js";
 import { t } from "../../i18n/index.js";
 import { createBootHostFixture, createDesktopHostFixture } from "../../__tests__/support/host-runtime.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import {
   createSandboxBootHarness,
@@ -207,8 +206,6 @@ const MXC_OLD = { state: "unavailable", reason: "container-unavailable", windows
 const NO_CONTAINER = { ...MXC_OLD, baseContainerApiPresent: false, containerBackendAbsent: true };
 
 let harness: SandboxBootHarness;
-
-withSourceHostResources();
 
 beforeAll(() => {
   // Cache the host's native binding before the boot cases impersonate win32.

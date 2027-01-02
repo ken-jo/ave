@@ -38,8 +38,6 @@ import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import type { MxcEarlyStartAnswer } from "./mxc-start-watch.js";
 import { compileGlobMatcher, globToRegExp } from "../lib/glob-matcher.js";
 import { isPlainWindowsPathComponent } from "../shared/windows-paths/spelling.js";
-import { GIT_CONTROL_ENTRIES, SANDBOX_BARE_REPOSITORY_ENTRIES, createSensitivePathMatcher, protectedControlEntryFor } from "./sensitive-paths.js";
-import { SANDBOX_LOADER_ENTRIES, SANDBOX_NAMED_ENTRIES } from "./sandbox-write-policy.js";
 import type {
   MxcRawIpProbeVerdict, MxcRawIpTarget, MxcRawIpUnknownReason, SandboxMxcUnavailableReason,
 } from "../shared/sandbox-capability-info.js";
@@ -1067,11 +1065,6 @@ function expandPatternDenies(
   allowWritableMatches = false,
   // Whether a lookup of the path opens an object; a `~digit` name it opens that no listing holds is a short name.
   named?: (path: string) => boolean,
-  strict?: {
-    readonly roots?: readonly string[];
-    readonly spend: () => void;
-    readonly visit?: (directory: string, entry: MxcDirectoryEntry) => boolean;
-  },
   matchedFolders: readonly MxcMatchedFolder[] = [],
   limit = MXC_PATTERN_WALK_LIMIT,
 ): { readonly matches: string[]; readonly outcomes: ReadonlyMap<string, PatternOutcome> } {
@@ -1080,7 +1073,6 @@ function expandPatternDenies(
   const outcomes = new Map<string, PatternOutcome>();
   const walkRoots = new Map<string, { readonly root: string; readonly pattern: string }>();
   const addRoot = (root: string, pattern: string): void => {
-    strict?.spend();
     let present: boolean;
     try { present = exists(root); }
     catch (error) { throw patternDenyRefusal(pattern, errorMessage(error)); }
@@ -1114,8 +1106,7 @@ function expandPatternDenies(
     }
     outcomes.set(requested, "walked");
   }
-  for (const root of strict?.roots ?? []) walkRoots.set(foldPath(root), { root, pattern: root });
-  if ((compiled.length === 0 && strict?.roots === undefined) || list === undefined) return { matches: [], outcomes };
+  if (compiled.length === 0 || list === undefined) return { matches: [], outcomes };
   const matched = patternMatcher(compiled);
   const known = matchedFolders.filter(({ folder }) => grants.some(rule => foldPath(rule.path) === foldPath(folder)));
   for (const [key, { root }] of walkRoots) if (known.some(({ folder }) => isWindowsPathAtOrUnder(root, folder))) walkRoots.delete(key);
@@ -1130,7 +1121,6 @@ function expandPatternDenies(
   });
   let visited = 0;
   for (const { root, pattern } of walkRoots.values()) {
-    strict?.spend();
     const pending = [root];
     if (matched(root, winPath.basename(root))) { out.push(root); continue; }
     for (let directory = pending.pop(); directory !== undefined; directory = pending.pop()) {
@@ -1142,15 +1132,8 @@ function expandPatternDenies(
         if (entries === undefined) continue;
         listed.add(foldPath(directory));
         for (const entry of entries) {
-          strict?.spend();
           if (++visited > limit) break;
-          const name = entry.name.toLowerCase();
-          if (strict !== undefined && names.has(name)) throw new Error("Ambiguous case-equivalent directory entries");
-          names.add(name);
-          if (strict?.visit !== undefined) {
-            if (strict.visit(directory, entry) && entry.kind === "directory") pending.push(winPath.join(directory, entry.name));
-            continue;
-          }
+          names.add(entry.name.toLowerCase());
           const path = `${directory}${directory.endsWith("\\") ? "" : "\\"}${entry.name}`;
           if (entry.kind === "reparse-directory" || matched(path, entry.name)) out.push(path);
           else if (entry.kind === "directory") pending.push(path);
@@ -1158,7 +1141,7 @@ function expandPatternDenies(
       }
       catch (error) {
         // Removed since its parent was listed: nothing is left to deny.
-        if (strict === undefined && errorCode(error) === "ENOENT") continue;
+        if (errorCode(error) === "ENOENT") continue;
         throw patternDenyRefusal(pattern, `cannot list ${directory} under ${root}: ${errorMessage(error)}`);
       }
       if (visited > limit) throw patternDenyRefusal(pattern, `more than ${limit} entries to check under ${root}`);
@@ -1193,7 +1176,7 @@ export function matchReadPatterns(folder: string, rules: readonly string[]): Mxc
       if (over !== undefined) return { closedBy: ruleOf.get(over.requested) ?? over.requested };
       const present = (path: string): boolean => localFs.lstat(admitLocalRoute(path, { projectMissing: true }).verdict) !== undefined;
       const { matches } = expandPatternDenies(patterns, grants.map(({ target }) => ({ path: target, kind: "readonly" as const })),
-        present, listMxcPatternDirectory, true, present, undefined, [], MXC_FOLDER_WALK_LIMIT);
+        present, listMxcPatternDirectory, true, present, [], MXC_FOLDER_WALK_LIMIT);
       if (JSON.stringify(matches).length > MXC_FOLDER_MATCH_CHARACTERS) {
         return { closedBy: ruleOf.get(broadestPattern(patterns, matches)) ?? "" };
       }
@@ -1398,11 +1381,10 @@ export function isMxcReadPattern(path: string): boolean {
     : !/^[\\/]|:/u.test(spelling);
 }
 
-function* listMxcPatternDirectory(directory: string, strict = false, record?: MxcPolicyRecord): Iterable<MxcDirectoryEntry> {
+function* listMxcPatternDirectory(directory: string, record?: MxcPolicyRecord): Iterable<MxcDirectoryEntry> {
   const route = admitLocalRoute(directory);
   if (route.followedLink) throw new Error("A directory changed while expanding a read deny");
   if ((record === undefined ? localFs.lstat(route.verdict) : record.stamp(route.verdict.path))?.isDirectory() !== true) {
-    if (strict) throw new Error("Listed directory changed");
     return;
   }
   const opened = localFs.opendir(route.verdict);
@@ -1417,10 +1399,7 @@ function* listMxcPatternDirectory(directory: string, strict = false, record?: Mx
       // A link can become a folder in place, which its own time shows and its parent's does not.
       const target = record === undefined ? localFs.lstat(admitLocalPath(path)) : record.stamp(path);
       // Removed since the listing: nothing is left to deny.
-      if (target === undefined) {
-        if (strict) throw new Error("Listed reparse entry changed");
-        continue;
-      }
+      if (target === undefined) continue;
       yield { name: entry.name, kind: target.isSymbolicLink() ? "link" : target.isDirectory() ? "reparse-directory" : "file" };
     }
   } finally {
@@ -1448,8 +1427,9 @@ function obligationRowsOf(model: PolicyModel): {
   for (const row of model.rows) {
     const spelling = { path: expandMxcPolicyPath(row.path), literal: true } as const;
     if (isPolicyFloorRow(row)) {
+      const mark = row.savedRule === undefined ? {} : { savedRule: row.savedRule };
       if (row.access === "ro") {
-        rows.push({ spelling, polarity: { effect: "deny", access: "write" }, source: "per-command" });
+        rows.push({ spelling, polarity: { effect: "deny", access: "write" }, source: "per-command", ...mark });
         if (row.reason === "required-write-deny") required.add(spelling.path);
         else otherWriteDenies.add(foldPath(spelling.path));
         if (row.ownWorktreeConfig === true) ownWorktreeConfigs.add(foldPath(spelling.path));
@@ -1458,8 +1438,8 @@ function obligationRowsOf(model: PolicyModel): {
         patterns.add(patternSpelling(row.path));
         if (row.reason === "user-deny") userPatterns.add(patternSpelling(row.path));
       } else {
-        const source = row.reason === "secrets" ? "floor" : row.reason === "user-deny" ? "settings" : "read-mask";
-        rows.push({ spelling, polarity: { effect: "deny", access: "read" }, source });
+        const source = row.reason === "secrets" ? "floor" : row.reason !== "user-deny" ? "read-mask" : row.openToEveryContainer ? "saved-system-file" : "settings";
+        rows.push({ spelling, polarity: { effect: "deny", access: "read" }, source, ...mark });
       }
     } else if (row.reason === "floor-pierce") {
       // The saved-session read exception is withheld on Windows.
@@ -1626,98 +1606,6 @@ export interface MxcRankedPath {
   readonly requiredWriteDeny?: true;
 }
 
-export interface MxcProtectedReadScan {
-  readonly deadline: number;
-  readonly signal?: AbortSignal;
-  readonly gitLayouts?: readonly Readonly<{ marker: string; gitdir: string; common: string }>[];
-  readonly requiredPaths?: readonly string[];
-  /** Named targets outside the project. The folders among them share a small entry limit of their own. */
-  readonly namedReads?: readonly string[];
-}
-
-const MXC_NAMED_READ_LIMIT = 1_000;
-
-export class MxcProtectedReadCoverageError extends Error {
-  constructor(cause: unknown) {
-    super(`Incomplete protected read coverage: ${errorMessage(cause)}`, { cause });
-  }
-}
-
-function scanProtectedReadRows(
-  grants: readonly AdmittedObligation[], masks: readonly AdmittedObligation[], spend: () => void,
-  gitLayouts: NonNullable<MxcProtectedReadScan["gitLayouts"]>, list: (directory: string) => Iterable<MxcDirectoryEntry>,
-): { readonly denies: readonly AdmittedObligation[]; readonly classes: ReadonlyMap<string, string> } {
-  const matchSensitive = createSensitivePathMatcher("read", undefined, path => path, { inspectKeyMaterial: false });
-  const controls = [...SANDBOX_LOADER_ENTRIES, ...SANDBOX_NAMED_ENTRIES];
-  const gitControls: readonly string[] = [...GIT_CONTROL_ENTRIES, "info/attributes", "ave.id", "ave-pins"];
-  const classes = new Map<string, string>();
-  const knownMarkers = new Set(gitLayouts.map(layout => {
-    spend();
-    return foldPath(layout.marker);
-  }));
-  const seen = new Map<string, { readonly path: string; readonly kind: "file" | "directory" }>();
-  const contexts = new Set<string>();
-  const coveredByMask = (path: string): boolean => masks.some(mask => isWindowsPathAtOrUnder(path, mask.target)
-    && !grants.some(grant => strictlyUnder(grant.target, mask.target) && isWindowsPathAtOrUnder(path, grant.target)));
-  const visit = (path: string, kind: MxcDirectoryEntry["kind"]): boolean => {
-    if (coveredByMask(path)) return false;
-    if (kind === "link" || kind === "reparse-directory") throw new Error("Unverified link or reparse entry in readable reach");
-    const key = foldPath(path);
-    const normalized = `/${key.replaceAll("\\", "/")}/`;
-    const name = winPath.basename(path).toLowerCase();
-    const prior = seen.get(key);
-    if (prior !== undefined && (prior.kind !== kind || prior.path !== path)) throw new Error("Conflicting directory entry spellings");
-    if (prior === undefined) {
-      spend();
-      const stats = localFs.lstat(admitLocalPath(path));
-      if (stats === undefined || (kind === "directory" ? !stats.isDirectory() : !stats.isFile())) {
-        throw new Error("Listed entry changed");
-      }
-      if (kind === "file" && stats.nlink !== 1) throw new Error("File link equivalence is unverified");
-      if (kind === "file" && name === ".git" && !knownMarkers.has(key)) throw new Error("Git marker routing is unverified");
-      seen.set(key, { path, kind });
-      const matched = matchSensitive(path) ?? protectedControlEntryFor(path, value => value)
-        ?? controls.find(entry => normalized.includes(`/${entry}/`));
-      if (matched !== undefined) classes.set(path, matched);
-      if (name === "head" && kind === "file") contexts.add(winPath.dirname(path));
-    }
-    // One deny row covers a matched folder. A readable hard link to a file below it still refuses by its link count.
-    return kind === "directory" && !classes.has(path);
-  };
-  for (const grant of grants) {
-    spend();
-    if (grant.kind === "missing") throw new Error("Unverified vacant read grant");
-    visit(grant.target, grant.kind === "dir" ? "directory" : "file");
-  }
-  expandPatternDenies([], [], () => true, list, true, undefined, {
-    roots: grants.filter(grant => grant.kind === "dir" && !coveredByMask(grant.target)).map(grant => grant.target),
-    spend,
-    visit: (directory, entry) => visit(winPath.join(directory, entry.name), entry.kind),
-  });
-  // A bare store is recognized by its layout. Individually admitted linked stores carry the same local control names.
-  const kindAt = (root: string, entry: string) => seen.get(foldPath(winPath.join(root, entry)))?.kind;
-  const directories = new Set([...gitLayouts.flatMap(layout => [layout.gitdir, layout.common]),
-    ...[...contexts].filter(root => SANDBOX_BARE_REPOSITORY_ENTRIES.every(entry =>
-      kindAt(root, entry) === (entry === "objects" || entry === "refs" ? "directory" : "file")))]);
-  for (const root of directories) {
-    for (const entry of gitControls) {
-      spend();
-      const match = seen.get(foldPath(winPath.join(root, entry)));
-      if (match !== undefined) classes.set(match.path, `git-control:${entry}`);
-    }
-  }
-  const matched = admitMxcObligationRows([...classes.keys()].sort().map(path => {
-    spend();
-    return { spelling: { path, literal: true }, polarity: { effect: "deny", access: "read" }, source: "protected-launch-read" };
-  }));
-  requireEnforceable(matched);
-  const denies = consumeObligations(matched, "mxc-launch");
-  if (denies.length !== classes.size || denies.some(deny => deny.kind === "missing" || !classes.has(deny.target))) {
-    throw new Error("Protected entry changed during policy assembly");
-  }
-  return { denies, classes };
-}
-
 /** The rows a model asks a container policy for, as one text to compare. */
 export function mxcPolicyQuestion(model: PolicyModel): string {
   const { rows, patterns, userPatterns, required, otherWriteDenies, ownWorktreeConfigs } = obligationRowsOf(model);
@@ -1727,20 +1615,15 @@ export function mxcPolicyQuestion(model: PolicyModel): string {
 export function rankMxcFilesystem(
   model: PolicyModel,
   retainPaths?: (paths: readonly MxcRankedPath[]) => void,
-  discoveryOrScan?: MxcGitDiscoveryScope | MxcProtectedReadScan,
-  protectedReadScan?: MxcProtectedReadScan,
+  gitDiscovery?: MxcGitDiscoveryScope,
   matchedFolders: readonly MxcMatchedFolder[] = [],
   record?: MxcPolicyRecord,
 ): MxcFilesystemGrants {
-  const gitDiscovery = discoveryOrScan !== undefined && "project" in discoveryOrScan ? discoveryOrScan : undefined;
-  const scan = discoveryOrScan !== undefined && "deadline" in discoveryOrScan ? discoveryOrScan : protectedReadScan;
   return withLocalityDecision(() => {
     const { patterns, userPatterns, required, otherWriteDenies, ownWorktreeConfigs, rows } = obligationRowsOf(model);
     const measured = gitDiscovery === undefined ? undefined : measureMxcGitMarkers(gitDiscovery);
     record?.ask(mxcPolicyQuestion(model));
     record?.observeMarkers(measured?.present ?? []);
-    // The scan judges each file by itself, such as its link count, which no folder shows.
-    if (scan !== undefined) record?.leaveUnchecked("protected read scan");
     const markers = measured?.markers ?? [];
     const discoveryRows = markers.map(({ path }): ObligationRow => ({
       spelling: { path, literal: true }, polarity: { effect: "deny", access: "write" }, source: "git-discovery",
@@ -1758,28 +1641,8 @@ export function rankMxcFilesystem(
         || (marker.vacant && windowsPathKey(entry.anchorTarget) !== windowsPathKey(marker.parent))
         || marker.vacant !== (entry.kind === "missing")) throw gitDiscoveryParentRefused(marker.path);
     }
-    if (scan === undefined) {
-      return rankAdmittedMxcFilesystem(admitted, patterns, userPatterns, required, otherWriteDenies, ownWorktreeConfigs, retainPaths, gitDiscovery,
-        undefined, undefined, undefined, undefined, matchedFolders, record);
-    }
-    try {
-      scan.signal?.throwIfAborted();
-      let visited = 0;
-      const assertWithinDeadline = (): void => {
-        if (performance.now() >= scan.deadline) throw new Error("Protected read walk exceeded its deadline");
-        scan.signal?.throwIfAborted();
-      };
-      const spend = (): void => {
-        if (++visited > MXC_PATTERN_WALK_LIMIT) throw new Error("Protected read walk exceeds the entry ceiling");
-        assertWithinDeadline();
-      };
-      const ranked = rankAdmittedMxcFilesystem(admitted, patterns, userPatterns, required, otherWriteDenies, ownWorktreeConfigs,
-        retainPaths, gitDiscovery, spend, scan.gitLayouts, scan.requiredPaths, scan.namedReads);
-      assertWithinDeadline();
-      return ranked;
-    } catch (error) {
-      throw new MxcProtectedReadCoverageError(error);
-    }
+    return rankAdmittedMxcFilesystem(admitted, patterns, userPatterns, required, otherWriteDenies, ownWorktreeConfigs, retainPaths, gitDiscovery,
+      matchedFolders, record);
   });
 }
 
@@ -1798,10 +1661,6 @@ function rankAdmittedMxcFilesystem(
   ownWorktreeConfigs: ReadonlySet<string>,
   retainPaths?: (paths: readonly MxcRankedPath[]) => void,
   gitDiscovery?: MxcGitDiscoveryScope,
-  spend?: () => void,
-  gitLayouts: NonNullable<MxcProtectedReadScan["gitLayouts"]> = [],
-  requiredPaths: readonly string[] = [],
-  namedReads: readonly string[] = [],
   matchedFolders: readonly MxcMatchedFolder[] = [],
   record?: MxcPolicyRecord,
 ): MxcFilesystemGrants {
@@ -1819,7 +1678,7 @@ function rankAdmittedMxcFilesystem(
   const sessionRoot = requestedPierces.length > 0 ? sessionStorePath() : undefined;
   const pierces = requestedPierces.filter(entry => sessionRoot === undefined || !isWindowsPathAtOrUnder(entry.target, sessionRoot));
   for (const pierce of pierces) {
-    const rule = allReadDenies.find(deny => deny.origin.source === "settings" && within(deny, pierce));
+    const rule = allReadDenies.find(deny => (deny.origin.source === "settings" || deny.origin.source === "saved-system-file") && within(deny, pierce));
     if (rule !== undefined) throw userDenyCoversPierce(rule.origin.row, pierce.origin.row);
   }
   const baseAllows = entries.filter(entry => entry.polarity.effect === "allow" && entry.polarity.access !== "lookup" && entry.kind !== "missing"
@@ -1851,21 +1710,6 @@ function rankAdmittedMxcFilesystem(
     if (unrepresentable !== undefined) throw new Error(t("sandboxPolicy.windowsProtectedWriteRefused", { path: unrepresentable.target }));
   }
   const discoveryReach = [...baseAllows, ...markerReads];
-  const strictLister = (): ((directory: string) => Iterable<MxcDirectoryEntry>) => {
-    let named = 0;
-    return directory => {
-      const entries = listMxcPatternDirectory(directory, true);
-      if (!namedReads.some(path => isWindowsPathAtOrUnder(directory, path))
-        || baseAllows.some(grant => grant.polarity.access === "write" && isWindowsPathAtOrUnder(directory, grant.target))) return entries;
-      return (function* () {
-        for (const entry of entries) {
-          if (++named > MXC_NAMED_READ_LIMIT) throw new Error(`The named folder holds more than ${MXC_NAMED_READ_LIMIT} entries`);
-          yield entry;
-        }
-      })();
-    };
-  };
-  const listForPatterns = spend === undefined ? (directory: string) => listMxcPatternDirectory(directory, false, record) : strictLister();
   let patterns: CanonicalPatternDeny[] = [];
   let patternOutcomes: ReadonlyMap<string, PatternOutcome> = new Map();
   const patternDenies = requestedPatterns.length === 0 ? [] : withLocalityDecision(() => {
@@ -1901,12 +1745,9 @@ function rankAdmittedMxcFilesystem(
           // Without a fresh identity match, use the usual directory checks.
         }
       }
-      return listForPatterns(directory);
+      return listMxcPatternDirectory(directory, record);
     }, true,
-    path => {
-      spend?.();
-      return localFs.lstat(admitLocalRoute(path, { projectMissing: true }).verdict) !== undefined;
-    }, spend === undefined ? undefined : { spend },
+    path => localFs.lstat(admitLocalRoute(path, { projectMissing: true }).verdict) !== undefined,
     matchedFolders.filter(known => requestedPatterns.every(pattern => known.patterns.includes(pattern))));
     patternOutcomes = outcomes;
     const matched = admitObligations({ purpose: "mxc-launch", principal: "mxc", rows: matches.map(path => ({
@@ -1917,11 +1758,11 @@ function rankAdmittedMxcFilesystem(
     return consumeObligations(matched, "mxc-launch").filter(deny => deny.kind !== "missing");
   });
   const allows = baseAllows.filter(grant => !patternDenies.some(deny => within(deny, grant)));
-  let writes = allows.filter(entry => entry.polarity.access === "write" && !writeDenies.some(deny => within(deny, entry)));
+  const writes = allows.filter(entry => entry.polarity.access === "write" && !writeDenies.some(deny => within(deny, entry)));
   const heldMarkers = markerReads.filter(entry => !patternDenies.some(deny => within(deny, entry)));
-  let reads = [...allows.filter(entry => !writes.includes(entry)), ...heldMarkers];
+  const reads = [...allows.filter(entry => !writes.includes(entry)), ...heldMarkers];
   const activeReadDenies = [...readDenies.filter(deny => allows.some(grant => inside(grant, deny))), ...patternDenies];
-  const denied = [...activeReadDenies];
+  const denied = [...activeReadDenies, ...readDenies.filter(deny => deny.origin.source === "saved-system-file" && deny.kind === "file" && !activeReadDenies.includes(deny))];
   const heldAbsent = heldMarkers.filter(entry => entry.kind === "missing" && writes.some(grant => inside(grant, entry)));
   const markerKeys = new Set(heldMarkers.map(entry => windowsPathKey(entry.target)));
   // By object: another row may spell the same name through a link.
@@ -1942,37 +1783,6 @@ function rankAdmittedMxcFilesystem(
   }
   for (const deny of readDenies) {
     if (!denied.includes(deny) && reads.some(grant => inside(grant, deny))) denied.push(deny);
-  }
-  // Discovery rows held for vacancy block creation. Pattern reach includes them, but the object walk does not. The same goes for the
-  // absent names held above: there is no content to scan, and a name that appears is found through its folder, stays under the deny on `.git`, or meets its watch.
-  const protectedReads = spend === undefined ? undefined : scanProtectedReadRows(
-    [...writes, ...reads].filter(entry => (entry.origin.source !== "git-discovery" || entry.kind !== "missing") && !heldAbsent.includes(entry)),
-    denied, spend, gitLayouts, strictLister(),
-  );
-  const coveredVacantMarkers = new Set<AdmittedObligation>();
-  if (protectedReads !== undefined) {
-    if (protectedReads.denies.some(deny => requiredPaths.some(path => isWindowsPathAtOrUnder(path, deny.target)))) {
-      throw new Error("Protected read deny covers a required launch path");
-    }
-    const survives = (grant: AdmittedObligation): boolean => !protectedReads.denies.some(deny => {
-      if (obligationWithin(deny, grant) && !isWindowsPathAtOrUnder(grant.target, deny.target)) {
-        throw new Error("Protected object is reachable through another grant spelling");
-      }
-      return isWindowsPathAtOrUnder(grant.target, deny.target);
-    });
-    writes = writes.filter(survives);
-    reads = reads.filter(grant => {
-      if (survives(grant)) return true;
-      if (grant.origin.source === "git-discovery" && grant.kind === "missing") {
-        if (protectedReads.denies.some(deny => foldPath(deny.target) === foldPath(grant.target))) {
-          throw gitDiscoveryParentRefused(grant.target);
-        }
-        // The existing ancestor's deny blocks creation too. An exact read row would reopen it.
-        coveredVacantMarkers.add(grant);
-      }
-      return false;
-    });
-    denied.push(...protectedReads.denies);
   }
   const firstMissingOf = (deny: AdmittedObligation): string =>
     winPath.join(deny.anchorTarget, winPath.relative(deny.anchorTarget, deny.target).split("\\")[0] ?? "");
@@ -2011,7 +1821,7 @@ function rankAdmittedMxcFilesystem(
     && foldPath(deny.anchorTarget) === foldPath(winPath.dirname(deny.target)) && writes.some(grant => inside(grant, deny)));
   const watchedRows = [...watched, ...heldAbsent, ...deniedVacantMarkers].map(deny => ({ path: deny.target, anchor: deny.anchorTarget,
     volumeSerial: deny.anchor.volumeSerial, fileId: deny.anchor.fileId }));
-  const coveredVacantPaths = new Set([...coveredVacantMarkers, ...deniedVacantMarkers].map(marker => foldPath(marker.target)));
+  const deniedVacantPaths = new Set(deniedVacantMarkers.map(marker => foldPath(marker.target)));
   const seenWatches = new Set<string>();
   const deniedPathsByName = dedupe(raised);
   const isDenied = indexMxcPaths(deniedPathsByName);
@@ -2019,7 +1829,7 @@ function rankAdmittedMxcFilesystem(
     const key = foldPath(row.path);
     if (seenWatches.has(key)) return false;
     seenWatches.add(key);
-    return coveredVacantPaths.has(key) || !isDenied(row.path);
+    return deniedVacantPaths.has(key) || !isDenied(row.path);
   });
   const result: MxcFilesystemGrants = {
     readwrite,
@@ -2040,13 +1850,11 @@ function rankAdmittedMxcFilesystem(
     const heldReadOnly = result.readonly.some(path => windowsPathKey(path) === windowsPathKey(marker.target))
       && !result.denied.some(path => isWindowsPathAtOrUnder(marker.target, path)
         && !baseAllows.some(grant => strictlyUnder(grant.target, path) && within(grant, marker)));
-    const heldByProtectedDeny = coveredVacantMarkers.has(marker)
-      && result.denied.some(path => isWindowsPathAtOrUnder(marker.target, path));
-    if ((!heldReadOnly && !heldByProtectedDeny) || result.readwrite.some(path => isWindowsPathAtOrUnder(path, marker.target))) {
+    if (!heldReadOnly || result.readwrite.some(path => isWindowsPathAtOrUnder(path, marker.target))) {
       throw new Error(t("sandboxPolicy.windowsProtectedWriteRefused", { path: marker.target }));
     }
   }
-  assertMxcDenyOutcomes({ denies: [...allReadDenies, ...writeDenies, ...patternDenies, ...(protectedReads?.denies ?? [])], exceptions, patterns,
+  assertMxcDenyOutcomes({ denies: [...allReadDenies, ...writeDenies, ...patternDenies], exceptions, patterns,
     outcomes: patternOutcomes, reachable: discoveryReach, reach: allows, result });
   if (retainPaths !== undefined) {
     const emitted = new Set([...result.readwrite, ...result.readonly, ...result.denied].map(foldPath));
@@ -2056,13 +1864,11 @@ function rankAdmittedMxcFilesystem(
           && !otherWriteDenies.has(foldPath(entry.obligation.origin.row))
           ? { ...entry, requiredWriteDeny: true as const } : entry
       ))]
-      .filter(({ path }) => emitted.has(foldPath(path)))
-      .concat([...coveredVacantMarkers].map(obligation => ({ path: obligation.target, obligation }))));
+      .filter(({ path }) => emitted.has(foldPath(path))));
   }
   if (process.platform === "win32") {
     const identities = allows.map(entry => [entry.target, entry.identity]);
-    rankedGrantIdentities.set(result, JSON.stringify(protectedReads === undefined ? identities : [identities,
-      protectedReads.denies.map(entry => [entry.target, entry.identity, entry.changeTime, protectedReads.classes.get(entry.target)])]));
+    rankedGrantIdentities.set(result, JSON.stringify(identities));
   }
   return result;
 }

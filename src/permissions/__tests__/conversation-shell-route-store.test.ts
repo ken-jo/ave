@@ -2,12 +2,10 @@ import { join } from "node:path";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { withholdSessionAuthorityFor } from "../../shared/turn-extension-policy.js";
 import { PermissionManager } from "../permission-manager.js";
 import { endRun, registerRunSession } from "../run-grants.js";
 
-withSourceHostResources();
 import { ConversationShellRouteStore } from "../conversation-shell-route-store.js";
 
 describe("conversation shell route", () => {

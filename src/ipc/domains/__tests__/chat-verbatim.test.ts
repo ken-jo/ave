@@ -2,7 +2,6 @@ import { EventEmitter } from "node:events";
 import { spendUserKeyboardIntent } from "../../../shared/keyboard-intent.js";
 import { installNativeChatWindow, invokeNativeChatHandler as invokeRegisteredHandler } from "../../../__tests__/support/native-chat-window.js";
 import { afterAll, afterEach, beforeAll, onTestFinished, describe, it, expect, vi, beforeEach } from "vitest";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { withInProcessFileQueue } from "../../../lib/with-file-lock.js";
 import { SessionRepository } from "../../../memory/session-repository.js";
 import { ConversationLoop } from "../../../engine/conversation-loop.js";
@@ -67,7 +66,6 @@ vi.mock("../../../shared/chat-history.js", () => ({
 }));
 // Authorize an explicit project so metadata tests exercise the real workspace authority.
 let explicitTestProjectRoot: string | undefined;
-withSourceHostResources();
 afterAll(() => {
   if (explicitTestProjectRoot !== undefined) {
     expect(existsSync(explicitTestProjectRoot), "Explicit project fixture must be removed").toBe(false);

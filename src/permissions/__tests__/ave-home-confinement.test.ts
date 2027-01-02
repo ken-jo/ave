@@ -9,12 +9,9 @@ import { ensureAveHomePrivate, setAveHomePrivacyAtBoot, _resetAveHomePrivacyForT
 import { useTempDirs, useTempPaths } from "../../__tests__/test-helpers.js";
 import * as policyHome from "../../shared/policy-home.js";
 import * as hostScriptRuntime from "../../main/host-script-runtime.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { assertExtensionStartAllowed, initializeOsSandbox, isOsSandboxActive, resetOsSandbox } from "../os-sandbox.js";
 import { setPluginWorkerConfinementRequestedAtBoot, __resetSandboxRequestedAtBootForTest } from "../sandbox-capability.js";
-
-withSourceHostResources();
 
 
 // Simulated win32 on a POSIX host: drive-path math, an empty simulated drive, the sandbox runtime resolved on it, and spelling-only stamp pins.

@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import { buildMxcShellRequest, rankMxcFilesystem } from "../mxc-windows.js";
 import { buildMxcConfinedChildRequest } from "../mxc-confined-child-request.js";
 import { shellPolicyModel } from "../../tools/mxc-shell-launch.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { MXC_FIXTURE_BOOTSTRAP, MXC_FIXTURE_IMAGE_IDENTITY } from "../../__tests__/support/mxc-supervisor.js";
 
 // D-L5 condition 1: these literals were produced by this same test at f8b5035bea (main before 8b).
@@ -13,7 +12,6 @@ const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
 describe.runIf(process.platform === "win32")("agent and job container grants stay as on main (D-L5)", () => {
-  withSourceHostResources();
   it("serializes the agent shell request filesystem byte-for-byte as before", () => {
     const root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-golden-")));
     roots.push(root);

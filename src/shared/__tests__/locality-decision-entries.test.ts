@@ -20,7 +20,7 @@ const entries: Readonly<Record<string, readonly string[]>> = {
   "src/sandbox/path-validator.ts": ["validateInDecision(path, cwd", "admitWindowsLookupPaths([path], \"preview\""],
   "src/permissions/rules/shell-rule-approval.ts": ["decodePowerShellEncodedCommands(command, dialect)", "exactRuleOf(dialect, command, cwd", "shellRuleCoversParsedCommand(dialect, pattern, action, command, cwd, commandSyntax("],
   "src/permissions/rules/shell-exfiltration.ts": ["inspectStatement(statement, cwd, context, single", "fileTransferOption(originalToken)", "nativePathProbe(candidate, cwd, context)"],
-  "src/permissions/rules/powershell-exfiltration.ts": ["inspectParsed(asPowerShellCommand(input)", "inspectPowerShellPermissionPathsInDecision(...args)"],
+  "src/permissions/rules/powershell-exfiltration.ts": ["inspectParsed(merged", "inspectPowerShellPermissionPathsInDecision(...args)"],
   "src/tools/shell-path-policy.ts": ["findShellPathPolicyViolationInDecision(...args)"],
   "src/tools/pipeline/path-extraction.ts": ["findShellPathPolicyViolation("],
   "src/tools/shell-tools.ts": ["findPowerShellAstPathViolationInDecision("],
@@ -68,7 +68,7 @@ const entries: Readonly<Record<string, readonly string[]>> = {
   "src/permissions/rules/git-repository-inputs.ts": ["inspectRepositoryInDecision("],
   "src/tools/shell-executable-read-paths.ts": ["admitLocalRoute(executable.target)"],
   // Both platform arms reach their lookups through `holderPaths().targets`.
-  "src/permissions/confined-child.ts": ["admitLocalRoute(executable.target,", "paths.targets([...grants.read, ...grants.write]", "paths.targets([spec.cwd]", "rankMxcFilesystem(windows.model,"],
+  "src/permissions/confined-child.ts": ["admitLocalRoute(executable.target,", "paths.targets([...grants.read, ...grants.write]", "paths.targets([spec.cwd]", "rankExtensionFilesystem(windows.model,"],
   "src/main/host-script-runtime.ts": ["admitLocalRoute(left)", "admitLocalRoute(right)"],
 };
 

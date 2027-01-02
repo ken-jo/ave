@@ -529,6 +529,8 @@ async function spawnPackaged(request: ContainerRequest, options: MxcNativeSpawnO
   approvedReadHolds?: readonly import("./windows-plugin-directory-read-hold.js").HeldPluginDirectoryReadRoot[];
   recordDirectoryReadSupervisor?: SupervisorPreparation["recordDirectoryReadSupervisor"];
   supervisorPins?: ReturnType<typeof createWindowsPinScope>;
+  /** Denied paths of the request that only the person's saved rules close. They stay in the request; the ancestor check leaves them out. */
+  closedBySavedRules?: readonly string[];
   beforeSpawn: () => void; beforeSupervisor: () => void; paths: readonly string[]; watchRelease: (revoke: () => void) => () => void;
 } & MxcWorkerImagePin): Promise<OwnedMxcExtensionProcess> {
   const { resourcePath, nodeModules, entry } = resolveMxcExtensionSupervisor();
@@ -537,7 +539,8 @@ async function spawnPackaged(request: ContainerRequest, options: MxcNativeSpawnO
   assertMxcExtensionRequest(request);
   const filesystem = request.filesystem;
   // Check the exact emitted ranks at the shared launch boundary, before either entry can start a supervisor.
-  assertMxcNoWritableDenyAncestorExposure({ readwrite: filesystem.readwritePaths, denied: filesystem.deniedPaths });
+  const closedByRules = new Set(holder?.closedBySavedRules);
+  assertMxcNoWritableDenyAncestorExposure({ readwrite: filesystem.readwritePaths, denied: filesystem.deniedPaths.filter(path => !closedByRules.has(path)) });
   const readRoot = holder === undefined ? requireMxcContainerStartRoot : requireExtensionRuntimeRoot;
   const root = readRoot();
   const cwdSource = holder?.cwdHold?.source;

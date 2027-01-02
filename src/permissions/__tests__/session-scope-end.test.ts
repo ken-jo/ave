@@ -2,15 +2,11 @@ import { remoteConnectionFixture } from "../../__tests__/support/remote-connecti
 import type { RemoteControllerAuthority } from "../../shared/chat-origin.js";
 import type { ToolTrustOrigin } from "../../tools/types.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildHostShellExecutionPlan } from "../host-shell-execution-plan.js";
 import { __resetWindowsSandboxSubstrateForTest } from "../sandbox-capability.js";
-
-// Windows path admission pins through the shipped path-kind helper; boot configures its resources first.
-withSourceHostResources();
 
 const releaseEgressSessions = vi.fn<(ended: (sessionId: string) => boolean) => void>();
 vi.mock("../egress-runtime.js", () => ({ releaseEgressSessions }));

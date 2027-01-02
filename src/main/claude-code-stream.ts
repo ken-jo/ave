@@ -47,10 +47,11 @@ export type ClaudeCodeCacheLifetime = "5m" | "1h";
 /**
  * Whether Ave may put its own prompt cache marker on the chat, and with which lifetime. The CLI puts its chat marker behind a message it adds last,
  * so nothing of a growing chat is reused without one. The service refuses a request that mixes lifetimes in the wrong order or holds more than four
- * markers, and the CLI does not state its own, so the lifetime is the one the CLI's last answered request was written with. Unknown: no marker.
+ * markers, and the CLI does not state its own, so the lifetime is the one the CLI's last answered request was written with. Until an answer showed
+ * one it is the hour a plan gets: a chat from before a restart is then reused, and a wrong guess costs one refused request. Unknown: no marker.
  */
 export class ClaudeCodeCacheMarks {
-  private known: ClaudeCodeCacheLifetime | undefined;
+  private known: ClaudeCodeCacheLifetime | undefined = "1h";
   private refusals = 0;
 
   constructor(private readonly onUnmarked?: (reason: string) => void) {}
@@ -81,9 +82,9 @@ export class ClaudeCodeCacheMarks {
     this.refusals += 1;
   }
 
-  /** Another account may have another lifetime. */
+  /** Another account may have another lifetime: start as after a restart. */
   reset(): void {
-    this.known = undefined;
+    this.known = "1h";
     this.refusals = 0;
   }
 }

@@ -5,14 +5,12 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PluginContributionTrustStore } from "../plugin-contribution-trust.js";
 import { sha256Hex } from "../../lib/hex-digest-equal.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import * as authority from "../../shared/ave-home-authority.js";
 
 vi.mock("../../shared/ave-home-authority.js", async original => ({ ...await original<typeof authority>() }));
 
 const roots: string[] = [];
-withSourceHostResources();
 
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));

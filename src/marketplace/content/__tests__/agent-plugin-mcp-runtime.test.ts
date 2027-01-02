@@ -11,7 +11,6 @@ import { boundBundledCredential, bundledCredentialDeclaration, readBoundBundledC
 import type { InstalledAgentPluginRuntime } from "../service.js";
 import { AgentPluginMcpRuntime } from "../agent-plugin-mcp-runtime.js";
 import { deriveAgentPluginComponents } from "../agent-plugin-components.js";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { simulateWindowsRoutes } from "../../../__tests__/support/simulated-mcp-routes.js";
 import { setProcessPlatform } from "../../../__tests__/support/process-platform.js";
 import { localFs } from "../../../shared/local-path-io.js";
@@ -20,7 +19,6 @@ vi.mock("../../../shared/windows-path-facts.js", async original =>
   (await import("../../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
 
 const roots: string[] = [];
-withSourceHostResources();
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
 function packageFixture(): { item: InstalledAgentPluginRuntime; dataDir: string } {
@@ -207,7 +205,7 @@ describe("installed agent plugin MCP publication", () => {
       publishBundledGeneration: vi.fn(() => options.publish?.()),
       discardBundledGeneration: vi.fn(async () => undefined),
       disconnectBundledGeneration: vi.fn(async (_pluginId: string, activationId: string) => { disconnected.push(activationId); }),
-      getBundledGenerationDegraded: vi.fn(() => []),
+      getBundledGenerationDegraded: vi.fn((): unknown[] => []),
       stageBundledCredentialDrop: vi.fn(async () => async () => undefined),
     };
     const runtime = new AgentPluginMcpRuntime(manager as never, generations, { trust: options.trust ?? new PluginMcpTrustStore(), dataDirForPackage: async () => options.dataDir });
@@ -227,7 +225,7 @@ describe("installed agent plugin MCP publication", () => {
         blocked: { ...stdio, cwd: "./private" }, notes: stdio, remote: http,
       } },
     } };
-    const { runtime, prepared } = leased({ dataDir });
+    const { runtime, manager, prepared } = leased({ dataDir });
     const platform = process.platform;
     const denied = Object.assign(new Error("Access denied"), { code: "EACCES" });
     // Let the Windows locality walker inspect fixture paths using the host's separators.
@@ -246,6 +244,10 @@ describe("installed agent plugin MCP publication", () => {
       expect(runtime.diagnostics(item.name, item.generationId)).toEqual([{
         packageName: item.name, subject: "mcp.json#blocked", stage: "preparation", reason: "working-directory", severity: "warning",
       }]);
+      const blocked = { name: ".vscode", folder: "D:\\data" };
+      manager.getBundledGenerationDegraded.mockReturnValue([{ localId: "notes", code: "name-in-the-way", blocked }]);
+      expect(runtime.diagnostics(item.name, item.generationId)[1]).toEqual({
+        packageName: item.name, subject: "mcp.json#notes", stage: "connection", reason: "name-in-the-way", severity: "warning", blocked });
     } finally {
       setProcessPlatform(platform);
       restore?.();

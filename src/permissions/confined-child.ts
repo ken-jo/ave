@@ -1,3 +1,4 @@
+import { closeExtensionFiles, rankExtensionFilesystem } from "./extension-closed-files.js";
 import { assertExtensionFoldersOpen, extensionFileDenies, type StartFileDenies } from "./rules/scoped-rule-matcher.js";
 import { LINUX_HOLDER_BRIDGE_PORT } from "./mxc-linux.js";
 import type { WindowsExtensionInvocation } from "./windows-extension-launch.js";
@@ -51,7 +52,7 @@ import {
   MxcExtensionReadinessRefusedError,
   MxcNativeEntryRequiredError,
   MxcProcessCleanupError,
-  MxcProcessContractError,
+  MxcProcessContractError, MxcSharedNameError,
   MxcWritableDenyAncestorError,
   ManagedPythonUnverifiedError,
   WorkerTransportUnsupportedError,
@@ -293,9 +294,11 @@ interface LiveHolderFootprint {
   readonly paths: readonly string[];
   /** The `paths` this holder's own container keeps in place: it can neither write nor replace them, nor rename a folder
    * above them. A macOS profile denies both for every read-only or denied row; on Linux each such row, and each folder
-   * between it and the writable root, is a mount point. On Windows only a denied direct child of a write root counts
-   * (see `assertMxcNoWritableDenyAncestorExposure`). */
+   * between it and the writable root, is a mount point. On Windows only a direct child of a write root counts:
+   * a denied one (see `assertMxcNoWritableDenyAncestorExposure`) or an existing protected name held read-only. */
   readonly fixed: readonly string[];
+  /** Windows: the object at each `fixed` name held read-only, by lowercase path. Both holders must have admitted the same one. */
+  readonly fixedObjects?: ReadonlyMap<string, string>;
   /** HOME and temp: never shareable, so even an equal writable root of another holder is refused. */
   readonly privateDirectories: readonly string[];
   readonly command: readonly string[];
@@ -315,6 +318,7 @@ export function liveMxcHolderWritableRoots(): readonly string[] {
  * holder's paths inside the new holder's writable root. Equal pinned roots are allowed, except for HOME/temp, with
  * the paths inside that both containers keep in place: a writer that holds the same path itself cannot swap it. Every
  * executable must lie outside every live writable root, this holder's own included. */
+const SHARED_PATH_REFUSAL = "Container path lies inside another live holder's writable root";
 function writableContains(writer: LiveHolderFootprint, target: LiveHolderFootprint): string | undefined {
   for (const root of writer.writable) {
     const paths = holderPaths();
@@ -324,7 +328,8 @@ function writableContains(writer: LiveHolderFootprint, target: LiveHolderFootpri
     const same = (left: string) => (right: string): boolean => paths.atOrUnder(left, right) && paths.atOrUnder(right, left);
     const shared = target.writable.some(same(root));
     if (target.paths.some((form) => paths.strictlyUnder(form, root)
-      && !(shared && writer.fixed.some(same(form)) && target.fixed.some(same(form))))) return "Container path lies inside another live holder's writable root";
+      && !(shared && writer.fixed.some(same(form)) && target.fixed.some(same(form))
+        && writer.fixedObjects?.get(form.toLowerCase()) === target.fixedObjects?.get(form.toLowerCase())))) return SHARED_PATH_REFUSAL;
   }
   return undefined;
 }
@@ -332,8 +337,19 @@ function writableContains(writer: LiveHolderFootprint, target: LiveHolderFootpri
 function assertNoCoHolderNesting(self: LiveHolderFootprint): void {
   for (const holder of new Set([...liveHolderFootprints, self])) {
     const refusal = writableContains(holder, self) ?? (holder === self ? undefined : writableContains(self, holder));
-    if (refusal !== undefined) throw new MxcProcessContractError(refusal);
+    if (refusal === undefined) continue;
+    const name = refusal === SHARED_PATH_REFUSAL ? unequalSharedName(holder, self) ?? unequalSharedName(self, holder) : undefined;
+    throw name === undefined ? new MxcProcessContractError(refusal) : new MxcSharedNameError(refusal, name, winPath.dirname(name));
   }
+}
+
+/** The protected name in a shared root that `left` holds read-only and `right` does not hold as the same object. */
+function unequalSharedName(left: LiveHolderFootprint, right: LiveHolderFootprint): string | undefined {
+  return left.paths.find(path => {
+    const key = path.toLowerCase(), object = left.fixedObjects?.get(key);
+    return object !== undefined && right.fixedObjects?.get(key) !== object
+      && [left, right].every(holder => holder.writable.some(root => winPath.relative(winPath.dirname(path), root) === ""));
+  });
 }
 
 function assertWritesInsideEnvelope(grants: Pick<MxcFilesystemGrants, "readwrite">, ownership: MxcExtensionFilesystemOwnership): void {
@@ -539,10 +555,12 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       }
     }
   };
-  // The person's saved rules, asked at this start. Windows does not hold them yet.
-  const extensionDenies = posixHolder ? await extensionFileDenies() : [];
+  // The person's saved rules, asked at this start.
+  const extensionDenies = await extensionFileDenies();
   const ownFolders = [spec.home, spec.temp, ...(spec.stagingRoot === undefined ? [] : [spec.stagingRoot])];
-  assertExtensionFoldersOpen(extensionDenies, [spec.command, spec.cwd].filter(path => !ownFolders.some(own => paths.atOrUnder(path, own))));
+  const notOwn = (path: string) => !ownFolders.some(own => paths.atOrUnder(path, own));
+  assertExtensionFoldersOpen(extensionDenies, [spec.command, spec.cwd, ...(posixHolder ? [] : [...(bootstrap === undefined ? [] : [bootstrap.path]),
+    ...(spec.interpretedFiles ?? []), ...approvedDirectoryReads.map(grant => grant.canonicalPath)])].filter(notOwn), posixHolder ? [] : (spec.approvedWrites ?? []).filter(notOwn));
   const fileDenies: StartFileDenies = { rules: extensionDenies, own: ownFolders };
   // macOS: the host's floors for this start, captured once; the launch is composed from them before and after the lease.
   const seatbeltFloors: SeatbeltHolderFloors | undefined = darwin
@@ -563,12 +581,19 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       longLived: spec.egressOwner.role !== "hook", ...linuxReadiness, fileDenies, ...(spec.signal === undefined ? {} : { signal: spec.signal }),
     }))
     : undefined;
+  const windowsClosed = bootstrap === undefined ? undefined : await closeExtensionFiles(fileDenies, {
+    allowRead: [...(spec.allowRead ?? []), bootstrap.path], allowWrite: spec.allowWrite ?? [], floorPierces: spec.floorPierces ?? [],
+  }, spec.signal);
   const labels = darwin ? newHolderLabels() : undefined;
   const composeFilesystem = (logNotices: boolean) => withLocalityDecision(() => {
     let admitted: { assertStillValid(): void };
     let grants: Pick<MxcFilesystemGrants, "readwrite" | "readonly" | "denied" | "watched"> & { readonly pins?: readonly string[] };
     let rankedPolicy: { paths: readonly MxcRankedPath[]; configuredWriteDenies: readonly string[] } | undefined;
     let assertWindowsPolicy: (() => void) | undefined;
+    let heldNames: readonly MxcRankedPath[] | undefined;
+    let ancestorChecked: Pick<MxcFilesystemGrants, "readwrite" | "denied"> | undefined;
+    let closedBySavedRules: readonly string[] | undefined;
+    let heldApart: readonly string[] | undefined;
     if (seatbeltFloors !== undefined && labels !== undefined) {
       // The same rows the launch renders; the proxy port does not change them.
       const composed = composeSeatbeltHolderLaunch(seatbeltInput("offline", labels), seatbeltFloors).grants;
@@ -608,11 +633,22 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
         floorPierces: spec.floorPierces,
       }, spec.filesystemOwnership, spec.stagingRoot, dependency,
         spec.egressOwner.role === "hook" || spec.egressOwner.role === "mcp-server");
-      grants = rankMxcFilesystem(windows.model, spec.allowProtectedNameLimitation && spec.parent === undefined
-        && process.env.AVE_PLUGIN_WORKER_CONFINEMENT !== "1"
-        ? paths => { rankedPolicy = { paths, configuredWriteDenies: windows.configuredWriteDenies }; } : undefined);
+      const ranked = rankExtensionFilesystem(windows.model, windowsClosed, model => {
+        let rows: readonly MxcRankedPath[] = [];
+        const grants = rankMxcFilesystem(model, paths => { rows = paths; });
+        return { grants, rows };
+      }), { rows } = ranked;
+      const { beforeSavedRules } = ranked;
+      ({ grants, closedBySavedRules, heldApart } = ranked);
+      ancestorChecked = beforeSavedRules.grants;
+      if (spec.allowProtectedNameLimitation && spec.parent === undefined && process.env.AVE_PLUGIN_WORKER_CONFINEMENT !== "1") {
+        rankedPolicy = { paths: beforeSavedRules.rows, configuredWriteDenies: windows.configuredWriteDenies };
+      }
+      const { readwrite, readonly } = grants;
+      heldNames = rows.filter(({ path, obligation: { identity, kind, polarity } }) => kind !== "missing" && identity !== null
+        && polarity.effect === "deny" && polarity.access === "write" && readonly.includes(path)
+        && readwrite.every(root => !isWindowsPathAtOrUnder(path, root) || winPath.relative(winPath.dirname(path), root) === ""));
       assertWindowsPolicy = windows.assertStillValid;
-      const ranked = grants;
       for (const { canonicalPath } of approvedDirectoryReads) {
         const covering = grants.readonly.filter(path => isWindowsPathAtOrUnder(canonicalPath, path));
         if (covering.length !== 1 || winPath.relative(canonicalPath, covering[0]) !== ""
@@ -623,7 +659,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       }
       admitted = { assertStillValid: () => {
         windows.assertStillValid();
-        assertMxcNoWritableDenyAncestorExposure(ranked);
+        assertMxcNoWritableDenyAncestorExposure(beforeSavedRules.grants);
       } };
     }
     assertWritesInsideEnvelope(grants, spec.filesystemOwnership);
@@ -637,7 +673,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     assertMxcHolderPrivateDirectories({ home: spec.home, temp: spec.temp, ownership: spec.filesystemOwnership,
       sharedPrivateRoots: [appOwnedSandboxHomeRoot(), appOwnedSandboxTempRoot(), appOwnedTerminalHandoffRoot()], contains: paths.atOrUnder });
     const footprintList = [
-      ...grants.readwrite, ...grants.readonly, ...grants.denied, ...spec.filesystemOwnership.writeRoots,
+      ...grants.readwrite, ...grants.readonly, ...grants.denied, ...(heldApart ?? []), ...spec.filesystemOwnership.writeRoots,
       spec.cwd, ...(cwdIdentity === undefined ? [] : [cwdIdentity.realpath]), spec.home, spec.temp, spec.command,
       ...(bootstrap === undefined ? [] : [bootstrap.path]),
     ];
@@ -646,11 +682,12 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     if (cwdIdentity === undefined) footprintPaths = paths.targets(footprintList);
     else {
       // Windows: the footprint and the cwd identity are read in one observation.
-      const lookup = admitWindowsLookupPaths(footprintList, "mxc-launch");
+      const checked = ancestorChecked ?? grants;
+      const lookup = admitWindowsLookupPaths([...new Set([...footprintList, ...checked.readwrite, ...checked.denied])], "mxc-launch");
       assertCwd(lookup);
-      if (rankedPolicy === undefined) assertMxcNoWritableDenyAncestorExposure(grants, lookup);
+      if (rankedPolicy === undefined) assertMxcNoWritableDenyAncestorExposure(checked, lookup);
       else protectedNameLimitation = inspectMxcProtectedNameLimitation(
-        grants, lookup, rankedPolicy.paths, spec.stagingRoot, rankedPolicy.configuredWriteDenies);
+        checked, lookup, rankedPolicy.paths, spec.stagingRoot, rankedPolicy.configuredWriteDenies);
       footprintPaths = new Map(footprintList.map((path) => [path, lookup.get(path)?.target]));
     }
     const forms = (list: readonly string[]): readonly string[] => Object.freeze([...new Set(list.flatMap(path => {
@@ -660,13 +697,17 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     }))]);
     const ownRoots: LiveHolderFootprint = Object.freeze({
       writable: forms([...grants.readwrite, spec.home, spec.temp, ...spec.filesystemOwnership.writeRoots]),
-      paths: forms([...grants.readwrite, ...grants.readonly, ...grants.denied, spec.cwd, spec.home, spec.temp]),
+      // A file that only a saved rule closes does not keep two holders of one folder apart. Its rule holds at the path it names.
+      paths: forms([...(heldApart ?? [...grants.readwrite, ...grants.readonly, ...grants.denied]), spec.cwd, spec.home, spec.temp]),
       fixed: forms(posixHolder ? [...grants.readonly, ...grants.denied, ...grants.pins ?? []]
-        : grants.denied.filter((path) => grants.readwrite.some((root) => winPath.relative(winPath.dirname(path), root) === ""))),
+        : [...grants.denied.filter((path) => grants.readwrite.some((root) => winPath.relative(winPath.dirname(path), root) === "")),
+          ...(heldNames ?? []).map(({ path }) => path)]),
+      fixedObjects: new Map((heldNames ?? []).flatMap(({ path, obligation: { identity } }) =>
+        forms([path]).map(form => [form.toLowerCase(), `${identity?.volumeSerial}:${identity?.fileId}`]))),
       privateDirectories: forms([spec.home, spec.temp]),
       command: forms(bootstrap === undefined ? [spec.command] : [bootstrap.path, spec.command]),
     });
-    return { admitted, grants, ownRoots, footprintPaths, protectedNameLimitation, assertWindowsPolicy };
+    return { admitted, grants, closedBySavedRules, ownRoots, footprintPaths, protectedNameLimitation, assertWindowsPolicy };
   });
   const dataDirectory = spec.dataOnlyDirectory;
   const dataIdentity = dataDirectory === undefined ? undefined : await admitWindowsDataDirectory(dataDirectory, spec.signal);
@@ -1054,6 +1095,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
             ...(dependency === undefined ? {} : { sealedDependency: dependency.pin }),
             ...(pathRuntime === undefined ? {} : { pathRuntimeImage: pathRuntime.image }),
             ...(dataHold === undefined ? {} : { dataHold }),
+            ...(prepared.closedBySavedRules === undefined ? {} : { closedBySavedRules: prepared.closedBySavedRules }),
             ...(approvedReadHolds.length === 0 ? {} : {
               approvedReadHolds,
               recordDirectoryReadSupervisor: async (pid: number) => {

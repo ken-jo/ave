@@ -4,6 +4,7 @@ import { Button } from "../../../components/ui/button.js";
 import { Badge } from "../../../components/ui/badge.js";
 import { Popover, PopoverContent, PopoverTrigger } from "../../../components/ui/popover.js";
 import { useTranslation } from "../../../i18n/react.js";
+import { noticeOpensPlace } from "../../../shared/notification-types.js";
 import { formatIpcError } from "../format-ipc-error.js";
 import { createNotificationHistory, notificationCounts, type NotificationHistory, type NoticeRecord } from "../notification-history.js";
 import { useWorkApprovals, type WorkApprovalsRequest } from "../hooks/use-work-approvals.js";
@@ -79,10 +80,11 @@ export function NotificationBell({ history: suppliedHistory, workApprovals, onOp
           {records.map((notice) => <li key={notice.id} data-testid="notification-history-row" data-notice-id={notice.id} data-severity={notice.severity} className="flex items-start gap-2 px-3 py-3">
             <span aria-hidden="true" className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${SEVERITY_DOT[notice.severity]}`} />
             <div className="min-w-0 flex-1 space-y-1">
-              <p className="text-body-sm [overflow-wrap:anywhere]">{notice.message}</p>
+              {notice.title && <p className="break-keep text-body-sm font-medium [overflow-wrap:anywhere]">{notice.title}</p>}
+              <p className="max-h-40 overflow-y-auto break-keep text-body-sm [overflow-wrap:anywhere]">{notice.detail ?? notice.message}</p>
               <p className="text-micro text-muted-foreground">{t(`notificationCenter.source.${notice.source}`)} · <time dateTime={new Date(notice.createdAt).toISOString()}>{approvalAge(new Date(notice.createdAt).toISOString(), clock)}</time></p>
-              <div className="flex flex-wrap gap-2">
-                {notice.notification && onOpenNotification && <button type="button" className="text-micro underline" onClick={() => navigate(() => onOpenNotification(notice))}>{t("statusBar.toastDetailsAction")}</button>}
+              <div className="flex flex-wrap gap-2 empty:hidden">
+                {notice.notification && noticeOpensPlace(notice.notification) && onOpenNotification && <button type="button" className="text-micro underline" onClick={() => navigate(() => onOpenNotification(notice))}>{t("statusBar.toastDetailsAction")}</button>}
                 {(notice.actions ?? (notice.action ? [notice.action] : [])).map((action) => <button key={action.key ?? action.label} type="button" disabled={action.disabled}
                   className="text-micro underline disabled:opacity-50" onClick={() => navigate(action.run)}>{action.label}</button>)}
               </div>

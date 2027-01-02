@@ -94,16 +94,16 @@ describe("work board review", () => {
     api.onWorkBoardItemChanged = handler => { changed = () => handler(itemChanged); return () => {}; };
     render(withApprovalSurface(<WorkBoardPanel api={api} />));
     const list = await screen.findByTestId("work-board-unreadable-rows");
-    expect(list).toHaveAccessibleName("작업 보드 파일에서 읽을 수 없는 항목");
+    expect(list).toHaveAccessibleName("업무 보드 파일에서 읽을 수 없는 항목");
     const cards = within(list).getAllByTestId("work-board-unreadable-row");
     expect(cards.map(card => card.textContent)).toEqual([
-      "읽을 수 없음작업 보드 파일의 항목 #7을(를) 읽을 수 없어 여기서는 열거나 고칠 수 없고 삭제만 할 수 있습니다. 삭제하면 이 항목만 바로 파일에서 지워집니다. 보드에서 되돌릴 수는 없지만, 지우기 전 파일을 먼저 옆에 복사해 둡니다.삭제",
-      "읽을 수 없음작업 보드 파일에 항목 번호를 읽을 수 없는 항목이 있어 여기서는 열거나 고칠 수 없고 삭제만 할 수 있습니다. 삭제하면 이 항목만 바로 파일에서 지워집니다. 보드에서 되돌릴 수는 없지만, 지우기 전 파일을 먼저 옆에 복사해 둡니다.삭제",
-      "읽을 수 없음작업 보드 파일의 항목 #7을(를) 읽을 수 없어 여기서는 열거나 고칠 수 없고 삭제만 할 수 있습니다. 삭제하면 이 항목만 바로 파일에서 지워집니다. 보드에서 되돌릴 수는 없지만, 지우기 전 파일을 먼저 옆에 복사해 둡니다.삭제",
+      "읽을 수 없음업무 보드 파일의 항목 #7을(를) 읽을 수 없어 여기서는 열거나 고칠 수 없고 삭제만 할 수 있습니다. 삭제하면 이 항목만 바로 파일에서 지워집니다. 보드에서 되돌릴 수는 없지만, 지우기 전 파일을 먼저 옆에 복사해 둡니다.삭제",
+      "읽을 수 없음업무 보드 파일에 항목 번호를 읽을 수 없는 항목이 있어 여기서는 열거나 고칠 수 없고 삭제만 할 수 있습니다. 삭제하면 이 항목만 바로 파일에서 지워집니다. 보드에서 되돌릴 수는 없지만, 지우기 전 파일을 먼저 옆에 복사해 둡니다.삭제",
+      "읽을 수 없음업무 보드 파일의 항목 #7을(를) 읽을 수 없어 여기서는 열거나 고칠 수 없고 삭제만 할 수 있습니다. 삭제하면 이 항목만 바로 파일에서 지워집니다. 보드에서 되돌릴 수는 없지만, 지우기 전 파일을 먼저 옆에 복사해 둡니다.삭제",
     ]);
     // Nothing on a card opens or moves the row; every card, one without an id too, can delete its own entry.
     expect(cards.map(card => within(card).queryAllByRole("button").map(button => button.getAttribute("aria-label")))).toEqual([
-      ["작업 보드 파일에서 항목 #7 삭제"], ["작업 보드 파일에서 항목 번호가 없는 읽을 수 없는 항목 2 삭제"], ["작업 보드 파일에서 항목 #7 삭제"],
+      ["업무 보드 파일에서 항목 #7 삭제"], ["업무 보드 파일에서 항목 번호가 없는 읽을 수 없는 항목 2 삭제"], ["업무 보드 파일에서 항목 #7 삭제"],
     ]);
     expect(screen.getAllByTestId("work-board-card")).toHaveLength(1);
     changed();
@@ -124,7 +124,7 @@ describe("work board review", () => {
   });
   it.each([
     [{ status: "not_found" as const }, "변경 사항을 적용하지 못했습니다. 다시 시도하세요."],
-    [{ status: "invalid" as const, reason: "work-board-row-changed" as const }, "작업 보드 파일에서 이 항목이 바뀌어 아무것도 삭제하지 않았습니다. 보드에 지금 파일 내용을 다시 표시했으니 확인한 뒤 다시 시도하세요."],
+    [{ status: "invalid" as const, reason: "work-board-row-changed" as const }, "업무 보드 파일에서 이 항목이 바뀌어 아무것도 삭제하지 않았습니다. 보드에 지금 파일 내용을 다시 표시했으니 확인한 뒤 다시 시도하세요."],
   ] as const)("says why a refused invalid row delete (%o) did nothing and keeps the card", async (refusal, message) => {
     const api = apiFor([result]);
     vi.mocked(api.listWorkBoard).mockResolvedValue({ status: "ok", items: [result], unreadableRows: [{ id: 7, position: 0, hash: "a".repeat(64) }] });
@@ -141,11 +141,11 @@ describe("work board review", () => {
     api.removeWorkBoardItem = remove;
     render(withApprovalSurface(<WorkBoardPanel api={api} />));
     const list = await screen.findByTestId("work-board-unreadable-runs");
-    expect(list).toHaveAccessibleName("작업 보드 실행 파일에서 읽을 수 없는 실행 기록");
+    expect(list).toHaveAccessibleName("업무 보드 실행 파일에서 읽을 수 없는 실행 기록");
     const cards = within(list).getAllByTestId("work-board-unreadable-run");
     expect(cards.map(card => card.textContent)).toEqual([
-      "읽을 수 없는 실행 기록작업 보드 실행 파일에서 항목 #2의 실행 기록을 읽을 수 없어 그 실행이 끝났는지 알 수 없습니다. 버리면 이 기록만 바로 파일에서 지워지고, 어떤 실행도 시작하거나 멈추지 않습니다. 보드에서 되돌릴 수는 없지만, 지우기 전 파일을 먼저 옆에 복사해 둡니다.버리기",
-      "읽을 수 없는 실행 기록작업 보드 실행 파일에 항목 번호를 읽을 수 없는 실행 기록이 있어 어떤 실행이었는지, 끝났는지 알 수 없습니다. 버리면 이 기록만 바로 파일에서 지워지고, 어떤 실행도 시작하거나 멈추지 않습니다. 보드에서 되돌릴 수는 없지만, 지우기 전 파일을 먼저 옆에 복사해 둡니다.버리기",
+      "읽을 수 없는 실행 기록업무 보드 실행 파일에서 항목 #2의 실행 기록을 읽을 수 없어 그 실행이 끝났는지 알 수 없습니다. 버리면 이 기록만 바로 파일에서 지워지고, 어떤 실행도 시작하거나 멈추지 않습니다. 보드에서 되돌릴 수는 없지만, 지우기 전 파일을 먼저 옆에 복사해 둡니다.버리기",
+      "읽을 수 없는 실행 기록업무 보드 실행 파일에 항목 번호를 읽을 수 없는 실행 기록이 있어 어떤 실행이었는지, 끝났는지 알 수 없습니다. 버리면 이 기록만 바로 파일에서 지워지고, 어떤 실행도 시작하거나 멈추지 않습니다. 보드에서 되돌릴 수는 없지만, 지우기 전 파일을 먼저 옆에 복사해 둡니다.버리기",
     ]);
     expect(cards.map(card => within(card).queryAllByRole("button").map(button => button.getAttribute("aria-label")))).toEqual([
       ["항목 #2의 읽을 수 없는 실행 기록 버리기"], ["실행 파일의 5번째 항목, 항목 번호가 없는 읽을 수 없는 실행 기록 버리기"],
@@ -209,14 +209,14 @@ describe("work board review", () => {
     const api = apiFor([result]);
     vi.mocked(api.listWorkBoard).mockResolvedValueOnce({ ok: false, error: "invalid-template-run" });
     render(withApprovalSurface(<WorkBoardPanel api={api} />));
-    expect(await screen.findByTestId("work-board-load-error")).toHaveTextContent("작업 보드를 불러오지 못했습니다.");
+    expect(await screen.findByTestId("work-board-load-error")).toHaveTextContent("업무 보드를 불러오지 못했습니다.");
     expect(screen.queryByTestId("work-board-card")).toBeNull();
   });
   it("says why the board cannot be read when its run file holds a key twice", async () => {
     const api = apiFor([result]);
     vi.mocked(api.listWorkBoard).mockResolvedValueOnce({ ok: false, error: "workflow-runs-duplicate-key" });
     render(withApprovalSurface(<WorkBoardPanel api={api} />));
-    expect(await screen.findByTestId("work-board-load-error")).toHaveTextContent("작업 보드가 템플릿 실행을 읽을 수 없습니다. 워크플로 실행 파일 workflow-runs.json의 한 항목에 같은 키가 두 번 들어 있어 어느 값이 맞는지 알 수 없습니다. 파일은 그대로 두었고 아무것도 쓰지 않습니다. 각 항목에 키가 한 번씩만 나오도록 workflow-runs.json을 직접 고친 뒤 보드를 다시 여세요.");
+    expect(await screen.findByTestId("work-board-load-error")).toHaveTextContent("업무 보드가 템플릿 실행을 읽을 수 없습니다. 워크플로 실행 파일 workflow-runs.json의 한 항목에 같은 키가 두 번 들어 있어 어느 값이 맞는지 알 수 없습니다. 파일은 그대로 두었고 아무것도 쓰지 않습니다. 각 항목에 키가 한 번씩만 나오도록 workflow-runs.json을 직접 고친 뒤 보드를 다시 여세요.");
     expect(t("reasonCodes.workflow-runs-duplicate-key")).toContain("workflow-runs.json");
   });
   it("lists the rows of a board file that holds a key twice and says no write goes over it until it is fixed", async () => {
@@ -225,7 +225,7 @@ describe("work board review", () => {
     api.onWorkBoardItemChanged = handler => { changed = () => handler(itemChanged); return () => {}; };
     vi.mocked(api.listWorkBoard).mockResolvedValueOnce({ status: "ok", items: [result], writesRefused: "work-board-duplicate-key" });
     render(withApprovalSurface(<WorkBoardPanel api={api} />));
-    expect(await screen.findByTestId("work-board-writes-refused")).toHaveTextContent("작업 보드에 아무것도 저장하지 않았습니다. 보드 파일 board.json의 한 항목에 같은 키가 두 번 들어 있어 어느 값이 맞는지 알 수 없고, 다시 쓰면 다른 값을 잃게 됩니다. 보드는 파일이 읽히는 대로 보여 줍니다. 각 항목에 키가 한 번씩만 나오도록 board.json을 직접 고치세요. 그 전에는 이 파일에 아무것도 쓰지 않습니다.");
+    expect(await screen.findByTestId("work-board-writes-refused")).toHaveTextContent("업무 보드에 아무것도 저장하지 않았습니다. 보드 파일 board.json의 한 항목에 같은 키가 두 번 들어 있어 어느 값이 맞는지 알 수 없고, 다시 쓰면 다른 값을 잃게 됩니다. 보드는 파일이 읽히는 대로 보여 줍니다. 각 항목에 키가 한 번씩만 나오도록 board.json을 직접 고치세요. 그 전에는 이 파일에 아무것도 쓰지 않습니다.");
     expect(t("reasonCodes.work-board-duplicate-key")).toContain("board.json");
     expect(screen.getByTestId("work-board-card")).toBeTruthy();
     changed();
@@ -238,7 +238,7 @@ describe("work board review", () => {
     vi.mocked(api.listWorkBoard).mockResolvedValueOnce({ status: "ok", items: [result], writesRefused: "work-board-runs-unreadable" });
     render(withApprovalSurface(<WorkBoardPanel api={api} />));
     expect(await screen.findAllByTestId("work-board-writes-refused")).toHaveLength(1);
-    expect(screen.getByTestId("work-board-writes-refused")).toHaveTextContent("저장하지 않았습니다. 지금은 워크플로 실행 파일(작업 보드 폴더의 workflow-runs.json)을 읽을 수 없어, 이 변경이 끝나지 않은 템플릿 실행의 ID를 작업 보드 파일에서 지우는지 알 수 없습니다. 보드와 실행은 그대로 두었습니다. Ave가 요청하면 workflow-runs.json을 검토하거나 고치세요. 다시 읽을 수 있게 되면 다음 변경은 평소대로 저장됩니다.");
+    expect(screen.getByTestId("work-board-writes-refused")).toHaveTextContent("저장하지 않았습니다. 지금은 워크플로 실행 파일(업무 보드 폴더의 workflow-runs.json)을 읽을 수 없어, 이 변경이 끝나지 않은 템플릿 실행의 ID를 업무 보드 파일에서 지우는지 알 수 없습니다. 보드와 실행은 그대로 두었습니다. Ave가 요청하면 workflow-runs.json을 검토하거나 고치세요. 다시 읽을 수 있게 되면 다음 변경은 평소대로 저장됩니다.");
     for (const catalog of [en, ko]) expect(catalog["reasonCodes.work-board-runs-unreadable"]).toContain("workflow-runs.json");
     expect(screen.getByTestId("work-board-card")).toBeTruthy();
     changed();
@@ -252,7 +252,7 @@ describe("work board review", () => {
     expect(await screen.findByTestId("work-board-card")).toBeTruthy();
     vi.mocked(api.listWorkBoard).mockResolvedValueOnce({ ok: false, error: "invalid-template-run" });
     changed();
-    expect(await screen.findByTestId("work-board-load-error")).toHaveTextContent("작업 보드를 불러오지 못했습니다.");
+    expect(await screen.findByTestId("work-board-load-error")).toHaveTextContent("업무 보드를 불러오지 못했습니다.");
     expect(screen.getByTestId("work-board-card")).toBeTruthy();
     vi.mocked(api.listWorkBoard).mockRejectedValueOnce(new Error("read failed"));
     changed();
@@ -278,7 +278,7 @@ it("shows a held run's coded notice once and removes it after recovery", async (
   expect(await screen.findAllByTestId("work-board-run-held")).toHaveLength(1);
   progress(held);
   expect(await screen.findAllByTestId("work-board-run-held")).toHaveLength(1);
-  expect(screen.getByTestId("work-board-run-held")).toHaveTextContent("작업 보드 파일이 없거나 읽을 수 없는 동안에는 이전 실행을 항목과 맞출 수 없어 템플릿 실행이 멈춥니다. 파일을 읽을 수 있게 되면 다시 진행됩니다.");
+  expect(screen.getByTestId("work-board-run-held")).toHaveTextContent("업무 보드 파일이 없거나 읽을 수 없는 동안에는 이전 실행을 항목과 맞출 수 없어 템플릿 실행이 멈춥니다. 파일을 읽을 수 있게 되면 다시 진행됩니다.");
   expect(screen.queryByTestId("work-board-run-error")).toBeNull();
   progress({ itemId: item.id, phase: "executing", message: "resumed", at: item.updated_at });
   await waitFor(() => expect(screen.queryByTestId("work-board-run-held")).toBeNull());

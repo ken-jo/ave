@@ -6,7 +6,6 @@ import {
   recoveryRuntime, registerSupplementalMutationAdmissionFixture,
 } from "../../../__tests__/support/mutation-admission-fixture.js";
 import { deferred } from "../../../__tests__/support/deferred.js";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { SettingsService } from "../../../data/settings-store.js";
 import * as authority from "../../../main/storage/feature-namespace.js";
 import { AGENT_NAME, AGENT_ASSET, SOURCE_ID, OAUTH_KEY, ENCRYPTION, observeOAuth, stageAgent } from "../../../__tests__/support/content-evidence-fixture.js";
@@ -20,7 +19,6 @@ const PRIOR_PIN = "a".repeat(40);
 const CURRENT_PIN = "c".repeat(40);
 
 describe("content journal across observers", () => {
-  withSourceHostResources();
   const fixture = registerSupplementalMutationAdmissionFixture({ openStoreBeforeBoot: process.platform !== "win32" });
   const journalCases = ([1, 2] as const).flatMap((version) => (["reinstall", "remove"] as const).flatMap((operation) =>
     (["payload-write", "write-refused", "stage-open", "stage-write", "stage-file-sync", "precondition-refused", "directory-wait", "directory-refusal", "selected"] as const)

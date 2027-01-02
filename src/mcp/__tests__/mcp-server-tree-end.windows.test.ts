@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { forceKillAndDrainManagedChildProcesses, processExists } from "../../main/managed-child-processes.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { McpClient } from "../mcp-client.js";
@@ -28,8 +27,6 @@ require("node:child_process").spawn('"' + process.execPath + '" "' + process.arg
 `;
 
 describe.runIf(process.platform === "win32")("a server that ignores the end of its input", () => {
-  withSourceHostResources();
-
   it.each(["close", "shutdown"] as const)("leaves no process behind at %s", async ending => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "mcp-tree-")));
     const server = join(root, "server.cjs");

@@ -735,6 +735,41 @@ describe("file native tools", () => {
     expect(result.output).toBe(`${workDir}\t*.md\nREADME.md`);
   });
 
+  it.each([true, false])("rechecks each distinct grep path after authorization (same=%s)", async same => {
+    const search = await import("../grep-search.js");
+    const path = join(workDir, "src", "a.ts");
+    const runtime = same ? path : join(workDir, "src", "A.ts");
+    const checks: string[] = [];
+    let revoked = false;
+    class Probe extends GrepFilesTool {
+      protected override ensureAllowed(name: string) {
+        checks.push(name);
+        return revoked && name === runtime ? { output: "blocked", isError: true } : null;
+      }
+    }
+    const probe = vi.spyOn(search, "searchWithRipgrep").mockImplementationOnce(async (...args) => {
+      const authorize = args[5];
+      checks.length = 0;
+      const approved = await authorize?.(path, runtime);
+      return { output: String(approved), isError: approved !== true };
+    });
+    try {
+      const result = await new Probe().execute({ path: ".", pattern: "needle", limit: 20 }, {
+        ...ctx(),
+        authorizeGrepCandidate: async () => {
+          checks.push("authorize");
+          revoked = true;
+          return true;
+        },
+      });
+      expect(result.output).toBe("false");
+      const names = same ? [path] : [path, runtime];
+      expect(checks).toEqual([...names, "authorize", ...names]);
+    } finally {
+      probe.mockRestore();
+    }
+  });
+
   it("grep_files matches content lines with file and line", async () => {
     const result = await new GrepFilesTool().execute(
       { path: ".", pattern: "needle", include: "**/*.ts", limit: 20 },
