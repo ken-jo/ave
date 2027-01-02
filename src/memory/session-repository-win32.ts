@@ -141,21 +141,22 @@ export class WindowsSessionRepository extends SessionRepository {
     // cannot make that batch readable, even if the write finishes meanwhile.
     if ([...query.trim()].length < 2) return Promise.resolve([]);
     if (signal?.aborted) return Promise.resolve({ unanswered: "busy" });
-    // Only interactive readers opt in. Re-enter once with a new admission,
-    // never the boot proof or a result produced before the source changed.
-    const resume = async (): Promise<SessionSearchEntry[] | SessionSearchUnanswered> => {
-      if (!signal || !canResume || !await this.waitForSearchWrites(signal) || signal.aborted || !canResume()) {
+    // Waiting for an active writer does not start a probe. A source change
+    // during the first probe allows one fresh admission with no boot proof.
+    const resume = async (checked: boolean): Promise<SessionSearchEntry[] | SessionSearchUnanswered> => {
+      if (!signal || !canResume || !await this.waitForSearchWrites(signal) || signal.aborted
+        || this.searchSourceWrites || !canResume()) {
         return { unanswered: "busy" };
       }
-      return this.searchSessionsWithCurrentPolicy(query, options, onAdmission, signal);
+      return this.searchSessionsWithCurrentPolicy(query, options, onAdmission, signal, undefined, checked ? undefined : canResume);
     };
-    if (this.searchSourceWrites > 0) return resume();
+    if (this.searchSourceWrites) return resume(false);
     const requested = this.searchSourceRevision;
     return this.answerFromSearchIndex<SessionSearchEntry[] | SessionSearchUnanswered>((admit, readPolicy) => {
       if (signal?.aborted) return { unanswered: "busy" };
       const revision = this.searchSourceRevision;
       const policy = admit();
-      if (policy === "inactive" && requested !== revision && readPolicy() !== "inactive") return resume();
+      if (policy === "inactive" && requested !== revision && readPolicy() !== "inactive") return resume(true);
       let scope: ReturnType<typeof bindWindowsSessionSearch>;
       if (policy !== "inactive") {
         try { scope = bindWindowsSessionSearch(this.aveDir); } catch { return { unanswered: "unavailable" }; }

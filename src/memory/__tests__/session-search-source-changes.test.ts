@@ -144,6 +144,27 @@ describe("conversation search while conversations change", () => {
     }
   });
 
+  it("waiting for a writer does not consume the single retry for a superseded admission", async () => {
+    const first = deferred<Policy>();
+    const started = deferred<void>();
+    const refresh = vi.fn(async () => live).mockImplementationOnce(() => {
+      started.resolve();
+      return first.promise;
+    });
+    const { repository } = await indexed(refresh);
+    const lock = holdRename(true);
+    const write = repository.saveSession(ID, [NEXT]);
+    await lock.entered;
+    const result = repository.searchSessionsWithCurrentPolicy("needle", {}, undefined, new AbortController().signal, undefined, () => true);
+    lock.release();
+    await write;
+    await started.promise;
+    await repository.saveSession(ID, [ROW]);
+    first.resolve(live);
+    expect(await result).toHaveLength(1);
+    expect(refresh).toHaveBeenCalledTimes(2);
+  });
+
   it("rechecks a revision that changed during admission once and never returns the old hit", async () => {
     const first = deferred<Policy>();
     const refresh = vi.fn(async () => live).mockReturnValueOnce(first.promise);
