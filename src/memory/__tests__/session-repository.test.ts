@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { appendFileSync, closeSync, existsSync, fsyncSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { promises as disk, appendFileSync, closeSync, existsSync, fsyncSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import type { FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getUsageRange, getUsageSummary } from "../../engine/usage-stats.js";
@@ -8,7 +9,11 @@ import type { GenericMessage } from "../../engine/llm/types.js";
 import { scheduleRunKey } from "../../shared/routines-types.js";
 import { normalizeSessionMetadata, SessionRepository } from "../session-repository.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { createCodeCheckpointEdit, createCodeCheckpointTurn } from "../../__tests__/support/code-checkpoint-turn.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import * as undo from "../code-checkpoints.js";
 import { syncExistingFile, writeFileAtomic, type syncExistingFileSync, writeUtf8FileAtomic, writeUtf8FileAtomicSync } from "../../lib/atomic-file.js";
+import { preserveRecoveryCopy } from "../../lib/recovery-copy.js";
 import { turnInflightPath, writeTurnInflightRecord } from "../session-turn-journal.js";
 import { metadataIfReadable } from "../session-metadata-read.js";
 
@@ -191,6 +196,49 @@ describe("SessionRepository", () => {
     expect(existsSync(copy)).toBe(false);
     expect(existsSync(`${copy}.3`)).toBe(false);
   });
+
+  it.each(["identical", "different tail", "changed prefix", "changed tail"])(
+    "compares large recovery copies through one bounded buffer and rejects concurrent writes (%s)", async mode => {
+      const copy = join(dir, "original.damaged-jsonl");
+      const original = Buffer.alloc(3 * 64 * 1024 + 19, 0xff);
+      const existing = Buffer.from(original);
+      if (mode === "different tail") existing[existing.length - 1] = 0;
+      writeFileSync(copy, existing);
+      const open = disk.open;
+      let buffer: unknown;
+      let total = 0;
+      const observed = vi.spyOn(disk, "open").mockImplementation(async (...args) => {
+        const handle = await open(...args);
+        if (args[0] !== copy) return handle;
+        const read = handle.read.bind(handle);
+        vi.spyOn(handle, "read").mockImplementation((async (...params: Parameters<FileHandle["read"]>) => {
+          const result = await read(...params);
+          buffer ??= result.buffer;
+          expect(result.buffer).toBe(buffer);
+          expect(result.buffer.byteLength).toBeLessThanOrEqual(64 * 1024);
+          if (!total && mode.startsWith("changed")) {
+            // Change a byte either already compared or still ahead of the cursor.
+            existing[mode === "changed prefix" ? 0 : existing.length - 1] = 0;
+            writeFileSync(copy, existing);
+            utimesSync(copy, 946684800, 946684800);
+          }
+          total += result.bytesRead;
+          return result;
+        }) as FileHandle["read"]);
+        return handle;
+      });
+      try {
+        const save = preserveRecoveryCopy(copy, original, async () => {});
+        if (mode.startsWith("changed")) await expect(save).rejects.toThrow("Recovery slot changed");
+        else expect(await save).toBe(mode === "identical" ? undefined : `${copy}.2`);
+        expect(total).toBe(original.length);
+        expect(readFileSync(copy).equals(existing)).toBe(true);
+        if (mode === "different tail") expect(readFileSync(`${copy}.2`).equals(original)).toBe(true);
+        else expect(existsSync(`${copy}.2`)).toBe(false);
+      } finally {
+        observed.mockRestore();
+      }
+    });
 
   it("skips occupied recovery and staging names without modifying other files", async () => {
     const id = "aaaaaaaa-1111-2222-3333-444444444444";
@@ -755,6 +803,60 @@ describe("SessionRepository", () => {
     await repository.saveSession(sessionId, messages);
 
     expect(readFileSync(path)).toEqual(expected);
+  });
+
+  describe("conversation deletion with undo history", () => {
+    withSourceHostResources();
+    beforeEach(() => { vi.stubEnv("AVE_HOME", dir); });
+    afterEach(() => { vi.unstubAllEnvs(); });
+
+    it.each(["metadata removal", "marker sync", "ledger cleanup"])("retains originals when %s fails and finishes on retry", async phase => {
+      const id = "aaaaaaaa-1111-2222-3333-444444444444";
+      const source = join(dir, "edited.txt");
+      writeFileSync(source, "original");
+      await createCodeCheckpointTurn(() => id)("turn", createCodeCheckpointEdit(() => source));
+      const ledger = join(dir, "code-checkpoints", "turns.json");
+      const before = readFileSync(ledger, "utf8");
+      const image = join(dir, "code-checkpoints", JSON.parse(before).turns[0].changes[0].before);
+      const original = readFileSync(image);
+      const transcript = join(dir, "sessions", `${id}.jsonl`);
+      const marker = join(dir, "sessions", `.${id}.deleted`);
+      const metadata = join(dir, "sessions", `${id}.meta.json`);
+      const body = `${JSON.stringify({ role: "user", content: "preserve" })}\n`;
+      writeFileSync(transcript, body);
+      const cleanup = vi.spyOn(undo, "deleteCodeCheckpoints");
+      try {
+        if (phase === "metadata removal") mkdirSync(metadata);
+        if (phase === "marker sync") {
+          recoveryProbe.beforeOpen = path => {
+            if (path === marker && !existsSync(transcript)) {
+              delete recoveryProbe.beforeOpen;
+              throw new Error("marker sync");
+            }
+            return undefined;
+          };
+        }
+        if (phase === "ledger cleanup") cleanup.mockRejectedValueOnce(new Error("ledger cleanup"));
+        await expect(repository.deleteSession(id)).rejects.toThrow(phase === "metadata removal" ? undefined : phase);
+        expect.soft(readFileSync(ledger, "utf8")).toBe(before);
+        expect(readFileSync(image)).toEqual(original);
+        expect(cleanup).toHaveBeenCalledTimes(phase === "ledger cleanup" ? 1 : 0);
+        if (phase === "metadata removal") {
+          expect(readFileSync(transcript, "utf8")).toBe(body);
+          expect(existsSync(marker)).toBe(false);
+          await cleanupTmpDir(metadata);
+          await repository.deleteSession(id);
+        } else {
+          expect(repository.wasSessionDeleted(id)).toBe(true);
+          const restarted = new SessionRepository({ aveDir: dir });
+          try { await expect(restarted.recoverSessionDeletion(id)).resolves.toBe(true); }
+          finally { restarted.closeSearchIndex(); }
+        }
+        expect(existsSync(transcript)).toBe(false);
+        expect(existsSync(image)).toBe(false);
+        expect(JSON.parse(readFileSync(ledger, "utf8")).turns).toEqual([]);
+      } finally { cleanup.mockRestore(); }
+    });
   });
 
   it("round trips transcript progress and metadata through disk, lists and deletes the session", async () => {

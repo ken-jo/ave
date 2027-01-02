@@ -1,4 +1,5 @@
 import { COMMAND_LINE } from "../../__tests__/support/turn-start.js";
+import { wirePackageGenerations } from "../../__tests__/support/package-generations.js";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -1230,7 +1231,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     const manager = new ScriptHookManager();
     const trust = new PluginHookTrustStore();
     vi.spyOn(trust, "isApproved").mockReturnValue(true);
-    manager.registerGenerationLeaseSource(pluginId, async () => ({ release: () => {} }));
+    manager.setPluginGenerationAccess({ acquireExact: async () => ({ release: () => {} }) });
     const publish = (activationId: string, generationId = "installed", level = "strict", entryId = "pre",
       entries = [{ id: entryId, matcher: undefined as string | undefined }], args: string[] = []) => {
       manager.publishPluginGeneration([{
@@ -1284,7 +1285,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     const mcp = new McpManager(new McpGovernance(join(cwd, "policy.json")), new ToolRegistry(), unusedNetworkFetch,
       join(home, "mcp.json"), undefined, undefined, { getSecret: async () => null, setSecret: async () => {}, deleteSecret: async () => {} });
     const hooks = new ScriptHookManager();
-    const local = new LocalExecution(mcp, hooks, createConversationActivityCoordinator(), () => undefined);
+    const local = new LocalExecution(mcp, hooks, wirePackageGenerations(mcp, hooks), createConversationActivityCoordinator(), () => undefined);
     const hookDigest = "a".repeat(64);
     const script = (edit: string) => `const support = require("./support.json"); process.stdout.write(JSON.stringify({action:"allow",reason:support})); // ${edit}`;
     const candidate = (program: string, text: string): LocalExecutionCandidate => ({

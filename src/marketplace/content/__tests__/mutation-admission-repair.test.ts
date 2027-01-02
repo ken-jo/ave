@@ -21,6 +21,7 @@ import type { IpcDeps } from "../../../ipc/types.js";
 import { writeAuthorityFileAtomicAtPath } from "../../../main/storage/feature-namespace.js";
 import { AuthRedirectCatchers } from "../../../main/auth-redirect-catcher.js";
 import { McpGovernance } from "../../../mcp/mcp-governance.js";
+import { wirePackageGenerations } from "../../../__tests__/support/package-generations.js";
 import { McpManager } from "../../../mcp/mcp-manager.js";
 import { ToolRegistry } from "../../../tools/registry.js";
 import { bundledConfigId } from "../../../mcp/bundled-credential.js";
@@ -98,7 +99,7 @@ describe("installed content mutation admission", () => {
             },
           });
         const { store: content } = await loadInstalledContent({ settingsService: settings, mcpManager: manager,
-          getMainWindow: () => null } as IpcDeps, "token", packageRoot);
+          pluginBundleLifecycle: wirePackageGenerations(manager), getMainWindow: () => null } as unknown as IpcDeps, "token", packageRoot);
         await manager.reconcileBundledCredentials("agent-plugin");
         return { settings, content };
       };

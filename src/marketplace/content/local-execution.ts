@@ -13,6 +13,7 @@ import type { LocalApprovedComponent, LocalExecutionReview } from "../../shared/
 import { AgentPluginHookRuntime } from "./agent-plugin-hook-runtime.js";
 import { AgentPluginMcpRuntime } from "./agent-plugin-mcp-runtime.js";
 import { stageLocalGeneration, type LocalGeneration } from "./local-generation.js";
+import type { PackageGenerationLeases } from "../../plugins/package-generation-leases.js";
 import { LOCAL_AGENT_PLUGIN_OWNER_PREFIX, publishWithLocalPolicy } from "./local-content-origin.js";
 import { commitContentProjections, type ContentProjectionCommit } from "./projection-turn.js";
 import type { InstalledAgentPluginRuntime, LocalExecutionAuthority } from "./service.js";
@@ -54,9 +55,9 @@ export class LocalExecution {
   private readonly retiring = new Map<LocalActivation, Promise<void>>();
   private readonly removals = new Map<string, Promise<void>>();
 
-  constructor(private readonly manager: McpManager, hooks: ScriptHookManager, private readonly activity: Activity, private readonly workspace: () => string | undefined) {
-    this.mcp = new AgentPluginMcpRuntime(manager, { local: true });
-    this.hooks = new AgentPluginHookRuntime(hooks, { local: true });
+  constructor(private readonly manager: McpManager, hooks: ScriptHookManager, generations: Pick<PackageGenerationLeases, "registerPackageGenerationSource">, private readonly activity: Activity, private readonly workspace: () => string | undefined) {
+    this.mcp = new AgentPluginMcpRuntime(manager, generations, { local: true });
+    this.hooks = new AgentPluginHookRuntime(hooks, generations, { local: true });
     manager.registerBundledCredentialSource("local-agent-plugin", {
       installedPackages: async () => undefined,
       list: () => [...this.active.values()].flatMap(({ candidate }) => {

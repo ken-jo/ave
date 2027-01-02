@@ -1322,6 +1322,7 @@ export async function queryLoop(
           }),
         },
         activeRuntime,
+        () => streamedText,
       );
       // Consume prefill once; the continuation branch re-arms it only if the chain extends.
       continuationPrefillText = undefined;

@@ -27,6 +27,7 @@ import type { IpcDeps } from "../../../ipc/types.js";
 import { buildInstalledContentApiSurface } from "../../../preload/installed-content-api-surface.js";
 import { ensureInstalledContent, resetInstalledContentForTests, useInstalledContent } from "../../../ui/renderer/installed-content.js";
 import { McpGovernance } from "../../../mcp/mcp-governance.js";
+import { wirePackageGenerations } from "../../../__tests__/support/package-generations.js";
 import { McpManager } from "../../../mcp/mcp-manager.js";
 import { ToolRegistry } from "../../../tools/registry.js";
 
@@ -83,7 +84,7 @@ describe("installed content mutation admission", () => {
     });
     const deps = { settingsService: settings, mcpManager: new McpManager(new McpGovernance(), new ToolRegistry(), fetch),
       getMainWindow: () => ({ isDestroyed: () => false, webContents: { isDestroyed: () => false, send } }),
-      pluginBundleLifecycle: { listRoutineTemplates: () => [] } } as unknown as IpcDeps;
+      pluginBundleLifecycle: wirePackageGenerations() } as unknown as IpcDeps;
     const token = `t${"a".repeat(32)}`;
     registerMarketplaceContentHandlers(deps, token, () => loadInstalledContent(deps, token, packages));
     const installedContent = buildInstalledContentApiSurface();

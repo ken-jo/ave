@@ -1,3 +1,4 @@
+import { raceWithAbort } from "../../shared/abortable-deadline.js";
 import type { LLMProvider, StreamTurnParams, StreamEvent, ToolCallBlock, ToolSchema, GenericMessage, TokenUsage, ThinkingBlock, LLMVendor } from "../llm/types.js";
 import { isContextLengthError } from "../auto-compact.js";
 import { offersFileResultRead } from "./file-batch-offer.js";
@@ -115,15 +116,24 @@ function withProviderReason(classified: ClassifiedError, reason: ProviderErrorRe
 }
 
 // Recheck the active route beside dispatch to cover independently constructed or stale loops.
-export function collectActiveRuntimeRoundStream(
+export async function collectActiveRuntimeRoundStream(
   params: StreamCollectParams,
   activeRuntime: ActiveRuntimeStreamGuard,
+  partialText?: () => string,
 ): Promise<StreamCollectResult> {
   if (!providerMatchesActiveChatRuntime(params.provider, activeRuntime.getLlm())) {
     activeRuntime.onMismatch();
     return Promise.resolve({ kind: "interrupted", text: "" });
   }
-  return collectRoundStream(params);
+  // Some providers wait indefinitely for another event after cancellation.
+  // Race once per round. The collector ignores late events on this signal.
+  if (!params.abortSignal) return collectRoundStream(params);
+  try {
+    return await raceWithAbort(collectRoundStream(params), params.abortSignal);
+  } catch (error) {
+    if (!params.abortSignal.aborted) throw error;
+    return { kind: "interrupted", text: partialText?.() ?? "" };
+  }
 }
 
 export async function collectRoundStream(

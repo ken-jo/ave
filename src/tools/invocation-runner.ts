@@ -240,8 +240,7 @@ import {
   type ResolvedPluginOperation,
 } from "./plugin-operation-governance.js";
 import type { PluginOperationPrincipal } from "../permissions/plugin-operation-grant.js";
-import type { HostPluginGenerationState } from "../plugins/plugin-host-generation.js";
-import type { PluginGenerationLease } from "../plugins/plugin-generation-coordinator.js";
+import type { GenerationLease } from "../plugins/plugin-host-generation.js";
 import { errorMessage } from "../shared/error-message.js";
 import { isRecord } from "../shared/is-record.js";
 
@@ -741,7 +740,7 @@ async function runToolInvocationAttempt(
     let generationAccess: ReturnType<
       InvocationRunnerServices["pluginGenerationAccessProvider"]
     >;
-    let generationLease: PluginGenerationLease<HostPluginGenerationState> | undefined;
+    let generationLease: GenerationLease | undefined;
     // An aborted call runs leaseless, so a pending generation transition cannot hold it (or the quit join); the
     // owner and model-hidden denies still precede its abort refusal.
     if (tool.pluginGeneration && !abortSignal?.aborted) {
@@ -3380,7 +3379,7 @@ async function runToolInvocationAttempt(
       hostTerminalReapproval: hostTerminalReapproval !== undefined,
       ...(taintedProjectRead ? { taintedProjectRead: true as const } : {}),
       ...(checksSearchedFiles ? { checksSearchedFiles: true as const } : {}),
-      pluginRuntimeInstance: generationLease?.generation.state.runtime.instance,
+      pluginRuntimeInstance: generationLease?.generation?.state.runtime.instance,
       directoryAuthorization,
       paths: invocationPermissionContext.paths,
       secretRead: invocationPermissionContext.secretRead,
@@ -3553,7 +3552,7 @@ async function runToolInvocationAttempt(
     const terminalBackend = hostTerminalRoute?.decidedBackend;
     const executeAuthorized = () => executeAuthorizedToolInvocation({
       originalToolUse,
-      pluginRuntimeInstance: generationLease?.generation.state.runtime.instance,
+      pluginRuntimeInstance: generationLease?.generation?.state.runtime.instance,
       services,
       tool,
       toolUse,

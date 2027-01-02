@@ -13,6 +13,7 @@ import { agentPluginComponentDigests } from "../../plugins/contribution-approval
 import { assertCarriedApprovalsHold, carryApprovals, contributionTrustPath, type LocalReceiptSelector } from "../../plugins/plugin-contribution-trust.js";
 import { bundledCredentialDeclaration } from "../../mcp/bundled-credential.js";
 import type { McpComponentConsent } from "../../shared/git-marketplace.js";
+import type { PackageGenerationLease, PackageGenerationLeases } from "../../plugins/package-generation-leases.js";
 import { createLogger } from "../../lib/logger.js";
 import { errorMessage } from "../../shared/error-message.js";
 import type { InstalledAgentPluginRuntime } from "./service.js";
@@ -30,7 +31,6 @@ type BundledManager = Pick<McpManager,
   | "discardBundledGeneration"
   | "disconnectBundledGeneration"
   | "stageBundledCredentialDrop"
-  | "registerGenerationLeaseSource"
   | "getBundledGenerationDegraded"
 >;
 
@@ -77,18 +77,16 @@ export class AgentPluginMcpRuntime {
   private readonly queue = createSerialQueue();
   private queued = 0;
 
-  constructor(private readonly manager: BundledManager, private readonly options: AgentPluginMcpRuntimeOptions = {}) {
+  constructor(private readonly manager: BundledManager, generations: Pick<PackageGenerationLeases, "registerPackageGenerationSource">, private readonly options: AgentPluginMcpRuntimeOptions = {}) {
     this.trust = options.trust;
     this.ownerPrefix = options.local ? LOCAL_AGENT_PLUGIN_OWNER_PREFIX : "agent-plugin/";
-    manager.registerGenerationLeaseSource(this.ownerPrefix, async (pluginId, activationId) => this.acquireExact(pluginId, activationId));
+    generations.registerPackageGenerationSource(this.ownerPrefix, (pluginId, activationId) => this.leaseExact(pluginId, activationId));
   }
 
-  /** A lease on the exact activation; throws for one that is retired or never published. */
-  acquireExact(pluginId: string, activationId: string): { release(): void } {
+  /** A lease on the exact activation; none for one that is retired or never published here. */
+  private leaseExact(pluginId: string, activationId: string): PackageGenerationLease | undefined {
     const record = this.activations.get(activationId);
-    if (!record || record.retired || `${this.ownerPrefix}${record.name}` !== pluginId) {
-      throw new Error(`bundled MCP generation ${activationId} of ${pluginId} is retired`);
-    }
+    if (!record || record.retired || `${this.ownerPrefix}${record.name}` !== pluginId) return undefined;
     record.leases += 1;
     let released = false;
     return {
