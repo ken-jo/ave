@@ -1628,6 +1628,34 @@ const STARTS_ITS_ARGUMENT = new Set(["invoke-expression", "start-process", "powe
 
 const MAX_STARTED_TEXTS = 8;
 
+const CMD_LEADS = new Set(["call", "start", "if", "for"]);
+
+/** The commands in the words behind `cmd`. `^` only escapes there. A word with `%A%` or `!A!` is null, as is the variable of a `for`. */
+function cmdTextCommands(line: string): (string | null)[][] {
+  const text = /^(?:\/{1,2}[abd-jl-z][^\s/]*\s*)*\/{1,2}[ck]\s*([\s\S]*)$/iu.exec(line)?.[1]?.trim();
+  if (!text) return [];
+  // cmd takes the outer quotes away, but not from a path alone in quotes.
+  const texts = text.startsWith('"') ? [text, text.replace(/^"([\s\S]*)"/u, "$1")] : [text];
+  return texts.flatMap((given) => given.match(/(?:"[^"]*(?:"|$)|\^[\s\S]?|[^"^&|\r\n])+/gu) ?? []).flatMap((part) => {
+    const words = (part.match(/(?:"[^"]*(?:"|$)|\^[\s\S]?|[^\s"^])+/gu) ?? [])
+      .map((word) => /%[^%\s]+%|![^!\s]+!|^%{1,2}[a-z]$/iu.test(word) ? null : word.replace(/"|\^(?=[\s\S])/gu, "").replace(/^[@('`]+(?=.)|(?<=.)[)'`]+$/gu, ""))
+      .filter((word) => word !== "" && word !== "(" && word !== ")" && word !== "@");
+    if (!CMD_LEADS.has(words[0]?.toLowerCase() ?? "")) return words.length > 0 ? [words] : [];
+    // Where the command starts behind such a word is left open.
+    return words.flatMap((_, index) => index > 0 && (index < 8 || /^(?:do|else)$/iu.test(words[index - 1] ?? "")) ? [words.slice(index)] : []);
+  });
+}
+
+/** The commands that PowerShell or cmd starts from the words of a Bash line, by the reading that the rules for PowerShell use. */
+export function otherShellCommands(argv: readonly string[]): (string | null)[][] {
+  const args = argv.slice(1);
+  if (argv[0] === "cmd") return startedFromWords("cmd", argv, 0);
+  if (args.some((word) => /^[-/]c(?:o[a-z]*)?$/iu.test(word))) return startedFromWords("pwsh", argv, 0);
+  // Without `-c` the first word that belongs to no option is the text. Up to three options may have a value.
+  const operands = args.flatMap((word, index) => word.startsWith("-") ? [] : [args.slice(index).join(" ")]).slice(0, 4);
+  return operands.flatMap((text) => startedFromWords("pwsh", ["pwsh", "-c", text], 0));
+}
+
 /** The commands that a command of literal words starts from a fixed text it gets: `iex 'x'`, `pwsh -Command x`, `cmd /c x`, `bash -c x`, `Start-Process x y`. */
 function startedFromWords(name: string, argv: readonly string[], depth: number): (string | null)[][] {
   const args = argv.slice(1);
@@ -1645,8 +1673,7 @@ function startedFromWords(name: string, argv: readonly string[], depth: number):
     const given = after(/^[-/]c(?:o[a-z]*)?$/iu);
     return given === undefined || given.length === 0 ? [] : text(given.join(" "));
   }
-  if (name === "cmd") return (after(/^\/[ck]$/iu) ?? []).join(" ").split(/&&?|\|\|?|[\r\n]/u)
-    .flatMap((part) => command(part.trim().replace(/^[@"(]+|[")]+$/gu, "").split(/\s+/u).filter(Boolean)));
+  if (name === "cmd") return cmdTextCommands(args.join(" ")).flatMap((words) => words.every((word) => word !== null) ? command(words) : [words]);
   if (name === "start-process") {
     const given = after(/^-a[a-z]*$/iu);
     const file = after(/^-f[a-z]*$/iu)?.[0] ?? (args[0]?.startsWith("-") ? undefined : args[0]);
@@ -2682,7 +2709,7 @@ const PLAIN_OPTIONS: Readonly<Record<"curl" | "wget", Readonly<Record<"flags" | 
     flags: ["--silent", "--show-error", "--fail", "--location", "--disable"], files: ["-T", "--upload-file"], data: ["-d", "--data", "--data-ascii", "--data-binary", "--json"],
     text: ["-X", "--request", "-H", "--header", "--data-raw", "--form-string"], named: ["--data-urlencode"], form: ["-F", "--form"],
   },
-  wget: { flags: ["--quiet"], files: ["--post-file", "--body-file"], data: [], text: ["--method", "--header", "--post-data", "--body-data"], named: [], form: [] },
+  wget: { flags: ["-q", "--quiet"], files: ["--post-file", "--body-file"], data: [], text: ["--method", "--header", "--post-data", "--body-data"], named: [], form: [] },
 };
 
 /** A plain send names its file plainly: no option, no folder, no data stream, and no name that Windows opens as another one. */

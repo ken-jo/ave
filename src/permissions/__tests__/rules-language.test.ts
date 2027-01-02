@@ -625,6 +625,22 @@ describe("the fixed text given to a nested shell (owner decision 2026-12-25)", (
     expect(answer("pwsh -c 'Remove-Item x'", "Bash(rm *)")).toMatchObject({ maybe: "Remove-Item", pattern: "Bash(rm *)" });
   });
 
+  it("compares a deny rule with the first words of each command in a text for PowerShell or cmd", () => {
+    const answer = (command: string, pattern = "Bash(git push *)") => evaluateShellRules(command, rules({ deny: [pattern] })).decision;
+    for (const command of [
+      "pwsh -c 'git commit -m \"$m\"'", "pwsh -c 'git commit -m \"fix (x)\"'", "pwsh -c 'git log --format=%h'", "cmd //c 'git log --format=%h'", "cmd /c 'git log --format=%h'", "pwsh -c 'git -C $d status'", "pwsh -c 'git stash push -m x'", "pwsh -c 'git log --grep push'",
+      "cmd /c 'git log --grep push'", "pwsh -c 'npm test && (echo ok)'", "pwsh -c 'git diff HEAD^1'", "cmd /c 'git diff HEAD^1'", "pwsh -c 'git status; echo push'", "cmd /c 'echo git push'", "powershell -NoProfile -ExecutionPolicy Bypass 'git status'", "cmd /c 'if exist a git status'",
+    ]) expect(answer(command), command).toBeNull();
+    for (const command of [
+      "pwsh -c 'git push origin'", "pwsh -c 'git $verb'", "pwsh -c 'git -C $d push'", "pwsh -c 'git -C d push origin'", "pwsh -c 'npm test && git push'", "pwsh -c 'if ($a) { git push }'", "pwsh -c 'g`it push'", "pwsh -c 'cmd /c git push'", "powershell -NoProfile -ExecutionPolicy Bypass 'git push'",
+      "cmd /c 'git %A%'", "cmd /c 'git p^ush'", "cmd /c 'npm test & git push'", "cmd /c 'npm test && (git push)'", "cmd /c '@git push'", "cmd /c 'call git push'", "cmd /c 'if exist a git push'", "cmd /c 'for %i in (a b) do git push'", "cmd /s /c 'git push'", "cmd /c '\"C:/Program Files/Git/git.exe\" push'",
+      "cmd /c 'git -C d push'", "cmd /v:on /c 'git !A!'", "cmd /c git push origin",
+    ]) expect(answer(command), command).toBe("deny");
+    // cmd and PowerShell have their own names for `rm`.
+    for (const command of ["cmd /c del x", "cmd /c erase x", "cmd /c rd x", "cmd //c del x", "pwsh -c del x", "pwsh -c ri x"]) expect(answer(command, "Bash(rm *)"), command).toBe("deny");
+    for (const command of ["cmd /c dir x", "cmd /c type x", "pwsh -c dir"]) expect(answer(command, "Bash(rm *)"), command).toBeNull();
+  });
+
   it("lets a command in a text go only where the whole line is one command that keeps its words", () => {
     const answer = (command: string) => evaluateShellRules(command, rules({ deny: ["Bash(rm *)"] })).decision;
     for (const command of ["flock f git commit -m 'rm a'", "flock f git commit -qam 'rm a'", "flock f git commit --message='rm a' b", "flock f grep 'rm a' b", "flock f grep -rn -e 'rm a' b", "flock f rg 'rm a'", "flock f echo 'x; rm a'", "flock f printf 'rm a\\n'", "/usr/bin/flock f /bin/echo 'rm a'"]) expect(answer(command), command).toBeNull();
