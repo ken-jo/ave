@@ -115,6 +115,8 @@ export async function proveSeatbeltHolderRoute(deps: SeatbeltHolderBootDependenc
     const a = startedA.value;
     const b = startedB.value;
     bystander = spawn("/bin/sleep", ["59"], { stdio: "ignore" });
+    // One that could not start has no pid, which C2 reads; unheard, its error would end the app.
+    bystander.on("error", () => {});
     // C1: the group stop misses the background job; the sweep of A's label must find and end it.
     signalProcessGroup(a.holder.process.pid, "SIGKILL");
     await a.holder.process.completion;
@@ -187,23 +189,35 @@ export function startHolderWatcher(helper: HolderSweepHelper, input: { readonly 
     try {
       assertHolderSweepHelperUnchanged(helper);
     } catch (error) {
-      log.warn({ err: errorMessage(error) }, "holder watcher not started: the helper changed");
-      fail();
+      notStarted(error);
       return;
     }
     const startedAt = Date.now();
     const child = spawn(helper.path, ["watch", label, HOLDER_CONTROL_LABEL], { detached: true, stdio: ["pipe", "ignore", "ignore"], env: {} });
     current = child;
     child.stdin?.on("error", () => {});
-    child.once("error", () => {});
-    child.once("exit", () => {
-      if (current === child) current = undefined;
-      if (stopping) return;
-      // A watcher that lived a while had not failed; one that ended at once had.
-      if (Date.now() - startedAt < respawnMinMs) fail();
-      else failures = 0;
-      if (!unavailable) respawnTimer = setTimeout(spawnWatcher, respawnMinMs);
+    // A child the system could not start reports only "error", never "exit". With a pid the process lives on.
+    child.on("error", (error) => {
+      if (child.pid !== undefined || current !== child) return;
+      current = undefined;
+      notStarted(error);
     });
+    child.once("exit", () => {
+      if (current !== child) return;
+      current = undefined;
+      // A watcher that lived a while had not failed; one that ended at once had.
+      respawn(Date.now() - startedAt < respawnMinMs);
+    });
+  };
+  const notStarted = (error: unknown): void => {
+    log.warn({ err: errorMessage(error) }, "holder watcher not started");
+    respawn(true);
+  };
+  const respawn = (failed: boolean): void => {
+    if (stopping) return;
+    if (failed) fail();
+    else failures = 0;
+    if (!unavailable) respawnTimer = setTimeout(spawnWatcher, respawnMinMs);
   };
   const fail = (): void => {
     failures += 1;
@@ -221,7 +235,7 @@ export function startHolderWatcher(helper: HolderSweepHelper, input: { readonly 
       stopping = true;
       if (respawnTimer) clearTimeout(respawnTimer);
       const child = current;
-      if (child === undefined || child.exitCode !== null) return false;
+      if (child?.pid === undefined || child.exitCode !== null) return false;
       const exited = new Promise<number | null>(resolve => child.once("exit", code => resolve(code)));
       child.stdin?.end();
       const timer = setTimeout(() => killChild(child, "SIGKILL"), TOOL_TIMEOUT_POLICY.mxcMacHolderSweepMs);

@@ -3190,7 +3190,7 @@ describe("ChatSidePanel inside a chat group", () => {
     expect(toolRows[0]).toHaveTextContent("/ws/report.md");
     expect(toolRows[0]).toHaveTextContent("실행 중");
     expect(toolRows[1]).toHaveTextContent("plugin:meeting");
-    expect(toolRows[1]).toHaveTextContent("1.4s");
+    expect(toolRows[1]).toHaveTextContent("1초");
   });
 
   it("file tab integrates created, modified, deleted and moved state in the changed tree filter", async () => {

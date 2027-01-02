@@ -28,7 +28,7 @@ describe("ToolGroupCard sandbox chip", () => {
   afterEach(() => cleanup());
 
   it("shows how a command ran between its source and its status", () => {
-    renderGroup([tool("t1")], new Map([["t1", "isolated"]]));
+    renderGroup([{ ...tool("t1"), source: "mcp", mcpServerId: "srv" }], new Map([["t1", "isolated"]]));
     const header = screen.getByTestId("tool-row-header");
     const chips = [...header.querySelectorAll("[data-testid^='tool-']")].map((node) => node.getAttribute("data-testid"));
     expect(chips.slice(0, 3)).toEqual(["tool-source", "tool-sandbox", "tool-status"]);

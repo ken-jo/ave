@@ -66,7 +66,7 @@ export function parseJudgeResponse(text: string): JudgeVerdict {
 export type JudgeFetch = (url: string, init: RequestInit) => Promise<Response>;
 
 // Base variables every command judge receives; nothing else is inherited.
-const BASE_ENV_KEYS = ["PATH", "HOME", "LANG", "TMPDIR"] as const;
+const BASE_ENV_KEYS = ["PATH", "HOME", "LANG", "LC_CTYPE", "TMPDIR"] as const;
 // Windows cannot start most programs without these.
 const WINDOWS_ENV_KEYS = ["SystemRoot", "TEMP", "TMP", "USERPROFILE"] as const;
 

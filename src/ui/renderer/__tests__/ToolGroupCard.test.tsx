@@ -101,7 +101,7 @@ describe("ToolGroupCard", () => {
     expect(container.textContent).not.toContain("file content");
   });
 
-  it("shows tool provenance labels for builtin, plugin, and MCP tools", () => {
+  it("shows tool provenance labels for plugin and MCP tools, none for an own tool", () => {
     const { container } = render(<ToolGroupCard group={makeMultiGroup({
       tools: [
         makeTool({
@@ -129,7 +129,7 @@ describe("ToolGroupCard", () => {
 
     fireEvent.click(container.querySelector("button") as HTMLButtonElement);
 
-    expect(container.textContent).toContain("builtin");
+    expect(container.textContent).not.toContain("builtin");
     expect(container.textContent).toContain("plugin:com.example.meeting");
     expect(container.textContent).toContain("mcp:server-1");
   });
@@ -302,7 +302,7 @@ describe("ToolGroupCard", () => {
     expect(container.textContent).toContain("오류 있음");
   });
 
-  it("single tool done: renders ⏱ duration badge with one decimal second precision", () => {
+  it("single tool done: renders ⏱ duration badge in whole seconds", () => {
     const group = makeGroup({
       status: "done",
       tools: [
@@ -316,7 +316,7 @@ describe("ToolGroupCard", () => {
     const { container } = render(<ToolGroupCard group={group} />);
     const badge = container.querySelector('[data-testid="tool-duration"]');
     expect(badge).not.toBeNull();
-    expect(badge?.textContent).toContain("⏱ 1.4s");
+    expect(badge?.textContent).toContain("⏱ 1초");
   });
 
   it("single tool done: shows '<0.1s' for sub-100ms calls", () => {
@@ -330,7 +330,7 @@ describe("ToolGroupCard", () => {
       ],
     });
     const { container } = render(<ToolGroupCard group={group} />);
-    expect(container.querySelector('[data-testid="tool-duration"]')?.textContent).toContain("<0.1s");
+    expect(container.querySelector('[data-testid="tool-duration"]')?.textContent).toContain("<0.1초");
   });
 
   it("single tool done: shows minute formatting for >60s calls", () => {
@@ -344,7 +344,7 @@ describe("ToolGroupCard", () => {
       ],
     });
     const { container } = render(<ToolGroupCard group={group} />);
-    expect(container.querySelector('[data-testid="tool-duration"]')?.textContent).toContain("⏱ 1m 12.4s");
+    expect(container.querySelector('[data-testid="tool-duration"]')?.textContent).toContain("⏱ 1분 12초");
   });
 
   it("single tool running: hides ⏱ duration badge while pending", () => {
@@ -372,8 +372,8 @@ describe("ToolGroupCard", () => {
     fireEvent.click(container.querySelector("button") as HTMLButtonElement);
     const badges = container.querySelectorAll('[data-testid="tool-duration"]');
     expect(badges.length).toBe(2);
-    expect(badges[0]?.textContent).toContain("⏱ 0.3s");
-    expect(badges[1]?.textContent).toContain("⏱ 1.4s");
+    expect(badges[0]?.textContent).toContain("⏱ 0.3초");
+    expect(badges[1]?.textContent).toContain("⏱ 1초");
   });
 
   it("single tool with stub result + sessionId → renders CompactedToolResult (펼치기 visible)", () => {
@@ -650,15 +650,15 @@ describe("ToolGroupCard — tool row header cells", () => {
       ...extra,
     };
   }
-  /** name → builtin → review chip → status → duration; the name button carries the source badge. */
+  /** name → source → review chip → status → duration; the name button carries the source badge. */
   const HEADER_CELL_ORDER = ["tool-source", "permission-review-status-card", "tool-status", "tool-duration"];
   function headerCellOrder(header: Element): Array<string | null> {
     return Array.from(header.querySelectorAll("[data-testid]")).map((el) => el.getAttribute("data-testid"));
   }
 
-  it("single tool: name → builtin → review chip → status → duration on one row", () => {
+  it("single tool: name → source → review chip → status → duration on one row", () => {
     const base = makeGroup().tools[0]!;
-    const group = makeGroup({ tools: [{ ...base, source: "builtin", durationMs: 2300 }] });
+    const group = makeGroup({ tools: [{ ...base, source: "mcp", mcpServerId: "srv", durationMs: 2300 }] });
     const { getByTestId } = render(
       <ToolGroupCard group={group} permissionReviews={new Map([["tu-1", makeReview("tu-1")]])} />,
     );
@@ -674,7 +674,7 @@ describe("ToolGroupCard — tool row header cells", () => {
     expect(chip.parentElement).toBe(header);
     expect(nameButton.compareDocumentPosition(chip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(getByTestId("tool-status").textContent).toBe(t("toolGroupCard.done"));
-    expect(getByTestId("tool-duration").textContent).toContain("2.3s");
+    expect(getByTestId("tool-duration").textContent).toContain("2초");
   });
 
   it("single tool: the name button still toggles the row (click bubbles to the row surface)", () => {
@@ -689,7 +689,7 @@ describe("ToolGroupCard — tool row header cells", () => {
   });
 
   it("grouped tools: every per-tool row uses the same cell order", () => {
-    const tools = makeMultiGroup().tools.map((tool) => ({ ...tool, source: "builtin" as const, durationMs: 100 }));
+    const tools = makeMultiGroup().tools.map((tool) => ({ ...tool, source: "mcp" as const, mcpServerId: "srv", durationMs: 100 }));
     const reviews = new Map(tools.map((tool) => [tool.toolUseId, makeReview(tool.toolUseId)]));
     const { container, getAllByTestId } = render(
       <ToolGroupCard group={makeMultiGroup({ tools })} permissionReviews={reviews} />,

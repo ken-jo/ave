@@ -706,6 +706,7 @@ describe("contained project work", () => {
         "Copy-Item a.txt b.txt; git clean -fd", "Copy-Item a.txt b.txt; Copy-Item .env c.txt",
       ].map(command => ["powershell", command] as const),
     ])("still asks in %s: %s", (dialect, command) => {
+      if (command.startsWith("C:") && process.platform !== "win32") return; // a drive is an ordinary name inside the project there
       for (const mode of ["strict", "auto"] as const) {
         manager.setMode(mode);
         expect(projectCommand(command, {}, dialect).decision, mode).not.toBe("allow");

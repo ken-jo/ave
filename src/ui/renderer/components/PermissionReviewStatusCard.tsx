@@ -101,7 +101,7 @@ export function PermissionReviewStatusCard({
   const enter = useEntersLive(variant === "standalone" ? toolArrivalId(entry) : undefined);
   const source = entry.source === "plugin" ? tComp("permissionReviewStatusCard.sourcePlugin") :
     entry.source === "mcp" ? "MCP" :
-    entry.source === "builtin" ? tComp("permissionReviewStatusCard.sourceBuiltin") :
+    entry.source === "builtin" ? null :
     tComp("permissionReviewStatusCard.sourceUnknown");
   const reason = variant === "attached" ? entry.reason : undefined;
   // The chip is the same in both places; only the element that carries the entry's identity differs.
@@ -151,7 +151,7 @@ export function PermissionReviewStatusCard({
         <span className="flex min-w-0 max-w-full items-center gap-2 overflow-hidden">
           <Wrench className="h-3 w-3 flex-shrink-0" aria-hidden="true" />
           <span className="min-w-0 truncate font-medium" title={entry.toolName}>{getToolDisplayName(entry.toolName)}</span>
-          <Badge variant="outline" className="max-w-[160px] shrink-0 truncate px-1 py-0 text-tiny">{source}</Badge>
+          {source ? <Badge variant="outline" className="max-w-[160px] shrink-0 truncate px-1 py-0 text-tiny">{source}</Badge> : null}
         </span>
         <span className={chipClass} title={statusLabel(entry)}>{chipBody}</span>
       </div>

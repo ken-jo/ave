@@ -8,7 +8,7 @@ import { buildPolicy, governanceWithPolicy, stdioApproval } from "../../mcp/__te
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { buildSafeChildEnv, buildUserTerminalEnv } from "../../tools/safe-env.js";
-import { completeProgramSearchPath, launchSearchPath, programSearchPathPending } from "../program-search-path.js";
+import { completeCharacterSet, completeProgramSearchPath, launchSearchPath, programSearchPathPending } from "../program-search-path.js";
 import { processExists } from "../managed-child-processes.js";
 
 const DESKTOP = "/usr/bin:/bin:/usr/sbin:/sbin";
@@ -128,4 +128,43 @@ it.each([
   completeProgramSearchPath({ env, platform, fallback: FALLBACK });
   expect(programSearchPathPending()).toBeUndefined();
   expect(env.PATH).toBe(path);
+});
+
+const UTF8 = "en_US.UTF-8";
+it.each([
+  ["a desktop start on macOS", "darwin", {}, { LC_CTYPE: UTF8 }],
+  ["empty names on macOS", "darwin", { LANG: "", LC_ALL: "", LC_CTYPE: "" }, { LANG: "", LC_ALL: "", LC_CTYPE: UTF8 }],
+  ["LANG", "darwin", { LANG: "ko_KR.UTF-8" }, { LANG: "ko_KR.UTF-8" }],
+  ["LC_ALL", "darwin", { LC_ALL: "C" }, { LC_ALL: "C" }],
+  ["LC_CTYPE", "darwin", { LC_CTYPE: "C" }, { LC_CTYPE: "C" }],
+  ["Linux", "linux", {}, {}],
+  ["Windows", "win32", {}, {}],
+] as const)("names the character set only where nothing else does: %s", (_name, platform, start, expected) => {
+  const env: NodeJS.ProcessEnv = { ...start };
+  completeCharacterSet(env, platform);
+  expect(env).toEqual(expected);
+});
+
+posixIt("gives commands, the person's terminal, hooks and servers the character set", async () => {
+  for (const name of ["LANG", "LC_ALL", "LC_CTYPE"]) vi.stubEnv(name, "");
+  vi.stubEnv("AVE_HOME", join(folder, "ave-home"));
+  completeCharacterSet(process.env, "darwin");
+  expect(buildSafeChildEnv().LC_CTYPE).toBe(UTF8);
+  expect(buildUserTerminalEnv().LC_CTYPE).toBe(UTF8);
+  const tool = (name: string) => {
+    const file = join(folder, name);
+    writeFileSync(file, `#!/bin/sh\nprintf %s "$LC_CTYPE" > '${file}.told'\necho '{"decision":"allow"}'\n`, { mode: 0o755 });
+    return { file, told: () => readFileSync(`${file}.told`, "utf8") };
+  };
+  const hook = tool("hook"), server = tool("server");
+  await runOneHookScript(
+    { id: "config:PreToolUse#0.0", hookType: "pre", hookPath: hook.file, configDir: folder, command: [hook.file] },
+    { hookType: "pre", toolName: "fs_write", source: "builtin", category: "write", input: {}, sessionId: "s", trustOrigin: "user-keyboard" },
+  );
+  expect(hook.told()).toBe(UTF8);
+  const config = { id: "made-up", transport: "stdio" as const, command: server.file, args: [], enabled: true };
+  const client = new McpClient(config, governanceWithPolicy(buildPolicy([stdioApproval(config.id, config.command)])), new ToolRegistry(), unusedNetworkFetch);
+  // The program ends at once, so the handshake fails; what it was given is the point.
+  await client.connect().catch(() => undefined);
+  expect(server.told()).toBe(UTF8);
 });

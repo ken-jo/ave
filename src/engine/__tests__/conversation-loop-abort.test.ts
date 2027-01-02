@@ -186,6 +186,9 @@ describe("turn owner lifetime", () => {
     expect(claim).toHaveBeenCalledTimes(phase === "before" ? 0 : 1);
     if (phase === "lost") owner.lose();
     else stop.abort();
+    if (phase === "pending") {
+      expect(claim).toHaveBeenCalledWith(loop.getSessionId(), expect.objectContaining({ aborted: true }));
+    }
     admitted.resolve();
     await expect(run).resolves.toMatchObject({ stopReason: "interrupted", route: "general" });
     expect(onInputAdmitted).not.toHaveBeenCalled();

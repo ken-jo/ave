@@ -11,7 +11,7 @@ import { StdioTransport } from "./core-stdio-transport.js";
 import { killChild } from "../shared/process-signal.js";
 
 type Launch = (file: string, args: string[], options: SpawnOptions) => ChildProcess;
-type State = "new" | "starting" | "ready" | "lost" | "failed" | "stopping" | "stopped";
+type State = "new" | "starting" | "ready" | "lost" | "paused" | "failed" | "stopping" | "stopped";
 
 interface Instance {
   transport: StdioTransport;
@@ -58,6 +58,13 @@ export class CoreProcess {
   async start(): Promise<void> {
     if (this.#state !== "new") throw new Error("Core process already started");
     await this.#startEpoch();
+  }
+
+  // A fresh input may fund one replacement, never another automatic retry budget.
+  async restartForInput(): Promise<void> {
+    if (this.#state !== "paused" || this.#active || this.#shutdown) throw new Error("Core is not paused");
+    await this.#startEpoch();
+    this.onReplaced?.();
   }
 
   async #startEpoch(): Promise<void> {
@@ -133,8 +140,13 @@ export class CoreProcess {
         while (this.#restarts.length && now - this.#restarts[0] >= 300_000) this.#restarts.shift();
         const recoverable = reason?.code === "timeout" || (code !== 0 && reason?.code === "peer-lost");
         // A profile lost halfway through boot has no reader that keeps others out.
-        if ((!this.#canResumeProfile && active.profile !== "unbound") || !recoverable || this.#restarts.length >= 3) {
+        if ((!this.#canResumeProfile && active.profile !== "unbound") || !recoverable) {
           this.#state = "failed";
+          return;
+        }
+        if (this.#restarts.length >= 3) {
+          this.#state = this.sessionControl && (this.windowsConfigurationRoot === undefined || this.#canResumeProfile)
+            ? "paused" : "failed";
           return;
         }
         this.#restarts.push(now);

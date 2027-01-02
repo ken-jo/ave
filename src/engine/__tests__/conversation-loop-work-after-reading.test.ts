@@ -1177,9 +1177,10 @@ describe("work after reading a file", () => {
         const forms = (file: string) => shell === "bash" ? [`cat ${file}`, `grep foo ${file}`, `rg foo ${file} | head -3`]
           : [`Get-Content ${file}`, `gc ${file}`, `cat ${file}`, `Select-String foo ${file}`, `grep foo ${file}`, `rg foo ${file} | Select-Object -First 3`, `Get-Content ${file} 2>&1 | Out-Null`];
         for (const line of forms("notes.md")) expect(await places(line), line).toBe("runs runs runs runs runs runs runs");
-        for (const line of forms("C:/other/x.txt")) expect(await places(line), line).toBe("runs runs card card runs runs runs");
-        for (const line of forms("C:/other/.env")) expect(await places(line), line).toBe("card runs card card runs card runs");
-        for (const line of forms("C:/other/x.txt").filter((form) => !form.includes("|"))) expect(await cards("strict", [], `${line} > out.txt`), line).toBe("runs");
+        const outside = process.platform === "win32" ? "C:/other" : "/other";
+        for (const line of forms(`${outside}/x.txt`)) expect(await places(line), line).toBe("runs runs card card runs runs runs");
+        for (const line of forms(`${outside}/.env`)) expect(await places(line), line).toBe("card runs card card runs card runs");
+        for (const line of forms(`${outside}/x.txt`).filter((form) => !form.includes("|"))) expect(await cards("strict", [], `${line} > out.txt`), line).toBe("runs");
         if (shell === "powershell") for (const line of ["rg foo src | Select-Object { git push }", "rg foo src | Select-Object -First $(git push)", "rg foo C:/other/x.txt > C:/other/y.txt", "rg foo C:/other/x.txt; npm test"]) {
           expect(await cards("strict", [], line), line).toBe("card");
         }

@@ -147,7 +147,8 @@ export class CoreSession {
       if (!Number.isSafeInteger(deadlineMs) || deadlineMs <= 0 || deadlineMs > 0x7fff_ffff) {
         throw new CoreProtocolError("timeout", "Invalid core deadline");
       }
-      const timer = setTimeout(() => this.close({ code: "timeout", message: "Core control timeout" }), deadlineMs);
+      const expire = () => this.close({ code: "timeout", message: "Core control timeout" });
+      const timer = setTimeout(expire, deadlineMs);
       const done = () => {
         clearTimeout(timer);
         this.#pending.delete(id);

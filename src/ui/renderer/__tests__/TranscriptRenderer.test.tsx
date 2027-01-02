@@ -414,10 +414,10 @@ describe("TranscriptRenderer — minimal (required-only) contract", () => {
     );
     const groups = getAllByTestId("work-group").map((g) => g.textContent ?? "");
     expect(groups).toHaveLength(3);
-    expect(groups[0]).toContain("7.0");
-    expect(groups[1]).toContain("3.0");
+    expect(groups[0]).toContain("7초");
+    expect(groups[1]).toContain("3초");
     // The third turn carries no summary: it must not borrow the second's.
-    expect(groups[2]).not.toContain("3.0");
+    expect(groups[2]).not.toContain("3초");
   });
 
   it("can force historical WorkGroups open for read-only companion surfaces", () => {
