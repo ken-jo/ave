@@ -17,7 +17,7 @@ import { pinSandboxLookups, validateSandboxPath, validateSandboxPaths } from "..
 import type { VerifiedReadPath } from "../permissions/rules/verified-read-inputs.js";
 import { observeWindowsShellDirectories } from "../permissions/admitted-obligation.js";
 import { admitLocalRoute, type LocalEntry, localFs, withLocalityDecision } from "../shared/local-path-io.js";
-import { canonicalizePathForMatch, caseFoldForMatch, foldCanonicalPathSeparators, isConfiguredSessionReadPath, isAdmissionDeniedPath, isDriveRoot, keepProjectEscapes, keepSecretNames, createProtectedNameTest, createPermissionPathEvidence, type PermissionPathEvidence } from "../permissions/sensitive-paths.js";
+import { canonicalizePathForMatch, caseFoldForMatch, foldCanonicalPathSeparators, isConfiguredSessionReadPath, isAdmissionDeniedPath, isDriveRoot, keepProjectEscapes, keepSecretNames, renamedByBackup, createProtectedNameTest, createPermissionPathEvidence, type PermissionPathEvidence } from "../permissions/sensitive-paths.js";
 import { fileCompilesMagic, isReadOnlyShellLeaf, longOptionAbbreviates, shortClusterHas } from "../permissions/reviewer/host-risk-inspector.js";
 import { localFilesystemRootKey, pathEffectIsConfined, type PathEffect } from "../permissions/allowed-directories.js";
 import { parseTarListing } from "../shared/shell-tar-listing.js";
@@ -1932,10 +1932,16 @@ const TRANSFER_TABLES: Readonly<Record<string, GitOptionTable>> = {
   },
 };
 
-interface TransferOperands { sources: readonly number[]; target?: number; intoFolder: boolean }
+interface TransferOperands {
+  sources: readonly number[];
+  target?: number;
+  folder: "yes" | "no" | "look";
+  /** What a replaced file's name may get added; empty without a backup, null for a suffix that the words do not show. */
+  backupSuffixes: readonly (string | null)[];
+}
 
 /** Which words of `cp`, `mv` or `ln` are sources and which one is the target; undefined when a word is unknown or could be read more than one way. */
-function transferOperands(argv: readonly (string | undefined)[], verb: string): TransferOperands | undefined {
+function transferOperands(argv: readonly (string | undefined)[], verb: string, defaultSuffix: string | null = "~"): TransferOperands | undefined {
   const table = Object.hasOwn(TRANSFER_TABLES, verb) ? TRANSFER_TABLES[verb] : undefined;
   if (!table || argv[0] === undefined || (argv[0].split(/[\\/]/u).at(-1) ?? "").replace(/\.exe$/iu, "").toLowerCase() !== verb) return undefined;
   const parsed = parseGitOptions(argv.slice(1), table);
@@ -1943,11 +1949,18 @@ function transferOperands(argv: readonly (string | undefined)[], verb: string): 
   const words = parsed.operandIndices.map((index) => index + 1);
   const folders = [...parsed.optionValues].filter(([, { name }]) => name === "target-directory").map(([index]) => index + 1);
   if (folders.length > 1) return undefined;
-  if (folders.length === 1) return { sources: words, target: folders[0], intoFolder: true };
+  const { options } = parsed;
+  const control = [...parsed.optionValues.values()].filter(({ name }) => name === "backup").at(-1)?.value;
+  const suffix = options.get("suffix");
+  const backup = (options.has("backup") || suffix !== undefined) && control !== "none" && control !== "off";
+  const backupSuffixes = backup ? [suffix === undefined || suffix === "" || /[\\/]/u.test(suffix) ? defaultSuffix : suffix, ".~1~"] : [];
+  if (folders.length === 1) return { sources: words, target: folders[0], folder: "yes", backupSuffixes };
   // A lone operand of `ln` gets its name in the working directory.
-  if (words.length < 2) return { sources: words, intoFolder: false };
+  if (words.length < 2) return { sources: words, folder: "no", backupSuffixes };
   const target = words.at(-1) ?? 0;
-  return { sources: words.slice(0, -1), target, intoFolder: words.length > 2 || /[\\/]$/u.test(argv[target] ?? "") };
+  // With these the target is a name, also where it is a link to a folder.
+  const plainName = options.has("no-target-directory") || verb === "ln" && options.has("no-dereference");
+  return { sources: words.slice(0, -1), target, folder: plainName ? "no" : words.length > 2 || /[\\/]$/u.test(argv[target] ?? "") ? "yes" : "look", backupSuffixes };
 }
 
 // git clone's default directory: the source's last path part without a trailing .git (a bare clone keeps .git).
@@ -3141,11 +3154,11 @@ function findShellPathPolicyViolationInDecision(
           && words.every((word, index) => staticShellWord(word) === argv[index] && argv[index] !== undefined)
           ? gitRevisionOperandIndices(knownArgv) : undefined;
         let optionsEnded=false;
-        const transfer = evidence ? transferOperands(argv, verb) : undefined;
+        const transfer = evidence ? transferOperands(argv, verb, command.includes("SIMPLE_BACKUP_SUFFIX") ? null : "~") : undefined;
         const operandTouches = new Map<number, PermissionPathEvidence[]>();
         const firstTouch = evidence?.length ?? 0;
         const noteTouches = (index: number, from: number): void => {
-          if (evidence && (verb === "mv" || verb === "ln") && evidence.length > from) operandTouches.set(index, [...operandTouches.get(index) ?? [], ...evidence.slice(from)]);
+          if (evidence && (transfer || verb === "mv" || verb === "ln") && evidence.length > from) operandTouches.set(index, [...operandTouches.get(index) ?? [], ...evidence.slice(from)]);
         };
         const filesFound = (pattern: FilePattern, index: number): string[] => protectedFilesFound(pattern, projectedCwd, listings, effect === "write" && !["rm", "rmdir", "unlink", "mv"].includes(verb)
           && !(verb === "git" && ["add", "rm", "mv", "checkout", "restore"].includes(gitSubcommand(argv) ?? ""))
@@ -3207,8 +3220,14 @@ function findShellPathPolicyViolationInDecision(
         if (evidence && evidenceForPath && operandTouches.size > 0) {
           // A move or link gives its sources another name. With words that cannot be told apart, each may be a source.
           const sources = [...operandTouches].filter(([index]) => transfer === undefined || transfer.sources.includes(index)).flatMap(([, touches]) => touches);
-          for (const source of sources) source.renamed = true;
-          keepSecretNames(sources, operandTouches.get(transfer?.target ?? -1) ?? [], { evidenceFor: evidenceForPath, known: transfer?.intoFolder === true, before: evidence.slice(0, firstTouch) });
+          const targets = operandTouches.get(transfer?.target ?? -1) ?? [];
+          const facts = { evidenceFor: evidenceForPath, folder: transfer?.folder ?? "look", before: evidence.slice(0, firstTouch) };
+          // The source of a copy is a read as it is.
+          if (verb !== "cp") {
+            for (const source of sources) source.renamed = true;
+            keepSecretNames(sources, targets, facts);
+          }
+          evidence.push(...renamedByBackup(sources, targets, transfer?.backupSuffixes ?? [], facts));
         }
       }
       if (!nativeRoles?.directoryListing && !argumentView?.literalBodiesAlreadyInspected) inspectEmbeddedShellPrograms(event,outerSlots);

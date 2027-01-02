@@ -2390,13 +2390,14 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
       const candidates = bindings.ambiguous ? values : values.slice(0, count);
       const sourceSlot = renames && !bindings.named.has("path") && !bindings.named.has("literalpath") ? 0 : -1;
       for (const [index, list] of candidates.entries()) for (const binding of list) {
-        if (index === sourceSlot) addRenamed(binding);
+        // Behind an unknown parameter every word may be the source.
+        if (index === sourceSlot || renames && bindings.ambiguous) addRenamed(binding);
         else add(binding, index === 0 ? sourceEffect : effect, stage.name === "remove-item");
       }
     }
     const touched = paths.slice(stageStart), sources = touched.filter((path) => path.renamed);
     if (sources.length > 0) keepSecretNames(sources, touched.filter((path) => !path.renamed),
-      stage.name === "move-item" ? { evidenceFor: evidenceForPath, known: false, before: paths.slice(0, stageStart) } : undefined);
+      stage.name === "move-item" ? { evidenceFor: evidenceForPath, folder: "look", before: paths.slice(0, stageStart) } : undefined);
     if (effects.includes("cwd-write")) {
       const slot = bindings.positional[0];
       const target = bindings.named.get("path")?.[0] ?? bindings.named.get("literalpath")?.[0] ?? (slot?.length === 1 ? slot[0] : undefined);

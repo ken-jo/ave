@@ -778,8 +778,8 @@ function namesSecret(path: Pick<PermissionPathEvidence, "secret">): boolean {
 
 export interface TargetFolderFacts {
   evidenceFor: (path: { lexical: string; canonical: string; effect: PathEffect }) => PermissionPathEvidence;
-  /** The command's own form takes its target as a folder. */
-  known: boolean;
+  /** Whether the command's own form takes its target as a folder; with "look" the disk decides. */
+  folder: "yes" | "no" | "look";
   /** What the command touches before this step: a folder it removes or replaces there proves nothing. */
   before: readonly PermissionPathEvidence[];
 }
@@ -796,12 +796,26 @@ function isFolderNow({ runtimePath }: PermissionPathEvidence, before: readonly P
 /** A new name that is a secret name too changes nothing: the move or link stays a write. In a folder a file keeps its name. */
 export function keepSecretNames(sources: readonly PermissionPathEvidence[], targets: readonly PermissionPathEvidence[], folder?: TargetFolderFacts): void {
   if (targets.length === 0) return;
-  const inFolder = folder && targets.every((target) => folder.known || isFolderNow(target, folder.before)) ? folder : undefined;
+  const inFolder = folder && targets.every((target) => folder.folder === "yes" || folder.folder === "look" && isFolderNow(target, folder.before)) ? folder : undefined;
   for (const source of sources) {
-    const name = basename(source.lexical);
-    if (targets.every((target) => namesSecret(target) || inFolder !== undefined
-      && namesSecret(inFolder.evidenceFor({ lexical: `${target.lexical}/${name}`, canonical: `${target.canonical}/${name}`, effect: "write" })))) delete source.renamed;
+    if (targets.every((target) => namesSecret(target) || inFolder !== undefined && namesSecret(placed(target, `/${basename(source.lexical)}`, inFolder)))) delete source.renamed;
   }
+}
+
+function placed(path: PermissionPathEvidence, added: string, { evidenceFor }: TargetFolderFacts): PermissionPathEvidence {
+  return evidenceFor({ lexical: path.lexical + added, canonical: path.canonical + added, effect: "write" });
+}
+
+/** A backup gives the file that is replaced another name as well. Returns the replaced files whose new name is not a secret name; an unknown suffix is null. */
+export function renamedByBackup(
+  sources: readonly PermissionPathEvidence[], targets: readonly PermissionPathEvidence[], suffixes: readonly (string | null)[], facts: TargetFolderFacts,
+): PermissionPathEvidence[] {
+  const replaced = targets.flatMap((target) => [
+    ...facts.folder === "yes" ? [] : [target],
+    ...facts.folder === "yes" || facts.folder === "look" && isFolderNow(target, []) ? sources.map((source) => placed(target, `/${basename(source.lexical)}`, facts)) : [],
+  ]);
+  return replaced.filter((path) => namesSecret(path) && suffixes.some((suffix) => suffix === null || !namesSecret(placed(path, suffix, facts))))
+    .map((path) => ({ ...path, renamed: true as const }));
 }
 
 /** A link leads the path out of the project. A path whose own words lead out gets the answer of the same place written in full. */

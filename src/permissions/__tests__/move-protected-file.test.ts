@@ -36,7 +36,7 @@ let project: string;
 beforeEach(() => {
   root = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-move-protected-")));
   project = join(root, "project");
-  for (const file of ["a.txt", ".env", "config/.env", "config/a.txt", "plain/a.txt", ".git/HEAD", "box/a.txt"]) {
+  for (const file of ["a.txt", ".env", "config/.env", "config/a.txt", "plain/a.txt", ".git/HEAD", "box/a.txt", "server.pem"]) {
     mkdirSync(dirname(join(project, file)), { recursive: true });
     writeFileSync(join(project, file), "old\n");
   }
@@ -59,9 +59,13 @@ describe("moving a protected file asks like copying it", () => {
     ["bash", "mv .env a.md"], ["bash", "mv -f .env a.md"], ["bash", "mv .env out"], ["bash", "rm -r box; mv .env box"],
     ["bash", "mv .env a.md --suf=.env.x"], ["bash", "mv .env a.md -S .env.x"], ["bash", "mv .env a.md -v"], ["bash", "mv --unknown .env.x .env .env.local"], ["bash", "mv --exchange a.txt .env"],
     ["bash", "mv -- .env -a.md"], ["bash", "cp .env a.md -v"], ["bash", "cp .env a.md --suf=.env.x"],
+    ["bash", "mv -b a.txt server.pem"], ["bash", "mv --backup=numbered a.txt server.pem"], ["bash", "mv -b -S .example a.txt .env"], ["bash", "mv -S .example a.txt .env"],
+    ["bash", "ln -fb a.txt server.pem"], ["bash", "cp -b a.txt server.pem"], ["bash", "cp --back --suf=.example a.txt .env"], ["bash", "mv -b .env a.md"],
+    ["bash", "cp -b server.pem box"], ["bash", "mv -b -t box server.pem"], ["bash", "SIMPLE_BACKUP_SUFFIX=.example mv -b a.txt .env.local"], ["bash", "mv -b a.txt .env"],
+    ["bash", "mv -T .env box"], ["bash", "ln -sfn .env box"],
     ["bash", "ln .env a.md"], ["bash", "ln -s .env a.md"], ["bash", "ln .env"], ["bash", "mv .env .env.example"],
     ["powershell", "Move-Item .env a.md"], ["powershell", "Move-Item -Path .env -Destination a.md"], ["powershell", "Move-Item -Destination a.md .env"],
-    ["powershell", "Move-Item -LiteralPath .env,a.txt -Destination out"], ["powershell", "Move-Item .env out/"], ["powershell", "Remove-Item -Recurse box; Move-Item .env box"], ["powershell", "Rename-Item .env a.md"],
+    ["powershell", "Move-Item -LiteralPath .env,a.txt -Destination out"], ["powershell", "Move-Item .env out/"], ["powershell", "Remove-Item -Recurse box; Move-Item .env box"], ["powershell", "Rename-Item .env a.md"], ["powershell", "Move-Item -Weird a.txt .env a.md"], ["powershell", "Move-Item -Weird a.txt b.txt .env"],
     ["powershell", "New-Item -ItemType HardLink -Path a.md -Target .env"], ["powershell", "New-Item -ItemType SymbolicLink -Path a.md -Value .env"],
   ])("%s: %s asks", (dialect, command) => { expect(readsSecret(dialect, command)).toBe(true); });
 
@@ -69,7 +73,9 @@ describe("moving a protected file asks like copying it", () => {
     ["bash", "mv a.txt a.md"], ["bash", "ln a.txt a.md"], ["bash", "mv config cfg2"], ["bash", "mv -f a.txt .env"], ["bash", "mv a.txt .env -v"],
     ["bash", "mv .env .env.local"], ["bash", "ln -s .env .env.local"], ["bash", "rm .env"],
     ["bash", "mv .env .env.local -fv"], ["bash", "mv --suf .bak .env .env.local"], ["bash", "mv -- .env .env.local"], ["bash", "mv --target=out a.txt .env"], ["bash", "mv -vtout .env"],
-    ["bash", "cp a.txt .env -v"], ["bash", "cp a.txt a.md --suf=.env.x"],
+    ["bash", "cp a.txt .env -v"], ["bash", "cp -b a.txt .env.local"], ["bash", "mv -b -S .old a.txt .env"], ["bash", "ln -fb a.txt .env.local"], ["bash", "mv -b a.txt a.md"],
+    ["bash", "mv --backup=none a.txt server.pem"], ["bash", "mv a.txt server.pem"], ["bash", "cp -b a.txt box"], ["bash", "mv -b .env .env.local"],
+    ["bash", "cp a.txt a.md --suf=.env.x"],
     ["bash", "mv .env box"], ["bash", "mv .env box/"], ["bash", "mv .env new/"], ["bash", "mv a.txt .env out"], ["bash", "mv -t out .env"], ["bash", "ln .env box"],
     ["powershell", "Move-Item .env box"], ["powershell", "Move-Item -LiteralPath a.txt,.env -Destination box"],
     ["powershell", "Move-Item a.txt a.md"], ["powershell", "Move-Item config cfg2"], ["powershell", "Move-Item a.txt .env"],
