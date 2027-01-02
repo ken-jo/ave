@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { onTestFinished, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { applyUnansweredCardCloseMinutes, DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES } from "../../shared/unanswered-card-close.js";
 import { t } from "../../i18n/index.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
@@ -397,6 +398,10 @@ describe.each(["darwin", "linux"] as const)("%s container shell completion", (pl
     const surface = makeMockWebContents();
     let gate: ApprovalGate;
     beforeEach(() => {
+      // These rows are about cards that close and the 15 minutes one command may wait for answers in all: the person's
+      // setting that closes a card. Under "never" neither applies.
+      applyUnansweredCardCloseMinutes(5);
+      onTestFinished(() => applyUnansweredCardCloseMinutes(DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES));
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
       gate = new ApprovalGate(testSurface(surface));
       containerLaunch.pid = MADE_UP_PID;
