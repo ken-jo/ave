@@ -1,3 +1,4 @@
+import { MAX_SHELL_ANALYSIS_TOKENS, newAnalysisWork, RECORD_WORK, spendAnalysisWork, type AnalysisWork } from "./shell-analysis-limits.js";
 import type { WindowsNativeInvocation } from "../permissions/windows-native-invocation.js";
 import { isAbsolute, posix, relative as pathRelative, resolve as pathResolve, sep } from "node:path";
 import { analyzeShell, literalWord, staticShellWord, validatePreparedShellAnalysis, type PreparedShellAnalysis, type ShellAnalysis, type ShellCommand, type ShellRedirect, type ShellStatement, type ShellWord, type ShellWordPart } from "./shell-analysis.js";
@@ -45,7 +46,8 @@ export interface ShellCommandEvent {
   ): void;
 }
 export interface ShellExecutionInspector {
-  analysisTokens?(count: number): void;
+  /** The caller already paid for the words of the command itself. */
+  rootPaid?: boolean;
   word?(word: ShellWord): void;
   unresolvedWord?(word: ShellWord, error: ShellExecutionError): boolean | void;
   /** Evidence-only continuation invalidates execution state after an opaque operation. */
@@ -160,24 +162,16 @@ class ShellVariables extends Map<string, string | undefined> {
     return [changed, [...this.#inherited.keys()].filter((name) => !this.has(name)), [...this.#patterns ?? []]];
   }
 }
-/** What is left to spend on reading the line. Every state of one reading holds the same object. */
-interface ReadingWork { left: number }
-/**
- * Bounds one reading of a line. A unit is about one character compared or written; the other costs are set against it by time.
- * A plain install script of 500 lines uses 5.7 million units, and the longest variable text seen in real scripts has 1,700 characters.
- */
-const READING_WORK_LIMIT = 10_000_000;
 /** Linux takes no longer argument. */
 const EXPANDED_TEXT_LIMIT = 131_072;
 const STEP_WORK = 100;
 const ENTRY_WORK = 4;
 const COMMAND_WORK = 2_500;
-function spend(work: ReadingWork, amount: number): void {
-  work.left -= amount;
-  if (work.left < 0) decline("execution-step limit exceeded");
+function spend(work: AnalysisWork, amount: number): void {
+  if (!spendAnalysisWork(work, amount)) decline("execution-step limit exceeded");
 }
 interface ShellState {
-  work: ReadingWork;
+  work: AnalysisWork;
   cwd: string | null;
   variables: ShellVariables;
   arrays: Map<string, readonly (string | undefined)[] | undefined>;
@@ -274,27 +268,23 @@ function withoutShadowedFaults(results: readonly StateResult[]): readonly StateR
 }
 
 /** Same original text and prepared child facts are inspected at both gates. */
-export function inspectShellExecution(command: string, cwd: string, facts: ShellExecutionFacts, inspector: ShellExecutionInspector, totalTokenLimit?: number, prepared?: PreparedShellAnalysis): void {
-  withLocalityDecision(() => inspectShellExecutionInDecision(command, cwd, facts, inspector, totalTokenLimit, prepared));
+export function inspectShellExecution(command: string, cwd: string, facts: ShellExecutionFacts, inspector: ShellExecutionInspector, work = newAnalysisWork(), prepared?: PreparedShellAnalysis): void {
+  withLocalityDecision(() => inspectShellExecutionInDecision(command, cwd, facts, inspector, work, prepared));
 }
 
-function inspectShellExecutionInDecision(command: string, cwd: string, facts: ShellExecutionFacts, inspector: ShellExecutionInspector, totalTokenLimit?: number, prepared?: PreparedShellAnalysis): void {
-  const analysis = prepared === undefined ? analyzeShell(command, "bash", totalTokenLimit === undefined ? undefined : { totalTokens: totalTokenLimit }) : validatePreparedShellAnalysis(command, prepared);
+function inspectShellExecutionInDecision(command: string, cwd: string, facts: ShellExecutionFacts, inspector: ShellExecutionInspector, work = newAnalysisWork(), prepared?: PreparedShellAnalysis): void {
+  const analysis = prepared === undefined ? analyzeShell(command, "bash", { totalTokens: MAX_SHELL_ANALYSIS_TOKENS }) : validatePreparedShellAnalysis(command, prepared);
   if (!analysis.ok) throw new ShellExecutionError(analysis.reason);
-  let remainingTokens = totalTokenLimit;
   const chargeAnalysis = (parsed: Extract<ShellAnalysis, { ok: true }>): void => {
-    inspector.analysisTokens?.(parsed.totalTokens ?? 0);
-    if (remainingTokens === undefined) return;
     if (!Number.isSafeInteger(parsed.totalTokens) || parsed.totalTokens! < 0) throw new Error("Shell analysis token count is unavailable");
-    remainingTokens -= parsed.totalTokens!;
-    if (remainingTokens < 0) throw new ShellExecutionError("Shell analysis total token limit exceeded");
+    spend(work, RECORD_WORK * parsed.totalTokens!);
   };
-  chargeAnalysis(analysis);
+  if (!inspector.rootPaid) chargeAnalysis(analysis);
   const nestedAnalyses = new WeakMap<ShellWord["source"], Map<string, Extract<ShellAnalysis, { ok: true }>>>();
   const guest = facts.guestPosixPaths === true;
   const initialCwd = guest ? typeof facts.guestCwd === "string" && /^\/(?!\/)/u.test(facts.guestCwd) && !facts.guestCwd.includes("\0")
     ? posix.normalize(facts.guestCwd) : null : cwd;
-  const initial: ShellState = { work: { left: READING_WORK_LIMIT }, cwd: initialCwd, dialect: "bash", unicodeEscapes: facts.unicodeEscapes, prefixAssignmentRhs: facts.prefixAssignmentRhs, variables: new ShellVariables(Object.entries(facts.environment)), arrays: new Map(), exported: new Set(Object.keys(facts.environment)), functions: new Map(), readonlyVariables: new Set(), unsetVariables: new Set(), backquote: false, fromPipe: false, activeFunctions: [] };
+  const initial: ShellState = { work, cwd: initialCwd, dialect: "bash", unicodeEscapes: facts.unicodeEscapes, prefixAssignmentRhs: facts.prefixAssignmentRhs, variables: new ShellVariables(Object.entries(facts.environment)), arrays: new Map(), exported: new Set(Object.keys(facts.environment)), functions: new Map(), readonlyVariables: new Set(), unsetVariables: new Set(), backquote: false, fromPipe: false, activeFunctions: [] };
   initial.variables.set("PWD", initialCwd ?? undefined);
   initial.variables.asInherited();
   // Filesystem effects cross process scopes; after possible mutation, pre-execution stat cannot prove a later chdir outcome. Keep this flag analysis-local.
@@ -508,7 +498,7 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
     const key = `${state.dialect}\0${text}`;
     let nested = origin === undefined ? undefined : nestedAnalyses.get(origin)?.get(key);
     if (nested === undefined) {
-      const analyzed = analyzeShell(text, state.dialect, remainingTokens === undefined ? undefined : { totalTokens: Math.max(1, remainingTokens) });
+      const analyzed = analyzeShell(text, state.dialect, { totalTokens: MAX_SHELL_ANALYSIS_TOKENS });
       if (!analyzed.ok) decline(`nested command cannot be analyzed: ${analyzed.reason}`);
       chargeAnalysis(analyzed);
       nested = analyzed;

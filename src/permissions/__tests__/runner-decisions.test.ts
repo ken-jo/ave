@@ -623,7 +623,7 @@ describe("shared runner decisions", () => {
 
   it.each([
     { name: "input over the hard length cap", dialect: "bash" as const, command: `echo ${"x".repeat(SHELL_ANALYSIS_LIMITS.sourceBytes + 1)}` },
-    { name: "expression lexer out of budget", dialect: "powershell" as const, command: `Get-Content (${"'a' + ".repeat(3000)}'b')` },
+    { name: "expression lexer out of budget", dialect: "powershell" as const, command: `Get-Content (${"'a' + ".repeat(12_000)}'b')` },
     // Nothing before the card proves refused PowerShell input a syntax error, so it is the analysis limit too.
     { name: "an unclosed PowerShell quote", dialect: "powershell" as const, command: "Write-Output 'unterminated" },
   ])("requires a person on either route when $name, even with remembered grants", async ({ dialect, command }) => {

@@ -100,21 +100,27 @@ interface DecisionWorkCase {
   small?: string;
 }
 
+/** A long ordinary command, well within what one pass may spend. */
+const LONG_WORDS = 2_000;
+
 const CASES: readonly DecisionWorkCase[] = [
-  { name: "plain", command: PLAIN_COMMAND, dialect: "bash", runsSandboxed: true, expected: "limit", executableChars: 7_900 },
-  { name: "quoted-data", command: LARGE_COMMAND, dialect: "bash", runsSandboxed: true, expected: "limit", executableChars: 7_916, dataBytes: 60_000 },
+  { name: "plain", command: PLAIN_COMMAND, dialect: "bash", runsSandboxed: true, expected: "ask", executableChars: 7_900, small: commandWithDistinctPaths(3_950) },
+  { name: "quoted-data", command: LARGE_COMMAND, dialect: "bash", runsSandboxed: true, expected: "ask", executableChars: 7_916, dataBytes: 60_000,
+    small: quotedData(commandWithDistinctPaths(3_950), 29_000) },
   ...(["bash", "powershell"] as const).flatMap((dialect) => [false, true].map((runsSandboxed) => ({
     name: `max-${dialect}-${runsSandboxed ? "sandboxed" : "unsandboxed"}`,
-    command: commandWithDistinctPaths(runsSandboxed ? 8_000 : 2_000), dialect, runsSandboxed, expected: runsSandboxed ? "limit" as const : "ask" as const,
+    command: commandWithDistinctPaths(runsSandboxed ? 8_000 : 2_000), dialect, runsSandboxed, expected: "ask" as const,
     executableChars: runsSandboxed ? 8_000 : 2_000,
     // 480 characters end on a complete path word, as 2,000 do; a cut stage name would add a native stage to one size only.
-    ...(runsSandboxed ? {} : { small: commandWithDistinctPaths(480) }),
+    small: commandWithDistinctPaths(runsSandboxed ? 4_000 : 480),
   }))),
-  { name: "max-quoted-data", command: quotedData(commandWithDistinctPaths(7_984), 65_536), dialect: "bash", runsSandboxed: true, expected: "limit", executableChars: 8_000, dataBytes: 65_536 },
-  { name: "admitted-token-cap", command: commandWithWords(MAX_SHELL_ANALYSIS_TOKENS, 8_000), dialect: "bash", runsSandboxed: true, expected: "ask", executableChars: 8_000, words: MAX_SHELL_ANALYSIS_TOKENS,
-    small: commandWithWords(MAX_SHELL_ANALYSIS_TOKENS / 2, 4_000) },
-  { name: "admitted-token-cap-data", command: quotedData(commandWithWords(MAX_SHELL_ANALYSIS_TOKENS - 2, 7_984), 65_536), dialect: "bash", runsSandboxed: true, expected: "ask", executableChars: 8_000, dataBytes: 65_536, words: MAX_SHELL_ANALYSIS_TOKENS,
-    small: quotedData(commandWithWords(MAX_SHELL_ANALYSIS_TOKENS / 2 - 2, 3_984), 32_768) },
+  { name: "max-quoted-data", command: quotedData(commandWithDistinctPaths(7_984), 65_536), dialect: "bash", runsSandboxed: true, expected: "ask", executableChars: 8_000, dataBytes: 65_536,
+    small: quotedData(commandWithDistinctPaths(3_984), 32_768) },
+  { name: "past-the-amount", command: ":;".repeat(MAX_SHELL_ANALYSIS_TOKENS + 1), dialect: "bash", runsSandboxed: true, expected: "limit", executableChars: 2 * MAX_SHELL_ANALYSIS_TOKENS + 2 },
+  { name: "admitted-words", command: commandWithWords(LONG_WORDS, 16_000), dialect: "bash", runsSandboxed: true, expected: "ask", executableChars: 16_000, words: LONG_WORDS,
+    small: commandWithWords(LONG_WORDS / 2, 8_000) },
+  { name: "admitted-words-data", command: quotedData(commandWithWords(LONG_WORDS - 2, 15_984), 65_536), dialect: "bash", runsSandboxed: true, expected: "ask", executableChars: 16_000, dataBytes: 65_536, words: LONG_WORDS,
+    small: quotedData(commandWithWords(LONG_WORDS / 2 - 2, 7_984), 32_768) },
   { name: "admitted-pipeline", command: pipelineCommand(100, 8_000), dialect: "bash", runsSandboxed: true, expected: "ask", executableChars: 8_000, words: 400,
     small: pipelineCommand(50, 4_000) },
 ];
@@ -154,27 +160,28 @@ describe("bounded complete decision cost", () => {
   it.each([false, true])("counts records across command boundaries nested=%s", (nested) => {
     const prefix = nested ? "echo $(:); " : "";
     const prefixWords = nested ? 3 : 0;
-    const command = `${prefix}${":;".repeat(MAX_SHELL_ANALYSIS_TOKENS - prefixWords)}`;
+    const command = `${prefix}${":;".repeat(900 - prefixWords)}`;
+    const past = `${command}${":;".repeat(MAX_SHELL_ANALYSIS_TOKENS)}`;
     expect(parseShellFloorCommand(command).analysis.ok).toBe(true);
     expect(checkShellPermission(manager, cwd, SESSION_ID, command, "bash", true)).toMatchObject(nested
       ? { decision: "ask", reasonCode: "shell-approval" } : { decision: "allow" });
-    expect(checkShellPermission(manager, cwd, SESSION_ID, `${command}:`, "bash", true)).toMatchObject({ ...analysisLimitAnswer(false), pipelineRequest: { shell: { unproven: true } } });
-    expect(checkShellPermission(manager, cwd, SESSION_ID, `${command}:`, "bash", false)).toMatchObject(analysisLimitAnswer(false));
+    expect(checkShellPermission(manager, cwd, SESSION_ID, past, "bash", true)).toMatchObject({ ...analysisLimitAnswer(false), pipelineRequest: { shell: { unproven: true } } });
+    expect(checkShellPermission(manager, cwd, SESSION_ID, past, "bash", false)).toMatchObject(analysisLimitAnswer(false));
   });
 
   it("counts assignment values across the complete command", () => {
-    const command = "A=1;".repeat(MAX_SHELL_ANALYSIS_TOKENS);
+    const command = "A=1;".repeat(LONG_WORDS);
+    const past = `${command}${"A=1;".repeat(MAX_SHELL_ANALYSIS_TOKENS - LONG_WORDS + 1)}`;
     expect(parseShellFloorCommand(command).analysis.ok).toBe(true);
-    expect(parseShellFloorCommand(`${command}A=1`).analysis.ok).toBe(false);
+    expect(parseShellFloorCommand(past).analysis.ok).toBe(false);
     expect(checkShellPermission(manager, cwd, SESSION_ID, command, "bash", true)).toMatchObject({ decision: "ask", reasonCode: "shell-approval" });
-    expect(checkShellPermission(manager, cwd, SESSION_ID, `${command}A=1`, "bash", true)).toMatchObject({ ...analysisLimitAnswer(false), pipelineRequest: { shell: { unproven: true } } });
-    expect(checkShellPermission(manager, cwd, SESSION_ID, `${command}A=1`, "bash", false)).toMatchObject(analysisLimitAnswer(false));
+    expect(checkShellPermission(manager, cwd, SESSION_ID, past, "bash", true)).toMatchObject({ ...analysisLimitAnswer(false), pipelineRequest: { shell: { unproven: true } } });
+    expect(checkShellPermission(manager, cwd, SESSION_ID, past, "bash", false)).toMatchObject(analysisLimitAnswer(false));
   });
 
   it("does not let a current exact rule bypass the complete token cap", () => {
     manager.setRules([withCurrentShellRuleVersion({ pattern: "Bash(:)", action: "allow" })]);
     const command = ":;".repeat(MAX_SHELL_ANALYSIS_TOKENS + 1);
-    expect(command.length).toBeLessThanOrEqual(2_000);
     for (const runsSandboxed of [false, true]) {
       const bounded = checkShellPermission(manager, cwd, SESSION_ID, command, "bash", runsSandboxed);
       expect(bounded).toMatchObject({ ...analysisLimitAnswer(false), pipelineRequest: { shell: { unproven: true, readOnlyProven: false } } });

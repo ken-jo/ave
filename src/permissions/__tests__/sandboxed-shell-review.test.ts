@@ -116,7 +116,7 @@ describe("confined shell mode and review policy", () => {
     })).toMatchObject({ decision: "ask", reasonCode: "review-required", reviewer: { route: "foreground-auto" } });
   });
   it("requires human approval when the analysis budget is exhausted in auto mode", () => {
-    const result = check(`echo ${"x".repeat(9000)}`);
+    const result = check(`echo ${"x".repeat(70_000)}`);
     expect(result).toMatchObject({ decision: "ask", reasonCode: "shell-analysis-limit", forceModal: true, pipelineRequest: { shell: { unproven: true } } });
     expect(result.reviewer).toBeUndefined();
   });

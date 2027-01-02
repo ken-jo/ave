@@ -1,3 +1,5 @@
+import { SHELL_FLOOR_INPUT_LIMIT } from "../rules/shell-floor-policy.js";
+import { MAX_SHELL_ANALYSIS_TOKENS } from "../../shared/shell-analysis-limits.js";
 import { mkdtempSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -26,11 +28,11 @@ it("uses the bounded deny scan once and feeds it the decision's rule scopes", ()
 });
 
 describe.each([
-  { dialect: "bash" as const, pattern: "Bash(printf *)", first: "printf ready", long: `printf${" x".repeat(450)}` },
-  { dialect: "powershell" as const, pattern: "PowerShell(Write-Output *)", first: "Write-Output ready", long: `Write-Output${" 1".repeat(450)}` },
+  { dialect: "bash" as const, pattern: "Bash(printf *)", first: "printf ready", long: `printf${" x".repeat(MAX_SHELL_ANALYSIS_TOKENS + 50)}` },
+  { dialect: "powershell" as const, pattern: "PowerShell(Write-Output *)", first: "Write-Output ready", long: `Write-Output${" 1".repeat(MAX_SHELL_ANALYSIS_TOKENS + 50)}` },
 ])("$dialect saved deny rules", ({ dialect, pattern, first, long }) => {
-  const overBudgetTail = `date${" x".repeat(450)}`;
-  const longTail = Array.from({ length: 1800 }, () => "date x").join("; ");
+  const overBudgetTail = `date${" x".repeat(MAX_SHELL_ANALYSIS_TOKENS + 50)}`;
+  const longTail = Array.from({ length: 9_000 }, () => "date x").join("; ");
   const pastLimit = { decision: "deny", reasonCode: "shell-analysis-limit" };
   const limitCard = { decision: "ask", forceModal: true, reasonCode: "shell-analysis-limit", pipelineRequest: { shellAnalysisLimited: true } };
   async function evaluate({ saveDeny = true, denyPattern = pattern, askPattern, generic = false, executionMode = "allow" }: {
@@ -61,8 +63,8 @@ describe.each([
   );
 
   if (dialect === "powershell") {
-    const tokenFiller = " x".repeat(450);
-    const inputFiller = ` ${"x".repeat(8000)}`;
+    const tokenFiller = " x".repeat(MAX_SHELL_ANALYSIS_TOKENS + 50);
+    const inputFiller = ` ${"x".repeat(SHELL_FLOOR_INPUT_LIMIT)}`;
     const escapedVariableStart = `\${a\`};b`;
     const quotedExpansionStart = `"\${a";b`;
     const escapedVariableTokenLimit = `${escapedVariableStart}${tokenFiller}}; Write-Output s`;
@@ -130,7 +132,7 @@ describe.each([
 
     it.each([
       { tail: overBudgetTail, limit: "token" },
-      { tail: `date ${"x".repeat(8000)}`, limit: "input" },
+      { tail: `date ${"x".repeat(SHELL_FLOOR_INPUT_LIMIT)}`, limit: "input" },
     ])("refuses at the $limit limit even with a completed statement", async ({ tail }) => {
       const check = await evaluate();
       expect(check(`${first}; ${tail} # it’s a comment`)).toMatchObject(pastLimit);
@@ -150,7 +152,7 @@ describe.each([
     });
 
     it("refuses at the input limit with a typographic quote after a completed statement", async () => {
-      expect((await evaluate())(`${first}; date ‘${"x".repeat(8000)}`)).toMatchObject(pastLimit);
+      expect((await evaluate())(`${first}; date ‘${"x".repeat(SHELL_FLOOR_INPUT_LIMIT)}`)).toMatchObject(pastLimit);
     });
   } else {
     it.each([
@@ -160,8 +162,8 @@ describe.each([
       { construct: "command substitution", statement: (tail: string) => `echo "$(echo a\\); printf hidden)"${tail}` },
     ])("uses only complete statements around $construct", async ({ statement }) => {
       const check = await evaluate();
-      const tokenLimited = statement(" x".repeat(450));
-      const inputLimited = statement(` ${"x".repeat(8000)}`);
+      const tokenLimited = statement(" x".repeat(MAX_SHELL_ANALYSIS_TOKENS + 50));
+      const inputLimited = statement(` ${"x".repeat(SHELL_FLOOR_INPUT_LIMIT)}`);
       expect(check(tokenLimited)).toMatchObject(pastLimit);
       expect(check(inputLimited)).toMatchObject(limitCard);
       expect(check(`${first}; ${tokenLimited}`)).toMatchObject({ decision: "deny", reasonCode: "rule-deny" });

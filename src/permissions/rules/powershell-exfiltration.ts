@@ -23,8 +23,8 @@ import { inspectPosixShellCommand, inspectLiteralShellArgvFacts, literalNativeBo
 import type { VerifiedArgvResolver } from "./verified-argv-authority.js";
 import { planShownCommand, planWorkCommand, readCommandLineText, type WorkPlan } from "./project-work.js";
 import { proveStaticArgv, type StaticArgvProof } from "./shell-argument-grammar.js";
-import { shellFloorBudgetSignals, type ShellFloorSignals, ShellFloorContext } from "./shell-floor-policy.js";
-import { MAX_SHELL_ANALYSIS_TOKENS } from "../../shared/shell-analysis-limits.js";
+import { shellFloorBudgetSignals, type ShellFloorSignals, ShellFloorContext, ShellFloorLimitError } from "./shell-floor-policy.js";
+import { MAX_SHELL_ANALYSIS_TOKENS, newAnalysisWork, RECORD_WORK, spendAnalysisWork } from "../../shared/shell-analysis-limits.js";
 import { isPowerShellStartupPinned, POWERSHELL_STARTUP_UNPROVEN_REASON } from "../../shared/powershell-startup-policy.js";
 import type { HostShellExecutionPlan } from "../host-shell-execution-plan.js";
 import {
@@ -56,7 +56,7 @@ function sharedWork(context: PowerShellAnalysisContext): ShellFloorContext {
   return context.floor;
 }
 
-const VISIBLE_SENDER = /\s*(?:[\w.]+\\)?(?:iwr|irm|invoke-webrequest|invoke-restmethod)(?=\s)/iy;
+const VISIBLE_SENDER = /(?:[\w.]+\\)?(?:iwr|irm|invoke-webrequest|invoke-restmethod)(?=\s)/iy;
 
 // A sender at a statement or pipeline-stage start of the direct program, optionally module-qualified. Text in quotes or
 // nested bodies is not simulated here; inspectParsed binds a nested body's literal -InFile operand.
@@ -70,6 +70,7 @@ function directVisibleSender(visible: string): boolean {
       continue;
     }
     if (start && depth === 0) {
+      if (/\s/.test(char)) continue;
       VISIBLE_SENDER.lastIndex = index;
       if (VISIBLE_SENDER.test(visible)) return true;
     }
@@ -1826,11 +1827,15 @@ function protectedWriteBackstop(parsed: ParsedPowerShellCommand, pipelines: read
   return FLOOR_WRITE_WORD.test(text) && protectedLiteralPattern().test(text) && !plainPipelines(pipelines);
 }
 
-function inspectParsed(parsed: ParsedPowerShellCommand, cwd: string | undefined, budget: LiteralBodyBudget, supplied?: ShellFloorContext): ShellFloorSignals {
-  budget.tokens.count += parsed.context.visits.grammarRecords;
-  if (budget.depth >= POWERSHELL_ANALYSIS_LIMITS.depth || budget.tokens.count > MAX_SHELL_ANALYSIS_TOKENS) return shellFloorBudgetSignals();
+function inspectParsed(...inspected: Parameters<typeof inspectParsedWithin>): ShellFloorSignals {
+  try { return inspectParsedWithin(...inspected); } catch (error) { if (error instanceof ShellFloorLimitError) return shellFloorBudgetSignals(); throw error; }
+}
+function inspectParsedWithin(parsed: ParsedPowerShellCommand, cwd: string | undefined, budget: LiteralBodyBudget, supplied?: ShellFloorContext): ShellFloorSignals {
+  const paid = spendAnalysisWork(budget.work, RECORD_WORK * parsed.context.visits.grammarRecords);
+  if (budget.depth >= POWERSHELL_ANALYSIS_LIMITS.depth || !paid) return shellFloorBudgetSignals();
   const shared = process.platform === "win32" ? undefined : sharedWork(parsed.context);
   const work = supplied ?? shared ?? new ShellFloorContext("powershell");
+  work.work = budget.work;
   const retained = shared === undefined ? { sensitive: null, exfiltration: parsed.visibleUpload ?? null } : {
     sensitive: work.retained.sensitive ?? shared.retained.sensitive,
     exfiltration: work.retained.exfiltration ?? shared.retained.exfiltration,
@@ -1868,7 +1873,7 @@ function inspectParsed(parsed: ParsedPowerShellCommand, cwd: string | undefined,
     if (cached) return cached;
     const childFlow = { readsPath: false, network: false, limited: false, backstop: false };
     for (const body of literalStageBodies(stage)) {
-      const childBudget = { tokens: budget.tokens, depth: budget.depth + 1 };
+      const childBudget = { work: budget.work, depth: budget.depth + 1 };
       const childContext = work.createChild(body.dialect === "powershell" ? "powershell" : "bash");
       const child = body.dialect === "powershell" ? inspectPowerShellCommand(body.text, cwd, childBudget, undefined, childContext)
         : inspectPosixShellCommand(body.text, cwd, childContext, childBudget, inspectPowerShellCommand);
@@ -2041,7 +2046,7 @@ export function inspectPowerShellPermissionPaths(
   return withLocalityDecision(() => inspectPowerShellPermissionPathsInDecision(...args));
 }
 
-function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInput, cwd: string, environment: Readonly<Record<string, string | undefined>> = {}, budget: LiteralBodyBudget = { tokens: { count: 0 }, depth: 0 }, options: { inspectHostFiles?: boolean; holdsNoRepository?: ShellExecutionFacts["holdsNoRepository"]; everydayGit?: EverydayGitFacts; windowsNativeInvocation?: WindowsNativeInvocation } = {}): {
+function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInput, cwd: string, environment: Readonly<Record<string, string | undefined>> = {}, budget: LiteralBodyBudget = { work: newAnalysisWork(), depth: 0 }, options: { inspectHostFiles?: boolean; holdsNoRepository?: ShellExecutionFacts["holdsNoRepository"]; everydayGit?: EverydayGitFacts; windowsNativeInvocation?: WindowsNativeInvocation } = {}): {
   paths: readonly PermissionPathEvidence[];
   unproven: boolean;
   /** The parts of an otherwise readable command, with its paths complete. */
@@ -2064,8 +2069,8 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   gitWorkOnly?: true;
 } {
   const parsed = asPowerShellCommand(input);
-  budget.tokens.count += parsed.context.visits.grammarRecords;
-  if (parsed.analysisLimited || budget.depth >= POWERSHELL_ANALYSIS_LIMITS.depth || budget.tokens.count > MAX_SHELL_ANALYSIS_TOKENS) return { paths: [], unproven: true, credentialStore: null, evidenceLimitExceeded: true };
+  const paid = spendAnalysisWork(budget.work, RECORD_WORK * parsed.context.visits.grammarRecords);
+  if (parsed.analysisLimited || budget.depth >= POWERSHELL_ANALYSIS_LIMITS.depth || !paid) return { paths: [], unproven: true, credentialStore: null, evidenceLimitExceeded: true };
   const paths: PermissionPathEvidence[] = [];
   const inspectHostFiles = options.inspectHostFiles !== false;
   const work = process.platform === "win32" ? new ShellFloorContext("powershell", { inspectHostFiles }) : sharedWork(parsed.context);
@@ -2245,7 +2250,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     // The work plan reads npx with its text itself.
     if (literalBodies.some((body) => !body.packageCall)) plan = undefined;
     for (const body of literalBodies) {
-      const childBudget = { tokens: budget.tokens, depth: budget.depth + 1 };
+      const childBudget = { work: budget.work, depth: budget.depth + 1 };
       if (body.dialect === "powershell") {
         const nested = inspectPowerShellPermissionPaths(body.text, currentDirectory ?? (inspectHostFiles ? cwd : ""), stageEnvironment, childBudget, options);
         // The cmd reading beside a Bash one counts for what it finds, not for what it leaves open.
@@ -2406,7 +2411,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     ...(gitWorkOnly && !unknownProtectedWrite ? { gitWorkOnly: true as const } : {}) };
 }
 
-export function inspectPowerShellCommand(input: PowerShellCommandInput, cwd?: string, budget: LiteralBodyBudget = { tokens: { count: 0 }, depth: 0 }, executionPlan?: HostShellExecutionPlan, context?: ShellFloorContext): ShellFloorSignals {
+export function inspectPowerShellCommand(input: PowerShellCommandInput, cwd?: string, budget: LiteralBodyBudget = { work: newAnalysisWork(), depth: 0 }, executionPlan?: HostShellExecutionPlan, context?: ShellFloorContext): ShellFloorSignals {
   return withLocalityDecision(() => applyStartupPolicy(inspectParsed(asPowerShellCommand(input), cwd, budget, context), executionPlan));
 }
 export function inspectPowerShellVisibleText(command: string, cwd?: string): ShellFloorSignals { return inspectPowerShellCommand(command, cwd); }
@@ -2418,7 +2423,7 @@ export function _inspectPowerShellForTest(input: ShellCommandInput, cwd?: string
     const parsed = parsePowerShellCommand(typeof input === "string" ? input : input.command);
     const { context } = parsed;
     const work = process.platform === "win32" ? new ShellFloorContext("powershell") : sharedWork(context);
-    const result = applyStartupPolicy(inspectParsed(parsed, cwd, { tokens: { count: 0 }, depth: 0 }, work));
+    const result = applyStartupPolicy(inspectParsed(parsed, cwd, { work: newAnalysisWork(), depth: 0 }, work));
     return { ...result, limited: parsed.analysisLimited, visits: context.visits, shellVisits: work.visits, limits: POWERSHELL_ANALYSIS_LIMITS };
   };
   return platformHost.withLocality(inspect);

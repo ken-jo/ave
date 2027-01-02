@@ -1,3 +1,4 @@
+import { MAX_SHELL_ANALYSIS_TOKENS } from "../../shared/shell-analysis-limits.js";
 import "../../__tests__/support/trusted-powershell.js";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -338,10 +339,10 @@ describe("PowerShell static floor analysis", () => {
     expect(samples[1]!.visits.recordScanChars / samples[0]!.visits.recordScanChars).toBeLessThanOrEqual(2.5);
     expect(samples[2]!.visits.recordScanChars / samples[1]!.visits.recordScanChars).toBeLessThanOrEqual(2.5);
 
-    expect(_inspectPowerShellForTest(spaced(400), CWD)).toEqual(expect.objectContaining({
+    expect(_inspectPowerShellForTest(spaced(MAX_SHELL_ANALYSIS_TOKENS), CWD)).toEqual(expect.objectContaining({
       outcome: "unproven", limited: false,
     }));
-    expect(_inspectPowerShellForTest(inline(401), CWD)).toEqual(expect.objectContaining({
+    expect(_inspectPowerShellForTest(inline(MAX_SHELL_ANALYSIS_TOKENS + 1), CWD)).toEqual(expect.objectContaining({
       outcome: "unproven", limited: true, analysisLimited: true,
     }));
   });

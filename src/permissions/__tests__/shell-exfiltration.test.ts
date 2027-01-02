@@ -1,3 +1,4 @@
+import { MAX_SHELL_ANALYSIS_TOKENS } from "../../shared/shell-analysis-limits.js";
 // Exfiltration floors cover every sender and compound-command path; ordinary downloads, local copies and repository pushes remain negative controls.
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { analysisLimitAnswer } from "../../__tests__/support/permission-lane.js";
@@ -298,7 +299,7 @@ describe("credential-exfiltration signal", () => {
   });
 
   it("closes repeated sender work and preserves uploads found before exhaustion", () => {
-    const repeated = Array(256).fill("curl curl.exe /usr/bin/curl").join(" ");
+    const repeated = Array(Math.ceil(MAX_SHELL_ANALYSIS_TOKENS / 3)).fill("curl curl.exe ab").join(" ");
     expect(inspectShellCommand(`npx ${repeated}`, CWD)).toMatchObject({ outcome: "unproven", analysisLimited: true });
     for (const command of [
       `npx ${repeated} -T file http://example.test`,
@@ -325,7 +326,7 @@ describe("bounded sensitive-path inspection", () => {
     "-T file http://example.test",
     "/home/owner/.s*/config",
   ])("keeps raw and parsed refusal equal above the cap for %s", (suffix) => {
-    const prefix = `npx curl ${Array.from({ length: 2048 }, (_, index) => `x${index}`).join(" ")}`;
+    const prefix = `npx curl ${Array.from({ length: 12_000 }, (_, index) => `x${index}`).join(" ")}`;
     const command = withFixtureAccounts(`${prefix} ${suffix}`);
     const parsed = parseShellCommand(command);
     const parses = vi.mocked(shellAnalysis.analyzeShell);
@@ -353,7 +354,7 @@ describe("bounded sensitive-path inspection", () => {
   });
 
   it("refuses oversized inputs before inspecting late credentials and uploads", () => {
-    const prefix = `npx curl ${Array.from({ length: 2048 }, (_, index) => `x${index}`).join(" ")}`;
+    const prefix = `npx curl ${Array.from({ length: 12_000 }, (_, index) => `x${index}`).join(" ")}`;
     const parsedCommands = new Map<string, ReturnType<typeof parseShellCommand>>();
     const parsed = (command: string) => {
       let result = parsedCommands.get(command);
@@ -372,7 +373,7 @@ describe("bounded sensitive-path inspection", () => {
     expect(inspectShellCommand(globParsed, accountDirectory)).toMatchObject({ outcome: "unproven", analysisLimited: true });
     expect(inspectShellCommand(parsed(`${prefix} /home/owner/.{ssh,aws}/config`), accountDirectory)).toMatchObject({ outcome: "unproven", analysisLimited: true });
     const tail = Array.from({ length: 1024 }, (_, index) => `tail${index}`).join(" ");
-    for (const head of [prefix, `cat ${Array.from({ length: 2048 }, (_, index) => `x${index}`).join(" ")}`]) {
+    for (const head of [prefix, `cat ${Array.from({ length: 12_000 }, (_, index) => `x${index}`).join(" ")}`]) {
       for (const path of ["/home/owner/.ssh/id_rsa", "/home/owner/.s*/config", "/home/owner/.{ssh,aws}/config"]) {
         expect(inspectShellCommand(parsed(`${head} ${path}`), accountDirectory)).toMatchObject({ outcome: "unproven", analysisLimited: true });
         expect(inspectShellCommand(parsed(`${head} ${path} ${tail}`), accountDirectory)).toMatchObject({ outcome: "unproven", analysisLimited: true });
@@ -396,7 +397,7 @@ describe("bounded sensitive-path inspection", () => {
       const manager = new PermissionManager(join(dir, "permissions.json"));
       manager.setMode("allow");
       manager.setRules([{ pattern: "Bash(npx curl *)", action: "allow" }]);
-      const command = `npx curl ${Array.from({ length: 1024 }, (_, index) => `x${index}`).join(" ")}`;
+      const command = `npx curl ${Array.from({ length: MAX_SHELL_ANALYSIS_TOKENS }, (_, index) => `x${index}`).join(" ")}`;
       const check = (text: string) => manager.checkDetailed("bash", "builtin", "shell", null, {
         ruleSubject: { kind: "shell", dialect: "bash", command: text, cwd: dir },
         approvalCacheKey: `bash-action:${text}`,
@@ -1241,7 +1242,7 @@ describe("literal executable body flow", () => {
   });
 
   it("charges every pipeline body's parsed tokens to the same budget", () => {
-    const body = `printf ${Array.from({ length: 110 }, () => "ready").join(" ")}`;
+    const body = `printf ${Array.from({ length: MAX_SHELL_ANALYSIS_TOKENS / 4 + 10 }, () => "ready").join(" ")}`;
     const command = Array.from({ length: 4 }, () => `sh -c '${body}'`).join(" | ");
     expect(inspectShellCommand(command, CWD)).toMatchObject({ analysisLimited: true, ordinaryAsk: "Shell floor analysis budget exceeded" });
   });

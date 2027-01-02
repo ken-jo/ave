@@ -784,11 +784,11 @@ used. Unsafe or ambiguous syntax fails closed.
 
 Quoted bodies also require no known code-consuming receiver. The single static
 pass identifies those receivers without inspecting body contents. Known consumers
-remain unproven and keep the 8,000-character cap;
+remain unproven and keep the 65,536-character cap;
 an unknown receiver or receiver grammar is also unproven. Literal data writes
 remain eligible only when the receiver's registered grammar consumes every
 argument. Aggregate data body bytes stay within 64 KiB and the executable
-envelope within 8,000 characters. Eligible bodies are retained as original
+envelope within 65,536 characters. Eligible bodies are retained as original
 source slices and scanned only to locate terminator lines, never for general
 code/floor inspection. Lane B always caps the complete original command at
 2,000 characters.
@@ -799,16 +799,18 @@ and stored-rule parses are reused within that request. Successful analysis is
 not cached across requests. The default positive argv proof is owned by
 `src/permissions/rules/shell-argument-grammar.ts`; sealed native plans extend it
 through the verified executable contract above. Unknown commands and grammar
-remainders do not fall back to a negative-danger scan. The grammar counts
-executable word/value records across the entire input, including nested commands
-and assignment values, against the 400-record `MAX_SHELL_ANALYSIS_TOKENS` limit in
-`src/shared/shell-analysis-limits.ts`. Empty assignments and declaration heads
-also contribute records; literal quoted body data does not. It refuses
-over-limit input before expensive result serialization. The cap is global;
-there is no separate per-command word allowance. Separators and operators are
-bounded by the character cap. General structural parsing retains its existing
-safety limits. The independent path-evidence pass uses the same complete-input
-400-record budget, including executed nested literal code. With a saved
+remainders do not fall back to a negative-danger scan.
+
+One amount of work bounds a pass over a command, `ANALYSIS_WORK_LIMIT` in
+`src/shared/shell-analysis-limits.ts`, so a long ordinary script is judged like
+a short one. Everything spends from it by what it costs: each executable
+word/value record of the grammar, the steps and values of the path evidence, the
+comparison of file patterns with the protected places, and the reading of each
+nested command or PowerShell statement. Nested commands share the amount of the
+command that contains them. Empty assignments and declaration heads also
+contribute records; literal quoted body data does not. The parser stops at the
+number of records the whole amount pays for, before expensive result
+serialization, and keeps its own structural safety limits. With a saved
 PowerShell deny rule, an over-limit or unreadable PowerShell command is refused
 at admission in every mode. The fallback reason is `shell-analysis-limit` when
 no conclusive deny or earlier admission check has supplied the result. The

@@ -1,3 +1,4 @@
+import type { AnalysisWork } from "./shell-analysis-limits.js";
 import { classifySedArgumentSlots } from "./shell-sed-arguments.js";
 import { classifySqliteArgumentSlots } from "../tools/shell-sqlite-arguments.js";
 import { wrapperCommand } from "../permissions/rules/shell-prefix-policy.js";
@@ -194,7 +195,7 @@ export function literalShellBodies(
     : [];
 }
 
-export interface LiteralBodyBudget { tokens: { count: number }; depth: number }
+export interface LiteralBodyBudget { work: AnalysisWork; depth: number }
 
 interface LiteralShellFlow { network: boolean; readsPath: boolean }
 const literalFlows = new WeakMap<object, LiteralShellFlow>();

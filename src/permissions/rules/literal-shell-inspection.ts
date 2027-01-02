@@ -1,5 +1,6 @@
 import type { ShellExecutionFacts, ShellExecutionInspector } from "../../shared/shell-execution.js";
 import type { PreparedShellAnalysis } from "../../shared/shell-analysis.js";
+import { newAnalysisWork } from "../../shared/shell-analysis-limits.js";
 import type { LiteralBodyBudget } from "../../shared/shell-literal-bodies.js";
 import type { ShellCommandInput } from "./shell-prefix-policy.js";
 import { ShellFloorContext, SHELL_FLOOR_BUDGET_REASON } from "./shell-floor-policy.js";
@@ -8,7 +9,7 @@ import { inspectPowerShellCommand, inspectPowerShellPermissionPaths } from "./po
 import { inspectPosixShellPermissionPaths } from "../../tools/shell-path-policy.js";
 
 /** One recursive entry binds each parsed literal body to its actual dialect. */
-export function inspectShellCommand(input: ShellCommandInput, cwd?: string, context?: ShellFloorContext, budget: LiteralBodyBudget = { tokens: { count: 0 }, depth: 0 }) {
+export function inspectShellCommand(input: ShellCommandInput, cwd?: string, context?: ShellFloorContext, budget: LiteralBodyBudget = { work: newAnalysisWork(), depth: 0 }) {
   return inspectPosixShellCommand(input, cwd, context, budget, inspectPowerShellCommand);
 }
 

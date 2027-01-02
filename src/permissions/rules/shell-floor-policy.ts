@@ -1,4 +1,4 @@
-export const SHELL_FLOOR_INPUT_LIMIT = 8_000;
+export const SHELL_FLOOR_INPUT_LIMIT = 65_536;
 export const SHELL_LITERAL_DATA_LIMIT = 65_536;
 const shellFloorLiteralDataLengths = new WeakMap<object, number>();
 const shellFloorLiteralDataWords = new WeakSet<object>();
@@ -52,7 +52,7 @@ export function shellFloorParserBudgetExceeded(reason: string): boolean {
 }
 import { matcherMemo } from "../../shared/local-path-io.js";
 import { caseFoldForMatch, createConfiguredSessionReadPathMatcher, createKeyMaterialPathMatcher, createPathCanonicalizer, createSensitiveLocationMatcher, createSensitivePathMatcher, foldCanonicalPathSeparators, MAX_WALK_UP } from "../sensitive-paths.js";
-import { MAX_SHELL_ANALYSIS_TOKENS } from "../../shared/shell-analysis-limits.js";
+import { MAX_SHELL_ANALYSIS_TOKENS, newAnalysisWork, spendAnalysisWork, type AnalysisWork } from "../../shared/shell-analysis-limits.js";
 import { type ShellPathDialect } from "../../shared/shell-native-path.js";
 import { resolvePhysicalFilesystemPath } from "../../shared/shell-filesystem-path.js";
 import { posix } from "node:path";
@@ -80,6 +80,8 @@ export class ShellFloorContext {
     });
   }
   unresolvedPath = false;
+  work: AnalysisWork = newAnalysisWork();
+  spend(amount: number): void { if (!spendAnalysisWork(this.work, amount)) throw new ShellFloorLimitError(SHELL_FLOOR_BUDGET_REASON); }
   readonly retained: { sensitive: string | null; exfiltration: string | null } = { sensitive: null, exfiltration: null };
   readonly visits = { frames: 0, stages: 0, lexes: 0, transfers: 0, walk: 0, inventory: 0, commands: 0, feeder: 0, code: 0, coverage: 0, codeNodes: 0, codeWordLinks: 0, codeSourceChars: 0, codeTokenFacts: 0, codeTokenUses: 0, codeCoverage: 0, codeRangeSteps: 0, staticTokens: 0, staticArguments: 0, staticChars: 0, staticNodes: 0, staticViews: 0 };
   readonly facts = new Map<string, unknown>();
@@ -93,6 +95,7 @@ export class ShellFloorContext {
 
   createChild(dialect: ShellPathDialect): ShellFloorContext {
     const child = new ShellFloorContext(dialect, { inspectHostFiles: this.inspectHostFiles });
+    child.work = this.work;
     if (process.platform !== "win32") child.contentInspections = this.contentInspections;
     return child;
   }

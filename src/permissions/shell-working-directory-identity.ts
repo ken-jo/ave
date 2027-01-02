@@ -7,7 +7,6 @@ import { checkWindowsPinDirectory } from "../shared/windows-boot-path-facts.js";
 import { acquireWindowsLaunchDirectory } from "../shared/windows-home-effect.js";
 import { isPlainWindowsStampPath } from "../shared/windows-paths/spelling.js";
 import { capturePosixDirectoryIdentity, sameShellWorkingDirectoryIdentity, type ShellWorkingDirectoryIdentity } from "./directory-identity.js";
-import { MAX_SHELL_ANALYSIS_TOKENS } from "../shared/shell-analysis-limits.js";
 import { inspectShellExecution, ShellExecutionError, type ShellExecutionFacts } from "../shared/shell-execution.js";
 import { holdWindowsDirectory, type HeldWindowsDirectory } from "../shared/windows-path-facts.js";
 import { admitWindowsLookupPaths, observeWindowsShellDirectories, windowsObligationsApply } from "./admitted-obligation.js";
@@ -64,7 +63,7 @@ export function batchWindowsShellWorkingDirectories(command: string, cwd: string
           }
           return "unknown";
         },
-      }, MAX_SHELL_ANALYSIS_TOKENS);
+      });
     } catch (error) {
       if (!(error instanceof ShellExecutionError)) throw error;
     }
