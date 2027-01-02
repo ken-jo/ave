@@ -386,9 +386,9 @@ describe("prepared artifact install identity", () => {
     const asked: boolean[] = [];
     const runtime = makeTestPluginRuntime(
       { rootDir: root, registryPath: join(root, "plugins", "registry.json"), pluginsRoot: join(root, "plugins") },
-      { installReceiptCacheRoot: join(root, "cache"), createHostApi: (...args) => ({
-        ...createNoopHostApiForTests(...args),
-        spawnWorker: async () => { asked.push(isUnconfinedPluginCall()); throw new Error("no worker in this test"); },
+      { installReceiptCacheRoot: join(root, "cache"), createHostApi: (id, manifest, dataDir) => ({
+        ...createNoopHostApiForTests(id, manifest, dataDir),
+        spawnWorker: async (): Promise<never> => { asked.push(isUnconfinedPluginCall()); throw new Error("no worker in this test"); },
       }) },
     );
     await (await runtime.activatePreparedArtifact({ installId: "worker-asker", ...prepared, durableCommit: async () => "committed" })).retirement;
