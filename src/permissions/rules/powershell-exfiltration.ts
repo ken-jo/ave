@@ -2055,6 +2055,8 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   credentialStore: string | null;
   /** As `onePlainTransfer` for a Bash line. */
   onePlainTransfer?: PlainTransfer;
+  /** A sender takes something from the pipe or in a word that the text does not show. */
+  unreadTransfer?: true;
   unknownProtectedWrite?: string;
   evidenceLimitExceeded?: true;
   /** A stage runs git init or git clone. */
@@ -2102,6 +2104,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   let nativeUnproven = false;
   let plan = native === undefined && !redirectFacts?.length ? program.work ?? program.shown ?? program.code?.plan : undefined;
   let credentialStore: string | null = null;
+  let unreadTransfer = false;
   let unknownProtectedWrite: string | undefined = fallback?.unknownProtectedWrite;
   let evidenceLimitExceeded = fallback?.unproven?.kind === "analysis-limit";
   let createsRepository = fallback?.createsRepository === true;
@@ -2274,6 +2277,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     // Ave runs Windows PowerShell on a Windows host and PowerShell 7 elsewhere, where `curl` is the program and no alias.
     const curlProgram = (process.platform !== "win32" || !inspectHostFiles) && stage.argv[0]?.toLowerCase() === "curl";
     const policy = stage.name === undefined ? undefined : POWERSHELL_COMMAND_POLICIES[curlProgram ? "curl.exe" : stage.name];
+    unreadTransfer ||= (curlProgram || stage.name !== undefined && HTTP_CMDLETS.has(stage.name) || /^(?:curl|wget)\.exe$/iu.test(stage.argv[0] ?? "")) && (stage.fedByPipeline || stage.argv.includes(undefined));
     const credential = policy?.credential;
     if (credential === true || (credential instanceof RegExp && credential.test(stage.visible.filter((value): value is string => value !== undefined).join(" ")))) {
       credentialStore ??= "Host credential store access";
@@ -2418,7 +2422,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   const planned = plan && !unproven && !work.unresolvedPath && !unknownProtectedWrite && !evidenceLimitExceeded ? plan : undefined;
   return { paths, unproven: unproven || nativeUnproven || (program.work ?? program.shown ?? program.code) !== undefined && program.dynamic, credentialStore, ...(unknownProtectedWrite ? { unknownProtectedWrite } : {}),
     ...(!planned ? {} : program.shown ? { shown: planned } : nativeUnproven ? {} : program.code ? { code: planned, commandPaths } : { work: planned }),
-    onePlainTransfer: onePlainPowerShellTransfer(parsed.command, program.stages), ...(evidenceLimitExceeded ? { evidenceLimitExceeded: true as const } : {}), ...(createsRepository ? { createsRepository: true as const } : {}), ...(deletesDriveRoot ? { deletesDriveRoot: true as const } : {}),
+    onePlainTransfer: onePlainPowerShellTransfer(parsed.command, program.stages), ...(unreadTransfer ? { unreadTransfer: true as const } : {}), ...(evidenceLimitExceeded ? { evidenceLimitExceeded: true as const } : {}), ...(createsRepository ? { createsRepository: true as const } : {}), ...(deletesDriveRoot ? { deletesDriveRoot: true as const } : {}),
     ...(gitWorkOnly && !unknownProtectedWrite ? { gitWorkOnly: true as const } : {}) };
 }
 
@@ -2688,10 +2692,14 @@ export function powerShellDriveMutation(input: PowerShellCommandInput): "alias" 
   return found;
 }
 
-const PLAIN_FLAGS: ReadonlySet<string> = new Set(["--silent", "--show-error", "--fail", "--location", "--disable", "--quiet"]);
-const FILE_OPTIONS: ReadonlySet<string> = new Set(["-T", "--upload-file", "--post-file", "--body-file"]);
-const DATA_OPTIONS: ReadonlySet<string> = new Set(["-d", "--data", "--data-ascii", "--data-binary", "--json"]);
-const TEXT_OPTIONS: ReadonlySet<string> = new Set(["-X", "--request", "--method", "-H", "--header", "--data-raw", "--form-string", "--post-data", "--body-data"]);
+/** The accepted options. wget has its own: its `-d` and `-H` take no value. */
+const PLAIN_OPTIONS: Readonly<Record<"curl" | "wget", Readonly<Record<"flags" | "files" | "data" | "text" | "named" | "form", readonly string[]>>>> = {
+  curl: {
+    flags: ["--silent", "--show-error", "--fail", "--location", "--disable", "--head", "--include", "--verbose"], files: ["-T", "--upload-file"], data: ["-d", "--data", "--data-ascii", "--data-binary", "--json"],
+    text: ["-X", "--request", "-H", "--header", "--data-raw", "--form-string"], named: ["--data-urlencode"], form: ["-F", "--form"],
+  },
+  wget: { flags: ["-q", "--quiet"], files: ["--post-file", "--body-file"], data: [], text: ["--method", "--header", "--post-data", "--body-data"], named: [], form: [] },
+};
 
 /** A plain send names its file plainly: no option, no folder, no data stream, and no name that Windows opens as another one. */
 function isPlainFileName(path: string): boolean {
@@ -2715,6 +2723,7 @@ const CURL_NUMBERS: ReadonlySet<string> = new Set(["-m", "--max-time", "--connec
 function plainTransferIn(argv: readonly string[], piped: boolean): PlainTransfer | undefined {
   const name = argv[0]?.replace(/\.exe$/u, "");
   if (name !== "curl" && name !== "wget") return undefined;
+  const options = PLAIN_OPTIONS[name];
   let sends = false, changes = false, address: string | undefined, savesAnswer = name === "wget";
   const file = (path: string): boolean => {
     sends = true;
@@ -2722,7 +2731,7 @@ function plainTransferIn(argv: readonly string[], piped: boolean): PlainTransfer
   };
   for (let index = 1; index < argv.length; index += 1) {
     const word = argv[index] ?? "";
-    if (PLAIN_FLAGS.has(word) || /^-[sSfLq]+$/u.test(word) || name === "curl" && /^(?:-[sSfLqIiv]+|--head|--include|--verbose)$/u.test(word)) continue;
+    if (options.flags.includes(word) || name === "curl" && /^-[sSfLqIiv]+$/u.test(word)) continue;
     if (name === "wget" && word === "--spider") {
       savesAnswer = false;
       continue;
@@ -2732,7 +2741,7 @@ function plainTransferIn(argv: readonly string[], piped: boolean): PlainTransfer
       if (!/^\d+(?:\.\d+)?$/u.test(argv[index] ?? "")) return undefined;
       continue;
     }
-    const printed = name === "wget" ? /^(?:-[sSfLq]*O|--output-document=?)(-?)$/u.exec(word) : null;
+    const printed = name === "wget" ? /^(?:-q?O|--output-document=?)(-?)$/u.exec(word) : null;
     if (printed) {
       if (printed[1] === "") index += 1;
       if ((printed[1] || argv[index]) !== "-") return undefined;
@@ -2760,15 +2769,15 @@ function plainTransferIn(argv: readonly string[], piped: boolean): PlainTransfer
     if (equals < 0) index += 1;
     if (value === undefined) return undefined;
     changes ||= !["-H", "--header"].includes(option) && !(["-X", "--request", "--method"].includes(option) && /^(?:GET|HEAD)$/u.test(value));
-    if (FILE_OPTIONS.has(option)) { if (!file(value)) return undefined; }
-    else if (DATA_OPTIONS.has(option)) { if (value.startsWith("@") && !file(value.slice(1))) return undefined; }
-    else if (option === "--data-urlencode") {
+    if (options.files.includes(option)) { if (!file(value)) return undefined; }
+    else if (options.data.includes(option)) { if (value.startsWith("@") && !file(value.slice(1))) return undefined; }
+    else if (options.named.includes(option)) {
       const named = /^[^=@]*@(.*)$/su.exec(value)?.[1];
       if (named !== undefined && !file(named)) return undefined;
-    } else if (option === "-F" || option === "--form") {
+    } else if (options.form.includes(option)) {
       const field = /^[\w.-]+=([@<]?)([^;,"]*)$/u.exec(value);
       if (!field || field[1] !== "" && !file(field[2] ?? "")) return undefined;
-    } else if (!TEXT_OPTIONS.has(option) || value.startsWith("@")) return undefined;
+    } else if (!options.text.includes(option) || value.startsWith("@")) return undefined;
   }
   return address === undefined || !sends && changes ? undefined : { does: sends ? "send" : "fetch", address, savesAnswer };
 }

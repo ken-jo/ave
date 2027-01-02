@@ -2940,10 +2940,15 @@ export class PermissionManager {
     // Owner decision 2027-01-02: "모드의 연결 규칙대로". With nobody there an isolated command that sends an ordinary project file gets the answer of any other one; its connection is judged apart.
     const nobodySends = (approvalUnavailable || unattended !== undefined) && shellExecution.runsSandboxed && !context.shellEscalated;
     // Looked up only behind the proof: a command that runs elsewhere must not touch this computer's folders.
+    const projectFolders = () => [context.invocationCwd ?? projectRulesCwd ?? analysisCwd ?? "", ...sanitizeAllowedDirectories(context.projectDirectories ?? [])].filter(Boolean).map((root) => createProjectMembership(root));
     const ordinaryFilesOnly = () => {
-      const folders = [context.invocationCwd ?? projectRulesCwd ?? analysisCwd ?? "", ...sanitizeAllowedDirectories(context.projectDirectories ?? [])].filter(Boolean).map((root) => createProjectMembership(root));
+      const folders = projectFolders();
       // `.ENV` holds the same as `.env`, also where the two are different files.
       return shellTouches.length > 0 && shellTouches.every((touch) => isPlainTouch(touch) && !namesProtected(touch) && liesIn(touch, folders) && isSensitivePath(touch.lexical.toLowerCase(), "read") === null && !isExistingFolder(touch.canonical));
+    };
+    const readsOtherFile = () => {
+      const folders = projectFolders();
+      return shellTouches.some((touch) => touch.effect === "read" && touch.startsProgram !== true && (!isPlainTouch(touch) || namesProtected(touch) || !liesIn(touch, folders)));
     };
     const plainTransfer = nobodySends ? powerShellPaths?.onePlainTransfer ?? (ruleSubject?.dialect === "bash" && parsed?.analysis.ok ? onePlainTransfer(parsed.analysis.program) : undefined) : undefined;
     const sendsProjectFile = nobodySends && !brokerGuestRoute && Boolean(shellSignals?.exfiltration) && exfiltration?.reason === shellSignals?.exfiltration && shellSignals?.sensitive === null && !secretRead && analysisCwd !== undefined
@@ -2957,6 +2962,8 @@ export class PermissionManager {
       && Boolean(shellSignals?.exfiltration || shellPaths?.composedTransfer) && shellSignals?.sensitive === null && !secretRead && ordinaryFilesOnly();
     // Text that a variable or a substitution makes is not sent with nobody there.
     if ((approvalUnavailable || unattended) && shellPaths?.composedTransfer) admissionDenial ??= { code: "no-approver", reason: NO_APPROVER_MESSAGE };
+    // So is any other word that the line does not show, where the line also reads a protected file or one outside the project.
+    else if (approvalUnavailable && !brokerGuestRoute && (shellPaths?.unreadTransfer || powerShellPaths?.unreadTransfer) && readsOtherFile()) admissionDenial ??= { code: "no-approver", reason: NO_APPROVER_MESSAGE };
     if (sendsProjectFile) exfiltration = undefined;
     if (shellAnalysisLimited) {
       floor ??= { code: "shell-analysis-limit", reason: context.shellUnresolvedOperand ? SHELL_UNRESOLVED_OPERAND_REASON : SHELL_ANALYSIS_LIMIT_REASON };
