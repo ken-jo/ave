@@ -28,5 +28,6 @@ export const LOCAL_FETCH_REFUSAL = Object.freeze(markHostRefusal({ output: JSON.
 /** A schedule opens the addresses in its task text once the person has saved that text. */
 export const SAVE_SCHEDULE_HINT = "If the task text of this schedule holds this address, the person can open the schedule and save it; its runs may open the address then.";
 export const LOCAL_FETCH_REFUSAL_IN_SCHEDULE = Object.freeze(markHostRefusal({ output: JSON.stringify({ error: `${LOCAL_FETCH_REFUSED} ${SAVE_SCHEDULE_HINT}` }), isError: true }));
+export const runsSchedule = (): boolean => turnExtensionPolicyContext.getStore()?.scheduleOwnAddresses !== undefined;
 export const isOwnAddressInSchedule = (url: unknown): boolean =>
-  turnExtensionPolicyContext.getStore()?.scheduleOwnAddresses !== undefined && typeof url === "string" && isLoopbackUrlHostname(URL.parse(url)?.hostname ?? "");
+  runsSchedule() && typeof url === "string" && isLoopbackUrlHostname(URL.parse(url)?.hostname ?? "");
