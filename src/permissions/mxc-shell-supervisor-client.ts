@@ -11,6 +11,7 @@ import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { buildSafeChildEnv } from "../tools/safe-env.js";
 import { MxcExtensionChannel, type MxcFramePayload } from "./mxc-extension-channel.js";
 import { MxcProcessContractError } from "./mxc-extension-errors.js";
+import type { MxcReleasedCommand } from "./mxc-extension-protocol.js";
 import { isMxcSupervisorLoaderOverride } from "./mxc-supervisor-transport.js";
 import { onSandboxStatusChanged } from "./sandbox-capability.js";
 import {
@@ -72,9 +73,9 @@ function stagedCwdIdentity(request: ShellStart): ShellWorkingDirectoryIdentity {
 /**
  * The host's final check before user code runs: it may grant only by calling `grant` synchronously, with nothing
  * awaited between its last check and that call, and returns whether it granted. The client has already compared the
- * staged cwd identity when this runs.
+ * staged cwd identity when this runs. A shell staged to await its command gets it with the grant, and only then.
  */
-export type MxcShellRunAuthorizer = (grant: () => boolean) => Promise<boolean>;
+export type MxcShellRunAuthorizer = (grant: (command?: MxcReleasedCommand) => boolean) => Promise<boolean>;
 
 const AUTHORIZE_CWD_ONLY: MxcShellRunAuthorizer = (grant) => Promise.resolve(grant());
 
@@ -260,6 +261,8 @@ export function startMxcShellSupervisor(
   request: ShellStart, timeoutMs: number, signal: AbortSignal | undefined, revoke: () => void,
   label: string, location = mxcShellSupervisorLocation(), authorize: MxcShellRunAuthorizer = AUTHORIZE_CWD_ONLY,
   onRequestHandoff?: () => void,
+  /** The limit up to the grant. Nothing the workload does can ask a person before it. */
+  startTimeoutMs = timeoutMs,
 ) {
   const cwdIdentity = stagedCwdIdentity(request);
   signal?.throwIfAborted();
@@ -270,6 +273,7 @@ export function startMxcShellSupervisor(
   const readiness = new Promise<boolean>((resolve) => { reportReady = resolve; });
   let verified = false;
   let grantWithheld = false;
+  let startExpired = false;
   // Once the grant is on its way the workload may run user code: no later failure can report the run as not started.
   let grantSent = false;
   let receipt: ShellReceipt | undefined;
@@ -303,13 +307,19 @@ export function startMxcShellSupervisor(
     handleFailure();
     closeControl();
   };
+  const startWatchdog = (limitMs: number, expire = handleFailure): ReturnType<typeof setTimeout> =>
+    setTimeout(expire, (limitMs || TOOL_TIMEOUT_POLICY.shellDefaultMs) + STOP_MS);
   // The workload reported its inherited cwd matched. Grant only while that directory is still the staged one and the
   // caller's own final check passes; otherwise stop it before user code runs.
   const grantRun = (): void => {
-    const grant = (): boolean => {
+    const grant = (command?: MxcReleasedCommand): boolean => {
       if (settled || stopping !== undefined || !matchesShellWorkingDirectoryIdentity(cwdIdentity.realpath, cwdIdentity)) return false;
       grantSent = true;
-      void channel.send({ type: "spawn-authorized" }).catch(handleFailure);
+      // From here the command's own limit counts.
+      if (command !== undefined) timeoutMs = command.timeoutMs;
+      clearTimeout(watchdog);
+      watchdog = startWatchdog(timeoutMs);
+      void channel.send({ type: "spawn-authorized", ...(command === undefined ? {} : { command }) }).catch(handleFailure);
       return true;
     };
     void authorize(grant).then((granted) => granted, () => false).then((granted) => {
@@ -337,12 +347,14 @@ export function startMxcShellSupervisor(
   })().catch(() => { receipt = undefined; handleFailure(); });
 
   signal?.addEventListener("abort", handleAbort, { once: true });
-  watchdog = setTimeout(handleFailure, (timeoutMs || TOOL_TIMEOUT_POLICY.shellDefaultMs) + STOP_MS);
+  watchdog = startWatchdog(startTimeoutMs, () => { startExpired = true; handleFailure(); });
   const completion = (async (): Promise<ShellOutcome & { readonly grantSent: boolean }> => {
     const result = await Promise.race([
       Promise.all([exited, readReceipts]).then(() => receipt === undefined ? lostOutcome(ready) : shellOutcome(receipt, ready)),
       lost.then(() => lostOutcome(ready)),
-    ]).then((outcome) => withheldOutcome(outcome, grantWithheld && !grantSent && !ready));
+    ]).then((outcome) => withheldOutcome(outcome, grantWithheld && !grantSent && !ready))
+      // Nobody cancelled a start that ran out of time.
+      .then((outcome) => startExpired && !grantSent && outcome.cancelled ? { ...outcome, cancelled: false, startFailed: true as const } : outcome);
     settled = true;
     reportReady(false);
     clearTimeout(watchdog);

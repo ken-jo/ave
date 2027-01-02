@@ -43,6 +43,25 @@ export function useTextareaGrow(ref: RefObject<HTMLTextAreaElement | null>, text
   }, [ref, text]);
 }
 
+/** `scrollHeight` is a whole number. With a line height of 17.5px it can be half a pixel short, and a field that is too
+ * low by any part of a pixel shows a scrollbar, so count the lines and use their exact height. */
+function contentHeight(field: HTMLTextAreaElement): number {
+  const style = getComputedStyle(field);
+  const line = Number.parseFloat(style.lineHeight);
+  const padding = Number.parseFloat(style.paddingTop) + Number.parseFloat(style.paddingBottom);
+  if (!(line > 0) || !(padding >= 0)) return field.scrollHeight;
+  return Math.max(1, Math.round((field.scrollHeight - padding) / line)) * line + padding;
+}
+
+/** Ease to `target`. On the way there the field is lower than its text; a scrollbar for that time would re-wrap the text and,
+ * as a change of width, end the ease. */
+function growTo(field: HTMLTextAreaElement, target: string): void {
+  field.style.overflowY = "hidden";
+  field.style.height = target;
+  const settle = () => { if (!field.getAnimations?.().length) field.style.overflowY = ""; };
+  void Promise.allSettled((field.getAnimations?.() ?? []).map((ease) => ease.finished)).then(settle);
+}
+
 function sizeToContent(field: HTMLTextAreaElement, animate: boolean): void {
   // A grow still running is part way to its target: the next one starts from the height painted now, not the target.
   const style = animate ? getComputedStyle(field) : undefined;
@@ -64,14 +83,14 @@ function sizeToContent(field: HTMLTextAreaElement, animate: boolean): void {
   // (a busy turn's queue hint) never grows an empty field.
   const placeholder = field.placeholder;
   if (field.value === "" && placeholder) field.placeholder = "";
-  const target = `${field.scrollHeight}px`;
+  const target = `${contentHeight(field)}px`;
   if (field.placeholder !== placeholder) field.placeholder = placeholder;
   if (animate && from && from !== target) {
     // Put the old height back and commit it while the transition is off, then let the new one transition from it.
     field.style.height = from;
     void field.offsetHeight;
     field.style.transition = "";
-    field.style.height = target;
+    growTo(field, target);
     return;
   }
   // Land at once: commit the new height while the transition is still off.

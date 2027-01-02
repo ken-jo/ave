@@ -1,9 +1,9 @@
 import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { __resetSandboxHomesUnavailableForTest, getSandboxHomesUnavailable } from "../sandbox-capability.js";
-import { assertIssuedContainerHomeInPlace, forgetIssuedContainerHome, isIssuedContainerHome, issuedContainerHome, liveIssuedContainerHome,
+import { assertIssuedContainerHomeInPlace, claimPrivateRead, forgetIssuedContainerHome, heldPrivateRead, liveSandboxProcessHomes, isIssuedContainerHome, issuedContainerHome, issuePrivateRead, liveIssuedContainerHome,
   recordIssuedContainerHome } from "../sandbox-home-registry.js";
 
 describe("the container HOME a launch was issued", () => {
@@ -114,5 +114,53 @@ describe("the container HOME a launch was issued", () => {
     expect(() => recordIssuedContainerHome(own, join(base, "elsewhere"))).toThrow(/could not be recorded/);
     symlinkSync(join(base, "staging"), join(base, "via"), "junction");
     expect(() => recordIssuedContainerHome(join(base, "via", "0123456789abcdef0123456789abcdef", "home"), base)).toThrow(/could not be recorded/);
+  });
+
+  describe("the one folder in it that one command may read", () => {
+    let folder = "";
+    beforeEach(() => { folder = join(own, "work"); liveSandboxProcessHomes.add(own); });
+    afterEach(() => { liveSandboxProcessHomes.delete(own); });
+
+    it("is held for the one launch that claimed it", () => {
+      const grant = issuePrivateRead(own, folder);
+      expect(() => heldPrivateRead(grant)).toThrow("not issued for this command");
+      claimPrivateRead(grant);
+      expect(heldPrivateRead(grant)).toEqual({ home: own, folder });
+      expect(() => claimPrivateRead(grant)).toThrow("not issued for this command");
+      expect(() => claimPrivateRead({ ...grant })).toThrow("not issued for this command");
+    });
+
+    it.each([
+      ["a folder of a neighbouring HOME", () => join(other, "work")],
+      ["the HOME itself", () => own],
+      ["a parent of it", () => dirname(own)],
+      ["the root", () => base],
+      ["a folder further down", () => { mkdirSync(join(folder, "deep")); return join(folder, "deep"); }],
+      ["a way around through the neighbour", () => `${own}${sep}..${sep}home${sep}work`],
+      ["a missing folder", () => join(own, "missing")],
+      ["a link", () => { symlinkSync(join(other, "work"), join(own, "link"), "junction"); return join(own, "link"); }],
+    ])("is not %s", (_case, path) => {
+      expect(() => issuePrivateRead(own, path())).toThrow("Private folder is not a folder");
+    });
+
+    it.each([
+      ["the HOME was released", () => forgetIssuedContainerHome(own), "no longer the one issued"],
+      ["the HOME is given back", () => liveSandboxProcessHomes.delete(own), "no longer held"],
+      ["the HOME was issued again", () => recordIssuedContainerHome(own, base), "no longer the one issued"],
+      ["another folder took its place", () => { renameSync(folder, `${folder}.old`); mkdirSync(folder); }, "no longer the one issued"],
+      ["a link took its place", () => { renameSync(folder, `${folder}.old`); symlinkSync(`${folder}.old`, folder, "junction"); }, "no longer the one issued"],
+    ])("is refused once %s", (_case, change, reason) => {
+      const before = issuePrivateRead(own, folder);
+      const claimed = issuePrivateRead(own, folder);
+      claimPrivateRead(claimed);
+      change();
+      expect(() => claimPrivateRead(before)).toThrow(reason);
+      expect(() => heldPrivateRead(claimed)).toThrow(reason);
+    });
+
+    it("cannot be issued from a HOME that was released", () => {
+      forgetIssuedContainerHome(own);
+      expect(() => issuePrivateRead(own, folder)).toThrow("Private folder is not a folder");
+    });
   });
 });

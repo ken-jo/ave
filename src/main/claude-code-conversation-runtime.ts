@@ -1,4 +1,5 @@
 // Main-owned print transport. Ave retains history and executes host tools.
+import { SubscriptionAnswer } from "./subscription-answer.js";
 import { SubscriptionEventQueue } from "./subscription-event-queue.js";
 import { SubscriptionProxyError, subscriptionProxyEnvironment } from "./subscription-proxy.js";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
@@ -140,9 +141,7 @@ export class ClaudeCodeConversationRuntime {
     let child: ChildProcess | null = null;
     let termination: void | Promise<void>;
     let timer: NodeJS.Timeout | undefined;
-    let boundaryTask: NodeJS.Immediate | undefined;
     let ended = false;
-    let toolBoundary = false;
     let failure: Error | null = null;
     const queue = new SubscriptionEventQueue(() => operationFailed("output"));
     const kill = () => {
@@ -172,6 +171,20 @@ export class ClaudeCodeConversationRuntime {
     };
     this.activeCancel = onAbort;
     signal?.addEventListener("abort", onAbort, { once: true });
+    const answer = new SubscriptionAnswer({
+      announcedOnly: () => true,
+      blocked: () => failure !== null || ended || this.stopped || signal?.aborted === true,
+      deliver: (calls) => {
+        for (const call of calls) push(call);
+        push(completed("tool_use"));
+        if (failure) return;
+        ended = true;
+        queue.finish();
+      },
+      stopProgram: () => kill(),
+      fail: () => fail(operationFailed("calls")),
+    });
+    let completed: (stopReason: "tool_use" | "end_turn" | "max_tokens") => StreamEvent;
     const assertActive = () => {
       if (failure) throw failure;
       if (this.stopped || signal?.aborted) throw abortError();
@@ -190,26 +203,14 @@ export class ClaudeCodeConversationRuntime {
       await writeFileAtomicAtPath(configPath, `${JSON.stringify({ mcpServers })}\n`);
       assertActive();
       const toolNames = claudeCodeMcpToolNames(bridge.tools);
-      const stream = new ClaudeCodeStream(toolNames, this.options.onPlanUsage);
-      const completed = (stopReason: "tool_use" | "end_turn" | "max_tokens"): StreamEvent => {
+      const stream = new ClaudeCodeStream(toolNames, this.options.onPlanUsage, answer, (name) => bridge.hostToolName(name));
+      completed = (stopReason) => {
         this.options.cacheMarks?.learn(stream.cacheLifetime);
         return { type: "message_complete", stopReason, ...(stream.context ? { subscriptionContext: stream.context } : {}) };
       };
       bridge.setHandler((call) => {
-        if (!stream.initialized || toolBoundary || failure || ended || this.stopped || signal?.aborted) throw operationFailed();
-        stream.acceptHostCall();
-        toolBoundary = true;
-        boundaryTask = setImmediate(() => {
-          if (failure || ended || this.stopped || signal?.aborted) return;
-          push({ type: "tool_call", id: call.id, name: call.name, input: call.input });
-          push(completed("tool_use"));
-          if (failure) return;
-          ended = true;
-          queue.finish();
-          kill();
-        });
-        // An answer would let the CLI start another paid model request before it ends. The call stays open until its connection closes.
-        return new Promise<never>(() => undefined);
+        if (!stream.initialized) throw operationFailed();
+        return answer.hold(call);
       });
       const proxy = await subscriptionProxyEnvironment("claude");
       const executable = await this.options.resolveRuntime();
@@ -237,7 +238,7 @@ export class ClaudeCodeConversationRuntime {
             // Partial records repeat what the complete ones hold, with a frame around every few characters. Only the text kept from them counts.
             outputBytes += (message as { type?: unknown }).type === "stream_event" ? values.reduce((total, { text }) => total + Buffer.byteLength(text), 0) : bytes;
             if (outputBytes > CLAUDE_CODE_MAX_OUTPUT_BYTES) throw operationFailed();
-            if (!toolBoundary) for (const value of values) push(value);
+            for (const value of values) push(value);
           } catch (error) { fail(streamFailure(error)); }
         },
         onError: () => fail(operationFailed("output")),
@@ -286,7 +287,7 @@ export class ClaudeCodeConversationRuntime {
             throw !stream.initialized && code !== null && rejectedArguments
               ? new ClaudeCodeSubscriptionError("claude-code-runtime-incompatible", "arguments") : operationFailed("exit-code");
           }
-          if (toolBoundary) return;
+          if (answer.programEnded()) return;
           stream.assertComplete();
           push(completed(stream.stopReason));
           ended = true;
@@ -296,7 +297,7 @@ export class ClaudeCodeConversationRuntime {
       if (!spawned.stdin || !spawned.stdout || !spawned.stderr) fail(operationFailed());
       assertActive();
       spawned.stdin!.end(blockInput ?? text, (error?: Error | null) => { if (error) fail(operationFailed()); });
-      yield* queue;
+      yield* answer.read(queue, () => this.stopped || signal?.aborted === true);
     } catch (error) {
       if (error instanceof CodexExecutableLocationError) throw claudeCodeLocationError();
       if (error instanceof ClaudeCodeSubscriptionError || error instanceof SubscriptionProxyError || (error instanceof Error && error.name === "AbortError")) throw error;
@@ -307,7 +308,7 @@ export class ClaudeCodeConversationRuntime {
       bridge.setHandler(null);
       signal?.removeEventListener("abort", onAbort);
       clearTimeout(timer);
-      if (boundaryTask) clearImmediate(boundaryTask);
+      answer.stop();
       try { await kill(); } finally {
         try { if (configPath) await fs.rm(configPath, { force: true }); }
         finally { this.running = false; }

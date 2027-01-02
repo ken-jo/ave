@@ -4,7 +4,7 @@ import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import ReactMarkdown from "react-markdown";
 import { MARKDOWN_REMARK_PLUGINS } from "../utils/markdown-plugins.js";
 import { TooltipProvider } from "../../../components/ui/tooltip.js";
-import { AnswerForCopy, AssistantCard } from "../components/AssistantCard.js";
+import { AnswerForCopy, AnswerStoppingContext, AssistantCard } from "../components/AssistantCard.js";
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
 import { PaneChatNavigationProvider } from "../context/PaneChatNavigationContext.js";
 
@@ -510,5 +510,32 @@ describe("AssistantCard — code block syntax highlighting", () => {
       expect(pre.getAttribute("data-highlighted")).toBeNull();
       expect(pre.querySelector("span")).toBeNull();
     }
+  });
+});
+
+describe("AssistantCard — stop pressed", () => {
+  const card = (stopping: boolean, entry: AssistantEntry) => (
+    <TooltipProvider><AnswerStoppingContext.Provider value={stopping}><AssistantCard entry={entry} /></AnswerStoppingContext.Provider></TooltipProvider>
+  );
+  const header = (root: HTMLElement) => root.querySelector('[data-testid="assistant-message-body"]')?.previousElementSibling;
+
+  it("holds the mark's place from the click, out of sight until the turn has ended", () => {
+    const view = render(card(false, makeEntry({ streaming: true })));
+    expect(header(view.container)).toBeNull();
+    view.rerender(card(true, makeEntry({ streaming: true })));
+    const place = header(view.container);
+    const text = place?.textContent;
+    expect(place?.classList.contains("invisible")).toBe(true);
+    expect(view.queryByTestId("assistant-interrupted-badge")).toBeNull();
+    view.rerender(card(false, makeEntry({ interrupted: true })));
+    expect(header(view.container)).toBe(place);
+    expect(place?.textContent).toBe(text);
+    expect(place?.classList.contains("invisible")).toBe(false);
+    expect(view.getByTestId("assistant-interrupted-badge")).toBeTruthy();
+  });
+
+  it("leaves finished answers alone", () => {
+    const view = render(card(true, makeEntry()));
+    expect(header(view.container)).toBeNull();
   });
 });

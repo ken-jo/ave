@@ -1,4 +1,5 @@
 import { vi } from "vitest";
+import { normalizeSessionMetadata, type SessionMetadata } from "../../../memory/session-repository.js";
 import { fakeLlmSettings } from "../../../shared/__tests__/fake-llm-settings.js";
 import type { ToolRegistry } from "../../../tools/registry.js";
 import { ConversationLoop, type ConversationLoopDeps } from "../../conversation-loop.js";
@@ -51,4 +52,20 @@ export function patchLoopProvider(provider: LLMProvider) {
       (this as { provider: LLMProvider | null }).provider = provider;
     });
   return { hasProviderSpy, refreshProviderSpy };
+}
+
+export function makeChildMetadataStore(beforeSave?: (id: string, data: SessionMetadata) => Promise<void>) {
+  const records = new Map<string, SessionMetadata>();
+  const store = {
+    async saveSessionMetadata(id: string, data: SessionMetadata) {
+      if (beforeSave) await beforeSave(id, data);
+      records.set(id, normalizeSessionMetadata({ ...data }));
+    },
+    loadSessionMetadata: (id: string) => records.get(id) ?? null,
+    async updateSessionMetadata(id: string, edit: (current: SessionMetadata | null) => SessionMetadata | undefined) {
+      const next = edit(store.loadSessionMetadata(id));
+      if (next) await store.saveSessionMetadata(id, next);
+    },
+  };
+  return store;
 }

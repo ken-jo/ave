@@ -234,7 +234,7 @@ describe("runRationaleOnlyRound", () => {
   it("includes host-bound hook context separately from user evidence", async () => {
     const control = fixture();
     const context = '<system-reminder source="hook" identity="reviewed-hash">External policy note</system-reminder>';
-    attachHookControlContext(control, [context]);
+    attachHookControlContext(control, [{ text: context, origin: "person" }]);
     const provider = new RecordingProvider([{ type: "message_complete", stopReason: "end_turn" }]);
     await run(provider, control);
     const payload = JSON.parse(provider.requests[0].messages[0].content as string);

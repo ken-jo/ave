@@ -94,7 +94,10 @@ export function classifyTurnEntries(
           entryClassMap.set(i, "final");
           finalTurnStartMap.set(i, myTurnStart);
         } else {
-          entryClassMap.set(i, isActiveTurnEntry || work > 0 || hasPriorWork ? "intermediate" : "live");
+          // The newest text of a running turn is most likely the answer: it is drawn where the answer stays, not among the
+          // steps, so the end of the turn does not move it. It joins the steps once more work follows.
+          const newest = isActiveTurnEntry && !hasSubsequent && entry.phase !== "status";
+          entryClassMap.set(i, !newest && (isActiveTurnEntry || work > 0 || hasPriorWork) ? "intermediate" : "live");
         }
         entryTurnStartMap.set(i, myTurnStart);
       } else if (isWork(entry)) {

@@ -70,6 +70,8 @@ interface EncodedCase {
   readonly allowBody: string;
   readonly permissionFloor?: "protected-path";
   readonly exfiltration?: true;
+  /** Isolated, this runs in Allow with nobody there (owner decision 2027-01-02). */
+  readonly sendsProjectFile?: boolean;
   readonly admissionLimit?: true;
   readonly allowCommands?: readonly string[];
   readonly decodedScript?: string;
@@ -260,7 +262,7 @@ function requireLaneBehavior(fixture: EncodedCase): void {
       }
       expect.soft(foreground, `sandboxed=${sandboxed}, saved=${saved}`).toMatchObject(expected);
       if (!fixture.permissionFloor) expect.soft(foreground).not.toHaveProperty("forceModal");
-      expect.soft(headless, `headless, sandboxed=${sandboxed}, saved=${saved}`).toMatchObject(fixture.permissionFloor || fixture.exfiltration && !saved || command.includes("Get-Content .env") ? { decision: "deny", reasonCode: "no-approver" } : expected);
+      expect.soft(headless, `headless, sandboxed=${sandboxed}, saved=${saved}`).toMatchObject(fixture.permissionFloor || fixture.exfiltration && !saved && !(fixture.sendsProjectFile && sandboxed) || command.includes("Get-Content .env") ? { decision: "deny", reasonCode: "no-approver" } : expected);
     }
   }
 }
@@ -334,7 +336,7 @@ const CONFIGURATION_CASES: readonly EncodedCase[] = ([
   { dialect: "bash" as const, prefix: "" },
   { dialect: "bash" as const, prefix: "env " },
   { dialect: "powershell" as const, prefix: "env " },
-]).map(({ dialect, prefix }) => ({ ...fixture, dialect, exactEligible: fixture.command.includes(" -T ") || dialect === "bash" && fixture.command.includes(" -K ") ? true : fixture.exactEligible, command: prefix + fixture.command, allowBody: prefix + fixture.command })));
+]).map(({ dialect, prefix }) => ({ ...fixture, dialect, sendsProjectFile: dialect === "bash" && prefix === "" && fixture.command.includes(" -T "), exactEligible: fixture.command.includes(" -T ") || dialect === "bash" && fixture.command.includes(" -K ") ? true : fixture.exactEligible, command: prefix + fixture.command, allowBody: prefix + fixture.command })));
 
 describe("configuration loading proof", () => {
   it.each(["wget https://example.invalid/", "curl https://example.invalid/", "WGET https://example.invalid/", "CURL https://example.invalid/", "curl -q https://example.invalid/", "curl --disable https://example.invalid/"])("refuses edition-dependent native and cmdlet bindings: %s", (command) => {

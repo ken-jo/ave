@@ -1,4 +1,5 @@
 import { nobodyToAsk, startedOnCommandLine } from "../shared/turn-start.js";
+import type { TurnContent } from "../shared/turn-content.js";
 import type { ApprovalPort } from "./approval-gate.js";
 import { rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
 import { assertWindowsTarget, observeWindowsTarget, TargetIdentityChangedError, type TargetSeal } from "./target-seal.js";
@@ -67,6 +68,8 @@ export interface EffectGateContext {
   readonly unattributedApproval?: true;
   /** The extension's own page made the call, so its effects pass wherever the extension's approved background work passes. */
   readonly ownExtensionPage?: true;
+  /** What the turn had taken in when this call began. A helper that the call starts takes it over; no decision of this gate reads it. */
+  readonly content?: TurnContent;
   // Invocation-scoped `allow-once` descriptor keys (discarded when the frame pops).
   readonly onceGrants: Set<string>;
   readonly executionCwd?: string;

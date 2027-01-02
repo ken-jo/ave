@@ -40,7 +40,7 @@ import type { PathEffect } from "./allowed-directories.js";
 import { hostScriptWriteDenyPaths } from "../main/host-script-runtime.js";
 import { compileSensitivePathGlob } from "./sensitive-path-glob.js";
 import { mxcRuntimeRootFloorPath } from "./mxc-runtime-floor.js";
-import { isWindowsNetworkOrDevicePath, localDriveAlias, modelShellPath, withoutStreamSuffixes } from "../shared/shell-native-path.js";
+import { isWindowsNetworkOrDevicePath, localDriveAlias, modelShellPath, windowsOpensAs, withoutStreamSuffixes } from "../shared/shell-native-path.js";
 import {
   admitLocalPath, admitLocalRoute, admitRouteAncestor, captureDriveLocality, decisionMemo, failedLocalityDrive, isLocalityFailure, type LocalFilesystemFacts, localFs, matcherMemo,
   type LocalRoute, openLocalityDecision, rethrowLocalityFailure, unprovenLookup, withLiveLookups, withLocalityDecision,
@@ -710,8 +710,13 @@ export function createProtectedNameTest(): (name: string) => boolean {
 }
 
 export function protectedControlEntryFor(path: string, canonicalize: (path: string) => string = canonicalizePathForMatch, options: { inspectHostFiles?: boolean } = {}): string | undefined {
+  // Only the name as it is written proves a device or share name to be a path of a local drive; the name without its end does not.
+  const local = withoutStreamSuffixes(localDriveAlias(path) ?? path), opened = windowsOpensAs(local);
+  return protectedEntryAsNamed(local, canonicalize, options) ?? (opened === local ? undefined : protectedEntryAsNamed(opened, canonicalize, options));
+}
+
+function protectedEntryAsNamed(local: string, canonicalize: (path: string) => string, options: { inspectHostFiles?: boolean }): string | undefined {
   return withLocalityDecision(() => {
-    const local = withoutStreamSuffixes(localDriveAlias(path) ?? path);
     const normalized = normalizePath(local).normalize("NFC").toLowerCase().replace(/\/+$/u, "");
     const segments = normalized.split("/").filter(Boolean);
     const entry = PROTECTED_ROOT_ENTRIES.find((entry) => {
@@ -863,7 +868,8 @@ export function createPermissionPathEvidence(
     const secretLexical = native === undefined ? lexical : path.lexical;
     const secretCanonical = canonical;
     const named = normalize(localDriveAlias(path.lexical) ?? path.lexical);
-    const projectEscape = unmapped || (within(named) || named.split("/").includes("..")) && !inProject(canonical);
+    const opened = windowsOpensAs(path.canonical);
+    const projectEscape = unmapped || (within(named) || named.split("/").includes("..")) && (!inProject(canonical) || opened !== path.canonical && inspectHostFiles && !inProject(matchingCanonicalize(opened)));
     const observation = {
       secret: secretMatcher(secretLexical) ?? (secretCanonical === secretLexical ? null : secretMatcher(secretCanonical)) ?? opaque ?? null,
       admissionDenial: matcher.admission(lexical) ?? (canonical === lexical ? null : matcher.admission(canonical)),
@@ -1413,6 +1419,15 @@ export function createSensitivePathMatcher(effect: PathEffect = "write", spend?:
 
 type ApplicationPath = { entry: SensitiveEntry; base: string };
 type MatcherRoots = { session: string | undefined; keys: readonly string[] };
+interface ApplicationNode { readonly children: Map<string, ApplicationNode>; readonly directories: ApplicationPath[] }
+/** The rows by place. It rests on the rows alone and is never written after it is built, so it may be shared as they are. */
+interface ApplicationIndex {
+  readonly root: ApplicationNode;
+  readonly exact: ReadonlyMap<string, readonly ApplicationPath[]>;
+  readonly rotations: ReadonlyMap<string, readonly ApplicationPath[]>;
+}
+/** One matcher's view: the index, and the folders above the paths that this matcher was asked about. */
+interface MatcherApplication { readonly index: ApplicationIndex; readonly parents: Map<string, ApplicationPath[]> }
 
 function applicationPaths(home: string, entries: readonly SensitiveEntry[], canonicalize: (path: string) => string): ApplicationPath[] {
   return entries.filter(entry => entry.anchor === "ave-home").map(entry => ({
@@ -1420,12 +1435,42 @@ function applicationPaths(home: string, entries: readonly SensitiveEntry[], cano
   }));
 }
 
+function indexApplicationPaths(paths: readonly ApplicationPath[]): ApplicationIndex {
+  const root: ApplicationNode = { children: new Map(), directories: [] };
+  const exact = new Map<string, ApplicationPath[]>();
+  const rotations = new Map<string, ApplicationPath[]>();
+  for (const path of paths) {
+    if (path.entry.kind === "dir") {
+      let node = root;
+      for (const segment of path.base.split("/")) {
+        let child = node.children.get(segment);
+        if (child === undefined) {
+          child = { children: new Map(), directories: [] };
+          node.children.set(segment, child);
+        }
+        node = child;
+      }
+      node.directories.push(path);
+    }
+    const entries = exact.get(path.base) ?? [];
+    entries.push(path);
+    exact.set(path.base, entries);
+    if (path.entry.rotations) {
+      const parent = path.base.slice(0, path.base.lastIndexOf("/"));
+      const entries = rotations.get(parent) ?? [];
+      entries.push(path);
+      rotations.set(parent, entries);
+    }
+  }
+  return { root, exact, rotations };
+}
+
 /**
  * The resolved Ave home rows, shared by every matcher that resolves with `canonicalizePathForMatch` off Windows, where
  * matcher facts outlive a decision (on Windows they live for one decision, and each check resolves the rows as before).
  * Resolving the rows is most of a check's filesystem work: one realpath walk per row.
  *
- * Only the rows are shared, never a verdict: each check still resolves its own operand and reads every other root live.
+ * Only the rows and their index are shared, never a verdict: each check still resolves its own operand and reads every other root live.
  * The list is reused while the configured home is the same string and every entry the rows' resolution passed through
  * reads the same on a fresh lstat: from the volume root down to each row (or to the first missing name on its way), and
  * the route of every link target. An entry is the same when its identity, type and link target are; a missing name must
@@ -1448,8 +1493,8 @@ let sharedApplicationRows: {
   home: string;
   // The bases are case-folded as the platform folds names.
   platform: NodeJS.Platform;
-  all: ApplicationPath[];
-  admission: ApplicationPath[];
+  all: ApplicationIndex;
+  admission: ApplicationIndex;
   witness: ReadonlyArray<[string, ChainEntry]>;
 } | undefined;
 const sharedApplicationRowsOwner = {};
@@ -1457,7 +1502,7 @@ let unshareableApplicationRows: { home: string; platform: NodeJS.Platform } | un
 // The home whose last list could not be kept.
 let unkeptApplicationHome: string | undefined;
 
-function sharedApplicationPaths(admissionOnly: boolean): ApplicationPath[] {
+function sharedApplicationIndex(admissionOnly: boolean): ApplicationIndex {
   const home = aveHome();
   const shared = sharedApplicationRows;
   if (shared?.home === home && shared.platform === process.platform) {
@@ -1472,14 +1517,14 @@ function sharedApplicationPaths(admissionOnly: boolean): ApplicationPath[] {
   sharedApplicationRows = undefined;
   if (NON_ASCII.test(home)) unshareableApplicationRows = { home, platform: process.platform };
   if (unshareableApplicationRows?.home === home && unshareableApplicationRows.platform === process.platform) {
-    const all = applicationPaths(canonicalizePathForMatch(home), SENSITIVE_PATH_ENTRIES, canonicalizePathForMatch);
-    return admissionOnly ? all.filter(path => ADMISSION_ENTRY_SET.has(path.entry)) : all;
+    return indexApplicationPaths(applicationPaths(canonicalizePathForMatch(home), SENSITIVE_PATH_ENTRIES, canonicalizePathForMatch)
+      .filter(path => !admissionOnly || ADMISSION_ENTRY_SET.has(path.entry)));
   }
   // The list outlives the decision, so nothing in it may come from a lookup the decision made before.
   return withLiveLookups(() => keepApplicationPaths(home, admissionOnly));
 }
 
-function keepApplicationPaths(home: string, admissionOnly: boolean): ApplicationPath[] {
+function keepApplicationPaths(home: string, admissionOnly: boolean): ApplicationIndex {
   const readings = new Map<string, ChainEntry | undefined>();
   const read = (path: string): ChainEntry | undefined => {
     if (!readings.has(path)) readings.set(path, readChainEntry(path));
@@ -1494,8 +1539,9 @@ function keepApplicationPaths(home: string, admissionOnly: boolean): Application
   const homeEnd = record(home);
   const canonicalHome = canonicalizePathForMatch(home);
   const ends = SENSITIVE_PATH_ENTRIES.filter(entry => entry.anchor === "ave-home").map(entry => record(pathResolve(canonicalHome, ...entry.segments)));
-  const all = applicationPaths(canonicalHome, SENSITIVE_PATH_ENTRIES, canonicalizePathForMatch);
-  const admission = all.filter(path => ADMISSION_ENTRY_SET.has(path.entry));
+  const paths = applicationPaths(canonicalHome, SENSITIVE_PATH_ENTRIES, canonicalizePathForMatch);
+  const all = indexApplicationPaths(paths);
+  const admission = indexApplicationPaths(paths.filter(path => ADMISSION_ENTRY_SET.has(path.entry)));
   const witness = [...recorded];
   const homeExact = homeEnd === caseFoldForMatch(canonicalHome);
   const readAll = ![...readings.values()].includes(undefined);
@@ -1503,7 +1549,7 @@ function keepApplicationPaths(home: string, admissionOnly: boolean): Application
   const refused = readAll && (homeEnd === undefined || (homeExact && ends.includes(undefined)));
   if (refused || witness.some(([path, entry]) => NON_ASCII.test(path) || (entry?.link !== undefined && NON_ASCII.test(entry.link)))) {
     unshareableApplicationRows = { home, platform: process.platform };
-  } else if (homeExact && all.every((row, index) => row.base === ends[index])
+  } else if (homeExact && paths.every((row, index) => row.base === ends[index])
     && witness.every(([path, entry]) => sameChainEntry(readChainEntry(path), entry, false))) {
     sharedApplicationRows = { home, platform: process.platform, all, admission, witness };
     unkeptApplicationHome = undefined;
@@ -1656,47 +1702,21 @@ function createPathSensitivityMatcher(
     const result = !inspectable || evidence === "key" || (audience === "agent" && evidence === "unknown");
     return result;
   };
-  interface ApplicationNode { children: Map<string, ApplicationNode>; directories: ApplicationPath[] }
-  const buildApplicationIndex = () => {
-    const root: ApplicationNode = { children: new Map(), directories: [] };
-    const paths = readEvidence?.application
-      ?? (matchingCanonicalize === canonicalizePathForMatch && process.platform !== "win32" ? sharedApplicationPaths(admissionOnly)
-        : applicationPaths(matchingCanonicalize(aveHome()), admissionOnly ? ADMISSION_PATH_ENTRIES : SENSITIVE_PATH_ENTRIES, matchingCanonicalize));
-    const exact = new Map<string, ApplicationPath[]>();
-    const rotations = new Map<string, ApplicationPath[]>();
-    for (const path of paths) {
-      if (path.entry.kind === "dir") {
-        let node = root;
-        for (const segment of path.base.split("/")) {
-          let child = node.children.get(segment);
-          if (child === undefined) {
-            child = { children: new Map(), directories: [] };
-            node.children.set(segment, child);
-          }
-          node = child;
-        }
-        node.directories.push(path);
-      }
-      const entries = exact.get(path.base) ?? [];
-      entries.push(path);
-      exact.set(path.base, entries);
-      if (path.entry.rotations) {
-        const parent = path.base.slice(0, path.base.lastIndexOf("/"));
-        const entries = rotations.get(parent) ?? [];
-        entries.push(path);
-        rotations.set(parent, entries);
-      }
-    }
-    return { root, exact, rotations, parents: new Map<string, ApplicationPath[]>() };
-  };
+  const buildApplicationIndex = (): MatcherApplication => ({
+    index: readEvidence?.application === undefined && matchingCanonicalize === canonicalizePathForMatch && process.platform !== "win32"
+      ? sharedApplicationIndex(admissionOnly)
+      : indexApplicationPaths(readEvidence?.application
+        ?? applicationPaths(matchingCanonicalize(aveHome()), admissionOnly ? ADMISSION_PATH_ENTRIES : SENSITIVE_PATH_ENTRIES, matchingCanonicalize)),
+    parents: new Map(),
+  });
   interface MatcherDecision {
     roots?: MatcherRoots;
-    application?: ReturnType<typeof buildApplicationIndex>;
+    application?: MatcherApplication;
     boundEvidence?: "none" | "key" | "unknown";
   }
   const memoOwner = {};
-  const applicationAt = (index: ReturnType<typeof buildApplicationIndex>, path: string): ApplicationPath[] => {
-    const cached = index.parents.get(path);
+  const applicationAt = ({ index, parents }: MatcherApplication, path: string): ApplicationPath[] => {
+    const cached = parents.get(path);
     if (cached !== undefined) return cached;
     let node = index.root;
     const directories: ApplicationPath[] = [];
@@ -1706,7 +1726,7 @@ function createPathSensitivityMatcher(
       node = child;
       directories.push(...node.directories);
     }
-    index.parents.set(path, directories);
+    parents.set(path, directories);
     return directories;
   };
   // `spelled` is the caller's own spelling, in which the path is resolved; `candidates` are for matching names.
@@ -1773,8 +1793,8 @@ function createPathSensitivityMatcher(
     const application = state.application;
     const parent = foldedPath.slice(0, foldedPath.lastIndexOf("/"));
     const directories = applicationAt(application, parent);
-    const exact = application.exact.get(foldedPath);
-    const rotations = application.rotations.get(parent);
+    const exact = application.index.exact.get(foldedPath);
+    const rotations = application.index.rotations.get(parent);
     if (directories.length === 0 && exact === undefined && rotations === undefined) return null;
     const applicationCandidates = new Set(directories);
     for (const path of exact ?? []) applicationCandidates.add(path);
@@ -1795,7 +1815,9 @@ function createPathSensitivityMatcher(
       memo.set("matcher", state);
     }
     const named = withoutStreamSuffixes(localDriveAlias(absPath) ?? absPath);
-    return matchSpelling(absPath, absPath, state) ?? (named === absPath ? null : matchSpelling(named, absPath, state));
+    const opened = windowsOpensAs(named);
+    return matchSpelling(absPath, absPath, state) ?? (named === absPath ? null : matchSpelling(named, absPath, state))
+      ?? (opened === named ? null : matchSpelling(opened, opened, state));
   });
 }
 

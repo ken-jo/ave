@@ -3,12 +3,14 @@
 // latest copy still in history, and nothing is sent when nothing changed.
 // Host context that can change between turns lives here rather than in the system prompt, so the system block (and with
 // it every cached byte of history) stays the same for the whole conversation.
+import { isOutsideText, type AddedTextOrigin } from "../shared/turn-content.js";
 import { neutralizeFenceClose } from "../shared/fence-sanitizer.js";
 
 /** One turn-context item. `perTurn` items describe this turn's input and are sent whenever present. */
 export interface TurnContextItem {
   key: string;
   text: string;
+  origin: AddedTextOrigin;
   perTurn?: true;
 }
 
@@ -63,6 +65,8 @@ function isReorderedServerList({ key, text }: TurnContextItem, previous: string 
 }
 
 export interface RenderedTurnContext {
+  /** The block holds a text from outside. */
+  outside: boolean;
   /** The block to send, or undefined when nothing changed. */
   text: string | undefined;
   /** The value of each item this block emitted, by key; a cleared item records "". */
@@ -79,6 +83,7 @@ export function renderTurnContext(
 ): RenderedTurnContext {
   const lines: string[] = [];
   const emitted: Record<string, string> = {};
+  let outside = false;
   const present = new Set<string>();
   for (const item of items) {
     present.add(item.key);
@@ -86,6 +91,7 @@ export function renderTurnContext(
     if (!item.perTurn && (previous === item.text || isReorderedServerList(item, previous))) continue;
     // Item text carries untrusted data (memory, app context, server guidance); it must not close the block early.
     lines.push(neutralizeFenceClose(item.text, "turn-context"));
+    outside ||= isOutsideText(item);
     if (!item.perTurn) emitted[item.key] = item.text;
   }
   for (const [key, value] of Object.entries(baseline)) {
@@ -94,7 +100,7 @@ export function renderTurnContext(
     lines.push(cleared);
     emitted[key] = "";
   }
-  if (lines.length === 0) return { text: undefined, emitted };
+  if (lines.length === 0) return { text: undefined, emitted, outside };
   const partial = Object.keys(baseline).length > 0;
   return {
     text: [
@@ -105,5 +111,6 @@ export function renderTurnContext(
       "</turn-context>",
     ].join("\n"),
     emitted,
+    outside,
   };
 }

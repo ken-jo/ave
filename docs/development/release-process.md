@@ -129,6 +129,12 @@ before relying on this path. A real release starts with review and merge of
 the version PR. Merge it only after the decision to publish. The protected tag
 then builds its own installer artifacts.
 
+Tag a commit whose CI run on `main` is green. `main` runs one push at a time and
+keeps only the newest waiting one, so the run of the release commit is cancelled
+when something else is merged before it starts. Merge nothing after it until its
+run has started, or run the cancelled one again with `gh run rerun <run-id>`.
+The tag starts its own CI run, which no other push cancels.
+
 ## Show the release on the website
 
 The website lists only published releases: its build asks GitHub for the newest

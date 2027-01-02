@@ -22,13 +22,19 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       return actual.lstat(...args);
     },
     open: async (...args: Parameters<typeof actual.open>) => {
-      if (faults.failImage && /image-.*\.tmp$/.test(String(args[0])) && ++faults.imageWrites === 2) {
+      const newImage = /image-[^/\\]*\.json$/.test(String(args[0])) && typeof args[1] === "number" && (args[1] & actual.constants.O_CREAT) !== 0;
+      if (faults.failImage && newImage && ++faults.imageWrites === 2) {
         throw Object.assign(new Error("image write failed"), { code: "ENOSPC" });
       }
       if (faults.failIndex && /turns\.json\..*\.tmp$/.test(String(args[0]))) {
         throw Object.assign(new Error("index write failed"), { code: "ENOSPC" });
       }
-      return actual.open(...args);
+      const handle = await actual.open(...args);
+      if (newImage && faults.commitError === "image-") {
+        faults.commitError = "";
+        handle.sync = async () => { throw Object.assign(new Error("commit durability failed"), { code: "ENOSPC" }); };
+      }
+      return handle;
     },
     rename: async (...args: Parameters<typeof actual.rename>) => {
       await actual.rename(...args);

@@ -2,7 +2,7 @@ import { windowsNativeInvocationFor, type WindowsNativeInvocation } from "../win
 import { withLocalityDecision } from "../../shared/local-path-io.js";
 import { literalGitRevisionArgv } from "./git-readonly-argv.js";
 import { effectiveShellWords } from "../../shared/shell-effective-command.js";
-import { analyzeShell, literalWord } from "../../shared/shell-analysis.js";
+import { analyzeShell, literalWord, type ShellStatement, type ShellWord } from "../../shared/shell-analysis.js";
 import { literalShellBodies, literalShellFlow, recordLiteralShellFlow, type LiteralShellArgument, type LiteralBodyBudget } from "../../shared/shell-literal-bodies.js";
 // One bounded parse supplies both exact raw identity and a single static floor pass.
 // Runtime values, generated code, callbacks and file mutation are never simulated.
@@ -117,6 +117,8 @@ interface PsWord {
   adjacent?: true;
   // The whole value of the option before it (`--call='…'`).
   optionValue?: true;
+  // The `2` of `2>&1`: it names a stream and is no argument.
+  stream?: true;
   // `$(…)` bodies inside the word or an expandable string.
   nested: PsPipeline[][];
   reason?: (typeof TOKEN_REASONS)[keyof typeof TOKEN_REASONS];
@@ -127,6 +129,8 @@ interface PsGroup {
   raw: string;
   open: "(" | "$(" | "@(" | "{" | "@{";
   body: PsPipeline[];
+  // A block with something glued to its `}` or a member call inside: it may start a program its body does not name.
+  unread?: true;
 }
 
 type PsToken = PsWord | PsGroup;
@@ -181,6 +185,9 @@ class Lexer {
   private index = 0;
   private depth = 0;
   private grammarRecords = 0;
+  private memberCalls = 0;
+  private awaitsMember = false;
+  private namesMember = false;
   // Complete command tokens remain usable for positive effects after refusal.
   readonly readable: PsCommand[] = [];
   private nullRedirects: boolean | undefined;
@@ -221,6 +228,9 @@ class Lexer {
     const pushToken = (token: PsToken): void => {
       chargeToken(token);
       tokens.push(token);
+      // Space, a line break or a comment may stand between `.` or `::` and the member.
+      this.namesMember = this.awaitsMember;
+      this.awaitsMember = token.kind === "word" && !token.quoted && /(?:\.|::)$/u.test(token.raw);
       if (this.depth === 1) this.rootPartial = tokens;
     };
     const endCommand = (): void => {
@@ -268,6 +278,8 @@ class Lexer {
       if (char === ">") {
         if (this.skipNullRedirect(tokens)) continue;
         this.analysis.facts.set("unproven-redirection", true);
+        const stream = tokens.at(-1);
+        if (stream?.kind === "word" && /^[1-6*]$/u.test(stream.raw) && src[this.index - 1] === stream.raw) stream.stream = true;
         this.index += next === ">" ? 2 : 1;
         // Stream merges name another stream, not a filesystem target.
         if (src[this.index] === "&" && /^[1-6](?:$|[\s;|)}])/.test(src.slice(this.index + 1))) {
@@ -313,6 +325,7 @@ class Lexer {
       }
       const open = groupOpenAt(src, this.index);
       if (open) {
+        if (this.mayCallMember(open, tokens)) this.memberCalls += 1;
         pushToken(this.parseGroup(open));
         continue;
       }
@@ -349,8 +362,22 @@ class Lexer {
     return this.rootPartial.length === 0 ? undefined : { tokens: [...this.rootPartial] };
   }
 
+  // A member call glues its arguments to the member. So whatever a `(` or `{` is glued to may be one, except what is known to call none:
+  // a separator, a keyword, a word operator, an attribute (`[Parameter(`) and a cast (`[int](`).
+  private mayCallMember(open: PsGroup["open"], tokens: readonly PsToken[]): boolean {
+    if (open !== "(" && open !== "{" || /[\s;|&({,=+*/%<>!?.:-]/u.test(this.source[this.index - 1] ?? " ")) return false;
+    const before = tokens.at(-1);
+    const keyword = (token: PsToken | undefined): boolean => token?.kind === "word" && !token.quoted && CALLS_NO_MEMBER.has(token.raw.toLowerCase().replace(/^\]/u, ""));
+    // `if (…){`
+    if (before?.kind === "group") return !(open === "{" && before.open === "(" && keyword(tokens.at(-2)));
+    if (before === undefined || this.namesMember) return true;
+    const starts = /[\s;|&({,=+*/%<>!]/u.test(this.source[this.index - before.raw.length - 1] ?? " ");
+    return !(keyword(before) || WORD_OPERATOR.test(before.raw) || starts && /^(?:\[[\w.]+|(?:\[[\w.,\s[\]]+\])+)$/u.test(before.raw));
+  }
+
   private parseGroup(open: PsGroup["open"]): PsGroup {
     const start = this.index;
+    const calls = this.memberCalls;
     const firstSpan = this.nullRedirectSpans.length;
     this.index += open.length;
     const body = this.parseBody(GROUP_CLOSER[open]).map((pipeline) => ({ ...pipeline, container: open }));
@@ -359,7 +386,8 @@ class Lexer {
     let raw = "";
     let from = start;
     for (const span of this.nullRedirectSpans.slice(firstSpan)) { raw += this.source.slice(from, span.start); from = span.end; }
-    return { kind: "group", raw: raw + this.source.slice(from, this.index), open, body };
+    const unread = open === "{" && (this.memberCalls > calls || !/[\s;|&)}>]/u.test(this.source[this.index] ?? " "));
+    return { kind: "group", raw: raw + this.source.slice(from, this.index), open, body, ...(unread ? { unread } : {}) };
   }
 
   private parseSingleQuoted(): PsWord {
@@ -1491,6 +1519,26 @@ function lex(command: string, context: PowerShellAnalysisContext): LexedPowerShe
   }
 }
 
+/** The line as read. A redirection to a file or a stream leaves it read: only its target is judged elsewhere. */
+function linePipelines(syntax: LexedPowerShell): readonly PsPipeline[] | undefined {
+  return syntax.pipelines ?? (syntax.reason === UNSUPPORTED_REDIRECTION ? syntax.permissionPipelines : undefined);
+}
+
+/** Every pipeline of the line, those of a redirected line, of blocks, subexpressions and redirection targets included. Undefined when the line cannot be read. */
+function allPipelines(parsed: ParsedPowerShellCommand): readonly PsPipeline[] | undefined {
+  const line = linePipelines(parsed.syntax);
+  if (parsed.analysisLimited || line === undefined) return undefined;
+  const all: PsPipeline[] = [];
+  const inside = (token: PsToken): void => token.kind === "word" ? token.nested.forEach(visit) : visit(token.body);
+  const visit = (pipelines: readonly PsPipeline[]): void => pipelines.forEach((pipeline) => {
+    all.push(pipeline);
+    for (const { tokens } of pipeline.stages) tokens.forEach(inside);
+  });
+  visit(line);
+  for (const { target } of (parsed.facts.get("filesystem-redirections") as PsRedirection[] | undefined) ?? []) inside(target);
+  return all;
+}
+
 export interface ParsedPowerShellCommand {
   readonly command: string;
   readonly syntax: LexedPowerShell;
@@ -1514,7 +1562,7 @@ export function parsePowerShellCommand(command: string, resolver?: VerifiedArgvR
     // The one fallback: a command is read by name only when the lexer proves every name and bare word as the native
     // parser reads them. A lexer refusal, or an unproven reading, is the analysis limit in every mode and on every
     // route. Only a redirection the lexer does not model keeps its read pipelines; its target reaches the path floors.
-    const read = syntax.pipelines ?? (syntax.reason === UNSUPPORTED_REDIRECTION ? syntax.permissionPipelines : undefined);
+    const read = linePipelines(syntax);
     if (read === undefined || unprovenPowerShellReading(read, context.facts.get("filesystem-redirections") as PsRedirection[] | undefined)) {
       analysisLimited = true;
     }
@@ -1559,8 +1607,8 @@ export function readPowerShellTextCommands(command: string): {
   assigned?: readonly string[];
 } | undefined {
   const { analysisLimited, syntax } = parsePowerShellCommand(command);
-  const redirected = syntax.pipelines === null && syntax.reason === UNSUPPORTED_REDIRECTION;
-  const pipelines = redirected ? syntax.permissionPipelines : syntax.pipelines;
+  const redirected = syntax.pipelines === null;
+  const pipelines = linePipelines(syntax);
   if (analysisLimited || !pipelines) return undefined;
   const commands: PowerShellTextWord[][] = [];
   const visit = (body: readonly PsPipeline[]): void => {
@@ -1669,38 +1717,39 @@ function startedFromWords(name: string, argv: readonly string[], depth: number, 
  * cannot name. A bare `$x`, a value or a method call is no command. Undefined when the text itself cannot be read.
  */
 export function powerShellStartedCommands(parsed: ParsedPowerShellCommand, depth = 0, source = parsed.command): (string | null)[][] | undefined {
-  if (parsed.analysisLimited || parsed.syntax.pipelines === null) return undefined;
+  const pipelines = allPipelines(parsed);
+  if (pipelines === undefined) return undefined;
   const started: (string | null)[][] = [];
   // The reader takes the `&` of `$a = & $x` for a background sign and leaves `$x` alone, so there a word it cannot read may be the program.
   const split = parsed.facts.get("unproven-background") === true;
-  const visit = (pipelines: readonly PsPipeline[]): void => {
-    for (const pipeline of pipelines) for (const [index, { tokens: all }] of pipeline.stages.entries()) {
-      // An assignment in front (`$a = & $x`) is not part of the command.
-      const command = stageCommand(pipeline, index);
-      if (command === null) started.push([null]);
-      const tokens = command?.tokens ?? [];
-      const called = tokens[0]?.raw === "&" || tokens[0]?.raw === ".";
-      const words = called ? tokens.slice(1) : tokens;
-      const argv = words.map((token) => literalWordValue(token) ?? null);
-      if (argv.length > 0 && (called || split && index === 0 && argv[0] === null || typeof argv[0] === "string" && words[0]?.kind === "word" && !words[0].quoted)) {
-        started.push(argv);
-        const name = canonicalName(argv[0] ?? "").replace(/\.exe$/u, "");
-        // `pwsh -File x.ps1 $a` names its program; `iex $x` and `$x | iex` do not.
-        const named = argv.findIndex((word, index) => index > 1 && word !== null && /^-f(?:ile(?:path)?)?$/iu.test(argv[index - 1] ?? ""));
-        const unread = argv.indexOf(null);
-        // `'text' | iex` hands on the text.
-        const before = index > 0 ? pipeline.stages[index - 1]?.tokens : undefined;
-        const piped = before?.length === 1 && before[0]?.kind === "word" && before[0].quoted ? literalWordValue(before[0]) : undefined;
-        if (STARTS_ITS_ARGUMENT.has(name) && (unread > 0 && (named < 0 || unread < named) || name === "invoke-expression" && argv.length === 1 && piped === undefined)) started.push([null]);
-        else if (argv.every((word) => word !== null)) started.push(...startedFromWords(name, name === "invoke-expression" && argv.length === 1 ? [...argv, piped ?? ""] : argv, depth, source));
-      }
-      for (const token of all) {
-        if (token.kind === "word") token.nested.forEach(visit);
-        else visit(token.body);
-      }
+  for (const pipeline of pipelines) for (const index of pipeline.stages.keys()) {
+    // An assignment in front (`$a = & $x`) is not part of the command.
+    const command = stageCommand(pipeline, index);
+    if (command === null) started.push([null]);
+    const given = (command?.tokens ?? []).filter((token) => token.kind === "group" || token.stream !== true);
+    // `[CmdletBinding()] param(…) git push`: the command follows the declaration on the same line.
+    const param = given.findIndex((token, at) => token.kind === "word" && !token.quoted && given[at + 1]?.raw.startsWith("(") === true &&
+      (at === 0 ? /^param$/iu : /(?:^|\])param$/iu).test(token.raw) && (at === 0 || given[0]?.raw.startsWith("[") === true));
+    const tokens = param < 0 ? given : given.slice(param + 2);
+    const called = tokens[0]?.raw === "&" || tokens[0]?.raw === ".";
+    const words = called ? tokens.slice(1) : tokens;
+    const argv = words.map((token) => literalWordValue(token) ?? null);
+    // `& { … }` names no program of its own: its commands are read below.
+    const block = words[0]?.kind === "group" && words[0].open === "{" && !words[0].unread;
+    if (param >= 0 && !called && argv.length > 0 && !(typeof argv[0] === "string" && words[0]?.kind === "word" && !words[0].quoted)) started.push([null]);
+    if (argv.length > 0 && !block && (called || split && index === 0 && argv[0] === null || typeof argv[0] === "string" && words[0]?.kind === "word" && !words[0].quoted)) {
+      started.push(argv);
+      const name = canonicalName(argv[0] ?? "").replace(/\.exe$/u, "");
+      // `pwsh -File x.ps1 $a` names its program; `iex $x` and `$x | iex` do not.
+      const named = argv.findIndex((word, index) => index > 1 && word !== null && /^-f(?:ile(?:path)?)?$/iu.test(argv[index - 1] ?? ""));
+      const unread = argv.indexOf(null);
+      // `'text' | iex` hands on the text.
+      const before = index > 0 ? pipeline.stages[index - 1]?.tokens : undefined;
+      const piped = before?.length === 1 && before[0]?.kind === "word" && before[0].quoted ? literalWordValue(before[0]) : undefined;
+      if (STARTS_ITS_ARGUMENT.has(name) && (unread > 0 && (named < 0 || unread < named) || name === "invoke-expression" && argv.length === 1 && piped === undefined)) started.push([null]);
+      else if (argv.every((word) => word !== null)) started.push(...startedFromWords(name, name === "invoke-expression" && argv.length === 1 ? [...argv, piped ?? ""] : argv, depth, source));
     }
-  };
-  visit(parsed.syntax.pipelines);
+  }
   return started;
 }
 
@@ -2056,6 +2105,8 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   /** The paths of its commands, without the words of its expressions. */
   commandPaths?: readonly PermissionPathEvidence[];
   credentialStore: string | null;
+  /** As `isOnePlainSend` for a Bash line. */
+  onePlainSend?: true;
   unknownProtectedWrite?: string;
   evidenceLimitExceeded?: true;
   /** A stage runs git init or git clone. */
@@ -2403,7 +2454,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   const planned = plan && !unproven && !work.unresolvedPath && !unknownProtectedWrite && !evidenceLimitExceeded ? plan : undefined;
   return { paths, unproven: unproven || nativeUnproven || (program.work ?? program.shown ?? program.code) !== undefined && program.dynamic, credentialStore, ...(unknownProtectedWrite ? { unknownProtectedWrite } : {}),
     ...(!planned ? {} : program.shown ? { shown: planned } : nativeUnproven ? {} : program.code ? { code: planned, commandPaths } : { work: planned }),
-    ...(evidenceLimitExceeded ? { evidenceLimitExceeded: true as const } : {}), ...(createsRepository ? { createsRepository: true as const } : {}), ...(deletesDriveRoot ? { deletesDriveRoot: true as const } : {}),
+    ...(isOnePlainPowerShellSend(parsed.command, program.stages) ? { onePlainSend: true as const } : {}), ...(evidenceLimitExceeded ? { evidenceLimitExceeded: true as const } : {}), ...(createsRepository ? { createsRepository: true as const } : {}), ...(deletesDriveRoot ? { deletesDriveRoot: true as const } : {}),
     ...(gitWorkOnly && !unknownProtectedWrite ? { gitWorkOnly: true as const } : {}) };
 }
 
@@ -2429,6 +2480,9 @@ export function _inspectPowerShellForTest(input: ShellCommandInput, cwd?: string
 
 const POWERSHELL_KEYWORDS = new Set(["begin", "break", "catch", "continue", "data", "do", "dynamicparam", "else", "elseif", "end", "exit",
   "filter", "finally", "for", "foreach", "function", "if", "param", "process", "return", "switch", "throw", "trap", "try", "until", "while", "workflow"]);
+// What may stand glued before a `(` or `{` without a member call: the keywords and the word operators of the language.
+const CALLS_NO_MEMBER = new Set([...POWERSHELL_KEYWORDS, "in"]);
+const WORD_OPERATOR = /^-(?:not|and|or|xor|bnot|band|bor|bxor|shl|shr|f|as|is|isnot|join|[ci]?(?:eq|ne|gt|ge|lt|le|split|replace|(?:not)?(?:like|match|contains|in)))$/iu;
 // A parameter token, optionally colon-bound (`-Recurse:$x`, or `-Recurse: $x` with the value in the next token).
 const PARAMETER_TOKEN = /^-([A-Za-z_?][\w-]*)(:?)([\s\S]*)$/;
 
@@ -2671,4 +2725,99 @@ export function powerShellDriveMutation(input: PowerShellCommandInput): "alias" 
     return false;
   });
   return found;
+}
+
+const PLAIN_FLAGS: ReadonlySet<string> = new Set(["--silent", "--show-error", "--fail", "--location", "--disable", "--quiet"]);
+const FILE_OPTIONS: ReadonlySet<string> = new Set(["-T", "--upload-file", "--post-file", "--body-file"]);
+const DATA_OPTIONS: ReadonlySet<string> = new Set(["-d", "--data", "--data-ascii", "--data-binary", "--json"]);
+const TEXT_OPTIONS: ReadonlySet<string> = new Set(["-X", "--request", "--method", "-H", "--header", "--data-raw", "--form-string", "--post-data", "--body-data"]);
+
+/** A plain send names its file plainly: no option, no folder, no data stream, and no name that Windows opens as another one. */
+function isPlainFileName(path: string): boolean {
+  return path !== "" && path !== "." && !path.startsWith("-") && !/[^\\/. ][. ]+(?:[\\/]|$)|[\\/]$|(?<!^[A-Za-z]):/u.test(path);
+}
+
+/** One curl or wget that sends a file, in the short form below. Every option that is not in these lists is out. */
+function isPlainTransfer(argv: readonly string[], piped: boolean): boolean {
+  const name = argv[0]?.replace(/\.exe$/u, "");
+  if (name !== "curl" && name !== "wget") return false;
+  let sends = false, address = false;
+  const file = (path: string): boolean => {
+    sends = true;
+    return path === "-" ? piped && name === "curl" : isPlainFileName(path);
+  };
+  for (let index = 1; index < argv.length; index += 1) {
+    const word = argv[index] ?? "";
+    if (PLAIN_FLAGS.has(word) || /^-[sSfLq]+$/u.test(word)) continue;
+    if (/^https?:\/\//iu.test(word)) {
+      if (address) return false;
+      address = true;
+      continue;
+    }
+    const equals = name === "wget" && word.startsWith("--") ? word.indexOf("=") : -1;
+    const option = equals < 0 ? word : word.slice(0, equals), value = equals < 0 ? argv[index + 1] : word.slice(equals + 1);
+    if (equals < 0) index += 1;
+    if (value === undefined) return false;
+    if (FILE_OPTIONS.has(option)) { if (!file(value)) return false; }
+    else if (DATA_OPTIONS.has(option)) { if (value.startsWith("@") && !file(value.slice(1))) return false; }
+    else if (option === "--data-urlencode") {
+      const named = /^[^=@]*@(.*)$/su.exec(value)?.[1];
+      if (named !== undefined && !file(named)) return false;
+    } else if (option === "-F" || option === "--form") {
+      const field = /^[\w.-]+=([@<]?)([^;,"]*)$/u.exec(value);
+      if (!field || field[1] !== "" && !file(field[2] ?? "")) return false;
+    } else if (!TEXT_OPTIONS.has(option) || value.startsWith("@")) return false;
+  }
+  return sends && address;
+}
+
+/** The same for a web cmdlet, with its parameters written in full. */
+function isPlainWebCmdlet(argv: readonly string[], piped: boolean): boolean {
+  let sends = piped, address = false;
+  for (let index = 1; index < argv.length; index += 1) {
+    const word = argv[index] ?? "", parameter = word.toLowerCase();
+    if (parameter === "-usebasicparsing") continue;
+    const value = word.startsWith("-") ? argv[index + 1] : word;
+    if (word.startsWith("-")) index += 1;
+    if (value === undefined || word.startsWith("-") && !["-uri", "-method", "-infile", "-contenttype"].includes(parameter)) return false;
+    if (parameter === "-uri" || !word.startsWith("-")) {
+      if (address || !/^https?:\/\//iu.test(value)) return false;
+      address = true;
+    } else if (parameter === "-infile") {
+      if (piped || !isPlainFileName(value)) return false;
+      sends = true;
+    }
+  }
+  return sends && address;
+}
+
+/** Whether a Bash line is one curl or wget that sends files it names, alone or behind `cat FILE |`, or with `< FILE`.
+ * It does not follow a line: with any other command, a variable, a substitution or a pattern the answer is no. */
+export function isOnePlainSend(program: ShellStatement): boolean {
+  const word = ({ parts, source }: ShellWord): string | undefined => parts.every((part) => part.kind === "literal") && !/[[\]{}~$`\\]|\.\./u.test(source.raw)
+    ? parts.map((part) => part.kind === "literal" ? part.value : "").join("") : undefined;
+  const line = program.kind === "sequence" && program.statements.length === 1 ? program.statements[0] : program;
+  const stages = line?.kind === "pipeline" ? line.statements : [line];
+  const commands = stages.flatMap((stage) => stage?.kind === "command" && stage.assignments.length === 0 && stage.testForm === undefined ? [stage] : []);
+  const sender = commands.at(-1);
+  if (sender === undefined || commands.length !== stages.length || commands.length > 2) return false;
+  const argvs = commands.map(({ words }) => words.map(word));
+  if (argvs.some((argv) => argv.includes(undefined))) return false;
+  const [input] = sender.redirects, source = argvs.length === 2 ? argvs[0] : undefined;
+  if (source && (source.length !== 2 || source[0] !== "cat" || !isPlainFileName(source[1] ?? "") || commands[0]?.redirects.length !== 0)) return false;
+  if (input && (source || sender.redirects.length > 1 || input.effect !== "read" || input.descriptor || input.data || input.fileDescriptor || input.target === undefined || !isPlainFileName(word(input.target) ?? ""))) return false;
+  return isPlainTransfer(argvs.at(-1)?.flatMap((value) => value ?? []) ?? [], source !== undefined || input !== undefined);
+}
+
+/** The same for a PowerShell line, with `Get-Content FILE |` as the one pipe. */
+function isOnePlainPowerShellSend(text: string, stages: readonly { readonly argv: readonly (string | undefined)[] }[]): boolean {
+  const shown = text.trim().replace(/(['"])https?:\/\/[^'"$`{}[\]\\]*\1/iu, "https://address");
+  if (/[;&\r\n$`*?[\]{}()~,>]|\.\./u.test(shown) || shown.split("|").length !== stages.length || stages.length > 2) return false;
+  const argvs = stages.map(({ argv }) => argv.flatMap((value) => value ?? []));
+  if (argvs.some((argv, index) => argv.length !== stages[index]?.argv.length)) return false;
+  const source = argvs.length === 2 ? argvs[0] : undefined, sender = argvs.at(-1) ?? [];
+  if (source && (source.length !== 2 || source[0]?.toLowerCase() !== "get-content" || !isPlainFileName(source[1] ?? ""))) return false;
+  const name = sender[0]?.toLowerCase() ?? "";
+  return ["invoke-webrequest", "invoke-restmethod", "iwr", "irm"].includes(name) ? isPlainWebCmdlet(sender, source !== undefined)
+    : name.endsWith(".exe") && isPlainTransfer([name, ...sender.slice(1)], source !== undefined);
 }

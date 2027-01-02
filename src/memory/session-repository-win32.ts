@@ -1,11 +1,10 @@
 import { WindowsSearchAdmission, type SearchIndexWork } from "./session-search-admission-win32.js";
 import { lstatSync, readFileSync } from "node:fs";
-import { bindWindowsActiveSession, bindWindowsCheckpointRetirement, bindWindowsDeletionMarker, bindWindowsJournal, bindWindowsMetadataWrite, bindWindowsSessionAppend, bindWindowsSessionDeletion, bindWindowsSessionTouch, bindWindowsSessionSearch, bindWindowsSearchRepair, bindWindowsSessionWrite, bindWindowsToolResult, hasWindowsSessionOwner, windowsJournalIdentity, withRestoredSessionOwner } from "../shared/ave-home-configuration-access.js";
+import { bindWindowsActiveSession, bindWindowsCheckpointRetirement, bindWindowsDeletionMarker, bindWindowsJournal, bindWindowsMetadataOwner, bindWindowsMetadataWrite, bindWindowsSessionAppend, bindWindowsSessionDeletion, bindWindowsSessionTouch, bindWindowsSessionSearch, bindWindowsSearchRepair, bindWindowsSessionWrite, bindWindowsToolResult, hasWindowsSessionOwner, windowsJournalIdentity, withRestoredSessionOwner } from "../shared/ave-home-configuration-access.js";
 import { publishWindowsIndex, readWindowsSearchIndex, runWindowsIndex, windowsIndexIdle, type SearchOwner } from "./session-search-core-win32.js";
 import { join } from "node:path";
 import { isValidSessionId } from "../shared/session-id.js";
 import type { ScheduleRunRecord } from "../shared/routines-types.js";
-import { projectRootKey } from "../shared/project-identity.js";
 import type { SessionSearchIndexPolicy, SessionSearchIndexPolicySource } from "./session-search-index.js";
 import { createLogger } from "../lib/logger.js";
 import { isRecord } from "../shared/is-record.js";
@@ -14,8 +13,8 @@ import { parseStrictJsonText } from "../shared/strict-json.js";
 import { encodeAppendRows, type AppendOptions, type AppendedTranscriptState, turnInflightPath, writeTurnInflightRecord, type TurnInflightRecord, type TurnInflightPartial } from "./session-turn-journal.js";
 import {
   SessionRepository, liveTurnJournals, statPathIfPresent, versionOf,
-  normalizeSessionKind, normalizeSessionMetadata, sessionMetadataInProject, MAX_PROJECT_ROOT_CHARS,
-  type SessionSearchEntry, type ListSessionsOptions, type SessionMetadata, type TranscriptReplacement,
+  normalizeSessionKind, normalizeSessionMetadata, MAX_PROJECT_ROOT_CHARS,
+  SessionMetadataCorruptError, type SessionSearchEntry, type ListSessionsOptions, type SessionMetadata, type TranscriptReplacement,
 } from "./session-repository.js";
 
 const log = createLogger("memory");
@@ -35,10 +34,17 @@ function readSessionMetadataObject(path: string): Record<string, unknown> | null
     forbiddenKeys: SESSION_METADATA_FORBIDDEN_KEYS,
     nullPrototypeObjects: true,
     rejectNonFiniteNumbers: true,
-    fail: () => { throw new SyntaxError("invalid session metadata"); },
+    fail: reason => {
+      // Only syntax failures identify a damaged file. Do not reparse over a
+      // duplicate key, numeric constraint, or nesting limit.
+      const syntax = reason.startsWith("expected ") || [
+        "invalid string", "control character in string", "unterminated string", "unexpected token", "trailing content",
+      ].includes(reason);
+      throw new SessionMetadataCorruptError("invalid session metadata", syntax);
+    },
   });
   if (!isRecord(parsed)) {
-    throw new TypeError("session metadata must be an object");
+    throw new SessionMetadataCorruptError("session metadata must be an object");
   }
   return parsed;
 }
@@ -710,6 +716,10 @@ export class WindowsSessionRepository extends SessionRepository {
     });
   }
 
+  protected override bindMetadataOwner() {
+    return bindWindowsMetadataOwner(this.aveDir);
+  }
+
   protected override bindMetadataReplacement(sessionId: string, target: string, current: () => boolean) {
     // Only a changed project generation before grant can request a restage.
     // Lost ownership, a different file or an uncertain commit must escape.
@@ -730,29 +740,7 @@ export class WindowsSessionRepository extends SessionRepository {
     };
   }
 
-  protected override beforeMetadataWrite(path: string): void {
-    // A metadata update must not replace an unreadable sidecar with default scope.
-    readSessionMetadataObject(path);
-  }
-
-  override countSessionsInProject(projectRoot: string): number {
-    if (!projectRootKey(projectRoot)) return 0;
-    let count = 0;
-    for (const { sessionId, targetPath } of this.sessionMetadataTargets()) {
-      let parsed: Record<string, unknown> | null;
-      try {
-        parsed = readSessionMetadataObject(targetPath);
-      } catch (error) {
-        const errorName = error instanceof Error ? error.name : "UnknownError";
-        log.warn("countSessionsInProject: invalid metadata for %s (%s)", sessionId, errorName);
-        throw Object.assign(new Error("workspace session metadata unreadable"), { code: "SESSION_METADATA_INVALID", cause: error });
-      }
-      if (parsed !== null && sessionMetadataInProject(parsed, projectRoot)) count += 1;
-    }
-    return count;
-  }
-
-  protected override readProjectDetachMetadata(targetPath: string): Record<string, unknown> | null {
+  protected override readMetadataForUpdate(targetPath: string): Record<string, unknown> | null {
     return readSessionMetadataObject(targetPath);
   }
 
@@ -794,6 +782,7 @@ export class WindowsSessionRepository extends SessionRepository {
   }
 
   protected override readSessionMetadataForSearch(sessionId: string): SessionMetadata | null {
+    if (this.isIsolatedChild(sessionId)) return null;
     const path = join(this.sessionsDir, `${sessionId}.meta.json`);
     try {
       const metadata = readSessionMetadataObject(path);
@@ -814,6 +803,7 @@ export class WindowsSessionRepository extends SessionRepository {
   }
 
   override loadSessionMetadata(sessionId: string): SessionMetadata | null {
+    if (this.isIsolatedChild(sessionId)) return null;
     if (!isValidSessionId(sessionId)) {
       throw new Error(`loadSessionMetadata: invalid sessionId "${sessionId}"`);
     }

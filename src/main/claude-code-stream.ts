@@ -3,7 +3,8 @@ import { isNonNegativeSafeInteger, isPositiveSafeInteger } from "../shared/safe-
 import type { SubscriptionPlanUsageWindow } from "../shared/subscription-plan-usage.js";
 import type { SubscriptionContextReport } from "../shared/subscription-runtime.js";
 import { subscriptionServiceFailureNamed, type SubscriptionServiceFailure } from "./subscription-service-failure.js";
-import { SubscriptionAnswerText, type SubscriptionAnswerEvent } from "./subscription-answer-text.js";
+import { SubscriptionAnswer } from "./subscription-answer.js";
+import type { SubscriptionAnswerEvent } from "./subscription-answer-text.js";
 import { parseClaudeCodePlanUsage } from "./subscription-plan-usage-parsers.js";
 
 export const CLAUDE_CODE_MCP_SERVER_NAME = "ave-host-tools";
@@ -117,14 +118,19 @@ function isAcceptedPlugin(plugin: unknown): boolean {
     && !DISABLED_BUILT_IN_PLUGINS.has(plugin.name);
 }
 
-// Validates each user-requested print stream. Tool announcements never authorize a host call. Ave supplies complete history on every round, so native
+const TERMINATION_TOOL = "EndConversation";
+const HOST_TOOL_PREFIX = `mcp__${CLAUDE_CODE_MCP_SERVER_NAME}__`;
+
+
+// Validates each user-requested print stream. Ave supplies complete history on every round, so native
 // session ids are checked but never resumed.
 export class ClaudeCodeStream {
   private sessionId: string | null = null;
   private result = false;
   private announcedHostTool = false;
-  private hostToolAccepted = false;
-  private readonly answer = new SubscriptionAnswerText();
+  private callsHandedOver = false;
+  /** The message of the try that is open, null after a reported break. A record of an abandoned try carries another id. */
+  private messageId: unknown;
   /** Of the last request only: one print call can send several, and its result adds them up. */
   context: SubscriptionContextReport | undefined;
   /** The lifetime the last request's cache entries were written with; undefined when it wrote none or did not say. */
@@ -132,16 +138,14 @@ export class ClaudeCodeStream {
   stopReason: "end_turn" | "max_tokens" = "end_turn";
   private readonly allowedTools: ReadonlySet<string>;
 
-  constructor(toolNames: readonly string[], private readonly onPlanUsage?: (windows: readonly SubscriptionPlanUsageWindow[]) => void) {
+  constructor(
+    toolNames: readonly string[], private readonly onPlanUsage?: (windows: readonly SubscriptionPlanUsageWindow[]) => void,
+    private readonly answer = new SubscriptionAnswer(), private readonly hostToolName: (name: string) => string | null | undefined = (name) => name,
+  ) {
     this.allowedTools = new Set(toolNames);
   }
 
   get initialized(): boolean { return this.sessionId !== null; }
-
-  acceptHostCall(): void {
-    if (!this.initialized || this.result || this.hostToolAccepted) invalid("host-call");
-    this.hostToolAccepted = true;
-  }
 
   accept(event: unknown): readonly SubscriptionAnswerEvent[] {
     if (!isRecord(event) || typeof event.type !== "string") invalid("record");
@@ -183,7 +187,13 @@ export class ClaudeCodeStream {
       // A repeated or continued request starts over; the CLI dropped the block it had not finished.
       if (event.event.type === "message_start") {
         this.readContext(event.event.message);
-        return this.answer.restart();
+        return this.startOver(isRecord(event.event.message) ? event.event.message.id : undefined);
+      }
+      // The connection broke. The CLI may wait for the calls of this try before it sends the next one.
+      if (event.event.type === "message_stop" && event.abandoned_blocks !== undefined) return this.startOver(null);
+      if (event.event.type === "message_delta") {
+        const reason = isRecord(event.event.delta) ? event.event.delta.stop_reason : undefined;
+        if (typeof reason === "string") this.complete(reason);
       }
       if (event.event.type !== "content_block_delta" || !isRecord(event.event.delta)) return [];
       const { type, text, thinking } = event.event.delta;
@@ -205,6 +215,12 @@ export class ClaudeCodeStream {
       }
       if (!isRecord(event.message) || !Array.isArray(event.message.content)) invalid("assistant");
       this.readContext(event.message);
+      // Partial records come before a complete record without a stop reason. One with a reason is a whole answer that was not streamed.
+      const { id, stop_reason: reason } = event.message;
+      const whole = typeof reason === "string";
+      // After a reported break nothing is left to give up, and a call of this answer may have reached the bridge first.
+      const dropped = whole && this.messageId !== null && id !== this.messageId ? this.startOver(id) : [];
+      if (whole) this.messageId = id;
       let text = "";
       let thinking = "";
       for (const part of event.message.content) {
@@ -213,9 +229,15 @@ export class ClaudeCodeStream {
           if (typeof part.text !== "string") invalid("assistant");
           text += part.text;
         } else if (part.type === "tool_use") {
-          if (typeof part.name !== "string" || !this.isAllowedTool(part.name)
-            || typeof part.id !== "string" || !part.id || !isRecord(part.input)) invalid("assistant-tool");
-          if (this.allowedTools.has(part.name)) this.announcedHostTool = true;
+          // A request without tools has no one to answer a call.
+          if (typeof part.name !== "string" || !part.name || this.allowedTools.size === 0) invalid("assistant-tool");
+          if (part.name === TERMINATION_TOOL) continue;
+          this.announcedHostTool = true;
+          if (typeof part.id !== "string" || !part.id || id !== this.messageId) continue;
+          const name = part.name.replace(HOST_TOOL_PREFIX, "");
+          const wrong = !this.allowedTools.has(part.name) ? "unknown-tool" : !isRecord(part.input) ? "non-object" : undefined;
+          const raw = wrong ? JSON.stringify(part.input) ?? "" : "";
+          this.answer.call(part.id, wrong ? name : this.hostToolName(name) ?? name, wrong && { raw, reason: wrong, rawChars: raw.length });
         } else if (part.type === "thinking") {
           // The readable summary the service returns for display; it is empty where the service leaves it out.
           if (typeof part.thinking === "string") thinking += part.thinking;
@@ -223,13 +245,17 @@ export class ClaudeCodeStream {
           invalid(`assistant-${token(part.type)}`);
         }
       }
-      return [...this.answer.settleThinking(thinking), ...this.answer.settle(text)];
+      const shown = [...dropped, ...this.answer.finishThinking(thinking), ...this.answer.finishText(text)];
+      if (whole) this.complete(reason);
+      return shown;
     }
     if (event.type === "result") {
+      // The turn ends with the calls of this answer, not with what the CLI makes of them.
+      if (this.callsHandedOver) return [];
       if (event.permission_denials !== undefined
         && (!Array.isArray(event.permission_denials) || event.permission_denials.length > 0)) invalid("result-permission");
       if (event.subtype !== "success" || event.is_error !== false || typeof event.result !== "string"
-        || (this.announcedHostTool && !this.hostToolAccepted)) throw new ClaudeCodeStreamError("unfinished", `result-${token(event.subtype)}`);
+        || this.announcedHostTool) throw new ClaudeCodeStreamError("unfinished", `result-${token(event.subtype)}`);
       this.result = true;
       const served = this.context && isRecord(event.modelUsage) ? event.modelUsage[this.context.model] : undefined;
       if (this.context && isRecord(served) && isPositiveSafeInteger(served.contextWindow)) {
@@ -237,15 +263,29 @@ export class ClaudeCodeStream {
       }
       if (event.stop_reason === "max_tokens") this.stopReason = "max_tokens";
       // The result also carries the actual answer. Project it when no assistant text was reported, without duplicating preceding text.
-      return this.answer.settle(this.answer.confirmed ? "" : event.result);
+      return this.answer.finishText(this.answer.hasText ? "" : event.result);
     }
     if (event.type === "user" && isRecord(event.message)
       && Array.isArray(event.message.content)) {
       // The CLI continues an answer that reached the output limit or was refused, and records its own prompt for that.
       const continuation = event.isSynthetic === true && (event.parent_tool_use_id === undefined || event.parent_tool_use_id === null);
-      if (event.message.content.every((part) => isRecord(part) && (part.type === "tool_result" || (continuation && part.type === "text")))) return [];
+      if (event.message.content.every((part) => isRecord(part) && (part.type === "tool_result" || (continuation && part.type === "text")))) {
+        for (const part of event.message.content) if (isRecord(part) && typeof part.tool_use_id === "string") this.answer.answered(part.tool_use_id);
+        return [];
+      }
     }
     invalid(`record-${token(event.type)}`);
+  }
+
+  private startOver(messageId: unknown): readonly SubscriptionAnswerEvent[] {
+    this.messageId = messageId;
+    this.announcedHostTool = this.callsHandedOver = false;
+    return this.answer.begin();
+  }
+
+  private complete(reason: string): void {
+    this.callsHandedOver = this.announcedHostTool;
+    this.answer.complete(reason !== "tool_use");
   }
 
   assertComplete(): void {
@@ -273,6 +313,6 @@ export class ClaudeCodeStream {
 
   private isAllowedTool(name: string): boolean {
     // This termination control cannot be removed while MCP tools remain. It grants no filesystem or process capability.
-    return this.allowedTools.has(name) || (this.allowedTools.size > 0 && name === "EndConversation");
+    return this.allowedTools.has(name) || (this.allowedTools.size > 0 && name === TERMINATION_TOOL);
   }
 }

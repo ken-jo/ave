@@ -1483,19 +1483,22 @@ describe("agent_spawn tool", () => {
     expect(payload.resumeGuidance).toContain("provider 가 거부");
   });
 
-  it("a structural resume rejection never offers the resumeId back for retry", async () => {
-    // Invalid host resume refusals are permanent; retry guidance must not loop against the state gate.
+  it.each([
+    ["invalid", "sub-agent resume: task is not in INPUT_REQUIRED", "be_agentSpawn.resumeInvalidGuidance"],
+    ["invalid", "sub-agent resume: damaged session history; original preserved", "be_agentSpawn.resumeInvalidGuidance"],
+    ["exhausted", "sub-agent resume: cumulative-rounds ceiling reached (60)", "be_agentSpawn.resumeExhaustedGuidance"],
+  ] as const)("gives the host's %s guidance without a retry ID for %s", async (resumeRefusal, error, guidance) => {
     const tool = createAgentSpawnTool({
       getRunner: () => ({
         resume: async () => ({
-          summary: "sub-agent resume: task is not in INPUT_REQUIRED",
-          error: "sub-agent resume: task is not in INPUT_REQUIRED",
+          summary: error,
+          error,
           toolCallCount: 0,
           turnCount: 0,
           childSessionId: "child-structural",
           entries: [],
           ok: false,
-          resumeRefusal: "invalid" as const,
+          resumeRefusal,
         }),
       }) as never,
       emit: () => {},
@@ -1508,8 +1511,11 @@ describe("agent_spawn tool", () => {
 
     expect(result.isError).toBe(true);
     const payload = JSON.parse(result.output);
-    expect(payload.resumeRefusal).toBe("invalid");
+    expect(payload.error).toBe(error);
+    expect(payload.resumeRefusal).toBe(resumeRefusal);
     expect(payload.resumeId).toBeUndefined();
+    expect(payload.resumeDeterministicFailure).toBeUndefined();
+    expect(payload.resumeGuidance).toBe(t(guidance));
     expect(payload.resumeGuidance).toContain("재시도하지 마세요");
   });
 
