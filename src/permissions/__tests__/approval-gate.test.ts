@@ -2159,6 +2159,55 @@ describe("display facts of an outside-folder card", () => {
 });
 
 describe("host-owned ordinary card cancellation", () => {
+  it.each(["caller", "profile"])("withdraws a card only once when the %s aborts first", async first => {
+    const wc = makeMockWebContents();
+    const caller = new AbortController();
+    const owner = new AbortController();
+    const gate = new ApprovalGate(testSurface(wc), undefined, 1_000, undefined, undefined, () => owner.signal);
+    try {
+      const request = makeRequest({ abortSignal: caller.signal });
+      const pending = gate.requestAndWait(request);
+      expect(gate.pendingCount).toBe(1);
+      const [source, other] = first === "caller" ? [caller, owner] : [owner, caller];
+      source.abort();
+      expect(gate.pendingCount).toBe(0);
+      expect(other.signal.aborted).toBe(false);
+      other.abort();
+      expect(isHostApprovalCancelledDecision(await pending)).toBe(true);
+      expect(announcedSettledIds(wc)).toEqual([request.id]);
+    } finally {
+      gate.disposeAll();
+    }
+  });
+
+  it("withdraws a background card on profile loss and rejects its answer after recovery", async () => {
+    const wc = makeMockWebContents();
+    let owner = new AbortController();
+    const gate = new ApprovalGate(testSurface(wc), undefined, 1_000, undefined, undefined, () => owner.signal);
+    try {
+      const request = makeRequest({ id: "background" });
+      const pending = gate.requestAndWait(request);
+      const answer = { requestId: request.id, choice: "allow-once" as const, ...lastSentNonceHmac(wc) };
+      const inFlight = gate.resolveWithFreshIdentity(request.id, answer, "desk");
+      owner.abort();
+      expect(gate.pendingCount).toBe(0);
+      expect(announcedSettledIds(wc)).toEqual([request.id]);
+      const denied = await gate.requestAndWait(makeRequest({ id: "recovering" }));
+      expect(isHostApprovalCancelledDecision(denied)).toBe(true);
+      expect(sentApprovalCards(wc)).toHaveLength(1);
+
+      owner = new AbortController();
+      expect(await inFlight).toBeNull();
+      expect(isHostApprovalCancelledDecision(await pending)).toBe(true);
+      expect(gate.resolve(request.id, answer)).toBeNull();
+      const next = gate.requestAndWait(makeRequest({ id: "recovered" }));
+      gate.resolve("recovered", { requestId: "recovered", choice: "allow-once", ...lastSentNonceHmac(wc) });
+      await expect(next).resolves.toMatchObject({ choice: "allow-once" });
+    } finally {
+      gate.disposeAll();
+    }
+  });
+
   it.each([
     ["tool", "caller-abort"],
     ["out-of-allowed-dir", "session-close"],
