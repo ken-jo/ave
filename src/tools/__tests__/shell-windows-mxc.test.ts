@@ -474,7 +474,7 @@ describe("builtin shell — Windows MXC containers", () => {
     ["a function", "function f { 1 }; f"],
     ["a file beside the project", "Get-Content ../x.txt"],
     ["a text that PowerShell cannot parse", "Write-Output ("],
-  ] as const)("starts one container for %s, and no parser", async (_label, command) => {
+  ] as const)("starts one container for %s", async (_label, command) => {
     bootMxcShells();
     expect(await executePowerShell(context("after-the-card"), command)).toMatchObject({ isError: false, output: expect.stringContaining(CONTAINER_OUTPUT) });
     expect(mxcLaunchMock.prepare.mock.calls.map(([input]) => isParserLaunch(input as PrepareMxcShellLaunchInput))).toEqual([false]);
