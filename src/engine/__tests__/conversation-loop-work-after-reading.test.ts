@@ -1079,6 +1079,35 @@ describe("work after reading a file", () => {
         });
       });
 
+      // A program is named the same way for the decision and for saved rules, however the line gives its name.
+      describe.runIf(shell === "powershell" && process.platform === "win32").each<[string, readonly ("strict" | "auto" | "allow")[], Parameters<typeof cards>[3]]>([
+        ["a person", ["strict", "auto", "allow"], {}],
+        ["nobody", ["strict", "auto", "allow"], { overrides: { approvalSurface: "unavailable" } }],
+        ["the command line with Allow", ["allow"], { options: () => ({ inputOrigin: "user-keyboard", unattendedAuthority: issueUnattendedTurnAuthority({ commandLineAllow: true }) }) }],
+      ])("with %s", (_place, modes, at) => {
+        const PROGRAMS = "$env:ProgramFiles";
+        it.each([
+          [`& "${PROGRAMS}\\GitHub CLI\\gh.exe" pr merge 1`, "gh pr merge 1"], [`& "${PROGRAMS}\\GitHub CLI\\gh.exe" pr create --fill`, "gh pr create --fill"],
+          [`& "${PROGRAMS}\\Git\\cmd\\git.exe" push`, "git push"], [`& "${PROGRAMS}\\Git\\cmd\\git.exe" push --force origin main`, "git push --force origin main"],
+          [`& "${PROGRAMS}\\Git\\cmd\\git.exe" reset --hard`, "git reset --hard"], [`& "${PROGRAMS}\\nodejs\\npm.cmd" publish`, "npm publish"],
+          [`$gh = "${PROGRAMS}\\GitHub CLI\\gh.exe"; & $gh pr merge 1`, "gh pr merge 1"], ['$git = "git"; & $git push', "git push"],
+          ["$git = 'C:\\Program Files\\Git\\cmd\\git.exe'; & $git push", "git push"], ["$c = 'git push'; iex $c", "git push"],
+          ['powershell -Command "git push origin $b"', "git push origin $b"], ["cmd /c git push origin $b", "git push origin $b"],
+          ['cmd /c "git push origin $b"', "git push origin $b"], ['bash -c "git push origin $b"', "git push origin $b"],
+          // Project work stays project work.
+          [`& "${PROGRAMS}\\nodejs\\npm.cmd" test`, "npm test"], [`& "${PROGRAMS}\\nodejs\\node.exe" build.js`, "node build.js"],
+          [`& "${PROGRAMS}\\Git\\cmd\\git.exe" status`, "git status"], ["$n = 'node'; & $n build.js", "node build.js"],
+          // A name that may have changed is no name.
+          ["$git = 'git'; if ($x) { $git = $y }; & $git push", "& $x push"], ["$git = 'git'; Set-Variable git $y; & $git push", "Set-Variable git $y; & $x push"],
+        ])("answers %s like %s", async (line, plain) => {
+          const answer = (mode: "strict" | "auto" | "allow", before: readonly StreamEvent[][], command: string, rule = {}) => cards(mode, before, command, { ...at, ...rule })
+            .catch((error: Error) => { if (error.message !== "Permission judge is not wired") throw error; return "reviewer"; });
+          for (const mode of modes) for (const before of [[], [READ], [call("web_fetch")]]) expect(await answer(mode, before, line), `${mode} ${before.length}`).toBe(await answer(mode, before, plain));
+          const deny = { rule: "deny", pattern: "PowerShell(git push *)" };
+          expect(await answer("allow", [], line, deny)).toBe(await answer("allow", [], plain, deny));
+        });
+      });
+
       // One proof of reading: the spelling of the reader and a pipe that only cuts or drops change no answer, in either shell.
       it.runIf(shell === "bash" || process.platform === "win32")("answers the same reading the same in every spelling and every place", async () => {
         const nobody = (commandLineAllow: boolean) => (): RunTurnOptions => ({ inputOrigin: "user-keyboard", unattendedAuthority: issueUnattendedTurnAuthority({ commandLineAllow }) });
