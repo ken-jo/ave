@@ -19,7 +19,8 @@ beforeEach(() => {
 });
 afterEach(async () => { await cleanupTmpDir(userDataPath); });
 
-it.each(["{}", "{broken"])("says why a save is refused while the home is refused, and keeps the file: %s", async (raw) => {
+// Only Windows ties a settings save to the rights of the home.
+it.runIf(process.platform === "win32").each(["{}", "{broken"])("says why a save is refused while the home is refused, and keeps the file: %s", async (raw) => {
   const path = createSettingsService(userDataPath).getSettingsFilePath();
   writeFileSync(path, raw);
   const files = readdirSync(dirname(path)).sort();
