@@ -1271,6 +1271,7 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
     const { loop, surfaceRuntime: { activity } } = group;
     const readiness = observeQueueReadiness(loop, group.deps, () => binding.reconcile());
     const binding = new ConversationInputBinding(() => loop.getSessionEpoch(), {
+      allowDraftAfterStop: true,
       getSessionId: () => loop.getSessionId(),
       isCurrent: () => isGroupActive(group) && contentsOf(group) !== undefined && (group.record !== undefined || primaryInputDocument?.aborted === false),
       isHeld: () => {

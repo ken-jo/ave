@@ -101,6 +101,7 @@ export interface ConversationInputAdmission {
 
 interface ConversationInputOwner {
   terminal?: TerminalPaneInput;
+  allowDraftAfterStop?: true;
   getSessionId(): string;
   isCurrent(): boolean;
   isHeld(): boolean;
@@ -167,7 +168,7 @@ function queueRefusal(result: unknown): string | undefined {
 export class ConversationInputBinding {
   private queue = new ConversationInputQueue();
   private epoch: number;
-  private intent: { ids: ReadonlySet<string>; keyboardIntent?: VerifiedUserKeyboardIntent; interrupting: boolean } | undefined;
+  private intent: { ids: ReadonlySet<string>; keyboardIntent?: VerifiedUserKeyboardIntent; interrupting: boolean; afterStopId?: string } | undefined;
   private stopRequested = false;
   private settlementStopRequested = false;
   private releaseRequested = false;
@@ -208,7 +209,7 @@ export class ConversationInputBinding {
     this.owner.terminal?.prune();
     this.intent = undefined;
     if (this.lastState && this.owner.isCurrent()) {
-      this.owner.publish({ ...this.lastState, snapshot: this.queue.snapshot(), running: false, held: false, revision: ++this.revision });
+      this.owner.publish({ ...this.lastState, snapshot: this.queue.snapshot(), running: false, stopping: undefined, afterStopId: undefined, held: false, revision: ++this.revision });
     }
     for (const unsubscribe of this.cleanup.splice(0)) unsubscribe();
   }
@@ -265,18 +266,25 @@ export class ConversationInputBinding {
   }
 
   pauseForStop(phase: "active" | "settling" = "active"): void {
-    if (this.disposed || !this.owner.isTurnRunning()) return;
+    if (this.disposed) return;
     const queue = this.current();
-    if (phase === "active") this.stopRequested = true;
-    else this.settlementStopRequested = true;
+    // A second Stop cancels a reservation even if the turn ended under an approval or goal hold.
+    if (this.owner.isTurnRunning()) {
+      if (phase === "active") this.stopRequested = true;
+      else this.settlementStopRequested = true;
+    } else if (!this.intent?.afterStopId) return;
     this.intent = undefined;
     queue.pause();
     this.publish();
   }
 
-  private canDispatch(queue: ConversationInputQueue): boolean {
-    return !this.disposed && this.current() === queue && !this.stopRequested && !this.settlementStopRequested && this.owner.isCurrent()
+  private canReserve(queue: ConversationInputQueue): boolean {
+    return !this.disposed && this.current() === queue && !this.settlementStopRequested && this.owner.isCurrent()
       && !this.owner.isHeld() && this.owner.isReady();
+  }
+
+  private canDispatch(queue: ConversationInputQueue): boolean {
+    return this.canReserve(queue) && !this.stopRequested;
   }
 
   reconcile = (): void => {
@@ -341,11 +349,17 @@ export class ConversationInputBinding {
     const sessionId = this.owner.getSessionId();
     const held = this.owner.isCurrent() && this.owner.isHeld();
     const running = this.owner.isCurrent() && this.owner.isTurnRunning();
+    const stopping = running && this.stopRequested ? this.owner.allowDraftAfterStop : undefined;
+    const afterStopId = this.intent?.afterStopId;
     const previous = this.lastState;
-    if (previous && previous.terminalCommand === terminalCommand && previous.sessionId === sessionId && previous.held === held && previous.running === running && previous.snapshot.rows === snapshot.rows
+    if (previous && previous.stopping === stopping && previous.afterStopId === afterStopId && previous.terminalCommand === terminalCommand
+      && previous.sessionId === sessionId && previous.held === held && previous.running === running && previous.snapshot.rows === snapshot.rows
       && previous.snapshot.generation === snapshot.generation && previous.snapshot.paused === snapshot.paused
       && previous.snapshot.retired === snapshot.retired) return previous;
-    const state = { sessionId, snapshot, held, running, revision: ++this.revision, ...(terminalCommand ? { terminalCommand } : {}) };
+    const state: ConversationInputState = {
+      sessionId, snapshot, held, running, revision: ++this.revision,
+      ...(stopping && { stopping }), ...(afterStopId && { afterStopId }), ...(terminalCommand && { terminalCommand }),
+    };
     this.lastState = state;
     if (!this.disposed && this.owner.isCurrent()) this.owner.publish(state);
     return state;
@@ -389,21 +403,33 @@ export class ConversationInputBinding {
       case "clear": queue.clear(); break;
       case "interrupt": {
         if (!keyboardIntent || !this.owner.stop) return { ok: false as const, error: "user-keyboard-required" };
-        if (this.intent || !this.canDispatch(queue)) return { ok: false as const, error: "queue-blocked" };
+        if (this.intent || !this.canReserve(queue)) return { ok: false as const, error: "queue-blocked" };
+        // Stop owns the old lease until persistence settles. Only a fresh, explicitly typed draft
+        // may reserve the next turn. If Stop just settled, never interrupt a replacement turn.
+        if (command.afterStop) {
+          if (!this.owner.allowDraftAfterStop || !typed || command.ids.length !== 0 || !command.draft
+            || command.draft.appSource !== undefined || command.draft.text.trimStart().startsWith("/")
+            || !queue.snapshot().paused || (!this.stopRequested && this.owner.isTurnRunning())) {
+            return { ok: false as const, error: "queue-blocked" };
+          }
+        } else if (this.stopRequested) return { ok: false as const, error: "queue-blocked" };
         const ids = new Set(command.ids);
+        let afterStopId: string | undefined;
         if (command.draft !== undefined) {
           if (queue.isFull(command.draft.text)) return { ok: false as const, error: "queue-full" };
           if (!allowAppSource && command.draft.appSource !== undefined) return { ok: false as const, error: "invalid-input" };
           const id = queue.add(command.draft.text, "queue", command.draft.appSource, false, typed, command.draft.typedAddresses);
           if (!id) return { ok: false as const, error: "invalid-input" };
           ids.add(id);
+          if (command.afterStop) afterStopId = id;
         }
         if (ids.size === 0 || !queue.snapshot().rows.some(row => ids.has(row.id)
           && (row.delivery.state === "pending" || row.delivery.state === "paused"))) {
           return { ok: false as const, error: "invalid-input" };
         }
-        this.intent = { ids, keyboardIntent, interrupting: this.owner.isBusy() };
-        if (this.owner.isBusy()) this.owner.stop();
+        const interrupting = !command.afterStop && this.owner.isBusy();
+        this.intent = { ids, keyboardIntent, interrupting, afterStopId };
+        if (interrupting) this.owner.stop();
         break;
       }
     }
