@@ -117,7 +117,7 @@ describe.runIf(process.platform === "win32")("closed files of an isolated comman
     symlinkSync(join(project, "gone"), join(project, "broken"), "junction");
     const absent = [..."QRSTUVWXYZ"].find(letter => !existsSync(`${letter}:\\`));
     for (const [path, place] of [["link/**", "real"], ["link", "real"], ["LINK/key.txt", "real\\key.txt"], ["REAL/KEY.txt", "real\\key.txt"], ["real/key.txt.", "real\\key.txt"],
-      ["link/new/x.txt", "real\\new"], ["later/x/y.txt", "later"], ["tool/made-up.txt", "tool"], ["broken/**", "gone"], ...(absent === undefined ? [] : [[`${absent}:/x/y.txt`, ""] as const])] as const) {
+      ["link/new/x.txt", "real\\new"], ["later/x/y.txt", "later"], ["tool/made-up.txt", "tool"], ["broken/**", "gone"], ["real/key.txt/below.txt", ""], ["link/key.txt/x/**", ""], ...(absent === undefined ? [] : [[`${absent}:/x/y.txt`, ""] as const])] as const) {
       const closed = place === "" ? [] : [place];
       expect((await listsOf([`Read(${path})`])).denied, `Read(${path})`).toEqual(closed);
       const { denied, readonly } = await listsOf([`Edit(${path})`]);

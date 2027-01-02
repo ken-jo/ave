@@ -355,18 +355,6 @@ function pinAll(paths: readonly string[], memo?: Map<string, WindowsPathFacts>):
   return paths.map(path => facts.get(path));
 }
 
-/** A path that cannot be pinned because an existing file lies on it: missing beneath that file, as a walk reports it. */
-function beneathFile(path: string, memo?: Map<string, WindowsPathFacts>): Pin {
-  for (let parent = win32.dirname(path); parent !== win32.dirname(parent); parent = win32.dirname(parent)) {
-    const facts = pinAll([parent], memo)[0];
-    if (facts === undefined) continue;
-    if (facts === "helper-unavailable") return facts;
-    if (facts.exists !== true || facts.directory) return undefined;
-    return { ...facts, exists: false, directory: false, reparseTag: 0, attributes: 0, ancestors: [...facts.ancestors, facts] };
-  }
-  return undefined;
-}
-
 // The async owner collects expectations only. A new decision walks every
 // spelling and checks the full chain again before accepting any observation.
 const INVENTORY_PINS = {};
@@ -497,8 +485,7 @@ function walkObligations(request: ObligationRequest, inventory?: Set<string>): O
       const observed = !request.freshPins && (scope.purpose === "pm-cwd-identity"
         || scope.purpose === "sandbox-config" && scope.principal === "os-sandbox")
         ? decisionMemo<ReadonlyMap<string, WindowsPathFacts>>(INVENTORY_PINS).get("inventory") : undefined;
-      const pinned = pinAll(paths, observed ? verifyBootPins(paths, observed) : memo);
-      const facts = walked.map((entry, index) => pinned[index] ?? beneathFile(entry.physical, memo));
+      const facts = pinAll(paths, observed ? verifyBootPins(paths, observed) : memo);
       const out: AdmittedObligation[] = [];
       walked.forEach((entry, index) => {
         const pin = facts[index];

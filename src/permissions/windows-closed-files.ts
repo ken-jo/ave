@@ -42,17 +42,20 @@ const native = (path: string): string => win32.normalize(/^[a-z]:$/iu.test(path)
 
 /**
  * Where the container closes what a path names. It holds places and no links, so a link stands for its target, also one that is not there yet.
- * Of a name that is missing it is the first missing folder: that cannot be made then, nor anything in it. Spelled with `/`, as all paths here.
+ * Of a name that is missing it is the first missing folder: that cannot be made then, nor anything in it. Below a file there is no place.
+ * Spelled with `/`, as all paths here.
  */
-function closingPlace(path: string): string {
+function closingPlace(path: string): string | undefined {
   const opened = native(windowsOpensAs(path));
-  return withSlashes(withLocalityDecision(() => {
+  const at = withLocalityDecision(() => {
     try {
       const { physical = opened, existingAncestor } = admitLocalRoute(opened, { projectMissing: true });
       const [missing = ""] = existingAncestor === undefined ? [] : win32.relative(existingAncestor, physical).split("\\");
-      return existingAncestor === undefined || missing === "" || missing === ".." ? physical : win32.join(existingAncestor, missing);
+      if (existingAncestor === undefined || missing === "" || missing === "..") return physical;
+      return localFs.lstat(admitLocalPath(existingAncestor))?.isDirectory() === false ? undefined : win32.join(existingAncestor, missing);
     } catch { return opened; } // The container's own admission refuses it, with the rule's name.
-  }));
+  });
+  return at === undefined ? undefined : withSlashes(at);
 }
 
 const isLink = (path: string): boolean => withLocalityDecision(() => {
@@ -141,7 +144,7 @@ export async function closeWindowsFiles(input: {
   for (const { access, rule, path } of named) {
     if (onAbsentDrive(native(path))) continue;
     const at = closingPlace(path);
-    if (matters(access, at) && !isHeld(access, at)) close(access, { rule, path }, at);
+    if (at !== undefined && matters(access, at) && !isHeld(access, at)) close(access, { rule, path }, at);
   }
 
   if (input.secretsClosedIn !== undefined) {
@@ -151,7 +154,7 @@ export async function closeWindowsFiles(input: {
     });
     for (const path of files) {
       const at = isLink(path) ? closingPlace(path) : path;
-      if (!isHeld("read", at)) close("read", { path }, at);
+      if (at !== undefined && !isHeld("read", at)) close("read", { path }, at);
     }
     if (files.length > 0 && closed.length > MAX_WINDOWS_CLOSED_FILES) throw new WindowsClosedFilesRefusal(t("sandboxPolicy.tooManySecretFiles"));
   }
@@ -193,7 +196,7 @@ export async function closeWindowsFiles(input: {
         if (closed.length >= MAX_WINDOWS_CLOSED_FILES) continue;
         const link = isLink(path), at = link ? closingPlace(path) : path;
         // Only the target of a link can be closed. One that the rule does not name itself stays as open as it is by its own name.
-        if (link && !start.denies.some(deny => deny.rule === rule && denyCovers(deny, at))) places.delete(`${access} ${closedPathKey(path)}`);
+        if (at === undefined || link && !start.denies.some(deny => deny.rule === rule && denyCovers(deny, at))) places.delete(`${access} ${closedPathKey(path)}`);
         else close(access, { rule, path }, at);
       }
     })(), signal);
