@@ -3,8 +3,8 @@ import type { MainWindow } from "./main-window-host.js";
 // Start no listener or discovery write unless an independently opted-in route family has a handler. A fresh per-boot bearer is never logged; discovery
 // uses openFeatureNamespace and the local OS user boundary.
 import { createHash, randomBytes } from "node:crypto";
-import { retainedWindowsProfileReader } from "../shared/ave-home-configuration-access.js";
-import { windowsQueryCore } from "./windows-paths/query-core.js";
+import { retainedSessionLock } from "../shared/ave-home-configuration-access.js";
+import { sessionCore } from "./session-runtime.js";
 import { join } from "node:path";
 
 import type { AppServices } from "../boot.js";
@@ -426,12 +426,12 @@ interface LocalApiStartInput {
 }
 
 function bindLoopbackOwner() {
-  const core = windowsQueryCore();
+  const core = sessionCore();
   if (!core) return;
   const profile = core.profileSignal;
   profile.throwIfAborted();
   const closed = new AbortController();
-  const reader = retainedWindowsProfileReader();
+  const reader = retainedSessionLock();
   const signal = AbortSignal.any([profile, reader, closed.signal]);
   const digest = (token: string) => createHash("sha256").update(token, "ascii").digest("hex");
   let registered: string | undefined;
@@ -455,8 +455,8 @@ function bindLoopbackOwner() {
       }
     },
     async restored() {
-      return !reader.aborted && await core.profileRestored() && !reader.aborted && reader === retainedWindowsProfileReader()
-        && core === windowsQueryCore()
+      return !reader.aborted && await core.profileRestored() && !reader.aborted && reader === retainedSessionLock()
+        && core === sessionCore()
         && core.profileSignal !== profile && !core.profileSignal.aborted;
     },
   };

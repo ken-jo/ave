@@ -15,7 +15,7 @@ import { suggestedReplySkipReason, type SuggestionModelRoute } from "../../engin
 import { detectFromStream } from "../../lib/stream-markers.js";
 import { createDlpSafeUuid } from "../../shared/dlp-safe-id.js";
 import { raceWithAbort } from "../../shared/abortable-deadline.js";
-import { restoreWindowsInputOwner, windowsTurnOwnerSignal } from "../../shared/ave-home-configuration-access.js";
+import { restoreSessionInputOwner, sessionTurnOwnerSignal } from "../../shared/ave-home-configuration-access.js";
 import type { UnattendedTurnAuthority } from "../../shared/authorization-required.js";
 import { parseStagedEnvelope, stagedOriginForInput } from "../../shared/staged-origins.js";
 import {
@@ -155,12 +155,12 @@ export async function runStreamedTurn(
   // A queued row is consumed at turn.started. Let the queue retain a refused
   // claim for manual retry rather than carrying it into another generation.
   const queued = options.hostSubmitted && options.queueDelivery !== undefined && !options.remoteControllerAuthority;
-  let owner = freshInput || queued ? windowsTurnOwnerSignal() : undefined;
+  let owner = freshInput || queued ? sessionTurnOwnerSignal() : undefined;
   if (owner?.aborted) {
     if (queued) throw new Error("session-owner-unavailable");
     const epoch = conversationLoop.sessionEpoch;
     try {
-      owner = await raceWithAbort(restoreWindowsInputOwner(), options.abortSignal);
+      owner = await raceWithAbort(restoreSessionInputOwner(), options.abortSignal);
     } catch {
       throw new Error(options.abortSignal?.aborted ? "turn-cancelled-before-start" : "session-owner-unavailable");
     }

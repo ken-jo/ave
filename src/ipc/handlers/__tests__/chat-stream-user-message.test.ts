@@ -31,8 +31,8 @@ describe("new message admission during writer recovery", () => {
     let request = "";
     expect(queue.tryClaim(({ requestId }) => { request = requestId; return true; })).toBe(true);
     const generation = new AbortController();
-    const owner = vi.spyOn(owners, "windowsTurnOwnerSignal").mockReturnValue(generation.signal);
-    const recover = vi.spyOn(owners, "restoreWindowsInputOwner");
+    const owner = vi.spyOn(owners, "sessionTurnOwnerSignal").mockReturnValue(generation.signal);
+    const recover = vi.spyOn(owners, "restoreSessionInputOwner");
     if (phase === "lost") generation.abort();
     runTurn.mockImplementation(async (_text, callbacks) => {
       const turn = callbacks as TurnCallbacks;
@@ -76,8 +76,8 @@ describe("new message admission during writer recovery", () => {
 
   it("never waits for a new writer to resume a previous command", async () => {
     const { loop, runTurn } = makeLoop();
-    const owner = vi.spyOn(owners, "windowsTurnOwnerSignal").mockReturnValue(AbortSignal.abort());
-    const recover = vi.spyOn(owners, "restoreWindowsInputOwner");
+    const owner = vi.spyOn(owners, "sessionTurnOwnerSignal").mockReturnValue(AbortSignal.abort());
+    const recover = vi.spyOn(owners, "restoreSessionInputOwner");
     runTurn.mockResolvedValue({ text: "", toolCalls: [], route: "general", stopReason: "interrupted" });
     try {
       await runStreamedTurn(loop, "/clear", vi.fn(), { ...streamedKeyboardTurn(loop), resumesInterruptedTurn: true });
@@ -95,8 +95,8 @@ describe("new message admission during writer recovery", () => {
     const ready = deferred<AbortSignal>();
     const stop = new AbortController();
     const next = new AbortController();
-    const owner = vi.spyOn(owners, "windowsTurnOwnerSignal").mockReturnValue(AbortSignal.abort());
-    const recover = vi.spyOn(owners, "restoreWindowsInputOwner").mockImplementation(async () => {
+    const owner = vi.spyOn(owners, "sessionTurnOwnerSignal").mockReturnValue(AbortSignal.abort());
+    const recover = vi.spyOn(owners, "restoreSessionInputOwner").mockImplementation(async () => {
       const signal = await ready.promise;
       if (outcome === "failed") throw new Error("no replacement");
       return signal;

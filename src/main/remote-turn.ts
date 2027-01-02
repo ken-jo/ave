@@ -1,19 +1,19 @@
 // The profile owner receives only a binding digest. A new connection must not
 // inherit a running turn, even when its numeric tickets start over.
 import { createHash } from "node:crypto";
-import type { ConversationPublicTurnControl, RemoteTurnLease } from "../../engine/conversation-turn-registry.js";
-import { retainedWindowsProfileReader } from "../../shared/ave-home-configuration-access.js";
-import { windowsQueryCore } from "./query-core.js";
+import type { ConversationPublicTurnControl, RemoteTurnLease } from "../engine/conversation-turn-registry.js";
+import { retainedSessionLock } from "../shared/ave-home-configuration-access.js";
+import { sessionCore } from "./session-runtime.js";
 
 export function bindRemoteTurn(control: ConversationPublicTurnControl): RemoteTurnLease | undefined {
-  const core = windowsQueryCore();
+  const core = sessionCore();
   if (!core) return;
   const profile = core.profileSignal;
   const binding = createHash("sha256").update(JSON.stringify([control.actorId, control.turnId])).digest("hex");
   let finished = false;
   let signal: AbortSignal;
   try {
-    signal = AbortSignal.any([profile, retainedWindowsProfileReader()]);
+    signal = AbortSignal.any([profile, retainedSessionLock()]);
   } catch {
     signal = AbortSignal.abort();
   }

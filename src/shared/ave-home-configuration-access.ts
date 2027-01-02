@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { isValidSessionId } from "./session-id.js";
 import { check, runChecksAsync, runChecksSync, type Checks } from "./sync-async-checks.js";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { sessionCore } from "../main/session-runtime.js";
 import { windowsQueryCore } from "../main/windows-paths/query-core.js";
 import { CoreProtocolError } from "../core-protocol/errors.js";
 import { commitWindowsCoreReplacement, fitsNativePermissionsWrite, type WindowsConfigurationReplacement } from "./ave-home-configuration-rename.js";
@@ -285,22 +286,19 @@ export async function withRestoredSessionOwner<T>(home: string, id: string, run:
 
 /** Main, side and child conversations all use the primary profile's runtime.
  * No selected owner is different from an owner still entering or restoring. */
-export function windowsTurnOwnerSignal(): AbortSignal | undefined {
-  const core = windowsQueryCore();
+export function sessionTurnOwnerSignal(): AbortSignal | undefined {
+  const core = sessionCore();
   if (!core) return;
   try {
-    const scope = bindSessionAuthority(aveHome());
-    if (scope?.core === core) {
-      const lifetime = ownership.turnScope ??= new AbortController();
-      return AbortSignal.any([core.profileSignal, lifetime.signal]);
-    }
+    if (core === windowsQueryCore() && bindSessionAuthority(aveHome())?.core !== core) throw new Error("Unverified profile");
+    return AbortSignal.any([core.profileSignal, retainedSessionLock()]);
   } catch { /* Refuse this turn without waiting for a replacement. */ }
   return AbortSignal.abort(new Error("Profile owner unavailable"));
 }
 
 /** A replacement process may reacquire the profile only while the host
  * retains its original reader. Changing the host ends this lifetime too. */
-export function retainedWindowsProfileReader(): AbortSignal {
+export function retainedSessionLock(): AbortSignal {
   if (!ownership.owner?.hasProfileReader?.()) throw new Error("Session owner unavailable");
   ownership.turnScope ??= new AbortController();
   return ownership.turnScope.signal;
@@ -308,17 +306,19 @@ export function retainedWindowsProfileReader(): AbortSignal {
 
 /** Only an unstarted keyboard send can wait across a writer restart. The
  * original host must have retained the profile reader throughout the gap. */
-export async function restoreWindowsInputOwner(): Promise<AbortSignal> {
+export async function restoreSessionInputOwner(): Promise<AbortSignal> {
+  const core = sessionCore();
+  const epoch = core?.profileEpoch;
+  if (!core || epoch === undefined) throw new Error("Session owner unavailable");
   const scope = captureSessionAuthority(aveHome());
-  const epoch = scope?.core.profileEpoch;
-  if (!scope || epoch === undefined) throw new Error("Session owner unavailable");
-  const host = retainedWindowsProfileReader();
-  if (!await scope.core.profileRestored() || host.aborted || scope.core.profileEpoch === epoch ||
-      scope.core.profileEpoch === undefined || !ownership.owner?.hasProfileReader?.()) {
+  if (core === windowsQueryCore() && scope?.core !== core) throw new Error("Unverified profile");
+  const host = retainedSessionLock();
+  if (!await core.profileRestored() || host.aborted || core !== sessionCore() || core.profileEpoch === epoch ||
+      core.profileEpoch === undefined || !ownership.owner?.hasProfileReader?.()) {
     throw new Error("Session owner unavailable");
   }
-  scope.current();
-  return AbortSignal.any([scope.core.profileSignal, host]);
+  scope?.current();
+  return AbortSignal.any([core.profileSignal, host]);
 }
 
 /** Whether the Rust core is the only writer of this home's conversations. */
@@ -326,11 +326,17 @@ export function hasWindowsSessionOwner(home: string): boolean {
   return windowsQueryCore() !== undefined && home === aveHome();
 }
 
-export function beginWindowsSessionTurn(home: string, sessionId: string) {
-  const scope = bindSessionAuthority(home);
-  if (!scope) return;
+export function beginOwnedSessionTurn(home: string, sessionId: string) {
+  const core = sessionCore();
+  if (!core) return;
+  if (core === windowsQueryCore()) {
+    if (!bindSessionAuthority(home)) return;
+  } else {
+    if (home !== aveHome()) return;
+    retainedSessionLock().throwIfAborted();
+  }
   if (!isValidSessionId(sessionId)) throw new Error("Invalid session destination");
-  return scope.core.beginTurn(sessionId);
+  return core.beginTurn(sessionId);
 }
 
 export function bindWindowsSessionSearch(home: string) {

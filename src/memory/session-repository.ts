@@ -13,6 +13,7 @@ import { ToolOutputArtifactStore } from "./tool-output-artifact-store.js";
 import { deleteCodeCheckpoints } from "./code-checkpoints.js";
 import { deleteHeldResults, forgetHeldResults } from "./held-results.js";
 import { MAX_TOOL_RESULT_ARTIFACT_BYTES, MAX_TOOL_OUTPUT_PREVIEW_CHARS, normalizeToolOutputArtifactInfo, type ToolOutputCapture, type ToolOutputArtifactInfo } from "../shared/tool-output-artifact.js";
+import { beginOwnedSessionTurn, sessionTurnOwnerSignal } from "../shared/ave-home-configuration-access.js";
 import { isValidSessionId, SESSION_ID_NAMESPACE_KINDS } from "../shared/session-id.js";
 import type { BackgroundShellHandle, BackgroundShellRecovery } from "../shared/shell-tasks.js";
 import { withFileLock, withInProcessFileQueue } from "../lib/with-file-lock.js";
@@ -1121,8 +1122,10 @@ export interface TranscriptReplacement {
 }
 
 export class SessionRepository {
-  /** A separate profile writer must own this session until the turn settles. */
-  beginOwnedTurn(_sessionId: string): Promise<() => Promise<void>> | undefined { return undefined; }
+  /** Hold the service ticket until the turn settles, including publication. */
+  beginOwnedTurn(sessionId: string): Promise<() => Promise<void>> | undefined {
+    return beginOwnedSessionTurn(this.aveDir, sessionId);
+  }
 
   private readonly sessionNamespace: ReturnType<typeof openFeatureNamespace>;
   private readonly writer = Symbol();
@@ -1354,7 +1357,7 @@ export class SessionRepository {
 
   /** A store without a separate runtime has no additional turn lifetime. */
   get turnOwnerSignal(): AbortSignal | undefined {
-    return undefined;
+    return sessionTurnOwnerSignal();
   }
 
   /** Join a profile writer's existing per-transcript queue. An asynchronous

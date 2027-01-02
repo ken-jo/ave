@@ -2249,9 +2249,9 @@ describe("ToolExecutor — D4 ordered approval/execution (§4.5.3)", () => {
     const access = await import("../../shared/ave-home-configuration-access.js");
     let owner = new AbortController();
     const caller = new AbortController();
-    const lifetime = vi.spyOn(access, "windowsTurnOwnerSignal").mockImplementation(() => owner.signal);
+    const lifetime = vi.spyOn(access, "sessionTurnOwnerSignal").mockImplementation(() => owner.signal);
     const surface = makeMockWebContents();
-    const gate = new ApprovalGate(testSurface(surface), undefined, 5_000, undefined, undefined, access.windowsTurnOwnerSignal);
+    const gate = new ApprovalGate(testSurface(surface), undefined, 5_000, undefined, undefined, access.sessionTurnOwnerSignal);
     const execute = vi.fn(async () => "approved");
     const registry = new ToolRegistry();
     registry.register(makeGenericTool("profile_write", execute));

@@ -3,12 +3,16 @@ import { strict as assert } from "node:assert";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { createHash, randomBytes } from "node:crypto";
-import { copyFile, mkdir, mkdtemp, readFile, rename, rm } from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, readFile, realpath, rename, rm } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { windowsHandleMetadata } from "../src/shared/verified-file-identity.js";
 import { Duplex } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
+import { tmpdir } from "node:os";
+import { configureHostResources } from "../src/main/host-resources.js";
+import { launchPosixCore } from "../src/main/posix-core-launch.js";
+import { SessionCore } from "../src/main/session-core.js";
 import { CoreProcess } from "../src/main/core-process.js";
 import { CORE_PROTOCOL_VERSION } from "../src/core-protocol/version.js";
 
@@ -202,7 +206,7 @@ async function checkWindowsSharing(recovery = false) {
         owner.write = () => write(Buffer.alloc(32));
       }
       return child;
-    }, Buffer.from(home, "utf16le").toString("hex"), true);
+    }, Buffer.from(home, "utf16le").toString("hex"), true, undefined, undefined, true);
     clients.push(core);
     return { core, children, home, target: join(home, "sessions", ".active-session.json") };
   }
@@ -261,7 +265,8 @@ async function checkWindowsSharing(recovery = false) {
       await core.windowsProfile(1, "confirm");
     }));
     const sessionId = "00000000-0000-0000-0000-000000000001";
-    const ticket = await first.core.windowsTurn(1, sessionId, 0);
+    // Legacy and portable methods must never allocate two slots.
+    const ticket = await first.core.sessionTurn(1, sessionId, 0);
     await assert.rejects(first.core.windowsTurn(1, sessionId, 0));
     const separate = await survivor.core.windowsTurn(1, sessionId, 0);
     await survivor.core.windowsTurn(1, sessionId, separate);
@@ -384,7 +389,7 @@ async function checkWindowsSharing(recovery = false) {
     // the only distinction when one tries to cancel or finish the other.
     const binding = randomBytes(32).toString("hex");
     const otherBinding = randomBytes(32).toString("hex");
-    const remote = await first.core.windowsRemoteTurn(1, "register", binding, 0);
+    const remote = await first.core.sessionRemoteTurn(1, "register", binding, 0);
     const independentTurn = await survivor.core.windowsRemoteTurn(1, "register", binding, 0);
     assert(remote && independentTurn && remote !== independentTurn);
     for (const operation of ["cancel", "finish"] as const) {
@@ -452,6 +457,63 @@ async function checkWindowsSharing(recovery = false) {
   }
 }
 
+async function checkHostLockedSession() {
+  const scratch = await mkdtemp(join(await realpath(tmpdir()), "ave-core-control-"));
+  try {
+    const sha256 = createHash("sha256").update(await readFile(executable)).digest("hex");
+    const stage = join(scratch, "build-evidence", "session-core", process.platform, process.arch, sha256);
+    await mkdir(stage, { recursive: true });
+    const image = join(stage, "ave-core");
+    await copyFile(executable, image);
+    await chmod(image, 0o500);
+    configureHostResources({ resourcePath: join(scratch, "resources"), isPackaged: false });
+    await exerciseSessionControl(image, sha256);
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
+}
+
+async function exerciseSessionControl(image: string, sha256: string) {
+  const children: ChildProcess[] = [];
+  const service = new SessionCore(image, (file, args, options) => {
+    const child = launchPosixCore(file, sha256, args, options);
+    children.push(child);
+    return child;
+  }, deadlineMs);
+  const sessionId = "00000000-0000-0000-0000-000000000001";
+  const digest = "9".repeat(64);
+  let held = true;
+  try {
+    await service.attachHostLock(() => held);
+    const initial = service.profileSignal;
+    const oldFinish = await service.beginTurn(sessionId);
+    await assert.rejects(service.beginTurn(sessionId));
+    assert(await service.localApi("open", digest, initial));
+    const ticket = await service.remoteTurn("register", digest, 0, initial);
+    assert(ticket);
+    assert.equal(await service.remoteTurn("cancel", "1".repeat(64), ticket, initial), null);
+    assert.equal(await service.remoteTurn("cancel", digest, ticket, initial), ticket);
+    children[0]!.kill("SIGKILL");
+    await waitUntil(() => initial.aborted);
+    assert(await service.profileRestored());
+    const next = service.profileSignal;
+    assert.equal(service.profileEpoch, 2);
+    await assert.rejects(service.remoteTurn("finish", digest, ticket, initial));
+    assert.equal(await service.localApi("check", digest, next), false);
+    const finish = await service.beginTurn(sessionId);
+    await oldFinish();
+    await assert.rejects(service.beginTurn(sessionId));
+    await finish();
+    held = false;
+    await assert.rejects(service.beginTurn(sessionId));
+    await assert.rejects(service.localApi("open", digest, next));
+  } finally {
+    await service.shutdown();
+  }
+  assert.equal(children.length, 2);
+  assert(children.every(child => child.exitCode !== null || child.signalCode !== null));
+}
+
 async function main() {
   if (process.argv[3] === "--windows-recovery") {
     assert.equal(process.platform, "win32");
@@ -464,6 +526,7 @@ async function main() {
     return;
   }
   if (process.platform === "win32") await checkIndependentClose();
+  else await checkHostLockedSession();
   await run("wrong-key");
   await run("replacement-refused");
   await run("crash");

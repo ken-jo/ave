@@ -32,6 +32,36 @@ invalid protocol, deliberate shutdown or exhausted restart budget ends the
 attempt. No pending call transfers to the next epoch. Each credential is
 valid for one child only. A fresh connection starts with no pending grant.
 
+## Session control on Windows, macOS and Linux
+
+Build a development checkout with `AVE_BUILD_SESSION_CORE=1`. Start the
+desktop, command or server host with `AVE_NATIVE_SESSION_CORE=1`. Both
+settings are opt-in. The runtime setting is scrubbed from packaged hosts.
+On Unix, build with the locked dependencies already present in the local
+Cargo cache. Use a local supported filesystem for the executable.
+
+The host explicitly negotiates `sessionControl` before admitting a turn.
+The same Rust state machine implements `core/sessionTurn`,
+`core/sessionRemoteTurn` and `core/sessionLocalApi`. The older Windows
+methods address that same state. Absence of the requested capability fails
+startup. An ordinary lifecycle probe does not request it.
+
+- On Windows this selects the shared logon service. Each connection must
+  confirm its profile reservation and the host must hold the matching reader.
+- On macOS and Linux the host first obtains its existing exclusive SQLite
+  transaction. A private core for that host controls turns and credentials
+  only while the transaction is held. It receives no filesystem authority.
+  The child exits on loss of the host. A replacement must pass image and
+  protocol checks again and inherits no work. Sharing a single process
+  between independent Unix hosts and moving the file writer remain open.
+
+Use `scripts/check-core-stdio.ts` with the built executable. On Unix it
+also stages the image, starts through the verified descriptor, interrupts
+the owner and checks the next epoch, stale tickets and authentication.
+On Windows the `--windows-sharing` case checks legacy and common methods
+against the same live service. These probes do not establish that a signed
+desktop package starts or that the model loop has moved out of the host.
+
 ## Windows service trial
 
 Build from a Windows checkout with `AVE_BUILD_WINDOWS_CORE=1`. This pins
@@ -277,7 +307,7 @@ and independent profiles.
 
 ### Local API and queued input
 
-In the Windows profile trial the host binds the HTTP listener and writes
+In the session trial the host binds the HTTP listener and writes
 discovery. The confirmed Rust profile owns one bearer digest. Open, check
 and close require the current connection. A new profile starts with no
 registration. The host sends only a digest of a well-formed credential over
@@ -298,7 +328,7 @@ queue for the user to resume explicitly.
 ### Paired remote turns
 
 The host checks the paired share and reserves the conversation synchronously.
-In the Windows trial, execution also needs a ticket for the confirmed
+In the session trial, execution also needs a ticket for the confirmed
 profile. The service receives a digest of the host-derived actor, pairing,
 share, scope and public turn identity. Only that connection can cancel or
 finish the matching ticket. Cancellation does not release the slot. A close

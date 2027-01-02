@@ -10,7 +10,7 @@ import * as windows from "../../main/windows-paths/query-core.js";
 import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
 import { createCodeCheckpointEdit, createCodeCheckpointTurn } from "../../__tests__/support/code-checkpoint-turn.js";
 import * as undo from "../code-checkpoints.js";
-import { bindWindowsCheckpointRetirement, bindWindowsMetadataWrite, bindWindowsSessionDeletion, bindWindowsSessionWrite, restoreWindowsInputOwner, setAveHomeConfigurationOwner } from "../../shared/ave-home-configuration-access.js";
+import { bindWindowsCheckpointRetirement, bindWindowsMetadataWrite, bindWindowsSessionDeletion, bindWindowsSessionWrite, restoreSessionInputOwner, setAveHomeConfigurationOwner } from "../../shared/ave-home-configuration-access.js";
 import { _resetAveHomePrivacyForTest, ensureAveHomePrivate, getWindowsConfigurationWriteSeal, requireAveHomeEffectSeal, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
 import { sleep } from "../../shared/abortable-deadline.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -237,7 +237,7 @@ describe("SessionRepository", () => {
       expect(privacy.enforcement).toBe("win32-dacl");
       setAveHomePrivacyAtBoot(privacy);
       requireAveHomeEffectSeal();
-      setAveHomeConfigurationOwner({ hasSingleInstanceLock: () => true });
+      setAveHomeConfigurationOwner({ hasSingleInstanceLock: () => true, hasProfileReader: () => true });
       repository = new WindowsSessionRepository({ aveDir: dir });
       target = join(dir, "sessions", `${id}.jsonl`);
       core = new windows.WindowsQueryCore("unused", "", dir);
@@ -269,6 +269,8 @@ describe("SessionRepository", () => {
       expect(next?.aborted).toBe(true);
       expect(repository.turnOwnerSignal?.aborted).toBe(true);
       expect(replacement.signal.aborted).toBe(false);
+      setAveHomeConfigurationOwner({ hasSingleInstanceLock: () => true, hasProfileReader: () => false });
+      expect(repository.turnOwnerSignal?.aborted).toBe(true);
     });
 
     it.runIf(process.platform === "win32").each(["recovered", "replaced", "unchanged", "refused"])("binds unsent input only after the same host restores its profile (%s)", async outcome => {
@@ -286,10 +288,10 @@ describe("SessionRepository", () => {
         return true;
       });
       if (outcome !== "recovered") {
-        await expect(restoreWindowsInputOwner()).rejects.toThrow();
+        await expect(restoreSessionInputOwner()).rejects.toThrow();
         return;
       }
-      const signal = await restoreWindowsInputOwner();
+      const signal = await restoreSessionInputOwner();
       expect(signal.aborted).toBe(false);
       next.abort();
       expect(signal.aborted).toBe(true);

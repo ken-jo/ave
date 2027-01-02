@@ -6,7 +6,7 @@ import {
   type PlatformConversationEventSink,
 } from "../engine/conversation-platform-protocol.js";
 import type { ConversationSurfaceRuntime } from "../engine/conversation-surface-runtime.js";
-import { bindRemoteTurn } from "./windows-paths/remote-turn.js";
+import { bindRemoteTurn } from "./remote-turn.js";
 import type { ConversationPublicTurnControl } from "../engine/conversation-turn-registry.js";
 import {
   handleChatSend,
