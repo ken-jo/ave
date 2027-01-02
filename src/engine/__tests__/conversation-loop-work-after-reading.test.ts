@@ -1135,6 +1135,7 @@ describe("work after reading a file", () => {
             expect(await cards(mode, [], command), command).toBe("runs");
           }
           for (const command of named) expect(await cards(mode, MIXED, command), command).toBe("runs");
+          for (const command of ["rg foo notes.md", "cat notes.md"]) expect(await cards(mode, MIXED, command, nobody), command).toBe("runs");
         }
       }, 240_000);
       it("asks for the same read in a turn that another agent started", async () => {
