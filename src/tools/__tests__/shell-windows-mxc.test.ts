@@ -2495,6 +2495,56 @@ describe("builtin shell — Windows MXC containers", () => {
     }
   });
 
+  it("ends a container that never runs its command at the plain limit, with a person there", async () => {
+    bootMxcShells();
+    const command = captureCommandLaunch();
+    const launcher = runningLauncher([], command);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      const execution = runWithEffectGateContext({ headless: false, toolName: "powershell", sessionId: "main" }, () => executePowerShell(context("ps-mxc-hangs")));
+      await launcher.started;
+      await vi.advanceTimersByTimeAsync(7_000);
+      expect(command.revoked()).toBe(true);
+      await launcher.killed;
+      launcher.exit(1);
+      expect((await execution).output).toContain("timed out after 7 seconds");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([1, 20])("does not count a wait of %i minutes for a person, and ends after the working time alone", async (minutes) => {
+    bootMxcShells();
+    const command = captureCommandLaunch();
+    const launcher = runningLauncher([], command);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      const execution = runWithEffectGateContext({ headless: false, toolName: "powershell", sessionId: "main" }, () => executePowerShell(context("ps-mxc-card")));
+      await launcher.started;
+      const launch = mxcLaunchMock.prepare.mock.lastCall?.[0] as PrepareMxcShellLaunchInput;
+      expect(launch.timeoutMs).toBe(7_000 + TOOL_TIMEOUT_POLICY.commandQuestionWaitMs);
+      const owner = egressInvocationOwner(launch.egressToken);
+      if (owner?.kind !== "shell") throw new Error("No shell invocation");
+      const answered = deferred<void>();
+      const asked = owner.context.toolApprovalWait?.(() => answered.promise);
+      owner.context.onUnanswered?.("github.com", "person");
+      await vi.advanceTimersByTimeAsync(minutes * 60_000);
+      answered.resolve();
+      await asked;
+      await vi.advanceTimersByTimeAsync(6_999);
+      expect(command.revoked()).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(command.revoked()).toBe(true);
+      await launcher.killed;
+      launcher.exit(1);
+      const { output } = await execution;
+      expect(output).toContain(t("sandboxPolicy.connectionUnanswered", { host: "github.com" }));
+      expect(output).toContain("timed out after 7 seconds");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("revokes and kills a launcher whose child binding throws, withholding details while its job is live", async () => {
     bootMxcShells();
     const failure = new Error("child binding failed");

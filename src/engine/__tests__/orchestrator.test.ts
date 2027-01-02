@@ -935,7 +935,7 @@ describe("a sub-agent gets its model by its task", () => {
     });
     const runner = new SubAgentRunner({ parentDeps: parent.deps, toolRegistry: context.toolRegistry, subAgentMemoryManager: memoryManager });
     const spawn = (input: Partial<SubAgentSpawnInput> = {}) => runner.spawn({
-      title: "Search", instructions: `Private profile text\n${TASK}`, toolScope: PARENT_ALL_TOOL_SCOPE, originSessionId: ORIGIN, spawnId: "one",
+      attended: true, title: "Search", instructions: `Private profile text\n${TASK}`, toolScope: PARENT_ALL_TOOL_SCOPE, originSessionId: ORIGIN, spawnId: "one",
       delegatedTask: { text: TASK, fromOutside: false }, ...input,
     });
     const { sessions } = memoryManager;
@@ -959,7 +959,7 @@ describe("a sub-agent gets its model by its task", () => {
     callTool("a");
     const frames: unknown[] = [];
     const { childSessionId } = await runner.spawn({
-      title: "Search", instructions: `Private profile text\n${TASK}`, toolScope: PARENT_ALL_TOOL_SCOPE, originSessionId: ORIGIN, spawnId: "one",
+      attended: true, title: "Search", instructions: `Private profile text\n${TASK}`, toolScope: PARENT_ALL_TOOL_SCOPE, originSessionId: ORIGIN, spawnId: "one",
       delegatedTask: { text: TASK, fromOutside: false }, maxRounds: 1,
     }, { onActivity: ({ model }) => { frames.push(model); } });
     expect(asked.map(({ state }) => JSON.parse(state) as unknown)).toEqual([{ message: TASK }]);

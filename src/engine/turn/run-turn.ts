@@ -1,4 +1,4 @@
-import { floorFromFileReads, holdsOnlyFiles, type TurnContent } from "../../shared/turn-content.js";
+import { floorFromFileReads, holdsOnlyFiles, takenInBefore, type TurnContent } from "../../shared/turn-content.js";
 import { beganUnseen, nobodyToAsk, wokenForPerson } from "../../shared/turn-start.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 import { routeInput } from "../../core/route-input.js";
@@ -243,7 +243,7 @@ async function runTurnInSpan(
     const permissionInputOrigin: ChatInputOrigin = isRemoteControllerTurn ? "user-keyboard" : inputOrigin;
     // What the conversation's helpers read counts like its own file reads (owner decision 2026-12-25).
     const reportsOnlyFileReads = options.reportsOnlyFileReads === true;
-    const toolTrustOrigin = turnStartToolTrustOrigin(wokenForPerson(start) || beganUnseen(start) ? "llm-tool-arg" : permissionInputOrigin, turnInput, attachmentParts);
+    const toolTrustOrigin = turnStartToolTrustOrigin(wokenForPerson(start) || start.caller === undefined && beganUnseen(start) ? "llm-tool-arg" : permissionInputOrigin, turnInput, attachmentParts);
     const reportTrustOrigin = reportsOnlyFileReads && isUntaintedToolTrustOrigin(toolTrustOrigin) ? "file-content" : toolTrustOrigin;
     let lifecycleProvenance: { toolTrustOrigin: ChatInputOrigin; overlayTriggerOrigin: string | null; approvalReasonPrefix?: string; content?: TurnContent } = {
       toolTrustOrigin: reportTrustOrigin, overlayTriggerOrigin: options.originSource ?? null, approvalReasonPrefix: options.approvalReasonPrefix,
@@ -439,7 +439,7 @@ async function runTurnInSpan(
         reason: promptGate.reason,
       });
       const hookContext = hookInfluenceContext.getStore()?.context ?? [];
-      const refusal = hookContext.length ? `${refusalText}\n\n${hookContext.join("\n\n")}` : refusalText;
+      const refusal = hookContext.length ? `${refusalText}\n\n${hookContext.map(({ text }) => text).join("\n\n")}` : refusalText;
       callbacks?.onTextDelta?.(refusal);
       callbacks?.onTurnComplete?.(refusal);
       log.warn(
@@ -720,12 +720,12 @@ async function runTurnInSpan(
     userTurnAppended = true;
     const influence = hookInfluenceContext.getStore();
     if (influence) {
-      influence.onContext = (text) => {
+      influence.onContext = ({ text }) => {
         memoryCaptureTaint.add("staged-guidance");
         const row = self.history.append({ role: "user", content: text, meta: { hostInjectionId: randomUUID(), withinTurn: true, hostInputKind: "guidance" } });
         callbacks?.onGuidanceInjected?.(text, { messageId: row.meta.messageId });
       };
-      for (const text of influence.context) influence.onContext(text);
+      for (const added of influence.context) influence.onContext(added);
     }
     self.tracer.step("HISTORY_APPEND", {
       role: "user",
@@ -760,7 +760,7 @@ async function runTurnInSpan(
     // Start append journaling after the baseline flush; snapshot partial streaming text for crash recovery.
     if (!self.deps.disableSessionPersistence) {
       journal = new TurnJournal(self.deps.memoryManager, self.sessionId, self.history);
-      await journal.begin();
+      journal.begin();
       self.activeTurnJournal = journal;
     }
 
@@ -843,18 +843,23 @@ async function runTurnInSpan(
       delegated: options.unattendedAuthority !== undefined || self.sessionKind === "subagent" && !isOwnComputerJob(options.remoteControllerAuthority),
       helper: self.deps.helpedConversation !== undefined && options.unattendedAuthority === undefined,
     };
-    const helped = sentBy.helper ? self.deps.helpedConversation : undefined;
+    const callerContent = start.caller?.content, callerBefore = callerContent && takenInBefore(callerContent);
     const took = {
       external: false, commands: false,
-      before: resumesOtherInput || helped?.fileContent === "other" ? "external" as const : resumedOtherContent || helped && !helped.onlyFileReads ? "commands" as const : "nothing" as const,
+      before: resumesOtherInput || callerBefore === "external" ? "external" as const : resumedOtherContent || callerBefore === "commands" ? "commands" as const : "nothing" as const,
     };
+    if (influence) {
+      // What a hook from outside answered weighs on the turn and on memory like the answer of a web page.
+      influence.onOutside = () => { memoryCaptureTaint.add("external-tool-result"); took.external = true; };
+      if (influence.outside) influence.onOutside();
+    }
     // The memory rule marks a report too; here it is only what its helper read.
     const contentNow = (current: Pick<Parameters<typeof turnContent>[0], "trustOrigin" | "approvalReasonPrefix" | "stagedOrigin" | "agentMessageJoined">) => turnContent({
       ...current, ...sentBy, ...took, start, startTrustOrigin: toolTrustOrigin,
       taintReasons: reportsOnlyFileReads ? [...memoryCaptureTaint].filter((reason) => reason !== "initial-guidance") : memoryCaptureTaint,
     });
     // A helper begins as the turn that started or continued it stood, so its calls ask where that turn's own would.
-    const helpedFileContent = isUntaintedToolTrustOrigin(toolTrustOrigin) ? helped?.fileContent : undefined;
+    const callerOrigin = isUntaintedToolTrustOrigin(toolTrustOrigin) && (callerContent?.files || callerContent?.speaks === "others") ? "file-content" as const : undefined;
     const runQueryWithContext = () => runWithTurnDenials(() => runWithHostTerminalTurn(hostTerminalTurn, () => runWithAgentObservationTurn({ sessionId: effectiveSessionId, turnId: turnUserMessage.meta.messageId }, () => sessionContext.run({ sessionId: effectiveSessionId }, () =>
       queryLoop(
         self,
@@ -875,7 +880,7 @@ async function runTurnInSpan(
           start,
           inputOrigin,
           a2aCausalContext: options?.a2aCausalContext,
-          toolTrustOrigin: helpedFileContent ? "file-content" : reportTrustOrigin,
+          toolTrustOrigin: callerOrigin ?? reportTrustOrigin,
           ...(requestAnchor ? { requestAnchor } : {}),
           permissionUserIntent,
           rolePrompt: options?.rolePrompt,

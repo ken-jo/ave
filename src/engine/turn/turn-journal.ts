@@ -39,6 +39,8 @@ export class TurnJournal {
   private observed = 0;
   private savedResults: { through: number; rows: WeakSet<object> } | undefined;
   private open = false;
+  /** Whether the history holds rows that nothing could bring back: what a change did, or what a person wrote meanwhile. */
+  private irreplaceable = false;
   private roundRowId: string | undefined;
   private pendingPartial: (() => { content: string; thought?: string }) | undefined;
   private partialTimer: ReturnType<typeof setTimeout> | undefined;
@@ -59,17 +61,24 @@ export class TurnJournal {
   }
 
   // Start after accepted input is durable so progress appends extend the correct baseline.
-  async begin(): Promise<void> {
+  // The mark is written beside the first request. Everything the journal writes comes after it, and the first change waits
+  // for both (`settled`).
+  begin(): void {
     if (this.open) return;
+    this.open = true;
+    this.history.setAppendObserver((message) => this.onAppend(message));
+    this.chain = this.writeMark();
+  }
+
+  private async writeMark(): Promise<void> {
     try {
       await this.store.sessions.beginTurnJournal(this.sessionId, this.startedAt);
     } catch (err) {
       // Journal setup is best-effort and must not take down the turn.
       log.warn("turn journal could not open: %s", err);
-      return;
+      this.open = false;
+      this.history.setAppendObserver(undefined);
     }
-    this.open = true;
-    this.history.setAppendObserver((message) => this.onAppend(message));
   }
 
   // Share snapshot and committed row IDs so recovery can suppress already-committed partials.
@@ -93,6 +102,7 @@ export class TurnJournal {
   private onAppend(message: StoredMessage): void {
     const sequence = ++this.observed;
     const endedRoundId = message.role === "assistant" ? this.roundEnded() : undefined;
+    if (message.role !== "tool_result") this.irreplaceable = !onlyReadsFiles(message.role === "assistant" ? message.toolCalls : undefined);
     // Persist replacement rows before clearing partials or a crash can lose both copies.
     const write = () => {
       this.chain = this.chain.then(async () => {
@@ -106,7 +116,7 @@ export class TurnJournal {
       });
     };
     this.writeReadRound();
-    if (message.role !== "assistant" || !onlyReadsFiles(message.toolCalls)) {
+    if (message.role !== "assistant" || this.irreplaceable) {
       write();
       return;
     }
@@ -205,6 +215,15 @@ export class TurnJournal {
     await this.chain;
   }
 
+  /**
+   * Before the next request. What a change did cannot be found out again, so its result is on disk first. A round that only
+   * read files can be read again: its rows are being written beside the request, and the next change waits for them. The
+   * mark that the turn is running is written in the same way, and the first change waits for it too.
+   */
+  async settledUnlessOnlyRead(): Promise<void> {
+    if (this.irreplaceable) await this.settled();
+  }
+
   // Remove recovery sidecars only after successful transcript sync; best-effort final saves may fail.
   async end(): Promise<void> {
     if (!this.open) return;
@@ -212,6 +231,8 @@ export class TurnJournal {
     this.roundEnded();
     this.writeReadRound();
     await this.chain;
+    // The journal could not open.
+    if (!this.open) return;
     const persisted = await this.syncRows();
     this.open = false;
     try {

@@ -57,13 +57,17 @@ describe("grep_files search processes", () => {
     },
   );
 
-  it("lists names only and searches every admitted candidate's bytes when scheduled", async () => {
+  it("asks for every file by name and joins those allowed when scheduled", async () => {
+    const asked: string[] = [];
     const result = await searchWithRipgrep(workDir, GrepFilesInputSchema.parse({ pattern: "rareNeedle" }), undefined,
-      undefined, undefined, () => true);
+      undefined, undefined, (_lexical, path) => { asked.push(path); return true; });
     expect(result.isError).toBe(false);
     expect(result.output).toContain(join(workDir, "src", "f017.ts"));
-    // One empty-input compile of the pattern, one names-only listing, one bound search per candidate.
-    expect(spawned.args).toHaveLength(CANDIDATES + 2);
+    // The searched folder and each file in it, once.
+    expect(new Set(asked).size).toBe(CANDIDATES + 1);
+    expect(asked).toHaveLength(CANDIDATES + 1);
+    // One empty-input compile of the pattern, one names-only listing, and a joined search for each window of files.
+    expect(spawned.args.length).toBeLessThanOrEqual(2 + 2);
     const trees = treeSearches();
     expect(trees).toHaveLength(1);
     expect(trees[0]).toContain("--files");

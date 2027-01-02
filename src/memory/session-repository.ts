@@ -1571,7 +1571,7 @@ export class SessionRepository {
     return this.writeSessionTranscriptLocked(sessionId, targetPath, messages);
   }
 
-  // Persist the in-flight marker before the first provider call so any later crash remains recoverable.
+  // Written beside the first provider call and on disk before the first change, so a crash during one remains recoverable.
   async beginTurnJournal(sessionId: string, startedAt: number): Promise<void> {
     if (this.requiresLargeResume(sessionId)) throw new Error("Large session resume required before journaling");
     if (!isValidSessionId(sessionId)) {
