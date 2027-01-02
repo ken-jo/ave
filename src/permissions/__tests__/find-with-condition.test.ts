@@ -2,7 +2,7 @@ import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, parse } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildIssuedHostShellExecutionPlan } from "../../__tests__/support/issued-host-shell-plan.js";
 import { makeRecentlyDeniedStore } from "../../__tests__/support/recently-denied.js";
@@ -130,7 +130,7 @@ describe("what a find deletes", () => {
     "find . -name .mcp.json -delete", "find . -name '*.json' -delete", "find . -name config -delete", "find . -name '*.cfg' -delete", "find . -path '*/.git/*' -delete",
     "find src -name .mcp.json -delete",
     // Other start folders, links, and words that only the run fills in.
-    "find .. -name '*.pyc' -delete", "cd .. && find . -name '*.pyc' -delete", "find / -name '*.pyc' -delete", "find -L . -name '*.pyc' -delete",
+    "find .. -name '*.pyc' -delete", "cd .. && find . -name '*.pyc' -delete", `find ${parse(tmpdir()).root.replaceAll("\\", "/")} -name '*.pyc' -delete`, "find -L . -name '*.pyc' -delete",
     `find . -name "$P" -delete`,
     "find . -name .mcp.json -exec rm {} +", "find . -path './.git/*' -exec rm {} +", "find . -name '*' -exec rm {} +", "find . ! -name '*.pyc' -exec rm {} +", "find . -name '*.json' -exec rm {} +",
     "find .. -name '*' -exec rm {} +", "find .. -name .mcp.json -exec rm {} +", "find src -name .mcp.json -exec rm {} +",
