@@ -10,7 +10,7 @@ import * as windows from "../../main/windows-paths/query-core.js";
 import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
 import { createCodeCheckpointEdit, createCodeCheckpointTurn } from "../../__tests__/support/code-checkpoint-turn.js";
 import * as undo from "../code-checkpoints.js";
-import { bindWindowsCheckpointRetirement, bindWindowsMetadataWrite, bindWindowsSessionWrite, restoreWindowsInputOwner, setAveHomeConfigurationOwner } from "../../shared/ave-home-configuration-access.js";
+import { bindWindowsCheckpointRetirement, bindWindowsMetadataWrite, bindWindowsSessionDeletion, bindWindowsSessionWrite, restoreWindowsInputOwner, setAveHomeConfigurationOwner } from "../../shared/ave-home-configuration-access.js";
 import { _resetAveHomePrivacyForTest, ensureAveHomePrivate, getWindowsConfigurationWriteSeal, requireAveHomeEffectSeal, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
 import { sleep } from "../../shared/abortable-deadline.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1776,6 +1776,90 @@ describe("SessionRepository", () => {
       expect(repository.wasSessionDeleted(id)).toBe(true);
       expect(readFileSync(marker, "utf8")).toBe("true\n");
     });
+
+    it.runIf(process.platform === "win32")("reclaims expired checkpoint leases without creating missing snapshots before deletion", async () => {
+      const folder = join(dir, "sessions", ".checkpoints", id);
+      const snapshot = join(folder, "1.jsonl");
+      const missing = join(folder, "2.jsonl");
+      mkdirSync(folder, { recursive: true });
+      writeFileSync(snapshot, "history");
+      const staged = [join(folder, ".session.0123456789ab4def8123456789abcdef.tmp"),
+        join(folder, ".archive.123456789abc4defa123456789abcdef.tmp")];
+      for (const file of staged) writeFileSync(file, "partial");
+      for (const lock of [snapshot + ".lock", missing + ".lock"]) {
+        mkdirSync(lock);
+        utimesSync(lock, 946684800, 946684800);
+      }
+      const write = mockSessionWrites().mockImplementation(async (message, grant, _signal, _deadline, check) => {
+        check?.();
+        const fields = message.split("\n");
+        expect(fields[0]).toBe("session-delete-v2");
+        const info = windowsHandleMetadata(folder, true)!;
+        expect(fields[10]).toBe([info.volumeSerial, info.fileId, info.changeTime].join(":"));
+        expect(existsSync(snapshot + ".lock")).toBe(false);
+        expect(existsSync(missing + ".lock")).toBe(false);
+        expect(existsSync(missing)).toBe(false);
+        expect(readFileSync(snapshot, "utf8")).toBe("history");
+        for (const file of staged) expect(readFileSync(file, "utf8")).toBe("partial");
+        grant();
+        return "C";
+      });
+      await bindWindowsSessionDeletion(dir, id)!();
+      expect(write).toHaveBeenCalledOnce();
+    });
+
+    it.runIf(process.platform === "win32")("leaves unknown files for owner validation after checkpoint lease recovery", async () => {
+      const folder = join(dir, "sessions", ".checkpoints", id);
+      const lease = join(folder, "1.jsonl.lock");
+      const unrelated = join(folder, "unknown.txt");
+      mkdirSync(lease, { recursive: true });
+      utimesSync(lease, 946684800, 946684800);
+      writeFileSync(unrelated, "mine");
+      const write = mockSessionWrites().mockRejectedValue(new Error("Unrecognized checkpoint file"));
+      await expect(bindWindowsSessionDeletion(dir, id)!()).rejects.toThrow();
+      expect(write).toHaveBeenCalledOnce();
+      expect(existsSync(lease)).toBe(false);
+      expect(readFileSync(unrelated, "utf8")).toBe("mine");
+    });
+
+    it.runIf(process.platform === "win32").each(["fresh", "renewed", "unknown", "nonempty", "junction", "new snapshot", "replaced snapshot", "owner lost"])(
+      "does not approve deletion after an unsafe checkpoint lease (%s)", async mode => {
+        const folder = join(dir, "sessions", ".checkpoints", id);
+        const snapshot = join(folder, "1.jsonl");
+        const lease = join(folder, mode === "unknown" ? "01.jsonl.lock" : "2.jsonl.lock");
+        const unrelated = join(temp, "unrelated");
+        mkdirSync(folder, { recursive: true });
+        writeFileSync(snapshot, "history");
+        if (mode === "junction") {
+          mkdirSync(unrelated);
+          utimesSync(unrelated, 946684800, 946684800);
+          await fsPromises.symlink(unrelated, lease, "junction");
+        } else {
+          mkdirSync(lease);
+          if (mode === "nonempty") writeFileSync(join(lease, "keep"), "mine");
+          if (mode !== "fresh") utimesSync(lease, 946684800, 946684800);
+        }
+        const write = mockSessionWrites();
+        try {
+          const remove = bindWindowsSessionDeletion(dir, id)!();
+          if (mode === "renewed") utimesSync(lease, new Date(), new Date());
+          if (mode === "new snapshot") writeFileSync(join(folder, "3.jsonl"), "late");
+          if (mode === "replaced snapshot") {
+            renameSync(snapshot, join(temp, "prior.jsonl"));
+            writeFileSync(snapshot, "later");
+          }
+          if (mode === "owner lost") vi.spyOn(core, "ownsProfile", "get").mockReturnValue(false);
+          await expect(remove).rejects.toThrow();
+          expect(write).not.toHaveBeenCalled();
+          expect(existsSync(join(folder, "2.jsonl"))).toBe(false);
+          expect(readFileSync(snapshot, "utf8")).toBe(mode === "replaced snapshot" ? "later" : "history");
+          if (mode !== "new snapshot" && mode !== "replaced snapshot") expect(existsSync(lease)).toBe(true);
+          if (mode === "nonempty") expect(readFileSync(join(lease, "keep"), "utf8")).toBe("mine");
+          if (mode === "new snapshot") expect(readFileSync(join(folder, "3.jsonl"), "utf8")).toBe("late");
+        } finally {
+          if (mode === "junction") await fsPromises.unlink(lease);
+        }
+      });
 
     it.runIf(process.platform === "win32")("rejects a checkpoint junction before deleting any artifacts", async () => {
       const sessions = join(dir, "sessions");

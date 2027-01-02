@@ -9,11 +9,11 @@ import { commitWindowsCoreReplacement, fitsNativePermissionsWrite, type WindowsC
 import { getWindowsPathFactsWorkerEntry, readWindowsInspectionConfiguration, renameWindowsConfiguration, withWindowsDesktopPathFacts, withWindowsPathInspection } from "./windows-boot-path-facts.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
 import { acquireWindowsHomeRoot, acquireWindowsPinnedDirectory, strictHomeDacl } from "./windows-home-effect.js";
-import { type BigIntStats, closeSync, constants, fstatSync, lstatSync, openSync } from "node:fs";
+import { type BigIntStats, closeSync, constants, fstatSync, lstatSync, openSync, readdirSync } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { readConfigurationDescriptor } from "./windows-paths/configuration-read.js";
-import { createSerialQueue, type SerialQueue, withInProcessFileQueue } from "../lib/with-file-lock.js";
+import { createSerialQueue, type SerialQueue, withFileLock, withInProcessFileQueue } from "../lib/with-file-lock.js";
 import { withDirectoryMutationObserver } from "../lib/directory-mutation-observer.js";
 import {
   assertAveHomeRootWritable, aveHome, aveHomeConfigurationDirectory, aveHomeRefusalReason, AVE_HOME_CONFIGURATION_DIRECTORY, AVE_HOME_CONFIGURATION_MARKER, AVE_HOME_TRUST_MANIFEST,
@@ -542,6 +542,36 @@ export function bindWindowsDeletionMarker(home: string, sessionId: string) {
   return { mark: () => update("mark"), clear: () => update("clear") };
 }
 
+// A crashed checkpoint writer can leave the lease directory beside its
+// snapshot. Only the ordinary writer lock may decide whether that lease expired.
+function checkpointLeases(folder: string, names: string[]) {
+  const files = new Map<string, string>();
+  const locks = new Map<string, string>();
+  for (const name of names) {
+    const path = join(folder, name);
+    if (name.endsWith(".lock")) {
+      const match = /^([1-9]\d*)\.jsonl\.lock$/u.exec(name);
+      if (!match || !Number.isSafeInteger(Number(match[1]))) throw new Error("Unknown checkpoint lease");
+      const stamp = journalDirectory(path, true);
+      const held = stamp && acquireWindowsPinnedDirectory(path, stamp.slice(0, stamp.lastIndexOf(":")));
+      if (!held) throw new Error("Unverified checkpoint lease");
+      try {
+        if (readdirSync(path).length || !held.matches()) throw new Error("Unverified checkpoint lease");
+        locks.set(path, stamp);
+      } finally {
+        held.close();
+      }
+    } else {
+      // Keep the native allowlist authoritative for regular entries, including
+      // staging files left by the same interrupted write.
+      const stamp = regularIdentity(path);
+      if (!stamp) throw new Error("Checkpoint disappeared");
+      files.set(name, stamp);
+    }
+  }
+  return { files, locks };
+}
+
 /** A missing file is a precondition, never permission to remove an entry
  * that appears while artifact cleanup is suspended. */
 export function bindWindowsSessionDeletion(home: string, sessionId: string) {
@@ -556,22 +586,64 @@ export function bindWindowsSessionDeletion(home: string, sessionId: string) {
   const directory = journalDirectory(checkpoints);
   if (!parent) throw new Error("Unverified session deletion");
   // Seal the folder before any other artifact cleanup awaits. Absence is a precondition too.
-  const folder = directory ? journalDirectory(join(checkpoints, sessionId), true) : "";
+  const checkpointPath = join(checkpoints, sessionId);
+  const folder = directory ? journalDirectory(checkpointPath, true) : "";
   const artifacts = join(sessions, sessionId);
   const data = journalDirectory(artifacts, true);
   const sidecars = (root: string, name: string) => {
     const key = journalDirectory(root);
     return [key, key ? journalDirectory(join(root, name), true) : ""];
   };
-  const message = ["session-delete-v2", seal.sid, seal.rootIdentity, parent, sessionId,
+  const header = ["session-delete-v2", seal.sid, seal.rootIdentity, parent, sessionId,
     regularIdentity(join(sessions, `.${sessionId}.deleted`)), directory,
     directory ? regularIdentity(join(checkpoints, `${sessionId}.transfer`)) : "",
-    regularIdentity(join(sessions, `${sessionId}.meta.json`)), regularIdentity(transcript), folder,
-    data, data ? regularIdentity(join(artifacts, "turn-inflight.json")) : "",
+    regularIdentity(join(sessions, `${sessionId}.meta.json`)), regularIdentity(transcript)];
+  const sidecarProofs = [data, data ? regularIdentity(join(artifacts, "turn-inflight.json")) : "",
     ...sidecars(join(home, "diff-cache"), sessionId),
-    ...sidecars(join(home, "safety-filter"), createHash("sha256").update(sessionId).digest("hex").slice(0, 32)),
-  ].join("\n");
-  return () => publish(transcript, "", () => message);
+    ...sidecars(join(home, "safety-filter"), createHash("sha256").update(sessionId).digest("hex").slice(0, 32))];
+  return async () => {
+    let expected = folder;
+    if (folder) {
+      current();
+      const held = acquireWindowsPinnedDirectory(checkpointPath, folder.slice(0, folder.lastIndexOf(":")));
+      if (!held) throw new Error("Unverified checkpoint directory");
+      try {
+        const names = readdirSync(checkpointPath);
+        if (names.some(name => name.endsWith(".lock"))) {
+          const { files, locks } = checkpointLeases(checkpointPath, names);
+          if (journalDirectory(checkpointPath, true) !== folder) throw new Error("Checkpoint directory changed");
+          for (const [lock, stamp] of locks) {
+            const target = lock.slice(0, -".lock".length);
+            let prior = stamp;
+            const verify = bindAveHomeAuthority(target, home, () => {
+              current();
+              if (!held.matches()) throw new Error("Checkpoint directory changed");
+              // The same lease must survive through the stale check. Once
+              // removed, the lock library creates and releases its own lease.
+              const now = journalDirectory(lock, true);
+              if (prior && now && now !== prior) throw new Error("Checkpoint lease changed");
+              if (!now) prior = "";
+            });
+            await withFileLock(target, async () => { verify(); }, {
+              createTarget: false, retries: 0, beforeCoordination: verify,
+            });
+          }
+          // Reclaiming a lease advances the folder clock. Do not adopt any
+          // other change across those awaits, including a new snapshot.
+          current();
+          expected = journalDirectory(checkpointPath, true);
+          const remaining = readdirSync(checkpointPath);
+          if (!expected || !held.matches() || remaining.length !== files.size
+            || remaining.some(name => !files.has(name) || files.get(name) !== regularIdentity(join(checkpointPath, name)))
+            || journalDirectory(checkpointPath, true) !== expected) throw new Error("Checkpoint directory changed");
+        }
+      } finally {
+        held.close();
+      }
+    }
+    const message = [...header, expected, ...sidecarProofs].join("\n");
+    return publish(transcript, "", () => message);
+  };
 }
 
 /** Capture the complete destination under its lock before preparing any
