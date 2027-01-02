@@ -16,8 +16,8 @@ import { basename, dirname, join, resolve } from "node:path";
 import { lstat, readFile } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import { UUID_PATTERN } from "../shared/uuid.js";
-import { aveHome } from "../shared/ave-home.js";
-import { prepareAppSettingsDirectory, replaceAveHomeAuthorityFileIfAsync } from "../shared/ave-home-authority.js";
+import { aveHome, AveHomeConfigurationRefusedWriteError, isAveHomeConfigurationRefused } from "../shared/ave-home.js";
+import { bindAveHomeAuthority, prepareAppSettingsDirectory, replaceAveHomeAuthorityFileIfAsync } from "../shared/ave-home-authority.js";
 import { readAveHomeInputSync } from "../shared/ave-home-trust.js";
 import { writeAuthorityFileAtomicAtPath } from "../main/storage/feature-namespace.js";
 import { ContentLedger, clearRepairedIdentities, collectRecoveryIdentities, absentLedgerInventory, contentInventoryAccounted, ledgerSettingsNames, hasSettingsRepairIntent, recordLegacySettingsSupersession, settingsRepairProof, settingsSelectionsResolve, updateRecoveryIdentities } from "../marketplace/content/ledger.js";
@@ -2823,7 +2823,7 @@ export class SettingsService {
             }
           }
           if (recovery?.needsBackup && recovery.bytes) {
-            if (!this.settingsRecoverySourceMatches(recovery.bytes)) throw new Error("Settings changed during recovery");
+            if (!this.settingsRecoverySourceMatches(recovery.bytes)) this.refuseRecoverySource();
             // A readable file is held for marketplace content recovery, not because it is damaged.
             const backup = `${this.settingsPath}.${recovery.source === "readable" ? "recovery" : "corrupt"}-${randomUUID()}.bak`;
             await writeAuthorityFileAtomicAtPath(backup, recovery.bytes, {
@@ -2928,6 +2928,13 @@ export class SettingsService {
     }
   }
 
+  /** The file of a refused home cannot be proved unchanged either: then the refusal is the answer, with what to do about it. */
+  private refuseRecoverySource(): never {
+    bindAveHomeAuthority(this.settingsPath)();
+    if (isAveHomeConfigurationRefused(aveHome())) throw new AveHomeConfigurationRefusedWriteError(this.settingsPath);
+    throw new Error("Settings changed during recovery");
+  }
+
   private async saveSettings(
     settings: AppSettings, recovery: SettingsRecovery | undefined, identities: ReadonlyMap<string, string | null>,
     hold: SettingsRecovery["absentLedger"], publish?: () => void, validatedContent = false, validatePublication?: () => void,
@@ -2997,7 +3004,7 @@ export class SettingsService {
             receiptCurrent = await recordLegacySettingsSupersession(marketplaceLedgerPath(), this.settingsPath,
               Object.fromEntries(selectionChanges), identity, stagePath, beforeDiscard);
           }, committed);
-        if (!replaced) throw new Error("Settings changed during recovery");
+        if (!replaced) this.refuseRecoverySource();
       } catch (error) {
         if (!isCommittedAtomicWriteError(error)) throw error;
         if (!this.settingsRecoverySourceMatches(bytes) || !verify(selectionChanges.map(([key]) => key))) {

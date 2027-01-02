@@ -248,7 +248,7 @@ describe("installed content mutation admission", () => {
       return replace(...args);
     });
     const directory = vi.spyOn(windowsPathFacts, "holdWindowsDirectory").mockImplementation((dir) => {
-      if (dir === fixture.root && phase === "directory guard") return Promise.reject(failure);
+      if (dir === dirname(path) && phase === "directory guard") return Promise.reject(failure);
       return hold(dir);
     });
     const backupWriter = vi.spyOn(featureNamespace, "writeAuthorityFileAtomicAtPath").mockImplementation((...args) => {
@@ -260,7 +260,7 @@ describe("installed content mutation admission", () => {
     const { openSync: open, fsyncSync: sync } = await vi.importActual<typeof filesystem>("node:fs");
     const openStage = vi.spyOn(filesystem, "openSync").mockImplementation((...args) => {
       const fd = open(...args);
-      if (phase === "staging" && typeof args[0] === "string" && args[0].startsWith(join(fixture.root, `.${basename(path)}.`))
+      if (phase === "staging" && typeof args[0] === "string" && args[0].startsWith(join(dirname(path), `.${basename(path)}.`))
         && args[1] === "wx") {
         stagePath = args[0];
         stageFd = fd;
@@ -340,7 +340,7 @@ describe("installed content mutation admission", () => {
       const { openSync: open, fsyncSync: sync, renameSync: rename, lstatSync: lstat } = await vi.importActual<typeof filesystem>("node:fs");
       const openStage = vi.spyOn(filesystem, "openSync").mockImplementation((file, flags, mode) => {
         const fd = open(file, flags, mode);
-        if (typeof file === "string" && file.startsWith(join(fixture.root, `.${basename(path)}.`)) && flags === "wx") {
+        if (typeof file === "string" && file.startsWith(join(dirname(path), `.${basename(path)}.`)) && flags === "wx") {
           stage = { path: file, fd };
         }
         return fd;
@@ -491,7 +491,7 @@ describe("installed content mutation admission", () => {
       if (source === "appeared after load") {
         try {
           expect(boot.view.marketplaceRecoveryPackages).toEqual(["provider:fixture-router"]);
-          expect(bootWrite).toHaveBeenCalledWith(fixture.root);
+          expect(bootWrite).toHaveBeenCalledWith(dirname(path));
           await fs.writeFile(path, original);
         } finally {
           appeared.resolve();

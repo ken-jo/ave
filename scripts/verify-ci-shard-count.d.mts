@@ -8,6 +8,7 @@ export interface CiSuitePlan {
   testOnlyChanges?: GitRawDiffEntry[];
   /** The event whose affected selection was fully traced; absent means best-effort. */
   tracedEvent?: "pull_request";
+  schedulingOnly?: true;
   /** Every path a pull request changes, both names of a rename included; absent when the diff is unresolved. */
   changedPaths?: string[];
 }

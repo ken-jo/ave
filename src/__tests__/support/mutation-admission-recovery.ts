@@ -152,7 +152,7 @@ export async function checkRecoverySource(
         : commit.mock.results[0]?.value;
       await entered.promise;
       if (process.platform === "win32") {
-        expect(startupHold).toHaveBeenCalledWith(root);
+        expect(startupHold).toHaveBeenCalledWith(dirname(path));
         await fs.writeFile(path, readable);
         release.resolve();
       }
@@ -375,7 +375,7 @@ export async function checkRecoveryMatrix(
   const bootWrites = missingFileAction ? vi.spyOn(windowsPathFacts, "holdWindowsDirectory") : undefined;
   let bootWriteStarted = false;
   const first = await reopenRecovery(options, packageRoot).finally(() => {
-    bootWriteStarted = bootWrites?.mock.calls.some(([dir]) => dir === root) ?? false;
+    bootWriteStarted = bootWrites?.mock.calls.some(([dir]) => dir === dirname(path)) ?? false;
     bootWrites?.mockRestore();
   });
   const recordPath = join(packageRoot, "recovery-identities.json");

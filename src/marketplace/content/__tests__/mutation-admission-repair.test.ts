@@ -333,7 +333,7 @@ describe("installed content mutation admission", () => {
       }
       if (action === "fence") return;
       const backups = (await readdir(dirname(seedableSettingsFile()))).filter((file) => file.endsWith(".bak"));
-      expect(backups.map((file) => readFileSync(join(fixture.root, file)))).toEqual([original]);
+      expect(backups.map((file) => readFileSync(join(dirname(seedableSettingsFile()), file)))).toEqual([original]);
       expect(readFileSync(payload)).toEqual(payloadBytes);
       const repaired = makeSettings();
       expect(repaired.getSavedMarketplaceContentSelection()).not.toHaveProperty("repair");
@@ -425,34 +425,37 @@ describe("installed content mutation admission", () => {
     expect(new SettingsService(options).get("marketplace").installedProviderPresets).toEqual([]);
   });
 
-  it.runIf(process.platform === "win32")("refuses corrupt settings recovery through a profile junction", async () => {
+  it.runIf(process.platform === "win32")("refuses corrupt settings recovery through a settings folder junction", async () => {
     await bootFixture();
-    const profile = join(fixture.fixtureRoot, "profile");
-    const alias = join(fixture.fixtureRoot, "profile-alias");
-    await fs.mkdir(profile);
-    await fs.symlink(profile, alias, "junction");
+    const path = seedableSettingsFile();
+    const folder = dirname(path);
+    const target = join(fixture.fixtureRoot, "settings-folder");
+    await fs.rename(folder, target);
+    await fs.symlink(target, folder, "junction");
     const corrupt = "{broken";
-    await fs.writeFile(seedableSettingsFile(), corrupt);
-    const settings = new SettingsService({ userDataPath: alias, encryption: unavailableSecretEncryption, secretPolicy: "development" });
+    await fs.writeFile(path, corrupt);
+    const files = (await fs.readdir(target)).sort();
+    const settings = new SettingsService({ userDataPath: fixture.root, encryption: unavailableSecretEncryption, secretPolicy: "development" });
     await expect(settings.patch({ marketplace: { updateCheckIntervalMs: 0 } })).rejects.toThrow("directory could not be verified");
-    expect(await fs.readdir(profile)).toEqual(["ave-settings.json"]);
-    expect(readFileSync(seedableSettingsFile(), "utf8")).toBe(corrupt);
+    expect((await fs.readdir(target)).sort()).toEqual(files);
+    expect(readFileSync(path, "utf8")).toBe(corrupt);
   });
 
-  it.runIf(process.platform === "win32")("refuses recovery after the profile directory is replaced with the same corrupt bytes", async () => {
+  it.runIf(process.platform === "win32")("refuses recovery after the settings folder is replaced with the same corrupt bytes", async () => {
     await bootFixture();
-    const profile = join(fixture.fixtureRoot, "profile");
-    const prior = join(fixture.fixtureRoot, "prior-profile");
-    await fs.mkdir(profile);
+    const path = seedableSettingsFile();
+    const folder = dirname(path);
+    const prior = join(fixture.fixtureRoot, "prior-settings-folder");
     const corrupt = "{broken";
-    await fs.writeFile(seedableSettingsFile(), corrupt);
-    const settings = new SettingsService({ userDataPath: profile, encryption: unavailableSecretEncryption, secretPolicy: "development" });
-    await fs.rename(profile, prior);
-    await fs.mkdir(profile);
-    await fs.writeFile(seedableSettingsFile(), corrupt);
+    await fs.writeFile(path, corrupt);
+    const files = (await fs.readdir(folder)).sort();
+    const settings = new SettingsService({ userDataPath: fixture.root, encryption: unavailableSecretEncryption, secretPolicy: "development" });
+    await fs.rename(folder, prior);
+    await fs.cp(prior, folder, { recursive: true });
     await expect(settings.patch({ marketplace: { updateCheckIntervalMs: 0 } })).rejects.toThrow("directory could not be verified");
-    expect(await fs.readdir(profile)).toEqual(["ave-settings.json"]);
-    expect(await fs.readdir(prior)).toEqual(["ave-settings.json"]);
+    expect((await fs.readdir(folder)).sort()).toEqual(files);
+    expect((await fs.readdir(prior)).sort()).toEqual(files);
+    expect(readFileSync(path, "utf8")).toBe(corrupt);
   });
 
   it.runIf(process.platform === "win32")("isolates selected provider credentials while retirement is deferred", async () => {

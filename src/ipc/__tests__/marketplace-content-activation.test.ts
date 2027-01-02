@@ -1,7 +1,7 @@
-import { useConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
+import { usePreparedConfigurationHome } from "../../__tests__/support/configuration-owner.js";
 import { wirePackageGenerations } from "../../__tests__/support/package-generations.js";
 
-useConfigurationOwner();
+usePreparedConfigurationHome();
 
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -539,8 +539,9 @@ describe("createContentActivation", () => {
         files, contentSha256: treeDigest(files), content: { kind, connection: declaration }, minAppVersion: "0.1.0", hostProtocol: null,
       };
     };
+    settingsService = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
     const options = {
-      root: join(userDataPath, "packages"), activation: createContentActivation(deps),
+      root: join(userDataPath, "packages"), activation: createContentActivation({ ...deps, settingsService }),
       settingsSelections: () => settingsService.getSavedMarketplaceContentSelection(),
     };
     const store = await ContentStore.open(options);

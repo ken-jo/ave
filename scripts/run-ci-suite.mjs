@@ -5,6 +5,7 @@
 import { spawnSync } from "node:child_process";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join, posix } from "node:path";
+import { matchesSchedulingPlan, schedulingPlan } from "./lib/ci-scheduling.mjs";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
 import { parseGitRawDiff } from "./hooks/pre-push-ref-updates.mjs";
@@ -388,6 +389,8 @@ export function planCiSuite(eventName, { headRef, baseRef } = {}) {
     };
   }
   const mustRunTests = expandMustRunTests(mustRunDocument, trackedTests, changes.entries.map(({ path }) => path));
+  const scheduling = schedulingPlan({ baseRef, changes: changes.entries, trackedTests, mustRunTests });
+  if (scheduling) return scheduling;
   const textCache = new Map();
   const { traced, ...plan } = selectCiTests({
     changes: changes.entries,
@@ -428,13 +431,13 @@ export function isRendererOnly(paths) {
   return paths.length > 0 && paths.every((path) => path !== "src/ui/renderer/types.ts" && RENDERER_DIRECTORIES.some((prefix) => path.startsWith(prefix)));
 }
 
-// Only pull requests proven renderer-only omit native regression runners, however many
-// tests they reach. Unknown paths and every other event retain all platforms.
+// Only proven renderer-only or CI scheduling changes can omit native regressions on main PRs.
 export function platformChecksRequired(eventName, plan, changes, baseRef) {
   if (eventName !== "pull_request" || !Array.isArray(changes) || changes.some(({ status }) => /^[RC]/u.test(status))) return true;
   // A selected suite may require a platform job outside the integration shortcut.
   if (baseRef?.startsWith("integration/")) return plan.testOnlyFiles !== undefined;
-  return !isRendererOnly(changes.map(({ path }) => path));
+  const paths = changes.map(({ path }) => path);
+  return !isRendererOnly(paths) && !matchesSchedulingPlan(plan, paths, baseRef);
 }
 
 function describeRun(plan, coverage) {

@@ -3,6 +3,13 @@ import { BaseSequencer, type TestSpecification } from "vitest/node";
 import { normalizePath } from "vite";
 import linuxTestTimes from "./linux-test-times.json" with { type: "json" };
 
+// Keep CI scheduling separate from Vitest collection, setup and project definitions.
+export function ciSequence() {
+  if (process.env.AVE_WINDOWS_TEST_PLAN && process.env.AVE_WINDOWS_TEST_SHARD) return { sequencer: WindowsBatchSequencer };
+  if (process.env.AVE_CI_WEIGHTED_SHARDS === "1") return { sequencer: CiVitestSequencer };
+  return undefined;
+}
+
 const FALLBACK_MS = 1000;
 const timings = linuxTestTimes.files as Record<string, number>;
 

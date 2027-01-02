@@ -2,6 +2,7 @@
 import { spawnSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { matchesSchedulingPlan } from "./lib/ci-scheduling.mjs";
 import { pathToFileURL } from "node:url";
 import { testOnlyFilesFromPlan } from "./lib/ci-test-only-selection.mjs";
 import { NATIVE_TIER_TESTS } from "./lib/vitest-tiers.mjs";
@@ -72,6 +73,10 @@ export function planVitestTiers({ eventName, baseRef, plan, changedPaths }) {
     return isRendererOnly(changedPaths) ? { native: false, reason: "a renderer-only change reaches no native test" } : all("the full plan runs every tier");
   }
   if (decoded.tracedEvent !== eventName) return all("the affected plan is best-effort");
+  if (decoded.schedulingOnly) {
+    return matchesSchedulingPlan(decoded, changedPaths, baseRef)
+      ? { native: false, reason: decoded.reason } : all("the scheduling plan does not match the diff");
+  }
   const infrastructure = changedPaths.find(path => TIER_INFRASTRUCTURE.includes(path));
   if (infrastructure) return all(`${infrastructure} defines the tiers`);
   const planned = tests => decoded.tests.find(test => tests.includes(test));
