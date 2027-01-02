@@ -282,6 +282,7 @@ vi.mock("../../permissions/windows-confinement-evidence.js", () => {
   return { observeWindowsBackend: vi.fn(() => observation), reportWindowsBackendLoss: vi.fn(), parserStartsWithoutProxy: vi.fn(() => false) };
 });
 
+import { savedFileDenies } from "../../permissions/rules/scoped-rule-matcher.js";
 import { prepareMxcShellLaunch, rowsWithinLaunchScope, type PrepareMxcShellLaunchInput } from "../mxc-shell-launch.js";
 import { observeWindowsBackend, parserStartsWithoutProxy, reportWindowsBackendLoss } from "../../permissions/windows-confinement-evidence.js";
 import { createContainedShellLifecycle } from "../contained-shell-lifecycle.js";
@@ -328,6 +329,8 @@ beforeEach(() => {
 });
 registerMxcShellLaunchAdmissionFixture("tok");
 const INPUT = {
+  savedFileDenies: undefined,
+  secretsClosedIn: undefined,
   egressToken: "tok",
   commandLine: "cmd.exe /d /c echo hi",
   cwd: WS,
@@ -517,6 +520,33 @@ describe("prepareMxcShellLaunch", () => {
       proxyUrl: "http://127.0.0.1:60080",
       gitDiscovery: { ceiling },
     })).toThrow(t("sandboxPolicy.windowsGitDiscoveryCeilingRefused", { path: ceiling ?? "" }));
+  });
+
+  it.runIf(process.platform === "win32")("closes the files of saved rules, or names the rule it cannot hold, and closes nothing for a parser", async () => {
+    relay();
+    vi.spyOn(windowsDriveLocality, "queryDriveIdentity").mockReturnValue({ local: true });
+    for (const name of ["key.txt", "keep.txt"]) onDrive(winPath.join(WS, name), "file");
+    const launched = async (over: Partial<PrepareMxcShellLaunchInput>) => {
+      const lifecycle = createContainedShellLifecycle();
+      try {
+        const launch = await prepareMxcShellLaunch({ ...INPUT, ...over }, lifecycle);
+        return { filesystem: decodeRequest(launch.argv).filesystem, closed: launch.closedFiles };
+      } finally { await lifecycle.dispose(); }
+    };
+    const rules = (...patterns: readonly string[]) => savedFileDenies(WS, patterns.map(pattern => ({ pattern, action: "deny" as const })));
+    const { filesystem, closed } = await launched({ savedFileDenies: rules("Read(key.txt)", "Edit(keep.txt)") });
+    expect(filesystem.deniedPaths.map((path: string) => path.toLowerCase())).toEqual([winPath.join(WS, "key.txt").toLowerCase()]);
+    expect(filesystem.readonlyPaths.map((path: string) => path.toLowerCase())).toContain(winPath.join(WS, "keep.txt").toLowerCase());
+    expect(closed.map(({ rule }) => rule)).toEqual(["Read(key.txt)", "Edit(keep.txt)"]);
+    const parser = await launched({ savedFileDenies: rules("Read(key.txt)"), rowScope: [WS] });
+    expect([parser.filesystem.deniedPaths ?? [], parser.closed]).toEqual([[], []]);
+    expect((await launched({ savedFileDenies: rules("Read(//server/share/key.txt)", "Read(key.txt)") })).closed.map(({ rule }) => rule)).toEqual(["Read(key.txt)"]);
+    // A place that the container cannot take stops a command only when it lies in one of the command's folders.
+    const inside = winPath.join(WS, "aux.txt"), outside = winPath.join(winPath.dirname(WS), "elsewhere", "aux.txt");
+    for (const path of [inside, outside]) onDrive(path, "file");
+    const beside = await launched({ savedFileDenies: rules(`Read(${outside.replaceAll("\\", "/")})`, "Read(key.txt)") });
+    expect(beside.closed.map(({ rule }) => rule)).toEqual(["Read(key.txt)"]);
+    await expect(launched({ savedFileDenies: rules("Read(aux.txt)") })).rejects.toThrow("Read(aux.txt)");
   });
 
   it.runIf(process.platform === "win32")("refuses a project whose parent would split the Git ceiling", async () => {

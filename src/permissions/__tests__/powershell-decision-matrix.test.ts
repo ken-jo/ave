@@ -55,7 +55,7 @@ const MATRIX: readonly (readonly [string, string, string, string, string])[] = [
   [String.raw`Remove-Item -Path HKCU:\Soft*`, PROTECTED, PROTECTED, PROTECTED, PROTECTED],
   ["Set-Content -Path HKCU`:\\Soft\\x -Value y", ASK, ALLOW, PROTECTED, PROTECTED],
   ["Remove-Item -Path *.txt", PROTECTED, PROTECTED, PROTECTED, PROTECTED],
-  ["Get-Content *.csv", SANDBOX, SANDBOX, SANDBOX, SANDBOX],
+  ["Get-Content *.csv", READ_ONLY, READ_ONLY, SANDBOX, SANDBOX],
   ["Get-ChildItem *.txt", READ_ONLY, READ_ONLY, READ_ONLY, READ_ONLY],
   ["Get-ChildItem x.txt", READ_ONLY, READ_ONLY, READ_ONLY, READ_ONLY],
   ["Remove-Item .git/hooks/*", PROTECTED, PROTECTED, PROTECTED, PROTECTED],

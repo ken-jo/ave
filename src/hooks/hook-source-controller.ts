@@ -4,7 +4,7 @@ import { bindAveHomeAuthority, bindAveHomeFilesSync, replaceAveHomeAuthorityFile
 import { basename, dirname, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { t } from "../i18n/index.js";
-import { asidePath, defaultLockfilePath, disableHook, isOlderThan, readHookList, readHookListForChange, readLockfile, reportProjectHooksOff, reportUnconfirmedHooks, setHookListAside, UNREAD_HOOK_SHA256, type DiscoveredHook } from "./hook-discovery.js";
+import { asidePath, defaultLockfilePath, disableHook, isOlderThan, isSameHooksDir, readHookList, readHookListForChange, readLockfile, reportProjectHooksOff, reportUnconfirmedHooks, setHookListAside, UNREAD_HOOK_SHA256, type DiscoveredHook } from "./hook-discovery.js";
 import { HOOKS_CONFIG_FILENAME, lookAtActiveHooks } from "./hook-config-trust.js";
 import { refusingEntries, type HookConfigEntry } from "./hook-config.js";
 import { acceptHookTrust, disableHookTrust, hookEntrySummary, listHookTrustState, type HookTrustCommandOptions, type HookTrustCommandResult, type HookTrustRow } from "./hook-trust-commands.js";
@@ -41,12 +41,19 @@ function optionsFor(source: HookSourceLocation, controller: SourceController): H
     ...(source.id === "user" ? {} : { sourceId: source.id }), hookSource: source.kind };
 }
 
+function isUserHooksDir(hooksDir: string, controller: SourceController): boolean {
+  const user = controller.sources.get("user")?.hooksDir;
+  return user !== undefined && isSameHooksDir(hooksDir, user);
+}
+
 // Every project hook read starts here: a project whose protected names are unresolved after a sandboxed run has no hook source.
-function projectLocation(root: string): HookSourceLocation | undefined {
+// The folder above the Ave home is no project for hooks: its `.ave/hooks` is the person's own folder, loaded and reviewed as that.
+function projectLocation(root: string, controller: SourceController): HookSourceLocation | undefined {
   let canonical: string;
   try { canonical = realpathSync(root); } catch { return undefined; }
   if (!isHostWorkspaceConsumable(canonical)) return undefined;
   const hooksDir = join(canonical, ".ave", "hooks");
+  if (isUserHooksDir(hooksDir, controller)) return undefined;
   return { id: `project:${canonical}`, kind: "project", projectRoot: canonical, hooksDir, disabledDir: join(hooksDir, ".disabled") };
 }
 
@@ -151,8 +158,8 @@ export function registerHookSourceController(manager: ScriptHookManager, policy:
     let root = resolve(cwd);
     for (;;) {
       const hooksDir = join(root, ".ave", "hooks");
-      if (!isEntryMissing(hooksDir)) {
-        const source = projectLocation(root);
+      if (!isEntryMissing(hooksDir) && !isUserHooksDir(hooksDir, controller)) {
+        const source = projectLocation(root, controller);
         if (!source) return [];
         controller.sources.set(source.id, source);
         const loaded = trustedSource(source, controller);
@@ -175,12 +182,12 @@ export function listRuntimeHookTrustState(manager: ScriptHookManager, projectRoo
   const controller = controllers.get(manager);
   if (!controller) return listHookTrustState({ showText: true });
   if (projectRoot) {
-    const source = projectLocation(projectRoot);
+    const source = projectLocation(projectRoot, controller);
     if (source) controller.sources.set(source.id, source);
   }
   const active: HookTrustRow[] = [];
   const disabled: HookTrustRow[] = [];
-  const currentProject = projectRoot ? projectLocation(projectRoot) : undefined;
+  const currentProject = projectRoot ? projectLocation(projectRoot, controller) : undefined;
   for (const source of controller.sources.values()) {
     if (source.kind === "project" && source.id !== currentProject?.id) continue;
     if (source.kind !== "user" && isEntryMissing(source.hooksDir) && !existsSync(source.disabledDir)) continue;
@@ -214,7 +221,7 @@ export async function reviewRuntimeHookTrust(manager: ScriptHookManager, request
   }
   const source = controller.sources.get(request.sourceId);
   if (!source || controller.policy.allowManagedHooksOnly) return { ok: false, error: "managed-hook-policy" };
-  if (source.kind === "project" && (!currentProjectRoot || projectLocation(currentProjectRoot)?.id !== source.id)) {
+  if (source.kind === "project" && (!currentProjectRoot || projectLocation(currentProjectRoot, controller)?.id !== source.id)) {
     return { ok: false, error: "hook-review-stale" };
   }
   if (request.action === "set-aside") {
@@ -229,7 +236,7 @@ export async function reviewRuntimeHookTrust(manager: ScriptHookManager, request
     const projectRoot = source.projectRoot;
     const stillReviewed = () => {
       if (controllers.get(manager) !== controller || controller.sources.get(request.sourceId) !== source
-        || controller.policy.allowManagedHooksOnly || !currentProjectRoot || projectLocation(currentProjectRoot)?.id !== source.id) return false;
+        || controller.policy.allowManagedHooksOnly || !currentProjectRoot || projectLocation(currentProjectRoot, controller)?.id !== source.id) return false;
       const listed = listHookTrustState(opts);
       const row = [...listed.active, ...listed.disabled].find((entry) => entry.fileName === request.fileName);
       return row !== undefined && row.sha256 === request.expectedSha256;

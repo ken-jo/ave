@@ -240,8 +240,8 @@ const RUNTIME_COMPANIONS: Readonly<Record<string, { readonly runtime: string; re
  * the shell's "not recognized" reads as a missing program, and the model sets out to install it. */
 export function installedRuntimeNotStartedNote(output: string, exitCode: number | null | undefined, installed: ShellPathRuntimes["installed"]): string | undefined {
   if (exitCode === 0 || exitCode === null || exitCode === undefined || installed.length === 0) return undefined;
-  // PowerShell wraps its report at the console width, in separate CLIXML records when its error stream is redirected.
-  const report = output.replace(/(?:_x000D__x000A_<\/S><S S="Error">|\r?\n) */gu, "").replaceAll("&amp;", "&");
+  // PowerShell wraps its report at the console width.
+  const report = output.replace(/\r?\n */gu, "");
   const targets = [...report.matchAll(/ObjectNotFound: \(([^()]+):String\) \[\], CommandNotFoundException/gu)].map(match => match[1] ?? "");
   if (report.includes("ApplicationFailedException")) targets.push(...[...report.matchAll(/'([\w.]+\.(?:exe|cmd))'/giu)].map(match => match[1] ?? ""));
   for (const target of targets) {

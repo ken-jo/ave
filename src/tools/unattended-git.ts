@@ -1,6 +1,7 @@
 import { dirname, resolve } from "node:path";
 import { shellQuote } from "../lib/shell-resolver.js";
 import { issuePrivateRead, type PrivateReadGrant } from "../permissions/sandbox-home-registry.js";
+import { ConversationShellRouteChangedError } from "../permissions/host-shell-execution-plan-issuance.js";
 import { createPrivateReadHome } from "../permissions/sandbox-process-home.js";
 import { createHostGit } from "../work-board/workflow/host-git.js";
 import { type PrePushHook, runUnattendedGitStep } from "../work-board/workflow/repository-remote.js";
@@ -26,11 +27,16 @@ export interface UnattendedGitRun {
 export async function runUnattendedGitLine(line: UnattendedGitLine, run: UnattendedGitRun): Promise<ToolExecutionResult> {
   const git = createHostGit({ timeoutMs: run.timeoutMs });
   const output: string[] = [];
-  let cwd = run.cwd, code = 0, stopped: ToolExecutionResult | undefined;
+  let cwd = run.cwd, code = 0, began = false, stopped: ToolExecutionResult | undefined;
   const tell = (text: string): void => { if (text.trim() !== "") output.push(text.trimEnd()); };
   const isolated = async (command: string, folder = cwd, privateRead?: PrivateReadGrant): Promise<{ ok: boolean; output: string; started: boolean }> => {
-    const result = await run.execute(command, folder, privateRead);
+    const result = await run.execute(command, folder, privateRead).catch((error: unknown): ToolExecutionResult => {
+      // Judging the line again starts it from its first part, so only a line that did nothing yet may go back.
+      if (!began || !(error instanceof ConversationShellRouteChangedError)) throw error;
+      return { output: error.message, isError: true, metadata: { sandboxed: false, sandboxAttempted: true, isolation: "unavailable" } };
+    });
     const returned = result.metadata?.returncode;
+    began ||= typeof returned === "number" || result.metadata?.timedOut === true || result.metadata?.aborted === true;
     // Without an exit code of its own the part was refused or cut short, so nothing after it may run.
     if (typeof returned !== "number" || result.metadata?.timedOut === true || result.metadata?.aborted === true) stopped = result;
     code = typeof returned === "number" ? returned : 1;
@@ -61,7 +67,7 @@ export async function runUnattendedGitLine(line: UnattendedGitLine, run: Unatten
         const home = createPrivateReadHome();
         const result = violation !== null ? { ok: false, output: violation } : await runUnattendedGitStep({
           git, cwd: folder, privateFolder: home.path, ...run.work,
-          runIsolatedGit: (commands, readable) => isolated(isolatedGitCommand(commands, run.dialect), folder, readable === undefined ? undefined : issuePrivateRead(home.path, readable)), timeoutMs: run.timeoutMs, ...(run.signal ? { signal: run.signal } : {}), isolatedCanWrite: run.isolatedCanWrite, contacts: run.contacts,
+          runIsolatedGit: (commands, readable) => isolated(isolatedGitCommand(commands, run.dialect), folder, readable === undefined ? undefined : issuePrivateRead(home.path, readable)), timeoutMs: run.timeoutMs, ...(run.signal ? { signal: run.signal } : {}), isolatedCanWrite: run.isolatedCanWrite, contacts: () => { began = true; run.contacts(); },
           runPrePush: hook => isolated(prePushCommand(hook, run.dialect), folder, issuePrivateRead(home.path, dirname(hook.list))),
         }, at.step).finally(() => home.cleanup());
         tell(result.output);

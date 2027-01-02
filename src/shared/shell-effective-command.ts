@@ -162,6 +162,8 @@ export interface ShellLeaf {
   hasExpansion: boolean;
   argvHasExpandableDollar: boolean[];
   strippedWrappers: string[];
+  /** Those of them that a path names, as written. */
+  wrapperPrograms?: string[];
   assignments: string[];
   raw: string;
 }
@@ -176,6 +178,8 @@ function standardDescriptorDuplication(redirect: ShellRedirect): boolean {
 export function commandLeaf(command: ShellCommand, effective = effectiveShellCommand(command)): ShellLeaf {
   const allWords = [...command.words, ...command.assignments.flatMap((assignment) => [assignment.value, ...(assignment.elements ?? [])]),
     ...command.redirects.flatMap((redirect) => [...(redirect.target ? [redirect.target] : []), ...(redirect.data ? [redirect.data] : [])])];
+  const before = effective.wrappers.length === 0 ? [] : command.words.slice(0, command.words.length - effective.words.length).map(displayShellWord);
+  const wrapperPrograms = before.filter((word) => namesCommandPath(word) && SHELL_EXECUTION_WRAPPERS.has(stripCommandPath(word)));
   return {
     argv: effective.words.map(displayShellWord),
     redirectTargets: command.redirects.filter((redirect) => redirect.effect === "write" && redirect.target).map((redirect) => displayShellWord(redirect.target!)),
@@ -190,6 +194,7 @@ export function commandLeaf(command: ShellCommand, effective = effectiveShellCom
       part.kind === "arithmetic-data" || part.kind === "substitution")),
     argvHasExpandableDollar: effective.words.map((word) => word.parts.some((part) => part.kind !== "literal")),
     strippedWrappers: [...effective.wrappers],
+    ...(wrapperPrograms.length > 0 ? { wrapperPrograms } : {}),
     assignments: [...command.assignments, ...effective.environment].map((assignment) => `${assignment.name}=${displayShellWord(assignment.value)}`),
     raw: command.source.raw,
   };

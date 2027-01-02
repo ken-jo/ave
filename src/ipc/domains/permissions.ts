@@ -1,5 +1,6 @@
 import { getPolicyHome } from "../../shared/policy-home.js";
 import { placesBeyondLinuxLimit } from "../../permissions/linux-saved-file-denies.js";
+import { placesBeyondWindowsLimit } from "../../permissions/windows-closed-files.js";
 import { seatbeltHoldsFileDeny } from "../../permissions/seatbelt-profile.js";
 import { posixPolicyLookups } from "../../permissions/mxc-posix.js";
 import { isolatedFileDenies, savedFileDenies } from "../../permissions/rules/scoped-rule-matcher.js";
@@ -772,9 +773,11 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
       deps.toolRegistry.setDenyRules(pm.getVisibilityDenyRules());
       // No explicit broadcast; PermissionManager.addAlwaysAllowed/DeniedPersist fire broadcastConfigChanged via the boot-wired setter.
       let places: number | undefined;
-      if (process.platform === "linux" && parsed.action === "deny" && /^(?:Read|Edit)\(.*[*?]/u.test(parsed.pattern)) {
+      if ((process.platform === "linux" || process.platform === "win32") && parsed.action === "deny" && /^(?:Read|Edit)\(.*[*?]/u.test(parsed.pattern)) {
         const project = conversationLoop.getSessionExecutionCwd();
-        places = await placesBeyondLinuxLimit(isolatedFileDenies(savedFileDenies(project, [parsed])), project, posixPolicyLookups(getPolicyHome(), false));
+        const denies = isolatedFileDenies(savedFileDenies(project, [parsed]));
+        places = process.platform === "win32" ? await placesBeyondWindowsLimit(denies, project)
+          : await placesBeyondLinuxLimit(denies, project, posixPolicyLookups(getPolicyHome(), false));
       }
       return { ok: true, rule: { pattern: parsed.pattern, action: parsed.action }, ...(places === undefined ? {} : { placesBeyondLimit: places }) };
     } catch (err) {

@@ -3,7 +3,7 @@ import "../../../../../test/renderer/setup.js";
 import { installMockAveApi, MOCK_DEFAULT_SETTINGS, mockJudgeGet } from "../../../../../test/renderer/mock-ave-api.js";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState, type ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { cleanup } from "@testing-library/react";
 
 // The real preload surface is used by the gesture test below; its ipcRenderer is routed to a fake main per test.
@@ -916,13 +916,12 @@ describe("PermissionsTab — OS sandbox toggle and capability rendering", () => 
     });
   });
 
-  it.each(["darwin", "linux", "win32"] as const)("says which secret files programs cannot read with nobody there, only where that holds: %s", async platform => {
+  it.each(["darwin", "linux", "win32"] as const)("says which secret files programs cannot read with nobody there: %s", async platform => {
     const ave = installApi([]);
     ave.permission.sandboxCapability.mockResolvedValue({ ...await ave.permission.sandboxCapability(), platform });
     await act(async () => { render(<PermissionsTab />); });
     await screen.findByTestId("os-sandbox-toggle");
     const line = screen.queryByTestId("permissions-unattended-secrets");
-    if (platform === "win32") { expect(line).toBeNull(); return; }
     for (const name of [".npmrc", "test, tests, __tests__", "testdata"]) expect(line).toHaveTextContent(name);
   });
 
@@ -2342,7 +2341,10 @@ describe("PermissionsTab unified permission rules", () => {
     expect(row("Read(notes/**)")).not.toHaveTextContent(t("permissionsTab.readDenyReach"));
   });
 
-  it("says at once when a saved pattern finds more than the isolation can hold", async () => {
+  it.each(["linux", "win32"] as const)("says at once when a saved pattern finds more than the isolation can hold: %s", async platform => {
+    const previousPlatform = window.avePlatform;
+    window.avePlatform = { platform, isDarwin: false, windowControls: windowControlsPlacement(platform) };
+    onTestFinished(() => { window.avePlatform = previousPlatform; });
     const api = installApi([[]]);
     (api.permission.addRule as unknown as ReturnType<typeof vi.fn>).mockResolvedValue({ ok: true, rule: { pattern: "Read(**/*.md)", action: "deny" }, placesBeyondLimit: 2198 });
     await act(async () => { render(<PermissionsTab />); });
@@ -2350,7 +2352,8 @@ describe("PermissionsTab unified permission rules", () => {
     fireEvent.click(screen.getByTestId("permissions-rule-action"));
     fireEvent.click(screen.getByRole("option", { name: t("permissionsTab.actionDeny") }));
     await act(async () => { fireEvent.click(screen.getByTestId("permissions-rule-add")); });
-    expect(screen.getByTestId("permissions-rule-input-error")).toHaveTextContent(t("permissionsTab.ruleFindsTooMuch", { count: 2198 }));
+    expect(screen.getByTestId("permissions-rule-input-error")).toHaveTextContent(platform === "win32"
+      ? t("permissionsTab.ruleFindsTooMuchWindows", { count: 2198, limit: 400 }) : t("permissionsTab.ruleFindsTooMuch", { count: 2198 }));
   });
 
   it.each(["en", "ko"] as const)("says a saved exact or prefix shell rule runs matching commands outside the sandbox unasked in %s", async (locale) => {

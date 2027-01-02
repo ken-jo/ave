@@ -2,13 +2,14 @@
  * stdout/status out, admitted cwd/env and teardown. The holder adapter is mocked; its layout has its own tests. */
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
-import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../../i18n/runtime.js";
 import type { RunnableHook } from "../script-hook-runner.js";
 import type { ScriptHookStdin } from "../script-hook-types.js";
+import { defaultHooksDir } from "../hook-discovery.js";
 import { buildHostShellExecutionPlan, type HostShellExecutionPlan } from "../../permissions/host-shell-execution-plan.js";
 import { mxcShellCapability, planWindowsSandbox, windowsProxyOnlyCapability, windowsSubstrateFor, type WindowsSandboxPlanInputs } from "../../boot/steps/windows-sandbox-plan.js";
 import { deferred } from "../../__tests__/support/deferred.js";
@@ -438,6 +439,34 @@ describe("user hook follows its admitted host-shell plan", () => {
       }
     },
   );
+
+  it("lets only a hook that starts in the folder of the person's hooks read that folder", async () => {
+    const capability = await vi.importActual<typeof import("../../permissions/sandbox-capability.js")>("../../permissions/sandbox-capability.js");
+    const own = defaultHooksDir(), elsewhere = projectDir;
+    mkdirSync(own, { recursive: true });
+    try {
+      const { substrate } = planWindowsSandbox({ shellRequested: true, workerRequested: false, windowsBuild: null, mxc: { state: "available" } });
+      capability.setShellSandboxRequestedAtBoot(true);
+      capability.setActiveSandboxCapability(windowsProxyOnlyCapability(substrate));
+      capability.setWindowsSandboxSubstrate(substrate, mxcShellCapability(), undefined, undefined, true);
+      const plan = capability.getHostShellExecutionPlan();
+      for (const configDir of [own, elsewhere]) {
+        state.holderSpawn.mockClear();
+        state.holderSpawn.mockResolvedValue(fakeHolder({ stdout: '{"action":"allow","reason":"holder ran"}' }).holder);
+        await runOneHookScript({ ...userHook(["powershell.exe", "-File", ".\\check.ps1"]), configDir }, PAYLOAD, admitUnder(plan));
+        const input = state.holderSpawn.mock.calls[0]?.[0] as { cwd: string; allowRead: string[]; allowWrite: string[]; floorPierces?: string[] };
+        const folder = configDir === own ? [input.cwd] : undefined;
+        expect(input.allowRead).toEqual(folder ?? []);
+        expect(input.floorPierces).toEqual(folder);
+        expect(input.allowWrite).not.toContain(own);
+      }
+    } finally {
+      rmSync(own, { recursive: true, force: true });
+      capability.__resetActiveSandboxCapabilityForTest();
+      capability.__resetSandboxRequestedAtBootForTest();
+      capability.__resetWindowsSandboxSubstrateForTest();
+    }
+  });
 
   it("keeps a pending container hook approval across a launcher capability refresh", async () => {
     const capability = await vi.importActual<typeof import("../../permissions/sandbox-capability.js")>("../../permissions/sandbox-capability.js");
