@@ -11,11 +11,14 @@ afterAll(() => { rmSync(home, { recursive: true, force: true }); });
 
 function decide(command: string): { decision: string; reason: string; structure: string } {
   const child = spawnSync(process.env.AVE_TEST_NODE_EXEC_PATH ?? process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+    import { readFileSync } from "node:fs";
     import { join } from "node:path";
     import { configureHostResources } from "./src/main/host-resources.ts";
     import { PermissionManager } from "./src/permissions/permission-manager.ts";
     import { BashAstValidator } from "./src/main/bash-ast-validator.ts";
-    const [home, command] = process.argv.slice(-2);
+    const home = process.argv.at(-1);
+    // Windows starts no program whose arguments are longer than 32,767 characters.
+    const command = readFileSync(0, "utf8");
     // The Windows drive check starts a helper from the resources; the app sets their place at its start.
     configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
     const manager = new PermissionManager(home + "/permissions.json");
@@ -27,8 +30,8 @@ function decide(command: string): { decision: string; reason: string; structure:
     const structure = new BashAstValidator().validate("bash", { command });
     console.log("ANSWER" + JSON.stringify({ decision, reason, structure: structure.reason ?? structure.decision }));
     process.exit(0);
-  `, "--", home, command], {
-    cwd: process.cwd(), encoding: "utf8", timeout: 45_000, killSignal: "SIGKILL",
+  `, "--", home], {
+    input: command, cwd: process.cwd(), encoding: "utf8", timeout: 45_000, killSignal: "SIGKILL",
     env: { ...process.env, AVE_HOME: join(home, "state"), ELECTRON_RUN_AS_NODE: "1" },
   });
   const answer = child.stdout.split("\n").find((line) => line.startsWith("ANSWER"));
