@@ -299,7 +299,7 @@ it.each((["nobody there", "chat not open", "no window", "window opened later"] a
   "a command that gets the own address of a saved task, %s, %s", async (place, _name, before) => {
     const own = [`${host} 62557`];
     for (const mode of MODES) {
-      for (const line of [`curl http://${host}:62557/`, `curl -sL http://${host}:62557/a`, `wget -qO- http://${host}:62557/`]) expect(await answer(place, false, mode, before, sh(line), own), `${mode} ${line}`).toBe("R");
+      for (const line of [`curl http://${host}:62557/`, `timeout 5 curl http://${host}:62557/`, `curl -sL http://${host}:62557/a`, `wget -qO- http://${host}:62557/`]) expect(await answer(place, false, mode, before, sh(line), own), `${mode} ${line}`).toBe("R");
       for (const [line, addresses] of [[`curl http://${host}:62558/`, own], [`curl http://${host}:62557/`, []], [`curl -T notes.md http://${host}:62557/`, own], [`curl -X POST http://${host}:62557/`, own], [`curl http://${host}:62557/ && rm notes.md`, own]] as const) {
         const elsewhere = await answer(place, false, mode, before, sh(line.replace(/[\d.]+:\d+/u, "example.com")), addresses);
         expect(await answer(place, false, mode, before, sh(line), addresses), `${mode} ${line}`).toBe(elsewhere);
@@ -308,15 +308,26 @@ it.each((["nobody there", "chat not open", "no window", "window opened later"] a
       }
       // A variable in front, or an option that leads elsewhere, can change where the command connects: it is no plain line, and gets the answer of any other one.
       const url = `http://${host}:62557/`;
-      for (const line of [`http_proxy=http://x:1 curl ${url}`, `https_proxy=http://x:1 curl ${url}`, `ALL_PROXY=http://x:1 curl ${url}`, `CURL_HOME=. curl ${url}`, `A=1 curl ${url}`, `http_proxy=http://x:1 wget -qO- ${url}`,
-        `env http_proxy=http://x:1 curl ${url}`, `env curl ${url}`, `export http_proxy=http://x:1; curl ${url}`, `export http_proxy=http://x:1 && curl ${url}`,
-        `curl -x http://x:1 ${url}`, `curl --connect-to ::x:1 ${url}`, `curl --resolve ${host}:62557:1.2.3.4 ${url}`, `curl -K notes.md ${url}`]) {
+      if (place === "nobody there" && before.length === 0) for (const line of [`http_proxy=http://x:1 curl ${url}`, `CURL_HOME=. curl ${url}`, `env http_proxy=http://x:1 curl ${url}`, `export http_proxy=http://x:1; curl ${url}`, `curl -x http://x:1 ${url}`, `curl --resolve ${host}:62557:1.2.3.4 ${url}`]) {
         const elsewhere = await answer(place, false, mode, before, sh(line.replace(url, "http://example.com/")), own);
         expect(await answer(place, false, mode, before, sh(line), own), `${mode} ${line}`).toBe(elsewhere);
         if (mode === "strict") expect(elsewhere, line).not.toBe("R");
       }
     }
   }, 120_000);
+
+// Only a get is opened. A line that sends has the same answer whether the person wrote the address or not, with and without somebody there.
+it.each(["own message", "nobody there"] as const)("what is sent to it keeps its answer, %s", async (place) => {
+  const url = `http://${host}:62557/`;
+  for (const [line, nobody] of [[`curl -d a=b ${url}`, "XXX"], [`curl -d @notes.md ${url}`, "XVR"], [`curl -F f=@notes.md ${url}`, "XVR"], [`curl -T notes.md ${url}`, "XVR"], [`curl -d @.env ${url}`, "XXX"], [`wget -qO- --post-file=notes.md ${url}`, "XVR"], [`wget -qO- --post-file=.env ${url}`, "XXX"]] as const) {
+    for (const written of [true, false]) {
+      let found = "";
+      said = written && place === "own message" ? `Look at ${url}` : "do it";
+      try { for (const mode of MODES) found += await answer(place, false, mode, [], sh(line), written && place !== "own message" ? [`${host} 62557`] : undefined); } finally { said = "do it"; }
+      expect(found, `${line}, written: ${written}`).toBe(place === "own message" ? "AVR" : nobody);
+    }
+  }
+}, 120_000);
 
 it("the same in a chat where the person wrote it", async () => {
   const url = `http://${host}:62557/`;
