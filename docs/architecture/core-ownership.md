@@ -74,6 +74,16 @@ cancels only its connection. The shutdown receipt follows cancellation,
 worker join and release of the profile. The last disconnect allows a
 short idle interval before the listener exits.
 
+For large session lists the confirmed profile owner can rank up to 20,000
+transcripts through the same read channel, independently of the search
+index. The request has a fixed tag and accepts no path. The owner scans
+the pinned directory in batches and queries each leaf relative to that
+handle because an open writer can leave directory entries out of date.
+The host checks the complete set of names, breaks timestamp ties, and
+rechecks ownership, project scope and the displayed files by descriptor.
+Only simultaneous requests share work. Older cores can decline this
+optional ranking. A lost owner or invalid response fails the request.
+
 The confirmed profile service also answers bounded read-only search queries
 against the existing Windows session index. It accepts structured filters
 and search text. An idle inventory can also request up to 128 session IDs
