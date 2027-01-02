@@ -77,7 +77,7 @@ export function createElicitationResolverFactory(deps: {
   onApprovalFailure?: (requestId: string, outcome: ApprovalFailureKind) => void;
 }): (serverId: string) => McpInputRequestResolver {
   return (serverId: string): McpInputRequestResolver => {
-    return async (id: string, request: Record<string, unknown>): Promise<ElicitResult> => {
+    return async (id: string, request: Record<string, unknown>, signal?: AbortSignal): Promise<ElicitResult> => {
       if (!isElicitation(request)) {
         const method = typeof request.method === "string" ? request.method : "(unknown)";
         throw new Error(
@@ -96,6 +96,8 @@ export function createElicitationResolverFactory(deps: {
 
       const requestId = randomUUID();
       const toolName = `mcp:${serverId}:elicitation`;
+      const switchedOff = surroundingSwitchOff();
+      const cardOwner = signal && switchedOff ? AbortSignal.any([signal, switchedOff]) : signal ?? switchedOff;
       const refuse = (outcome: ApprovalFailureKind): ElicitResult => {
         try { deps.onApprovalFailure?.(requestId, outcome); } catch { /* Audit failures cannot change the answer. */ }
         return { action: outcome === "denied" ? "decline" : "cancel" };
@@ -114,7 +116,9 @@ export function createElicitationResolverFactory(deps: {
           source: "mcp",
           createdAt: Date.now(),
           trustOrigin: "plugin-emitted",
-          abortSignal: surroundingSwitchOff(),
+          // The card's owner is the call the server interrupted: it ends when that call ends (the person's stop, the end of
+          // the run) or when its extension is switched off. Without one it would outlive its turn and still take an answer.
+          ...(cardOwner === undefined ? {} : { abortSignal: cardOwner }),
         });
         const admitted = admitApprovalAnswer(decision, { requestId, toolName, toolUseId: undefined });
         if (admitted?.choice !== "allow-once") return refuse(approvalFailureKind(decision) ?? "rejected");

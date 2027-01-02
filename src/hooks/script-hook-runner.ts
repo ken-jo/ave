@@ -35,7 +35,7 @@ import {
   DEFAULT_HOOK_TIMEOUT_MS,
   MAX_HOOK_STDOUT_BYTES,
   type HookEvent,
-  type ScriptHookInvocationResult,
+  type HookFailureReason, type ScriptHookInvocationResult,
   type ScriptHookStdin,
   type ScriptHookStdout,
 } from "./script-hook-types.js";
@@ -216,35 +216,36 @@ export async function runOneHookScript(
     ...(runnable.pluginOwner ? { pluginOwner: runnable.pluginOwner } : {}),
   } as const;
 
-  const deny = (reason: string, extra: Partial<ScriptHookInvocationResult> = {}): ScriptHookInvocationResult => ({
+  const deny = (reason: string, failure: HookFailureReason, extra: Partial<ScriptHookInvocationResult> = {}): ScriptHookInvocationResult => ({
     ...forensics,
     decision: "deny",
     reason,
     rawStdout: "",
     timedOut: false,
+    failure,
     durationMs: Date.now() - start,
     ...extra,
   });
-  if (abortSignal?.aborted) return deny("Hook execution cancelled");
-  if (local && !local.isCurrent(options.cwd)) return deny("Local hook source is unavailable in this workspace");
-  if (directoryError) return deny(directoryError);
+  if (abortSignal?.aborted) return deny("Hook execution cancelled", "cancelled");
+  if (local && !local.isCurrent(options.cwd)) return deny("Local hook source is unavailable in this workspace", "host-error");
+  if (directoryError) return deny(directoryError, "host-error");
 
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > MAX_TIMER_DELAY_MS) {
-    return deny("hook timeout must be a positive supported timer delay");
+    return deny("hook timeout must be a positive supported timer delay", "host-error");
   }
   if (runnable.hookType !== payload.hookType || (payload.event !== undefined && payload.event !== payload.hookType)) {
-    return deny("hook event does not match its input");
+    return deny("hook event does not match its input", "host-error");
   }
   let stdinJson: string;
   try {
     stdinJson = JSON.stringify(hookJsonInput(payload, cwd)) + "\n";
   } catch (error) {
-    return deny(`failed to serialise hook payload: ${(error as Error).message}`);
+    return deny(`failed to serialise hook payload: ${(error as Error).message}`, "spawn-error");
   }
 
   if (runnable.handlerType === "http") {
-    if (!runnable.http) return deny("HTTP hook definition is missing");
-    if (runnable.validateTrust && !runnable.validateTrust()) return deny("Hook definition changed before execution");
+    if (!runnable.http) return deny("HTTP hook definition is missing", "host-error");
+    if (runnable.validateTrust && !runnable.validateTrust()) return deny("Hook definition changed before execution", "trust-changed");
     const validateTrust = runnable.validateTrust;
     const admitHook = validateTrust || runnable.confinement ? bindAveHomeAuthority() : undefined;
     try {
@@ -260,7 +261,7 @@ export async function runOneHookScript(
         timedOut: false, cancelled: abortSignal?.aborted === true, timeoutMs, hookId: runnable.id,
         hookType: runnable.hookType, durationMs: Date.now() - start });
     } catch {
-      return deny(abortSignal?.aborted ? "Hook execution cancelled" : "HTTP hook request failed");
+      return deny(abortSignal?.aborted ? "Hook execution cancelled" : "HTTP hook request failed", abortSignal?.aborted ? "cancelled" : "request-failed");
     }
   }
 
@@ -282,9 +283,9 @@ export async function runOneHookScript(
         cwd = physicalCwd;
         disposeCommandWorkingDirectory = dispose;
       })), abortSignal);
-      if (abortSignal?.aborted) return deny("Hook execution cancelled");
+      if (abortSignal?.aborted) return deny("Hook execution cancelled", "cancelled");
       if (admission.decision !== "allow") {
-        return deny(`hook command denied: ${admission.reason}`, admission.commandAdmissionFailure === undefined
+        return deny(`hook command denied: ${admission.reason}`, "admission-denied", admission.commandAdmissionFailure === undefined
           ? undefined : { commandAdmissionFailure: admission.commandAdmissionFailure });
       }
       admittedPlan = admission.plan;
@@ -292,11 +293,11 @@ export async function runOneHookScript(
       refreshCommandAllowed = admission.refreshAllowed;
       spendHostPermit = admission.spendHostPermit;
       if (admittedPlan && !isHookShellPlanCurrent(admittedPlan)) {
-        return deny("hook shell execution policy changed during approval");
+        return deny("hook shell execution policy changed during approval", "host-error");
       }
     } catch (error) {
-      if (abortSignal?.aborted) return deny("Hook execution cancelled");
-      return deny(`hook command admission failed: ${(error as Error).message}`);
+      if (abortSignal?.aborted) return deny("Hook execution cancelled", "cancelled");
+      return deny(`hook command admission failed: ${(error as Error).message}`, "admission-denied");
     }
   }
 
@@ -315,7 +316,7 @@ export async function runOneHookScript(
       shell = resolveShell();
     } catch (err) {
       if (err instanceof ShellMismatchError) {
-        return deny(`shell unavailable: ${err.message}`);
+        return deny(`shell unavailable: ${err.message}`, "spawn-error");
       }
       throw err;
     }
@@ -333,7 +334,7 @@ export async function runOneHookScript(
     spawnEnv = childEnvBase;
   }
 
-  if (abortSignal?.aborted) return deny("Hook execution cancelled");
+  if (abortSignal?.aborted) return deny("Hook execution cancelled", "cancelled");
   assertManagedChildProcessAdmissionOpen("hook:script");
   // A plugin hook follows the extension backend. A user hook follows its admitted host-shell plan.
   // The host classifies: the hook registry sets `confinement` and `pluginOwner` on every plugin hook.
@@ -346,7 +347,7 @@ export async function runOneHookScript(
       attempt = openWindowsExtensionAttempt(windowsExtensionKey("plugin-hook", owner, hookEventName(runnable.hookType)));
     }
   } catch (error) {
-    return deny(`sandbox unavailable${errorCode(error)}: ${(error as Error).message}`);
+    return deny(`sandbox unavailable${errorCode(error)}: ${(error as Error).message}`, "spawn-error");
   }
   // A user hook admitted under a container shell plan is a holder of its own, whatever the extension setting:
   // a user hook follows the shell setting. It never takes the wrap: if the holder route is not proven the holder start
@@ -357,7 +358,7 @@ export async function runOneHookScript(
     : userHook && containerShellPlan
       && (process.platform === "win32" ? getWindowsHolderBackendPlan() !== undefined : process.platform === "darwin" || process.platform === "linux");
   if (process.platform === "win32" && userHook && admittedPlan?.mode === "os-sandbox" && !containedRoute) {
-    return deny("sandbox unavailable: Windows container route is unavailable for the admitted hook");
+    return deny("sandbox unavailable: Windows container route is unavailable for the admitted hook", "spawn-error");
   }
   if (containedRoute && process.platform === "win32") {
     // Git Bash cannot start in a Windows container; refuse before admission, never switch this hook to another backend.
@@ -365,7 +366,7 @@ export async function runOneHookScript(
       assertMxcHolderNotBashForm(spawnCmd, shellFlavor);
     } catch (error) {
       if (!(error instanceof MxcBashIncompatibleError)) throw error;
-      return deny(`sandbox unavailable: ${error.message}`);
+      return deny(`sandbox unavailable: ${error.message}`, "spawn-error");
     }
   }
   // The owner holds a POSIX hook's sandbox teardown; this runner sees only the handle. A Windows hook gets none, and
@@ -413,7 +414,7 @@ export async function runOneHookScript(
       mxcSelected: () => containedRoute,
       ordinary: async () => {
         if (process.platform === "win32" && containerShellPlan) {
-          return deny("sandbox unavailable: Windows hook requires a container holder");
+          return deny("sandbox unavailable: Windows hook requires a container holder", "spawn-error");
         }
         if (extensionPluginId !== undefined) {
           try {
@@ -427,13 +428,13 @@ export async function runOneHookScript(
               const identity = extensionStartIdentity({ pluginId: extensionPluginId, hookId: runnable.id, command: spawnCmd, args: spawnArgs, cwd });
               const authority = await requestExtensionStartConsent({ key, identity, kind: "plugin-hook",
                 label: `${extensionPluginId} (${runnable.id})`, cause: error.unconfinedCause }, turnExtensionStartSession(payload.sessionId));
-              if (typeof authority === "string") return deny(`sandbox unavailable: ${error.message} [approval=${authority}]`);
+              if (typeof authority === "string") return deny(`sandbox unavailable: ${error.message} [approval=${authority}]`, "spawn-error");
               const start = { key, identity, authority };
               assertExtensionStartAllowed({ start: { ...start, spend: attempt === undefined } });
               ordinaryExtensionStart = start;
             }
           } catch (error) {
-            return deny(`sandbox unavailable: ${(error as Error).message}`);
+            return deny(`sandbox unavailable: ${(error as Error).message}`, "spawn-error");
           }
         }
         return undefined;
@@ -492,12 +493,12 @@ export async function runOneHookScript(
     });
     if (ordinaryResult) return ordinaryResult;
   } catch (error) {
-    if (abortSignal?.aborted) return deny("Hook execution cancelled");
-    return deny(`sandbox unavailable${errorCode(error)}: ${(error as Error).message}`);
+    if (abortSignal?.aborted) return deny("Hook execution cancelled", "cancelled");
+    return deny(`sandbox unavailable${errorCode(error)}: ${(error as Error).message}`, "spawn-error");
   }
   if (!contained && sandboxEnabled) {
     if (hookResources) await abandonManagedLaunch(hookResources).catch(logReleaseFailure(runnable.id));
-    return deny("sandbox unavailable: container route is unavailable for the admitted hook");
+    return deny("sandbox unavailable: container route is unavailable for the admitted hook", "spawn-error");
   }
 
   // A prepared holder already owns a process. The remaining managed resources have no child yet.
@@ -517,12 +518,12 @@ export async function runOneHookScript(
   if (abortSignal?.aborted) {
     if (contained) await stopPreparedHolder(contained, runnable.id);
     settlePreparedResources();
-    return deny("Hook execution cancelled");
+    return deny("Hook execution cancelled", "cancelled");
   }
   if (admittedPlan && !isHookShellPlanCurrent(admittedPlan)) {
     if (contained) await stopPreparedHolder(contained, runnable.id);
     settlePreparedResources();
-    return deny("hook shell execution policy changed before spawn");
+    return deny("hook shell execution policy changed before spawn", "host-error");
   }
   try {
     if (refreshError !== undefined) throw refreshError;
@@ -530,7 +531,7 @@ export async function runOneHookScript(
   } catch (error) {
     if (contained) await stopPreparedHolder(contained, runnable.id);
     settlePreparedResources();
-    return deny(`hook command denied before spawn: ${(error as Error).message}`);
+    return deny(`hook command denied before spawn: ${(error as Error).message}`, runnable.validateTrust?.() === false ? "trust-changed" : "admission-denied");
   }
 
   if (contained) {
@@ -592,7 +593,7 @@ export async function runOneHookScript(
     } catch (error) {
       abortSignal?.removeEventListener("abort", onAbort);
       settlePreparedResources();
-      resolve(deny(`hook spawn error: ${(error as Error).message}`));
+      resolve(deny(`hook spawn error: ${(error as Error).message}`, "spawn-error"));
       return;
     }
     const stdoutChunks: Buffer[] = [];
@@ -662,6 +663,7 @@ export async function runOneHookScript(
         reason: `hook spawn error: ${err.message}`,
         rawStdout: "",
         timedOut: false,
+        failure: "spawn-error",
         durationMs: Date.now() - start,
       });
     });
@@ -686,6 +688,7 @@ export async function runOneHookScript(
         reason: `failed to serialise hook payload: ${(err as Error).message}`,
         rawStdout: "",
         timedOut: false,
+        failure: "spawn-error",
         durationMs: Date.now() - start,
       });
     }
@@ -714,7 +717,7 @@ async function stopPreparedHolder(holder: MxcBundledHolder | WindowsExtensionJob
 }
 
 type HookResultForensics = Pick<ScriptHookInvocationResult, "hookPath" | "hookType" | "source" | "commandIdentity" | "pluginOwner">;
-type HookDeny = (reason: string, extra?: Partial<ScriptHookInvocationResult>) => ScriptHookInvocationResult;
+type HookDeny = (reason: string, failure: HookFailureReason, extra?: Partial<ScriptHookInvocationResult>) => ScriptHookInvocationResult;
 
 interface ObservedHookRun {
   readonly code: number | null;
@@ -732,11 +735,11 @@ function hookOutcome(forensics: HookResultForensics, deny: HookDeny, run: Observ
   readonly timeoutMs: number; readonly hookId: string; readonly hookType: HookEvent; readonly durationMs: number;
 }): ScriptHookInvocationResult {
   const { code, signal, stdout, stderr, durationMs } = run;
-  if (run.cancelled) return deny("Hook execution cancelled", { rawStdout: stdout, exitCode: code ?? undefined });
+  if (run.cancelled) return deny("Hook execution cancelled", "cancelled", { rawStdout: stdout, exitCode: code ?? undefined });
   if (run.timedOut) {
     log.warn("hook timeout: %s (%dms)", run.hookId, run.timeoutMs);
     return { ...forensics, decision: "deny", reason: `hook timed out after ${run.timeoutMs}ms`, rawStdout: stdout,
-      exitCode: code ?? undefined, timedOut: true, durationMs };
+      exitCode: code ?? undefined, timedOut: true, failure: "timeout", durationMs };
   }
   if (code !== 0) {
     // Fail-safe: non-zero exit → deny. Stderr surfaces the cause.
@@ -744,13 +747,13 @@ function hookOutcome(forensics: HookResultForensics, deny: HookDeny, run: Observ
     return { ...forensics, decision: "deny",
       reason: code === 2 ? `hook blocked (exit 2): ${tail}` : `hook exited non-zero (${code}): ${tail}`,
       rawStdout: stdout, exitCode: code ?? undefined, timedOut: false, durationMs,
-      ...(code === 2 ? { blockFeedback: tail } : {}) };
+      ...(code === 2 ? { blockFeedback: tail } : { failure: "nonzero-exit" as const }) };
   }
   const parsed = run.stdoutCapped ? null : parseHookStdout(stdout, run.hookType);
   if (!parsed) {
     return { ...forensics, decision: "deny",
       reason: run.stdoutCapped ? "hook stdout exceeded capture limit" : "hook stdout not valid decision JSON",
-      rawStdout: stdout, exitCode: code, timedOut: false, durationMs };
+      rawStdout: stdout, exitCode: code, timedOut: false, failure: "bad-output", durationMs };
   }
   return { ...forensics, decision: parsed.action, reason: parsed.reason, rawStdout: stdout, exitCode: code,
     timedOut: false, durationMs, ...(parsed.block ? { blockFeedback: parsed.reason } : {}),
@@ -840,7 +843,7 @@ async function runPosixHook(input: {
     if (input.abortSignal?.aborted) onAbort();
     if (owned === undefined) {
       await abandonManagedLaunch(input.resources).catch(logReleaseFailure(input.hookId));
-      return input.deny(cancelled ? "Hook execution cancelled" : fault ?? "Hook launch failed.");
+      return input.deny(cancelled ? "Hook execution cancelled" : fault ?? "Hook launch failed.", cancelled ? "cancelled" : "spawn-error");
     }
     const { child, exit } = owned;
     if (stopReason === undefined) {
@@ -860,12 +863,12 @@ async function runPosixHook(input: {
     waitingForGroup = true;
     const proof = await exit.confirmExit(stopReason);
     if (!proof) {
-      return input.deny(t("be_scriptHookRunner.terminationUnverified", { code: "hook-termination-unverified" }));
+      return input.deny(t("be_scriptHookRunner.terminationUnverified", { code: "hook-termination-unverified" }), "host-error");
     }
     const { code, signal } = await exit.wait();
     await releaseManagedResources(input.resources, proof).catch(logReleaseFailure(input.hookId));
-    if (fault) return input.deny(fault);
-    if (await sandboxTargetSetupFailed(child)) return input.deny(t("be_scriptHookRunner.sandboxEnvironmentSetupFailed"));
+    if (fault) return input.deny(fault, "host-error");
+    if (await sandboxTargetSetupFailed(child)) return input.deny(t("be_scriptHookRunner.sandboxEnvironmentSetupFailed"), "spawn-error");
     return input.outcome({ code, signal, cancelled, timedOut, stdout: stdout?.text() ?? "", stderr: stderr?.text() ?? "",
       stdoutCapped: stdout?.capped() ?? false });
   } finally {
@@ -931,11 +934,11 @@ async function runContainedHook(input: {
     const result = await Promise.race([owned.completion, unsettled, cancellation]);
     if (result === "cancelled") {
       await observeHookRelease(releaseOnce()).catch(() => {});
-      return deny("Hook execution cancelled");
+      return deny("Hook execution cancelled", "cancelled");
     }
     if (result === "unsettled") {
       stop();
-      return deny(t("be_scriptHookRunner.containedSettleDeadline", { ms: settleBudgetMs, code: "hook-settle-deadline" }),
+      return deny(t("be_scriptHookRunner.containedSettleDeadline", { ms: settleBudgetMs, code: "hook-settle-deadline" }), "timeout",
         { rawStdout: stdout.text(), timedOut: true });
     }
     code = result.exitCode;
@@ -950,15 +953,15 @@ async function runContainedHook(input: {
   await Promise.race([stdoutEnded, new Promise<void>((resolveLate) => setTimeout(resolveLate, 1_000).unref())]);
   try {
     if (await observeHookRelease(releaseOnce()) === "pending") {
-      return deny(t("be_scriptHookRunner.containedSettleDeadline", { ms: containerHolderStopMs(), code: "hook-settle-deadline" }),
+      return deny(t("be_scriptHookRunner.containedSettleDeadline", { ms: containerHolderStopMs(), code: "hook-settle-deadline" }), timedOut ? "timeout" : "host-error",
         { rawStdout: stdout.text(), timedOut });
     }
   } catch (error) {
-    return deny(t("be_scriptHookRunner.containedTerminationUnverified", { detail: (error as Error).message, code: "hook-termination-unverified" }),
+    return deny(t("be_scriptHookRunner.containedTerminationUnverified", { detail: (error as Error).message, code: "hook-termination-unverified" }), timedOut ? "timeout" : "host-error",
       { rawStdout: stdout.text(), timedOut });
   }
-  if (writeError) return deny(`failed to serialise hook payload: ${writeError.message}`);
-  if (fault !== undefined && !timedOut && !cancelled) return deny(`hook process stream fault: ${(fault as Error).message}`);
+  if (writeError) return deny(`failed to serialise hook payload: ${writeError.message}`, "spawn-error");
+  if (fault !== undefined && !timedOut && !cancelled) return deny(`hook process stream fault: ${(fault as Error).message}`, "host-error");
   return input.outcome({ code, stdout: stdout.text(), stderr: stderr.text(), stdoutCapped: stdout.capped(), timedOut, cancelled });
 }
 

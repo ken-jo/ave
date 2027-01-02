@@ -35,7 +35,8 @@ export function mcpToolToTool(
   serverId: string,
   namespacedName: string,
   schema: McpToolSchema,
-  callTool: (name: string, args: Record<string, unknown>) => Promise<McpToolCallOutput>,
+  // `signal`: the end of the call that asked. A question the server raises during the call belongs to that call and ends with it.
+  callTool: (name: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<McpToolCallOutput>,
   hasStandingAccess = false,
 ): Tool {
   const remoteToolName = schema.name;
@@ -87,7 +88,7 @@ export function mcpToolToTool(
         if (authorizedScope !== undefined && (!isMcpToolApprovalScope(authorizedScope) || authorizedScope.serverId !== serverId || authorizedScope.toolName !== remoteToolName)) {
           throw new Error("Tool approval scope does not match the execution target");
         }
-        const { text, uiPayload, images } = await callTool(remoteToolName, args);
+        const { text, uiPayload, images } = await callTool(remoteToolName, args, ctx?.abortSignal);
         const { image, note } = await prepareMcpContentImage(images ?? [], ctx?.abortSignal);
         return {
           output: note ? `${text}\n${note}` : text,

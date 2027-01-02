@@ -1,8 +1,9 @@
+import { ensureSessionDirectory } from "./session-directory.js";
 import { preserveRecoveryCopy } from "../lib/recovery-copy.js";
 import { isValidStoredRun } from "../routines/run-shape.js";
 import { mergeScheduleRunRecords, scheduleRunKey, type RoutineRun, type ScheduleRunRecord } from "../shared/routines-types.js";
 import { hash } from "node:crypto";
-import { type BigIntStats, closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, statSync, utimesSync, writeFileSync, unlinkSync, rmSync } from "node:fs";
+import { type BigIntStats, closeSync, constants, fchmodSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync, statSync, utimesSync, writeFileSync, unlinkSync, rmSync } from "node:fs";
 import { open, readFile, rm, stat } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { resolveConversationTitle, transcriptConversationTitle, unwrapStagedText } from "../shared/conversation-title.js";
@@ -65,7 +66,7 @@ import { inspectLargeTranscript, readLargeUsage, regularTranscript } from "./lar
 import { archiveAndPublish, recoverArchiveTransfer, type CheckpointRetirement } from "./session-archive-transfer.js";
 import { parseArchivedHistory, pendingArchiveLink } from "./session-archive-recovery.js";
 import {
-  appendJsonlRecords, appendObservers, type AppendOptions, type AppendedTranscriptState,
+  appendJsonlRecords, type AppendOptions, type AppendedTranscriptState,
   orderToolResultRows,
   parseTurnInflightRecord,
   recoverInterruptedTurn,
@@ -605,7 +606,7 @@ function rowIdCandidate(sessionId: string, seed: string | number, step: number):
 }
 
 // Derive ids for unlabelled disk rows deterministically; live in-memory rows use the separate random minter.
-export function legacyRowId(sessionId: string, index: number, taken: Pick<ReadonlySet<string>, "has">): string {
+function legacyRowId(sessionId: string, index: number, taken: Pick<ReadonlySet<string>, "has">): string {
   for (let collision = 0; collision < LEGACY_ROW_ID_MAX_COLLISION_ATTEMPTS; collision += 1) {
     const candidate = dlpSafeCandidate((dlpAttempt) => {
       // Keep the candidate counter flat so existing deterministic ids remain stable.
@@ -1006,7 +1007,7 @@ function sessionMetadataInProject(parsed: Record<string, unknown>, projectRoot: 
   return Boolean(storedRoot && projectRootEquals(storedRoot, projectRoot));
 }
 
-export function normalizeCapture(store: ToolOutputArtifactStore, sessionId: string, message: unknown): unknown {
+function normalizeCapture(store: ToolOutputArtifactStore, sessionId: string, message: unknown): unknown {
   if (!isToolResultRecord(message) || !isRecord(message.meta)) return message;
   if (message.meta.outputArtifact === undefined && message.meta.outputArtifactUnavailable !== true) return message;
   const outputArtifact = normalizeToolOutputArtifactInfo(message.meta.outputArtifact);
@@ -1105,7 +1106,7 @@ export class SessionRepository {
     this.sessionNamespace = openFeatureNamespace("sessions", this.aveDir, { role: "ordinary" });
     this.toolOutputArtifacts = new ToolOutputArtifactStore(this.sessionsDir);
     this.searchIndex = new SessionSearchIndex(this.aveDir);
-    mkdirSync(this.sessionsDir, { recursive: true });
+    ensureSessionDirectory(this.sessionsDir, { recursive: true });
     this.restrictSessionsDirWrites();
     this.sessionDirectoryIdentity = realpathSync(this.sessionsDir);
     this.unpublishedOutputCaptures = unpublishedCapturesByDirectory.get(this.sessionDirectoryIdentity) ?? new Map();
@@ -1479,8 +1480,6 @@ export class SessionRepository {
       });
       // Read history after acquiring the lock so a waiting writer cannot undo a newer saved snapshot.
       const messages = typeof readMessages === "function" ? readMessages() : readMessages;
-      const observe = process.env.AVE_TRANSCRIPT_INDEX === "1" ? appendObservers().get(targetPath) : undefined;
-      const started = observe ? performance.now() : 0;
       const ids = rowIdsOf(messages);
       const known = sessionId.startsWith("sub-") ? this.ownedTranscript(targetPath) : transcriptWriteStates.get(targetPath);
       const rows = ids && known ? sessionProgressRows(known.ids, ids, messages) : null;
@@ -1496,22 +1495,12 @@ export class SessionRepository {
         && rows !== null
       ) {
         if (rows.length === 0) return "unchanged";
-        if (observe) {
-          this.validationMs ??= new Map();
-          this.validationMs.set(targetPath, performance.now() - started);
-        }
-        try {
-          return await this.appendSessionProgressLocked(sessionId, targetPath, ids, rows, messages);
-        } finally {
-          if (observe) this.validationMs?.delete(targetPath);
-        }
+        return this.appendSessionProgressLocked(sessionId, targetPath, ids, rows, messages);
       }
       await this.rewriteSessionProgressLocked(sessionId, targetPath, messages);
       return "rewritten";
     }, { createTarget: false });
   }
-
-  declare private validationMs?: Map<string, number>;
 
   protected appendTranscriptRows(
     _sessionId: string, path: string, records: unknown[], _expectedVersion: string | undefined, options: AppendOptions,
@@ -1529,10 +1518,9 @@ export class SessionRepository {
     const prepared = await this.prepareSessionMessagesForDisk(sessionId, rows);
     const cached = this.artifactReferences.get(targetPath);
     const extend = cached && cached.version === fileVersion(targetPath);
-    const observe = this.validationMs?.has(targetPath) ? appendObservers().get(targetPath) : undefined;
     const expected = transcriptWriteStates.get(targetPath)?.version;
     const after = await this.appendTranscriptRows(sessionId, targetPath, prepared.messages, expected,
-      { existingOnly: false, observe, idValidationMs: this.validationMs?.get(targetPath) });
+      { existingOnly: false });
     if (!after) {
       // No command was sent. Never split a large progress group into separate
       // grants, or read a large original into memory for a replacement.
@@ -1950,7 +1938,7 @@ export class SessionRepository {
       throw new Error(`saveCheckpointSnapshot: invalid sessionId "${sessionId}"`);
     }
     const sessionSnapshotDir = join(this.checkpointsDir, sessionId);
-    mkdirSync(sessionSnapshotDir, { recursive: true });
+    ensureSessionDirectory(sessionSnapshotDir, { recursive: true });
     const targetPath = join(sessionSnapshotDir, `${compactNum}.jsonl`);
     await withFileLock(targetPath, async () => {
       if (isLargeSessionFile(targetPath)) throw new Error("Cannot replace a large session checkpoint");
@@ -2041,41 +2029,6 @@ export class SessionRepository {
       }
       return true;
     }, { createTarget: false });
-  }
-
-  /** The calling repository owns admission, metadata validation and process-local journal liveness. */
-  transcriptSource(sessionId: string) {
-    if (process.env.AVE_TRANSCRIPT_INDEX !== "1") throw new Error("Transcript index disabled");
-    if (!isValidSessionId(sessionId)) throw new TypeError("Invalid session id");
-    if (this.deletingSessions.has(sessionId) || this.isSessionDeletionPending?.(sessionId)
-      || realpathSync(this.sessionsDir) !== this.sessionDirectoryIdentity) throw new Error("Session unavailable");
-    const path = join(this.sessionsDir, `${sessionId}.jsonl`);
-    const metaPath = join(this.sessionsDir, `${sessionId}.meta.json`);
-    const journalPath = turnInflightPath(this.sessionsDir, sessionId);
-    for (const folder of [this.sessionsDir, join(this.sessionsDir, sessionId), this.checkpointsDir,
-      join(this.checkpointsDir, sessionId)]) {
-      const s = lstatSync(folder, { throwIfNoEntry: false });
-      if (s && !s.isDirectory()) throw new Error("Invalid transcript directory");
-    }
-    const meta = lstatSync(metaPath, { throwIfNoEntry: false });
-    const sidecar = lstatSync(journalPath, { throwIfNoEntry: false });
-    for (const s of [meta, sidecar]) {
-      if (s && (!s.isFile() || s.nlink !== 1 || s.size > 32 * 1024 * 1024)) throw new Error("Invalid transcript dependency");
-    }
-    const metadata = this.readSessionMetadataForSearch(sessionId);
-    if (meta && !metadata) throw new TypeError("Invalid session metadata");
-    const compactNum = metadata?.checkpoints?.reduce<number | undefined>((latest, { compactNum }) =>
-      compactNum !== undefined && (latest === undefined || compactNum > latest) ? compactNum : latest, undefined);
-    const live = this.isTurnJournalLive(sessionId);
-    const journal = !live && sidecar ? parseTurnInflightRecord(readFileSync(journalPath, "utf8")) : null;
-    if (!live && sidecar && !journal) throw new TypeError("Invalid session journal");
-    return {
-      root: this.aveDir, identity: this.sessionDirectoryIdentity, sessionId, path, metaPath, journalPath,
-      checkpoint: compactNum === undefined ? undefined : join(this.checkpointsDir, sessionId, compactNum + ".jsonl"),
-      compactNum, live, journal,
-      family: metadata?.sessionKind ?? "main", origin: metadata?.originSessionId ?? "",
-      variant: this.constructor.name, locale: getLocale(), recoveryText: t("be_conversationLoop.hostExitToolResultUnknown"),
-    };
   }
 
   isLargeSession(sessionId: string): boolean {
@@ -3586,7 +3539,7 @@ export class SessionRepository {
         return;
       }
       const directory = this.toolResultArtifactsDir(sessionId);
-      mkdirSync(directory, { recursive: true, mode: 0o700 });
+      ensureSessionDirectory(directory, { recursive: true, mode: 0o700 });
       writeFileSync(join(directory, `${key}.txt`), content, { encoding: "utf-8", mode: 0o600 });
       writeFileSync(join(directory, `${key}.json`), metadata, { encoding: "utf-8", mode: 0o600 });
     };

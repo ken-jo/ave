@@ -228,14 +228,11 @@ export class WindowsSessionRepository extends SessionRepository {
     const body = encodeAppendRows(records);
     if (Buffer.byteLength(body) > 32 * 1024 * 1024) return;
     const receipt = await append(body, before => versionOf(before) === expected);
-    try {
-      options.observe?.({ ...receipt, firstMessage: records[0], idValidationMs: options.idValidationMs ?? 0 });
-    } catch {
-      // A derived index can lose continuity evidence, never the durable append.
-    }
-    const { size, mtimeNs } = receipt.after;
+    options.observe?.(receipt);
+    const { after } = receipt;
+    const { size, mtimeNs } = after;
     const mtimeMs = Number(mtimeNs / 1_000_000n) + Number(mtimeNs % 1_000_000n) / 1_000_000;
-    return { size: Number(size), mtimeMs, version: versionOf(receipt.after) };
+    return { size: Number(size), mtimeMs, version: versionOf(after) };
   }
 
   protected override appendSessionProgressLocked(

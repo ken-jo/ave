@@ -101,7 +101,7 @@ export function transcriptLine(msg: GenericMessage): TranscriptLine {
     if (msg.meta?.scheduleRunId !== undefined) return { head: "", body, kind: "whole" };
     // Another agent's or the host's text is not the person's, which is cut last.
     if (msg.meta?.compactBoundary) return { head: "[user] ", body, kind: "summary" };
-    return { head: "[user] ", body, kind: msg.meta?.hostInputKind && !msg.meta.userGuidance && !msg.meta.typedText ? "assistant" : "user" };
+    return { head: "[user] ", body, kind: (msg.meta?.hostInputKind || msg.meta?.continuesGoal) && !msg.meta.userGuidance && !msg.meta.typedText ? "assistant" : "user" };
   }
   if (msg.role === "assistant") {
     const called = msg.toolCalls?.length ? ` (called: ${msg.toolCalls.map((call) => call.name).join(", ")})` : "";

@@ -644,7 +644,7 @@ export const AGENTS_DOC_NAME = "AGENTS.md";
 /** Report actual protection: POSIX modes do not establish Windows ACL isolation. */
 export type AveHomePrivacy =
   | { enforcement: "posix-mode"; home: string }
-  | { enforcement: "win32-dacl"; home: string; sid: string; rootIdentity?: string; removedRootAces?: number; repairs?: string[]; diagnostics?: string[];
+  | { enforcement: "win32-dacl"; home: string; sid: string; defaultOwnerIsUser?: boolean; rootIdentity?: string; removedRootAces?: number; repairs?: string[]; diagnostics?: string[];
     /** The boot scan for entries below the home that keep another account's inherited access the root no longer passes down. */
     staleScan?: StaleHomeScan }
   | {
@@ -704,6 +704,7 @@ export interface WindowsDirectoryDacl {
   path: string;
   currentUserSid?: string;
   elevated?: boolean;
+  defaultOwnerIsUser?: boolean;
   ownerSid?: string;
   protected?: boolean;
   repaired?: boolean;
@@ -934,6 +935,7 @@ function directoryDescriptor(path: string, row: WindowsDaclFacts): WindowsDirect
   if (!admitWindowsReparse(row, "evidence")) return { path, category: "reparse-point", error: "Directory is a link or junction" };
   if (!row.dacl) return { path, error: "Directory DACL is missing" };
   return { path, currentUserSid: row.currentUserSid, elevated: row.elevated, ownerSid: row.dacl.owner,
+    ...(row.defaultOwnerIsUser === undefined ? {} : { defaultOwnerIsUser: row.defaultOwnerIsUser }),
     protected: row.dacl.protected, rules: windowsOwnerRules(row.dacl) };
 }
 
@@ -1280,6 +1282,13 @@ export function getWindowsConfigurationWriteSeal() {
   return { kind: "sealed" as const, home, rootIdentity: seal.rootIdentity, sid: seal.sid };
 }
 
+export class WindowsSessionDirectoryError extends Error {}
+
+export function getWindowsSessionCreationSeal() {
+  return bootHomePrivacy?.enforcement === "win32-dacl" && bootHomePrivacy.defaultOwnerIsUser === false
+    ? getWindowsDesktopHomeSeal() : undefined;
+}
+
 export function getWindowsDesktopHomeSeal(): { home: string; rootIdentity: string } | undefined {
   if (bootHomePrivacy?.enforcement !== "win32-dacl" || bootHomePrivacy.rootIdentity === undefined) return undefined;
   return { home: resolve(bootHomePrivacy.home), rootIdentity: bootHomePrivacy.rootIdentity };
@@ -1370,6 +1379,10 @@ const DEFAULT_CREATE_RUNTIME: AveHomeCreateRuntime = {
 };
 
 /** The native relative open reports target absence only on a verified parent handle. */
+export function createWindowsSessionChild(path: string, parent: string) {
+  return runWindowsHomeBoot(path, { operation: "create-session-child", parent }, ["verified", "already-exists"]);
+}
+
 export function createWindowsPrivateDirectory(path: string, parentIdentity?: string): "verified" | "target-absent" {
   const result = runWindowsHomeBoot(path, { operation: "create-private-directory", parent: parentIdentity },
     parentIdentity === undefined ? ["verified"] : ["verified", "target-absent", "parent-changed"]);
@@ -1585,6 +1598,9 @@ function* windowsHomeChecks(home: string, runtime: AveHomePrivacyRuntime | undef
     }
     if (!sid) throw new Error("Current account SID read-back missing");
     const homeEntry = descriptors.find((entry) => entry.path === home);
+    if (homeEntry?.rootIdentity && homeEntry.defaultOwnerIsUser === undefined) {
+      diagnostics.push("Default Windows directory owner unavailable; keeping the system creation policy");
+    }
     if (homeEntry?.workspaceState === "rewritten") diagnostics.push('Directory "workspace" re-inherited from the protected root');
     if (homeEntry?.workspaceState === "unavailable") diagnostics.push('Directory "workspace" could not be opened to check its inheritance');
     diagnostics.push(...homeInheritanceDiagnostics(homeEntry?.inheritance));
@@ -1602,7 +1618,8 @@ function* windowsHomeChecks(home: string, runtime: AveHomePrivacyRuntime | undef
     }
     const workspaceReaders = windowsGrantingRules(workspaceRules).filter((rule) => rule.sid !== sid && !WINDOWS_WORKSPACE_TRUSTED_WRITERS.has(rule.sid));
     if (workspaceReaders.length > 0) diagnostics.push(`Directory "workspace" has foreign read-only access: ${[...new Set(workspaceReaders.map((rule) => rule.sid))].join(", ")}`);
-    return { enforcement: "win32-dacl", home, sid, ...(homeEntry?.rootIdentity ? { rootIdentity: homeEntry.rootIdentity } : {}),
+    return { enforcement: "win32-dacl", home, sid, ...(homeEntry?.defaultOwnerIsUser === undefined ? {} : { defaultOwnerIsUser: homeEntry.defaultOwnerIsUser }),
+      ...(homeEntry?.rootIdentity ? { rootIdentity: homeEntry.rootIdentity } : {}),
       ...(homeEntry?.removedRootAces === undefined ? {} : { removedRootAces: homeEntry.removedRootAces }),
       ...(staleScan !== undefined ? { staleScan } : {}),
       ...(repairs.length ? { repairs } : {}), ...(diagnostics.length ? { diagnostics } : {}) };
