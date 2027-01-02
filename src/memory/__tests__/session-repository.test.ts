@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { appendFileSync, closeSync, existsSync, fsyncSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { promises as disk, appendFileSync, closeSync, existsSync, fsyncSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import type { FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getUsageRange, getUsageSummary } from "../../engine/usage-stats.js";
@@ -12,6 +13,7 @@ import { createCodeCheckpointEdit, createCodeCheckpointTurn } from "../../__test
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import * as undo from "../code-checkpoints.js";
 import { syncExistingFile, writeFileAtomic, type syncExistingFileSync, writeUtf8FileAtomic, writeUtf8FileAtomicSync } from "../../lib/atomic-file.js";
+import { preserveRecoveryCopy } from "../../lib/recovery-copy.js";
 import { turnInflightPath, writeTurnInflightRecord } from "../session-turn-journal.js";
 import { metadataIfReadable } from "../session-metadata-read.js";
 
@@ -194,6 +196,49 @@ describe("SessionRepository", () => {
     expect(existsSync(copy)).toBe(false);
     expect(existsSync(`${copy}.3`)).toBe(false);
   });
+
+  it.each(["identical", "different tail", "changed prefix", "changed tail"])(
+    "compares large recovery copies through one bounded buffer and rejects concurrent writes (%s)", async mode => {
+      const copy = join(dir, "original.damaged-jsonl");
+      const original = Buffer.alloc(3 * 64 * 1024 + 19, 0xff);
+      const existing = Buffer.from(original);
+      if (mode === "different tail") existing[existing.length - 1] = 0;
+      writeFileSync(copy, existing);
+      const open = disk.open;
+      let buffer: unknown;
+      let total = 0;
+      const observed = vi.spyOn(disk, "open").mockImplementation(async (...args) => {
+        const handle = await open(...args);
+        if (args[0] !== copy) return handle;
+        const read = handle.read.bind(handle);
+        vi.spyOn(handle, "read").mockImplementation((async (...params: Parameters<FileHandle["read"]>) => {
+          const result = await read(...params);
+          buffer ??= result.buffer;
+          expect(result.buffer).toBe(buffer);
+          expect(result.buffer.byteLength).toBeLessThanOrEqual(64 * 1024);
+          if (!total && mode.startsWith("changed")) {
+            // Change a byte either already compared or still ahead of the cursor.
+            existing[mode === "changed prefix" ? 0 : existing.length - 1] = 0;
+            writeFileSync(copy, existing);
+            utimesSync(copy, 946684800, 946684800);
+          }
+          total += result.bytesRead;
+          return result;
+        }) as FileHandle["read"]);
+        return handle;
+      });
+      try {
+        const save = preserveRecoveryCopy(copy, original, async () => {});
+        if (mode.startsWith("changed")) await expect(save).rejects.toThrow("Recovery slot changed");
+        else expect(await save).toBe(mode === "identical" ? undefined : copy + ".2");
+        expect(total).toBe(original.length);
+        expect(readFileSync(copy).equals(existing)).toBe(true);
+        if (mode === "different tail") expect(readFileSync(copy + ".2").equals(original)).toBe(true);
+        else expect(existsSync(copy + ".2")).toBe(false);
+      } finally {
+        observed.mockRestore();
+      }
+    });
 
   it("skips occupied recovery and staging names without modifying other files", async () => {
     const id = "aaaaaaaa-1111-2222-3333-444444444444";
