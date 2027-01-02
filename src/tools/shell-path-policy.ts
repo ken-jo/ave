@@ -1848,6 +1848,15 @@ function isEverydayGit(verb: string, args: readonly (string | undefined)[], writ
   return table.settings?.some((name) => options.has(name)) ? "settings" : true;
 }
 
+/** How many words of a git command name no file that git writes: all from its subcommand on for a proven read or everyday work, otherwise none. `undefined` is a word the shell fills in, `written` its text. */
+export function gitWordsWithoutTarget(argv: readonly (string | undefined)[], written: readonly (string | undefined)[]): number {
+  const start = gitSubcommandIndex(argv), verb = argv[start];
+  if (start < 0 || verb === undefined) return 0;
+  const reads = isProvenGitRead(["git", verb, ...argv.slice(start + 1).map((word) => word ?? "HEAD")]);
+  return reads || isEverydayGit(verb, argv.slice(start + 1), written.slice(start + 1), { allowed: true, environment: {}, settings: false, absent: () => false }, (operand) => operand) !== false
+    ? argv.length - start : 0;
+}
+
 /** The folders, options and operands of a git command of literal words whose every option is in the everyday tables. */
 export function readEverydayGitArguments(argv: readonly string[]) {
   const start = gitSubcommandIndex(argv), verb = argv[start] ?? "";
