@@ -1,10 +1,25 @@
-import { relative } from "node:path";
+import { relative, resolve } from "node:path";
 import { BaseSequencer, type TestSpecification } from "vitest/node";
 import { normalizePath } from "vite";
 import linuxTestTimes from "./linux-test-times.json" with { type: "json" };
 
 const FALLBACK_MS = 1000;
 const timings = linuxTestTimes.files as Record<string, number>;
+
+// The Windows planner already divided the suites and put the longest first.
+// The runner passes that order as ./file filters, including on coverage splits.
+// Rank only the specs Vitest selected. Never select or discard specs here.
+export class WindowsBatchSequencer extends BaseSequencer {
+  override async sort(files: TestSpecification[]) {
+    const rank = new Map<string, number>();
+    for (const arg of process.argv) {
+      if (arg.startsWith("./")) rank.set(normalizePath(resolve(this.ctx.config.root, arg)), rank.size);
+    }
+    const position = (file: TestSpecification) => rank.get(normalizePath(file.moduleId)) ?? rank.size;
+    return [...files].sort((a, b) => a.project.config.sequence.groupOrder - b.project.config.sequence.groupOrder
+      || position(a) - position(b));
+  }
+}
 
 export class CiVitestSequencer extends BaseSequencer {
   private duration(file: TestSpecification) {
