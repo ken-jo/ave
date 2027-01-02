@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { deferred } from "../../__tests__/support/deferred.js";
+import * as namespace from "../../main/storage/feature-namespace.js";
 import { StarredStore } from "../../data/starred-store.js";
 import { handleChatGetHistory, handleChatSessionHistory } from "../../ipc/handlers/chat.js";
 import * as atomic from "../../lib/atomic-file.js";
@@ -558,9 +559,12 @@ it("refuses to replace stars changed while staging and retries with the new rows
 it("replaces the starred file atomically", async () => {
   const filePath = join(dir, "starred.json");
   const store = new StarredStore({ filePath });
+  const guarded = vi.spyOn(namespace, "writeAuthorityFileAtomicAtPathIf");
   const write = vi.spyOn(atomic, "replaceUtf8FileAtomicIf");
   await store.add({ sessionId: ID, messageIndex: 0, role: "user", text: "saved" });
-  expect(write).toHaveBeenCalledWith(filePath, expect.any(String), expect.any(Function));
+  expect(guarded).toHaveBeenCalledExactlyOnceWith(filePath, expect.any(String), expect.any(Function));
+  expect(write).toHaveBeenCalledExactlyOnceWith(filePath, expect.any(String), expect.any(Function),
+    atomic.PRIVATE_FILE_MODE, undefined, undefined);
   expect(new StarredStore({ filePath }).list()).toEqual(store.list());
 });
 
