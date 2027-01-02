@@ -66,5 +66,14 @@ export function containerShellWorkingDirectoryPrelude(identity: ShellWorkingDire
     `unset aveHostHandoff; `;
 }
 
+/**
+ * The same check for a shell started before its command is known. After the grant it reads the command from the same
+ * stream, up to a NUL; a stream that ends before it runs nothing. The variable is gone before the command runs.
+ */
+export function waitingShellPrelude(identity: ShellWorkingDirectoryIdentity): string {
+  return containerShellWorkingDirectoryPrelude(identity) +
+    `IFS= read -r -d '' aveHostCommand || exit ${HOST_SHELL_CWD_REVOKED_EXIT_CODE}; eval "unset aveHostCommand; $aveHostCommand"`;
+}
+
 /** The bytes the container shell's prelude reads as its grant. */
 export const CONTAINER_SHELL_CWD_GRANT = "G\n";

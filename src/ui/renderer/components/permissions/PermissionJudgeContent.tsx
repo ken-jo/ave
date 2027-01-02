@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "../../../../components/ui/button.js";
 import { Input } from "../../../../components/ui/input.js";
 import { Label } from "../../../../components/ui/label.js";
+import { NativeSelect } from "../../../../components/ui/native-select.js";
 import { useTranslation } from "../../../../i18n/react.js";
 import {
   MAX_PERMISSION_JUDGE_STAGES,
@@ -20,7 +21,6 @@ import { SystemSubagentModelSelect } from "../SystemSubagentModelSelect.js";
 type JudgeStage = PermissionJudgeSettings["chain"][number];
 type JudgeTransport = "builtin-llm" | "command" | "url";
 
-const SELECT_CLASS = "h-9 w-full rounded-md border border-input bg-background px-3 text-body-sm";
 const TEXTAREA_CLASS = "min-h-20 w-full rounded-md border border-input bg-background px-3 py-2 text-body-sm";
 
 function nextStage(chain: readonly JudgeStage[]): JudgeStage {
@@ -239,20 +239,20 @@ export function PermissionJudgeContent({ reviewerModeInvalid = false, onOpenProv
 
   return (
     <SettingsSection data-settings-section="permissions-judge" title={t("permissionJudge.title")} description={t("permissionJudge.description")}>
-      {errorText && <p role={error === "read" ? "status" : "alert"} className="text-body-sm text-destructive">{errorText}</p>}
+      {errorText && <p role={error === "read" ? "status" : "alert"} className="text-body-sm ave-mark-destructive">{errorText}</p>}
       {error === "read" && <Button type="button" variant="outline" onClick={reload}>{t("permissionJudge.retry")}</Button>}
       {!draft && !error && <p role="status" className="text-body-sm text-muted-foreground">{t("permissionJudge.loading")}</p>}
       {snapshot?.storedChainRejected === true && (
-        <p role="alert" data-testid="permission-judge-chain-rejected" className="text-body-sm text-destructive">
+        <p role="alert" data-testid="permission-judge-chain-rejected" className="text-body-sm ave-mark-destructive">
           {t("permissionJudge.storedChainRejected")}
         </p>
       )}
       {snapshot && snapshot.issues.length > 0 && (
-        <p role="status" className="text-body-sm text-warning">{t("permissionJudge.warnings", { count: snapshot.issues.length })}</p>
+        <p role="status" className="text-body-sm ave-mark-warning">{t("permissionJudge.warnings", { count: snapshot.issues.length })}</p>
       )}
       {externalChange && (
         <div className="space-y-2">
-          <p role="status" className="text-body-sm text-warning">{t("permissionJudge.externalChange")}</p>
+          <p role="status" className="text-body-sm ave-mark-warning">{t("permissionJudge.externalChange")}</p>
           <Button type="button" variant="outline" disabled={busy} onClick={reload}>{t("permissionJudge.reload")}</Button>
         </div>
       )}
@@ -276,16 +276,16 @@ export function PermissionJudgeContent({ reviewerModeInvalid = false, onOpenProv
               />
               <p className="text-micro text-muted-foreground">{t("permissionJudge.reviewerModelHelp")}</p>
               {snapshot?.reviewerModelUnavailable === true && !(pendingPatch && "model" in pendingPatch) && (
-                <p role="alert" data-testid="permission-reviewer-model-unavailable" className="text-body-sm text-destructive">
+                <p role="alert" data-testid="permission-reviewer-model-unavailable" className="text-body-sm ave-mark-destructive">
                   {t("permissionJudge.reviewerModelUnavailable")}
                 </p>
               )}
             </div>
             <div className="space-y-1.5" data-setting-id="permissions.judge.mode">
               <Label htmlFor="permission-judge-mode">{t("permissionJudge.mode")}</Label>
-              <select
+              <NativeSelect
+                size="form"
                 id="permission-judge-mode"
-                className={SELECT_CLASS}
                 disabled={reviewerModeInvalid || busy}
                 aria-describedby={reviewerModeInvalid ? "reviewer-mode-fault" : undefined}
                 value={reviewerModeInvalid ? "" : controls.chain.length === 0 ? "off" : controls.mode}
@@ -295,7 +295,7 @@ export function PermissionJudgeContent({ reviewerModeInvalid = false, onOpenProv
                 <option value="off">{t("permissionJudge.off")}</option>
                 <option value="shadow">{t("permissionJudge.shadow")}</option>
                 <option value="active">{t("permissionJudge.active")}</option>
-              </select>
+              </NativeSelect>
               <p className="text-micro text-muted-foreground">{t("permissionJudge.modeHelp")}</p>
             </div>
             {draft.chain.length > 0 && (
@@ -331,14 +331,14 @@ export function PermissionJudgeContent({ reviewerModeInvalid = false, onOpenProv
                           </div>
                           <div className="space-y-1.5">
                             <Label htmlFor={`${prefix}-provider`}>{t("permissionJudge.provider")}</Label>
-                            <select id={`${prefix}-provider`} className={SELECT_CLASS} value={transport} onChange={(event) => {
+                            <NativeSelect size="form" id={`${prefix}-provider`} value={transport} onChange={(event) => {
                               const value = event.target.value;
                               updateStage(index, value === "builtin-llm" ? { id: stage.id, provider: "builtin-llm" } : { id: stage.id, provider: "external", external: value === "url" ? { url: "" } : { command: [""] } });
                             }}>
                               <option value="builtin-llm">{t("permissionJudge.builtin")}</option>
                               <option value="command">{t("permissionJudge.command")}</option>
                               <option value="url">{t("permissionJudge.url")}</option>
-                            </select>
+                            </NativeSelect>
                           </div>
                         </div>
                         {transport === "builtin-llm" ? (
@@ -396,7 +396,7 @@ export function PermissionJudgeContent({ reviewerModeInvalid = false, onOpenProv
                 </ol>
               </>
             )}
-            {dirtyRef.current && <p role="status" className="text-body-sm text-warning">{t("permissionJudge.chainUnsaved")}</p>}
+            {dirtyRef.current && <p role="status" className="text-body-sm ave-mark-warning">{t("permissionJudge.chainUnsaved")}</p>}
             <div className="flex flex-wrap gap-2">
               <Button type="button" variant="outline" disabled={draft.chain.length >= MAX_PERMISSION_JUDGE_STAGES} onClick={() => update({ ...draft, mode: draft.chain.length ? draft.mode : DEFAULT_PERMISSION_JUDGE_MODE, chain: [...draft.chain, nextStage(draft.chain)] })}>{t("permissionJudge.addStage")}</Button>
               <Button type="submit" disabled={busy || !dirtyRef.current}>{savingChain ? t("permissionJudge.saving") : t("permissionJudge.save")}</Button>

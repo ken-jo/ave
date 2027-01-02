@@ -96,13 +96,13 @@ struct Evidence {
     conversation: bool,
     inside_project: bool,
     checkpoint: bool,
-    intent: bool,
     edit: bool,
     target: bool,
     grant: bool,
     sandbox: bool,
     read_only: bool,
     unproven: bool,
+    shell_known: bool,
     destructive: bool,
     escalated: bool,
     ordinary_host: bool,
@@ -298,6 +298,17 @@ impl Evidence {
                 // A session grant answers this floor only. Evaluate the ordinary
                 // stages without a reviewer or an implied grant.
                 match self.ordinary(self.allow, false) {
+                    "shell-approval" | "review-required"
+                        if self.kind == Kind::Shell
+                            && self.surface == Surface::None
+                            && self.shell_known
+                            && !self.destructive
+                            && !self.escalated
+                            && !self.secret
+                            && !self.paused =>
+                    {
+                        return "floor-session-allow";
+                    }
                     "no-approver" | "headless-host-rule-required" => return "no-approver",
                     "rule-allow"
                     | "remembered-approval"
@@ -394,10 +405,7 @@ impl Evidence {
         match self.kind {
             Kind::Read => "ordinary-read",
             Kind::FileWrite | Kind::Write
-                if self.checkpoint
-                    && self.inside_project
-                    && self.in_folder()
-                    && (self.mode != Mode::Auto || self.headless || !self.intent) =>
+                if self.checkpoint && self.inside_project && self.in_folder() =>
             {
                 "restorable-write"
             }
@@ -453,27 +461,7 @@ impl Evidence {
                 _ => false,
             };
         }
-        if code == "restorable-write" {
-            return true;
-        }
-        matches!(self.kind, Kind::Write | Kind::FileWrite)
-            && !self.mcp
-            && self.checkpoint
-            && self.inside_project
-            && self.in_folder()
-            && !self.analysis
-            && !self.exfiltration
-            && !self.secret
-            && !self.edit
-            && matches!(
-                code,
-                "reviewer-allow"
-                    | "reviewer-rationale"
-                    | "reviewer-human-required"
-                    | "review-required"
-                    | "automation-paused"
-            )
-            && self.surface == Surface::None
+        code == "restorable-write"
     }
 }
 
@@ -537,7 +525,7 @@ impl Evidence {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const VALID: &str = r#"{"admissionDenied":false,"headless":false,"paused":false,"reviewed":true,"success":true,"breakerOpen":false,"rationaleAvailable":false,"external":false,"mcp":false,"readHint":false,"ownPage":false,"unattended":false,"isolation":false,"insideEnvelope":false,"nativeShell":false,"networkConnection":false,"writePath":false,"deny":false,"ask":false,"allow":false,"remembered":false,"floorSession":false,"exactRule":false,"gitRule":false,"savedHost":false,"askGranted":false,"analysis":false,"analysisText":false,"exfiltration":false,"secret":false,"manual":false,"agentBrowser":false,"routine":false,"eligible":false,"competing":false,"terminal":false,"headlessGit":false,"projectRead":false,"conversation":false,"insideProject":false,"checkpoint":false,"intent":false,"edit":false,"target":false,"grant":false,"sandbox":false,"readOnly":false,"unproven":false,"destructive":false,"escalated":false,"ordinaryHost":false,"verified":false,"blocked":false,"execution":false,"git":false,"mode":"auto","kind":"network","surface":"none","floor":"none","risk":"medium"}"#;
+    const VALID: &str = include_str!("../tests/policy-evidence.json");
     #[test]
     fn projections_are_explicit_and_preserve_denials() {
         let request = VALID.replace('{', "{\"projections\":true,");
@@ -553,12 +541,48 @@ mod tests {
     }
 
     #[test]
+    fn project_write_needs_an_in_scope_checkpoint_and_no_stronger_rule() {
+        let mut e: Evidence = serde_json::from_str(VALID).unwrap();
+        e.kind = Kind::FileWrite;
+        e.reviewed = false;
+        e.inside_project = true;
+        assert_eq!(e.code(), "review-required");
+        e.checkpoint = true;
+        assert_eq!(e.code(), "checkpoint-restorable-write");
+        e.inside_project = false;
+        assert_eq!(e.code(), "review-required");
+        e.inside_project = true;
+        e.deny = true;
+        assert_eq!(e.code(), "rule-deny");
+    }
+
+    #[test]
+    fn session_grant_needs_explicit_shell_facts_when_the_mode_would_ask() {
+        let mut e: Evidence = serde_json::from_str(VALID).unwrap();
+        e.kind = Kind::Shell;
+        e.floor = Floor::SandboxUnavailable;
+        e.eligible = true;
+        e.floor_session = true;
+        for mode in [Mode::Strict, Mode::Auto] {
+            e.mode = mode;
+            e.shell_known = false;
+            e.destructive = false;
+            assert_eq!(e.code(), "floor");
+            e.shell_known = true;
+            assert_eq!(e.code(), "floor-session-allow");
+            e.destructive = true;
+            assert_eq!(e.code(), "floor");
+        }
+    }
+
+    #[test]
     fn requires_complete_evidence() {
         assert_eq!(decide(VALID).as_deref(), Some("reviewer-allow"));
         for malformed in [
             VALID.replace("\"admissionDenied\":false,", ""),
             VALID.replace('{', "{\"extra\":0,"),
             VALID.replace('{', "{\"success\":true,"),
+            VALID.replace("\"shellKnown\":false", "\"intent\":false"),
             VALID.replace("medium", "unsafe"),
             VALID.replace("false", "null"),
             format!("{}{}", " ".repeat(2048), VALID),

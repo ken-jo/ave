@@ -1227,7 +1227,8 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
           const card = defined(cards[1], "one-time approval card");
           expect(card.allowedChoices).toEqual(["allow-once", "deny-once"]);
           expect(card.shellRule).toMatchObject({ persistentAllowed: false });
-          expect(commandRouteLabel(defined(card.commandRoute, "host route"), t, { approvalDetail: true })).toContain("NTFS");
+          // The card says why no rule can be saved, in the catalogue's sentence; the host-execution card test holds that sentence to the disk kind.
+          expect(commandRouteLabel(defined(card.commandRoute, "host route"), t, { approvalDetail: true })).toContain(t("commandRoute.approvalReason.git-bash-host"));
         } finally {
           lookup.mockRestore();
         }
@@ -1716,9 +1717,9 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
 
       harness.setAnswer("deny");
       if (!homeVerified) setAveHomePrivacyAtBoot({ enforcement: "none", home: join(testRoot, "home"), category: "read-back-failed", reason: "fixture" });
-      // What the engine hands over once the turn read a page: the content origin, and answers that hold more than file reads.
+      // What the engine hands over once the turn read a page: the content origin, and the answers of the conversation.
       const result = await harness.run("web", command, { context: { trustOrigin: "file-content", conversationAnswers: {
-        onlyFileReads: false, sessionIds: () => ["web"], folders: () => [], directories: () => [], allowFolder: () => { throw new Error("No folder is asked for"); },
+        sessionIds: () => ["web"], folders: () => [], directories: () => [], allowFolder: () => { throw new Error("No folder is asked for"); },
       } } });
       expect(result?.is_error).toBe(asks ? true : undefined);
       expect(harness.cards).toHaveLength(asks ? 2 : 1);

@@ -721,8 +721,12 @@ reattachment or survival of a fatal desktop process failure.
 Foreground shell execution shares the output collector, timeout input schema,
 and deadline/cancellation owner in `src/tools/shell-tools.ts`. Timer conversion
 is owned by `resolveShellTimeoutMs` in `src/shared/tool-timeout-policy.ts`, which
-the executor ceiling also references. Cancellation terminates the managed child
-tree. An interrupted foreground call settles after requesting that termination
+the executor ceiling also references. Time under a card never counts as
+working time. A command waits for answers at most 15 minutes in all; after that
+it asks nothing more and works on to its own limit. Where a person can be asked,
+the container's own limit stands those 15 minutes behind it. Cancellation
+terminates the managed child tree. An interrupted foreground call settles after
+requesting that termination
 and releasing its output pipe ends, even if a descendant keeps an inherited
 pipe open. Ordinary completion still drains stdout and stderr through closure;
 sandbox cleanup waits for confirmed root termination. Output display keeps a
@@ -4469,6 +4473,27 @@ file under the container runtime root; the authenticated control channel
 carries only its path and SHA-256, and the supervisor refuses altered bytes.
 Each invocation keeps the isolated HOME and temp allocation used by the wrap.
 The host removes request staging after the supervisor exits.
+
+Right after a model request goes out in a turn that offers Bash, one macOS shell
+starts ahead inside the rules an ordinary command would get, and waits for its
+command. Until the go it runs only the supervisor's folder check and its wait:
+no profile or rc file and nothing of the project. Its proxy address drops every
+connection until the go, and for good after the shell ends. At the command, the
+host works out that command's request afresh with the waiting shell's home and
+address and compares the two as text, without command and limit. The read lines
+of the programs the command names are left out of that text, since a waiting
+shell cannot know them; each such program must be open under the rules just
+worked out, and still lead to the same file at the go, or the shells count as
+different. If the
+texts and the working folder's identity match, the command travels with the
+grant over the control channel, after every check an ordinary start makes at
+that point. Any difference or doubt ends the waiting shell, and the command
+starts its own. A command is never sent twice: only a shell that was sent no
+grant counts as lost. One-time permits, background starts, a new repository's
+`.git`, the fetch that reads Ave's private repository folder, commands over the frame limit, other working folders and commands that
+may read on the host do not use it. A conversation has one waiting shell at
+most and the app two. It ends with the turn, a stop, a change of folder, mode,
+rules, route or sandbox status, sleep, a critical thermal state and quit.
 
 Ave owns the entire Seatbelt profile. Its baseline denies by default and
 allows process creation, same-sandbox signals, sysctl reads, selected

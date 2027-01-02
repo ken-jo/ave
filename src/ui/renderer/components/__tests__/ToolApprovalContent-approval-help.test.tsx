@@ -200,8 +200,8 @@ describe("ToolApprovalContent approval help", () => {
   });
 
   it.each([
-    ["en", /JavaScript.*network.*non-HttpOnly.*click, submit forms and trigger other page actions/i],
-    ["ko", /JavaScript.*네트워크.*HttpOnly.*클릭.*양식 제출.*페이지 동작/],
+    ["en", /read requests.*scripts.*click, submit forms and do other things on the page.*anywhere on the network.*stores in the browser except sign-in cookies marked as protected/i],
+    ["ko", /읽기 요청.*스크립트.*클릭이나 양식 제출 같은 페이지 동작.*어디로든 정보를 보낼.*로그인 쿠키를 뺀.*저장 정보/],
   ] as const)("discloses the shared grant on the %s web_fetch conversation card", async (locale, disclosure) => {
     const prev = getLocale();
     try {
@@ -739,6 +739,17 @@ describe("ToolApprovalContent approval help", () => {
     expect(claim).not.toHaveBeenCalled();
     renderCard(exactRequest(), { guide: { claim: async () => "budget-reserved", ackShown: () => {}, release: () => {}, revision: 0 }, firstHelpEligible: true });
     expect(helpToggle()).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("is open in the first paint when the claim is expected to be granted, and stays so when it is refused", async () => {
+    const ackShown = vi.fn();
+    const claim = vi.fn(async () => "budget-reserved" as const);
+    renderCard(exactRequest(), { guide: { claim, ackShown, release: () => {}, expectsGrant: () => true, revision: 0 }, firstHelpEligible: true });
+    expect(helpToggle()).toHaveAttribute("aria-expanded", "true");
+    await act(async () => {});
+    expect(claim).toHaveBeenCalledTimes(1);
+    expect(helpToggle()).toHaveAttribute("aria-expanded", "true");
+    expect(ackShown).not.toHaveBeenCalled();
   });
 
   it("stays closed once the person closes the help it opened, even when the guide state changes", async () => {

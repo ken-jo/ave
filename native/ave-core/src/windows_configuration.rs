@@ -15,6 +15,7 @@ use std::sync::{
 };
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+use upload::Document;
 
 #[derive(Deserialize)]
 #[serde(
@@ -317,11 +318,13 @@ impl Configuration {
                 if message.starts_with("active-v1\n") && !valid_active_document(&message) {
                     return Ok(reply("refused"));
                 }
-                if message.starts_with("permissions-v1\n") && !valid_permissions_document(&message)
-                {
+                if message.starts_with("permissions-v1\n") && !valid_object_document(&message, 7) {
                     return Ok(reply("refused"));
                 }
                 if message.starts_with("session-v1\n") && !valid_transcript(&message) {
+                    return Ok(reply("refused"));
+                }
+                if message.starts_with("metadata-v1\n") && !valid_object_document(&message, 9) {
                     return Ok(reply("refused"));
                 }
                 if message.starts_with("journal-v1\n") && !crate::journal::valid(&message) {
@@ -335,12 +338,17 @@ impl Configuration {
                 if artifact && !binary {
                     return Ok(reply("refused"));
                 }
-                let journal = message.starts_with("journal-stream-v1\n");
                 let append_stream = message.starts_with("append-stream-v1\n");
-                let streaming = artifact
-                    || journal
-                    || append_stream
-                    || message.starts_with("session-stream-v1\n");
+                let document = if message.starts_with("journal-stream-v1\n") {
+                    Some(Document::Journal)
+                } else if message.starts_with("metadata-stream-v1\n") {
+                    Some(Document::Metadata)
+                } else if append_stream || message.starts_with("session-stream-v1\n") {
+                    Some(Document::Transcript)
+                } else {
+                    None
+                };
+                let streaming = artifact || document.is_some();
                 if binary && !streaming {
                     return Ok(reply("refused"));
                 }
@@ -381,11 +389,11 @@ impl Configuration {
                                 };
                             }
                             if append || append_stream {
-                                let output = if append_stream {
+                                let output = if let Some(kind) = document {
                                     ave_windows_effects::append_session_stream(
                                         &home,
                                         &message,
-                                        upload::chunks(input, until, false),
+                                        upload::chunks(input, until, kind),
                                         authorize,
                                     )
                                 } else {
@@ -396,11 +404,11 @@ impl Configuration {
                                     None => (b'X', None),
                                 };
                             }
-                            let code = if streaming {
+                            let code = if let Some(kind) = document {
                                 replace_session_stream(
                                     &home,
                                     &message,
-                                    upload::chunks(input, until, journal),
+                                    upload::chunks(input, until, kind),
                                     authorize,
                                 )
                             } else {
@@ -455,12 +463,15 @@ impl Configuration {
 
 // Only the authenticated owner accepts document bytes. Keep the path helper
 // independent of the JSON parser and never put document text in an error.
-fn valid_permissions_document(message: &str) -> bool {
-    let Some(body) = message.splitn(7, '\n').nth(6) else {
+fn valid_object(body: &str) -> bool {
+    super::protocol::object::<&serde_json::value::RawValue>(body).is_ok()
+}
+
+fn valid_object_document(message: &str, fields: usize) -> bool {
+    let Some(body) = message.splitn(fields, '\n').nth(fields - 1) else {
         return false;
     };
-    body.len() <= 1024 * 1024
-        && super::protocol::object::<&serde_json::value::RawValue>(body).is_ok()
+    body.len() <= 1024 * 1024 && valid_object(body)
 }
 
 fn valid_active_document(message: &str) -> bool {
@@ -588,15 +599,20 @@ mod tests {
     }
 
     #[test]
-    fn permissions_frame_requires_one_bounded_object() {
-        let valid = |body: &str| {
-            valid_permissions_document(&format!("permissions-v1\ns\nr\n\n1\nh\n{body}"))
-        };
-        assert!(valid("{\n  \"rules\": []\n}\n"));
-        for body in ["", "[]", "null", "{", "{}{}", "{\"a\":}"] {
-            assert!(!valid(body));
+    fn metadata_and_permissions_frames_require_one_bounded_object() {
+        for (header, fields) in [
+            ("permissions-v1\ns\nr\n\n1\nh\n", 7),
+            ("metadata-v1\ns\nr\nd\ni\n\n1\nh\n", 9),
+        ] {
+            let valid = |body: &str| valid_object_document(&format!("{header}{body}"), fields);
+            assert!(valid("{\n  \"rules\": []\n}\n"));
+            assert!(valid(r#"{"title":"한글"}"#));
+            for body in ["", "[]", "null", "{", "{}{}", "{\"a\":}", "{}\n{}\n"] {
+                assert!(!valid(body));
+            }
+            assert!(valid(&format!("{{}}{}", " ".repeat(1024 * 1024 - 2))));
+            assert!(!valid(&format!("{{}}{}", " ".repeat(1024 * 1024))));
         }
-        assert!(!valid(&format!("{{}}{}", " ".repeat(1024 * 1024))));
     }
 
     #[test]
@@ -660,8 +676,16 @@ mod tests {
         };
         assert_eq!(ask("settleJournal", &id, r#","message":"""#), "settling");
         assert_eq!(ask("cancel", &"b".repeat(32), ""), "refused");
-        // The first comparison is gone. This one finds nothing to retire.
-        assert_eq!(ask("settleJournal", &id, r#","message":"""#), "retained");
+        // A new comparison may take several 10 ms poll intervals to run.
+        // The cancelled worker would return "retired" if reused.
+        loop {
+            let status = ask("settleJournal", &id, r#","message":"""#);
+            if status != "settling" {
+                assert_eq!(status, "retained");
+                break;
+            }
+            assert!(started.elapsed() < Duration::from_secs(5));
+        }
         assert!(started.elapsed() < Duration::from_secs(5));
     }
 }

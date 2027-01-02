@@ -87,6 +87,12 @@ describe("CI job path selection", () => {
     }
   });
 
+  it("checks the Windows core for changes to either side of its protocol", () => {
+    for (const path of ["native/ave-core/src/policy.rs", "src/core-protocol/core-session.ts", "src/permissions/decision-pipeline.ts", "scripts/lib/windows-policy-check.ts"]) {
+      expect(pr([path]).windows_dev_boot, path).toBe(true);
+    }
+  });
+
   it("skips unaffected optional jobs on an isolated engine PR", () => {
     expect(pr(["src/engine/auto-compact.ts"])).toMatchObject({
       windows_arm64_path_kind: false,

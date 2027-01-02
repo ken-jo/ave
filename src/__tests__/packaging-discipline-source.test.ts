@@ -1590,12 +1590,16 @@ describe("installer smoke and packaging discipline", () => {
 
   it("supersedes only complete platform checks on successive main pushes", () => {
     const workflow = parseYaml(readRepoFile(".github/workflows/ci.yml")) as {
-      concurrency: { group: string };
+      concurrency: Record<string, string>;
       jobs: Record<string, { concurrency?: { group: string; "cancel-in-progress": string } }>;
     };
-    // Affected selections cover before..HEAD only; cancelling them could lose
-    // verification for a change present solely in a superseded push.
-    expect(workflow.concurrency.group).toContain("github.sha");
+    // One group for each event and ref: pushes to main wait for the run in progress, and GitHub keeps only the newest
+    // waiting one. A tag and the nightly run have their own group. Dropping a waiting push is safe only while every
+    // push runs the full suite (planCiSuite).
+    expect(workflow.concurrency).toEqual({
+      group: `ci-${githubExpression("github.workflow")}-${githubExpression("github.event_name")}-${githubExpression("github.ref")}`,
+      "cancel-in-progress": githubExpression("github.event_name != 'push'"),
+    });
     for (const job of ["build", "background-ui", "vitest", "build-and-test"]) {
       expect(workflow.jobs[job]!.concurrency).toBeUndefined();
     }
@@ -2361,6 +2365,7 @@ describe("installer smoke and packaging discipline", () => {
       "bun run check:boot-splash",
       "node scripts/check-no-tls-bypass.mjs",
       "node scripts/check-color-tokens.mjs",
+      "node scripts/check-control-tokens.mjs",
       "node scripts/check-type-tokens.mjs",
       "node scripts/check-shape-tokens.mjs",
       "node scripts/check-motion-tokens.mjs",
@@ -2371,7 +2376,7 @@ describe("installer smoke and packaging discipline", () => {
       "bun run check:source-text-safe",
     ]);
 
-    // Of those seventeen, the seven that a later command in the same composite
+    // Of those eighteen, the seven that a later command in the same composite
     // compiles behind. ci.yml's comment states this number; this is where it
     // comes from.
     const lastCompile = commands.reduce(

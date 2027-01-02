@@ -28,7 +28,7 @@ export function ApprovalHelpSample(): ReactElement {
     <section aria-label={t("approvalHelp.sampleLabel")} className="min-w-0 space-y-2 rounded-lg border bg-card p-3" data-testid="approval-help-sample">
       <p className="text-body-sm font-semibold">{t("approvalHelp.sampleTitle")}</p>
       <pre className="whitespace-pre-wrap break-all text-micro">{target}</pre>
-      <p className="rounded-md border-l-2 border-warning bg-warning/(--opacity-subtle) px-3 py-2 text-micro">{t("approvalHelp.sampleImpact")}</p>
+      <p className="rounded-md border-l-2 border-warning-fill bg-warning-wash px-3 py-2 text-micro">{t("approvalHelp.sampleImpact")}</p>
       <ApprovalHelp model={model} personOnly={false} askRule={false} open={helpOpen} onOpenChange={setHelpOpen}
         outcomeFor={(choice) => describeChoiceOutcome({ model, request: {
           toolName: "web_fetch", source: "builtin", persistentApprovalCwd: "sample-project",

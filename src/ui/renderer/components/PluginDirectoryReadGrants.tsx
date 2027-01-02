@@ -90,7 +90,7 @@ export function PluginDirectoryReadGrants({ pluginId, request, onPluginRuntimeUp
           </Button>
         </div>
       ))}
-      {error && <p role="alert" className="text-destructive">{t(`pluginDirectoryRead.${error}`)}</p>}
+      {error && <p role="alert" className="ave-mark-destructive">{t(`pluginDirectoryRead.${error}`)}</p>}
     </section>
   );
 }

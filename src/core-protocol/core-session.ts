@@ -280,6 +280,7 @@ export class CoreSession {
     return this.#exchange(id, coreRequest("main", id, "core/windowsPolicy", { evidence, deadlineMs }), deadlineMs, reply => {
       const result = reply.kind === "result" ? reply.frame.result : undefined;
       if (record(result) && Object.keys(result).length === 1 && typeof result.decision === "string" && result.decision.length <= 324) {
+        if (result.decision === "invalid-evidence") return result.decision;
         const codes = result.decision.split(",");
         if (codes.length === expected && codes.every(code => /^[a-z][a-z0-9-]{0,63}$/u.test(code))) return result.decision;
       }

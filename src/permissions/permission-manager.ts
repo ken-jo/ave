@@ -1,5 +1,5 @@
 import { keepsIsolatedCommands, onlyFileReads, onlyReadContent, readInPersonsTurn, type TurnContent } from "../shared/turn-content.js";
-import { nobodyToAsk, startedOnCommandLine, type TurnStart } from "../shared/turn-start.js";
+import { beganUnseen, nobodyToAsk, startedOnCommandLine, type TurnStart } from "../shared/turn-start.js";
 import { hostFolderHoldsNoRepository, hostPathIsAbsent } from "./new-repository.js";
 import { recordPolicyExplanation } from "./decision-pipeline.js";
 import { windowsQueryCore, type WindowsQueryCore } from "../main/windows-paths/query-core.js";
@@ -59,7 +59,7 @@ import { inspectShellCommand } from "./rules/literal-shell-inspection.js";
 import { ShellFloorContext, shellFloorInputExceeded, shellFloorParserBudgetExceeded } from "./rules/shell-floor-policy.js";
 import { prepareShellFloorInput, type ShellFloorInput } from "./rules/shell-literal-data.js";
 import { inspectPowerShellCommand, inspectPowerShellPermissionPaths, isLiteralPowerShellPwdOrEcho, mayOpenListedSubfolders, parsePowerShellCommand, POWERSHELL_PROVIDER_VARIABLE_REASON,
-  powerShellProviderVariable, powerShellRuleShape, POWERSHELL_ALIAS_DEFINITION_REASON, POWERSHELL_DRIVE_MAPPING_REASON, POWERSHELL_DRIVE_REMOVAL_REASON, powerShellDriveMutation } from "./rules/powershell-exfiltration.js";
+  powerShellProviderVariable, powerShellRuleShape, POWERSHELL_ALIAS_DEFINITION_REASON, POWERSHELL_DRIVE_MAPPING_REASON, POWERSHELL_DRIVE_REMOVAL_REASON, powerShellDriveMutation, isOnePlainSend } from "./rules/powershell-exfiltration.js";
 import { isActiveBrokerGuestSubstrate, type DisposablePathPolicyRelaxation } from "./execution-router.js";
 import { getActiveWorkloadBrokerProjection, isWorkloadBrokerActive } from "../workload/runtime.js";
 import { analyzeShellForRules } from "./rules/shell-rule-matcher.js";
@@ -120,7 +120,7 @@ import {
   getUserApprovalGeneration,
 } from "./user-approval-store.js";
 import { maskSensitiveData } from "../audit/dlp-filter.js";
-import {
+import { isSensitivePath,
   isAdmissionDeniedPath,
   createPermissionPathEvidence,
   createProjectMembership,
@@ -140,7 +140,7 @@ import type { ExecutionMode } from "../shared/permission-mode.js";
 import type { ApprovalSurface } from "../shared/authorization-required.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { isLexicallyWithinSandbox } from "../sandbox/path-validator.js";
-import { rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
+import { admitLocalRoute, isLocalityFailure, localFs, rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
 import { t } from "../i18n/index.js";
 import { windowsDenyUnenforceableAtBoot, windowsObligationsApply } from "./admitted-obligation.js";
 import { createSerialQueue } from "../lib/with-file-lock.js";
@@ -742,6 +742,22 @@ function unattendedLaneDecidesMode(request: PermissionDecisionRequest | undefine
   return request?.unattended !== undefined && !isNativeShellRequest(request.tool) && !request.fileWrite?.headlessEdit;
 }
 
+interface RefreshedPolicy {
+  readonly policy: number;
+  readonly memoryRules: number;
+  readonly modes: number;
+  readonly scopes: ReturnType<ProjectRuleScopes["getRevision"]>;
+  readonly mode: ExecutionMode;
+}
+
+const policyIdentity = (state: RefreshedPolicy): string => `${state.policy + state.modes}:${state.scopes}:${state.mode}`;
+
+const policyContextIdentity = (state: RefreshedPolicy): string =>
+  `${state.policy + state.modes - state.memoryRules}:${state.scopes}:${state.mode}`;
+
+const requestPolicyIdentity = (state: RefreshedPolicy, request: PermissionDecisionRequest | undefined): string =>
+  request?.unattended ? `${state.policy - state.memoryRules}:${state.scopes}` : policyIdentity(state);
+
 export class PermissionManager {
   private unattendedEffects?: ToolEffectResolver;
 
@@ -805,7 +821,13 @@ export class PermissionManager {
   private reviewerDegradedToRule = false;
   // Retained persisted reviewer preference for settings round trips; mode owns routing.
   private blockReadsOutsideWorkingDirectories = false;
-  private policyGeneration = 0;
+  private currentPolicyGeneration = 0;
+  private policyChanged: (() => void) | null = null;
+  private get policyGeneration(): number { return this.currentPolicyGeneration; }
+  private set policyGeneration(generation: number) {
+    this.currentPolicyGeneration = generation;
+    this.policyChanged?.();
+  }
   // How many of those steps only added or dropped a memory-only allow rule of one conversation or one template run (`addSessionRule`,
   // `addRunRule`, `endRun`). Such a step changes nothing but what a fresh rule match returns, so an approval card that was open across it
   // can be judged again instead of refused (`getPolicyContextEpoch`).
@@ -954,6 +976,7 @@ export class PermissionManager {
     sensitiveHit: { filePath: string; pattern: string } | null;
     outOfAllowed: { filePath: string; canonicalPath: string } | null;
     readOutsideScope: { filePath: string; canonicalPath: string } | null;
+    outsidePaths: readonly string[];
   } {
     return withLocalityDecision(() => {
       let sensitiveHit: { filePath: string; pattern: string } | null = null;
@@ -970,11 +993,16 @@ export class PermissionManager {
       };
       let outOfAllowed: { filePath: string; canonicalPath: string } | null = null;
       let readOutsideScope: { filePath: string; canonicalPath: string } | null = null;
+      // Every target outside, in order. The first one decides, as before; the rest is display data for the approval card's sentence.
+      const outsidePaths: string[] = [];
       for (const target of args.canonicalTargets) {
         if (args.folderOnly ? !isPathAllowed(target.canonicalPath, scope) : !isPathAllowedForEffect(target.canonicalPath, scope, args.effect)) {
-          outOfAllowed = { filePath: target.filePath, canonicalPath: target.canonicalPath };
-          break;
+          outOfAllowed ??= { filePath: target.filePath, canonicalPath: target.canonicalPath };
+          outsidePaths.push(target.filePath);
+          continue;
         }
+        // Past the first outside target nothing more is judged for the audit fact below, as when the walk ended there.
+        if (outOfAllowed !== null) continue;
         // The same target asked as a write. When the two answers differ, the directory list did refuse this path and only the read/write asymmetry admitted it — which is the fact the audit row records.
         if (
           readOutsideScope === null &&
@@ -984,7 +1012,7 @@ export class PermissionManager {
           readOutsideScope = { filePath: target.filePath, canonicalPath: target.canonicalPath };
         }
       }
-      return { sensitiveHit, outOfAllowed, readOutsideScope };
+      return { sensitiveHit, outOfAllowed, readOutsideScope, outsidePaths };
     });
   }
 
@@ -997,6 +1025,11 @@ export class PermissionManager {
 
   getBlockReadsOutsideWorkingDirectories(): boolean {
     return this.blockReadsOutsideWorkingDirectories;
+  }
+
+  /** Called at every change of mode, rules or routes, whether or not a window shows it. */
+  setOnPolicyChanged(fn: () => void): void {
+    this.policyChanged = fn;
   }
 
   // Wire the permission-config fan-out. Called once at boot; see broadcastConfigChanged for what fires it.
@@ -1064,8 +1097,10 @@ export class PermissionManager {
   // Settings
 
   setMode(mode: ExecutionMode): void {
-    if (this.mode !== mode) this.modeGeneration += 1;
+    if (this.mode === mode) return;
+    this.modeGeneration += 1;
     this.mode = mode;
+    this.policyChanged?.();
   }
 
   getMode(): ExecutionMode {
@@ -1122,26 +1157,40 @@ export class PermissionManager {
 
   // Monotonic host policy identity for sealed rationale revalidation.
   getPolicyEpoch(): string {
-    this.refreshPermissionStoreError();
-    this.refreshReviewerSettingsError();
-    return `${this.policyGeneration + this.modeGeneration}:${this.projectRuleScopes.getRevision()}:${this.mode}`;
+    return policyIdentity(this.refreshedPolicy());
   }
 
   // The policy epoch without the memory-only rule steps. Equal before and after: every change in between was a conversation's or a
   // run's own memory-only allow rule, which a fresh permission check of the pending call reads. Different: something else changed
   // (a setting, a mode, a saved rule, a grant, the reviewer), and an answer given across it is refused.
   getPolicyContextEpoch(): string {
-    // The same refreshes as `getPolicyEpoch`, so the two are read of one state whichever is asked first.
-    this.refreshPermissionStoreError();
-    this.refreshReviewerSettingsError();
-    return `${this.policyGeneration + this.modeGeneration - this.memoryRuleGeneration}:${this.projectRuleScopes.getRevision()}:${this.mode}`;
+    return policyContextIdentity(this.refreshedPolicy());
   }
 
   private requestPolicyEpoch(request: PermissionDecisionRequest | undefined): string {
-    if (!request?.unattended) return this.getPolicyEpoch();
-    this.refreshPermissionStoreError();
-    this.refreshReviewerSettingsError();
-    return `${this.policyGeneration - this.memoryRuleGeneration}:${this.projectRuleScopes.getRevision()}`;
+    return requestPolicyIdentity(this.refreshedPolicy(), request);
+  }
+
+  /** The state every identity is formed from, always read after the settings were asked. */
+  private refreshedPolicy(): RefreshedPolicy {
+    this.refreshSettingsErrors();
+    return {
+      policy: this.policyGeneration, memoryRules: this.memoryRuleGeneration, modes: this.modeGeneration,
+      scopes: this.projectRuleScopes.getRevision(), mode: this.mode,
+    };
+  }
+
+  /** One decision, so that both questions may be answered from one reading of the settings. */
+  private refreshSettingsErrors(): void {
+    try {
+      withLocalityDecision(() => {
+        this.refreshPermissionStoreError();
+        this.refreshReviewerSettingsError();
+      });
+    } catch (error) {
+      // A failed drive query spoils the whole decision. Both questions have recorded by then that the settings could not be read.
+      if (!isLocalityFailure(error)) throw error;
+    }
   }
 
   private refreshReviewerSettingsError(): string | undefined {
@@ -2121,12 +2170,14 @@ export class PermissionManager {
       ...(decision.outcome === "ask-forced" || (request.manualRerun || request.agentBrowser && request.exfiltration !== undefined) && decision.outcome === "ask" ? { forceModal: true } : {}),
       ...(decision.reviewRequired ? { reviewer: { route: request.headless ? "headless" as const : "foreground-auto" as const } } : {}),
     };
-    const policyEpoch = this.requestPolicyEpoch(request);
+    // Both identities of one moment, from one reading of the settings.
+    const policy = this.refreshedPolicy();
+    const policyEpoch = requestPolicyIdentity(policy, request);
+    const policyContextEpoch = unattended ? policyEpoch : policyContextIdentity(policy);
     const kind = request.tool.kind;
     const category = kind === "file-write" ? "write" : kind === "mcp" ? "network" : kind;
     const followsChat = (decision.reviewRequired || request.reviewer !== undefined) &&
       this.reviewFollowsChat(category, request.userOwnedSurface?.choice === "auto");
-    const policyContextEpoch = unattended ? policyEpoch : this.getPolicyContextEpoch();
     if (native) {
       this.nativeStages.set(result, { request, native, contextEpoch: policyContextEpoch });
       recordPolicyExplanation(request, decision.reason, native.attended);
@@ -2238,7 +2289,11 @@ export class PermissionManager {
     try {
       const prepared = stage?.pipelineRequest ?? this.preparePipeline(evidence, issued.hostTerminalContext).request;
       const facts = policyEvidence(prepared, true);
-      const codes = (await owner.decidePolicy(facts)).split(",");
+      const reply = await owner.decidePolicy(facts);
+      if (reply === "invalid-evidence") {
+        return refuse({ code: "policy-unavailable", reason: "The Windows core rejected the permission request format. Check that Ave and its core are from the same build. Nothing ran." });
+      }
+      const codes = reply.split(",");
       if (codes.length !== 5) throw new Error("Missing core policy projections");
       const [code, remembered, manual, effect, attended] = codes as [string, string, string, string, string];
 
@@ -2304,6 +2359,17 @@ export class PermissionManager {
     overlayTriggerOrigin: string | null | undefined,
     context: PermissionCheckContext,
   ): PreparedPermission {
+    // The task of a schedule that no window showed at the start is decided as with nobody there. A window that shows the chat by now takes the
+    // card for what would be refused, and for a review that needs a person.
+    if (beganUnseen(context.start) && !nobodyToAsk(context)) {
+      const unseen = this.evaluatePermission(toolName, source, category, overlayTriggerOrigin, { ...context, headless: true, reportUnattendedDenials: false });
+      const decision = decidePermission(unseen.pipelineRequest);
+      if (decision.reviewRequired) return this.capturePermission({ ...unseen.pipelineRequest, headless: false }, context);
+      if (["allow", "sandbox-auto"].includes(decision.outcome)) return unseen;
+      // The floor of file reads is no card in Allow, so it does not stand for this one.
+      const floor = context.floor?.fromFileReads ? undefined : context.floor;
+      context = { ...context, floor: floor ?? { code: "other-principal", reason: "No window showed this chat when the schedule started." } };
+    }
     // Rule "Reading in Allow mode": what the turn read itself asks and refuses nothing there. Dropped before the other floors are found, so each
     // of them still applies. In a template stage only native shells and the file tools follow the chat mode.
     if (context.floor?.fromFileReads && this.modeFor(context) === "allow" && (!registeredUnattendedStageOf(context.sessionId)
@@ -2774,6 +2840,21 @@ export class PermissionManager {
       : powerShellPaths?.work ?? powerShellPaths?.shown ?? powerShellPaths?.code;
     secretRead ||= shellText !== undefined && analysisCwd !== undefined && readsSecretOfHistory(readCommandLineText(shellText).commands, analysisCwd);
     if ((category === "read" || category === "shell") && secretRead && approvalUnavailable) admissionDenial ??= { code: "no-approver", reason: NO_APPROVER_MESSAGE };
+    // Owner decision 2027-01-02: "모드의 연결 규칙대로". With nobody there an isolated command that sends an ordinary project file gets the answer of any other one; its connection is judged apart.
+    const nobodySends = !unattended && approvalUnavailable && shellExecution.runsSandboxed && !context.shellEscalated;
+    // Looked up only behind the proof: a command that runs elsewhere must not touch this computer's folders.
+    const ordinaryFilesOnly = () => {
+      const folders = [context.invocationCwd ?? projectRulesCwd ?? analysisCwd ?? "", ...sanitizeAllowedDirectories(context.projectDirectories ?? [])].filter(Boolean).map((root) => createProjectMembership(root));
+      // `.ENV` holds the same as `.env`, also where the two are different files.
+      return shellTouches.length > 0 && shellTouches.every((touch) => isPlainTouch(touch) && !namesProtected(touch) && liesIn(touch, folders) && isSensitivePath(touch.lexical.toLowerCase(), "read") === null && !isExistingFolder(touch.canonical));
+    };
+    const sendsProjectFile = nobodySends && !brokerGuestRoute && Boolean(shellSignals?.exfiltration) && exfiltration?.reason === shellSignals?.exfiltration && shellSignals?.sensitive === null && !secretRead && analysisCwd !== undefined
+      && (powerShellPaths?.onePlainSend === true || parsed?.analysis.ok === true && isOnePlainSend(parsed.analysis.program)) && ordinaryFilesOnly();
+    const sendAlone = nobodySends && !sendsProjectFile && !brokerGuestRoute && context.headless !== true && this.modeFor(context) !== "strict" && (context.floor === undefined || context.start?.commandLineAllow === true)
+      && Boolean(shellSignals?.exfiltration || shellPaths?.composedTransfer) && shellSignals?.sensitive === null && !secretRead && ordinaryFilesOnly();
+    // Text that a variable or a substitution makes is not sent with nobody there.
+    if ((approvalUnavailable || unattended) && shellPaths?.composedTransfer) admissionDenial ??= { code: "no-approver", reason: NO_APPROVER_MESSAGE };
+    if (sendsProjectFile) exfiltration = undefined;
     if (shellAnalysisLimited) {
       floor ??= { code: "shell-analysis-limit", reason: context.shellUnresolvedOperand ? SHELL_UNRESOLVED_OPERAND_REASON : SHELL_ANALYSIS_LIMIT_REASON };
     }
@@ -2964,18 +3045,20 @@ export class PermissionManager {
     const staysInProject = (plan = workPlan) => context.invocationCwd !== undefined && conversationCwd !== undefined && plan !== undefined && inProject !== undefined &&
       (plan === powerShellPaths?.code ? powerShellPaths?.commandPaths : (shellPaths ?? powerShellPaths)?.paths)?.every(path => isPlainProjectPath(path, inProject)) === true &&
       workStaysInProject(plan, conversationCwd, context.invocationCwd, workDialect);
-    const confinedRootCommand = nativeShell && !turnPolicy?.unattendedStage && !isStagedTurnSource(overlayTriggerOrigin) &&
-      context.sessionId !== undefined && approvalConversationRoot(context.sessionId) === context.sessionId &&
-      context.nativeToolLaunch && isConfinedHostShellExecution(hostPlan, context.disposableSubstrate) &&
+    const confinedCommand = nativeShell && !turnPolicy?.unattendedStage && !isStagedTurnSource(overlayTriggerOrigin) &&
+      context.sessionId !== undefined && context.nativeToolLaunch && isConfinedHostShellExecution(hostPlan, context.disposableSubstrate) &&
       shellExecution.runsSandboxed && !context.shellEscalated && !context.outsideDirectory && command !== undefined && subject?.command === command && floor === undefined;
-    const isolatedRootCommand = confinedRootCommand &&
+    const confinedRootCommand = confinedCommand && context.sessionId !== undefined && approvalConversationRoot(context.sessionId) === context.sessionId;
+    const isolatedCommand = confinedCommand &&
       (context.trustOrigin === "file-content" ? keepsIsolatedCommands(context.content, context.start, this.modeFor(context) === "allow") : context.trustOrigin !== undefined && isUntaintedToolTrustOrigin(context.trustOrigin));
+    const isolatedRootCommand = isolatedCommand && confinedRootCommand;
     // Owner decision 2026-12-31: "명령줄에서 허용으로 실행한 작업은 앞에 사람이 없어도 격리된 명령을 묻지 않고 실행한다." The answer is the one Allow mode gives
     // with a person there. What a text hides is held by the isolation, as in a script file; what it names is judged here and by the floors above.
     const shellRestricted = ruleScopes.flat().some(rule => rule.action !== "allow" && /^(?:Bash|PowerShell)\(/u.test(rule.pattern));
     const commandLineTextStaysHere = (): boolean => {
       const program = toolName === "bash" ? parsed?.analysis.ok ? parsed.analysis.program : undefined : shownPlan;
-      if (program === undefined) return false;
+      // Ave has no plan of a cmdlet, nor of a program with a grammar of its own behind a pipe (on Windows `curl.exe` is one). The plain form of a send is read completely.
+      if (program === undefined) return sendsProjectFile;
       const text = readCommandLineText(program);
       // After content from outside and a file read a person gets a card for a deletion; the project's own programs go on (owner decision 2026-12-31).
       return !text.actsElsewhere && !(shellRestricted && text.handsOnShellText) && !(context.floorSetAside && text.commands.some(discardsFiles))
@@ -2983,11 +3066,12 @@ export class PermissionManager {
     };
     const commandLineWork = isolatedRootCommand && headlessShellExecution && this.isUnattendedCommandLineRun(context) &&
       // PowerShell shows no commands inside its blocks, so only a text whose every command Ave reads counts there.
-      (shownPlan === undefined ? toolName === "bash" : staysInProject(shownPlan)) &&
+      (shownPlan === undefined ? toolName === "bash" || sendsProjectFile : staysInProject(shownPlan)) &&
       // On Windows a path such as `/etc/passwd` has no place to compare with the project; it is outside in every form of a command.
       shellPaths?.unmappedFile !== true && commandLineTextStaysHere();
     // Isolated project work: unknown programs, and files moved or copied, inside the project (owner decisions 2026-12-25 and 2026-12-31).
-    const containedProjectWork = commandLineWork || isolatedRootCommand && (attendedCommand || literalCommandHere && (isOwnComputerJob(context.remoteControllerAuthority) || isOwnersConnection(context.remoteControllerAuthority))) && !routineTurn && !approvalUnavailable &&
+    // A helper of the person's conversation follows its rules; the helpers of schedules, templates and other computers do not speak for the person.
+    const containedProjectWork = commandLineWork || (isolatedRootCommand || isolatedCommand && context.content?.speaks === "person") && (attendedCommand || literalCommandHere && (isOwnComputerJob(context.remoteControllerAuthority) || isOwnersConnection(context.remoteControllerAuthority))) && !routineTurn && !approvalUnavailable &&
       // With a person here Allow answers project work after content from outside as Default does; the command-line run has its own conditions above.
       (this.modeFor(context) !== "allow" || context.floorSetAside === true && context.start?.commandLineAllow !== true) &&
       workPlan !== undefined && !shellPaths?.otherGitVariables &&
@@ -3078,7 +3162,7 @@ export class PermissionManager {
       paths: [...(context.paths ?? []), ...(shellPaths?.paths ?? []), ...(powerShellPaths?.paths ?? [])].map(({ lexical, canonical, runtimePath, effect }) => ({
         lexical, canonical, effect, ...(runtimePath === undefined ? {} : { runtimePath }),
       })),
-      admissionDenial, floor, exfiltration, rules, secretRead, manualRerun: context.manualRerun,
+      admissionDenial, floor, exfiltration, rules, secretRead, ...(sendAlone ? { sendAlone: true as const } : {}), manualRerun: context.manualRerun,
       ...(shellAnalysisLimited ? { shellAnalysisLimited: true as const } : {}),
       ...(floor?.code === "critical-delete" && floor.target !== undefined ? { pathFacts: { ...pathFacts, deletedRoot: floor.target } }
         : pathFacts.protectedEntry !== undefined || pathFacts.secretPattern !== undefined ? { pathFacts } : {}),
@@ -3092,7 +3176,7 @@ export class PermissionManager {
           ...(scheduleGrant ? { restorable: true as const } : {}),
           ...(standingApprovalGeneration === undefined ? {} : { approvalGeneration: standingApprovalGeneration }),
         } } : {}) } } : {}),
-      ...(category === "shell" ? { shell: { sandboxed: shellExecution.runsSandboxed, readOnlyProven, ...(containedProjectWork ? { projectWork: true as const } : {}), unproven: shellAnalysisLimited || ruleProofLimited && !commandLineWork || unresolvedPath || !hostBoundWriteTargets && !readOnlyProven && !containedProjectWork && !isolatedGitWork && (shellSignals?.outcome === "unproven" || shellSignals?.outcome === "visible-floor" && shellSignals.ordinaryAsk !== undefined || Boolean(shellShape?.ok ? shellShape.ordinaryAsk : shellShape?.reason)), destructive: shellDestructive, escalated: context.shellEscalated, ...(unresolvedPath ? { unresolvedPath: true as const } : {}), ...(headlessTargetBlocked ? { headlessTargetBlocked: true as const } : {}), ...(headlessShellExecution ? { headlessExecution: true as const } : {}), ...(ordinaryHost ? { ordinaryHost: true as const } : {}), ...(gitWorkOnly ? { gitWorkOnly: true as const } : {}), ...(verifiedHostRead ? { verifiedHostRead: true as const } : {}) } } : {}),
+      ...(category === "shell" ? { shell: { sandboxed: shellExecution.runsSandboxed, readOnlyProven, ...(containedProjectWork ? { projectWork: true as const } : {}), unproven: shellAnalysisLimited || ruleProofLimited && !commandLineWork || unresolvedPath || !hostBoundWriteTargets && !readOnlyProven && !containedProjectWork && !isolatedGitWork && (shellSignals?.outcome === "unproven" || shellSignals?.outcome === "visible-floor" && (shellSignals.ordinaryAsk !== undefined || sendsProjectFile) || Boolean(shellShape?.ok ? shellShape.ordinaryAsk : shellShape?.reason)), destructive: shellDestructive, escalated: context.shellEscalated, ...(unresolvedPath ? { unresolvedPath: true as const } : {}), ...(headlessTargetBlocked ? { headlessTargetBlocked: true as const } : {}), ...(headlessShellExecution ? { headlessExecution: true as const } : {}), ...(ordinaryHost ? { ordinaryHost: true as const } : {}), ...(gitWorkOnly ? { gitWorkOnly: true as const } : {}), ...(verifiedHostRead ? { verifiedHostRead: true as const } : {}) } } : {}),
     };
     const captured = this.capturePermission(request, context);
     if (!requestedRuleSubject) return captured;
@@ -3707,6 +3791,13 @@ function scheduleFilesMembership(context: PermissionCheckContext): ((path: strin
 function maxTier(a: GrantTier | undefined, b: GrantTier): GrantTier {
   if (a === undefined) return b;
   return tierRank(a) >= tierRank(b) ? a : b;
+}
+
+function isExistingFolder(path: string): boolean {
+  return withLocalityDecision(() => {
+    try { return localFs.stat(admitLocalRoute(path).verdict).isDirectory(); }
+    catch (error) { rethrowLocalityFailure(error); return false; }
+  });
 }
 
 function normalizeApprovalCacheKey(key: string | undefined): string | null {

@@ -156,9 +156,9 @@ export function ShellTasksScope({ api, sessionId, open, tasks, working, handleAc
       {visible?.some((task) => task.canStop) && <Button size="sm" variant="outline" disabled={stopping || working}
         onClick={() => void stop(all ? "all" : { sessionId })}>{t("shellTasks.stopAll")}</Button>}
     </div>
-    {actionFailed && <p role="alert" className="text-destructive">{t("shellTasks.unavailable")}</p>}
+    {actionFailed && <p role="alert" className="ave-mark-destructive">{t("shellTasks.unavailable")}</p>}
     {all && !snapshot && <p role="status">{t("shellTasks.listLoading")}</p>}
-    {all && snapshot?.failed && <p role="alert" className="text-destructive">{t("shellTasks.listFailed")}</p>}
+    {all && snapshot?.failed && <p role="alert" className="ave-mark-destructive">{t("shellTasks.listFailed")}</p>}
     {visible === null ? null : !all || grouped.size === 0
       ? <ShellTaskCommands tasks={visible} working={working || stopping} handleAction={handleAction} loadOutput={all ? loadAllOutput : loadOutput} />
       : [...grouped].map(([owner, rows]) => <section key={owner} className="space-y-1">

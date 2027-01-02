@@ -107,7 +107,7 @@ export function DevToolsPanel({ api, open, onClose, labelsOn, onToggleLabels }: 
         <Button
           type="button"
           variant="ghost"
-          size="icon-xs"
+          size="icon-sm"
           onClick={onClose}
           aria-label={t("devToolsPanel.closeAriaLabel")}
         >
@@ -138,7 +138,7 @@ export function DevToolsPanel({ api, open, onClose, labelsOn, onToggleLabels }: 
           type="button"
           variant={labelsOn ? "default" : "outline"}
           size="sm"
-          className="h-7 shrink-0 px-3 text-micro"
+          className="shrink-0"
           onClick={onToggleLabels}
           aria-pressed={labelsOn}
           data-testid="dev-labels-toggle"
@@ -190,7 +190,7 @@ export function DevToolsPanel({ api, open, onClose, labelsOn, onToggleLabels }: 
           type="button"
           variant="outline"
           size="sm"
-          className="h-7 flex-1 text-micro"
+          className="flex-1"
           onClick={handleClear}
           aria-label={t("devToolsPanel.clearOverrideAriaLabel")}
         >
@@ -200,7 +200,7 @@ export function DevToolsPanel({ api, open, onClose, labelsOn, onToggleLabels }: 
           type="button"
           variant="outline"
           size="sm"
-          className="h-7 flex-1 text-micro"
+          className="flex-1"
           onClick={() => void refreshStatus()}
           aria-label={t("devToolsPanel.refreshAriaLabel")}
         >
@@ -209,7 +209,7 @@ export function DevToolsPanel({ api, open, onClose, labelsOn, onToggleLabels }: 
       </div>
 
       {error !== null && (
-        <p className="mt-2 text-dense text-destructive" role="alert">
+        <p className="mt-2 text-dense ave-mark-destructive" role="alert">
           {error}
         </p>
       )}

@@ -19,7 +19,7 @@ import { currentAgentObservationIdentity, requireObservedCommandRoute } from "./
 import { raceWithAbort } from "../shared/abortable-deadline.js";
 import { refreshRemoteControllerBoundToSession, isRemoteControllerBoundToSession } from "../shared/chat-origin.js";
 import { attachSandboxBlock, sandboxBlockForResult, issueFilesystemSandboxBlock } from "../shared/sandbox-block.js";
-import { captureToolApprovalWait, runWithCeiling } from "./executor-ceiling.js";
+import { openCommandClock, runWithCeiling, type ToolApprovalWait } from "./executor-ceiling.js";
 import type {
   ToolOutputArtifactInfo,
   ToolOutputCapture,
@@ -74,7 +74,7 @@ import {
   type ToolExecutionResult,
 } from "./base.js";
 import { buildHostShellChildEnv, buildSafeChildEnv, isolatedShellNpmEnv } from "./safe-env.js";
-import { assertPreparedShellAvailable, holdPreparedWindowsNativeImages, prepareShellInvocation, matchesPreparedShellInvocation, preparedShellFacts, preparedShellToolUseId, preparedShellCommand, preparedShellCwdProbe, bindPreparedShellExecutableReadPaths, preparedShellExecutableReadPaths, disposePreparedShellInvocation, claimPreparedShellInvocation, transferPreparedShellInvocation, type PreparedShellInvocation } from "./prepared-shell-invocation.js";
+import { assertPreparedShellAvailable, preparedWaitingShell, type ReservedShell, holdPreparedWindowsNativeImages, prepareShellInvocation, matchesPreparedShellInvocation, preparedShellFacts, preparedShellToolUseId, preparedShellCommand, preparedShellCwdProbe, bindPreparedShellExecutableReadPaths, preparedShellExecutableReadPaths, disposePreparedShellInvocation, claimPreparedShellInvocation, transferPreparedShellInvocation, type PreparedShellInvocation } from "./prepared-shell-invocation.js";
 import { POWER_SHELL_AST_PARSER, containedPowerShellAstParser, normalizePowerShellAstSummary, type PowerShellArgument, type PowerShellAstSummary } from "./powershell-ast.js";
 import { resolveShellFilesystemPath } from "../shared/shell-filesystem-path.js";
 import { powerShellProviderPathReadings } from "../shared/shell-native-path.js";
@@ -131,13 +131,15 @@ import { createAveHomeBoundarySnapshot } from "../permissions/ave-home-boundary-
 import { openEgressInvocation, type ShellEgressContext } from "../permissions/egress-invocations.js";
 import { isWindowsPathAtOrUnder, mayIndicateMxcShellStartupFailure, mxcLauncherBackendCause, MXC_BASH_UNAVAILABLE_MESSAGE, MxcProtectedReadCoverageError, type MxcProtectedReadScan, parseMxcLauncherBackendError, powerShellMxcCommandLine } from "../permissions/mxc-windows.js";
 import { recheckWindowsContainerBackendAfterShellFailure, type WindowsBackendObservation } from "../permissions/windows-confinement-evidence.js";
-import { prepareMxcPosixShellLaunch } from "./mxc-posix-shell-launch.js";
+import { prepareMxcPosixShellLaunch, type WaitingPosixShell } from "./mxc-posix-shell-launch.js";
+import { isReleasableCommand } from "../permissions/mxc-extension-protocol.js";
 import { MxcCwdChangedError } from "../permissions/mxc-shell-supervisor-client.js";
 import { isSeatbeltProfileTooLarge } from "../permissions/seatbelt-profile.js";
 import { MxcRuntimeRootError, MxcRuntimeRootRemovedError, MxcRuntimeRootUnsupportedFilesystemError } from "../permissions/mxc-runtime-root.js";
+import type { PrivateReadGrant } from "../permissions/sandbox-home-registry.js";
 import { observeMxcShellFilesystem, prepareMxcShellLaunch, type MxcParserPreparationStage, type MxcShellLaunch, type MxcShellPreparationStage } from "./mxc-shell-launch.js";
 import { deferWatchedReceipt } from "../permissions/windows-watched-rows.js";
-import { createContainedShellLifecycle } from "./contained-shell-lifecycle.js";
+import { createContainedShellLifecycle, WaitingShellLostError } from "./contained-shell-lifecycle.js";
 import { buildMandatorySandboxWritePolicy, createSandboxWriteTest, SANDBOX_LOADER_ENTRIES, SANDBOX_NAMED_ENTRIES } from "../permissions/sandbox-write-policy.js";
 import { captureEffectNoApprover, currentEffectGateContext } from "../permissions/effect-enforcement.js";
 import { currentToolExecutionCwd } from "./execution-context.js";
@@ -186,7 +188,7 @@ import { spawnWithImageHold } from "./shell-image-hold.js";
 import { containerShellAllowedDirectories, deriveSandboxWritePaths } from "../permissions/sandbox-write-jail.js";
 import { linkedWorktreeGitReads } from "../permissions/linked-worktree-gitdir.js";
 import { UnattendedShellIsolationError, unattendedShellProfileOf } from "../permissions/unattended-lane-registry.js";
-import { resolveShellTimeoutMs, TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
+import { containerLimitBehindQuestions, resolveShellTimeoutMs, TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import {
   assertManagedChildProcessAdmissionOpen,
   forceKillManagedChildProcess,
@@ -654,6 +656,12 @@ function onShellEnd(
   child.on("error", failed);
 }
 
+/** What the result says about a host nobody answered for or was asked about: most programs do not print why their connection was refused. */
+function unansweredNotice(host: string, why: "person" | "wait-used-up"): string {
+  return why === "person" ? t("sandboxPolicy.connectionUnanswered", { host })
+    : t("sandboxPolicy.connectionWaitUsedUp", { host, minutes: TOOL_TIMEOUT_POLICY.commandQuestionWaitMs / 60_000 });
+}
+
 /** Own the deadline and cancellation subscription until the child settles. */
 function watchShellLifetime(
   child: ChildProcess,
@@ -661,6 +669,7 @@ function watchShellLifetime(
   signal?: AbortSignal,
   abortSandbox?: () => void,
   held?: HeldWindowsRun,
+  { clock } = openCommandClock(),
 ) {
   let timedOut = false;
   let aborted = false;
@@ -686,11 +695,11 @@ function watchShellLifetime(
     aborted = true;
     stop();
   };
-  const timer = setTimeout(() => {
+  const limit = clock.limit(resolveShellTimeoutMs(timeoutSeconds), () => {
     if (aborted) return;
     timedOut = true;
     stop();
-  }, resolveShellTimeoutMs(timeoutSeconds));
+  }, TOOL_TIMEOUT_POLICY.commandQuestionWaitMs);
   signal?.addEventListener("abort", cancel, { once: true });
   if (signal?.aborted) cancel();
   return {
@@ -700,7 +709,7 @@ function watchShellLifetime(
     get aborted() { return aborted; },
     releaseSignal(): void { signal?.removeEventListener("abort", cancel); },
     dispose(): void {
-      clearTimeout(timer);
+      limit.stop();
       signal?.removeEventListener("abort", cancel);
     },
     output(text: string): string {
@@ -2591,7 +2600,7 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
         outputProgress, sessionId, hostSpawnAuthorization, hostShellPlan,
         backgroundable ? { start: startInBackground,
           headless: ctx.headless === true || startedOnCommandLine(currentEffectGateContext()?.permissionContext?.start) } : undefined,
-        ctx.cwd, enclosingRepository, ctx.newRepositories, ctx.isolatedRead,
+        ctx.cwd, enclosingRepository, ctx.newRepositories, ctx.privateRead,
       ), ctx.verifiedShellCommand, verifiedIdentity, ctx.abortSignal,
         { command: input.command, cwd: spawnCwd, plan: hostShellPlan });
       if (checked.refused) return checked.result;
@@ -3165,12 +3174,13 @@ function assertShellRemoteAuthority(): void {
   if (!isRemoteControllerBoundToSession(gate?.permissionContext?.remoteControllerAuthority, gate?.sessionId)) throw new Error("remote-controller-revoked");
 }
 
-function ambientShellEgressContext(): ShellEgressContext {
+function ambientShellEgressContext(toolApprovalWait: ToolApprovalWait, onUnanswered: NonNullable<ShellEgressContext["onUnanswered"]>): ShellEgressContext {
   const gate = currentEffectGateContext();
   return {
     sessionId: gate?.sessionId,
     headless: gate?.headless === true,
-    toolApprovalWait: captureToolApprovalWait(),
+    toolApprovalWait,
+    onUnanswered,
     onNoApprover: captureEffectNoApprover(),
     permissionContext: gate?.permissionContext,
     onNetworkContact: gate?.onNetworkContact,
@@ -3381,12 +3391,35 @@ interface PosixBackgroundOptions {
 
 /** The one command that fetches from Ave's private repository reads that folder, which every other isolated command is denied. */
 /** The folders beside the project that a command's text may name. The isolation still keeps the one private folder of this command read-only. */
-export function checkedShellFolders({ extraAllowedDirectories, isolatedRead }: Pick<ToolExecutionContext, "extraAllowedDirectories" | "isolatedRead">): readonly string[] {
-  return isolatedRead === undefined ? extraAllowedDirectories : [...extraAllowedDirectories, isolatedRead];
+export function checkedShellFolders({ extraAllowedDirectories, privateRead }: Pick<ToolExecutionContext, "extraAllowedDirectories" | "privateRead">): readonly string[] {
+  return privateRead === undefined ? extraAllowedDirectories : [...extraAllowedDirectories, privateRead.folder];
 }
 
-function withIsolatedRead({ allowRead, floorPierces }: Pick<ReturnType<typeof getBuiltinShellReadPolicy>, "allowRead" | "floorPierces">, folder: string | undefined) {
-  return folder === undefined ? { allowRead, floorPierces } : { allowRead: [...allowRead, folder], floorPierces: [...floorPierces, folder] };
+/** Why a command cannot run in the shell that waits for it. These keep a start of their own. */
+function waitingShellMisfit(input: Parameters<typeof runPosixContainerShell>[0]): string | undefined {
+  return input.spawnAuthorization !== undefined ? "one-time permit" : input.background?.start ? "background" : input.newRepositories?.length
+    ? "new repository" : input.privateRead !== undefined ? "private folder" : isReleasableCommand(input.commandLine) ? undefined : "too long";
+}
+
+/** About the time of an ordinary start: a waiting shell that takes longer has no gain left to give. */
+const WAITING_SHELL_START_LIMIT_MS = 300;
+
+/** A shell already on its way holds the warm supervisor, so that a short wait for it is quicker than a start from cold. */
+function standingShell(reserved: ReservedShell, signal: AbortSignal | undefined): Promise<WaitingPosixShell | undefined> {
+  return new Promise((resolve) => {
+    const settle = (shell: WaitingPosixShell | undefined): void => {
+      clearTimeout(limit);
+      signal?.removeEventListener("abort", giveUp);
+      resolve(shell);
+    };
+    const giveUp = (): void => {
+      reserved.release();
+      settle(undefined);
+    };
+    const limit = setTimeout(giveUp, WAITING_SHELL_START_LIMIT_MS);
+    signal?.addEventListener("abort", giveUp, { once: true });
+    void reserved.ready.then(settle, giveUp);
+  });
 }
 
 async function runPosixContainerShell(input: {
@@ -3399,7 +3432,7 @@ async function runPosixContainerShell(input: {
   readonly project?: string;
   readonly enclosingRepository?: EnclosingRepositoryGrant;
   readonly newRepositories?: readonly string[];
-  readonly isolatedRead?: string;
+  readonly privateRead?: PrivateReadGrant;
   readonly homePath: string;
   readonly env: Readonly<Record<string, string>>;
   readonly timeoutSeconds: number | undefined;
@@ -3414,6 +3447,9 @@ async function runPosixContainerShell(input: {
   readonly background?: PosixBackgroundOptions;
   readonly transferPreparation?: () => () => void | Promise<void>;
   readonly assertLaunchAvailable?: () => void;
+  readonly waiting?: ReservedShell;
+  /** Among `readPaths`: the programs the command names. */
+  readonly programReads?: readonly string[];
 }): Promise<SpawnResult> {
   const lifecycle = createContainedShellLifecycle();
   const label = `tool:${input.toolName}:mxc-posix`;
@@ -3433,6 +3469,8 @@ async function runPosixContainerShell(input: {
   let routeChanged = false;
   let nativeExit: ContainedBackgroundExit | undefined;
   let nativeSettled = false;
+  const commandClock = openCommandClock();
+  const unansweredNotices: string[] = [];
   const execute = async (): Promise<SpawnResult> => {
     let result: SpawnResult;
     let observation: AgentTerminalObservationLease | undefined;
@@ -3442,17 +3480,23 @@ async function runPosixContainerShell(input: {
     let launchAvailabilityFailure: unknown;
     try {
       input.signal?.throwIfAborted();
+      const misfit = input.waiting === undefined ? undefined : waitingShellMisfit(input);
+      if (misfit !== undefined) {
+        shellTaskLog.debug({ reason: misfit }, "waiting shell not used");
+        input.waiting?.release();
+      }
+      const waiting = misfit === undefined && input.waiting !== undefined ? await standingShell(input.waiting, input.signal) : undefined;
+      input.signal?.throwIfAborted();
       const writePaths = [...input.writePaths, input.homePath];
       const boundary = createAveHomeBoundarySnapshot(input.sessionId);
       const read = withSharedLookups(() => getBuiltinShellReadPolicy(
         [input.cwd, ...writePaths, ...input.readPaths], getPolicyHome(), input.homePath, boundary, "mxc",
       ));
-      const context = ambientShellEgressContext();
+      const context = ambientShellEgressContext(commandClock.approvalWait, (host, why) => { if (unansweredNotices.length === 0) unansweredNotices.push(unansweredNotice(host, why)); });
       const egress = openEgressInvocation({
         kind: "shell", toolName: input.toolName, toolUseId: input.toolUseId,
         requiresListener: true, context: {
           ...context,
-          get toolApprovalWait() { return detached ? undefined : context.toolApprovalWait; },
           get onNoApprover() { return detached ? undefined : context.onNoApprover; },
         },
       }, { abortSignal: callLifetime.signal });
@@ -3464,12 +3508,14 @@ async function runPosixContainerShell(input: {
           TOOL_TIMEOUT_POLICY.containedHeadlessBackgroundMaxMs)
         : 0;
       const launch = await boundary.run(() => prepareMxcPosixShellLaunch({
+        ...(waiting === undefined ? {} : { waiting, programReads: input.programReads ?? [] }),
         egressToken: egress.token, commandLine: input.commandLine, cwd: input.cwd,
         ...(input.project === undefined ? {} : { project: input.project }),
         ...(input.enclosingRepository === undefined ? {} : { enclosingRepository: input.enclosingRepository }),
         ...(input.newRepositories === undefined ? {} : { newRepositories: input.newRepositories }),
-        ...withIsolatedRead(read, input.isolatedRead), allowWrite: writePaths, denyRead: read.denyRead,
-        env: input.env, timeoutMs,
+        ...(input.privateRead === undefined ? {} : { privateRead: input.privateRead }),
+        allowRead: read.allowRead, floorPierces: read.floorPierces, allowWrite: writePaths, denyRead: read.denyRead,
+        env: input.env, startTimeoutMs: timeoutMs, timeoutMs: containerLimitBehindQuestions(timeoutMs, !nobodyToAsk(context)),
         backgroundable: input.background !== undefined,
         ...(backgroundShellId !== undefined && isValidSessionId(sessionId)
           ? { backgroundHandle: { sessionId, shellId: backgroundShellId } } : {}),
@@ -3483,7 +3529,7 @@ async function runPosixContainerShell(input: {
           return withReleaseFailures({ output: refusal, isError: true, metadata: {} }, await lifecycle.dispose(), "code");
         }
       }
-      observation = startShellObservation(input.command, input.cwd, egress.token);
+      if (!launch.fromWaiting) observation = startShellObservation(input.command, input.cwd, egress.token);
       const route = currentAgentObservationIdentity() === undefined ? undefined : requireObservedCommandRoute();
       assertShellRemoteAuthority();
       assertManagedChildProcessAdmissionOpen(label);
@@ -3499,19 +3545,38 @@ async function runPosixContainerShell(input: {
           throw error;
         }
       };
-      const { child, completion, readiness } = launch.start(label, async grant => {
+      let limit: ReturnType<typeof commandClock.clock.limit> | undefined;
+      // Counts from the moment the command may run. The container's own limit only stands behind it.
+      const startLimit = (): void => {
+        if (timeoutMs === 0) return;
+        limit = commandClock.clock.limit(timeoutMs, () => lifecycle.revoke(), TOOL_TIMEOUT_POLICY.commandQuestionWaitMs);
+        lifecycle.onRevoke(limit.stop);
+      };
+      const run = launch.start(label, async grant => {
         const decision = await authorize(() => {
           assertLaunchAvailable();
           return grant();
         });
         routeChanged = decision === "route-changed";
+        if (decision === "start") startLimit();
         return decision === "start";
       }, () => {
         routeChanged = authorizeShellStart(input.plan) === "route-changed";
         if (routeChanged) return false;
         assertLaunchAvailable();
+        startLimit();
         return true;
       });
+      const { child, completion, readiness } = run;
+      if ("granted" in run) {
+        // A waiting shell that failed before its go ran nothing: the command starts a shell of its own, and shows one block.
+        void completion.catch(() => {});
+        if (await run.granted === "lost") {
+          input.signal?.throwIfAborted();
+          throw new WaitingShellLostError();
+        }
+        observation = startShellObservation(input.command, input.cwd, egress.token);
+      }
       if (input.transferPreparation) lifecycle.defer(input.transferPreparation());
       started = child.pid !== undefined;
       // Own the spawned supervisor even when output setup throws.
@@ -3526,6 +3591,7 @@ async function runPosixContainerShell(input: {
       if (input.background !== undefined && sessionId !== undefined && !routeChanged) {
         const publish = (id: string): void => {
           detached = true;
+          commandClock.clock.detach();
           signal?.removeEventListener("abort", cancelCall);
           observation?.markBackground?.(id, launch.holdsHostGit);
           publishHandoff({
@@ -3583,7 +3649,11 @@ async function runPosixContainerShell(input: {
           background: () => moveToBackground(false),
         });
       }
-      const exit = await completion;
+      const nativeEnd = await completion;
+      limit?.stop();
+      // The clock ends the command by stopping it, which the container reports as a cancellation.
+      const exit = nativeEnd.cancelled && limit?.reached === true ? { ...nativeEnd, cancelled: false, timedOut: true } : nativeEnd;
+      const timeoutNotice = t("sandboxPolicy.containerShellTimedOut", { seconds: timeoutMs / 1000 });
       nativeSettled = true;
       collector.finishBackground();
       if ("environmentReleaseFailure" in exit && exit.environmentReleaseFailure !== undefined) {
@@ -3603,7 +3673,7 @@ async function runPosixContainerShell(input: {
       const refused = routeChanged || ("grantSent" in exit ? !exit.grantSent && (exit.rejected || startFailed || exit.cancelled) : exit.rejected);
       const cleanupNotice = "cleanupNotice" in exit && typeof exit.cleanupNotice === "string" ? exit.cleanupNotice : undefined;
       const completionNotice = exit.cleanupUnverified ? t("sandboxPolicy.containerShellCleanupUnverified")
-        : exit.timedOut ? t("sandboxPolicy.containerShellTimedOut", { seconds: timeoutMs / 1000 })
+        : exit.timedOut ? timeoutNotice
           : refused ? t("sandboxPolicy.containerShellNotStarted") : undefined;
       nativeExit = {
         status: interrupted || refused ? exit.cancelled && !exit.cleanupUnverified && !refused ? "killed" : "failed"
@@ -3612,7 +3682,7 @@ async function runPosixContainerShell(input: {
         cleanupUnverified: exit.cleanupUnverified,
         ...(routeChanged ? { routeChanged: true } : {}),
         endedBy: exit.timedOut ? "timed-out" : exit.cancelled && detached ? "backend-lost" : undefined,
-        completion: [completionNotice, cleanupNotice].filter(Boolean).join("\n") || undefined,
+        completion: [completionNotice, cleanupNotice, ...unansweredNotices].filter(Boolean).join("\n") || undefined,
       };
       observedOutcome = refused
         ? { kind: "not-run", reason: input.signal?.aborted ? "cancelled-before-start"
@@ -3652,13 +3722,14 @@ async function runPosixContainerShell(input: {
           ...(launch.carvedReadLimitedAt?.map(folder => t("sandboxPolicy.carvedReadLimited", { folder })) ?? []),
           ...withheldWriteNotices(launch.narrowedWriteRoots),
           ...(cleanupNotice === undefined ? [] : [cleanupNotice]),
+          ...unansweredNotices,
         ];
         // The SDK reports a shell ended by a signal, or a child lost before exec, as -1; 255 is a literal exit status.
         const noExitCode = exit.code === -1;
         const format = interrupted || noExitCode
           ? collector.format() : collector.format({ code: exit.code, signal: null });
         const ending = exit.cancelled ? t("sandboxPolicy.containerShellCancelled")
-          : exit.timedOut ? `${t("sandboxPolicy.containerShellTimedOut", { seconds: timeoutMs / 1000 })} ${TERMINAL_TAB_HINT}`
+          : exit.timedOut ? `${timeoutNotice} ${TERMINAL_TAB_HINT}`
             : startFailed ? t("sandboxPolicy.containerShellStartFailed")
               : runFailed ? t("sandboxPolicy.linuxContainerRunFailed")
                 : exit.cleanupUnverified ? t("sandboxPolicy.containerShellCleanupUnverified")
@@ -3676,6 +3747,10 @@ async function runPosixContainerShell(input: {
       }
     } catch (error) {
       lifecycle.revoke();
+      if (error instanceof WaitingShellLostError) {
+        logReleaseFailures(label, await lifecycle.dispose());
+        throw error;
+      }
       const failures = await runReleaseSteps([
         async () => { await collector?.finish(true); },
         () => {
@@ -3718,7 +3793,12 @@ async function runPosixContainerShell(input: {
     return withReleaseFailures(result, await lifecycle.dispose(), "code");
   };
   const settled = execute().finally(() => foregroundShellTasks.delete(taskId));
-  const result = await Promise.race([settled, handoff]);
+  let result: SpawnResult;
+  try { result = await Promise.race([settled, handoff]); }
+  catch (error) {
+    if (!(error instanceof WaitingShellLostError)) throw error;
+    return runPosixContainerShell({ ...input, waiting: undefined });
+  }
   if (routeChanged) {
     signal?.throwIfAborted();
     throw new ConversationShellRouteChangedError();
@@ -3742,7 +3822,7 @@ export async function spawnWithSandbox(
   project?: string,
   enclosingRepository?: EnclosingRepositoryGrant,
   newRepositories?: readonly string[],
-  isolatedRead?: string,
+  privateRead?: PrivateReadGrant,
 ): Promise<SpawnResult> {
   const plan = suppliedPlan ?? getHostShellExecutionPlan();
   const releaseClaim = claimPreparedShellInvocation(prepared);
@@ -3763,17 +3843,19 @@ export async function spawnWithSandbox(
     const { shell, homePath, environment } = preparedShellCommand(prepared);
     if (!homePath) throw new Error("Sandbox shell preparation has no owned HOME");
     const { argv, probe } = preparedShellCwdProbe(prepared);
+    const waiting = preparedWaitingShell(prepared);
     return await runPosixContainerShell({
       command, plan, commandLine: `exec ${[shell.cmd, ...argv].map(shellQuote).join(" ")}`, cwd: resolvedCwd,
       ...(project === undefined ? {} : { project }),
       ...(enclosingRepository === undefined ? {} : { enclosingRepository }),
       ...(newRepositories === undefined ? {} : { newRepositories }),
-      ...(isolatedRead === undefined ? {} : { isolatedRead }),
+      ...(privateRead === undefined ? {} : { privateRead }),
       writePaths, readPaths: [...preparedShellExecutableReadPaths(prepared), shell.cmd], homePath, env: environment,
       timeoutSeconds: requestedTimeoutSeconds, toolName: "bash", toolUseId: preparedShellToolUseId(prepared), sessionId,
       signal, outputCaptureFactory, progress, ...(probe === undefined ? {} : { cwdProbe: probe }), spawnAuthorization,
       assertLaunchAvailable: () => assertPreparedShellAvailable(prepared),
       ...(background === undefined ? {} : { background, transferPreparation: () => transferPreparedShellInvocation(prepared) }),
+      ...(waiting === undefined ? {} : { waiting, programReads: preparedShellExecutableReadPaths(prepared).filter((path) => path !== shell.cmd) }),
     });
   } finally { await releaseClaim(); await cwdHold?.dispose(); }
 }
@@ -4068,26 +4150,28 @@ function interactiveHint(command: string, output: string): string | null {
 }
 
 /** A part starts with no proof made for the line: those name the line's text. Only the identity of a folder serves a part too, when it runs in the line's folder; elsewhere its own is taken at its start. */
-export function unattendedGitPartContext(ctx: ToolExecutionContext, lineCwd: string, folder: string, readable?: string): ToolExecutionContext {
+export function unattendedGitPartContext(ctx: ToolExecutionContext, lineCwd: string, folder: string, privateRead?: PrivateReadGrant): ToolExecutionContext {
   return { ...ctx, unattendedGit: undefined, preparedShellInvocation: undefined, verifiedShellCommand: undefined, preCardPowerShellParse: undefined,
     windowsNativeInvocation: undefined, verifiedHostRead: undefined, hostShellExecutionPermit: undefined,
     windowsContainerShellCwd: canonicalizePathForMatch(folder) === canonicalizePathForMatch(lineCwd) ? ctx.windowsContainerShellCwd : undefined,
-    ...(readable === undefined ? {} : { isolatedRead: readable }) };
+    // For this one part alone: nothing comes from the line or another part.
+    privateRead };
 }
 
 /** Each isolated part is a call of its own, so it passes every check of this tool again. */
-function unattendedGitRun(
+export function unattendedGitRun(
   ctx: ToolExecutionContext, work: UnattendedGitRun["work"], cwd: string, timeoutSeconds: number, dialect: "bash" | "powershell",
   execute: (command: string, cwd: string, ctx: ToolExecutionContext) => Promise<ToolExecutionResult>,
 ): UnattendedGitRun {
   // A folder the command was sent to is a write root of that command alone: an earlier one may have written its settings from the folder above.
-  const roots = [ctx.cwd, ...ctx.extraAllowedDirectories];
+  const roots = [ctx.cwd, ...ctx.extraAllowedDirectories], gate = currentEffectGateContext();
   const written = deriveSandboxWritePaths({ allowedDirectories: isPathAllowed(canonicalizePathForMatch(cwd), { directories: roots.map(path => canonicalizePathForMatch(path)) }) ? roots : [cwd, ...roots] }, boundarySessionOf(ctx));
   return {
     cwd, dialect, work: { runBegan: work.runBegan, addressRule: work.addressRule }, timeoutMs: resolveShellTimeoutMs(timeoutSeconds), signal: ctx.abortSignal,
     folderViolation: folder => validateShellWorkingDirectory(folder, ctx.cwd, ctx.extraAllowedDirectories),
     isolatedCanWrite: createSandboxWriteTest(written),
-    execute: (command, folder, readable) => execute(command, folder, unattendedGitPartContext(ctx, cwd, folder, readable)),
+    contacts: () => gate?.onNetworkContact?.(),
+    execute: (command, folder, privateRead) => execute(command, folder, unattendedGitPartContext(ctx, cwd, folder, privateRead)),
   };
 }
 
@@ -4842,7 +4926,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
           outputProgress,
           typeof ctx.metadata.toolUseId === "string" ? ctx.metadata.toolUseId : undefined,
           undefined, [...runtimeReads, ...currentGit.reads], verified, sessionId, hostSpawnAuthorization, commandReadPaths, markMxcTiming, workbookIdentity,
-          ctx.cwd, protectedReadPayload, enclosingRepository, ctx.windowsNativeInvocation, input.command, ctx.isolatedRead,
+          ctx.cwd, protectedReadPayload, enclosingRepository, ctx.windowsNativeInvocation, input.command, ctx.privateRead,
         ), ctx.verifiedShellCommand, verifiedIdentity, ctx.abortSignal,
           { command: input.command, cwd: spawnCwd, plan: hostShellPlan });
         const block = sandboxBlockForResult(checked.result);
@@ -4856,7 +4940,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
         input.timeoutSeconds, hostShellPlan, ctx.abortSignal, outputCapture,
         outputProgress,
         typeof ctx.metadata.toolUseId === "string" ? ctx.metadata.toolUseId : undefined,
-        runtimeReads, verified, sessionId, hostSpawnAuthorization, ctx.cwd, enclosingRepository, ctx.isolatedRead,
+        runtimeReads, verified, sessionId, hostSpawnAuthorization, ctx.cwd, enclosingRepository, ctx.privateRead,
       ), ctx.verifiedShellCommand, verifiedIdentity, ctx.abortSignal,
         { command: input.command, cwd: spawnCwd, plan: hostShellPlan });
       const block = sandboxBlockForResult(checked.result);
@@ -6149,7 +6233,7 @@ async function spawnPowerShellWithSandbox(
   spawnAuthorization: HostShellSpawnAuthorization | undefined = undefined,
   project?: string,
   enclosingRepository?: EnclosingRepositoryGrant,
-  isolatedRead?: string,
+  privateRead?: PrivateReadGrant,
 ): Promise<ToolExecutionResult> {
   if (plan.substrate !== "mxc" || (plan.platform !== "linux" && plan.platform !== "darwin")) {
     return {
@@ -6183,7 +6267,7 @@ async function spawnPowerShellWithSandbox(
   try {
     return await runPosixContainerShell({
       command, plan, commandLine: `exec ${sandboxCommand}`, cwd, writePaths,
-      ...(isolatedRead === undefined ? {} : { isolatedRead }),
+      ...(privateRead === undefined ? {} : { privateRead }),
       ...(project === undefined ? {} : { project }),
       ...(enclosingRepository === undefined ? {} : { enclosingRepository }),
       readPaths: [executable, ...runtimeReadPaths, ...(verified === undefined ? [] : [verified.executable])],
@@ -6264,7 +6348,7 @@ async function spawnPowerShellInMxc(
   windowsNativeInvocation?: WindowsNativeInvocation,
   /** What the model wrote, when `command` already carries Ave's additions. */
   modelCommand = command,
-  isolatedRead?: string,
+  privateRead?: PrivateReadGrant,
 ): Promise<ToolExecutionResult> {
   if (detectMxcShellCapability() === undefined) {
     return mxcSpawnFailure("container shell route is no longer available");
@@ -6331,12 +6415,14 @@ async function spawnPowerShellInMxc(
   let backendObservation: WindowsBackendObservation;
   let held: HeldWindowsRun | undefined;
   let policyNotices: readonly string[];
+  const unansweredNotices: string[] = [];
   let deniedWriteRows: readonly string[] = [];
   let pathRuntimes: ShellPathRuntimes | undefined;
   let gitTrace: ReturnType<typeof gitChildTrace>;
   let launchPath: string | undefined;
   let withoutSh: ReturnType<typeof gitShNotStarted>;
   const cwd = cwdIdentity.realpath;
+  const commandClock = openCommandClock();
   const assertWorkingDirectory = (): void => {
     // Each synchronous check of this launch asks afresh, in the process's one path-facts session.
     if (!withWindowsRuntimePathFacts(() => matchesShellWorkingDirectoryIdentity(requestedCwd, cwdIdentity))) throw new HostShellDirectoryHoldError();
@@ -6383,8 +6469,9 @@ async function spawnPowerShellInMxc(
     const readPolicy = runtimeDenies.length === 0 ? composedReads : { ...composedReads, denyRead: [...composedReads.denyRead, ...runtimeDenies] };
     markParserTiming?.("read-policy-ready");
     policyNotices = [...readPolicy.policyNotices, ...savedSessionReadNotices(readPolicy.withheldSessionReadRoot, commandReadPaths)];
+    const egressContext = ambientShellEgressContext(commandClock.approvalWait, (host, why) => { if (unansweredNotices.length === 0) unansweredNotices.push(unansweredNotice(host, why)); });
     const egress = openEgressInvocation(
-      { kind: "shell", toolName: "powershell", toolUseId, requiresListener: true, context: ambientShellEgressContext() },
+      { kind: "shell", toolName: "powershell", toolUseId, requiresListener: true, context: egressContext },
       signal ? { abortSignal: signal } : {},
     );
     lifecycle.onRevoke(() => egress.release());
@@ -6399,7 +6486,7 @@ async function spawnPowerShellInMxc(
     markParserTiming?.("sensitive-write-floor-ready");
     const { filesystem, vacantWriteDenies, narrowedWriteRoots } =
       withWindowsRuntimePathFacts(() => powerShellMxcFilesystem(sandboxWritePaths,
-        { ...readPolicy, ...withIsolatedRead(readPolicy, isolatedRead) }, sensitiveDenyWrite, projectDirectory));
+        readPolicy, sensitiveDenyWrite, projectDirectory));
     policyNotices = [...policyNotices, ...withheldWriteNotices(narrowedWriteRoots)];
     if (protectedRead && JSON.stringify(filesystem) !== JSON.stringify(protectedRead.filesystem)) {
       throw new MxcProtectedReadCoverageError(new Error("Container read scope changed"));
@@ -6414,9 +6501,10 @@ async function spawnPowerShellInMxc(
       filesystem,
       sandboxHome: sandboxHome.path,
       env: powerShellExecutionEnvironment(verified, powerShellLaunch.env, workbookIdentity),
-      timeoutMs: resolveShellTimeoutMs(timeoutSeconds),
+      timeoutMs: containerLimitBehindQuestions(resolveShellTimeoutMs(timeoutSeconds), parserResponse === undefined && !nobodyToAsk(egressContext)),
       directoryHeld: true,
       onEnclosingHoldLoss: () => { void held?.stop(); },
+      ...(privateRead === undefined ? {} : { privateRead }),
       ...(enclosingRepository === undefined ? {} : { enclosingRepository }),
       exists: existsSync,
       assertWorkingDirectory,
@@ -6640,7 +6728,7 @@ async function spawnPowerShellInMxc(
         collector?.collectStderr(chunk);
       });
       // Timeout and cancellation revoke the invocation before the kill starts.
-      lifetime = watchShellLifetime(spawned, timeoutSeconds, signal, () => lifecycle.revoke(), run);
+      lifetime = watchShellLifetime(spawned, timeoutSeconds, signal, () => lifecycle.revoke(), run, commandClock);
     } catch (error) {
       lifecycle.revoke();
       const termination = run?.stop() ?? forceKillManagedChildProcess(spawned, "shell-spawn-failed");
@@ -6692,7 +6780,7 @@ async function spawnPowerShellInMxc(
             const shNote = withoutSh === undefined || exitCode === undefined ? undefined
               : `${t(withoutSh === "ssh" ? "sandboxPolicy.gitNeedsSsh" : withoutSh === "proven" ? "sandboxPolicy.gitNeedsSh" : "sandboxPolicy.gitProbablyNeedsSh")} ${t(attended ? "sandboxPolicy.gitShThroughBash" : "sandboxPolicy.gitShNobodyThere")}`;
             const text = await annotateWithSandboxViolations(egressToken, formatted, undefined,
-              [...policyNotices, ...[gitNote, runtimeNote, shNote].filter(note => note !== undefined)], exitCode);
+              [...policyNotices, ...unansweredNotices, ...[gitNote, runtimeNote, shNote].filter(note => note !== undefined)], exitCode);
             completed = {
               output: watch.timedOut
                 ? `PowerShell command timed out after ${resolveShellTimeoutMs(timeoutSeconds) / 1000} seconds. ${TERMINAL_TAB_HINT}\n${text}`

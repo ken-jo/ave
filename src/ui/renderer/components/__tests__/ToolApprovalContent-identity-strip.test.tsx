@@ -63,7 +63,7 @@ describe("ToolApprovalContent identity strip", () => {
     renderApproval({ ...baseRequest(), source: "mcp", toolName: "mcp__docs__publish", args: { documentId: "report", public: true },
       approvalMemory: { kind: "key", key: "external", scope: { kind: "mcp-tool", serverId: "docs", toolName: "publish" } } }, vi.fn());
     expect(screen.getByTestId("approval-action-title")).toHaveTextContent(t("toolApprovalDialog.externalActionTitle", { server: "docs", tool: "publish" }));
-    expect(screen.getByTestId("approval-action-title")).toHaveTextContent(locale === "ko" ? "docs의 publish을(를) 사용해도 될까요?" : "Use publish from docs?");
+    expect(screen.getByTestId("approval-action-title")).toHaveTextContent(locale === "ko" ? "docs의 'publish' 도구를 사용해도 될까요?" : "Use publish from docs?");
     expect(screen.getByTestId("approval-action-primary")).toHaveTextContent('"documentId": "report"');
   });
 
@@ -71,7 +71,7 @@ describe("ToolApprovalContent identity strip", () => {
     setLocale(locale);
     renderApproval({ ...baseRequest(), kind: "agent-action", source: "plugin", sourcePluginId: "calendar", toolName: "create-event", args: { title: "Review" } }, vi.fn());
     expect(screen.getByTestId("approval-action-title")).toHaveTextContent(t("toolApprovalDialog.externalActionTitle", { server: "calendar", tool: "create-event" }));
-    expect(screen.getByTestId("approval-action-title")).toHaveTextContent(locale === "ko" ? "calendar의 create-event을(를) 사용해도 될까요?" : "Use create-event from calendar?");
+    expect(screen.getByTestId("approval-action-title")).toHaveTextContent(locale === "ko" ? "calendar의 'create-event' 도구를 사용해도 될까요?" : "Use create-event from calendar?");
     expect(screen.getByTestId("approval-action-primary")).toHaveTextContent("Review");
   });
 

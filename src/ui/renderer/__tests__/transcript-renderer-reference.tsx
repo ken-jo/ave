@@ -28,7 +28,7 @@ import { BrowserToolPageLines, browserPageTrail } from "../components/BrowserToo
 import { AssistantCard } from "../components/AssistantCard.js";
 import { GuideReplyShownContext } from "../onboarding/GuideShownMark.js";
 import type { ViewModeState } from "../components/ViewModeBanner.js";
-import { TurnActionBar } from "../components/TurnActionBar.js";
+import { TurnActionBar, TurnActionBarPlace } from "../components/TurnActionBar.js";
 import {
   useNativeContextMenu,
   type NativeContextMenuHandlers,
@@ -580,19 +580,19 @@ export function TranscriptRenderer({
                     className="flex translate-x-1 gap-1 opacity-0 pointer-events-none transition-[opacity,transform] duration-(--motion-fast) ease-enter group-hover:translate-x-0 group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:translate-x-0 group-focus-within:opacity-100 group-focus-within:pointer-events-auto motion-reduce:transition-none motion-reduce:transform-none"
                   >
                     {handleEdit ? (
-                      <Button type="button" variant="ghost" size="icon-xs" className="text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-ring" title={t("chatView.editButtonTitle")} onClick={() => handleEdit(idx)}>
+                      <Button type="button" variant="ghost" size="icon-sm" className="text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-ring" title={t("chatView.editButtonTitle")} onClick={() => handleEdit(idx)}>
                         <Pencil className="h-3 w-3" />
                       </Button>
                     ) : null}
                     {onFork ? (
-                      <Button type="button" variant="ghost" size="icon-xs" className="text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-ring" title={t("chatView.forkButtonTitle")} onClick={() => void onFork(idx)}>
+                      <Button type="button" variant="ghost" size="icon-sm" className="text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-ring" title={t("chatView.forkButtonTitle")} onClick={() => void onFork(idx)}>
                         <GitBranch className="h-3 w-3" />
                       </Button>
                     ) : null}
                     {/* Rewinding drops the turns after this message, so it is
                         offered only when no turn is producing more of them. */}
                     {onReturnHere ? (
-                      <Button type="button" variant="ghost" size="icon-xs" disabled={streaming} className="text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-ring" title={t("chatView.returnHereButtonTitle")} onClick={() => void onReturnHere(idx)}>
+                      <Button type="button" variant="ghost" size="icon-sm" disabled={streaming} className="text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-ring" title={t("chatView.returnHereButtonTitle")} onClick={() => void onReturnHere(idx)}>
                         <Undo2 className="h-3 w-3" />
                       </Button>
                     ) : null}
@@ -926,17 +926,31 @@ export function TranscriptRenderer({
         // work/final signal. Filtered modes withhold that ambiguous text and
         // reveal it as soon as the round is stamped `final`; guessing here
         // would leak intermediate narration in the modes meant to hide it.
-        if (shouldShowAssistantEntry(entry, "live", processingDisplayLevel)) {
+        const active = streaming && start === lastTurnStartIdx;
+        const steps = activeEntries.some((_, at) => at > start && entryClassMap.get(at) === "intermediate");
+        const starting = entry.streaming === true && entry.systemNotice === undefined && !entry.text.trim();
+        const status = active && !steps ? (
+          <WorkGroup
+            key={`wg-${currentSessionId}:${start}:active-start`}
+            stepCount={0}
+            streaming
+            revision={`${currentSessionId}:${start}:active-start`}
+          >
+            {null}
+          </WorkGroup>
+        ) : null;
+        if (!starting && shouldShowAssistantEntry(entry, "live", processingDisplayLevel)) {
           rendered.push(
-            <div key={JSON.stringify([identity, "answer", idx - start])} data-chat-entry-index={idx} className={`min-w-0 w-full max-w-full overflow-x-hidden rounded-lg${ringCls ? ` ${ringCls}` : ""}`}>
+            <div key={JSON.stringify([identity, "answer", idx - start])} data-chat-entry-index={idx} className={`min-w-0 w-full max-w-full overflow-x-clip rounded-lg${ringCls ? ` ${ringCls}` : ""}`}>
               <AssistantCard
                 entry={entry}
                 isStarred={!!isEntryStarred(idx)}
                 enterId={`entry:${idx}`}
               />
+              {active ? <TurnActionBarPlace>{status}</TurnActionBarPlace> : null}
             </div>
           );
-        }
+        } else if (status) rendered.push(status);
       }
       i++;
       continue;
@@ -960,7 +974,7 @@ export function TranscriptRenderer({
             }
           : {};
       rendered.push(
-          <div key={JSON.stringify([identity, "answer", idx - start])} data-chat-entry-index={idx} className={`${ringCls} min-w-0 w-full max-w-full overflow-x-hidden rounded-lg`}>
+          <div key={JSON.stringify([identity, "answer", idx - start])} data-chat-entry-index={idx} className={`${ringCls} min-w-0 w-full max-w-full overflow-x-clip rounded-lg`}>
           <AssistantCard
             entry={entry}
             isStarred={!!isEntryStarred(idx)}
@@ -1370,7 +1384,7 @@ function CheckpointDivider({
         >
           {onEnterView !== undefined && compactNum !== undefined && (
             <Button
-              variant="secondary"
+              variant="outline"
               size="sm"
               type="button"
               data-testid="ck-btn-view"
@@ -1382,7 +1396,7 @@ function CheckpointDivider({
           )}
           {onBranchFrom !== undefined && compactNum !== undefined && (
             <Button
-              variant="secondary"
+              variant="outline"
               size="sm"
               type="button"
               data-testid="ck-btn-fork"

@@ -58,7 +58,7 @@ describe("ChatView attachment 5-cap (handleAttach)", () => {
     installAttachMock(1);
     await act(async () => { fireEvent.click(attachButton); });
     await waitFor(() => { expect(attachButton.disabled).toBe(true); });
-    expect(container.querySelector('[data-testid="composer-limit-warning"]')?.textContent).toContain(String(ATTACH_MAX_COUNT));
+    expect(container.querySelector('[data-testid="composer-limit-warning"]')?.textContent).toBe(t("composer.attachLimitHint"));
   });
 
   it("commits only the first 5 attachments when a single openFile returns 6 (6th dropped)", async () => {

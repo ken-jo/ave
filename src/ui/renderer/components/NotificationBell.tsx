@@ -12,7 +12,7 @@ import { approvalAge } from "./work-approvals/WorkApprovalStack.js";
 
 const ALL_PROJECTS: WorkApprovalsRequest = { allProjects: true };
 const EMPTY_APPROVALS_API: WorkApprovalsProps["api"] = {};
-const SEVERITY_DOT = { info: "bg-info", success: "bg-success", warning: "bg-warning", error: "bg-destructive" };
+const SEVERITY_DOT = { info: "bg-info-fill", success: "bg-success-fill", warning: "bg-warning-fill", error: "bg-destructive-fill" };
 
 export function NotificationBell({ history: suppliedHistory, workApprovals, onOpenNotification, triggerRef }: {
   history?: NotificationHistory;
@@ -49,7 +49,7 @@ export function NotificationBell({ history: suppliedHistory, workApprovals, onOp
         title={listFailed ? formatIpcError(approvalState.error, undefined) : t("notificationCenter.title")}>
         <Inbox className="h-4 w-4" aria-hidden="true" />
         {approvals > 0 && <Badge aria-hidden="true" data-testid="notification-bell-count" className="pointer-events-none absolute -right-1 top-0 h-3.5 min-w-3.5 justify-center p-0 text-tiny leading-none">{approvals}</Badge>}
-        {(counts.unread > 0 || listFailed) && <span data-testid={failed ? "notification-bell-error" : "notification-bell-unread"} aria-hidden="true" className={`pointer-events-none absolute bottom-1 right-1 h-2 w-2 rounded-full ${failed ? "bg-destructive" : "bg-info"}`} />}
+        {(counts.unread > 0 || listFailed) && <span data-testid={failed ? "notification-bell-error" : "notification-bell-unread"} aria-hidden="true" className={`pointer-events-none absolute bottom-1 right-1 h-2 w-2 rounded-full ${failed ? "bg-destructive-fill" : "bg-info-fill"}`} />}
       </Button>
     </PopoverTrigger>
     <PopoverContent align="end" data-testid="notification-center" aria-label={t("notificationCenter.title")}
@@ -87,8 +87,8 @@ export function NotificationBell({ history: suppliedHistory, workApprovals, onOp
                   className="text-micro underline disabled:opacity-50" onClick={() => navigate(action.run)}>{action.label}</button>)}
               </div>
             </div>
-            <button type="button" className="shrink-0 rounded p-1 hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring" data-testid="notification-history-clear"
-              aria-label={t("notificationCenter.clear", { message: notice.message })} onClick={() => history.clear(notice.id)}><X className="h-3.5 w-3.5" aria-hidden="true" /></button>
+            <Button type="button" variant="ghost" size="icon-sm" data-testid="notification-history-clear"
+              aria-label={t("notificationCenter.clear", { message: notice.message })} onClick={() => history.clear(notice.id)}><X aria-hidden="true" /></Button>
           </li>)}
         </ul>
       </section>

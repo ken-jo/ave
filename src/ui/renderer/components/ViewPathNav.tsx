@@ -55,7 +55,7 @@ export function ViewHistoryNav({
           <Button
             type="button"
             variant="ghost"
-            size="icon-xs"
+            size="icon-sm"
             className={ICON_BUTTON_CLASS}
             disabled={!canGoBack}
             onClick={onBack}
@@ -74,7 +74,7 @@ export function ViewHistoryNav({
           <Button
             type="button"
             variant="ghost"
-            size="icon-xs"
+            size="icon-sm"
             className={ICON_BUTTON_CLASS}
             disabled={!canGoForward}
             onClick={onForward}

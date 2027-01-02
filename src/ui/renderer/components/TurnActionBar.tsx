@@ -1,5 +1,5 @@
 import { Copy, Check, RefreshCw, GitBranch, Pin } from "lucide-react";
-import { createContext, use, useMemo } from "react";
+import { createContext, type ReactNode, use, useMemo } from "react";
 import { CONFIRM_CLASS, useToggleConfirm } from "../../../components/ui/motion/use-toggle-confirm.js";
 import { Button } from "../../../components/ui/button.js";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../../components/ui/tooltip.js";
@@ -9,13 +9,17 @@ import { formatHhMm } from "../../../shared/format-time.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { useCopyFlash } from "../hooks/use-copy-flash.js";
 
-const ACTION_SIZE = "size-[max(24px,1.75rem)] shrink-0";
-const ACTION_CLASS = `${ACTION_SIZE} text-muted-foreground hover:text-foreground`;
+const ACTION_CLASS = "text-muted-foreground hover:text-foreground";
 
 export type TurnSummaryForBadge = Pick<
   TokenCostBadgeProps,
   "tokensIn" | "freshInputTokens" | "tokensOut" | "cacheReadTokens" | "cacheWriteTokens" | "usageByModel" | "subscriptionUsage"
 >;
+
+/** The line under an answer that is still being written. The action bar takes this line when the turn ends, so nothing moves. */
+export function TurnActionBarPlace({ children }: { children?: ReactNode }) {
+  return <div className="mt-0.5 flex h-[max(24px,1.75rem)] items-center" data-testid="turn-action-place">{children}</div>;
+}
 
 // Starting another turn changes retry and rewind availability, not the transcript content.
 export const TranscriptStreamingContext = createContext(false);
@@ -63,8 +67,8 @@ export function TurnActionBar({
         <Button
           type="button"
           variant="ghost"
-          size="icon"
-          className={copied ? `${ACTION_SIZE} text-success` : ACTION_CLASS}
+          size="icon-sm"
+          className={copied ? "ave-mark-success" : ACTION_CLASS}
           title={t("turnActionBar.copyButton")}
           aria-label={t("turnActionBar.copyButton")}
           onClick={() => copy(copyText)}
@@ -87,7 +91,7 @@ export function TurnActionBar({
             <Button
               type="button"
               variant="ghost"
-              size="icon"
+              size="icon-sm"
               className={ACTION_CLASS}
               aria-label={t("turnActionBar.forkButton")}
               onClick={() => onFork(index)}
@@ -104,7 +108,7 @@ export function TurnActionBar({
             <Button
               type="button"
               variant="ghost"
-              size="icon"
+              size="icon-sm"
               data-testid="turn-pin-button"
               className={ACTION_CLASS}
               aria-label={t("turnActionBar.starButton")}
@@ -135,7 +139,7 @@ export function TurnActionBar({
             <Button
               type="button"
               variant="ghost"
-              size="icon"
+              size="icon-sm"
               className={ACTION_CLASS}
               title={t("turnActionBar.retryButton")}
               onClick={() => onRetry()}

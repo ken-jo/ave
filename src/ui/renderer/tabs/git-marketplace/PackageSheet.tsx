@@ -117,7 +117,7 @@ function AuthorityList({ authority, sign }: { authority: AuthorityView; sign?: "
   return (
     <ul className="space-y-0.5">
       {rows.map((row) => (
-        <li key={`${sign ?? ""}${row}`} className={cn(sign === "+" && "text-warning", sign === "-" && "text-muted-foreground line-through")}>
+        <li key={`${sign ?? ""}${row}`} className={cn(sign === "+" && "ave-mark-warning", sign === "-" && "text-muted-foreground line-through")}>
           {sign ? `${sign} ` : ""}
           {row}
         </li>
@@ -140,7 +140,7 @@ function RungList({ rungs }: { rungs: RungView[] }) {
               ? t("gitMarketplace.rung.notPinned")
               : rung.detail ?? t("gitMarketplace.rung.declared")}
           {rung.declared && rung.unencrypted && (
-            <span className="text-warning" data-testid={`git-marketplace:rung:${rung.rung}:unencrypted`}>{` · ${t("gitMarketplace.rung.unencrypted")}`}</span>
+            <span className="ave-mark-warning" data-testid={`git-marketplace:rung:${rung.rung}:unencrypted`}>{` · ${t("gitMarketplace.rung.unencrypted")}`}</span>
           )}
         </li>
       ))}
@@ -415,7 +415,7 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, onOpenModel
           </DialogTitle>
           <DialogDescription>{entry?.description ?? ""}</DialogDescription>
           <DialogClose asChild>
-            <Button size="sm" variant="ghost" className="absolute right-4 top-4 h-7 w-7 p-0" aria-label={t("common.close")} data-testid="git-marketplace:sheet:close">✕</Button>
+            <Button size="icon" variant="ghost" className="absolute right-4 top-4" aria-label={t("common.close")} data-testid="git-marketplace:sheet:close">✕</Button>
           </DialogClose>
         </DialogHeader>
 
@@ -534,7 +534,7 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, onOpenModel
                           </Badge>
                         ))}
                         {choosable && target && (
-                          <Button size="sm" variant="ghost" className="h-6 px-2 text-micro" disabled={busy} onClick={() => void plan(target.key, { version: version.version })}>
+                          <Button size="sm" variant="ghost" disabled={busy} onClick={() => void plan(target.key, { version: version.version })}>
                             {t("gitMarketplace.version.installThis")}
                           </Button>
                         )}
@@ -578,7 +578,7 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, onOpenModel
               {isUpdatePlan(reviewPlan) && (
                 <>
                   {reviewPlan.historyRewritten && (
-                    <div className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-micro text-warning" data-testid="git-marketplace:rewritten">
+                    <div className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-micro text-foreground [&>svg]:text-warning-fill" data-testid="git-marketplace:rewritten">
                       {t("gitMarketplace.review.rewritten", { candidate: shortSha(reviewPlan.historyRewritten.candidate), pinned: reviewPlan.historyRewritten.pinned ? shortSha(reviewPlan.historyRewritten.pinned) : "—" })}
                     </div>
                   )}
@@ -718,7 +718,7 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, onOpenModel
               {stage.result.key.kind === "plugin" && alertsApi && onOpenPluginSettings && <InstalledPluginAlerts api={alertsApi} pluginId={stage.result.key.name} onOpen={(id) => { onClose(); onOpenPluginSettings(id); }} />}
               {stage.keyAgain && <p data-testid="git-marketplace:done:key-again">{t("gitMarketplace.install.keyAgain")}</p>}
               {stage.result.connectionWarning && (
-                <p className="text-micro text-warning" data-testid="git-marketplace:done:connection">
+                <p className="text-micro ave-mark-warning" data-testid="git-marketplace:done:connection">
                   {t("gitMarketplace.install.notConnected", { message: scrubDiagnosticSecrets(stage.result.connectionWarning) })}
                 </p>
               )}
@@ -728,7 +728,7 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, onOpenModel
                     <li key={rung.rung}>
                       {rung.rung} · {rung.outcome === "used" ? t("gitMarketplace.rung.used") : rung.outcome === "skipped" ? t("gitMarketplace.rung.skipped", { reason: rung.reason }) : t("gitMarketplace.rung.failed", { code: rung.code, message: scrubDiagnosticSecrets(rung.message) })}
                       {rung.outcome === "used" && rung.unencrypted && (
-                        <span className="text-warning" data-testid={`git-marketplace:done:rung:${rung.rung}:unencrypted`}>{` · ${t("gitMarketplace.rung.unencrypted")}`}</span>
+                        <span className="ave-mark-warning" data-testid={`git-marketplace:done:rung:${rung.rung}:unencrypted`}>{` · ${t("gitMarketplace.rung.unencrypted")}`}</span>
                       )}
                     </li>
                   ))}
@@ -768,7 +768,7 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, onOpenModel
                   {t(target.key.kind === "agent-plugin" ? "gitMarketplace.uninstall.removePluginData" : "gitMarketplace.uninstall.removeData")}
                 </label>
               )}
-              <Button variant="outline" size="sm" disabled={busy} onClick={() => void uninstall()} data-testid="git-marketplace:uninstall">
+              <Button variant="outline" disabled={busy} onClick={() => void uninstall()} data-testid="git-marketplace:uninstall">
                 {t("gitMarketplace.uninstall.button")}
               </Button>
             </div>
@@ -776,7 +776,6 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, onOpenModel
           {required && <span className="mr-auto text-micro text-muted-foreground" data-testid="git-marketplace:sheet:required">{t("gitMarketplace.state.required")}</span>}
           {stage.stage === "detail" && target && state && (reinstall || state.state === "install" || state.state === "update" || state.state === "installed-elsewhere") && (
             <Button
-              size="sm"
               disabled={busy}
               data-testid="git-marketplace:plan"
               onClick={() => void plan(target.key, { update: !reinstall && state.state === "update", switchSource: state.state === "installed-elsewhere" })}
@@ -786,24 +785,24 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, onOpenModel
           )}
           {reviewPlan && (
             <>
-              <Button variant="outline" size="sm" onClick={() => setStage({ stage: "detail" })}>
+              <Button variant="outline" onClick={() => setStage({ stage: "detail" })}>
                 {isUpdatePlan(reviewPlan) && reviewPlan.from ? t("gitMarketplace.review.keep", { version: reviewPlan.from }) : t("common.cancel")}
               </Button>
-              <Button size="sm" disabled={confirmDisabled} onClick={() => void execute(reviewPlan)} data-testid="git-marketplace:confirm">
+              <Button disabled={confirmDisabled} onClick={() => void execute(reviewPlan)} data-testid="git-marketplace:confirm">
                 {isUpdatePlan(reviewPlan) && reviewPlan.codeFreeChange ? t("gitMarketplace.review.approveUpdate") : actionLabel(t, reviewPlan.action)}
               </Button>
             </>
           )}
           {(stage.stage === "done" || stage.stage === "failed") && (
-            <Button size="sm" variant="outline" onClick={() => setStage({ stage: "detail" })}>
+            <Button variant="outline" onClick={() => setStage({ stage: "detail" })}>
               {t("gitMarketplace.back")}
             </Button>
           )}
           {stage.stage === "done" && stage.keyAgain && onOpenModelSettings && (
-            <Button size="sm" onClick={() => { onClose(); onOpenModelSettings(); }}>{t("gitMarketplace.install.openModelSettings")}</Button>
+            <Button onClick={() => { onClose(); onOpenModelSettings(); }}>{t("gitMarketplace.install.openModelSettings")}</Button>
           )}
           {stage.stage === "failed" && stage.failure.code === "PLAN_EXPIRED" && lastPlan && (
-            <Button size="sm" disabled={busy} onClick={replan} data-testid="git-marketplace:review-again">
+            <Button disabled={busy} onClick={replan} data-testid="git-marketplace:review-again">
               {t("gitMarketplace.review.again")}
             </Button>
           )}

@@ -109,8 +109,7 @@ function SaveFieldButton({ fieldId, dirty, saving, waiting, onSave }: { fieldId:
   const { t } = useTranslation();
   return (
     <Button
-      size="sm"
-      className="h-7 text-micro px-2 shrink-0"
+      className="shrink-0"
       onClick={onSave}
       disabled={!dirty || waiting}
       data-testid={`${fieldId}:save`}
@@ -350,7 +349,7 @@ export function PluginConfigSchemaForm({
           <div key={key} data-setting-row={settingId} className="flex flex-col gap-1">
             <Label htmlFor={fieldId} className="text-micro font-medium">
               {label}
-              {required.has(key) && <span className="ml-1 text-destructive">*</span>}
+              {required.has(key) && <span className="ml-1 text-destructive-fill">*</span>}
               <span className="ml-2 font-mono text-tiny text-muted-foreground">{key}</span>
             </Label>
             {description && (
@@ -363,7 +362,7 @@ export function PluginConfigSchemaForm({
                     id={fieldId}
                     data-setting-id={settingId}
                     type="password"
-                    className="h-7 text-micro flex-1"
+                    className="flex-1"
                     placeholder={secretsPresent[key] ? t("pluginConfigSchemaForm.secretSavedPlaceholder") : t("pluginConfigSchemaForm.secretInputPlaceholder")}
                     value={secretDrafts[key] ?? ""}
                     onChange={(e) =>
@@ -372,8 +371,7 @@ export function PluginConfigSchemaForm({
                     data-testid={`${fieldId}:input`}
                   />
                   <Button
-                    size="sm"
-                    className="h-7 text-micro px-2 shrink-0"
+                    className="shrink-0"
                     onClick={() => void saveSecretField(key)}
                     disabled={!(secretDrafts[key]?.length ?? 0) || Boolean(error) || waiting}
                     data-testid={`${fieldId}:save`}
@@ -381,7 +379,7 @@ export function PluginConfigSchemaForm({
                     {fieldSaving[key] ? t("pluginConfigSchemaForm.saving") : t("pluginConfigSchemaForm.save")}
                   </Button>
                   {secretsPresent[key] && !required.has(key) && (
-                    <Button size="sm" variant="outline" disabled={waiting}
+                    <Button variant="outline" disabled={waiting}
                       data-testid={`${fieldId}:delete`}
                       onClick={() => void saveSecretField(key, "")}>
                       {t("pluginConfigSchemaForm.deleteSecret")}
@@ -398,7 +396,6 @@ export function PluginConfigSchemaForm({
                 data-setting-id={settingId}
                 disabled={hasMissingRequiredSecrets}
                 aria-disabled={waiting}
-                size="sm"
                 className="w-full has-[select[aria-disabled=true]]:opacity-50"
                 value={(value ?? prop.default ?? "") as string | number}
                 onChange={(e) => {
@@ -439,7 +436,7 @@ export function PluginConfigSchemaForm({
                 <Input
                   id={fieldId}
                   data-setting-id={settingId}
-                  className="h-7 text-micro flex-1"
+                  className="flex-1"
                   placeholder={t("pluginConfigSchemaForm.arrayPlaceholder")}
                   value={
                     Array.isArray(value)
@@ -471,7 +468,7 @@ export function PluginConfigSchemaForm({
                   id={fieldId}
                   data-setting-id={settingId}
                   type="number"
-                  className="h-7 text-micro flex-1"
+                  className="flex-1"
                   value={
                     typeof value === "number"
                       ? String(value)
@@ -501,7 +498,7 @@ export function PluginConfigSchemaForm({
                 <Input
                   id={fieldId}
                   data-setting-id={settingId}
-                  className="h-7 text-micro flex-1"
+                  className="flex-1"
                   value={typeof value === "string" ? value : (prop.default as string | undefined) ?? ""}
                   onChange={(e) => updateDraft(key, e.target.value)}
                   onKeyDown={(e) => { if (e.key === "Enter" && isCleartextDirty(key)) void saveField(key); }}
@@ -516,8 +513,8 @@ export function PluginConfigSchemaForm({
                 />
               </div>
             )}
-            {error && <p role="alert" className="text-dense text-destructive">{error}</p>}
-            {saveErrors[key] && <p role="alert" className="text-dense text-destructive">{saveErrors[key]}</p>}
+            {error && <p role="alert" className="text-dense ave-mark-destructive">{error}</p>}
+            {saveErrors[key] && <p role="alert" className="text-dense ave-mark-destructive">{saveErrors[key]}</p>}
           </div>
         );
       })}
@@ -534,7 +531,7 @@ export function PluginConfigSchemaForm({
           {t("pluginConfigSchemaForm.save")}
         </Button>
       )}
-      {saveErrors.required && <p role="alert" className="text-dense text-destructive">{saveErrors.required}</p>}
+      {saveErrors.required && <p role="alert" className="text-dense ave-mark-destructive">{saveErrors.required}</p>}
       {schema.customPanel && (
         <div
           className="rounded-md border border-dashed p-2 text-dense text-muted-foreground"

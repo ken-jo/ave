@@ -352,7 +352,7 @@ export function AddSourceDialog({ api, open, direct = false, initialInput = "", 
                   ))}
                 </ul>
                 {preview.codeRunning > 0 && (
-                  <p className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-micro text-warning">
+                  <p className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-micro text-foreground [&>svg]:text-warning-fill">
                     {t("gitMarketplace.add.codeRunning", { count: preview.codeRunning })}
                   </p>
                 )}
@@ -397,7 +397,7 @@ export function AddSourceDialog({ api, open, direct = false, initialInput = "", 
                 data-testid="git-marketplace:add:id"
               />
               {reservedId ? (
-                <p id="git-marketplace-add-id-reserved" className="text-dense text-destructive" role="alert" data-testid="git-marketplace:add:id-reserved">
+                <p id="git-marketplace-add-id-reserved" className="text-dense ave-mark-destructive" role="alert" data-testid="git-marketplace:add:id-reserved">
                   {reservedIdText(t, reservedId)}
                 </p>
               ) : (

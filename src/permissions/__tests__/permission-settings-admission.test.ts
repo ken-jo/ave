@@ -9,6 +9,9 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
 import { AveHomeConfigurationUntrustedError, ensureAveHomePrivate, _resetAveHomePrivacyForTest } from "../../shared/ave-home.js";
+import { canonicalizePathForMatch } from "../sensitive-paths.js";
+import { withLocalityDecision } from "../../shared/local-path-io.js";
+import { setWindowsDriveQueryForTest } from "../../shared/windows-drive-locality.js";
 import { migrateAveHomeConfiguration } from "../../shared/ave-home-configuration.js";
 import { createPermissionManager } from "../../boot/conversation.js";
 import { SettingsService } from "../../data/settings-store.js";
@@ -26,6 +29,12 @@ import { permissionSettingsPath, readPermissionSettings } from "../permission-se
 import { permissionsFilePath } from "../permissions-store.js";
 import { _resetAveHomeTrustForTest, evaluateAveHomeTrustAtBoot, readAveHomeInputSync } from "../../shared/ave-home-trust.js";
 import { writeUtf8FileAtomicSync } from "../../lib/atomic-file.js";
+
+vi.unmock("../../shared/windows-drive-locality.js");
+vi.mock("../permission-settings-store.js", async (importOriginal) => {
+  const store = await importOriginal<typeof import("../permission-settings-store.js")>();
+  return { ...store, readPermissionSettings: vi.fn(store.readPermissionSettings) };
+});
 
 let directory: string;
 let project: string;
@@ -244,5 +253,65 @@ describe("interrupted mode change at boot", () => {
     const manager = await createPermissionManager();
     expect(manager.getMode()).not.toBe("allow");
     expect(readPermissionSettings().permissions.pendingModeChange).toMatchObject({ executionMode: "strict" });
+  });
+});
+
+describe("how often one call reads the permission settings", () => {
+  it("reads them once for the decision and again for the look before the run, which sees a change in between", async () => {
+    const manager = await createPermissionManager();
+    const reads = vi.mocked(readPermissionSettings);
+    reads.mockClear();
+    const first = manager.checkDetailed("policy_probe", "builtin", "read");
+    expect(reads).toHaveBeenCalledTimes(1);
+    expect(first.reasonCode).not.toBe("admission-denied");
+
+    reads.mockClear();
+    const unchanged = manager.recheckPermission(first);
+    expect(reads.mock.calls.length).toBeGreaterThan(0);
+    expect(reads.mock.calls.length).toBeLessThanOrEqual(3);
+    expect(unchanged.decision).toBe(first.decision);
+
+    writeFileSync(policyPath, "{ broken");
+    const changed = manager.recheckPermission(unchanged);
+    expect(changed).toMatchObject({ decision: "deny", reasonCode: "policy-changed" });
+  });
+
+  it("gives both policy identities of one moment from one reading, and reads again for the next question", async () => {
+    const manager = await createPermissionManager();
+    const reads = vi.mocked(readPermissionSettings);
+    reads.mockClear();
+    const before = manager.getPolicyEpoch();
+    expect(reads).toHaveBeenCalledTimes(1);
+    writeFileSync(policyPath, "{ broken");
+    expect(manager.getPolicyEpoch()).not.toBe(before);
+    expect(reads).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not keep a reading that threw", async () => {
+    const manager = await createPermissionManager();
+    const reads = vi.mocked(readPermissionSettings);
+    const before = manager.getPolicyEpoch();
+    reads.mockClear();
+    reads.mockImplementationOnce(() => { throw new Error("busy"); });
+    const during = manager.getPolicyEpoch();
+    expect(during).not.toBe(before);
+    expect(reads).toHaveBeenCalledTimes(2);
+  });
+
+  it.runIf(process.platform === "win32")("answers that the settings could not be read when a drive query fails during the reading", async () => {
+    const manager = await createPermissionManager();
+    const before = manager.getPolicyEpoch();
+    const failure = new Error("drive query failed");
+    const read = vi.fn(() => canonicalizePathForMatch("Q:\\settings.json"));
+    setWindowsDriveQueryForTest(() => { throw failure; });
+    try {
+      // The failure ends the whole decision, even where the reading itself caught it.
+      expect(() => withLocalityDecision(() => { try { read(); } catch { /* as the manager does */ } })).toThrow(failure);
+      vi.mocked(readPermissionSettings).mockImplementationOnce(read as never);
+      expect(manager.getPolicyEpoch()).not.toBe(before);
+      expect(read.mock.results.map(({ type, value }) => [type, value])).toEqual([["throw", failure], ["throw", failure]]);
+    } finally {
+      setWindowsDriveQueryForTest();
+    }
   });
 });

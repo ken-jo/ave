@@ -25,7 +25,8 @@ import { t } from "../i18n/index.js";
 import { browserCodeHolderUnavailableReason } from "../main/browser/browser-code-holder-admission.js";
 import { getAveHomePrivacyFailure } from "../shared/ave-home.js";
 import { PermissionManager } from "../permissions/permission-manager.js";
-import { readPermissionSettings } from "../permissions/permission-settings-store.js";
+import { decisionMemo } from "../shared/local-path-io.js";
+import { readPermissionSettings, type PermissionSettingsFault } from "../permissions/permission-settings-store.js";
 import { recoverInterruptedPermissionModeChange } from "../permissions/permission-mode-apply.js";
 import {
   ApprovalGate,
@@ -99,11 +100,23 @@ export async function createPermissionManager(): Promise<PermissionManager> {
   registerStandardCategories();
   // The mode file is read below and the reviewer settings right after; a mode change cut short must be finished first.
   await recoverInterruptedPermissionModeChange();
+  // Both questions below, however often one decision asks them, are answered from one reading of the file. The next decision,
+  // and with it the look just before a run, reads it again. A reading that throws is not kept.
+  const settingsReading = {};
+  const settingsFault = (): PermissionSettingsFault | null => {
+    const memo = decisionMemo<PermissionSettingsFault | null>(settingsReading);
+    let fault = memo.get("fault");
+    if (fault === undefined) {
+      fault = readPermissionSettings().fault;
+      memo.set("fault", fault);
+    }
+    return fault;
+  };
   const permissionManager = new PermissionManager(undefined, () => {
     if (getAveHomePrivacyFailure()?.category === "helper-unavailable") return t("shellExecution.homePrivacyHelperUnavailable");
-    const fault = readPermissionSettings().fault;
+    const fault = settingsFault();
     return fault === null || fault.kind === "reviewer-mode-invalid" ? undefined : `Permission settings are unreadable (${fault.kind}: ${fault.filePath}).`;
-  }, () => readPermissionSettings().fault?.kind === "reviewer-mode-invalid"
+  }, () => settingsFault()?.kind === "reviewer-mode-invalid"
     ? "Permission reviewer settings are invalid; choose llm or disabled in Permissions settings." : undefined);
 
   // Standing allows belong only to host-registry reads without private-data access or network egress.
@@ -171,7 +184,7 @@ export interface ConversationDeps {
   tracer?: import("@opentelemetry/api").Tracer;
   /** Host-owned capability; defaults false when omitted. */
   supportsA2AParentDelivery?: boolean;
-  approvalSurface?: ApprovalSurface;
+  approvalSurface: ApprovalSurface;
   compactNewMainSessions?: boolean;
   memoryManager: MemoryManager;
   /** Main-chat explicit saves use the host's common memory-review path. */

@@ -464,7 +464,10 @@ pub(crate) fn serve_client(
             {
                 return Err(InvalidData.into());
             }
-            let decision = crate::policy::decide(&request.evidence).ok_or(InvalidData)?;
+            // A mismatched evidence schema refuses this operation. Keep the
+            // profile lease and unrelated storage transactions alive.
+            let decision = crate::policy::decide(&request.evidence)
+                .unwrap_or_else(|| "invalid-evidence".into());
             send(
                 &mut out,
                 json!({"jsonrpc":"2.0","id":frame.id,"result":{"decision":decision}}),

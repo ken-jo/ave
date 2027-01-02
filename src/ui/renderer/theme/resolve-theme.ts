@@ -192,6 +192,82 @@ export function apartFrom(color: string, neighbours: Readonly<Record<string, str
   return best;
 }
 
+/**
+ * Meaning marks and tints (docs/DESIGN.md, Meaning colours). A status colour that must be readable as text is darkened, or
+ * taken from the palette as dark as it came, until a yellow is brown. So a meaning is not written in its colour: it is a
+ * mark (an icon, a dot, a line) and a tint, and the words on the tint are ink. Only the hue comes from the palette; the
+ * lightness and the chroma are solved here, the same way for every meaning and every scheme.
+ */
+const MARK_LIGHTNESS = { light: 0.72, dark: 0.78 } as const;
+/** A mark is at least this vivid, so a dull palette colour still reads as its hue, and no more, so a red is not neon. */
+const MARK_CHROMA = [0.13, 0.19] as const;
+/** Caution is amber: a palette yellow that leans orange or green is turned to the nearest edge of this OKLCH hue band. */
+const AMBER_HUES = [80, 92] as const;
+/** What the marks keep from each other and from the signal, in normal and in red-green deficient vision, where lightness allows. */
+const STATUS_MARK_DISTANCE = 0.08;
+/** How far a mark may move from its own lightness to reach that distance. */
+const MARK_REACH = 0.16;
+/** Caution first: it keeps the lightest, most amber mark, and the others move off it. */
+const MEANINGS = ["warning", "destructive", "success", "info"] as const;
+/** The tint: the lightness of a ground, with the chroma that lets it read as its hue instead of as grey or beige. */
+const WASH = { light: { l: 0.945, c: 0.075 }, dark: { lift: 0.09, ceiling: 0.42, c: 0.06 } } as const;
+
+/** The least of the normal, protanope and deuteranope distances between two colours. */
+export function statusDistance(a: string, b: string): number {
+  return Math.min(oklabDistance(a, b), cvdDistance(a, b, "protan"), cvdDistance(a, b, "deutan"));
+}
+
+function statusMarks(sources: Readonly<Record<(typeof MEANINGS)[number], string>>, surfaces: readonly string[], card: string, foreground: string, muted: string,
+  signal: string, dark: boolean, label: string, material: readonly string[] = []): Record<string, string> {
+  const out: Record<string, string> = {};
+  const placed = [signal];
+  const ground = hexToOklch(card);
+  // Muted text is solved against the grounds a scheme already has, so a dark tint is never lighter than the lightest of them.
+  const lightest = Math.max(...surfaces.map((surface) => hexToOklch(surface).l));
+  for (const name of MEANINGS) {
+    const palette = hexToOklch(sources[name]);
+    const h = name === "warning" ? Math.min(AMBER_HUES[1], Math.max(AMBER_HUES[0], palette.h)) : palette.h;
+    const c = Math.min(MARK_CHROMA[1], Math.max(MARK_CHROMA[0], palette.c));
+    // Ink and muted text are written on the tint, so it steps back toward the ground, and then gives up chroma, until both read.
+    let wash: string | undefined;
+    for (let back = 0; back <= 0.06 && wash === undefined; back += 0.01) {
+      const l = dark ? Math.min(WASH.dark.ceiling, ground.l + WASH.dark.lift, lightest) - back : WASH.light.l + back / 2;
+      for (let chroma: number = dark ? WASH.dark.c : WASH.light.c; chroma >= 0.03 && wash === undefined; chroma -= 0.005) {
+        const candidate = oklchToHex({ l, c: chroma, h });
+        if (contrastRatio(foreground, candidate) >= 7 && contrastRatio(muted, candidate) >= 4.5) wash = candidate;
+      }
+    }
+    if (wash === undefined) throw new Error(`Unreadable tint: ${label}/${name}-wash`);
+    // A graphic: 3:1 on every ground it is drawn on, its own tint included.
+    // On the window material a mark is also drawn on the glass ground; tints are opaque and are not.
+    const grounds = [...surfaces, wash, ...material];
+    const at = (l: number) => oklchToHex({ l, c, h });
+    const clears = (hex: string) => grounds.every((surface) => contrastRatio(hex, surface) >= 3);
+    let l: number = dark ? MARK_LIGHTNESS.dark : MARK_LIGHTNESS.light;
+    while (!clears(at(l))) {
+      l += dark ? 0.0025 : -0.0025;
+      if (l <= 0 || l >= 1) throw new Error(`Color cannot reach required contrast: ${label}/${name}-fill`);
+    }
+    // Marks solved to one contrast floor end at one luminance, where a red and a green are one colour to a red-green
+    // deficient eye. Each mark after the first moves further from the ground until it is told apart from those placed.
+    const nearest = (hex: string) => Math.min(...placed.map((other) => statusDistance(hex, other)));
+    let mark = at(l), distance = nearest(mark);
+    // Toward the ground first: where the contrast allows it, the mark keeps its chroma there, and away from the ground
+    // a light mark in a dark scheme washes out to near white.
+    for (let moved = 0.005; distance < STATUS_MARK_DISTANCE && moved <= MARK_REACH; moved += 0.005) {
+      for (const candidate of [at(l + (dark ? -moved : moved)), at(l + (dark ? moved : -moved))]) {
+        if (!clears(candidate)) continue;
+        const found = nearest(candidate);
+        if (found > distance) [mark, distance] = [candidate, found];
+      }
+    }
+    placed.push(mark);
+    out[`${name}-fill`] = mark;
+    out[`${name}-wash`] = wash;
+  }
+  return out;
+}
+
 /** Every terminal role a scheme must supply; the derivation reads each one, so none may be missing or invented. */
 const TERMINAL_ROLES = [
   "background", "foreground", "cursor", "selectionBackground",
@@ -411,7 +487,12 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
   glassHex.signal = readableColor(SIGNAL_SOURCE, [...surfaces, glassGround], 4.5, dark, `${scheme.id}/glass-signal`);
   const glassSignalFill = signalColor([...surfaces, glassGround], glassStatuses, 3, dark, `${scheme.id}/glass-signal-fill`);
   if (contrastRatio(readableOn(glassSignalFill), glassSignalFill) < 4.5) throw new Error(`Unreadable glass signal badge: ${scheme.id}`);
+  // The meaning marks on the material: the same derivation with the worst glass ground among the grounds and the glass
+  // signal as the neighbour, so a mark on the sidebar is the hue it is elsewhere and not the darkened text colour.
+  const glassMarks = statusMarks({ warning: palette.yellow, destructive: palette.red, success: palette.green, info: palette.blue },
+    surfaces, surfaceHex.card, foreground, muted, glassSignalFill, dark, `${scheme.id}/glass`, [glassGround]);
   const glassStatus = Object.fromEntries([
+    ...MEANINGS.map((name) => [`${name}-fill`, hexToTriple(glassMarks[`${name}-fill`] as string)]),
     ...Object.entries(glassHex).flatMap(([key, color]) => [
       [key, hexToTriple(color)],
       ...(key === "emphasis" || key === "signal" ? [] : [[`${key}-foreground`, hexToTriple(readableOn(color))]]),
@@ -466,6 +547,8 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
   colors["signal-fill"] = signal;
   colors["signal-foreground"] = readableOn(signal);
   if (contrastRatio(colors["signal-foreground"], signal) < 4.5) throw new Error(`Unreadable signal badge: ${scheme.id}`);
+  Object.assign(colors, statusMarks({ warning: palette.yellow, destructive: palette.red, success: palette.green, info: palette.blue },
+    surfaces, surfaceHex.card, foreground, muted, signal, dark, scheme.id));
   // File-change marks (created/deleted/modified files, session files, file references and the selected row) wash their
   // palette hue over the surface for the badge, and keep the hue as text readable on that wash and on every surface.
   const washOver = (color: string, amount: number) => blend(color, surfaceHex.surface, amount);

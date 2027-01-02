@@ -628,6 +628,11 @@ export async function bootstrap(
     isolatedConversationMemoryManagers.subAgentMemoryManager,
   ];
   const workspaceSessions = workspaceSessionStores.map((manager) => manager.sessions);
+  try {
+    await isolatedConversationMemoryManagers.subAgentMemoryManager.sessions.recoverIsolatedChildren();
+  } catch {
+    log.warn("Restored helper metadata remains isolated until project cleanup succeeds");
+  }
   if (process.platform === "darwin" || process.platform === "linux") {
     await recoverBackgroundShellTranscripts(workspaceSessions);
   }

@@ -169,11 +169,16 @@ export function useOnboardingTourController(
     return api.tour.start(FIRST_BOOT_SCENARIO_ID);
   }, [api]);
 
+  // One automatic tip per launch: a granted one holds it, and the first one shown spends it.
+  const autoTipHeld = useRef<string | null>(null);
+  const autoTipSpent = useRef(false);
   const release = useCallback((token: string) => {
+    if (autoTipHeld.current === token) autoTipHeld.current = null;
     void api.tour.release(token).catch(() => undefined);
   }, [api]);
 
   const ackShown = useCallback((token: string) => {
+    autoTipSpent.current = true;
     void api.tour.ackShown(token).then(applyResult, () => false).then((saved) => {
       if (!saved) console.warn("[ave] could not record the automatic tip as seen");
     });
@@ -206,6 +211,7 @@ export function useOnboardingTourController(
           return;
         }
         pendingWelcomeClaimRef.current = claim.token;
+        autoTipHeld.current = claim.token;
         try {
           openedWelcome = (await startWelcome()).ok;
         } finally {
@@ -368,11 +374,17 @@ export function useOnboardingTourController(
     try {
       const result = await api.tour.claimAutoTip(scenarioId);
       if (!result.ok) return "failed";
+      if (result.granted) autoTipHeld.current = result.token;
+      else if (result.reason === "budget-spent") autoTipSpent.current = true;
       return result.granted ? { token: result.token } : result.reason;
     } catch {
       return "failed";
     }
   }, [api]);
+
+  const expectsGrant = useCallback((scenarioId: AutomaticScenarioId) =>
+    tourState?.tipsEnabled === true && !autoTipSpent.current && autoTipHeld.current === null
+      && !scenarioSettled(tourState, scenarioId), [tourState]);
 
   const recordGuide = useCallback((scenarioId: SurfaceGuideId, outcome: GuideRecord) => {
     const write = outcome === "seen" ? api.tour.markSeen : outcome === "complete" ? api.tour.markComplete : api.tour.dismiss;
@@ -439,7 +451,7 @@ export function useOnboardingTourController(
     educationReady: canRequestProposals,
     guideRequest: educationReplay,
     replayGuide,
-    autoTip: { claim: claimAutoTip, ackShown, release, revision: autoTipRevision },
+    autoTip: { claim: claimAutoTip, ackShown, release, expectsGrant, revision: autoTipRevision },
     closeEducationReplay,
     recordGuide,
     setTipsEnabled,
