@@ -2751,7 +2751,8 @@ function findShellPathPolicyViolationInDecision(
       const nested = inspectPosixShellPermissionPaths(text, folder, facts, undefined, { tokens: { count: 0 }, depth: literalBudget.depth + 1 }, inspectPowerShellBody, undefined, observeDirectory);
       if (nested.unproven?.kind === "analysis-limit") throw new ShellExecutionError("Shell analysis total token limit exceeded");
       evidence.push(...nested.paths.filter((path) => path.deleteIntent || path.effect === "write" && path.protectedControl && !nested.gitWorkOnly));
-      if (nested.deletesDriveRoot && targetProof) targetProof.deletesDriveRoot = true;
+      // Whether `find` deletes a whole root depends on its tests too, and is read where those are known.
+      if (nested.deletesDriveRoot && targetProof && !(runner === "find" && known.some((word) => word.includes("{}")))) targetProof.deletesDriveRoot = true;
       if (nested.unknownProtectedWrite) onUnknownWrite?.(nested.unknownProtectedWrite);
     }
   };
