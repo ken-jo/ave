@@ -1833,7 +1833,7 @@ function stageWord(token: PsToken, values?: ReadonlyMap<PsToken, StageWord>): St
  * The program of a stage without its call operator, and the commands it starts. Only a `called` first word can be open and still name a program. `piped` is the one word in front
  * of the pipe. The words that a program gets stay as open as they are written; those that it runs take the value of their variable.
  */
-function namePowerShellStage(words: readonly PsToken[], called: boolean, piped: PsToken | undefined, parsed: ParsedPowerShellCommand, depth = 0, source = parsed.command, texts?: ParsedPowerShellCommand[]): NamedStage {
+function namePowerShellStage(words: readonly PsToken[], called: boolean, piped: PsToken | undefined, parsed: ParsedPowerShellCommand, depth = 0, source = parsed.command, texts?: ParsedPowerShellCommand[], forBash = false): NamedStage {
   const values = knownVariables(parsed), [first, ...rest] = words;
   const literal = first && literalWordValue(first);
   const head: StageWord | undefined = first && (called ? stageWord(first, values) : { known: literal === undefined ? "open" : "fixed", text: literal ?? "" });
@@ -1841,15 +1841,15 @@ function namePowerShellStage(words: readonly PsToken[], called: boolean, piped: 
   const stage = head ? [head, ...rest.map((token) => stageWord(token, runs ? values : undefined))] : [];
   // `'text' | iex` hands on the text.
   const fed = stage.length === 1 && runs && canonicalName(literal ?? "") === "invoke-expression" && piped?.kind === "word" && (piped.quoted || values.has(piped)) ? [stageWord(piped, values)] : [];
-  return nameShownStage([...stage, ...fed], source, depth, texts);
+  return nameShownStage([...stage, ...fed], source, depth, texts, forBash);
 }
 
 /** The program of a stage whose words another reader took from the line, Bash for one, and the commands it starts. */
-export function nameShownStage(stage: readonly StageWord[], source: string, depth = 0, texts?: ParsedPowerShellCommand[], bareText = false): NamedStage {
-  return nameStage(stage, { source, depth, bareText, readPowerShell: (text, inner) => {
+export function nameShownStage(stage: readonly StageWord[], source: string, depth = 0, texts?: ParsedPowerShellCommand[], forBash = false): NamedStage {
+  return nameStage(stage, { source, depth, forBash, readPowerShell: (text, inner) => {
     const read = parsePowerShellCommand(text);
     texts?.push(read);
-    return powerShellStartedCommands(read, inner, `${source}\n${text}`, texts);
+    return powerShellStartedCommands(read, inner, `${source}\n${text}`, texts, forBash);
   } });
 }
 
@@ -1863,7 +1863,7 @@ function pipedWord({ stages }: PsPipeline, index: number): PsToken | undefined {
  * Every command the text starts, nested ones included, without its call operator. A word Ave cannot read is null; a null first word is a program it
  * cannot name. `texts` collects every PowerShell text the line hands on. A bare `$x`, a value or a method call is no command. Undefined when the text itself cannot be read.
  */
-export function powerShellStartedCommands(parsed: ParsedPowerShellCommand, depth = 0, source = parsed.command, texts?: ParsedPowerShellCommand[]): StartedCommand[] | undefined {
+export function powerShellStartedCommands(parsed: ParsedPowerShellCommand, depth = 0, source = parsed.command, texts?: ParsedPowerShellCommand[], forBash = false): StartedCommand[] | undefined {
   const pipelines = allPipelines(parsed);
   if (pipelines === undefined) return undefined;
   const started: StartedCommand[] = [];
@@ -1883,13 +1883,13 @@ export function powerShellStartedCommands(parsed: ParsedPowerShellCommand, depth
     const block = words[0]?.kind === "group" && words[0].open === "{" && !words[0].unread;
     if (declared > 0 && !called && argv.length > 0 && !(typeof argv[0] === "string" && words[0]?.kind === "word" && !words[0].quoted)) started.push(text(words));
     if (argv.length > 0 && !block && (called || typeof argv[0] === "string" && words[0]?.kind === "word" && !words[0].quoted)) {
-      const named = namePowerShellStage(words, called, pipedWord(pipeline, index), parsed, depth, source, texts);
+      const named = namePowerShellStage(words, called, pipedWord(pipeline, index), parsed, depth, source, texts, forBash);
       // The text in front of a pipe is no word of the command.
       const known = named.kind === "program" ? named.words.slice(0, words.length) : argv;
       const missing = words[known.indexOf(null)]?.raw;
       started.push({ words: known, written: words.map(({ raw }) => raw), ...missing === undefined ? {} : { unread: missing }, ...index > 0 ? { piped: true as const } : {} });
       if (named.kind === "unknown") continue;
-      if (named.more || argv.length === 1 && named.words.length === 1 && canonicalName(argv[0] ?? "") === "invoke-expression") started.push(unreadStart(missing ?? words[0]?.raw ?? ""));
+      if (named.more || !forBash && argv.length === 1 && named.words.length === 1 && canonicalName(argv[0] ?? "") === "invoke-expression") started.push(unreadStart(missing ?? words[0]?.raw ?? ""));
       started.push(...named.started);
     }
   }

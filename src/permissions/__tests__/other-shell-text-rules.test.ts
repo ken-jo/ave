@@ -6,6 +6,7 @@ import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { SHELL_RULE_CANONICAL_VERSION } from "../../shared/shell-rule-version.js";
 import { PermissionManager, type PermissionRule } from "../permission-manager.js";
 import { evaluateShellSubject, shellDenyOnBoundedPrefix } from "../rules/rule-scopes.js";
+import { _recordShellRestrictionWorkForTest } from "../rules/shell-rule-matcher.js";
 
 const PATTERNS = ["Bash(git push *)", "Bash(npm publish *)", "Bash(curl *)"];
 const encoded = (text: string) => Buffer.from(text, "utf16le").toString("base64");
@@ -84,6 +85,36 @@ const READABLE: readonly (readonly [line: string, alone: string, pattern: string
   ['powershell -File build.ps1 "$OUT"', "./build.ps1 x", undefined],
   ['powershell ./build.ps1 "$OUT"', "./build.ps1 x", undefined],
   ['pwsh ./build.ps1 "$OUT"', "./build.ps1 x", undefined],
+  // `Start-Process` with its switches in front, and words in quotes inside its one argument text.
+  ["powershell -c 'Start-Process -Wait git -ArgumentList push'", "git push", PUSH],
+  ["powershell -c 'Start-Process -NoNewWindow -PassThru npm publish'", "npm publish", PUBLISH],
+  ["powershell -Command \"Start-Process powershell -Verb RunAs -ArgumentList '-NoProfile -Command \\\"git push\\\"'\"", "git push", PUSH],
+  ["powershell -Command \"Start-Process powershell -ArgumentList '-Command \\\"cd sub; npm publish\\\"'\"", "npm publish", PUBLISH],
+  ["powershell -Command \"Start-Process git -ArgumentList '-C \\\"C:\\my dir\\\" push'\"", "git -C 'C:/my dir' push", PUSH],
+  ["powershell -Command \"Start-Process git -ArgumentList 'commit -m \\\"x; git push\\\"'\"", "git commit -m 'x; git push'", undefined],
+  ["powershell -c \"Start-Process npm -ArgumentList 'run','build'\"", "npm run build", undefined],
+];
+
+/** A line and the same line with `bash`: a script file, and text on standard input. What the line does not show of them gets the same answer too. */
+const TWINS: readonly (readonly [line: string, bash: string, pattern?: string])[] = [
+  ['pwsh "$ROOT/scripts/a.ps1"', 'bash "$ROOT/scripts/a.sh"'],
+  ["pwsh ./build-$T.ps1", "bash ./build-$T.sh"],
+  ['for f in *.ps1; do pwsh "$f"; done', 'for f in *.sh; do bash "$f"; done'],
+  ['powershell "$PWD/x.ps1" -Fast', 'bash "$PWD/x.sh" --fast'],
+  ["pwsh $LINE", "bash $LINE"],
+  ["cmd $LINE", "bash $LINE"],
+  ["powershell -c 'bash $name'", "bash $NAME"],
+  ["powershell <<'E'\ngit push\nE", "bash <<'E'\ngit push\nE", PUSH],
+  ["powershell -NoProfile -Command - <<'E'\ncd sub\nnpm publish\nE", "bash -s <<'E'\ncd sub\nnpm publish\nE", PUBLISH],
+  ["powershell -NoProfile -Command - <<'E'\nGet-Date\nE", "bash <<'E'\ndate\nE"],
+  ["cmd <<'E'\n@git push\nE", "bash <<'E'\ngit push\nE", PUSH],
+  ['cmd <<< "git push"', 'bash <<< "git push"', PUSH],
+  ['echo "git push" | cmd', 'echo "git push" | bash', PUSH],
+  ['echo "git push" | timeout 5 pwsh -NoProfile -', 'echo "git push" | timeout 5 bash -', PUSH],
+  ["bash -c 'powershell' <<< 'git push'", "bash -c 'bash' <<< 'git push'", PUSH],
+  ['echo "git push" | powershell -ExecutionPolicy Bypass -File a.ps1', 'echo "git push" | bash a.sh'],
+  ["cat line.txt | powershell -", "cat line.txt | bash -"],
+  ["pwsh -Command - <<E\ngit push $B\nE", "bash <<E\ngit push $B\nE"],
 ];
 
 const UNREADABLE: readonly (readonly [line: string, word: string])[] = [
@@ -91,15 +122,14 @@ const UNREADABLE: readonly (readonly [line: string, word: string])[] = [
   ['cmd //c "$(cat line.txt)"', '"$(cat line.txt)"'],
   ['cmd //c "cd $PWD && $LINE"', '"cd $PWD && $LINE"'],
   ['cmd //c "%TOOL%"', "%TOOL%"],
-  ["cmd $LINE", "$LINE"],
   ['powershell -Command "$LINE"', '"$LINE"'],
   ['powershell -c "cd $PWD; $LINE"', '"cd $PWD; $LINE"'],
   ["powershell -c '& $tool'", "$tool"],
-  ["pwsh $LINE", "$LINE"],
-  ["powershell -c - <<'EOF'\ngit push\nEOF", "-"],
+  ["powershell $LINE", "$LINE"],
   ['powershell -EncodedCommand "$CODE"', '"$CODE"'],
   ['powershell "$LINE"', '"$LINE"'],
-  ["echo x | powershell -NoProfile -", "-"],
+  ["powershell -c 'iex $line'", "$line"],
+  ["powershell -c 'cmd /c $line'", "cmd /c $line"],
   ["powershell -EncodedCommand @@@", "@@@"],
   ["powershell -EncodedCommand abc", "abc"],
   ['powershell -c "("', "("],
@@ -112,13 +142,27 @@ describe.runIf(process.platform === "win32")("text that a Bash line gives to cmd
     expect(denied(line).analysisRefused).toBeUndefined();
   });
 
+  it.each(TWINS)("%s gets the answer of %s", (line, bash, pattern) => {
+    expect([denied(line), asked(line)]).toEqual([pattern ? { pattern } : {}, pattern]);
+    expect([denied(bash), asked(bash)]).toEqual([denied(line), asked(line)]);
+  });
+
+  it("reads a start with many values once for each value", () => {
+    const steps = (count: number): number => {
+      const work = _recordShellRestrictionWorkForTest();
+      try { expect(denied(Array.from({ length: count }, () => 'V=x; cmd /c "echo $V"').join("\n"))).toEqual({}); } finally { work.stop(); }
+      return work.steps;
+    };
+    expect(steps(80)).toBeLessThan(steps(20) * 5);
+  });
+
   it.each(UNREADABLE)("%s keeps open whether a rule is met", (line, word) => {
     expect(denied(line)).toEqual({ analysisRefused: true, undecided: { word, pattern: PUSH } });
     expect(asked(line)).toBe(PUSH);
     expect(evaluateShellSubject({ command: line }, [])).toMatchObject({ decision: null, analysisComplete: true });
   });
 
-  it.each(["$X push", 'cmd //c "$X push"', 'powershell -c "$X push"', "powershell -c '& $tool push'", 'cmd //c "%TOOL% push"'])("%s leaves the program open", (line) => {
+  it.each(["$X.Id", 'cmd //c "$X.bat"', "powershell -c \"ls | % { $_.Id }\"", 'powershell -c "$env:PATH"', "$X push", 'cmd //c "$X push"', 'powershell -c "$X push"', "powershell -c '& $tool push'", 'cmd //c "%TOOL% push"'])("%s leaves the program open", (line) => {
     expect(denied(line)).toEqual({ unreadable: true });
     expect(evaluateShellSubject({ command: line }, rules("ask"))).toMatchObject({ decision: null, analysisComplete: false });
   });

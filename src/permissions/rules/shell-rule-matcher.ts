@@ -12,12 +12,12 @@ import { literalShellBodies } from "../../shared/shell-literal-bodies.js";
 import { isDestructiveShellArgv, noReusableRuleReason, MAX_LITERAL_COMMAND_LENGTH, SHELLS } from "./shell-prefix-values.js";
 import { inspectShellExecution, ShellExecutionError } from "../../shared/shell-execution.js";
 import { errorMessage } from "../../shared/error-message.js";
-import { readCommandLineText } from "./project-work.js";
+import { readCommandLineText, type CommandLineText } from "./project-work.js";
 import { literalRuleWord, type RuleSpecifier } from "./rule-specifier.js";
 import { literalShellWord } from "./shell-exfiltration.js";
 import { inspectShellCommand, shellScanOrdinaryAsk, shellScanProofBlocker } from "./literal-shell-inspection.js";
-import { encodedPowerShellExecutionReason, powerShellTextPosition } from "./powershell-encoded-command.js";
-import { OPEN_SIGN, startsOtherShell, type StageWord } from "./named-program.js";
+import { encodedPowerShellExecutionReason, readsPowerShellInput } from "./powershell-encoded-command.js";
+import { OPEN_SIGN, signedWord, startsOtherShell, type StageWord } from "./named-program.js";
 import { cmdRunText } from "../../shared/windows-native-command-operands.js";
 import { nameShownStage } from "./powershell-exfiltration.js";
 import { shellQuote } from "../../lib/shell-resolver.js";
@@ -348,8 +348,8 @@ export type ShellRuleEvaluation = {
 
 /** The commands that the line hands on, in shell text or behind a carrier such as `npx`, as the judgement of project work reads them.
  * For deny and ask rules (owner decision 2027-01-02); allow rules judge the command as written. */
-function handedOnCommands(program: ShellStatement): readonly ShellRuleCommand[] {
-  return readCommandLineText(program).carried.map((argv) => ({ argv, rawWords: argv, raw: argv.join(" "), allowBlockers: [] }));
+function handedOnCommands({ carried }: Pick<CommandLineText, "carried">): readonly ShellRuleCommand[] {
+  return carried.map((argv) => ({ argv, rawWords: argv, raw: argv.join(" "), allowBlockers: [] }));
 }
 
 interface LineValues { readonly commands: readonly ShellRuleCommand[]; readonly unread: boolean }
@@ -427,23 +427,26 @@ function withOpenWords(argv: readonly (string | undefined)[]): (string | undefin
   });
 }
 
-/** Whether an open word holds the text or the file itself: `cmd $X`, `pwsh $X`. */
-function opensLauncher([launcher, ...args]: readonly string[]): boolean {
-  if (/^cmd/iu.test(baseProgram(launcher ?? ""))) return cmdRunText(args) === undefined && args.some((word) => word.includes(OPEN_SIGN));
-  return args[powerShellTextPosition(args)]?.includes(OPEN_SIGN) === true;
+const isCmd = (program: string | undefined): boolean => /^cmd/iu.test(baseProgram(program ?? ""));
+
+/** The same start with the text on its standard input as an argument: `cmd <<< "git push"` is `cmd /c "git push"`. */
+function withShownInput({ argv: [name = "", ...args], text }: CommandLineText["fed"][number]): WrittenWord[][] {
+  const reads = isCmd(name) ? cmdRunText(args) === undefined : readsPowerShellInput(args);
+  return reads ? [[name, isCmd(name) ? "/c" : "-Command", text].map((word) => ({ known: "fixed", text: word }))] : [];
 }
 
 /**
  * What cmd and PowerShell start from the text that these commands give them, read by the reader of each language and then like a line typed alone. `carried` are the commands
  * that Ave finds behind a runner, where an empty word may be one it cannot read. For deny and ask rules on Windows; elsewhere `cmd` is a program like any other.
  */
-function startedByOtherShells(shown: readonly ShellRuleCommand[], values: readonly ShellRuleCommand[], carried: readonly ShellRuleCommand[], source: string, found: OtherShellStarts = { commands: [] }, around = ""): OtherShellStarts {
+function startedByOtherShells(shown: readonly ShellRuleCommand[], values: readonly ShellRuleCommand[], carried: readonly ShellRuleCommand[], fed: CommandLineText["fed"], source: string, found: OtherShellStarts = { commands: [] }, around = ""): OtherShellStarts {
   const fits = (known: readonly StageWord[], open: readonly StageWord[]) => known.length === open.length && open.every((word, index) => word.known === "open" || word.text === known[index]?.text);
   const written = shown.flatMap(otherShellWords), valued = values.flatMap(otherShellWords);
-  const stages = written.flatMap((words) => {
+  // Every start in a loop or behind a changed variable fits each of its values: one of each is enough.
+  const stages = [...new Map([...written.flatMap((words) => {
     const same = valued.filter((known) => fits(known, words));
     return same.length > 0 && same.every((known) => known.every((word) => word.known === "fixed")) ? same : [words];
-  });
+  }), ...fed.flatMap(withShownInput)].map((words) => [JSON.stringify(words), words])).values()];
   stages.push(...valued.filter((known) => !written.some((words) => fits(known, words))));
   for (const { argv } of carried) {
     // The `;` or `+` that ends `find -exec` is no word of the command.
@@ -460,29 +463,29 @@ function startedByOtherShells(shown: readonly ShellRuleCommand[], values: readon
   }
   for (const stage of stages) {
     // cmd fills in `%NAME%` as Bash does `$NAME`.
-    const isCmd = /^cmd/iu.test(baseProgram(stage[0]?.text ?? ""));
-    const texts = stage.map(({ text }) => isCmd ? text.replace(/%\w+(?::[^%\s]*)?%/gu, OPEN_SIGN) : text);
+    const cmd = isCmd(stage[0]?.text);
+    const texts = stage.map(({ text }) => cmd ? text.replace(/%\w+(?::[^%\s]*)?%/gu, OPEN_SIGN) : text);
     const shownAs = stage.map((word) => word.written ?? word.text).find((word, index) => texts[index]?.includes(OPEN_SIGN) && !word.includes(OPEN_SIGN)) ?? around;
     const named = nameShownStage(texts.map((text) => ({ known: "fixed", text })), source, 0, undefined, true);
     if (named.kind !== "program") continue;
-    if (opensLauncher(texts)) found.unread ??= shownAs;
-    for (const { words, unread } of named.started) {
-      const word = shownAs || (unread?.includes("$open") ? "" : unread ?? "");
-      const line = asParsedShellCommand(words.map((text) => shellQuote(text ?? OPEN_SIGN)).join(" ")), shape = syntaxShapeOf(line);
+    for (const { words, written, unread } of named.started) {
+      const last = stage.at(-1), word = shownAs || (unread === undefined || unread.includes("$open") ? last?.written ?? last?.text ?? "" : unread);
+      const line = asParsedShellCommand(words.map((text, index) => shellQuote(text ?? signedWord(written?.[index]))).join(" ")), shape = syntaxShapeOf(line);
       if (!shape.ok || !line.analysis.ok) {
         found.unread ??= word;
         continue;
       }
-      const own = withNestedShellText(shape.commands), handed = handedOnCommands(line.analysis.program);
+      const own = withNestedShellText(shape.commands), read = readCommandLineText(line.analysis.program), handed = handedOnCommands(read);
       found.commands.push(...handed.map((command) => ({ ...command, argv: withOpenWords(command.argv) })));
       for (const started of own) {
         const argv = withOpenWords(started.argv);
         found.commands.push({ ...started, argv });
-        if (argv.length === 1 && argv[0] === undefined) found.unread ??= word;
-        else if (argv.length > 1 && argv[0] === undefined) found.unnamed = true;
+        // One open value may be any command; with a written part or an argument it is a program without a name.
+        if (argv[0] === undefined && started.argv.length === 1 && started.argv[0] === OPEN_SIGN) found.unread ??= word;
+        else if (argv.length > 0 && argv[0] === undefined) found.unnamed = true;
       }
       // What a cmd or PowerShell inside the text starts stands in `started` already.
-      if (!startsOtherShell(words[0] ?? "")) startedByOtherShells(own, [], handed, source, found, word);
+      if (!startsOtherShell(words[0] ?? "")) startedByOtherShells(own, [], handed, read.fed, source, found, word);
     }
   }
   return found;
@@ -521,9 +524,9 @@ export function evaluateShellRules(input: ShellCommandInput, rules: ShellRuleSet
       });
     });
     const values = withLineValues(parsed);
-    const shown = withNestedShellText(visible), valued = withNestedShellText(values.commands), carried = parsed.analysis.ok ? handedOnCommands(parsed.analysis.program) : [];
+    const shown = withNestedShellText(visible), valued = withNestedShellText(values.commands), read = parsed.analysis.ok ? readCommandLineText(parsed.analysis.program) : undefined, carried = read ? handedOnCommands(read) : [];
     // `env` tells the reader of cmd that a name which the line sets may be the value behind `%name%`.
-    const other = isWindows ? startedByOtherShells(shown, valued, carried, `env ${command}`) : undefined;
+    const other = isWindows ? startedByOtherShells(shown, valued, carried, read?.fed ?? [], `env ${command}`) : undefined;
     const started = [...shown, ...valued, ...carried, ...other?.commands ?? []];
     const analysisComplete = shape.ok && shape.hidden.length === 0 && !values.unread && !other?.unnamed;
     const deny = matching(rules.deny, started);

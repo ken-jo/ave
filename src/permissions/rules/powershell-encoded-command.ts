@@ -10,15 +10,28 @@ const DISPLAY_SCRIPT_PARAMETER_RE = /^(?:[-–—―]+|\/)(?:c|co|com|comm|comma
 const VALUE_PARAMETERS = ["workingdirectory", "configurationname", "configurationfile", "custompipename", "executionpolicy", "inputformat", "outputformat", "settingsfile", "version", "windowstyle"];
 const DISPLAY_VALUE_PARAMETER_RE = new RegExp(`^(?:[-–—―]+|/)(?:${VALUE_PARAMETERS.join("|")})$`, "i");
 
-/** Where `powershell "text"` has its text: behind the switches and their values, or -1 where a script parameter or nothing stands first. */
-export function powerShellTextPosition(args: readonly string[]): number {
+/** The place behind the switches and their values: of a script parameter, or of the bare word that is the text or the file. */
+function behindSwitches(args: readonly string[]): number {
   for (let index = 0; index < args.length; index += 1) {
     const word = args[index] ?? "", name = /^(?:[-–—―]+|\/)([a-z]+)$/iu.exec(word)?.[1]?.toLowerCase();
-    if (name === undefined) return index;
-    if (isEncodedPowerShellParameter(word) || DISPLAY_SCRIPT_PARAMETER_RE.test(word)) return -1;
+    if (name === undefined || isScriptParameter(word)) return index;
     if (name === "ep" || name === "wd" || VALUE_PARAMETERS.some((value) => value.startsWith(name))) index += 1;
   }
-  return -1;
+  return args.length;
+}
+
+const isScriptParameter = (word: string): boolean => isEncodedPowerShellParameter(word) || DISPLAY_SCRIPT_PARAMETER_RE.test(word);
+
+/** Where `powershell "text"` has its text, or -1 where a script parameter, a script file or nothing stands there. */
+export function powerShellTextPosition(args: readonly string[]): number {
+  const at = behindSwitches(args), word = args[at];
+  return word === undefined || isScriptParameter(word) || /^[^\s;|&]+\.ps1$/iu.test(word) ? -1 : at;
+}
+
+/** Whether PowerShell takes its text from standard input: nothing names one, or `-` does. */
+export function readsPowerShellInput(args: readonly string[]): boolean {
+  const at = behindSwitches(args), word = args[at];
+  return word === undefined || word === "-" || isScriptParameter(word) && args[at + 1] === "-";
 }
 
 // Reject the complement of the positive literal alphabet before reading option prefixes.
