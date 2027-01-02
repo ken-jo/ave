@@ -78,6 +78,8 @@ export interface MessageMeta {
    * `stop-hook-feedback` (a stop hook's reason the turn continues with; never shown in the transcript).
    */
   hostInputKind?: "guidance" | "agent-message" | "stop-hook-feedback";
+  /** The guidance came from a hook of the person's own settings. */
+  ownHook?: true;
   /** The host goes on with the goal of the chat. Shown like an agent's message, and not summarized as typed; nothing else reads it. */
   continuesGoal?: true;
   /**

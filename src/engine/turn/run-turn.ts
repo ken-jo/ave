@@ -720,9 +720,9 @@ async function runTurnInSpan(
     userTurnAppended = true;
     const influence = hookInfluenceContext.getStore();
     if (influence) {
-      influence.onContext = ({ text }) => {
-        memoryCaptureTaint.add("staged-guidance");
-        const row = self.history.append({ role: "user", content: text, meta: { hostInjectionId: randomUUID(), withinTurn: true, hostInputKind: "guidance" } });
+      influence.onContext = ({ text, ownHook }) => {
+        memoryCaptureTaint.add(ownHook ? "own-hook" : "staged-guidance");
+        const row = self.history.append({ role: "user", content: text, meta: { hostInjectionId: randomUUID(), withinTurn: true, hostInputKind: "guidance", ...(ownHook ? { ownHook } : {}) } });
         callbacks?.onGuidanceInjected?.(text, { messageId: row.meta.messageId });
       };
       for (const added of influence.context) influence.onContext(added);
