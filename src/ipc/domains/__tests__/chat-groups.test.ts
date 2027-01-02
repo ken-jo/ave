@@ -21,7 +21,7 @@ import { SessionGoalStore } from "../../../main/session-goal-store.js";
 import type { SessionGoal } from "../../../shared/session-goal.js";
 import { approvalSurfaceRegistry } from "../../../permissions/approval-surface-registry.js";
 import { installNativeChatWindow, nativeChatFrameEvent } from "../../../__tests__/support/native-chat-window.js";
-import { isRemoteControllerBoundToSession, type RemoteControllerAuthority } from "../../../shared/chat-origin.js";
+import { isOwnersConnection, isRemoteControllerBoundToSession, type RemoteControllerAuthority } from "../../../shared/chat-origin.js";
 import type { ConversationInputReply } from "../../../shared/conversation-input-command.js";
 
 // What preload sends once it consumed the click's gesture token: main runs a replay as the user's turn only with it.
@@ -454,6 +454,8 @@ describe("ave:chat:* with chat groups", () => {
         ["typed later", "queue-auto", undefined],
         ["again from the phone", "tailnet-surface", actor.actorId],
       ]);
+      // The same origin and connection as a message that goes out at once: an address written in it opens as in typed-own-address.test.ts.
+      expect(turns.map(({ options }) => isOwnersConnection(options.remoteControllerAuthority as RemoteControllerAuthority | undefined))).toEqual([false, true, false, true]);
       await vi.waitFor(async () => expect((await queue({ kind: "snapshot" })).snapshot.rows).toEqual([]));
     });
 
