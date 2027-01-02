@@ -82,6 +82,9 @@ const withoutOuterQuotes = (text: string): string => {
   return last > 0 ? text.slice(1, last) + text.slice(last + 1) : text.slice(1);
 };
 
+/** What a second cmd gets of this text: the first has taken one `^` off outside quotes. */
+const readOnceMore = (text: string): string => text.replace(/("[^"\r\n]*"?)|\^([\s\S]?)/gu, (_, quoted?: string, escaped?: string) => quoted ?? escaped ?? "");
+
 /** cmd text from left to right, nothing left out. Inside quotes everything is part of the word. */
 function scanCmdText(text: string): CmdToken[] {
   return Array.from(text.matchAll(CMD_TOKEN), ({ index, 0: found, groups = {} }) => {
@@ -110,8 +113,10 @@ function readCmdText(text: string, edits: CmdEdit[] = [], budget = { left: 32 })
     }
     return undefined;
   };
-  const inner = (body: string): void => {
-    if (budget.left-- > 0) commands.push(...readCmdText(body, [], budget));
+  const lastClose = tokens.findLastIndex(({ kind }) => kind === "close");
+  const escapes = text.includes("^");
+  const inner = (body: () => string): void => {
+    if (budget.left-- > 0) commands.push(...readCmdText(body(), [], budget));
     else commands.push({ name: "", args: [], targets: [], unclear: true });
   };
   /** The words up to the end of the command, as spelled: `a=b,c` is one. */
@@ -164,8 +169,10 @@ function readCmdText(text: string, edits: CmdEdit[] = [], budget = { left: 32 })
       while (first !== undefined && first.end <= from) first = tokens[++i];
       if (first === undefined) break;
       tokens[i] = { ...first, at: Math.max(first.at, from) };
+      const body = (): string => readOnceMore(text.slice(from, tokens[argumentsFrom(i, "").next]?.at)).trim();
+      if (escapes) inner(body);
       // cmd may take the first and the last quote off its text.
-      if (/^\s*"/u.test(text.slice(from, from + MAX_SWITCHES))) inner(withoutOuterQuotes(text.slice(from, tokens[argumentsFrom(i, "").next]?.at).trim()));
+      if (/^\s*"/u.test(text.slice(from, from + MAX_SWITCHES))) inner(() => withoutOuterQuotes(body()));
       continue;
     }
     const { args, files, next } = argumentsFrom(i, rest, keyword === undefined ? Infinity : MAX_SHOWN_WORDS);
@@ -190,16 +197,20 @@ function readCmdText(text: string, edits: CmdEdit[] = [], budget = { left: 32 })
       else if (tokens[i]?.kind === "delimiter" || tokens[i + 1]?.kind === "delimiter") operand();
       else { operand(); operand(); }
     } else if (keyword === "for") {
-      const set = tokens.find((later, index) => index >= i && later.kind === "open");
-      const end = tokens.findIndex((later) => set !== undefined && later.at >= set.end && later.kind === "close");
-      if (set === undefined || end < 0) continue;
-      const list = text.slice(set.end, tokens[end]?.at).trim();
+      let set = i;
+      while (set < i + MAX_SHOWN_WORDS * 2 && tokens[set] !== undefined && tokens[set]?.kind !== "open") set++;
+      if (tokens[set]?.kind !== "open" || set > lastClose) continue;
+      let end = set;
+      while (tokens[end]?.kind !== "close") end++;
+      const list = text.slice(tokens[set]?.end, tokens[end]?.at).trim();
       // `for /f` runs a text in these quotes.
-      if (/^['`]/u.test(list)) inner(list.slice(1, -1));
+      if (/^['`]/u.test(list)) inner(() => readOnceMore(list.slice(1, -1)));
       i = end + 1;
     }
   }
   if (targets.length > 0) commands.push({ name: "", args: [], targets, unclear: false });
+  // Each side of a pipe runs in a cmd of its own.
+  if (escapes && tokens.some((token) => token.kind === "separator" && spelled(token) === "|")) inner(() => readOnceMore(text));
   return commands;
 }
 
@@ -232,13 +243,15 @@ export function cmdTextCommands(words: readonly string[]): string[][] | undefine
 
 /**
  * Whether the command that `source` holds may itself give a `%name%` in the words its value. cmd puts the values in before it looks for commands, so a `set` of the same text
- * comes too late, unless `call`, `start` or another cmd reads the words once more.
+ * comes too late, unless a second cmd reads the words once more. With `/v:on` the same goes for `!name!`.
  */
 function setsNamedValue(words: readonly string[], source: string): boolean {
-  const names = words.join(" ").split("%").slice(1, -1).map((name) => name.replace(/:.*$/su, "").trim()).filter(Boolean);
-  if (names.length === 0 || !/env/iu.test(source) && !(/\bset\b/iu.test(source) && /\b(?:call|start)\b|\bcmd\b[\s\S]*\bcmd\b/iu.test(source))) return false;
+  const text = words.join(" ");
+  const names = Array.from(text.matchAll(/v:on/iu.test(source) ? /%([^%]+)(?=%)|!([^!\s]+)(?=!)/giu : /%([^%]+)(?=%)/gu), ([, name, late]) => (name ?? late ?? "").replace(/:.*$/su, "").trim()).filter(Boolean);
+  const setHere = /\bset\b/iu.test(text) && /\b(?:call|start|cmd|for)\b|(?<!\|)\|(?!\|)/iu.test(text);
+  if (names.length === 0 || !setHere && !/env/iu.test(source)) return false;
   if (/env:\{?["']?\$|environmentvariable\W*\(\s*[^'"\s]/iu.test(source)) return true;
-  const other = names.reduce((left, name) => left.replaceAll(`%${name}%`, " "), source).toLowerCase();
+  const other = names.reduce((left, name) => left.replaceAll(`%${name}%`, " ").replaceAll(`!${name}!`, " "), source).toLowerCase();
   return names.some((name) => other.split(/[^\w()-]+/u).includes(name.toLowerCase()));
 }
 

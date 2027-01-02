@@ -222,24 +222,28 @@ describe("a saved deny rule and the program that cmd starts", () => {
     // Behind a word of cmd's own.
     ...["if exist a", "if 1==1", "if /i not a EQU b", "if not \"%x%\"==\"\"", "if exist a (echo a) else", "for %i in (1) do", "start", "start \"my title\" /b", "start /d \"C:\\a b\""]
       .flatMap((front) => ["git push", "@git push", ";git push", ",git push", "@\"git\" push", "git,push", "git;push", "(git push)", "cmd /c git push", "\"C:\\a b\\git.exe\" push"].map((text) => `${front} ${text}`)),
+    // A second cmd reads the text once more, without the first `^`.
+    "cmd /c echo a^&git push", "start /b cmd /c echo a^&git push", "cmd /c \"echo a\" ^& git push", "echo a^&git push | more", "echo b | echo a^&git push", "(echo a^&git push) | more", "cmd /c cmd /c echo a^^^&git push",
     "if exist a,git push", "if exist a;git push",
   ])("denies cmd /c '%s'", (text) => expect(deny(text)).toEqual(denied));
 
   it.each([["md \"a (1)\" D:\\x", [["md", "a (1)", "D:\\x"]]], ["md a (1) D:\\x", [["md", "a", "(1)", "D:\\x"]]], ["(md a) & md \"D:\\(b)\"", [["md", "a"], ["md", "D:\\(b)"]]]])(
     "keeps the brackets in the arguments of %s", (text, commands) => expect(cmdTextPrograms([text])).toEqual({ commands, exact: true }));
 
-  it.each(["cmd /d /c 'git push'", "cmd /d/c 'git push'", "cmd /s/c git push", "cmd '/c git push'", "cmd /r git push", "cmd /c \"for /f %i in ('git push') do echo %i\""])("reads the switches of %s", (command) =>
+  it.each(["cmd /d /c 'git push'", "cmd /d/c 'git push'", "cmd /s/c git push", "cmd '/c git push'", "cmd /r git push", "cmd /c \"for /f %i in ('git push') do echo %i\"",
+    "cmd /c \"for /f %i in ('echo a ^& git push') do echo %i\""])("reads the switches of %s", (command) =>
     expect(denyLine(command)).toEqual(denied));
 
   it.each(["%x% push", "%x%git push origin", "echo a & %x% push", "^g%x% a"])("does not pass cmd /c '%s', whose program it cannot name", (text) => expect(deny(text)).toEqual({ analysisRefused: true }));
 
-  it.each(["$env:x = '& git push'; cmd /c 'echo %x%'", "Set-Item env:x '& git push'; cmd /c 'echo %x%'", "cmd /c 'set x=^& git push& call echo %x%'", "cmd /c 'set x=^& git push& cmd /c echo %x%'", "$n = 'x'; Set-Item env:$n '& git push'; cmd /c 'echo %x%'"])(
+  it.each(["$env:x = '& git push'; cmd /c 'echo %x%'", "Set-Item env:x '& git push'; cmd /c 'echo %x%'", "cmd /c 'set x=^& git push& call echo %x%'", "cmd /c 'set x=^& git push& cmd /c echo %x%'", "cmd /c 'set x=^&git& echo %x% push | more'",
+    "cmd /v:on /c 'set x=^& git push& cmd /c echo !x!'", "$n = 'x'; Set-Item env:$n '& git push'; cmd /c 'echo %x%'"])(
     "does not pass %s, which gives the value itself", (command) => expect(denyLine(command)).toEqual({ analysisRefused: true }));
 
   it.each([
     "git status", "\"git\" status", ";git status", ">x git status", "if exist a git status", "echo git push", "npm run \"git push\"", "git commit -m \"git push\"", "start \"\" npm run dev", "dir/b src",
     "git commit -m \"fix (git push) docs\"", "echo \"see (git push) here\"", "npm run \"a (git push)\"", "echo \"a & git push\"", "echo %PATH%", "set FOO=1 && echo %FOO%", "set PATH=%PATH%;x && node x.js", "git log --pretty=format:%h", "git diff HEAD^", "git commit -m \"100% done\"",
-    "./gradlew build", "\"C:/Program Files/nodejs/node.exe\" x.js", "if exist \"C:\\a b\" echo x", "start cmd", "start \"\" \"C:\\a b\\x.html\"", "for %f in (*.txt) do @echo %f",
+    "./gradlew build", "\"C:/Program Files/nodejs/node.exe\" x.js", "if exist \"C:\\a b\" echo x", "start cmd", "echo a^&git push", "cmd /c \"echo a^&git push\"", "start \"\" \"C:\\a b\\x.html\"", "for %f in (*.txt) do @echo %f",
   ])("leaves cmd /c '%s' alone", (text) => expect(deny(text)).toEqual({ unreadable: true }));
 
   it.each(["cmd /d/c dir", "cmd /s/c dir", "cmd /cdir", "cmd \"/c dir\"", "cmd /q", "cmd /r dir", "$env:CI = '1'; cmd /c 'echo %PATH%'"])("leaves %s alone", (command) =>
