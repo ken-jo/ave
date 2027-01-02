@@ -57,7 +57,9 @@ function movedHome<T>(value: T, from: string, to: string): T | undefined {
 
 /**
  * The composed rules of a parser that works in its own fresh HOME. They name nothing of a command or a session, so one
- * composition serves later parsers with only the HOME replaced. The launch still ranks them against the live floors.
+ * composition serves later parsers with only the HOME replaced. The launch ranks them against the live read floors,
+ * but takes the write floor as it was composed. That is enough for a parser, whose one write root is its fresh HOME; look at
+ * it again before any reuse with write roots.
  * `compose` returns plain data; anything else is used once and not kept.
  */
 export async function parserContainerRules<T>(home: string, compose: () => Promise<T>, signal?: AbortSignal): Promise<T> {
