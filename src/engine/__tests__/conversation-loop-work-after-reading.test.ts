@@ -991,7 +991,7 @@ describe("work after reading a file", () => {
         ["nobody", [], { overrides: { approvalSurface: "unavailable" } }],
         ["the command line with Allow", [], { options: () => ({ inputOrigin: "user-keyboard", unattendedAuthority: issueUnattendedTurnAuthority({ commandLineAllow: true }) }) }],
         ["an own computer", [], { options: (id) => ({ inputOrigin: "tailnet-surface", remoteControllerAuthority: remoteConnectionFixture().in(id) }) }],
-      ])("with %s", (place, before, at) => {
+      ])("with %s", (_place, before, at) => {
         it.each(["strict", "auto", "allow"] as const)("answers what a line leaves open like a script file in %s", async (mode) => {
           const answer = (line: string, rule: { rule?: "deny"; pattern?: string }) => cards(mode, before, line, { ...at, ...rule })
             .catch((error: Error) => { if (error.message !== "Permission judge is not wired") throw error; return "reviewer"; });

@@ -64,7 +64,7 @@ import { z } from "zod";
 
 import { spawnWindowsJobProcess, withWindowsJobImage } from "../main/windows-job-launcher.js";
 import { t } from "../i18n/index.js";
-import { type HeldWindowsPolicy, type HeldWindowsRun, type WindowsHoldVerdict } from "../shared/windows-path-facts.js";
+import type { HeldWindowsPolicy, HeldWindowsRun, WindowsHoldVerdict } from "../shared/windows-path-facts.js";
 import {
   createDynamicTool,
   ZodTool,

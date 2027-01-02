@@ -112,6 +112,7 @@ vi.mock("../../permissions/sandbox-process-home.js", async (importOriginal) => {
   };
 });
 
+import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { offerWindowsInstallationAdoption } from "../../shared/verified-executable.js";
 import { unattendedGitPartContext, BashTool, parsePowerShellAstBeforeCard, PowerShellTool } from "../shell-tools.js";
 import * as unattendedGit from "../unattended-git.js";
@@ -257,8 +258,6 @@ const PARSED = JSON.stringify({
   }],
 });
 
-/** For rows that check what a completed parse gives: a busy machine may outlast the product budget. */
-const COMPLETED_PARSE_BUDGET_MS = 60_000;
 
 let confirmationClock = 0;
 /** Moves past any interval an earlier shared-backend confirmation left behind, and holds the clock there. */
@@ -456,7 +455,6 @@ describe("builtin shell — Windows MXC containers", () => {
     const lookup = vi.spyOn(pathKindLauncher, "queryWindowsOemCodePage").mockResolvedValue(949);
     const cwd = realpathSync(mkdtempSync(join(tmpdir(), "ave-mxc-workspace-")));
     try {
-      _setPreCardParseBudgetForTest(COMPLETED_PARSE_BUDGET_MS);
       const plan = context("parser-code-page").hostShellExecutionPlan;
       if (!plan) throw new Error("Expected the container plan");
       expect(await parsePowerShellAstBeforeCard("Write-Output hi", cwd, plan, "parser-code-page")).toBeDefined();
@@ -621,7 +619,6 @@ describe("builtin shell — Windows MXC containers", () => {
   });
 
   afterEach(() => {
-    _setPreCardParseBudgetForTest();
     vi.useRealTimers();
     setAgentTerminalObservationSink(undefined);
     vi.unstubAllEnvs();
@@ -965,7 +962,6 @@ describe("builtin shell — Windows MXC containers", () => {
       }
       return prepare?.(input, ...rest);
     });
-    _setPreCardParseBudgetForTest(COMPLETED_PARSE_BUDGET_MS);
     const plan = context("parser-text").hostShellExecutionPlan;
     if (plan === undefined) throw new Error("Expected the container plan");
     const parse = async (text: string) => launch === "before the card"
@@ -1203,7 +1199,6 @@ describe("builtin shell — Windows MXC containers", () => {
     let cwd: string;
     beforeEach(() => {
       bootMxcShells();
-      _setPreCardParseBudgetForTest(COMPLETED_PARSE_BUDGET_MS);
       cwd = realpathSync(mkdtempSync(join(tmpdir(), "ave-mxc-workspace-")));
     });
     afterEach(() => {

@@ -239,7 +239,7 @@ describe("rules and the commands a text starts", () => {
 
   it.each([...SHOWN.powershell.slice(1), ...HIDDEN])("gives %s nothing from an allow that names only the inner command", async (command) => {
     const parsed = parsePowerShellCommand(command);
-    expect(evaluatePowerShellSubject({ command: parsed, cwd }, [{ pattern: "PowerShell(git push *)", action: "allow" }]).decision).toBeNull();
+    expect(evaluatePowerShellSubject({ command: parsed, cwd, exactAllowOnly: false }, [{ pattern: "PowerShell(git push *)", action: "allow" }]).decision).toBeNull();
     for (const mode of ["strict", "auto", "allow"] as const) {
       expect(await decide("powershell", command, mode, false, { pattern: "PowerShell(git push *)", action: "allow" }), mode).toBe(await decide("powershell", command, mode, false));
     }

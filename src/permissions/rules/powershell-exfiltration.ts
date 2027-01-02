@@ -944,7 +944,7 @@ const isNoPolicyOption = (word: string | undefined): boolean => !/^-(?:ep|ex\w*)
 /** A command named by its words: with a question of its own, as a program Ave knows how to judge, or undefined where only its text is left. */
 function planNamedCommand(argv: readonly (string | undefined)[], raw: readonly string[], piped: boolean, fromCmd: boolean): PlannedCommand | undefined {
   const words = argv.map((word) => word ?? "");
-  const name = fromCmd ? words[0]!.toLowerCase() : canonicalName(words[0]!);
+  const first = words[0] ?? "", name = fromCmd ? first.toLowerCase() : canonicalName(first);
   const program = name.replace(/^.*[\\/]/u, "").replace(/\.exe$/u, "");
   const policy = fromCmd ? undefined : POWERSHELL_COMMAND_POLICIES[name];
   // The policy of a program names everything it could do, a cmdlet's what it does.
@@ -997,7 +997,7 @@ function readPowerShell(pipelines: readonly PsPipeline[], redirects: readonly Ps
     if (NETWORK_PROGRAMS.has(name)) return [{ ...code, sends: true }];
     if (!argv.every((word): word is string => word !== undefined)) {
       // A program keeps the answer for its place and for the words that can be read; a word without a variable or an escape is given on as it stands.
-      const readable = argv.flatMap((word, index) => word ?? (/["'`$(){}]/u.test(raw[index]!) ? [] : raw[index]!.replace(/^-[^~]*(?=~[\\/])/u, "")));
+      const readable = argv.flatMap((word, index) => word ?? (/["'`$(){}]/u.test(raw[index] ?? "") ? [] : (raw[index] ?? "").replace(/^-[^~]*(?=~[\\/])/u, "")));
       const program = planWorkCommand(readable, readable, "powershell", piped);
       return program?.unknown ? [code, program] : [code];
     }
@@ -1026,7 +1026,7 @@ function readPowerShell(pipelines: readonly PsPipeline[], redirects: readonly Ps
         // PowerShell changes the folder for what follows from inside a pipeline too.
         if (pipeline.stages.length > 1) entered.push(...found.filter(({ enters }) => enters !== undefined));
       }
-      if (stages.length > 0) plans.push(stages.length === 1 ? stages[0]! : { kind: "pipeline", parts: stages }, ...entered);
+      if (stages[0]) plans.push(stages.length === 1 ? stages[0] : { kind: "pipeline", parts: stages }, ...entered);
     }
   };
   visit(pipelines);
@@ -2231,7 +2231,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
       const values = stage.command.tokens.map((token, index) => stage.argv[index] === undefined ? permissionArgumentBinding(token, stageEnvironment) : { value: stage.argv[index]!, dynamic: false });
       // A block or a value in brackets is read as commands and as code of its own.
       const isSwitch = (index: number) => isolated && (stage.command.tokens[index]?.kind === "group" || isWindowsProgramSwitch(stage.argv, index));
-      const source = values.map((binding, index) => isSwitch(index) ? "--" : binding && !binding.dynamic ? shellQuote(binding.value) : stage.raw[index]!).join(" ");
+      const source = values.map((binding, index) => isSwitch(index) ? "--" : binding && !binding.dynamic ? shellQuote(binding.value) : stage.raw[index] ?? "").join(" ");
       unknownProtectedWrite ??= inspectUnknownNativeWriteArguments(values.map((binding) => binding && !binding.dynamic ? binding.value : undefined), stage.raw);
       // An unlisted cmdlet binds provider paths, so its arguments are also judged under the reading pwsh gives `\`; the
       // archive programs keep that stricter reading too (see bindsPowerShellProviderPaths).
