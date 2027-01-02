@@ -879,8 +879,9 @@ describe.runIf(NATIVE)("native Linux holder row-2 admission", () => {
       }, tree);
     };
     const hook = await start({ egressOwner: { kind: "worker", role: "hook", pluginId: "package" } as never });
-    const servers = [await start(), await start()];
-    const all = [hook, ...servers];
+    const first = await start();
+    const last = await start();
+    const all = [hook, first, last];
     for (const holder of all) expect(await line(holder.process.stdout)).toBe("up");
     const run = async (holder: typeof all[number], command: string): Promise<string> => {
       const answer = line(holder.process.stdout);
@@ -897,9 +898,9 @@ describe.runIf(NATIVE)("native Linux holder row-2 admission", () => {
     for (const holder of all) await check(holder);
     // The hook made the folders at these names; its end leaves them to the servers that still run.
     await hook.release();
-    for (const holder of servers) await check(holder);
-    await servers[0]!.release();
-    await check(servers[1]!);
+    for (const holder of [first, last]) await check(holder);
+    await first.release();
+    await check(last);
   });
 
   it("refuses a write grant outside the captured envelope, and a working directory inside the runtime root", async () => {
