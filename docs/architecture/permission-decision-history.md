@@ -81,6 +81,9 @@ The newer owner decision wins. What the code does was read as evidence only.
 | 2026-12-31 | "`git push` … always refused" in command-line Allow runs | owner answer 2027-01-01 |
 | 2026-12-31 | "These keep asking: … a shell … as the program, background starts" | owner answer 2027-01-01 |
 | 2026-12-31 | "새 네트워크 접속은 거절한다", for web pages and extension tools; the sentence itself stays | owner answer 2027-01-01 |
+| 2026-12-24 | "격리 끄기 … 는 이 컴퓨터 앞에서만 한다"; the other three named there stay | "원격에서격리끄기도 가능하게해라" (2027-01-02) |
+| 2026-12-03 | "on macOS and Linux the person at this computer can choose that", for a conversation without isolation | the same sentence of 2027-01-02 |
+| 2026-12-03 | "the person at this computer may also trust its exact definition" | the same sentence of 2027-01-02 |
 
 "지금처럼" inside an owner sentence means the table of the tree as it stands now, not the day the sentence was written.
 
@@ -100,6 +103,7 @@ The newer owner decision wins. What the code does was read as evidence only.
 | 2026-12-17 to 2026-12-23 | Approved folders, page scripts, browser code mode, MCP routes, Windows programs, extension dependencies, paired computers. |
 | 2026-12-24 to 2026-12-31 | Allow mode, work after reading, project programs, command-line runs, addresses the person wrote. |
 | 2027-01-01 | Drive roots, skills, thirteen answers by card, refusals for form before the card, this rewrite. |
+| 2027-01-02 | Addresses of this computer in a schedule's saved task. Replaces "Helpers, schedules and other conversations do not have it." |
 
 ## Where the code differs
 

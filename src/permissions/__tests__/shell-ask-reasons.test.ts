@@ -7,6 +7,7 @@ import { checkShellPermission } from "../../__tests__/support/permission-lane.js
 import { configureHostResources } from "../../main/host-resources.js";
 import type { ShellRuleDialect } from "../../shared/permissions-events.js";
 import { approvalReasonFields } from "../approval-gate.js";
+import { allowedOnlyAtComputer } from "../page-approval-card.js";
 import { PermissionManager } from "../permission-manager.js";
 
 let cwd: string;
@@ -24,10 +25,16 @@ afterEach(() => {
   rmSync(cwd, { recursive: true, force: true });
 });
 
-function fieldsFor(dialect: ShellRuleDialect, command: string, runsSandboxed = true) {
+function allFieldsFor(dialect: ShellRuleDialect, command: string, runsSandboxed = true) {
   const result = checkShellPermission(manager, cwd, "11111111-1111-4111-8111-111111111111", command, dialect, runsSandboxed, false);
   expect(result.decision).toBe("ask");
   return approvalReasonFields(result, { fileTarget: false, shell: true, commandText: { command, powerShell: dialect === "powershell" } });
+}
+
+/** What the card words. */
+function fieldsFor(...asked: Parameters<typeof allFieldsFor>) {
+  const { protectedWrite: _found, ...worded } = allFieldsFor(...asked);
+  return worded;
 }
 
 describe("what a shell card says about why it asks", () => {
@@ -160,5 +167,128 @@ describe("what a shell card says about why it asks", () => {
 
   it("adds no reason to a command that asks for none of these", () => {
     expect(fieldsFor("bash", "npm test")).not.toHaveProperty("shellReasons");
+  });
+});
+
+describe("what a paired page may allow of a shell command", () => {
+  const onPage = (dialect: ShellRuleDialect, command: string) => allowedOnlyAtComputer({
+    sessionId: "chat", kind: "tool", source: "builtin", toolName: dialect, toolCategory: "shell", args: { command }, ...allFieldsFor(dialect, command, false),
+  });
+  const bothOrders = (first: string, second: string) => [`${first}; ${second}`, `${second}; ${first}`];
+
+  // The shell fills in a home folder, a variable, a brace, a pattern or a substitution itself.
+  it.each([
+    "cp a.json ~/.ave/settings.json",
+    'cp a.json "$HOME/.ave/settings.json"',
+    `cp a.json $${"{AVE_HOME}"}/settings.json`,
+    "echo x > .mcp*.json",
+    "echo x > .m*.json",
+    "rm .*",
+    "rm ../*.json",
+    "rm */settings.json",
+    "shopt -s dotglob; rm *.json",
+    "cp a.json $HOME/.{ave,x}/settings.json",
+    "cp a.json $HOME/*/settings.json",
+    'D=ave; cp a.json "$HOME/.$D/settings.json"',
+    'cp a "$X/settings.json"',
+    'cp a "$X/b"',
+    'cp a "$X"',
+    "D=~/.ave; cp a $D/settings.json",
+    "cd ~/.ave && cp a settings.json",
+    "D=~/.ave; echo x > $D/settings.json",
+    "bash -c 'cp a ~/.ave/settings.json'",
+    "tar -xf a.tar -C ~/.ave",
+    "ln -s a ~/.ave/settings.json",
+    'git submodule add https://x.y/z "$HOME/.ave/x"',
+    'git clone https://x.y/z "$HOME/.ave/x"',
+    `bash -c 'rm *.txt; cp c "$Y"'`,
+    ...bothOrders('cp a "$X/b"', 'cp c "$HOME/.ave/settings.json"'),
+    ...bothOrders("rm *.txt", 'cp c "$Y/d"'),
+    ...bothOrders("git config core.hooksPath x", 'cp a "$HOME/.ave/s.json"'),
+    ...bothOrders("git remote add o https://x.y/z", "cp a ~/.ave/settings.json"),
+    ...bothOrders("git clone https://x.y/z", "cp a ~/.ave/settings.json"),
+    ...bothOrders("rm .npmrc", 'cp a "$HOME/.ave/s.json"'),
+    "git checkout other -- ~/.ave/settings.json",
+    'git checkout other -- "$X"',
+    "git checkout other -- .m*.json",
+    "git mv a $(cat b)",
+    'git archive --output="$X" HEAD',
+    'git mv a "$X"',
+    'git archive -o "$X" HEAD',
+    `bash -c 'git checkout other -- "$X"'`,
+    'cd "$X" && git restore settings.json',
+    "cd ~/.ave && git restore settings.json",
+    'git log HEAD > "$X"',
+    'git -C "$X" commit -m a',
+    'git commit -m "$(cp a ~/.ave/settings.json)"',
+    'git config core.editor "$X"',
+  ])("leaves %s to the computer", (command) => {
+    expect(onPage("bash", command)).toBe("open-target");
+  });
+
+  it.each([
+    "Copy-Item a $env:USERPROFILE\\.ave\\settings.json",
+    "Remove-Item *.json",
+    ...bothOrders("git config core.hooksPath x", "Copy-Item a $env:USERPROFILE\\.ave\\settings.json"),
+    "git mv a $x",
+    "git mv a ~/.ave/x",
+  ])("leaves the PowerShell command %s to the computer", (command) => {
+    expect(onPage("powershell", command)).toBe("open-target");
+  });
+
+  it("leaves a write to a settings place that is written out to the computer", () => {
+    const home = join(cwd, "state").replaceAll("\\", "/");
+    for (const command of [`cp a "${home}/settings.json"`, "echo x > $PWD/.mcp.json", `git clone https://x.y/z "${home}/plugins/x"`, `rm .npmrc; cp a "${home}/settings.json"`]) {
+      expect(onPage("bash", command), command).toBe("settings");
+    }
+  });
+
+  const namesSettings = [
+    "git checkout other -- .mcp.json",
+    "git restore --source=x .mcp.json",
+    "git mv a .mcp.json",
+    "git mv a x/.agents/skills/b",
+    "git archive -o .mcp.json HEAD",
+    "git archive -o.mcp.json HEAD",
+    "git archive --output=.mcp.json HEAD",
+    "git diff --output=.mcp.json HEAD",
+  ];
+  it.each([...namesSettings, "O=--output=.mcp.json; git log $O", "export O=--output=.mcp.json; git log $O HEAD", "git mv a .{mcp,x}.json", `bash -c 'git mv a ".mcp".json'`])("leaves %s to the computer, as it names a settings place", (command) => {
+    expect(onPage("bash", command)).toBe("settings");
+  });
+  it.each(namesSettings)("leaves the PowerShell command %s to the computer, as it names a settings place", (command) => {
+    expect(onPage("powershell", command)).toBe("settings");
+  });
+
+  const harmlessGit = [
+    "git reset --hard HEAD~1",
+    "git rebase -i HEAD~3",
+    "git commit -m 'costs $5 [x]'",
+    "git config user.email a@b.c; git log --pretty=format:%h",
+    "git config core.hooksPath x",
+  ];
+  it.each([
+    "rm *.txt", "rm build/*.js", "rm ./build/*.js", "rm .npmrc", "git clone https://x.y/z", "git config user.name 'A {b}?'",
+    "git stash drop stash@{0}", "git config user.email a@b.c && git log --pretty=format:%h", "git worktree add x HEAD~1", `npm run note "don't use git"`, ...harmlessGit,
+    // Everyday work and reads write no file that they name.
+    `git commit -m "$(cat <<'EOF'\nKeep the text\n\nIt costs $5.\nEOF\n)"`, 'git commit -am "$MSG"', "git add *.ts", "git add .mcp.json",
+    'git push origin "$(git branch --show-current)"', 'git push -u origin "$(git branch --show-current)"',
+    "git log $BASE..HEAD", "BASE=$(git merge-base main HEAD); git log $BASE..HEAD", "git diff .mcp.json", 'git add a.ts && git commit -m "$MSG"',
+  ])("lets the page answer %s", (command) => {
+    expect(onPage("bash", command)).toBeUndefined();
+  });
+  it.each(harmlessGit)("lets the page answer the PowerShell command %s", (command) => {
+    expect(onPage("powershell", command)).toBeUndefined();
+  });
+
+  it("knows of the write also when another reason asked first", () => {
+    const command = "cp a.json ~/.ave/settings.json";
+    const result = manager.checkDetailed("bash", "builtin", "shell", null, {
+      ruleSubject: { kind: "shell", dialect: "bash", command, cwd }, shellExecution: { runsSandboxed: true }, sessionId: "chat", headless: false,
+      floor: { code: "other-principal", reason: "After external content" },
+    });
+    const fields = approvalReasonFields(result, { fileTarget: false, shell: true, commandText: { command } });
+    expect(result.reasonCode).not.toBe("protected-path");
+    expect(fields.protectedWrite).toMatchObject({ openTarget: true });
   });
 });

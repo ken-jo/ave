@@ -8,6 +8,7 @@ import { createLogger } from "../lib/logger.js";
 import { canonicalStringify } from "../shared/canonical-json.js";
 import { errorMessage } from "../shared/error-message.js";
 import type { ExtensionStartChoice, TrustedWindowsExtensionDisclosure } from "../shared/permissions-events.js";
+import { isOwnersConnection, isRemoteControllerAuthorityCurrent } from "../shared/chat-origin.js";
 import { ownerAway, turnExtensionPolicyContext, unattendedApprovalDenial } from "../shared/turn-extension-policy.js";
 import type { ApprovalFailureKind } from "./approval-gate.js";
 import type { WindowsExtensionTrust } from "./windows-extension-trust.js";
@@ -114,6 +115,8 @@ type PendingExtensionStartKind = "plugin-child" | "mcp-stdio" | "worker" | "plug
 
 /** What the gate says about a waiting start now: a backend confines it, it still needs a person, or it is refused outright. */
 export type ExtensionStartRecheck = "confined" | "refused" | ExtensionStartUnconfinedCause;
+/** A worker needs the container of its plugin, and this plugin was started without one before the container was ready. */
+type WorkerStartRecheck = ExtensionStartRecheck | "plugin-unconfined";
 
 export interface PendingExtensionStart {
   /** Which extension starts; one waiting start per key. */
@@ -129,7 +132,7 @@ export interface PendingExtensionStart {
   /** Re-runs the start after a yes; it picks the parked consent up by key. Absent: the owner's next start does. */
   readonly retry?: (signal?: AbortSignal) => Promise<void>;
   /** Asked again before any card: the backend may have become ready since the start was refused. */
-  readonly recheck?: () => ExtensionStartRecheck;
+  readonly recheck?: () => WorkerStartRecheck;
 }
 
 export const pluginChildStartKey = (pluginId: string): string => `plugin-child:${pluginId}`;
@@ -161,11 +164,11 @@ export interface ExtensionStartSession {
 export function turnExtensionStartSession(sessionId: string): ExtensionStartSession {
   const turn = turnExtensionPolicyContext.getStore();
   const attended = !unattendedApprovalDenial() && turn !== undefined && !nobodyToAsk(turn) && !ownerAway(turn.start)
-    && turn.remoteControllerAuthority === undefined;
+    && (turn.remoteControllerAuthority === undefined || isOwnersConnection(turn.remoteControllerAuthority) && isRemoteControllerAuthorityCurrent(turn.remoteControllerAuthority));
   return { sessionId, attended, ...(turn?.abortSignal ? { abortSignal: turn.abortSignal } : {}) };
 }
 
-type ExtensionStartNotice = "declined" | "unattended";
+type ExtensionStartNotice = "declined" | "unattended" | "plugin-unconfined";
 
 /** Who a card is shown to. The card is withdrawn only when every start on it was cancelled. */
 interface ExtensionStartCardSession {
@@ -370,7 +373,7 @@ export function takeExtensionStartGrant(key: string): ExtensionStartAuthority | 
 export function dropExtensionStart(key: string): void {
   removals.set(key, (removals.get(key) ?? 0) + 1);
   forget(key);
-  for (const why of ["declined", "unattended"]) noticed.delete(`${why}:${key}`);
+  for (const why of ["declined", "unattended", "plugin-unconfined"]) noticed.delete(`${why}:${key}`);
   const grant = parked.get(key);
   parked.delete(key);
   if (grant !== undefined) burnExtensionStartConsent(grant.authority);
@@ -399,6 +402,12 @@ function notifyOnce(start: PendingExtensionStart, why: ExtensionStartNotice, app
   } catch (error) {
     log.warn(`extension start notice failed (${start.kind}): %s`, errorMessage(error));
   }
+}
+
+/** The worker cannot start until its plugin is started again: nothing waits for it any more, and the person is told why. */
+export function refuseWorkerOfUnconfinedPlugin(start: PendingExtensionStart): void {
+  forget(start.key);
+  notifyOnce(start, "plugin-unconfined");
 }
 
 type AskOutcome = { readonly authority: ExtensionStartAuthority } | "confined" | "integrity-refused" | ApprovalFailureKind | undefined;
@@ -471,6 +480,11 @@ async function showCards(sessionId: string, waitingForCard: Asked[]): Promise<vo
         else {
           const now = asked.waiting ? asked.entry.recheck?.() : undefined;
           if (now === "confined") settleAsked(asked, "confined");
+          else if (now === "plugin-unconfined") {
+            asking.delete(asked.entry.key);
+            refuseWorkerOfUnconfinedPlugin(asked.entry);
+            asked.resolve(undefined);
+          }
           else if (now === "refused") { asking.delete(asked.entry.key); asked.entry.state = "pending"; asked.resolve(undefined); }
           else batch.push(asked);
         }
@@ -550,7 +564,7 @@ async function retryTrustedWindowsStarts(entriesToRetry: readonly Entry[], sessi
     const admission = entry.trustedWindowsTakeover;
     if (!admission || entries.get(entry.key) !== entry || asking.has(entry.key)) continue;
     const now = entry.recheck?.();
-    if (now === undefined || now === "refused" || (now !== "confined" && !desktopOwner)) continue;
+    if (now === undefined || now === "refused" || now === "plugin-unconfined" || (now !== "confined" && !desktopOwner)) continue;
     forget(entry.key);
     await trustedWindowsRetry.run({ key: entry.key, admission }, () => retryStart(entry, signal));
   }
@@ -581,6 +595,10 @@ export async function settlePendingExtensionStarts(session?: ExtensionStartSessi
       continue;
     }
     if (now === "refused" || session === undefined) continue;
+    if (now === "plugin-unconfined") {
+      refuseWorkerOfUnconfinedPlugin(entry);
+      continue;
+    }
     if (now !== undefined && now !== entry.cause) {
       entry = { ...entry, cause: now };
       entries.set(entry.key, entry);

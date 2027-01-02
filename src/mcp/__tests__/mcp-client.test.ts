@@ -2672,7 +2672,7 @@ describe("McpClient — 2026-07-28 RC stateless handshake (#1230)", () => {
     const out = await client.callTool("q", { a: 1 });
     expect(out.text).toBe("done");
 
-    expect(resolver).toHaveBeenCalledWith("q1", { method: "elicitation/create", message: "need a token" });
+    expect(resolver).toHaveBeenCalledWith("q1", { method: "elicitation/create", message: "need a token" }, undefined);
 
     const toolCallInits = fetchMock.mock.calls
       .filter(([, i]) => readRpcMethod(i as RequestInit) === "tools/call")
@@ -2684,6 +2684,40 @@ describe("McpClient — 2026-07-28 RC stateless handshake (#1230)", () => {
       inputResponses: { q1: { action: "accept", content: { token: "abc" } } },
       requestState: "opaque-state-xyz",
     });
+    await client.disconnect();
+  });
+
+  // The question a server raises belongs to the call it interrupted. When that call ends while the person is asked, the
+  // resolver is told through the call's signal, and nothing more is sent for the call, whatever was answered.
+  it("MRTR: a call that ends while its question is open hands its end to the resolver and sends nothing more", async () => {
+    let toolCalls = 0;
+    const stop = new AbortController();
+    const seen: Array<AbortSignal | undefined> = [];
+    const resolver = vi.fn(async (_rid: string, _request: Record<string, unknown>, signal?: AbortSignal) => {
+      seen.push(signal);
+      // The person stops the answer while the card is open; the card's side answers "cancel" for a call that is over.
+      stop.abort();
+      return { action: "cancel" };
+    });
+    const { client, fetchMock } = rcHttpClient(
+      "mrtr-stopped",
+      (method, id) => {
+        if (method === "server/discover") return jsonRpcResponse(id, RC_DISCOVER_RESULT);
+        if (method === "tools/list") return jsonRpcResponse(id, { tools: [] });
+        if (method === "tools/call") {
+          toolCalls += 1;
+          return jsonRpcResponse(id, toolCalls === 1
+            ? { resultType: "input_required", inputRequests: { q1: { method: "elicitation/create", message: "need a token" } }, requestState: "state" }
+            : { resultType: "complete", content: [{ type: "text", text: "done" }] });
+        }
+        return new Response("unexpected", { status: 500 });
+      },
+      resolver,
+    );
+    await client.connect();
+    await expect(client.callTool("q", { a: 1 }, stop.signal)).rejects.toThrow();
+    expect(seen).toEqual([stop.signal]);
+    expect(fetchMock.mock.calls.filter(([, i]) => readRpcMethod(i as RequestInit) === "tools/call")).toHaveLength(1);
     await client.disconnect();
   });
 

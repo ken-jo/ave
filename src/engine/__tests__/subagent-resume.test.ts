@@ -7,6 +7,7 @@ import { mkdirSync, mkdtempSync, existsSync, readdirSync, readFileSync, writeFil
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { t } from "../../i18n/index.js";
+import { sha256Hex } from "../../lib/hex-digest-equal.js";
 import { ConversationLoop } from "../conversation-loop.js";
 import { MemoryManager } from "../../memory/memory-manager.js";
 import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
@@ -543,7 +544,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
     }
   });
 
-  it.each(["valid", "missing", "truncated", "interior", "terminated", "empty", "not JSON", "invalid UTF-8", "invalid role", "orphan result"])(
+  it.each(["valid", "missing", "truncated", "cut-1", "cut-2", "bad interior byte", "stray suffix", "interior", "terminated", "empty", "not JSON", "invalid UTF-8", "invalid role", "orphan result"])(
     "resumes intact history or a single torn final append (%s)", async mode => {
       const { subStore, runner } = makeNoopRunner();
       const id = "sub-e3b0c442-76b2a5c4-b846-48a7-9db0-889f91ab7f21";
@@ -555,9 +556,16 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       const first = { role: "user", content: "PRIVATE_ROW original request" };
       if (mode === "valid") {
         await subStore.sessions.saveSession(id, [first, { role: "assistant", content: "Earlier answer" }]);
-      } else if (mode === "truncated" || mode === "interior" || mode === "terminated") {
-        writeFileSync(path, `${JSON.stringify(first)}\n{"role":"assistant","content":"PRIVATE_ROW`);
-        if (mode !== "truncated") writeFileSync(path, Buffer.concat([readFileSync(path), Buffer.from(mode === "terminated" ? "\n" : ["", JSON.stringify(first)].join("\n"))]));
+      } else if (mode === "stray suffix") {
+        writeFileSync(path, Buffer.concat([Buffer.from(JSON.stringify(first)), Buffer.from([0xed])]));
+      } else if (["truncated", "cut-1", "cut-2", "bad interior byte", "interior", "terminated"].includes(mode)) {
+        const prefix = Buffer.from([JSON.stringify(first), '{"role":"assistant","content":"PRIVATE_ROW'].join("\n"));
+        const suffix = mode === "interior" ? Buffer.from(["", JSON.stringify(first)].join("\n"))
+          : mode === "terminated" ? Buffer.from("\n")
+          : mode === "bad interior byte" ? Buffer.from([0xed, 0x20])
+          : mode.startsWith("cut-") ? Buffer.from("한").subarray(0, mode === "cut-1" ? -1 : -2)
+          : Buffer.alloc(0);
+        writeFileSync(path, Buffer.concat([prefix, suffix]));
       } else if (mode === "invalid UTF-8") {
         writeFileSync(path, Buffer.concat([Buffer.from('{"role":"user","content":"'), Buffer.from([0xff]), Buffer.from('"}')]));
       } else if (mode === "orphan result") {
@@ -577,7 +585,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       const onError = vi.fn();
       try {
         const result = await runner.resume(id, "continue", "waiting", { onError });
-        if (mode === "truncated") {
+        if (mode === "truncated" || mode.startsWith("cut-")) {
           expect(result.ok).toBe(true);
           expect(provider.turnsServed).toBe(1);
           expect(readFileSync(join(tmpHome, "subagent", "sessions", id, "original.damaged-jsonl"))).toEqual(before);
@@ -1668,6 +1676,66 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       await resumePromise?.catch(() => undefined);
       runTurnSpy.mockRestore();
       restore();
+    }
+  });
+
+  it.each(["agent mailbox", "parent directive"])("retries a waiting child after a temporary %s read failure", async (source) => {
+    const origin = "24f8c103-919c-4485-8be0-0fbf1e123dcf";
+    const toolRegistry = new ToolRegistry();
+    toolRegistry.register(noopTool("noop"));
+    const subStore = makeSubStore();
+    const namespace = openFeatureNamespace("subagent-messaging", undefined, { role: "ordinary" });
+    const parentDirectiveMailbox = new ParentDirectiveMailbox(namespace);
+    const peekRecipientMailbox = vi.fn(async (id: string) => [makeAgentMailboxEntry(id)]);
+    const acknowledgeRecipientMailbox = vi.fn(async () => 1);
+    const runner = new SubAgentRunner({
+      parentDeps: buildLoopDeps(toolRegistry),
+      toolRegistry,
+      subAgentMemoryManager: subStore,
+      agentMessageBus: { peekRecipientMailbox, acknowledgeRecipientMailbox } as never,
+      parentDirectiveMailbox,
+    });
+    const restore = patchProvider(waitingSpawnProvider());
+    const { childSessionId: id } = await runner.spawn({
+      title: "waiting", instructions: "wait", toolScope: exactToolScope(["noop"]),
+      maxRounds: 1, originSessionId: origin, spawnId: "original",
+    }).finally(restore);
+    const waiting = runner.getRunStatus(id, origin);
+    const metadata = subStore.sessions.loadSessionMetadata(id);
+    const transcript = subStore.sessions.loadSession(id);
+    expect(waiting?.taskState).toBe("TASK_STATE_INPUT_REQUIRED");
+    await new ParentDirectiveMailbox(namespace).append({
+      originSessionId: origin, childSessionId: id, text: "pending parent guidance",
+    });
+    const locked = Object.assign(new Error("temporary lock"), { code: "EBUSY" });
+    if (source === "agent mailbox") peekRecipientMailbox.mockRejectedValueOnce(locked);
+    else vi.spyOn(namespace, "readJson").mockRejectedValueOnce(locked);
+    const acknowledge = vi.spyOn(parentDirectiveMailbox, "acknowledge");
+    const provider = cleanSpawnProvider();
+    const reset = patchProvider(provider);
+    try {
+      const failed = await runner.resume(id, "continue", "waiting", undefined, origin, "locked");
+      expect(failed).toMatchObject({ ok: false, error: `sub-agent resume: ${source} read failed` });
+      expect(failed.resumeRefusal).toBeUndefined();
+      expect(provider.turnsServed).toBe(0);
+      expect(runner.liveOriginSessionId(id)).toBeUndefined();
+      expect(runner.getRunStatus(id, origin)).toEqual(waiting);
+      expect(subStore.sessions.loadSessionMetadata(id)).toEqual(metadata);
+      expect(subStore.sessions.loadSession(id)).toEqual(transcript);
+      expect(acknowledgeRecipientMailbox).not.toHaveBeenCalled();
+      expect(acknowledge).not.toHaveBeenCalled();
+
+      const result = await runner.resume(id, "continue", "waiting", undefined, origin, "retry");
+      expect(result).toMatchObject({ ok: true, stopReason: "end_turn", childSessionId: id });
+      expect(provider.turnsServed).toBe(1);
+      expect(acknowledgeRecipientMailbox).toHaveBeenCalledTimes(1);
+      expect(acknowledge).toHaveBeenCalledTimes(1);
+      const delivered = JSON.stringify(subStore.sessions.loadSession(id));
+      expect(delivered.match(/pending parent guidance/g)).toHaveLength(1);
+      expect(delivered.match(/idle sibling guidance/g)).toHaveLength(1);
+      expect(subStore.sessions.loadSessionMetadata(id)?.budgetResumeCount).toBe(1);
+    } finally {
+      reset();
     }
   });
 
@@ -3309,6 +3377,52 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       restore();
     }
   });
+
+  it.each(["missing", "scope", "503", "correctable answer", "background missing"])(
+    "bases agent_spawn retry guidance on the saved child state (%s)", async mode => {
+      const { subStore, runner } = makeNoopRunner();
+      const originSessionId = "5ac841fb-8d77-4d14-8003-94d151fa5346";
+      const id = `sub-${sha256Hex(originSessionId).slice(0, 8)}-76b2a5c4-b846-48a7-9db0-889f91ab7f21`;
+      const retry = mode === "correctable answer";
+      const background = mode === "background missing";
+      await subStore.sessions.saveSessionMetadata(id, {
+        sessionKind: "subagent", originSessionId, subAgentTitle: "waiting", sourceTools: mode === "scope" ? [] : ["noop"],
+        subAgentTaskState: "TASK_STATE_INPUT_REQUIRED", subAgentSuspensionReason: retry ? "question" : "budget",
+        ...(retry ? { subAgentSuspensionPrompt: "Which option?" } : {}),
+      });
+      if (!mode.endsWith("missing")) await subStore.sessions.saveSession(id, [{ role: "user", content: "original request" }]);
+      const provider = new ScriptedProvider([[{
+        type: "error", error: "HTTP 503 Service Unavailable",
+        providerError: { origin: "provider", statusCode: 503, isRetryable: true, messagePreview: "Service Unavailable" },
+      }]]);
+      const restore = patchProvider(provider);
+      const tool = createAgentSpawnTool({ getRunner: () => runner, emit: () => {} });
+      const result = await tool.execute(
+        { resumeId: id, instructions: retry ? "x".repeat(9_000) : "continue" },
+        { cwd: process.cwd(), extraAllowedDirectories: [], metadata: { sessionId: originSessionId, spawnDepth: 0, supportsA2AParentDelivery: background } },
+      ).finally(restore);
+      expect(result.isError).toBe(!background);
+      const payload = JSON.parse(result.output);
+      const saved = subStore.sessions.loadSessionMetadata(id);
+      expect(saved?.subAgentTaskState).toBe(retry ? "TASK_STATE_INPUT_REQUIRED" : "TASK_STATE_FAILED");
+      expect(saved).not.toHaveProperty("resumeTerminal");
+      expect(payload).not.toHaveProperty("resumeTerminal");
+      expect(payload.resumeRefusal).toBeUndefined();
+      expect(provider.turnsServed).toBe(mode === "503" ? 1 : 0);
+      if (retry) {
+        expect(payload.resumeId).toBe(id);
+        expect(payload.resumeGuidance).toBe(t("be_agentSpawn.resumeRetryGuidance"));
+        const finish = patchProvider(cleanSpawnProvider());
+        const resumed = await runner.resume(id, "left", "waiting", undefined, originSessionId).finally(finish);
+        expect(resumed.ok).toBe(true);
+      } else {
+        expect(payload.taskState).toBe("TASK_STATE_FAILED");
+        expect(payload.resumeId).toBeUndefined();
+        if (background) expect(payload.status).toBe("error");
+        else expect(payload.resumeGuidance).toBe(t("be_agentSpawn.resumeInvalidGuidance"));
+      }
+    },
+  );
 
   it("refuses a resume when meta.sourceTools is empty (corruption/tamper signal), no turn run", async () => {
     const { subStore, runner } = makeNoopRunner();

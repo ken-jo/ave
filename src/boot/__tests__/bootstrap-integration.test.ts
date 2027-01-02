@@ -112,6 +112,7 @@ vi.mock("../conversation.js", () => ({
   createPermissionManager: vi.fn(async () => {
     h.rec("permissionManager");
     return {
+      getRulesLoadError: () => undefined,
       getVisibilityDenyRules: vi.fn(() => []),
       setUnattendedToolEffectResolver: vi.fn(),
       setBroadcastUserApprovalHit: vi.fn(),
@@ -131,7 +132,7 @@ vi.mock("../conversation.js", () => ({
   }),
   createApprovalGate: vi.fn(async () => {
     h.rec("approvalGate");
-    return { setConversationTitleResolver: vi.fn(), setOwnerAwayAutoSkipMinutes: vi.fn() };
+    return { setConversationTitleResolver: vi.fn(), setCardAnswerRecorder: vi.fn() };
   }),
   createHookRunner: vi.fn(() => ({})),
   createConversationLoop: vi.fn((deps) => {

@@ -138,6 +138,7 @@ import {
   type SubAgentSuspension,
 } from "../shared/subagent-events.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
+import type { ApprovalSurface } from "../shared/authorization-required.js";
 import { nobodyToAsk } from "../shared/turn-start.js";
 import { currentEffectGateContext } from "../permissions/effect-enforcement.js";
 import { sessionAuthorityWithheld, turnExtensionPolicyContext, withholdSessionAuthorityForLifetime } from "../shared/turn-extension-policy.js";
@@ -287,6 +288,8 @@ export interface SubAgentActivityUpdate {
 }
 
 export interface SubAgentSpawnResult {
+  /** Host evidence for the current wire continuation only. Never inferred from text or counts. */
+  continuationNotStarted?: true;
   summary: string;
   toolCallCount: number;
   turnCount: number;
@@ -318,6 +321,14 @@ export interface SubAgentSpawnResult {
   endTrustOrigin?: import("../tools/types.js").ToolTrustOrigin;
   /** A helper of the conversation whose one run took in nothing but files, by the host's own record. Absent for a resumed run: what an earlier run read is not known here. */
   onlyFileReads?: true;
+}
+
+// A failed attempt can leave the child waiting. Only a successful terminal commit
+// closes that wait. Keep this evidence local to the result, outside its wire shape.
+const terminalResumeFailures = new WeakSet<SubAgentSpawnResult>();
+
+export function isTerminalResumeFailure(result: SubAgentSpawnResult): boolean {
+  return terminalResumeFailures.has(result);
 }
 
 /** SOT for "can this persisted child be resumed": the resume gate in `resumeWithPolicy` accepts only INPUT_REQUIRED, and it consumes this same predicate. `agent_list` advertises resumability through
@@ -387,6 +398,7 @@ export interface A2AWireRunSnapshot {
   title: string;
   taskState: A2AProjectedTaskState;
   updatedAt?: string;
+  continuationNotStarted?: true;
   summary?: string;
   error?: string;
   stopReason?: TurnStopReason;
@@ -595,6 +607,7 @@ interface TrackedSubAgentRun {
   toolCallCount: number;
   turnCount: number;
   entries: ChatEntry[];
+  continuationNotStarted?: true;
   summary?: string;
   error?: string;
   stopReason?: import("./turn/types.js").TurnStopReason;
@@ -2581,6 +2594,7 @@ export class SubAgentRunner {
       entries: result.entries,
       stopReason: result.stopReason,
       suspension: result.suspension,
+      ...(result.continuationNotStarted ? { continuationNotStarted: true } : {}),
     };
     if (status === "error") {
       patch.error = result.error ?? result.summary;
@@ -2816,6 +2830,9 @@ export class SubAgentRunner {
     const caller = turnExtensionPolicyContext.getStore();
     // A refused call that the person runs again from the settings belongs to no turn. They have just answered its card.
     const ranAgain = currentEffectGateContext()?.permissionContext?.manualRerun === true;
+    const parentSurface = this.deps.parentDeps.approvalSurface;
+    const surfaceOfCaller = (): ApprovalSurface => args.unattendedStage || caller?.start === undefined && !args.attended && !ranAgain
+      ? "unavailable" : caller?.start === undefined ? parentSurface : caller.approvalSurface ?? parentSurface;
     const childDeps: ConversationLoopDeps = {
       ...this.deps.parentDeps,
       toolRegistry: scopedRegistry,
@@ -2825,9 +2842,11 @@ export class SubAgentRunner {
       memoryManager: this.deps.subAgentMemoryManager,
       approvalGate: wrappedApprovalGate,
       // These are the app's own dependencies. Where nobody can answer the turn that starts or continues the helper, nobody can answer the helper.
-      ...(caller?.start === undefined ? args.attended || ranAgain ? {} : { headless: true, approvalSurface: "unavailable" as const }
-        : nobodyToAsk(caller) ? { headless: caller.headless, approvalSurface: caller.approvalSurface } : {}),
-      ...(args.unattendedStage ? { headless: true, approvalSurface: "unavailable" as const } : {}),
+      ...(caller?.start === undefined ? args.attended || ranAgain ? {} : { headless: true }
+        : nobodyToAsk(caller) ? { headless: caller.headless } : {}),
+      ...(args.unattendedStage ? { headless: true } : {}),
+      // The caller's answer as of each call: who can be asked may come and go while the helper works.
+      get approvalSurface() { return surfaceOfCaller(); },
       unattendedMcpEnabled: envelope ? true : undefined,
       // Sub-agent runs are fire-and-forget; no post-turn hook chain to keep the parent session unaffected.
       postTurnHookChain: undefined,
@@ -3243,6 +3262,7 @@ export class SubAgentRunner {
         ...inherited,
         allowExternalHooks: inherited?.allowExternalHooks ?? true,
         remoteControllerAuthority: undefined,
+        get approvalSurface() { return inherited?.approvalSurface; },
         ...(input.unattendedStage ? { unattendedStage: true as const, headless: true, approvalSurface: "unavailable" as const, withholdSessionAuthority: true, allowExternalHooks: false } : {}),
       }), () => this.runSpawnChild(checkpointChild, input, callbacks, executionPolicy, durableLinkBarrier, stageParent));
     } finally {
@@ -3784,6 +3804,7 @@ export class SubAgentRunner {
         title: trackedRun.title,
         taskState: trackedRun.taskState,
         updatedAt: trackedRun.updatedAt,
+        ...(trackedRun.continuationNotStarted ? { continuationNotStarted: true } : {}),
         ...(trackedRun.summary !== undefined ? { summary: trackedRun.summary } : {}),
         ...(trackedRun.error !== undefined ? { error: trackedRun.error } : {}),
         ...(trackedRun.stopReason !== undefined ? { stopReason: trackedRun.stopReason } : {}),
@@ -3990,6 +4011,7 @@ export class SubAgentRunner {
       ...inherited,
       allowExternalHooks: inherited?.allowExternalHooks ?? true,
       remoteControllerAuthority: undefined,
+      get approvalSurface() { return inherited?.approvalSurface; },
     }), () => this.runResume(
       resumeId,
       continuationInstructions,
@@ -4203,11 +4225,27 @@ export class SubAgentRunner {
         // The in-memory terminal latch prevents a same-process retry.
       }
       if (persisted) {
+        if (isA2ATerminalTaskState(taskState)) terminalResumeFailures.add(result);
         await this.cleanupTerminalChildSession(resumeId, taskState);
       }
       this.finalizeRun(trackedRun, result);
       if (result.stopReason !== "interrupted") callbacks?.onError?.(maskSubAgentText(message));
       return result;
+    };
+
+    // A failed read before a local turn consumes neither the suspension nor its
+    // pending guidance. Only the attempt ends. Cancellation and a committed
+    // wire task still go through their existing terminal transition.
+    const finishReadFailure = (message: string, resumeRefusal?: "invalid") => {
+      if (cancellation.signal.aborted) return finishAuthorizedFailure(message);
+      const extra = resumeRefusal ? { resumeRefusal } : undefined;
+      if (executionPolicy) return finishAuthorizedFailure(message, { ...extra, continuationNotStarted: true });
+      unregisterResumeChild();
+      if (this.trackedRuns.get(resumeId) === trackedRun) {
+        if (priorTrackedRun) this.attachTrackedRunChildAlias(priorTrackedRun);
+        else this.trackedRuns.delete(resumeId);
+      }
+      return finishAttemptFailure(message, extra);
     };
 
     const legacyResumeCount = meta.resumeCount ?? 0;
@@ -4295,16 +4333,7 @@ export class SubAgentRunner {
       loaded = await child.loadSession(resumeId);
     } catch (error) {
       if (!(error instanceof SessionTranscriptCorruptError)) throw error;
-      const message = "sub-agent resume: damaged session history; original preserved";
-      if (cancellation.signal.aborted) return await finishAuthorizedFailure(message);
-      if (executionPolicy) return await finishAuthorizedFailure(message, { resumeRefusal: "invalid" });
-      // No local turn ran. Fail only the attempt so repairing the transcript can resume the same waiting child.
-      unregisterResumeChild();
-      if (this.trackedRuns.get(resumeId) === trackedRun) {
-        if (priorTrackedRun) this.attachTrackedRunChildAlias(priorTrackedRun);
-        else this.trackedRuns.delete(resumeId);
-      }
-      return refuseStructurally(message);
+      return finishReadFailure("sub-agent resume: damaged session history; original preserved", "invalid");
     }
     if (!loaded) {
       return await finishAuthorizedFailure(
@@ -4346,9 +4375,7 @@ export class SubAgentRunner {
       try {
         agentMailboxEntries = await agentMessageBus.peekRecipientMailbox(resumeId);
       } catch {
-        return await finishAuthorizedFailure(
-          "sub-agent resume: agent mailbox read failed",
-        );
+        return finishReadFailure("sub-agent resume: agent mailbox read failed");
       }
       if (agentMailboxEntries.length > 0) {
         if (agentMailboxEntries.some((entry) =>
@@ -4401,9 +4428,7 @@ export class SubAgentRunner {
           originSessionId,
         );
       } catch {
-        return await finishAuthorizedFailure(
-          "sub-agent resume: parent directive read failed",
-        );
+        return finishReadFailure("sub-agent resume: parent directive read failed");
       }
     }
     const initialGuidance = [
@@ -4519,6 +4544,7 @@ export class SubAgentRunner {
         this.deps.subAgentMemoryManager.sessions, resumeId, expected, metadataForResult(next),
       );
       durableTaskState = projectSubAgentResultState(next);
+      if (!next.ok && isA2ATerminalTaskState(durableTaskState)) terminalResumeFailures.add(next);
       durableResult = next;
     };
 

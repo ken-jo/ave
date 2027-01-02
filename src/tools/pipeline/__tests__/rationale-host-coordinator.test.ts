@@ -3,7 +3,8 @@ import { watchPermissionEvents } from "../../../__tests__/support/permission-eve
 import { RULE_PROVENANCE } from "../../../permissions/decision-provenance.js";
 import { captureApprovalWorkingDirectory } from "../../../permissions/user-approval-store.js";
 import { createRationaleApprovalCallback } from "../../../__tests__/support/rationale-approval-callback.js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi, beforeEach } from "vitest";
+import { applyUnansweredCardCloseMinutes, DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES } from "../../../shared/unanswered-card-close.js";
 import { answeredApprovalDecision } from "../../../__tests__/support/answering-approval-gate.js";
 import { HookRunner } from "../../../hooks/hook-runner.js";
 import { captureRationalePolicySnapshot, type RationalePolicySnapshot } from "../rationale-policy-epoch.js";
@@ -289,6 +290,9 @@ function materialize(setupValue: ReturnType<typeof setup>) {
 }
 
 describe("RationaleHostCoordinator", () => {
+  // These rows were written for cards that close after five minutes; that is now one choice of the person's setting.
+  beforeEach(() => applyUnansweredCardCloseMinutes(5));
+  afterEach(() => applyUnansweredCardCloseMinutes(DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES));
   it.each(["linux", "darwin", "win32"] as const)(
     "materializes one conservative host round on %s",
     (platform) => {
@@ -1144,12 +1148,12 @@ it("propagates approval callback contract failures without a cancellation result
 });
 
 
-it("preserves the no-retry message when an owner-away rationale card auto-skips", async () => {
+it("preserves the no-retry message when a command-line run's rationale card closes unanswered", async () => {
   vi.useFakeTimers();
+  applyUnansweredCardCloseMinutes(1);
   try {
     const nativeWebContents = { send: vi.fn(), isDestroyed: vi.fn(() => false) };
-    const gate = new ApprovalGate(testSurface(nativeWebContents), undefined, 25);
-    gate.setOwnerAwayAutoSkipMinutes(1);
+    const gate = new ApprovalGate(testSurface(nativeWebContents));
     const recordTerminalDenial = vi.fn(async (_reason: string) => {});
     const state = setup({ recordTerminalDenial, approvalGate: gate, executionCwd: process.cwd(), ownerUnattended: true });
     const { control } = materialize(state);
@@ -1164,7 +1168,10 @@ it("preserves the no-retry message when an owner-away rationale card auto-skips"
     expect(gate.listPendingRendererRequests(testSurface(nativeWebContents))).toHaveLength(0);
     expect(recordTerminalDenial).toHaveBeenCalledExactlyOnceWith("Nobody can approve this request; do not retry.");
     expect(await state.coordinator.createSealedResume({ ticketId: control.ticketId, currentEligibilityContext: eligibilityContext, now: NOW })).toBeNull();
-  } finally { vi.useRealTimers(); }
+  } finally {
+    applyUnansweredCardCloseMinutes(DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES);
+    vi.useRealTimers();
+  }
 });
 
 
@@ -1435,12 +1442,12 @@ it.each(["y", "the", "delete X", "notdelete generated output", "dеlete generate
   expect(state.approvalRequests).toHaveLength(1);
 });
 
-it("keeps an ask_user native owner-away card waiting with the default auto-skip setting off", async () => {
+it("keeps a command-line run's ask_user card waiting while the person's setting is never to close a card", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(NOW);
   try {
     const nativeWebContents = { send: vi.fn(), isDestroyed: vi.fn(() => false) };
-    const gate = new ApprovalGate(testSurface(nativeWebContents), undefined, 25);
+    const gate = new ApprovalGate(testSurface(nativeWebContents));
     const state = setup({ approvalGate: gate, executionCwd: process.cwd(), ownerUnattended: true, now: () => Date.now() });
     const { control } = materialize(state);
     const { rationale: _rationale, userQuote: _quote, ...binding } = responseFor(control);

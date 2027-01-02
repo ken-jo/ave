@@ -1,4 +1,5 @@
-import { deliverNotice } from "../desktop-loopback.js";
+import { deliverNotice, postNotice } from "../desktop-loopback.js";
+import { t } from "../../i18n/index.js";
 import { logPermissionEvent } from "../../lib/permission-log.js";
 /** Hook trust contract: docs/architecture/permission-policy-design.md, Layer 6. */
 import { ScriptHookManager } from "../../hooks/script-hook-manager.js";
@@ -13,9 +14,9 @@ import { createLogger } from "../../lib/logger.js";
 import type { HookCommandAuthorizer } from "../../hooks/hook-command-policy.js";
 import { collectHookMatcherDiagnostics } from "../../hooks/hook-matcher-diagnostics.js";
 import type { NotificationService } from "../../main/notification-service.js";
-import { existsSync } from "node:fs";
+import { isEntryMissing } from "../../lib/entry-state.js";
 import { dirname, join } from "node:path";
-import { defaultHooksDir, defaultLockfilePath } from "../../hooks/hook-discovery.js";
+import { defaultHooksDir, defaultLockfilePath, setHookTrustListener } from "../../hooks/hook-discovery.js";
 import { getAdminPolicyPath } from "../../permissions/policy-store.js";
 import { loadHookRuntimePolicy, type HookRuntimePolicy } from "../../hooks/hook-source-policy.js";
 import { registerHookSourceController, type HookSourceLocation } from "../../hooks/hook-source-controller.js";
@@ -40,11 +41,24 @@ export interface HookSystemBootResult {
   trust: RunHookTrustResult;
 }
 
+/** A notice shows at most 80 characters of its title: a long name gives way, the sentence does not. */
+function shortHookName(name: string): string {
+  const points = [...name];
+  return points.length <= 40 ? name : `${points.slice(0, 24).join("")}…${points.slice(-15).join("")}`;
+}
+
 /** Production never prompts at boot: new or changed scripts and hooks.json are quarantined. */
 export async function wireHookSystem(
   deps: WireHookSystemDeps = {},
 ): Promise<HookSystemBootResult> {
   const policy = deps.policy ?? await loadHookRuntimePolicy();
+  const { notificationService } = deps;
+  setHookTrustListener(notificationService && ((event) => void postNotice(notificationService, {
+    kind: "system", sticky: true, bypassFocusGate: true,
+    ...(event.kind === "unconfirmed"
+      ? { title: t("be_hooks.unconfirmedTitle"), body: t("be_hooks.unconfirmedBody") }
+      : { title: t("be_hooks.switchedOffTitle", { name: shortHookName(event.fileName) }), body: t("be_hooks.switchedOffBody") }),
+  })));
   const diagnostics = collectHookMatcherDiagnostics(deps.hooksDir, deps.disabledDir);
   const trust = await runHookTrustWorkflow({
     hooksDir: deps.hooksDir,
@@ -64,7 +78,7 @@ export async function wireHookSystem(
   const sources: HookSourceLocation[] = [{ id: "user", kind: "user", hooksDir: userDir,
     disabledDir: deps.disabledDir ?? join(userDir, ".disabled") }];
   const systemDir = deps.systemHooksDir ?? join(dirname(getAdminPolicyPath()), "hooks");
-  if (existsSync(systemDir)) {
+  if (!isEntryMissing(systemDir)) {
     const systemDisabled = join(userDir, ".disabled", "system");
     await runHookTrustWorkflow({ hooksDir: systemDir, disabledDir: systemDisabled,
       lockfilePath: deps.lockfilePath ?? defaultLockfilePath(), sourceId: "system", promptDispatcher: deps.promptDispatcher });

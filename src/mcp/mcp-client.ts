@@ -82,8 +82,8 @@ import {
   spawnGatedManagedProcess,
   trackManagedChildProcess,
 } from "../main/managed-child-processes.js";
-import { canonicalizePathForMatch } from "../permissions/sensitive-paths.js";
-import { assertExtensionStartAllowed, getUserReadDenies, getUserWriteDenies, probeExtensionStart, userReadDenyCovering } from "../permissions/os-sandbox.js";
+import { assertExtensionFoldersOpen, extensionFileDenies } from "../permissions/rules/scoped-rule-matcher.js";
+import { assertExtensionStartAllowed, probeExtensionStart } from "../permissions/os-sandbox.js";
 import { grantInstalledStart, mcpStdioStartIdentity, mcpStdioStartKey, takeExtensionStartGrant } from "../permissions/extension-start-consent.js";
 import {
   assertMxcHolderNotBashForm,
@@ -361,6 +361,8 @@ interface McpToolCallResult {
 export type McpInputRequestResolver = (
   id: string,
   request: Record<string, unknown>,
+  // The end of the call that the server interrupted with this request. What the resolver shows a person ends with it.
+  signal?: AbortSignal,
 ) => Promise<unknown>;
 
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
@@ -1142,7 +1144,7 @@ export class McpClient {
   }
 
   /** MCP 도구 호출; ToolExecutor에서 사용 */
-  async callTool(name: string, args: Record<string, unknown>): Promise<McpToolCallOutput> {
+  async callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<McpToolCallOutput> {
     if (this.state.status !== "connected" || !this.transport?.isAlive()) {
       throw new Error(`[mcp-client] ${t("be_mcpClient.serverNotConnected", { id: this.config.id })}`);
     }
@@ -1199,7 +1201,9 @@ export class McpClient {
               `[mcp-client] tool '${name}' on '${this.config.id}' exceeded ${MAX_MRTR_ROUNDS} input_required rounds (possible runaway server)`,
             );
           }
-          params = await this.resolveInputRequired(name, args, result);
+          params = await this.resolveInputRequired(name, args, result, signal);
+          // The call may have ended while a person was asked: nothing is sent for a call that is over, whatever was answered.
+          signal?.throwIfAborted();
           continue;
         }
         if (result.resultType === "task") {
@@ -1233,6 +1237,7 @@ export class McpClient {
     name: string,
     args: Record<string, unknown>,
     result: McpToolCallResult,
+    signal?: AbortSignal,
   ): Promise<Record<string, unknown>> {
     if (!this.inputResolver) {
       throw new Error(
@@ -1241,7 +1246,8 @@ export class McpClient {
     }
     const inputResponses: Record<string, unknown> = {};
     for (const [id, request] of Object.entries(result.inputRequests ?? {})) {
-      inputResponses[id] = await this.inputResolver(id, request);
+      signal?.throwIfAborted();
+      inputResponses[id] = await this.inputResolver(id, request, signal);
     }
     const retry: Record<string, unknown> = { name, arguments: args, inputResponses };
     // requestState is opaque and MUST be echoed verbatim when present (§8).
@@ -1866,7 +1872,7 @@ export class McpClient {
       for (const tool of tools) {
         const namespacedName = this.governance.applyToolNamespace(serverId, tool.name);
         this.toolRegistry.register(
-          mcpToolToTool(serverId, namespacedName, tool, (toolName, args) => this.callTool(toolName, args),
+          mcpToolToTool(serverId, namespacedName, tool, (toolName, args, signal) => this.callTool(toolName, args, signal),
             this.stdioAccess?.access !== undefined),
         );
         this.state.registeredTools.push(namespacedName);
@@ -2142,16 +2148,14 @@ class StdioTransport implements McpTransport {
     const launch = resolveHostLaunch(spawnCommand, baseEnv);
     const { command: executable, args, script } = launch;
     if (process.platform === "win32" && isWindowsBatchFile(executable)) throw batchFileRefusal(spawnCommand.command);
+    const closedFiles = await extensionFileDenies();
     const assertHostCreate = () => {
       this.assertLaunchCurrent();
       assertManagedChildProcessAdmissionOpen(`mcp:${this.config.id}`);
       if (this.hostChoice?.image !== reviewedHostImage(this.config, launch).identity) {
         throw new Error("mcp-trust-stale: Server executable changed");
       }
-      const denied = userReadDenyCovering([...getUserReadDenies(), ...getUserWriteDenies()]);
-      if ([executable, script, this.config.cwd ?? this.config.sandboxRoot].some(path => path && denied(canonicalizePathForMatch(path)))) {
-        throw new Error("mcp-policy-refused: Server path is denied");
-      }
+      assertExtensionFoldersOpen(closedFiles, [executable, script, this.config.cwd ?? this.config.sandboxRoot].filter(path => path !== undefined));
     };
     const jobInput = () => ({
       attempt: this.attempt, args,

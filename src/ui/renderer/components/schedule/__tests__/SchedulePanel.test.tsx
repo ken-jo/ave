@@ -157,6 +157,18 @@ describe("SchedulePanel", () => {
     expect(api.updateRoutine).toHaveBeenCalledWith("build", { prePrompt: "check it twice" });
   });
 
+  it.each([[undefined, false], ["a".repeat(64), true]] as const)("saves an unchanged text that holds an own address, once (saved before: %s)", async (personPromptDigest, disabled) => {
+    const text = "check http://localhost:3000";
+    const api = makeApi({ routines: [routine({ prePrompt: text, ...(personPromptDigest ? { personPromptDigest } : {}) })], occurrences: [{ routineId: "build", at: at(5, 9), status: "scheduled" }] });
+    const view = render(<SchedulePanel api={api} project={project} now={() => NOW} />);
+    fireEvent.click(await view.findByTestId("schedule-chip"));
+    const save = within(await view.findByTestId("schedule-item-popover")).getByRole("button", { name: "저장" }) as HTMLButtonElement;
+    expect(save.disabled).toBe(disabled);
+    if (disabled) return;
+    await act(async () => { fireEvent.click(save); });
+    expect(api.updateRoutine).toHaveBeenCalledWith("build", { prePrompt: text });
+  });
+
   it("offers the files switch on a schedule that exists, off until the person turns it on", async () => {
     const api = makeApi({ routines: [routine({ projectRoot: project.projectRoot })], occurrences: [{ routineId: "build", at: at(5, 9), status: "scheduled" }] });
     const view = render(<SchedulePanel api={api} project={project} now={() => NOW} />);

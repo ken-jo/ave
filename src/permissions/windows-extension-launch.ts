@@ -1,4 +1,5 @@
 import { startedOnCommandLine } from "../shared/turn-start.js";
+import { isOwnersConnection, isRemoteControllerAuthorityCurrent } from "../shared/chat-origin.js";
 import { sameSurface, type SurfaceRef } from "./approval-surface-registry.js";
 import { logPermissionEvent, permissionLogDigestId, permissionLogId } from "../lib/permission-log.js";
 import type { SecretStore } from "../lib/protected-secret-store.js";
@@ -39,7 +40,7 @@ export function configureWindowsExtensionDesktop(value: WindowsExtensionDesktop)
   desktop = value;
 }
 
-/** Only a host-verified local desktop gesture can supply this context. */
+/** Only a turn the owner sent, at this desktop or from a paired device of theirs, can supply this context. */
 export function runWithWindowsExtensionDesktopOwner<T>(sessionId: string, signal: AbortSignal | undefined, start: () => T): T {
   if (process.platform !== "win32") return start();
   return trustedWindowsDesktopOwner.run({ sessionId, ...(signal === undefined ? {} : { signal }) }, start);
@@ -144,8 +145,9 @@ function trustedWindowsEligibility(input: WindowsExtensionRequest | undefined) {
     || process.env.AVE_PLUGIN_WORKER_CONFINEMENT === "1" || getAveHomePrivacyFailure() !== undefined) return undefined;
   const session = trustedWindowsDesktopOwner.getStore();
   const policy = turnExtensionPolicyContext.getStore();
+  const remote = policy?.remoteControllerAuthority;
   if (input.kind === "plugin-hook" && (!input.hookInvocation || input.hookInvocation.sessionId !== session?.sessionId)) return undefined;
-  if (policy?.headless || startedOnCommandLine(policy?.start) || policy?.remoteControllerAuthority || policy?.unattendedStage || policy?.floor
+  if (policy?.headless || startedOnCommandLine(policy?.start) || remote !== undefined && !(isOwnersConnection(remote) && isRemoteControllerAuthorityCurrent(remote)) || policy?.unattendedStage || policy?.floor
     || (session ? sessionAuthorityWithheld(session.sessionId) : (policy !== undefined || input.waitingKey === undefined))) return undefined;
   const surface = session && services.surface(session.sessionId);
   if (session && !surface) return undefined;

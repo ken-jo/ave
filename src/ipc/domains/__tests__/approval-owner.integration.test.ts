@@ -1,6 +1,11 @@
+import { WriteFileTool } from "../../../tools/file-tools.js";
+import { aveHome } from "../../../shared/ave-home.js";
+import { createCardAnswerRecorder } from "../../../permissions/approval-record.js";
+import type { RequestedOutputPage } from "../../../permissions/requested-output-approval.js";
+import type { RequestedOutputCardChoice } from "../../../shared/requested-output-card.js";
 import { updateApprovalSurface } from "../../../permissions/approval-surface-registry.js";
 import { remoteConnectionFixture } from "../../../__tests__/support/remote-connection.js";
-import type { RemoteControllerAuthority } from "../../../shared/chat-origin.js";
+import type { RemoteControllerAuthority, TailnetControllerAuthority } from "../../../shared/chat-origin.js";
 import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { choiceOutcomeText, describeChoiceOutcome } from "../../../ui/renderer/components/permissions/approval-choice-outcome.js";
 import { conversationAskDecisionModel, exactDecisionModel, networkAnswer, networkDecisionModel, shellDecisionModel } from "../../../ui/renderer/components/permissions/approval-decision.js";
@@ -1408,6 +1413,161 @@ describe("live native approval ownership", () => {
     expect(addRule).not.toHaveBeenCalled();
     await invoke(PERMISSIONS.approvalRespond, frameEvent(f.windowA), allowOnceCardAnswer(card));
     expect(f.gate.pendingCount).toBe(0);
+  });
+
+  describe("the approval card on a paired page", () => {
+    /** A phone paired on paper that shows the conversation; what its answers remember is saved as the host saves it. */
+    const phoneAt = (f: { gate: ApprovalGate; manager: PermissionManager }, beforeSaving?: () => Promise<void>) => {
+      const save = createCardAnswerRecorder({ approvalGate: f.gate, conversationLoop: { permissionManager: f.manager }, configChanged: () => undefined });
+      f.gate.setCardAnswerRecorder(async (body, surface) => { await beforeSaving?.(); return save(body, surface); });
+      const phone = remoteConnectionFixture({ phone: true });
+      const isCurrent = () => phone.pairing.current;
+      const page: RequestedOutputPage = {
+        id: "phone-page", login: "owner@example.com", authority: { isCurrent, refreshCurrent: async () => isCurrent() }, canViewProject: () => false,
+        conversation: { sessionId: SESSION_ID, controller: phone.authority as TailnetControllerAuthority },
+      };
+      const answer = async (choice: RequestedOutputCardChoice) => {
+        const card = f.gate.listRequestedOutputCards(page).find((view) => "handle" in view);
+        if (!card || !("handle" in card) || !("choices" in card.content)) throw new Error("Expected an approval card on the page");
+        expect(card.content.choices).toContain(choice);
+        return f.gate.resolveWithFreshIdentity(card.handle, choice, page);
+      };
+      return { ...phone, page, answer };
+    };
+
+    it("keeps an exact tool approval for the conversation", async () => {
+      const f = await subject();
+      const phone = phoneAt(f);
+      const { result } = f.queueCard();
+      await expect(phone.answer("allow-session")).resolves.toBe("accepted");
+      await expect(result).resolves.toMatchObject({ choice: "allow-session" });
+      expect(approvals.listSessionApprovals()).toEqual([expect.objectContaining({ toolName: "write_probe", decision: "allow", scope: "session" })]);
+    });
+
+    it("keeps nothing when the window refuses while the page's answer is being saved", async () => {
+      const f = await subject();
+      const saving = deferred<void>();
+      const held = f.hold();
+      const phone = phoneAt(f, () => { saving.resolve(); return held.promise; });
+      const { request, result } = f.queueCard();
+      const card = await f.waitForCard();
+      const late = phone.answer("allow-session");
+      await saving.promise;
+      await invoke(PERMISSIONS.approvalRespond, frameEvent(f.windowA), { requestId: request.id, choice: "deny-once", nonce: card.nonce, hmac: card.hmac });
+      await expect(result).resolves.toMatchObject({ choice: "deny-once" });
+      held.resolve();
+      await expect(late).resolves.toBe("approval-already-resolved");
+      expect(approvals.listSessionApprovals()).toEqual([]);
+    });
+
+    it("leaves the window's late click as it was when nobody answered a listed card", async () => {
+      const f = await subject();
+      const phone = phoneAt(f);
+      const gone = new AbortController();
+      const { request, result } = f.queueCard({ abortSignal: gone.signal });
+      const card = await f.waitForCard();
+      expect(f.gate.listRequestedOutputCards(phone.page)).toHaveLength(1);
+      gone.abort();
+      await result.catch(() => undefined);
+      await expect(invoke(PERMISSIONS.approvalRespond, frameEvent(f.windowA), { requestId: request.id, choice: "deny-once", nonce: card.nonce, hmac: card.hmac })).resolves.toEqual({ ok: true });
+    });
+
+    it.each([
+      ["the mode and the rules", "write_file", (home: string) => ({ path: join(home, "permissions.json"), content: "{}" })],
+      ["the settings", "write_file", (home: string) => ({ path: join(home, "settings.json"), content: "{}" })],
+      ["an extension", "write_file", (home: string) => ({ path: join(home, "plugins", "new", "plugin.json"), content: "{}" })],
+      ["a skill", "write_file", (home: string) => ({ path: join(home, "skills", "new", "SKILL.md"), content: "{}" })],
+      ["the servers of the project", "write_file", (_home: string, root: string) => ({ path: join(root, ".mcp.json"), content: "{}" })],
+      ["the mode and the rules, by a command", "bash", (home: string) => ({ command: `printf x > "${join(home, "permissions.json").replaceAll("\\", "/")}"` })],
+      ["an extension, by a command that also changes Git's hooks", "bash", (home: string) => ({ command: `cp a .git/hooks/pre-commit && cp a "${join(home, "plugins", "a").replaceAll("\\", "/")}"` })],
+    ] as const)("lets the page refuse a change of %s, and allow it only at the computer", async (_what, tool, input) => {
+      const f = await subject();
+      const phone = phoneAt(f);
+      const execute = vi.fn();
+      const registered = tool === "bash" ? new BashTool() : new WriteFileTool();
+      vi.spyOn(registered, "execute").mockImplementation(execute);
+      f.registry.register(registered);
+      const running = f.executeAll([{ id: "change", name: tool, input: input(aveHome(), f.root) }], {
+        sessionId: SESSION_ID, executionCwd: f.root, permissionContext: userPermissionContext({ additionalDirectories: [f.root] }),
+      });
+      await f.waitForCard();
+      const [view] = f.gate.listRequestedOutputCards(phone.page);
+      if (!("handle" in view) || !("choices" in view.content)) throw new Error("Expected an approval card on the page");
+      expect(view.content).toMatchObject({ choices: ["deny-once"], allowAtComputer: true });
+      for (const choice of ["allow-session", "allow-once"] as const) {
+        await expect(f.gate.resolveWithFreshIdentity(view.handle, choice, phone.page)).resolves.toBe("requested-output-card-unavailable");
+      }
+      await expect(f.gate.resolveWithFreshIdentity(view.handle, "deny-once", phone.page)).resolves.toBe("accepted");
+      await expect(running).resolves.toMatchObject([{ is_error: true, content: t("be_executor.approvalOnlyAtComputer", { name: tool }) }]);
+      expect(execute).not.toHaveBeenCalled();
+    });
+
+    it("tells the agent to write out a path that the command leaves open", async () => {
+      const f = await subject();
+      const phone = phoneAt(f);
+      const registered = new BashTool();
+      const execute = vi.spyOn(registered, "execute");
+      f.registry.register(registered);
+      const running = f.executeAll([{ id: "open", name: "bash", input: { command: 'cp a "$X/b"' } }], {
+        sessionId: SESSION_ID, executionCwd: f.root, permissionContext: userPermissionContext({ additionalDirectories: [f.root] }),
+      });
+      await f.waitForCard();
+      const [view] = f.gate.listRequestedOutputCards(phone.page);
+      if (!("handle" in view)) throw new Error("Expected an approval card on the page");
+      expect(view.content).toMatchObject({ choices: ["deny-once"], allowAtComputer: true });
+      await expect(f.gate.resolveWithFreshIdentity(view.handle, "deny-once", phone.page)).resolves.toBe("accepted");
+      await expect(running).resolves.toMatchObject([{ is_error: true, content: t("be_executor.approvalPathUnreadable", { name: "bash" }) }]);
+      expect(execute).not.toHaveBeenCalled();
+    });
+
+    it("tells the window that the page was first", async () => {
+      const f = await subject();
+      const phone = phoneAt(f);
+      const { request, result } = f.queueCard();
+      const card = await f.waitForCard();
+      await expect(phone.answer("allow-once")).resolves.toBe("accepted");
+      await result;
+      await expect(invoke(PERMISSIONS.approvalRespond, frameEvent(f.windowA), { requestId: request.id, choice: "deny-once", nonce: card.nonce, hmac: card.hmac }))
+        .resolves.toEqual({ ok: false, error: "approval-already-resolved" });
+    });
+
+    it("saves a command's own rule for the conversation and answers the command once", async () => {
+      const f = await subject("strict");
+      const phone = phoneAt(f);
+      const addRule = vi.spyOn(f.manager, "addSessionRule");
+      const { result } = f.queueCard({ toolName: "bash", toolCategory: "shell", args: { command: "printf ready" } });
+      await expect(phone.answer("allow-session")).resolves.toBe("accepted");
+      await expect(result).resolves.toMatchObject({ choice: "allow-once" });
+      expect(addRule).toHaveBeenCalledWith(SESSION_ID, "Bash(printf ready)", expect.anything());
+    });
+
+    it("lets a folder answer grant that folder for the conversation", async () => {
+      const f = await subject();
+      const phone = phoneAt(f);
+      const folder = join(f.root, "elsewhere");
+      const { result } = f.queueCard({
+        kind: "out-of-allowed-dir", allowedChoices: ["allow-once", "allow-session", "deny-once"],
+        outOfAllowedDir: { candidatePath: join(folder, "a.txt"), suggestedParent: folder, currentAllowed: [f.root], adjacencyWarnings: [] },
+      });
+      await expect(phone.answer("allow-session")).resolves.toBe("accepted");
+      const decision = await result;
+      expect(decision).toMatchObject({ choice: "allow-session", rememberPattern: folder });
+      expect(() => f.gate.recordApprovedDirectoryMutation(decision, { scope: "session", directory: folder, from: [], to: [folder] })).not.toThrow();
+    });
+
+    it("lets a command run without isolation once, and for the conversation", async () => {
+      const f = await terminalFloorSubject();
+      const phone = phoneAt(f);
+      const run = (turnId: string, command: string) => runWithHostTerminalTurn({ sessionId: SESSION_ID, turnId },
+        () => f.runTerminal(turnId, command, phone.in(SESSION_ID)));
+      const first = run("first", "printf ready");
+      await f.waitForCard();
+      await expect(phone.answer("allow-session")).resolves.toBe("accepted");
+      await first;
+      await run("second", "printf again");
+      expect(f.write).toHaveBeenCalledTimes(2);
+      expect(f.gate.pendingCount).toBe(0);
+    });
   });
 
   describe.each(["over the remote connection", "at this computer"] as const)("a conversation shown on a paired computer, in a turn started %s", (started) => {

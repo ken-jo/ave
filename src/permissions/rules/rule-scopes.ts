@@ -35,8 +35,8 @@ async function fileStamp(filePath: string): Promise<FileStamp> {
     const info = await stat(filePath);
     return `${info.mtimeMs}:${info.size}`;
   } catch (error) {
-    if (isMissingPathError(error)) return null;
-    throw error;
+    // A file that cannot be looked at is read, and refused there by name.
+    return isMissingPathError(error) ? null : "unreadable";
   }
 }
 
@@ -101,12 +101,20 @@ export class ProjectRuleScopes {
     // A project's first load changes no decision made so far: nothing is decided for a project before its rules are loaded (`stateFor`
     // throws), and no other project reads them. Only a load that replaces what was already read is a policy change. Without this, a
     // session that starts work in another folder (each stage of a template run has its own) would void every approval card still open.
-    const replaced = this.states.has(location.identity);
+    // Nor does reading the same rules again.
+    const content = (read: ProjectRuleState) => canonicalStringify(read.ok ? read.rules : { error: read.error.message });
+    const before = this.states.get(location.identity);
+    const replaced = before !== undefined && content(before) !== content(state);
     this.states.set(location.identity, state);
     this.policyVersions.set(location.identity, loadedPolicy && policyVersion !== undefined && isPersistedPolicyVersionCurrent(policyVersion) ? policyVersion : undefined);
     if (replaced) this.revision += 1;
     this.stamps.set(location.identity, stamp);
     return state;
+  }
+
+  /** The projects whose rules are loaded now. */
+  loaded(): readonly Extract<ProjectRuleState, { ok: true }>[] {
+    return [...this.states.values()].filter(state => state.ok);
   }
 
   // Sync lookup for the decision path; throws when the project was never loaded.
@@ -379,7 +387,7 @@ export function shellDenyOnBoundedPrefix(input: {
       : bashBoundedDenyPrefix(command);
     const evaluated = evaluateShellRules(bounded.parsed ?? parsed ?? { command, analysis: { ok: false, reason: "No completed shell statement" }, facts: new Map() }, rules, cwd);
     if (evaluated.decision === "deny") return { pattern: evaluated.pattern };
-    if ("firstStatementLimited" in bounded && bounded.firstStatementLimited) return { analysisRefused: true };
+    if (evaluated.decision === null && evaluated.pastLimit || "firstStatementLimited" in bounded && bounded.firstStatementLimited) return { analysisRefused: true };
     return evaluated.analysisComplete ? {} : { unreadable: true };
   }
   const powerShellDenies = collectPowerShellRules(...denies).deny;

@@ -1,6 +1,6 @@
 import { createDynamicTool, type Tool } from "./base.js";
 import { classifyAddress, fetchPublicHttpResponse, NetworkGuardError } from "../core/network-guard.js";
-import { LOCAL_FETCH_REFUSAL } from "./host-refusal.js";
+import { isOwnAddressInSchedule, LOCAL_FETCH_REFUSAL, LOCAL_FETCH_REFUSAL_IN_SCHEDULE } from "./host-refusal.js";
 import { t } from "../i18n/index.js";
 import { MAX_TOOL_RESULT_ARTIFACT_BYTES } from "../shared/tool-output-artifact.js";
 import { errorMessage } from "../shared/error-message.js";
@@ -304,7 +304,7 @@ export function createWebFetchTool(singleHopFetch: typeof fetch): Tool {
           isError: false,
         };
       } catch (error) {
-        if (localRefusal !== undefined && error === localRefusal) return LOCAL_FETCH_REFUSAL;
+        if (localRefusal !== undefined && error === localRefusal) return isOwnAddressInSchedule(url) ? LOCAL_FETCH_REFUSAL_IN_SCHEDULE : LOCAL_FETCH_REFUSAL;
         return {
           output: JSON.stringify({
             url,

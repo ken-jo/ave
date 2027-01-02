@@ -20,6 +20,7 @@ import type {
   TailnetPairingShareBinding,
 } from "../shared/chat-origin.js";
 import { UUID_PATTERN } from "../shared/uuid.js";
+import { stopTurnAndGoal } from "./session-goal-store.js";
 import { remoteControllerAuthorityFor } from "./remote-controller-authority.js";
 
 function isPlatformBridgeActorOptions(
@@ -248,11 +249,16 @@ export function createConversationCommandPort(
         if (ownerKey === undefined || !isPublicTurnId(command.turnId)) {
           return Promise.resolve({ ok: false, error: "turn-not-found" });
         }
-        return Promise.resolve(
-          runtime.turns.cancelOwned(ownerKey, command.turnId) === "cancel-requested"
-            ? { ok: true, cancelled: true }
-            : { ok: false, error: "turn-not-found" },
-        );
+        return stopTurnAndGoal(
+          deps.sessionGoalStore,
+          deps.conversationLoop.getSessionId(),
+          runtime.activity,
+          () => {
+            if (runtime.turns.cancelOwned(ownerKey, command.turnId) !== "cancel-requested") return false;
+            runtime.waitingMessages?.(deps.conversationLoop.getSessionId())?.pauseForStop();
+            return true;
+          },
+        ).then((stopped) => stopped ? { ok: true, cancelled: true } : { ok: false, error: "turn-not-found" });
       }
     }
   };
@@ -276,6 +282,8 @@ export function createConversationCommandPort(
         registration?.complete();
         return null;
       }
+      // Another computer's window has its own button for the messages that wait; the phone page has only the next message.
+      if (actor.kind === "tailnet-controller" && !isRemoteConnection(remoteControllerAuthorityFor(actor))) runtime.waitingMessages?.(deps.conversationLoop.getSessionId())?.releaseAfterAnswer();
       if (registration !== null && registration !== undefined) {
         void completion.then(
           () => registration.complete(),

@@ -82,7 +82,8 @@ import {
   isFileCopyCheckpointSupported,
 } from "./file-tools.js";
 import { extractShellCommands } from "../shared/shell-command-fields.js";
-import { isShellExecutionAnalysisLimit, type ShellPathPolicyViolation } from "./shell-path-policy.js";
+import type { ShellPathPolicyViolation } from "./shell-path-policy.js";
+import { isShellExecutionAnalysisLimit } from "../permissions/rules/shell-floor-policy.js";
 // Effective invocation-origin SoT (AsyncLocalStorage). The plugin-surface executor
 // enters a `runWithInvocationOrigin` frame for every card/panel/plugin call, so this
 // is defined ("mcp-app" | "ui" | "plugin") ONLY on that path; the model's main-loop
@@ -182,7 +183,7 @@ import { t } from "../i18n/index.js";
 // delegated to their named stages below.
 import { extractTargetFilePaths, isRecursiveCopyRefusal, shellPathPolicyViolation, withPathFieldDefaults } from "./pipeline/path-extraction.js";
 import { withHostRouteRequirement } from "./host-route-requirement.js";
-import { canonicalFilePathEffect, scopedRuleSubjectFor } from "./pipeline/scoped-rule-subject.js";
+import { canonicalFileMoves, canonicalFilePathEffect, scopedRuleSubjectFor } from "./pipeline/scoped-rule-subject.js";
 import { hasShellCommandArgument } from "../shared/shell-command-fields.js";
 import { buildApprovalPurposeSuggestion } from "./pipeline/approval-purpose.js";
 import { pluginTurnScopeTarget } from "./pipeline/plugin-turn-scope.js";
@@ -1219,7 +1220,7 @@ async function runToolInvocationAttempt(
     const msg = t("be_executor.hookBlockScript", { reason: scriptPre.reason });
     const durationMs = Date.now() - startTime;
     emitToolStart(callbacks, toolUse.name, finalInput, meta);
-    callbacks?.onToolEnd?.(toolUse.name, msg, true, meta, undefined, durationMs);
+    callbacks?.onToolEnd?.(toolUse.name, msg, true, scriptPre.unjudged ? { ...meta, refusalNotice: scriptPre.reason } : meta, undefined, durationMs);
     await auditCurrentToolCall(sessionId, toolUse.name, source, trust, finalInput, msg, true, startTime, denied, Infinity, permissionContext, invocationCategory, executionCwd, undefined, undefined, hookChainFromDispatch("pre", scriptPre));
     return withHostShellExecutionPlan({ tool_use_id: toolUse.id, content: msg, is_error: true, hostRefused: true, durationMs });
   }
@@ -1275,7 +1276,7 @@ async function runToolInvocationAttempt(
       : parseHostShellExecutionInput(finalInput);
     if (hostShellInput !== undefined && sessionId !== undefined &&
       (process.platform === "darwin" || process.platform === "linux")) {
-      conversationRouteSelection = services.permissionManager?.selectConversationShellRoute(sessionId);
+      conversationRouteSelection = services.permissionManager?.selectConversationShellRoute(sessionId, permissionContext?.remoteControllerAuthority);
     }
     // Tree U3: a shell waits for a pending container start check instead of taking a host route, and its row says so meanwhile.
     // Past the bound its plan stays blocked and the permission check refuses it with the retry notice.
@@ -1698,7 +1699,9 @@ async function runToolInvocationAttempt(
         if (hasRemoteApprover()) return false;
         if (permissionContext.headless === true) return true;
         if (!beganUnseen(permissionContext.start) && !checkFileAttendance && !checkShellAttendance()) return false;
-        return services.approvalGate?.hasToolApprovalRecipient?.(approvalSessionId) === false;
+        // A page counts only where the person began the turn: for a schedule, a window has to show the chat right now.
+        return services.approvalGate?.hasToolApprovalRecipient?.(approvalSessionId) === false
+          && (ownerAwayTurn || beganUnseen(permissionContext.start) || services.approvalGate.hasPageRecipient?.(approvalSessionId) !== true);
       },
       rationaleAvailable: rationaleBatchContext !== undefined || rationaleResumeContext !== undefined,
       ...(approvalCacheKey ? { approvalCacheKey } : {}),
@@ -1978,6 +1981,9 @@ async function runToolInvocationAttempt(
           emitToolStart(callbacks, toolUse.name, finalInput, meta);
           callbacks?.onToolEnd?.(toolUse.name, unansweredNotice(toolUse.name, source, { ...directoryPermission, outsideFolders: true }, undefined), true,
             { ...meta, hostDenial: "no-approver", hostDenialReason: "no-approver" }, undefined, Date.now() - startTime);
+        } else if (directoryPermission.reasonCode === "policy-unreadable") {
+          emitToolStart(callbacks, toolUse.name, finalInput, meta);
+          callbacks?.onToolEnd?.(toolUse.name, msg, true, { ...meta, refusalNotice: manager.unreadableRulesNotice(projectRulesCwd) ?? msg }, undefined, Date.now() - startTime);
         }
         await auditCurrentToolCall(sessionId, toolUse.name, source, trust, finalInput, msg, true, startTime, directoryPermission, Infinity, invocationPermissionContext, invocationCategory, executionCwd);
         return { allowed: false, result: withHostShellExecutionPlan({ tool_use_id: toolUse.id, content: msg, is_error: true, hostRefused: true,
@@ -3084,14 +3090,20 @@ async function runToolInvocationAttempt(
       }
     }
     const declaredPaths = (tool.pathFields ?? []).flatMap((field) => selectDeclaredPathValues(finalInput, field)).filter((path): path is string => typeof path === "string");
+    const moves = canonicalFileMoves(tool, finalInput);
+    const lexicalOf = (path: string): string => {
+      const expanded = expandLeadingTilde(path);
+      // A leading `.` names the working directory itself; spelling it as a dot component would make a share cwd ambiguous.
+      const relative = expanded.replace(isWindows ? /^(?:\.(?:[\\/]+|$))+/u : /^(?:\.(?:\/+|$))+/u, "");
+      return isAbsolute(expanded) ? expanded : relative === "" ? executionCwd : executionCwd + "/" + relative;
+    };
     invocationPermissionContext.paths = canonicalTargets.flatMap((target) => {
       const operands = declaredPaths.filter((path) => resolveToolPathForPermission(path, executionCwd) === target.filePath);
       return (operands.length > 0 ? operands : [target.filePath]).map((path) => {
-        const expanded = expandLeadingTilde(path);
-        // A leading `.` names the working directory itself; spelling it as a dot component would make a share cwd ambiguous.
-        const relative = expanded.replace(isWindows ? /^(?:\.(?:[\\/]+|$))+/u : /^(?:\.(?:\/+|$))+/u, "");
-        return { lexical: isAbsolute(expanded) ? expanded : relative === "" ? executionCwd : executionCwd + "/" + relative, canonical: target.canonicalPath, runtimePath: target.runtimePath,
-          effect: canonicalFileTool !== undefined ? canonicalFilePathEffect(tool, finalInput, target.filePath, executionCwd) : requiredTier(invocationCategory) };
+        const newName = moves.get(path);
+        return { lexical: lexicalOf(path), canonical: target.canonicalPath, runtimePath: target.runtimePath,
+          effect: canonicalFileTool !== undefined ? canonicalFilePathEffect(tool, finalInput, target.filePath, executionCwd) : requiredTier(invocationCategory),
+          ...(newName === undefined ? {} : { newName: lexicalOf(newName) }) };
       });
     });
     // A guest's file has no host target. With nobody here to ask, an edit is judged by the guest path it spells.

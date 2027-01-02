@@ -9,7 +9,7 @@ import type { HostShellExecutionPlan } from "../permissions/host-shell-execution
 import { isGitBashHostPlan } from "../shared/unsandboxed-shell-ask.js";
 import { assertVerifiedShellExecutableCurrent, verifiedShellEnvironment, verifiedShellExecution, type VerifiedShellCommand } from "../permissions/verified-shell-command.js";
 import { ShellExecutionError, withHostCdFaults, type ShellExecutionFacts } from "../shared/shell-execution.js";
-import { isShellExecutionAnalysisLimit } from "./shell-path-policy.js";
+import { isShellExecutionAnalysisLimit } from "../permissions/rules/shell-floor-policy.js";
 import { buildHostShellChildEnv, buildSafeChildEnv, isolatedShellNpmEnv, captureSandboxEnvironmentBaseline, FORWARD_ENV_KEYS, overlaySandboxChildEnv } from "./safe-env.js";
 import { collectShellExecutableReadPaths } from "./shell-executable-read-paths.js";
 import { createShellCwdProbe, type ShellCwdProbe } from "./shell-cwd-probe.js";

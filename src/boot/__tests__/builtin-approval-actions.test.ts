@@ -15,12 +15,12 @@ import { isUnattendedReadTool } from "../../tools/base.js";
 import { lintToolInputSchema } from "../../plugins/tool-schema-lint.js";
 import { tmpdir } from "node:os";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
-import { BUILTIN_APPROVAL_ACTIONS } from "../../ui/renderer/components/permissions/builtin-approval-action.js";
+import { BUILTIN_APPROVAL_ACTIONS } from "../../permissions/builtin-approval-action.js";
 import { matchCatalog } from "../../shared/catalog-match.js";
 import { toolInputErrors } from "../../tools/input-schema.js";
 import { isRecord } from "../../shared/is-record.js";
 import { BROWSER_CODE_METHODS } from "../../shared/browser-tools.js";
-import { approvalAction } from "../../ui/renderer/components/permissions/approval-action.js";
+import { approvalAction } from "../../permissions/approval-action.js";
 import type { ApprovalRequest } from "../../ui/renderer/types.js";
 import { getLocale, setLocale, t } from "../../i18n/runtime.js";
 

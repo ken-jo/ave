@@ -1,7 +1,13 @@
+import { getPolicyHome } from "../../shared/policy-home.js";
+import { placesBeyondLinuxLimit } from "../../permissions/linux-saved-file-denies.js";
+import { seatbeltHoldsFileDeny } from "../../permissions/seatbelt-profile.js";
+import { posixPolicyLookups } from "../../permissions/mxc-posix.js";
+import { isolatedFileDenies, savedFileDenies } from "../../permissions/rules/scoped-rule-matcher.js";
 import { desktopCalls, desktopProxy, wireObject } from "../../boot/desktop-loopback.js";
 import { createCoreChannels, createCoreCommands, GESTURE_REFUSED } from "../core-command.js";
 import { announcePermissionChange } from "../permission-changes.js";
-import { isRemoteSurface, type SurfaceRef } from "../../permissions/approval-surface-registry.js";
+import { connectionOf, isRemoteSurface, type SurfaceRef } from "../../permissions/approval-surface-registry.js";
+import { conversationShellRouteStatus } from "../../permissions/conversation-shell-route-status.js";
 import { surfaceForContents } from "../../main/approval-surfaces.js";
 import { isWindowsPathKindHelperUnavailable, RESTART } from "../../shared/windows-paths/path-kind-errors.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
@@ -11,12 +17,9 @@ import { broadcastSettingsSnapshot, rendererSettingsSnapshot } from "./settings.
 /** Permissions domain IPC handlers. Covers: ave:permission:*, ave:approval:*, ave:policy:* */
 import { isBrowserSiteChoice, isExtensionStartChoices } from "../../shared/permissions-events.js";
 import { ipcMain, session, type IpcMainInvokeEvent } from "electron";
-import { isRuleSpecifier, parseRuleSpecifier } from "../../permissions/rules/rule-specifier.js";
+import { formatRuleSpecifier, isRuleSpecifier, parseRuleSpecifier } from "../../permissions/rules/rule-specifier.js";
 import { validatePermissionRule } from "../../permissions/rules/rule-files.js";
-import { ProjectRuleScopeChangedError } from "../../permissions/rules/project-rule-files.js";
-import { planApprovalCardRule, saveApprovalCardRule } from "../../permissions/approval-rule-save.js";
-import type { ApprovalPersistenceGuard } from "../../permissions/approval-persistence-guard.js";
-import { RunGrantError, runGrantKeyOfSession } from "../../permissions/run-grants.js";
+import { createCardAnswerRecorder, payloadRecord } from "../../permissions/approval-record.js";
 import { loadPolicy, savePolicy, validatePolicyPatch, PolicyWriteError } from "../../permissions/policy-store.js";
 import { isPolicyUserEditable } from "../../shared/policy-editability.js";
 import { admitApprovalAnswer, type AnsweredRecord, type ApprovalDecision } from "../../permissions/approval-gate.js";
@@ -48,16 +51,14 @@ function enteredCredentials(
   return { username, password: password ?? current?.password ?? "" };
 }
 import { errorMessage } from "../../shared/error-message.js";
-import { exactCanonicalStringify } from "../../shared/exact-json.js";
-import { AveHomeConfigurationRefusedWriteError, aveHome, getAveHomePrivacyDiagnostic, isAveHomeConfigurationRefused } from "../../shared/ave-home.js";
-import { approveAveHomeTrustItems, AveHomeTrustReviewError, getAveHomeTrustReview, isAveHomeTrustPendingAtBoot, removeAveHomeTrustItem, repairAveHomeTrustItemAccess, setAveHomeTrustReviewChangeListener, type AveHomeTrustReviewView } from "../../shared/ave-home-trust.js";
+import { getAveHomePrivacyDiagnostic } from "../../shared/ave-home.js";
+import { approveAveHomeTrustItems, AveHomeTrustReviewError, getAveHomeTrustReview, removeAveHomeTrustItem, repairAveHomeTrustItemAccess, setAveHomeTrustReviewChangeListener, type AveHomeTrustReviewView } from "../../shared/ave-home-trust.js";
 import { approveHomeTrustAndRefreshAgents } from "../../main/seed-ave-home-docs.js";
 import { AveHomeConfigurationNotOwnerError } from "../../shared/ave-home-configuration-access.js";
 import { isDamagedAveHomeInput } from "../../plugins/registry.js";
+import { isDamagedRulesFile } from "../../permissions/rules/rule-files.js";
 import { envForcedValueForSettingsPath, resolveEnvBackedBoolean } from "../../shared/env-backed-settings.js";
 import {
-  HOME_FOLDER_REFUSED,
-  isSessionOnlyApprovalMemoryScope,
   isUserOwnedSurfaceChoice,
   type PermissionReviewSuggestionPayload,
   type PermissionReviewSuggestionReason,
@@ -72,9 +73,8 @@ import { buildApprovalScopeOptions } from "../../permissions/approval-scope-opti
 import type { ApprovalRequestFacts } from "../../permissions/reviewer/approval-sentence-selector.js";
 import { sendToWebContents } from "../safe-send.js";
 import { findSessionMainWindowContents } from "../../main/app-state.js";
-import type { ConversationShellRouteResult, ConversationShellRouteStatus } from "../../shared/conversation-shell-route.js";
+import type { ConversationShellRouteResult } from "../../shared/conversation-shell-route.js";
 import { isValidSessionId } from "../../shared/session-id.js";
-import type { PermissionManager } from "../../permissions/permission-manager.js";
 import { getWorkspaceRootLifecycle } from "../../permissions/workspace-root-lifecycle.js";
 import { createLogger } from "../../lib/logger.js";
 import type { IpcDeps } from "../types.js";
@@ -83,13 +83,9 @@ import type {
   PermissionReviewerCommand,
 } from "../../permissions/permission-slash.js";
 import {
-  recordApproval,
-  getUserApprovalGeneration,
-  approvalCacheKeyIdentity,
   revokeApprovalByKey,
   listApprovals,
   listSessionApprovals,
-  canonicalStringify,
 } from "../../permissions/user-approval-store.js";
 import { isEgressGrantNetwork } from "../../shared/egress-grant-scopes.js";
 import type {
@@ -131,6 +127,8 @@ function validateRulePatternInput(pattern: unknown, action: "allow" | "ask" | "d
   if (isRuleSpecifier(normalized)) {
     try {
       const spec = parseRuleSpecifier(normalized);
+      // A path as Windows shows it, with backslashes, is stored as rules are written.
+      if (spec.kind === "read" || spec.kind === "edit") return { ok: true, pattern: formatRuleSpecifier(spec) };
       validatePermissionRule({ pattern: normalized, action: spec.kind === "bash" && spec.gitBash !== undefined ? action : "deny" });
     } catch {
       return { ok: false, error: "invalid-pattern", message: "Invalid command rule" };
@@ -163,12 +161,6 @@ async function homeTrustAction<T extends { ok: true; detail: Record<string, unkn
   const { detail, ...reply } = result;
   logPermissionEvent("home_trust_action", { action: permissionLogId(action) });
   return reply;
-}
-
-function payloadRecord(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : {};
 }
 
 function isParseError<T>(value: T | { ok: false; error: string }): value is { ok: false; error: string } {
@@ -255,18 +247,6 @@ function createPermissionReviewSuggestionTracker() {
   };
 }
 
-function conversationShellRouteStatus(manager: PermissionManager, sessionId: string): ConversationShellRouteStatus {
-  const supported = process.platform === "darwin" || process.platform === "linux";
-  const blocker = manager.conversationShellRouteBlocker(sessionId);
-  const availability = !supported ? "hidden"
-    : blocker === "workload-broker-active" ? blocker
-    : !isShellSandboxRequestedAtBoot() ? "hidden"
-    : envForcedValueForSettingsPath("features.osToolSandbox") === true ? "environment-forced"
-    : isAveHomeTrustPendingAtBoot() ? "home-trust-pending"
-    : blocker ?? "available";
-  return { sessionId, route: manager.conversationShellRoute(sessionId), availability };
-}
-
 export function registerPermissionsHandlers(deps: IpcDeps): void {
   const { conversationLoop, approvalGate } = deps;
   // The status snapshot can change after the first renderer read (the Windows MXC start probe settles seconds after boot); push a hint on every change.
@@ -290,6 +270,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
   const { handleRead, handleChange, handleAnswer, handleCommandLine } = createCoreChannels(coreCommands);
   // Windows re-read what they show: folders, rules and saved approvals can change from another window.
   const configChanged = () => announcePermissionChange(deps, { change: "config" });
+  const recordCardAnswer = createCardAnswerRecorder({ approvalGate, conversationLoop, configChanged });
 
   /** The window may read and set only the route of the conversation it shows. */
   function admitConversationRouteRequest(event: IpcMainInvokeEvent, channel: string, sessionId: unknown) {
@@ -300,14 +281,14 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     return { ok: true, sessionId } as const;
   }
 
-  const readRoute = command(PERMISSIONS.getConversationShellRoute, ({ sessionId }: { sessionId: string }): ConversationShellRouteResult => {
+  const readRoute = command(PERMISSIONS.getConversationShellRoute, ({ sessionId, surface }: { sessionId: string; surface: SurfaceRef | null }): ConversationShellRouteResult => {
     const manager = conversationLoop.permissionManager;
     if (!manager) return { ok: false, error: "conversation-shell-route-unavailable" };
-    return { ok: true, status: conversationShellRouteStatus(manager, sessionId) };
+    return { ok: true, status: conversationShellRouteStatus(manager, sessionId, connectionOf(surface)) };
   });
   ipcMain.handle(PERMISSIONS.getConversationShellRoute, (event, sessionId: unknown) => {
     const admitted = admitConversationRouteRequest(event, PERMISSIONS.getConversationShellRoute, sessionId);
-    return admitted.ok ? readRoute(admitted) : admitted;
+    return admitted.ok ? readRoute({ sessionId: admitted.sessionId, surface: surfaceForContents(event.sender) }) : admitted;
   });
 
   const setRoute = command(PERMISSIONS.setConversationShellRoute, (
@@ -319,11 +300,10 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     if (availability !== "available") {
       return { ok: false, error: availability === "hidden" ? "conversation-shell-route-unavailable" : availability };
     }
-    if (securitySettingsGestures.redeemSurface(decision, { channel: PERMISSIONS.setConversationShellRoute, payload: [sessionId, route] }) instanceof Error) {
-      return { ok: false, error: "user-keyboard-required" };
-    }
-    manager.setConversationShellRoute(sessionId, route);
-    return { ok: true, status: conversationShellRouteStatus(manager, sessionId) };
+    const surface = securitySettingsGestures.redeemSurface(decision, { channel: PERMISSIONS.setConversationShellRoute, payload: [sessionId, route] });
+    if (surface instanceof Error) return { ok: false, error: "user-keyboard-required" };
+    manager.setConversationShellRoute(sessionId, route, connectionOf(surface));
+    return { ok: true, status: conversationShellRouteStatus(manager, sessionId, connectionOf(surface)) };
   });
   ipcMain.handle(PERMISSIONS.setConversationShellRoute, async (event, payload: unknown): Promise<ConversationShellRouteResult> => {
     const { sessionId, route, intent } = payloadRecord(payload);
@@ -634,7 +614,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
   }, admitAppWindow);
 
   handleRead(PERMISSIONS.homeTrustReview, async () => {
-    const review = getAveHomeTrustReview(isDamagedAveHomeInput);
+    const review = getAveHomeTrustReview((key, bytes) => isDamagedAveHomeInput(key, bytes) || isDamagedRulesFile(key, bytes));
     if (review === undefined) return null;
     // Report the available isolation independently of what a later extension start is allowed to do.
     const extensionsConfined = getWindowsSandboxSubstrate()?.extensions === "mxc" || detectPluginWorkerSandboxCapability().kind !== "none";
@@ -679,13 +659,14 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
   let securitySettingsWrite: Promise<unknown> = Promise.resolve();
   const saveSecuritySettings = command(PERMISSIONS.updateSecuritySettings, async (body: { patch: unknown; decision?: SecuritySettingsDecision }) => {
     // Spent on arrival: a write waiting in the queue below must not outlive the input that allowed it.
-    if (securitySettingsGestures.redeemSurface(body.decision, { channel: PERMISSIONS.updateSecuritySettings, payload: body.patch }) instanceof Error) {
+    const surface = securitySettingsGestures.redeemSurface(body.decision, { channel: PERMISSIONS.updateSecuritySettings, payload: body.patch });
+    if (surface instanceof Error) {
       logPermissionEvent("security_settings_refused", { reasonCode: "user-keyboard-required" });
       return { ok: false, error: "user-keyboard-required" };
     }
     if (!isSecuritySettingsPatch(body.patch)) return { ok: false, error: "invalid-security-settings" };
     const patch = body.patch;
-    const fields = { ...patch.features, ...patch.system };
+    const fields = { ...patch.features, ...patch.system, ...(isRemoteSurface(surface) && { from: "own-computer" }) };
     const write = securitySettingsWrite.then(async () => {
       logPermissionEvent("security_settings_changed", { phase: "requested", ...fields });
       const updated = await deps.settingsService.patch(patch.system === undefined
@@ -766,6 +747,10 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
       try { validatePermissionRule({ pattern: parsed.pattern, action: parsed.action }); } catch (error) {
         return { ok: false, error: "invalid-rule", message: errorMessage(error) };
       }
+      if (process.platform === "darwin" && parsed.action === "deny" && /^(?:Read|Edit)\(/u.test(parsed.pattern)
+        && !isolatedFileDenies(savedFileDenies(conversationLoop.getSessionExecutionCwd(), [parsed])).every(seatbeltHoldsFileDeny)) {
+        return { ok: false, error: "invalid-rule", message: "the path is too long for the isolation to hold" };
+      }
     }
     try {
       if (isRuleSpecifier(parsed.pattern)) {
@@ -779,7 +764,12 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
       }
       deps.toolRegistry.setDenyRules(pm.getVisibilityDenyRules());
       // No explicit broadcast; PermissionManager.addAlwaysAllowed/DeniedPersist fire broadcastConfigChanged via the boot-wired setter.
-      return { ok: true, rule: { pattern: parsed.pattern, action: parsed.action } };
+      let places: number | undefined;
+      if (process.platform === "linux" && parsed.action === "deny" && /^(?:Read|Edit)\(.*[*?]/u.test(parsed.pattern)) {
+        const project = conversationLoop.getSessionExecutionCwd();
+        places = await placesBeyondLinuxLimit(isolatedFileDenies(savedFileDenies(project, [parsed])), project, posixPolicyLookups(getPolicyHome(), false));
+      }
+      return { ok: true, rule: { pattern: parsed.pattern, action: parsed.action }, ...(places === undefined ? {} : { placesBeyondLimit: places }) };
     } catch (err) {
       return { ok: false, error: "add-failed", message: (err as Error).message };
     }
@@ -1029,7 +1019,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     if (typeof body.sourceId !== "string" || body.sourceId.length === 0 || body.sourceId.length > 512
       || typeof body.fileName !== "string" || body.fileName.length === 0 || body.fileName.length > 255
       || typeof body.expectedSha256 !== "string" || !/^[a-f0-9]{64}$/.test(body.expectedSha256)
-      || (body.action !== "accept" && body.action !== "disable" && body.action !== "trust-project")) {
+      || (body.action !== "accept" && body.action !== "disable" && body.action !== "trust-project" && body.action !== "set-aside")) {
       return { ok: false, error: "invalid-hook-review" };
     }
     if (!deps.scriptHookManager) return { ok: false, error: "hook-review-unavailable" };
@@ -1068,240 +1058,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
 
   // ── User-Approval Store handlers ──────────────────────────
 
-  handleAnswer(PERMISSIONS.userApprovalRecord, async (body, surface) => {
-    const scope = body.scope;
-    const decision = body.decision ?? "allow";
-    const displayedVerdictAtApproval = body.verdictAtApproval;
-    const readjudicate = body.readjudicate === true;
-    const nlJustification = body.nlJustification;
-    const args = body.args;
-    // Bind approval identity and input to the host's pending requestId; renderer-supplied identity would permit cache-key spoofing.
-    // Accept only decision metadata after the fresh-user-intent gate.
-    const requestId = body.requestId;
-    if (typeof requestId !== "string" || requestId.length === 0) {
-      return { ok: false, error: "invalid-request-id", message: "user-approval record: requestId required (server-side ApprovalRequest binding)" };
-    }
-    if (
-      typeof args !== "string" ||
-      (decision !== "allow" && decision !== "deny") ||
-      (scope !== "session" && scope !== "run" && scope !== "persistent" && scope !== "global") ||
-      (displayedVerdictAtApproval !== "low" && displayedVerdictAtApproval !== "medium" && displayedVerdictAtApproval !== "high")
-      || (body.readjudicate !== undefined && body.readjudicate !== true)
-    ) {
-      return { ok: false, error: "invalid-payload", message: "user-approval record: invalid payload" };
-    }
-    if (decision === "deny" && (scope === "session" || scope === "run")) {
-      return { ok: false, error: "deny-requires-persistent-scope", message: "Exact deny decisions are managed persistently in Settings" };
-    }
-    // Server-side SOT lookup. If the approval already resolved/timed out or never existed, reject; we
-    // never silently create an orphan entry that the renderer can later use to fish for memory hits.
-    const snapshot = approvalGate?.getRequestSnapshot(requestId) ?? null;
-    if (!approvalGate || !snapshot) {
-      return { ok: false, error: "no-such-request", message: "user-approval record: no in-flight ApprovalRequest for requestId" };
-    }
-    if (!approvalGate.canAccessRendererRequest(requestId, surface, "desk")) return UNAUTHORIZED_FRAME;
-    const capturedAuthority = approvalGate.capturePendingRequestAuthority(requestId);
-    const authorityUnavailable = { ok: false, error: "no-such-request", message: "Approval authority is unavailable" } as const;
-    if (!capturedAuthority) return authorityUnavailable;
-    const rulePayload = body.rule === undefined ? undefined : payloadRecord(body.rule);
-    // The card there offers neither; see `cardFor` in the approval gate.
-    const connection = isRemoteSurface(surface) ? approvalGate.connectionHolding(requestId, surface) : undefined;
-    if (isRemoteSurface(surface) && (rulePayload?.pattern !== undefined
-      || (connection !== undefined && decision === "allow" && scope !== "session" && scope !== "run"))) {
-      return { ok: false, error: "only-at-this-computer", message: "This choice is made at the computer itself" };
-    }
-    const isShellRuleSave = rulePayload !== undefined && snapshot.shellRule !== undefined;
-    const isControllerCurrent = () => capturedAuthority.controller.isCurrent() && approvalGate.canAccessRendererRequest(requestId, surface, "desk");
-    const settleChangedProjectScope = () => {
-      if (!isControllerCurrent() || !approvalGate.mayRecordFrom(requestId, surface)) return authorityUnavailable;
-      return approvalGate.cancelPendingRequest(requestId, snapshot.sessionId, "project-scope-changed")
-        ? { ok: false, error: "project-scope-changed" } as const
-        : authorityUnavailable;
-    };
-    const guardFor = (controller: ApprovalPersistenceGuard): ApprovalPersistenceGuard => ({
-      refresh: controller.refresh,
-      isCurrent: () => {
-        if (!controller.isCurrent()) return false;
-        if (capturedAuthority.isWorkingDirectoryCurrent()) return true;
-        if (isShellRuleSave) throw new ProjectRuleScopeChangedError();
-        return false;
-      },
-    });
-    const authority = guardFor({ refresh: capturedAuthority.controller.refresh, isCurrent: isControllerCurrent });
-    // A card the pending-answer owner judges keeps an allow only once its answer stands: the save is checked now and written then.
-    const defersAllowSave = decision === "allow" && approvalGate.defersAllowSaves(requestId);
-    const homeFolderRefusal = () => {
-      const home = aveHome();
-      return isAveHomeConfigurationRefused(home)
-        ? { ok: false, error: HOME_FOLDER_REFUSED, message: new AveHomeConfigurationRefusedWriteError(home, "save this approval").message } as const
-        : undefined;
-    };
-    if (!await authority.refresh() || !isControllerCurrent()) return authorityUnavailable;
-    if (!isShellRuleSave && !capturedAuthority.isWorkingDirectoryCurrent()) return authorityUnavailable;
-    if (readjudicate && (decision !== "allow" || snapshot.readjudication === undefined ||
-        snapshot.verdictAtApproval !== "high" || body.rule !== undefined)) {
-      return { ok: false, error: "readjudication-unavailable", message: "This request is not eligible for re-adjudication" };
-    }
-    if (rulePayload !== undefined) {
-      // A card's rule save (owner 2026-10-25, unified approval card): the renderer names the choice's action and scope and, only when the person edited it, the rule text. The host checks an edited rule against the card's own rule grammar and requires it to decide this very request; without one it stores the rule it derived itself.
-      if (!approvalGate?.mayRecordFrom(requestId, surface)) {
-        return { ok: false, error: "not-request-owner", message: "This request is answered from the window that owns its terminal tab" };
-      }
-      const manager = conversationLoop.permissionManager;
-      const logRuleSaved = (rule: Extract<Awaited<ReturnType<typeof saveApprovalCardRule>>, { ok: true }>): void => {
-        logPermissionEvent("approval_remembered", {
-          sessionId: permissionLogId(snapshot.sessionId, "session"), requestId: permissionLogId(requestId, "uuid"),
-          tool: permissionLogId(snapshot.toolName), source: snapshot.source, decision: rule.action,
-          scope: rule.scope, store: "rules", edited: rule.edited,
-        });
-      };
-      if (defersAllowSave && manager !== undefined) {
-        const plan = planApprovalCardRule(snapshot, rulePayload, { decision, scope, displayedVerdictAtApproval, ...(connection && { connection }) }, manager);
-        if (!plan.ok) return plan;
-        const checked = await plan.persist(authority, true);
-        if (!checked.ok) return checked.error === "project-scope-changed" ? settleChangedProjectScope() : checked;
-        const refusal = plan.saved.scope === "project" || plan.saved.scope === "always" ? homeFolderRefusal() : undefined;
-        if (refusal !== undefined) return refusal;
-        const staged = approvalGate.stageAllowSave(requestId, async (controller) => {
-          const from = manager.getPolicyEpoch();
-          const saved = await plan.persist(guardFor(controller));
-          if (!saved.ok) return { ok: false, error: saved.message === undefined ? saved.error : `${saved.error}: ${saved.message}` };
-          logRuleSaved(saved);
-          configChanged();
-          return { ok: true, store: "rules", from, to: manager.getPolicyEpoch(), scope: saved.scope };
-        });
-        if (!staged) return authorityUnavailable;
-        return plan.saved.warning === undefined ? { ok: true } : { ok: true, warning: plan.saved.warning };
-      }
-      const saveToken = manager === undefined ? undefined : approvalGate.beginApprovalRuleSave(requestId, manager.getPolicyEpoch());
-      let savedScope: "session" | "run" | "project" | "always" | undefined;
-      try {
-        const saved = await saveApprovalCardRule(snapshot, rulePayload, { decision, scope, displayedVerdictAtApproval, ...(connection && { connection }) }, manager, authority);
-        if (!saved.ok) return saved.error === "project-scope-changed" ? settleChangedProjectScope() : saved;
-        savedScope = saved.scope;
-        logRuleSaved(saved);
-        configChanged();
-        return saved.warning === undefined ? { ok: true } : { ok: true, warning: saved.warning };
-      } finally {
-        if (manager !== undefined) approvalGate.completeApprovalRuleSave(saveToken, manager.getPolicyEpoch(), savedScope);
-      }
-    }
-    // A bash card remembers an allow only as its exact command rule, at any scope.
-    if (decision === "allow" && snapshot.shellRule) {
-      return { ok: false, error: "command-rule-required", message: "A shell allow is remembered only as its exact Bash(<command>) rule" };
-    }
-    if (!snapshot.durableApprovalRecordAllowed) {
-      return { ok: false, error: "one-shot-not-recordable", message: "user-approval record: one-shot approvals cannot be recorded" };
-    }
-    // An allow for a session-only scope (browser actions) is never written to disk, whatever the renderer asked for: the lifetime is a property of
-    // the host-derived scope, not of the button that was pressed. (A persistent exact deny stays available from Settings; it only ever narrows.)
-    if (
-      decision === "allow" &&
-      scope !== "session" &&
-      snapshot.approvalMemory?.kind === "key" &&
-      isSessionOnlyApprovalMemoryScope(snapshot.approvalMemory.scope)
-    ) {
-      return { ok: false, error: "session-only-scope", message: "user-approval record: this approval can only be remembered for the current session" };
-    }
-    if (displayedVerdictAtApproval !== snapshot.verdictAtApproval) {
-      return { ok: false, error: "verdict-mismatch", message: "user-approval record: displayed verdict does not match the host request" };
-    }
-    const verdictAtApproval = readjudicate ? "medium" : snapshot.verdictAtApproval;
-    // Conservative risk display during a failed assessment does not decide persistence. Only the gate's live eligibility snapshot can authorize it.
-    // Every session approval (shell, browser, terminal, any exact tool approval) belongs to the
-    // root conversation of the request, so one without a conversation has nothing to be scoped to.
-    if ((scope === "session" || scope === "run") && !snapshot.sessionId) {
-      return { ok: false, error: "missing-session", message: "This request has no conversation session" };
-    }
-    // "Allow for this run" (permission tree, node R): only a stage session of a live attended template run makes one, by the host's own
-    // membership record. The floors and one-shot cards were refused above, like every remembered scope.
-    // The host offered the run on this card (`runStage.runAllowOffered`), and its session is still a member of a live attended run.
-    if (scope === "run" && (snapshot.runStage?.runAllowOffered !== true || runGrantKeyOfSession(snapshot.sessionId) === undefined)) {
-      return { ok: false, error: "run-scope-unavailable", message: "This request does not belong to a run that takes a run allow" };
-    }
-    // A project allow is bound to the request's working directory; a global one (owner 2026-10-25, "Always allow everywhere") applies in every project
-    // and needs none, but the live request must still permit remembering it.
-    if (decision === "allow" && (!snapshot.persistentAllowAllowed || (scope !== "global" && !snapshot.workingDirectoryIdentity))) {
-      return { ok: false, error: verdictAtApproval === "high" ? "high-is-one-shot" : "one-shot-not-recordable", message: "This request requires a one-shot approval and cannot be recorded" };
-    }
-    const exactSaveFailure = (err: unknown) => {
-      // The saved-approvals store refuses writes while boot refuses the home folder: the card answers once instead and says why.
-      if (err instanceof AveHomeConfigurationRefusedWriteError) return { ok: false, error: HOME_FOLDER_REFUSED, message: err.message } as const;
-      // The run ended while the card's authority was checked: nothing was stored.
-      if (err instanceof RunGrantError) return { ok: false, error: "run-scope-unavailable", message: err.message } as const;
-      return { ok: false, error: "managed", message: (err as Error).message } as const;
-    };
-    try {
-      // Canonicalize the host-owned raw input from ApprovalGate. The renderer still sends `args` for wire
-      // compatibility and display, but it cannot swap the exact tuple that is persisted from Settings or the card.
-      let canonicalArgs: string;
-      try {
-        if (snapshot.args === null || typeof snapshot.args !== "object" || Array.isArray(snapshot.args)) {
-          return { ok: false, error: "args-not-object", message: "user-approval record: args must be a JSON object" };
-        }
-        canonicalArgs = readjudicate ? exactCanonicalStringify(snapshot.args) : canonicalStringify(snapshot.args);
-      } catch {
-        return { ok: false, error: "args-not-json", message: "user-approval record: args must be canonicalizable JSON" };
-      }
-      // Authority fields come from the main-process snapshot, never the renderer body. The renderer
-      // contribution is reduced to decision metadata; the exact tool/input identity remains host-owned.
-      const store = async (guard: ApprovalPersistenceGuard, beginSave?: () => void): Promise<void> => {
-        if (readjudicate) {
-          logPermissionEvent("approval_readjudication", {
-            sessionId: permissionLogId(snapshot.sessionId, "session"), requestId: permissionLogId(requestId, "uuid"),
-            tool: permissionLogId(snapshot.toolName), scope, rawVerdict: "high", effectiveVerdict: "medium",
-          });
-        }
-        beginSave?.();
-        await recordApproval(snapshot.toolName, canonicalArgs, snapshot.source, {
-          decision,
-          scope,
-          ...(scope === "session" || scope === "run" ? { sessionId: scope === "session" ? snapshot.answerSessionId : snapshot.sessionId } : {}),
-          ...(snapshot.projectCwd === undefined || scope === "global" || scope === "run" ? {} : { projectCwd: snapshot.projectCwd }),
-          verdictAtApproval,
-          nlJustification: typeof nlJustification === "string" ? nlJustification : null,
-          trustOrigin: snapshot.trustOrigin,
-          // Throws (→ "managed") when the host request carried a key without its identity mode: never guess which identity to persist under.
-          approvalCacheKey: readjudicate ? undefined : approvalCacheKeyIdentity(snapshot.approvalCacheKey,
-            decision === "deny" && snapshot.approvalMemory?.kind === "key" && snapshot.approvalMemory.scope.kind === "mcp-tool"
-              ? { kind: "args" } : snapshot.approvalMemory),
-          ...(decision === "allow" ? {
-            workingDirectoryIdentity: snapshot.workingDirectoryIdentity,
-            ...(readjudicate ? { readjudication: snapshot.readjudication } : { riskCeilingAtApproval: snapshot.riskCeilingAtApproval }),
-          } : {}),
-        }, guard);
-      };
-      const remembered = (): void => {
-        if (!readjudicate) logPermissionEvent("approval_remembered", { sessionId: permissionLogId(snapshot.sessionId, "session"), requestId: permissionLogId(requestId, "uuid"), tool: permissionLogId(snapshot.toolName), source: snapshot.source, decision, scope, store: "exact" });
-        // User-approval store mutation; outside PermissionManager, so emit the broadcast explicitly to keep the Active Approvals view in multi-window PermissionsTab fresh.
-        configChanged();
-      };
-      if (defersAllowSave) {
-        const refusal = scope === "persistent" || scope === "global" ? homeFolderRefusal() : undefined;
-        if (refusal !== undefined) return refusal;
-        const staged = approvalGate.stageAllowSave(requestId, async (controller) => {
-          const from = getUserApprovalGeneration();
-          try {
-            await store(guardFor(controller));
-          } catch (err) {
-            return { ok: false, error: `${exactSaveFailure(err).error}: ${(err as Error).message}` };
-          }
-          remembered();
-          return { ok: true, store: "exact", from, to: getUserApprovalGeneration(), scope };
-        });
-        return staged ? { ok: true } : authorityUnavailable;
-      }
-      let exactSaveToken: ReturnType<typeof approvalGate.beginExactApprovalSave> | undefined;
-      await store(authority, () => {
-        if (decision === "allow") exactSaveToken = approvalGate.beginExactApprovalSave(requestId, getUserApprovalGeneration());
-      });
-      if (decision === "allow") approvalGate.completeExactApprovalSave(exactSaveToken, getUserApprovalGeneration(), scope);
-      remembered();
-      return { ok: true };
-    } catch (err) {
-      return exactSaveFailure(err);
-    }
-  }, admitAppWindow);
+  handleAnswer(PERMISSIONS.userApprovalRecord, (body, surface) => recordCardAnswer(body, surface), admitAppWindow);
 
   handleChange(PERMISSIONS.userApprovalRevoke, async (body) => {
     const key = body.key;

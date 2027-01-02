@@ -6,6 +6,7 @@ import { chmod, mkdir, readFile, readdir, rm, symlink, writeFile } from "node:fs
 import { resolve, sep } from "node:path";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
+import * as homeTrust from "../../shared/ave-home-trust.js";
 
 vi.mock("../../shared/windows-path-facts.js", async (original) =>
   (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
@@ -208,6 +209,61 @@ it("leaves a partially created stage alone when stage creation fails", async () 
 });
 
 describe("PluginArtifactStore — history journal", () => {
+  it("serializes simultaneous appends by journal path across store instances", async () => {
+    const tmp = makeTmpDir();
+    try {
+      const entries = ["1.0.0", "2.0.0", "3.0.0"].map((version) => ({ version, installedAt: "2026-04-01" }));
+      await Promise.all(entries.map((entry) => makeStore(tmp).appendHistory("acme", entry)));
+      expect(await makeStore(tmp).readHistory("acme")).toEqual(entries);
+    } finally {
+      await cleanupTmpDir(tmp);
+    }
+  });
+
+  it("skips writes on locked or untrusted history and retries the actual journal on the next append", async () => {
+    const tmp = makeTmpDir();
+    const store = makeStore(tmp);
+    const path = resolve(tmp, "cache", "acme", "history.json");
+    const first = { version: "1.0.0", installedAt: "2026-04-01" };
+    const next = { version: "2.0.0", installedAt: "2026-04-02" };
+    const read = vi.spyOn(homeTrust, "readAveHomeInputSync");
+    try {
+      await store.appendHistory("acme", first);
+      const before = await readFile(path);
+      read.mockImplementationOnce(() => { throw Object.assign(new Error("locked"), { code: "EBUSY" }); });
+      await store.appendHistory("acme", next);
+      expect(await readFile(path)).toEqual(before);
+      read.mockReturnValueOnce({ status: "untrusted", bytes: before, reason: "changed" });
+      await store.appendHistory("acme", next);
+      expect(await readFile(path)).toEqual(before);
+      await store.appendHistory("acme", next);
+      expect(await store.readHistory("acme")).toEqual([first, next]);
+    } finally {
+      read.mockRestore();
+      await cleanupTmpDir(tmp);
+    }
+  });
+
+  it("retains valid rollback entries and saves damaged bytes once before repair", async () => {
+    const tmp = makeTmpDir();
+    try {
+      const store = makeStore(tmp);
+      const path = resolve(tmp, "cache", "acme", "history.json");
+      const first = { version: "1.0.0", installedAt: "2026-04-01" };
+      const next = { version: "2.0.0", installedAt: "2026-04-02" };
+      const damaged = JSON.stringify({ entries: [null, first, { ...first, version: "../escape" }] });
+      await mkdir(resolve(tmp, "cache", "acme"), { recursive: true });
+      await writeFile(path, damaged);
+      expect(await store.readHistory("acme")).toEqual([first]);
+      expect(existsSync(`${path}.damaged.bak`)).toBe(false);
+      await store.appendHistory("acme", next);
+      expect(await store.readHistory("acme")).toEqual([first, next]);
+      expect(await readFile(`${path}.damaged.bak`, "utf8")).toBe(damaged);
+    } finally {
+      await cleanupTmpDir(tmp);
+    }
+  });
+
   it("appendHistory + readHistory round-trip preserves order", async () => {
     const tmp = makeTmpDir();
     try {

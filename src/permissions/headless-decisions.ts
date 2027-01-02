@@ -39,12 +39,21 @@ export function decideContainedShell(request: PermissionDecisionRequest): Permis
   const shell = request.shell;
   if (!shell?.sandboxed || shell.escalated || shell.unproven || shell.destructive) return undefined;
   if (shell.readOnlyProven) return { outcome: "allow", reasonCode: "read-only-shell", reason: "The sandboxed shell action is proven read-only." };
-  if (modeRunsInFolderWork(request)) return { outcome: "sandbox-auto", reasonCode: "sandboxed-shell", reason: "The sandbox confines this shell action." };
+  if (modeRunsInFolderWork(request) || shell.projectWork) return { outcome: "sandbox-auto", reasonCode: "sandboxed-shell", reason: "The sandbox confines this shell action." };
   return undefined;
 }
 
+const nothingHoldsShell = (request: PermissionDecisionRequest): boolean =>
+  !request.ruleAnalysisAsk && !request.exfiltration && !request.secretRead && !request.shell?.headlessTargetBlocked;
+
+/** Getting an address or sending a file with nobody there: Default refuses, Auto asks the reviewer, Allow runs. */
+export function answersTransferByMode(request: PermissionDecisionRequest): boolean {
+  return request.shell?.transfersByMode === true && request.shell.getsOwnAddress !== "written" && request.shell.sandboxed && !request.shell.escalated && nothingHoldsShell(request);
+}
+
 export function decideHeadlessContainedShell(request: PermissionDecisionRequest): PermissionPipelineDecision {
-  const decision = !request.ruleAnalysisAsk && !request.exfiltration && !request.secretRead && !request.shell?.headlessTargetBlocked
-    ? decideContainedShell(request) : undefined;
+  const { shell } = request;
+  const decision = !nothingHoldsShell(request) ? undefined : shell?.getsOwnAddress === "written" && shell.sandboxed && !shell.escalated
+    ? { outcome: "sandbox-auto" as const, reasonCode: "sandboxed-shell", reason: "The command only gets an address that the user wrote." } : decideContainedShell(request);
   return decision ?? { outcome: "deny", reasonCode: "no-approver", reason: NO_APPROVER_MESSAGE };
 }

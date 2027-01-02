@@ -1504,6 +1504,11 @@ describe("SubAgentMessageMailbox durability and bounds", () => {
     const mailbox = new SubAgentMessageMailbox(namespace.handle);
 
     await expect(mailbox.peek("parent-session")).rejects.toThrow("mailbox-read-failed");
+    const write = vi.spyOn(namespace.handle, "writeJson");
+    namespace.setStored({ version: 99, entries: [entry] });
+    await expect(mailbox.peek("parent-session")).rejects.toThrow("parent-mailbox-unsupported-version");
+    expect(write).not.toHaveBeenCalled();
+    namespace.setStored({ version: 1, entries: [entry] });
     await expect(mailbox.peek("parent-session")).resolves.toEqual([entry]);
   });
 

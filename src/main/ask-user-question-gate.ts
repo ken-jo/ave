@@ -1,14 +1,19 @@
 // FIFO questions appear in the composer dock; this broker does not enforce permission policy.
 import { approvalPresentationDenial, requireApprovalCardPresenters, UnattendedApprovalPresentationError } from "../permissions/approval-presentation.js";
+import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
+import { nobodyToAsk } from "../shared/turn-start.js";
+import { unansweredCardCloseMs } from "../shared/unanswered-card-close.js";
 import { randomUUID } from "node:crypto";
 import { ASK_USER_QUESTION_RESPOND_CHANNEL, ASK_USER_QUESTION_TIMEOUT_CHANNEL } from "../contract/app-contract.js";
 import { registeredSurface, type SurfaceRef } from "../permissions/approval-surface-registry.js";
 import { approvalCardDelivery } from "../permissions/approval-presentation.js";
+import type { RequestedOutputPage } from "../permissions/requested-output-approval.js";
 import type { NotificationService } from "./notification-service.js";
 import { createLogger } from "../lib/logger.js";
 import {
   MAX_FREE_TEXT_LENGTH,
   MAX_PLACEHOLDER_LENGTH,
+  MAX_QUESTIONS_PER_CARD,
 } from "../shared/ask-user-question-limits.js";
 import { t } from "../i18n/index.js";
 const log = createLogger("ave");
@@ -63,7 +68,7 @@ export interface AskUserQuestionResponse {
 }
 
 // 1–4 questions per card. Cap is shared between tool input validation and gate.
-export const MAX_QUESTIONS_PER_CARD = 4;
+export { MAX_QUESTIONS_PER_CARD };
 
 export const IPC_ASK_USER_QUESTION_RESPOND = ASK_USER_QUESTION_RESPOND_CHANNEL;
 
@@ -200,9 +205,9 @@ function normalizeResponse(
   return { requestId: request.id, answers };
 }
 
-const DEFAULT_TIMEOUT_MS = 5 * 60 * 1000;
 // Per-session cap on concurrent pending questions. Without this, a misbehaving assistant could chain many `ask_user_question` calls in one turn and bury
 // the renderer in cards. 5 is generous for legitimate workflows (decision tree branches) and tight enough that abuse is obvious.
+// Counted for the asking conversation alone: questions waiting in other conversations, which may now wait without end, must not refuse this one.
 const MAX_CONCURRENT_PENDING = 5;
 // Notify every renderer when a question ends so copies in other windows cannot remain answerable.
 export const IPC_ASK_USER_QUESTION_TIMEOUT = ASK_USER_QUESTION_TIMEOUT_CHANNEL;
@@ -210,17 +215,28 @@ export const IPC_ASK_USER_QUESTION_TIMEOUT = ASK_USER_QUESTION_TIMEOUT_CHANNEL;
 // Resolve the live surface for each send, preferring the asking session’s window, then primary or last-focused main window.
 export type QuestionSurfaceResolver = (sessionId: string) => SurfaceRef | null;
 
+/** The paired pages that may answer for a conversation. The approval gate knows them; questions have no list of their own. */
+export interface QuestionPages {
+  hasPageRecipient(sessionId: string): boolean;
+  pageShowsConversation(page: RequestedOutputPage, sessionId: string): boolean;
+}
+const PAGE_LEFT_CHECK_MS = 1_000;
+
 export class AskUserQuestionGate {
   private readonly pending = new Map<string, PendingEntry>();
-  private readonly timeoutMs: number;
+  /** A fixed wait that a caller gave this gate (tests); without one each question takes the person's setting when it opens. 0 never closes it. */
+  private readonly timeoutMs: number | undefined;
   private readonly notificationService?: NotificationService;
   private readonly resolveSurface: QuestionSurfaceResolver;
+  private readonly pages?: QuestionPages;
 
   constructor(
     surface: SurfaceRef | QuestionSurfaceResolver,
-    timeoutMs: number = DEFAULT_TIMEOUT_MS,
+    timeoutMs?: number,
     notificationService?: NotificationService,
+    pages?: QuestionPages,
   ) {
+    this.pages = pages;
     this.timeoutMs = timeoutMs;
     this.notificationService = notificationService;
     this.resolveSurface = typeof surface === "function" ? surface : () => surface;
@@ -253,14 +269,17 @@ export class AskUserQuestionGate {
       createdAt: Date.now(),
     };
     // Enforce concurrent-pending cap before scheduling anything.
-    if (this.pending.size >= MAX_CONCURRENT_PENDING) {
+    if ([...this.pending.values()].filter((entry) => entry.request.sessionId === req.sessionId).length >= MAX_CONCURRENT_PENDING) {
       return Promise.resolve({
         requestId: req.id,
         dismissed: true,
       });
     }
     const recipient = this.recipientFor(req);
-    if (!recipient) {
+    // On a host without a window a page counts only in the turn of the person who sits at it; the turn itself knows, and may learn otherwise later.
+    const turn = turnExtensionPolicyContext.getStore();
+    const atPage = () => (turn === undefined || !nobodyToAsk(turn)) && this.pages?.hasPageRecipient(req.sessionId) === true;
+    if (!recipient && !atPage()) {
       return Promise.resolve({ requestId: req.id, dismissed: true });
     }
     if (input.abortSignal?.aborted) {
@@ -283,11 +302,13 @@ export class AskUserQuestionGate {
       // notification failure must never block the gate
     }
     return new Promise<AskUserQuestionResponse>((resolve) => {
-      const timer = setTimeout(() => {
+      // The value that holds now: a later change of the setting does not touch this question. None means no timer at all.
+      const waitMs = this.timeoutMs ?? unansweredCardCloseMs();
+      const timer = waitMs > 0 ? setTimeout(() => {
         cleanup();
         // ignore send failures — the resolve below clears the gate either way
         resolve({ requestId: req.id, dismissed: true });
-      }, this.timeoutMs);
+      }, waitMs) : undefined;
       const abortListener = input.abortSignal
         ? () => {
             cleanup();
@@ -296,9 +317,11 @@ export class AskUserQuestionGate {
         : null;
       // Every terminal path (answer, timeout, abort, send failure, dispose) runs this once, so every copy of the card is taken down whichever way the question ended.
       let settled = false;
+      let pageLeft: ReturnType<typeof setInterval> | undefined;
       const cleanup = () => {
         this.pending.delete(req.id);
         clearTimeout(timer);
+        clearInterval(pageLeft);
         if (abortListener) input.abortSignal?.removeEventListener("abort", abortListener);
         if (settled) return;
         settled = true;
@@ -309,8 +332,21 @@ export class AskUserQuestionGate {
       }
       const entry: PendingEntry = { request: req, recipient, resolve, cleanup };
       this.pending.set(req.id, entry);
+      // No window has the question: it waits for the page, and is abandoned once neither a page nor a window could answer it.
+      const waitAtPage = () => {
+        pageLeft = setInterval(() => {
+          if (atPage() || this.recipientFor(req)) return;
+          cleanup();
+          resolve({ requestId: req.id, dismissed: true });
+        }, PAGE_LEFT_CHECK_MS);
+      };
       const failed = (err: unknown) => {
         if (settled || entry.recipient !== recipient) return;
+        if (!(err instanceof UnattendedApprovalPresentationError) && atPage()) {
+          retireQuestion(entry);
+          waitAtPage();
+          return;
+        }
         cleanup();
         log.warn(
           "ask-user-question send failed: %s",
@@ -322,14 +358,30 @@ export class AskUserQuestionGate {
           ...(err instanceof UnattendedApprovalPresentationError ? { reasonCode: err.reasonCode } : {}),
         });
       };
-      this.deliver(entry, recipient, failed);
+      if (recipient) this.deliver(entry, recipient, failed);
+      else waitAtPage();
     });
+  }
+
+  /** The open questions of the conversation a paired page shows, its helpers' included. */
+  listForPage(page: RequestedOutputPage): AskUserQuestionRequest[] {
+    return [...this.pending.values()].map(({ request }) => request).filter(({ sessionId }) => this.pages?.pageShowsConversation(page, sessionId) === true);
+  }
+
+  /** Takes a page's answer under the same rules as a window's. The first valid answer wins. */
+  async resolveFromPage(response: AskUserQuestionResponse, page: RequestedOutputPage): Promise<boolean> {
+    if (!await page.authority.refreshCurrent()) return false;
+    const entry = this.pending.get(response.requestId);
+    return entry !== undefined && this.pages?.pageShowsConversation(page, entry.request.sessionId) === true && this.settle(entry, response);
   }
 
   resolve(response: AskUserQuestionResponse, surface: SurfaceRef): boolean {
     const entry = this.pending.get(response.requestId);
     const recipient = registeredSurface(surface);
-    if (!entry || !recipient || recipient !== this.recipientFor(entry.request)) return false;
+    return entry !== undefined && recipient !== null && recipient !== undefined && recipient === this.recipientFor(entry.request) && this.settle(entry, response);
+  }
+
+  private settle(entry: PendingEntry, response: AskUserQuestionResponse): boolean {
     const normalized = normalizeResponse(entry.request, response);
     if (!normalized) return false;
     entry.cleanup();

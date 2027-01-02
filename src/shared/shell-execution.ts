@@ -10,6 +10,9 @@ import { modelShellPath } from "./shell-native-path.js";
 import { classifyWindowsSpelling } from "./windows-paths/spelling.js";
 import { analyzeShellTestExpression, parseProvenShellInteger, type ShellTestExpression } from "./shell-test-expression.js";
 
+/** Commands that only a shell has, and that change how it reads what follows. */
+export const SHELL_STATE_COMMANDS: ReadonlySet<string> = new Set(["eval", "source", ".", "exec", "builtin", "shopt", "trap", "alias", "unalias", "pushd", "popd", "continue", "return", "shift", "getopts", "mapfile", "readarray", "let", "enable", "hash"]);
+
 export interface ShellCommandEvent {
   original: ShellCommand;
   node: ShellCommand;
@@ -58,6 +61,8 @@ export interface ShellExecutionInspector {
   unresolvedPath?(raw: string, cwd: string | null, effect: "read" | "write", error?: ShellExecutionError, role?: "directory"): boolean | void;
   resolvedRedirect?(target: ShellWord, path: string, effect: "read" | "write", environment: Readonly<Record<string, string | undefined>>): void;
   command(event: ShellCommandEvent): void;
+  /** A command that the walk does not read on, such as one behind `xargs`. */
+  unreadCommand?(words: readonly ShellWord[], cwd: string | null): void;
 }
 export class ShellExecutionError extends Error {
   /** `form`: the reader does not know this shell form. That alone is why it refused. */
@@ -418,6 +423,12 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
       }
       return [word];
     }
+    // An unquoted variable of several plain words gives each as a word of its own. `IFS` keeps its value: a line that sets it is not read.
+    const value = part?.kind === "parameter" && part.index === undefined && !part.quoted ? state.variables.get(part.name) : undefined;
+    if (value !== undefined && /[ \t\n]/u.test(value) && !/[*?[\]]/u.test(value)) {
+      inspector.word?.(word);
+      return value.split(/[ \t\n]+/u).filter(Boolean).map((each) => literalWord(each, word.source));
+    }
     let resolved: string | undefined;
     try { resolved = resolveWord(word, state, depth, evaluation); }
     catch (error) {
@@ -590,7 +601,10 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
     }
     inspectRedirects(node.redirects, incoming, depth);
     redirects.inspected = true;
-    if (effective.unsupported) decline(effective.unsupported, effective.words[0]);
+    if (effective.unsupported) {
+      inspector.unreadCommand?.(effective.words, commandState.cwd);
+      decline(effective.unsupported, effective.words[0]);
+    }
     const functionBody = effective.wrappers.length === 0 && !head.includes("/") && state.functions.get(head);
     const testForm = functionBody || !shellBuiltin ? undefined
       : node.testForm === "double-bracket" ? "double-bracket"
@@ -679,7 +693,7 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
       else if (head === "rm" && effective.wrappers.length === 0) state.removed = [...state.removed ?? [], ...removedBy(argv, commandState)];
     }
     const knownArgv = argv.map((argument) => argument ?? "");
-    if (["eval", "source", ".", "exec", "builtin", "shopt", "trap", "alias", "unalias", "pushd", "popd", "continue", "return", "shift", "getopts", "mapfile", "readarray", "let", "enable", "hash"].includes(verb)) decline(`unsupported execution-state operation: ${verb}`, effective.words[0]);
+    if (SHELL_STATE_COMMANDS.has(verb)) decline(`unsupported execution-state operation: ${verb}`, effective.words[0]);
     if (breakControl) return [{ state, status: "success", control: breakControl }];
     if (testAnalysis?.ok) return [{ state, status: testAnalysis.expression.status }];
     if (shellBuiltin && verb === "set") {

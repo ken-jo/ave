@@ -22,7 +22,7 @@ import {
   type InitialPermission,
   type PermissionCheckResult,
 } from "../permissions/permission-manager.js";
-import { admitApprovalAnswer, answeredApprovalProvenance, approvalReasonFields, approvalRequestTarget, approvalTargetAbsence, HOST_PROVENANCE, isHostApprovalCancelledDecision, isHostApprovalRejectedDecision, RULE_PROVENANCE, type ApprovalDecision, type LinkedApprovalTarget } from "../permissions/approval-gate.js";
+import { admitApprovalAnswer, answeredApprovalProvenance, approvalReasonFields, approvalRequestTarget, approvalTargetAbsence, HOST_PROVENANCE, pageOnlyRefusalText, isHostApprovalCancelledDecision, isHostApprovalRejectedDecision, RULE_PROVENANCE, type ApprovalDecision, type LinkedApprovalTarget } from "../permissions/approval-gate.js";
 import type { PermissionEvaluationContext } from "../permissions/evaluation-context.js";
 import type {
   HostShellExecutionPlan,
@@ -53,6 +53,7 @@ import type { ApprovalPurposeSuggestion } from "../shared/permission-review-stat
 import { t } from "../i18n/index.js";
 import { isExtensionSwitchedOffAbort } from "../shared/extension-switched-off-abort.js";
 import { unansweredNotice, unansweredRefusal } from "./headless-denial-notice.js";
+import { isOwnAddressInSchedule, runsSchedule, SAVE_SCHEDULE_HINT } from "./host-refusal.js";
 import { fileTargetSealFailureKey } from "../permissions/target-seal.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
 import { abortSupersedesApprovalDecision, answeredPermission, approvalFailureOutcome, hostShutdownDenial, isSettledRefusal, refusal } from "./pipeline/approval-outcome.js";
@@ -262,6 +263,7 @@ export async function authorizeToolInvocation(
     sessionId,
     startTime,
   } = context;
+  let loadedRulesCwd: string | undefined;
   async function finishAuthorizationRefusal(
     message: string,
     permission: PermissionCheckResult,
@@ -274,11 +276,14 @@ export async function authorizeToolInvocation(
     emitToolStart(callbacks, toolUse.name, finalInput, meta);
     const explicitAsk = endMeta.hostDenial === "no-approver" && permission.reasonCode === RULE_ASK_NO_APPROVER_CODE;
     const unanswered = endMeta.hostDenial === "no-approver" && !explicitAsk;
+    const savingHelps = unanswered && (isCanonicalWebFetchTool(tool) ? isOwnAddressInSchedule(finalInput.url) : permission.pipelineRequest?.shell?.getsOwnAddress === "other" && runsSchedule());
     const notice = explicitAsk ? t("be_executor.headlessExplicitAsk")
+      : savingHelps ? t("be_executor.saveScheduleForOwnAddress")
       : unanswered ? unansweredNotice(toolUse.name, source, permission, hostShellExecutionPlanAudit) : message;
-    if (endMeta.hostDenial === "no-approver") message = unansweredRefusal(message, permission);
+    if (endMeta.hostDenial === "no-approver") message = `${unansweredRefusal(message, permission)}${savingHelps ? ` ${SAVE_SCHEDULE_HINT}` : ""}`;
     const completionMeta: typeof meta = explicitAsk ? { ...endMeta, hostDenialReason: RULE_ASK_NO_APPROVER_CODE }
-      : unanswered ? { ...endMeta, hostDenialReason: "no-approver" } : endMeta;
+      : unanswered ? { ...endMeta, hostDenialReason: "no-approver" }
+        : permission.reasonCode === "policy-unreadable" ? { ...endMeta, refusalNotice: services.permissionManager?.unreadableRulesNotice(loadedRulesCwd) ?? permission.reason } : endMeta;
     callbacks?.onToolEnd?.(toolUse.name, notice, true, completionMeta, undefined, durationMs);
     await auditCurrentToolCall(
       sessionId, toolUse.name, source, trust, finalInput, message, true, startTime,
@@ -386,6 +391,7 @@ export async function authorizeToolInvocation(
       ? undefined : scopedSubjectCandidate;
     const projectRulesCwd = hostShellExecutionPermitBinding?.cwdIdentity?.realpath ?? shellRuleSubject?.cwd ?? executionCwd;
     if (services.permissionManager && projectRulesCwd !== undefined) {
+      loadedRulesCwd = projectRulesCwd;
       if (hostTerminalScope || (!invocationPermissionContext.disposableShellRoute && hostShellExecutionPlan?.mode === "plain")) {
         await services.permissionManager.ensurePermissionRulesLoaded(projectRulesCwd);
       } else await services.permissionManager.ensureProjectRulesLoaded(projectRulesCwd);
@@ -425,7 +431,8 @@ export async function authorizeToolInvocation(
       ...(requireHuman ? { manualRerun: true as const } : {}),
       decisionOverride: metaOverride,
       fileWritePolicy: fileWritePolicy && projectApprovalGeneration !== undefined ? { ...fileWritePolicy, projectApprovalGeneration } : fileWritePolicy,
-      floor: floor?.code === "other-principal" && typedAddressesHold && typedOwnAddress() ? undefined : floor,
+      ...(typedAddressesHold ? { isOwnAddress: (url: string) => isTypedOwnAddressUrl(sessionId, URL.parse(url)) } : {}),
+      ...(typedAddressesHold && typedOwnAddress() ? { ownAddress: true as const, floor: floor?.code === "other-principal" ? undefined : floor } : { floor }),
       ...(context.taintedProjectRead ? { taintedProjectRead: true as const } : {}),
       admissionDenial: context.admissionDenial
         ?? browserExactOriginAdmissionDenial(
@@ -1323,7 +1330,7 @@ export async function authorizeToolInvocation(
               log.warn(`deny-always for ${toolUse.name} was not saved; it lasts at most this session: ${errorMessage(error)}`);
             }
           }
-          const msg = hostFailure?.content ?? (permissionResult.decision === "deny" ? permissionResult.reason : t("be_executor.approvalDeniedByUser", {
+          const msg = hostFailure?.content ?? pageOnlyRefusalText(decision, toolUse.name) ?? (permissionResult.decision === "deny" ? permissionResult.reason : t("be_executor.approvalDeniedByUser", {
             name: toolUse.name,
           }));
           const durationMs = Date.now() - startTime;

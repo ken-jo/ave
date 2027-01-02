@@ -201,6 +201,26 @@ owner controller page whatever its conversation scope (owner decision
 2026-12-10 (app-control remote scope)). It is offered only while the desktop
 card is shown, with Allow once and Deny only, and the host re-checks the target
 before the change.
+The approval cards of the conversation a page shows, its helpers' included,
+are listed there too and answered as in the window (owner decision 2027-01-02).
+There is one gate and one pending card: the page gets a second drawing of it,
+and its answer passes the same saving and the same checks. The choices reach at
+most to the end of the conversation. A start or a command without isolation is
+answered there as in the window and says so; trust in a Windows program's
+definition is offered where the window offers it. What changes the mode or the rules, installs an
+extension or pairs a device is allowed at the computer only, also when a file
+tool, or a command that Ave can read, would do it by writing Ave's own folder,
+`.mcp.json` or `.agents`. So is a write whose target the command leaves open (a
+variable, the home sign, a brace, a substitution), except a plain file pattern in
+a folder written out. Every word of a git command counts as such a target,
+except in everyday work (add, commit, push, fetch) and in reads, which name no
+file that git writes.
+The page can refuse it, so that the agent goes on another way. The same holds for what an MCP server asks for during a turn. A page that may only
+send messages is given no cards. On a host without a window the person who sent
+the turn is there while their page may answer: the turn asks at each call, and
+an open card closes as refused when that authority ends.
+The assistant's questions follow the same rule: one pending question, drawn in
+the window and on the page, and passed over once neither could answer it.
 The phone listing needs a readable work board: when the board cannot be read,
 the snapshot fails as before and the desktop card is the required answer place.
 
@@ -423,17 +443,16 @@ come down one stream. Both pass a hidden window of the opened computer
 - **Cards and questions.** The window owns those of its conversations, so they show
   on the opening computer only, and an answer is recorded as `paired-computer`. A
   person there gets the same cards, the same choices and the same silence as at the
-  desk (owner decision 2026-12-24). Only what changes rules or isolation stays at the
+  desk (owner decision 2026-12-24). Only what changes rules stays at the
   opened computer (`cardFor` in the gate): a card saves only the rule it offers, and
   none that lets a command run without isolation. What is allowed for the
   conversation without isolation, and for all of the person's own tabs and terminal,
   is held by the connection (`holdersFor` in the permission manager). It serves turns
   sent over it, and turns started at the desk while it lasts, and ends with it. What an
   MCP server asks for during a turn shows there too. A request that belongs to no
-  conversation, such as a change of the permission mode, asks at the opened computer,
-  and so does the start of an extension without isolation. The tile that waits for
-  such a card says so (`waitsAtThisComputer` in `src/permissions/approval-gate.ts`);
-  changes of rules, extensions, pairing and isolation are not among the calls.
+  conversation, such as a change of the permission mode, asks at the opened computer.
+  The tile that waits for such a card says so (`waitsAtThisComputer` in `src/permissions/approval-gate.ts`);
+  changes of rules, extensions and pairing are not among the calls.
 - **Terminals.** The window owns the shells opened in it: the opened computer's own
   windows neither show nor reach them, and its own are not shown there. What the person
   types goes over the numbered calls, so it arrives in order and once; while the line is

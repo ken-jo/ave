@@ -25,7 +25,7 @@ owns state transitions. The following table defines the legacy start guard:
 | `off` | `none` | Existing opt-out behavior and privacy checks. |
 | `checking` | `none` | A per-holder candidate, or boot's bounded container start check (see below). Refuse until it settles. |
 | `ready` | `mxc` | Refuse legacy transport; only the explicit native entry may proceed. |
-| `unavailable` | `none` | Preserve settled initial degraded-host behavior and privacy/approval checks; no confinement relaxation. An expired readiness deadline settles here with reason `readiness-deadline` and takes the same per-start ask as any other no-backend start (owner decision 2026-11-25). |
+| `unavailable` | `none` | Preserve settled initial degraded-host behavior and privacy/approval checks; no confinement relaxation. An expired readiness deadline settles here with reason `readiness-deadline` and takes the same per-start ask as any other no-backend start (owner decision 2026-11-25). If the boot's own check passes after that deadline, this one record becomes `ready` (see below). |
 | `rejected` | `none` | Refuse; an admitted-ancestor or cancelled selection cannot become an unconfined start. |
 
 The native entry always requires `ready` plus `mxc`. A checking record
@@ -37,6 +37,18 @@ checking plan, and the check ends within `mxcExtensionReadinessMs` at the
 probe's result or `readiness-deadline`, so no extension start sees it. Outside
 that bounded transition `checking` is the per-holder resolver's transient
 candidate.
+
+One settled record can still change: when the same boot check answers
+`available` after its deadline, and the run, the relay and the launcher are
+still the ones it checked, `unavailable` with reason `readiness-deadline`
+becomes `ready`. The change only leads into the container, never out of it.
+Starts from then on use the native entry. A start that was waiting for an
+answer runs there without a card, and an approval given for a start without
+isolation is not used again. Running extensions keep the start they had. A
+worker of a plugin that runs without a container has no container to join: it is
+refused, and a notice tells the person to turn the plugin off and on. A plugin
+start that began before the change and has not made its process yet begins
+again once, from its preparation.
 
 Republishing the substrate for an unrelated change, such as the shell probe
 settling, keeps the identical extension plan object. Admission receipts and live
@@ -1041,9 +1053,9 @@ These paragraphs came from the [permission decision tree](../architecture/permis
 
 ### Trusted host starts: admission, trust and limits
 
-  **Windows trusted host extension starts** (owner decision 2026-12-03). An independent Windows plugin entry child, local stdio MCP server or plugin command hook blocked solely by the verified MXC staging or protected-name limitation, or by a documented platform incompatibility proved by a completed probe when isolation is optional, may be started on the host after a present local desktop owner approves that launch or explicitly trusts its exact definition. Each host start checks the approved definition and spends a new one-start authorization at creation. Changed identity invalidates the answer or trust for that attempt. If the new definition can be fully admitted, a fresh decision may authorize it. Missing identity refuses the start. The host process has the desktop account's OS permissions. A confined ancestor, required isolation, a process-kind entry, a worker, remote origin, headless operation or unattended automation is ineligible. A missing or unhealthy helper, incomplete probe, timeout or unexplained error supplies no platform incompatibility evidence.
+  **Windows trusted host extension starts** (owner decision 2026-12-03). An independent Windows plugin entry child, local stdio MCP server or plugin command hook blocked solely by the verified MXC staging or protected-name limitation, or by a documented platform incompatibility proved by a completed probe when isolation is optional, may be started on the host after the owner approves that launch or explicitly trusts its exact definition, at the desktop or on a paired device of theirs (owner decision 2027-01-02). Each host start checks the approved definition and spends a new one-start authorization at creation. Changed identity invalidates the answer or trust for that attempt. If the new definition can be fully admitted, a fresh decision may authorize it. Missing identity refuses the start. The host process has the desktop account's OS permissions. A confined ancestor, required isolation, a process-kind entry, a worker, a remote origin other than the owner's paired devices, headless operation or unattended automation is ineligible. A missing or unhealthy helper, incomplete probe, timeout or unexplained error supplies no platform incompatibility evidence.
 
-  After H, only the known, typed staging or protected-name limitation or a completed probe returning a documented platform incompatibility code with optional isolation qualifies for this branch at F, and only after all other admission checks pass. The reason code is part of the trust receipt key. An indeterminate or changed judgment takes U3. Ineligible starts are refused. An eligible start requires the exact local desktop question or a valid trust receipt for its exact launch definition. General rules, remembered tool approvals, modes and the reviewer supply no authority here. Both answers and receipts bind the exact definition at approval. A changed definition ends the attempt before creation. A fresh request returns through H → F → WT. If confined admission now succeeds, use MXC. For the platform-incompatibility branch, a completed MXC probe must establish that the isolation backend is absent. Legacy account artifacts do not affect eligibility. UI and audit identify a trusted host launch as unconfined.
+  After H, only the known, typed staging or protected-name limitation or a completed probe returning a documented platform incompatibility code with optional isolation qualifies for this branch at F, and only after all other admission checks pass. The reason code is part of the trust receipt key. An indeterminate or changed judgment takes U3. Ineligible starts are refused. An eligible start requires the exact question to the owner or a valid trust receipt for its exact launch definition. General rules, remembered tool approvals, modes and the reviewer supply no authority here. Both answers and receipts bind the exact definition at approval. A changed definition ends the attempt before creation. A fresh request returns through H → F → WT. If confined admission now succeeds, use MXC. For the platform-incompatibility branch, a completed MXC probe must establish that the isolation backend is absent. Legacy account artifacts do not affect eligibility. UI and audit identify a trusted host launch as unconfined.
 
   Under owner decision 2026-12-04, a PATH-resolved executable outside the Ave install that MXC refuses with `image-path-unverified` qualifies for the existing one-start trusted-host card only on an attended local desktop and after all other pre-allocation refusals have been evaluated in tree order, with the resolved absolute image path shown on the card.
 

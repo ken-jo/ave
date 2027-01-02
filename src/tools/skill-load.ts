@@ -1,6 +1,8 @@
 // Skill bodies are neutralized, fenced tool data, never user messages or trusted system-prompt additions.
 // Only an MCP server's skill asks, once per text; selector allowlists and store traversal checks constrain access.
 import { randomUUID } from "node:crypto";
+import { nobodyToAsk } from "../shared/turn-start.js";
+import { currentEffectGateContext } from "../permissions/effect-enforcement.js";
 import { t } from "../i18n/index.js";
 import { createDynamicTool, type Tool } from "./base.js";
 import type { LoadedSkill, SkillStore } from "../main/skill-store.js";
@@ -160,6 +162,9 @@ export function createSkillLoadTool(deps: SkillLoadToolDeps): Tool {
       const asks = skillOwner !== undefined && !await deps.approvals.isApproved(approvalKey, skillApprovalMaterial(skill));
       if (asks) {
         if (!invocationCurrent()) return interrupted();
+        // A person's turn with no window to answer in (a run from the command line) still loads a skill whose text was
+        // accepted before. Only a text that needs the card is refused here, with the words the gate gives, and no card opens.
+        if (nobodyToAsk(currentEffectGateContext())) return UNANSWERED_ACTIVATION;
         const requestId = randomUUID();
         const decision = await deps.approvalGate.requestAndWait({
           id: requestId,

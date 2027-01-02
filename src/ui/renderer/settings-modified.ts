@@ -57,7 +57,7 @@ export const SECTION_SETTING_CONTROLS: Readonly<Record<string, readonly SettingC
   "startup-system-behavior": [{ path: "system.closeBehavior", label: "generalTab.systemBehaviorTitle" }, { path: "system.shutdownCleanupTimeoutMs", label: "startupTab.shutdownTimeoutLabel" }],
   "permissions-os-sandbox": [{ path: "features.osToolSandbox", label: "permissionsTab.osSandboxShellLabel" }, { path: "features.includeEnclosingRepository", label: "permissionsTab.enclosingRepositoryLabel" }, { path: "features.pluginWorkerConfinement", label: "permissionsTab.workerConfinementLabel" }, { path: "features.isolatedCommandLocalPorts", label: "permissionsTab.localPortsLabel" }],
   "permissions-network": [{ path: "features.shellEgressAsk", label: "permissionsTab.networkTitle" }],
-  "permissions-approval-dialog": [{ path: "permissions.ownerAwayAutoSkipMinutes", label: "permissionsTab.ownerAwayAutoSkipLabel" }],
+  "permissions-approval-dialog": [{ path: "permissions.unansweredCardCloseMinutes", label: "permissionsTab.unansweredCardCloseLabel" }],
   "permissions-work-board-approvals": [{ path: "workBoard.toolApprovalSurface", label: "workBoard.approvalSurfaceTitle" }],
   "permissions-work-board-worktrees": [{ path: "features.worktreeIncludeFiles", label: "workBoard.worktreeIncludeFilesLabel" }, { path: "features.worktreeSymlinkFolders", label: "workBoard.worktreeSymlinkFoldersLabel" }],
   "remote-local-api": [{ path: "system.localApiServer", label: "localApiSurfaces.localApiLabel" }, { path: "features.a2aLoopbackServer", label: "localApiSurfaces.a2aLoopbackLabel" }],

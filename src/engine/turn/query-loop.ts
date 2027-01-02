@@ -1,4 +1,5 @@
 import { floorFromFileReads, type TurnContent } from "../../shared/turn-content.js";
+import { approvalSurfaceNow } from "./approval-surface-now.js";
 import { nobodyToAsk, startedOnCommandLine, type TurnStart } from "../../shared/turn-start.js";
 import { reasonToLeave, refusesImages, type StuckWatch } from "../orchestrator.js";
 import type { LeaveReason } from "../../shared/orchestrator.js";
@@ -520,13 +521,16 @@ export async function queryLoop(
       if (turn) return self.terminalInputBarrier(turn.turnId, abortSignal);
     };
     // Turn context is rendered for the scope, role preset and session the system prompt is built for.
-    const turnContextView = { scope, rolePrompt: bounds.rolePrompt, sessionId: effectiveSessionId };
+    const turnContextView = {
+      scope, rolePrompt: bounds.rolePrompt, sessionId: effectiveSessionId,
+      ...(bounds.remoteControllerAuthority && { remoteControllerAuthority: bounds.remoteControllerAuthority }),
+    };
     // An interactive main chat asks the Claude route for one-hour cache entries on every breakpoint but the newest: the
     // older message entry covers the conversation up to the last assistant message, so the next turn still reads it after
     // a pause longer than five minutes. Headless and exec runs, unattended stages, routines and sub-agents keep five
     // minutes: nobody comes back to them after a pause.
     const extendedPromptCache = self.deps.settingsService.get("chat").promptCacheExtendedTtl
-      && self.sessionKind === "main" && !nobodyToAsk(self.deps)
+      && self.sessionKind === "main" && !nobodyToAsk({ headless: self.deps.headless, approvalSurface: approvalSurfaceNow(self.deps, effectiveSessionId, bounds.remoteControllerAuthority) })
       && !startedOnCommandLine(bounds.start) && !execTurnRequested(process.argv);
     let firstBrowserResultId: string | undefined;
     wakeSafetyFilter(self.deps);
@@ -548,6 +552,7 @@ export async function queryLoop(
       const otherPrincipal = otherPrincipalOf(toolTrustOrigin, activeApprovalReasonPrefix) || isStagedTurnSource(stagedOrigin);
       turnExtensionPolicyContext.enterWith(Object.freeze({
         ...inherited,
+        get approvalSurface() { return approvalSurfaceNow(self.deps, effectiveSessionId, bounds.remoteControllerAuthority); },
         allowExternalHooks: inherited?.allowExternalHooks !== false,
         floor: turnFloor(inherited?.floor, otherPrincipal ? otherPrincipalFloor(activeApprovalReasonPrefix ?? "This principal requires local approval for the action.", floorFromFileReads(contentNow())) : undefined),
         overlayTriggerOrigin: stagedOrigin,
@@ -1267,6 +1272,7 @@ export async function queryLoop(
               keepShellWaiting({
                 sessionId: effectiveSessionId, cwd: self.getSessionExecutionCwd(), additionalDirectories: self.getTurnAdditionalDirectories(),
                 route: () => self.deps.permissionManager?.selectConversationShellRoute(effectiveSessionId),
+                savedFileDenies: () => self.deps.permissionManager?.savedFileDenies(self.getSessionExecutionCwd()),
               });
             }
             // A prefill ends in a partial answer, so repeating it would not be a prefix of the conversation.
@@ -1928,6 +1934,7 @@ export async function queryLoop(
         toolTrustOrigin,
         effectiveSessionId,
         offeredTools(),
+        bounds.remoteControllerAuthority,
       );
       refusedToolCalls += interceptedMetaGate.denied.length;
       for (const denied of interceptedMetaGate.denied) {
@@ -2137,7 +2144,9 @@ export async function queryLoop(
       // What the person allowed for the conversation holds whatever came in, but not in a turn that a phone or a job started (owner decision 2026-12-24).
       const conversationAnswers = content.speaks === "person" && (bounds.remoteControllerAuthority === undefined || isRemoteConnection(bounds.remoteControllerAuthority))
         ? self.conversationAnswers() : undefined;
-      setTypedOwnAddresses(effectiveSessionId, typedOwnAddressesIn(self.history.getMessages(), effectiveSessionId));
+      const ofSchedule = turnExtensionPolicyContext.getStore()?.scheduleOwnAddresses;
+      setTypedOwnAddresses(effectiveSessionId, content.speaks === "schedule" ? [] : typedOwnAddressesIn(self.history.getMessages(), effectiveSessionId),
+        ofSchedule?.sessionId === effectiveSessionId ? ofSchedule.addresses : []);
       const executeOptions = {
           ...(advertisedToolNames ? { advertisedToolNames } : {}),
           onToolResult: async (result) => {
@@ -2200,7 +2209,7 @@ export async function queryLoop(
           permissionContext: {
             headless: self.deps.headless,
             start: bounds.start,
-            approvalSurface: self.deps.approvalSurface,
+            get approvalSurface() { return approvalSurfaceNow(self.deps, effectiveSessionId, bounds.remoteControllerAuthority); },
             allowedPluginIds: new Set(scope.activePluginIds),
             projectDirectories: self.deps.getAdditionalDirectories?.() ?? self.deps.additionalDirectories ?? [],
             additionalDirectories: self.getTurnAdditionalDirectories(),
@@ -2237,6 +2246,7 @@ export async function queryLoop(
                 toolTrustOrigin,
                 effectiveSessionId,
                 offeredTools(),
+                bounds.remoteControllerAuthority,
               );
               const denied = gated.denied[0];
               if (denied) {
@@ -2901,6 +2911,7 @@ export async function gateCrossAgentInterceptedMetaTools(
   trustOrigin: ToolTrustOrigin,
   sessionId: string,
   offered: OfferedTools,
+  controller?: import("../../shared/chat-origin.js").RemoteControllerAuthority,
 ): Promise<InterceptedMetaGateResult> {
   if (!approvalReasonPrefix) {
     return { approved: toolUses, denied: [] };
@@ -2915,7 +2926,7 @@ export async function gateCrossAgentInterceptedMetaTools(
       continue;
     }
 
-    const gate = self.deps.headless !== true && self.deps.approvalSurface === "unavailable" ? undefined : self.deps.approvalGate;
+    const gate = self.deps.headless !== true && approvalSurfaceNow(self.deps, sessionId, controller) === "unavailable" ? undefined : self.deps.approvalGate;
     let failure: ApprovalFailureKind | undefined = "unavailable";
     let detail: string | undefined;
     if (gate) {

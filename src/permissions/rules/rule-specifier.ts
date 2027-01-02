@@ -17,7 +17,8 @@ export type RuleSpecifier =
       wildcard: boolean;
     }
   | {
-      kind: "edit";
+      // `Edit(<path>)` or `Read(<path>)`. A read rule is saved as a deny only.
+      kind: "edit" | "read";
       // Normalized absolute path or project-relative glob, without trailing separator.
       path: string;
       // True for `Edit(<dir>/**)`: the path itself and everything under it.
@@ -66,7 +67,7 @@ export class RuleSpecifierError extends Error {
   }
 }
 
-const SPECIFIER_RE = /^(Bash|GitBash|GitBashPrefix|PowerShell|Edit|WebFetch|Network|Mcp)\(([\s\S]*)\)$/;
+const SPECIFIER_RE = /^(Bash|GitBash|GitBashPrefix|PowerShell|Edit|Read|WebFetch|Network|Mcp)\(([\s\S]*)\)$/;
 const SPECIFIER_HEAD_RE = /^[A-Za-z]+\(/;
 // Characters that would make a prefix token shell syntax rather than a word.
 const SHELL_META_RE = /[\s;&|<>()$`'"\\*?[\]{}#~!]/;
@@ -140,14 +141,15 @@ export function parseRuleSpecifier(text: string): RuleSpecifier {
   if (typeof text !== "string") throw new RuleSpecifierError(String(text), "not a string");
   if (text.length > MAX_SPECIFIER_LENGTH) throw new RuleSpecifierError(text.slice(0, 64), "too long");
   const match = SPECIFIER_RE.exec(text);
-  if (!match) throw new RuleSpecifierError(text, "expected Bash(...), GitBash(...), GitBashPrefix(...), PowerShell(...), Edit(...), WebFetch(domain:...), Network(...), Mcp(...)");
+  if (!match) throw new RuleSpecifierError(text, "expected Bash(...), GitBash(...), GitBashPrefix(...), PowerShell(...), Edit(...), Read(...), WebFetch(domain:...), Network(...), Mcp(...)");
   const [, kind, body] = match as unknown as [string, string, string];
   switch (kind) {
     case "Bash": return parseBash(text, body);
     case "GitBash": return parseBash(text, body, "exact");
     case "GitBashPrefix": return parseBash(text, body, "prefix");
     case "PowerShell": return parsePowerShell(text, body);
-    case "Edit": return parseEdit(text, body);
+    case "Edit": return parseFilePath(text, body, "edit");
+    case "Read": return parseFilePath(text, body, "read");
     case "WebFetch": return parseWebFetch(text, body);
     case "Network": return parseNetwork(text, body);
     case "Mcp": return parseMcp(text, body);
@@ -168,7 +170,7 @@ function parsePowerShell(text: string, body: string): RuleSpecifier {
   return { kind: "powershell", tokens: Object.freeze([...tokens]), wildcard };
 }
 
-function parseEdit(text: string, body: string): RuleSpecifier {
+function parseFilePath(text: string, body: string, kind: "edit" | "read"): RuleSpecifier {
   let path = body.replace(/\\/g, "/").normalize("NFC");
   if (path.split("/").some((segment) => segment.includes("**") && segment !== "**")) {
     throw new RuleSpecifierError(text, "** must be a whole path segment");
@@ -189,7 +191,7 @@ function parseEdit(text: string, body: string): RuleSpecifier {
   }
   if (path.length > 1 && /[\\/]$/.test(path)) throw new RuleSpecifierError(text, "path must not end with a separator");
   if (path.includes("\0")) throw new RuleSpecifierError(text, "path contains NUL");
-  return { kind: "edit", path, recursive };
+  return { kind, path, recursive };
 }
 
 function parseWebFetch(text: string, body: string): RuleSpecifier {
@@ -247,7 +249,7 @@ export function formatRuleSpecifier(spec: RuleSpecifier): string {
     case "bash": return spec.gitBash === undefined ? `Bash(${[...spec.tokens, ...(spec.wildcard ? ["*"] : [])].join(" ")})`
       : `${spec.gitBash === "prefix" ? "GitBashPrefix" : "GitBash"}(${spec.tokens.join(" ")})`;
     case "powershell": return `PowerShell(${[...spec.tokens, ...(spec.wildcard ? ["*"] : [])].join(" ")})`;
-    case "edit": return `Edit(${spec.recursive ? `${spec.path === "/" ? "" : spec.path}/**` : spec.path})`;
+    case "edit": case "read": return `${spec.kind === "edit" ? "Edit" : "Read"}(${spec.recursive ? `${spec.path === "/" ? "" : spec.path}/**` : spec.path})`;
     case "webfetch": return `WebFetch(domain:${spec.subdomains ? "*." : ""}${spec.host}${spec.port === undefined ? "" : `:${spec.port}`})`;
     case "network": return `Network(${spec.subdomains ? "*." : ""}${spec.host}${spec.port === undefined ? "" : `:${spec.port}`})`;
     case "mcp": return `Mcp(${spec.server}${spec.tool === undefined ? "" : `:${spec.tool}`})`;
@@ -282,7 +284,7 @@ export function normalizeRuleSpecifierInput(text: string): string {
 }
 
 // Storage admits only rule kinds wired into the host decision path.
-export const ENFORCED_RULE_KINDS: ReadonlySet<RuleSpecifierKind> = new Set(["bash", "powershell", "edit", "webfetch", "network", "mcp"]);
+export const ENFORCED_RULE_KINDS: ReadonlySet<RuleSpecifierKind> = new Set(["bash", "powershell", "edit", "read", "webfetch", "network", "mcp"]);
 
 // Match a destination hostname and its effective transport port.
 export function matchesWebFetchHost(spec: Extract<RuleSpecifier, { kind: "webfetch" | "network" }>, host: string, port?: number): boolean {

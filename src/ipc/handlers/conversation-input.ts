@@ -159,6 +159,7 @@ export class ConversationInputBinding {
   private intent: { ids: ReadonlySet<string>; keyboardIntent?: VerifiedUserKeyboardIntent; interrupting: boolean } | undefined;
   private stopRequested = false;
   private settlementStopRequested = false;
+  private releaseRequested = false;
   private cleanup: (() => void)[] = [];
   private revision = 0;
   private lastState: ConversationInputState | undefined;
@@ -177,6 +178,7 @@ export class ConversationInputBinding {
       this.intent = undefined;
       this.stopRequested = false;
       this.settlementStopRequested = false;
+      this.releaseRequested = false;
       this.epoch = epoch;
     }
     return this.queue;
@@ -201,7 +203,9 @@ export class ConversationInputBinding {
   observeOutcome(result: unknown): void {
     const queue = this.current();
     const stopped = this.stopRequested;
+    const release = this.releaseRequested;
     this.stopRequested = false;
+    this.releaseRequested = false;
     if (result && typeof result === "object" && "projectWorkRevoked" in result && result.projectWorkRevoked === true) {
       queue.retire();
       this.intent = undefined;
@@ -215,7 +219,17 @@ export class ConversationInputBinding {
       && (result instanceof Error || (stopReason !== undefined && stopReason !== "end_turn"))) {
       this.intent = undefined;
       queue.pause();
-    }
+    } else if (release && !stopped && stopReason === "end_turn") queue.resume();
+  }
+
+  waiting() {
+    const { rows, paused } = this.current().snapshot();
+    return { count: rows.length, held: paused };
+  }
+
+  releaseAfterAnswer(): void {
+    this.current();
+    this.releaseRequested = true;
   }
 
   settleDeferredStop(): void {

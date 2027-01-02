@@ -3,6 +3,8 @@
 
 
 import { t } from "../i18n/index.js";
+import { currentEffectGateContext } from "../permissions/effect-enforcement.js";
+import { nobodyToAsk } from "../shared/turn-start.js";
 import { createDynamicTool, toolErrorResult, type Tool } from "./base.js";
 import { MAX_PLACEHOLDER_LENGTH } from "../shared/ask-user-question-limits.js";
 import {
@@ -123,8 +125,10 @@ export function createAskUserQuestionTool(deps: AskUserQuestionToolDeps): Tool {
       },
     },
     execute: async (rawInput, ctx) => {
-      // Refuse unattended questions before validation; an unwatched renderer cannot answer and would hold the gate until timeout.
-      if (execTurnRequested(process.argv)) {
+      // Answer a question that nobody can be asked before validation: a command-line run, and a call that has nobody to ask
+      // (a schedule whose chat no window shows, a template stage). Its card would reach a window that nobody watches and,
+      // since an unanswered card may wait without end, hold the conversation and every later run of the schedule.
+      if (execTurnRequested(process.argv) || nobodyToAsk(currentEffectGateContext())) {
         return {
           output: JSON.stringify({
             answers: [],

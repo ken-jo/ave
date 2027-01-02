@@ -180,6 +180,20 @@ function wrappedStarts(argv: readonly string[], start: number, parameters: Set<n
   return found;
 }
 
+/** From `start` to where the command ends: `find` ends the one it runs with a `;` or `{} +`. */
+function commandFrom(words: readonly string[], start: number): string[] {
+  const find = words.findIndex((word) => /find/iu.test(word) && plainName(word) === "find");
+  const end = find < 0 || start <= find ? -1 : words.findIndex((word, at) => at > start && (word === ";" || word === "+" && words[at - 1] === "{}"));
+  return [plainName(words[start] ?? ""), ...words.slice(start + 1, end < 0 ? undefined : end)];
+}
+
+/** The commands that this one starts itself, without those that they start in turn. What PowerShell or cmd gets is no Bash command. */
+export function startsDirectly(argv: readonly string[]): string[][] {
+  const runner = plainName(argv[0] ?? "");
+  if (runner !== "busybox" && OTHER_SHELLS.has(runner)) return [];
+  return [...new Set([...startsOf(argv, 0), ...wrappedStarts(argv, 0, new Set())])].slice(0, MAX_STARTS).map((start) => commandFrom(argv, start));
+}
+
 /** The command and, behind each runner in it, the command that it starts, every one under its plain name. With `wrappers`, also the command behind a wrapper. */
 function startedCommands(argv: readonly string[], wrappers = false): string[][] {
   // `-mpipx` is `-m pipx`.
@@ -192,10 +206,7 @@ function startedCommands(argv: readonly string[], wrappers = false): string[][] 
       if (parameters.has(start)) parameters.add(next);
     }
   }
-  // `find` ends the command it runs with a `;` or `{} +`.
-  const find = words.findIndex((word) => /find/iu.test(word) && plainName(word) === "find");
-  const end = (start: number) => find < 0 || start <= find ? -1 : words.findIndex((word, at) => at > start && (word === ";" || word === "+" && words[at - 1] === "{}"));
-  return [...starts].map(start => [plainName(words[start] ?? ""), ...words.slice(start + 1, end(start) < 0 ? undefined : end(start))]);
+  return [...starts].map((start) => commandFrom(words, start));
 }
 
 /** Code in the arguments or on standard input counts like a script file (owner decision 2026-12-31). `at`: the words that hold it. */
@@ -674,6 +685,11 @@ function textWords(name: string, args: readonly string[]): string[] {
   return !settled && TEXT_WRAPPERS.has(name) ? args.filter(mayBeText) : [];
 }
 
+/** The shell texts that this command hands on itself: `watch 'text'`, `flock f -c 'text'`, `env -S 'text' word`. */
+export function textsDirectly(argv: readonly string[]): string[] {
+  return wrappedTexts(plainName(argv[0] ?? ""), argv.slice(1));
+}
+
 /** The texts that the wrapper itself splits and runs: `flock f -c 'text'`, `env -S 'text' word`. */
 function wrappedTexts(name: string, args: readonly string[]): string[] {
   if (name === "ssh") return [remoteText(args)].filter(Boolean);
@@ -697,6 +713,8 @@ interface WorkCommand {
   argv: readonly string[];
   /** Ave has no grammar for the program, so each argument may name a path. */
   unknown: boolean;
+  /** This shell runs it as a read, such as `sort` without an output file. */
+  reads?: true;
   /** The arguments of an unknown program without the code among them, and that code: text, as in a script file, but for the files it names. */
   operands?: readonly string[];
   code?: readonly string[];
@@ -766,14 +784,29 @@ function losesWork(argv: readonly string[]): boolean {
   return startedCommands(argv).some(started => isDestructiveShellArgv(started) || noReusableRuleReason(started) !== null);
 }
 
+/** Runners that change only when, how long or how eagerly a command runs, or which variables it has. */
+const PLAIN_RUNNERS = new Set(["timeout", "nice", "nohup", "env"]);
+
+/** Where the command behind a plain runner starts, and the variables that `env` sets for it. Any other form has no answer. */
+export function behindPlainRunner(argv: readonly string[]): { start: number; sets: (readonly [string, string])[] } | undefined {
+  const name = argv[0] ?? "";
+  if (!PLAIN_RUNNERS.has(name)) return undefined;
+  const { index, code, ordinaryAsk, candidateRange } = wrapperCommand(argv, 1, 0);
+  const own = argv.slice(1, index);
+  return index >= argv.length || code || ordinaryAsk || candidateRange || name === "env" && own.some((word) => !/^[A-Za-z_]\w*=/u.test(word)) ? undefined
+    : { start: index, sets: name === "env" ? own.map((word) => [word.slice(0, word.indexOf("=")), word.slice(word.indexOf("=") + 1)] as const) : [] };
+}
+
 export function planWorkCommand(
   argv: readonly string[], raw: readonly string[], dialect: WorkDialect, stdin: boolean,
   targets: readonly string[] = [], assignments: readonly (readonly [name: string, value: string])[] = [], reads = false, input: readonly string[] = [],
   standard: Input = stdin ? "unread" : undefined,
 ): WorkCommand | undefined {
   if (assignments.some(([name, value]) => STARTUP_VARIABLE.test(name) || ENVIRONMENT_SELECTORS.test(name) || selectsExecutionTarget(`${name}=${value}`))) return undefined;
-  const command: WorkCommand = { kind: "command", argv, unknown: false, targets, values: assignments.map(([, value]) => value) };
+  const command: WorkCommand = { kind: "command", argv, unknown: false, ...(reads ? { reads: true as const } : {}), targets, values: assignments.map(([, value]) => value) };
   if (argv.length === 0) return command;
+  const behind = dialect === "bash" ? behindPlainRunner(argv) : undefined;
+  if (behind) return planWorkCommand(argv.slice(behind.start), raw.slice(behind.start), dialect, stdin, targets, [...assignments, ...behind.sets], reads, input, standard);
   if (SHELLS.includes(plainName(argv[0] ?? ""))) return planShellCommand(argv, command, standard);
   if (losesWork(argv) && !isPlainTransfer(argv, dialect)) return undefined;
   const proof = proveStaticArgv(argv, dialect, raw);
@@ -892,13 +925,13 @@ function every(plan: WorkPlan, test: (command: WorkCommand) => boolean): boolean
   return "parts" in plan ? plan.parts.every(part => every(part, test)) : every(plan.left, test) && every(plan.right, test);
 }
 
-/** Beyond unknown programs and transfers the plan only reads, prints or changes folder. */
-export function onlyRunsAndTransfers(plan: WorkPlan, dialect: WorkDialect): boolean {
+/** Beyond unknown programs and transfers the plan only reads, prints or changes folder, or makes a change that `alsoRuns` lets go on. */
+export function onlyRunsAndTransfers(plan: WorkPlan, dialect: WorkDialect, alsoRuns: (argv: readonly string[]) => boolean = () => false): boolean {
   return every(plan, command => {
     if (command.targets.some(target => target !== "/dev/null")) return false;
-    if (command.unknown || command.enters !== undefined || command.argv.length === 0 || isTransfer(command.argv, dialect)) return true;
+    if (command.unknown || command.reads || command.enters !== undefined || command.argv.length === 0 || isTransfer(command.argv, dialect)) return true;
     const proof = proveStaticArgv(command.argv, dialect);
-    return proof.kind !== "static-complete" || !proof.changesState;
+    return proof.kind !== "static-complete" || !proof.changesState || alsoRuns(command.argv);
   });
 }
 

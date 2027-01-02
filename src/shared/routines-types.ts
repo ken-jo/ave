@@ -113,6 +113,8 @@ export interface RoutineRecord {
   prePrompt?: string;
   /** Host receipt for the exact prompt typed in the local routine editor. */
   skillMemoryOwnerPromptDigest?: string;
+  /** Digest of the task text as the person last saved it in Ave's window. It opens the addresses of this computer that the text holds. */
+  personPromptDigest?: string;
   title?: string;
   /** Shown as OS notification title when execution === "notification-only". */
   notificationTitle?: string;

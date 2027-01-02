@@ -397,6 +397,7 @@ const OWNER_FILES = [
   "main/workflow-run-store.ts",
   "main/storage/feature-namespace.ts",
   "lib/atomic-file.ts",
+  "lib/recovery-copy.ts",
   "main/storage/rewrite-keeping-bytes.ts",
   "work-board/activity-log.ts",
   "work-board/workflow/run-state.ts",

@@ -1,12 +1,15 @@
 import { testSurface } from "../../__tests__/support/approval-surface.js";
+import { AskUserQuestionGate } from "../../main/ask-user-question-gate.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Agent as HttpAgent, request as httpRequest } from "node:http";
 import { reserveTailnetFixturePort } from "../../__tests__/support/tailnet-fixture-port.js";
 import { createRequire } from "node:module";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PermissionManager } from "../../permissions/permission-manager.js";
+import { setShellSandboxRequestedAtBoot } from "../../permissions/sandbox-capability.js";
 import {
   isAuthorizedTailnetController,
   isAuthorizedTailnetObserver,
@@ -85,6 +88,7 @@ afterEach(async () => {
 });
 
 interface FixtureOptions {
+  readonly waitingMessages?: Parameters<typeof startTailnetSurfaceServer>[0]["waitingMessages"];
   readonly port?: number;
   readonly probeOwnerIdentity?: () => Promise<import("../../main/tailnet-owner-policy.js").TailnetOwnerIdentityEvidence>;
   readonly ownerIdentityError?: (login: string, evidence: import("../../main/tailnet-owner-policy.js").TailnetOwnerIdentityEvidence) => import("../../shared/tailnet-sharing.js").TailnetOwnerIdentityErrorCode | null;
@@ -130,6 +134,7 @@ async function fixture(options: FixtureOptions = {}) {
     ...(options.maxWebReadRequestsPerWindow === undefined
       ? {} : { maxWebReadRequestsPerWindow: options.maxWebReadRequestsPerWindow }),
     isConversationBusy: () => false,
+    ...(options.waitingMessages === undefined ? {} : { waitingMessages: options.waitingMessages }),
     ...(options.maxConnections === undefined ? {} : { maxConnections: options.maxConnections }),
     ...(options.maxStreamLifetimeMs === undefined
       ? {}
@@ -2356,6 +2361,9 @@ it("refuses the live listener through an agent egress relay while the paired Web
 });
 
 interface PairedWorkOptions {
+  askUserQuestionGate?: AskUserQuestionGate;
+  permissionManager?: PermissionManager;
+  waitingMessages?: FixtureOptions["waitingMessages"];
   readonly verifyServeTarget?: () => Promise<boolean>;
   readonly probeOwnerIdentity?: FixtureOptions["probeOwnerIdentity"];
   readonly ownerIdentityError?: FixtureOptions["ownerIdentityError"];
@@ -2375,11 +2383,14 @@ async function pairedWorkFixture(h: Awaited<ReturnType<typeof stageRunHarness>>,
   const runtime = createTailnetWorkDecisions({
     workBoardStore: h.board, workBoardEngine: h.engine, workflowTemplateStore: h.templates, routinesStore: routines,
     settingsService: { get: key => DEFAULT_SETTINGS[key] }, toolRegistry: new ToolRegistry(), approvalGate,
+    ...(options.askUserQuestionGate ? { askUserQuestionGate: options.askUserQuestionGate } : {}),
+    ...(options.permissionManager ? { permissionManager: options.permissionManager } : {}),
   });
   if (!runtime) throw new Error("Work decision runtime unavailable");
   const list = vi.fn(runtime.list);
   const { server } = await fixture({
     pairedSharing: sharing.authorizer,
+    ...(options.waitingMessages ? { waitingMessages: options.waitingMessages } : {}),
     ...(options.probeOwnerIdentity ? { probeOwnerIdentity: options.probeOwnerIdentity } : {}),
     ...(options.ownerIdentityError ? { ownerIdentityError: options.ownerIdentityError } : {}),
     web: { origin: WEB_ORIGIN, workDecisions: { ...runtime, list, verifyServeTarget: options.verifyServeTarget ?? (async () => true), receipts: createReceiptStore() } },
@@ -2565,6 +2576,124 @@ describe("app-control cards on the paired owner page", () => {
       if (way === "a desktop answer") expect((await page.read()).outputCards).toEqual([{ requestId: card.requestId, resolvedBy: "desk" }]);
       expect(page.host.port.deleteConversations).not.toHaveBeenCalled();
     }));
+
+  const ask = (sessionId: string) => ({
+    id: crypto.randomUUID(), sessionId, category: "tool" as const, kind: "tool" as const, toolName: "calendar_create", toolCategory: "write" as const, source: "mcp" as const,
+    args: { title: "<b>Lunch</b>" }, reason: "Adds an event", createdAt: 1, trustOrigin: "llm-tool-arg",
+  });
+
+  it("lists and answers the approval card of the conversation it shows, and of no other", () => withPage({}, async (page) => {
+    void page.gate.requestAndWait(ask("another-conversation"));
+    expect((await page.read()).outputCards ?? []).toEqual([]);
+    const decided = page.gate.requestAndWait(ask(CONVERSATION_ID));
+    const { scope, card } = await page.offered();
+    expect(card.content).toMatchObject({ kind: "approval", choices: ["deny-once", "allow-once"], argsText: expect.stringContaining("<b>Lunch</b>") });
+    const desktop = page.desktopCards.find(({ id }) => id === card.requestId);
+    for (const secret of [desktop?.hmac, desktop?.nonce]) expect(JSON.stringify(card.content)).not.toContain(secret);
+    expect(await (await page.post(scope, card.handle, "allow-once")).json()).toEqual({ ok: true, kind: "output-execution-card" });
+    await expect(decided).resolves.toMatchObject({ choice: "allow-once" });
+    expect((await page.read()).outputCards).toEqual([{ requestId: card.requestId, resolvedBy: "tailnet-surface" }]);
+  }));
+
+  it("neither shows the card to a page that may only send messages nor takes its answer", () => withPage({}, async (page) => {
+    void page.gate.requestAndWait(ask(CONVERSATION_ID));
+    const { scope, card } = await page.offered();
+    const sendsOnly: Record<string, string> = { ...page.outputHeaders };
+    for (const [name, value] of Object.entries(tailnetRoleHeaders(["observer", "controller"]))) sendsOnly[name] = value;
+    expect((await page.read(sendsOnly)).outputCards).toBeUndefined();
+    const refused = await page.post(scope, card.handle, "allow-once", sendsOnly);
+    expect(refused.status).toBe(403);
+    expect(page.gate.pendingCount).toBe(1);
+  }));
+
+  it("says how many messages wait at the computer, and nothing when none does", async () => {
+    let waiting = { count: 2, held: true };
+    await withPage({ waitingMessages: (conversationId) => conversationId === CONVERSATION_ID ? waiting : undefined }, async (page) => {
+      expect((await page.read()).waitingMessages).toEqual({ count: 2, held: true });
+      waiting = { count: 0, held: true };
+      expect((await page.read()).waitingMessages).toBeUndefined();
+    });
+  });
+
+  it("turns isolation off and on for its conversation, for the owner's paired device only and until the pairing ends", async () => {
+    setShellSandboxRequestedAtBoot(true);
+    const dir = mkdtempSync(join(tmpdir(), "page-isolation-"));
+    try {
+      const permissionManager = new PermissionManager(join(dir, "permissions.json"));
+      await withPage({ permissionManager }, async (page) => {
+        const change = async (input: unknown, headers: Record<string, string> = page.outputHeaders, scope?: string) => fetch(url(page.server, "/tailnet/v2/web/work-decisions"), {
+          method: "POST", headers: { ...headers, "Content-Type": "application/json" },
+          body: JSON.stringify({ id: crypto.randomUUID(), scope: scope ?? (await page.read()).scope, kind: "isolation", input }),
+        });
+        if (process.platform === "win32") {
+          expect((await page.read()).isolationOff).toBeUndefined();
+          expect(await (await change({ off: true })).json()).toEqual({ ok: false, error: "isolation-unavailable" });
+          return;
+        }
+        expect((await page.read()).isolationOff).toBe(false);
+        const sendsOnly = { ...page.outputHeaders, ...tailnetRoleHeaders(["observer", "controller"]) };
+        const noCsrf = Object.fromEntries(Object.entries(page.outputHeaders).filter(([name]) => !/csrf/iu.test(name)));
+        expect((await page.read(sendsOnly)).isolationOff).toBeUndefined();
+        expect((await change({ off: true }, sendsOnly)).status).toBe(403);
+        expect((await change({ off: true }, noCsrf)).status).toBe(403);
+        expect((await change({ off: true }, page.outputHeaders, (await page.read()).scope.replace(/.$/u, (last) => last === "0" ? "1" : "0"))).status).toBe(409);
+        for (const malformed of [{}, { off: "yes" }, { off: true, conversationId: "other" }]) expect((await change(malformed)).status).toBe(400);
+        expect(permissionManager.conversationShellRoute(CONVERSATION_ID)).toBe("contained");
+
+        expect(await (await change({ off: true })).json()).toEqual({ ok: true, kind: "isolation" });
+        expect((await page.read()).isolationOff).toBe(true);
+        expect(permissionManager.conversationShellRoute(CONVERSATION_ID)).toBe("host");
+        expect(permissionManager.conversationShellRoute("other")).toBe("contained");
+        expect(page.log).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "isolation", decision: "off", origin: "tailnet-surface" }));
+        await change({ off: false });
+        expect(permissionManager.conversationShellRoute(CONVERSATION_ID)).toBe("contained");
+
+        await change({ off: true });
+        page.sharing.revoke();
+        expect(permissionManager.conversationShellRoute(CONVERSATION_ID)).toBe("contained");
+      });
+    } finally {
+      setShellSandboxRequestedAtBoot(false);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("lists and takes the answer to a question of the conversation it shows", async () => {
+    let pages: ApprovalGate | undefined;
+    const questions = new AskUserQuestionGate(() => null, undefined, undefined, {
+      hasPageRecipient: (sessionId) => pages?.hasPageRecipient(sessionId) === true,
+      pageShowsConversation: (page, sessionId) => pages?.pageShowsConversation(page, sessionId) === true,
+    });
+    await withPage({ askUserQuestionGate: questions }, async (page) => {
+      pages = page.gate;
+      expect((await page.read()).questionCards).toEqual([]);
+      const answered = questions.ask({ sessionId: CONVERSATION_ID, questions: [{ question: "Which <b>one</b>?", choices: ["First", "Second"] }] });
+      const { scope, questionCards } = await page.read();
+      expect(questionCards).toEqual([{ requestId: expect.any(String), questions: [{ question: "Which <b>one</b>?", choices: ["First", "Second"] }] }]);
+      const answer = (input: unknown, headers = page.outputHeaders) => fetch(url(page.server, "/tailnet/v2/web/work-decisions"), {
+        method: "POST", headers: { ...headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ id: crypto.randomUUID(), scope, kind: "question-card", input }),
+      });
+      const requestId = questionCards?.[0]?.requestId;
+      const sendsOnly = { ...page.outputHeaders, ...tailnetRoleHeaders(["observer", "controller"]) };
+      expect((await page.read(sendsOnly)).questionCards).toBeUndefined();
+      expect((await answer({ requestId, answers: [{ choice: "First" }] }, sendsOnly)).status).toBe(403);
+      for (const malformed of [{ requestId }, { requestId, answers: [] }, { requestId, answers: [{ choice: 1 }] }, { requestId, answers: [{ other: "x" }] }, { requestId, dismissed: true, answers: [{}] }]) {
+        expect((await answer(malformed)).status).toBe(400);
+      }
+      expect(await (await answer({ requestId, answers: [{ choice: "Third" }] })).json()).toEqual({ ok: false, error: "question-card-unavailable" });
+      expect(await (await answer({ requestId, answers: [{ choice: "Second" }] })).json()).toEqual({ ok: true, kind: "question-card" });
+      await expect(answered).resolves.toMatchObject({ answers: [{ choice: "Second" }] });
+      expect((await page.read()).questionCards).toEqual([]);
+    });
+  });
+
+  it.each(["allow-always", "deny-always", "allow-project"])("does not take \"%s\", which would change the rules", (choice) => withPage({}, async (page) => {
+    void page.gate.requestAndWait(ask(CONVERSATION_ID));
+    const { scope, card } = await page.offered();
+    expect((await page.post(scope, card.handle, choice as "allow-once")).status).toBe(400);
+    expect(page.gate.pendingCount).toBe(1);
+  }));
 
   it("refuses a page Allow whose target changed after the card", () => withPage({}, async (page) => {
     const { pending } = await page.openCard();
@@ -3232,11 +3361,13 @@ describe("phone work reviews", () => {
     language = "en-US",
     grantedRoles: readonly ("observer" | "controller" | "work-decision")[] = roles,
     outputSnapshot?: NonNullable<TailnetWebOptions["workDecisions"]>["outputSnapshot"],
+    waitingMessages?: FixtureOptions["waitingMessages"],
   ) {
     const sharing = pairedSharing({ observe: true, control: true });
     const received: TailnetWorkDecisionRequest[] = [];
     const decisions = new EventTarget();
     const { server } = await fixture({
+      waitingMessages,
       pairedSharing: sharing.authorizer,
       web: { origin: WEB_ORIGIN, workDecisions: {
         decide: async decision => {
@@ -3319,6 +3450,8 @@ describe("phone work reviews", () => {
         expect(document.querySelector('meta[name="viewport"]')?.getAttribute("content")).toContain("width=device-width");
         const style = document.querySelector("style");
         expect(style?.textContent).toContain("color-scheme: light dark");
+        const halo = /--signal-halo: [^;]+;/;
+        expect(halo.exec(style?.textContent ?? "")?.[0]).toBe(halo.exec(readFileSync("src/styles.css", "utf8"))?.[0]);
         for (const element of [style, ...document.scripts]) expect(session.csp).toContain(`'nonce-${element?.nonce}'`);
         for (const view of views) expect(section?.querySelector(`[data-work-kind="${view.kind}"]`)).not.toBeNull();
         for (const evidence of [
@@ -3341,6 +3474,43 @@ describe("phone work reviews", () => {
       expect(browser.window.document.getElementById("work-reviews")?.hidden).toBe(true);
       expect(browser.window.document.querySelector("[data-work-kind]")).toBeNull();
       expect(requests.filter(request => request.method === "POST")).toHaveLength(0);
+    } finally {
+      browser.window.close();
+    }
+  });
+
+  it("shows what waits and the isolation switch with its warning, and asks for the change once", async () => {
+    let off: boolean | undefined = false;
+    let waiting = { count: 2, held: true };
+    let answer: () => TailnetWorkDecisionResponse = () => ({ ok: false, error: "isolation-unavailable" });
+    const { browser, received, waitForDecisions } = await openPhoneReviews([], () => answer(), "ko-KR", roles,
+      async () => () => ({ outputCards: [], isolationOff: off }), () => waiting);
+    try {
+      const at = (id: string) => browser.window.document.getElementById(id);
+      const box = at("isolation-off") as HTMLInputElement;
+      const shown = () => ({ waiting: at("waiting")?.hidden ? "" : at("waiting")?.textContent, isolation: !at("isolation")?.hidden, off: box.checked, warning: !at("isolation-effect")?.hidden });
+      const HELD = "메시지 2개 대기 중 · 메시지를 보내면 그 답변 뒤에 이어서 보냅니다";
+      await waitForPhoneDom(browser, () => expect(shown()).toEqual({ waiting: HELD, isolation: true, off: false, warning: false }));
+      expect(at("isolation")?.textContent).toBe("이 대화의 명령을 격리 없이 실행");
+
+      box.click();
+      await waitForDecisions(1);
+      expect(received[0]).toMatchObject({ kind: "isolation", input: { off: true } });
+      await waitForPhoneDom(browser, () => expect(at("command-status")?.textContent).toBe("격리 설정을 바꾸지 못했습니다. 다시 시도하세요."));
+      await waitForPhoneDom(browser, () => expect(shown()).toMatchObject({ off: false, warning: false }));
+
+      answer = () => { off = true; return { ok: true, kind: "isolation" }; };
+      box.click();
+      await waitForDecisions(2);
+      await waitForPhoneDom(browser, () => expect(shown()).toEqual({ waiting: HELD, isolation: true, off: true, warning: true }));
+      expect(at("isolation-effect")?.textContent).toContain("외부 통신 프록시는 적용되지 않으며");
+
+      waiting = { count: 1, held: false };
+      answer = () => { off = undefined; return { ok: true, kind: "isolation" }; };
+      await waitForPhoneDom(browser, () => expect(box.disabled).toBe(false));
+      box.click();
+      await waitForDecisions(3);
+      await waitForPhoneDom(browser, () => expect(shown()).toEqual({ waiting: "메시지 1개 대기 중", isolation: false, off: false, warning: false }));
     } finally {
       browser.window.close();
     }
@@ -3373,6 +3543,92 @@ describe("phone work reviews", () => {
       expect(projection).toHaveBeenCalledWith(expect.objectContaining({ outputPage: expect.objectContaining({ id: expect.any(String) }) }));
       await waitForPhoneDom(browser, () => expect(card?.textContent).toContain("Resolved by phone"));
       expect(card?.querySelector("button, pre")).toBeNull();
+    } finally { browser.window.close(); }
+  });
+
+  it.each([
+    ["en", ["Allow for this conversation", "Deny", "Allow once"], "Allowing is possible at the computer."],
+    ["ko", ["이번 대화 동안 허용", "거부", "한 번만 허용"], "허용은 컴퓨터에서 할 수 있습니다."],
+  ])("draws the conversation's approval cards at the conversation (%s)", async (language, labels, atComputer) => {
+    const requestId = crypto.randomUUID();
+    const handle = `${requestId}.${Date.now() + 30_000}.${"f".repeat(64)}`;
+    const content = { kind: "approval", title: "Run this command?", text: "npm test \u202E<img src=x>", reason: "Needs approval", argsText: "{}", folder: "~/work", isolation: "Isolated", choices: ["allow-session", "deny-once", "allow-once"] } as const;
+    const projection = vi.fn(async (): Promise<TailnetOutputSnapshot> => () => ({ outputCards: [
+      { requestId, handle, content }, { requestId: crypto.randomUUID(), handle, content: { ...content, title: "Change the settings?", choices: ["deny-once"], allowAtComputer: true } },
+    ] }));
+    const { browser, received, waitForDecisions } = await openPhoneReviews([], () => ({ ok: true, kind: "output-execution-card" }), language, roles, projection);
+    try {
+      const { document } = browser.window;
+      expect(document.querySelector("#output-execution-cards article")).toBeNull();
+      const [card, computerOnly] = document.querySelectorAll("#approval-cards article");
+      const buttons = [...card?.querySelectorAll("button") ?? []];
+      expect(buttons.map(({ textContent }) => textContent)).toEqual(labels);
+      expect(card?.querySelector("pre")?.textContent).toBe("npm test ⟨U+202E⟩<img src=x>");
+      expect(card?.querySelector("img")).toBeNull();
+      for (const shown of ["Run this command?", "~/work", "Isolated", "Needs approval"]) expect(card?.textContent).toContain(shown);
+      expect([...computerOnly?.querySelectorAll("button") ?? []].map(({ textContent }) => textContent)).toEqual([labels[1]]);
+      expect(card?.textContent).not.toContain(atComputer);
+      expect(computerOnly?.textContent).toContain(atComputer);
+      buttons[0]?.click();
+      await waitForDecisions(1);
+      expect(received[0]).toMatchObject({ kind: "output-execution-card", input: { handle, choice: "allow-session" } });
+    } finally { browser.window.close(); }
+  });
+
+  it("sends one answer for each start without isolation, and only once every one has its answer", async () => {
+    const requestId = crypto.randomUUID();
+    const handle = `${requestId}.${Date.now() + 30_000}.${"b".repeat(64)}`;
+    const start = (id: string, label: string) => ({ id, label, detail: ["Extension"], choices: [{ choice: "yes" as const, label: "허용" }, { choice: "no" as const, label: "시작 안 함" }] });
+    const content = { kind: "approval", title: "OS 격리 없이 시작할까요?", text: "", reason: "r", argsText: "{}", isolation: "없음", starts: [start("a", "Weather"), start("b", "Maps <img src=x>")], choices: ["deny-once", "allow-once"] } as const;
+    const projection = vi.fn(async (): Promise<TailnetOutputSnapshot> => () => ({ outputCards: [{ requestId, handle, content }] }));
+    const { browser, received, waitForDecisions } = await openPhoneReviews([], () => ({ ok: true, kind: "output-execution-card" }), "ko", roles, projection);
+    try {
+      const card = browser.window.document.querySelector("#approval-cards article");
+      const button = (selector: string, index = 0) => card?.querySelectorAll<HTMLButtonElement>(selector)[index];
+      expect(card?.textContent).toContain("없음");
+      expect(card?.querySelector("img")).toBeNull();
+      expect([button("[data-work-action]")?.textContent, button("[data-work-action]", 1)?.textContent]).toEqual(["모두 시작 안 함", "확인"]);
+      const confirm = button("[data-work-action=approve]");
+      button("[data-start=yes]")?.click();
+      expect(confirm?.disabled).toBe(true);
+      button("[data-start=no]", 1)?.click();
+      expect(confirm?.disabled).toBe(false);
+      confirm?.click();
+      await waitForDecisions(1);
+      expect(received[0]).toMatchObject({ kind: "output-execution-card", input: { handle, choice: "allow-once", starts: { a: "yes", b: "no" } } });
+    } finally { browser.window.close(); }
+  });
+
+  it("draws a question, sends the picked labels and keeps what was picked while the page asks for news", async () => {
+    const requestId = crypto.randomUUID();
+    const projection = vi.fn(async (): Promise<TailnetOutputSnapshot> => () => ({ outputCards: [], questionCards: [{ requestId, questions: [
+      { question: "Which one? <img src=x>", choices: ["First", "Second"], recommendedIndex: 1 },
+      { question: "Which of these?", choices: ["A", "B", "C"], allowMultiple: true, allowFreeText: true },
+    ] }] }));
+    const { browser, received, waitForDecisions } = await openPhoneReviews([], () => ({ ok: true, kind: "question-card" }), "ko", roles, projection);
+    try {
+      const { document, Event } = browser.window;
+      const card = document.querySelector("#approval-cards article");
+      expect(card?.querySelector("img")).toBeNull();
+      const [skip, send] = card?.querySelectorAll("button") ?? [];
+      expect([skip?.textContent, send?.textContent]).toEqual(["건너뛰기", "보내기"]);
+      expect(send?.disabled).toBe(true);
+      const input = (index: number) => card?.querySelectorAll<HTMLInputElement>("input")[index];
+      input(1)?.click();
+      expect(send?.disabled).toBe(true);
+      input(2)?.click();
+      input(4)?.click();
+      const typed = input(5);
+      if (!typed) throw new Error("Expected a text field");
+      typed.value = " and one more ";
+      typed.dispatchEvent(new Event("input", { bubbles: true }));
+      refreshPhoneReviews(browser);
+      await waitForPhoneDom(browser, () => expect(projection.mock.calls.length).toBeGreaterThan(1));
+      expect(document.querySelector("#approval-cards article")).toBe(card);
+      expect(send?.disabled).toBe(false);
+      send?.click();
+      await waitForDecisions(1);
+      expect(received[0]).toMatchObject({ kind: "question-card", input: { requestId, answers: [{ choice: "Second" }, { choices: ["A", "C"], freeText: "and one more" }] } });
     } finally { browser.window.close(); }
   });
 
@@ -3571,7 +3827,9 @@ describe("phone work reviews", () => {
   }
 
   function refreshPhoneReviews(browser: PhoneReviewBrowser) {
-    browser.window.document.getElementById("work-review-refresh")?.click();
+    // The page asks by itself; coming back to it asks at once.
+    Object.defineProperty(browser.window.document, "visibilityState", { configurable: true, value: "visible" });
+    browser.window.document.dispatchEvent(new browser.window.Event("visibilitychange"));
   }
 
   function recentPhoneResults(browser: PhoneReviewBrowser) {
@@ -4064,6 +4322,8 @@ describe("phone work reviews", () => {
         case "stage": return { ok: true, kind: decision.kind, status: action === "reject" ? "rejected" : "approved" };
         case "join":
         case "output-execution-card":
+        case "question-card":
+        case "isolation":
         case "output-retry":
         case "requested-output": return { ok: true, kind: decision.kind };
         case "template-confirmation": return { ok: true, kind: decision.kind, pin };

@@ -47,7 +47,7 @@ it.runIf(POSIX)(
       expect(home).not.toBe(hostHome);
       expect(existsSync(home)).toBe(true);
 
-      const result = await spawnWithSandbox(command, cwd, [cwd], 15, prepared,
+      const result = await spawnWithSandbox(command, cwd, [cwd], 15, prepared, undefined, undefined,
         undefined, undefined, undefined, undefined, undefined, getHostShellExecutionPlan());
       expect(result).toMatchObject({ isError: false, metadata: { sandboxed: true, returncode: 0 } });
       expect(result.output.split(/\r?\n/)).toContain(`HOME=${home}`);
