@@ -1,3 +1,5 @@
+import type { ExtensionStartChoice } from "./permissions-events.js";
+
 export interface RequestedOutputGateBinding {
   readonly itemId: number;
   readonly runId: string;
@@ -24,7 +26,7 @@ export interface AppControlCardContent {
   readonly argsText: string;
 }
 
-/** An approval card of the conversation the page shows. No choices: it is answered at the computer. */
+/** An approval card of the conversation the page shows. */
 export interface ApprovalCardContent {
   readonly kind: "approval";
   readonly title: string;
@@ -34,6 +36,10 @@ export interface ApprovalCardContent {
   readonly helper?: string;
   readonly folder?: string;
   readonly isolation?: string;
+  /** Starts without isolation: each has its own answer, sent as `starts` of the decision. */
+  readonly starts?: readonly { readonly id: string; readonly label: string; readonly detail: readonly string[]; readonly choices: readonly { readonly choice: ExtensionStartChoice; readonly label: string }[] }[];
+  /** The page can only refuse; allowing is left to the computer. */
+  readonly allowAtComputer?: true;
   readonly choices: readonly RequestedOutputCardChoice[];
 }
 

@@ -1,13 +1,13 @@
 import type { TranslateFn } from "../i18n/translate.js";
 import { formatApprovalArgs } from "../shared/approval-args-display.js";
 import { displayHostPath } from "../shared/display-safe-text.js";
-import { isRecord } from "../shared/is-record.js";
-import { resolveUserApprovalVerdict, type ApprovalRuleSave } from "../shared/permissions-events.js";
+import { type ExtensionStartApprovalRow, extensionStartApprovalRows, resolveUserApprovalVerdict, type ApprovalRuleSave } from "../shared/permissions-events.js";
 import type { ApprovalCardContent, RequestedOutputCardChoice } from "../shared/requested-output-card.js";
 import { approvalAction } from "./approval-action.js";
 import { approvalAskReason, approvalSandboxSummary } from "./approval-card-wording.js";
+import { EXTENSION_START_KIND_KEYS, extensionStartCauseKey } from "./extension-start-wording.js";
 import {
-  conversationAskDecisionModel, folderScopesOf, isMcpElicitationRequest, networkAnswer, networkDecisionModel, requestDecisionModel, shellRuleSaveFor,
+  conversationAskDecisionModel, folderScopesOf, networkAnswer, networkDecisionModel, requestDecisionModel, shellRuleSaveFor,
 } from "./approval-decision-model.js";
 import type { ApprovalDecision, ApprovalRequest } from "./approval-gate.js";
 import { protectedControlEntryFor } from "./sensitive-paths.js";
@@ -38,18 +38,23 @@ function changesSettings(request: Pick<ApprovalRequest, "toolCategory" | "reason
     .some((path) => path !== undefined && namesSettings(protectedControlEntryFor(path, undefined, { inspectHostFiles: false })));
 }
 
-/** Cards that are answered at the computer: a start without isolation, a change of Ave's own settings, and a form, which the page does not draw. */
-export function answeredAtComputer(request: ApprovalRequestFacts): boolean {
-  return request.kind === "extension-start" || changesSettings(request)
-    || isMcpElicitationRequest(request as ApprovalRequest) && isRecord(request.args) && request.args.requestedSchema !== undefined;
+/**
+ * Cards the page can only refuse: a change of Ave's mode, rules or installed extensions, and what names no conversation
+ * (a pairing, or what an MCP server asks for itself, whose form the page does not draw).
+ * Allowing them stays at the computer; the refusal lets the agent go on another way (owner decision 2027-01-02).
+ */
+export function allowedOnlyAtComputer(request: ApprovalRequestFacts): boolean {
+  return request.sessionId === undefined || changesSettings(request);
 }
-type ApprovalRequestFacts = Pick<ApprovalRequest, "kind" | "source" | "toolName" | "args" | "toolCategory" | "reasonDetail" | "shellReasons" | "target" | "evaluationContext">;
+type ApprovalRequestFacts = Pick<ApprovalRequest, "sessionId" | "kind" | "source" | "toolName" | "args" | "toolCategory" | "reasonDetail" | "shellReasons" | "target" | "evaluationContext">;
 
 const DENY: PageCardAnswer = { decision: { choice: "deny-once" } };
 
 /** The same answers as the window's card for this request, without the ones that reach past the conversation. */
 function answersOf(request: ApprovalRequest): PageApprovalCard["answers"] {
-  if (answeredAtComputer(request)) return {};
+  if (allowedOnlyAtComputer(request)) return { "deny-once": DENY };
+  // Every start has its own answer, which comes with the press.
+  if (request.kind === "extension-start") return { "deny-once": DENY, "allow-once": { decision: { choice: "allow-once" } } };
   // A site card has no "once": a site opens for the conversation or not at all.
   if (request.browserSite !== undefined) return { "deny-once": DENY, "allow-session": { decision: { choice: "allow-once", browserSiteChoice: "this-site" } } };
   if (request.userOwnedSurface !== undefined && request.userOwnedSurfaceReviewFallback !== true) {
@@ -109,6 +114,23 @@ function conversationAnswer(request: ApprovalRequest): PageCardAnswer | undefine
 
 const CHOICES = ["allow-session", "deny-once", "allow-once"] as const satisfies readonly RequestedOutputCardChoice[];
 
+/** One start as the window's card shows it. Trusting a definition is kept for later starts, so only the computer offers it. */
+function pageStart(row: ExtensionStartApprovalRow, translate: TranslateFn): NonNullable<ApprovalCardContent["starts"]>[number] {
+  const { trustedWindows: trusted } = row;
+  const own = trusted === undefined ? [] : [
+    translate("extensionStartCard.windowsUnconfined"), trusted.source, [trusted.command, ...trusted.argv.map((value) => JSON.stringify(value))].join(" "),
+    translate("extensionStartCard.windowsCwd", { cwd: trusted.cwd }),
+  ];
+  return {
+    id: row.id, label: row.label,
+    detail: [`${translate(EXTENSION_START_KIND_KEYS[row.kind])} · ${translate(extensionStartCauseKey(row))}`, ...own],
+    choices: [
+      { choice: "yes", label: translate(trusted === undefined ? "extensionStartCard.allow" : "extensionStartCard.windowsRunOnce") },
+      { choice: "no", label: translate("extensionStartCard.deny") },
+    ],
+  };
+}
+
 /** `request` is the masked card the window gets; nothing of its signature goes into the content. */
 export function pageApprovalCard(request: ApprovalRequest, translate: TranslateFn): PageApprovalCard {
   const answers = answersOf(request);
@@ -116,17 +138,22 @@ export function pageApprovalCard(request: ApprovalRequest, translate: TranslateF
   const argsText = formatApprovalArgs(request.args);
   const folder = request.executionCwd ?? request.outOfAllowedDir?.suggestedParent ?? undefined;
   const isolation = approvalSandboxSummary(request, translate);
+  const starts = request.kind === "extension-start" ? extensionStartApprovalRows(request.args) : undefined;
   return {
     answers,
     content: Object.freeze({
       kind: "approval",
       title: action.title,
-      text: request.egressHost !== undefined ? `${request.egressHost.host}:${request.egressHost.port}` : action.primary ?? request.browserSite ?? argsText,
-      reason: approvalAskReason(request, translate) ?? request.reason,
-      argsText,
+      text: request.egressHost !== undefined ? `${request.egressHost.host}:${request.egressHost.port}`
+        : starts !== undefined ? "" : action.primary ?? request.browserSite ?? argsText,
+      reason: starts === undefined ? approvalAskReason(request, translate) ?? request.reason : translate("extensionStartCard.body"),
+      // Each start is drawn by itself below; its arguments hold nothing else.
+      argsText: starts === undefined ? argsText : "",
       ...(request.requestingAgentTitle === undefined ? {} : { helper: translate("toolApprovalDialog.requestingAgent", { title: request.requestingAgentTitle }) }),
       ...(folder === undefined ? {} : { folder: displayHostPath(folder) }),
-      ...(isolation === null ? {} : { isolation: isolation.value }),
+      ...(starts !== undefined ? { isolation: translate("toolApprovalDialog.sandboxNone") } : isolation === null ? {} : { isolation: isolation.value }),
+      ...(starts === undefined ? {} : { starts: starts.map((row) => pageStart(row, translate)) }),
+      ...(allowedOnlyAtComputer(request) ? { allowAtComputer: true } : {}),
       choices: CHOICES.filter((choice) => answers[choice] !== undefined),
     }),
   };

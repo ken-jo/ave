@@ -2415,25 +2415,19 @@ describe("a conversation shown on a paired computer", () => {
     await expect(waiting).resolves.toMatchObject({ choice: "allow-once" });
   });
 
-  it("keeps the start of an extension without isolation at the desk, and says there that it waits", async () => {
-    const { desk, laptop, gate, answer, office, away } = setup();
-    const waits = () => gate.waitsAtThisComputer((id) => id === sessionId);
+  it("asks for the start of an extension without isolation where the conversation is open", async () => {
+    const { desk, laptop, gate, answer, away } = setup();
     const start = { id: "row", label: "Extension", kind: "mcp-stdio", cause: "no-backend" };
     const waiting = gate.requestAndWait(makeRequest({
       id: "extension", sessionId, kind: "extension-start", toolName: "extension_start", source: undefined, args: { isolation: "none", starts: [start] },
       allowedChoices: ["allow-once", "deny-once"], durableApprovalRecordAllowed: false, forceExplicit: true,
     }));
-    const [card] = sentApprovalCards<ApprovalRequest>(desk);
-    expect(card?.id).toBe("extension");
-    expect(sentApprovalCards(laptop)).toEqual([]);
-    expect(waits()).toBe(true);
-    await expect(answer(away, card)).resolves.toBeFalsy();
-    updateApprovalSurface({ kind: "attach", sessionId, surface: office });
-    gate.refreshRecipients();
-    expect(waits()).toBe(false);
-    expect(settled(desk)).toBe(0);
-    gate.disposeAll();
-    await waiting;
+    const [card] = sentApprovalCards<ApprovalRequest>(laptop);
+    expect(card).toMatchObject({ id: "extension", noSavedAllow: true });
+    expect(sentApprovalCards(desk)).toEqual([]);
+    expect(gate.waitsAtThisComputer((id) => id === sessionId)).toBe(false);
+    await expect(answer(away, card)).resolves.toBeTruthy();
+    await expect(waiting).resolves.toMatchObject({ choice: "allow-once" });
   });
 
   it("offers there every allow for an extension tool that declares itself a shell", async () => {

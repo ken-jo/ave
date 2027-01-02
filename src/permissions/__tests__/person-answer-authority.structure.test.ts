@@ -541,7 +541,7 @@ describe("authority from a person's answer", () => {
         const page = "main/tailnet-work-decisions.ts#applyDecision";
         expected.push(page);
         const call = requireNode(asks.find(({ where }) => where === page), page).node;
-        expect(call.arguments.map(arg => arg.getText())).toEqual(["request.input.handle", "request.input.choice", "page"]);
+        expect(call.arguments.map(arg => arg.getText())).toEqual(["request.input.handle", "request.input.choice", "page", "request.input.starts"]);
       }
       expect(asks.map(({ where }) => where).sort()).toEqual(expected.sort());
       for (const site of matching) {

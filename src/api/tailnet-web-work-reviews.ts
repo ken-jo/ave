@@ -93,15 +93,14 @@ export async function loadTailnetWebMessages(locale: Locale): Promise<Record<str
     || key.startsWith("tailnetWorkReviews.") || key.startsWith("reasonCodes.")
     || key.startsWith("workflowSchedule.") || key.startsWith("workflowTemplates.joinReason.")
     || key === "toolApprovalDialog.allowOnce" || key === "toolApprovalDialog.showFullInput" || key === "toolApprovalDialog.decisionDeny"
-    || key === "toolApprovalDialog.decisionAllowSession" || key === "toolApprovalDialog.rowSandbox"));
+    || key === "toolApprovalDialog.decisionAllowSession" || key === "toolApprovalDialog.rowSandbox" || key === "extensionStartCard.denyAll" || key === "extensionStartCard.confirm"));
 }
 
 export const TAILNET_WORK_REVIEW_STYLE = `
-  #work-reviews { margin-block: 1.25rem; min-inline-size: 0; overflow-wrap: anywhere; }
-  #work-reviews > header { flex-wrap: wrap; gap: .5rem; }
-  #work-reviews h2 { margin: 0; }
+  #work-reviews { min-inline-size: 0; overflow-wrap: anywhere; }
+  #work-reviews h2 { margin: 0 0 10px; font-size: 14px; }
   #work-review-list { display: grid; gap: .75rem; }
-  .work-review-card { min-inline-size: 0; border: 1px solid var(--line); border-radius: .75rem; background: var(--panel); }
+  .work-review-card { min-inline-size: 0; border: 1px solid hsl(var(--border)); border-radius: .75rem; background: hsl(var(--surface)); }
   .work-review-card > summary { padding: .85rem; min-block-size: 44px; box-sizing: border-box; cursor: pointer; }
   .work-review-card > summary span { display: block; margin-block-start: .3rem; }
   .work-review-body { padding: 0 .85rem .85rem; }
@@ -109,42 +108,54 @@ export const TAILNET_WORK_REVIEW_STYLE = `
   .work-review-body details { margin-block: .5rem; }
   .work-review-body details > summary { cursor: pointer; padding-block: .35rem; }
   .work-review-body dl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: .3rem .7rem; }
-  .work-review-body dt { color: var(--muted); }
+  .work-review-body dt { color: hsl(var(--muted-foreground)); }
   .work-review-body dd { margin: 0; min-inline-size: 0; white-space: pre-wrap; }
-  .work-review-body pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--surface); padding: .6rem; border-radius: .4rem; }
+  .work-review-body pre { white-space: pre-wrap; overflow-wrap: anywhere; background: hsl(var(--muted)); padding: .6rem; border-radius: .4rem; }
   #output-execution-cards { display: grid; gap: .75rem; margin-block: .75rem; }
   #output-execution-cards .work-review-card { padding: .85rem; }
   #output-execution-cards pre { max-block-size: min(45vh, 25rem); overflow: auto; }
-  #approval-cards { display: grid; gap: .75rem; margin-block: .75rem; min-inline-size: 0; overflow-wrap: anywhere; }
-  #approval-cards article { min-inline-size: 0; border: 1px solid var(--line); border-radius: .75rem; background: var(--panel); padding: .85rem; }
-  #approval-cards h3 { margin: 0 0 .6rem; font-size: 1rem; }
-  #approval-cards pre { margin: 0; padding: .6rem; border-radius: .4rem; background: var(--surface); white-space: pre-wrap; overflow-wrap: anywhere; max-block-size: min(45vh, 25rem); overflow: auto; }
-  #approval-cards dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .3rem .7rem; margin-block: .7rem; }
-  #approval-cards dt { color: var(--muted); }
-  #approval-cards dd { margin: 0; min-inline-size: 0; }
-  #approval-cards summary { cursor: pointer; padding-block: .35rem; }
-  .approval-actions { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; margin-block-start: .8rem; }
-  .approval-actions button { min-block-size: 44px; padding: .45rem .7rem; white-space: nowrap; border: 1px solid var(--line); border-radius: .5rem; background: var(--surface); color: inherit; }
-  .approval-actions button:disabled { opacity: .55; cursor: default; }
-  .approval-actions + p:empty { margin: 0; }
+  #approval-cards { display: grid; gap: 14px; min-inline-size: 0; overflow-wrap: anywhere; }
+  #approval-cards:empty { display: none; }
+  #approval-cards article { min-inline-size: 0; overflow: hidden; border-radius: 14px; background: hsl(var(--surface)); box-shadow: 0 0 0 1px hsl(var(--border)), 0 0 18px 2px hsl(var(--signal-fill) / .26); }
+  #approval-cards article[data-settled] { box-shadow: 0 0 0 1px hsl(var(--border)); color: hsl(var(--muted-foreground)); }
+  #approval-cards article > header { display: flex; align-items: center; gap: 8px; padding: 11px 14px; border-block-end: 1px solid hsl(var(--border)); }
+  #approval-cards h3 { flex: 1; margin: 0; font-size: 14px; font-weight: 600; }
+  #approval-cards header span { color: hsl(var(--muted-foreground)); font-size: 12px; white-space: nowrap; }
+  .approval-body { padding: 12px 14px 14px; }
+  .approval-body p { margin: 10px 0 0; }
+  .approval-body p:first-child, .approval-body p:empty { margin: 0; }
+  .approval-body pre { margin: 0; padding: 10px; border-radius: 8px; background: hsl(var(--muted)); font: 13px/1.5 ui-monospace, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; max-block-size: min(45vh, 25rem); overflow: auto; }
+  .approval-body dl { display: grid; grid-template-columns: minmax(60px, max-content) minmax(0, 1fr); gap: 5px 10px; margin: 12px 0 0; }
+  .approval-body dt { color: hsl(var(--muted-foreground)); }
+  .approval-body dd { margin: 0; min-inline-size: 0; }
+  .approval-body details { margin-block-start: 8px; }
+  .approval-body summary { cursor: pointer; padding-block: 4px; color: hsl(var(--muted-foreground)); }
+  .approval-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-block-start: 12px; }
+  .approval-actions button { padding: 6px; white-space: nowrap; }
   .approval-actions button[data-choice="allow-session"], .approval-actions button:only-child { grid-column: 1 / -1; }
-  .approval-actions button[data-choice="allow-once"]:enabled { background: var(--accent); color: var(--on-accent); border-color: transparent; }
-  .question-item { min-inline-size: 0; margin: 0 0 .8rem; border: 0; padding: 0; }
-  .question-item legend { padding: 0; margin-block-end: .5rem; }
-  .question-item label { display: flex; align-items: center; gap: .6rem; min-block-size: 44px; box-sizing: border-box; margin-block-end: .4rem; border: 1px solid var(--line); border-radius: .5rem; padding: .4rem .7rem; cursor: pointer; }
-  .question-item label:has(input:checked) { border-color: var(--accent); }
-  .question-item input[type="text"] { box-sizing: border-box; inline-size: 100%; min-block-size: 44px; border: 1px solid var(--line); border-radius: .5rem; padding: .4rem .7rem; background: var(--panel); color: inherit; }
+  .start-item { min-inline-size: 0; margin: 12px 0 0; border: 1px solid hsl(var(--border)); border-radius: 9px; padding: 10px; }
+  .start-item legend { float: inline-start; inline-size: 100%; padding: 0; font: 600 13px/1.5 ui-monospace, Menlo, monospace; }
+  .start-item p { margin: 2px 0 0; color: hsl(var(--muted-foreground)); font-size: 12px; overflow-wrap: anywhere; white-space: pre-wrap; }
+  .question-item { min-inline-size: 0; margin: 0 0 12px; border: 0; padding: 0; }
+  .question-item legend { padding: 0; margin-block-end: 10px; font-size: 15px; }
+  .question-item label { display: flex; align-items: center; gap: 10px; min-block-size: 44px; margin-block-end: 8px; border: 1px solid hsl(var(--border)); border-radius: 9px; padding: 0 12px; background: hsl(var(--background)); cursor: pointer; }
+  .question-item label:has(input:checked) { border-color: hsl(var(--primary)); }
+  .question-item label small { color: hsl(var(--muted-foreground)); font-size: 11px; }
+  .question-item :is([type="radio"], [type="checkbox"]) { appearance: none; flex: none; inline-size: 16px; block-size: 16px; margin: 0; padding: 0; border: 1.5px solid hsl(var(--muted-foreground)); border-radius: 4px; background: none; }
+  .question-item [type="radio"] { border-radius: 50%; }
+  .question-item :is([type="radio"], [type="checkbox"]):checked { border: 5px solid hsl(var(--primary)); }
+  .question-item [type="text"] { inline-size: 100%; }
   #output-retries .work-review-card { padding: .85rem; margin-block: .75rem; }
   .work-review-body label { display: grid; gap: .25rem; margin-block: .65rem; }
   .work-review-body :is(input, select, textarea) { box-sizing: border-box; inline-size: 100%; min-inline-size: 0; color: inherit; }
   .work-review-body textarea { min-block-size: 4rem; }
   .work-review-actions { display: flex; gap: .5rem; flex-wrap: wrap; margin-block-start: .8rem; }
   #work-reviews button { min-block-size: 44px; padding: .45rem .7rem; }
-  #work-reviews button[data-work-action="approve"]:enabled { background: var(--accent); color: var(--on-accent); border-color: transparent; }
+  #work-reviews button[data-work-action="approve"]:enabled { background: hsl(var(--primary)); color: hsl(var(--primary-foreground)); border-color: transparent; }
   .work-review-recent-entry { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-block: .5rem; }
   .work-review-recent-entry p { margin: 0; }
   :is(#work-review-feedback, .work-review-feedback):empty { margin: 0; }
-  :is(#work-review-feedback, .work-review-feedback)[data-error] { color: var(--danger); }
+  :is(#work-review-feedback, .work-review-feedback)[data-error] { border-inline-start: 2px solid hsl(var(--destructive-fill)); padding-inline-start: .5rem; }
   @media (max-width: 30rem) {
     .work-review-actions > button { flex: 1 1 auto; }
     .work-review-body dl { grid-template-columns: minmax(0, 1fr); }
@@ -164,8 +175,7 @@ export const TAILNET_WORK_REVIEW_SCRIPT = String.raw`
     const section = document.getElementById("work-reviews");
     const list = document.getElementById("work-review-list");
     const feedback = document.getElementById("work-review-feedback");
-    const empty = document.getElementById("work-review-empty");
-    const reload = document.getElementById("work-review-refresh");
+    const heading = document.getElementById("work-review-heading");
     const recentHeading = document.getElementById("work-review-recent-heading");
     const recentResults = document.getElementById("work-review-recent-results");
     const outputList = document.getElementById("output-execution-cards");
@@ -181,7 +191,6 @@ export const TAILNET_WORK_REVIEW_SCRIPT = String.raw`
     let scope;
     let revoked = false;
     let latestSnapshot;
-    reload.addEventListener("click", () => scheduleRefresh(false, 0));
 
     function reveal(value) {
       return String(value).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]|\p{Default_Ignorable_Code_Point}/gu,
@@ -204,6 +213,20 @@ export const TAILNET_WORK_REVIEW_SCRIPT = String.raw`
       parent.append(element("h4", label), element("pre", value));
     }
     const questionCards = new Map();
+    /** One head for approval and question cards: the title, and at the right how many wait or how far the answer is. */
+    function cardFrame(node, title) {
+      const head = element("header");
+      const waiting = element("span");
+      const body = element("div");
+      body.className = "approval-body";
+      head.append(title, waiting);
+      node.append(head, body);
+      return { body, waiting };
+    }
+    function showWaiting() {
+      const open = [...executionCards.values()].filter(({ body, handle }) => body && handle);
+      for (const { waiting } of open) waiting.textContent = workText("approvalsWaiting", { count: open.length + questionCards.size });
+    }
     function updateQuestionCards(snapshot) {
       if (!approvalList) return;
       const asked = snapshot.questionCards ?? [];
@@ -216,7 +239,7 @@ export const TAILNET_WORK_REVIEW_SCRIPT = String.raw`
         if (questionCards.has(requestId)) continue;
         const node = element("article");
         node.className = "question-card";
-        node.append(element("h3", message("askUserQuestionCard.cardTitle")));
+        const { body, waiting } = cardFrame(node, element("h3", message("askUserQuestionCard.cardTitle")));
         const readers = questions.map((question, index) => {
           const field = element("fieldset");
           field.className = "question-item";
@@ -229,7 +252,6 @@ export const TAILNET_WORK_REVIEW_SCRIPT = String.raw`
             label.append(pick, element("span", choice));
             if (position === question.recommendedIndex) {
               const badge = element("small", message("askUserQuestionCard.badgeRecommend"));
-              badge.className = "muted";
               label.append(badge);
             }
             field.append(label);
@@ -244,7 +266,7 @@ export const TAILNET_WORK_REVIEW_SCRIPT = String.raw`
             typed.setAttribute("aria-label", typed.placeholder);
             field.append(typed);
           }
-          node.append(field);
+          body.append(field);
           return () => {
             const picked = picks.filter(({ pick }) => pick.checked).map(({ choice }) => choice);
             const freeText = typed?.value.trim() || undefined;
@@ -259,11 +281,13 @@ export const TAILNET_WORK_REVIEW_SCRIPT = String.raw`
         const skip = element("button", message("askUserQuestionCard.skipButton"));
         const send = element("button", message("askUserQuestionCard.sendButton"));
         skip.type = send.type = "button";
-        send.dataset.choice = "allow-once";
+        send.className = "primary";
         let busy = false;
         const sync = () => {
           skip.disabled = busy;
-          send.disabled = busy || readers.some((read) => read() === undefined);
+          const answered = readers.filter((read) => read() !== undefined).length;
+          waiting.textContent = answered + " / " + readers.length;
+          send.disabled = busy || answered < readers.length;
         };
         const answer = async (input) => {
           if (busy || revoked || scope !== snapshot.scope || !node.isConnected) return;
@@ -292,7 +316,7 @@ export const TAILNET_WORK_REVIEW_SCRIPT = String.raw`
         skip.addEventListener("click", () => { void answer({ dismissed: true }); });
         send.addEventListener("click", () => { void answer({ answers: readers.map((read) => read()) }); });
         actions.append(skip, send);
-        node.append(actions, status);
+        body.append(actions, status);
         sync();
         questionCards.set(requestId, { node });
         approvalList.append(node);
@@ -310,7 +334,11 @@ export const TAILNET_WORK_REVIEW_SCRIPT = String.raw`
           visible.add(id);
           const text = card.resolvedBy === "expired" ? workText("outputApprovalExpired")
             : workText("outputResolvedBy", { surface: workText(card.resolvedBy === "desk" ? "desktopSurface" : "phoneSurface") });
-          held.node.replaceChildren(held.title, element("p", text));
+          if (held.body) {
+            held.node.dataset.settled = "";
+            held.waiting.textContent = "";
+            held.body.replaceChildren(element("p", card.resolvedBy === "expired" ? text : workText(card.resolvedBy === "desk" ? "answeredAtComputer" : "answeredOnPhone")));
+          } else held.node.replaceChildren(held.title, element("p", text));
           held.handle = undefined;
           continue;
         }
@@ -323,6 +351,7 @@ export const TAILNET_WORK_REVIEW_SCRIPT = String.raw`
         if (held) {
           held.handle = card.handle;
           for (const control of held.controls) control.disabled = locked;
+          if (!locked) held.sync();
           continue;
         }
         const content = card.content;
@@ -331,7 +360,8 @@ export const TAILNET_WORK_REVIEW_SCRIPT = String.raw`
         const approval = content.kind === "approval";
         node.className = approval ? "approval-card" : "work-review-card work-review-body";
         const title = element("h3", approval ? content.title : content.toolName);
-        node.append(title);
+        const { body, waiting } = approval ? cardFrame(node, title) : { body: node };
+        if (!approval) node.append(title);
         // An app-control card: the host's own card text, then its targets.
         if (content.kind === "app-control") node.append(element("p", content.reason));
         else if (!approval) {
@@ -350,29 +380,60 @@ export const TAILNET_WORK_REVIEW_SCRIPT = String.raw`
         const namedArgs = card.argsParts?.map(part => typeof part === "string" ? reveal(part)
           : reveal(JSON.stringify([message("approvalAction.fileData", { size: part.size }), part.type, part.name].filter(Boolean).join(", ")))).join("");
         if (approval) {
-          if (content.helper) node.append(element("p", content.helper));
-          node.append(argsBlock(reveal(content.text), workText("arguments")));
-          facts(node, [[workText("approvalFolder"), content.folder], [message("toolApprovalDialog.rowSandbox"), content.isolation]]);
-          node.append(element("p", content.reason));
+          if (content.text) body.append(argsBlock(reveal(content.text), workText("arguments")));
+          if (content.helper) body.append(element("p", content.helper));
+          facts(body, [[workText("approvalFolder"), content.folder], [message("toolApprovalDialog.rowSandbox"), content.isolation]]);
+          body.append(element("p", content.reason));
         } else node.append(element("h4", workText("arguments")), argsBlock(namedArgs ?? fullArgs, workText("arguments")));
         if (approval ? content.argsText !== content.text : namedArgs !== undefined) {
           const full = message("toolApprovalDialog.showFullInput");
-          detail(node, full).append(argsBlock(fullArgs, full));
+          detail(body, full).append(argsBlock(fullArgs, full));
         }
         const actions = element("div");
         actions.className = approval ? "approval-actions" : "work-review-actions";
-        const status = element("p", approval && content.choices.length === 0 ? workText("answerAtComputer") : undefined);
+        const status = element("p", content.allowAtComputer ? workText("allowAtComputer") : undefined);
         status.setAttribute("role", "status");
         const controls = [];
-        held = { node, title, controls, handle: card.handle };
+        // Each start is answered by itself; the card goes once every one has its answer, as in the window.
+        const picked = {};
+        const complete = () => (content.starts ?? []).every(({ id: row }) => picked[row] !== undefined);
+        for (const start of content.starts ?? []) {
+          const row = element("fieldset");
+          row.className = "start-item";
+          row.append(element("legend", start.label), ...start.detail.map((line) => element("p", line)));
+          const answers = element("div");
+          answers.className = "approval-actions";
+          const buttons = start.choices.map(({ choice, label }) => {
+            const button = element("button", label);
+            button.type = "button";
+            button.disabled = locked;
+            button.dataset.start = choice;
+            button.setAttribute("aria-pressed", "false");
+            button.addEventListener("click", () => {
+              picked[start.id] = choice;
+              for (const other of buttons) {
+                other.setAttribute("aria-pressed", String(other === button));
+                other.className = other === button ? "primary" : "";
+              }
+              held.sync();
+            });
+            return button;
+          });
+          answers.append(...buttons);
+          controls.push(...buttons);
+          row.append(answers);
+          body.append(row);
+        }
+        held = { node, title, controls, sync: () => { for (const control of controls) if (control.dataset.workAction === "approve" && !complete()) control.disabled = true; else if (!executionSubmissions.has(id)) control.disabled = false; }, handle: card.handle, ...(approval ? { body, waiting } : {}) };
         const labels = { "allow-session": "toolApprovalDialog.decisionAllowSession", "allow-once": "toolApprovalDialog.allowOnce", "deny-once": "toolApprovalDialog.decisionDeny" };
         for (const choice of approval ? content.choices : ["allow-once", "deny-once"]) {
           const label = labels[choice];
-          const button = element("button", message(label));
+          const button = element("button", message(content.starts ? choice === "deny-once" ? "extensionStartCard.denyAll" : "extensionStartCard.confirm" : label));
           button.type = "button";
-          button.disabled = locked;
+          button.disabled = locked || (choice !== "deny-once" && !complete());
           button.dataset.workAction = choice === "deny-once" ? "deny" : "approve";
           button.dataset.choice = choice;
+          if (approval && choice === "allow-once") button.className = "primary";
           button.addEventListener("click", async () => {
             if (!held.handle || button.disabled || revoked || scope !== snapshot.scope || !node.isConnected) return;
             const submission = { retryable: false, completedAt: undefined };
@@ -382,7 +443,8 @@ export const TAILNET_WORK_REVIEW_SCRIPT = String.raw`
             try {
               const response = await request(boot.workDecisionPath, {
                 method: "POST", headers: { "content-type": "application/json" },
-                body: JSON.stringify({ id: crypto.randomUUID(), scope, kind: "output-execution-card", input: { handle: held.handle, choice } }),
+                body: JSON.stringify({ id: crypto.randomUUID(), scope, kind: "output-execution-card", input: content.starts && choice !== "deny-once"
+                  ? { handle: held.handle, choice: Object.values(picked).some((answer) => answer !== "no") ? choice : "deny-once", starts: picked } : { handle: held.handle, choice } }),
               });
               const result = await response.json();
               if (response.ok && result.ok) status.textContent = workText("submitted");
@@ -402,7 +464,8 @@ export const TAILNET_WORK_REVIEW_SCRIPT = String.raw`
           controls.push(button);
           actions.append(button);
         }
-        node.append(actions, status);
+        if (controls.length > 0) body.append(actions);
+        body.append(status);
         executionCards.set(id, held);
         (approval ? approvalList : outputList).append(node);
       }
@@ -836,7 +899,7 @@ export const TAILNET_WORK_REVIEW_SCRIPT = String.raw`
       dismiss.addEventListener("click", () => {
         entry.remove();
         syncRecentHeading();
-        (recentResults.querySelector("button") ?? reload).focus();
+        (recentResults.querySelector("button") ?? heading).focus();
       });
       entry.append(description, dismiss);
       const next = Array.from(recentResults.children).find(child => Number(child.dataset.submissionOrder) > submission.order);
@@ -881,9 +944,7 @@ export const TAILNET_WORK_REVIEW_SCRIPT = String.raw`
       latestSnapshot = undefined;
       recentResults.hidden = true;
       syncRecentHeading();
-      if (!text) section.hidden = true;
-      reload.disabled = revoked;
-      empty.hidden = true;
+      section.hidden = !text;
       feedback.toggleAttribute("data-error", Boolean(text));
       feedback.textContent = text ?? "";
     }
@@ -1158,12 +1219,14 @@ export const TAILNET_WORK_REVIEW_SCRIPT = String.raw`
           states.delete(identity);
         }
       }
-      empty.hidden = reviews.size !== 0 || (outputList?.childElementCount ?? 0) !== 0 || retries.size !== 0;
-      section.hidden = false;
       recentResults.hidden = false;
       syncRecentHeading();
       reconcileSubmissions();
       syncCards();
+      // An empty list takes no room; what was just decided, or could not be, still shows.
+      section.hidden = reviews.size === 0 && (outputList?.childElementCount ?? 0) === 0 && retries.size === 0
+        && recentResults.childElementCount === 0 && !feedback.textContent;
+      showWaiting();
     }
     return { update, clear, revoke };
   }

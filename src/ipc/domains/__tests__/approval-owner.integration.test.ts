@@ -1478,9 +1478,9 @@ describe("live native approval ownership", () => {
       ["an extension", "write_file", (home: string) => ({ path: join(home, "plugins", "new", "plugin.json"), content: "{}" })],
       ["a skill", "write_file", (home: string) => ({ path: join(home, "skills", "new", "SKILL.md"), content: "{}" })],
       ["the servers of the project", "write_file", (_home: string, root: string) => ({ path: join(root, ".mcp.json"), content: "{}" })],
-      ["the mode and the rules, by a command", "bash", (home: string) => ({ command: `printf x > ${join(home, "permissions.json")}` })],
-      ["an extension, by a command that also changes Git's hooks", "bash", (home: string) => ({ command: `cp a .git/hooks/pre-commit && cp a ${join(home, "plugins", "a")}` })],
-    ] as const)("leaves a change of %s to the computer", async (_what, tool, input) => {
+      ["the mode and the rules, by a command", "bash", (home: string) => ({ command: `printf x > "${join(home, "permissions.json").replaceAll("\\", "/")}"` })],
+      ["an extension, by a command that also changes Git's hooks", "bash", (home: string) => ({ command: `cp a .git/hooks/pre-commit && cp a "${join(home, "plugins", "a").replaceAll("\\", "/")}"` })],
+    ] as const)("lets the page refuse a change of %s, and allow it only at the computer", async (_what, tool, input) => {
       const f = await subject();
       const phone = phoneAt(f);
       const execute = vi.fn();
@@ -1490,15 +1490,15 @@ describe("live native approval ownership", () => {
       const running = f.executeAll([{ id: "change", name: tool, input: input(aveHome(), f.root) }], {
         sessionId: SESSION_ID, executionCwd: f.root, permissionContext: userPermissionContext({ additionalDirectories: [f.root] }),
       });
-      const card = await f.waitForCard();
+      await f.waitForCard();
       const [view] = f.gate.listRequestedOutputCards(phone.page);
       if (!("handle" in view) || !("choices" in view.content)) throw new Error("Expected an approval card on the page");
-      expect(view.content.choices).toEqual([]);
-      for (const choice of ["allow-session", "allow-once", "deny-once"] as const) {
+      expect(view.content).toMatchObject({ choices: ["deny-once"], allowAtComputer: true });
+      for (const choice of ["allow-session", "allow-once"] as const) {
         await expect(f.gate.resolveWithFreshIdentity(view.handle, choice, phone.page)).resolves.toBe("requested-output-card-unavailable");
       }
-      await invoke(PERMISSIONS.approvalRespond, frameEvent(f.windowA), { requestId: card.id, choice: "deny-once", nonce: card.nonce, hmac: card.hmac });
-      await running;
+      await expect(f.gate.resolveWithFreshIdentity(view.handle, "deny-once", phone.page)).resolves.toBe("accepted");
+      await expect(running).resolves.toMatchObject([{ is_error: true }]);
       expect(execute).not.toHaveBeenCalled();
     });
 

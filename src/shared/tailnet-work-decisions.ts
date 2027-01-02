@@ -1,3 +1,4 @@
+import type { ExtensionStartChoice } from "./permissions-events.js";
 import type { StageGateDecideInput, StageJoinDecideInput, StageOutputRetryInput, WorkPlanApprovalStatus, WorkPlanDecideInput } from "./work-board-types.js";
 import type { RequestedOutputCardChoice, RequestedOutputCardView } from "./requested-output-card.js";
 import type { RoutineRecord } from "./routines-types.js";
@@ -36,7 +37,7 @@ type TailnetWorkObjectDecision =
   | { kind: "create-and-run"; input: TemplateVersionPin & { projectRoot?: string; title: string; detail?: string } }
   | { kind: "schedule-attachment"; input: ScheduleAttachmentRequest }
   | { kind: "requested-output"; input: TailnetRequestedOutputDecision }
-  | { kind: "output-execution-card"; input: { handle: string; choice: RequestedOutputCardChoice } }
+  | { kind: "output-execution-card"; input: { handle: string; choice: RequestedOutputCardChoice; starts?: Readonly<Record<string, ExtensionStartChoice>> } }
   | { kind: "question-card"; input: QuestionCardAnswer }
   | { kind: "output-retry"; itemId: number; input: StageOutputRetryInput };
 

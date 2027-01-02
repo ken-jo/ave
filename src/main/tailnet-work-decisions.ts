@@ -281,7 +281,7 @@ export function createTailnetWorkDecisions(services: Partial<TailnetWorkDecision
     if (request.kind === "output-execution-card") {
       const page = outputPage(evidence);
       if (!gate || !page) return refused("requested-output-card-unavailable");
-      const result = await gate.resolveWithFreshIdentity(request.input.handle, request.input.choice, page);
+      const result = await gate.resolveWithFreshIdentity(request.input.handle, request.input.choice, page, request.input.starts);
       return result === "accepted" ? { ok: true, kind: request.kind } : refused(result);
     }
     if (request.kind === "question-card") {

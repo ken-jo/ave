@@ -5,6 +5,8 @@ import { setLocale } from "../../i18n/index.js";
 import type { TailnetControllerAuthority } from "../../shared/chat-origin.js";
 import type { ApprovalCardContent, RequestedOutputCardView } from "../../shared/requested-output-card.js";
 import { buildSingleFlightAgentActionApprover } from "../agent-action-approver.js";
+import { createElicitationResolverFactory } from "../../mcp/mcp-elicitation-resolver.js";
+import { runWithAgentObservationTurn } from "../../tools/agent-observation-context.js";
 import { applyPermissionModeCommand } from "../permission-mode-apply.js";
 import { ApprovalGate, type ApprovalDecision, type ApprovalRequest, type ApprovalRequestInput } from "../approval-gate.js";
 import type { RequestedOutputPage } from "../requested-output-approval.js";
@@ -151,19 +153,57 @@ describe("approval cards of the conversation a paired page shows", () => {
     expect(gate.listRequestedOutputCards(phone().page)).toEqual([]);
   });
 
-  it("shows that an extension start without isolation is answered at the computer, and takes no answer", async () => {
+  it("answers each start without isolation as the window does, and says that nothing isolates it", async () => {
     const { gate } = desk();
     const { page } = phone();
-    void gate.requestAndWait(ask(START));
+    const decided = gate.requestAndWait(ask(START));
     const card = shown(gate, page);
-    expect(card.content.choices).toEqual([]);
-    for (const choice of ["allow-once", "allow-session", "deny-once"] as const) {
-      await expect(gate.resolveWithFreshIdentity(card.handle, choice, page)).resolves.toBe("requested-output-card-unavailable");
-    }
-    expect(gate.pendingCount).toBe(1);
+    expect(card.content).toMatchObject({ isolation: expect.stringContaining("This is not isolated"), choices: ["deny-once", "allow-once"] });
+    expect(card.content.starts).toEqual([expect.objectContaining({
+      id: "start-1", label: "Weather", choices: [{ choice: "yes", label: "Allow" }, { choice: "no", label: "Don't start" }],
+    })]);
+    await expect(gate.resolveWithFreshIdentity(card.handle, "allow-once", page, { "start-1": "yes" })).resolves.toBe("accepted");
+    await expect(decided).resolves.toMatchObject({ choice: "allow-once", extensionStartChoices: { "start-1": "yes" } });
   });
 
-  it("does not list a change of the mode, nor what another program or a pairing asks for", async () => {
+  it("refuses the starts from the page", async () => {
+    const { gate } = desk();
+    const { page } = phone();
+    const decided = gate.requestAndWait(ask(START));
+    await expect(gate.resolveWithFreshIdentity(shown(gate, page).handle, "deny-once", page)).resolves.toBe("accepted");
+    await expect(decided).resolves.toMatchObject({ choice: "deny-once" });
+  });
+
+  it("offers no lasting trust in a Windows program on the page and takes none from it", async () => {
+    const { gate } = desk();
+    const { page } = phone();
+    const decided = gate.requestAndWait(ask({ ...START, args: { isolation: "none", starts: [{
+      id: "start-1", label: "Weather", kind: "mcp-stdio", cause: "no-backend",
+      trustedWindows: { source: "a.json", command: "a.exe", argv: ["--all"], cwd: "C:\\work", reason: "mxc-base-container-unavailable" },
+    }] } }));
+    const card = shown(gate, page);
+    expect(card.content.starts?.[0].choices.map(({ choice }) => choice)).toEqual(["yes", "no"]);
+    expect(card.content.starts?.[0].detail.join("\n")).toContain('a.exe "--all"');
+    await expect(gate.resolveWithFreshIdentity(card.handle, "allow-once", page, { "start-1": "trust-definition" })).resolves.not.toBe("accepted");
+    await expect(decided).resolves.toMatchObject({ choice: "deny-once" });
+  });
+
+  it("lets the page refuse what a server asks for during a turn, and allow it only at the computer", async () => {
+    const { gate } = desk();
+    const { page } = phone();
+    const resolve = createElicitationResolverFactory({ approvalGate: gate })("files");
+    const answered = runWithAgentObservationTurn({ sessionId: CHAT, turnId: "turn-1" }, () => resolve("q1", {
+      method: "elicitation/create", mode: "form", message: "Your name?", requestedSchema: { type: "object", properties: { name: { type: "string" } } },
+    }));
+    await vi.waitFor(() => expect(gate.pendingCount).toBe(1));
+    const card = shown(gate, page);
+    expect(card.content).toMatchObject({ choices: ["deny-once"], allowAtComputer: true });
+    await expect(gate.resolveWithFreshIdentity(card.handle, "allow-once", page)).resolves.toBe("requested-output-card-unavailable");
+    await expect(gate.resolveWithFreshIdentity(card.handle, "deny-once", page)).resolves.toBe("accepted");
+    await expect(answered).resolves.toEqual({ action: "decline" });
+  });
+
+  it("does not list a change of the mode, nor what another program or a pairing asks for outside a turn", async () => {
     const { gate } = desk();
     const { page } = phone();
     void applyPermissionModeCommand({ verb: "mode", mode: "auto", durable: true }, {
@@ -229,10 +269,19 @@ describe("a host without a window (--serve)", () => {
     await expect(decided).resolves.toMatchObject({ choice: "deny-once" });
   });
 
-  it("refuses an extension start without isolation: nobody is at the computer", async () => {
+  it("asks the person at the page for a start without isolation", async () => {
+    const gate = serve();
+    const { page } = phone();
+    gate.listRequestedOutputCards(page);
+    const decided = gate.requestAndWait(ask(START));
+    await expect(gate.resolveWithFreshIdentity(shown(gate, page).handle, "allow-once", page, { "start-1": "yes" })).resolves.toBe("accepted");
+    await expect(decided).resolves.toMatchObject({ choice: "allow-once", extensionStartChoices: { "start-1": "yes" } });
+  });
+
+  it("refuses at once what only the computer allows, for nobody is there", async () => {
     const gate = serve();
     gate.listRequestedOutputCards(phone().page);
-    await expect(gate.requestAndWait(ask(START))).resolves.toMatchObject({ choice: "deny-once" });
+    await expect(gate.requestAndWait(ask({ toolName: "write_file", source: "builtin", reasonDetail: { protectedEntry: "application-home" } as never }))).resolves.toMatchObject({ choice: "deny-once" });
   });
 
   it("knows at each question whether the sender is there", () => {

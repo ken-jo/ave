@@ -3446,14 +3446,14 @@ describe("phone work reviews", () => {
   });
 
   it.each([
-    ["en", ["Allow for this conversation", "Deny", "Allow once"], "This has to be answered at the computer."],
-    ["ko", ["이번 대화 동안 허용", "거부", "한 번만 허용"], "컴퓨터에서 답해야 합니다."],
+    ["en", ["Allow for this conversation", "Deny", "Allow once"], "Allowing is possible at the computer."],
+    ["ko", ["이번 대화 동안 허용", "거부", "한 번만 허용"], "허용은 컴퓨터에서 할 수 있습니다."],
   ])("draws the conversation's approval cards at the conversation (%s)", async (language, labels, atComputer) => {
     const requestId = crypto.randomUUID();
     const handle = `${requestId}.${Date.now() + 30_000}.${"f".repeat(64)}`;
     const content = { kind: "approval", title: "Run this command?", text: "npm test \u202E<img src=x>", reason: "Needs approval", argsText: "{}", folder: "~/work", isolation: "Isolated", choices: ["allow-session", "deny-once", "allow-once"] } as const;
     const projection = vi.fn(async (): Promise<TailnetOutputSnapshot> => () => ({ outputCards: [
-      { requestId, handle, content }, { requestId: crypto.randomUUID(), handle, content: { ...content, title: "Start the extension?", choices: [] } },
+      { requestId, handle, content }, { requestId: crypto.randomUUID(), handle, content: { ...content, title: "Change the settings?", choices: ["deny-once"], allowAtComputer: true } },
     ] }));
     const { browser, received, waitForDecisions } = await openPhoneReviews([], () => ({ ok: true, kind: "output-execution-card" }), language, roles, projection);
     try {
@@ -3465,11 +3465,36 @@ describe("phone work reviews", () => {
       expect(card?.querySelector("pre")?.textContent).toBe("npm test ⟨U+202E⟩<img src=x>");
       expect(card?.querySelector("img")).toBeNull();
       for (const shown of ["Run this command?", "~/work", "Isolated", "Needs approval"]) expect(card?.textContent).toContain(shown);
-      expect(computerOnly?.querySelector("button")).toBeNull();
+      expect([...computerOnly?.querySelectorAll("button") ?? []].map(({ textContent }) => textContent)).toEqual([labels[1]]);
+      expect(card?.textContent).not.toContain(atComputer);
       expect(computerOnly?.textContent).toContain(atComputer);
       buttons[0]?.click();
       await waitForDecisions(1);
       expect(received[0]).toMatchObject({ kind: "output-execution-card", input: { handle, choice: "allow-session" } });
+    } finally { browser.window.close(); }
+  });
+
+  it("sends one answer for each start without isolation, and only once every one has its answer", async () => {
+    const requestId = crypto.randomUUID();
+    const handle = `${requestId}.${Date.now() + 30_000}.${"b".repeat(64)}`;
+    const start = (id: string, label: string) => ({ id, label, detail: ["Extension"], choices: [{ choice: "yes" as const, label: "허용" }, { choice: "no" as const, label: "시작 안 함" }] });
+    const content = { kind: "approval", title: "OS 격리 없이 시작할까요?", text: "", reason: "r", argsText: "{}", isolation: "없음", starts: [start("a", "Weather"), start("b", "Maps <img src=x>")], choices: ["deny-once", "allow-once"] } as const;
+    const projection = vi.fn(async (): Promise<TailnetOutputSnapshot> => () => ({ outputCards: [{ requestId, handle, content }] }));
+    const { browser, received, waitForDecisions } = await openPhoneReviews([], () => ({ ok: true, kind: "output-execution-card" }), "ko", roles, projection);
+    try {
+      const card = browser.window.document.querySelector("#approval-cards article");
+      const button = (selector: string, index = 0) => card?.querySelectorAll<HTMLButtonElement>(selector)[index];
+      expect(card?.textContent).toContain("없음");
+      expect(card?.querySelector("img")).toBeNull();
+      expect([button("[data-work-action]")?.textContent, button("[data-work-action]", 1)?.textContent]).toEqual(["모두 시작 안 함", "확인"]);
+      const confirm = button("[data-work-action=approve]");
+      button("[data-start=yes]")?.click();
+      expect(confirm?.disabled).toBe(true);
+      button("[data-start=no]", 1)?.click();
+      expect(confirm?.disabled).toBe(false);
+      confirm?.click();
+      await waitForDecisions(1);
+      expect(received[0]).toMatchObject({ kind: "output-execution-card", input: { handle, choice: "allow-once", starts: { a: "yes", b: "no" } } });
     } finally { browser.window.close(); }
   });
 
@@ -3496,7 +3521,7 @@ describe("phone work reviews", () => {
       if (!typed) throw new Error("Expected a text field");
       typed.value = " and one more ";
       typed.dispatchEvent(new Event("input", { bubbles: true }));
-      document.getElementById("work-review-refresh")?.click();
+      refreshPhoneReviews(browser);
       await waitForPhoneDom(browser, () => expect(projection.mock.calls.length).toBeGreaterThan(1));
       expect(document.querySelector("#approval-cards article")).toBe(card);
       expect(send?.disabled).toBe(false);
@@ -3701,7 +3726,9 @@ describe("phone work reviews", () => {
   }
 
   function refreshPhoneReviews(browser: PhoneReviewBrowser) {
-    browser.window.document.getElementById("work-review-refresh")?.click();
+    // The page asks by itself; coming back to it asks at once.
+    Object.defineProperty(browser.window.document, "visibilityState", { configurable: true, value: "visible" });
+    browser.window.document.dispatchEvent(new browser.window.Event("visibilitychange"));
   }
 
   function recentPhoneResults(browser: PhoneReviewBrowser) {

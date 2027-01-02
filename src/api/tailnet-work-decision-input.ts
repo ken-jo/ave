@@ -1,6 +1,7 @@
 import { isPositiveSafeInteger } from "../shared/safe-integer.js";
 import type { TailnetWorkDecisionRequest } from "../shared/tailnet-work-decisions.js";
 import { MAX_QUESTIONS_PER_CARD } from "../shared/ask-user-question-limits.js";
+import { isExtensionStartChoices } from "../shared/permissions-events.js";
 import { UUID_PATTERN } from "../shared/uuid.js";
 import { hasTemplateKeys, isGraphHash, isStageId, isTemplateId } from "../work-board/template-graph.js";
 import { parseDecidePlanInput, parseDecideStageInput, parseJoinBinding, parseTemplateConfirmInput, parseTemplateRunTuple, RUN_ID_PATTERN } from "../work-board/work-decision-input.js";
@@ -45,10 +46,11 @@ export function parseTailnetWorkDecision(raw: unknown): TailnetWorkDecisionReque
   }
   if (templateId !== undefined) return null;
   if (kind === "output-execution-card") {
-    if (!hasTemplateKeys(input, ["handle", "choice"]) || typeof input.handle !== "string" || input.handle.length > 115
+    if (!hasTemplateKeys(input, ["handle", "choice", "starts"]) || typeof input.handle !== "string" || input.handle.length > 115
       || !/^[\da-f-]{36}\.\d{1,16}\.[\da-f]{64}$/u.test(input.handle)
-      || (input.choice !== "allow-once" && input.choice !== "allow-session" && input.choice !== "deny-once")) return null;
-    return { ...base, kind, input: { handle: input.handle, choice: input.choice } };
+      || (input.choice !== "allow-once" && input.choice !== "allow-session" && input.choice !== "deny-once")
+      || (input.starts !== undefined && !isExtensionStartChoices(input.starts))) return null;
+    return { ...base, kind, input: { handle: input.handle, choice: input.choice, ...(input.starts === undefined ? {} : { starts: input.starts }) } };
   }
   if (kind === "question-card") {
     if (!hasTemplateKeys(input, ["requestId", "answers", "dismissed"]) || typeof input.requestId !== "string" || !UUID_PATTERN.test(input.requestId)) return null;

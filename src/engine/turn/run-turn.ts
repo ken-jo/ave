@@ -30,7 +30,7 @@ import type { ChatInputOrigin } from "../../shared/chat-origin.js";
 import { userContentText, type MessageMeta } from "../llm/types.js";
 import { ARCHIVED_NOTE } from "../summary-transcript.js";
 import type * as QueryLoopModule from "./query-loop.js";
-import { isOwnComputerJob, isRemoteConnection, isRemoteControllerBoundToSession, isRemoteUserOrigin } from "../../shared/chat-origin.js";
+import { isOwnComputerJob, isOwnersConnection, isRemoteConnection, isRemoteControllerAuthorityCurrent, isRemoteControllerBoundToSession, isRemoteUserOrigin } from "../../shared/chat-origin.js";
 import { typedOwnAddressMeta } from "../typed-own-address.js";
 import { continuedTurnHeldOtherContent, continuedTurnHeldOtherInput, continuedTurnTookExternalContent, initialToolTrustOrigin, otherPrincipalOf, summarizePermissionUserIntent, turnContent, turnStartToolTrustOrigin,
 } from "./trust-origin.js";
@@ -305,10 +305,12 @@ async function runTurnInSpan(
     );
     let skillEvidenceCommitted = false;
     let skillCommand: string | undefined;
-    // Extension starts nothing confines wait for a person: a verified local turn asks one card each, a turn nobody can answer starts none.
+    // Extension starts nothing confines wait for a person: a turn the owner sent, here or from a paired device of theirs, asks one card each
+    // (owner decision 2027-01-02); a turn nobody can answer starts none.
     // Any other turn only runs the ones a backend has come to confine since.
     const nobodyNow = () => nobodyToAsk({ headless: self.deps.headless, approvalSurface: approvalSurfaceNow(self.deps, effectiveSessionId, options.remoteControllerAuthority) });
-    const personPresent = () => userKeyboardVerified && !isRemoteControllerTurn && options.unattendedAuthority === undefined && !nobodyNow();
+    const sentByOwner = isRemoteControllerTurn ? isRemoteUserOrigin(inputOrigin) && isOwnersConnection(options.remoteControllerAuthority) : userKeyboardVerified;
+    const personPresent = () => sentByOwner && isRemoteControllerAuthorityCurrent(options.remoteControllerAuthority) && options.unattendedAuthority === undefined && !nobodyNow();
     const runWithLocalOwner = <T>(operation: () => T): T => personPresent()
       ? runWithWindowsExtensionDesktopOwner(effectiveSessionId, turnSignal, operation)
       : operation();
@@ -793,7 +795,7 @@ async function runTurnInSpan(
 
     // The first attended turn re-admits, once, the notes Ave's own change history vouches for, before this turn's prompt reads notes
     // (owner decision 2026-12-21). A failure leaves them held out, which is the safe state, and the next attended turn tries again.
-    if (personPresent() && self.sessionKind !== "subagent" && isAveHomeMemoryNoteReadmissionDue()) {
+    if (personPresent() && !isRemoteControllerTurn && self.sessionKind !== "subagent" && isAveHomeMemoryNoteReadmissionDue()) {
       try {
         const readmission = await self.deps.memoryManager.readmitLegacyMemoryNotesOnce();
         if (readmission) {

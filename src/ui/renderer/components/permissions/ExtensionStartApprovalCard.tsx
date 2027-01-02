@@ -3,9 +3,10 @@
 import { useRef, useState } from "react";
 import { Button } from "../../../../components/ui/button.js";
 import { useTranslation } from "../../../../i18n/react.js";
+import { EXTENSION_START_KIND_KEYS, extensionStartCauseKey } from "../../../../permissions/extension-start-wording.js";
 import { revealHiddenCharacters } from "../../../../shared/display-safe-text.js";
 import {
-  extensionStartApprovalRows, type ExtensionStartApprovalRow, type ExtensionStartChoice,
+  extensionStartApprovalRows, type ExtensionStartChoice,
 } from "../../../../shared/permissions-events.js";
 import type { ApprovalDecisionExtras } from "../../hooks/use-approval.js";
 import type { ApprovalChoice, ApprovalRequest } from "../../types.js";
@@ -15,25 +16,6 @@ const ARGUMENT_PREVIEW_LENGTH = 500;
 function formatArgument(value: string): string {
   return revealHiddenCharacters(JSON.stringify(value), { lineBreaks: true });
 }
-
-const KIND_KEYS: Readonly<Record<ExtensionStartApprovalRow["kind"], string>> = {
-  "plugin-child": "extensionStartCard.kindPluginChild",
-  "mcp-stdio": "extensionStartCard.kindMcpStdio",
-  worker: "extensionStartCard.kindWorker",
-  "plugin-hook": "extensionStartCard.kindPluginHook",
-};
-
-const CAUSE_KEYS: Readonly<Record<ExtensionStartApprovalRow["cause"], string>> = {
-  "no-backend": "extensionStartCard.causeNoBackend",
-  "readiness-deadline": "extensionStartCard.causeReadinessDeadline",
-  "home-privacy-unverified": "extensionStartCard.causeHomePrivacy",
-};
-
-const WINDOWS_CAUSE_KEYS = {
-  "writable-deny-ancestor": "extensionStartCard.windowsProtectedName",
-  "mxc-base-container-unavailable": "extensionStartCard.windowsUnsupported",
-  "image-path-unverified": "extensionStartCard.windowsExternalImage",
-} as const;
 
 export function ExtensionStartApprovalCard({ request, conversationLabel, interactionLocked = false, onDecide }: {
   request: ApprovalRequest;
@@ -94,8 +76,7 @@ export function ExtensionStartApprovalCard({ request, conversationLabel, interac
                     data-extension-start-answered={Object.hasOwn(answered, row.id) ? "remote" : "none"}>
                     <div className="min-w-0 space-y-0.5">
                       <p className="min-w-0 break-all font-mono text-micro font-semibold" data-testid="extension-start-label">{label}</p>
-                      <p className="min-w-0 break-words text-micro text-muted-foreground">{t(KIND_KEYS[row.kind])} · {t(trusted === undefined
-                        ? CAUSE_KEYS[row.cause] : WINDOWS_CAUSE_KEYS[trusted.reason])}</p>
+                      <p className="min-w-0 break-words text-micro text-muted-foreground">{t(EXTENSION_START_KIND_KEYS[row.kind])} · {t(extensionStartCauseKey(row))}</p>
                       {trusted === undefined ? null : (
                         <div className="min-w-0 space-y-1 text-micro">
                           <p>{t("extensionStartCard.windowsUnconfined")}</p>
@@ -128,7 +109,7 @@ export function ExtensionStartApprovalCard({ request, conversationLabel, interac
                         data-testid="extension-start-allow" onClick={() => setPicked((current) => ({ ...current, [row.id]: "yes" }))}>
                         {t(trusted === undefined ? "extensionStartCard.allow" : "extensionStartCard.windowsRunOnce")}
                       </Button>
-                      {trusted === undefined || trusted.reason === "image-path-unverified" ? null : (
+                      {trusted === undefined || trusted.reason === "image-path-unverified" || request.noSavedAllow ? null : (
                         <Button size="sm" variant={choices[row.id] === "trust-definition" ? "default" : "outline"}
                           aria-pressed={choices[row.id] === "trust-definition"} disabled={locked}
                           data-testid="extension-start-trust-definition" onClick={() => setPicked((current) => ({ ...current, [row.id]: "trust-definition" }))}>
