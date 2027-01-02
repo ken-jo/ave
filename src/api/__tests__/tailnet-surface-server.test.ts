@@ -3448,6 +3448,8 @@ describe("phone work reviews", () => {
         expect(document.querySelector('meta[name="viewport"]')?.getAttribute("content")).toContain("width=device-width");
         const style = document.querySelector("style");
         expect(style?.textContent).toContain("color-scheme: light dark");
+        const halo = /--signal-halo: [^;]+;/;
+        expect(halo.exec(style?.textContent ?? "")?.[0]).toBe(halo.exec(readFileSync("src/styles.css", "utf8"))?.[0]);
         for (const element of [style, ...document.scripts]) expect(session.csp).toContain(`'nonce-${element?.nonce}'`);
         for (const view of views) expect(section?.querySelector(`[data-work-kind="${view.kind}"]`)).not.toBeNull();
         for (const evidence of [

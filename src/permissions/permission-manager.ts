@@ -2834,7 +2834,10 @@ export class PermissionManager {
     if (context.disposableSubstrate === undefined && heldSettings.some((control) => [analysisCwd, ...(shellExecution.allowedDirectories ?? [])].some((folder) => folder !== undefined && isPathAllowed(control, { directories: [folder] })))) {
       admissionDenial ??= { code: "contained-host-required", reason: CONTAINED_REPOSITORY_SETTINGS_REASON };
     }
-    if (unknownProtectedWrite) floor ??= { code: "protected-path", reason: unknownProtectedWrite };
+    if (unknownProtectedWrite) {
+      floor ??= { code: "protected-path", reason: unknownProtectedWrite };
+      pathFacts.uncertainWrite = unknownProtectedWrite;
+    }
     const hostBoundWriteTargets = shellExecution.environmentSnapshot !== undefined && shellPaths?.resolvedWriteTargetsOnly === true;
     const headlessGitBashFloor = gitBashHost && headless && sandboxUnavailableAsk;
     const shellAllowedDirectories = headlessGitBashFloor ? [...(shellExecution.allowedDirectories ?? [])] : [];
@@ -3181,7 +3184,7 @@ export class PermissionManager {
       admissionDenial, floor, exfiltration, rules, secretRead, ...(sendAlone ? { sendAlone: true as const } : {}), manualRerun: context.manualRerun,
       ...(shellAnalysisLimited ? { shellAnalysisLimited: true as const } : {}),
       ...(floor?.code === "critical-delete" && floor.target !== undefined ? { pathFacts: { ...pathFacts, deletedRoot: floor.target } }
-        : pathFacts.protectedEntry !== undefined || pathFacts.secretPattern !== undefined ? { pathFacts } : {}),
+        : Object.keys(pathFacts).length > 0 ? { pathFacts } : {}),
       ...(floorSessionEligible ? { floorSessionEligible: true as const } : {}),
       ...(context.conversationOffered && floor?.code === "other-principal" ? { conversationOffered: true as const } : {}),
       ...(shadowedFloor === undefined ? {} : { competingFloor: shadowedFloor }),

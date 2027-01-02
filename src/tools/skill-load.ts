@@ -1,6 +1,8 @@
 // Skill bodies are neutralized, fenced tool data, never user messages or trusted system-prompt additions.
 // Only an MCP server's skill asks, once per text; selector allowlists and store traversal checks constrain access.
 import { randomUUID } from "node:crypto";
+import { nobodyToAsk } from "../shared/turn-start.js";
+import { currentEffectGateContext } from "../permissions/effect-enforcement.js";
 import { t } from "../i18n/index.js";
 import { createDynamicTool, type Tool } from "./base.js";
 import type { LoadedSkill, SkillStore } from "../main/skill-store.js";
@@ -95,7 +97,7 @@ export function createSkillLoadTool(deps: SkillLoadToolDeps): Tool {
       const refusedUnattended = () => markHostRefusal({ output: JSON.stringify({ reasonCode: unattended, error: t("reasonCodes.unattended-approval-denied") }), isError: true });
       // A server's skill needs the person's answer to its card.
       if (unattended && parseMcpSkillSelector(skillName)) return refusedUnattended();
-      if (parseMcpSkillSelector(skillName) && (ctx.headless === true || turnExtensionPolicyContext.getStore()?.headless === true)) {
+      if (parseMcpSkillSelector(skillName) && (ctx.headless === true || turnExtensionPolicyContext.getStore()?.headless === true || nobodyToAsk(currentEffectGateContext()))) {
         return markHostRefusal({ output: JSON.stringify({ error: "MCP skills require an interactive conversation" }), isError: true });
       }
       const skillDenial = deps.overlay.mcpAdmissionDenial?.(deps.store, sessionId, "skill_load", { ...a, skillName });

@@ -7,6 +7,7 @@ import { checkShellPermission } from "../../__tests__/support/permission-lane.js
 import { configureHostResources } from "../../main/host-resources.js";
 import type { ShellRuleDialect } from "../../shared/permissions-events.js";
 import { approvalReasonFields } from "../approval-gate.js";
+import { allowedOnlyAtComputer } from "../page-approval-card.js";
 import { PermissionManager } from "../permission-manager.js";
 
 let cwd: string;
@@ -24,10 +25,16 @@ afterEach(() => {
   rmSync(cwd, { recursive: true, force: true });
 });
 
-function fieldsFor(dialect: ShellRuleDialect, command: string, runsSandboxed = true) {
+function allFieldsFor(dialect: ShellRuleDialect, command: string, runsSandboxed = true) {
   const result = checkShellPermission(manager, cwd, "11111111-1111-4111-8111-111111111111", command, dialect, runsSandboxed, false);
   expect(result.decision).toBe("ask");
   return approvalReasonFields(result, { fileTarget: false, shell: true, commandText: { command, powerShell: dialect === "powershell" } });
+}
+
+/** What the card words. */
+function fieldsFor(...asked: Parameters<typeof allFieldsFor>) {
+  const { protectedWrite: _found, ...worded } = allFieldsFor(...asked);
+  return worded;
 }
 
 describe("what a shell card says about why it asks", () => {
@@ -160,5 +167,54 @@ describe("what a shell card says about why it asks", () => {
 
   it("adds no reason to a command that asks for none of these", () => {
     expect(fieldsFor("bash", "npm test")).not.toHaveProperty("shellReasons");
+  });
+});
+
+describe("what a paired page may allow of a shell command", () => {
+  const atComputerOnly = (dialect: ShellRuleDialect, command: string, runsSandboxed?: boolean) => allowedOnlyAtComputer({
+    sessionId: "chat", kind: "tool", source: "builtin", toolName: dialect, toolCategory: "shell", args: { command }, ...allFieldsFor(dialect, command, runsSandboxed),
+  });
+
+  // The shell fills in the home folder, a variable or a pattern itself, so the decision names no certain place.
+  it.each([
+    ["bash", "cp a.json ~/.ave/settings.json"],
+    ["bash", 'cp a.json "$HOME/.ave/settings.json"'],
+    ["bash", `cp a.json $${"{AVE_HOME}"}/settings.json`],
+    ["bash", "echo x > .mcp*.json"],
+    ["bash", "echo x > .m*.json"],
+    ["powershell", "Copy-Item a $env:USERPROFILE\\.ave\\settings.json"],
+    ["bash", 'cp a "$X"'],
+    ["bash", "D=~/.ave; cp a $D/settings.json"],
+    ["bash", "cd ~/.ave && cp a settings.json"],
+    ["bash", "D=~/.ave; echo x > $D/settings.json"],
+    ["bash", "bash -c 'cp a ~/.ave/settings.json'"],
+    ["bash", "echo x > $PWD/.mcp.json"],
+    ["bash", "tar -xf a.tar -C ~/.ave"],
+    ["bash", "ln -s ~/.ave/settings.json b"],
+  ] as const)("leaves %s %s to the computer", (dialect, command) => {
+    expect(atComputerOnly(dialect, command, false)).toBe(true);
+  });
+
+  it("leaves a write by an absolute path to the computer", () => {
+    expect(atComputerOnly("bash", `cp a "${join(cwd, "state", "settings.json").replaceAll("\\", "/")}"`, false)).toBe(true);
+  });
+
+  it.each([
+    ["bash", 'cp a "$X/b"'],
+    ["bash", "rm *.txt"],
+    ["bash", "rm .npmrc"],
+  ] as const)("lets the page answer %s %s", (dialect, command) => {
+    expect(atComputerOnly(dialect, command)).toBe(false);
+  });
+
+  it("knows of the write also when another reason asked first", () => {
+    const command = "cp a.json ~/.ave/settings.json";
+    const result = manager.checkDetailed("bash", "builtin", "shell", null, {
+      ruleSubject: { kind: "shell", dialect: "bash", command, cwd }, shellExecution: { runsSandboxed: true }, sessionId: "chat", headless: false,
+      floor: { code: "other-principal", reason: "After external content" },
+    });
+    const fields = approvalReasonFields(result, { fileTarget: false, shell: true, commandText: { command } });
+    expect(result.reasonCode).not.toBe("protected-path");
+    expect(fields.protectedWrite).toMatchObject({ uncertain: "settings" });
   });
 });

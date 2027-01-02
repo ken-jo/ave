@@ -77,7 +77,7 @@ import { posix, resolve as pathResolve, win32 } from "node:path";
 import { caseFoldForMatch, createSensitivePathMatcher, foldCanonicalPathSeparators, protectedControlEntryFor } from "./sensitive-paths.js";
 import { type CommandText, patternNameTest } from "./command-pattern-names.js";
 import { POWERSHELL_DRIVE_REMOVAL_REASON } from "./rules/powershell-exfiltration.js";
-import { CLONES_REPOSITORY, CREATES_REPOSITORY, isGitSshRepository, MUTATES_REPOSITORY_SETTINGS, POSSIBLY_PROTECTED_WRITE, UNRESOLVED_WRITE } from "../tools/shell-path-policy.js";
+import { CLONES_REPOSITORY, CREATES_REPOSITORY, isGitSshRepository, MUTATES_REPOSITORY_SETTINGS, POSSIBLY_PROTECTED_WRITE, UNNAMED_OPERAND, UNRESOLVED_WRITE } from "../tools/shell-path-policy.js";
 import { maskGitCommandForApproval } from "../shared/dlp.js";
 import { MAX_LITERAL_COMMAND_LENGTH } from "./rules/shell-prefix-values.js";
 import { isEgressGrantScope, type EgressGrantNetwork, type EgressGrantScope } from "../shared/egress-grant-scopes.js";
@@ -231,6 +231,41 @@ function secretFiles({ paths, pathFacts }: ShellReasonFacts): string[] {
   return found.some(({ patterns }) => patterns.some((pattern) => pattern === pathFacts?.secretPattern)) ? [...new Set(found.map(({ file }) => file))] : [];
 }
 
+/** What the decision found about writes to protected entries: each entry by its list name, and a target it could not name for certain. */
+export interface ProtectedWriteFacts {
+  readonly entries: readonly string[];
+  /** `settings`: the command's text names a place of Ave's settings. `unnamed`: no name of the target is known. */
+  readonly uncertain?: "settings" | "unnamed" | "named";
+}
+
+const SETTINGS_PLACE = /\.ave(?![a-z0-9])|AVE_HOME|\.mcp|\.agents/iu;
+const SETTINGS_NAMES = [".ave", ".mcp.json", ".agents"];
+
+// Quotes and backslashes inside a name change nothing for the shell. A backslash is also a separator, so both readings count.
+const namesSettingsPlace = (text: string): boolean => SETTINGS_PLACE.test(text) || SETTINGS_PLACE.test(text.replace(/["'`\\]/gu, ""));
+
+// A file pattern that starts with a literal dot can match a settings place without naming it (`.m*.json`).
+const patternReachesSettings = (target: string): boolean => target.replace(/["'\\]/gu, "").split("/").some((name) => name.startsWith(".") && /[*?[]/u.test(name)
+  && SETTINGS_NAMES.some((place) => new RegExp(`^${name.split(/\[[^\]]*\]?|[*?]/u).map((part) => part.replace(/[\\^$.*+?()[\]{}|]/gu, "\\$&")).join(".*")}$`, "iu").test(place)));
+
+// The last name of the target as written, without what only the run decides: variables, substitutions and wildcards.
+const hasVisibleName = (target: string): boolean =>
+  /[\p{L}\p{N}]/u.test((target.replace(/\$\([\s\S]*\)|`[^`]*`|\$\{[^}]*\}|\$\w+|\$./gu, "").replace(/["']/gu, "").split("/").at(-1) ?? ""));
+
+function protectedWriteFacts({ pathFacts, paths }: ShellReasonFacts, commandText: CommandText | undefined): ProtectedWriteFacts | undefined {
+  const written = (paths ?? []).filter(({ effect }) => effect === "write")
+    .flatMap(({ lexical, canonical }) => [lexical, canonical].map((path) => protectedControlEntryFor(path, (value) => value, { inspectHostFiles: false })));
+  const entries = [...new Set([pathFacts?.protectedEntry, ...written].filter((entry) => entry !== undefined))];
+  // A command that only changes a repository's own settings is certain of its place.
+  const said = pathFacts?.uncertainWrite === undefined ? undefined : floorReason(pathFacts.uncertainWrite, true);
+  if (said === undefined) return entries.length === 0 ? undefined : { entries };
+  const named = said.names?.at(-1);
+  const target = named === UNNAMED_OPERAND ? undefined : named;
+  const text = typeof commandText?.command === "string" ? commandText.command : "";
+  return { entries, uncertain: namesSettingsPlace(`${text} ${target ?? ""}`) || (target !== undefined && patternReachesSettings(target)) ? "settings"
+    : target === undefined || !hasVisibleName(target) ? "unnamed" : "named" };
+}
+
 // What a protected-path floor says beyond the places: a drive, a new repository with its folder, or a target it could not resolve.
 function floorReason(reason: string, placeKnown: boolean): ShellAskReason | undefined {
   if (reason === POWERSHELL_DRIVE_REMOVAL_REASON) return { code: "drive-removal" };
@@ -280,9 +315,11 @@ export function approvalReasonFields(
     /** A user-owned surface review fallback: the ordinary card draws it with the host's reason, as the gate forwards no code for it. */
     readonly surfaceReviewFallback?: boolean;
   },
-): Pick<ApprovalRequest, "reasonCode" | "reasonDetail" | "shellReasons" | "shellAnalysisLimited"> {
+): Pick<ApprovalRequest, "reasonCode" | "reasonDetail" | "shellReasons" | "shellAnalysisLimited" | "protectedWrite"> {
   const shellReasons = card.shell && result.pipelineRequest ? shellAskReasons(result.pipelineRequest, card.commandText) : [];
+  const protectedWrite = result.pipelineRequest && protectedWriteFacts(result.pipelineRequest, card.commandText);
   const displayFacts = {
+    ...(protectedWrite === undefined ? {} : { protectedWrite }),
     ...(shellReasons.length === 0 ? {} : { shellReasons }),
     ...(result.pipelineRequest?.shellAnalysisLimited ? { shellAnalysisLimited: true as const } : {}),
   };
@@ -483,6 +520,8 @@ export interface ApprovalRequest {
   target?: ApprovalRequestTarget;
   // Display-only: the protected entry (a list name such as `.git`, or `application-home` / `runtime-settings-file`) and the secret pattern the path evidence matched.
   reasonDetail?: { protectedEntry?: string; secretPattern?: string; deletedRoot?: string };
+  /** What the decision found about writes to protected entries, whatever reason the card words. A paired page reads it: changes of Ave's settings are allowed at the computer. */
+  protectedWrite?: ProtectedWriteFacts;
   // Display-only, on a shell card: what the command does that made the host ask. Never read for the decision or the risk level.
   shellReasons?: readonly ShellAskReason[];
   // Sensitive-pattern metadata is diagnostic only; requestAndWait owns the authoritative hard block before any dock.

@@ -29,11 +29,11 @@ const SETTINGS_ENTRIES = ["application-home", "runtime-settings-file", ".mcp.jso
 const namesSettings = (entry: string | undefined): boolean => entry !== undefined && SETTINGS_ENTRIES.includes(entry.split("/")[0]);
 
 /** Whether an allowed card would change Ave's mode, rules or installed extensions by writing their files. */
-function changesSettings(request: Pick<ApprovalRequest, "toolCategory" | "reasonDetail" | "shellReasons" | "target" | "evaluationContext">): boolean {
+function changesSettings(request: Pick<ApprovalRequest, "toolCategory" | "protectedWrite" | "target" | "evaluationContext">): boolean {
   if (request.toolCategory === "read") return false;
-  if (namesSettings(request.reasonDetail?.protectedEntry)) return true;
-  if (request.shellReasons?.some(({ code, names, more }) => code === "protected-path" && (more === true || names === undefined || names.some(namesSettings)))) return true;
-  // Another reason may stand on the card in place of the protected one, so the targets are looked at themselves.
+  const { entries = [], uncertain } = request.protectedWrite ?? {};
+  if (entries.some(namesSettings) || uncertain === "settings" || uncertain === "unnamed") return true;
+  // A card that no tool decision stands behind names its target only.
   return [request.target?.filePath, request.target?.canonicalPath, ...request.evaluationContext?.targetFilePaths ?? []]
     .some((path) => path !== undefined && namesSettings(protectedControlEntryFor(path, undefined, { inspectHostFiles: false })));
 }
@@ -46,7 +46,7 @@ function changesSettings(request: Pick<ApprovalRequest, "toolCategory" | "reason
 export function allowedOnlyAtComputer(request: ApprovalRequestFacts): boolean {
   return request.sessionId === undefined || changesSettings(request);
 }
-type ApprovalRequestFacts = Pick<ApprovalRequest, "sessionId" | "kind" | "source" | "toolName" | "args" | "toolCategory" | "reasonDetail" | "shellReasons" | "target" | "evaluationContext">;
+type ApprovalRequestFacts = Pick<ApprovalRequest, "sessionId" | "kind" | "source" | "toolName" | "args" | "toolCategory" | "protectedWrite" | "target" | "evaluationContext">;
 
 const DENY: PageCardAnswer = { decision: { choice: "deny-once" } };
 

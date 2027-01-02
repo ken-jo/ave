@@ -1,6 +1,8 @@
 /** Route untrusted elicitation through per-server host approval, never user-command dispatch.
  * URL mode asks consent; forms return captured input; unsupported input methods throw. */
 import { randomUUID } from "node:crypto";
+import { currentEffectGateContext } from "../permissions/effect-enforcement.js";
+import { nobodyToAsk } from "../shared/turn-start.js";
 import {
   admitApprovalAnswer,
   approvalFailureKind,
@@ -86,6 +88,10 @@ export function createElicitationResolverFactory(deps: {
             `not fabricating a response (No-Fallback).`,
         );
       }
+
+      // A call that has nobody to ask (a schedule whose chat no window shows, a run with nobody there) gets no card: it would
+      // go to a window nobody watches and, since a card may wait without end, hold the run. The server is told "cancel".
+      if (nobodyToAsk(currentEffectGateContext())) return { action: "cancel" };
 
       const message =
         typeof request.message === "string" ? request.message : "An MCP server requests your input.";
