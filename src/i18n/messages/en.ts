@@ -1197,7 +1197,7 @@ export const en = {
   "be_hooks.unconfirmedTitle": "Hooks not confirmed: tool calls are refused",
   "be_hooks.unconfirmedBody": "Confirm or disable them in Settings > Permissions.",
   "be_hooks.extensionSwitchedOffTitle": "Hooks of {name} switched off",
-  "be_hooks.extensionSwitchedOffBody": "No calls are checked until you choose Use on the extension's page. Changed in version {version}: {hooks}",
+  "be_hooks.extensionSwitchedOffBody": "Checks nothing until you choose Use on its page. Changed in {version}: {hooks}",
   "be_hooks.switchedOffTitle": "Hook switched off: {name}",
   "be_hooks.switchedOffBody": "It checks no calls until you confirm it in Settings > Permissions.",
   "be_permissionRules.wayOut": "Review the file in Settings > Permissions.",
