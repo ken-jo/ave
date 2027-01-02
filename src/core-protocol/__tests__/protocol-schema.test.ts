@@ -77,6 +77,16 @@ describe("core protocol schema", () => {
     }
   });
 
+  it("keeps the negotiated session control wire identical to the profile operations", () => {
+    const { requests } = SCHEMA.$defs.mainToCore;
+    for (const suffix of ["Turn", "RemoteTurn", "LocalApi"]) {
+      const session = entryOf(requests, `core/session${suffix}`);
+      const profile = entryOf(requests, `core/windows${suffix}`);
+      expect(session.params).toEqual(profile.params);
+      expect(session.result).toEqual(profile.result);
+    }
+  });
+
   it("allows payloads only on configuration prepare, migration and recovery", () => {
     const method = entryOf(SCHEMA.$defs.mainToCore.requests, "core/windowsConfiguration");
     const query = compile(method.params);

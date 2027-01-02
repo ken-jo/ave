@@ -64,6 +64,7 @@ import { createDlpSafeUuid } from "../../shared/dlp-safe-id.js";
 import type { LeaveReason } from "../../shared/orchestrator.js";
 import { aggregateSubscriptionUsage } from "./subscription-usage-telemetry.js";
 import { TurnJournal, isHostExitAbort, registerRunningTurn } from "./turn-journal.js";
+import { interruptionDetail } from "../../shared/host-exit-abort.js";
 import { prepareLargeResume } from "./session.js";
 import { HOST_EXIT_INTERRUPTION } from "../../memory/session-turn-journal.js";
 import type { MemoryCaptureTaintReason } from "../../memory/memory-capture-service.js";
@@ -280,6 +281,9 @@ async function runTurnInSpan(
       );
     }
     const turnSignal = ac.signal;
+    const interruptedBeforeRun = (): TurnResult => ({
+      text: "", toolCalls: [], route: "general", stopReason: "interrupted", ...interruptionDetail(turnSignal.reason),
+    });
     if (!turnSignal.aborted) self.notifyTurnActivated();
     const noApprover = nobodyToAsk(self.deps);
     const skillProject = self.deps.skillMemory ? self.getSessionProjectContext().projectRoot : undefined;
@@ -355,6 +359,7 @@ async function runTurnInSpan(
       await self.dropPendingGuidance(stepLimitReached && !turnSignal.aborted ? "step-limit" : "turn-ended", callbacks);
     };
 
+    let releaseTurn: (() => Promise<void>) | undefined;
     try {
     const settingsPath = unreadSettingsPath();
     if (settingsPath !== undefined) {
@@ -366,9 +371,19 @@ async function runTurnInSpan(
     // The row this turn will add, which a move away from an easy model that lost its provider names before the row exists.
     const userMessageId = options.userMessageId ?? createDlpSafeUuid();
     try {
-      // Cancelled commands must never switch a session or change a setting,
-      // even when the provider is already ready and there is no await.
-      if (routeResult.route === "command") turnSignal.throwIfAborted();
+      // A pre-cancelled local chat still records its interruption. A command
+      // or a turn requiring a separate writer must not start without a claim.
+      const sessions = self.deps.memoryManager.sessions;
+      if (turnSignal.aborted && (routeResult.route === "command" || sessions?.turnOwnerSignal)) {
+        return interruptedBeforeRun();
+      }
+      const admission = !turnSignal.aborted && sessions?.beginOwnedTurn?.(effectiveSessionId);
+      if (admission) {
+        // An in-flight claim can still succeed after Stop. Collect the ticket
+        // so the outer finally releases it before the next turn starts.
+        releaseTurn = await admission;
+        turnSignal.throwIfAborted();
+      }
       if (self.providerPending) {
         await raceWithAbort(self.whenProviderReady(), turnSignal);
         turnSignal.throwIfAborted();
@@ -393,7 +408,7 @@ async function runTurnInSpan(
         throw new Error(err);
       }
     } catch (error) {
-      if (turnSignal.aborted) return { text: "", toolCalls: [], route: "general", stopReason: "interrupted" };
+      if (turnSignal.aborted) return interruptedBeforeRun();
       throw error;
     }
     const classification = routeResult.route === "command" ? "command" : "general";
@@ -416,7 +431,8 @@ async function runTurnInSpan(
         // Skills run as model turns with visible loading; builtins and user command files win name collisions.
         routeResult = { route: "llm", input: turnInput };
       } else {
-        if (turnSignal.aborted) return { text: "", toolCalls: [], route: "general", stopReason: "interrupted" };
+        if (turnSignal.aborted) return interruptedBeforeRun();
+        callbacks?.onInputAdmitted?.();
         // Session commands must release the turn controller before entering a session transition.
         if (routeResult.command !== "compact") self.currentAbortController = null;
         const replay = options.replay && { ...options.replay, signal: turnSignal };
@@ -450,6 +466,8 @@ async function runTurnInSpan(
         ));
     if (promptGate.decision === "deny") {
       // Refused input is displayed but never accepted into history or query execution.
+      if (callbacks?.onInputAdmitted && turnSignal.aborted) return interruptedBeforeRun();
+      callbacks?.onInputAdmitted?.();
       self.currentAbortController = null;
       const refusalText = t("be_conversationLoop.userPromptBlocked", {
         reason: promptGate.reason,
@@ -704,10 +722,10 @@ async function runTurnInSpan(
       }
     }
     // The prompt gate can still refuse or be cancelled. Only now may replay revoke the old rows' quote evidence.
-    if (options.replay) {
-      if (turnSignal.aborted) return { text: "", toolCalls: [], route: "general", stopReason: "interrupted" };
-      options.replay.accept();
+    if ((options.replay || callbacks?.onInputAdmitted) && turnSignal.aborted) {
+      return interruptedBeforeRun();
     }
+    options.replay?.accept();
     const isFirstMessage = self.history.length === 0;
     if (options.compactTools && options.unattendedAuthority && isFirstMessage && self.sessionSource !== "resume"
       && self.sessionKind === "main"
@@ -739,6 +757,7 @@ async function runTurnInSpan(
       });
     }
     userTurnAppended = true;
+    callbacks?.onInputAdmitted?.();
     const influence = hookInfluenceContext.getStore();
     if (influence) {
       influence.onContext = ({ text, ownHook }) => {
@@ -1270,7 +1289,11 @@ async function runTurnInSpan(
     skillEvidenceCommitted = true;
     const end = lifecycleProvenance;
     const onlyFileReads = holdsOnlyFiles(contentNow({ trustOrigin: end.toolTrustOrigin, approvalReasonPrefix: end.approvalReasonPrefix, stagedOrigin: end.overlayTriggerOrigin, agentMessageJoined: false }));
-    return { ...result, route: routeResult.route, endTrustOrigin: end.toolTrustOrigin, ...(onlyFileReads ? { onlyFileReads: true as const } : {}) };
+    return {
+      ...result, route: routeResult.route, endTrustOrigin: end.toolTrustOrigin,
+      ...(onlyFileReads ? { onlyFileReads: true as const } : {}),
+      ...(result.stopReason === "interrupted" ? interruptionDetail(turnSignal.reason) : {}),
+    };
   } finally {
     if (!skillEvidenceCommitted) void skillMemory?.finish(null, false);
     try {
@@ -1303,9 +1326,13 @@ async function runTurnInSpan(
     await notifyUnsaved(self, effectiveSessionId);
     await finalizeTurnState();
     } finally {
-      // A cleanup failure must not strand listeners waiting for this turn.
-      try { self.emitTurnSettled(effectiveSessionId); }
-      finally { runningTurn.settle(); }
+      try {
+        if (releaseTurn) await releaseTurn();
+      } finally {
+        // A failed release cannot strand listeners waiting for settlement.
+        try { self.emitTurnSettled(effectiveSessionId); }
+        finally { runningTurn.settle(); }
+      }
     }
   }
 }

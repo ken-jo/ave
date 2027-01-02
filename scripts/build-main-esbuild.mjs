@@ -32,6 +32,7 @@ import { MXC_DEV_HOLDER_PINS_FILE, mxcDevHolderBuild, writeMxcDevHolderPins } fr
 import { buildSkillScripts } from "./build-skill-scripts.mjs";
 import { windowsPathKindCompiler } from "./lib/windows-path-kind-build.mjs";
 import { buildWindowsPathKind } from "./build-windows-path-kind.mjs";
+import { buildPosixSessionCore } from "./lib/build-posix-session-core.mjs";
 import {
   WINDOWS_OWNER_CLAIM_BUNDLE_PIN, WINDOWS_PATH_KIND_BUNDLE_PIN, WINDOWS_PATH_FACTS_BUNDLE_PIN,
   windowsOwnerClaimBundlePinDeclaration, windowsPathKindBundlePinDeclaration, windowsPathFactsBundlePinDeclaration,
@@ -50,9 +51,10 @@ const outfile = resolve(outdir, "main.js");
 const chunksDir = resolve(outdir, "chunks");
 const manifestPath = resolve(outdir, "bundle-manifest.json");
 const watchMode = process.argv.includes("--watch");
-// Only an explicit developer build contains a pin for a private Windows core.
+// The common switch reuses the existing Windows build and pin.
+const buildSessionCore = process.env.AVE_BUILD_SESSION_CORE === "1";
 function buildWindowsQueryCore() {
-  if (process.platform !== "win32" || process.env.AVE_BUILD_WINDOWS_CORE !== "1") return null;
+  if (process.platform !== "win32" || (!buildSessionCore && process.env.AVE_BUILD_WINDOWS_CORE !== "1")) return null;
   const target = resolve(repoRoot, "build-evidence/windows-core", process.arch);
   const { cargo, rustc, target: triple } = windowsPathKindCompiler(repoRoot, process.arch);
   execFileSync(cargo, ["build", "--locked", "--release", "--manifest-path", "native/ave-core/Cargo.toml",
@@ -64,6 +66,7 @@ function buildWindowsQueryCore() {
   return { relativePath: relative(repoRoot, binary), sha256: createHash("sha256").update(readFileSync(binary)).digest("hex") };
 }
 const windowsQueryCore = buildWindowsQueryCore();
+const sessionCore = buildSessionCore ? windowsQueryCore ?? buildPosixSessionCore(repoRoot) : null;
 const pathKind = process.platform === "win32" ? buildWindowsPathKind({ root: repoRoot }) : null;
 const pathKindSha256 = pathKind?.imageSha256 ?? null;
 const pathFactsSha256 = pathKind?.pathFactsImageSha256 ?? null;
@@ -117,6 +120,7 @@ const buildOptions = {
   target: ["node22"],
   define: {
     __AVE_WINDOWS_QUERY_CORE__: JSON.stringify(windowsQueryCore),
+    __AVE_SESSION_CORE__: JSON.stringify(sessionCore),
     __AVE_WINDOWS_PATH_KIND_SHA256__: pathKindSha256 === null ? "null" : WINDOWS_PATH_KIND_BUNDLE_PIN,
     __AVE_WINDOWS_PATH_FACTS_SHA256__: pathFactsSha256 === null ? "null" : WINDOWS_PATH_FACTS_BUNDLE_PIN,
     __AVE_WINDOWS_OWNER_CLAIM_SHA256__: ownerClaimSha256 === null ? "null" : WINDOWS_OWNER_CLAIM_BUNDLE_PIN,

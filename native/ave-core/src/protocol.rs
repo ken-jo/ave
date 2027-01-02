@@ -1,5 +1,6 @@
-//! The lifecycle and Windows query subset of src/core-protocol. Each line is one UTF-8
+//! The lifecycle, session control and Windows query subset of src/core-protocol. Each line is one UTF-8
 //! JSON-RPC object. Bound the read even if a peer never supplies the LF.
+use crate::session_control::{LocalApiOperation, RemoteTurnOperation, SessionControl};
 use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
 use std::io::{self, BufRead, ErrorKind::InvalidData, Read, Write};
@@ -59,9 +60,20 @@ struct Initialize {
     capabilities: Capabilities,
     latched_boot_verdict: Value,
     windows_configuration_root: Option<String>,
+    #[serde(default, deserialize_with = "explicit_opt_in")]
+    session_control: bool,
 }
 
-// Validate the host contract even though this process owns no app services yet.
+fn explicit_opt_in<'de, D: serde::Deserializer<'de>>(de: D) -> Result<bool, D::Error> {
+    if bool::deserialize(de)? {
+        Ok(true)
+    } else {
+        Err(serde::de::Error::custom(
+            "sessionControl must be true when present",
+        ))
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[allow(dead_code, reason = "Host facts are checked for shape only")]
@@ -233,6 +245,9 @@ fn initialize(frame: Frame<'_>, key: [u8; 32], out: &mut impl Write) -> io::Resu
     if params.windows_configuration_root.is_some() {
         return Err(InvalidData.into());
     }
+    if params.session_control && cfg!(windows) && params.windows_configuration_root.is_none() {
+        return Err(InvalidData.into());
+    }
     if !(1..=MAX_SAFE_INTEGER).contains(&params.epoch)
         || !(1..=MAX_SAFE_INTEGER).contains(&params.deadline_ms)
         || params.host.single_instance_lock
@@ -243,9 +258,15 @@ fn initialize(frame: Frame<'_>, key: [u8; 32], out: &mut impl Write) -> io::Resu
         return Err(InvalidData.into());
     }
     let mut capabilities = json!({"lifecycle": true, "windowsQuery": cfg!(windows)});
+    if params.session_control {
+        capabilities["sessionControl"] = json!(true);
+    }
     if params.windows_configuration_root.is_some() {
         capabilities["windowsConfiguration"] = json!(true);
         capabilities["windowsProfile"] = json!(true);
+        capabilities["windowsTurn"] = json!(true);
+        capabilities["windowsLocalApi"] = json!(true);
+        capabilities["windowsRemoteTurn"] = json!(true);
     }
     send(
         out,
@@ -258,6 +279,106 @@ fn initialize(frame: Frame<'_>, key: [u8; 32], out: &mut impl Write) -> io::Resu
         }),
     )?;
     Ok(params)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TurnRequest {
+    session_id: String,
+    // Zero asks for admission. Only the returned ticket can settle it.
+    ticket: u32,
+    deadline_ms: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LocalApiRequest<'a> {
+    operation: &'a str,
+    digest: &'a str,
+    deadline_ms: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RemoteTurnRequest<'a> {
+    operation: &'a str,
+    binding: &'a str,
+    ticket: u32,
+    deadline_ms: u64,
+}
+
+fn request_digest(value: &str, deadline_ms: u64) -> io::Result<&[u8; 64]> {
+    let digest: &[u8; 64] = value.as_bytes().try_into().map_err(|_| InvalidData)?;
+    if !(1..=0x7fff_ffff).contains(&deadline_ms)
+        || !digest
+            .iter()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+    {
+        return Err(InvalidData.into());
+    }
+    Ok(digest)
+}
+
+enum SessionMethod {
+    Turn,
+    RemoteTurn,
+    LocalApi,
+}
+
+impl SessionMethod {
+    fn resolve(method: &str, enabled: bool) -> Option<Self> {
+        match method {
+            "core/sessionTurn" if enabled => Some(Self::Turn),
+            "core/sessionRemoteTurn" if enabled => Some(Self::RemoteTurn),
+            "core/sessionLocalApi" if enabled => Some(Self::LocalApi),
+            #[cfg(windows)]
+            "core/windowsTurn" => Some(Self::Turn),
+            #[cfg(windows)]
+            "core/windowsRemoteTurn" => Some(Self::RemoteTurn),
+            #[cfg(windows)]
+            "core/windowsLocalApi" => Some(Self::LocalApi),
+            _ => None,
+        }
+    }
+
+    fn apply(self, params: &str, control: Option<&mut SessionControl>) -> io::Result<Value> {
+        match self {
+            Self::Turn => {
+                let request: TurnRequest = object(params)?;
+                if !(1..=0x7fff_ffff).contains(&request.deadline_ms) {
+                    return Err(InvalidData.into());
+                }
+                let ticket =
+                    control.and_then(|owner| owner.turn(request.session_id, request.ticket));
+                Ok(json!({"ticket":ticket}))
+            }
+            Self::RemoteTurn => {
+                let request: RemoteTurnRequest<'_> = object(params).map_err(|_| InvalidData)?;
+                let operation = match request.operation {
+                    "register" => RemoteTurnOperation::Register,
+                    "cancel" => RemoteTurnOperation::Cancel,
+                    "finish" => RemoteTurnOperation::Finish,
+                    _ => return Err(InvalidData.into()),
+                };
+                let binding = request_digest(request.binding, request.deadline_ms)?;
+                let ticket =
+                    control.and_then(|owner| owner.remote_turn(operation, binding, request.ticket));
+                Ok(json!({"ticket":ticket}))
+            }
+            Self::LocalApi => {
+                let request: LocalApiRequest<'_> = object(params).map_err(|_| InvalidData)?;
+                let operation = match request.operation {
+                    "open" => LocalApiOperation::Open,
+                    "check" => LocalApiOperation::Check,
+                    "close" => LocalApiOperation::Close,
+                    _ => return Err(InvalidData.into()),
+                };
+                let digest = request_digest(request.digest, request.deadline_ms)?;
+                let accepted = control.is_some_and(|owner| owner.local_api(operation, digest));
+                Ok(json!({"accepted":accepted}))
+            }
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -358,6 +479,8 @@ pub(crate) fn dispatch<R: BufRead>(
     read(&mut input, &mut buf)?;
     let init = initialize(parse(&buf)?, key, &mut out)?;
     let epoch = init.epoch;
+    #[cfg(not(windows))]
+    let mut control = init.session_control.then(SessionControl::default);
     #[cfg(windows)]
     let units = init
         .windows_configuration_root
@@ -402,7 +525,7 @@ pub(crate) fn dispatch<R: BufRead>(
         &mut out,
         json!({
             "jsonrpc":"2.0", "method":"core/ready",
-            "params":{"services":"ready","bootStatus":{"lifecycleOnly":!cfg!(windows)}}
+            "params":{"services":"ready","bootStatus":{"lifecycleOnly":!cfg!(windows) && !init.session_control}}
         }),
     )?;
 
@@ -471,6 +594,21 @@ pub(crate) fn dispatch<R: BufRead>(
         #[cfg(windows)]
         if frame.method == "core/windowsQuery" {
             let result = windows_query(frame.params.get())?;
+            send(
+                &mut out,
+                json!({"jsonrpc":"2.0","id":frame.id,"result":result}),
+            )?;
+            continue;
+        }
+        if let Some(method) = SessionMethod::resolve(&frame.method, init.session_control) {
+            #[cfg(windows)]
+            let active = profile
+                .as_mut()
+                .filter(|_| attached)
+                .and_then(|owner| owner.control());
+            #[cfg(not(windows))]
+            let active = control.as_mut();
+            let result = method.apply(frame.params.get(), active)?;
             send(
                 &mut out,
                 json!({"jsonrpc":"2.0","id":frame.id,"result":result}),

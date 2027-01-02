@@ -233,6 +233,7 @@ function projectPlatformConversationEventToLegacyChatFrame(
         ...(event.replayState ? { replayState: event.replayState } : {}),
         ...(answerSucceeded === undefined ? {} : { answerSucceeded }),
         ...(event.interrupted ? { interrupted: true as const } : {}),
+        ...(event.interrupted && event.interruptedBy ? { interruptedBy: event.interruptedBy } : {}),
         ...(event.projectWorkRevoked ? { projectWorkRevoked: true } : {}),
         ...(event.route === "command" ? { route: "command" } : {}),
       }));

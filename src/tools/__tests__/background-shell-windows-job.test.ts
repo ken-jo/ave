@@ -1,3 +1,4 @@
+import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import * as preparedShell from "../prepared-shell-invocation.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { getHostShellExecutionPlan } from "../../permissions/sandbox-capability.js";
@@ -107,13 +108,17 @@ describe.skipIf(process.platform !== "win32")("BashTool Windows background job o
     return { shellId, rootPid: pidFor("root"), leafPid: pidFor("leaf") };
   }
 
-  it.each(["kill", "dispose"] as const)("%s ends the background shell's actual descendant", async (action) => {
-    const owned = await start("wait");
+  it.each(["kill", "dispose", "owner loss"] as const)("%s ends the background shell's actual descendant", async (action) => {
+    const owner = new AbortController();
+    const owned = action === "owner loss"
+      ? await turnExtensionPolicyContext.run({ allowExternalHooks: true, ownerSignal: owner.signal }, () => start("wait"))
+      : await start("wait");
     expect(process.kill(owned.leafPid, 0)).toBe(true);
     expect(manager.kill("another-session", owned.shellId)).toBeUndefined();
     expect(process.kill(owned.leafPid, 0)).toBe(true);
 
     if (action === "kill") expect(manager.kill(dir, owned.shellId)?.status).toBe("killed");
+    else if (action === "owner loss") owner.abort();
     else expect(manager.disposeSession(dir)).toBe(1);
 
     await vi.waitFor(() => {

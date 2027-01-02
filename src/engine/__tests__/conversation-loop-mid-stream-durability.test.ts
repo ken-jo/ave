@@ -14,6 +14,7 @@ import * as journalStorage from "../../memory/session-turn-journal.js";
 import * as atomicFile from "../../lib/atomic-file.js";
 import { answeredModelList, fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
 import { getLlmVendorSettings } from "../../shared/llm-vendor-defaults.js";
+import { SessionOwnerLostError } from "../../shared/host-exit-abort.js";
 import { serializeHistoryMessage } from "../../shared/chat-history.js";
 import { historyToEntries, interruptedTurnOffer } from "../../ui/renderer/utils/history.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
@@ -674,6 +675,31 @@ describe("mid-stream durability", () => {
 
     loop.abortCurrentTurn();
     await turn;
+  });
+
+  it.each([true, false])("keeps a typed core loss distinct from a lookalike abort after reload (%s)", async lost => {
+    const manager = new MemoryManager({ aveDir: dir });
+    const owner = new AbortController();
+    Object.defineProperty(manager.sessions, "turnOwnerSignal", { get: () => owner.signal });
+    const streamed = signal();
+    const provider = new ScriptedProvider([streamThenBlock("partial answer", streamed.fire)]);
+    const loop = buildLoop(manager, new ToolRegistry(), provider);
+    const turn = loop.runTurn("question", undefined, undefined, userKeyboardTurn());
+    await beforeSettled(streamed.fired, turn, "the partial answer streamed");
+    owner.abort(lost ? new SessionOwnerLostError() : new Error("Profile owner lost"));
+    const result = await turn;
+    const expected = lost ? "core-lost" : undefined;
+    expect(result.stopReason).toBe("interrupted");
+    expect(result.interruptedBy).toBe(expected);
+
+    const reloaded = new MemoryManager({ aveDir: dir });
+    const rows = (reloaded.sessions.loadSession(SESSION_ID) ?? []) as GenericMessage[];
+    expect(rows.at(-1)?.content).toBe("partial answer");
+    const entries = historyToEntries(rows.map((row, i) => serializeHistoryMessage(row, i)));
+    const partial = entries.find(e => e.kind === "assistant" && e.text === "partial answer");
+    expect(partial).toMatchObject({ interrupted: true });
+    expect(partial?.kind === "assistant" && partial.interruptedBy).toBe(expected);
+    expect(interruptedTurnOffer(entries)).toBeNull();
   });
 
   it("stops running turns as host-exit on quit, keeps the partial answer, and offers Continue that resumes from it", async () => {

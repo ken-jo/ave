@@ -1,5 +1,5 @@
 import { ensureSessionDirectory } from "./session-directory.js";
-import { preserveRecoveryCopy } from "../lib/recovery-copy.js";
+import { preserveRecoveryCopy, type RecoveryCopyWriter } from "../lib/recovery-copy.js";
 import { isValidStoredRun } from "../routines/run-shape.js";
 import { mergeScheduleRunRecords, scheduleRunKey, type RoutineRun, type ScheduleRunRecord } from "../shared/routines-types.js";
 import { hash } from "node:crypto";
@@ -11,7 +11,7 @@ import { stripStagedEnvelopeTags } from "../shared/staged-origins.js";
 import { readBoundedTextWindow } from "../shared/bounded-tool-output.js";
 import { ToolOutputArtifactStore } from "./tool-output-artifact-store.js";
 import { deleteCodeCheckpoints } from "./code-checkpoints.js";
-import { deleteHeldResults } from "./held-results.js";
+import { deleteHeldResults, forgetHeldResults } from "./held-results.js";
 import { MAX_TOOL_RESULT_ARTIFACT_BYTES, MAX_TOOL_OUTPUT_PREVIEW_CHARS, normalizeToolOutputArtifactInfo, type ToolOutputCapture, type ToolOutputArtifactInfo } from "../shared/tool-output-artifact.js";
 import { isValidSessionId, SESSION_ID_NAMESPACE_KINDS } from "../shared/session-id.js";
 import type { BackgroundShellHandle, BackgroundShellRecovery } from "../shared/shell-tasks.js";
@@ -1120,7 +1120,18 @@ export interface TranscriptReplacement {
   verifyUnchanged?(): void;
 }
 
+interface SessionTurnOwner {
+  begin(home: string, sessionId: string): Promise<() => Promise<void>> | undefined;
+  signal(): AbortSignal | undefined;
+}
+
 export class SessionRepository {
+  private readonly turnOwner?: SessionTurnOwner;
+  /** Hold the service ticket until the turn settles, including publication. */
+  beginOwnedTurn(sessionId: string): Promise<() => Promise<void>> | undefined {
+    return this.turnOwner?.begin(this.aveDir, sessionId);
+  }
+
   private readonly sessionNamespace: ReturnType<typeof openFeatureNamespace>;
   private readonly writer = Symbol();
   private spawnVersions = new Map<string, { origin: string | undefined; version: string }>();
@@ -1157,7 +1168,8 @@ export class SessionRepository {
   protected readonly aveDir: string;
   private readonly childStore: boolean;
 
-  constructor(options?: { aveDir?: string }) {
+  constructor(options?: { aveDir?: string; turnOwner?: SessionTurnOwner }) {
+    this.turnOwner = options?.turnOwner;
     this.aveDir = resolve(options?.aveDir ?? aveHome());
     this.childStore = basename(this.aveDir) === SUBAGENT_SESSION_NAMESPACE
       && this.aveDir === join(aveHome(), SUBAGENT_SESSION_NAMESPACE);
@@ -1349,6 +1361,18 @@ export class SessionRepository {
     await withFileLock(targetPath, () => this.saveSessionLocked(sessionId, targetPath, messages.slice(), undefined, hint), { createTarget: false });
   }
 
+  /** A store without a separate runtime has no additional turn lifetime. */
+  get turnOwnerSignal(): AbortSignal | undefined {
+    return this.turnOwner?.signal();
+  }
+
+  /** Join a profile writer's existing per-transcript queue. An asynchronous
+   * replacement can temporarily deny opens even to readers in this process. */
+  readAfterPublication<T>(sessionId: string, read: () => T): Promise<T> {
+    if (!isValidSessionId(sessionId)) throw new Error("Invalid session id");
+    return withInProcessFileQueue(join(this.sessionsDir, `${sessionId}.jsonl`), async () => read());
+  }
+
   /** True once for each stretch in which this conversation's saves fail. Only a store with a core of its own reports it. */
   claimUnsavedNotice(_sessionId: string): boolean {
     return false;
@@ -1461,11 +1485,15 @@ export class SessionRepository {
     return { replace: lines => writeUtf8FileAtomic(targetPath, lines, undefined, SYNC_UI_BLOCKING_ATTEMPTS) };
   }
 
+  protected bindSessionRecovery(_id: string, _kind: "session" | "metadata"): RecoveryCopyWriter | undefined {
+    return undefined;
+  }
+
   // The existing per-session artifact directory follows conversation deletion.
   private async keepDamagedOriginal(id: string, bytes: Buffer): Promise<void> {
     const path = join(this.sessionsDir, id, "original.damaged-jsonl");
     const saved = await preserveRecoveryCopy(path, bytes, target =>
-      preparePrivateFileDirectory(target, () => this.assertSessionWritable(id)));
+      preparePrivateFileDirectory(target, () => this.assertSessionWritable(id)), undefined, this.bindSessionRecovery(id, "session"));
     if (saved) reportTranscriptRecovery(saved);
   }
 
@@ -1499,6 +1527,7 @@ export class SessionRepository {
     }
     if (!synced) {
       if (bytes && (child?.torn || (!sessionId.startsWith("sub-") && !this.ownedTranscript(targetPath) && needsSalvage(bytes)))) {
+        publication.verifyUnchanged?.();
         await this.keepDamagedOriginal(sessionId, bytes);
       }
       if (!schedules && source !== fileVersion(targetPath)) throw new Error("Transcript changed during save");
@@ -2179,9 +2208,10 @@ export class SessionRepository {
     const targetPath = join(sessionSnapshotDir, `${compactNum}.jsonl`);
     await withFileLock(targetPath, async () => {
       if (isLargeSessionFile(targetPath)) throw new Error("Cannot replace a large session checkpoint");
+      const publish = this.bindCheckpointSnapshot(sessionId, compactNum, targetPath);
       const prepared = await this.prepareSessionMessagesForDisk(sessionId, messages);
       const lines = prepared.messages.map((m) => JSON.stringify(m)).join("\n") + "\n";
-      await this.writeCheckpointSnapshotLocked(targetPath, lines);
+      await publish(lines);
       const transcript = join(this.sessionsDir, `${sessionId}.jsonl`);
       const owned = this.ownedTranscript(transcript);
       if (owned && owned.size >= LARGE_SESSION_BYTES && this.continuesLargeTranscript(transcript, messages)) {
@@ -2190,11 +2220,11 @@ export class SessionRepository {
       // Release unpublished artifact pins only after durable checkpoint ownership commits.
       const unpublished = this.unpublishedOutputCaptures.get(sessionId);
       for (const id of prepared.keepCaptureIds) unpublished?.delete(id);
-    });
+    }, { createTarget: false });
   }
 
-  protected async writeCheckpointSnapshotLocked(targetPath: string, lines: string): Promise<void> {
-    writeFileSync(targetPath, lines, "utf-8");
+  protected bindCheckpointSnapshot(_id: string, _number: number, path: string): (lines: string) => Promise<void> {
+    return async lines => writeFileSync(path, lines, "utf-8");
   }
 
   loadCheckpointSnapshot(sessionId: string, compactNum: number): unknown[] | null {
@@ -2791,8 +2821,9 @@ export class SessionRepository {
         async (targetPath) => {
           // The chat's own folder goes with the chat when it is deleted.
           const first = join(this.sessionsDir, sessionId, "record.damaged.bak");
+          const publish = this.bindSessionRecovery(sessionId, "metadata");
           copy = await preserveRecoveryCopy(first, await readFile(targetPath), target =>
-            preparePrivateFileDirectory(target, () => this.assertSessionWritable(sessionId))) ?? first;
+            preparePrivateFileDirectory(target, () => this.assertSessionWritable(sessionId)), undefined, publish) ?? first;
         });
     } catch (error) {
       log.warn({ sessionId, error }, "Damaged session record was not replaced");
@@ -3204,15 +3235,19 @@ export class SessionRepository {
             : null,
       updatedAt: state.updatedAt,
     };
-    const stored = await readFile(targetPath).catch((error: unknown) => {
-      if (!isMissingPathError(error)) throw error;
-    });
-    if (stored && isDamagedActiveState(stored.toString("utf8"))) await preserveDamagedFile(targetPath, stored);
     await this.saveActiveStateDocument(targetPath, JSON.stringify(safe, null, 2));
   }
 
-  protected saveActiveStateDocument(targetPath: string, body: string): Promise<void> {
-    return withFileLock(targetPath, async () => {
+  protected async preserveActiveState(targetPath: string, publish?: RecoveryCopyWriter): Promise<void> {
+    const stored = await readFile(targetPath).catch((error: unknown) => {
+      if (!isMissingPathError(error)) throw error;
+    });
+    if (stored && isDamagedActiveState(stored.toString("utf8"))) await preserveDamagedFile(targetPath, stored, "saved", publish);
+  }
+
+  protected async saveActiveStateDocument(targetPath: string, body: string): Promise<void> {
+    await this.preserveActiveState(targetPath);
+    await withFileLock(targetPath, async () => {
       await writeUtf8FileAtomic(targetPath, body);
     });
   }
@@ -3812,15 +3847,19 @@ export class SessionRepository {
   protected async deleteSessionArtifacts(sessionId: string): Promise<void> {
     await withFileLock(this.sessionMetadataLockPath(sessionId), async () => {
       const removeFiles = this.prepareSessionDeletion(sessionId);
-      await deleteHeldResults(sessionId);
-      for (const dir of [join(this.sessionsDir, sessionId), join(this.checkpointsDir, sessionId), join(this.aveDir, "diff-cache", sessionId)]) {
-        const remove = () => rm(dir, { recursive: true, force: true });
-        await platformHost.retryTransientLock(remove, 3);
+      if (!removeFiles) {
+        await deleteHeldResults(sessionId);
+        for (const dir of [join(this.sessionsDir, sessionId), join(this.checkpointsDir, sessionId), join(this.aveDir, "diff-cache", sessionId)]) {
+          await platformHost.retryTransientLock(() => rm(dir, { recursive: true, force: true }), 3);
+        }
       }
       await this.deleteSessionSearchSource(sessionId, async () => {
         const transcript = join(this.sessionsDir, `${sessionId}.jsonl`);
-        if (removeFiles) await removeFiles();
-        else {
+        if (removeFiles) {
+          // Keep delivery suppression across refusals and uncertain commits.
+          await removeFiles();
+          forgetHeldResults(sessionId);
+        } else {
           unlinkIfPresent(join(this.checkpointsDir, `${sessionId}.transfer`));
           unlinkIfPresent(join(this.sessionsDir, `${sessionId}.meta.json`));
           // Recovery uses the transcript as the commit point for artifact removal.

@@ -5,6 +5,9 @@ import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { setProcessPlatform } from '../../__tests__/support/process-platform.js';
 import { cleanupTmpDir } from '../../__tests__/support/tmp-dir-teardown.js';
+import { SessionCore } from '../../main/session-core.js';
+import * as sessionRuntime from '../../main/session-runtime.js';
+import { setAveHomeConfigurationOwner } from '../../shared/ave-home-configuration-access.js';
 import * as bootServices from '../../boot/services.js';
 import { createIsolatedConversationMemoryManagers } from '../../boot/steps/conversation-wiring.js';
 import { MemoryManager } from '../memory-manager.js';
@@ -35,6 +38,36 @@ it('selects the repository for the primary and isolated boot stores at call time
     }
   }
   expect(settings.get).not.toHaveBeenCalled();
+});
+
+it.each(['linux', 'darwin'] as const)('keeps host file storage and uses the selected turn owner on %s', async selected => {
+  root = mkdtempSync(join(tmpdir(), 'session-control-'));
+  vi.stubEnv('AVE_HOME', root);
+  setProcessPlatform(selected);
+  const service = new SessionCore('unused', () => { throw new Error('unexpected launch'); }, 100);
+  const epoch = new AbortController();
+  const release = vi.fn(async () => {});
+  const begin = vi.spyOn(service, 'beginTurn').mockResolvedValue(release);
+  vi.spyOn(service, 'profileSignal', 'get').mockReturnValue(epoch.signal);
+  const selectedCore = vi.spyOn(sessionRuntime, 'sessionCore').mockReturnValue(service);
+  setAveHomeConfigurationOwner({ hasSingleInstanceLock: () => true, hasProfileReader: () => true });
+  try {
+    const factory = bootServices.selectBootSessionRepositoryFactory({ get: vi.fn() });
+    const store = new MemoryManager({ aveDir: root, createSessionRepository: factory }).sessions;
+    expect(store.constructor).toBe(SessionRepository);
+    const live = store.turnOwnerSignal;
+    expect(live?.aborted).toBe(false);
+    const id = '7a48ef89-cfe9-4981-afcb-8de6544c5442';
+    const finish = await store.beginOwnedTurn(id);
+    expect(begin).toHaveBeenCalledWith(id);
+    await finish?.();
+    expect(release).toHaveBeenCalledOnce();
+    epoch.abort();
+    expect(live?.aborted).toBe(true);
+  } finally {
+    selectedCore.mockRestore();
+    setAveHomeConfigurationOwner(undefined);
+  }
 });
 
 it('indexes a saved session synchronously and appends without writing repair intent', async () => {
