@@ -3214,7 +3214,8 @@ function findShellPathPolicyViolationInDecision(
         for (let index = 1; index < argv.length; index++) {
           if (argv[index] === undefined || !isUnknownWriteTarget(verb, index, argv, knownArgv, projectedSlots, words[index])) continue;
           const originalWord = event.original.words.find((word) => word.source === words[index]?.source);
-          if (originalWord && originalWord.parts.some((part) => part.kind !== "literal" && !(part.kind === "pattern" && patterns.has(index)))
+          // `X='mkdir a'; $X`: the variable that names the program gives these words with it, and each is judged as written out.
+          if (originalWord && originalWord.source !== words[0]?.source && originalWord.parts.some((part) => part.kind !== "literal" && !(part.kind === "pattern" && patterns.has(index)))
             && !hostBoundPathWord(originalWord, facts.environment, projectedEnvironment)) {
             reportUnboundWrite(originalWord.source.raw);
           }
