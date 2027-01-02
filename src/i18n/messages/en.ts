@@ -3168,6 +3168,7 @@ export const en = {
   "formatIpcError.checkpointNotFound": "The checkpoint could not be found.",
   "formatIpcError.sessionMismatch": "The session does not match.",
   "formatIpcError.turnStoppedBeforeStart": "Stopped before the message was sent.",
+  "formatIpcError.sessionOwnerRetry": "The conversation was interrupted. Check the conversation and resend the message if it did not appear.",
   "formatIpcError.sessionOwnerUnavailable": "Message not sent. The conversation store is unavailable. Try again after restarting Ave.",
   "formatIpcError.queueNotEmpty": "This conversation still has queued messages.",
   "formatIpcError.streamingActive": "A response is still being generated. Stop it or wait for it to finish, then send again.",

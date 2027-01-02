@@ -15,7 +15,7 @@ import { suggestedReplySkipReason, type SuggestionModelRoute } from "../../engin
 import { detectFromStream } from "../../lib/stream-markers.js";
 import { createDlpSafeUuid } from "../../shared/dlp-safe-id.js";
 import { raceWithAbort } from "../../shared/abortable-deadline.js";
-import { restoreSessionInputOwner, sessionTurnOwnerPaused, sessionTurnOwnerSignal } from "../../shared/ave-home-configuration-access.js";
+import { restoreSessionInputOwner, sessionTurnOwnerPaused, sessionTurnOwnerSignal, sessionTurnPending } from "../../shared/ave-home-configuration-access.js";
 import type { UnattendedTurnAuthority } from "../../shared/authorization-required.js";
 import { parseStagedEnvelope, stagedOriginForInput } from "../../shared/staged-origins.js";
 import {
@@ -164,12 +164,21 @@ export async function runStreamedTurn(
   // must not acknowledge a paired message or consume its attachment.
   const reserved = queued || options.remoteControllerAuthority !== undefined;
   let owner = freshInput || reserved ? sessionTurnOwnerSignal() : undefined;
+  // Do not bind a new local message to the generation still draining Stop.
+  // This wait precedes runTurn, so no input or model work can be replayed.
+  const pendingSessionId = freshInput && owner && !owner.aborted && options.keyboard && sessionTurnPending(options.keyboard.sessionId)
+    ? options.keyboard.sessionId : undefined;
+  const ownerError = () => {
+    if (sessionTurnOwnerPaused()) return new Error(reserved ? "session-owner-paused" : "session-owner-retry");
+    const current = sessionTurnOwnerSignal();
+    return new Error(current && !current.aborted ? "session-owner-retry" : "session-owner-unavailable");
+  };
   const beforeStartError = () => {
     // The caller's stop wins even if the owner also went away while waiting.
     if (options.abortSignal?.aborted || !owner?.aborted) return new Error("turn-cancelled-before-start");
-    return new Error(reserved && sessionTurnOwnerPaused() ? "session-owner-paused" : "session-owner-unavailable");
+    return ownerError();
   };
-  if (owner?.aborted) {
+  if (owner?.aborted || pendingSessionId !== undefined) {
     if (reserved) throw beforeStartError();
     const epoch = conversationLoop.sessionEpoch;
     const checkInput = () => {
@@ -178,13 +187,13 @@ export async function runStreamedTurn(
           || conversationLoop.holdsDeletedSession?.()) throw new Error("session-changed");
     };
     try {
-      owner = await raceWithAbort(restoreSessionInputOwner(checkInput, options.abortSignal), options.abortSignal);
+      owner = await raceWithAbort(restoreSessionInputOwner(checkInput, options.abortSignal, pendingSessionId), options.abortSignal);
     } catch {
       checkInput();
-      throw new Error("session-owner-unavailable");
+      throw ownerError();
     }
     checkInput();
-    if (owner.aborted) throw new Error("session-owner-unavailable");
+    if (owner.aborted) throw ownerError();
   }
   const { settingsService } = options;
   const redacted = redactOutgoingContent(settingsService, originalInput, options.attachments);

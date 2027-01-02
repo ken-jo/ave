@@ -7,6 +7,9 @@ import { raceWithAbort } from "../shared/abortable-deadline.js";
 import { HostExitAbortError, SessionOwnerLostError } from "../shared/host-exit-abort.js";
 import type { CoreProcess } from "./core-process.js";
 
+// Shared by the host-locked runtime and the development recovery probe.
+export const SESSION_CONTROL_DEADLINE_MS = 10_000;
+
 // Startup crosses both the desktop log and the headless stderr boundary.
 // Never retain a launch exception, which can include a path or a credential.
 export class SessionCoreStartupError extends Error {
@@ -168,6 +171,10 @@ export class SessionCore {
   // Stop ends only the caller's wait. Keep each conversation's next claim
   // behind the outstanding receipt and any release owed for a late ticket.
   readonly #transfers = new Map<string, Promise<void>>();
+
+  pendingTurnTransfer(sessionId: string): Promise<void> | undefined {
+    return this.#transfers.get(sessionId);
+  }
 
   async #transfer<T>(sessionId: string, stop: AbortSignal | undefined, send: () => Promise<T>, discard?: (value: T) => Promise<void>): Promise<T> {
     const previous = this.#transfers.get(sessionId);

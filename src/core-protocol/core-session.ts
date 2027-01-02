@@ -397,6 +397,12 @@ export class CoreSession {
     return this.#exchange(id, frame, deadlineMs, reply => configurationResult(reply, operation, transaction));
   }
 
+  /** Only the host owns storage in this negotiated mode. An empty request
+   * queue alone would not exclude a staged upload or pending cleanup. */
+  get sessionControlOnly(): boolean {
+    return this.#state === "ready" && this.#sessionControl && !this.#windowsConfiguration && !this.#windowsQuery;
+  }
+
   async shutdown(deadlineMs: number): Promise<void> {
     if (this.#state !== "ready") throw new CoreProtocolError("channel-closed", "Core is not ready");
     this.#state = "stopping";

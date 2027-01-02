@@ -11,6 +11,7 @@ import { StdioTransport } from "./core-stdio-transport.js";
 import { killChild } from "../shared/process-signal.js";
 
 type Launch = (file: string, args: string[], options: SpawnOptions) => ChildProcess;
+const CONTROL_ONLY_SHUTDOWN_MS = 1_000;
 type State = "new" | "starting" | "ready" | "lost" | "paused" | "failed" | "stopping" | "stopped";
 
 interface Instance {
@@ -18,7 +19,7 @@ interface Instance {
   session: CoreSession;
   profile: "unbound" | "pending" | "reserved" | "held";
   closed: Promise<number | null>;
-  armDeadline: () => void;
+  armDeadline: (deadlineMs: number) => void;
 }
 
 /** One private core. The host chooses its executable and owns its lifetime.
@@ -87,8 +88,8 @@ export class CoreProcess {
 
       let forceTimer: NodeJS.Timeout | undefined;
       let reason: CoreCloseReason | undefined;
-      const armDeadline = () => {
-        forceTimer ??= setTimeout(() => killChild(child, "SIGKILL"), this.deadlineMs);
+      const armDeadline = (deadlineMs: number) => {
+        forceTimer ??= setTimeout(() => killChild(child, "SIGKILL"), deadlineMs);
       };
       const transport = new StdioTransport(child.stdout, child.stdin);
       const session = new CoreSession(transport, closed => {
@@ -102,7 +103,7 @@ export class CoreProcess {
             return;
           }
         }
-        armDeadline();
+        armDeadline(this.deadlineMs);
       });
       const closed = new Promise<number | null>(resolve => {
         child.on("error", () => session.close(lost));
@@ -299,8 +300,12 @@ export class CoreProcess {
     const active = this.#active;
     try {
       if (active) {
-        active.armDeadline();
-        if (ready) await active.session.shutdown(this.deadlineMs);
+        // Only a private control-only peer can never have a write to finish.
+        // Bound both the receipt and the child's exit without shortening live requests.
+        const deadlineMs = !this.shared && active.session.sessionControlOnly
+          ? Math.min(this.deadlineMs, CONTROL_ONLY_SHUTDOWN_MS) : this.deadlineMs;
+        active.armDeadline(deadlineMs);
+        if (ready) await active.session.shutdown(deadlineMs);
         else active.session.close();
         const code = await active.closed;
         if (ready && code !== 0) throw new CoreProtocolError("peer-lost", "Core shutdown failed");

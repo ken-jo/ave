@@ -243,7 +243,7 @@ describe("handleAsk — a turn carrying an attached resource", () => {
     expect(parts).toEqual([{ type: "text", text: FENCE }]);
   });
 
-  it.each(["too-many-resource-attachments", "session-owner-unavailable", "turn-cancelled-before-start"])("restores the draft AND its attachments when the send is refused (%s)", async reason => {
+  it.each(["too-many-resource-attachments", "session-owner-unavailable", "session-owner-retry", "turn-cancelled-before-start"])("restores the draft AND its attachments when the send is refused (%s)", async reason => {
     // The composer is cleared before the awaited send, which commits and lets the
     // marker-sync effect drop every attachment. Restoring only the text would leave
     // `[Resource #1]` in the draft with nothing behind it — a dangling reference that
