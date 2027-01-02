@@ -2,12 +2,26 @@ import { CoreProtocolError } from "./errors.js";
 import { coreNotification, coreRequest, type CoreOutboundFrame, type DecodedCoreFrame } from "./framing.js";
 import { acceptInitializeReply } from "./handshake.js";
 import type { JsonObject, JsonValue } from "./json.js";
-import type { CoreWindowsConfigurationParams, CoreWindowsConfigurationResult, CoreWindowsLocalApiOperation, CoreWindowsQueryParams, InitializeParams } from "./messages.js";
+import type { CoreWindowsConfigurationParams, CoreWindowsConfigurationResult, CoreWindowsLocalApiOperation, CoreWindowsQueryParams, CoreWindowsRemoteTurnOperation, InitializeParams } from "./messages.js";
 import { CoreFrameChannel, type CoreCloseReason, type CoreTransport } from "./transport.js";
 import { CORE_PROTOCOL_VERSION } from "./version.js";
 
 function record(value: JsonValue | undefined): value is JsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function validDigest(value: string): boolean {
+  return typeof value === "string" && /^[0-9a-f]{64}$/u.test(value);
+}
+
+function turnReceipt(reply: DecodedCoreFrame, ticket: number): number | null {
+  const result = reply.kind === "result" ? reply.frame.result : undefined;
+  if (record(result) && Object.keys(result).length === 1) {
+    const value = result.ticket;
+    if (value === null || (typeof value === "number" && Number.isInteger(value) && value > 0 &&
+        value <= 0xffff_ffff && (ticket === 0 || value === ticket))) return value;
+  }
+  throw new CoreProtocolError("frame-malformed", "Invalid turn receipt");
 }
 
 type WindowsOperation = CoreWindowsQueryParams["operation"];
@@ -97,6 +111,7 @@ export class CoreSession {
   #windowsConfiguration = false;
   #windowsProfile = false;
   #windowsLocalApi = false;
+  #windowsRemoteTurn = false;
   #windowsTurn = false;
 
   constructor(transport: CoreTransport, onClosed?: (reason: CoreCloseReason) => void) {
@@ -186,6 +201,7 @@ export class CoreSession {
         this.#windowsConfiguration = configuration === true;
         this.#windowsProfile = this.#windowsConfiguration && result.capabilities.windowsProfile === true;
         this.#windowsLocalApi = this.#windowsProfile && result.capabilities.windowsLocalApi === true;
+        this.#windowsRemoteTurn = this.#windowsProfile && result.capabilities.windowsRemoteTurn === true;
         this.#windowsTurn = this.#windowsProfile && result.capabilities.windowsTurn === true;
         return result.coreVersion;
       });
@@ -251,15 +267,8 @@ export class CoreSession {
       throw new CoreProtocolError("frame-malformed", "Invalid turn request");
     }
     const id = this.#nextId++;
-    const issued = await this.#exchange(id, coreRequest("main", id, "core/windowsTurn", { sessionId, ticket, deadlineMs }), deadlineMs, reply => {
-      const result = reply.kind === "result" ? reply.frame.result : undefined;
-      if (record(result) && Object.keys(result).length === 1) {
-        const value = result.ticket;
-        if (value === null || (typeof value === "number" && Number.isInteger(value) && value > 0 &&
-            value <= 0xffff_ffff && (!ticket || value === ticket))) return value;
-      }
-      throw new CoreProtocolError("frame-malformed", "Invalid turn receipt");
-    });
+    const issued = await this.#exchange(id, coreRequest("main", id, "core/windowsTurn", { sessionId, ticket, deadlineMs }),
+      deadlineMs, reply => turnReceipt(reply, ticket));
     if (issued === null) throw new CoreProtocolError("core-internal", "Turn ownership refused");
     return issued;
   }
@@ -267,7 +276,7 @@ export class CoreSession {
   async windowsLocalApi(operation: CoreWindowsLocalApiOperation, digest: string, deadlineMs: number): Promise<boolean> {
     if (!this.#windowsLocalApi || this.#state !== "ready") throw new CoreProtocolError("channel-closed", "Local API owner unavailable");
     if ((operation !== "open" && operation !== "check" && operation !== "close") ||
-        typeof digest !== "string" || !/^[0-9a-f]{64}$/u.test(digest)) {
+        !validDigest(digest)) {
       throw new CoreProtocolError("frame-malformed", "Invalid local API request");
     }
     const id = this.#nextId++;
@@ -276,6 +285,18 @@ export class CoreSession {
       if (record(result) && Object.keys(result).length === 1 && typeof result.accepted === "boolean") return result.accepted;
       throw new CoreProtocolError("frame-malformed", "Invalid local API receipt");
     });
+  }
+
+  async windowsRemoteTurn(operation: CoreWindowsRemoteTurnOperation, binding: string, ticket: number, deadlineMs: number): Promise<number | null> {
+    if (!this.#windowsRemoteTurn || this.#state !== "ready") throw new CoreProtocolError("channel-closed", "Remote turn owner unavailable");
+    if ((operation !== "register" && operation !== "cancel" && operation !== "finish") ||
+        !validDigest(binding) || !Number.isInteger(ticket) || ticket > 0xffff_ffff ||
+        (operation === "register" ? ticket !== 0 : ticket <= 0)) {
+      throw new CoreProtocolError("frame-malformed", "Invalid remote turn request");
+    }
+    const id = this.#nextId++;
+    return this.#exchange(id, coreRequest("main", id, "core/windowsRemoteTurn", { operation, binding, ticket, deadlineMs }),
+      deadlineMs, reply => turnReceipt(reply, ticket));
   }
 
   windowsSessionSearch(request: string, deadlineMs: number): Promise<string> {

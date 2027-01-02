@@ -41,7 +41,7 @@ function fixture(windowsQuery = false, profile = false, policyReply = "reviewer-
         peer.nonce = params.nonce;
         send({ id, result: {
           protocolVersion: params.protocolVersion, coreVersion: "test",
-          capabilities: { lifecycle: true, windowsQuery: windowsQuery && children.length === 1, windowsConfiguration: profile, windowsProfile: profile, windowsLocalApi: profile, windowsTurn: profile }, instanceLock: "refused:not-requested",
+          capabilities: { lifecycle: true, windowsQuery: windowsQuery && children.length === 1, windowsConfiguration: profile, windowsProfile: profile, windowsLocalApi: profile, windowsRemoteTurn: profile, windowsTurn: profile }, instanceLock: "refused:not-requested",
         } });
       } else if (method === "initialized") {
         send({ method: "core/ready", params: { services: "ready", bootStatus: { lifecycleOnly: !profile && (!windowsQuery || children.length > 1) } } });
@@ -51,6 +51,8 @@ function fixture(windowsQuery = false, profile = false, policyReply = "reviewer-
         send({ id, result: { status: refused ? "refused" : params.operation === "confirm" ? "held" : "reserved" } });
       } else if (method === "core/windowsLocalApi") {
         send({ id, result: { accepted: true } });
+      } else if (method === "core/windowsRemoteTurn") {
+        send({ id, result: { ticket: params.operation === "register" ? 42 : params.ticket } });
       } else if (method === "core/windowsTurn") {
         send({ id, result: { ticket: 1 } });
       } else if (method === "core/windowsPolicy") {
@@ -83,6 +85,7 @@ describe("private core lifetime", () => {
       const epoch = core.epoch;
       await expect(core.windowsPolicy(epoch, "{}")).rejects.toMatchObject({ code: "channel-closed" });
       await expect(core.windowsLocalApi(epoch, "open", "ab".repeat(32))).rejects.toMatchObject({ code: "channel-closed" });
+      await expect(core.windowsRemoteTurn(epoch, "register", "ab".repeat(32), 0)).rejects.toMatchObject({ code: "channel-closed" });
       await expect(core.windowsTurn(epoch, "s", 0)).rejects.toMatchObject({ code: "channel-closed" });
       await expect(core.windowsSessionSearch(epoch, "{}")).rejects.toMatchObject({ code: "channel-closed" });
       await expect(core.windowsSessionIndex(epoch, "{}")).rejects.toMatchObject({ code: "channel-closed" });
@@ -112,6 +115,8 @@ describe("private core lifetime", () => {
     await core.windowsProfile(2, "confirm");
     await expect(core.windowsPolicy(2, "{}")).resolves.toBe("reviewer-allow");
     await expect(core.windowsLocalApi(1, "close", "ab".repeat(32))).rejects.toMatchObject({ code: "channel-closed" });
+    await expect(core.windowsRemoteTurn(1, "finish", "ab".repeat(32), 42)).rejects.toMatchObject({ code: "channel-closed" });
+    expect(children[1].methods).not.toContain("core/windowsRemoteTurn");
     expect(children[1].methods).not.toContain("core/windowsLocalApi");
     await expect(core.windowsTurn(1, "s", 1)).rejects.toMatchObject({ code: "channel-closed" });
     expect(children[1].methods).not.toContain("core/windowsTurn");
@@ -242,6 +247,33 @@ describe("private core lifetime", () => {
       await expect(owner.localApi("close", digest, active)).rejects.toThrow("owner unavailable");
       expect(children[1].methods).not.toContain("core/windowsLocalApi");
       await expect(owner.localApi("open", digest, owner.profileSignal)).resolves.toBe(true);
+    } finally {
+      await owner.shutdown();
+      verified.launch = undefined;
+    }
+  });
+
+  it("never replays a remote turn or accepts its old lifetime after a profile resumes", async () => {
+    const { children, launch } = fixture(false, true);
+    verified.launch = launch;
+    const owner = new WindowsQueryCore(process.execPath, "", "C:\\test");
+    const binding = "ab".repeat(32);
+    try {
+      await owner.acquireProfile(() => {});
+      const active = owner.profileSignal;
+      await expect(owner.remoteTurn("register", binding, 0, new AbortController().signal)).rejects.toThrow("owner unavailable");
+      expect(children[0].methods).not.toContain("core/windowsRemoteTurn");
+      await expect(owner.remoteTurn("register", binding, 0, active)).resolves.toBe(42);
+      const pending = owner.remoteTurn("cancel", binding, 42, active);
+      children[0].exit(1);
+      await expect(pending).rejects.toThrow();
+      expect(children[0].methods.filter(method => method === "core/windowsRemoteTurn")).toHaveLength(2);
+      expect(await owner.profileRestored()).toBe(true);
+      expect(children[1].methods).not.toContain("core/windowsRemoteTurn");
+      await expect(owner.remoteTurn("register", binding, 0, owner.profileSignal)).resolves.toBe(42);
+      await expect(owner.remoteTurn("finish", binding, 42, active)).rejects.toThrow("owner unavailable");
+      expect(children[1].methods.filter(method => method === "core/windowsRemoteTurn")).toHaveLength(1);
+      await expect(owner.remoteTurn("finish", binding, 42, owner.profileSignal)).resolves.toBe(42);
     } finally {
       await owner.shutdown();
       verified.launch = undefined;

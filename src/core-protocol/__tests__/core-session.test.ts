@@ -17,7 +17,7 @@ const launch = {
   },
 } as const;
 
-function pair(options: { localApi?: boolean; turn?: boolean; profile?: boolean; windowsConfiguration?: boolean; windowsQuery?: boolean; badReceipt?: boolean; wrongId?: boolean; badReady?: boolean } = {}) {
+function pair(options: { localApi?: boolean; remoteTurn?: boolean; turn?: boolean; profile?: boolean; windowsConfiguration?: boolean; windowsQuery?: boolean; badReceipt?: boolean; wrongId?: boolean; badReady?: boolean } = {}) {
   const [a, b] = LoopbackTransport.pair();
   const session = new CoreSession(a);
   const peer = new CoreFrameChannel(b, "core");
@@ -25,6 +25,7 @@ function pair(options: { localApi?: boolean; turn?: boolean; profile?: boolean; 
   const queries: unknown[] = [];
   const capabilities: Record<string, boolean> = { lifecycle: true };
   if (options.localApi) capabilities.windowsLocalApi = true;
+  if (options.remoteTurn) capabilities.windowsRemoteTurn = true;
   if (options.turn) capabilities.windowsTurn = true;
   if (options.profile) capabilities.windowsProfile = true;
   if (options.windowsQuery) capabilities.windowsQuery = true;
@@ -47,6 +48,7 @@ function pair(options: { localApi?: boolean; turn?: boolean; profile?: boolean; 
       case "core/windowsSessionIndex":
       case "core/windowsSessionSearch":
       case "core/windowsLocalApi":
+      case "core/windowsRemoteTurn":
       case "core/windowsTurn":
       case "core/windowsProfile":
       case "core/windowsPolicy":
@@ -162,6 +164,56 @@ describe("Windows configuration ownership", () => {
     await Promise.resolve();
     peer.send({ jsonrpc: "2.0", id: requestId(), result: { accepted: true, extra: true } });
     await expect(invalid).rejects.toMatchObject({ code: "frame-malformed" });
+    session.close();
+  });
+
+  it("requires the remote turn capability, the profile and a matching operation and ticket", async () => {
+    const binding = "ab".repeat(32);
+    for (const options of [{ profile: true, localApi: true, turn: true }, { remoteTurn: true }]) {
+      const { session, requests } = pair({ windowsConfiguration: true, ...options });
+      await session.start(configured);
+      await expect(session.windowsRemoteTurn("register", binding, 0, 500)).rejects.toMatchObject({ code: "channel-closed" });
+      expect(requests).toEqual([]);
+      await session.shutdown(500);
+    }
+    const { session, peer, queries, requests } = pair({ windowsConfiguration: true, profile: true, remoteTurn: true });
+    await session.start(configured);
+    const malformed = { code: "frame-malformed" };
+    for (const invalid of [binding.toUpperCase(), binding.slice(1), "g".repeat(64), "actor:share:text"]) {
+      await expect(session.windowsRemoteTurn("register", invalid, 0, 500)).rejects.toMatchObject(malformed);
+    }
+    await expect(session.windowsRemoteTurn("open" as "register", binding, 0, 500)).rejects.toMatchObject(malformed);
+    await expect(session.windowsRemoteTurn("register", binding, 1, 500)).rejects.toMatchObject(malformed);
+    for (const operation of ["cancel", "finish"] as const) {
+      for (const ticket of [0, -1, 1.5, 0x1_0000_0000]) {
+        await expect(session.windowsRemoteTurn(operation, binding, ticket, 500)).rejects.toMatchObject(malformed);
+      }
+    }
+    expect(requests).toEqual([]);
+    const issued = 0xffff_ffff;
+    for (const operation of ["register", "cancel", "finish"] as const) {
+      const ticket = operation === "register" ? 0 : issued;
+      for (const result of [issued, null]) {
+        const index = requests.length;
+        const reply = session.windowsRemoteTurn(operation, binding, ticket, 500);
+        await Promise.resolve();
+        expect(queries[index]).toEqual({ operation, binding, ticket, deadlineMs: 500 });
+        peer.send({ jsonrpc: "2.0", id: requests[index], result: { ticket: result } });
+        await expect(reply).resolves.toBe(result);
+      }
+    }
+    await session.shutdown(500);
+  });
+
+  it.each([
+    ["register", 0, 0], ["register", 0, 0x1_0000_0000], ["cancel", 1, 2], ["finish", 2, 1],
+  ] as const)("rejects a malformed remote %s receipt for %i with ticket %i", async (operation, ticket, result) => {
+    const { session, peer, requests } = pair({ windowsConfiguration: true, profile: true, remoteTurn: true });
+    await session.start(configured);
+    const reply = session.windowsRemoteTurn(operation, "ab".repeat(32), ticket, 500);
+    await Promise.resolve();
+    peer.send({ jsonrpc: "2.0", id: requests[0], result: { ticket: result } });
+    await expect(reply).rejects.toMatchObject({ code: "frame-malformed" });
     session.close();
   });
 

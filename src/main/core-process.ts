@@ -5,7 +5,7 @@ import { Duplex } from "node:stream";
 import type { EpochEvent } from "../lib/core-lifecycle.js";
 import { CoreSession } from "../core-protocol/core-session.js";
 import { CoreProtocolError } from "../core-protocol/errors.js";
-import type { CoreWindowsConfigurationParams, CoreWindowsConfigurationResult, CoreWindowsLocalApiOperation, CoreWindowsQueryParams } from "../core-protocol/messages.js";
+import type { CoreWindowsConfigurationParams, CoreWindowsConfigurationResult, CoreWindowsLocalApiOperation, CoreWindowsRemoteTurnOperation, CoreWindowsQueryParams } from "../core-protocol/messages.js";
 import type { CoreCloseReason } from "../core-protocol/transport.js";
 import { StdioTransport } from "./core-stdio-transport.js";
 import { killChild } from "../shared/process-signal.js";
@@ -209,6 +209,16 @@ export class CoreProcess {
     const accepted = await active.session.windowsLocalApi(operation, digest, this.deadlineMs);
     if (this.#state !== "ready" || this.#active !== active) throw new CoreProtocolError("channel-closed", "Local API owner changed");
     return accepted;
+  }
+
+  async windowsRemoteTurn(epoch: number, operation: CoreWindowsRemoteTurnOperation, binding: string, ticket: number): Promise<number | null> {
+    const active = this.#active;
+    if (this.#state !== "ready" || epoch !== this.#epoch || active?.profile !== "held") {
+      throw new CoreProtocolError("channel-closed", "Remote turn owner unavailable");
+    }
+    const issued = await active.session.windowsRemoteTurn(operation, binding, ticket, this.deadlineMs);
+    if (this.#state !== "ready" || this.#active !== active) throw new CoreProtocolError("channel-closed", "Remote turn owner changed");
+    return issued;
   }
 
   windowsSessionSearch(epoch: number, request: string): Promise<string> {

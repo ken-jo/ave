@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { withVerifiedWindowsExecutable } from "../../../scripts/lib/windows-locked-executable.mjs";
-import type { CoreWindowsLocalApiOperation, CoreWindowsQueryParams } from "../../core-protocol/messages.js";
+import type { CoreWindowsLocalApiOperation, CoreWindowsRemoteTurnOperation, CoreWindowsQueryParams } from "../../core-protocol/messages.js";
 import { recordCoreTransport } from "../../lib/core-lifecycle.js";
 import { readDevelopmentOnlyEnvVar } from "../../shared/development-env-policy.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
@@ -143,14 +143,22 @@ export class WindowsQueryCore {
     };
   }
 
-  async localApi(operation: CoreWindowsLocalApiOperation, digest: string, signal: AbortSignal): Promise<boolean> {
+  localApi(operation: CoreWindowsLocalApiOperation, digest: string, signal: AbortSignal): Promise<boolean> {
+    return this.#listenerRequest(signal, (core, epoch) => core.windowsLocalApi(epoch, operation, digest));
+  }
+
+  remoteTurn(operation: CoreWindowsRemoteTurnOperation, binding: string, ticket: number, signal: AbortSignal): Promise<number | null> {
+    return this.#listenerRequest(signal, (core, epoch) => core.windowsRemoteTurn(epoch, operation, binding, ticket));
+  }
+
+  async #listenerRequest<T>(signal: AbortSignal, send: (core: CoreProcess, epoch: number) => Promise<T>): Promise<T> {
     const core = this.#core;
     const epoch = this.#profileEpoch;
     // A replacement owns a different listener even when it holds the same profile.
     if (!core || epoch === undefined || signal !== this.profileSignal || signal.aborted) throw new Error("Local API owner unavailable");
-    const accepted = await core.windowsLocalApi(epoch, operation, digest);
+    const result = await send(core, epoch);
     if (signal !== this.profileSignal || signal.aborted) throw new Error("Local API owner changed");
-    return accepted;
+    return result;
   }
 
   searchSessions(request: string): Promise<string> {

@@ -118,6 +118,7 @@ export type CoreWindowsQueryResult =
   | { readonly ok: false; readonly value: null };
 
 export type CoreWindowsLocalApiOperation = "open" | "check" | "close";
+export type CoreWindowsRemoteTurnOperation = "register" | "cancel" | "finish";
 
 /** A fresh 128-bit lowercase hex transaction binds a prepare to its grant or cancellation. */
 export type CoreWindowsConfigurationParams = CoreRequestParams & { readonly transaction: string } & (

@@ -20,6 +20,11 @@ export interface MainToCoreRequests {
   "core/windowsTurn": { params: M.CoreRequestParams & { readonly sessionId: string; readonly ticket: number }; result: { readonly ticket: number | null } };
   /** The profile owner checks a SHA-256 digest without receiving the local API credential. */
   "core/windowsLocalApi": { params: M.CoreRequestParams & { readonly operation: M.CoreWindowsLocalApiOperation; readonly digest: string }; result: { readonly accepted: boolean } };
+  /** Register an opaque binding with ticket zero. Cancellation and completion require the issued ticket. */
+  "core/windowsRemoteTurn": {
+    params: M.CoreRequestParams & { readonly operation: M.CoreWindowsRemoteTurnOperation; readonly binding: string; readonly ticket: number };
+    result: { readonly ticket: number | null };
+  };
   /** Searches the reserved profile index without accepting a database path or SQL. */
   "core/windowsSessionSearch": { params: M.CoreRequestParams & { readonly request: string }; result: { readonly response: string } };
   /** Stages and commits bounded index work for the reserved profile. */
@@ -235,6 +240,7 @@ const MAIN_TO_CORE_REQUESTS = {
   "core/windowsQuery": true,
   "core/windowsProfile": true,
   "core/windowsLocalApi": true,
+  "core/windowsRemoteTurn": true,
   "core/windowsTurn": true,
   "core/windowsSessionSearch": true,
   "core/windowsSessionIndex": true,

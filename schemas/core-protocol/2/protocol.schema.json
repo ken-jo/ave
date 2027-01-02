@@ -2898,6 +2898,48 @@
             ]
           }
         },
+        "core/windowsRemoteTurn": {
+          "description": "Register an opaque binding with ticket zero. Cancellation and completion require the issued ticket.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "binding": {
+                "type": "string"
+              },
+              "deadlineMs": {
+                "type": "number"
+              },
+              "operation": {
+                "$ref": "#/$defs/types/CoreWindowsRemoteTurnOperation"
+              },
+              "ticket": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "binding",
+              "deadlineMs",
+              "operation",
+              "ticket"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "ticket": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "ticket"
+            ],
+            "type": "object"
+          }
+        },
         "core/windowsSessionIndex": {
           "description": "Stages and commits bounded index work for the reserved profile.",
           "params": {
@@ -4058,6 +4100,14 @@
           "open",
           "check",
           "close"
+        ],
+        "type": "string"
+      },
+      "CoreWindowsRemoteTurnOperation": {
+        "enum": [
+          "register",
+          "cancel",
+          "finish"
         ],
         "type": "string"
       },
