@@ -1219,10 +1219,7 @@ describe("work after reading a file", () => {
       it.each([LIST, ...shell === "bash" ? ["pwd", "cat notes.md", "cat notes.md | head -5", "rg x notes.md", "rg -n x notes.md", "grep -rn x notes.md", "cat notes.md | grep read"] : ["Get-ChildItem -Recurse", "ls -Recurse -Name"]])(
         "goes on reading the project in isolation: %s", async (command) => { expect(await cards("strict", MIXED, command)).toBe("runs"); });
 
-      it.each(["../outside/o.md", ".env", ".git/config", "<root>/outside/o.md"].map((path) => `${SHOW} ${path}`).concat(
-        // A search of a folder may read a file that nobody saw.
-        shell === "bash" ? ["grep -r x .", "grep -rn x", "rg --hidden x", "rg x", "rg x .", "rg x notes.md .", "rg -A 3 notes.md", "cat notes.md; grep -rn x"] : ["gci -r | sls x", "gci -r | sls x 2>&1", "gci -r 2>$null | gc", "powershell -Command 'Get-ChildItem -Recurse | Get-Content'",
-          "Get-ChildItem -Recurse -Filter *.md | ForEach-Object { Get-Content $_.FullName }"]))(
+      it.each(["../outside/o.md", ".env", ".git/config", "<root>/outside/o.md"].map((path) => `${SHOW} ${path}`))(
         "asks before it reads any other file: %s", async (command) => { expect(await cards("strict", MIXED, command.replace("<root>", root.replaceAll("\\", "/")))).toBe("card"); });
 
       it.each((["strict", "allow"] as const).flatMap((mode) => (["page, file", "file, extension"] as const).flatMap((history) => (["person", "nobody"] as const).map((who) => [mode, history, who] as const))))(
@@ -1230,7 +1227,6 @@ describe("work after reading a file", () => {
           const before = history === "page, file" ? MIXED : [READ, call("plugin_lookup")], more = who === "nobody" ? { overrides: { approvalSurface: "unavailable" } } : {};
           expect(await cards(mode, before, LIST, more)).toBe("runs");
           expect(await cards(mode, before, `${SHOW} ../outside/o.md`, more)).toBe(who === "nobody" ? "refused" : "card");
-          if (shell === "powershell") expect(await cards(mode, before, "Get-ChildItem -Recurse | Select-String x", more)).toBe(who === "nobody" ? "refused" : "card");
         });
 
       it.each(["git -C ../outside status", "cd ../outside; git grep foo", "git grep foo ../outside"])("asks before git reads outside the project: %s", async (command) => {
@@ -1240,39 +1236,38 @@ describe("work after reading a file", () => {
         }
         expect(await cards("allow", MIXED, command, { options: { inputOrigin: "user-keyboard", unattendedAuthority: issueUnattendedTurnAuthority({ commandLineAllow: true }) }, overrides: { approvalSurface: "unavailable" } })).toBe("refused");
       });
-      it("runs git reads after outside content, and asks with nobody there", async () => {
-        for (const mode of ["strict", "allow"] as const) {
-          for (const command of ["git log -p", "git diff", "git log -S foo", "git status", "git show HEAD", "jq . notes.md", "git log --oneline | grep foo"]) expect(await cards(mode, MIXED, command), command).toBe("runs");
-          for (const command of ["git log", "git diff"]) expect(await cards(mode, MIXED, command, { overrides: { approvalSurface: "unavailable" } }), command).toBe("refused");
-        }
-      });
-      // The answers to a folder search after outside content stand only here: with a person, with nobody there, and with Allow on the command line.
+      // What only reads inside the project is answered like read_file, a search of a folder too. With a person, with nobody there, and with Allow on the command line:
       // R runs, C asks, X is refused.
-      const SEARCHES: Record<string, readonly string[]> = shell === "bash" ? {
-        RRR: ["rg foo notes.md", "rg foo src/a.ts notes.md", "cat src/*"],
-        RXR: ["cd src; rg foo", "npm test; rg foo src", "timeout 9 rg foo src", "bash -c 'rg foo src'", "rg foo src | head -3", "git diff --no-index sub ."],
-        CXR: ["rg foo src", "grep -rn foo src", "grep foo src/*.ts", "grep -r foo src | wc -l", "if rg -q foo src; then echo y; fi", "git grep foo", "git grep foo notes.md", "cd src; git grep foo", "timeout 9 git grep foo", "git grep foo | head -3", "bash -c 'git grep foo'"],
+      const READS: Record<string, readonly string[]> = shell === "bash" ? {
+        RRR: ["rg foo", "rg foo src notes.md", "rg -g '*.ts' foo | head -3", "grep -rn .env src | wc -l", "ag foo src", "ack foo src", "cd src; rg foo", "timeout 9 rg foo src", "if rg -q foo src; then echo y; fi", "cat src/*",
+          "git grep foo", "git log -p", "git diff", "git show HEAD", "git log --oneline | grep foo", "git diff --no-index sub .", "jq '.a[] | select(.b > 1)' data.json"],
+        RXR: ["bash -c 'rg foo src'", "npm test; rg foo src", "jq 'import \"a\" as $a; $a' data.json"],
+        // These can start another program or write.
+        CXR: ["rg --pre cat foo src", "git grep -O foo", "git diff --ext-diff", "GIT_EXTERNAL_DIFF=x git diff", "git diff --output=x", "rg foo src > out.txt", "RIPGREP_CONFIG_PATH=x rg foo", "ACK_PAGER=x ack foo"],
+        // Secret files and places outside, also as the files a search looks for.
+        CXX: ["rg foo .env src", "rg -g '.env*' foo", "grep -r --include=.env foo .", "jq . .env", "git show HEAD:.env", "git diff --no-index notes.md .env", "rg foo ../outside", "jq . ../outside/o.md", "grep -r foo .git"],
       } : {
-        RRR: ["rg foo src", "grep -rn foo src", "grep foo src/*.ts", "rg --files src", "rg foo notes.md", "cat notes.md | rg foo", "rg foo src | rg bar", "cat src/*"],
-        RXR: ["cd src; rg foo", "npm test; rg foo src"],
-        RXX: ["rg foo src | sort", "if (rg foo src) { 1 }", "(rg foo src).Count"],
-        CXR: ["git grep foo", "git grep foo notes.md", "cd src; git grep foo", "git diff --no-index sub .", "rg.exe foo src"],
-        CXX: ["rg foo src | Select-Object -First 3", "$x = rg foo src; $x.Count", "& rg foo src", "rg foo src 2>$null", "rg foo src > out.txt", "rg foo src # note", "rg foo (gci src)", "foreach ($i in 1) { rg foo src }", "timeout 9 rg foo src", "timeout 9 git grep foo", "git grep foo | head -3",
-          "if (git grep foo) { 1 }", "git ls-files | xargs grep foo", "Get-ChildItem | Select-String foo", "Select-String foo src/*.ts", "sls foo notes.md, src/*.ts", "cat src/* | sls foo", "cat src/* | rg foo", "powershell -Command 'rg foo src'"],
+        RRR: ["rg foo src", "rg.exe foo src", "rg foo src | sort", "rg foo src | Select-Object -First 3", "rg foo src 2>$null", "ag foo src", "cd src; rg foo", "Get-ChildItem -Recurse | Select-String foo", "gci -r -Filter *.ts | sls foo",
+          "gci -r | gc", "Select-String foo src/*.ts", "findstr /s /i foo *.ts", "git grep foo", "git log -p", "git diff", "git show HEAD", "git log --oneline | Select-String foo", "jq .a data.json"],
+        // With nobody there only a line that is fixed to the last word is proven to read.
+        RXR: ["if (rg foo src) { 1 }", "(rg foo src).Count", "$x = rg foo src; $x.Count", "& rg foo src", "git ls-files | xargs grep foo", "gci -r | ForEach-Object { Get-Content $_.FullName }", "npm test; rg foo src"],
+        CXR: ["git diff --ext-diff", "git diff --output=x", "rg foo src > out.txt"],
+        CXX: ["rg foo .env src", "rg -g .env foo", "gci -r -Filter .env | sls foo", "findstr /s foo .env", "jq . .env", "git show HEAD:.env", "rg foo ../outside", "findstr /s foo ..\\*", "gci ../outside -Recurse | sls foo", "jq . ../outside/o.md"],
       };
-      it.runIf(shell === "bash" || process.platform === "win32").each(Object.keys(SEARCHES))("answers a folder search after outside content as listed: %s", async (answers) => {
-        await mkdir(join(project, "src"), { recursive: true });
-        await writeFile(join(project, "src", "a.ts"), "x");
+      it.runIf(shell === "bash" || process.platform === "win32").each(Object.keys(READS))("answers a command that reads the project after outside content as listed: %s", async (answers) => {
+        for (const folder of ["src", "sub", ".git", "../outside"]) await mkdir(join(project, folder), { recursive: true });
+        for (const file of ["src/a.ts", ".env", "data.json", "../outside/o.md"]) await writeFile(join(project, file), "x");
         const nobody = { overrides: { approvalSurface: "unavailable" } } as const;
         const commandLine = () => ({ ...nobody, options: { inputOrigin: "user-keyboard", unattendedAuthority: issueUnattendedTurnAuthority({ commandLineAllow: true }) } }) as const;
-        for (const command of SEARCHES[answers] ?? []) {
-          const got = [await cards("strict", MIXED, command), await cards("allow", MIXED, command), await cards("allow", MIXED, command, nobody), await cards("allow", MIXED, command, commandLine())];
-          const [person, alone, allowed] = [...answers].map((letter) => ({ R: "runs", C: "card", X: "refused" })[letter]);
-          expect(got, command).toEqual([person, person, alone, allowed]);
+        const [person, alone, allowed] = [...answers].map((letter) => ({ R: "runs", C: "card", X: "refused" })[letter]);
+        for (const command of READS[answers] ?? []) {
+          const got = [await cards("strict", MIXED, command), await cards("strict", MIXED, command, nobody), await cards("allow", MIXED, command, nobody), await cards("allow", MIXED, command, commandLine())];
+          expect(got, command).toEqual([person, alone, alone, allowed]);
         }
-      }, 240_000);
-      it("asks for the same read in a turn that another agent started", async () => {
-        expect(await cards("allow", MIXED, LIST, { options: { inputOrigin: "agent-message" } })).toBe("card");
+      });
+      it.each([["rg foo src", "rg *"], ["git log -p", "git log *"]])("a saved deny or ask rule still decides a read: %s", async (command, words) => {
+        const pattern = `${shell === "bash" ? "Bash" : "PowerShell"}(${words})`, nobody = { overrides: { approvalSurface: "unavailable" } } as const;
+        expect([await cards("allow", MIXED, command, { rule: "deny", pattern }), await cards("allow", MIXED, command, { rule: "ask", pattern }), await cards("allow", MIXED, command, { rule: "ask", pattern, ...nobody })]).toEqual(["refused", "card", "refused"]);
       });
 
       // The temporary folder is the isolation's own, so a place outside it shows the answer of a project elsewhere.

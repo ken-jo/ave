@@ -1123,8 +1123,9 @@ function readPowerShell(parsed: ParsedPowerShellCommand, pipelines: readonly PsP
     const raw = folder === undefined ? [argv[0], ...tokens.slice(1).map((token) => token.raw)] : ["set-location", folder];
     const planned = planNamedCommand(argv, raw, piped, false);
     if (planned) return [planned];
-    const code = planCode(codeText(tokens));
     const name = canonicalName(argv[0]).replace(/\.exe$/u, "");
+    // `/s` is a switch of findstr, never a file.
+    const code = planCode(codeText(name === "findstr" ? tokens.filter(({ raw }) => !/^\/[a-z]+$/iu.test(raw)) : tokens));
     if (name === "new-object" && raw.some((word) => CONNECTING_TYPE.test(word))) return [{ ...code, sends: true, asks: "always" }];
     if (NETWORK_PROGRAMS.has(name)) return [{ ...code, sends: true }];
     return [code, ...planReadableWords(argv, raw, piped), ...planNamed(command, namedCommands(stage, raw, false, piped))];
@@ -1577,7 +1578,7 @@ function linePipelines(syntax: LexedPowerShell): readonly PsPipeline[] | undefin
 }
 
 // The cmdlets that read a file, and those that only cut, order, count, print or drop what the pipe gives them.
-const READS_OR_SHOWS = new Set(["get-content", "select-string", "select-object", "sort-object", "measure-object", "group-object", "format-table", "format-list", "out-string", "out-null"]);
+const READS_OR_SHOWS = new Set(["get-content", "select-string", "where-object", "select-object", "sort-object", "measure-object", "group-object", "format-table", "format-list", "out-string", "out-null"]);
 
 /**
  * Whether a line that is fixed to the last word only reads: every command is one of these cmdlets or one that `program` knows as a reader. Only where no profile can give
@@ -1587,7 +1588,7 @@ export function powerShellOnlyReads(parsed: ParsedPowerShellCommand, program: (a
   const line = linePipelines(parsed.syntax);
   if (parsed.analysisLimited || line === undefined || line.length === 0 || ["unproven-quote-delimiter", "unproven-comment", "unproven-background"].some((fact) => parsed.facts.has(fact))) return undefined;
   const reads = line.every(({ stages }) => stages.every(({ tokens }) => {
-    const argv = workArgv(tokens.map(literalWordValue), tokens.map((token) => token.raw));
+    const argv = workArgv(tokens.map((token) => literalWordValue(token) ?? wildcardWordValue(token)), tokens.map((token) => token.raw));
     if (!argv.every((word) => word !== undefined) || argv.length === 0) return false;
     // `env:X` and `variable:x` are no files.
     return READS_OR_SHOWS.has(canonicalName(argv[0] ?? "")) ? !argv.some((word) => /^(?:-\w+:)?\w{2,}:/u.test(word)) : program(argv);
@@ -1850,7 +1851,6 @@ export function powerShellStartedCommands(parsed: ParsedPowerShellCommand, depth
   const pipelines = allPipelines(parsed);
   if (pipelines === undefined) return undefined;
   const started: StartedCommand[] = [];
-  const unclear = parsed.facts.get("unproven-redirection") === true || parsed.facts.get("unproven-comment") === true || />\s*\$null/iu.test(parsed.command), opensBlock = /^\s*(?:if\s*)?\(/iu.test(parsed.command);
   for (const pipeline of pipelines) for (const [index, { tokens: all }] of pipeline.stages.entries()) {
     // An assignment in front (`$a = & $x`) is not part of the command.
     const command = stageCommand(pipeline, index);
@@ -1871,11 +1871,7 @@ export function powerShellStartedCommands(parsed: ParsedPowerShellCommand, depth
       // The text in front of a pipe is no word of the command.
       const known = named.kind === "program" ? named.words.slice(0, words.length) : argv;
       const missing = words[known.indexOf(null)]?.raw;
-      const plain = depth === 0 && !called && !unclear && pipeline.assign.length === 0 && argv.every((word, at) => word !== null || words[at]?.kind === "word" && !words[at].raw.includes("$"));
-      const allStages = (programs: RegExp) => pipeline.stages.length === 1 || pipeline.stages.every(({ tokens }) => programs.test(tokens[0]?.raw ?? ""));
-      const alone = !plain || !allStages(/^(?:grep|rg|sort)$/iu) ? undefined
-        : !pipeline.compound && !pipeline.container && allStages(/^(?:grep|rg)$/iu) ? "line" : opensBlock || pipeline.stages.length > 1 ? "block" : undefined;
-      started.push({ words: known, written: words.map(({ raw }) => raw), ...missing === undefined ? {} : { unread: missing }, ...index > 0 ? { piped: true as const } : {}, ...alone === undefined ? {} : { alone } });
+      started.push({ words: known, written: words.map(({ raw }) => raw), ...missing === undefined ? {} : { unread: missing }, ...index > 0 ? { piped: true as const } : {} });
       if (named.kind === "unknown") continue;
       if (named.more || argv.length === 1 && named.words.length === 1 && canonicalName(argv[0] ?? "") === "invoke-expression") started.push(unreadStart(missing ?? words[0]?.raw ?? ""));
       started.push(...named.started);
@@ -2262,6 +2258,8 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   gitWorkOnly?: true;
   /** One of its git reads is one that isProjectGitRead keeps to the project. */
   projectGitRead?: true;
+  /** Nothing but the missing grammar of a program leaves the line unproven: every place in it is known. */
+  placed?: true;
 } {
   const parsed = asPowerShellCommand(input);
   const paid = spendAnalysisWork(budget.work, RECORD_WORK * parsed.context.visits.grammarRecords);
@@ -2300,8 +2298,8 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     }), nestedUpload: null, dynamic: true, literalEvaluation: null, encodedReason: null }
     : staticProgramFor(parsed);
   // Track path uncertainty independently. The public unproven verdict still includes the missing program grammar.
-  let unproven = parsed.analysisLimited || !readable ||
-    program.dynamic && !program.permissionPatternData || program.encodedReason !== null;
+  let unproven = parsed.analysisLimited || !readable || program.encodedReason !== null;
+  const noGrammar = program.dynamic && !program.permissionPatternData;
   // What a native program does with its words; it says nothing about how the text was read.
   let nativeUnproven = false, bodyUnproven = false;
   const reading = native === undefined ? powerShellReading(parsed) : undefined;
@@ -2681,12 +2679,12 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
         catch { currentDirectory = null; }
       }
     }
-    if (stage.argv.some((value) => value === undefined)) unproven = true;
+    if (stage.argv.some((value, index) => value === undefined && (stage.command.tokens[index] === undefined || wildcardWordValue(stage.command.tokens[index]) === undefined))) unproven = true;
   }
   settle();
   const plan = reading && !unplaced && !unknownProtectedWrite && !evidenceLimitExceeded ? reading.plan : undefined;
   const code = reading !== undefined && holdsCode(reading.plan);
-  return { paths, commandPaths: code ? commandPaths : paths, unproven: unproven || nativeUnproven || bodyUnproven, credentialStore, ...(unknownProtectedWrite ? { unknownProtectedWrite } : {}), ...(openWrites.size > (unknownProtectedWrite ? 1 : 0) ? { openWrites: [...openWrites] } : {}),
+  return { paths, commandPaths: code ? commandPaths : paths, unproven: unproven || noGrammar || nativeUnproven || bodyUnproven, ...(noGrammar && !unproven && !nativeUnproven && !bodyUnproven ? { placed: true as const } : {}), credentialStore, ...(unknownProtectedWrite ? { unknownProtectedWrite } : {}), ...(openWrites.size > (unknownProtectedWrite ? 1 : 0) ? { openWrites: [...openWrites] } : {}),
     ...(plan ? { plan } : {}), ...(unknownFolder && reading && plansConnection(reading.plan) ? { sendsFromUnknownFolder: true as const } : {}),
     onePlainTransfer: onePlainPowerShellTransfer(parsed.command, program.stages), ...(unreadTransfer ? { unreadTransfer: true as const } : {}), ...(evidenceLimitExceeded ? { evidenceLimitExceeded: true as const } : {}), ...(createsRepository ? { createsRepository: true as const } : {}), ...(deletesDriveRoot ? { deletesDriveRoot: true as const } : {}),
     ...(gitWorkOnly && !unknownProtectedWrite ? { gitWorkOnly: true as const } : {}), ...(projectGitRead ? { projectGitRead: true as const } : {}) };
@@ -2867,14 +2865,6 @@ function opensListedFiles(parsed: ParsedPowerShellCommand): readonly string[] | 
   }
   parsed.facts.set("opens-listed-files", lists && opens && names);
   return lists && opens ? names : undefined;
-}
-
-/** Whether the command may open files that only a listing names: a search of a folder, like `grep -r`. What has no name is unread and asks by itself. */
-export function searchesListedFiles(input: PowerShellCommandInput): boolean {
-  const texts = [asPowerShellCommand(input)];
-  powerShellStartedCommands(texts[0]!, 0, undefined, texts);
-  return texts.some((parsed) => opensListedFiles(parsed) !== undefined
-    || someTraversalStage(parsed, (stage) => stage.name === "get-childitem" && stageDefinitelyTraverses(stage)) && someTraversalStage(parsed, ({ name }) => name !== undefined && !KEEPS_NAMES.has(name)));
 }
 
 // The Bash check (bash-ast-validator.ts) refuses these too; the last three run a pipe's text in PowerShell's own way.

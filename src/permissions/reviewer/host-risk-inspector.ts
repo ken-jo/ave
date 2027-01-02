@@ -14,7 +14,7 @@ const READ_ONLY_COMMANDS: ReadonlySet<string> = new Set([
   // Pagers can run preprocessors or interactive shell escapes chosen by env, so argv cannot prove them read-only. cd is safe only when ordered path analysis resolves every later operand against the updated cwd; it changes no persistent state.
   "cd",
   "ls", "cat", "head", "tail", "pwd", "echo", "printf",
-  "grep", "egrep", "fgrep", "rg", "ag", "find", "fd", "wc", "stat", "file",
+  "grep", "egrep", "fgrep", "rg", "ag", "ack", "findstr", "jq", "find", "fd", "wc", "stat", "file",
   "du", "df", "tree", "which", "type", "whoami", "id", "hostname", "uname",
   "date", "env", "printenv", "uptime", "ps", "top", "sort", "uniq", "cut",
   // `awk` is intentionally ABSENT. awk has its own output-redirection (`print > "file"`), pipe-to-command (`print | "cmd"`), and system that execute arbitrary code inside the awk-program string. These are opaque to shell tokenization (correctly so — the shell sees a single-quoted literal string). Classifying awk as read-only would require a full awk-language parser; without one the classifier cannot distinguish `awk '{print $1}'` from `awk 'BEGIN{system("rm -rf /")}'`. Any awk call therefore classifies as `shell` (extra approval prompt — the safe, stated discipline of this module).
@@ -180,12 +180,6 @@ export function gitPathWords(verb: string, rest: readonly string[]): string[] {
   return [...operands.slice(textGiven ? 0 : 1), ...rest.slice(index + 1)];
 }
 
-/** Whether git searches files: `grep`, or with `folders` a comparison of two folders. */
-export function searchesWithGit(argv: readonly string[], folders = false): boolean {
-  const [program = "", verb = "", ...rest] = stripGlobalOptions(argv) as readonly string[];
-  return /(?:^|[\\/])git(?:\.exe)?$/iu.test(program) && (verb === "grep" || folders && verb === "diff" && rest.includes("--no-index"));
-}
-
 /** Whether the folder of a file pattern that git expands itself is written out. Magic in front counts only when it leaves the pattern as it reads. */
 function hasPlacedPattern(word: string): boolean {
   const [head, names = "", short = ""] = /^:(?:\(([^)]*)\)|([!^/]*))/u.exec(word) ?? [""];
@@ -223,7 +217,7 @@ const EXECUTION_SELECTING_ENV_NAMES: ReadonlySet<string> = new Set([
   "PERL5OPT", "PERL5LIB", "PERLIO", "PYTHONSTARTUP", "PYTHONPATH",
   "PYTHONEXECUTABLE", "NODE_OPTIONS", "NODE_PATH", "RUBYOPT", "RUBYLIB",
   // Command-option overrides that can smuggle execution or mutation flags
-  "GREP_OPTIONS", "TAR_OPTIONS", "POSIXLY_CORRECT_EXEC",
+  "GREP_OPTIONS", "RIPGREP_CONFIG_PATH", "ACKRC", "ACK_OPTIONS", "ACK_PAGER", "ACK_PAGER_COLOR", "TAR_OPTIONS", "POSIXLY_CORRECT_EXEC",
 ]);
 
 // Everyday settings of a git command, by name and value: they choose its output, its language or its time zone, start at most `cat`, and name no file.
@@ -270,6 +264,7 @@ const LISTED_INPUT_OPTIONS: ReadonlyMap<string, OptionSpelling> = new Map<string
   ["file", { long: ["--files-from"], short: "f" }],
   ["tree", { long: ["--fromfile", "--fromtabfile"] }],
   ["find", { long: [], exact: "-files0-from" }],
+  ["ack", { long: ["--files-from"], short: "x" }],
 ]);
 
 function carriesOption(table: ReadonlyMap<string, OptionSpelling>, verb: string, args: readonly string[]): boolean {
@@ -282,7 +277,7 @@ function carriesOption(table: ReadonlyMap<string, OptionSpelling>, verb: string,
 // Options that name a program or command line for an otherwise read-only or local verb. A call carrying one runs that program, so it is never a read — on the host (this module's read-only table) or in a disposable guest (the guest allowlist reuses this check). Long options match by prefix, the way getopt_long resolves an abbreviation (`--compress-prog`); short options match anywhere in a cluster.
 const PROGRAM_OPTIONS: ReadonlyMap<string, OptionSpelling> = new Map<string, OptionSpelling>([
   ["sort", { long: ["--compress-program"] }],
-  ["ag", { long: ["--pager"] }],
+  ...(["ag", "ack"] as const).map((verb) => [verb, { long: ["--pager"] }] as [string, OptionSpelling]),
   ["rg", { long: ["--pre", "--hostname-bin"] }],
   ["fd", { long: ["--exec", "--exec-batch"], short: "xX" }],
   ["split", { long: ["--filter"] }],
@@ -374,6 +369,10 @@ export function isReadOnlyShellLeaf(
   // `tree -o FILE` writes the listing, and `tree -R` writes one listing per directory; the other options only print.
   if (verb === "tree" && argv.slice(1).some((arg) => shortClusterHas(arg, "oR"))) return false;
   if (verb === "file" && fileCompilesMagic(argv)) return false;
+  // `findstr /f:LIST` takes its files from a list, like the options above.
+  if (verb === "findstr" && argv.some((arg) => /^[-/][a-z]*f:/iu.test(arg))) return false;
+  // A jq filter that loads a module opens a file which no operand names.
+  if (verb === "jq" && argv.some((arg) => /\b(?:import|include)\b/u.test(arg))) return false;
   if (verb === "uniq" && hasUniqOutput(argv.slice(1))) return false;
   // A read-only verb still MUTATES when carrying a mutating flag (`find … -delete`, `sort -o`, …). Escalate to non-read-only.
   if (hasMutatingFlag(verb, argv.slice(1), leaf.argvHasExpandableDollar.slice(1))) return false;
