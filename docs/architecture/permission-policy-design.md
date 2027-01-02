@@ -3426,7 +3426,7 @@ Conditions, mechanics and platform details behind the [decision tree](permission
 - a headless read after outside content other than in such a job or in a run started on the command line with Allow, or a read in the unattended lane.
 - "Work after reading", in the modes other than Allow, does not lift it, once only, for:
 - a turn that also holds web, browser, extension, other-agent (except the report of a helper that read only files, see "Sub-agents of a conversation"), app, skill or saved-memory content, or resumes a turn that did or that ran any command; a command that contacted a host or ran without isolation counts as such content for the rest of the turn. Isolated project work in a turn the person sent still takes the decision it had before the read, except in a resumed turn; a host it contacts is decided with the floor;
-- a turn that starts with pasted text, an attachment or another staged source, or has an approval-reason prefix;
+- a turn that starts with pasted text, an attachment or another staged source, or has an approval-reason prefix; isolated project work goes on after pasted text and attachments in the person's own message;
 - a turn the user did not type or queue: a routine, a template stage, a sub-agent other than one that works for the conversation, a remote controller other than the owner's remote connection or a job from the user's own computer, a headless run;
 - a target with a secret name, any other 질문† target, an exfiltration signal, a request to leave the sandbox;
 - any read or write outside those folders, and a command with a path outside them or one its text does not show; a file write there can be answered for the conversation, and what the conversation already allowed is not outside;

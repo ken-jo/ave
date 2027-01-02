@@ -1571,6 +1571,31 @@ describe("ave:chat:* across several main windows", () => {
       expect(turnOptions()).toMatchObject({ inputOrigin: "tailnet-surface", remoteControllerAuthority: { kind: "tailnet-controller" } });
     });
 
+    it("goes on with a goal as the remote user too, until the connection ends", async () => {
+      const { loop, cut, runTurn, turnOptions, main, sessionGoalStore } = await pairedComputer();
+      const ended = new Promise<void>((resolve) => cut.signal.addEventListener("abort", () => { resolve(); }));
+      runTurn.mockImplementation(async () => { await ended; await sessionGoalStore.pause(loop.sessionId); return { text: "", toolCalls: [], route: "default", stopReason: "interrupted" }; });
+      await sessionGoalStore.set(loop.sessionId, "finish the goal");
+      await vi.waitFor(() => expect(runTurn).toHaveBeenCalledOnce());
+      const options = turnOptions() as { remoteControllerAuthority?: RemoteControllerAuthority };
+      expect(options).toMatchObject({ inputOrigin: "tailnet-surface", continuesGoal: true, remoteControllerAuthority: { kind: "tailnet-controller" } });
+      expect(isRemoteControllerBoundToSession(options.remoteControllerAuthority, loop.sessionId)).toBe(true);
+      expect(isRemoteControllerBoundToSession(options.remoteControllerAuthority, main.sessionId)).toBe(false);
+      const signals = [...runTurn.mock.calls[0]!, options].flatMap((arg) => arg instanceof AbortSignal ? [arg] : typeof arg === "object" && arg !== null && "abortSignal" in arg ? [arg.abortSignal as AbortSignal] : []);
+      expect(signals.map(({ aborted }) => aborted)).toEqual([false]);
+      cut.abort();
+      expect(signals.map(({ aborted }) => aborted)).toEqual([true]);
+    });
+
+    it("does not go on with a goal once the pairing is cut", async () => {
+      const { loop, pairing, runTurn, sessionGoalStore } = await pairedComputer();
+      pairing.current = false;
+      await sessionGoalStore.set(loop.sessionId, "finish the goal");
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(runTurn).not.toHaveBeenCalled();
+      expect(sessionGoalStore.get(loop.sessionId)).toMatchObject({ status: "running", round: 0 });
+    });
+
     it("refuses a message that arrives without that user", async () => {
       const { actor, loop, runTurn } = await pairedComputer();
       const { handleChatSend } = await import("../../handlers/chat.js");
