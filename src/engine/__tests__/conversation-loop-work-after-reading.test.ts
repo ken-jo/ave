@@ -1123,7 +1123,8 @@ describe("work after reading a file", () => {
         const nobody = { overrides: { approvalSurface: "unavailable" } } as const;
         const searches = ["rg foo src", "cd src; rg foo", "npm test; rg foo src", "grep -rn foo src", "grep foo src/*.ts", ...shell === "bash"
           ? ["rg foo src | head -3", "grep -r foo src | wc -l", "timeout 9 rg foo src", "bash -c 'rg foo src'", "if rg -q foo src; then echo y; fi"]
-          : ["rg foo src | Select-Object -First 3", "$x = rg foo src; $x.Count", "if (rg foo src) { 1 }", "Get-ChildItem -Recurse | Select-String foo", "Select-String foo src/*.ts", "sls foo notes.md, src/*.ts", "sls -Path src/* -Pattern foo | Select-Object -First 3"]];
+          : ["rg foo src | Select-Object -First 3", "$x = rg foo src; $x.Count", "if (rg foo src) { 1 }", "Get-ChildItem -Recurse | Select-String foo", "Select-String foo src/*.ts", "sls foo notes.md, src/*.ts", "sls -Path src/* -Pattern foo | Select-Object -First 3",
+            "git ls-files | xargs grep foo", "timeout 9 rg foo src"]];
         const named = ["rg foo notes.md", "rg foo src/a.ts notes.md", "grep -n foo notes.md", "npm test | rg fail", "git log --oneline | grep foo", "git diff", "git log -S foo", "git status", "jq . notes.md", ...shell === "bash"
           ? ["rg foo notes.md | head -3", "cat notes.md | grep -i foo | head", "bash -c 'cat notes.md | grep foo'", "echo 'rg foo src'"]
           : ["rg -A 3 -e foo notes.md | Select-Object -First 3", "cat notes.md | rg foo", "Select-String foo notes.md -Context 2,3", "sls -Pattern 'a', 'b' -Path notes.md, src/a.ts", "npm test | Select-String fail", "findstr foo notes.md", "rg --files src"]];

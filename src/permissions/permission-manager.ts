@@ -67,7 +67,7 @@ import { getActiveWorkloadBrokerProjection, isWorkloadBrokerActive } from "../wo
 import { analyzeShellForRules } from "./rules/shell-rule-matcher.js";
 import { isPlainProjectPath, isPlainTouch, judgeTouches, liesIn, namesProtected, type TouchFindings } from "./touches.js";
 import { readsSecretOfHistory } from "./rules/git-history-secrets.js";
-import { discardsFiles, fileAmong, hasTransfer, isLocalGit, isPlainTransfer, namesKeptFile, onlyRunsAndTransfers, planAnswers, planBashWork, plansConnection, readCommandLineText, readsOnlyNamedFiles, searchesUnnamedText, workStaysInProject } from "./rules/project-work.js";
+import { discardsFiles, fileAmong, hasTransfer, isLocalGit, isPlainTransfer, namesKeptFile, onlyRunsAndTransfers, planAnswers, planBashWork, plansConnection, readCommandLineText, readsOnlyNamedFiles, searchesUnnamedText, startedCommands, workStaysInProject } from "./rules/project-work.js";
 import { isDestructiveShellArgv, noReusableRuleReason, MAX_LITERAL_COMMAND_LENGTH } from "./rules/shell-prefix-values.js";
 import { isStagedTurnSource } from "../shared/staged-origins.js";
 import { PERMISSION_REVIEWER_FRAMEWORK_VERSION } from "../shared/permission-reviewer-framework.js";
@@ -2471,8 +2471,11 @@ export class PermissionManager {
     const isFile = fileAmong(request.paths ?? []);
     const searches = (argv: readonly string[], fed: boolean) => searchesWithGit(argv, isFile) || searchesUnnamedText(argv, fed, isFile);
     if (subject.dialect === "powershell") {
-      return powerShellStartedCommands(parsePowerShellCommand(subject.command))
-        ?.some(({ words, written, piped }) => searches(words.map((word, at) => word ?? (written?.[at] === "," ? "," : "")), piped === true)) === true;
+      return powerShellStartedCommands(parsePowerShellCommand(subject.command))?.some(({ words, written, piped }) => {
+        const argv = words.map((word, at) => word ?? (written?.[at] === "," ? "," : ""));
+        // Behind a runner (`xargs grep`, `timeout 9 rg`) stands a command like any other; `xargs` gives it names in place of the pipe.
+        return startedCommands(argv, true).some((command, at, starts) => searches(command, piped === true && !starts.slice(0, at).some(([runner]) => runner === "xargs")));
+      }) === true;
     }
     const text = analyzeShell(subject.command);
     if (!text.ok) return false;
