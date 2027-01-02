@@ -6,8 +6,8 @@ import * as fs from "node:fs";
 
 vi.mock("node:fs", async (original) => ({ ...await original<typeof import("node:fs")>() }));
 
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { assert, describe, expect, it, vi } from "vitest";
 import { writeUtf8FileAtomicSync } from "../../lib/atomic-file.js";
 import { sha256Hex } from "../../lib/hex-digest-equal.js";
@@ -16,6 +16,8 @@ import * as configurationAccess from "../ave-home-configuration-access.js";
 import { AveHomeConfigurationNotOwnerError, setAveHomeConfigurationOwner } from "../ave-home-configuration-access.js";
 import {
   _resetAveHomeTrustForTest,
+  AVE_HOME_INPUT_MAX_BYTES,
+  AveHomeInputSizeLimitError,
   approveAveHomeTrustItems,
   batchAveHomeInputWritesSync,
   aveHomeTreeDigest,
@@ -39,7 +41,10 @@ import { MemoryManager } from "../../memory/memory-manager.js";
 import { listCustomCommands } from "../../core/custom-commands.js";
 import { observeDirectoryMutation } from "../../lib/directory-mutation-observer.js";
 import { guardAtomicWrite, guardAtomicWriteAsync } from "../../lib/atomic-file.js";
-import { storedFileRulesLocation, updateProjectRulesFile } from "../../permissions/rules/project-rule-files.js";
+import { projectRulesLocation, storedFileRulesLocation, updateProjectRulesFile } from "../../permissions/rules/project-rule-files.js";
+import { isDamagedRulesFile } from "../../permissions/rules/rule-files.js";
+import { PermissionManager } from "../../permissions/permission-manager.js";
+import { t } from "../../i18n/index.js";
 import { VerdictCache } from "../../permissions/reviewer/verdict-cache.js";
 import { registerAveHomeTrustFixture, SERVERS } from "./ave-home-trust-fixture.js";
 import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-home-drift.js";
@@ -75,6 +80,14 @@ describe("home content trust manifest", () => {
       }
       expect(readFileSync(path, "utf8")).toBe(bytes);
     } finally { pin.mockRestore(); fixture.close(); }
+  });
+
+  it("enforces the protected input limit even when the store accepts larger ordinary files", () => {
+    const dir = home();
+    boot(dir);
+    const path = join(dir, "AGENTS.md");
+    writeFileSync(path, Buffer.alloc(AVE_HOME_INPUT_MAX_BYTES + 1));
+    expect(() => readAveHomeInputSync(path, { requireRegularFile: true, uncoveredMaxBytes: Infinity })).toThrow(AveHomeInputSizeLimitError);
   });
 
   it("keeps boot confinement tied to covered home documents", () => {
@@ -355,6 +368,173 @@ describe("load gate", () => {
     // R2: deny rules still apply; the widening mode and allow rules do not.
     expect(permissions?.rules).toEqual([expect.objectContaining({ pattern: "Bash(rm *)", action: "deny" })]);
     expect(permissions?.mode).toBe(DEFAULT_EXECUTION_MODE);
+  });
+
+  describe("a rules file whose deny rules cannot be known", () => {
+    const isDamaged = (key: string, bytes: Buffer) => isDamagedAveHomeInput(key, bytes) || isDamagedRulesFile(key, bytes);
+    const reviewOf = (key: string) => {
+      const review = getAveHomeTrustReview(isDamaged);
+      const found = review?.rows.find((candidate) => candidate.key === key);
+      assert(review && found);
+      return { snapshotId: review.snapshotId, found };
+    };
+    const beside = (path: string) => readdirSync(dirname(path)).filter((name) => name.includes(".damaged-"));
+    const saved = JSON.stringify({ version: 1, mode: "strict", updatedAt: "", rules: [{ pattern: "Bash(rm *)", action: "deny" }] });
+
+    it.each([["cut off", saved.slice(0, 60)], ["emptied", ""]])("%s: refuses, names the way out, and removal alone ends it", async (_what, text) => {
+      const dir = home();
+      const project = join(dir, "..", "work");
+      mkdirSync(project, { recursive: true });
+      const path = put(dir, "permissions.json", "");
+      boot(dir);
+      writeUtf8FileAtomicSync(path, saved);
+      writeFileSync(path, text);
+      boot(dir);
+      const manager = new PermissionManager(path);
+      await manager.loadRulesFromFile();
+      await manager.ensureProjectRulesLoaded(project);
+      const decide = () => manager.checkDetailed("read_file", "builtin", "read", null, { projectRulesCwd: project });
+      expect(decide()).toMatchObject({ decision: "deny", reasonCode: "policy-unreadable", reason: expect.stringContaining(path) });
+      expect(decide().reason).toContain(t("be_permissionRules.wayOut"));
+      await expect(updatePermissionsFile(path, () => undefined)).rejects.toThrow();
+
+      const shown = reviewOf("permissions.json");
+      expect(shown.found).toMatchObject({ approvable: false, damaged: true });
+      await removeAveHomeTrustItem(shown.snapshotId, "permissions.json");
+      expect(existsSync(path)).toBe(false);
+      expect(beside(path).map((name) => readFileSync(join(dir, name), "utf8"))).toEqual([text]);
+      await manager.ensureProjectRulesLoaded(project);
+      expect(decide().decision).toBe("allow");
+      expect(boot(dir).pending).toBe(false);
+    });
+
+    it("stops only the project whose own file is damaged", async () => {
+      const dir = home();
+      const [damaged, other] = ["damaged", "other"].map((name) => {
+        const path = join(dir, "..", name);
+        mkdirSync(path, { recursive: true });
+        return path;
+      }) as [string, string];
+      boot(dir);
+      const location = projectRulesLocation(dir, damaged);
+      await updateProjectRulesFile(location, (file) => { file.rules.push({ pattern: "Bash(rm *)", action: "deny" }); });
+      writeFileSync(location.filePath, readFileSync(location.filePath, "utf8").replace(/"rules"[\s\S]*/u, ""));
+      boot(dir);
+      const manager = new PermissionManager(join(dir, "permissions.json"));
+      await manager.loadRulesFromFile();
+      const decide = async (projectRulesCwd: string) => {
+        await manager.ensureProjectRulesLoaded(projectRulesCwd);
+        return manager.checkDetailed("read_file", "builtin", "read", null, { projectRulesCwd });
+      };
+      expect(await decide(damaged)).toMatchObject({ decision: "deny", reasonCode: "policy-unreadable", reason: expect.stringContaining(location.filePath) });
+      expect((await decide(other)).decision).toBe("allow");
+      const key = `permissions/project-rules/${basename(location.filePath)}`;
+      const shown = reviewOf(key);
+      expect(shown.found).toMatchObject({ damaged: true, summary: location.projectRoot });
+      await removeAveHomeTrustItem(shown.snapshotId, key);
+      expect(beside(location.filePath)).toHaveLength(1);
+      expect((await decide(damaged)).decision).toBe("allow");
+      expect(boot(dir).pending).toBe(false);
+    });
+
+    it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("ends by itself when the file can be read again, with its rules and mode", async () => {
+      const dir = home();
+      boot(dir);
+      const path = join(dir, "permissions.json");
+      writeUtf8FileAtomicSync(path, saved);
+      fs.chmodSync(path, 0);
+      const manager = new PermissionManager(path);
+      try {
+        await manager.loadRulesFromFile();
+        await manager.ensureProjectRulesLoaded(dir);
+        expect(manager.checkDetailed("read_file", "builtin", "read", null, { projectRulesCwd: dir }))
+          .toMatchObject({ decision: "deny", reasonCode: "policy-unreadable", reason: expect.stringContaining("cannot be read now") });
+      } finally { fs.chmodSync(path, 0o600); }
+      await manager.ensureProjectRulesLoaded(dir);
+      expect(manager.getRulesLoadError()).toBeUndefined();
+      expect(manager.getMode()).toBe("strict");
+      expect(manager.checkDetailed("bash", "builtin", "shell", null, { projectRulesCwd: dir, shellExecution: { runsSandboxed: false },
+        ruleSubject: { kind: "shell", dialect: "bash", command: "rm a.txt" } })).toMatchObject({ decision: "deny", reasonCode: "rule-deny" });
+    });
+
+    const instead: [string, boolean, (path: string) => void][] = [
+      ["a folder in its place", true, (path) => { rmSync(path, { recursive: true, force: true }); mkdirSync(path); }],
+      ["a link in its place", process.platform !== "win32", (path) => {
+        const target = join(dirname(path), "..", "elsewhere.json");
+        writeFileSync(target, JSON.stringify({ version: 1, rules: [], mode: "default", updatedAt: "" }));
+        rmSync(path, { force: true });
+        symlinkSync(target, path);
+      }],
+      ["a link without a target", process.platform !== "win32", (path) => { rmSync(path, { force: true }); symlinkSync("nowhere", path); }],
+    ];
+    const usable = instead.filter(([, runs]) => runs).map(([what, , put]) => [what, put] as const);
+
+    it.each(usable)("%s: refuses while rules were saved there, and setting it aside ends it", async (_what, replace) => {
+      const dir = home();
+      boot(dir);
+      const path = join(dir, "permissions.json");
+      writeUtf8FileAtomicSync(path, saved);
+      replace(path);
+      boot(dir);
+      const manager = new PermissionManager(path);
+      await manager.loadRulesFromFile();
+      const decide = async () => {
+        await manager.ensureProjectRulesLoaded(dir);
+        return manager.checkDetailed("read_file", "builtin", "read", null, { projectRulesCwd: dir });
+      };
+      expect(await decide()).toMatchObject({ decision: "deny", reasonCode: "policy-unreadable", reason: expect.stringContaining(t("be_permissionRules.wayOut")) });
+      await expect(updatePermissionsFile(path, () => undefined)).rejects.toThrow();
+      const shown = reviewOf("permissions.json");
+      expect(shown.found).toMatchObject({ approvable: false, damaged: true });
+      await removeAveHomeTrustItem(shown.snapshotId, "permissions.json");
+      expect(beside(path)).toHaveLength(1);
+      expect((await decide()).decision).toBe("allow");
+    });
+
+    it.each(usable)("%s: is as silent as an absent file while no rules were saved there", async (_what, replace) => {
+      const dir = home();
+      boot(dir);
+      const path = join(dir, "permissions.json");
+      replace(path);
+      const manager = new PermissionManager(path);
+      await manager.loadRulesFromFile();
+      await manager.ensureProjectRulesLoaded(dir);
+      expect(manager.getRulesLoadError()).toBeUndefined();
+      expect(manager.checkDetailed("read_file", "builtin", "read", null, { projectRulesCwd: dir }).decision).toBe("allow");
+    });
+
+    it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("a closed folder of project rules refuses, and the review still opens and sets it aside", async () => {
+      const dir = home();
+      const project = join(dir, "..", "closed");
+      mkdirSync(project, { recursive: true });
+      boot(dir);
+      const location = projectRulesLocation(dir, project);
+      await updateProjectRulesFile(location, (file) => { file.rules.push({ pattern: "Bash(rm *)", action: "deny" }); });
+      const folder = dirname(location.filePath);
+      fs.chmodSync(folder, 0);
+      try {
+        const manager = new PermissionManager(join(dir, "permissions.json"));
+        await manager.loadRulesFromFile();
+        const decide = async () => {
+          await manager.ensureProjectRulesLoaded(project);
+          return manager.checkDetailed("read_file", "builtin", "read", null, { projectRulesCwd: project });
+        };
+        expect(await decide()).toMatchObject({ decision: "deny", reasonCode: "policy-unreadable" });
+        const shown = reviewOf("permissions/project-rules");
+        expect(shown.found).toMatchObject({ approvable: false, damaged: true });
+        await removeAveHomeTrustItem(shown.snapshotId, "permissions/project-rules");
+        expect(beside(folder)).toHaveLength(1);
+        expect((await decide()).decision).toBe("allow");
+      } finally { for (const name of readdirSync(dirname(folder))) fs.chmodSync(join(dirname(folder), name), 0o700); }
+    });
+
+    it("is not made by a save that fails before its write", async () => {
+      const dir = home();
+      boot(dir);
+      const path = join(dir, "permissions.json");
+      await expect(updatePermissionsFile(path, () => { throw new Error("stopped"); })).rejects.toThrow("stopped");
+      expect(existsSync(path)).toBe(false);
+    });
   });
 
   it("keeps pending memory and instruction documents out of the prompt", () => {

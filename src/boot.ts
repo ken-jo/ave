@@ -1,5 +1,6 @@
 import { startChatDeletionRecovery } from "./boot/chat-deletion-recovery.js";
-import { deliverNotice } from "./boot/desktop-loopback.js";
+import { deliverNotice, postNotice } from "./boot/desktop-loopback.js";
+import { observeStorageNotices, storageNoticeBody } from "./main/storage/feature-namespace.js";
 import { MCP_OAUTH_INDEX_KEY } from "./data/secret-document-store.js";
 import { logPermissionEvent, permissionLogId, permissionLogReasonCode } from "./lib/permission-log.js";
 import type { MainWindow } from "./main/main-window-host.js";
@@ -348,6 +349,15 @@ export async function bootstrap(
 
   // Notification service and plugin authentication partitions.
   await setupNotifications(ctx);
+  if (host.desktop) {
+    registerShutdownHook("storage-notices", observeStorageNotices(notice => {
+      void postNotice(ctx.notificationService, {
+        kind: "system",
+        title: t(`storageRecovery.${notice}Title`),
+        body: t(`storageRecovery.${storageNoticeBody(notice)}`),
+      });
+    }));
+  }
   recordBootPhase("notifications");
   // Issue #1075: a Windows boot stalled in this window; the last sub-step mark names the step that never returned.
   const approvalGateSteps = createBootStepMarks(log, "approval-gate", APPROVAL_GATE_WATCHDOG_MS);

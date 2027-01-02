@@ -1219,7 +1219,7 @@ async function runToolInvocationAttempt(
     const msg = t("be_executor.hookBlockScript", { reason: scriptPre.reason });
     const durationMs = Date.now() - startTime;
     emitToolStart(callbacks, toolUse.name, finalInput, meta);
-    callbacks?.onToolEnd?.(toolUse.name, msg, true, meta, undefined, durationMs);
+    callbacks?.onToolEnd?.(toolUse.name, msg, true, scriptPre.unjudged ? { ...meta, refusalNotice: scriptPre.reason } : meta, undefined, durationMs);
     await auditCurrentToolCall(sessionId, toolUse.name, source, trust, finalInput, msg, true, startTime, denied, Infinity, permissionContext, invocationCategory, executionCwd, undefined, undefined, hookChainFromDispatch("pre", scriptPre));
     return withHostShellExecutionPlan({ tool_use_id: toolUse.id, content: msg, is_error: true, hostRefused: true, durationMs });
   }
@@ -1978,6 +1978,9 @@ async function runToolInvocationAttempt(
           emitToolStart(callbacks, toolUse.name, finalInput, meta);
           callbacks?.onToolEnd?.(toolUse.name, unansweredNotice(toolUse.name, source, { ...directoryPermission, outsideFolders: true }, undefined), true,
             { ...meta, hostDenial: "no-approver", hostDenialReason: "no-approver" }, undefined, Date.now() - startTime);
+        } else if (directoryPermission.reasonCode === "policy-unreadable") {
+          emitToolStart(callbacks, toolUse.name, finalInput, meta);
+          callbacks?.onToolEnd?.(toolUse.name, msg, true, { ...meta, refusalNotice: manager.unreadableRulesNotice(projectRulesCwd) ?? msg }, undefined, Date.now() - startTime);
         }
         await auditCurrentToolCall(sessionId, toolUse.name, source, trust, finalInput, msg, true, startTime, directoryPermission, Infinity, invocationPermissionContext, invocationCategory, executionCwd);
         return { allowed: false, result: withHostShellExecutionPlan({ tool_use_id: toolUse.id, content: msg, is_error: true, hostRefused: true,

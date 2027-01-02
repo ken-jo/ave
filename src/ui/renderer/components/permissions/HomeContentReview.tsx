@@ -19,6 +19,13 @@ const REASON_KEYS: Record<AveHomeTrustReason, string> = {
   "inheritance-unchecked": "permissionsTab.homeTrustReasonInheritanceUnchecked",
 };
 
+const isProjectRules = (key: string) => key.startsWith("permissions/project-rules");
+/** The name of a project's rules file is a long hash. */
+const shownKey = (key: string) => isProjectRules(key) ? key.replace(/([a-f0-9]{8})[a-f0-9]{56}(?=\.json$)/u, "$1…") : key;
+/** While a rules file is damaged, its deny rules are unknown and Ave refuses calls. */
+const damagedKey = (key: string) => key === "permissions.json" ? "permissionsTab.homeTrustReasonRulesDamaged"
+  : isProjectRules(key) ? "permissionsTab.homeTrustReasonProjectRulesDamaged" : "permissionsTab.homeTrustReasonDamaged";
+
 /** Another account's access is the only problem: the file is the user's own, so the row offers a permission repair. */
 const isAccessReason = (reason: AveHomeTrustReason) => reason === "foreign-access" || reason === "foreign-read";
 
@@ -95,8 +102,8 @@ export function HomeContentReview() {
           <ul className="space-y-2">
             {review.rows.map((row) => (
               <li key={row.key} data-testid="home-trust-row" data-key={row.key} className="space-y-1 rounded border border-border p-2">
-                <p className="break-all font-mono text-micro">{row.scope === "home" ? t("permissionsTab.homeTrustWholeFolder") : row.key}</p>
-                <p className="text-micro text-muted-foreground">{t(row.damaged ? "permissionsTab.homeTrustReasonDamaged" : REASON_KEYS[row.reason])}</p>
+                <p className="break-all font-mono text-micro">{row.scope === "home" ? t("permissionsTab.homeTrustWholeFolder") : shownKey(row.key)}</p>
+                <p className="text-micro text-muted-foreground">{t(row.damaged ? damagedKey(row.key) : REASON_KEYS[row.reason])}</p>
                 {row.summary !== undefined && <p data-testid="home-trust-summary" className="break-all text-micro">{row.summary}</p>}
                 <div className="flex gap-2">
                   {row.approvable && (
@@ -136,7 +143,7 @@ export function HomeContentReview() {
         <DialogContent size="sm">
           <DialogHeader>
             <DialogTitle>{t("permissionsTab.homeTrustRemoveTitle")}</DialogTitle>
-            <DialogDescription className="break-all">{t("permissionsTab.homeTrustRemoveDescription", { path: removing?.path ?? "" })}</DialogDescription>
+            <DialogDescription className="break-all">{t(removing?.damaged ? "permissionsTab.homeTrustRemoveDamagedDescription" : "permissionsTab.homeTrustRemoveDescription", { path: removing === null ? "" : removing.damaged ? shownKey(removing.key) : removing.path })}</DialogDescription>
           </DialogHeader>
           <DialogFooter>
             <Button variant="outline" disabled={busy} onClick={() => setRemoving(null)}>{t("permissionsTab.homeTrustRemoveCancel")}</Button>

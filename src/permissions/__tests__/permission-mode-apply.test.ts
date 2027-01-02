@@ -472,6 +472,20 @@ describe("durable mode change across a restart", () => {
     expect(await bootFromCopy(paths)).toEqual({ executionMode: "strict", reviewerMode: "disabled", pending: undefined });
   });
 
+  it("starts with an interrupted change while the mode file is damaged, and finishes it at a later start", async () => {
+    const { paths } = await storesInAuto();
+    const document = JSON.parse(readFileSync(paths.reviewerSettingsPath, "utf8"));
+    document.permissions.pendingModeChange = { operationId: "6f1c2a8e-4b3d-4e5f-9a7b-1c2d3e4f5a6b", executionMode: "strict", reviewerMode: "disabled" };
+    writeFileSync(paths.reviewerSettingsPath, JSON.stringify(document));
+    const good = readFileSync(paths.permissionsFilePath, "utf8");
+    writeFileSync(paths.permissionsFilePath, good.slice(0, 20));
+    await recoverInterruptedPermissionModeChange(paths);
+    expect(readPermissionSettings(paths.reviewerSettingsPath).permissions.pendingModeChange).toBeDefined();
+    expect(readFileSync(paths.permissionsFilePath, "utf8")).toBe(good.slice(0, 20));
+    writeFileSync(paths.permissionsFilePath, good);
+    expect(await bootFromCopy(paths)).toMatchObject({ executionMode: "strict", pending: undefined });
+  });
+
   it("refuses the retired Allow writes mode as a command", () => {
     expect(parsePermissionModeCommand("default --durable")).toMatchObject({ ok: false, error: expect.stringContaining("invalid mode 'default'") });
   });
