@@ -127,6 +127,7 @@ import { isSensitivePath,
   type PermissionPathEvidence,
   canonicalizePathForMatch,
   caseFoldForMatch,
+  keepSecretNames,
   protectedControlEntryFor,
 } from "./sensitive-paths.js";
 import { validateSandboxPath } from "../sandbox/path-validator.js";
@@ -2656,7 +2657,10 @@ export class PermissionManager {
     let headlessEditTargetEligible = (headlessProjectEdit || scheduleFiles !== undefined) && !!context.paths?.length &&
       (context.fileWritePolicy?.insideProject === true || context.fileWritePolicy?.destinationInsideProject === true);
     let insideGrantScope = insideRuleProject !== undefined;
-    const fileTouches = (context.paths ?? []).map((path) => ({ path, evidence: withoutOwnStageFloor(evidenceForPath(path), path.runtimePath) }));
+    const fileTouches = (context.paths ?? []).map((path) => ({ path, evidence: { ...withoutOwnStageFloor(evidenceForPath(path), path.runtimePath), ...(path.newName === undefined ? {} : { renamed: true as const }) } }));
+    for (const { path, evidence } of fileTouches) if (path.newName !== undefined) {
+      keepSecretNames([evidence], fileTouches.filter((other) => other.path.lexical === path.newName).map((other) => other.evidence));
+    }
     noteTouches(judgeTouches(fileTouches.map(({ evidence }) => evidence), { escapeReason: "The target escapes the project boundary." }));
     for (const { path, evidence } of fileTouches) {
       if (headlessEditTargetEligible) {

@@ -767,6 +767,41 @@ export interface PermissionPathEvidence {
   parentPathOnly?: true;
   // Shell inspectors set this only for parsed deletion operands; native callers know tool intent.
   deleteIntent?: true;
+  /** The call gives this file a second or new name (source of a move, target of a link), so it counts as read. */
+  renamed?: true;
+}
+
+/** The path itself names a secret, so every read of it asks. A spelling that cannot be resolved names nothing. */
+function namesSecret(path: Pick<PermissionPathEvidence, "secret">): boolean {
+  return path.secret !== null && path.secret !== OPAQUE_NATIVE_PATH;
+}
+
+export interface TargetFolderFacts {
+  evidenceFor: (path: { lexical: string; canonical: string; effect: PathEffect }) => PermissionPathEvidence;
+  /** The command's own form takes its target as a folder. */
+  known: boolean;
+  /** What the command touches before this step: a folder it removes or replaces there proves nothing. */
+  before: readonly PermissionPathEvidence[];
+}
+
+function isFolderNow({ runtimePath }: PermissionPathEvidence, before: readonly PermissionPathEvidence[]): boolean {
+  if (runtimePath === undefined || isWindowsNetworkOrDevicePath(runtimePath)) return false;
+  const spelled = (path: string) => `${caseFoldForMatch(normalizePath(path)).replace(/\/+$/u, "")}/`;
+  const target = spelled(runtimePath);
+  if (before.some((path) => path.effect === "write" && target.startsWith(spelled(path.runtimePath ?? path.canonical)))) return false;
+  try { return localFs.lstat(admitLocalPath(runtimePath))?.isDirectory() === true; }
+  catch (error) { rethrowLocalityFailure(error); return false; }
+}
+
+/** A new name that is a secret name too changes nothing: the move or link stays a write. In a folder a file keeps its name. */
+export function keepSecretNames(sources: readonly PermissionPathEvidence[], targets: readonly PermissionPathEvidence[], folder?: TargetFolderFacts): void {
+  if (targets.length === 0) return;
+  const inFolder = folder && targets.every((target) => folder.known || isFolderNow(target, folder.before)) ? folder : undefined;
+  for (const source of sources) {
+    const name = basename(source.lexical);
+    if (targets.every((target) => namesSecret(target) || inFolder !== undefined
+      && namesSecret(inFolder.evidenceFor({ lexical: `${target.lexical}/${name}`, canonical: `${target.canonical}/${name}`, effect: "write" })))) delete source.renamed;
+  }
 }
 
 /** A link leads the path out of the project. A path whose own words lead out gets the answer of the same place written in full. */

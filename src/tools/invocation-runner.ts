@@ -182,7 +182,7 @@ import { t } from "../i18n/index.js";
 // delegated to their named stages below.
 import { extractTargetFilePaths, isRecursiveCopyRefusal, shellPathPolicyViolation, withPathFieldDefaults } from "./pipeline/path-extraction.js";
 import { withHostRouteRequirement } from "./host-route-requirement.js";
-import { canonicalFilePathEffect, scopedRuleSubjectFor } from "./pipeline/scoped-rule-subject.js";
+import { canonicalFileMoves, canonicalFilePathEffect, scopedRuleSubjectFor } from "./pipeline/scoped-rule-subject.js";
 import { hasShellCommandArgument } from "../shared/shell-command-fields.js";
 import { buildApprovalPurposeSuggestion } from "./pipeline/approval-purpose.js";
 import { pluginTurnScopeTarget } from "./pipeline/plugin-turn-scope.js";
@@ -3082,14 +3082,20 @@ async function runToolInvocationAttempt(
       }
     }
     const declaredPaths = (tool.pathFields ?? []).flatMap((field) => selectDeclaredPathValues(finalInput, field)).filter((path): path is string => typeof path === "string");
+    const moves = canonicalFileMoves(tool, finalInput);
+    const lexicalOf = (path: string): string => {
+      const expanded = expandLeadingTilde(path);
+      // A leading `.` names the working directory itself; spelling it as a dot component would make a share cwd ambiguous.
+      const relative = expanded.replace(isWindows ? /^(?:\.(?:[\\/]+|$))+/u : /^(?:\.(?:\/+|$))+/u, "");
+      return isAbsolute(expanded) ? expanded : relative === "" ? executionCwd : executionCwd + "/" + relative;
+    };
     invocationPermissionContext.paths = canonicalTargets.flatMap((target) => {
       const operands = declaredPaths.filter((path) => resolveToolPathForPermission(path, executionCwd) === target.filePath);
       return (operands.length > 0 ? operands : [target.filePath]).map((path) => {
-        const expanded = expandLeadingTilde(path);
-        // A leading `.` names the working directory itself; spelling it as a dot component would make a share cwd ambiguous.
-        const relative = expanded.replace(isWindows ? /^(?:\.(?:[\\/]+|$))+/u : /^(?:\.(?:\/+|$))+/u, "");
-        return { lexical: isAbsolute(expanded) ? expanded : relative === "" ? executionCwd : executionCwd + "/" + relative, canonical: target.canonicalPath, runtimePath: target.runtimePath,
-          effect: canonicalFileTool !== undefined ? canonicalFilePathEffect(tool, finalInput, target.filePath, executionCwd) : requiredTier(invocationCategory) };
+        const newName = moves.get(path);
+        return { lexical: lexicalOf(path), canonical: target.canonicalPath, runtimePath: target.runtimePath,
+          effect: canonicalFileTool !== undefined ? canonicalFilePathEffect(tool, finalInput, target.filePath, executionCwd) : requiredTier(invocationCategory),
+          ...(newName === undefined ? {} : { newName: lexicalOf(newName) }) };
       });
     });
     // A guest's file has no host target. With nobody here to ask, an edit is judged by the guest path it spells.
