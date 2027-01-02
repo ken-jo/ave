@@ -291,6 +291,9 @@ export function ruleClosingFolder(denies: SavedFileDenies | undefined, folder: s
   return isolatedFileDenies(denies).find(deny => deny.access === "read" && withLocalityDecision(() => denyCovers(deny, resolvePathForPolicy(folder))))?.rule;
 }
 
+/** One key for the spellings of a path that Windows takes for the same file, as the closed paths are kept with `/`. Elsewhere the path itself. */
+export const closedPathKey = (path: string): string => process.platform === "win32" ? foldCanonicalPathSeparators(path).toLowerCase() : path;
+
 /** What `ln` says of a file closed on Linux, which is a mount of its own there. Another disk gives the same words, so this alone tells no refusal. */
 const OTHER_MOUNT = /cross-device link|\bEXDEV\b/iu;
 
@@ -302,12 +305,12 @@ export function closedFilesNamedByCommand(
   output: string, command: string, cwd: string, held: LockedFolders | undefined, { failed, translated }: { readonly failed: boolean; readonly translated: boolean },
 ): readonly string[] {
   if (!failed || held === undefined || !output.split(/\r?\n/u).some(line => REFUSED_ACCESS.test(line) || OTHER_MOUNT.test(line) || translated && PROGRAM_ERROR.test(line))) return [];
-  const located = (word: string) => resolvePathForPolicy(resolveToolPathForPermission(word, cwd));
+  const located = (word: string) => closedPathKey(resolvePathForPolicy(resolveToolPathForPermission(word, cwd)));
   return withLocalityDecision(() => [...new Set(command.split(/[\s;&|<>()'"]+/u).flatMap(word => {
     const tail = /^.*\$(?:\{[^}]*\}|\w+)(\/.+)$/u.exec(word)?.[1];
     if (word === "" || tail === undefined && /[$`*?]/u.test(word)) return [];
     const told = tail === undefined ? [located(word)] : output.split(/[\s:'"`]+/u).filter(each => `/${each}`.endsWith(tail)).map(located);
-    const by = held.closed.find(closed => told.length > 0 ? told.includes(closed.path) : tail !== undefined && closed.path.endsWith(tail));
+    const by = held.closed.find(closed => told.length > 0 ? told.includes(closedPathKey(closed.path)) : tail !== undefined && closedPathKey(closed.path).endsWith(closedPathKey(tail)));
     if (by === undefined) return [];
     return [by.rule === undefined ? t("sandboxPolicy.secretFilesClosed", { paths: by.path }) : t("sandboxPolicy.closedFileNamed", { rule: by.rule, path: by.path })];
   }))]);
@@ -319,11 +322,11 @@ export function heldFolderNotices(output: string, cwd: string, held: LockedFolde
   return withLocalityDecision(() => [...new Set(refusedPaths(output, cwd, translated).flatMap(path => {
     const folder = resolvePathForPolicy(path), by = held.heldBy(folder);
     if (by === undefined) return [];
-    const { rule, path: closed } = by, inside = folder.startsWith(`${closed}/`);
+    const { rule, path: closed } = by, same = closedPathKey(folder) === closedPathKey(closed), inside = closedPathKey(folder).startsWith(`${closedPathKey(closed)}/`);
     if (inside && !isFolder(folder)) return [];
     // A secret file that was refused itself is named by its own notice.
-    if (rule === undefined) return folder === closed ? [] : [t(inside ? "sandboxPolicy.foldersHeldForSecrets" : "sandboxPolicy.secretFileHoldsFolder", { path: closed })];
-    if (folder === closed) return [t("sandboxPolicy.savedRuleRefused", { rule })];
+    if (rule === undefined) return same ? [] : [t(inside ? "sandboxPolicy.foldersHeldForSecrets" : "sandboxPolicy.secretFileHoldsFolder", { path: closed })];
+    if (same) return [t("sandboxPolicy.savedRuleRefused", { rule })];
     return [t(inside ? "sandboxPolicy.foldersHeldAsWhole" : "sandboxPolicy.closedFileHoldsFolder", { rule, path: closed })];
   }))]);
 }

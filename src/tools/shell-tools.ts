@@ -1,3 +1,4 @@
+import { closedFileNotices } from "../permissions/windows-closed-files.js";
 import { closedSecretNotices } from "../permissions/unattended-secret-files.js";
 import { nobodyToAsk, startedOnCommandLine } from "../shared/turn-start.js";
 import { isPathAllowed } from "../permissions/allowed-directories.js";
@@ -141,7 +142,7 @@ import { MxcCwdChangedError } from "../permissions/mxc-shell-supervisor-client.j
 import { isSeatbeltProfileTooLarge } from "../permissions/seatbelt-profile.js";
 import { MxcRuntimeRootError, MxcRuntimeRootRemovedError, MxcRuntimeRootUnsupportedFilesystemError } from "../permissions/mxc-runtime-root.js";
 import type { PrivateReadGrant } from "../permissions/sandbox-home-registry.js";
-import { observeMxcShellFilesystem, prepareMxcShellLaunch, type MxcParserPreparationStage, type MxcShellLaunch, type MxcShellPreparationStage } from "./mxc-shell-launch.js";
+import { observeMxcShellFilesystem, withClosedFiles, prepareMxcShellLaunch, type MxcParserPreparationStage, type MxcShellLaunch, type MxcShellPreparationStage } from "./mxc-shell-launch.js";
 import { deferWatchedReceipt } from "../permissions/windows-watched-rows.js";
 import { createContainedShellLifecycle, WaitingShellLostError } from "./contained-shell-lifecycle.js";
 import { buildMandatorySandboxWritePolicy, createSandboxWriteTest, SANDBOX_LOADER_ENTRIES, SANDBOX_NAMED_ENTRIES } from "../permissions/sandbox-write-policy.js";
@@ -4965,7 +4966,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
           resolvedCwd,
           mxcCwdIdentity,
           writePaths,
-          input.timeoutSeconds, hostShellPlan, ctx.abortSignal, outputCapture,
+          input.timeoutSeconds, hostShellPlan, ctx.savedFileDenies, ctx.secretsClosedIn, ctx.abortSignal, outputCapture,
           outputProgress,
           typeof ctx.metadata.toolUseId === "string" ? ctx.metadata.toolUseId : undefined,
           undefined, [...runtimeReads, ...currentGit.reads], verified, sessionId, hostSpawnAuthorization, commandReadPaths, markMxcTiming, workbookIdentity,
@@ -5806,7 +5807,7 @@ async function parsePowerShellAstInMxc(command: string, cwd: string, identity: S
     allowedDirectories: containerShellAllowedDirectories(identity.realpath, ctx.extraAllowedDirectories),
   }, sessionId));
   markTiming?.("parser-write-roots-ready");
-  const result = await spawnPowerShellInMxc(containedPowerShellAstParser(), cwd, identity, response.inHome === true ? [] : writePaths, timeoutSeconds, plan, ctx.abortSignal, undefined, undefined,
+  const result = await spawnPowerShellInMxc(containedPowerShellAstParser(), cwd, identity, response.inHome === true ? [] : writePaths, timeoutSeconds, plan, undefined, undefined, ctx.abortSignal, undefined, undefined,
     typeof ctx.metadata.toolUseId === "string" ? ctx.metadata.toolUseId : undefined, response, [], undefined, sessionId,
     undefined, [], markTiming);
   if (result.isError) return { failure: result };
@@ -5942,6 +5943,8 @@ interface PreparedPowerShellVariableRead extends PinnedContainerParse {
   readonly filesystem: ReturnType<typeof powerShellMxcFilesystem>["filesystem"];
   readonly boundary: ReturnType<typeof createAveHomeBoundarySnapshot>;
   readonly policy: ReturnType<typeof observeMxcShellFilesystem>;
+  /** What `policy` holds of the person's rules. */
+  readonly savedFileDenies: SavedFileDenies | undefined;
   readonly enclosingRepository?: EnclosingRepositoryGrant;
   readonly refusal: string;
   claimHome(): ReturnType<typeof createSandboxProcessHome>;
@@ -5949,7 +5952,7 @@ interface PreparedPowerShellVariableRead extends PinnedContainerParse {
 }
 
 export async function prepareContainedPowerShellVariableRead(parse: PreCardPowerShellParse, project: string,
-  extraAllowedDirectories: readonly string[], timeoutSeconds: number | undefined, refusal: string, signal?: AbortSignal,
+  extraAllowedDirectories: readonly string[], timeoutSeconds: number | undefined, refusal: string, savedFileDenies: SavedFileDenies | undefined, signal?: AbortSignal,
 ): Promise<Pick<PreparedPowerShellVariableRead, "analysisCommand" | "dispose"> | { violation: ShellPathPolicyViolation } | undefined> {
   const deadline = performance.now() + resolveShellTimeoutMs(timeoutSeconds ?? SHELL_DEFAULT_TIMEOUT_SECONDS);
   let home: ReturnType<typeof createSandboxProcessHome> | undefined;
@@ -5981,12 +5984,14 @@ export async function prepareContainedPowerShellVariableRead(parse: PreCardPower
     const sensitiveDenyWrite = await runWithSandboxWritePreflight(signal, () => withWindowsRuntimePathFacts(() => withLocalityDecision(getDefaultSensitiveWriteDenyPaths)));
     const { filesystem, vacantWriteDenies } = withWindowsRuntimePathFacts(() =>
       powerShellMxcFilesystem([...writePaths, sandboxHome.path], readPolicy, sensitiveDenyWrite, project));
-    const policy = withWindowsRuntimePathFacts(() => boundary.run(() => observeMxcShellFilesystem({ cwd, filesystem, sandboxHome: sandboxHome.path,
+    // The scan closes every secret file by itself, with a person there too.
+    const asked = await withClosedFiles({ cwd, filesystem, sandboxHome: sandboxHome.path,
       ...(physicalProject === undefined ? {} : { gitDiscovery: { project: physicalProject, vacantWriteDenies } }),
       ...(enclosingRepository === undefined ? {} : { enclosingRepository, enclosingReads: proof.enclosingReads }),
-      protectedReadScan: scan, assertWorkingDirectory })));
+      protectedReadScan: scan, assertWorkingDirectory }, { savedFileDenies, secretsClosedIn: undefined }, signal ?? new AbortController().signal);
+    const policy = withWindowsRuntimePathFacts(() => boundary.run(() => observeMxcShellFilesystem(asked)));
     const prepared: PreparedPowerShellVariableRead = {
-      ...pinned, ...proof, cwdIdentity, filesystem, scan, boundary, policy, refusal,
+      ...pinned, ...proof, cwdIdentity, filesystem, scan, boundary, policy, savedFileDenies, refusal,
       ...(enclosingRepository === undefined ? {} : { enclosingRepository }),
       claimHome() {
         if (home === undefined) throw new Error("Contained read policy home is unavailable");
@@ -6063,7 +6068,7 @@ export async function parsePowerShellAstBeforeCard(
       const identity = await withWindowsShellDirectory(parseCwd, () => captureShellWorkingDirectoryIdentity(parseCwd), parseSignal);
       if (identity == null) return undefined;
       const response = { ...parserResponseTo(command), home };
-      const result = await spawnPowerShellInMxc(containedPowerShellAstParser(), parseCwd, identity, [], parserSeconds, plan, parseSignal,
+      const result = await spawnPowerShellInMxc(containedPowerShellAstParser(), parseCwd, identity, [], parserSeconds, plan, undefined, undefined, parseSignal,
         undefined, undefined, undefined, response, [], undefined, sessionId, undefined, [], startMxcPowerShellTiming());
       parseSignal?.throwIfAborted();
       if (result.isError) {
@@ -6477,6 +6482,8 @@ async function spawnPowerShellInMxc(
   writePaths: readonly string[],
   timeoutSeconds: number,
   plan: HostShellExecutionPlan,
+  savedFileDenies: SavedFileDenies | undefined,
+  secretsClosedIn: string | undefined,
   signal?: AbortSignal,
   outputCaptureFactory?: BoundOutputCaptureFactory,
   progress?: ToolOutputProgressSink,
@@ -6505,6 +6512,8 @@ async function spawnPowerShellInMxc(
     const tooLong = containedCommandLengthRefusal(modelCommand, cwdIdentity.realpath, launchedText);
     if (tooLong !== undefined) return { output: `PowerShell command blocked: ${tooLong}`, isError: true };
   }
+  const closing = ruleClosingFolder(savedFileDenies, cwdIdentity.realpath);
+  if (closing !== undefined) return { output: t("sandboxPolicy.savedRuleClosesFolder", { rule: closing }), isError: true, metadata: {} };
   const waitForClose = verified !== undefined && verifiedShellRequiresResultCheck(verified.handle, verified.identity);
   signal?.throwIfAborted();
   const systemRoot = windowsSystemRoot();
@@ -6646,7 +6655,8 @@ async function spawnPowerShellInMxc(
     if (ownRules !== undefined) floorReady();
     const { filesystem, vacantWriteDenies, narrowedWriteRoots } = ownRules?.writes ?? await composeWrites(readPolicy, floorReady);
     policyNotices = [...policyNotices, ...withheldWriteNotices(narrowedWriteRoots)];
-    if (protectedRead && JSON.stringify(filesystem) !== JSON.stringify(protectedRead.filesystem)) {
+    if (protectedRead && (JSON.stringify(filesystem) !== JSON.stringify(protectedRead.filesystem)
+      || JSON.stringify(savedFileDenies) !== JSON.stringify(protectedRead.savedFileDenies))) {
       throw new MxcProtectedReadCoverageError(new Error("Container read scope changed"));
     }
     deniedWriteRows = [...filesystem.denyWrite];
@@ -6657,6 +6667,7 @@ async function spawnPowerShellInMxc(
       commandLine: powerShellMxcCommandLine(systemRoot, powerShellLaunch.args.at(-1)!, cwd),
       cwd,
       filesystem,
+      savedFileDenies, secretsClosedIn,
       sandboxHome: sandboxHome.path,
       env: powerShellExecutionEnvironment(verified, powerShellLaunch.env, workbookIdentity),
       timeoutMs: containerLimitBehindQuestions(resolveShellTimeoutMs(timeoutSeconds), parserResponse === undefined && !nobodyToAsk(egressContext)),
@@ -6941,7 +6952,7 @@ async function spawnPowerShellInMxc(
             const shNote = withoutSh === undefined || exitCode === undefined ? undefined
               : `${t(withoutSh === "ssh" ? "sandboxPolicy.gitNeedsSsh" : withoutSh === "proven" ? "sandboxPolicy.gitNeedsSh" : "sandboxPolicy.gitProbablyNeedsSh")} ${t(attended ? "sandboxPolicy.gitShThroughBash" : "sandboxPolicy.gitShNobodyThere")}`;
             const text = await annotateWithSandboxViolations(egressToken, formatted, undefined,
-              [...policyNotices, ...unansweredNotices, ...[gitNote, runtimeNote, shNote].filter(note => note !== undefined)], exitCode);
+              [...policyNotices, ...closedFileNotices(formatted, cwd, launch.closedFiles, secretsClosedIn, exitCode !== 0), ...unansweredNotices, ...[gitNote, runtimeNote, shNote].filter(note => note !== undefined)], exitCode);
             completed = {
               output: watch.timedOut
                 ? `PowerShell command timed out after ${resolveShellTimeoutMs(timeoutSeconds) / 1000} seconds. ${TERMINAL_TAB_HINT}\n${text}`

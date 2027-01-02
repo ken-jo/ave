@@ -1,6 +1,7 @@
 import { posix } from "node:path";
 import { baseAllowedDirectories } from "./base-allowed-directories.js";
-import { lookThrough, newLookUpRound, withSlashes, type LookUpRound } from "./kept-pattern-look-up.js";
+import { listedSoFar, lookThrough, newLookUpRound, withSlashes, type LookUpRound } from "./kept-pattern-look-up.js";
+import { finishInTurns } from "./linux-read-deny-glob.js";
 import { atOrUnder as pathAtOrUnder } from "./mxc-posix.js";
 import { denyCovers, denyNames, denyReaches, type IsolatedFileDeny } from "./rules/scoped-rule-matcher.js";
 import { resolvePathForPolicy } from "./sensitive-paths.js";
@@ -109,6 +110,11 @@ function* closedIn(
 /** The paths below a folder that these rules name. */
 export async function closedPathsBelow(root: string, denies: readonly IsolatedFileDeny[], signal: AbortSignal, round: LookUpRound): Promise<readonly ClosedPath[]> {
   return lookThrough(root, JSON.stringify(denies.map(({ rule, path }) => [rule, path])), signal, round, folders => closedIn(folders, denies, root));
+}
+
+/** The same of what the round has listed until now, after its time ran out. */
+export async function closedPathsListed(root: string, denies: readonly IsolatedFileDeny[], signal: AbortSignal, round: LookUpRound): Promise<readonly ClosedPath[]> {
+  return finishInTurns(closedIn([...listedSoFar(round)].filter(([folder]) => atOrUnder(folder, root)), denies, root), signal);
 }
 
 /**

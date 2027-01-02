@@ -3,7 +3,7 @@ import { posix } from "node:path";
 import { expandReadDenyGlobLinuxSteps, finishInTurns, type GlobWalkListings } from "./linux-read-deny-glob.js";
 
 /** A look-up that takes longer fails, and its caller says what follows. */
-const LOOK_UP_MS = 10_000;
+export const LOOK_UP_MS = 10_000;
 
 /** The closed files' one spelling: `/` between names on every system, as saved rules are written. Windows opens it too. */
 export const withSlashes = (path: string): string => process.platform === "win32" ? path.replaceAll("\\", "/") : path;
@@ -25,8 +25,10 @@ export interface LookUpRound {
   readonly started: bigint;
   readonly stamps: Map<string, string | undefined>;
   readonly listings: Map<string, Listing>;
+  /** When all look-ups of the round end together. Without it each has the full time. */
+  readonly limit: AbortSignal | undefined;
 }
-export const newLookUpRound = (): LookUpRound => ({ started: BigInt(Date.now()) * 1_000_000n, stamps: new Map(), listings: new Map() });
+export const newLookUpRound = (limit?: AbortSignal): LookUpRound => ({ started: BigInt(Date.now()) * 1_000_000n, stamps: new Map(), listings: new Map(), limit });
 
 /** The time of the last change of a folder's entries. On macOS and Linux no program can set it back, on Windows one of the same user can. None for a folder that cannot be looked at: it is listed anew, and held when that fails too. */
 function folderStamp(path: string): { text: string; changed: bigint } | undefined {
@@ -92,7 +94,7 @@ function* keepListings(listings: WalkListings, round: LookUpRound): Generator<un
 
 /** One walk, or its kept result as long as no folder it was read from has changed. */
 async function look<T>(key: string, signal: AbortSignal, round: LookUpRound, walk: (listings: WalkListings) => Generator<undefined, T, undefined>): Promise<T> {
-  const limit = AbortSignal.any([signal, AbortSignal.timeout(LOOK_UP_MS)]);
+  const limit = AbortSignal.any([signal, round.limit ?? AbortSignal.timeout(LOOK_UP_MS)]);
   const kept = keptLookUps.get(key);
   if (kept !== undefined && await finishInTurns(unchanged(kept, round), limit)) return kept.result as T;
   keptLookUps.delete(key);
@@ -120,14 +122,19 @@ export async function lookThrough<T>(
   return look(JSON.stringify(["through", top, key]), signal, round, function* (listings) {
     // A pattern that no name can match: the walk is wanted, not its result.
     yield* expandReadDenyGlobLinuxSteps(`${top}/**/*.`, [top], new Set(), { anchor: top, listings });
-    return yield* read((function* () {
-      for (const folder of listings.folders) {
-        const listing = round.listings.get(folder);
-        if (listing !== undefined) yield [withSlashes(folder), Array.isArray(listing) ? listing.map(entry => entry.name) : undefined] as const;
-      }
-    })());
+    return yield* read(listedIn(round, listings.folders));
   });
 }
+
+function* listedIn(round: LookUpRound, folders: Iterable<string>): Generator<readonly [folder: string, names: readonly string[] | undefined]> {
+  for (const folder of folders) {
+    const listing = round.listings.get(folder);
+    if (listing !== undefined) yield [withSlashes(folder), Array.isArray(listing) ? listing.map(entry => entry.name) : undefined];
+  }
+}
+
+/** What the round has listed so far, for a look-up that ran out of time. */
+export const listedSoFar = (round: LookUpRound) => listedIn(round, round.listings.keys());
 
 /** Where the paths a saved pattern names now really are, and the folders that could not be listed and may hold one. */
 export async function lookUpPattern(

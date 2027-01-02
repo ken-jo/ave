@@ -3291,19 +3291,26 @@ paths with it, and the composers of the isolation turn the same list into rows, 
 - On Linux a running extension keeps what was mounted at its start: a file that the host renames over a closed one is open to it until its next start.
 - A command without isolation is refused when it names a file closed for reading, or writes one closed for changing. What its programs open is not held.
 - Not held either: another name (hard link) that a file had before the rule or the command, a folder that a command makes itself and moves, a version stored in Git, and what the person opens or attaches.
-- **Secret files with nobody there (owner decisions 2027-01-01 and 2027-01-02), macOS and Linux.** When nobody can answer for a command, its programs
+- **Secret files with nobody there (owner decisions 2027-01-01 and 2027-01-02).** When nobody can answer for a command, its programs
   cannot read or change a secret file. Which files are secret, the list for Ave's own read tool decides, with two exceptions: `.npmrc`, and keys in a folder named for tests.
   So `.netrc` or a project's `.aws` folder count, and a `*.pem` or `*.key` only if it holds a private key. They cannot be deleted, moved, replaced or linked away, nor can a folder that
-  holds one that is no `.env` file be moved. A new one can be made; on macOS nothing can be added to it in a second step. A file that holds only certificates is no secret. With more than 400 of them closed by their path on macOS, more than 1,000 files and folders on Linux, or a look-up over ten
+  holds one that is no `.env` file be moved. A new one can be made; on macOS nothing can be added to it in a second step. A file that holds only certificates is no secret. With more than 400 of them closed by their path on macOS, more than 1,000 files and folders on Linux, more than 400 files of any name on Windows, or a look-up over ten
   seconds, the command is refused with the reason. Secret files in the project and its write folders, apart from the shared temporary folders, are looked up when the command starts. macOS closes the names of `.env` files and of
-  `id_rsa` and its siblings everywhere, so also for files that appear later; Linux closes the files that the look-up finds.
+  `id_rsa` and its siblings everywhere, so also for files that appear later; Linux and Windows close the files that the look-up finds.
   Known limits: a `*.pem` or `*.key` file elsewhere on the disk stays open, since programs need the certificates there; where Ave may not look into files, outside the
-  projects it knows, and for a file over 1 MiB, such a name counts as a key; on Linux also any other secret file outside
+  projects it knows, and for a file over 1 MiB, such a name counts as a key; on Linux and Windows also any other secret file outside
   these folders that the read floor does not close, and one made after the start. Key files stay open in a project folder named for tests
   (`src/shared/test-folder-names.ts`), `.env` files do not. A command that names a secret file is refused before it starts, as before, `.npmrc` included. The result names the file
   a program was refused; if the output names none and the command failed, it names the `.env` files beside it. With a person there nothing changes.
-- Windows: the file tools hold these rules, and a command that names a closed file is refused, with isolation or without. What an isolated command's
-  programs, extensions and servers open is not held yet.
+- **Windows.** The file tools hold these rules, a command that names a closed file is refused, with isolation or without, and what an isolated command's
+  programs open is held. What extensions and servers open is not held yet. The container closes real paths, so patterns are looked up when the command
+  starts, in all folders it may read. A rule that names a path always holds, or the command is refused with the rule's name.
+  At most 400 files and folders are closed for one command, since each makes its start slower. Secret files past that refuse the command, as above.
+  What patterns find past it, or after ten seconds, stays open to the command's programs; Settings says so when the rule is saved.
+  The rows are made once for a start, and the check before the command's release uses the same ones. The result names the closed files that the output of a
+  failed command names, by Ave's own record of them: Windows reports a refusal in the language of the computer.
+  On Windows a saved file deny holds for an isolated command at the path the rule names. It does not follow the file when a folder above it gets another name.
+  To be sure, close the folder directly inside the project: it is then closed as a whole.
 
 Unenforceable Windows deny: every Windows deny row is admitted to the object it names before any later lookup. A row that cannot
 be admitted (a share, mapped drive or link to a remote target, a device, an unclassifiable reparse point, an incomplete walk, a

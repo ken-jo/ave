@@ -508,6 +508,21 @@ describe("builtin shell — Windows MXC containers", () => {
     expect(result.notice).toBeUndefined();
   });
 
+  it("hands what the person closed to the command's launch alone, and names it in a failed result", async () => {
+    bootMxcShells();
+    const saved = { root: process.cwd(), read: ["Read(made-up.key)"], edit: [] } as unknown as NonNullable<ToolExecutionContext["savedFileDenies"]>;
+    const base = mxcLaunchMock.prepare.getMockImplementation();
+    mxcLaunchMock.prepare.mockImplementation(async (input: PrepareMxcShellLaunchInput, lifecycle: ContainedShellLifecycle) => ({
+      ...await base?.(input, lifecycle), closedFiles: [{ rule: "Read(made-up.key)", path: `${process.cwd().replaceAll("\\", "/")}/made-up.key` }],
+    }));
+    childProcessMock.spawn.mockImplementation((_file, argv: readonly string[]) => argv.includes(PARSER_REQUEST) ? fakeChild(PARSED, 0) : fakeChild("made-up.key: nein", 1));
+    const result = await executePowerShell({ ...context("closed-files"), savedFileDenies: saved, secretsClosedIn: process.cwd() }, "Get-Date");
+    expect(result.output).toContain(t("sandboxPolicy.closedFileNamed", { rule: "Read(made-up.key)", path: join(process.cwd(), "made-up.key") }));
+    const inputs = mxcLaunchMock.prepare.mock.calls.map(([input]) => input as PrepareMxcShellLaunchInput);
+    expect(inputs.filter(isParserLaunch).every(({ savedFileDenies, secretsClosedIn }) => savedFileDenies === undefined && secretsClosedIn === undefined)).toBe(true);
+    expect(inputs.at(-1)).toMatchObject({ savedFileDenies: saved, secretsClosedIn: process.cwd() });
+  });
+
   it.runIf(ORIGINAL_PLATFORM === "win32").each([true, false])(
     "shows the saved-session read notice only for a read operand (read=%s)",
     async (read) => {
@@ -609,7 +624,7 @@ describe("builtin shell — Windows MXC containers", () => {
       return {
         argv: [WXC_EXEC, "--config-base64", isParserLaunch(input) ? PARSER_REQUEST : "eyJ9"],
         proxyPort: 51234,
-        activate: mxcLaunchMock.activate,
+        closedFiles: [], activate: mxcLaunchMock.activate,
         bindChild: mxcLaunchMock.bindChild,
       };
     });
@@ -2027,7 +2042,7 @@ describe("builtin shell — Windows MXC containers", () => {
 
   it.each([false, true])("fails closed on policy delivery failure with headless=%s", async (headless) => {
     bootMxcShells();
-    mxcLaunchMock.prepare.mockResolvedValueOnce({ argv: [WXC_EXEC, "--config-base64", PARSER_REQUEST], proxyPort: 51234, activate: mxcLaunchMock.activate, bindChild: mxcLaunchMock.bindChild });
+    mxcLaunchMock.prepare.mockResolvedValueOnce({ argv: [WXC_EXEC, "--config-base64", PARSER_REQUEST], proxyPort: 51234, closedFiles: [], activate: mxcLaunchMock.activate, bindChild: mxcLaunchMock.bindChild });
     const message = "Windows sandbox policy is too large: 40324 characters, limit 24574";
     mxcLaunchMock.prepare.mockRejectedValueOnce(new Error(message));
     const result = await executePowerShell({ ...context("policy-delivery-failure"), headless });
@@ -2186,7 +2201,7 @@ describe("builtin shell — Windows MXC containers", () => {
     await issuedContainerEvidence();
     const recheck = vi.spyOn(backendEvidence, "recheckParserStart").mockResolvedValue();
     try {
-      mxcLaunchMock.prepare.mockResolvedValueOnce({ argv: [WXC_EXEC, "--config-base64", PARSER_REQUEST], proxyPort, activate: mxcLaunchMock.activate, bindChild: mxcLaunchMock.bindChild });
+      mxcLaunchMock.prepare.mockResolvedValueOnce({ argv: [WXC_EXEC, "--config-base64", PARSER_REQUEST], proxyPort, closedFiles: [], activate: mxcLaunchMock.activate, bindChild: mxcLaunchMock.bindChild });
       ambiguousCompletion();
       expect((await executePowerShell(context(`ps-mxc-parser-form-${proxyPort}`))).isError).toBe(true);
       expect(recheck).toHaveBeenCalledTimes(checks);
@@ -2204,7 +2219,7 @@ describe("builtin shell — Windows MXC containers", () => {
     await issuedContainerEvidence();
     const recheck = vi.spyOn(backendEvidence, "recheckParserStart").mockResolvedValue();
     try {
-      mxcLaunchMock.prepare.mockResolvedValueOnce({ argv: [WXC_EXEC, "--config-base64", PARSER_REQUEST], proxyPort: 0, activate: mxcLaunchMock.activate, bindChild: mxcLaunchMock.bindChild });
+      mxcLaunchMock.prepare.mockResolvedValueOnce({ argv: [WXC_EXEC, "--config-base64", PARSER_REQUEST], proxyPort: 0, closedFiles: [], activate: mxcLaunchMock.activate, bindChild: mxcLaunchMock.bindChild });
       childProcessMock.spawn.mockImplementation(child);
       const ctx = context("ps-mxc-parser-unanswered");
       const result = await new PowerShellTool().execute({ command: "Write-Output hi", timeoutSeconds: timeout ?? 7 }, ctx);
@@ -2554,7 +2569,7 @@ describe("builtin shell — Windows MXC containers", () => {
       return {
         argv: [WXC_EXEC, "--config-base64", parser ? PARSER_REQUEST : "eyJ9"],
         proxyPort: 51234,
-        activate: mxcLaunchMock.activate,
+        closedFiles: [], activate: mxcLaunchMock.activate,
         bindChild: parser ? mxcLaunchMock.bindChild : bindChild,
       };
     });
@@ -2928,7 +2943,7 @@ describe("builtin shell — Windows MXC containers", () => {
       return {
         argv: [WXC_EXEC, "--config-base64", parser ? PARSER_REQUEST : "eyJ9"],
         proxyPort: 51234,
-        activate: mxcLaunchMock.activate,
+        closedFiles: [], activate: mxcLaunchMock.activate,
         bindChild: mxcLaunchMock.bindChild,
       };
     });

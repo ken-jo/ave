@@ -2766,7 +2766,8 @@ async function runToolInvocationAttempt(
               const reason = containedDynamicPathReason(violation);
               const prepared = parsed !== undefined && violation.unresolvedOperand === true
                 ? await prepareContainedPowerShellVariableRead(parsed, executionCwd, invocationRuntimeAllowedDirectories,
-                  typeof finalInput.timeoutSeconds === "number" ? finalInput.timeoutSeconds : undefined, reason, abortSignal)
+                  typeof finalInput.timeoutSeconds === "number" ? finalInput.timeoutSeconds : undefined, reason,
+                  await services.permissionManager?.savedFileDenies(executionCwd), abortSignal)
                 : undefined;
               if (prepared && "violation" in prepared && prepared.violation.kind === "sensitive-path") {
                 shellPathViolation = prepared.violation;

@@ -353,7 +353,7 @@ it("measures PowerShell classification on the contained route", { timeout: 3_600
         let failures: readonly unknown[];
         try {
           const launch = await prepareMxcShellLaunch({
-            egressToken: egress.token, cwd: launchCwd, commandLine,
+            savedFileDenies: undefined, secretsClosedIn: undefined, egressToken: egress.token, cwd: launchCwd, commandLine,
             filesystem: { allowWrite: [launchCwd], allowRead: [], denyRead: [], denyWrite: [] },
             env: { SYSTEMROOT: systemRoot, LOCALAPPDATA: launchCwd, HOME: launchCwd, USERPROFILE: launchCwd },
             timeoutMs: TOOL_TIMEOUT_POLICY.shellDefaultMs, exists: existsSync, rowScope: [launchCwd],

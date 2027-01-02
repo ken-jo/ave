@@ -1,0 +1,191 @@
+import { lstatSync } from "node:fs";
+import { win32 } from "node:path";
+import { t } from "../i18n/index.js";
+import { withLocalityDecision } from "../shared/local-path-io.js";
+import { MAX_WINDOWS_CLOSED_FILES } from "../shared/windows-closed-files-limit.js";
+import { atOrUnder, closedPathsBelow, closedPathsListed, type HeldBy } from "./closed-file-folders.js";
+import { LOOK_UP_MS, newLookUpRound, withSlashes } from "./kept-pattern-look-up.js";
+import { finishInTurns } from "./linux-read-deny-glob.js";
+import { policyFloorRow, type PolicyFloorRow } from "./policy-model.js";
+import { closedPathKey, denyCovers, denyReaches, savedRulesNotHeldReason, type IsolatedFileDeny } from "./rules/scoped-rule-matcher.js";
+import { resolvePathForPolicy } from "./sensitive-paths.js";
+import { closedSecretFiles, closedSecretNotices } from "./unattended-secret-files.js";
+
+export interface WindowsClosedFiles {
+  readonly allowRead: readonly string[];
+  readonly allowWrite: readonly string[];
+  readonly floorPierces: readonly string[];
+  /** One row for each of `closed`, in the same order. */
+  readonly rows: readonly PolicyFloorRow[];
+  /** What was closed, to say so in the result. Without a rule it is a secret file. */
+  readonly closed: readonly HeldBy[];
+  /** Every place that patterns named, also those that are not held. Set only when some are not, or not all could be looked at. */
+  readonly foundBeyondLimit: number | undefined;
+}
+
+/** `C:` alone is the folder a program is in on that drive, not the drive. */
+const native = (path: string): string => win32.normalize(/^[a-z]:$/iu.test(path) ? `${path}/` : path);
+
+/**
+ * What one isolated command on Windows is kept from, as container rows. The container closes real paths, so a pattern is looked up when the
+ * command starts. Rules that name a path come first and always hold, then secret files, which refuse the command when they are too many,
+ * then what patterns find, up to the limit. Made once for a start: the check before the release uses the same rows.
+ */
+export async function closeWindowsFiles(input: {
+  readonly denies: readonly IsolatedFileDeny[];
+  /** The project, when nobody is there. */
+  readonly secretsClosedIn: string | undefined;
+  /** Folders of this run: open under every rule. */
+  readonly own: readonly string[];
+  readonly allowRead: readonly string[];
+  readonly allowWrite: readonly string[];
+  readonly floorPierces: readonly string[];
+  /** Folders of a repository around the project, which are granted apart from the lists. */
+  readonly around?: { readonly reads: readonly string[]; readonly writes: readonly string[] };
+  readonly signal: AbortSignal;
+}): Promise<WindowsClosedFiles> {
+  const { denies, signal } = input;
+  const known = new Map<string, string>();
+  const resolved = (path: string): string => {
+    const at = known.get(path) ?? withSlashes(resolvePathForPolicy(path));
+    known.set(path, at);
+    return at;
+  };
+  const own = input.own.map(resolved);
+  const isOwn = (path: string) => own.some(root => atOrUnder(path, root));
+  const closes = (access: IsolatedFileDeny["access"], path: string) => !isOwn(resolved(path))
+    && denies.some(deny => deny.access === access && denyCovers(deny, resolved(path)));
+  const readable = (paths: readonly string[]) => paths.filter(path => !closes("read", path));
+  const writes = readable(input.allowWrite), allowWrite = writes.filter(path => !closes("edit", path));
+  const allowRead = [...readable(input.allowRead), ...writes.filter(path => !allowWrite.includes(path))];
+  const floorPierces = readable(input.floorPierces);
+  const searched = (paths: readonly string[]) => [...new Set(paths.map(resolved))].filter(path => !isOwn(path));
+  const writable = searched([...allowWrite, ...input.around?.writes ?? []]);
+  const granted = [...new Set([...writable, ...searched([...allowRead, ...floorPierces, ...input.around?.reads ?? []])])];
+
+  const rows: PolicyFloorRow[] = [], closed: HeldBy[] = [];
+  const held = { read: new Set<string>(), edit: new Set<string>() };
+  const isHeld = (access: IsolatedFileDeny["access"], path: string): boolean => {
+    for (let at = closedPathKey(path); ; at = at.slice(0, at.lastIndexOf("/"))) {
+      if (held.read.has(at) || access === "edit" && held.edit.has(at)) return true;
+      if (!at.includes("/")) return false;
+    }
+  };
+  const close = (access: IsolatedFileDeny["access"], by: HeldBy): void => {
+    held[access].add(closedPathKey(by.path));
+    closed.push(by);
+    // A folder above the run's own is closed so that the run's own stays open in it.
+    const aboveOwn = own.some(root => atOrUnder(root, by.path));
+    rows.push(access === "edit" && !aboveOwn ? policyFloorRow(native(by.path), "ro", "protected-name", true)
+      : policyFloorRow(native(by.path), "denied", aboveOwn ? "read-boundary" : "user-deny", true));
+  };
+  // What lies in no folder that can be written cannot be changed.
+  const matters = (access: IsolatedFileDeny["access"], path: string) => !isOwn(path)
+    && (access === "read" || writable.some(root => closedPathKey(path) !== closedPathKey(root) && atOrUnder(path, root)));
+
+  const named = denies.filter(deny => !deny.pattern);
+  const unheld = named.filter(deny => !win32.isAbsolute(native(deny.path)) || win32.parse(native(deny.path)).root === "\\").map(deny => deny.rule);
+  if (unheld.length > 0) throw new Error(savedRulesNotHeldReason(unheld));
+  for (const { access, rule, path } of named) if (matters(access, path) && !isHeld(access, path)) close(access, { rule, path });
+
+  if (input.secretsClosedIn !== undefined) {
+    const { files } = await closedSecretFiles(resolved(input.secretsClosedIn), writable, signal);
+    for (const path of files) if (!isHeld("read", path)) close("read", { path });
+    if (files.length > 0 && closed.length > MAX_WINDOWS_CLOSED_FILES) throw new Error(t("sandboxPolicy.tooManySecretFiles"));
+  }
+
+  // Where to look: from the last folder that a pattern spells out, so that a rule on a project does not walk what else is granted.
+  const starts = new Map<string, { readonly root: string; readonly denies: IsolatedFileDeny[] }>();
+  for (const deny of denies.filter(each => each.pattern)) {
+    const fixed = deny.path.slice(0, deny.path.slice(0, deny.path.search(/[*?]/u)).lastIndexOf("/"));
+    // The same rule is listed a second time with its beginning resolved.
+    if (closedPathKey(resolved(native(fixed))).replace(/\/$/u, "") !== closedPathKey(fixed)) continue;
+    const roots = (deny.access === "edit" ? writable : granted).filter(root => denyReaches(deny, root) && !denyCovers(deny, root))
+      .map(root => atOrUnder(fixed, root) ? fixed : root);
+    for (const root of new Set(roots)) {
+      if (roots.some(other => closedPathKey(other) !== closedPathKey(root) && atOrUnder(root, other))) continue;
+      const start = starts.get(closedPathKey(root)) ?? { root, denies: [] };
+      if (!start.denies.includes(deny)) start.denies.push(deny);
+      starts.set(closedPathKey(root), start);
+    }
+  }
+  const round = newLookUpRound(AbortSignal.timeout(LOOK_UP_MS));
+  const places = new Set<string>();
+  let complete = true;
+  for (const start of starts.values()) {
+    let found: readonly HeldBy[];
+    try { found = await closedPathsBelow(start.root, start.denies, signal, round); }
+    catch {
+      signal.throwIfAborted();
+      // A pattern keeps no command from starting: what was listed until now is held.
+      complete = false;
+      found = await closedPathsListed(start.root, start.denies, signal, round);
+    }
+    await finishInTurns((function* () {
+      for (const { rule = "", path: name } of found) {
+        yield;
+        const access = rule.startsWith("Edit(") ? "edit" : "read";
+        // A folder that cannot be listed is given as all that is in it.
+        const path = name.endsWith("/*") ? name.slice(0, -2) : name;
+        if (!matters(access, path) || isHeld(access, path) || places.has(`${access} ${closedPathKey(path)}`)) continue;
+        places.add(`${access} ${closedPathKey(path)}`);
+        if (closed.length >= MAX_WINDOWS_CLOSED_FILES) continue;
+        if (leadsToOpenFile(path, resolved, start.denies.filter(deny => deny.rule === rule))) places.delete(`${access} ${closedPathKey(path)}`);
+        else close(access, { rule, path });
+      }
+    })(), signal);
+  }
+  const heldPlaces = closed.filter(({ path, rule }) => rule !== undefined && places.has(`${rule.startsWith("Edit(") ? "edit" : "read"} ${closedPathKey(path)}`)).length;
+  return { allowRead, allowWrite, floorPierces, rows, closed, foundBeyondLimit: complete && heldPlaces === places.size ? undefined : places.size };
+}
+
+/** The container cannot close a link, only its target. A target that the rule does not name itself stays as open as it is by its own name. */
+function leadsToOpenFile(path: string, resolved: (path: string) => string, denies: readonly IsolatedFileDeny[]): boolean {
+  return withLocalityDecision(() => {
+    try { if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() !== true) return false; } catch { return false; }
+    return !denies.some(deny => denyCovers(deny, resolved(path)));
+  });
+}
+
+/** How many places a rule finds in a project now, when that is more than a command is started with, or not all could be looked at. */
+export async function placesBeyondWindowsLimit(denies: readonly IsolatedFileDeny[], project: string): Promise<number | undefined> {
+  const { foundBeyondLimit } = await closeWindowsFiles({
+    denies, secretsClosedIn: undefined, own: [], allowRead: [], allowWrite: [project], floorPierces: [], signal: new AbortController().signal,
+  });
+  return foundBeyondLimit;
+}
+
+/**
+ * What a failed command's output tells of the files that were closed for it. Programs say in the language of this computer that an access was
+ * refused, so this goes by the paths Ave closed and not by their words. It says what is closed, not what refused.
+ */
+export function closedFileNotices(output: string, cwd: string, closed: readonly HeldBy[], project: string | undefined, failed: boolean): readonly string[] {
+  if (!failed) return [];
+  const lines = closed.length === 0 ? [] : output.split(/\r?\n/u).map(closedPathKey);
+  // PowerShell breaks a long path at the width of its window.
+  const whole = lines.join("");
+  const told = closed.filter(({ path }) => {
+    const key = closedPathKey(path), name = key.slice(key.lastIndexOf("/") + 1);
+    return whole.includes(name) && (namesPath(whole, key) || lines.some(line => line.includes(name) && wordsOf(line).some(word => {
+      const at = closedPathKey(win32.resolve(cwd, word));
+      return at === key || at.startsWith(`${key}/`);
+    })));
+  });
+  const rules = told.flatMap(({ rule, path }) => rule === undefined ? [] : [t("sandboxPolicy.closedFileNamed", { rule, path: native(path) })]);
+  const secrets = told.filter(({ rule }) => rule === undefined).map(({ path }) => win32.relative(cwd, native(path)));
+  if (secrets.length > 0) return [...rules, t("sandboxPolicy.secretFilesClosed", { paths: secrets.join(", ") })];
+  return project === undefined || rules.length > 0 ? rules : closedSecretNotices(output, cwd, project, failed, false);
+}
+
+/** Whether a text holds this path and not only the beginning of a longer name. */
+function namesPath(text: string, path: string): boolean {
+  for (let at = text.indexOf(path); at >= 0; at = text.indexOf(path, at + 1)) {
+    if (!/^(?:[\p{L}\p{N}_-]|\.[\p{L}\p{N}])/u.test(text.slice(at + path.length, at + path.length + 2))) return true;
+  }
+  return false;
+}
+
+function wordsOf(line: string): readonly string[] {
+  return [...[...line.matchAll(/'([^']+)'|"([^"]+)"/gu)].map(match => match[1] ?? match[2] ?? ""), ...line.split(/:\s+|\s+/u)]
+    .map(word => word.replace(/^['"`(]+|['"`),.:;]+$/gu, "")).filter(word => word !== "" && !word.includes("\0"));
+}

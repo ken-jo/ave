@@ -176,7 +176,7 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
       try {
         const readPolicy = osSandbox.getBuiltinShellReadPolicy([parent, gitExecutable], profile, undefined, undefined, "mxc");
         const launch = await prepareMxcShellLaunch({
-          egressToken: egress.token, cwd: project, commandLine: mxc.powerShellMxcCommandLine(systemRoot, script, project),
+          savedFileDenies: undefined, secretsClosedIn: undefined, egressToken: egress.token, cwd: project, commandLine: mxc.powerShellMxcCommandLine(systemRoot, script, project),
           filesystem: { allowWrite: [project], allowRead: readPolicy.allowRead, denyRead: readPolicy.denyRead,
             denyWrite: [join(project, ".git")] },
           env: buildSafeChildEnv({ SystemRoot: systemRoot, LOCALAPPDATA: project, HOME: project,
@@ -611,7 +611,7 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
         const lifecycle = createContainedShellLifecycle();
         try {
           const launch = await prepareMxcShellLaunch({
-            egressToken: egress.token, cwd: project, commandLine,
+            savedFileDenies: undefined, secretsClosedIn: undefined, egressToken: egress.token, cwd: project, commandLine,
             filesystem: { allowWrite: [project, parent], allowRead: [], denyRead: [], denyWrite: [projectMarker] },
             env: { SYSTEMROOT: systemRoot, LOCALAPPDATA: project, HOME: project, USERPROFILE: project },
             timeoutMs: TOOL_TIMEOUT_POLICY.shellDefaultMs, exists: existsSync,
