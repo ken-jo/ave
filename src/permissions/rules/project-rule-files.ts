@@ -13,7 +13,7 @@ import type { PermissionRule } from "../permission-manager.js";
 import { PermissionRulesFileCorruptError, inertRulePatterns, invalidJsonDetail, parseUnverifiedRules, readRulesInput, unverifiedDenyRules, validateRuleList } from "./rule-files.js";
 import { assertAveHomeInputWritable } from "../../shared/ave-home-trust.js";
 import { withShellPolicyMutation } from "../shell-policy-handoff.js";
-import { admitLocalPath, admitLocalRoute, localFs, rethrowLocalityFailure, withLiveLookups, withLocalityDecision } from "../../shared/local-path-io.js";
+import { admitLocalPath, admitLocalRoute, localFs, rethrowLocalityFailure, withLiveLookups, withLocalityDecision, withLookupsSharedOnce } from "../../shared/local-path-io.js";
 
 import { assertApprovalPersistenceCurrent, commitApprovalFile, type ApprovalPersistenceGuard } from "../approval-persistence-guard.js";
 
@@ -184,7 +184,7 @@ export function projectRulesDirectory(baseDir: string): string {
 }
 
 export function projectRulesLocation(baseDir: string, projectCwd: string): ProjectRulesLocation {
-  const { path, identity } = withLocalityDecision(() => captureApprovalWorkingDirectory(projectRootFor(projectCwd)));
+  const { path, identity } = withLookupsSharedOnce(() => captureApprovalWorkingDirectory(projectRootFor(projectCwd)));
   return {
     filePath: resolve(projectRulesDirectory(baseDir), `${identity}.json`),
     projectRoot: path,

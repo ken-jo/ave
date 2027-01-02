@@ -72,7 +72,7 @@ export class ProjectRuleScopes {
       // A completed review leaves the stamp unchanged, so a version that is no longer current also reloads.
       const version = this.policyVersions.get(location.identity);
       if (cached && this.stamps.get(location.identity) === stamp && version !== undefined && isPersistedPolicyVersionCurrent(version)) return cached;
-      return this.reload(projectCwd);
+      return this.reload(projectCwd, location);
     })();
     this.pendingLoads.set(location.identity, load);
     try {
@@ -82,8 +82,7 @@ export class ProjectRuleScopes {
     }
   }
 
-  async reload(projectCwd: string): Promise<ProjectRuleState> {
-    const location = projectRulesLocation(this.baseDir, projectCwd);
+  async reload(projectCwd: string, location = projectRulesLocation(this.baseDir, projectCwd)): Promise<ProjectRuleState> {
     const stamp = await fileStamp(location.filePath);
     const policyVersion = capturePersistedPolicyVersion(location.filePath, { withheld: true });
     let state: ProjectRuleState;

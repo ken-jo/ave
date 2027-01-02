@@ -32,6 +32,7 @@ const { isSensitivePath } = await import("../sensitive-paths.js");
 const { decidePermission } = await import("../decision-pipeline.js");
 const { buildHostShellExecutionPlan } = await import("../host-shell-execution-plan.js");
 const { PermissionManager } = await import("../permission-manager.js");
+const { ProjectRuleScopes } = await import("../rules/rule-scopes.js");
 const { captureShellWorkingDirectoryIdentity, matchesShellWorkingDirectoryIdentity } = await import("../shell-working-directory-identity.js");
 const { __issueHostShellExecutionPlanForTest } = await import("../sandbox-capability.js");
 
@@ -127,6 +128,25 @@ describe.runIf(process.platform === "win32")("one evaluation reads each path onc
     expect(withSharedLookups(() => isSensitivePath(file))).toBeNull();
     lead(join(home, "secrets"), join(root, "elsewhere"));
     expect(withSharedLookups(() => isSensitivePath(file))).toBe("ave-home:secrets");
+  });
+
+  it("finds the project of a rule file once while it loads the rules", async () => {
+    const scopes = new ProjectRuleScopes(home);
+    lookups.made = [];
+    await scopes.ensureLoaded(project);
+    const made = lookups.made.filter((lookup) => lookup.endsWith(project));
+    expect(made).not.toEqual([]);
+    expect(made.filter((lookup, index) => made.indexOf(lookup) !== index)).toEqual([]);
+  });
+
+  it("decides nothing by the rules of a project whose folder was swapped while they loaded", async () => {
+    const scopes = new ProjectRuleScopes(home);
+    const lane = join(project, "lane");
+    lead(lane, join(project, "sub"));
+    const loading = scopes.ensureLoaded(lane);
+    lead(lane, join(root, "elsewhere"));
+    await loading;
+    expect(() => scopes.stateFor(lane)).toThrow("were not loaded before the decision");
   });
 
   it("keeps no places when one of them could not be read", () => {
