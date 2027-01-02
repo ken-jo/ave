@@ -357,13 +357,16 @@ export async function collectRoundStream(
     }
     const raw = errorMessage(err);
     const classified = classifyProviderError(raw);
+    // A repeated event carries text that is already classified; its own preview is what a single event is shown from. Display only.
+    const shown = err instanceof RetryableStreamEventError && !provider.subscriptionRuntime
+      ? classifyProviderError(err.event.providerError?.messagePreview ?? err.event.error) : classified;
     const diagnostics = extractProviderErrorDiagnostics(err);
     if (isContextLengthError(err, { classification: classified.category, ...diagnostics })) {
       return { kind: "context_error", errorMessage: raw, began };
     }
     return {
       kind: "stream_error",
-      userMessage: provider.subscriptionRuntime ? classified.userMessage : withProviderReason(classified, diagnostics.providerReason),
+      userMessage: provider.subscriptionRuntime ? classified.userMessage : withProviderReason(shown, diagnostics.providerReason),
       classification: classified.category,
       providerError: withProviderErrorClassification(diagnostics, classified.category),
       ...(!began && !sawMessageComplete && err instanceof RetryableStreamEventError

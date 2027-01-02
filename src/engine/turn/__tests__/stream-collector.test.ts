@@ -231,6 +231,32 @@ describe("provider reason behind a retry wrapper", () => {
       expect(result.kind === "stream_error" ? result.userMessage : "").not.toContain("user_fixture");
     });
 
+  it.each([
+    ["ko", "Upstream stopped", "오류가 발생했습니다: Upstream stopped"],
+    ["en", "Upstream stopped", "An error occurred: Upstream stopped"],
+    ["ko", "fetch failed", undefined],
+    ["en", "fetch failed", undefined],
+  ] as const)("shows a repeated failure once classified (%s, %s)", async (locale, message, expected) => {
+    setLocale(locale);
+    const shown = classifyProviderError(message).userMessage;
+    // The adapter's event: `error` is already the classified text, the preview is the provider's own.
+    const adapter: LLMProvider = {
+      vendor: "openai",
+      async *streamTurn() {
+        yield { type: "error", error: shown, providerError: { origin: "unknown", messagePreview: message } };
+      },
+    };
+    vi.useFakeTimers();
+    try {
+      const pending = collectRoundStream({ provider: new FallbackProvider(adapter, [], () => "fixture-key"), model: "test-model",
+        systemPrompt: "", messages: [], toolSchemas: [], llmSettings: LLM_SETTINGS });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(await pending).toMatchObject({ kind: "stream_error", userMessage: expected ?? shown });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("shows the provider's own message when the failure is not a rate limit", async () => {
     setLocale("en");
     const err = new APICallError({
