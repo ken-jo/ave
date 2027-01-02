@@ -714,6 +714,50 @@ describe("permission manager pipeline integration", () => {
     expect(result.pipelineRequest?.tool.source).toBe("plugin");
   });
 
+  it.each(["rm -rf .", "rm -rf .git", "rm .git/config", "rm -rf /", "find . -delete", "git reset --hard"])("answers %s behind a runner like the bare command", (deletion) => {
+    // Decided here only; no command runs.
+    const answers = (command: string) => (["strict", "auto", "allow"] as const).flatMap((mode) => {
+      manager.setMode(mode);
+      return ([undefined, "unavailable"] as const).map((approvalSurface) => {
+        const { decision, reasonCode } = manager.checkDetailed("bash", "builtin", "shell", undefined, { ruleSubject: { kind: "shell", dialect: "bash", command, cwd: directory }, invocationCwd: directory, shellExecution: { runsSandboxed: true }, ...(approvalSurface ? { approvalSurface } : {}) });
+        return `${decision} ${reasonCode}`;
+      });
+    });
+    const bare = answers(deletion);
+    for (const runner of ["flock f", "flock f setsid", "exec", "npx", "xargs", "xargs -n1", "watch", "arch -arm64", "busybox"]) expect(answers(`${runner} ${deletion}`), runner).toEqual(bare);
+    expect(answers(`find . -exec ${deletion} ';'`)).toEqual(bare);
+    // The second look does not use up the budget of a long everyday line.
+    for (const runner of ["flock f", "npx", "timeout --unknown 5"]) expect(answers(`${runner} eslint ${"src/a.ts ".repeat(250)}`).join(), runner).not.toContain("shell-analysis-limit");
+    // A container has files of its own, and printed text deletes nothing.
+    for (const other of ["docker exec c", "flock f echo"]) expect(answers(`${other} ${deletion}`), other).not.toEqual(bare);
+  });
+
+  it.each([
+    // `xargs` adds the names that it reads at the end.
+    ["git clone x", ["cat r.txt | xargs -n1 git clone", "cat r.txt | xargs -I{} git clone {}"]],
+    ["git checkout x", ["cat r.txt | xargs git checkout", "cat r.txt | xargs -I{} git checkout {}"]],
+    // Some runners take the command as one text.
+    ["rm -rf .git", ["watch 'rm -rf .git'", "watch -n 5 'rm -rf .git'", "flock f -c 'rm -rf .git'", "env -S 'rm -rf .git'"]],
+    ["rm -rf /", ["watch 'rm -rf /'", "flock f -c 'rm -rf /'"]],
+    // `find` puts what lies below its start folder in place of `{}`.
+    ["rm -rf .git", ["find .git -exec rm -rf {} +", "find .git -exec rm -rf {} ';'"]],
+    ["rm -rf .", ["find . -exec rm -rf {} +", "find -exec rm -rf {} +", "find . -type d -exec rm -rf {} +"]],
+    ["rm -rf ..", ["find .. -exec rm -rf {} +", "find -L .. -exec rm -rf {} +"]],
+    ["rm -rf ../x", ["find .. -name x -exec rm -rf {} +"]],
+    ["rm -rf .git/x", ["find .git -name x -exec rm -rf {} +"]],
+    ["rm -rf \"$D\"", ["find \"$D\" -exec rm -rf {} +"]],
+    // With a filter these are names below the folder, not the folder.
+    ["rm -rf ./x", ["find . -name '*.pyc' -exec rm {} +", "find . -name __pycache__ -type d -exec rm -rf {} +", "find . -name node_modules -prune -exec rm -rf {} +", "find . -type f -name '*.log' -exec rm -f {} ';'", "find . -maxdepth 1 -name '*.log' -exec rm {} +", "find . dist -name '*.log' -exec rm {} +", "find . '(' -name a -o -name b ')' -exec rm {} +"]],
+    ["rm -rf build", ["find build -exec rm -rf {} +"]],
+  ])("answers %s like the line that a runner completes", (bare, lines) => {
+    // Decided here only; no command runs.
+    const answers = (command: string) => (["strict", "auto", "allow"] as const).flatMap((mode) => {
+      manager.setMode(mode);
+      return ([undefined, "unavailable"] as const).map((approvalSurface) => manager.checkDetailed("bash", "builtin", "shell", undefined, { ruleSubject: { kind: "shell", dialect: "bash", command, cwd: directory }, invocationCwd: directory, shellExecution: { runsSandboxed: true }, ...(approvalSurface ? { approvalSurface } : {}) }).decision);
+    });
+    for (const line of lines) expect(answers(line), line).toEqual(answers(bare));
+  });
+
   it("does not read a line of many thousand characters, and asks or refuses instead", () => {
     manager.setMode("allow");
     const command = `${`sh -c '"$@"' `.repeat(3_500)}npm test`;

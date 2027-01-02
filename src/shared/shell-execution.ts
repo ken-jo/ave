@@ -56,6 +56,8 @@ export interface ShellExecutionInspector {
   unresolvedPath?(raw: string, cwd: string | null, effect: "read" | "write", error?: ShellExecutionError, role?: "directory"): boolean | void;
   resolvedRedirect?(target: ShellWord, path: string, effect: "read" | "write", environment: Readonly<Record<string, string | undefined>>): void;
   command(event: ShellCommandEvent): void;
+  /** A command that the walk does not read on, such as one behind `xargs`. */
+  unreadCommand?(words: readonly ShellWord[], cwd: string | null): void;
 }
 export class ShellExecutionError extends Error {
   /** `form`: the reader does not know this shell form. That alone is why it refused. */
@@ -565,7 +567,10 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
     }
     inspectRedirects(node.redirects, incoming, depth);
     redirects.inspected = true;
-    if (effective.unsupported) decline(effective.unsupported, effective.words[0]);
+    if (effective.unsupported) {
+      inspector.unreadCommand?.(effective.words, commandState.cwd);
+      decline(effective.unsupported, effective.words[0]);
+    }
     const functionBody = effective.wrappers.length === 0 && !head.includes("/") && state.functions.get(head);
     const testForm = functionBody || !shellBuiltin ? undefined
       : node.testForm === "double-bracket" ? "double-bracket"
