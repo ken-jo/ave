@@ -24,6 +24,7 @@ import { buildIssuedHostShellExecutionPlan } from "../../__tests__/support/issue
 import { mxcShellCapability } from "../../boot/steps/windows-sandbox-plan.js";
 import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import { createDynamicTool } from "../../tools/base.js";
+import { createAskUserQuestionTool } from "../../tools/ask-user-question.js";
 import { DeleteFileTool, ReadFileTool, WriteFileTool } from "../../tools/file-tools.js";
 import { BashTool, PowerShellTool } from "../../tools/shell-tools.js";
 import { ToolRegistry } from "../../tools/registry.js";
@@ -218,3 +219,48 @@ it.each([["read a project file", "RRR RRR"], ["the same by isolated command", "R
       expect(histories.join(" ")).toBe(cell);
     } finally { root = whole; }
   });
+
+// A question to the person (ask_user_question). Its card may wait without end (owner decision 2027-01-02), so a call with
+// nobody to ask must not raise one: the model gets the answer a command-line run gets, and goes on. "asks": the question
+// gate was asked; "answered": no card, the tool told the model that nobody is there.
+it.each([
+  // A template stage is refused the tool before it runs: its confirmed work holds no question to a person.
+  ["nobody there", "answered"], ["chat not open", "answered"], ["no window", "answered"], ["template stage", "refused"],
+  ["open chat", "asks"], ["own message", "asks"], ["window opened later", "asks"],
+] as const)("a question to the person, %s: %s in every mode", async (place, expected) => {
+  for (const mode of MODES) {
+    const ask = vi.fn(async () => ({ requestId: "question", dismissed: true }));
+    let told = "";
+    const question = createAskUserQuestionTool({ getGate: () => ({ ask }) as never });
+    const own = place === "own message", unwatched = place === "no window" || place === "window opened later", live = own || unwatched || place === "open chat", stage = place === "template stage";
+    const permissionManager = new PermissionManager(join(root, "permissions.json"));
+    permissionManager.setMode(mode);
+    permissionManager.setUnattendedToolEffectResolver({ effectOf: () => "safe" });
+    const toolRegistry = new ToolRegistry();
+    toolRegistry.register(question);
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({ toolRegistry, permissionManager, disableSessionPersistence: true,
+      approvalGate: { requestAndWait: answeringRequestAndWait(() => ({ choice: "allow-once" as const })), hasToolApprovalRecipient: () => place !== "no window" } as never,
+      headless: !live }));
+    vi.spyOn(loop, "getSessionExecutionCwd").mockReturnValue(project);
+    (loop as unknown as { provider: LLMProvider | null }).provider = new ScriptedTurnProvider([
+      call("ask_user_question", { questions: [{ question: "Which way?", choices: ["This", "That"] }] }), END]);
+    const { sessionId } = loop;
+    const envelope = { tools: ["ask_user_question"], writePaths: ["**"], readRoots: [], network: [], commands: [] };
+    const release = stage ? activateUnattendedAdmission("run", "stage", { envelope, workspaceRoot: project, prove: () => ({ proven: true, profile: {} as never }), changesFiles: () => false } as never) : undefined;
+    try {
+      if (stage) unattendedLaneHooks.sessionLinked({ runKey: "run", stageId: "stage", sessionId, envelope, workspaceRoot: project } as never);
+      await turnExtensionPolicyContext.run({
+        allowExternalHooks: !stage, ...(live && !unwatched || place === "nobody there" ? {} : { withholdSessionAuthority: true }), ...(place === "chat not open" || unwatched ? { autonomousHostCommands: true } : {}),
+        ...(stage ? { unattendedStage: true as const, headless: true, approvalSurface: "unavailable" as const } : live && !unwatched ? {} : {
+          scheduleFiles: { sessionId, projectRoot: project, holds: () => false }, ...(unwatched ? {} : { routineProjectApprovalSessionId: sessionId }),
+        }),
+      }, () => loop.runTurn("do it", undefined, undefined,
+        own ? userKeyboardTurn() : live ? { ...(unwatched ? {} : { watchedSchedule: true }), inputOrigin: "agent-message", routineScope: { pluginIds: { mode: "deny-all" }, forcedPluginIds: [], directories: [] } }
+          : { inputOrigin: stage ? "llm-tool-arg" : "plugin-emitted" }));
+    } finally { release?.(); endUnattendedStage(sessionId); }
+    const row = loop.getHistory().getMessages().findLast((message) => message.role === "tool_result" && message.toolName === "ask_user_question");
+    if (row?.role === "tool_result") told = typeof row.content === "string" ? row.content : JSON.stringify(row.content);
+    expect([mode, ask.mock.calls.length > 0 ? "asks" : told.includes("no user is present") ? "answered"
+      : row?.role === "tool_result" && row.isError === true ? "refused" : `other: ${told.slice(0, 120)}`]).toEqual([mode, expected]);
+  }
+});
