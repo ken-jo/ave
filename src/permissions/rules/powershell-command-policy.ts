@@ -403,3 +403,14 @@ export class PowerShellAnalysisContext {
   }
   private exceed(): never { this.limited = true; throw new PowerShellStructuralLimitError("PowerShell structural limit exceeded"); }
 }
+
+// Every cmdlet's common parameters; a value they take is never a path operand.
+export const COMMON_PARAMETERS: readonly { name: string; switch: boolean }[] = [
+  "erroraction", "errorvariable", "warningaction", "warningvariable", "informationaction", "informationvariable",
+  "outvariable", "outbuffer", "pipelinevariable", "progressaction",
+].map((name) => ({ name, switch: false })).concat([{ name: "verbose", switch: true }, { name: "debug", switch: true }]);
+export const COMMON_PARAMETER_ALIASES = new Map([
+  ["ea", "erroraction"], ["ev", "errorvariable"], ["wa", "warningaction"], ["wv", "warningvariable"], ["infa", "informationaction"],
+  ["iv", "informationvariable"], ["ov", "outvariable"], ["ob", "outbuffer"], ["pv", "pipelinevariable"], ["proga", "progressaction"],
+  ["vb", "verbose"], ["db", "debug"],
+]);

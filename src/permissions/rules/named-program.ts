@@ -1,16 +1,16 @@
 import { analyzeShell } from "../../shared/shell-analysis.js";
 import { cmdRunText, cmdTextPrograms } from "../../shared/windows-native-command-operands.js";
 import { shellQuote } from "../../lib/shell-resolver.js";
-import { canonicalPowerShellName, POWERSHELL_COMMAND_POLICIES } from "./powershell-command-policy.js";
+import { canonicalPowerShellName, COMMON_PARAMETER_ALIASES, COMMON_PARAMETERS, POWERSHELL_COMMAND_POLICIES } from "./powershell-command-policy.js";
 import { decodeLiteralOperand, isEncodedPowerShellParameter, powerShellTextPosition } from "./powershell-encoded-command.js";
 import { readCommandLineText } from "./project-work.js";
 import { SHELLS } from "./shell-prefix-values.js";
 
 /**
  * What is known of one word of a command. `text` is the word without its quotes; what is decided when it runs stands there as a variable.
- * `ending`: the folder is open and the last part, `name`, is not.
+ * `ending`: the folder is open and the last part, `name`, is not. `items`: the words of the list that an open word stands for, where the line shows them.
  */
-export type StageWord = { readonly known: "fixed" | "open"; readonly text: string } | { readonly known: "ending"; readonly text: string; readonly name: string };
+export type StageWord = ({ readonly known: "fixed" | "open" } | { readonly known: "ending"; readonly name: string }) & { readonly text: string; readonly quoted?: boolean; readonly items?: readonly StageWord[] | undefined };
 
 /**
  * A command that runs: a word nobody can read is null, and a null first word is a program without a name. `unread` is the first such word as written, `written` holds
@@ -29,7 +29,7 @@ export interface TextReading {
   /** The commands of a PowerShell text, or undefined where it cannot be read. */
   readonly readPowerShell: (text: string, depth: number) => readonly StartedCommand[] | undefined;
   /**
-   * For the saved deny and ask rules of this tool, where other checks judge the line by its own words: `Start-Process` is read with its switches and quotes. For those of
+   * For the saved deny and ask rules of this tool, where other checks judge the line by its own words: `Start-Process` is read as PowerShell binds its parameters. For those of
    * Bash also `powershell "text"` and `-cwa text`, and what stays open gets the answer that `bash` gets.
    */
   readonly rulesOf?: "bash" | "powershell" | undefined;
@@ -69,11 +69,51 @@ export function startsItsArgument(word: StageWord | undefined): boolean {
 const START_SWITCHES = POWERSHELL_COMMAND_POLICIES["start-process"]?.parameters?.filter((name) => name.endsWith("?")) ?? [];
 const isStartSwitch = ({ known, text }: StageWord): boolean => known === "fixed" && /^-[a-z]{2}/iu.test(text) && START_SWITCHES.some((name) => name.startsWith(text.slice(1).toLowerCase()));
 
-/** Where `Start-Process` names the program it starts, when nothing in front can change what that word is. `behindSwitches`: also without `-FilePath`. */
-function startedProgramAt(name: string, words: readonly StageWord[], behindSwitches = false): number {
+/** Where `Start-Process` names the program it starts, when nothing in front can change what that word is. */
+function startedProgramAt(name: string, words: readonly StageWord[]): number {
   if (name !== "start-process") return -1;
   const first = words.findIndex((word, index) => index > 0 && !isStartSwitch(word)), option = words.findIndex((word) => word.known === "fixed" && /^-f[a-z]*$/iu.test(word.text));
-  return option < 0 ? behindSwitches ? first : 1 : option === first ? option + 1 : -1;
+  return option < 0 ? 1 : option === first ? option + 1 : -1;
+}
+
+// The policy table names what the other checks read. These are the rest; a name of the cmdlet wins over a common one, as in PowerShell.
+const START_PARAMETERS = [[...POWERSHELL_COMMAND_POLICIES["start-process"]?.parameters ?? [], "redirectstandardinput", "redirectstandardoutput", "redirectstandarderror", "environment", "usenewenvironment?", "loaduserprofile?", "whatif?", "confirm?"],
+  COMMON_PARAMETERS.map((common) => common.switch ? `${common.name}?` : common.name)];
+
+/** The parameter of `Start-Process` that an unquoted word names, as in the table, and the value behind its colon. */
+function startParameter({ text, quoted }: StageWord): { readonly name: string; readonly value: string } | undefined {
+  const [, typed = "", value = ""] = quoted ? [] : /^[-\u2013-\u2015]([a-z]+)(?::(.*))?$/isu.exec(text) ?? [];
+  const word = typed.toLowerCase(), full = word === "args" ? "argumentlist" : COMMON_PARAMETER_ALIASES.get(word) ?? word;
+  const fitting = START_PARAMETERS.map((names) => names.filter((name) => name.startsWith(full))).find((names) => names.length > 0) ?? [];
+  const name = word === "" ? undefined : fitting.find((each) => each.replace(/[?*]$/u, "") === full) ?? (fitting.length === 1 ? fitting[0] : undefined);
+  return name === undefined ? undefined : { name, value };
+}
+
+/** The program that `Start-Process` starts and its arguments, bound as PowerShell does. A `-x` that names no parameter, and every further value, stays an argument. */
+function boundStart(given: readonly StageWord[]): readonly StageWord[] {
+  const words = [...given], named = new Map<string, StageWord[]>(), unbound: StageWord[] = [];
+  const isComma = (word: StageWord | undefined): boolean => word?.text === "," && !word.quoted;
+  let at = 0;
+  // One value: a word, or a list with its commas.
+  const value = (): StageWord[] => {
+    const list: StageWord[] = [];
+    do {
+      while (isComma(words[at])) at += 1;
+      const word = words[at++];
+      if (word) list.push(...word.items ?? [word]);
+    } while (isComma(words[at]));
+    return list;
+  };
+  for (let word = words[0]; word; word = words[at]) {
+    const parameter = startParameter(word);
+    if (parameter === undefined) { unbound.push(...value()); continue; }
+    if (parameter.value === "" || parameter.name.endsWith("?")) at += 1;
+    else words[at] = { known: word.known === "fixed" ? "fixed" : "open", text: parameter.value };
+    if (!parameter.name.endsWith("?")) named.set(parameter.name, value());
+  }
+  const first = unbound.findIndex(({ text, quoted }) => quoted || !/^[-\u2013-\u2015]/u.test(text));
+  const program = named.get("filepath")?.[0] ?? (first < 0 ? undefined : unbound.splice(first, 1)[0]);
+  return program ? [program, ...named.get("argumentlist*") ?? [], ...unbound] : [];
 }
 
 /** The one way to name the program of a stage and the commands it starts from a text it gets: for the decision and for saved rules. */
@@ -131,12 +171,19 @@ function startedFromWords(name: string, stage: readonly StageWord[], reading: Te
     return [...commands.flatMap((words) => command(words.map(read))), ...exact ? [] : [unreadStart(shown(run.join(" ")))]];
   }
   if (name === "start-process") {
+    if (reading.rulesOf) {
+      // The words of each argument are split as the program splits its command line.
+      const [file, ...words] = boundStart(args);
+      // An unknown program that gets an option first may be a shell with its text behind it.
+      const shell = file && programWord(file) === null && /^-[a-z]+$/iu.test(words[0]?.text ?? "") ? [unreadStart(file.text)] : [];
+      return file === undefined ? [] : shell.concat(command([file, ...words.flatMap((word) => (word.text.match(/(?:"[^"]*"?|[^\s,"])+/gu) ?? []).map((part): StageWord => ({ known: word.known !== "fixed" && part.includes("$") ? "open" : "fixed", text: part.replaceAll('"', "") })))]));
+    }
     const given = after(/^-a[a-z]*$/iu), place = after(/^-f[a-z]*$/iu);
-    const first = args[startedProgramAt(name, stage, reading.rulesOf !== undefined) - 1], file = place?.[0] ?? (first?.text.startsWith("-") ? undefined : first);
+    const first = args[startedProgramAt(name, stage) - 1], file = place?.[0] ?? (first?.text.startsWith("-") ? undefined : first);
     if (file === undefined) return [];
     const words = given ?? args.slice(args.indexOf(file) + 1);
     const end = words.findIndex((word) => word.known === "fixed" && /^-(?:no|wait|pass|work|win|verb|red|cred|load|use|env)[a-z]*$/iu.test(word.text));
-    return command([file, ...(end < 0 ? words : words.slice(0, end)).flatMap((word): StageWord[] => (reading.rulesOf ? (word.text.match(/(?:"[^"]*"?|[^\s,"])+/gu) ?? []).map((part) => part.replaceAll('"', "")) : word.text.split(/[\s,]+/u).filter(Boolean))
+    return command([file, ...(end < 0 ? words : words.slice(0, end)).flatMap((word): StageWord[] => word.text.split(/[\s,]+/u).filter(Boolean)
       .map((part) => ({ known: word.known !== "fixed" && part.includes("$") ? "open" : "fixed", text: part })))]);
   }
   if (!SHELLS.includes(name) && name !== "wsl") return [];

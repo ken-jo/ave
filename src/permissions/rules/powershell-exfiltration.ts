@@ -6,7 +6,7 @@ import { literalWord, type ShellStatement, type ShellWord } from "../../shared/s
 import { literalShellBodies, literalShellFlow, recordLiteralShellFlow, type LiteralShellArgument, type LiteralBodyBudget } from "../../shared/shell-literal-bodies.js";
 // One bounded parse supplies both exact raw identity and a single static floor pass.
 // Runtime values, generated code, callbacks and file mutation are never simulated.
-import {
+import { COMMON_PARAMETER_ALIASES, COMMON_PARAMETERS,
   bindsPowerShellProviderPaths,
   canonicalPowerShellName,
   hasPowerShellCmdletShape,
@@ -1368,17 +1368,6 @@ function permissionArgumentBinding(token: PsToken | undefined, environment: Read
   return { value: value + tail, dynamic };
 }
 
-// Every cmdlet's common parameters; a value they take is never a path operand.
-const COMMON_PARAMETERS: readonly { name: string; switch: boolean }[] = [
-  "erroraction", "errorvariable", "warningaction", "warningvariable", "informationaction", "informationvariable",
-  "outvariable", "outbuffer", "pipelinevariable", "progressaction",
-].map((name) => ({ name, switch: false })).concat([{ name: "verbose", switch: true }, { name: "debug", switch: true }]);
-const COMMON_PARAMETER_ALIASES = new Map([
-  ["ea", "erroraction"], ["ev", "errorvariable"], ["wa", "warningaction"], ["wv", "warningvariable"], ["infa", "informationaction"],
-  ["iv", "informationvariable"], ["ov", "outvariable"], ["ob", "outbuffer"], ["pv", "pipelinevariable"], ["proga", "progressaction"],
-  ["vb", "verbose"], ["db", "debug"],
-]);
-
 function filesystemArgumentBindings(stage: StaticStage, environment: Readonly<Record<string, string | undefined>>): {
   named: Map<string, FilesystemArgumentBinding[]>;
   /** One slot per positional operand; a comma list fills one slot with every element. */
@@ -1754,6 +1743,13 @@ function actingText(line: readonly PsPipeline[], parsed: ParsedPowerShellCommand
   return words.join(" ");
 }
 
+/** `$a = 'x', 'y'` or `$a = @('x', 'y')`, when nothing in the line reaches into the list. */
+function writtenList(tokens: readonly PsToken[], command: string): readonly [string, StageWord] | undefined {
+  const at = tokens[0]?.raw.endsWith("=") ? 1 : 2, name = /^\$(\w+)\s*=$/u.exec(tokens.slice(0, at).map(({ raw }) => raw).join(" "))?.[1]?.toLowerCase();
+  const items = name === undefined || OWN_VARIABLES.has(name) || tokens.length === at || new RegExp(String.raw`\$\{?${name}\}?[.[]`, "iu").test(command) ? undefined : listItems([tokens.slice(at)]);
+  return name && items ? [name, { known: "open", text: `$${name}`, items }] : undefined;
+}
+
 /** The words that are a variable to which the line gave one written value before, with nothing in between or anywhere else that may change it, and what is known of that value. */
 function knownVariables(parsed: ParsedPowerShellCommand): ReadonlyMap<PsToken, StageWord> {
   const cached = parsed.facts.get("known-variables") as ReadonlyMap<PsToken, StageWord> | undefined;
@@ -1766,6 +1762,7 @@ function knownVariables(parsed: ParsedPowerShellCommand): ReadonlyMap<PsToken, S
   const written = (body: readonly PsPipeline[]): (readonly [string, StageWord] | undefined)[] => body.map(({ stages, compound }) => {
     const [, bare, braced, single, double] = stages.length === 1 && !compound && WRITTEN_VALUE.exec(stages[0]?.tokens.map(({ raw }) => raw).join(" ") ?? "") || [];
     const name = (bare ?? braced ?? "").toLowerCase(), text = single ?? double?.slice(1, -1) ?? "";
+    if (name === "" && stages.length === 1 && !compound) return writtenList(stages[0]?.tokens ?? [], command);
     const ending = double === undefined ? undefined : nameBehindFolder(double);
     if (name === "" || OWN_VARIABLES.has(name)) return undefined;
     return [name, double === undefined || !text.includes("$") ? { known: "fixed", text } : ending === undefined ? { known: "open", text } : { known: "ending", text, name: ending }];
@@ -1820,13 +1817,20 @@ function programValues(parsed: ParsedPowerShellCommand): ReadonlySet<PsToken> {
 
 /** What is known of a word of this text. */
 function stageWord(token: PsToken, values?: ReadonlyMap<PsToken, StageWord>): StageWord {
-  const text = literalWordValue(token), given = values?.get(token);
-  if (text !== undefined) return { known: "fixed", text };
+  const text = literalWordValue(token), given = values?.get(token), quoted = token.kind === "word" && token.quoted;
+  if (text !== undefined) return { known: "fixed", text, quoted };
   if (given) return given;
   // The commands in brackets are read on their own.
-  if (token.kind === "group") return { known: "open", text: "$()" };
+  if (token.kind === "group") return { known: "open", text: "$()", items: /^@?\($/u.test(token.open) ? listItems(token.body.map(({ stages }) => stages.length === 1 ? stages[0]?.tokens : undefined), values) : undefined };
   const name = token.reason === undefined && !token.adjacent ? nameBehindFolder(token.raw) : undefined;
-  return name === undefined ? { known: "open", text: token.text } : { known: "ending", text: token.text, name };
+  return name === undefined ? { known: "open", text: token.text, quoted } : { known: "ending", text: token.text, name };
+}
+
+/** The items of a list that is written as one: quoted texts, whole variables and further lists, with commas or line by line. Any other word is code that gives the items. */
+function listItems(lines: readonly (readonly PsToken[] | undefined)[], values?: ReadonlyMap<PsToken, StageWord>): readonly StageWord[] | undefined {
+  const comma = (token: PsToken): boolean => token.raw === ",";
+  if (!lines.every((line) => line?.every((token) => comma(token) || token.kind === "group" || token.quoted || WHOLE_VARIABLE.test(token.raw)))) return undefined;
+  return lines.flatMap((line = []) => line.filter((token) => !comma(token))).flatMap((token) => { const word = stageWord(token, values); return word.items ?? [word]; });
 }
 
 /**
@@ -1840,7 +1844,7 @@ function namePowerShellStage(words: readonly PsToken[], called: boolean, piped: 
   const runs = startsItsArgument(head);
   const stage = head ? [head, ...rest.map((token) => stageWord(token, runs ? values : undefined))] : [];
   // `'text' | iex` hands on the text.
-  const fed = stage.length === 1 && runs && canonicalName(literal ?? "") === "invoke-expression" && piped?.kind === "word" && (piped.quoted || values.has(piped)) ? [stageWord(piped, values)] : [];
+  const fed = stage.length === 1 && runs && canonicalName(literal ?? "") === "invoke-expression" && piped?.kind === "word" && (piped.quoted || values.get(piped)?.items === undefined && values.has(piped)) ? [stageWord(piped, values)] : [];
   return nameShownStage([...stage, ...fed], source, depth, texts, rulesOf);
 }
 

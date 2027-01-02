@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { SHELL_RULE_CANONICAL_VERSION } from "../../shared/shell-rule-version.js";
 import { PermissionManager, type PermissionRule } from "../permission-manager.js";
-import { evaluateShellSubject, shellDenyOnBoundedPrefix } from "../rules/rule-scopes.js";
+import { evaluatePowerShellSubject, evaluateShellSubject, shellDenyOnBoundedPrefix } from "../rules/rule-scopes.js";
 import { _recordShellRestrictionWorkForTest } from "../rules/shell-rule-matcher.js";
 
 const PATTERNS = ["Bash(git push *)", "Bash(npm publish *)", "Bash(curl *)"];
@@ -117,6 +117,30 @@ const TWINS: readonly (readonly [line: string, bash: string, pattern?: string])[
   ["pwsh -Command - <<E\ngit push $B\nE", "bash <<E\ngit push $B\nE"],
 ];
 
+/** What `Start-Process` starts, as a PowerShell line, and the same command typed alone. */
+const STARTED: readonly (readonly [line: string, alone: string])[] = [
+  ["Start-Process powershell -Verb RunAs -ArgumentList '-NoProfile','-Command','git push'", "git push"],
+  ["Start-Process powershell -Verb RunAs -ArgumentList '-NoProfile', '-Command', 'git push'", "git push"],
+  ["Start-Process pwsh -ArgumentList '-NoExit','-Command','git push'", "git push"],
+  ["Start-Process powershell -ArgumentList '-WindowStyle','Hidden','-Command','git push' -Wait", "git push"],
+  ["Start-Process git -ArgumentList @('push','origin')", "git push origin"],
+  ["Start-Process git -ArgumentList @('push', 'origin') -NoNewWindow -Wait", "git push origin"],
+  ["Start-Process git -ArgumentList @(\n  'push'\n  'origin'\n)", "git push origin"],
+  ["Start-Process git ('push','origin')", "git push origin"],
+  ["Start-Process cmd -ArgumentList @('/c','git push')", "git push"],
+  ["$a=@('push','origin'); Start-Process git -ArgumentList $a", "git push origin"],
+  ["$a = 'push', 'origin'; Start-Process git -ArgumentList $a", "git push origin"],
+  ["Start-Process -Verb RunAs powershell -ArgumentList '-Command','git push'", "git push"],
+  ["Start-Process -WindowStyle Hidden git push", "git push"],
+  ["Start-Process -WorkingDirectory x git -ArgumentList push", "git push"],
+  ["Start-Process -Wait -ArgumentList push,origin -FilePath git", "git push origin"],
+  ["Start-Process -ArgumentList 'push' git", "git push"],
+  ["Start-Process -ErrorAction Stop -FilePath:git -Args:push", "git push"],
+  ["Start-Process git -RedirectStandardOutput out.txt -ArgumentList 'push'", "git push"],
+  ["Start-Process git -ArgumentList '-C','sub','push'", "git -C sub push"],
+  ["Start-Process git -ArgumentList @('push',$branch)", "git push $branch"],
+];
+
 const UNREADABLE: readonly (readonly [line: string, word: string])[] = [
   ['cmd //c "$LINE"', '"$LINE"'],
   ['cmd //c "$(cat line.txt)"', '"$(cat line.txt)"'],
@@ -129,6 +153,7 @@ const UNREADABLE: readonly (readonly [line: string, word: string])[] = [
   ['powershell -EncodedCommand "$CODE"', '"$CODE"'],
   ['powershell "$LINE"', '"$LINE"'],
   ["powershell -c 'iex $line'", "$line"],
+  ["powershell -c \"Start-Process \\$shell -ArgumentList '-NoProfile','-Command','git push'\"", "$shell"],
   ["powershell -c 'cmd /c $line'", "cmd /c $line"],
   ["powershell -EncodedCommand @@@", "@@@"],
   ["powershell -EncodedCommand abc", "abc"],
@@ -145,6 +170,16 @@ describe.runIf(process.platform === "win32")("text that a Bash line gives to cmd
   it.each(TWINS)("%s gets the answer of %s", (line = "", bash = "", pattern) => {
     expect([denied(line), asked(line)]).toEqual([pattern ? { pattern } : {}, pattern]);
     expect([denied(bash), asked(bash)]).toEqual([denied(line), asked(line)]);
+  });
+
+  const inBash = (line: string) => `powershell -c "${line.replaceAll("$", "\\$")}"`;
+  it.each(STARTED)("%s in a Bash line is judged like %s", (line, alone) => {
+    for (const command of [inBash(line), alone]) expect([denied(command), asked(command)], command).toEqual([{ pattern: PUSH }, PUSH]);
+  });
+
+  it.each(["'status','push'", "$a", "@('log',$a)", "(Get-Content a.txt)"])("Start-Process git -ArgumentList %s meets no rule, like git with an open word", (list) => {
+    const command = inBash(`Start-Process git -ArgumentList ${list}`);
+    expect([denied(command), asked(command)]).toEqual([denied("git $X"), asked("git $X")]);
   });
 
   it("reads a start with many values once for each value", () => {
@@ -191,6 +226,10 @@ describe("text that a PowerShell line gives to another PowerShell", () => {
   });
   it.each(["Start-Process -Wait git -ArgumentList push", "Start-Process git -ArgumentList '-C \"C:\\my dir\" push'", "Start-Process powershell -Verb RunAs -ArgumentList '-Command \"git push\"'"])("%s is read with its switches and quotes", (command) => {
     expect(answer(command).pattern).toBe("PowerShell(git push *)");
+  });
+  it.each(STARTED)("%s is judged like %s", (line, alone) => {
+    const ask = (command: string) => evaluatePowerShellSubject({ command, exactAllowOnly: false }, rules("ask", ["PowerShell(git push *)"])).askMatch;
+    for (const command of [line, alone]) expect([answer(command).pattern, ask(command)], command).toEqual(["PowerShell(git push *)", "PowerShell(git push *)"]);
   });
   it.each([["pwsh -EncodedCommand abc", "abc"], ["'git status' | pwsh -c -", "-"]])("%s keeps open whether a rule is met", (command, word) => {
     expect(answer(command)).toEqual({ analysisRefused: true, undecided: { word, pattern: "PowerShell(git push *)" } });
