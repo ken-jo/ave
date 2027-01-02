@@ -505,6 +505,45 @@ it("reuses a successful start only for interactive reads of a current index", as
   }
 });
 
+it("does not transfer an interactive proof across a replacement, a revoked check or a reopened repository", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ave-search-lifetime-"));
+  const open = () => new WindowsSessionRepository({ aveDir: dir, ...sessionSearchIndexPolicySource(() => true) });
+  let repository = open();
+  const search = () => repository.searchSessionsWithCurrentPolicy("needle", {}, undefined, new AbortController().signal, undefined, () => true);
+  try {
+    setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: tmpdir(), sid: "S-1-5-21-1000" });
+    h.detectMxc.mockResolvedValue(MXC_OK);
+    await initSandboxGate(harness.context(true, false));
+    await vi.waitFor(() => expect(getWindowsSandboxSubstrate()?.shells).toBe("mxc"));
+    await repository.saveSession("aaaaaaaa-1111-2222-3333-444444444444", [{ role: "user", content: "needle" }]);
+    await repository.searchIndexIdle();
+    expect(await search()).toHaveLength(1);
+    h.startProbe.mockClear();
+    const checking = deferred<string>();
+    h.verifyLauncher.mockReturnValueOnce(checking.promise);
+    const pending = search();
+    invalidateWindowsBackendEvidence();
+    checking.resolve("C:/example/resources/wxc-exec.exe");
+    expect(await pending).toEqual({ unanswered: "unavailable" });
+    expect(h.startProbe).not.toHaveBeenCalled();
+    expect(await search()).toHaveLength(1);
+    h.requireLauncher.mockReturnValue("new launcher identity");
+    expect(await search()).toHaveLength(1);
+    expect(h.startProbe).toHaveBeenCalledTimes(2);
+
+    repository.closeSearchIndex();
+    repository = open();
+    h.startProbe.mockResolvedValueOnce({ state: "unavailable", reason: "powershell-start-failed" });
+    expect(await search()).toEqual({ unanswered: "unavailable" });
+    expect(await search()).toHaveLength(1);
+    expect(await search()).toHaveLength(1);
+    expect(h.startProbe).toHaveBeenCalledTimes(4);
+  } finally {
+    repository.closeSearchIndex();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 it.each(["pending", "settled", "revoked", "failed", "settled failure"] as const)(
   "two real admissions share only an unfinished start from the same route (%s)", async phase => {
     setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: tmpdir(), sid: "S-1-5-21-1000" });
