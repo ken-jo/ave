@@ -1491,7 +1491,7 @@ describe("Tailnet observer restart", () => {
       probeEnvironment: async () => tailscaleEnvironment(null),
     });
     const { saved } = await settings.snapshot();
-    await expect(settings.apply({ ...saved, enabled: false })).rejects.toThrow("locked");
+    await expect(settings.apply({ ...saved, enabled: false })).rejects.toThrow("ended-not-saved");
     expect(getTailnetObserverRuntimeState()).toMatchObject({ listeningPort: null, activeConfig: null });
     await expect(restartTailnetObserverServer()).resolves.toMatchObject({ port: DEFAULT_TAILNET_OBSERVER_PORT });
   });
@@ -1915,7 +1915,7 @@ describe("own-device admission", () => {
     // The store ends the pairing in this run before it reports that the save failed.
     if (what === "the revocation") store.revokePairing.mockImplementationOnce(async () => { store.pairings[0].state = "revoked"; return await fail(); });
 
-    await expect(setTailnetOwnDeviceAdmission(false, { runtime, namespace: failing })).rejects.toThrow();
+    await expect(setTailnetOwnDeviceAdmission(false, { runtime, namespace: failing })).rejects.toThrow("ended-not-saved");
     expect(store.pairings[0]).toMatchObject({ state: "revoked" });
     await expect(deviceStatus(OWNER_LOGIN, OWN_ACTOR)).resolves.toEqual({ pairing: "pending", ownDevice: true });
 

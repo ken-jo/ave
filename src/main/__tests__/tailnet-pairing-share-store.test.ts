@@ -233,7 +233,7 @@ describe("TailnetPairingShareStore", () => {
     store.subscribe(() => { changes += 1; });
 
     await expect(what === "share" ? store.revokeShare(share.pairing.shareId) : store.revokePairing(pairingId))
-      .rejects.toThrow("tailnet-pairing-share-store-invalid");
+      .rejects.toThrow("ended-not-saved");
     expect(changes).toBe(1);
     expect(store.isAuthorityCurrent(share, CONVERSATION, "control")).toBe(false);
     expect(store.currentPairing(ACTOR) === null).toBe(what === "pairing");

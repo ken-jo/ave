@@ -282,7 +282,7 @@ describe("Tailnet observer configuration service", () => {
       const restartListener = vi.fn(async () => undefined);
       await expect(service({
         writeConfigFile: async () => { throw new Error("locked"); }, closeListener, restartListener,
-      }).apply({ ...OFF_VIEW, enabled })).rejects.toThrow("locked");
+      }).apply({ ...OFF_VIEW, enabled })).rejects.toThrow(enabled ? "locked" : "ended-not-saved");
       expect(closeListener).toHaveBeenCalledTimes(enabled ? 0 : 1);
       expect(restartListener).not.toHaveBeenCalled();
     });

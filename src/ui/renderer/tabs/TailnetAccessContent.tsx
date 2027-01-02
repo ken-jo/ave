@@ -1,3 +1,4 @@
+import { ENDED_NOT_SAVED } from "../../../shared/ended-not-saved.js";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "../../../i18n/react.js";
 import { Button } from "../../../components/ui/button.js";
@@ -72,6 +73,8 @@ function errorText(error: TailnetSharingErrorCode, t: (key: string) => string): 
       return t("tailnetAccessTab.errorOwnerIdentityMismatch");
     case "tailnet-sharing-operation-rejected":
       return t("tailnetAccessTab.errorOperationRejected");
+    case ENDED_NOT_SAVED:
+      return t("formatIpcError.endedNotSaved");
   }
 
   return t("tailnetAccessTab.operationFailed");

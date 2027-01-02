@@ -1,5 +1,6 @@
 // Persist the desktop-registered owner ID and local conversation routing hint; the latter's unkeyed digest detects inconsistency, not malicious rewriting. Actor
 // HMAC and the current-conversation check enforce authority; pairing alone grants nothing and shares bind to its epoch.
+import { EndedNotSavedError } from "../shared/ended-not-saved.js";
 import { randomUUID as nodeRandomUuid } from "node:crypto";
 import { join } from "node:path";
 import { SHA256_HEX, timingSafeEqualHexDigest } from "../lib/hex-digest-equal.js";
@@ -562,6 +563,7 @@ export function createTelegramConnectionStore(
           document = outcome.document;
           unsaved = true;
           emitChange();
+          throw new EndedNotSavedError(error);
         }
         throw error;
       }

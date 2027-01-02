@@ -1,3 +1,4 @@
+import { EndedNotSavedError } from "../shared/ended-not-saved.js";
 import { createSerialQueue } from "../lib/serial-queue.js";
 import { MarketplaceError } from "../marketplace/errors.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
@@ -3202,6 +3203,7 @@ export class McpManager {
         this.toolRegistry.unregisterByMcp(serverId);
         this.onServerDisconnected?.(serverId);
         await predecessor.disconnect().catch((cause: unknown) => log.warn({ err: cause }, "MCP connection did not close cleanly"));
+        error = new EndedNotSavedError(error, errorMessage(error));
       }
       if (!committed && this.oauthRetirements.get(serverId) === retirement) {
         if (previousRetirement === 0) this.oauthRetirements.delete(serverId);

@@ -444,7 +444,7 @@ describe("createTelegramConnectionStore", () => {
     store.subscribe(changed);
     const read = vi.spyOn(trust, "readAveHomeInputSync").mockImplementationOnce(() => { throw new Error("locked"); });
     try {
-      await expect(store[end]((end === "revokeApproval" ? approval?.id : pairing?.id) ?? "")).rejects.toThrow("telegram-connection-store-invalid");
+      await expect(store[end]((end === "revokeApproval" ? approval?.id : pairing?.id) ?? "")).rejects.toThrow("ended-not-saved");
       expect(changed).toHaveBeenCalledTimes(1);
       expect(store.resolveActiveApproval(ACTOR, CONVERSATION)).toBeNull();
       expect(await store.setPaused()).toBe(true);

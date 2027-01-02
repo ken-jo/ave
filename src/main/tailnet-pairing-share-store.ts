@@ -1,3 +1,4 @@
+import { EndedNotSavedError } from "../shared/ended-not-saved.js";
 import { createSerialQueue } from "../lib/serial-queue.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createLogger } from "../lib/logger.js";
@@ -847,6 +848,7 @@ export class TailnetPairingShareStore {
             this.state = outcome.state;
             this.unsaved = true;
             this.emitChange();
+            throw new EndedNotSavedError(error);
           }
           throw error;
         }

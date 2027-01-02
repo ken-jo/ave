@@ -460,6 +460,14 @@ describe("TailnetAccessContent", () => {
     expect(screen.queryByTestId("tailnet-access-issued-invitation")).toBeNull();
   });
 
+  it("says that an ending was not saved", async () => {
+    const { api } = makeApi();
+    vi.spyOn(api.tailnetSharing, "revokePairing").mockResolvedValueOnce({ ok: false, error: "ended-not-saved" });
+    render(<TailnetAccessContent api={api} />);
+    fireEvent.click((await screen.findAllByRole("button", { name: t("tailnetAccessTab.revokePairing") }))[0]);
+    expect(await screen.findByTestId("tailnet-access-feedback")).toHaveTextContent(t("formatIpcError.endedNotSaved"));
+  });
+
   it("cancelling the control question grants nothing", async () => {
     const { api, createCurrentConversationShare } = makeApi();
     render(<TailnetAccessContent api={api} />);

@@ -1,5 +1,6 @@
 
 
+import { ENDED_NOT_SAVED } from "../../shared/ended-not-saved.js";
 import { t } from "../../i18n/runtime.js";
 import { MCP_GOVERNANCE_UNAPPROVED_SERVER, stripMcpErrorCode } from "../../shared/mcp-error-code.js";
 import type { AttachmentRejection, AttachmentRejectReason } from "../../shared/attachment-rejection.js";
@@ -143,6 +144,7 @@ export const COMMON_IPC_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   "no-answer": "formatIpcError.ownComputerNoAnswer",
   "not-available": "formatIpcError.ownComputerNotAvailable",
   refused: "formatIpcError.ownComputerRefused",
+  [ENDED_NOT_SAVED]: "formatIpcError.endedNotSaved",
   "telegram-connection-disabled": "formatIpcError.telegramConnectionDisabled",
   "telegram-connection-unavailable": "formatIpcError.telegramConnectionUnavailable",
   "telegram-connection-input-invalid": "formatIpcError.invalidInput",

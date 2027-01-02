@@ -718,7 +718,9 @@ describe("createTelegramConnectionService", () => {
       const h = await pairedHarness();
       if (failing !== "state") h.secrets.service.deleteSecret.mockRejectedValueOnce(new Error("locked"));
       if (failing !== "secret") writeFileSync(join(h.directory, "connection.json"), "{}");
-      expect(await h.service[action]()).toMatchObject({ ok: false });
+      expect(await h.service[action]()).toEqual({
+        ok: false, error: failing === "secret" ? "telegram-connection-unavailable" : "ended-not-saved",
+      });
       expect(h.bridge.stop).toHaveBeenCalledExactlyOnceWith("user");
     }
   });

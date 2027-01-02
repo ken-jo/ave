@@ -1,5 +1,6 @@
 // Renderers receive connection summaries and the locally registered owner ID, never tokens or conversation IDs. Only stable error codes leave this module because fetch
 // errors can embed tokens in URLs.
+import { ENDED_NOT_SAVED, EndedNotSavedError } from "../shared/ended-not-saved.js";
 import { createHash } from "node:crypto";
 import { SecretEncryptionUnavailableError } from "../data/secret-document-store.js";
 import { AveHomeConfigurationUntrustedError, WindowsAveHomeDaclRefusedError } from "../shared/ave-home.js";
@@ -180,6 +181,7 @@ function failure(error: TelegramConnectionErrorCode): TelegramConnectionFailure 
 }
 
 const UNAVAILABLE = failure("telegram-connection-unavailable");
+const NOT_SAVED = failure(ENDED_NOT_SAVED);
 const ENCRYPTION_UNAVAILABLE = failure("telegram-encryption-unavailable");
 const INPUT_INVALID = failure("telegram-connection-input-invalid");
 const REJECTED = failure("telegram-connection-operation-rejected");
@@ -700,7 +702,7 @@ export function createTelegramConnectionService(
       const stopped = await stopBridge();
       if (stopped) botUsername = null;
       emitChange();
-      return saved && stopped ? secretFailure ?? OK : UNAVAILABLE;
+      return !stopped ? UNAVAILABLE : saved ? secretFailure ?? OK : NOT_SAVED;
     });
   };
 
@@ -714,7 +716,7 @@ export function createTelegramConnectionService(
       }
       const stopped = await stopBridge();
       emitChange();
-      return saved && stopped ? OK : UNAVAILABLE;
+      return !stopped ? UNAVAILABLE : saved ? OK : NOT_SAVED;
     });
   };
 
@@ -842,8 +844,8 @@ export function createTelegramConnectionService(
     return await runExclusive(async () => {
       try {
         return await store.revokePairing(id) ? OK : REJECTED;
-      } catch {
-        return UNAVAILABLE;
+      } catch (error) {
+        return error instanceof EndedNotSavedError ? NOT_SAVED : UNAVAILABLE;
       }
     });
   };
@@ -874,8 +876,8 @@ export function createTelegramConnectionService(
     return await runExclusive(async () => {
       try {
         return await store.revokeApproval(id) ? OK : REJECTED;
-      } catch {
-        return UNAVAILABLE;
+      } catch (error) {
+        return error instanceof EndedNotSavedError ? NOT_SAVED : UNAVAILABLE;
       }
     });
   };

@@ -1,4 +1,5 @@
 // Revalidate renderer proposals with the boot resolver and persist in the tailnet namespace; settings cannot grant this authority.
+import { EndedNotSavedError } from "../shared/ended-not-saved.js";
 import { resolveTailnetObserverApply } from "./tailnet-observer-apply.js";
 import { assertTailnetListenerPortAllowed } from "../permissions/tailnet-listener-policy.js";
 import {
@@ -201,8 +202,9 @@ export function createTailnetObserverConfigService(
       await writeConfigFile(file);
     } catch (error) {
       // Switching it off holds for this run even when it cannot be saved; the failure is still the answer.
-      if (config === null) await closeListener();
-      throw error;
+      if (config !== null) throw error;
+      await closeListener();
+      throw new EndedNotSavedError(error);
     }
     let startupFailed = false;
     if (reduceOnly) await reduceTailnetObserverCapabilities(config);

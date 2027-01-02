@@ -386,6 +386,18 @@ describe("TelegramConnectionContent", () => {
     await waitFor(() => expect(resume).toHaveBeenCalledTimes(1));
   });
 
+  it("says that an ending was not saved", async () => {
+    const { api } = makeApi(snapshotOf({
+      state: "paired-unapproved",
+      botUsername: "my_assistant_bot",
+      pairing: { id: PAIRING_ID, accountFingerprint: "abc123def456" },
+    }));
+    vi.spyOn(api.telegramConnection, "pause").mockResolvedValueOnce({ ok: false, error: "ended-not-saved" });
+    render(<TelegramConnectionContent api={api} />);
+    fireEvent.click(await screen.findByTestId("telegram-connection-pause"));
+    expect(await screen.findByTestId("telegram-connection-feedback")).toHaveTextContent("Disconnected for now, but this could not be saved.");
+  });
+
   it("offers the pause control while the connection is healthy", async () => {
     // The control for the case above: same block, same buttons, and only the state differs.
     const { api, resume } = makeApi(snapshotOf({

@@ -1,3 +1,4 @@
+import { EndedNotSavedError } from "../shared/ended-not-saved.js";
 import { isTailnetWebOrigin } from "../shared/tailnet-web-origin.js";
 import { getTailnetPairingDisplayStore } from "./tailnet-pairing-display-store.js";
 import { createLogger } from "../lib/logger.js";
@@ -507,8 +508,6 @@ async function applyOwnDeviceAdmission(input: {
   readonly assertIdentity?: () => void;
 }): Promise<void> {
   const changed = input.previousActorId !== input.nextActorId;
-  // The record moves only after the revocation is on disk, so a failure leaves something to try again.
-  if (changed) await input.store.saveEndings();
   if (changed && input.previousActorId !== null) {
     // `revokePairing` also revokes that pairing's live conversation shares, so the access really goes away rather than the desktop merely declining to hand out the next one.
     const previous = input.store.currentPairing(input.previousActorId);
@@ -517,6 +516,8 @@ async function applyOwnDeviceAdmission(input: {
     }
   }
   if (changed) {
+    // The record moves only after the revocation is on disk, so a failure leaves something to try again.
+    await input.store.saveEndings();
     input.assertIdentity?.();
     await writeOwnDeviceAdmission(input.namespace, input.nextActorId);
     try { input.assertIdentity?.(); } catch (error) {
@@ -616,7 +617,8 @@ export async function setTailnetOwnDeviceAdmission(
     previousActorId,
     nextActorId,
   });
-  if (proof) { await runtime.store.withOwnerIdentityGuard(proof.assertCurrent, apply); proof.assertCurrent(); } else await apply();
+  if (proof) { await runtime.store.withOwnerIdentityGuard(proof.assertCurrent, apply); proof.assertCurrent(); }
+  else await apply().catch((error: unknown) => { throw new EndedNotSavedError(error); });
   if (enabled) endedOwnDeviceAdmission.delete(runtime.store);
 }
 

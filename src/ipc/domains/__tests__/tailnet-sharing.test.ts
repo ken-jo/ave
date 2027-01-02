@@ -178,3 +178,12 @@ it.each(["tailnet-owner-identity-unavailable", "tailnet-owner-identity-mismatch"
   await expect(invokeFileIpcHandler(handlers, CHANNELS.tailnetSharing.activatePairing, { intent, id: PAIRING_ID })).resolves.toEqual({ ok: false, error: code });
   await expect(invokeFileIpcHandler(handlers, CHANNELS.tailnetSharing.createCurrentConversationShare, { intent, pairingId: PAIRING_ID, permission: "control" })).resolves.toEqual({ ok: false, error: code });
 });
+
+it("says when a revocation holds but was not saved", async () => {
+  const { EndedNotSavedError } = await import("../../../shared/ended-not-saved.js");
+  const f = await setup();
+  f.owner.revokeShare.mockRejectedValueOnce(new EndedNotSavedError(new Error("locked")));
+  f.owner.revokePairing.mockRejectedValueOnce(new EndedNotSavedError(new Error("locked")));
+  await expect(invokeFileIpcHandler(handlers, CHANNELS.tailnetSharing.revokeShare, { intent, id: SHARE_ID })).resolves.toEqual({ ok: false, error: "ended-not-saved" });
+  await expect(invokeFileIpcHandler(handlers, CHANNELS.tailnetSharing.revokePairing, { intent, id: PAIRING_ID })).resolves.toEqual({ ok: false, error: "ended-not-saved" });
+});
