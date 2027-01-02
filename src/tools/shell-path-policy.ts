@@ -3,6 +3,7 @@ import { matchesWindowsNativeBashEvent, windowsNativeInvocationFor } from "../pe
 import { isEnclosingPath } from "../permissions/enclosing-repository-discovery.js";
 import { randomUUID } from "node:crypto";
 import { readShellOptionValue as readOptionValue } from "../shared/shell-option-value.js";
+import { cmdRunText, cmdTextPrograms } from "../shared/windows-native-command-operands.js";
 import { classifySedArgumentSlots } from "../shared/shell-sed-arguments.js";
 import { literalShellBodies, packageCallBodies, type LiteralBodyBudget } from "../shared/shell-literal-bodies.js";
 import { basename as hostBasename, dirname as hostDirname, isAbsolute, join, posix, sep, win32 } from "node:path";
@@ -28,7 +29,7 @@ import { expandLeadingTilde, expandShellTildePaths } from "../shared/home-tilde.
 import { classifySqliteArgumentSlots } from "./shell-sqlite-arguments.js";
 import { CURL_OPTION_TABLE, WGET_OPTION_TABLE, WGETRC_COMMAND_TABLE, type ShellOptionTable } from "./shell-option-tables.js";
 import { isShellExecutionAnalysisLimit } from "../permissions/rules/shell-floor-policy.js";
-import { MAX_SHELL_ANALYSIS_TOKENS } from "../shared/shell-analysis-limits.js";
+import { MAX_SHELL_ANALYSIS_TOKENS, NESTED_READING_WORK, newAnalysisWork, spendAnalysisWork } from "../shared/shell-analysis-limits.js";
 import { POWERSHELL_COMMAND_POLICIES } from "../permissions/rules/powershell-command-policy.js";
 import { codeArgumentPlaces, codeNamesKeptFile, startsDirectly, textsDirectly } from "../permissions/rules/project-work.js";
 import { wrapperCommand, wrapperOptions } from "../permissions/rules/shell-prefix-policy.js";
@@ -104,6 +105,30 @@ function isMissingWindowsRevisionPath(cwd: string, revision: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * The parts around the colons of a word that a native program gets as text and that names no Windows path: `build:web`, `image:tag`, `HEAD~1`.
+ * Undefined for every other word, which stays a path: a drive or device, a `file:` or `shell:` address, a stream of an existing file, an option or `name=path`, a short name that exists.
+ * Git and docker have their own table for colons (`isNonPathColonOperand`), a message such as `fix: text` aside, and an address `user@host:path` is no plain name.
+ */
+export function nativeNameParts(program: string, word: string, cwd: string): string[] | undefined {
+  if (/:(?!\s|$)/u.test(word) && /^(?:git|docker)(?:\.exe)?$/iu.test(stripCommandPath(program)) || /@[^:]*:/u.test(word)) return undefined;
+  if (!/:|~\d/u.test(word) || /^[-~\\/]|^(?:file:|shell:|::)|:[\\/~]|[=$*?[\]<>|"]|(?:^|[^\w.-])[a-z]:/iu.test(word)) return undefined;
+  const entry = (name: string) => localFs.lstat(admitLocalRoute(join(cwd, name)).verdict);
+  const parts = word.split(":").filter(Boolean);
+  try {
+    // `file::name` is no stream.
+    const beforeStream = /^([^:]+):(?!:)/u.exec(word)?.[1];
+    if (beforeStream !== undefined && entry(beforeStream)?.isDirectory() === false) return undefined;
+    for (const part of parts) {
+      const folders = part.split(/[\\/]/u);
+      if (folders.some((name, index) => /~\d+(?:\.|$)/u.test(name) && entry(folders.slice(0, index + 1).join("/")) !== undefined)) return undefined;
+    }
+  } catch {
+    return undefined;
+  }
+  return parts;
 }
 
 // How a protected-write reason starts; the approval card tells the reasons apart by these.
@@ -2209,6 +2234,8 @@ function readFilePattern(signs: readonly { char: string; sign: boolean }[], powe
     expression += !sign ? char.replace(/[\\^$.*+?()[\]{}|]/gu, "\\$&") : char === "?" || group && closer >= 0 ? "." : expression.endsWith(".*") ? "" : ".*";
     if (group && closer < 0) closer = lastCloser;
   }
+  // No file name is longer, and an expression of any length cannot be built.
+  if (name.replaceAll("_", "").length > 255) return { folder: text(signs.slice(0, start)), name, tail: text(signs.slice(end)), matches: () => false };
   const pattern = new RegExp(`^${expression}$`, powerShell ? "siu" : "su");
   // A leading dot is found only by a written dot.
   return { folder: text(signs.slice(0, start)), name, tail: text(signs.slice(end)), matches: (candidate) => (powerShell || candidate.startsWith(".") === name.startsWith(".")) && pattern.test(candidate) };
@@ -2661,20 +2688,17 @@ function deletedFolders(verb: string, argv: readonly string[]): string[] {
   // Windows npx hands its text to cmd.
   const call = packageCallBodies(argv).find((entry) => entry.dialect === "powershell");
   if (name !== "cmd" && !call) return [];
-  const body = call?.text ?? args.slice(args.findIndex((arg) => /^\/{1,2}[ck]$/iu.test(arg)) + 1).join(" ");
+  const text = call ? [call.text] : cmdRunText(args)?.words ?? args;
   let entered = "";
   let named = "";
-  return body.split(/[&|]+/u).flatMap((command) => {
-    // A cmd started inside the text is read in the same pass, however deep.
-    // cmd takes switches joined to the command and to each other: `rd/s/q D:\`.
-    const [, head = "", rest = ""] = /^(?:[\s@(]|call\s|cmd(?:\.exe)?(?:\s*\/{1,2}[a-z])+\s)*([a-z]+)(.*?)[\s)]*$/iu.exec(command.replaceAll('"', "")) ?? [];
-    const words = rest.trim().split(/\s+/u);
+  // A cmd started inside the text is read in the same pass, however deep.
+  return cmdTextPrograms(text).commands.flatMap(([head = "", ...words]) => {
     const switches = words.filter((word) => /^(?:\/{1,2}[a-z](?::[a-z-]*)?)+$/iu.test(word));
     const operands = words.filter((word) => word !== "" && !switches.includes(word));
     if (/^(?:cd|chdir|pushd)$/iu.test(head)) entered = named = operands[0] ?? "";
     // `D:` alone goes to the folder last entered on that drive, or to its root.
-    if (/^[a-z]$/iu.test(head) && rest.trim() === ":") entered = named.toLowerCase().startsWith(`${head.toLowerCase()}:`) ? named : `${head}:\\`;
-    return /^(?:rd|rmdir|del|erase)$/iu.test(head) && switches.some((word) => /\/s(?:\/|$)/iu.test(word)) || /^format$/iu.test(head)
+    if (/^[a-z]:$/iu.test(head) && words.length === 0) entered = named.toLowerCase().startsWith(head.toLowerCase()) ? named : `${head}\\`;
+    return /^(?:rd|rmdir|del|erase)$/iu.test(head) && switches.some((word) => /\/s(?:\/|$)/iu.test(word)) || /^format(?:\.com)?$/iu.test(head)
       ? operands.map((operand) => isDriveRoot(entered) && /^(?:\.[\\/]*)?(?:\*(?:\.\*)?)?$/u.test(operand) ? entered : operand) : [];
   });
 }
@@ -2758,7 +2782,7 @@ function findShellPathPolicyViolationInDecision(
   onUnknownWrite?: (reason: string) => void,
   targetProof?: ShellWriteTargetProof,
   prepared?: PreparedShellAnalysis,
-  literalBudget: LiteralBodyBudget = { tokens: { count: 0 }, depth: 0 },
+  literalBudget: LiteralBodyBudget = { work: newAnalysisWork(), depth: 0 },
   inspectPowerShellBody?: PowerShellPathInspector,
   argumentView?: { rootAlreadyParsed: true; literalBodiesAlreadyInspected: boolean },
   observeDirectory = observeWindowsShellDirectories,
@@ -2835,9 +2859,8 @@ function findShellPathPolicyViolationInDecision(
       const adds = runner === "xargs" && !known.slice(1, known.length - started.length).some((word) => /^(?:-[IJi]|--replace)/u.test(word));
       texts.push([...started.map((word) => shown.has(word) || runner === "find" && [...shown].some((part) => word.startsWith(part)) ? word : shellQuote(word)), ...adds ? ["{}"] : []].join(" "));
     }
-    // Each has the budget that it would have alone, so a long line behind a runner is read as far as without it.
     for (const text of texts) {
-      const nested = inspectPosixShellPermissionPaths(text, folder, facts, undefined, { tokens: { count: 0 }, depth: literalBudget.depth + 1 }, inspectPowerShellBody, undefined, observeDirectory);
+      const nested = inspectPosixShellPermissionPaths(text, folder, facts, undefined, { work: literalBudget.work, depth: literalBudget.depth + 1 }, inspectPowerShellBody, undefined, observeDirectory);
       if (nested.unproven?.kind === "analysis-limit") throw new ShellExecutionError("Shell analysis total token limit exceeded");
       // What is known of the command counts as if it stood alone, also what a later version learns of it. Named here is only what must not:
       // everyday git is known by its bare name alone, so neither that mark nor the writes that it covers go on;
@@ -2968,15 +2991,8 @@ function findShellPathPolicyViolationInDecision(
     return null;
   };
   // A projected argv reuses its original input charge and separately inspected bodies.
-  let firstAnalysis = true;
   try {
-    inspectShellExecution(command, cwd, facts, { analysisTokens(count) {
-      if (!evidence) return;
-      if (firstAnalysis && argumentView?.rootAlreadyParsed) { firstAnalysis = false; return; }
-      firstAnalysis = false;
-      literalBudget.tokens.count += count;
-      if (literalBudget.tokens.count > MAX_SHELL_ANALYSIS_TOKENS) throw new ShellExecutionError("Shell analysis total token limit exceeded");
-    }, path: (path, raw, at, effect, role) => { commandWritesOnly = false;
+    inspectShellExecution(command, cwd, facts, { rootPaid: argumentView?.rootAlreadyParsed === true, path: (path, raw, at, effect, role) => { commandWritesOnly = false;
       if (targetProof && effect === "write" && role !== "directory" && !SHELL_DEVICE_PATHS.has(path)) targetProof.gitWorkOnly = false; checkPath(path, raw, at, effect, false, role); },
       observeDirectory,
       word(word) {
@@ -3019,7 +3035,7 @@ function findShellPathPolicyViolationInDecision(
       for (const body of bodies) {
         if (!evidence || body.dialect !== "powershell") continue;
         if (!inspectPowerShellBody) throw new Error("Missing cross-dialect shell path inspector");
-        const nested = inspectPowerShellBody(body.text, event.cwd ?? (facts.guestPosixPaths ? "" : cwd), event.environment, { tokens: literalBudget.tokens, depth: literalBudget.depth + 1 }, { inspectHostFiles: facts.guestPosixPaths !== true, holdsNoRepository: facts.holdsNoRepository, everydayGit: facts.everydayGit });
+        const nested = inspectPowerShellBody(body.text, event.cwd ?? (facts.guestPosixPaths ? "" : cwd), event.environment, { work: literalBudget.work, depth: literalBudget.depth + 1 }, { inspectHostFiles: facts.guestPosixPaths !== true, holdsNoRepository: facts.holdsNoRepository, everydayGit: facts.everydayGit });
         evidence.push(...bodies.length > 1 ? keepProjectEscapes(nested.paths, sandboxRoot) : nested.paths);
         if (nested.unknownProtectedWrite) onUnknownWrite?.(nested.unknownProtectedWrite);
         noteOpenWrites(openWritesOf(nested));
@@ -3089,7 +3105,7 @@ function findShellPathPolicyViolationInDecision(
         if (operand.directory !== undefined) {
           try { directory = resolveDirectory(operand.directory, base); } catch { unresolvedDirectory = true; }
         }
-        const budget = { tokens: literalBudget.tokens, depth: literalBudget.depth + 1 };
+        const budget = { work: literalBudget.work, depth: literalBudget.depth + 1 };
         for (const text of operand.texts) {
           const nested = inspectPosixShellPermissionPaths(text, directory, facts, undefined, budget, inspectPowerShellBody, undefined, observeDirectory);
           if (nested.unproven?.kind === "analysis-limit") throw new ShellExecutionError("Shell analysis total token limit exceeded");
@@ -3329,7 +3345,7 @@ function findShellPathPolicyViolationInDecision(
         }
       }
       if (!nativeRoles?.directoryListing && !argumentView?.literalBodiesAlreadyInspected) inspectEmbeddedShellPrograms(event,outerSlots);
-    }}, evidence ? MAX_SHELL_ANALYSIS_TOKENS : undefined, prepared);
+    }}, literalBudget.work, prepared);
     return firstPendingViolation() ?? unresolvedEvidence;
   }catch(error){
     if (targetProof) targetProof.gitWorkOnly = false;
@@ -3346,7 +3362,7 @@ export const openWritesOf = (found: { unknownProtectedWrite?: string; openWrites
 
 /** Collect parsed operands, retaining repeated spellings and their individual effects.
  * A non-null unproven result means paths may be partial; route that uncertainty through the pipeline. */
-export function inspectPosixShellPermissionPaths(command: string, cwd: string, facts: ShellExecutionFacts = { dialect: "bash", environment: {} }, prepared?: PreparedShellAnalysis, literalBudget: LiteralBodyBudget = { tokens: { count: 0 }, depth: 0 }, inspectPowerShellBody?: PowerShellPathInspector, argumentView?: { rootAlreadyParsed: true; literalBodiesAlreadyInspected: boolean }, observeDirectory?: typeof observeWindowsShellDirectories): {
+export function inspectPosixShellPermissionPaths(command: string, cwd: string, facts: ShellExecutionFacts = { dialect: "bash", environment: {} }, prepared?: PreparedShellAnalysis, literalBudget: LiteralBodyBudget = { work: newAnalysisWork(), depth: 0 }, inspectPowerShellBody?: PowerShellPathInspector, argumentView?: { rootAlreadyParsed: true; literalBodiesAlreadyInspected: boolean }, observeDirectory?: typeof observeWindowsShellDirectories): {
   paths: readonly PermissionPathEvidence[];
   unproven: ShellPathPolicyViolation | null;
   unknownProtectedWrite?: string;
@@ -3373,7 +3389,7 @@ export function inspectPosixShellPermissionPaths(command: string, cwd: string, f
   unmappedFile?: true;
 } {
   prepared ??= { command, analysis: analyzeShell(command, "bash", { totalTokens: MAX_SHELL_ANALYSIS_TOKENS }) };
-  if (literalBudget.depth >= 16 || literalBudget.tokens.count > MAX_SHELL_ANALYSIS_TOKENS) return { paths: [], unproven: { kind: "analysis-limit", reason: "Shell analysis total token limit exceeded" } };
+  if (!spendAnalysisWork(literalBudget.work, NESTED_READING_WORK) || literalBudget.depth >= 16) return { paths: [], unproven: { kind: "analysis-limit", reason: "Shell analysis total token limit exceeded" } };
   const paths: PermissionPathEvidence[] = [];
   let unknownProtectedWrite: string | undefined;
   const targetProof: ShellWriteTargetProof = { openWrites: new Set(), dynamicWords: new Set(), boundTargets: new Set(), commands: 0, simpleDataCommand: true, gitWorkOnly: true };

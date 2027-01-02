@@ -228,6 +228,16 @@ describe("the list", () => {
     expect(screen.queryByText("연결된 것이 없습니다")).toBeNull();
   });
 
+  it("says that a cut connection was not saved, and only then", async () => {
+    const { disconnect } = await open(EMPTY, { telegram: true });
+    for (const [error, text] of [["ended-not-saved", "지금은 끊었지만 저장하지 못했습니다. Ave를 다시 시작하면 다시 연결될 수 있습니다."], ["telegram-connection-unavailable", "처리하지 못했습니다. 다시 시도하세요."]] as const) {
+      disconnect.mockResolvedValueOnce({ ok: false, error } as never);
+      fireEvent.click(screen.getByRole("button", { name: "Telegram 개인 DM 기타 연결 끊기" }));
+      await answerDialog("끊기");
+      expect(await screen.findByText(text)).toBeInTheDocument();
+    }
+  });
+
   it("lists phones with the end of their share, Telegram, and the local API", async () => {
     const phone = (id: string, label: string) => ({ id, label, actorFingerprint: "0123456789ab", state: "active" as const, expiresAt: null, lastSeenAt: null, claimedAt: null });
     const share = (pairingId: string, expiresAt: number | null) => ({ id: `s-${pairingId}`, pairingId, isCurrentConversation: true, actorFingerprint: "0123456789ab", permission: "observe" as const, expiresAt });

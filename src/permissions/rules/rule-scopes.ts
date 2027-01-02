@@ -275,6 +275,19 @@ function restrictionTokens<T extends string | null>(tokens: readonly T[]): T[] {
   })];
 }
 
+/**
+ * What a deny or ask rule makes of the commands a text starts, those in functions, blocks, `iex` and child shells included: the rule that meets one, or
+ * (`unread`) the rule that may meet one where Ave could not read a word. An allow needs every command named and never reads this.
+ */
+function startedRestriction(parsed: ParsedPowerShellCommand, rules: readonly PowerShellRuleInput[]): { pattern: string; unread: boolean } | undefined {
+  if (rules.length === 0) return undefined;
+  const started = powerShellStartedCommands(parsed)?.map((argv) => restrictionTokens(argv)) ?? [];
+  const meets = (match: typeof matchesPowerShellRule): PowerShellRuleInput | undefined => rules.find((rule) => started.some((argv) => match(rule.restriction, argv)));
+  const met = meets(matchesPowerShellRule);
+  const found = met ?? meets(mayMatchPowerShellRule);
+  return found && { pattern: found.pattern, unread: met === undefined };
+}
+
 // PowerShell rules use the same restriction precedence and whole-command allow requirement as Bash rules.
 export function evaluatePowerShellSubject(
   subject: { command: PowerShellCommandInput; cwd?: string; exactAllowOnly: boolean; hostShellExecutionPlan?: HostShellExecutionPlan; hostTerminal?: HostTerminalRuleTarget },
@@ -302,7 +315,7 @@ export function evaluatePowerShellSubject(
     const analysisComplete = shape.ok && shape.opaque === null;
     const deny = matching(rules.deny);
     if (deny) return { decision: "deny", analysisComplete, pattern: deny.pattern, reason: `deny rule ${deny.pattern}` };
-    const ask = matching(rules.ask);
+    const ask = matching(rules.ask) ?? startedRestriction(parsed, rules.ask);
     if (ask) return { decision: "ask", analysisComplete, askMatch: ask.pattern, reason: `ask rule ${ask.pattern}` };
     if (!analysisComplete) {
       return { decision: null, analysisComplete, reason: `powershell rules could not inspect every command (${shape.ok ? shape.opaque : shape.reason})` };
@@ -397,9 +410,7 @@ export function shellDenyOnBoundedPrefix(input: {
   if (parsedCommand.analysisLimited || parsedCommand.syntax.pipelines === null) return { analysisRefused: true };
   const evaluated = evaluatePowerShellSubject({ command: parsedCommand, cwd, exactAllowOnly: false }, ...denies);
   if (evaluated.decision === "deny") return { pattern: evaluated.pattern };
-  const started = powerShellStartedCommands(parsedCommand)?.map((argv) => restrictionTokens(argv)) ?? [];
-  const nested = powerShellDenies.find((rule) => started.some((argv) => matchesPowerShellRule(rule.restriction, argv)));
-  if (nested) return { pattern: nested.pattern };
-  if (powerShellDenies.some((rule) => started.some((argv) => mayMatchPowerShellRule(rule.restriction, argv)))) return { analysisRefused: true };
+  const started = startedRestriction(parsedCommand, powerShellDenies);
+  if (started) return started.unread ? { analysisRefused: true } : { pattern: started.pattern };
   return evaluated.analysisComplete ? {} : { unreadable: true };
 }

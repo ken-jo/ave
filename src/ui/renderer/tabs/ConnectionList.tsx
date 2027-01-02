@@ -33,6 +33,7 @@ const OPEN_FAILURE_KEYS: Record<OwnComputerOpenFailure, string> = {
   "no-answer": "ownComputers.failureNoAnswer",
   "not-paired": "connections.openNotPaired",
   "not-available": "connections.openNotAvailable",
+  "keys-unreadable": "connections.openKeysUnreadable",
   "needs-consent": "connections.openNeedsConsent",
 };
 

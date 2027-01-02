@@ -70,6 +70,7 @@ import {
   containedVariableOperandViolation,
   parsePowerShellAstBeforeCard,
   type PreCardPowerShellParse,
+  type RunningPowerShellParse,
   validatePowerShellCommandStructure,
 } from "./shell-tools.js";
 import { containedCommandLengthRefusal } from "./contained-command-length.js";
@@ -555,6 +556,7 @@ async function runToolInvocationAttempt(
     let conversationRouteSelection: ConversationShellRouteSelection | undefined;
     let preparedShellInvocation: PreparedShellInvocation | undefined;
     let preCardPowerShellParse: PreCardPowerShellParse | undefined;
+    let runningPowerShellParse: RunningPowerShellParse | undefined;
     let releasePowerShellReadPolicy: (() => void) | undefined;
     let shellApprovalDirectory: ShellApprovalDirectory | undefined;
     let verifiedShellCommand: VerifiedShellCommand | undefined;
@@ -2748,7 +2750,13 @@ async function runToolInvocationAttempt(
             const proven = containedVariableOperandViolation(finalInput.command, resolvedCwd, executionCwd,
               invocationRuntimeAllowedDirectories, blockReadsOutsideWorkingDirectories);
             const parsed = proven === undefined
-              ? await parsePowerShellAstBeforeCard(finalInput.command, resolvedCwd, hostShellExecutionPlan, sessionId, abortSignal) : undefined;
+              ? await parsePowerShellAstBeforeCard(finalInput.command, resolvedCwd, hostShellExecutionPlan, sessionId, abortSignal, {
+                timeoutSeconds: typeof finalInput.timeoutSeconds === "number" ? finalInput.timeoutSeconds : undefined,
+                keep: (running) => {
+                  runningPowerShellParse?.stop();
+                  runningPowerShellParse = running;
+                },
+              }) : undefined;
             preCardPowerShellParse = parsed;
             const violation = parsed === undefined ? proven : withLocalityDecision(() => findPowerShellAstPathViolationInDecision(
               parsed.ast, resolvedCwd, executionCwd, invocationRuntimeAllowedDirectories, blockReadsOutsideWorkingDirectories, parsed.command, undefined, undefined,
@@ -3651,6 +3659,7 @@ async function runToolInvocationAttempt(
         : undefined,
       preparedShellInvocation,
       ...(preCardPowerShellParse !== undefined ? { preCardPowerShellParse } : {}),
+      ...(runningPowerShellParse !== undefined ? { runningPowerShellParse } : {}),
       verifiedShellCommand,
       invocationRuntimeAllowedDirectories,
       answeredRoots,
@@ -3717,6 +3726,8 @@ async function runToolInvocationAttempt(
         : await executeAdmitted();
     } finally {
       releasePowerShellReadPolicy?.();
+      // Refused, denied and cancelled requests end here as well.
+      runningPowerShellParse?.stop();
       conversationRouteSelection?.release();
       shellApprovalDirectory?.dispose();
       disposePreparedShellInvocation(preparedShellInvocation);

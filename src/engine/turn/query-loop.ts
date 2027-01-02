@@ -180,6 +180,8 @@ export async function queryLoop(
       turnMessageId?: string;
       /** The turn's one recovery from a request that was too long: a forced shortening and one repeat, also after a model change. */
       tooLongRecovery?: { used: boolean };
+      /** A previous route in this turn failed without a confirmed pre-output 503. */
+      uncertainPriorAttempt?: boolean;
       /** Whether anything other than the user's own keyboard text has entered this turn; memory writes refuse while it is. */
       isMemoryWriteTainted?: () => boolean;
       /** A page or an extension answered, or saved memory or the output of a command came in. */
@@ -198,6 +200,7 @@ export async function queryLoop(
     text: string;
     toolCalls: TurnToolCall[];
     allToolCallsRefused?: true;
+    initialProviderUnavailable?: true;
     guidanceStepLimitReached?: true;
     usage?: TokenUsage;
     stopReason?: TurnStopReason;
@@ -347,6 +350,7 @@ export async function queryLoop(
         text: string;
         toolCalls: TurnToolCall[];
         allToolCallsRefused?: true;
+        initialProviderUnavailable?: true;
         guidanceStepLimitReached?: true;
         usage?: TokenUsage;
         stopReason?: TurnStopReason;
@@ -378,8 +382,8 @@ export async function queryLoop(
     let unreachable = false;
     let triesUsedUp = false;
     // The turn starts over: everything above and below is bound to the route, so the loop is entered anew instead of changed.
-    const startOver = () => queryLoop(self, initialSystemPrompt, scope, callbacks, abortSignal, overlayTriggerOrigin,
-      { ...bounds, leaveEasy: undefined, stuckWatch: undefined });
+    const startOver = (unavailableBeforeOutput = false) => queryLoop(self, initialSystemPrompt, scope, callbacks, abortSignal, overlayTriggerOrigin,
+      { ...bounds, leaveEasy: undefined, stuckWatch: undefined, uncertainPriorAttempt: !unavailableBeforeOutput });
     const turnProvider = self.provider instanceof FallbackProvider
       ? self.provider.withCallbacks({
         onAttempt: (provider, params) => callbacks?.onModelAttempt?.({
@@ -1467,7 +1471,9 @@ export async function queryLoop(
         // The easy model cannot answer and has said nothing: the hard one does. When that one cannot be used either, a model that could
         // not be reached gets its usual tries.
         const leaving = bounds.leaveEasy && !answered ? reasonToLeave(stream, { unreachable, triesUsedUp, fellBack: roundFellBack }) : undefined;
-        if (leaving && (await bounds.leaveEasy?.(leaving) || unreachable)) return startOver();
+        const initialProviderUnavailable = !bounds.uncertainPriorAttempt && round === 0 && !answered
+          && attemptedToolCalls === 0 && allToolCalls.length === 0 && stream.unavailableBeforeOutput === true;
+        if (leaving && (await bounds.leaveEasy?.(leaving) || unreachable)) return startOver(initialProviderUnavailable);
 
         if (
           self.shouldAutoCompactForRateLimit(stream) &&
@@ -1518,7 +1524,10 @@ export async function queryLoop(
           ...(stream.classification ? { reason: stream.classification } : {}),
           data: { round: roundIndex },
         });
-        return withServingIdentity({ text: stream.userMessage, toolCalls: allToolCalls, usage: turnUsage, stopReason: "stream-error" });
+        return withServingIdentity({
+          text: stream.userMessage, toolCalls: allToolCalls, usage: turnUsage, stopReason: "stream-error",
+          ...(self.sessionKind === "subagent" && initialProviderUnavailable ? { initialProviderUnavailable: true } : {}),
+        });
       }
 
       if (stream.kind === "interrupted") {

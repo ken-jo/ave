@@ -59,7 +59,10 @@ describe("executor program operand gates", () => {
     `sqlite3 sample.db ${shellQuote("SELECT readfile('/etc/shadow');")}`,
     `sqlite3 :memory: ${shellQuote("SELECT CAST(data AS TEXT) FROM 'fsdir'('../outside/input.txt');")}`,
     `sqlite3 :memory: ${shellQuote("SELECT data FROM (VALUES(1)), main.'fsdir' WHERE path='../outside/input.txt';")}`,
-    `DATA=${shellQuote("x -cmd SELECT(readfile('../outside/input.txt'));")}; sqlite3 -nullvalue $DATA :memory: 'SELECT 1;'`,
+    // The words that the line gives `$DATA` are judged as written out; words nobody can read stay refused.
+    `DATA=${shellQuote("x -cmd SELECT(readfile('/etc/shadow'));")}; sqlite3 -nullvalue $DATA :memory: 'SELECT 1;'`,
+    `DATA=${shellQuote("x -cmd .shell")}; sqlite3 -nullvalue $DATA :memory: 'SELECT 1;'`,
+    "DATA=$(cat input.txt); sqlite3 -nullvalue $DATA :memory: 'SELECT 1;'",
     'sqlite3 -nullvalue "${DATA[@]}" :memory: "SELECT 1;"',
     'sqlite3 -separator * :memory: "SELECT 1;"',
     "sqlite3 sample.db '.shell sudo printf blocked'",

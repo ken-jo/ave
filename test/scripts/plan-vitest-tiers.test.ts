@@ -190,7 +190,7 @@ describe("Vitest tier CI wiring", () => {
       default_vitest_tiers: gh("steps.tiers.outputs.default_vitest_tiers || 'default,native'"),
       tier_job_native: gh("steps.tiers.outputs.tier_job_native || 'false'"),
       vitest_tier_job: gh("steps.tiers.outputs.vitest_tier_job || 'false'"),
-      windows_tier_tests: gh("steps.docs-impact.outputs.docs_only != 'true' && steps.tiers.outputs.windows_tiers != ''"),
+      windows_tier_tests: gh("!github.event.pull_request.draft && steps.docs-impact.outputs.docs_only != 'true' && steps.tiers.outputs.windows_tiers != ''"),
     });
   });
 

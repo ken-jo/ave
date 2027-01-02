@@ -59,6 +59,12 @@ export async function wireHookSystem(
       ? { title: t("be_hooks.unconfirmedTitle"), body: t("be_hooks.unconfirmedBody") }
       : { title: t("be_hooks.switchedOffTitle", { name: shortHookName(event.fileName) }), body: t("be_hooks.switchedOffBody") }),
   })));
+  if (notificationService && policy.unreadable) void postNotice(notificationService, {
+    kind: "system", sticky: true, bypassFocusGate: true, title: t("be_hooks.administratorUnreadableTitle"), body: policy.unreadable,
+  });
+  if (notificationService && policy.leftOut) void postNotice(notificationService, {
+    kind: "system", sticky: true, bypassFocusGate: true, title: t("be_hooks.administratorLeftOutTitle"), body: policy.leftOut.join(", "),
+  });
   const diagnostics = collectHookMatcherDiagnostics(deps.hooksDir, deps.disabledDir);
   const trust = await runHookTrustWorkflow({
     hooksDir: deps.hooksDir,

@@ -143,7 +143,7 @@ describe("file execution static boundary", () => {
   });
 
   it("fails closed at the total token cap without a runtime budget", () => {
-    const result = _inspectPowerShellForTest("Copy-Item a b; ".repeat(300) + "b", CWD);
+    const result = _inspectPowerShellForTest("Copy-Item a b; ".repeat(4_000) + "b", CWD);
     expect(result).toMatchObject({ outcome: "unproven", limited: true });
   });
 });

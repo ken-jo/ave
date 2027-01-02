@@ -9,7 +9,10 @@ export interface MxcEarlyStartAnswer {
 
 const quit = new AbortController();
 
-/** Closes the listener of a running watch and lets no later one wait. */
+/** Aborted once Ave quits. A container started in the background takes it, so that none starts or stays without an owner. */
+export const mxcQuitSignal: AbortSignal = quit.signal;
+
+/** Closes the listener of a running watch, lets no later one wait, and ends the background starts. */
 export function endMxcStartWatches(): void {
   quit.abort();
 }

@@ -37,6 +37,8 @@ const LIST = `"$${"{A[@]}"}"`;
 const twice = (count: number, last: string): string =>
   `${Array.from({ length: count }, (_, at) => `f${at}() { f${at + 1}; f${at + 1}; }; `).join("")}f${count}() { ${last}; }; f0`;
 
+const lines = (count: number, line: (at: number) => string): string => Array.from({ length: count }, (_, at) => line(at)).join("\n");
+
 describe("a line whose reading grows without end", () => {
   it.each([
     ["a value that doubles", `X=a; ${"X=$X$X; ".repeat(200)}echo $X`],
@@ -51,6 +53,30 @@ describe("a line whose reading grows without end", () => {
     expect(answer.decision).toBe("ask");
     expect(answer.reason).toContain("ran out of budget");
     expect(answer.structure).toBe("execution-step limit exceeded");
+  }, 60_000);
+
+  it.each([
+    ["lines that print", lines(1_000, (at) => `echo "line ${at}"`)],
+    ["lines that append", lines(500, (at) => `echo "row ${at}" >> out.txt`)],
+    ["copies with a word for the failure", lines(500, (at) => `mkdir -p d${at} && cp a${at} d${at}/ || echo failed ${at}`)],
+    ["functions called once", `set -e\n${lines(50, (at) => `step${at}() {\n  echo "start ${at}"\n  if [ -f a${at} ]; then\n    cp a${at} b${at}\n  else\n    echo "no a${at}" >&2\n  fi\n  mkdir -p out/${at}\n  touch out/${at}/done\n}`)}\n${lines(50, (at) => `step${at}`)}`],
+  ])("judges a long script like a short one: %s", (_name, command) => {
+    expect(decide(command)).toMatchObject({ decision: "allow", structure: "allow" });
+  }, 60_000);
+
+  it.each([
+    ["words", `echo ${"aaaa ".repeat(13_000)}`],
+    ["file patterns", `ls ${"src/a*/b ".repeat(7_000)}`],
+    ["tests", "[[ a == b ]] && ls; ".repeat(3_000)],
+    ["nested shells", "bash -c 'ls a'; ".repeat(3_000)],
+  ])("asks about more than the amount pays for: %s", (_name, command) => {
+    const answer = decide(command);
+    expect(answer.decision).toBe("ask");
+    expect(answer.reason).toContain("ran out of budget");
+  }, 60_000);
+
+  it("still sees what the end of a long script does", () => {
+    expect(decide(`${lines(1_000, (at) => `echo ${at}`)}\nrm -rf /`).decision).toBe("deny");
   }, 60_000);
 
   it("leaves a long ordinary script readable", () => {

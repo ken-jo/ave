@@ -13,20 +13,23 @@ import {
   llmRouteModel,
 } from "../../shared/llm-vendor-defaults.js";
 import { wireReviewerAgent } from "./reviewer-wiring.js";
-import { inspectReviewerSettings } from "../../permissions/permission-settings-store.js";
+import { inspectReviewerSettings, permissionSettingsPath } from "../../permissions/permission-settings-store.js";
 import { formatJudgeModel, type JudgeModelRef } from "../../permissions/judge/judge-settings.js";
 import { judgeModelCatalogFrom } from "../../permissions/judge/judge-model-catalog.js";
+import { notifyPermissionSettingsUnreadable } from "./home-privacy-notice.js";
 import { wireJudgeAgent } from "./judge-wiring.js";
 import {
   bindManifestIntegrityLogging,
   manifestIntegrityState,
 } from "../../permissions/manifest-integrity.js";
 import { createLogger } from "../../lib/logger.js";
+import { registerShutdownHook } from "../../main/app-shutdown.js";
 import type { BootContext } from "../context.js";
 import { createRecentlyDeniedReplayResolver } from "../../permissions/reviewer/recently-denied-replay.js";
 import { errorMessage } from "../../shared/error-message.js";
 
 const log = createLogger("ave");
+const SETTINGS_RETRY_MS = 30_000;
 
 export async function wireReviewerAndPermissions(ctx: BootContext): Promise<void> {
   const {
@@ -143,6 +146,51 @@ export async function wireReviewerAndPermissions(ctx: BootContext): Promise<void
       } : {}),
     };
   };
+  // As last read. Nothing known yet counts as limited.
+  let knownBlockReads = true;
+  let settingsUnreadable = false;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  let quitting = false;
+  const stopRetry = () => {
+    clearTimeout(retry);
+    retry = undefined;
+  };
+  registerShutdownHook("permission-settings-retry", () => {
+    quitting = true;
+    stopRetry();
+  });
+  /** Wire again only once the file can be read: each rewire withdraws decisions in flight. */
+  const retryWhenReadable = () => {
+    stopRetry();
+    if (quitting) return;
+    const due = setTimeout(async () => {
+      let readable = false;
+      try {
+        readable = !(await inspectReviewerSettings()).unreadable;
+      } catch (err) {
+        log.warn({ err: errorMessage(err) }, "Permission settings could not be read again");
+      }
+      // A newer read or the quit came first: this one says nothing any more.
+      if (retry !== due) return;
+      if (!readable) return retryWhenReadable();
+      try {
+        await rewireReviewerAgent();
+      } catch (err) {
+        log.warn({ err: errorMessage(err) }, "Permission settings could not be applied again");
+        retryWhenReadable();
+      }
+    }, SETTINGS_RETRY_MS);
+    due.unref?.();
+    retry = due;
+  };
+  const settingsRead = (readable: boolean) => {
+    stopRetry();
+    if (!readable) {
+      if (!settingsUnreadable) void notifyPermissionSettingsUnreadable(permissionSettingsPath(), ctx);
+      retryWhenReadable();
+    }
+    settingsUnreadable = !readable;
+  };
   const rewireReviewerAgentNow = async (): Promise<void> => {
     const reconfiguration = permissionManager.beginReviewerReconfiguration();
     // Do not expose the previous permissive policy while the new revision is in flight.
@@ -153,8 +201,14 @@ export async function wireReviewerAndPermissions(ctx: BootContext): Promise<void
         ...settingsService.get("llm"),
         installedProviderPresets: settingsService.get("marketplace").installedProviderPresets ?? [],
       }),
-    );
-    permissionManager.setBlockReadsOutsideWorkingDirectories(judgeSettings.blockReads);
+    ).catch((err: unknown) => {
+      // The place of the file could not be trusted just now: the limit set above stays on.
+      settingsRead(false);
+      throw err;
+    });
+    knownBlockReads = judgeSettings.blockReads ?? knownBlockReads;
+    permissionManager.setBlockReadsOutsideWorkingDirectories(knownBlockReads);
+    settingsRead(judgeSettings.blockReads !== undefined);
     for (const issue of judgeSettings.issues) {
       log.warn({ issue }, "Permission judge configuration warning");
     }
