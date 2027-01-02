@@ -27,7 +27,7 @@ import { highlightText } from "../utils/html-preview.js";
 import { trustOriginLabel } from "../utils/trust-origin-label.js";
 import { isTurnStartEntry } from "../utils/classify-turn-entries.js";
 import { formatHhMm } from "../../../shared/format-time.js";
-import { TerminalObservationCommands, TerminalObservationPending, useTerminalObservation } from "./TerminalObservationContent.js";
+import { TerminalObservationCommands, TerminalObservationPending, awaitsObservation, type ObservedTool, useTerminalObservation } from "./TerminalObservationContent.js";
 import { BrowserToolPageLines, browserPageTrail } from "./BrowserToolPageLine.js";
 import { SafetyFilterSummary } from "./SafetyFilterNote.js";
 import { AssistantCard } from "./AssistantCard.js";
@@ -474,6 +474,10 @@ function useTranscriptState({
     return { reviews, attached, hasReviews: byCall.size > 0, refusedCommands, pageTrail: browserPageTrail(toolEntries, performance.timeOrigin) };
   }, [toolEntries, refusals]);
   const sandboxModesByToolUseId = useMemo(() => toolSandboxModes(terminalObservation.commands), [terminalObservation.commands]);
+  const commandRowShown = useMemo(() => {
+    const observed = new Set(terminalObservation.commands.map((command) => command.toolUseId));
+    return (tool: ObservedTool): boolean => observed.has(tool.toolUseId) || awaitsObservation(terminalObservation, tool);
+  }, [terminalObservation]);
 
   // Retry is unavailable while streaming, so steering cannot affect a live row.
   const hasSteering = useMemo(
@@ -489,14 +493,14 @@ function useTranscriptState({
     onToggleStar, onPreviewTarget, onOpenRoutine, onRunRoutine, runnableRoutineIds, scheduleRunRecords,
     openNativeContextMenu, selectMessage, captureMessage, hasAfterUserMessage, searchHighlight, handleEdit,
     showTokenCostBadge, viewMode, workGroupsForceOpen, processingDisplayLevel, terminalObservation,
-    sandboxModesByToolUseId,
+    sandboxModesByToolUseId, commandRowShown,
   }), [
     hasSteering, windowed, view, editor, t, activeVendor, currentSessionId, locale, debugStreamEnabled,
     editBusy, handleBranchFrom, handleEnterView, onEditSave, onFork, onRetryEffort, onReturnHere,
     onToggleStar, onPreviewTarget, onOpenRoutine, onRunRoutine, runnableRoutineIds, scheduleRunRecords,
     openNativeContextMenu, selectMessage, captureMessage, hasAfterUserMessage, searchHighlight, handleEdit,
     showTokenCostBadge, viewMode, workGroupsForceOpen, processingDisplayLevel, terminalObservation,
-    sandboxModesByToolUseId,
+    sandboxModesByToolUseId, commandRowShown,
   ]);
   return {
     bindings,
@@ -511,7 +515,7 @@ function renderTurn({
     onToggleStar, onPreviewTarget, onOpenRoutine, onRunRoutine, runnableRoutineIds, scheduleRunRecords,
     openNativeContextMenu, selectMessage, captureMessage, hasAfterUserMessage, searchHighlight, handleEdit,
     showTokenCostBadge, viewMode, workGroupsForceOpen, processingDisplayLevel, terminalObservation,
-    sandboxModesByToolUseId,
+    sandboxModesByToolUseId, commandRowShown,
 }: ReturnType<typeof useTranscriptState>["bindings"], inputs: TurnInputs): RenderedTurn {
   const { reviews, attached, refusedCommands, pageTrail } = inputs.tools;
   const { turn, last, firstRecord, summary, currentMatch, matches, stars } = inputs;
@@ -548,8 +552,8 @@ function renderTurn({
       return;
     }
     // A running shell call's commands arrive a moment after its row. Their place is kept from the start, so they move nothing when they come.
-    const starting = terminalObservation.sessionId ? tools.find((tool) => tool.status === "running" && (tool.name === "bash" || tool.name === "powershell")) : undefined;
-    if (starting) rendered.push(<TerminalObservationPending key={key} command={shellCommandText(starting.input)} />);
+    const starting = tools.find((tool) => awaitsObservation(terminalObservation, tool));
+    if (starting) rendered.push(<TerminalObservationPending key={key} command={shellCommandText(starting.input)} startedAt={starting.startedAt} />);
   };
   // Pages the agent opened, and what the safety filter held back, stay reachable below the turn's work, which folds away when the turn ends.
   const pushBrowserPages = (groups: ChatEntry[], key: string): void => {
@@ -596,6 +600,7 @@ function renderTurn({
           sessionId={currentSessionId}
           permissionReviews={reviews.get(entry)}
           sandboxModes={sandboxModesByToolUseId}
+          commandBelow={commandRowShown}
         />,
       );
       pushTerminalCommands([entry], `terminal-${entry.groupId}`);
@@ -972,6 +977,7 @@ function renderTurn({
                   sessionId={currentSessionId}
                   permissionReviews={reviews.get(e)}
                   sandboxModes={sandboxModesByToolUseId}
+                  commandBelow={commandRowShown}
                 />
               ),
             });

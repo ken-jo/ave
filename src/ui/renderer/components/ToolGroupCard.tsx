@@ -207,7 +207,7 @@ type ToolItem = Extract<ChatEntry, { kind: "tool_group" }>["tools"][number];
 function toolSourceLabel(tool: ToolItem): string | null {
   if (tool.source === "plugin") return `plugin:${tool.pluginId ?? "unknown"}`;
   if (tool.source === "mcp") return `mcp:${tool.mcpServerId ?? "unknown"}`;
-  if (tool.source === "builtin") return "builtin";
+  // An own tool needs no word for where it comes from.
   return null;
 }
 
@@ -305,11 +305,13 @@ function fileDiffFor(tool: ToolItem) {
 }
 
 /** Everything after the name of a tool row, for a row of its own and a row inside an open group alike. */
-function ToolRowTail({ tool, open, review, sandbox }: {
+function ToolRowTail({ tool, open, review, sandbox, commandBelow }: {
   tool: Extract<ChatEntry, { kind: "tool_group" }>["tools"][number];
   open: boolean;
   review: PermissionReviewEntry | undefined;
   sandbox: ToolSandboxDisplay | undefined;
+  /** The command's own row below says where it runs, its state and its time, so this row does not. */
+  commandBelow: boolean;
 }) {
   const isRunning = tool.status === "running";
   return (
@@ -317,7 +319,7 @@ function ToolRowTail({ tool, open, review, sandbox }: {
       {/* What comes later stands after what is already there, in the order it comes: the verdict, then where the call runs.
           So neither pushes anything aside when it arrives. */}
       {review && <PermissionReviewStatusCard entry={review} variant="attached" />}
-      <ToolSandboxBadge mode={sandbox} />
+      {commandBelow ? null : <ToolSandboxBadge mode={sandbox} />}
       {open ? null : <LiveOutputLine tools={[tool]} />}
       {/* State, time and the fold mark keep the row's right end from the first moment: a late label on the left cannot move them. */}
       {/* As tall as the verdict chip, so the row has its height before the chip comes. */}
@@ -325,9 +327,9 @@ function ToolRowTail({ tool, open, review, sandbox }: {
         {isRunning ? (
           <Loader size={12} />
         ) : (
-          tool.safetyFilter ? <SafetyFilterBadge mark={tool.safetyFilter} /> : <ToolStatusBadge status={tool.status} />
+          tool.safetyFilter ? <SafetyFilterBadge mark={tool.safetyFilter} /> : commandBelow ? null : <ToolStatusBadge status={tool.status} />
         )}
-        {isRunning
+        {commandBelow ? null : isRunning
           ? <RunningDurationBadge startedAt={tool.startedAt} />
           : <ToolDurationBadge durationMs={tool.durationMs} />}
         {open ? <ChevronDown className="h-3 w-3 flex-shrink-0" /> : <ChevronRight className="h-3 w-3 flex-shrink-0" />}
@@ -344,12 +346,14 @@ function SingleToolInline({
   sessionId,
   review,
   sandbox,
+  commandBelow,
 }: {
   control: TranscriptControl;
   tool: Extract<ChatEntry, { kind: "tool_group" }>["tools"][number];
   sessionId?: string;
   review?: PermissionReviewEntry;
   sandbox?: ToolSandboxDisplay;
+  commandBelow: boolean;
   reveal?: boolean;
   entryIndex?: number;
 }) {
@@ -417,7 +421,7 @@ function SingleToolInline({
           <span className="min-w-0 truncate font-medium">{getToolCallLabel(tool.name, tool.input)}</span>
           <ToolSourceBadge tool={tool} />
         </button>
-        <ToolRowTail tool={tool} open={open} review={review} sandbox={sandbox} />
+        <ToolRowTail tool={tool} open={open} review={review} sandbox={sandbox} commandBelow={commandBelow} />
       </div>
       <WorkflowOutputRefusal tool={tool} />
       <SafetyFilterNote mark={tool.safetyFilter} sessionId={sessionId} open={open} />
@@ -473,6 +477,7 @@ export const ToolGroupCard = memo(function ToolGroupCard({
   sessionId,
   permissionReviews,
   sandboxModes,
+  commandBelow,
 }: {
   control: TranscriptControl;
   group: Extract<ChatEntry, { kind: "tool_group" }>;
@@ -484,6 +489,8 @@ export const ToolGroupCard = memo(function ToolGroupCard({
   permissionReviews?: PermissionReviewsByToolUseId;
   /** Sandbox mode of each shell or terminal command, shown on its tool row. */
   sandboxModes?: ToolSandboxModesByToolUseId;
+  /** Whether a call's command has a row of its own below the card. */
+  commandBelow?: (tool: ToolItem) => boolean;
 }) {
   // All hooks must be declared before any conditional return (Rules of Hooks)
   const { t } = useTranslation();
@@ -521,6 +528,7 @@ export const ToolGroupCard = memo(function ToolGroupCard({
         sessionId={sessionId}
         review={permissionReviews?.get(group.tools[0].toolUseId)}
         sandbox={sandboxModes?.get(group.tools[0].toolUseId)}
+        commandBelow={commandBelow?.(group.tools[0]) ?? false}
       />
     );
   }
@@ -564,7 +572,7 @@ export const ToolGroupCard = memo(function ToolGroupCard({
         {uniqueSourceLabels && (
           <span
             className="max-w-[180px] shrink-0 truncate font-mono text-tiny opacity-70"
-            title={`tool sources: ${uniqueSourceLabels}`}
+            title={t("toolGroupCard.toolSourceTitle", { source: uniqueSourceLabels })}
           >
             {uniqueSourceLabels}
           </span>
@@ -612,7 +620,7 @@ export const ToolGroupCard = memo(function ToolGroupCard({
                     <span className="min-w-0 truncate">{getToolCallLabel(tool.name, tool.input)}</span>
                     <ToolSourceBadge tool={tool} />
                   </button>
-                  <ToolRowTail tool={tool} open={isExpanded} review={review} sandbox={sandboxModes?.get(tool.toolUseId)} />
+                  <ToolRowTail tool={tool} open={isExpanded} review={review} sandbox={sandboxModes?.get(tool.toolUseId)} commandBelow={commandBelow?.(tool) ?? false} />
                 </div>
                 <SafetyFilterNote mark={tool.safetyFilter} sessionId={sessionId} open={isExpanded} />
                 {isExpanded ? <LiveToolOutput tool={tool} /> : null}

@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { requestTerminalAt } from "../utils/app-shell-requests.js";
 import { Ban, CircleX } from "lucide-react";
 import { cn } from "../../../lib/utils.js";
+import { formatDuration, KOREAN_DURATION_UNITS } from "../../../lib/turn-summary-format.js";
 import { useTranslation } from "../../../i18n/react.js";
 import type { TranscriptView } from "../state/transcript-view.js";
 import { KeptDetails } from "./KeptDetails.js";
@@ -52,8 +53,28 @@ interface TerminalObservationView {
   error?: ObservationError;
 }
 
-function elapsedSeconds(command: TerminalObservedCommand, now: number): number {
-  return Math.max(0, Math.floor((command.status === "running" ? now - command.startedAt : command.durationMs) / 1_000));
+/** A command's state and time at the right end of its row: the one place that shows them. */
+function CommandProgress({ status, label, ms }: { status: TerminalObservedCommand["status"]; label: string; ms: number | undefined }) {
+  const { locale } = useTranslation();
+  const units = locale.startsWith("ko") ? KOREAN_DURATION_UNITS : undefined;
+  const running = status === "running";
+  const failed = status === "failed";
+  const unfinished = status === "cancelled" || status === "interrupted";
+  const seconds = Math.max(0, Math.floor((ms ?? 0) / 1_000));
+  return <>
+    <span data-testid="terminal-observation-status" className={cn("flex shrink-0 items-center gap-1 rounded",
+      running ? "text-agent" : "text-muted-foreground",
+      failed && "bg-destructive-wash px-1.5 text-foreground [&>svg]:text-destructive-fill",
+      unfinished && "bg-warning-wash px-1.5 text-foreground [&>svg]:text-warning-fill")}>
+      {running ? <span aria-hidden="true" className="ave-working-pulse h-1.5 w-1.5 shrink-0 rounded-full bg-current" />
+        : failed ? <CircleX aria-hidden="true" className="h-3 w-3 shrink-0" />
+          : unfinished ? <Ban aria-hidden="true" className="h-3 w-3 shrink-0" /> : null}
+      {label}
+    </span>
+    {ms === undefined ? null : <span className="shrink-0 tabular-nums text-muted-foreground" data-testid="terminal-observation-duration">
+      {running && seconds < 60 ? `${seconds}${units?.second ?? "s"}` : formatDuration(running ? seconds * 1_000 : ms, units)}
+    </span>}
+  </>;
 }
 
 /** One authenticated subscription per visible conversation transcript. `retryKey` changes as the conversation moves on (its transcript grows). A subscription main refused because no window hosts the
@@ -218,38 +239,35 @@ function useRunningClock(runningId: string | undefined): number {
 
 export type TerminalObservationState = ReturnType<typeof useTerminalObservation>;
 
+export type ObservedTool = { toolUseId: string; name: string; status: string };
+
+/** A running shell call whose commands have not arrived yet: {@link TerminalObservationPending} holds their place. */
+export function awaitsObservation({ sessionId, error, commands }: TerminalObservationState, tool: ObservedTool): boolean {
+  return sessionId !== undefined && error === undefined && tool.status === "running" && (tool.name === "bash" || tool.name === "powershell")
+    && !commands.some((command) => command.toolUseId === tool.toolUseId);
+}
+
 /**
  * The place of a shell call's commands before its first observation arrives: the same box as one running command, so the
  * section's coming moves nothing. It says nothing to a screen reader; the tool row above already says the call is running.
  */
-export function TerminalObservationPending({ command }: { command: string }) {
+export function TerminalObservationPending({ command, startedAt }: { command: string; startedAt?: number }) {
   const { t } = useTranslation();
+  const now = useRunningClock(command);
   return (
-    <section className="my-2 min-w-0 shrink-0 rounded border px-3 py-2" data-testid="terminal-observation-pending" aria-hidden="true">
-      <div className="flex min-w-0 items-center gap-2 rounded-md bg-agent/(--opacity-subtle) px-2.5 py-1.5 text-dense text-agent">
-        <span className="ave-working-pulse h-1.5 w-1.5 shrink-0 rounded-full bg-current" />
-        <span className="shrink-0 font-medium">{t("terminalObservation.running")}</span>
-        <span>·</span>
-        <span className="min-w-0 truncate font-mono">{command}</span>
+    <section className="my-2 min-w-0 shrink-0 rounded border px-3 py-1" data-testid="terminal-observation-pending" aria-hidden="true">
+      <span className="invisible mt-1 inline-block rounded px-1.5 py-0.5 text-dense font-medium">{t("terminalObservation.isolatedLabel")}</span>
+      <div className="flex flex-wrap items-center gap-2 py-1 text-dense">
+        <span className="text-muted-foreground">›</span>
+        <span className="min-w-0 flex-1 truncate font-mono">{command}</span>
+        <CommandProgress status="running" label={t("terminalObservation.status.running")} ms={startedAt === undefined ? undefined : now - startedAt} />
+        <span className="invisible flex w-full min-w-0 gap-2 pl-3 text-tiny">.</span>
       </div>
-      <ol className="mt-1">
-        <li className="min-w-0">
-          <span className="invisible mt-1 inline-block rounded px-1.5 py-0.5 text-dense font-medium">{t("terminalObservation.isolatedLabel")}</span>
-          <div className="py-1">
-            <div className="flex flex-wrap items-center gap-2 text-dense">
-              <span className="text-muted-foreground">›</span>
-              <span className="min-w-0 flex-1 truncate font-mono">{command}</span>
-              <span className="invisible flex w-full min-w-0 gap-2 pl-3 text-tiny">.</span>
-            </div>
-          </div>
-        </li>
-      </ol>
     </section>
   );
 }
 
 /** Read-only command presentation; callers select commands by their authenticated tool identity. */
-/** The one place for the words of a command's state, so the line on top and the command's own row say the same. */
 function commandStatusKey(command: TerminalObservedCommand): string {
   return command.cleanupUnverified ? "terminalObservation.stopUnconfirmed"
     : command.status === "running" && command.backgroundShellId ? "terminalObservation.backgroundRunning"
@@ -263,34 +281,15 @@ export function TerminalObservationCommands({ observation, commands = observatio
   const { sessionId, error } = observation;
   const running = commands.findLast((command) => command.status === "running");
   const now = useRunningClock(running?.id);
-  const latest = running ?? commands.at(-1);
-  if (!sessionId || (!latest && !error)) return null;
-  const failed = latest?.status === "failed";
-  const unfinished = latest?.status === "cancelled" || latest?.status === "interrupted" || latest?.status === "not-run";
+  if (!sessionId || (commands.length === 0 && !error)) return null;
   return (
-    <section className="my-2 min-w-0 shrink-0 rounded border px-3 py-2" data-testid="terminal-observation-content"
+    <section className="my-2 min-w-0 shrink-0 rounded border px-3 py-1" data-testid="terminal-observation-content"
       aria-label={t("terminalObservation.title")}>
-      <div role={error ? "alert" : "status"} data-testid="terminal-observation-live-strip"
-        className={cn("flex min-w-0 items-center gap-2 rounded-md bg-agent/(--opacity-subtle) px-2.5 py-1.5 text-dense text-agent",
-          unfinished && "bg-warning-wash text-foreground [&>svg]:text-warning-fill",
-          (error || failed) && "bg-destructive-wash text-foreground [&>svg]:text-destructive-fill")}>
-        {error ? null : failed || unfinished
-          // The sign takes the width of the dot, so the words keep their place.
-          ? (failed ? <CircleX aria-hidden="true" className="-mx-0.75 h-3 w-3 shrink-0" /> : <Ban aria-hidden="true" className="-mx-0.75 h-3 w-3 shrink-0" />)
-          : <span aria-hidden="true" className={cn("h-1.5 w-1.5 shrink-0 rounded-full bg-current", running && "ave-working-pulse")} />}
-        <span className="shrink-0 font-medium" data-testid="terminal-observation-status">
-          {error ? t(error === "resync-required" ? "terminalObservation.resyncRequired" : "terminalObservation.error")
-            : running ? t("terminalObservation.running")
-              : latest?.status === "not-run" ? t("terminalObservation.notRun")
-                : latest && (failed || unfinished) ? t(commandStatusKey(latest)) : t("terminalObservation.completed")}
-        </span>
-        {!error && latest ? <>
-          <span aria-hidden="true">·</span>
-          <span className="min-w-0 truncate font-mono" title={latest.command} data-testid="terminal-observation-command">{latest.command}</span>
-          <span className="ml-auto shrink-0 font-mono" data-testid="terminal-observation-duration">· {elapsedSeconds(latest, now)}s</span>
-        </> : null}
+      {error ? <div role="alert" data-testid="terminal-observation-error" className="my-1 rounded-md bg-destructive-wash px-2.5 py-1.5 text-dense font-medium text-foreground">
+        {t(error === "resync-required" ? "terminalObservation.resyncRequired" : "terminalObservation.error")}
       </div>
-      {!error ? <ol className="mt-1 max-h-44 overflow-y-auto" data-testid="terminal-observation-commands">
+        // Reversed, so a long list stands at its newest command.
+        : <div className="flex max-h-44 flex-col-reverse overflow-y-auto"><ol data-testid="terminal-observation-commands">
         {commands.map((command) => <li key={command.id} className="min-w-0 border-b last:border-b-0">
           <span className={cn("mt-1 inline-block rounded px-1.5 py-0.5 text-dense font-medium", command.sandbox.mode === "unconfined" ? "bg-primary/(--opacity-subtle) text-primary" : "bg-agent/(--opacity-subtle) text-agent")}
             title={command.route ? commandRouteBackendDetail(command.route, t) : undefined}
@@ -315,8 +314,7 @@ export function TerminalObservationCommands({ observation, commands = observatio
               {command.outputAvailability === "withheld-user-input"
                 ? <span className="shrink-0 text-muted-foreground" data-testid="terminal-observation-withheld-marker">{t("terminalObservation.outputWithheldShort")}</span> : null}
               {command.status === "not-run" ? null
-                : <span className="shrink-0 text-muted-foreground">{t(commandStatusKey(command))}</span>}
-              <span className="shrink-0 font-mono text-muted-foreground">{elapsedSeconds(command, now)}s</span>
+                : <CommandProgress status={command.status} label={t(commandStatusKey(command))} ms={command.status === "running" ? now - command.startedAt : command.durationMs} />}
               <span className="flex w-full min-w-0 gap-2 pl-3 text-tiny text-muted-foreground">
                 <span className="min-w-0 flex-1 truncate font-mono" title={command.cwd} data-testid="terminal-observation-cwd">{command.cwd}</span>
                 {command.timedOut
@@ -362,7 +360,7 @@ export function TerminalObservationCommands({ observation, commands = observatio
             </div>
           </KeptDetails>
         </li>)}
-      </ol> : null}
+      </ol></div>}
     </section>
   );
 }

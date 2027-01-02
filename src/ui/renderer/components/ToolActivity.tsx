@@ -346,10 +346,11 @@ function formatStartedAt(startedAt: number): string {
   return new Date(startedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
-function toolCallSourceLabel(call: ToolCallActivityItem): string {
+/** Where a call's tool comes from; an own tool needs no word for it. */
+function toolCallSourceLabel(call: ToolCallActivityItem): string | null {
   if (call.pluginId) return `plugin:${call.pluginId}`;
   if (call.mcpServerId) return `mcp:${call.mcpServerId}`;
-  return call.source;
+  return call.source === "builtin" ? null : call.source;
 }
 
 function ToolCallRow({ call }: { call: ToolCallActivityItem }) {
