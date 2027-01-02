@@ -9,7 +9,8 @@ export interface ConversationShellRouteSelection {
 }
 
 export class ConversationShellRouteStore {
-  private readonly sessions = new Map<string, "host">();
+  /** Who turned it off (the conversation itself, or a remote connection in it; see `PermissionManager.holdersFor`), with the conversation. */
+  private readonly sessions = new Map<string, string>();
 
   private readonly selections = new Map<string, Set<AbortController>>();
 
@@ -36,25 +37,25 @@ export class ConversationShellRouteStore {
     for (const controller of active ?? []) controller.abort(new ConversationShellRouteChangedError());
   }
 
-  get(sessionId: string): ConversationShellRoute {
-    return this.sessions.get(sessionId) ?? "contained";
+  get(holder: string): ConversationShellRoute {
+    return this.sessions.has(holder) ? "host" : "contained";
   }
 
-  set(sessionId: string, route: ConversationShellRoute): boolean {
+  set(sessionId: string, route: ConversationShellRoute, holder = sessionId): boolean {
     if (!sessionId.trim()) throw new Error("Conversation shell route requires a session");
-    if (this.get(sessionId) === route) return false;
-    if (route === "host") this.sessions.set(sessionId, route);
-    else if (route === "contained") this.sessions.delete(sessionId);
+    if (this.get(holder) === route) return false;
+    if (route === "host") this.sessions.set(holder, sessionId);
+    else if (route === "contained") this.sessions.delete(holder);
     else throw new Error("Invalid conversation shell route");
     this.invalidate(sessionId);
     return true;
   }
 
-  clearMatching(matches: (sessionId: string) => boolean): boolean {
+  clearMatching(matches: (holder: string) => boolean): boolean {
     let cleared = false;
-    for (const sessionId of this.sessions.keys()) {
-      if (!matches(sessionId)) continue;
-      this.sessions.delete(sessionId);
+    for (const [holder, sessionId] of this.sessions) {
+      if (!matches(holder)) continue;
+      this.sessions.delete(holder);
       this.invalidate(sessionId);
       cleared = true;
     }

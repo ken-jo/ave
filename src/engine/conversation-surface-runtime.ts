@@ -46,6 +46,16 @@ function createConversationPublicationBarrier(primary: ConversationActivityCoord
   };
 }
 
+/** The messages that wait in a window of this computer, for the phone page that shows the same conversation. */
+interface WaitingMessages {
+  /** `held`: a Stop or a failed answer keeps them until the person goes on. */
+  waiting(): { readonly count: number; readonly held: boolean };
+  /** The running turn is being stopped: nothing that waits is sent after it. */
+  pauseForStop(): void;
+  /** The person sent a message from the page: once it is answered, what waits goes on. */
+  releaseAfterAnswer(): void;
+}
+
 export interface ConversationSurfaceRuntime {
   readonly timeline: PlatformConversationTimeline;
   replay?: LiveChatHistory["replay"];
@@ -56,6 +66,8 @@ export interface ConversationSurfaceRuntime {
   readonly publication: ReturnType<typeof createConversationPublicationBarrier>;
   /** Live public-turn ownership; only a matching host actor/share can cancel. */
   readonly turns: ConversationTurnRegistry;
+  /** Absent until a window shows the conversation; only a window can hold waiting messages. */
+  waitingMessages?: (sessionId: string) => WaitingMessages | undefined;
 }
 
 export function createConversationSurfaceRuntime(): ConversationSurfaceRuntime {

@@ -1,3 +1,4 @@
+import type { ExtensionStartChoice } from "./permissions-events.js";
 import type { StageGateDecideInput, StageJoinDecideInput, StageOutputRetryInput, WorkPlanApprovalStatus, WorkPlanDecideInput } from "./work-board-types.js";
 import type { RequestedOutputCardChoice, RequestedOutputCardView } from "./requested-output-card.js";
 import type { RoutineRecord } from "./routines-types.js";
@@ -17,6 +18,17 @@ export interface TailnetRequestedOutputDecision {
   decision: "approve" | "reject";
 }
 
+/** One answer for each question in its order, or the card passed over as a whole. */
+type QuestionCardAnswer = { requestId: string } & (
+  | { dismissed: true; answers?: undefined }
+  | { dismissed?: undefined; answers: readonly { choice?: string; choices?: string[]; freeText?: string }[] });
+
+/** A question of the assistant as the page draws it. */
+interface QuestionCardView {
+  readonly requestId: string;
+  readonly questions: readonly { question: string; choices: readonly string[]; recommendedIndex?: number; allowMultiple?: boolean; allowFreeText?: boolean; placeholder?: string }[];
+}
+
 type TailnetWorkObjectDecision =
   | { kind: "plan"; itemId: number; input: WorkPlanDecideInput }
   | { kind: "stage"; itemId: number; input: StageGateDecideInput }
@@ -25,7 +37,9 @@ type TailnetWorkObjectDecision =
   | { kind: "create-and-run"; input: TemplateVersionPin & { projectRoot?: string; title: string; detail?: string } }
   | { kind: "schedule-attachment"; input: ScheduleAttachmentRequest }
   | { kind: "requested-output"; input: TailnetRequestedOutputDecision }
-  | { kind: "output-execution-card"; input: { handle: string; choice: RequestedOutputCardChoice } }
+  | { kind: "output-execution-card"; input: { handle: string; choice: RequestedOutputCardChoice; starts?: Readonly<Record<string, ExtensionStartChoice>> } }
+  | { kind: "question-card"; input: QuestionCardAnswer }
+  | { kind: "isolation"; input: { off: boolean } }
   | { kind: "output-retry"; itemId: number; input: StageOutputRetryInput };
 
 /** Same-origin POST with the Web session cookie and CSRF header. Reuse the UUID for a retry of the same submission. */
@@ -76,12 +90,17 @@ export interface TailnetWorkReviewSnapshot {
   readonly scope: string;
   readonly workReviews?: readonly TailnetWorkReview[];
   readonly outputCards?: readonly RequestedOutputCardView[];
+  readonly questionCards?: readonly QuestionCardView[];
+  /** Whether the commands of a turn from this page run without isolation. Absent where the person cannot choose it. */
+  readonly isolationOff?: boolean;
+  /** What waits at this computer; `held` until the person goes on after a Stop or a failed answer. */
+  readonly waitingMessages?: { readonly count: number; readonly held: boolean };
   readonly outputRetries?: readonly { itemId: number; input: StageOutputRetryInput; summary: string; detail?: string; refusal?: string }[];
 }
 
 export type TailnetWorkDecisionResponse =
   | { ok: true; kind: "plan" | "stage"; status: Exclude<WorkPlanApprovalStatus, "pending"> }
-  | { ok: true; kind: "join" | "requested-output" | "output-execution-card" | "output-retry" }
+  | { ok: true; kind: "join" | "requested-output" | "output-execution-card" | "question-card" | "output-retry" | "isolation" }
   | { ok: true; kind: "template-confirmation"; pin: TemplateVersionPin }
   | { ok: true; kind: "create-and-run"; itemId: number; runId: string }
   | { ok: true; kind: "schedule-attachment"; attachmentId: string; scheduleId: string }

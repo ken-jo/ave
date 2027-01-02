@@ -1,11 +1,12 @@
 import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { applyUnansweredCardCloseMinutes, DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES } from "../../shared/unanswered-card-close.js";
 import {
   AskUserQuestionGate,
   IPC_ASK_USER_QUESTION_TIMEOUT,
 } from "../ask-user-question-gate.js";
 import { MAX_FREE_TEXT_LENGTH } from "../../shared/ask-user-question-limits.js";
-import { makeMockWebContents } from "../../__tests__/test-helpers.js";
+import { makeMockWebContents, settledProbe } from "../../__tests__/test-helpers.js";
 
 function questionGate() {
   const wc = makeMockWebContents();
@@ -64,6 +65,11 @@ describe("AskUserQuestionGate — timeout path", () => {
     expect(overflow.dismissed).toBe(true);
     // Pending count unchanged — the overflow never registered.
     expect(gate.pendingCount).toBe(5);
+    // The cap is the asking conversation's own: questions that wait in one conversation, perhaps without end, do not
+    // refuse another conversation's question.
+    const other = gate.ask({ ...single("other conversation"), sessionId: "session-2" });
+    expect(gate.pendingCount).toBe(6);
+    slots.push(other);
     // Cleanup so unrelated timers don't leak.
     gate.disposeAll();
     await Promise.allSettled(slots);
@@ -147,6 +153,66 @@ describe("AskUserQuestionGate — timeout path", () => {
     );
     gate.disposeAll();
     await slot;
+  });
+});
+
+// The person's setting for unanswered cards (owner decision 2027-01-02): the same value the approval gate reads.
+describe("when an unanswered question card closes", () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { applyUnansweredCardCloseMinutes(DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES); vi.useRealTimers(); });
+  const settled = settledProbe;
+  const gateBySetting = () => { const wc = makeMockWebContents(); return { wc, gate: new AskUserQuestionGate(testSurface(wc)) }; };
+
+  it.each([1, 5, 10] as const)("closes it after %s minutes and not a moment before, dismissed", async (minutes) => {
+    applyUnansweredCardCloseMinutes(minutes);
+    const { wc, gate } = gateBySetting();
+    const pending = gate.ask(single("continue?"));
+    const done = settled(pending);
+    await vi.advanceTimersByTimeAsync(minutes * 60_000 - 1);
+    expect(done()).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await pending).toMatchObject({ dismissed: true });
+    expect(wc.send.mock.calls.some((call) => call[0] === IPC_ASK_USER_QUESTION_TIMEOUT)).toBe(true);
+  });
+
+  it("never closes it by default: no timer is set, and it still stands after a month", async () => {
+    const { gate } = gateBySetting();
+    const timers = vi.getTimerCount();
+    const pending = gate.ask(single("continue?"));
+    const done = settled(pending);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(timers);
+    await vi.advanceTimersByTimeAsync(31 * 24 * 60 * 60_000);
+    expect(done()).toBe(false);
+    expect(gate.pendingCount).toBe(1);
+    // What ends it then: the person's stop of the answer (the turn's signal), the answer, or the app's quit.
+    gate.disposeAll();
+    expect(await pending).toMatchObject({ dismissed: true });
+  });
+
+  it("ends a question that never closes when the person stops the answer", async () => {
+    const { gate } = gateBySetting();
+    const stop = new AbortController();
+    const pending = gate.ask({ ...single("continue?"), abortSignal: stop.signal });
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60_000);
+    stop.abort();
+    expect(await pending).toMatchObject({ dismissed: true });
+    expect(gate.pendingCount).toBe(0);
+  });
+
+  it("leaves an open question with the time it opened with when the setting changes", async () => {
+    applyUnansweredCardCloseMinutes(5);
+    const { gate } = gateBySetting();
+    const opened = gate.ask(single("opened at five"));
+    const openedDone = settled(opened);
+    applyUnansweredCardCloseMinutes(0);
+    const later = gate.ask(single("opened at never"));
+    const laterDone = settled(later);
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(openedDone()).toBe(true);
+    expect(laterDone()).toBe(false);
+    gate.disposeAll();
+    await later;
   });
 });
 

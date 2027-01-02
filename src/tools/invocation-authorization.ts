@@ -22,7 +22,7 @@ import {
   type InitialPermission,
   type PermissionCheckResult,
 } from "../permissions/permission-manager.js";
-import { admitApprovalAnswer, answeredApprovalProvenance, approvalReasonFields, approvalRequestTarget, approvalTargetAbsence, HOST_PROVENANCE, isHostApprovalCancelledDecision, isHostApprovalRejectedDecision, RULE_PROVENANCE, type ApprovalDecision, type LinkedApprovalTarget } from "../permissions/approval-gate.js";
+import { admitApprovalAnswer, answeredApprovalProvenance, approvalReasonFields, approvalRequestTarget, approvalTargetAbsence, HOST_PROVENANCE, pageOnlyRefusalText, isHostApprovalCancelledDecision, isHostApprovalRejectedDecision, RULE_PROVENANCE, type ApprovalDecision, type LinkedApprovalTarget } from "../permissions/approval-gate.js";
 import type { PermissionEvaluationContext } from "../permissions/evaluation-context.js";
 import type {
   HostShellExecutionPlan,
@@ -1326,7 +1326,7 @@ export async function authorizeToolInvocation(
               log.warn(`deny-always for ${toolUse.name} was not saved; it lasts at most this session: ${errorMessage(error)}`);
             }
           }
-          const msg = hostFailure?.content ?? (permissionResult.decision === "deny" ? permissionResult.reason : t("be_executor.approvalDeniedByUser", {
+          const msg = hostFailure?.content ?? pageOnlyRefusalText(decision, toolUse.name) ?? (permissionResult.decision === "deny" ? permissionResult.reason : t("be_executor.approvalDeniedByUser", {
             name: toolUse.name,
           }));
           const durationMs = Date.now() - startTime;

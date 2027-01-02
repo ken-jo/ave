@@ -1,6 +1,7 @@
 import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { trackInvocationCorrelations, collectPermissionEvents } from "../../__tests__/support/permission-events.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { applyUnansweredCardCloseMinutes, DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES } from "../../shared/unanswered-card-close.js";
 import { existsSync, mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,6 +24,7 @@ import { userPermissionContext } from "./tool-context-fixture.js";
 const invocationCorrelationId = trackInvocationCorrelations();
 
 describe("tool approval expiration attribution", () => {
+  // These rows were written for cards that close after five minutes; that is now one choice of the person's setting.
   let root: string;
   let workspace: string;
   let previousHome: string | undefined;
@@ -31,6 +33,7 @@ describe("tool approval expiration attribution", () => {
   let gate: ApprovalGate | undefined;
 
   beforeEach(async () => {
+    applyUnansweredCardCloseMinutes(5);
     root = mkdtempSync(join(tmpdir(), "averoval-expiry-"));
     workspace = join(root, "workspace");
     mkdirSync(workspace);
@@ -42,7 +45,7 @@ describe("tool approval expiration attribution", () => {
 
   });
 
-  afterEach(async () => {
+  afterEach(async () => { applyUnansweredCardCloseMinutes(DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES);
     logs.restore();
     gate?.disposeAll();
     gate = undefined;

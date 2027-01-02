@@ -1,5 +1,6 @@
 /** Wire reviewer policy, permission broadcasts, and integrity reporting; retain rewireReviewerAgent for settings and authentication changes. */
 import { createSerialQueue } from "../../lib/serial-queue.js";
+import { applyUnansweredCardCloseMinutes, DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES } from "../../shared/unanswered-card-close.js";
 import { endWaitingShells } from "../../tools/waiting-shells.js";
 import { sendToWindow } from "../../ipc/safe-send.js";
 import { broadcastPermissionConfigChangedFromHost } from "../permission-config-broadcast.js";
@@ -38,11 +39,13 @@ export async function wireReviewerAndPermissions(ctx: BootContext): Promise<void
     subscriptionProviderFactory,
   } = ctx;
 
-  const applyOwnerAwayAutoSkip = () => ctx.approvalGate.setOwnerAwayAutoSkipMinutes(
-    settingsService.get("permissions")?.ownerAwayAutoSkipMinutes ?? 0,
+  // One value for both kinds of card and for a command's waiting for answers. Each reads it when a card opens or a command
+  // starts, so a change never touches an open card or a running command.
+  const applyUnansweredCardClose = () => applyUnansweredCardCloseMinutes(
+    settingsService.get("permissions")?.unansweredCardCloseMinutes ?? DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES,
   );
-  applyOwnerAwayAutoSkip();
-  settingsService.onChanged("permissions", applyOwnerAwayAutoSkip);
+  applyUnansweredCardClose();
+  settingsService.onChanged("permissions", applyUnansweredCardClose);
 
   // Apply visibility deny rules after the registry exists; permission services must already exist for plugin construction.
   toolRegistry.setDenyRules(permissionManager.getVisibilityDenyRules());

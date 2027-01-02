@@ -44,7 +44,8 @@ describe("external tool remembered identity", () => {
     original.name = "replacement";
     expect(registered.approvalMemoryScope?.({})).toEqual({ kind: "mcp-tool", serverId: "catalog", toolName: "original" });
     await registered.execute({ value: "first" }, { cwd: "/workspace", extraAllowedDirectories: [], metadata: {} });
-    expect(call).toHaveBeenCalledWith("original", { value: "first" });
+    // The third argument is the end of the call that asked; this direct call has none.
+    expect(call).toHaveBeenCalledWith("original", { value: "first" }, undefined);
     const left = mcpToolToTool("a:b", "entry", schema("c"), call);
     const right = mcpToolToTool("a", "entry", schema("b:c"), call);
     expect(left.approvalCacheKey?.({})).not.toBe(right.approvalCacheKey?.({}));
@@ -142,8 +143,8 @@ describe("external tool per-tool approval execution", () => {
     expect((await run(entry.tool.name, "first")).is_error).not.toBe(true);
     expect((await run(entry.tool.name, "second")).is_error).not.toBe(true);
     expect(cards).toHaveLength(1);
-    expect(entry.call).toHaveBeenNthCalledWith(1, "update", { value: "first" });
-    expect(entry.call).toHaveBeenNthCalledWith(2, "update", { value: "second" });
+    expect(entry.call).toHaveBeenNthCalledWith(1, "update", { value: "first" }, expect.any(AbortSignal));
+    expect(entry.call).toHaveBeenNthCalledWith(2, "update", { value: "second" }, expect.any(AbortSignal));
   });
 
   it.each(["strict", "auto"] as const)("uses explicit tool consent before further review in %s mode", async (mode) => {

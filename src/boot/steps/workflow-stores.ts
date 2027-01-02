@@ -111,6 +111,7 @@ export async function setupWorkflowStores(
     resolveQuestionSurface ?? (() => null),
     undefined,
     notificationService,
+    approvalGate,
   );
   const subAgentRunnerRef: { fn: SubAgentRunner | undefined } = { fn: undefined };
   // Read the loops at call time: they are wired after this step.

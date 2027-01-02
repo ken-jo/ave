@@ -1,5 +1,6 @@
 /** The settings an opened screen gets. Everything starts as the default, and only what is named here is this computer's own:
  * no key, sign-in, address of a model or path of a store can get through by being added elsewhere. */
+import { REMOTE_SECURITY_FEATURES } from "../shared/remote-environment-access.js";
 import { DEFAULT_SETTINGS } from "../data/settings-defaults.js";
 import type { RendererSettingsSnapshot } from "../ipc/domains/settings.js";
 import type { LLMVendorSettingsMap } from "../shared/llm-vendor-defaults.js";
@@ -15,6 +16,10 @@ export function settingsForRemoteScreen(settings: RendererSettingsSnapshot, layo
   const { chat, llm, system } = settings;
   return {
     ...defaults,
+    features: {
+      ...defaults.features,
+      ...Object.fromEntries(REMOTE_SECURITY_FEATURES.flatMap((key) => settings.features?.[key] === undefined ? [] : [[key, settings.features[key]]])),
+    },
     appearance: settings.appearance,
     workBoard: settings.workBoard,
     ...(settings.permissions && { permissions: settings.permissions }),

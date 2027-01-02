@@ -108,7 +108,7 @@ describe("PermissionsTab delegated action policy", () => {
     await renderPermissionsTab();
     expect(screen.queryByTestId("parent-adjudication-toggle")).toBeNull();
     expect(screen.queryByTestId("parent-adjudication-background-escalation-select")).toBeNull();
-    expect(screen.getByTestId("owner-away-auto-skip")).toHaveValue(0);
+    expect(screen.getByTestId("unanswered-card-close")).toHaveValue("0");
     expect(aveApi.updateSettings).not.toHaveBeenCalled();
     expect(ave.permission.reviewerDispatch).toHaveBeenCalledWith("show");
   });

@@ -1,5 +1,6 @@
 /** What the screen of an opened computer may ask of it. Closed: a name that is not here is refused, and an event that is not here is not sent. */
 import { CHANNELS, PERMISSIONS, SETTINGS, UI, WORK_BOARD } from "../contract/app-contract.js";
+import { isRecord } from "./is-record.js";
 
 export const REMOTE_CALLS: ReadonlySet<string> = new Set([
   // Conversations: find, open, read, start, write, stop.
@@ -44,6 +45,9 @@ export const REMOTE_CALLS: ReadonlySet<string> = new Set([
   // What the frame around them shows.
   PERMISSIONS.getMode,
   PERMISSIONS.getConversationShellRoute,
+  // Isolation, for that conversation and for the app (owner decision 2027-01-02). `remoteCallAllowed` keeps every other security setting here.
+  PERMISSIONS.setConversationShellRoute,
+  PERMISSIONS.updateSecuritySettings,
   PERMISSIONS.sandboxCapability,
   CHANNELS.app.info,
   CHANNELS.bootstrap.statusGet,
@@ -54,7 +58,22 @@ export const REMOTE_CALLS: ReadonlySet<string> = new Set([
 ]);
 
 /** Carried out only on a real press of the person at the other computer, which that computer's own main process vouches for. */
-export const REMOTE_PRESSED_CALLS: ReadonlySet<string> = new Set([CHANNELS.artifactShare.start]);
+export const REMOTE_PRESSED_CALLS: ReadonlySet<string> = new Set([
+  CHANNELS.artifactShare.start, PERMISSIONS.setConversationShellRoute, PERMISSIONS.updateSecuritySettings,
+]);
+
+/** The isolation of shell commands, and that of extensions, hooks and MCP servers. */
+export const REMOTE_SECURITY_FEATURES = ["osToolSandbox", "pluginWorkerConfinement"] as const;
+
+/** Whether a listed call may be carried out with these arguments. */
+export function remoteCallAllowed(channel: string, args: readonly unknown[]): boolean {
+  if (!REMOTE_CALLS.has(channel)) return false;
+  if (channel !== PERMISSIONS.updateSecuritySettings) return true;
+  const [asked] = args;
+  const patch = isRecord(asked) ? asked.patch : undefined;
+  return isRecord(patch) && Object.keys(patch).join() === "features" && isRecord(patch.features)
+    && Object.keys(patch.features).every((key) => (REMOTE_SECURITY_FEATURES as readonly string[]).includes(key));
+}
 
 /** What a person presses that stays at the opened computer. Its controls do not all say so when it fails, so the page does. */
 export const REMOTE_REFUSALS_SAID: ReadonlySet<string> = new Set([
@@ -78,6 +97,8 @@ export const REMOTE_EMPTY_ANSWERS: ReadonlyMap<string, unknown> = new Map<string
   [CHANNELS.prompts.list, { prompts: [], templates: [] }],
   [CHANNELS.prompts.listSummaries, { prompts: [] }],
   [WORK_BOARD.setProjectScope, false],
+  // A changed setting may wait for a restart, and the dialog that offers it says where that is possible.
+  [CHANNELS.app.relaunch, { ok: false, error: "only-at-this-computer" }],
   // "Not shown by this computer": the screen then hides that part.
   [CHANNELS.preview.observationAck, { ok: false, error: "unauthorized" }],
   [CHANNELS.browserWorkspace.getState, {

@@ -13,6 +13,8 @@ import { Button } from "../../../components/ui/button.js";
 import { Switch } from "../../../components/ui/switch.js";
 import { Input } from "../../../components/ui/input.js";
 import { Label } from "../../../components/ui/label.js";
+import { NativeSelect, NativeSelectOption } from "../../../components/ui/native-select.js";
+import { DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES, isUnansweredCardCloseMinutes, UNANSWERED_CARD_CLOSE_MINUTES, type UnansweredCardCloseMinutes } from "../../../shared/unanswered-card-close.js";
 import { RadioGroup, RadioGroupItem } from "../../../components/ui/radio-group.js";
 import {
   Select,
@@ -54,7 +56,6 @@ import {
 } from "../../../shared/sandbox-capability-info.js";
 import { PERMISSION_REVIEWER_FRAMEWORK } from "../../../shared/permission-reviewer-framework.js";
 import { RecentlyDeniedPanel } from "../components/permissions/RecentlyDeniedPanel.js";
-import { isOwnerAwayAutoSkipMinutes, OWNER_AWAY_AUTO_SKIP_MAX_MINUTES } from "../../../shared/owner-away-permission.js";
 import { PermissionJudgeContent } from "../components/permissions/PermissionJudgeContent.js";
 import { EgressGrantsList } from "../components/permissions/EgressGrantsList.js";
 import { UpstreamProxySettings } from "../components/permissions/UpstreamProxySettings.js";
@@ -445,10 +446,9 @@ export function PermissionsTab({
   // "unknown" until the first host read lands, and whenever the host reports a mode this tab cannot name: no radio is selected rather than a wrong one.
   const [mode, setMode] = useState<ExecutionModeDisplay>("unknown");
   const [modeBusy, setModeBusy] = useState(false);
-  const [ownerAwayAutoSkipMinutes, setOwnerAwayAutoSkipMinutes] = useState(0);
-  const [ownerAwayBusy, setOwnerAwayBusy] = useState(false);
-  const [ownerAwayRevision, setOwnerAwayRevision] = useState(0);
-  const [ownerAwayError, setOwnerAwayError] = useState<string | null>(null);
+  const [unansweredCardClose, setUnansweredCardClose] = useState<UnansweredCardCloseMinutes>(DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES);
+  const [unansweredCardCloseBusy, setUnansweredCardCloseBusy] = useState(false);
+  const [unansweredCardCloseError, setUnansweredCardCloseError] = useState<string | null>(null);
 
   // ── Explicit Approval Policy ──────────────────────
   const [requireExplicit, setRequireExplicit] = useState(true);
@@ -591,7 +591,8 @@ export function PermissionsTab({
         setReviewerModeInvalid(reviewerRes.fault?.kind === "reviewer-mode-invalid");
       }),
       settle("settings", () => getApi().getSettings(), (settingsRes) => {
-        setOwnerAwayAutoSkipMinutes(settingsRes.permissions?.ownerAwayAutoSkipMinutes ?? 0);
+        const stored = settingsRes.permissions?.unansweredCardCloseMinutes;
+        setUnansweredCardClose(isUnansweredCardCloseMinutes(stored) ? stored : DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES);
         setSandboxEnabled(settingsRes.features?.osToolSandbox ?? false);
         setIncludeRepository(settingsRes.features?.includeEnclosingRepository !== false);
         setLocalPortsEnabled(settingsRes.features?.isolatedCommandLocalPorts === true);
@@ -827,34 +828,25 @@ export function PermissionsTab({
     }
   };
 
-  const handleOwnerAwayAutoSkip = async (value: number) => {
-    if (ownerAwayBusy) return;
-    setOwnerAwayError(null);
-    if (!isOwnerAwayAutoSkipMinutes(value)) {
-      setOwnerAwayError(t("permissionsTab.ownerAwayInvalid", { max: OWNER_AWAY_AUTO_SKIP_MAX_MINUTES }));
-      setOwnerAwayRevision((revision) => revision + 1);
-      return;
-    }
-    if (value === ownerAwayAutoSkipMinutes) {
-      setOwnerAwayRevision((revision) => revision + 1);
-      return;
-    }
-    setOwnerAwayBusy(true);
+  /** The select shows what the host holds: it moves only when the host has taken the new value. */
+  const handleUnansweredCardClose = async (value: number) => {
+    if (unansweredCardCloseBusy || !isUnansweredCardCloseMinutes(value) || value === unansweredCardClose) return;
+    setUnansweredCardCloseError(null);
+    setUnansweredCardCloseBusy(true);
     try {
-      const result = await getApi().updateSettings({ permissions: { ownerAwayAutoSkipMinutes: value } });
+      const result = await getApi().updateSettings({ permissions: { unansweredCardCloseMinutes: value } });
       if (isIpcErrorResult(result)) {
-        setOwnerAwayError(ipcFailureText("owner-away auto-skip", result, t("permissionsTab.ownerAwaySaveFailed")));
+        setUnansweredCardCloseError(ipcFailureText("unanswered-card close", result, t("permissionsTab.unansweredCardCloseSaveFailed")));
       } else {
-        const applied = result.permissions?.ownerAwayAutoSkipMinutes;
-        if (!isOwnerAwayAutoSkipMinutes(applied)) throw new Error("Invalid owner-away setting returned by host");
-        setOwnerAwayAutoSkipMinutes(applied);
+        const applied = result.permissions?.unansweredCardCloseMinutes;
+        if (!isUnansweredCardCloseMinutes(applied)) throw new Error("Invalid unanswered-card setting returned by host");
+        setUnansweredCardClose(applied);
       }
     } catch (error) {
-      console.warn("[ave] permissions: owner-away auto-skip failed:", errorMessage(error));
-      setOwnerAwayError(t("permissionsTab.ownerAwaySaveFailed"));
+      console.warn("[ave] permissions: unanswered-card close failed:", errorMessage(error));
+      setUnansweredCardCloseError(t("permissionsTab.unansweredCardCloseSaveFailed"));
     } finally {
-      setOwnerAwayRevision((revision) => revision + 1);
-      setOwnerAwayBusy(false);
+      setUnansweredCardCloseBusy(false);
     }
   };
 
@@ -1665,28 +1657,25 @@ export function PermissionsTab({
             <span className="text-body-sm">{requireExplicit ? t("permissionsTab.policyEnabled") : t("permissionsTab.policyDisabled")}</span>
             {policyManaged && <span className="text-body" title={t("permissionsTab.adminManagedTitle")}>🔒</span>}
           </div>
-          <div className="space-y-1.5" data-setting-row="permissions.ownerAwayAutoSkipMinutes">
-            <Label htmlFor="owner-away-auto-skip">{t("permissionsTab.ownerAwayAutoSkipLabel")}</Label>
-            <p id="owner-away-hint" className="text-micro text-muted-foreground">{t("permissionsTab.ownerAwayAutoSkipHint", { max: OWNER_AWAY_AUTO_SKIP_MAX_MINUTES })}</p>
-            <Input
-              key={ownerAwayRevision}
-              data-setting-id="permissions.ownerAwayAutoSkipMinutes"
-              id="owner-away-auto-skip"
-              data-testid="owner-away-auto-skip"
-              type="number"
-              min={0}
-              max={OWNER_AWAY_AUTO_SKIP_MAX_MINUTES}
-              step={1}
-              defaultValue={ownerAwayAutoSkipMinutes}
-              disabled={ownerAwayBusy}
-              aria-label={t("permissionsTab.ownerAwayAutoSkipLabel")}
-              aria-invalid={ownerAwayError !== null}
-              aria-describedby={ownerAwayError ? "owner-away-hint owner-away-error" : "owner-away-hint"}
-              className="w-32"
-              onChange={() => setOwnerAwayError(null)}
-              onBlur={(event) => void handleOwnerAwayAutoSkip(event.currentTarget.value === "" ? Number.NaN : Number(event.currentTarget.value))}
-            />
-            {ownerAwayError ? <p role="alert" id="owner-away-error" data-testid="owner-away-error" className="text-micro ave-mark-destructive">{ownerAwayError}</p> : null}
+          <div className="space-y-1.5" data-setting-row="permissions.unansweredCardCloseMinutes">
+            <Label htmlFor="unanswered-card-close">{t("permissionsTab.unansweredCardCloseLabel")}</Label>
+            <p id="unanswered-card-close-hint" className="text-micro text-muted-foreground">{t("permissionsTab.unansweredCardCloseHint")}</p>
+            <NativeSelect
+              id="unanswered-card-close"
+              data-setting-id="permissions.unansweredCardCloseMinutes"
+              data-testid="unanswered-card-close"
+              value={unansweredCardClose}
+              disabled={unansweredCardCloseBusy}
+              aria-invalid={unansweredCardCloseError !== null}
+              aria-describedby={unansweredCardCloseError ? "unanswered-card-close-hint unanswered-card-close-error" : "unanswered-card-close-hint"}
+              onChange={(event) => void handleUnansweredCardClose(Number(event.target.value))}
+            >
+              {UNANSWERED_CARD_CLOSE_MINUTES.map((minutes) => (
+                <NativeSelectOption key={minutes} value={minutes}>{t(`permissionsTab.unansweredCardCloseOption.${minutes}`)}</NativeSelectOption>
+              ))}
+            </NativeSelect>
+            {/* The message has no place kept for it: it comes only when saving failed, which the person just caused. */}
+            {unansweredCardCloseError ? <p role="alert" id="unanswered-card-close-error" data-testid="unanswered-card-close-error" className="text-micro">{unansweredCardCloseError}</p> : null}
           </div>
           {policyManaged && (
             <p className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-dense text-foreground [&>svg]:text-warning-fill">

@@ -80,7 +80,7 @@ import { resolveShellFilesystemPath } from "../shared/shell-filesystem-path.js";
 import { powerShellProviderPathReadings } from "../shared/shell-native-path.js";
 import { codeArgumentPlaces, codeNamesKeptFile } from "../permissions/rules/project-work.js";
 import { bindsPowerShellProviderPaths } from "../permissions/rules/powershell-command-policy.js";
-import { withLocalityDecision, withSharedLookups } from "../shared/local-path-io.js";
+import { withLocalityDecision, withLookupsSharedOnce, withSharedLookups } from "../shared/local-path-io.js";
 import {
   isDefinitePowerShellRecursion,
   isPowerShellParameterPrefix,
@@ -190,7 +190,7 @@ import { spawnWithImageHold } from "./shell-image-hold.js";
 import { containerShellAllowedDirectories, deriveSandboxWritePaths } from "../permissions/sandbox-write-jail.js";
 import { linkedWorktreeGitReads } from "../permissions/linked-worktree-gitdir.js";
 import { UnattendedShellIsolationError, unattendedShellProfileOf } from "../permissions/unattended-lane-registry.js";
-import { containerLimitBehindQuestions, resolveShellTimeoutMs, TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
+import { commandQuestionWaitMs, containerLimitBehindQuestions, resolveShellTimeoutMs, TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import {
   assertManagedChildProcessAdmissionOpen,
   forceKillManagedChildProcess,
@@ -701,7 +701,7 @@ function watchShellLifetime(
     if (aborted) return;
     timedOut = true;
     stop();
-  }, TOOL_TIMEOUT_POLICY.commandQuestionWaitMs);
+  }, commandQuestionWaitMs());
   signal?.addEventListener("abort", cancel, { once: true });
   if (signal?.aborted) cancel();
   return {
@@ -3563,7 +3563,7 @@ async function runPosixContainerShell(input: {
       // Counts from the moment the command may run. The container's own limit only stands behind it.
       const startLimit = (): void => {
         if (timeoutMs === 0) return;
-        limit = commandClock.clock.limit(timeoutMs, () => lifecycle.revoke(), TOOL_TIMEOUT_POLICY.commandQuestionWaitMs);
+        limit = commandClock.clock.limit(timeoutMs, () => lifecycle.revoke(), commandQuestionWaitMs());
         lifecycle.onRevoke(limit.stop);
       };
       const run = launch.start(label, async grant => {
@@ -6330,7 +6330,7 @@ async function spawnPowerShellWithSandbox(
  */
 function powerShellMxcFilesystem(writePaths: readonly string[], readPolicy: ReturnType<typeof getBuiltinShellReadPolicy>,
   sensitiveDenyWrite: Awaited<ReturnType<typeof getDefaultSensitiveWriteDenyPaths>>, project?: string) {
-  const mandatory = withLocalityDecision(() => buildMandatorySandboxWritePolicy(writePaths, undefined, sensitiveDenyWrite, [], undefined, project));
+  const mandatory = withLookupsSharedOnce(() => buildMandatorySandboxWritePolicy(writePaths, undefined, sensitiveDenyWrite, [], undefined, project));
   return {
     filesystem: {
       allowWrite: [...mandatory.allowWrite, ...mandatory.closedGitContainers.flatMap(({ openStores }) => openStores)],

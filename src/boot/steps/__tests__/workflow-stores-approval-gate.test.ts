@@ -200,7 +200,7 @@ describe("setupWorkflowStores — ask_user_question on a headless turn", () => {
     const ctx = {
       host: createBootHostFixture({ desktop: createDesktopHostFixture({ resolveQuestionSurface: () => surface }) }),
       getMainWindow: () => window,
-      approvalGate: { setConversationTitleResolver: vi.fn(), requestAndWait: answeringRequestAndWait(() => ({ choice: "allow-once" })) },
+      approvalGate: { hasPageRecipient: () => false, setConversationTitleResolver: vi.fn(), requestAndWait: answeringRequestAndWait(() => ({ choice: "allow-once" })) },
       toolRegistry: registry,
       settingsService: { get: () => undefined, getAll: () => ({}) },
     } as unknown as BootContext;

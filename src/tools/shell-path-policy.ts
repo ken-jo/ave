@@ -109,6 +109,8 @@ function isMissingWindowsRevisionPath(cwd: string, revision: string): boolean {
 
 // How a protected-write reason starts; the approval card tells the reasons apart by these.
 export const POSSIBLY_PROTECTED_WRITE = "The write target may be protected: ";
+/** Stands where the text of a write target is not known. */
+export const UNNAMED_OPERAND = "unresolved operand";
 export const UNRESOLVED_WRITE = "The write target's identity is unresolved: ";
 export const CLONES_REPOSITORY = "Clones ";
 export const CREATES_REPOSITORY = "Creates a git repository (.git) at ";
@@ -2578,6 +2580,8 @@ type PowerShellPathInspector = (command: string, cwd: string, environment: Reado
   paths: readonly PermissionPathEvidence[];
   unproven: boolean;
   unknownProtectedWrite?: string;
+  /** Everything the line leaves open about its writes, also what alone asks for nothing: the folder of a repository it creates. */
+  openWrites?: readonly string[];
   evidenceLimitExceeded?: true;
   createsRepository?: true;
   deletesDriveRoot?: true;
@@ -2666,6 +2670,8 @@ function deletedFolders(verb: string, argv: readonly string[]): string[] {
 }
 
 interface ShellWriteTargetProof {
+  /** Everything the line leaves open about its writes. */
+  openWrites: Set<string>;
   dynamicWords: Set<ShellWord>;
   boundTargets: Set<ShellWord>;
   commands: number;
@@ -2752,8 +2758,10 @@ function findShellPathPolicyViolationInDecision(
     targetProof.newRepositories = repositories.created;
     targetProof.clonedInto = repositories.clonedInto;
   }
+  const noteOpenWrites = (reasons: readonly string[]): void => { for (const reason of reasons) targetProof?.openWrites.add(reason); };
   const reportUnboundWrite = (raw: string): void => {
     const reason = `The write target lacks a deterministic host environment binding: ${raw}`;
+    noteOpenWrites([reason]);
     if (targetProof && facts.holdsNoRepository !== undefined) targetProof.unboundWrite ??= reason;
     else onUnknownWrite?.(reason);
   };
@@ -3001,6 +3009,7 @@ function findShellPathPolicyViolationInDecision(
         const nested = inspectPowerShellBody(body.text, event.cwd ?? (facts.guestPosixPaths ? "" : cwd), event.environment, { tokens: literalBudget.tokens, depth: literalBudget.depth + 1 }, { inspectHostFiles: facts.guestPosixPaths !== true, holdsNoRepository: facts.holdsNoRepository, everydayGit: facts.everydayGit });
         evidence.push(...bodies.length > 1 ? keepProjectEscapes(nested.paths, sandboxRoot) : nested.paths);
         if (nested.unknownProtectedWrite) onUnknownWrite?.(nested.unknownProtectedWrite);
+        noteOpenWrites(openWritesOf(nested));
         if (nested.createsRepository && targetProof) targetProof.createsRepository = true;
         if (nested.deletesDriveRoot && targetProof) targetProof.deletesDriveRoot = true;
         if (nested.evidenceLimitExceeded) throw new ShellExecutionError("Shell analysis total token limit exceeded");
@@ -3089,6 +3098,7 @@ function findShellPathPolicyViolationInDecision(
           evidence.push(...nested.paths);
           if (nested.deletesDriveRoot && targetProof) targetProof.deletesDriveRoot = true;
           if (nested.unknownProtectedWrite) onUnknownWrite?.(nested.unknownProtectedWrite);
+        noteOpenWrites(openWritesOf(nested));
           if (nested.unproven) unresolvedEvidence ??= nested.unproven;
         }
       }
@@ -3171,7 +3181,7 @@ function findShellPathPolicyViolationInDecision(
       if (targetProof && ["curl", "wget"].includes(verb) && (argv.includes(undefined) || event.original.words.some((word) => staticShellWord(word) === undefined)
         || literalBudget.depth > 0 && inspectLiteralShellArgv(argv, projectedCwd ?? cwd).exfiltration !== null)) targetProof.unreadTransfer = true;
       for (const unknown of unknowns) {
-        if (isUnknownWriteTarget(verb, unknown, argv, knownArgv, projectedSlots, words[unknown])) onUnknownWrite?.(`${POSSIBLY_PROTECTED_WRITE}${words[unknown]?.source.raw ?? "unresolved operand"}`);
+        if (isUnknownWriteTarget(verb, unknown, argv, knownArgv, projectedSlots, words[unknown])) onUnknownWrite?.(`${POSSIBLY_PROTECTED_WRITE}${words[unknown]?.source.raw ?? UNNAMED_OPERAND}`);
         else if (evidence && words[unknown]?.source.raw.startsWith("~/")) {
           for (const candidate of expandShellTildePaths(words[unknown]!.source.raw)) checkPath(candidate, words[unknown]!.source.raw, projectedCwd, "read");
         }
@@ -3309,12 +3319,17 @@ function findShellPathPolicyViolationInDecision(
   }
 }
 
+export const openWritesOf = (found: { unknownProtectedWrite?: string; openWrites?: readonly string[] }): readonly string[] =>
+  found.openWrites ?? (found.unknownProtectedWrite ? [found.unknownProtectedWrite] : []);
+
 /** Collect parsed operands, retaining repeated spellings and their individual effects.
  * A non-null unproven result means paths may be partial; route that uncertainty through the pipeline. */
 export function inspectPosixShellPermissionPaths(command: string, cwd: string, facts: ShellExecutionFacts = { dialect: "bash", environment: {} }, prepared?: PreparedShellAnalysis, literalBudget: LiteralBodyBudget = { tokens: { count: 0 }, depth: 0 }, inspectPowerShellBody?: PowerShellPathInspector, argumentView?: { rootAlreadyParsed: true; literalBodiesAlreadyInspected: boolean }, observeDirectory?: typeof observeWindowsShellDirectories): {
   paths: readonly PermissionPathEvidence[];
   unproven: ShellPathPolicyViolation | null;
   unknownProtectedWrite?: string;
+  /** Everything the line leaves open about its writes, also what alone asks for nothing: the folder of a repository it creates. */
+  openWrites?: readonly string[];
   resolvedWriteTargetsOnly?: true;
   /** Control folders of the repositories it creates where the check found none before. */
   newRepositories?: readonly string[];
@@ -3339,13 +3354,13 @@ export function inspectPosixShellPermissionPaths(command: string, cwd: string, f
   if (literalBudget.depth >= 16 || literalBudget.tokens.count > MAX_SHELL_ANALYSIS_TOKENS) return { paths: [], unproven: { kind: "analysis-limit", reason: "Shell analysis total token limit exceeded" } };
   const paths: PermissionPathEvidence[] = [];
   let unknownProtectedWrite: string | undefined;
-  const targetProof: ShellWriteTargetProof = { dynamicWords: new Set(), boundTargets: new Set(), commands: 0, simpleDataCommand: true, gitWorkOnly: true };
-  const unproven = findShellPathPolicyViolation(command, cwd, cwd, [], false, facts, paths, (reason) => { unknownProtectedWrite ??= reason; }, targetProof, prepared, literalBudget, inspectPowerShellBody, argumentView, observeDirectory);
+  const targetProof: ShellWriteTargetProof = { openWrites: new Set(), dynamicWords: new Set(), boundTargets: new Set(), commands: 0, simpleDataCommand: true, gitWorkOnly: true };
+  const unproven = findShellPathPolicyViolation(command, cwd, cwd, [], false, facts, paths, (reason) => { unknownProtectedWrite ??= reason; targetProof.openWrites.add(reason); }, targetProof, prepared, literalBudget, inspectPowerShellBody, argumentView, observeDirectory);
   // Naming the folder of a new repository through a variable of the same command is part of creating it; any other such write keeps the floor.
   if (!targetProof.createsRepository) unknownProtectedWrite ??= targetProof.unboundWrite;
   const resolvedWriteTargetsOnly = unproven === null && !unknownProtectedWrite && targetProof.commands > 0 && targetProof.simpleDataCommand
     && targetProof.dynamicWords.size > 0 && [...targetProof.dynamicWords].every((word) => targetProof.boundTargets.has(word));
-  return { paths, unproven, ...(unknownProtectedWrite ? { unknownProtectedWrite } : {}), ...(resolvedWriteTargetsOnly ? { resolvedWriteTargetsOnly: true as const } : {}),
+  return { paths, unproven, ...(unknownProtectedWrite ? { unknownProtectedWrite } : {}), ...(targetProof.openWrites.size > (unknownProtectedWrite ? 1 : 0) ? { openWrites: [...targetProof.openWrites] } : {}), ...(resolvedWriteTargetsOnly ? { resolvedWriteTargetsOnly: true as const } : {}),
     ...(targetProof.newRepositories?.size ? { newRepositories: [...targetProof.newRepositories] } : {}),
     ...(targetProof.clonedInto?.size ? { clonedInto: [...targetProof.clonedInto] } : {}),
     ...(targetProof.createsRepository ? { createsRepository: true as const } : {}),

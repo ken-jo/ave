@@ -39,7 +39,8 @@ import { withTemporaryPolicyHome } from "../../__tests__/support/temporary-polic
 import { captureTerminalCommands } from "../../__tests__/support/terminal-observation.js";
 import { getHostShellExecutionPlanAuditProjection } from "../../permissions/host-shell-execution-plan.js";
 import { logger } from "../../lib/logger.js";
-import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance, onTestFinished } from "vitest";
+import { applyUnansweredCardCloseMinutes, DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES } from "../../shared/unanswered-card-close.js";
 
 vi.mock("../../permissions/windows-extension-start-integrity.js", () => ({
   commitWindowsExtensionStart: (spend: () => unknown) => spend(),
@@ -118,7 +119,7 @@ vi.mock("../../permissions/sandbox-process-home.js", async (importOriginal) => {
   };
 });
 
-import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
+import { MAX_TIMER_DELAY_MS, TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { offerWindowsInstallationAdoption } from "../../shared/verified-executable.js";
 import { unattendedGitPartContext, _setPreCardParseBudgetForTest, BashTool, parsePowerShellAstBeforeCard, PowerShellTool } from "../shell-tools.js";
 import * as unattendedGit from "../unattended-git.js";
@@ -2535,7 +2536,11 @@ describe("builtin shell — Windows MXC containers", () => {
     }
   });
 
-  it.each([1, 20])("does not count a wait of %i minutes for a person, and ends after the working time alone", async (minutes) => {
+  // The container's limit stands behind the time its questions may take: 15 minutes where the person's setting closes an
+  // unanswered card, the longest a timer can hold where cards never close (the default).
+  it.each([[1, 5], [20, 5], [20, 0]] as const)("does not count a wait of %i minutes for a person under the %i-minute card setting, and ends after the working time alone", async (minutes, cardSetting) => {
+    applyUnansweredCardCloseMinutes(cardSetting);
+    onTestFinished(() => applyUnansweredCardCloseMinutes(DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES));
     bootMxcShells();
     const command = captureCommandLaunch();
     const launcher = runningLauncher([], command);
@@ -2544,7 +2549,7 @@ describe("builtin shell — Windows MXC containers", () => {
       const execution = runWithEffectGateContext({ headless: false, toolName: "powershell", sessionId: "main" }, () => executePowerShell(context("ps-mxc-card")));
       await launcher.started;
       const launch = mxcLaunchMock.prepare.mock.lastCall?.[0] as PrepareMxcShellLaunchInput;
-      expect(launch.timeoutMs).toBe(7_000 + TOOL_TIMEOUT_POLICY.commandQuestionWaitMs);
+      expect(launch.timeoutMs).toBe(cardSetting === 0 ? MAX_TIMER_DELAY_MS - TOOL_TIMEOUT_POLICY.shellCeilingGraceMs : 7_000 + TOOL_TIMEOUT_POLICY.commandQuestionWaitMs);
       const owner = egressInvocationOwner(launch.egressToken);
       if (owner?.kind !== "shell") throw new Error("No shell invocation");
       const answered = deferred<void>();

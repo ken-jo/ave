@@ -362,7 +362,7 @@ describe("authority from a person's answer", () => {
     const sites = (name: string) => calls(name).map(({ where }) => where).sort();
     expect(sites("commitStagedAllowSaves")).toEqual([`${OWNER}#saveStandingAnswerRule`]);
     expect(sites("pendingAnswerDefersAllowSaves")).toEqual(["permissions/approval-gate.ts#requestAndWait"]);
-    expect(sites("stageAllowSave")).toEqual(["ipc/domains/permissions.ts#registerPermissionsHandlers", "ipc/domains/permissions.ts#registerPermissionsHandlers"]);
+    expect(sites("stageAllowSave")).toEqual(["permissions/approval-record.ts#createCardAnswerRecorder", "permissions/approval-record.ts#createCardAnswerRecorder"]);
     const cards = calls("openPendingAnswerCard");
     const asks = calls("bindPendingAnswerRequest");
     const saves = calls("saveStandingAnswerRule");
@@ -541,7 +541,7 @@ describe("authority from a person's answer", () => {
         const page = "main/tailnet-work-decisions.ts#applyDecision";
         expected.push(page);
         const call = requireNode(asks.find(({ where }) => where === page), page).node;
-        expect(call.arguments.map(arg => arg.getText())).toEqual(["request.input.handle", "request.input.choice", "page"]);
+        expect(call.arguments.map(arg => arg.getText())).toEqual(["request.input.handle", "request.input.choice", "page", "request.input.starts"]);
       }
       expect(asks.map(({ where }) => where).sort()).toEqual(expected.sort());
       for (const site of matching) {
