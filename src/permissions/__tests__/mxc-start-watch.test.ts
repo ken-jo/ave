@@ -61,6 +61,10 @@ describe("container start answer before the packet watch ends", () => {
     });
   }
 
+  async function launcherIdentity() {
+    return (await import("../mxc-windows.js")).getHostWxcExecIdentity();
+  }
+
   async function start(code = 0) {
     const { probeMxcPowerShellStart } = await import("../mxc-windows.js");
     const watch = await import("../mxc-start-watch.js");
@@ -133,6 +137,35 @@ describe("container start answer before the packet watch ends", () => {
       arrival.resolve("absent");
       await recheck;
       expect(close).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+      { start: "the parser's check", run: async () => { await (await import("../windows-confinement-evidence.js")).checkParserStart(await launcherIdentity()); } },
+      { start: "the shell's recheck", run: async () => { await (await import("../windows-confinement-evidence.js")).recheckWindowsContainerBackendAfterShellFailure(); } },
+    ])("ends the container of $start at quit and launches no other", async ({ run }) => {
+      await simulateHostLauncher();
+      h.execFile.mockImplementation((_file: string, _args: string[], options: { signal?: AbortSignal }, done: (error: Error, stdout: string, stderr: string) => void) => {
+        options.signal?.addEventListener("abort", () => { done(new Error("ended"), "", ""); });
+        return { exitCode: null, signalCode: null };
+      });
+      const { endMxcStartWatches } = await import("../mxc-start-watch.js");
+      const running = run();
+      await vi.waitFor(() => expect(h.execFile).toHaveBeenCalledOnce());
+      endMxcStartWatches();
+      await running;
+      await run();
+      expect(h.execFile).toHaveBeenCalledOnce();
+    });
+
+    it("launches nothing when the quit comes while a start is prepared", async () => {
+      await simulateHostLauncher();
+      const { probeHostMxcStartWithoutProxy } = await import("../mxc-windows.js");
+      const quit = new AbortController();
+      const identity = await launcherIdentity();
+      const preparing = probeHostMxcStartWithoutProxy(identity, quit.signal);
+      quit.abort();
+      await expect(preparing).rejects.toThrow();
+      expect(h.execFile).not.toHaveBeenCalled();
     });
 
     it("rejects an admission if the private runtime root changed before cleanup", async () => {

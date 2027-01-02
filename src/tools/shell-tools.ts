@@ -6761,8 +6761,10 @@ async function spawnPowerShellInMxc(
       settle(async () => {
         if (!watch.aborted && !watch.timedOut && exitSignal === null && !failedPin(pin) && mayIndicateMxcShellStartupFailure(code, shellDiagnostics)) {
           await recheckWindowsContainerBackendAfterShellFailure(backendObservation);
-          if (launch.proxyPort === 0) void recheckParserStart();
         }
+        // Only a parser starts without a proxy entry. One that wrote nothing may never have started, whatever it ended with;
+        // the fixed check decides, so a text can cause a check and never its result.
+        if (launch.proxyPort === 0 && stdoutBytes === 0 && !watch.aborted && !failedPin(pin)) void recheckParserStart();
         const metadata = { ...watch.metadata(), ...commandExitMetadata(code, pin), timedOut: watch.timedOut, sandboxed: true };
         let completed: SpawnResult = { output: "", isError: true, metadata };
         const failures = await runReleaseSteps([
