@@ -7,7 +7,7 @@ export type SessionMetadataRead<T = SessionMetadata> = { metadata: T } | { failu
 
 export class SessionMetadataUnreadableError extends Error {
   constructor() {
-    super(t("formatIpcError.sessionUnreadable"));
+    super(t("be_memoryManager.sessionUnreadable"));
     this.name = "SessionMetadataUnreadableError";
   }
 }

@@ -230,7 +230,7 @@ describe("routine_schedule tool — 대화에 연결 and this chat's items", () 
       const input = { execution: "llm-session", schedule: daily, prePrompt: "p", connectToThisChat: true };
       const noChat = createRoutineScheduleTool(store, { ...deps(removeRoutine), chatForSession: unread });
       const noProject = createRoutineScheduleTool(store, { ...deps(removeRoutine), projectRootForSession: unread });
-      const refused = { output: JSON.stringify({ error: t("formatIpcError.sessionUnreadable") }), isError: true };
+      const refused = { output: JSON.stringify({ error: t("be_memoryManager.sessionUnreadable") }), isError: true };
       for (const action of ["update", "remove"]) {
         expect(await noChat.execute({ action, routineId: before[0]?.id, ...(action === "update" ? { title: "t" } : {}) }, from(CHAT))).toMatchObject(refused);
       }
