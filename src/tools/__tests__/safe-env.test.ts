@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { vi } from "vitest";
 
-import { buildHostShellChildEnv, buildSafeChildEnv, isolatedShellNpmEnv, buildSandboxedChildEnv, buildUserTerminalEnv } from "../safe-env.js";
+import { buildHostShellChildEnv, buildSafeChildEnv, isolatedShellNpmEnv, pythonCacheEnv, buildSandboxedChildEnv, buildUserTerminalEnv } from "../safe-env.js";
 
 const SAFE_KEYS = [
   "PATH",
@@ -415,4 +415,9 @@ it("turns npm's update check off, or hands on the value the person set", () => {
     // npm reads an empty value as not set.
     expect(isolatedShellNpmEnv({ [name]: "" }), name).toEqual({ npm_config_update_notifier: "false" });
   }
+});
+
+it("keeps Python's module cache out of a hook's folder unless the person set the variable", () => {
+  expect(pythonCacheEnv({})).toEqual({ PYTHONDONTWRITEBYTECODE: "1" });
+  for (const value of ["", "x"]) expect(pythonCacheEnv({ PYTHONDONTWRITEBYTECODE: value })).toEqual({ PYTHONDONTWRITEBYTECODE: value });
 });

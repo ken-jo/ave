@@ -5,11 +5,13 @@ import { readFileSync } from "node:fs";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { createLogger } from "../lib/logger.js";
+import { t } from "../i18n/index.js";
 import { addressForDisplay } from "../shared/git-marketplace.js";
 import { homeAsTilde } from "../shared/home-tilde.js";
 import { bindAveHomeFilesSync, writeAveHomeAuthorityFileAsync } from "../shared/ave-home-authority.js";
 import { HOOKS_CONFIG_FILENAME, loadHookConfig } from "./hook-config-trust.js";
 import { disabledHookOriginalName } from "./hook-disable-state.js";
+import { ACCEPTED_TEXT_DIR } from "./hook-discovery.js";
 
 const log = createLogger("hook-accepted-text");
 
@@ -117,7 +119,7 @@ export function readHookText(hook: { path: string; fileName: string }, configBas
 }
 
 function keptPath(lockfilePath: string, sourceId: string | undefined, fileName: string): string {
-  return join(dirname(lockfilePath), ".accepted-text", `${sha256Hex(`${sourceId ?? ""}\0${fileName}`).slice(0, 32)}.json`);
+  return join(dirname(lockfilePath), ACCEPTED_TEXT_DIR, `${sha256Hex(`${sourceId ?? ""}\0${fileName}`).slice(0, 32)}.json`);
 }
 
 function drop(path: string): void {
@@ -210,4 +212,11 @@ export function hookChange(lockfilePath: string, sourceId: string | undefined, h
       };
     }),
   };
+}
+
+/** The refusal of a call that a changed hook judges. It names the first file that is not as it was accepted. */
+export function changedHookRefusal(lockfilePath: string, sourceId: string | undefined, hook: { path: string; fileName: string }, acceptedSha256: string): string {
+  const file = hookChange(lockfilePath, sourceId, hook, acceptedSha256)?.files.find((entry) =>
+    entry.before !== entry.after || entry.hiddenChanged === true || entry.omittedChanged === true)?.name;
+  return t("be_hooks.hookChanged", { name: hook.fileName, file: file ?? hook.fileName });
 }

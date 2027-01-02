@@ -12,6 +12,7 @@ import type { RunnableHook } from "../script-hook-runner.js";
 import type { ScriptHookStdin } from "../script-hook-types.js";
 import { hookDirLayout, type HookDirLayout } from "./test-helpers.js";
 import { configureHostResources } from "../../main/host-resources.js";
+import { t } from "../../i18n/index.js";
 
 const NODE_EXECUTABLE = process.env.AVE_TEST_NODE_EXEC_PATH ?? process.execPath;
 const OPEN_POLICY: HookRuntimePolicy = { allowManagedHooksOnly: false, allowedHttpHookUrls: [], httpHookAllowedEnvVars: [], managedHooks: [] };
@@ -153,7 +154,7 @@ describe("deterministic command-file trust", () => {
     const result = await manager.runPreToolUse(PAYLOAD, { cwd: layout.hooksDir });
     expect(authorizations).toBe(1);
     expect(result.decision).toBe("deny");
-    expect(result.reason).toContain("Hook definition changed");
+    expect(result.reason).toContain(t("be_hooks.hookChanged", { name: "hooks.json", file: "policy.cjs" }));
     expect(existsSync(marker)).toBe(false);
     expect(existsSync(configPath)).toBe(false);
     expect(existsSync(join(layout.disabledDir, "hooks.json"))).toBe(true);

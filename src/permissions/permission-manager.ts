@@ -319,6 +319,8 @@ export interface PermissionCheckContext {
   guestPathIsAbsent?: (path: string) => boolean;
   /** The folder of the person's own hooks, where the host itself starts a reviewed hook from there; never from a tool call. */
   hookStartFolder?: string;
+  /** The data folder of the extension whose approved hook the host itself starts; never from a tool call. */
+  hookDataFolder?: string;
   /** Filled by the check: the control folders of new repositories that this one isolated command may create. */
   newRepositories?: { controls: readonly string[] };
   /** Filled by the check: how Ave runs this one line of everyday git work that nobody watches, its remote parts outside the isolation. */
@@ -2950,8 +2952,10 @@ export class PermissionManager {
     const headlessGitBashFloor = gitBashHost && headless && sandboxUnavailableAsk;
     const shellAllowedDirectories = headlessGitBashFloor ? [...(shellExecution.allowedDirectories ?? [])] : [];
     const inHookFolder = context.hookStartFolder === undefined || brokerGuestRoute ? undefined : createProjectMembership(context.hookStartFolder);
+    const inHookData = context.hookDataFolder === undefined || brokerGuestRoute ? undefined : createProjectMembership(context.hookDataFolder);
     const shellTouches = [...(shellPaths?.paths ?? []), ...(powerShellPaths?.paths ?? [])].map((path) => withoutOwnStageFloor(path))
-      .map((path) => inHookFolder ? openHookFolderRead(path, inHookFolder) : path);
+      .map((path) => inHookFolder ? openHookFolderRead(path, inHookFolder) : path)
+      .map((path) => inHookData?.(path.lexical) && inHookData(path.canonical) && path.protectedControl === "application-home" ? { ...path, protectedControl: undefined } : path);
     // The isolation holds the saved file rules itself. Without it, and on Windows, a command that names a closed file is refused.
     const ruleNamedBy = projectRuleState?.ok && !brokerGuestRoute && !(shellExecution.runsSandboxed && process.platform !== "win32")
       ? savedRuleOfCommand(savedFileDenies(projectRuleState.projectRoot, this.rules, projectRules)) : undefined;

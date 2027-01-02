@@ -97,6 +97,11 @@ export function isolatedShellNpmEnv(host: Readonly<NodeJS.ProcessEnv> = process.
   return { npm_config_update_notifier: own ?? "false" };
 }
 
+/** Python keeps its module cache beside the script, in a folder that holds reviewed or approved files. A value the person set is handed on. */
+export function pythonCacheEnv(host: Readonly<NodeJS.ProcessEnv> = process.env): Record<string, string> {
+  return { PYTHONDONTWRITEBYTECODE: host.PYTHONDONTWRITEBYTECODE ?? "1" };
+}
+
 /*
  * Portions adapted from microsoft/vscode src/vs/base/common/processes.ts @ 6659689e6b03ec062f5b7bcea9850b4c59045807,
  * Copyright (c) Microsoft Corporation, MIT License.

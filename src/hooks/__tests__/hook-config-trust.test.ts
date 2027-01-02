@@ -203,6 +203,25 @@ describe("loadHookConfig — composite trust hash", () => {
     expect(hashHookCommandFiles(command, hooksDir).hash).not.toBe(reviewed.hash);
   });
 
+  it("names a file of an extension by its place in the package, and a file outside it by its full path", () => {
+    const folder = (name: string) => {
+      const root = join(tmpDir, name);
+      mkdirSync(join(root, "hooks"), { recursive: true });
+      for (const file of ["gate.cjs", "other.cjs"]) writeFileSync(join(root, "hooks", file), "same bytes");
+      return realpathSync(root);
+    };
+    const [first, second] = [folder("load-1"), folder("load-2")];
+    const inside = (root: string, file = "gate.cjs") => hashHookCommandFiles(["node", join(root, "hooks", file)], root, root);
+    expect(inside(first).files).toEqual([join(first, "hooks", "gate.cjs")]);
+    expect(inside(second).hash).toBe(inside(first).hash);
+    expect(inside(first, "other.cjs").hash).not.toBe(inside(first).hash);
+    expect(hashHookCommandFiles(["node", join(first, "hooks", "gate.cjs")], join(first, "hooks"), first).hash).not.toBe(inside(first).hash);
+    const outside = (file: string) => hashHookCommandFiles(["node", join(first, "hooks", "gate.cjs"), file], first, first).hash;
+    expect(outside(writeScript("tool-1.cjs", "same bytes"))).not.toBe(outside(writeScript("tool-2.cjs", "same bytes")));
+    writeFileSync(join(second, "hooks", "gate.cjs"), "other bytes");
+    expect(inside(second).hash).not.toBe(inside(first).hash);
+  });
+
   it.each([{ prefix: ["./policy.sh"] }, { prefix: ["sh", "./policy.sh"] }])("binds only the executable in $prefix and preserves ordinary argv", ({ prefix }) => {
     writeScript("policy.sh", "#!/bin/sh\nexit 0\n");
     const ordinary = [`--output=${join(tmpDir, "result.json")}`, "--relative=./reports/out.json", "data/input.json", "application/json", "https://example.com/check"];

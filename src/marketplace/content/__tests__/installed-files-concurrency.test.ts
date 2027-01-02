@@ -51,7 +51,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, symlinkSy
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterQueuedCallbacks, deferred } from "../../../__tests__/support/deferred.js";
-import { cleanupTmpDir, removeLinksUnder } from "../../../__tests__/support/tmp-dir-teardown.js";
+import { cleanupTmpDir, removeLinksUnder, makeTreeWritableSync } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { descriptorText } from "../../__tests__/fixtures/package-files.js";
 import type { PackagePlan } from "../../resolve/descriptor.js";
 import type { RepositoryAccess } from "../../sources/source-tree.js";
@@ -405,6 +405,7 @@ describe("installed content bounded parallel reads", () => {
 
     writeFileSync(join(store.packageDir(tamperedEntry), "plugin.json"), "{}");
     const moved = join(root, "moved-pkg-07");
+    makeTreeWritableSync(store.packageDir(linkedEntry));
     renameSync(store.packageDir(linkedEntry), moved);
     symlinkSync(moved, store.packageDir(linkedEntry), LINK_TYPE);
 

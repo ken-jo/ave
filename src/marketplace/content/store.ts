@@ -5,6 +5,7 @@ import { discardMarketplaceScratch } from "./removal.js";
 import { assertAveHomeAcceptsInstalls, WindowsAveHomeDaclRefusedError } from "../../shared/ave-home.js";
 import { bindAveHomeFiles, openReadOnlyFile } from "../../shared/ave-home-authority.js";
 import { isStableAgentPluginVersion, localAgentPluginVersion, parseAgentPluginManifest, type AgentPluginReceiptProvenance } from "../../plugins/agent-plugin-manifest.js";
+import { sealInstalledFolders } from "../../plugins/plugin-contributions.js";
 import { AVE_EXTENSION_NAMESPACE } from "../../plugins/public-contract.js";
 import { isFolderRevision } from "../sources/source-tree.js";
 import { randomUUID } from "node:crypto";
@@ -444,6 +445,8 @@ export class ContentStore {
           version: plan.version,
           ...(plan.authoredVersion !== undefined ? { authoredVersion: plan.authoredVersion } : {}),
           contentSha256,
+          // Nothing runs from the folder of another kind. 0.17.2 refuses a ledger with this field.
+          ...(plan.kind === "agent-plugin" ? { files: files.map(({ path }) => path) } : {}),
           installedAt: (this.options.now?.() ?? new Date()).toISOString(),
           installId,
           payloadDir: installPayloadDir(plan.kind, plan.name, installId),
@@ -484,6 +487,7 @@ export class ContentStore {
         }
         const verified = await readVerifiedInstalledFiles(dir, readbackDigest, projection?.executablePaths);
         if (process.platform !== "win32") await this.syncPayloadDirectories(dir, files);
+        await this.seal(entry, dir);
         const verifiedContent = projection ? projectedContent(projection, verified) : content;
         if (admission) await this.ledger.stageSettingsRevision(entry, admission.validate, admission.repairBasis);
         const validateCandidate = admission ? await options.validateCandidate?.() : undefined;
@@ -551,6 +555,13 @@ export class ContentStore {
     const { loaded, broken } = await this.loadEntries(entries);
     if (candidate) loaded.push(candidate);
     return this.options.prepareProjection({ loaded, broken });
+  }
+
+  /** After a verified read: nothing that runs from the package can add to it. */
+  private async seal(entry: LedgerEntry, dir: string): Promise<void> {
+    if (entry.kind !== "agent-plugin") return;
+    try { await sealInstalledFolders(dir); }
+    catch (error) { log.warn({ dir, err: errorMessage(error) }, "the package's folders could not be made read-only"); }
   }
 
   /** Remove replaced files only after retirement, outside serialization. */
@@ -762,6 +773,7 @@ export class ContentStore {
       const dir = this.packageDir(entry);
       if (requiresAgentPluginReceipt(entry) && !legacyAgentPluginReceipt(entry)) {
         const { projection, files } = await readVerifiedFolderAgentPlugin(entry, dir, fileConcurrency);
+        await this.seal(entry, dir);
         const content = revalidateFolderHttp(projectedContent(projection, files), entry.name);
         for (const diagnostic of content.mcpDiagnostics ?? []) {
           warnings.push({ detail: diagnostic, message: "Agent plugin MCP discovery refused" });
@@ -769,7 +781,8 @@ export class ContentStore {
         return { result: { entry, content, dir }, warnings, ...(includeFiles ? { files } : {}) };
       }
       if (!requiresAgentPluginReceipt(entry) && entry.origin.agentPluginReceipt !== undefined) throw new Error("Unexpected Agent Plugin receipt");
-      const files = await readVerifiedInstalledFiles(dir, entry.origin.contentSha256, undefined, fileConcurrency);
+      const files = await readVerifiedInstalledFiles(dir, entry.origin.contentSha256, undefined, fileConcurrency, entry.origin.files);
+      await this.seal(entry, dir);
       checkContentFiles(entry.kind, files, { localAgentPlugin: entry.origin.sourceId === null });
       // The descriptor is not installed; the digest ties these bytes to the ones checked against it at install.
       const local = entry.origin.sourceId === null

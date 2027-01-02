@@ -51,6 +51,8 @@ export interface BrokenContentView {
   kind: string;
   name: string;
   problem: string;
+  /** Its installed files are not as they were installed, or cannot be read. */
+  unverified?: true;
 }
 
 export interface InstalledContentView {

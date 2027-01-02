@@ -1,3 +1,4 @@
+import { makeTreeWritableSync } from "./tmp-dir-teardown.js";
 import { ipc } from "./mutation-admission-mocks.js";
 import { wirePackageGenerations } from "./package-generations.js";
 import { execFileSync } from "node:child_process";
@@ -65,6 +66,7 @@ export function registerMutationAdmissionFixture() {
       vi.unstubAllEnvs();
     }
     // A boot-only case can still be releasing its settings directory hold.
+    makeTreeWritableSync(fixtureRoot);
     await rm(fixtureRoot, { recursive: true, force: true, maxRetries: 8 });
   });
 
@@ -117,7 +119,7 @@ export function members(type: { prototype: object }, instance: object): string[]
 }
 
 
-export const STORE_INTERNALS = ["options", "ledger", "serialize", "mutate", "removeWhenRetired", "assertClaimFree", "loadOne", "loadEntries", "loadOneWithWarnings", "prepareProjection", "settingsAdmission", "syncPayloadDirectories", "syncDirectory"];
+export const STORE_INTERNALS = ["options", "ledger", "serialize", "mutate", "removeWhenRetired", "seal", "assertClaimFree", "loadOne", "loadEntries", "loadOneWithWarnings", "prepareProjection", "settingsAdmission", "syncPayloadDirectories", "syncDirectory"];
 export const LEDGER_INTERNALS = ["path", "entries", "write", "pendingReview", "reloadIfPending", "pendingInstall", "pendingCandidate", "assertNoPendingInstall", "assertSettingsSelectionCurrent", "selections", "settingsRevisions", "legacySettings", "missing", "version", "retainedEntries", "settingsRepairs", "admitJournalMutation", "retainForRollback", "readSnapshot", "resolve", "hasRecoveryHold", "refreshMissingInventory", "applyInventoryProof", "hasCurrentInventory", "lostInventory"];
 
 export function registerSupplementalMutationAdmissionFixture({ openStoreBeforeBoot = true } = {}) {

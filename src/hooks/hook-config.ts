@@ -27,6 +27,10 @@ export interface HookConfigEntry {
   http?: HttpHookDefinition;
   hookSource?: HookSourceKind;
   validateTrust?: () => boolean;
+  // See `RunnableHook.changedText`.
+  changedText?: () => string | undefined;
+  // See `RunnableHook.unreviewedFile`.
+  unreviewedFile?: () => string | undefined;
   // See `DiscoveredHook.unconfirmed`.
   unconfirmed?: string;
   reviewedHash?: string;

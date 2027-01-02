@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import type { ActivePluginGeneration } from "../../plugins/plugin-generation-coordinator.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
@@ -10,10 +10,18 @@ import { ScriptHookManager } from "../script-hook-manager.js";
 import { filterRegistryByEventAndTool } from "../hook-registry.js";
 import { pluginHookRuns, PluginHookTrustStore, preparePluginHookGeneration as prepareWithDigests } from "../plugin-hook-projection.js";
 
+function filesOf(root: string) {
+  return readdirSync(root, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => {
+    const path = join(entry.parentPath, entry.name);
+    return { path: relative(root, path).replaceAll("\\", "/"), data: readFileSync(path) };
+  });
+}
+
 // Prepare with an approval digest per hook that follows its fingerprint, as `extensionComponentDigests` gives for changed bytes.
 function preparePluginHookGeneration(generation: ActivePluginGeneration, root: string, dataDir: string) {
   return prepareWithDigests(generation, root, dataDir, new Map(generation.contributions.map((contribution) =>
-    [contribution.localId, createHash("sha256").update(`digest:${contribution.fingerprint}`).digest("hex")])));
+    [contribution.localId, createHash("sha256").update(`digest:${contribution.fingerprint}`).digest("hex")])),
+    filesOf(root));
 }
 
 const payloadRoot = mkdtempSync(join(tmpdir(), "ave-plugin-hook-projection-"));
@@ -177,6 +185,8 @@ describe("plugin-owned Hook projections", () => {
     const [newVersion] = preparePluginHookGeneration(generation("2.0.0", "g2"), payloadRoot, join(payloadRoot, "data"));
     const [changed] = preparePluginHookGeneration(generation("1.0.0", "g3", "b".repeat(64)), payloadRoot, join(payloadRoot, "data"));
     const [restored] = preparePluginHookGeneration(generation("1.0.0", "g1-restored"), payloadRoot, join(payloadRoot, "data"));
+    const [otherExtension] = preparePluginHookGeneration({ ...generation("1.0.0", "g1"), pluginId: "other-hooks" }, payloadRoot, join(payloadRoot, "data"));
+    expect(trust.isApproved(otherExtension)).toBe(false);
     expect(trust.isApproved(newVersion)).toBe(false);
     expect(trust.isApproved(changed)).toBe(false);
     expect(trust.isApproved(restored)).toBe(true);
@@ -205,6 +215,22 @@ describe("plugin-owned Hook projections", () => {
     }
   });
 
+  it("keeps an approved hook and names what was added to its folder", async () => {
+    const data = join(payloadRoot, "data");
+    rmSync(data, { recursive: true });
+    const trust = new PluginHookTrustStore();
+    const [projection] = preparePluginHookGeneration(generation("1.0.0", "sibling"), payloadRoot, join(payloadRoot, "data"));
+    if (!projection) throw new Error("the hook was not prepared");
+    await trust.approve(projection);
+    expect(trust.isApproved(projection)).toBe(true);
+    const added = join(payloadRoot, "hooks", "added.mjs");
+    writeFileSync(added, "");
+    try {
+      expect(trust.isApproved(projection)).toBe(true);
+      expect(projection.entries[0]?.unreviewedFile?.()).toBe("hooks/added.mjs");
+    } finally { unlinkSync(added); mkdirSync(data); }
+  });
+
   it("tells the person once when an update brings changed hooks, and not after they turned the hook off", async () => {
     const told: HookTrustEvent[] = [];
     setHookTrustListener((event) => told.push(event));
@@ -214,7 +240,7 @@ describe("plugin-owned Hook projections", () => {
       const prepare = (version: string, activation: string, digest: string) => {
         const generationOf = { ...generation(version, activation), pluginId: "agent-plugin/told-hooks" };
         const data = join(payloadRoot, "data");
-        return prepareWithDigests(generationOf, payloadRoot, data, new Map([["policy", digest.repeat(64)]]));
+        return prepareWithDigests(generationOf, payloadRoot, data, new Map([["policy", digest.repeat(64)]]), filesOf(payloadRoot));
       };
       const publish = (projections: ReturnType<typeof prepare>) => manager.preparePluginGeneration(projections, trust).publish();
       const first = prepare("1.0.0", "t1", "c");
@@ -292,11 +318,10 @@ describe("plugin-owned Hook projections", () => {
     expect(trust.isApproved(changed)).toBe(false);
     writeFileSync(operand, "module.exports = 'reviewed';");
     expect(reviewed.entries[0].validateTrust?.()).toBe(true);
-    expect(trust.isApproved(reviewed)).toBe(false);
-    expect(trust.record(reviewed)).toBeUndefined();
+    expect(trust.isApproved(reviewed)).toBe(true);
   });
 
-  it("withdraws approval when command-file validation throws", () => {
+  it("approves nothing while the command files cannot be read, and keeps the approval for when they can", () => {
     const [base] = preparePluginHookGeneration(generation("1.0.0", "validator-error"), payloadRoot, join(payloadRoot, "data"));
     let unreadable = false;
     const projection = { ...base, entries: base.entries.map((entry) => ({ ...entry, validateTrust: () => {
@@ -308,29 +333,7 @@ describe("plugin-owned Hook projections", () => {
     unreadable = true;
     expect(trust.record(projection)).toBeUndefined();
     unreadable = false;
-    expect(trust.isApproved(projection)).toBe(false);
-  });
-
-  it("fails closed when a stale approval cannot be removed from disk", () => {
-    const [base] = preparePluginHookGeneration(generation("1.0.0", "persist-error"), payloadRoot, join(payloadRoot, "data"));
-    let current = true;
-    const projection = { ...base, entries: base.entries.map((entry) => ({ ...entry, validateTrust: () => current })) };
-    const directory = join(payloadRoot, "persisted-hook-trust");
-    const displaced = `${directory}-retained`;
-    const trust = new PluginHookTrustStore(join(directory, "approvals.json"));
-    trust.approve(projection);
-    renameSync(directory, displaced);
-    writeFileSync(directory, "not a directory");
-    current = false;
-    try {
-      expect(() => trust.isApproved(projection)).toThrow();
-    } finally {
-      unlinkSync(directory);
-      renameSync(displaced, directory);
-    }
-    expect(trust.record(projection)).toBeUndefined();
-    current = true;
-    expect(trust.isApproved(projection)).toBe(false);
+    expect(trust.isApproved(projection)).toBe(true);
   });
 
   it("keeps a plugin's Hooks published while another plugin's generation was being prepared", () => {

@@ -114,7 +114,7 @@ export class InstalledContentService {
     const predecessor = this.view;
     const fonts: InstalledFontView[] = [];
     const routineTemplates: AgentPluginRoutineTemplate[] = [];
-    const brokenViews: BrokenContentView[] = broken.map(({ entry, problem }) => ({ kind: entry.kind, name: entry.name, problem }));
+    const brokenViews: BrokenContentView[] = broken.map(({ entry, problem }) => ({ kind: entry.kind, name: entry.name, problem, unverified: true }));
     const served = new Map<string, ServedContentFile>();
     const instructions: InstalledInstruction[] = [];
     const agentPlugins: InstalledAgentPlugin[] = [];

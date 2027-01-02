@@ -1,6 +1,9 @@
 import { createHash } from "node:crypto";
-import { realpathSync } from "node:fs";
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { t } from "../i18n/index.js";
+import { sha256Hex } from "../lib/hex-digest-equal.js";
+import { withLocalityDecision } from "../shared/local-path-io.js";
 import { hookRunLine } from "../shared/git-marketplace.js";
 import { homeAsTilde } from "../shared/home-tilde.js";
 import { parseHookConfig, type HookConfigEntry } from "./hook-config.js";
@@ -23,6 +26,8 @@ export interface PreparedPluginHookProjection {
   confinement: { kind: "bundled"; pluginId: string; dataDir: string; generationRoot: string };
   // What an approval of this hook covers; null when it cannot be determined.
   approvalDigest: string | null;
+  // The part of it that a review before the installation shows: the package alone, without the files outside it.
+  packageDigest: string | null;
 }
 
 /** One call of a bundled hook as the extension's page shows it. */
@@ -109,16 +114,85 @@ export class PluginHookTrustStore implements ProjectionTrust<PreparedPluginHookP
     else await this.revoke(projection);
   }
 
+  /** An approval covers the approved bytes. It counts for nothing while they differ or cannot be read, and counts again once they are back. */
   private definitionCurrent(projection: PreparedPluginHookProjection): boolean {
-    let current = false;
     try {
-      current = projection.entries.every((entry) => entry.validateTrust === undefined || entry.validateTrust() === true);
+      return projection.entries.every((entry) => entry.validateTrust === undefined || entry.validateTrust() === true);
     } catch {
-      // A failed revalidation never preserves a recorded approval.
+      return false;
     }
-    if (!current && !projection.owner.localExecution) this.store.revokeInvalidDefinition(projection.owner);
-    return current;
   }
+}
+
+export interface ApprovedFolderCheck {
+  /** The first approved file that is not there as it was approved: edited, removed, unreadable or swapped for a link. */
+  changed(): string | undefined;
+  /** Something in the folder that is no part of what was approved. Nothing makes it a part. */
+  added(): string | undefined;
+}
+
+/** A file's bytes are read again only when its own record changed. */
+export function createApprovedFolderCheck(root: string, files: readonly { path: string; data: Buffer }[]): ApprovedFolderCheck {
+  const approved = new Map(files.map(({ path, data }) => [path, sha256Hex(data)]));
+  const folders = new Set([...approved.keys()].flatMap((path) => path.split("/").slice(0, -1).map((_, index, parts) => parts.slice(0, index + 1).join("/"))));
+  const proven = new Map<string, string>();
+  const firstAdded = (folder: string, prefix: string): string | undefined => {
+    for (const entry of readdirSync(folder, { withFileTypes: true })) {
+      const path = prefix + entry.name;
+      if (entry.isDirectory() && folders.has(path)) {
+        const inside = firstAdded(join(folder, entry.name), `${path}/`);
+        if (inside !== undefined) return inside;
+      } else if (!approved.has(path)) return path;
+    }
+    return undefined;
+  };
+  const isApproved = (path: string, file: string, digest: string): boolean => {
+    try {
+      const { dev, ino, size, mtimeNs, ctimeNs } = lstatSync(file, { bigint: true });
+      const record = [dev, ino, size, mtimeNs, ctimeNs].join(":");
+      if (proven.get(path) === record) return true;
+      if (sha256Hex(readFileSync(file)) !== digest) return false;
+      proven.set(path, record);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const find = () => withLocalityDecision(() => {
+    const missing = new Set(approved.keys());
+    const visit = (folder: string, prefix: string): string | undefined => {
+      for (const entry of readdirSync(folder, { withFileTypes: true })) {
+        const file = join(folder, entry.name);
+        const path = prefix + entry.name;
+        if (entry.isDirectory() && folders.has(path)) {
+          const inside = visit(file, `${path}/`);
+          if (inside !== undefined) return inside;
+          continue;
+        }
+        const digest = approved.get(path);
+        if (digest === undefined) continue;
+        if (!entry.isFile() || !isApproved(path, file, digest)) return path;
+        missing.delete(path);
+      }
+      return undefined;
+    };
+    return (lstatSync(root).isDirectory() ? visit(root, "") : undefined) ?? [...missing][0];
+  });
+  const changed = () => {
+    try {
+      return find();
+    } catch {
+      return [...approved.keys()][0] ?? ".";
+    }
+  };
+  return { changed, added: () => withLocalityDecision(() => firstAdded(root, "")) };
+}
+
+/** Why an approved hook does not start. Undefined when nothing it was approved with has changed. */
+export function changedExtensionText(name: string, folder: ApprovedFolderCheck, command: readonly string[], configDir: string, packageRoot: string, approvedHash: string): string | undefined {
+  // With the folder as approved, what changed is the program outside it.
+  const file = folder.changed() ?? (hashHookCommandFiles(command, configDir, packageRoot).hash === approvedHash ? undefined : homeAsTilde(command[0] ?? ""));
+  return file === undefined ? undefined : t("be_hooks.extensionFileChanged", { name, file });
 }
 
 // Parse/fingerprint-only preparation. It performs no spawn or hook registration.
@@ -128,15 +202,19 @@ export function preparePluginHookGeneration(
   dataDir: string,
   // Each hook's approval digest, by local id (`extensionComponentDigests`).
   approvalDigests: ReadonlyMap<string, string | null>,
+  // The files of `payloadRoot` from which those digests were made.
+  files: readonly { path: string; data: Buffer }[],
 ): readonly PreparedPluginHookProjection[] {
   const projections: PreparedPluginHookProjection[] = [];
+  const folder = createApprovedFolderCheck(payloadRoot, files);
+  const packageRoot = realpathSync(payloadRoot);
   for (const contribution of generation.contributions) {
     if (contribution.kind !== "hook") continue;
     if (contribution.files.length !== 1) {
       throw new Error(`plugin Hook '${contribution.localId}' must materialize exactly one config file`);
     }
     const configDir = realpathSync(dirname(resolve(payloadRoot, contribution.files[0].path)));
-    if (!isResolvedPathWithin(realpathSync(payloadRoot), configDir)) {
+    if (!isResolvedPathWithin(packageRoot, configDir)) {
       throw new Error(`plugin Hook '${contribution.localId}' configuration directory escapes its generation`);
     }
     let raw: unknown;
@@ -168,14 +246,16 @@ export function preparePluginHookGeneration(
       });
       const command = [...resolved.argv.slice(0, entry.command.length)];
       Object.freeze(command);
-      const checked = hashHookCommandFiles(command, configDir);
+      const checked = hashHookCommandFiles(command, configDir, packageRoot);
       if (checked.errors.length > 0) throw new Error(`plugin Hook '${contribution.localId}' has unreadable command files`);
       commandFingerprints.push(createHash("sha256").update(resolved.fingerprint).update(checked.hash).digest("hex"));
       anchoredEntries.push(Object.freeze({ ...entry, command, configDir, fileDependencies: Object.freeze(checked.files),
         validateTrust: () => {
-          const current = hashHookCommandFiles(command, configDir);
-          return current.errors.length === 0 && current.hash === checked.hash;
+          const current = hashHookCommandFiles(command, configDir, packageRoot);
+          return current.errors.length === 0 && current.hash === checked.hash && folder.changed() === undefined;
         },
+        changedText: () => changedExtensionText(generation.pluginId, folder, command, configDir, packageRoot, checked.hash),
+        unreviewedFile: folder.added,
         ...(entry.env ? { env: Object.fromEntries(envEntries.map(([key], index) => [key, resolved.argv[entry.command.length + index]!])) } : {}),
       }));
     }
@@ -194,6 +274,7 @@ export function preparePluginHookGeneration(
     projections.push(Object.freeze({ owner, entries: Object.freeze(anchoredEntries.map((entry) => Object.freeze({ ...entry, reviewedHash: owner.fingerprint }))),
       confinement: Object.freeze({ kind: "bundled", pluginId: generation.pluginId, dataDir, generationRoot: payloadRoot }),
       approvalDigest: approvalDigest === null ? null : createHash("sha256").update(approvalDigest).update(owner.fingerprint).digest("hex"),
+      packageDigest: approvalDigest,
     }));
   }
   return Object.freeze(projections);

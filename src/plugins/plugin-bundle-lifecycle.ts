@@ -457,7 +457,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
     return [
       ...generation.state.hooks.map((projection) => {
         const record = this.hookTrust.record(projection);
-        return { kind: "hook" as const, localId: projection.owner.localId, approvalDigest: projection.approvalDigest, approved: record !== undefined, recordDigest: record?.approvalDigest ?? null };
+        return { kind: "hook" as const, localId: projection.owner.localId, approvalDigest: projection.packageDigest, approved: record !== undefined, recordDigest: record?.approvalDigest ?? null };
       }),
       ...generation.state.mcpServers.map((projection) => {
         const record = this.mcpTrust.record(projection);
@@ -588,7 +588,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
       const projections: readonly (PreparedPluginHookProjection | PreparedPluginMcpProjection)[] =
         consent.kind === "hook" ? candidate.state.hooks : candidate.state.mcpServers;
       const projection = projections.find((item) => item.owner.localId === consent.localId);
-      if (!projection || projection.approvalDigest !== consent.approvalDigest) {
+      if (!projection || ("packageDigest" in projection ? projection.packageDigest : projection.approvalDigest) !== consent.approvalDigest) {
         throw new Error(`plugin '${pluginId}' component consent does not match the installed ${consent.kind} ${consent.localId}`);
       }
       if (trust.isApproved(projection as never)) continue;
@@ -754,7 +754,8 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
       let preparedLoopback: PreparedPluginLoopbackGeneration | undefined;
       try {
         const contributions = localCapture ? [] : await materializePluginContributions(payloadRoot, manifest);
-        const digests = localCapture ? [] : extensionComponentDigests(JSON.parse(manifestRaw) as unknown, await readPayloadFiles(payloadRoot));
+        const files = localCapture ? [] : await readPayloadFiles(payloadRoot);
+        const digests = localCapture ? [] : extensionComponentDigests(JSON.parse(manifestRaw) as unknown, files);
         const digestsOf = (kind: "hook" | "mcpServer") =>
           new Map(digests.filter((item) => item.kind === kind).map((item) => [item.localId, item.approvalDigest]));
         const identity = {
@@ -782,6 +783,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
               payloadRoot,
               resolve(runtime.pluginRoot, "data"),
               digestsOf("hook"),
+              files,
             ),
             mcpServers: await preparePluginMcpGeneration(
               preparationView,

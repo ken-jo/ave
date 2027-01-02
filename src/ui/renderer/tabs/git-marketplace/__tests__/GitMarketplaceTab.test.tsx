@@ -289,6 +289,23 @@ describe("GitMarketplaceTab browse", () => {
     }
   });
 
+  it.each([
+    ["installed", true, true],
+    ["installed", undefined, false],
+    ["installed-elsewhere", true, false],
+  ] as const)("says on the card of a package that is %s whether its files could not be verified (%s)", async (state, unverified, said) => {
+    const item = entry("team", "agent-plugin", "fixture-package", { state: { state, version: "1.0.0" } as never });
+    applyInstalledContent({ fonts: [], routineTemplates: [], broken: [{ kind: "agent-plugin", name: "fixture-package", problem: "raw", ...(unverified ? { unverified } : {}) }] });
+    try {
+      renderTab(fakeMarketplace({ sources: [team], entries: [item] }));
+      const card = await screen.findByTestId("git-marketplace:card:team:agent-plugin:fixture-package");
+      expect(within(card).queryByText("설치 상태를 확인할 수 없어 사용하지 않습니다.") !== null).toBe(said);
+      expect(within(card).queryByText("raw")).toBeNull();
+    } finally {
+      act(() => resetInstalledContentForTests());
+    }
+  });
+
   it("shows a held package as unavailable without mutation controls in its sheet", async () => {
     const item = entry("team", "agent-plugin", "fixture-package", { state: { state: "unavailable" } });
     const fake = fakeMarketplace({ sources: [team], entries: [item] });

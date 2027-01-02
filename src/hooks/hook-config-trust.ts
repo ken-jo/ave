@@ -1,7 +1,7 @@
 // Config bytes and referenced script hashes form one trust unit; edits re-quarantine it. Commands enter the registry only after explicit trust (docs/architecture/hook-runtime-expansion-design.md).
 import { createHash } from "node:crypto";
 import { readFileSync, realpathSync, statSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, sep, resolve as pathResolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, sep, resolve as pathResolve } from "node:path";
 import { isEntryMissing, readEntryState } from "../lib/entry-state.js";
 import { createLogger } from "../lib/logger.js";
 import {
@@ -19,6 +19,7 @@ import { resolveShell, ShellMismatchError } from "../lib/shell-resolver.js";
 import { buildSafeChildEnv } from "../tools/safe-env.js";
 import { disabledHookOriginalName } from "./hook-disable-state.js";
 import { admitWindowsLookupPaths, windowsObligationsApply } from "../permissions/admitted-obligation.js";
+import { isResolvedPathWithin } from "../plugins/plugin-storage-containment.js";
 
 const log = createLogger("hook-config-trust");
 
@@ -177,10 +178,14 @@ export function missingHookProgram(hook: { event: HookEvent; command: readonly s
 }
 
 // `unusable`: something the command names is there but cannot be read, so the hash does not say that the hook was changed.
-export function hashHookCommandFiles(command: readonly string[], configDir: string): { hash: string; files: string[]; errors: string[]; unusable: boolean } {
+// `packageRoot`: the folder of the extension that brings the command. Ave gives it a new name at every start, so a path inside counts by its place in it.
+export function hashHookCommandFiles(command: readonly string[], configDir: string, packageRoot?: string): { hash: string; files: string[]; errors: string[]; unusable: boolean } {
   return withLocalityDecision(() => {
     const hasher = createHash("sha256");
-    hasher.update(JSON.stringify(command));
+    // No argument can hold the null character, so none can pass for a file of the package.
+    const named = (path: string): string => packageRoot !== undefined && isAbsolute(path) && isResolvedPathWithin(packageRoot, path)
+      ? `\0package\0${trustAnchorKey(relative(packageRoot, path))}` : path;
+    hasher.update(JSON.stringify(command.map(named)));
     const errors: string[] = [];
     const files = new Set<string>();
     let unusable = false;
@@ -190,7 +195,7 @@ export function hashHookCommandFiles(command: readonly string[], configDir: stri
     } catch {
       return { hash: hasher.digest("hex"), files: [], errors: ["configuration directory cannot be resolved"], unusable: true };
     }
-    hasher.update("\0cwd\0").update(trustAnchorKey(cwd));
+    hasher.update("\0cwd\0").update(trustAnchorKey(named(cwd)));
     const nativeWindows = windowsObligationsApply();
     const operands = command.flatMap((raw, index) => {
       if (raw.startsWith("-")) return [];
@@ -218,7 +223,7 @@ export function hashHookCommandFiles(command: readonly string[], configDir: stri
           continue;
         }
         const bytes = readFileSync(target);
-        hasher.update(`\0file:${index}\0`).update(trustAnchorKey(candidate)).update("\0").update(trustAnchorKey(target)).update("\0").update(createHash("sha256").update(bytes).digest());
+        hasher.update(`\0file:${index}\0`).update(trustAnchorKey(named(candidate))).update("\0").update(trustAnchorKey(named(target))).update("\0").update(createHash("sha256").update(bytes).digest());
         files.add(target);
       } catch (error) {
         unusable ||= isThere();

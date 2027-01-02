@@ -1,3 +1,4 @@
+import { makeTreeWritableSync } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { sha256Hex } from "../../../lib/hex-digest-equal.js";
 import { promises as fsPromises } from "node:fs";
 import { chmod, cp, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
@@ -54,7 +55,7 @@ beforeEach(async () => { root = await mkdtemp(join(tmpdir(), "ave-folder-add-rev
 afterEach(async () => {
   vi.restoreAllMocks();
   try { await harness?.service.close(); }
-  finally { await rm(root, { recursive: true, force: true }); }
+  finally { makeTreeWritableSync(root); await rm(root, { recursive: true, force: true }); }
 });
 
 async function useVolume(fs: FakeVolume, now?: () => Date) {
@@ -946,7 +947,7 @@ it.each(["empty fragment", "duplicate header"] as const)(
   },
 );
 
-it.each(["projection", "reference", "marker", "directory", "bytes", "link", "wrong-kind"] as const)(
+it.each(["projection", "reference", "marker", "bytes", "link", "wrong-kind"] as const)(
   "rejects an installed folder generation with $0 drift before activation",
   async (tamper) => {
     const { fs } = recordFixture("portable");
@@ -963,11 +964,16 @@ it.each(["projection", "reference", "marker", "directory", "bytes", "link", "wro
       ? { version: 3, selectionPublication: "write-through" } : { version: 3, selectionPublication: "rename" });
     const origin = envelope.packages[0].origin;
     const entry = join(item.dir, "skills", "healthy", "SKILL.md");
+    makeTreeWritableSync(item.dir);
+    // What is added to the folder is no part of the package.
+    await mkdir(join(item.dir, "extra"));
+    await writeFile(join(item.dir, "extra", "log.txt"), "added");
+    expect(await (await open()).load()).toMatchObject({ loaded: [{ entry: { name: "bundle" } }], broken: [] });
+    makeTreeWritableSync(item.dir);
     switch (tamper) {
       case "projection": delete origin.agentPluginReceipt.projection; break;
       case "reference": origin.agentPluginReceipt.projection.references.skills[0].resources = []; break;
       case "marker": delete origin.agentPluginReceipt; break;
-      case "directory": await mkdir(join(item.dir, "extra")); break;
       case "bytes": await writeFile(entry, "Changed after publication"); break;
       case "link":
         await rm(join(item.dir, "server"), { recursive: true });

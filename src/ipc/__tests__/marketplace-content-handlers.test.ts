@@ -204,7 +204,7 @@ describe("loadInstalledContent", () => {
   });
 
   /** Install `content` from `files` the way the install path does, without a git source. */
-  async function install(kind: "skill" | "agent-plugin", name: string, files: Record<string, unknown>, content: ParsedContent, into?: ContentStore, version = "1.0.0") {
+  async function install(kind: "skill" | "agent-plugin", name: string, files: Record<string, unknown>, content: ParsedContent, into?: ContentStore, version = "1.0.0", options?: Parameters<ContentStore["install"]>[1]) {
     const list = Object.entries(files).map(([path, value]) => ({ path, data: Buffer.from(typeof value === "string" ? value : JSON.stringify(value)) }));
     const plan = { sourceId: "acme", sourceOrigin: "custom", snapshotCommit: "a".repeat(40), versionCommit: "a".repeat(40), packagePath: `${kind}s/${name}`, kind, name, version, minAppVersion: "0.12.0" } as PackagePlan;
     const staged = { plan, files: list, contentSha256: treeDigest(list.map((file) => ({ ...file, executable: false }))), content, minAppVersion: "0.12.0", hostProtocol: null } as StagedContent;
@@ -219,7 +219,7 @@ describe("loadInstalledContent", () => {
         approveComponents: async () => {},
       },
     }));
-    return store.install(staged);
+    return store.install(staged, options);
   }
 
   it("does not override the active locale while loading content", async () => {
@@ -442,6 +442,48 @@ describe("loadInstalledContent", () => {
     } finally {
       revocationRegistry.resetForTesting();
     }
+  });
+
+  it("keeps an agent plugin's command hook approved from the installation on, until the hook changes", async () => {
+    const settingsService = new SettingsService({ userDataPath: root, encryption: unavailableSecretEncryption });
+    const start = async () => {
+      const mcpManager = new McpManager(new McpGovernance(), new ToolRegistry(), vi.fn(), undefined, undefined, undefined, settingsService);
+      const scriptHookManager = new ScriptHookManager();
+      const deps = { settingsService, mcpManager, scriptHookManager, pluginBundleLifecycle: wirePackageGenerations(mcpManager, scriptHookManager), getAppWindows: () => [] } as unknown as IpcDeps;
+      const loaded = await loadInstalledContent(deps, TOKEN, root);
+      return { ...loaded, started: () => scriptHookManager.hooksOfType("pre").length };
+    };
+    const name = "command-hook-plugin";
+    const installPlugin = async (store: ContentStore, version: string, script: string, ticked = false) => {
+      const files = {
+        "plugin.json": { $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", name, version, description: "Review tools" },
+        "server/hook.cjs": script,
+        "ai.agent-connector.ave/hooks.json": { version: 1, hooks: { PreToolUse: [{ hooks: [{ type: "command", command: ["node", "./server/hook.cjs"] }] }] } },
+      };
+      const bytes = Object.entries(files).map(([path, value]) => ({ path, data: Buffer.from(typeof value === "string" ? value : JSON.stringify(value)) }));
+      const components = deriveAgentPluginComponents(bytes);
+      const [hook] = components.hooks;
+      assert(hook, "Expected a command hook");
+      const { entry } = await install("agent-plugin", name, files, { kind: "agent-plugin", components, files: bytes }, store, version,
+        ticked ? { componentConsents: [{ kind: "hook", index: 0, digest: hook.digest }] } : undefined);
+      return { entry, hook };
+    };
+
+    const first = await start();
+    await installPlugin(first.store, "1.0.0", "process.exit(0);", true);
+    expect(first.started()).toBe(1);
+    const restarted = await start();
+    await restarted.reload();
+    expect(restarted.started()).toBe(1);
+    await installPlugin(restarted.store, "1.1.0", "process.exit(0);");
+    expect(restarted.started()).toBe(1);
+
+    const { entry, hook } = await installPlugin(restarted.store, "1.2.0", "process.exit(1);");
+    expect(restarted.started()).toBe(0);
+    const [waiting] = (await restarted.componentApprovals(name)).hooks;
+    assert(waiting && entry.origin.installId, "Expected a hook that waits for its approval");
+    await restarted.store.approveComponents(name, entry.origin.installId, [{ kind: "hook", index: 0, digest: hook.digest, approvalDigest: waiting.approvalDigest }]);
+    expect(restarted.started()).toBe(1);
   });
 
   it("publishes verified agent plugin instructions on reload and removes them on uninstall", async () => {

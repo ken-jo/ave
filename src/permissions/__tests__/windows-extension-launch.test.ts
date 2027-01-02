@@ -1241,6 +1241,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
         })),
         confinement: { kind: "bundled", pluginId, dataDir: cwd, generationRoot: cwd },
         approvalDigest: "fixture",
+        packageDigest: "fixture",
       }], trust);
     };
     const run = (sessionId: string, desktopSessionId = sessionId, toolName = "fs_write") => runWithWindowsExtensionDesktopOwner(desktopSessionId, signal.signal,

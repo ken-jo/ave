@@ -2,10 +2,11 @@ import { realpath } from "node:fs/promises";
 import { wirePackageGenerations } from "../../../__tests__/support/package-generations.js";
 import { useConfigurationOwner as registerConfigurationOwner } from "../../../__tests__/support/configuration-owner.js";
 import { bootWindowsHomeDriftFixture } from "../../../__tests__/support/windows-home-drift.js";
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { configureHostResources } from "../../../main/host-resources.js";
+import { t } from "../../../i18n/index.js";
 import { beforeAll, afterAll, describe, expect, it, vi } from "vitest";
 import { promises as dns } from "node:dns";
 import { directHostFetchTransport } from "../../../__tests__/support/host-fetch-transport.js";
@@ -29,8 +30,16 @@ afterAll(async () => { await cleanupTmpDir(root); });
 
 const HOOK_SOURCE = "process.stdout.write(JSON.stringify({action:'allow',reason:'ran'}))";
 
-function item(version: string, generationId: string, digest: string, files: InstalledAgentPluginRuntime["content"]["files"] = []): InstalledAgentPluginRuntime {
-  return { name: "review-plugin", version, generationId, dir: generationRoot,
+// An installation holds exactly the files that were reviewed.
+function filesOf(folder: string): InstalledAgentPluginRuntime["content"]["files"] {
+  return readdirSync(folder, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => {
+    const path = join(entry.parentPath, entry.name);
+    return { path: relative(folder, path).replaceAll("\\", "/"), data: readFileSync(path) };
+  });
+}
+
+function item(version: string, generationId: string, digest: string, files = filesOf(generationRoot), dir = generationRoot): InstalledAgentPluginRuntime {
+  return { name: "review-plugin", version, generationId, dir,
     content: { kind: "agent-plugin", files, components: {
       skills: [], mcpServers: {}, prompts: [], agents: [], routineTemplates: [],
       hooks: [{ event: "pre", command: ["node", "${PLUGIN_ROOT}/server/hook.cjs"], timeoutMs: 1500, digest }],
@@ -117,6 +126,8 @@ describe("installed hook activation", () => {
       runChain.mockRestore();
     }
 
+    const added = join(generationRoot, "added.cjs");
+    writeFileSync(added, "");
     const update = item("1.0.1", "d".repeat(64), "b".repeat(64));
     await runtime.sync([update]);
     expect(manager.size()).toBe(0);
@@ -125,6 +136,7 @@ describe("installed hook activation", () => {
     expect(manager.hooksOfType("pre")[0]?.owner?.generationId).toBe(update.generationId);
     await runtime.deactivate(update.name);
     expect(manager.size()).toBe(0);
+    unlinkSync(added);
   });
 
   it("reviews bare file operands from the virtual config root and refuses changed-file approval carry", async () => {
@@ -132,7 +144,7 @@ describe("installed hook activation", () => {
     const runtime = new AgentPluginHookRuntime(manager, wirePackageGenerations(manager), { trust: new PluginHookTrustStore(), dataDirForPackage: async () => dataDir });
     const operand = join(generationRoot, "bare-policy.cjs");
     writeFileSync(operand, "module.exports = 'reviewed';");
-    const first = item("1.0.0", "7".repeat(64), "8".repeat(64), hookFile(HOOK_SOURCE));
+    const first = item("1.0.0", "7".repeat(64), "8".repeat(64));
     first.content.components.hooks[0].command.push("bare-policy.cjs", "plain-argument");
     await runtime.activate(first, [{ kind: "hook", index: 0, digest: "8".repeat(64) }]);
     const reviewed = manager.hooksOfType("pre")[0];
@@ -149,19 +161,89 @@ describe("installed hook activation", () => {
     const denied = await manager.runPreToolUse({ toolName: "read_file", source: "builtin", category: "read",
       input: {}, sessionId: "changed-hook", trustOrigin: "user-keyboard" });
     expect(denied.decision).toBe("deny");
-    expect(denied.reason).toContain("changed before execution");
+    expect(denied.reason).toContain(t("be_hooks.extensionFileChanged", { name: "review-plugin", file: "bare-policy.cjs" }));
     expect((await runtime.approvals(first.name))[0]).toMatchObject({ approved: false, recordDigest: null });
     writeFileSync(operand, "module.exports = 'reviewed';");
-    expect(reviewed.validateTrust?.()).toBe(false);
-    expect((await runtime.approvals(first.name))[0]).toMatchObject({ approved: false, recordDigest: null });
+    expect(reviewed.validateTrust?.()).toBe(true);
+    expect((await runtime.approvals(first.name))[0]).toMatchObject({ approved: true, recordDigest: approval.recordDigest });
     writeFileSync(operand, "module.exports = 'changed';");
-    await runtime.activate({ ...first, version: "1.0.1", generationId: "9".repeat(64) });
+    await runtime.activate({ ...first, version: "1.0.1", generationId: "9".repeat(64), content: { ...first.content, files: filesOf(generationRoot) } });
     expect(manager.size()).toBe(0);
     const changed = (await runtime.approvals(first.name))[0];
     if (!changed) throw new Error("changed hook approval was not prepared");
     expect(changed.approvalDigest).not.toBe(approval.approvalDigest);
     expect(changed.approved).toBe(false);
     await runtime.deactivate(first.name);
+    unlinkSync(operand);
+  });
+
+  it("refuses an approved hook at its next start after any change of an installed file, also to a file its command does not name", async () => {
+    const changes: Record<string, (folder: string) => void> = {
+      "an edited file": (folder) => writeFileSync(join(folder, "lib", "shared.cjs"), "module.exports = 2;"),
+      "an edit of the same length": (folder) => writeFileSync(join(folder, "lib", "shared.cjs"), "module.exports = 7;"),
+      "a removed file": (folder) => unlinkSync(join(folder, "lib", "shared.cjs")),
+      "a renamed file": (folder) => renameSync(join(folder, "lib", "shared.cjs"), join(folder, "lib", "other.cjs")),
+      ...(process.platform === "win32" ? {} : {
+        "a file swapped for a link to the same content": (folder: string) => {
+          const elsewhere = join(root, "elsewhere.cjs");
+          cpSync(join(folder, "lib", "shared.cjs"), elsewhere);
+          unlinkSync(join(folder, "lib", "shared.cjs"));
+          symlinkSync(elsewhere, join(folder, "lib", "shared.cjs"));
+        },
+        "a folder swapped for a link": (folder: string) => {
+          renameSync(join(folder, "lib"), join(root, "lib-elsewhere"));
+          symlinkSync(join(root, "lib-elsewhere"), join(folder, "lib"));
+        },
+      }),
+    };
+    for (const [name, change] of Object.entries(changes)) {
+      const folder = join(root, "changing");
+      mkdirSync(join(folder, "server"), { recursive: true });
+      mkdirSync(join(folder, "lib"));
+      writeFileSync(join(folder, "server", "hook.cjs"), HOOK_SOURCE);
+      writeFileSync(join(folder, "lib", "shared.cjs"), "module.exports = 1;");
+      const manager = new ScriptHookManager();
+      const runtime = new AgentPluginHookRuntime(manager, wirePackageGenerations(manager), { trust: new PluginHookTrustStore(), dataDirForPackage: async () => dataDir });
+      await runtime.activate(item("1.0.0", "a".repeat(64), "b".repeat(64), filesOf(folder), folder), [{ kind: "hook", index: 0, digest: "b".repeat(64) }]);
+      const [hook] = manager.hooksOfType("pre");
+      expect(hook?.validateTrust?.(), name).toBe(true);
+      expect(hook?.validateTrust?.(), name).toBe(true);
+      change(folder);
+      const denied = await manager.runPreToolUse({ toolName: "read_file", source: "builtin", category: "read", input: {}, sessionId: "changed", trustOrigin: "user-keyboard" });
+      expect(denied, name).toMatchObject({ decision: "deny", reason: expect.stringContaining(t("be_hooks.extensionFileChanged", { name: "review-plugin", file: "lib/shared.cjs" })) });
+      expect((await runtime.approvals("review-plugin"))[0], name).toMatchObject({ approved: false });
+      await runtime.deactivate("review-plugin");
+      for (const left of ["changing", "elsewhere.cjs", "lib-elsewhere"]) rmSync(join(root, left), { recursive: true, force: true });
+    }
+  });
+
+  it("keeps the approval when something is added to the installed folder, names it at each start, and never makes it a part of what is approved", async () => {
+    const folder = join(root, "growing");
+    mkdirSync(join(folder, "server"), { recursive: true });
+    writeFileSync(join(folder, "server", "hook.cjs"), HOOK_SOURCE);
+    const installed = item("1.0.0", "a".repeat(64), "b".repeat(64), filesOf(folder), folder);
+    const manager = new ScriptHookManager();
+    const runtime = new AgentPluginHookRuntime(manager, wirePackageGenerations(manager), { trust: new PluginHookTrustStore(), dataDirForPackage: async () => dataDir });
+    const consent = [{ kind: "hook" as const, index: 0, digest: "b".repeat(64) }];
+    await runtime.activate(installed, consent);
+    const state = async () => ({ holds: manager.hooksOfType("pre")[0]?.validateTrust?.(), added: manager.hooksOfType("pre")[0]?.unreviewedFile?.(),
+      approved: (await runtime.approvals("review-plugin"))[0]?.approved });
+    expect(await state()).toEqual({ holds: true, added: undefined, approved: true });
+    mkdirSync(join(folder, "server", "__pycache__"));
+    expect(await state()).toEqual({ holds: true, added: "server/__pycache__", approved: true });
+    rmSync(join(folder, "server", "__pycache__"), { recursive: true });
+    writeFileSync(join(folder, "log.txt"), "one");
+    expect(await state()).toEqual({ holds: true, added: "log.txt", approved: true });
+    await runtime.activate(installed, consent);
+    writeFileSync(join(folder, "log.txt"), "one and two");
+    expect(await state()).toEqual({ holds: true, added: "log.txt", approved: true });
+    // The approval covers the approved bytes: nothing starts while a file differs, and the approval counts again once it is put back.
+    writeFileSync(join(folder, "server", "hook.cjs"), "process.exit(1)");
+    expect(await state()).toMatchObject({ holds: false, approved: false });
+    writeFileSync(join(folder, "server", "hook.cjs"), HOOK_SOURCE);
+    expect(await state()).toEqual({ holds: true, added: "log.txt", approved: true });
+    await runtime.deactivate("review-plugin");
+    rmSync(folder, { recursive: true });
   });
 
   it("carries a hook's approval to an update with unchanged bytes, not to one whose hook changed, and retires the old one after it drains", async () => {

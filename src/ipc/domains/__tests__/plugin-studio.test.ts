@@ -591,7 +591,7 @@ it("repairs a withheld folder journal from the reviewed Studio capture", async (
   expect(reload).toHaveBeenCalledTimes(2);
 });
 
-it.each([false, true])("refuses extra installed directories on reload (legacy layout: %s)", async (legacy) => {
+it.each([false, true])("leaves an added directory out on reload, and refuses it where the record has no list of files (%s)", async (legacy) => {
   const path = join(root, "source");
   await mkdir(join(path, "skills", "review"), { recursive: true });
   await writeFile(join(path, "plugin.json"), JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "team-kit", version: "1.0.0" }));
@@ -609,7 +609,7 @@ it.each([false, true])("refuses extra installed directories on reload (legacy la
   const [installed] = (await content.load()).loaded;
   if (!installed) throw new Error("Studio fixture did not install");
   if (legacy) {
-    const { installId: _installId, payloadDir: _payloadDir, consent: _consent, agentPluginReceipt: _receipt, ...origin } = installed.entry.origin;
+    const { installId: _installId, payloadDir: _payloadDir, consent: _consent, agentPluginReceipt: _receipt, files: _files, ...origin } = installed.entry.origin;
     const entry = { ...installed.entry, origin };
     await fs.rename(installed.dir, content.packageDir(entry));
     await writeFile(join(storeRoot, "ledger.json"), JSON.stringify({ version: 1, packages: [entry] }));
@@ -623,8 +623,8 @@ it.each([false, true])("refuses extra installed directories on reload (legacy la
   if (!reloaded) throw new Error("Studio fixture did not reload");
   await mkdir(join(reloaded.dir, "skills", "late", "SKILL.md"), { recursive: true });
   const after = await (await open()).load();
-  expect(after.loaded).toEqual([]);
-  expect(after.broken).toEqual([expect.objectContaining({ problem: expect.stringContaining("skills/late") })]);
+  expect(after.loaded).toHaveLength(legacy ? 0 : 1);
+  expect(after.broken).toEqual(legacy ? [expect.objectContaining({ problem: expect.stringContaining("skills/late") })] : []);
 });
 
 it.each(["darwin", "win32"] as const)("rejects staged files with a mismatched package digest on %s", async (platform) => {

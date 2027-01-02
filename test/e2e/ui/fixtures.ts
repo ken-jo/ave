@@ -11,8 +11,8 @@ import {
   buildIsolatedElectronEnv,
   launchElectron,
   quitElectron,
-  makeTreeWritableSync,
 } from "./seeded-electron";
+import { makeTreeWritableSync } from "../../../src/__tests__/support/tmp-dir-teardown.js";
 import { makeTestT, type TestT } from "./i18n.js";
 import type { LlmModelListCache } from "../../../src/shared/llm-model-list.js";
 
