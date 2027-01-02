@@ -7,7 +7,7 @@ import { bindAveHomeFilesSync, withAveHomeAuthorityLock, writeAveHomeAuthorityFi
 import { readEntryState } from "../lib/entry-state.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import type { HookSourceKind } from "./hook-source-policy.js";
-import { EVERY_TOOL_CALL, judgedCalls, type JudgedCalls, type ScriptHookType } from "./script-hook-types.js";
+import { EVERY_TOOL_CALL, judgedCalls, type HookEvent, type JudgedCalls, type ScriptHookType } from "./script-hook-types.js";
 import { clearHookDisableCause, disabledHookOriginalName, readHookDisableCause, writeHookDisableCause, type HookDisableCause } from "./hook-disable-state.js";
 
 const log = createLogger("hook-discovery");
@@ -79,12 +79,31 @@ export interface UnusableHooks {
 // Stands for the hash of a hook whose bytes were never read.
 export const UNREAD_HOOK_SHA256 = "0".repeat(64);
 
-export type HookTrustEvent = { kind: "unconfirmed" } | { kind: "switched-off"; fileName: string };
+export type HookTrustEvent = { kind: "unconfirmed" } | { kind: "switched-off"; fileName: string } | ({ kind: "extension-switched-off" } & ExtensionHooksOff);
+
+/** `name` is absent for a hook that its package only numbers; the event then names it. */
+export interface ExtensionHooksOff {
+  extension: string;
+  /** The version that changed them. */
+  version: string;
+  hooks: Array<{ name?: string; event: HookEvent }>;
+}
+
 let trustListener: ((event: HookTrustEvent) => void) | undefined;
 
 /** What the person is told: hooks also change while the app runs, so the start alone cannot tell it. */
 export function setHookTrustListener(listener: ((event: HookTrustEvent) => void) | undefined): void {
   trustListener = listener;
+}
+
+const toldExtensions = new Set<string>();
+
+/** An extension came with changed hooks. They check nothing until the person answers on its page; each version is told once while the app runs. */
+export function reportExtensionHooksOff(pluginId: string, generationId: string, off: ExtensionHooksOff): void {
+  const key = JSON.stringify([pluginId, generationId]);
+  if (!trustListener || toldExtensions.has(key)) return;
+  toldExtensions.add(key);
+  trustListener({ kind: "extension-switched-off", ...off });
 }
 
 export interface HookDiff {
