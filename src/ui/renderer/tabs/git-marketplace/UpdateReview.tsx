@@ -52,11 +52,21 @@ function consentFieldLabel(t: Translate, field: string): string {
 
 const DIGEST = /^[a-f0-9]{64}$/u;
 
-/** A fingerprint value as one line: digests shortened, lists joined, records as their fields, nothing as "none". */
+/** A value that is only Ave's check of some content. The person is told what happened to the content, never the value. */
+const isDigest = (value: ConsentJson | "unknown"): boolean => typeof value === "string" && DIGEST.test(value);
+
+/** What happened to content that Ave knows only by its check: it changed, it is new, or it went. Null for a value that can be read. */
+function contentChange(t: Translate, before: ConsentJson | "unknown", after: ConsentJson | "unknown"): string | null {
+  if (!isDigest(before) && !isDigest(after)) return null;
+  if (isDigest(before) && isDigest(after)) return t("gitMarketplace.consent.contentChanged");
+  return isDigest(after) ? t("gitMarketplace.consent.contentAdded") : t("gitMarketplace.consent.contentRemoved");
+}
+
+/** A consent value as one line: lists joined, records as their fields, nothing as "none"; content known only by its check as "file content". */
 function consentValue(t: Translate, value: ConsentJson | "unknown"): string {
   if (value === "unknown") return t("gitMarketplace.consent.unknown");
   if (value === null) return t("gitMarketplace.consent.none");
-  if (typeof value === "string") return DIGEST.test(value) ? value.slice(0, 12) : value;
+  if (typeof value === "string") return DIGEST.test(value) ? t("gitMarketplace.consent.contentValue") : value;
   if (typeof value === "number" || typeof value === "boolean") return String(value);
   if (Array.isArray(value)) return value.length === 0 ? t("gitMarketplace.consent.none") : value.map((item) => consentValue(t, item)).join(", ");
   const fields = Object.entries(value);
@@ -69,7 +79,7 @@ function DeltaRow({ entry, approve }: { entry: ConsentDeltaEntry; approve?: { ch
     <span className="min-w-0 space-y-0.5">
       <span className="block font-medium">{consentFieldLabel(t, entry.field)}</span>
       <span className="block break-all text-muted-foreground">
-        {t("gitMarketplace.consent.change", { before: consentValue(t, entry.before), after: consentValue(t, entry.after) })}
+        {contentChange(t, entry.before, entry.after) ?? t("gitMarketplace.consent.change", { before: consentValue(t, entry.before), after: consentValue(t, entry.after) })}
       </span>
       {entry.changedFiles && entry.changedFiles.code.length > 0 && (
         <span className="block break-all text-muted-foreground">{t("gitMarketplace.consent.changedCode", { files: entry.changedFiles.code.join(", ") })}</span>

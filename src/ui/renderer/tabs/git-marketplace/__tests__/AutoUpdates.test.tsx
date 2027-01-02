@@ -691,7 +691,7 @@ describe("the update review's consent rows (§18.7.3)", () => {
     renderTab(fake);
     const sheet = await openReview(fake);
     expect(within(sheet).getByTestId("git-marketplace:consent-row:authority.capabilities")).toHaveTextContent("권한notes:read → notes:read, notes:write");
-    expect(within(sheet).getByTestId("git-marketplace:consent-row:hook:audit")).toHaveTextContent("없음 → dddddddddddd");
+    expect(within(sheet).getByTestId("git-marketplace:consent-row:hook:audit")).toHaveTextContent("훅 audit새로 추가되었습니다");
     expect(within(sheet).queryByTestId("git-marketplace:consent-approve:authority.capabilities")).toBeNull();
     expect(within(sheet).getByTestId("git-marketplace:consent-row:authority.networkAccess")).toHaveTextContent("allowedDomains: upload.example.com · reasoning: Uploads drafts.");
 

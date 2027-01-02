@@ -155,7 +155,6 @@ function ComponentsList({ components }: { components: AgentPluginComponents }) {
   return <ul className="space-y-0.5">{items.map((item) => (
     <li key={`${item.kind}:${item.name}`}>
       {t(`gitMarketplace.components.${item.kind}`)} · <span className="font-mono">{item.name}</span>
-      {" · "}<code className="text-micro text-muted-foreground" title={item.digest}>{item.digest.slice(0, 12)}</code>
     </li>
   ))}</ul>;
 }
@@ -635,7 +634,6 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, onOpenModel
                           <span className="block font-medium">{t("gitMarketplace.review.mcpConsent", { name })}</span>
                           <code className="block break-all">{server.transport === "stdio" ? [server.command, ...(server.args ?? [])].join(" ") : server.url}</code>
                           {server.transport === "stdio" && <span className="block">{t("gitMarketplace.review.mcpCwd", { cwd: server.cwd })}</span>}
-                          <span className="block">{t("gitMarketplace.review.mcpFingerprint", { digest: server.digest })}</span>
                           {server.auth === "api-key" && <span className="block">{t("gitMarketplace.review.mcpCredential")}</span>}
                         </span>
                       </label>
@@ -656,7 +654,6 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, onOpenModel
                           <code className="block break-all">{hook.command.join(" ")}</code>
                           {hook.matcher && <span className="block">{hook.matcher}</span>}
                           <span className="block">{t("gitMarketplace.review.hookTimeout", { timeout: hook.timeoutMs })}</span>
-                          <span className="block">{t("gitMarketplace.review.mcpFingerprint", { digest: hook.digest })}</span>
                         </span>
                       </label>
                     ))}

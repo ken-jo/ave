@@ -216,7 +216,7 @@ export function WorkflowTemplateLibrary({ api, project, projects, existingItem, 
                   </section>
                   <details className="space-y-2 text-body-sm">
                     <summary className="cursor-pointer rounded-sm focus-visible:ring-2 focus-visible:ring-ring">{t("workflowTemplates.versionDetails")}</summary>
-                    <WorkflowTemplateDetails projects={projects} draft={draftFromRecord(record, version)} graphHash={version.graphHash} />
+                    <WorkflowTemplateDetails projects={projects} draft={draftFromRecord(record, version)} />
                   </details>
                 </>}
                 <div className="flex flex-wrap gap-2">
@@ -353,7 +353,6 @@ function WorkflowStartForm({ api, template, version, project, projects, existing
       <h2 className="break-words text-body font-semibold">{stageDisplayName(template.name)} · {t("workflowTemplates.version", { version: version.version })}</h2>
       <p className="text-body-sm text-muted-foreground">{t("workflowTemplates.runDescription")}</p>
       <WorkflowStageGraph graph={version} />
-      <p className="break-all text-micro text-muted-foreground">{t("workflowTemplates.graphHash")} <code>{version.graphHash}</code></p>
       {existingItem ? (
         <p className="break-words text-body-sm">{stageDisplayName(existingItem.title)} · {stageDisplayName(existingItem.projectName ?? existingItem.projectRoot ?? "")}</p>
       ) : (

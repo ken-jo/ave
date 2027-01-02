@@ -42,7 +42,8 @@ describe("human evidence re-adjudication card", () => {
     show();
     expect(screen.getByTestId("approval-readjudication-opt-in")).not.toBeChecked();
     expect(screen.getByTestId("approval-readjudication-evidence")).toHaveTextContent(EVIDENCE.pluginId);
-    expect(screen.getByTestId("approval-readjudication-evidence")).toHaveTextContent(EVIDENCE.artifactSha256);
+    // The file's hash stays Ave's inner check; the card names the extension and its signing key.
+    expect(screen.getByTestId("approval-readjudication-evidence")).not.toHaveTextContent(EVIDENCE.artifactSha256);
     expect(screen.getByTestId("approval-readjudication-evidence")).toHaveTextContent(EVIDENCE.signerKeyId);
   });
 

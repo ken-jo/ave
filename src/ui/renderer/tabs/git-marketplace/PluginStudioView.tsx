@@ -77,7 +77,6 @@ export function LocalPluginPackageSheet({ api, preview, onClose, onInstalled }: 
               <code className="block break-all">{JSON.stringify(hook.command)}</code>
               {hook.matcher && <span className="block">{hook.matcher}</span>}
               <span className="block">{t("gitMarketplace.review.hookTimeout", { timeout: hook.timeoutMs })}</span>
-              <span className="block">{t("gitMarketplace.review.mcpFingerprint", { digest: hook.digest })}</span>
             </span>
           </label>)}
         </section>}

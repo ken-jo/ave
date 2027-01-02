@@ -1704,7 +1704,7 @@ export function ToolApprovalContent({
                   {evidenceScopeText(tHook, evidenceOutcome, readjudicateSelected)}
                 </p>
                 <code className="block break-all text-tiny text-muted-foreground" data-testid="approval-readjudication-evidence">
-                  {request.readjudication?.pluginId} · {request.readjudication?.signerKeyId} · {request.readjudication?.artifactSha256}
+                  {request.readjudication?.pluginId} · {request.readjudication?.signerKeyId}
                 </code>
               </div>
             ) : null}

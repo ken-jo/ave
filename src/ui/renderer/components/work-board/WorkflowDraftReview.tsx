@@ -137,7 +137,7 @@ export function WorkflowDraftReview({ api, templateId, initialDraft, projects, o
           <h2 className="text-body font-semibold" tabIndex={-1} ref={reviewHeading}>{t("workflowTemplates.reviewVersion")}</h2>
           <p className="text-body-sm text-muted-foreground">{t("workflowTemplates.confirmationDescription")}</p>
           {previous && <VersionChanges previous={previous} draft={reviewed} />}
-          <WorkflowTemplateDetails projects={projects} draft={reviewed} graphHash={reviewed.graphHash} />
+          <WorkflowTemplateDetails projects={projects} draft={reviewed} />
           <div className="flex flex-wrap justify-end gap-2">
             <Button type="button" variant="outline" disabled={busy || conflict} onClick={() => { setReview(undefined); setError(undefined); }}>
               {t("workflowTemplates.backToEditing")}

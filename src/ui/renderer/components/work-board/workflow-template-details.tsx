@@ -5,7 +5,7 @@ import type { ProjectIdentity } from "../../../../shared/project-identity.js";
 import { projectLabel, workflowProject, scopeLabel } from "./workflow-projects.js";
 import { stageGateKey } from "./workflow-template-graph.js";
 
-export function WorkflowTemplateDetails({ draft, graphHash, projects }: { draft: WorkflowTemplateDraftInput; graphHash: string; projects: readonly ProjectIdentity[] }) {
+export function WorkflowTemplateDetails({ draft, projects }: { draft: WorkflowTemplateDraftInput; projects: readonly ProjectIdentity[] }) {
   const { t } = useTranslation();
   const project = workflowProject(draft.scope, projects);
   const projectName = project && projectLabel(project, t);
@@ -35,7 +35,6 @@ export function WorkflowTemplateDetails({ draft, graphHash, projects }: { draft:
           {revealHiddenCharacters(JSON.stringify({ ...draft, scope }, null, 2), { lineBreaks: false })}
         </pre>
       </details>
-      <p>{t("workflowTemplates.graphHash")} <code className="break-all">{graphHash}</code></p>
     </div>
   );
 }

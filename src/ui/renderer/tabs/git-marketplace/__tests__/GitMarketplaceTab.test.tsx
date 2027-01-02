@@ -1217,13 +1217,13 @@ describe("GitMarketplaceTab target classes (§18.3, §18.5)", () => {
     expect(badge.getAttribute("title")).toContain("업데이트는 자동으로 설치되지 않습니다");
   });
 
-  it("says a plain http download is verified by its pinned sha256", async () => {
+  it("says a plain http download is checked against the published release", async () => {
     const calendar = entry("team", "plugin", "calendar");
     const fake = fakeMarketplace({ sources: [team], entries: [calendar] });
     fake.market.packageDetail.mockResolvedValue({ ok: true, value: detail(calendar, { rungs: [{ rung: "archive", declared: true, pinned: true, detail: "downloads.example.com", unencrypted: true }] }) });
     renderTab(fake);
     fireEvent.click(within(await screen.findByTestId("git-marketplace:card:team:plugin:calendar")).getByTestId("git-marketplace:card:state"));
-    expect(await screen.findByTestId("git-marketplace:rung:archive:unencrypted")).toHaveTextContent("암호화되지 않은 다운로드 — 고정된 sha256으로 검증");
+    expect(await screen.findByTestId("git-marketplace:rung:archive:unencrypted")).toHaveTextContent("암호화되지 않은 다운로드 — 받은 파일이 게시된 것과 같은지 확인함");
   });
 
   it("labels the rung that delivered when its bytes arrived over plain http, though the declared URL was https", async () => {
@@ -1240,7 +1240,7 @@ describe("GitMarketplaceTab target classes (§18.3, §18.5)", () => {
     expect(within(sheet).queryByTestId("git-marketplace:rung:archive:unencrypted")).toBeNull();
     fireEvent.click(within(sheet).getByTestId("git-marketplace:confirm"));
     const done = await within(sheet).findByTestId("git-marketplace:done");
-    expect(within(done).getByTestId("git-marketplace:done:rung:archive:unencrypted")).toHaveTextContent("암호화되지 않은 다운로드 — 고정된 sha256으로 검증");
+    expect(within(done).getByTestId("git-marketplace:done:rung:archive:unencrypted")).toHaveTextContent("암호화되지 않은 다운로드 — 받은 파일이 게시된 것과 같은지 확인함");
     expect(within(done).queryByTestId("git-marketplace:done:rung:release:unencrypted")).toBeNull();
   });
 
