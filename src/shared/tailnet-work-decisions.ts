@@ -39,6 +39,7 @@ type TailnetWorkObjectDecision =
   | { kind: "requested-output"; input: TailnetRequestedOutputDecision }
   | { kind: "output-execution-card"; input: { handle: string; choice: RequestedOutputCardChoice; starts?: Readonly<Record<string, ExtensionStartChoice>> } }
   | { kind: "question-card"; input: QuestionCardAnswer }
+  | { kind: "isolation"; input: { off: boolean } }
   | { kind: "output-retry"; itemId: number; input: StageOutputRetryInput };
 
 /** Same-origin POST with the Web session cookie and CSRF header. Reuse the UUID for a retry of the same submission. */
@@ -90,12 +91,15 @@ export interface TailnetWorkReviewSnapshot {
   readonly workReviews?: readonly TailnetWorkReview[];
   readonly outputCards?: readonly RequestedOutputCardView[];
   readonly questionCards?: readonly QuestionCardView[];
+  /** Whether the commands of a turn from this page run without isolation. Absent where the person cannot choose it. */
+  readonly isolationOff?: boolean;
+  readonly waitingMessages?: number;
   readonly outputRetries?: readonly { itemId: number; input: StageOutputRetryInput; summary: string; detail?: string; refusal?: string }[];
 }
 
 export type TailnetWorkDecisionResponse =
   | { ok: true; kind: "plan" | "stage"; status: Exclude<WorkPlanApprovalStatus, "pending"> }
-  | { ok: true; kind: "join" | "requested-output" | "output-execution-card" | "question-card" | "output-retry" }
+  | { ok: true; kind: "join" | "requested-output" | "output-execution-card" | "question-card" | "output-retry" | "isolation" }
   | { ok: true; kind: "template-confirmation"; pin: TemplateVersionPin }
   | { ok: true; kind: "create-and-run"; itemId: number; runId: string }
   | { ok: true; kind: "schedule-attachment"; attachmentId: string; scheduleId: string }

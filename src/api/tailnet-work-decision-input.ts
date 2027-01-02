@@ -52,6 +52,9 @@ export function parseTailnetWorkDecision(raw: unknown): TailnetWorkDecisionReque
       || (input.starts !== undefined && !isExtensionStartChoices(input.starts))) return null;
     return { ...base, kind, input: { handle: input.handle, choice: input.choice, ...(input.starts === undefined ? {} : { starts: input.starts }) } };
   }
+  if (kind === "isolation") {
+    return hasTemplateKeys(input, ["off"]) && typeof input.off === "boolean" ? { ...base, kind, input: { off: input.off } } : null;
+  }
   if (kind === "question-card") {
     if (!hasTemplateKeys(input, ["requestId", "answers", "dismissed"]) || typeof input.requestId !== "string" || !UUID_PATTERN.test(input.requestId)) return null;
     const { requestId, answers } = input;

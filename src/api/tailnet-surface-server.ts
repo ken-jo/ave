@@ -129,7 +129,7 @@ export interface TailnetPairingDeviceStatus {
 // Browser access requires paired sharing and same-origin checks; native routes reject browser context.
 export type TailnetWorkDecisionHandler = (request: TailnetWorkDecisionRequest, evidence: RemoteWorkDecisionEvidence) => Promise<TailnetWorkDecisionResponse>;
 /** Finish a prepared output snapshot synchronously at the response boundary. */
-export type TailnetOutputSnapshot = () => Pick<TailnetWorkReviewSnapshot, "outputCards" | "questionCards" | "outputRetries">;
+export type TailnetOutputSnapshot = () => Pick<TailnetWorkReviewSnapshot, "outputCards" | "questionCards" | "outputRetries" | "isolationOff">;
 
 interface TailnetWebWorkDecisions {
   readonly decide: TailnetWorkDecisionHandler;
@@ -161,6 +161,8 @@ export interface TailnetSurfaceServerOptions {
   readonly projectionStore: SharedConversationProjectionStore;
   readonly getCurrentConversationId: () => string;
   readonly isConversationBusy: () => boolean;
+  /** How many messages wait at this computer until the running answer ends, or until the person goes on after a Stop. */
+  readonly waitingMessageCount?: (conversationId: string) => number;
   readonly maxConnections?: number;
   readonly maxStreamLifetimeMs?: number;
   readonly maxRequestsPerWindow?: number;
@@ -1165,12 +1167,14 @@ async function routeTailnetWebSnapshot(
     }
   }
   const output = outputSnapshot?.();
+  const waitingMessages = options.waitingMessageCount?.(scope.conversationId) ?? 0;
   const snapshot: TailnetObserverSnapshot = {
     ...toTailnetObserverSnapshot(options.projectionStore.snapshot(scope.conversationId, { busy: options.isConversationBusy() }), scope.value),
     ...(workReviews === undefined ? {} : { workReviews }),
     ...output,
     ...(output?.outputCards === undefined ? {} : { outputCards: nameOutputCardFiles(output.outputCards) }),
     ...(output?.questionCards === undefined ? {} : { questionCards: output.questionCards }),
+    ...(waitingMessages > 0 && { waitingMessages }),
   };
   sendTailnetWebJson(res, web, 200, {
     ok: true,
@@ -1358,6 +1362,7 @@ function webWorkEvidence(
   return {
     login, conversationId: scope.conversationId,
     authority: { isCurrent, refreshCurrent: () => refresh(isCurrent) },
+    device: { kind: "tailnet-controller", actorId, pairedShare: binding, pairedShareGuard },
     ...(supportsOutput ? { outputPage: {
       id: sha256Hex(JSON.stringify([actorId, binding, cookieToken, csrfToken])),
       controller: { kind: "tailnet-controller", actorId, pairedShare: binding,

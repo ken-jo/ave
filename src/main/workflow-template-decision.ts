@@ -9,6 +9,8 @@ export interface RemoteWorkDecisionEvidence {
   readonly login: string;
   readonly conversationId: string;
   readonly authority: WorkDecisionAuthority;
+  /** The paired device itself. It lasts as long as its pairing; `authority` ends with the page's session. */
+  readonly device?: TailnetControllerAuthority;
   readonly outputPage?: { readonly id: string; readonly controller: TailnetControllerAuthority };
 }
 

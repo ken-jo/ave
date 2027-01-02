@@ -5,9 +5,11 @@ import { Agent as HttpAgent, request as httpRequest } from "node:http";
 import { reserveTailnetFixturePort } from "../../__tests__/support/tailnet-fixture-port.js";
 import { createRequire } from "node:module";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PermissionManager } from "../../permissions/permission-manager.js";
+import { setShellSandboxRequestedAtBoot } from "../../permissions/sandbox-capability.js";
 import {
   isAuthorizedTailnetController,
   isAuthorizedTailnetObserver,
@@ -86,6 +88,7 @@ afterEach(async () => {
 });
 
 interface FixtureOptions {
+  readonly waitingMessageCount?: (conversationId: string) => number;
   readonly port?: number;
   readonly probeOwnerIdentity?: () => Promise<import("../../main/tailnet-owner-policy.js").TailnetOwnerIdentityEvidence>;
   readonly ownerIdentityError?: (login: string, evidence: import("../../main/tailnet-owner-policy.js").TailnetOwnerIdentityEvidence) => import("../../shared/tailnet-sharing.js").TailnetOwnerIdentityErrorCode | null;
@@ -131,6 +134,7 @@ async function fixture(options: FixtureOptions = {}) {
     ...(options.maxWebReadRequestsPerWindow === undefined
       ? {} : { maxWebReadRequestsPerWindow: options.maxWebReadRequestsPerWindow }),
     isConversationBusy: () => false,
+    ...(options.waitingMessageCount === undefined ? {} : { waitingMessageCount: options.waitingMessageCount }),
     ...(options.maxConnections === undefined ? {} : { maxConnections: options.maxConnections }),
     ...(options.maxStreamLifetimeMs === undefined
       ? {}
@@ -2358,6 +2362,8 @@ it("refuses the live listener through an agent egress relay while the paired Web
 
 interface PairedWorkOptions {
   askUserQuestionGate?: AskUserQuestionGate;
+  permissionManager?: PermissionManager;
+  waitingMessageCount?: FixtureOptions["waitingMessageCount"];
   readonly verifyServeTarget?: () => Promise<boolean>;
   readonly probeOwnerIdentity?: FixtureOptions["probeOwnerIdentity"];
   readonly ownerIdentityError?: FixtureOptions["ownerIdentityError"];
@@ -2378,11 +2384,13 @@ async function pairedWorkFixture(h: Awaited<ReturnType<typeof stageRunHarness>>,
     workBoardStore: h.board, workBoardEngine: h.engine, workflowTemplateStore: h.templates, routinesStore: routines,
     settingsService: { get: key => DEFAULT_SETTINGS[key] }, toolRegistry: new ToolRegistry(), approvalGate,
     ...(options.askUserQuestionGate ? { askUserQuestionGate: options.askUserQuestionGate } : {}),
+    ...(options.permissionManager ? { permissionManager: options.permissionManager } : {}),
   });
   if (!runtime) throw new Error("Work decision runtime unavailable");
   const list = vi.fn(runtime.list);
   const { server } = await fixture({
     pairedSharing: sharing.authorizer,
+    ...(options.waitingMessageCount ? { waitingMessageCount: options.waitingMessageCount } : {}),
     ...(options.probeOwnerIdentity ? { probeOwnerIdentity: options.probeOwnerIdentity } : {}),
     ...(options.ownerIdentityError ? { ownerIdentityError: options.ownerIdentityError } : {}),
     web: { origin: WEB_ORIGIN, workDecisions: { ...runtime, list, verifyServeTarget: options.verifyServeTarget ?? (async () => true), receipts: createReceiptStore() } },
@@ -2597,6 +2605,58 @@ describe("app-control cards on the paired owner page", () => {
     expect(refused.status).toBe(403);
     expect(page.gate.pendingCount).toBe(1);
   }));
+
+  it("says how many messages wait at the computer, and nothing when none does", async () => {
+    let waiting = 2;
+    await withPage({ waitingMessageCount: (conversationId) => conversationId === CONVERSATION_ID ? waiting : 9 }, async (page) => {
+      expect((await page.read()).waitingMessages).toBe(2);
+      waiting = 0;
+      expect((await page.read()).waitingMessages).toBeUndefined();
+    });
+  });
+
+  it("turns isolation off and on for its conversation, for the owner's paired device only and until the pairing ends", async () => {
+    setShellSandboxRequestedAtBoot(true);
+    const dir = mkdtempSync(join(tmpdir(), "page-isolation-"));
+    try {
+      const permissionManager = new PermissionManager(join(dir, "permissions.json"));
+      await withPage({ permissionManager }, async (page) => {
+        const change = async (input: unknown, headers: Record<string, string> = page.outputHeaders, scope?: string) => fetch(url(page.server, "/tailnet/v2/web/work-decisions"), {
+          method: "POST", headers: { ...headers, "Content-Type": "application/json" },
+          body: JSON.stringify({ id: crypto.randomUUID(), scope: scope ?? (await page.read()).scope, kind: "isolation", input }),
+        });
+        if (process.platform === "win32") {
+          expect((await page.read()).isolationOff).toBeUndefined();
+          expect(await (await change({ off: true })).json()).toEqual({ ok: false, error: "isolation-unavailable" });
+          return;
+        }
+        expect((await page.read()).isolationOff).toBe(false);
+        const sendsOnly = { ...page.outputHeaders, ...tailnetRoleHeaders(["observer", "controller"]) };
+        const noCsrf = Object.fromEntries(Object.entries(page.outputHeaders).filter(([name]) => !/csrf/iu.test(name)));
+        expect((await page.read(sendsOnly)).isolationOff).toBeUndefined();
+        expect((await change({ off: true }, sendsOnly)).status).toBe(403);
+        expect((await change({ off: true }, noCsrf)).status).toBe(403);
+        expect((await change({ off: true }, page.outputHeaders, "other-scope")).status).toBe(409);
+        for (const malformed of [{}, { off: "yes" }, { off: true, conversationId: "other" }]) expect((await change(malformed)).status).toBe(400);
+        expect(permissionManager.conversationShellRoute(CONVERSATION_ID)).toBe("contained");
+
+        expect(await (await change({ off: true })).json()).toEqual({ ok: true, kind: "isolation" });
+        expect((await page.read()).isolationOff).toBe(true);
+        expect(permissionManager.conversationShellRoute(CONVERSATION_ID)).toBe("host");
+        expect(permissionManager.conversationShellRoute("other")).toBe("contained");
+        expect(page.log).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "isolation", decision: "off", origin: "tailnet-surface" }));
+        await change({ off: false });
+        expect(permissionManager.conversationShellRoute(CONVERSATION_ID)).toBe("contained");
+
+        await change({ off: true });
+        page.sharing.revoke();
+        expect(permissionManager.conversationShellRoute(CONVERSATION_ID)).toBe("contained");
+      });
+    } finally {
+      setShellSandboxRequestedAtBoot(false);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   it("lists and takes the answer to a question of the conversation it shows", async () => {
     let pages: ApprovalGate | undefined;

@@ -618,9 +618,12 @@ export interface FloorSessionGrant {
   readonly code: "sandbox-unavailable";
 }
 
+/** Which senders hold for themselves what they chose: for an answered card another own computer, for the isolation switch a paired phone too (2027-01-02). */
+type HoldsItself = (connection: RemoteControllerAuthority | undefined) => boolean;
+
 /** Who holds what a person allowed for a conversation or run: that scope itself, or the remote connection they answered over. A later connection has another share. */
-function grantHolder(scope: string, connection: RemoteControllerAuthority | undefined): string {
-  return isRemoteConnection(connection) ? `${scope}\0${connection.pairedShare.shareId}` : scope;
+function grantHolder(scope: string, connection: RemoteControllerAuthority | undefined, holdsItself: HoldsItself = isRemoteConnection): string {
+  return connection?.kind === "tailnet-controller" && connection.pairedShare !== undefined && holdsItself(connection) ? `${scope}\0${connection.pairedShare.shareId}` : scope;
 }
 const scopeOfHolder = (holder: string): string => holder.split("\0", 1)[0] ?? holder;
 
@@ -801,6 +804,7 @@ export class PermissionManager {
   private readonly userOwnedSurfaceChoices = new UserOwnedSurfaceStore();
   // The remote connections that hold any of the conversation and run allows, by holder.
   private readonly holdingConnections = new Map<string, RemoteControllerAuthority>();
+  private readonly announcedEnds = new WeakSet<RemoteControllerAuthority>();
   private readonly conversationShellRoutes = new ConversationShellRouteStore();
   private reviewerDisabled = false;
   private reviewerModel: string | undefined;
@@ -1438,18 +1442,27 @@ export class PermissionManager {
     return sessionAuthorityWithheld(sessionId, approvalConversationRoot(sessionId)) ? rules.filter((rule) => rule.action !== "allow") : rules;
   }
 
-  private holderFor(scope: string, connection: RemoteControllerAuthority | undefined): string {
-    const holder = grantHolder(scope, connection);
+  private holderFor(scope: string, connection: RemoteControllerAuthority | undefined, holdsItself?: HoldsItself): string {
+    const holder = grantHolder(scope, connection, holdsItself);
     if (connection !== undefined && holder !== scope) this.holdingConnections.set(holder, connection);
     return holder;
   }
 
   // Whose allows a turn may use. What was answered at this computer serves the conversation. What was answered over a remote connection
   // (owner decision 2026-12-24) serves the turns sent over it, and those started at this computer while it lasts; no phone, no other connection.
-  private holdersFor(scope: string, controller: RemoteControllerAuthority | undefined): readonly string[] {
-    if (controller !== undefined) return isRemoteConnection(controller) ? [grantHolder(scope, controller), scope] : [scope];
+  private holdersFor(scope: string, controller: RemoteControllerAuthority | undefined, holdsItself: HoldsItself = isRemoteConnection): readonly string[] {
+    if (controller !== undefined) return holdsItself(controller) ? [grantHolder(scope, controller, holdsItself), scope] : [scope];
     return [scope, ...[...this.holdingConnections].flatMap(([holder, connection]) =>
       scopeOfHolder(holder) === scope && isRemoteControllerAuthorityCurrent(connection) ? [holder] : [])];
+  }
+
+  /** A pairing may have ended, and what it held with it: windows that show a choice of it ask again. */
+  announceEndedConnections(): void {
+    const ended = [...this.holdingConnections.values()].filter((connection) => !this.announcedEnds.has(connection) && !isRemoteControllerAuthorityCurrent(connection));
+    if (ended.length === 0) return;
+    for (const connection of ended) this.announcedEnds.add(connection);
+    this.policyGeneration += 1;
+    this.broadcastConfigChanged?.();
   }
 
   private forgetConnections(ended: (scope: string) => boolean): void {
@@ -1500,7 +1513,7 @@ export class PermissionManager {
   /** The route for a turn that `controller` sent, or for one of this computer; whose switch counts for it is decided as for an allow (`holdersFor`). */
   conversationShellRoute(sessionId: string | undefined, controller?: RemoteControllerAuthority): ConversationShellRoute {
     return sessionId !== undefined && isRemoteControllerAuthorityCurrent(controller)
-      && this.holdersFor(sessionId, controller).some((holder) => this.conversationShellRoutes.get(holder) === "host")
+      && this.holdersFor(sessionId, controller, isOwnersConnection).some((holder) => this.conversationShellRoutes.get(holder) === "host")
       && this.conversationShellRouteBlocker(sessionId) === undefined
       ? "host"
       : "contained";
@@ -1516,7 +1529,7 @@ export class PermissionManager {
     if (blocker === "workload-broker-active") throw new Error("The workload broker requires isolated commands");
     if (blocker !== undefined) throw new Error("Conversation shell route authority is withheld");
     const changed = route === "host"
-      ? this.conversationShellRoute(sessionId, connection) !== "host" && this.conversationShellRoutes.set(sessionId, route, this.holderFor(sessionId, connection))
+      ? this.conversationShellRoute(sessionId, connection) !== "host" && this.conversationShellRoutes.set(sessionId, route, this.holderFor(sessionId, connection, isOwnersConnection))
       : this.conversationShellRoutes.clearMatching((holder) => scopeOfHolder(holder) === sessionId);
     if (!changed) return;
     this.policyGeneration += 1;

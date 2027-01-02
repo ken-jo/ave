@@ -269,6 +269,29 @@ describe("ConversationCommandPort", () => {
     rejectTurn(new Error("aborted-by-owner"));
     await expect(submission!.completion).rejects.toThrow("aborted-by-owner");
   });
+  it.each([["the phone page", {}, 1], ["another computer's window", { remoteConnection: true as const }, 0]] as const)(
+    "holds what waits when the turn sent from %s is stopped there, and lets the page's next message release it", async (_name, mark, released) => {
+      let started = () => {};
+      const turnStarted = new Promise<void>((resolve) => { started = resolve; });
+      const { port, runtime } = makeFixture((...args) => new Promise<typeof completedTurn>((resolve) => {
+        (args[2] as AbortSignal).addEventListener("abort", () => { resolve(completedTurn); }, { once: true });
+        started();
+      }));
+      const waiting = { waitingCount: () => 1, pauseForStop: vi.fn(() => { expect(runtime.activity.activeTurn()).not.toBeNull(); }), releaseAfterAnswer: vi.fn() };
+      runtime.waitingMessages = (sessionId) => sessionId === "surface-command-session" ? waiting : undefined;
+      const authority = { pairedShare: pairedShareFixture(), pairedShareGuard: { isCurrent: () => true, refreshCurrent: async () => true }, ...mark };
+      const actor = createTailnetControllerActor("e".repeat(64), authority);
+      const turnId = `tailnet-turn_${"C".repeat(43)}`;
+      const submission = port.submit?.(actor, { kind: "message.send", payload: { input: "look at this first" }, publicTurn: { turnId, abortController: new AbortController() } });
+      await turnStarted;
+      expect(waiting.releaseAfterAnswer).toHaveBeenCalledTimes(released);
+      await port.execute(createTailnetControllerActor("f".repeat(64), authority), { kind: "turn.cancel-own", turnId });
+      expect(waiting.pauseForStop).not.toHaveBeenCalled();
+      await port.execute(actor, { kind: "turn.cancel-own", turnId });
+      expect(waiting.pauseForStop).toHaveBeenCalledOnce();
+      await submission?.completion;
+    });
+
   it("pauses the goal of the chat when the remote user stops their turn, before the chat is idle", async () => {
     const goals = new SessionGoalStore({ load: () => null, save: async () => {} });
     await goals.set("surface-command-session", "finish the goal");

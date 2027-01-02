@@ -26,6 +26,8 @@ import type { WorkBoardStore } from "./work-board-store.js";
 import { attachWorkflowSchedule } from "./workflow-schedule-attachment.js";
 import { mintHostDecisionProof, type HostDecisionProof, type RemoteWorkDecisionEvidence } from "./workflow-template-decision.js";
 import type { WorkflowTemplateStore } from "./workflow-template-store.js";
+import { conversationShellRouteStatus } from "../permissions/conversation-shell-route-status.js";
+import type { PermissionManager } from "../permissions/permission-manager.js";
 
 interface TailnetWorkDecisionServices {
   workBoardStore: WorkBoardStore;
@@ -37,6 +39,7 @@ interface TailnetWorkDecisionServices {
   approvalGate: Pick<ApprovalPort, "resolveWithFreshIdentity"> & Pick<ApprovalGate,
     "hasRequestedOutputPage" | "canReceiveRequestedOutputs" | "listRequestedOutputCards" | "filterCurrentRequestedOutputCards">;
   askUserQuestionGate: Pick<AskUserQuestionGate, "listForPage" | "resolveFromPage">;
+  permissionManager: Pick<PermissionManager, "conversationShellRoute" | "conversationShellRouteBlocker" | "setConversationShellRoute">;
 }
 
 type RequestedOutputDecision = { ok: true } | { ok: false; error: string };
@@ -289,6 +292,14 @@ export function createTailnetWorkDecisions(services: Partial<TailnetWorkDecision
       const taken = page && await services.askUserQuestionGate?.resolveFromPage({ ...request.input, answers: request.input.answers?.map(answer => ({ ...answer })) }, page);
       return taken ? { ok: true, kind: request.kind } : refused("question-card-unavailable");
     }
+    if (request.kind === "isolation") {
+      const { permissionManager } = services;
+      const { conversationId, device } = evidence;
+      if (!permissionManager || !device || conversationShellRouteStatus(permissionManager, conversationId, device).availability !== "available") return refused("isolation-unavailable");
+      if (!await evidence.authority.refreshCurrent()) return refused(WORK_DECISION_AUTHORITY_REVOKED);
+      permissionManager.setConversationShellRoute(conversationId, request.input.off ? "host" : "contained", device);
+      return { ok: true, kind: request.kind };
+    }
     if (request.kind === "template-confirmation") {
       const { templateId, input } = request;
       const record = isWorkflowTemplateProposalId(templateId) ? null : await templates.get(templateId);
@@ -403,7 +414,10 @@ export function createTailnetWorkDecisions(services: Partial<TailnetWorkDecision
       }
       if (!page.authority.isCurrent()) return;
       const cards = gate.listRequestedOutputCards(page);
+      const isolation = services.permissionManager && evidence.device
+        && conversationShellRouteStatus(services.permissionManager, evidence.conversationId, evidence.device);
       return () => ({
+        ...(isolation?.availability === "available" && { isolationOff: isolation.route === "host" }),
         outputCards: gate.filterCurrentRequestedOutputCards(page, cards), outputRetries,
         questionCards: services.askUserQuestionGate?.listForPage(page).map(({ id, questions }) => ({
           requestId: id,
@@ -475,6 +489,8 @@ export function createTailnetWorkDecisions(services: Partial<TailnetWorkDecision
 
 function workDecisionLogFields(request: Exclude<TailnetWorkDecisionRequest, { kind: "output-execution-card" | "question-card" }>) {
   switch (request.kind) {
+    case "isolation":
+      return { decision: request.input.off ? "off" : "on" };
     case "plan":
       return { itemId: request.itemId, runId: permissionLogId(request.input.runId, "uuid"), decision: request.input.decision };
     case "stage":

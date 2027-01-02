@@ -59,6 +59,7 @@ export function startCore(
       encryption,
       getCurrentConversationId: () => services.conversationLoop.getSessionId(),
       isConversationBusy: () => conversationSurfaceRuntime.activity.isBusy(),
+      waitingMessageCount: (conversationId: string) => conversationSurfaceRuntime.waitingMessages?.(conversationId)?.waitingCount() ?? 0,
       workDecisions: services.tailnetWorkDecisions,
       ...desktop,
     }),

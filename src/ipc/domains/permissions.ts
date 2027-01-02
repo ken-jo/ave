@@ -2,6 +2,7 @@ import { desktopCalls, desktopProxy, wireObject } from "../../boot/desktop-loopb
 import { createCoreChannels, createCoreCommands, GESTURE_REFUSED } from "../core-command.js";
 import { announcePermissionChange } from "../permission-changes.js";
 import { connectionOf, isRemoteSurface, type SurfaceRef } from "../../permissions/approval-surface-registry.js";
+import { conversationShellRouteStatus } from "../../permissions/conversation-shell-route-status.js";
 import { surfaceForContents } from "../../main/approval-surfaces.js";
 import { isWindowsPathKindHelperUnavailable, RESTART } from "../../shared/windows-paths/path-kind-errors.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
@@ -46,7 +47,7 @@ function enteredCredentials(
 }
 import { errorMessage } from "../../shared/error-message.js";
 import { getAveHomePrivacyDiagnostic } from "../../shared/ave-home.js";
-import { approveAveHomeTrustItems, AveHomeTrustReviewError, getAveHomeTrustReview, isAveHomeTrustPendingAtBoot, removeAveHomeTrustItem, repairAveHomeTrustItemAccess, setAveHomeTrustReviewChangeListener, type AveHomeTrustReviewView } from "../../shared/ave-home-trust.js";
+import { approveAveHomeTrustItems, AveHomeTrustReviewError, getAveHomeTrustReview, removeAveHomeTrustItem, repairAveHomeTrustItemAccess, setAveHomeTrustReviewChangeListener, type AveHomeTrustReviewView } from "../../shared/ave-home-trust.js";
 import { approveHomeTrustAndRefreshAgents } from "../../main/seed-ave-home-docs.js";
 import { AveHomeConfigurationNotOwnerError } from "../../shared/ave-home-configuration-access.js";
 import { isDamagedAveHomeInput } from "../../plugins/registry.js";
@@ -66,9 +67,8 @@ import { buildApprovalScopeOptions } from "../../permissions/approval-scope-opti
 import type { ApprovalRequestFacts } from "../../permissions/reviewer/approval-sentence-selector.js";
 import { sendToWebContents } from "../safe-send.js";
 import { findSessionMainWindowContents } from "../../main/app-state.js";
-import type { ConversationShellRouteResult, ConversationShellRouteStatus } from "../../shared/conversation-shell-route.js";
+import type { ConversationShellRouteResult } from "../../shared/conversation-shell-route.js";
 import { isValidSessionId } from "../../shared/session-id.js";
-import type { PermissionManager } from "../../permissions/permission-manager.js";
 import { getWorkspaceRootLifecycle } from "../../permissions/workspace-root-lifecycle.js";
 import { createLogger } from "../../lib/logger.js";
 import type { IpcDeps } from "../types.js";
@@ -239,19 +239,6 @@ function createPermissionReviewSuggestionTracker() {
   };
 }
 
-/** What holds for the turns of the window that asks. */
-function conversationShellRouteStatus(manager: PermissionManager, sessionId: string, surface: SurfaceRef | null): ConversationShellRouteStatus {
-  const supported = process.platform === "darwin" || process.platform === "linux";
-  const blocker = manager.conversationShellRouteBlocker(sessionId);
-  const availability = !supported ? "hidden"
-    : blocker === "workload-broker-active" ? blocker
-    : !isShellSandboxRequestedAtBoot() ? "hidden"
-    : envForcedValueForSettingsPath("features.osToolSandbox") === true ? "environment-forced"
-    : isAveHomeTrustPendingAtBoot() ? "home-trust-pending"
-    : blocker ?? "available";
-  return { sessionId, route: manager.conversationShellRoute(sessionId, connectionOf(surface)), availability };
-}
-
 export function registerPermissionsHandlers(deps: IpcDeps): void {
   const { conversationLoop, approvalGate } = deps;
   // The status snapshot can change after the first renderer read (the Windows MXC start probe settles seconds after boot); push a hint on every change.
@@ -289,7 +276,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
   const readRoute = command(PERMISSIONS.getConversationShellRoute, ({ sessionId, surface }: { sessionId: string; surface: SurfaceRef | null }): ConversationShellRouteResult => {
     const manager = conversationLoop.permissionManager;
     if (!manager) return { ok: false, error: "conversation-shell-route-unavailable" };
-    return { ok: true, status: conversationShellRouteStatus(manager, sessionId, surface) };
+    return { ok: true, status: conversationShellRouteStatus(manager, sessionId, connectionOf(surface)) };
   });
   ipcMain.handle(PERMISSIONS.getConversationShellRoute, (event, sessionId: unknown) => {
     const admitted = admitConversationRouteRequest(event, PERMISSIONS.getConversationShellRoute, sessionId);
@@ -301,14 +288,14 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
   ): ConversationShellRouteResult => {
     const manager = conversationLoop.permissionManager;
     if (!manager) return { ok: false, error: "conversation-shell-route-unavailable" };
-    const { availability } = conversationShellRouteStatus(manager, sessionId, null);
+    const { availability } = conversationShellRouteStatus(manager, sessionId);
     if (availability !== "available") {
       return { ok: false, error: availability === "hidden" ? "conversation-shell-route-unavailable" : availability };
     }
     const surface = securitySettingsGestures.redeemSurface(decision, { channel: PERMISSIONS.setConversationShellRoute, payload: [sessionId, route] });
     if (surface instanceof Error) return { ok: false, error: "user-keyboard-required" };
     manager.setConversationShellRoute(sessionId, route, connectionOf(surface));
-    return { ok: true, status: conversationShellRouteStatus(manager, sessionId, surface) };
+    return { ok: true, status: conversationShellRouteStatus(manager, sessionId, connectionOf(surface)) };
   });
   ipcMain.handle(PERMISSIONS.setConversationShellRoute, async (event, payload: unknown): Promise<ConversationShellRouteResult> => {
     const { sessionId, route, intent } = payloadRecord(payload);

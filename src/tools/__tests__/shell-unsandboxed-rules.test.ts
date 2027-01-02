@@ -567,6 +567,20 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("
   } as const;
   const SESSION = "unsandboxed-rules";
 
+  it("holds what the phone page turned off for that phone and this computer until its pairing ends", () => {
+    const phone = remoteConnectionFixture({ share: "phone", phone: true });
+    const others = [remoteConnectionFixture({ share: "other", phone: true }), remoteConnectionFixture({ share: "a" })].map((other) => other.in(SESSION));
+    const pm = new PermissionManager(join(dir, "permissions.json"));
+    const routes = () => [undefined, phone.in(SESSION), ...others].map((sender) => pm.conversationShellRoute(SESSION, sender));
+    pm.setConversationShellRoute(SESSION, "host", phone.authority);
+    expect(routes()).toEqual(["host", "host", "contained", "contained"]);
+    pm.setConversationShellRoute(SESSION, "contained");
+    expect(routes()).toEqual(["contained", "contained", "contained", "contained"]);
+    pm.setConversationShellRoute(SESSION, "host", phone.authority);
+    phone.pairing.current = false;
+    expect(routes()).toEqual(["contained", "contained", "contained", "contained"]);
+  });
+
   it.each(["this computer", "computer A", "computer B", "a phone", "a messenger", "computer A, pairing ended"])(
     "after computer A turned isolation off, a turn of %s runs where its window says", async (sender) => {
       const a = remoteConnectionFixture({ share: "a" });
