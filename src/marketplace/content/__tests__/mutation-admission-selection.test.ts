@@ -801,7 +801,8 @@ describe("installed content mutation admission", () => {
       const reopen = async () => {
         const settings = new SettingsService({ ...options, sealLegacyMarketplace: true });
         const mcpManager = new McpManager(new McpGovernance(), new ToolRegistry(), fetch);
-        const deps = { settingsService: settings, mcpManager, getMainWindow: () => null } as IpcDeps;
+        const deps = { settingsService: settings, mcpManager, pluginBundleLifecycle: wirePackageGenerations(mcpManager),
+          getMainWindow: () => null } as unknown as IpcDeps;
         const { store: content } = await loadInstalledContent(deps, "token", packageRoot);
         return { settings, content };
       };
