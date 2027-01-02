@@ -278,7 +278,7 @@ export async function runOneHookScript(
   let disposeCommandWorkingDirectory: (() => void) | undefined;
   let attempt: WindowsExtensionAttempt | undefined;
   try {
-  if (!confinement && options.authorizeCommand) {
+  if (options.authorizeCommand) {
     try {
       const admission = await raceWithAbort(turnExtensionPolicyContext.run({
         ...inherited, allowExternalHooks: inherited?.allowExternalHooks !== false, abortSignal,

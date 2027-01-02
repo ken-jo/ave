@@ -200,6 +200,14 @@ afterEach(() => {
   setProcessPlatform(REAL_PLATFORM);
 });
 
+it("puts an extension's hook before the saved rules, and starts no container for a refused one", async () => {
+  const authorizeCommand = vi.fn(async () => ({ decision: "deny" as const, reason: "Bash(node *)" }));
+  expect(await runOneHookScript(pluginHook(), PAYLOAD, { cwd: projectDir, authorizeCommand })).toMatchObject({ decision: "deny", failure: "admission-denied", reason: "hook command denied: Bash(node *)" });
+  expect(authorizeCommand).toHaveBeenCalledOnce();
+  expect(state.holderSpawn).not.toHaveBeenCalled();
+  expect(state.startTrusted).not.toHaveBeenCalled();
+});
+
 it("uses the ordinary consent path for a plugin hook with typed container absence and missing release evidence", async () => {
   const { ExtensionStartConsentRequiredError } = await import("../../permissions/extension-start-consent.js");
   capabilityState.setWindowsSandboxSubstrate(windowsSubstrateFor({

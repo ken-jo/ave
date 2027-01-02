@@ -19,6 +19,7 @@ import { bindPendingAnswerRequest, openPendingAnswerCard, personAnswerStands, sa
 import { t } from "../i18n/index.js";
 import { shellQuote } from "../lib/shell-resolver.js";
 import { expandLeadingTilde } from "../shared/home-tilde.js";
+import { isMxcExtensionBackendSelected } from "../sandbox/wrap-bundled-command.js";
 import { isSameHooksDir } from "./hook-discovery.js";
 import type { RunnableHook } from "./script-hook-runner.js";
 import type { ScriptHookInvocationResult, ScriptHookStdin } from "./script-hook-types.js";
@@ -45,7 +46,8 @@ function startsReviewedFile(hook: RunnableHook, folder: string): boolean {
   });
 }
 
-// Enrollment supplies executable identity; the shared pipeline supplies authority.
+// Owner decision 2027-01-03: a hook that the person reviewed, or approved when installing it, starts in isolation without asking until it changes.
+// Its content is checked by the runner right before the start. Rules, secret files, deletions and every other start go through the shared pipeline.
 export function createHookCommandAuthorizer(deps: {
   permissionManager: Pick<PermissionManager, "ensurePermissionRulesLoaded" | "ensureProjectRulesLoaded" | "checkDetailed" | "dispatchReviewer" | "resolveReviewedPermission" | "getPolicyEpoch" | "getPolicyContextEpoch" | "getMode">;
   approvalGate: Pick<ApprovalPort, "requestAndWait"> & Partial<Pick<ApprovalGate, "allowsPolicyTransition" | "recordStaleAnswer" | "commitStagedAllowSaves" | "hasToolApprovalRecipient" | "hasPageRecipient">>;
@@ -61,42 +63,61 @@ export function createHookCommandAuthorizer(deps: {
     if (turnPolicy?.allowExternalHooks === false) return { decision: "deny", reason: "External hooks are disabled for this turn" };
     const cwdIdentity = captureShellWorkingDirectoryIdentity(cwd);
     if (!cwdIdentity) return { decision: "deny", reason: "Hook working directory is unavailable" };
+    // An extension's hook runs in the extension's container, or the runner asks for its start without one. The shell's plan says nothing about it.
+    const extension = hook.confinement;
     // Tree U3: a pending container start check holds the hook; past the bound its blocked plan is refused below.
-    await waitForShellRouteSettled(abortSignal);
-    const plan = getHostShellExecutionPlan("default", "hook");
+    if (!extension) await waitForShellRouteSettled(abortSignal);
+    const plan = extension ? undefined : getHostShellExecutionPlan("default", "hook");
     const projectRulesCwd = projectDir === cwd ? cwdIdentity.realpath : projectDir;
-    if (plan.mode === "plain") await deps.permissionManager.ensurePermissionRulesLoaded(projectRulesCwd);
+    if (plan?.mode === "plain") await deps.permissionManager.ensurePermissionRulesLoaded(projectRulesCwd);
     else await deps.permissionManager.ensureProjectRulesLoaded(projectRulesCwd);
     const noApprover = () => nobodyToAsk(turnPolicy) ||
       (isOrdinaryHostShellPlan(plan) && turnPolicy?.autonomousHostCommands === true) ||
       (deps.approvalGate.hasToolApprovalRecipient?.(payload.sessionId) === false
         && (ownerAway(turnPolicy?.start) || deps.approvalGate.hasPageRecipient?.(payload.sessionId) !== true));
-    if (plan.mode === "plain" && projectRulesCwd !== cwdIdentity.realpath && noApprover()) {
+    if (plan?.mode === "plain" && projectRulesCwd !== cwdIdentity.realpath && noApprover()) {
       await deps.permissionManager.ensureProjectRulesLoaded(cwdIdentity.realpath);
     }
     // No tool reads the folder of the person's hooks; the start of a reviewed hook from there does. A plugin's hook has a folder of its own.
-    const inHookFolder = !hook.pluginOwner && !hook.confinement && isSameHooksDir(cwd);
+    const inHookFolder = !hook.pluginOwner && !extension && isSameHooksDir(cwd);
+    // First the start is judged by itself: who is there and what the turn has read say nothing about a hook the person approved.
+    let byItself = extension !== undefined || (inHookFolder && plan?.sandboxed === true);
     const args = { command, cwd, timeoutSeconds: Math.ceil((hook.timeoutMs ?? DEFAULT_HOOK_TIMEOUT_MS) / 1000),
       ...(hook.env ? { env: { ...hook.env } } : {}) };
     const context = {
       invocationSubject: { ...args, hook: hook.id, event: payload.hookType }, invocationCwd: cwd,
       ruleSubject: { kind: "shell", dialect: "bash", command, cwd },
-      get projectRulesCwd() { return plan.mode === "plain" && noApprover() ? cwdIdentity.realpath : projectRulesCwd; },
+      get projectRulesCwd() { return plan?.mode === "plain" && noApprover() ? cwdIdentity.realpath : projectRulesCwd; },
       hostShellCwdIdentity: cwdIdentity,
       ...(inHookFolder ? { hookStartFolder: cwd } : {}),
+      ...(extension ? { hookDataFolder: extension.dataDir } : {}),
       sessionId: payload.sessionId,
-      get headless() { return plan.mode === "plain" ? noApprover() : turnPolicy?.headless; },
-      start: turnPolicy?.start,
-      get approvalSurface() { return turnPolicy?.approvalSurface; },
+      get headless() { return byItself ? undefined : plan?.mode === "plain" || extension ? noApprover() : turnPolicy?.headless; },
+      get start() { return byItself ? undefined : turnPolicy?.start; },
+      get approvalSurface() { return byItself ? undefined : turnPolicy?.approvalSurface; },
       remoteControllerAuthority: turnPolicy?.remoteControllerAuthority,
-      floor: turnPolicy?.floor,
+      get floor() { return byItself ? undefined : turnPolicy?.floor; },
       // The manager replaces this with the restart notice for a helper-unavailable plan.
-      ...(plan.mode === "blocked" ? { admissionDenial: { code: "shell-execution-unavailable", reason: "Host shell execution is blocked" } } : {}),
-      hostShellExecutionPlan: plan,
-      shellExecution: { runsSandboxed: plan.sandboxed },
+      ...(plan?.mode === "blocked" ? { admissionDenial: { code: "shell-execution-unavailable", reason: "Host shell execution is blocked" } } : {}),
+      ...(plan ? { hostShellExecutionPlan: plan } : {}),
+      shellExecution: { runsSandboxed: plan ? plan.sandboxed : isMxcExtensionBackendSelected() },
     } as const;
-    const initial = deps.permissionManager.checkDetailed("bash", "builtin", "shell", turnPolicy?.overlayTriggerOrigin, context, { signal: abortSignal });
-    let result = "pending" in initial ? await initial.pending : initial;
+    const decide = async (): Promise<PermissionCheckResult> => {
+      const initial = deps.permissionManager.checkDetailed("bash", "builtin", "shell", turnPolicy?.overlayTriggerOrigin, context, { signal: abortSignal });
+      return "pending" in initial ? await initial.pending : initial;
+    };
+    // Only the question every command gets falls away; a rule, a secret file, a deletion and a protected file keep theirs.
+    // The approval of an extension's hook covers its whole folder, and its container holds what it writes.
+    const startsAsApproved = ({ decision, reasonCode, forceModal, pipelineRequest: request }: PermissionCheckResult): boolean =>
+      (decision === "allow" || decision === "ask" && (reasonCode === "shell-approval" || reasonCode === "review-required"))
+      && !forceModal && request !== undefined && !request.secretRead && request.shell?.destructive === false
+      && (extension !== undefined || request.paths?.every((path) => path.effect === "read") === true && startsReviewedFile(hook, cwd));
+    let result = await decide();
+    if (byItself && !startsAsApproved(result)) {
+      byItself = false;
+      result = await decide();
+    }
+    const reviewedStart = byItself;
     const original = result;
     const check = () => deps.permissionManager.checkDetailed("bash", "builtin", "shell", turnPolicy?.overlayTriggerOrigin, context, { recheck: original });
     if (abortSignal?.aborted) return { decision: "deny", reason: "Hook command was cancelled" };
@@ -114,38 +135,31 @@ export function createHookCommandAuthorizer(deps: {
       source: "builtin", category: "shell", trustOrigin, executionCwd: cwd,
       allowedDirectories: [projectDir], pathFields: [], targetFilePaths: [], sensitivePathsAdjacent: [],
     });
-    // The isolated start of the person's own reviewed hook asks nothing: the runner checks its content again right before the start.
-    // Only the question every command gets falls away; a rule, a floor, a write, a secret file and a start nobody could answer keep theirs.
-    const isReviewedStart = ({ decision, reasonCode, forceModal, pipelineRequest: request }: PermissionCheckResult): boolean =>
-      decision === "ask" && inHookFolder && plan.sandboxed && !forceModal && (reasonCode === "shell-approval" || reasonCode === "review-required")
-      && request !== undefined && !request.headless && !request.secretRead && request.shell?.destructive === false
-      && request.paths?.every((path) => path.effect === "read") === true && startsReviewedFile(hook, cwd);
-    const reviewedStart = isReviewedStart(result);
     if (result.reviewer && !reviewedStart) {
       const review = await deps.permissionManager.dispatchReviewer("bash", {
         invocationId: id, sessionId: payload.sessionId, source: "builtin", category: "shell", pathFields: [],
         finalInput: args, executionCwd: cwd, allowedDirectories: [projectDir], sensitivePathsAdjacent: [],
-        trustOrigin, permissionDecision: result, evaluationContext, hostShellExecutionPlan: plan,
+        trustOrigin, permissionDecision: result, evaluationContext, ...(plan ? { hostShellExecutionPlan: plan } : {}),
       }, { hookId: hook.id, event: payload.hookType }, { lane: result.reviewer.route, abortSignal });
       result = await deps.permissionManager.resolveReviewedPermission(result, review, { signal: abortSignal });
     }
     if (abortSignal?.aborted) return { decision: "deny", reason: "Hook command was cancelled" };
     if (result.decision === "deny") return { decision: "deny", reason: result.reason };
-    const binding = withLocalityDecision(() => {
+    const binding = plan && withLocalityDecision(() => {
       const candidate = buildHostShellExecutionPermitBinding({
         plan, toolName: "bash", toolUseId: id, rawInput: args, executionCwd: cwd, extraAllowedDirectories: [],
       });
       return candidate?.cwdIdentity && matchesShellWorkingDirectoryIdentity(cwd, cwdIdentity) ? candidate : undefined;
     });
-    if (binding === undefined) {
+    if (plan && binding === undefined) {
       return { decision: "deny", reason: "Hook working directory changed during approval" };
     }
-    const directory = createShellApprovalDirectory(binding);
+    const directory = binding && createShellApprovalDirectory(binding);
     let transferred = false;
     try {
     let approval: ApprovalDecision | undefined;
     const asksPerson = result.decision === "ask" && !reviewedStart;
-    const assertIntegrity = () => assertWindowsExtensionStartIntegrity("ordinary-host");
+    const assertIntegrity = () => { if (plan) assertWindowsExtensionStartIntegrity("ordinary-host"); };
     if (asksPerson) assertIntegrity();
     const card = asksPerson ? openPendingAnswerCard(deps.permissionManager, result, () => {
       assertIntegrity();
@@ -155,7 +169,7 @@ export function createHookCommandAuthorizer(deps: {
     const opened = card?.epochs;
     let answer: StandingAnswer | undefined;
     if (asksPerson) {
-      const executionPlan = getHostShellExecutionPlanAuditProjection(plan);
+      const executionPlan = plan && getHostShellExecutionPlanAuditProjection(plan);
       approval = await deps.approvalGate.requestAndWait(bindPendingAnswerRequest({
         id, category: "tool", toolName: "bash", toolCategory: "shell",
         args: { ...args, hook: hook.id, event: payload.hookType }, reason: result.reason,
@@ -167,9 +181,9 @@ export function createHookCommandAuthorizer(deps: {
         reviewerApprovalBasis: result.reviewer?.approvalBasis,
         ...(result.forceModal ? { forceExplicit: true, allowedChoices: ["allow-once", "deny-once"], durableApprovalRecordAllowed: false,
           ...(opened !== undefined && offersFloorSessionAllow(result) ? { floorSessionAllowed: true as const, floorSessionPolicyEpoch: opened.epoch } : {}) } : {}),
-        executionPlan, commandRoute: executionPlan.route,
-        processCwd: { directory },
-        ...(plan.requiresExplicitUserApproval ? { hostShellExecutionPermitBinding: binding } : {}),
+        ...(executionPlan ? { executionPlan, commandRoute: executionPlan.route } : {}),
+        ...(directory ? { processCwd: { directory } } : {}),
+        ...(plan?.requiresExplicitUserApproval && binding ? { hostShellExecutionPermitBinding: binding } : {}),
       }, card));
       let admitted: AnsweredRecord | undefined;
       try {
@@ -199,7 +213,7 @@ export function createHookCommandAuthorizer(deps: {
     } else {
       current = check();
       if (current.decision === "deny") return { decision: "deny", reason: current.reason };
-      if (reviewedStart && current.decision === "ask" && !isReviewedStart(current)) return { decision: "deny", reason: t("be_executor.answerQuestionChanged") };
+      if (reviewedStart && !startsAsApproved(current)) return { decision: "deny", reason: t("be_executor.answerQuestionChanged") };
     }
     if (effectIdentity(current) !== requestedEffect) return { decision: "deny", reason: "Hook command effect changed during approval" };
     if (!matchesShellWorkingDirectoryIdentity(cwd, cwdIdentity)) return { decision: "deny", reason: "Hook working directory changed during approval" };
@@ -210,7 +224,7 @@ export function createHookCommandAuthorizer(deps: {
     const policyEpoch = deps.permissionManager.getPolicyEpoch();
     const requireSavedHeadlessRule = current.reasonCode === HEADLESS_HOST_RULE_REASON_CODE;
     let spendHostPermit: (() => void) | undefined;
-    if (plan.requiresExplicitUserApproval || requireSavedHeadlessRule) {
+    if (plan && binding && (plan.requiresExplicitUserApproval || requireSavedHeadlessRule)) {
       spendHostPermit = () => {
         // Minting spends the signed approval, session grant, or exact saved rule proof.
         const permit = mintHostShellExecutionPermit({ plan, answer, requireSavedHeadlessRule, allowRuleDecision: current, floorSessionDecision: current, permissionManager: deps.permissionManager, binding });
@@ -220,7 +234,7 @@ export function createHookCommandAuthorizer(deps: {
     const checkCurrent = (): void => {
       const current = check();
       if (!controllerCurrent() || abortSignal?.aborted || current.decision === "deny" || requireSavedHeadlessRule && current.reasonCode !== HEADLESS_HOST_RULE_REASON_CODE ||
-          (!requireSavedHeadlessRule && noApprover() && plan.mode === "plain") || effectIdentity(current) !== requestedEffect || deps.permissionManager.getPolicyEpoch() !== policyEpoch || !matchesShellWorkingDirectoryIdentity(cwd, cwdIdentity)) {
+          (!requireSavedHeadlessRule && noApprover() && plan?.mode === "plain") || reviewedStart && !startsAsApproved(current) || effectIdentity(current) !== requestedEffect || deps.permissionManager.getPolicyEpoch() !== policyEpoch || !matchesShellWorkingDirectoryIdentity(cwd, cwdIdentity)) {
         throw new Error(`Hook command permission changed: ${current.reason}`);
       }
     };
@@ -231,15 +245,15 @@ export function createHookCommandAuthorizer(deps: {
       if (!await refreshRemoteControllerBoundToSession(remoteControllerAuthority, payload.sessionId)) throw new Error("remote-controller-revoked");
       assertAllowed();
     };
-    if (attachWorkingDirectory) {
+    if (attachWorkingDirectory && directory) {
       if (abortSignal?.aborted) return { decision: "deny", reason: "Hook command was cancelled" };
       attachWorkingDirectory(cwdIdentity.realpath, () => directory.dispose());
       transferred = true;
     }
-    return { decision: "allow", reason: asksPerson ? "user approved hook command" : result.reason, plan, assertAllowed, refreshAllowed,
+    return { decision: "allow", reason: asksPerson ? "user approved hook command" : result.reason, ...(plan ? { plan } : {}), assertAllowed, refreshAllowed,
       ...(spendHostPermit ? { spendHostPermit } : {}) };
     } finally {
-      if (!transferred) directory.dispose();
+      if (!transferred) directory?.dispose();
     }
   };
 }

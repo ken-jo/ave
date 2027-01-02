@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import type { ActivePluginGeneration } from "../../plugins/plugin-generation-coordinator.js";
@@ -14,10 +14,18 @@ import { pluginHookRuns, PluginHookTrustStore, preparePluginHookGeneration as pr
 // Windows path admission pins through the shipped path-kind helper; boot configures its resources first.
 withSourceHostResources();
 
+function filesOf(root: string) {
+  return readdirSync(root, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => {
+    const path = join(entry.parentPath, entry.name);
+    return { path: relative(root, path).replaceAll("\\", "/"), data: readFileSync(path) };
+  });
+}
+
 // Prepare with an approval digest per hook that follows its fingerprint, as `extensionComponentDigests` gives for changed bytes.
 function preparePluginHookGeneration(generation: ActivePluginGeneration, root: string, dataDir: string) {
   return prepareWithDigests(generation, root, dataDir, new Map(generation.contributions.map((contribution) =>
-    [contribution.localId, createHash("sha256").update(`digest:${contribution.fingerprint}`).digest("hex")])));
+    [contribution.localId, createHash("sha256").update(`digest:${contribution.fingerprint}`).digest("hex")])),
+    filesOf(root));
 }
 
 const payloadRoot = mkdtempSync(join(tmpdir(), "ave-plugin-hook-projection-"));
@@ -218,7 +226,7 @@ describe("plugin-owned Hook projections", () => {
       const prepare = (version: string, activation: string, digest: string) => {
         const generationOf = { ...generation(version, activation), pluginId: "agent-plugin/told-hooks" };
         const data = join(payloadRoot, "data");
-        return prepareWithDigests(generationOf, payloadRoot, data, new Map([["policy", digest.repeat(64)]]));
+        return prepareWithDigests(generationOf, payloadRoot, data, new Map([["policy", digest.repeat(64)]]), filesOf(payloadRoot));
       };
       const publish = (projections: ReturnType<typeof prepare>) => manager.preparePluginGeneration(projections, trust).publish();
       const first = prepare("1.0.0", "t1", "c");

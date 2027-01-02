@@ -134,6 +134,7 @@ Deny rules come first, everywhere. "Nobody there" lists only the modes in which 
 | Extension or MCP tool declared read-only | runs | runs | runs | asks once ‡ | runs |
 | Extension's own tool, called by its own page | runs | runs | runs | runs | runs |
 | Any other extension or MCP tool | asks | reviewer | runs | asks once ‡ | Auto: reviewer; Allow: runs |
+| Start a hook the person reviewed or approved when installing it, unchanged, in isolation ([Hooks](#cards-and-answers)) | runs | runs | runs | runs | runs |
 | Start an extension or MCP server without isolation | asks once | asks once | asks once | asks once | refused |
 | The same for an MCP server from the marketplace whose installation said so | runs | runs | runs | runs | runs |
 | Command text that looks like an upload | asks | reviewer | runs | asks once ‡ | isolated, one plain command that sends ordinary project files: Auto: reviewer; Allow: runs; command-line runs: [see there](#nobody-there); otherwise refused |
@@ -231,6 +232,7 @@ Template stages that a schedule started have [their own rules](#templates-and-sc
 
 ### Extensions, MCP servers and skills
 
+- **Hooks of an extension**: the installation page lists each one with the command it runs, and only those the person ticks there run ([their start](#cards-and-answers)).
 - **Installing is consent** (2026-12-24): "3번으로 가고 설치하는 행위가 동의하는 행위로 되게 처리하면 될 듯. 설치 페이지에 보여주도록 하고. 그래도 될까?" It covers the background effects the page showed. What an update adds is open until the person allows it; anything else in the background is refused.
 - **Notices** (2026-12-25): "익스텐션이 선언하고 사용자가 허용한 알림은, 모델이 부른 도구 안에서 보내도 묻지 않는다." Every other effect inside a tool call is judged by itself.
 - **Skills** (2027-01-01): "스킬은 설치할 때만 묻고, 설치된 뒤에는 묻지 않고 불러온다." "MCP 서버가 제공하는 스킬은 내용이 바뀌면 묻는다." A project's own skills load once the person trusts the project.
@@ -282,7 +284,7 @@ Template stages that a schedule started have [their own rules](#templates-and-sc
 - **An answer counts only for the question shown**, checked again before it runs. A changed call, folder or program, or a withdrawn right, refuses it.
 - **Reviewer** (2026-10-30): a low or medium risk runs. On high, the model accepts the refusal, quotes once a message in which the person allowed it, or asks for a card. Errors and repeated refusals go to the card. The reviewer never sees "asks once" and never overrides a rule.
 - **A card nobody answers** (2027-01-02): "사용자의 설정에따라 질문카드를 영원히대기할지, 일정시간 이후에 닫히게 될지 설정하면 될일이지 중지버튼이 있을 필요가 없다." One setting holds for approval cards and question cards: close after 1, 5 or 10 minutes, or never, which is the default ("1번으로하고, 설정에서 10분뒤닫기 이후에 닫지않기를 두도록 합니다"). A card takes the setting when it opens; a later change leaves an open card alone. A card that closes unanswered is a refusal for that one call, as before. A card that never closes ends with the answer, the person's stop of the answer, the end of the run, or Ave's quit. Nobody there is refused at once, whatever the setting says. A command-line run's card follows the same setting and keeps its "nobody can approve" message to the model; the separate owner-away time is gone ("부재 중 자동 스킵" removed, owner 2027-01-02).
-- **Hooks** may block a call or change its input; they never allow one.
+- **Hooks** may block a call or change its input; they never allow one. Their own start (owner decision 2027-01-03): "사용자가 확인했거나 설치할 때 승인한 훅은 바뀌기 전까지 Ave가 격리해서 시작할 때 묻지 않는다. 바뀐 훅, 격리되지 않은 시작, 격리가 허용하는 것보다 더 필요한 훅은 지금처럼 묻거나 거부한다." A hook that the person reviewed, or approved when installing it, starts in isolation without asking until it changes. A changed hook, a start without isolation, or a hook that needs more than its isolation gives is asked about or refused as now. The same holds with nobody there and after outside content. Before it come deny and ask rules, secret files the command names, and deletions. For the person's own hook, "changed" means its definition or a file its command names; for an extension's, anything in its installed folder. The hooks of a project ask at each start as any command does.
 - **Safety filter**: 안전 필터: 모델에 전달되는 도구 결과를 숨기거나 표시할 뿐, 어떤 권한 결정도 바꾸지 않는다.
 
 ## Limits

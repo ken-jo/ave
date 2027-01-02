@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
-import { realpathSync } from "node:fs";
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { sha256Hex } from "../lib/hex-digest-equal.js";
+import { withLocalityDecision } from "../shared/local-path-io.js";
 import { hookRunLine } from "../shared/git-marketplace.js";
 import { homeAsTilde } from "../shared/home-tilde.js";
 import { parseHookConfig, type HookConfigEntry } from "./hook-config.js";
@@ -121,6 +123,30 @@ export class PluginHookTrustStore implements ProjectionTrust<PreparedPluginHookP
   }
 }
 
+/** Whether the folder still holds exactly the approved files: none edited, added, removed or swapped, and no link. A file's bytes are read again only when its own record changed. */
+export function createApprovedFolderCheck(root: string, files: readonly { path: string; data: Buffer }[]): () => boolean {
+  const approved = new Map(files.map(({ path, data }) => [path, sha256Hex(data)]));
+  const proven = new Map<string, string>();
+  return () => withLocalityDecision(() => {
+    let found = 0;
+    const holds = (folder: string, prefix: string): boolean => readdirSync(folder, { withFileTypes: true }).every((entry) => {
+      const file = join(folder, entry.name);
+      const path = prefix + entry.name;
+      if (entry.isDirectory()) return holds(file, `${path}/`);
+      const digest = approved.get(path);
+      if (!entry.isFile() || digest === undefined) return false;
+      found += 1;
+      const { dev, ino, size, mtimeNs, ctimeNs } = lstatSync(file, { bigint: true });
+      const record = [dev, ino, size, mtimeNs, ctimeNs].join(":");
+      if (proven.get(path) === record) return true;
+      if (sha256Hex(readFileSync(file)) !== digest) return false;
+      proven.set(path, record);
+      return true;
+    });
+    return lstatSync(root).isDirectory() && holds(root, "") && found === approved.size;
+  });
+}
+
 // Parse/fingerprint-only preparation. It performs no spawn or hook registration.
 export function preparePluginHookGeneration(
   generation: ActivePluginGeneration,
@@ -128,8 +154,11 @@ export function preparePluginHookGeneration(
   dataDir: string,
   // Each hook's approval digest, by local id (`extensionComponentDigests`).
   approvalDigests: ReadonlyMap<string, string | null>,
+  // The files of `payloadRoot` from which those digests were made.
+  files: readonly { path: string; data: Buffer }[],
 ): readonly PreparedPluginHookProjection[] {
   const projections: PreparedPluginHookProjection[] = [];
+  const folderHolds = createApprovedFolderCheck(payloadRoot, files);
   for (const contribution of generation.contributions) {
     if (contribution.kind !== "hook") continue;
     if (contribution.files.length !== 1) {
@@ -174,7 +203,7 @@ export function preparePluginHookGeneration(
       anchoredEntries.push(Object.freeze({ ...entry, command, configDir, fileDependencies: Object.freeze(checked.files),
         validateTrust: () => {
           const current = hashHookCommandFiles(command, configDir);
-          return current.errors.length === 0 && current.hash === checked.hash;
+          return current.errors.length === 0 && current.hash === checked.hash && folderHolds();
         },
         ...(entry.env ? { env: Object.fromEntries(envEntries.map(([key], index) => [key, resolved.argv[entry.command.length + index]!])) } : {}),
       }));

@@ -101,6 +101,12 @@ vi.mock("../../permissions/host-shell-execution-permit.js", async (original) => 
   };
 });
 
+const container = vi.hoisted(() => ({ active: true }));
+vi.mock("../../sandbox/wrap-bundled-command.js", async (original) => ({
+  ...await original<typeof import("../../sandbox/wrap-bundled-command.js")>(),
+  isMxcExtensionBackendSelected: () => container.active,
+}));
+
 const COMMAND = resolve(__dirname, "../../../test/fixtures/hooks/contract-command.cjs");
 const hook = { id: "config:PreToolUse#0.0", hookType: "pre" as const, hookPath: COMMAND, configDir: process.cwd(), command: ["node", COMMAND, "echo"] };
 const payload: ScriptHookStdin = { hookType: "pre", toolName: "read_file", source: "builtin", category: "read",
@@ -301,11 +307,76 @@ describe("hook command permission admission", () => {
         const plugin = { pluginId: "a", pluginVersion: "1", generationId: "g", fingerprint: "f", localId: "l" };
         const cases: Record<string, Case> = {
           "a deny rule": { command: ["node", script], rule: "deny" },
-          "nobody there": { command: ["node", script], headless: true },
-          "a plugin's hook": { command: ["node", script], extra: { pluginOwner: plugin as never } },
+          "a hook of an extension in this folder": { command: ["node", script], extra: { pluginOwner: plugin as never } },
           "a write in the folder": { command: ["rm", script] },
         };
         for (const [name, input] of Object.entries(cases)) expect(await start(platform, input), name).toMatchObject({ decision: "deny", cards: 0 });
+      });
+
+      const ALLOW = { decision: "allow", cards: 0 }, CARD = { decision: "allow", cards: 1 }, DENY = { decision: "deny", cards: 0 };
+      const modes = ["strict", "auto", "allow"] as const;
+      // `outside`: the turn has read outside content, which says nothing about a hook the person approved.
+      async function startOf(kind: "own" | "extension" | "project" | "managed", { mode, nobody = false, isolated = true, command = ["node", script], rule, outside = false }:
+        { mode: typeof modes[number]; nobody?: boolean; isolated?: boolean; command?: string[]; rule?: "ask" | "deny" | "allow"; outside?: boolean }) {
+        const p = policy("allow-once");
+        const own = hookFolder(p.root);
+        const project = join(p.root, "project");
+        const payloadRoot = join(p.root, "home", ".ave", "plugins", "cache", "x", "generations", "g", "payload");
+        const dataDir = join(p.root, "home", ".ave", "plugins", "x", "data");
+        const configDir = { own, extension: payloadRoot, project: join(project, ".ave", "hooks"), managed: p.root }[kind];
+        for (const folder of [configDir, dataDir, project]) mkdirSync(folder, { recursive: true });
+        for (const name of ["check.cjs", ".env"]) writeFileSync(join(configDir, name), "A=1");
+        if (mode === "auto") reviewPolicy(p, "high");
+        else p.permissionManager.setMode(mode);
+        if (rule) p.permissionManager.setRules([{ pattern: "Bash(node *)", action: rule }]);
+        sandboxedHost.active = isolated;
+        container.active = isolated;
+        const words = command.map((word) => word.replace("DATA", dataDir));
+        const authorize = () => p.authorizeCommand({ ...hook, configDir, command: words, fileDependencies: [join(configDir, "check.cjs")],
+          ...(kind === "extension" ? { confinement: { kind: "bundled" as const, pluginId: "x", dataDir, generationRoot: payloadRoot } } : {}) }, payload, configDir, project);
+        const result = await turnExtensionPolicyContext.run({ allowExternalHooks: true, headless: nobody, ...(nobody ? { approvalSurface: "unavailable" as const } : {}), start: undefined,
+          floor: outside ? { code: "other-principal", reason: "A page came in" } : undefined }, authorize);
+        return { decision: result.decision, cards: p.requestAndWait.mock.calls.length };
+      }
+
+      it("starts what the person approved in every mode, with somebody there or not, also after outside content", async () => {
+        for (const kind of ["own", "extension"] as const) for (const mode of modes) for (const nobody of [false, true]) for (const outside of [false, true]) {
+          expect(await startOf(kind, { mode, nobody, outside }), `${kind} ${mode} nobody=${nobody} outside=${outside}`).toEqual(ALLOW);
+        }
+      });
+
+      it("keeps rules, secret files and deletions ahead of the approval", async () => {
+        for (const kind of ["own", "extension"] as const) for (const mode of ["strict", "auto"] as const) for (const nobody of [false, true]) {
+          const row = `${kind} ${mode} nobody=${nobody}`;
+          expect(await startOf(kind, { mode, nobody, rule: "deny" }), row).toEqual(DENY);
+          expect(await startOf(kind, { mode, nobody, rule: "ask" }), row).toEqual(nobody ? DENY : CARD);
+          expect(await startOf(kind, { mode, nobody, command: ["node", script, ".env"] }), row).toEqual(nobody ? DENY : CARD);
+          expect(await startOf(kind, { mode, nobody, command: ["rm", "-rf", "/opt/data"] }), row).toEqual(nobody ? DENY : CARD);
+          // An allow rule does not open them either where nobody is there.
+          if (nobody) expect(await startOf(kind, { mode, nobody, rule: "allow", command: ["node", script, ".env"] }), row).toEqual(DENY);
+        }
+      });
+
+      it("leaves the hooks of a project and of the administrator as they were", async () => {
+        for (const kind of ["project", "managed"] as const) for (const mode of ["strict", "auto"] as const) for (const isolated of [true, false]) {
+          expect(await startOf(kind, { mode, isolated }), `${kind} ${mode} isolated=${isolated}`).toEqual(CARD);
+          expect(await startOf(kind, { mode, isolated, nobody: true }), `${kind} ${mode} isolated=${isolated}`).toEqual(DENY);
+        }
+      });
+
+      it("asks for the person's own hook without isolation, and refuses it with nobody there", async () => {
+        for (const mode of modes) {
+          expect((await startOf("own", { mode, isolated: false })).cards, mode).toBe(mode === "allow" ? 0 : 1);
+          expect(await startOf("own", { mode, isolated: false, nobody: true }), mode).toEqual(DENY);
+        }
+      });
+
+      it("lets an extension's hook name its own data folder, and no other protected place", async () => {
+        for (const nobody of [false, true]) {
+          expect(await startOf("extension", { mode: "strict", nobody, command: ["node", script, "--out", "DATA/state.json"] })).toEqual(ALLOW);
+          expect(await startOf("extension", { mode: "strict", nobody, command: ["node", script, "--out", "DATA/../../other/data/x"] })).toEqual(nobody ? DENY : CARD);
+          expect(await startOf("extension", { mode: "strict", nobody, command: ["rm", "-rf", "DATA"] })).toEqual(nobody ? DENY : CARD);
+        }
       });
     });
   });

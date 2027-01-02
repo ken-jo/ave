@@ -754,7 +754,8 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
       let preparedLoopback: PreparedPluginLoopbackGeneration | undefined;
       try {
         const contributions = localCapture ? [] : await materializePluginContributions(payloadRoot, manifest);
-        const digests = localCapture ? [] : extensionComponentDigests(JSON.parse(manifestRaw) as unknown, await readPayloadFiles(payloadRoot));
+        const files = localCapture ? [] : await readPayloadFiles(payloadRoot);
+        const digests = localCapture ? [] : extensionComponentDigests(JSON.parse(manifestRaw) as unknown, files);
         const digestsOf = (kind: "hook" | "mcpServer") =>
           new Map(digests.filter((item) => item.kind === kind).map((item) => [item.localId, item.approvalDigest]));
         const identity = {
@@ -782,6 +783,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
               payloadRoot,
               resolve(runtime.pluginRoot, "data"),
               digestsOf("hook"),
+              files,
             ),
             mcpServers: await preparePluginMcpGeneration(
               preparationView,
