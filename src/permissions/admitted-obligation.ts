@@ -29,7 +29,7 @@ export type ObligationPurpose =
   | "sandbox-config" | "per-exec" | "worker-grant" | "mxc-launch"
   | "shell-cwd" | "pm-cwd-identity" | "git-pin" | "preview";
 export type ObligationSource =
-  | "floor" | "protected-launch-read" | "read-mask" | "settings" | "per-command"
+  | "floor" | "protected-launch-read" | "read-mask" | "settings" | "saved-system-file" | "per-command"
   | "live-grant" | "worker-request" | "command-operand" | "git-discovery";
 type EnforcementMode = "acl-exact" | "acl-subtree" | "acl-placeholder" | "mxc-rule" | "lookup";
 
@@ -95,7 +95,7 @@ export type ObligationRow = Readonly<{
 
 function originOf(row: ObligationRow, glob?: string): Origin {
   const { source, spelling } = row;
-  const kind = source === "floor" ? "floor" : source === "settings" ? "user" : "product";
+  const kind = source === "floor" ? "floor" : source === "settings" || source === "saved-system-file" ? "user" : "product";
   return { row: typeof spelling === "string" ? spelling : spelling.path, source, kind, ...(glob === undefined ? {} : { glob }) };
 }
 

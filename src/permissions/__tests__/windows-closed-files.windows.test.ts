@@ -1,11 +1,15 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../../i18n/index.js";
+import { configureHostResources } from "../../main/host-resources.js";
+import { withPowerShellErrorLines } from "../../shared/powershell-error-text.js";
 import { closedPathsBelow, closedPathsListed } from "../closed-file-folders.js";
 import { newLookUpRound } from "../kept-pattern-look-up.js";
+import { rankMxcFilesystem } from "../mxc-windows.js";
+import { buildPolicyModel, policyGrantRow, requiredWriteDenyRow } from "../policy-model.js";
 import { placesBeyondWindowsLimit, closedFileNotices, closeWindowsFiles } from "../windows-closed-files.js";
 import { closedFilesNamedByCommand, heldFolderNotices, isolatedFileDenies, savedFileDenies } from "../rules/scoped-rule-matcher.js";
 
@@ -26,7 +30,7 @@ describe.runIf(process.platform === "win32")("closed files of an isolated comman
   it("closes what a rule names and what a pattern finds, brackets in names included", async () => {
     write("a/key.txt", "app/[id]/Key.TXT", "a/open.md", "keep/one.md");
     const result = await close(["Read(**/key.txt)", "Edit(keep/**)", "Read(later/none.txt)"]);
-    expect(rowsOf(result)).toEqual(["denied user-deny a\\key.txt", "denied user-deny app\\[id]\\Key.TXT", "denied user-deny later\\none.txt", "ro protected-name keep"]);
+    expect(rowsOf(result)).toEqual(["denied user-deny a\\key.txt", "denied user-deny app\\[id]\\Key.TXT", "denied user-deny later", "ro protected-name keep"]);
     expect(result.foundBeyondLimit).toBeUndefined();
   });
 
@@ -66,7 +70,7 @@ describe.runIf(process.platform === "win32")("closed files of an isolated comman
     expect(result.foundBeyondLimit).toBe(410);
     expect(await placesBeyondWindowsLimit(deniesOf("Read(many/*.key)"), project)).toBe(410);
     expect(await placesBeyondWindowsLimit(deniesOf("Read(many/1*.key)"), project)).toBeUndefined();
-    const named = await close(Array.from({ length: 401 }, (_, at) => `Read(no/${at}.txt)`));
+    const named = await close(Array.from({ length: 401 }, (_, at) => `Read(many/${at}.txt)`));
     expect([named.rows.length, named.foundBeyondLimit]).toEqual([401, undefined]);
   }, 60_000);
 
@@ -97,6 +101,36 @@ describe.runIf(process.platform === "win32")("closed files of an isolated comman
     expect(rowsOf(await close(["Read(x.link/**)"]))).toContain("denied user-deny real");
   });
 
+  /** What the container is given for the command, or why it is given nothing. */
+  const listsOf = async (rules: readonly string[], over: Parameters<typeof close>[1] = {}) => {
+    configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+    const { rows, allowWrite } = await close(rules, over);
+    const { denied, readonly } = rankMxcFilesystem(buildPolicyModel({ floors: [requiredWriteDenyRow(join(project, "tool\\settings.json")), ...rows],
+      userGrants: [], extensionManifests: [], launchGrants: allowWrite.map(path => policyGrantRow(path, "rw", "launch-grant", true)) }));
+    const inside = (paths: readonly string[]) => paths.map(path => path.startsWith(project) ? path.slice(project.length + 1) : path).sort();
+    return { denied: inside(denied), readonly: inside(readonly) };
+  };
+
+  it("keeps no command from starting for the way a rule spells a place, or for one that is not there", async () => {
+    write("real/key.txt");
+    symlinkSync(join(project, "real"), join(project, "link"), "junction");
+    symlinkSync(join(project, "gone"), join(project, "broken"), "junction");
+    const absent = [..."QRSTUVWXYZ"].find(letter => !existsSync(`${letter}:\\`));
+    for (const [path, place] of [["link/**", "real"], ["link", "real"], ["LINK/key.txt", "real\\key.txt"], ["REAL/KEY.txt", "real\\key.txt"], ["real/key.txt.", "real\\key.txt"],
+      ["link/new/x.txt", "real\\new"], ["later/x/y.txt", "later"], ["tool/made-up.txt", "tool"], ["broken/**", "gone"], ...(absent === undefined ? [] : [[`${absent}:/x/y.txt`, ""] as const])] as const) {
+      const closed = place === "" ? [] : [place];
+      expect((await listsOf([`Read(${path})`])).denied, `Read(${path})`).toEqual(closed);
+      const { denied, readonly } = await listsOf([`Edit(${path})`]);
+      expect([...denied, ...readonly], `Edit(${path})`).toEqual(closed);
+    }
+  });
+
+  it("tells the container of a file among the system's programs, which it may read without a grant", async () => {
+    const file = join(process.env.SystemRoot ?? "", "win.ini"), spelled = file.replaceAll("\\", "/");
+    expect((await listsOf([`Read(${spelled})`])).denied.map(path => path.toLowerCase())).toEqual([file.toLowerCase()]);
+    expect((await listsOf([`Edit(${spelled})`])).denied).toEqual([]);
+  });
+
   it("says which closed file the output of a failed command names, in any language and broken over lines", () => {
     const closed = [{ rule: "Read(a/key.txt)", path: `${project.replaceAll("\\", "/")}/a/key.txt` }, { path: `${project.replaceAll("\\", "/")}/.env` }];
     const says = (output: string, failed = true) => closedFileNotices(output, project, closed, undefined, failed);
@@ -107,6 +141,13 @@ describe.runIf(process.platform === "win32")("closed files of an isolated comman
     expect(says("type .env")).toEqual([t("sandboxPolicy.secretFilesClosed", { paths: ".env" })]);
     expect(says(`${whole}.bak and b\\key.txt`)).toEqual([]);
     expect(says(whole, false)).toEqual([]);
+    expect(says("+ Get-Content a\\ke\r\n   y.txt\r\n+ ~~~")).toEqual([rule]);
+    expect(says("+ Get-Content b\\a\\ke\r\ny.txt\r\n+ ~~~")).toEqual([]);
+    const linked = [{ rule: "Read(link/**)", path: `${project.replaceAll("\\", "/")}/link`, at: join(project, "a") }];
+    for (const name of ["link\\key.txt", "a\\key.txt"]) expect(closedFileNotices(`type: ${name}: denied`, project, linked, undefined, true), name).toHaveLength(1);
+    const records = (...lines: readonly string[]) => `out\r\n#< CLIXML\r\n<Objs Version="1.1.0.1">${lines.map(line => `<S S="Error">${line}_x000D__x000A_</S>`).join("")}</Objs>`;
+    expect(says(withPowerShellErrorLines(records("Get-Content : 1", "+ Get-Content a\\key.txt", "+ ~~~")))).toEqual([rule]);
+    expect(withPowerShellErrorLines(records("a &amp;lt; _x005F_x000D_", "b"))).toBe("out\r\na &lt; _x000D_\r\nb\r\n");
   });
 
   it("compares closed paths and the command's own words in one spelling", () => {

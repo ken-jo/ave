@@ -96,7 +96,13 @@ function canonicalFilePattern(spec: FileRuleSpecifier, root: string, action: Per
   const pattern = editPattern(spec, root);
   const wildcard = pattern.search(/[*?]/);
   const anchor = wildcard === -1 ? pattern : pattern.slice(0, pattern.lastIndexOf("/", wildcard)) || "/";
-  const resolvedAnchor = resolveShellFilesystemPath(anchor, root);
+  let resolvedAnchor: string;
+  try { resolvedAnchor = resolveShellFilesystemPath(anchor, root); }
+  catch (error) {
+    // A link without a target, or a drive that is not connected, leads nowhere now: what the rule says is all there is to close.
+    if (action === "allow" || (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return pattern;
+  }
   if (process.platform !== "win32" && resolvedAnchor.includes("\\")) throw new Error("Ambiguous rule path");
   const canonicalAnchor = foldCanonicalPathSeparators(resolvedAnchor);
   if ((relative || (action === "allow" && isWithinRoot(root, anchor))) && !isWithinRoot(root, canonicalAnchor)) return undefined;

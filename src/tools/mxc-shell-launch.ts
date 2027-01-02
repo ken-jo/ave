@@ -45,10 +45,9 @@ import { holdGitFolders } from "../permissions/windows-directory-hold.js";
 import { claimMxcWatchedRows, hasWatchedWork, sweepWatchedRows, WatchedQuarantineError } from "../permissions/windows-watched-rows.js";
 import type { ContainedShellLifecycle } from "./contained-shell-lifecycle.js";
 import { openShellEgressAdmission } from "./shell-egress-admission.js";
-import type { HeldBy } from "../permissions/closed-file-folders.js";
 import { isolatedFileDenies, type SavedFileDenies } from "../permissions/rules/scoped-rule-matcher.js";
 import { MAX_WINDOWS_CLOSED_FILES } from "../shared/windows-closed-files-limit.js";
-import { closeWindowsFiles, WindowsClosedFilesRefusal, type WindowsClosedFiles } from "../permissions/windows-closed-files.js";
+import { closeWindowsFiles, WindowsClosedFilesRefusal, type ClosedPlace, type WindowsClosedFiles } from "../permissions/windows-closed-files.js";
 import { currentAveHomeBoundarySnapshot } from "../permissions/ave-home-boundary-snapshot.js";
 import { unattendedShellProfileOf } from "../permissions/unattended-lane-registry.js";
 
@@ -58,7 +57,7 @@ export interface MxcShellLaunch extends Pick<MxcRequestTransport, "bindChild" | 
   /** `wxc-exec.exe` followed by its arguments; spawn with `shell: false`. */
   readonly argv: readonly string[];
   /** The files and folders closed for this command, to say so in its result. */
-  readonly closedFiles: readonly HeldBy[];
+  readonly closedFiles: readonly ClosedPlace[];
   /** 0 for a parser whose container starts without a proxy entry. */
   readonly proxyPort: number;
   readonly watchedNotice?: string | undefined;

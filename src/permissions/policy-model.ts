@@ -52,6 +52,8 @@ export interface PolicyFloorRow extends PolicyRowPath {
   readonly reason: PolicyFloorReason;
   /** A write floor row on the `config.worktree` of the launch's own Git directory: git reads it, so it must read as missing while absent. */
   readonly ownWorktreeConfig?: true;
+  /** A file that a saved rule closes where every Windows container may read, so the container is told of it although no grant reaches it. */
+  readonly openToEveryContainer?: true;
 }
 
 export function requiredWriteDenyRow(path: string): PolicyFloorRow {
@@ -149,6 +151,7 @@ function checkFloor(row: PolicyFloorRow): PolicyFloorRow {
   if ((row.access === "ro") !== (row.reason === "protected-name" || row.reason === "required-write-deny")) refuse(row, "floor access");
   if (row.reason === "required-write-deny" && !row.literal) refuse(row, "required write deny must be literal");
   if (row.ownWorktreeConfig !== undefined && row.access !== "ro") refuse(row, "own worktree configuration");
+  if (row.openToEveryContainer !== undefined && (row.reason !== "user-deny" || !row.literal)) refuse(row, "open to every container");
   return Object.freeze({ ...row });
 }
 

@@ -1,6 +1,5 @@
 // Files closed for a command in the Windows container: made-up files in a made-up project, no network.
-import { spawnSync, type ChildProcess } from "node:child_process";
-import { subscribe, unsubscribe } from "node:diagnostics_channel";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -103,41 +102,49 @@ describe.runIf(process.platform === "win32")("closed files in the Windows contai
     expect.soft(output.toLowerCase()).toContain(t("sandboxPolicy.closedFileNamed", { rule: `Read(${named.replace("\\", "/")})`, path: join(project, named) }).toLowerCase());
   });
 
-  it("starts with a rule that names a link, and closes its target", { timeout: MINUTE }, async ({ skip }) => {
+  it("starts with rules that name a link or what is not there, and closes the target", { timeout: MINUTE }, async ({ skip }) => {
     const { project, run } = await projectIn(tmpdir(), skip);
     mkdirSync(join(project, "target"));
     writeFileSync(join(project, "target\\made-up.txt"), CLOSED);
     symlinkSync(join(project, "target"), join(project, "link"), "junction");
-    const { output } = await run([read("open.txt"), read("link\\made-up.txt"), read("target\\made-up.txt")].join("\n"), { rules: ["Read(link/**)"] });
-    expect(output).toContain(OPEN);
-    expect(output).not.toContain(CLOSED);
+    symlinkSync(join(project, "gone"), join(project, "broken"), "junction");
+    const { output } = await run([read("open.txt"), read("link\\made-up.txt"), read("target\\made-up.txt")].join("\n"), { rules: ["Read(link/**)", "Read(broken/**)", "Read(later/x/y.txt)"] });
+    expect.soft(output).toContain(OPEN);
+    expect.soft(output).not.toContain(CLOSED);
+    expect.soft((await run(read("open.txt"), { rules: ["Read(open.txt/below.txt)"] })).output, "a name below a file").toContain(OPEN);
   });
 
-  it("starts a command with up to 400 closed files, and tells the time before the container from the rest", { timeout: 3 * MINUTE }, async ({ skip }) => {
+  // Whether the container takes such a row at all: "not started", "open" and "refused" tell its three possible answers apart.
+  for (const file of [join(process.env.SystemRoot ?? "", "win.ini"), join(process.env.ProgramFiles ?? "", "Git", "LICENSE.txt")]) {
+    it(`closes a file that every container may read: ${file}`, { timeout: MINUTE }, async ({ skip }) => {
+      skip(!existsSync(file), "no such file on this computer");
+      const { run } = await projectIn(tmpdir(), skip);
+      const script = `'started'\ntry { 'length ' + [IO.File]::ReadAllBytes('${file}').Length } catch { 'refused {0:X8}' -f $_.Exception.GetBaseException().HResult }`;
+      const free = (await run(script)).output, closed = (await run(script, { rules: [`Read(${file.replaceAll("\\", "/")})`] })).output;
+      const answer = (output: string) => !output.includes("started") ? "not started" : /length \d/u.test(output) ? "open" : "refused";
+      console.log(`without the rule: ${answer(free)}; with it: ${answer(closed)}\n${closed}`);
+      expect([answer(free), answer(closed)]).toEqual(["open", "refused"]);
+    });
+  }
+
+  it("starts a command with up to 400 closed files, and tells how long it took", { timeout: 3 * MINUTE }, async ({ skip }) => {
     const { project, run } = await projectIn(tmpdir(), skip);
     for (const count of [100, 400]) {
       mkdirSync(join(project, `made-up-${count}`));
       for (let index = 0; index < count; index++) writeFileSync(join(project, `made-up-${count}`, `${index}.txt`), CLOSED);
     }
-    const started: { readonly child: ChildProcess; readonly at: number }[] = [];
-    const onStart = (message: unknown) => { started.push({ child: (message as { process: ChildProcess }).process, at: Date.now() }); };
     await run(read("open.txt"));
-    subscribe("child_process", onStart);
     const lines: string[] = [];
-    try {
-      for (const round of [1, 2]) for (const count of [0, 100, 400]) {
-        started.length = 0;
-        const begin = Date.now();
-        const { output } = await run(`'at=' + [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()\n${read("open.txt")}\n${read(`made-up-${count || 100}\\0.txt`)}`,
-          { rules: count === 0 ? [] : [`Read(made-up-${count}/*.txt)`] });
-        const end = Date.now(), inside = Number(/at=(\d+)/u.exec(output)?.[1]);
-        const container = started.filter(({ child }) => /wxc-exec/iu.test(child.spawnfile ?? "")).at(-1)?.at ?? Number.NaN;
-        lines.push(`round ${round}, ${count} closed files: ${end - begin} ms; before the container ${container - begin}, to the first line of the script ${inside - container}, after it ${end - inside}`);
-        expect.soft(output).toContain(OPEN);
-        if (count === 0) expect.soft(output).toContain(CLOSED);
-        else expect.soft(output).not.toContain(CLOSED);
-      }
-    } finally { unsubscribe("child_process", onStart); }
+    for (const round of [1, 2]) for (const count of [0, 100, 400]) {
+      const begin = Date.now();
+      const { output } = await run(`'at=' + [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()\n${read("open.txt")}\n${read(`made-up-${count || 100}\\0.txt`)}`,
+        { rules: count === 0 ? [] : [`Read(made-up-${count}/*.txt)`] });
+      const end = Date.now(), inside = Number(/at=(\d+)/u.exec(output)?.[1]);
+      lines.push(`round ${round}, ${count} closed files: ${end - begin} ms; to the first line of the script ${inside - begin}, after it ${end - inside}`);
+      expect.soft(output).toContain(OPEN);
+      if (count === 0) expect.soft(output).toContain(CLOSED);
+      else expect.soft(output).not.toContain(CLOSED);
+    }
     console.log(lines.join("\n"));
   });
 

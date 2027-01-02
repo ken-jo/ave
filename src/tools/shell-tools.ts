@@ -1,4 +1,5 @@
 import { closedFileNotices, WindowsClosedFilesRefusal } from "../permissions/windows-closed-files.js";
+import { withPowerShellErrorLines } from "../shared/powershell-error-text.js";
 import { closedSecretNotices } from "../permissions/unattended-secret-files.js";
 import { nobodyToAsk, startedOnCommandLine } from "../shared/turn-start.js";
 import { isPathAllowed } from "../permissions/allowed-directories.js";
@@ -6947,13 +6948,15 @@ async function spawnPowerShellInMxc(
             if (!output) throw new Error("PowerShell output collector was not initialized");
             const formatted = watch.output(output.format(
               watch.timedOut || watch.aborted || failedPin(pin) ? undefined : { code, signal: exitSignal }));
-            const gitNote = absentGitMarkerNote(formatted, exitCode, deniedWriteRows, path => lstatSync(path, { throwIfNoEntry: false }) !== undefined);
-            const runtimeNote = installedRuntimeNotStartedNote(formatted, exitCode, pathRuntimes?.installed ?? []);
+            // What the notices below look for in it.
+            const told = withPowerShellErrorLines(formatted);
+            const gitNote = absentGitMarkerNote(told, exitCode, deniedWriteRows, path => lstatSync(path, { throwIfNoEntry: false }) !== undefined);
+            const runtimeNote = installedRuntimeNotStartedNote(told, exitCode, pathRuntimes?.installed ?? []);
             const attended = gate !== undefined && !gate.headless && gate.approvalSurface !== "unavailable" && !startedOnCommandLine(gate.permissionContext?.start);
             const shNote = withoutSh === undefined || exitCode === undefined ? undefined
               : `${t(withoutSh === "ssh" ? "sandboxPolicy.gitNeedsSsh" : withoutSh === "proven" ? "sandboxPolicy.gitNeedsSh" : "sandboxPolicy.gitProbablyNeedsSh")} ${t(attended ? "sandboxPolicy.gitShThroughBash" : "sandboxPolicy.gitShNobodyThere")}`;
             const text = await annotateWithSandboxViolations(egressToken, formatted, undefined,
-              [...policyNotices, ...closedFileNotices(formatted, cwd, launch.closedFiles, secretsClosedIn, exitCode !== 0), ...unansweredNotices, ...[gitNote, runtimeNote, shNote].filter(note => note !== undefined)], exitCode);
+              [...policyNotices, ...closedFileNotices(told, cwd, launch.closedFiles, secretsClosedIn, exitCode !== 0), ...unansweredNotices, ...[gitNote, runtimeNote, shNote].filter(note => note !== undefined)], exitCode);
             completed = {
               output: watch.timedOut
                 ? `PowerShell command timed out after ${resolveShellTimeoutMs(timeoutSeconds) / 1000} seconds. ${TERMINAL_TAB_HINT}\n${text}`

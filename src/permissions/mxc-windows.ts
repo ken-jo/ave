@@ -1458,7 +1458,7 @@ function obligationRowsOf(model: PolicyModel): {
         patterns.add(patternSpelling(row.path));
         if (row.reason === "user-deny") userPatterns.add(patternSpelling(row.path));
       } else {
-        const source = row.reason === "secrets" ? "floor" : row.reason === "user-deny" ? "settings" : "read-mask";
+        const source = row.reason === "secrets" ? "floor" : row.reason !== "user-deny" ? "read-mask" : row.openToEveryContainer ? "saved-system-file" : "settings";
         rows.push({ spelling, polarity: { effect: "deny", access: "read" }, source });
       }
     } else if (row.reason === "floor-pierce") {
@@ -1819,7 +1819,7 @@ function rankAdmittedMxcFilesystem(
   const sessionRoot = requestedPierces.length > 0 ? sessionStorePath() : undefined;
   const pierces = requestedPierces.filter(entry => sessionRoot === undefined || !isWindowsPathAtOrUnder(entry.target, sessionRoot));
   for (const pierce of pierces) {
-    const rule = allReadDenies.find(deny => deny.origin.source === "settings" && within(deny, pierce));
+    const rule = allReadDenies.find(deny => (deny.origin.source === "settings" || deny.origin.source === "saved-system-file") && within(deny, pierce));
     if (rule !== undefined) throw userDenyCoversPierce(rule.origin.row, pierce.origin.row);
   }
   const baseAllows = entries.filter(entry => entry.polarity.effect === "allow" && entry.polarity.access !== "lookup" && entry.kind !== "missing"
@@ -1921,7 +1921,7 @@ function rankAdmittedMxcFilesystem(
   const heldMarkers = markerReads.filter(entry => !patternDenies.some(deny => within(deny, entry)));
   let reads = [...allows.filter(entry => !writes.includes(entry)), ...heldMarkers];
   const activeReadDenies = [...readDenies.filter(deny => allows.some(grant => inside(grant, deny))), ...patternDenies];
-  const denied = [...activeReadDenies];
+  const denied = [...activeReadDenies, ...readDenies.filter(deny => deny.origin.source === "saved-system-file" && deny.kind === "file" && !activeReadDenies.includes(deny))];
   const heldAbsent = heldMarkers.filter(entry => entry.kind === "missing" && writes.some(grant => inside(grant, entry)));
   const markerKeys = new Set(heldMarkers.map(entry => windowsPathKey(entry.target)));
   // By object: another row may spell the same name through a link.
