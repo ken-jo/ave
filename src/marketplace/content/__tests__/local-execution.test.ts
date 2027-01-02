@@ -303,7 +303,10 @@ it("keeps the Windows launch gate separate from local MCP component consent", as
   await env.runtime.replace(item, reloadSignal);
   await env.runtime.approve(currentReview().previewId, [{ name: "review", digest: MCP_DIGEST }], env.workspace, reloadSignal);
   expect(calls.connect).toHaveBeenCalledOnce();
-  expect(env.manager.listServers()).toEqual([expect.objectContaining({ status: "error", lastError: "mcp-package-start-failed:connection_failed" })]);
+  // On Windows the start waits for the person, which is no failure.
+  expect(env.manager.listServers()).toEqual(process.platform === "win32" ? [] : [
+    expect.objectContaining({ status: "error", lastError: "mcp-package-start-failed:connection_failed" }),
+  ]);
   expect(calls.audit).not.toHaveBeenCalledWith("local_component_started", expect.objectContaining({ component: "mcp" }));
 });
 
