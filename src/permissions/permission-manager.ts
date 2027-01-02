@@ -2549,25 +2549,31 @@ export class PermissionManager {
       && this.namesNoSecret(request, context) && !(request.paths ?? []).some((path) => namesProtected(path));
   }
 
-  /** After content from outside a search may open files that nobody named. Who allowed the commands on the command line allowed the searches of git and of text too. */
+  /** The searches of a folder that ask after content from outside. Who allowed the commands on the command line allowed the ones that stand alone. */
   private searchesUnnamedFiles(request: PermissionDecisionRequest, context: PermissionCheckContext): boolean {
     const subject = context.ruleSubject;
     if (subject?.kind !== "shell") return false;
     if (subject.dialect === "powershell" && searchesListedFiles(subject.command)) return true;
-    if (context.start?.commandLineAllow === true) return false;
-    const isFile = fileAmong(request.paths ?? []);
-    const searches = (argv: readonly string[], fed: boolean) => searchesWithGit(argv, isFile) || searchesUnnamedText(argv, fed, isFile);
+    const allowed = context.start?.commandLineAllow === true;
     if (subject.dialect === "powershell") {
-      return powerShellStartedCommands(parsePowerShellCommand(subject.command))?.some(({ words, written, piped }) => {
+      const isFile = fileAmong(request.paths ?? []);
+      const commands = powerShellStartedCommands(parsePowerShellCommand(subject.command)) ?? [];
+      // `cat src/* | rg foo` searches the files of the pattern.
+      const readsPattern = commands.some(({ written = [] }) => written.slice(1).some((word) => /^[^'"]*[*?]/u.test(word)));
+      return commands.some(({ words, written, piped, alone }) => {
         const argv = words.map((word, at) => word ?? (written?.[at] === "," ? "," : ""));
         // Behind a runner (`xargs grep`, `timeout 9 rg`) stands a command like any other; `xargs` gives it names in place of the pipe.
-        return startedCommands(argv, true).some((command, at, starts) => searches(command, piped === true && !starts.slice(0, at).some(([runner]) => runner === "xargs")));
-      }) === true;
+        return startedCommands(argv, true).some((command, at, starts) => {
+          // `rg` and `grep` run where they stand alone.
+          const runs = allowed ? alone === "line" && /^(?:git|grep|rg)(?:\.exe)?$/iu : alone !== undefined && /^(?:grep|rg)$/iu;
+          if (at === 0 && runs && runs.test(words[0] ?? "")) return false;
+          return searchesWithGit(command, true) || searchesUnnamedText(command, piped === true && !readsPattern && !starts.slice(0, at).some(([runner]) => runner === "xargs"), isFile);
+        });
+      });
     }
     const text = analyzeShell(subject.command);
     if (!text.ok) return false;
-    const { commands, unfed } = readCommandLineText(text.program);
-    return commands.some((argv) => searches(argv, !unfed.has(argv)));
+    return !allowed && readCommandLineText(text.program).commands.some((argv) => searchesWithGit(argv));
   }
 
   /** The request runs without a card. With a person here it would in Default as well: after content from outside no mode answers more for

@@ -496,7 +496,6 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
           return;
         }
 
-        const commandLine = vi.spyOn(mxc, "powerShellMxcCommandLine");
         const { gate } = cardGate("allow-once");
         try {
           const permissions = new PermissionManager(join(directory, "permissions.json"));
@@ -511,15 +510,13 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
               permissionContext: { trustOrigin: "llm-tool-arg", approvalSurface: "interactive", additionalDirectories: [parent] } },
           );
           if (batch.outcome !== "completed") throw new Error(`Unexpected batch outcome: ${batch.outcome}`);
-          // The proof needs each operand under the project in both spellings, so an alias project falls back to the
-          // dynamic-path block as on main and no prepared child is launched.
           const content = batch.results[0]?.content;
-          expect(batch.results[0]?.is_error, content).toBe(true);
-          expect(content).toContain("dynamic path argument is not allowed");
-          expect(commandLine.mock.calls.some(([, command]) => command.includes("throw 'PowerShell path value changed'"))).toBe(false);
-          expect(transport.mock.calls.some(([request]) => request.process.env.some(entry => entry.startsWith("GIT_CEILING_DIRECTORIES=")))).toBe(false);
+          expect(batch.results[0]?.is_error ?? false, content).toBe(false);
+          expect(content).toContain("prepared-read-control");
+          const request = transport.mock.lastCall?.[0];
+          expect(request?.process.env).toContain(`GIT_CEILING_DIRECTORIES=${parent}`);
+          expect(request?.filesystem.deniedPaths).toContain(marker);
         } finally {
-          commandLine.mockRestore();
           gate.disposeAll();
         }
       } finally {

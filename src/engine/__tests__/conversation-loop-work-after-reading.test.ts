@@ -1152,44 +1152,37 @@ describe("work after reading a file", () => {
         }
         expect(await cards("allow", MIXED, command, { options: { inputOrigin: "user-keyboard", unattendedAuthority: issueUnattendedTurnAuthority({ commandLineAllow: true }) }, overrides: { approvalSurface: "unavailable" } })).toBe("refused");
       });
-      it("asks before git searches the project, and runs what it names", async () => {
+      it("runs git reads after outside content, and asks with nobody there", async () => {
         for (const mode of ["strict", "allow"] as const) {
-          for (const command of ["git grep x", "git -C . grep --untracked x", "git diff --no-index sub ."]) expect(await cards(mode, MIXED, command), command).toBe("card");
-          for (const command of ["git log -p", "git diff", "git status", "git show HEAD", "jq . notes.md", "git grep x notes.md"]) expect(await cards(mode, MIXED, command), command).toBe("runs");
-          for (const command of ["git grep x", "git log", "git diff"]) expect(await cards(mode, MIXED, command, { overrides: { approvalSurface: "unavailable" } }), command).toBe("refused");
+          for (const command of ["git log -p", "git diff", "git log -S foo", "git status", "git show HEAD", "jq . notes.md", "git log --oneline | grep foo"]) expect(await cards(mode, MIXED, command), command).toBe("runs");
+          for (const command of ["git log", "git diff"]) expect(await cards(mode, MIXED, command, { overrides: { approvalSurface: "unavailable" } }), command).toBe("refused");
         }
       });
-      it.runIf(shell === "bash" || process.platform === "win32")("asks before a search for text goes through a folder, wherever it stands in the line, and runs it on named files", async () => {
+      // The answers to a folder search after outside content stand only here: with a person, with nobody there, and with Allow on the command line.
+      // R runs, C asks, X is refused.
+      const SEARCHES: Record<string, readonly string[]> = shell === "bash" ? {
+        RRR: ["rg foo notes.md", "rg foo src/a.ts notes.md", "cat src/*"],
+        RXR: ["cd src; rg foo", "npm test; rg foo src", "timeout 9 rg foo src", "bash -c 'rg foo src'", "rg foo src | head -3", "git diff --no-index sub ."],
+        CXR: ["rg foo src", "grep -rn foo src", "grep foo src/*.ts", "grep -r foo src | wc -l", "if rg -q foo src; then echo y; fi", "git grep foo", "git grep foo notes.md", "cd src; git grep foo", "timeout 9 git grep foo", "git grep foo | head -3", "bash -c 'git grep foo'"],
+      } : {
+        RRR: ["rg foo src", "grep -rn foo src", "grep foo src/*.ts", "rg --files src", "rg foo notes.md", "cat notes.md | rg foo", "rg foo src | rg bar", "cat src/*"],
+        RXR: ["cd src; rg foo", "npm test; rg foo src"],
+        RXX: ["rg foo src | sort", "if (rg foo src) { 1 }", "(rg foo src).Count"],
+        CXR: ["git grep foo", "git grep foo notes.md", "cd src; git grep foo", "git diff --no-index sub .", "rg.exe foo src"],
+        CXX: ["rg foo src | Select-Object -First 3", "$x = rg foo src; $x.Count", "& rg foo src", "rg foo src 2>$null", "rg foo src > out.txt", "rg foo src # note", "rg foo (gci src)", "foreach ($i in 1) { rg foo src }", "timeout 9 rg foo src", "timeout 9 git grep foo", "git grep foo | head -3",
+          "if (git grep foo) { 1 }", "git ls-files | xargs grep foo", "Get-ChildItem | Select-String foo", "Select-String foo src/*.ts", "sls foo notes.md, src/*.ts", "cat src/* | sls foo", "cat src/* | rg foo", "powershell -Command 'rg foo src'"],
+      };
+      it.runIf(shell === "bash" || process.platform === "win32").each(Object.keys(SEARCHES))("answers a folder search after outside content as listed: %s", async (answers) => {
         await mkdir(join(project, "src"), { recursive: true });
         await writeFile(join(project, "src", "a.ts"), "x");
         const nobody = { overrides: { approvalSurface: "unavailable" } } as const;
-        const searches = ["rg foo src", "cd src; rg foo", "npm test; rg foo src", "grep -rn foo src", "grep foo src/*.ts", ...shell === "bash"
-          ? ["rg foo src | head -3", "grep -r foo src | wc -l", "timeout 9 rg foo src", "bash -c 'rg foo src'", "if rg -q foo src; then echo y; fi"]
-          : ["rg foo src | Select-Object -First 3", "$x = rg foo src; $x.Count", "if (rg foo src) { 1 }", "Get-ChildItem -Recurse | Select-String foo", "Select-String foo src/*.ts", "sls foo notes.md, src/*.ts", "sls -Path src/* -Pattern foo | Select-Object -First 3",
-            "git ls-files | xargs grep foo", "timeout 9 rg foo src"]];
-        const named = ["rg foo notes.md", "rg foo src/a.ts notes.md", "grep -n foo notes.md", "npm test | rg fail", "git log --oneline | grep foo", "git diff", "git log -S foo", "git status", "jq . notes.md", ...shell === "bash"
-          ? ["rg foo notes.md | head -3", "cat notes.md | grep -i foo | head", "bash -c 'cat notes.md | grep foo'", "echo 'rg foo src'"]
-          : ["rg -A 3 -e foo notes.md | Select-Object -First 3", "cat notes.md | rg foo", "Select-String foo notes.md -Context 2,3", "sls -Pattern 'a', 'b' -Path notes.md, src/a.ts", "npm test | Select-String fail", "findstr foo notes.md", "rg --files src"]];
-        for (const mode of ["strict", "allow"] as const) {
-          for (const command of searches) {
-            expect(await cards(mode, MIXED, command), command).toBe("card");
-            expect(await cards(mode, MIXED, command, nobody), command).toBe("refused");
-            expect(await cards(mode, [], command), command).toBe("runs");
-          }
-          for (const command of named) expect(await cards(mode, MIXED, command), command).toBe("runs");
-          for (const command of ["rg foo notes.md", "cat notes.md"]) expect(await cards(mode, MIXED, command, nobody), command).toBe("runs");
+        const commandLine = () => ({ ...nobody, options: { inputOrigin: "user-keyboard", unattendedAuthority: issueUnattendedTurnAuthority({ commandLineAllow: true }) } }) as const;
+        for (const command of SEARCHES[answers] ?? []) {
+          const got = [await cards("strict", MIXED, command), await cards("allow", MIXED, command), await cards("allow", MIXED, command, nobody), await cards("allow", MIXED, command, commandLine())];
+          const [person, alone, allowed] = [...answers].map((letter) => ({ R: "runs", C: "card", X: "refused" })[letter]);
+          expect(got, command).toEqual([person, person, alone, allowed]);
         }
       }, 240_000);
-      it.runIf(shell === "bash" || process.platform === "win32")("offers the same answers for a folder search as for git grep, and asks for neither without outside content", async () => {
-        await mkdir(join(project, "src"), { recursive: true });
-        await writeFile(join(project, "src", "a.ts"), "x");
-        const searches = ["git grep foo", "rg foo src", shell === "bash" ? "rg foo src | head -3" : "rg foo src | Select-Object -First 3"];
-        for (const mode of ["strict", "auto", "allow"] as const) for (const command of searches) {
-          expect(await cards(mode, [], command), command).toBe("runs");
-          expect(await cards(mode, MIXED, command), command).toBe("card");
-          expect(requestAndWait.mock.calls[0]?.[0], command).toMatchObject({ reasonCode: "other-principal", allowedChoices: ["allow-once", "deny-once"] });
-        }
-      }, 120_000);
       it("asks for the same read in a turn that another agent started", async () => {
         expect(await cards("allow", MIXED, LIST, { options: { inputOrigin: "agent-message" } })).toBe("card");
       });

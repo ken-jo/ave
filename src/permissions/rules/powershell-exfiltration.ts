@@ -1623,8 +1623,8 @@ const STARTS_ITS_ARGUMENT = new Set(["invoke-expression", "start-process", "powe
 
 const MAX_STARTED_TEXTS = 8;
 
-/** A command the text starts: a word Ave cannot read is null, and `unread` is that word as written. `written` holds every word as written, and `piped` tells that it stands behind a pipe. */
-export interface StartedCommand { readonly words: readonly (string | null)[]; readonly unread?: string; readonly written?: readonly string[]; readonly piped?: true }
+/** A command the text starts: a word Ave cannot read is null, and `unread` is that word as written. `written` holds every word as written, and `piped` tells that it stands behind a pipe, and `alone` that the text itself starts it by name, without variable, assignment, comment or redirection: as a line (`rg` and `grep` also piped among themselves), or in an `if` or parentheses that open the text or piped to `sort`. */
+export interface StartedCommand { readonly words: readonly (string | null)[]; readonly unread?: string; readonly written?: readonly string[]; readonly piped?: true; readonly alone?: "line" | "block" }
 
 const unreadStart = (written: string): StartedCommand => ({ words: [null], unread: written });
 
@@ -1700,6 +1700,7 @@ export function powerShellStartedCommands(parsed: ParsedPowerShellCommand, depth
   const started: StartedCommand[] = [];
   // The reader takes the `&` of `$a = & $x` for a background sign and leaves `$x` alone, so there a word it cannot read may be the program, and a quoted one right behind it is.
   const split = parsed.facts.get("unproven-background") === true;
+  const unclear = parsed.facts.get("unproven-redirection") === true || parsed.facts.get("unproven-comment") === true || />\s*\$null/iu.test(parsed.command), opensBlock = /^\s*(?:if\s*)?\(/iu.test(parsed.command);
   for (const [at, pipeline] of pipelines.entries()) for (const [index, { tokens: all }] of pipeline.stages.entries()) {
     // An assignment in front (`$a = & $x`) is not part of the command.
     const command = stageCommand(pipeline, index);
@@ -1723,7 +1724,12 @@ export function powerShellStartedCommands(parsed: ParsedPowerShellCommand, depth
       const program = startedProgramAt(name, argv);
       if (argv[program] === null) argv[program] = nameBehindFolder(words[program]) ?? null;
       const missing = words[argv.indexOf(null)]?.raw;
-      started.push({ words: argv, written: words.map(({ raw }) => raw), ...missing === undefined ? {} : { unread: missing }, ...index > 0 ? { piped: true as const } : {} });
+      const plain = depth === 0 && !called && !unclear && pipeline.assign.length === 0 && argv.every((word, at) => word !== null || words[at]?.kind === "word" && !words[at].raw.includes("$"));
+      const allStages = (programs: RegExp) => pipeline.stages.length === 1 || pipeline.stages.every(({ tokens }) => programs.test(tokens[0]?.raw ?? ""));
+      const alone = !plain || !allStages(/^(?:grep|rg|sort)$/iu) ? undefined
+        : !pipeline.compound && !pipeline.container && allStages(/^(?:grep|rg)$/iu) ? "line" : opensBlock || pipeline.stages.length > 1 ? "block" : undefined;
+      started.push({ words: argv, written: words.map(({ raw }) => raw), ...missing === undefined ? {} : { unread: missing }, ...index > 0 ? { piped: true as const } : {},
+        ...alone === undefined ? {} : { alone } });
       // `pwsh -File x.ps1 $a` names its program; `iex $x` and `$x | iex` do not.
       const named = argv.findIndex((word, index) => index > 1 && word !== null && /^-f(?:ile(?:path)?)?$/iu.test(argv[index - 1] ?? ""));
       const unread = argv.indexOf(null);
