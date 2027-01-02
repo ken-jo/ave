@@ -13,6 +13,7 @@ vi.mock("../../../scripts/lib/windows-locked-executable.mjs", () => ({ withVerif
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 
 function fixture(windowsQuery = false, profile = false, policyReply = "reviewer-allow", onReplaced?: () => void, refusals = 0, indexReply = () => "ok") {
+  const refuseProfile = vi.fn(() => false);
   const children: {
     owner: PassThrough;
     stdout: PassThrough;
@@ -46,7 +47,7 @@ function fixture(windowsQuery = false, profile = false, policyReply = "reviewer-
         send({ method: "core/ready", params: { services: "ready", bootStatus: { lifecycleOnly: !profile && (!windowsQuery || children.length > 1) } } });
       } else if (method === "core/windowsProfile") {
         // A shared core can still be letting go of its lock when the host returns.
-        const refused = params.operation === "resume" && refusals-- > 0;
+        const refused = refuseProfile() || (params.operation === "resume" && refusals-- > 0);
         send({ id, result: { status: refused ? "refused" : params.operation === "confirm" ? "held" : "reserved" } });
       } else if (method === "core/windowsPolicy") {
         send({ id, result: { decision: policyReply } });
@@ -65,10 +66,73 @@ function fixture(windowsQuery = false, profile = false, policyReply = "reviewer-
   };
   const observe = vi.fn();
   const core = new CoreProcess(process.execPath, 5000, launch, profile ? "43003a005c006100" : undefined, false, onReplaced, observe);
-  return { core, children, launch, observe };
+  return { core, children, launch, observe, refuseProfile };
 }
 
 describe("private core lifetime", () => {
+  it("keeps every profile operation off the wire until the reader is confirmed in this epoch", async () => {
+    const { core, children } = fixture(true, true);
+    const transaction = "a".repeat(32);
+    const denied = async () => {
+      const methods = children.at(-1)!.methods;
+      const count = methods.length;
+      const epoch = core.epoch;
+      await expect(core.windowsPolicy(epoch, "{}")).rejects.toMatchObject({ code: "channel-closed" });
+      await expect(core.windowsSessionSearch(epoch, "{}")).rejects.toMatchObject({ code: "channel-closed" });
+      await expect(core.windowsSessionIndex(epoch, "{}")).rejects.toMatchObject({ code: "channel-closed" });
+      await expect(core.sendUploadPart(epoch, transaction, 0, "text", new AbortController().signal)).rejects.toMatchObject({ code: "channel-closed" });
+      await expect(core.windowsConfiguration(epoch, { operation: "grant", transaction, deadlineMs: 500 }))
+        .resolves.toEqual({ transaction, status: "refused" });
+      expect(methods).toHaveLength(count);
+    };
+    await core.start();
+    await expect(core.windowsProfile(1, "resume")).rejects.toMatchObject({ code: "channel-closed" });
+    await expect(core.windowsProfile(1, "confirm")).rejects.toMatchObject({ code: "channel-closed" });
+    expect(children[0].methods).toEqual(["initialize", "initialized"]);
+    const reserving = core.windowsProfile(1, "reserve");
+    await expect(core.windowsProfile(1, "reserve")).rejects.toMatchObject({ code: "channel-closed" });
+    await reserving;
+    await denied();
+    const confirming = core.windowsProfile(1, "confirm");
+    await expect(core.windowsPolicy(1, "{}")).rejects.toMatchObject({ code: "channel-closed" });
+    await confirming;
+    await expect(core.windowsPolicy(1, "{}")).resolves.toBe("reviewer-allow");
+    children[0].exit(1);
+    await setImmediate();
+    await expect(core.windowsProfile(2, "reserve")).rejects.toMatchObject({ code: "channel-closed" });
+    await denied();
+    await core.windowsProfile(2, "resume");
+    await denied();
+    await core.windowsProfile(2, "confirm");
+    await expect(core.windowsPolicy(2, "{}")).resolves.toBe("reviewer-allow");
+    await core.shutdown();
+  });
+
+  it.each(["reserve", "confirm"] as const)("never attributes a refused %s to the host", async operation => {
+    const { core, children, refuseProfile } = fixture(true, true);
+    await core.start();
+    if (operation === "confirm") await core.windowsProfile(1, "reserve");
+    refuseProfile.mockReturnValueOnce(true);
+    await expect(core.windowsProfile(1, operation)).rejects.toMatchObject({ code: "core-internal" });
+    await expect(core.windowsPolicy(1, "{}")).rejects.toMatchObject({ code: "channel-closed" });
+    await expect(core.windowsProfile(1, "resume")).rejects.toMatchObject({ code: "channel-closed" });
+    expect(children[0].methods).not.toContain("core/windowsPolicy");
+    await core.shutdown();
+  });
+
+  it("does not adopt a confirmation after losing the connection in its reply turn", async () => {
+    const { core, children } = fixture(true, true);
+    await core.start();
+    await core.windowsProfile(1, "reserve");
+    const confirming = core.windowsProfile(1, "confirm");
+    children[0].exit(1);
+    await expect(confirming).rejects.toThrow();
+    await setImmediate();
+    expect(core.state).toBe("failed");
+    expect(children).toHaveLength(1);
+    await core.shutdown();
+  });
+
   it("replaces a dead profile owner without forwarding a decision or its profile into the next epoch", async () => {
     const replaced = vi.fn();
     const { core, children } = fixture(true, true, undefined, replaced);

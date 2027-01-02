@@ -52,6 +52,9 @@ async function acquire(): Promise<void> {
           }
         });
       } catch {
+        // Reader setup or confirmation can fail after the writer was reserved.
+        // Drain that connection before a failed desktop or headless boot returns.
+        await core.shutdown()?.catch(() => {});
         throw new AveHomeConfigurationNotOwnerError();
       }
     } else {
