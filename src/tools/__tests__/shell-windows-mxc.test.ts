@@ -524,7 +524,7 @@ describe("builtin shell — Windows MXC containers", () => {
     }));
     childProcessMock.spawn.mockImplementation((_file, argv: readonly string[]) => argv.includes(PARSER_REQUEST) ? fakeChild(PARSED, 0) : fakeChild("made-up.key: nein", 1));
     const result = await executePowerShell({ ...context("closed-files"), savedFileDenies: saved, secretsClosedIn: process.cwd() }, "Get-Date");
-    expect(result.output).toContain(t("sandboxPolicy.closedFileNamed", { rule: "Read(made-up.key)", path: join(process.cwd(), "made-up.key") }));
+    expect(result.output).toContain(t("sandboxPolicy.closedFileNamed", { rule: "Read(made-up.key)", path: win32.join(process.cwd(), "made-up.key") }));
     const inputs = mxcLaunchMock.prepare.mock.calls.map(([input]) => input as PrepareMxcShellLaunchInput);
     expect(inputs.filter(isParserLaunch).every(({ savedFileDenies, secretsClosedIn }) => savedFileDenies === undefined && secretsClosedIn === undefined)).toBe(true);
     expect(inputs.at(-1)).toMatchObject({ savedFileDenies: saved, secretsClosedIn: process.cwd() });
