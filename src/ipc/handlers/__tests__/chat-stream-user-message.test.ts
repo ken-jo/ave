@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { PlatformConversationEvent } from "../../../engine/conversation-platform-protocol.js";
 import { projectSharedConversationEvent } from "../../../engine/conversation-platform-protocol.js";
 import type { TurnCallbacks, TurnResult } from "../../../engine/turn/types.js";
+import { ConversationInputBinding } from "../conversation-input.js";
 import { runStreamedTurn } from "../chat-stream.js";
 import { streamedKeyboardTurn } from "../../../__tests__/support/user-keyboard-turn.js";
 import { deferred } from "../../../__tests__/support/deferred.js";
@@ -24,7 +25,47 @@ it("rejects an already cancelled stream without announcing it", async () => {
 });
 
 describe("new message admission during writer recovery", () => {
-  it.each(["lost", "claim", "resume", "error", "accepted"] as const)("only removes an admitted queue row (%s)", async phase => {
+  it.each(["reject", "interrupt"])("keeps a local stop distinct from owner loss before admission (%s)", async end => {
+    const { loop, runTurn } = makeLoop();
+    const stop = new AbortController();
+    const generation = new AbortController();
+    const owner = vi.spyOn(owners, "sessionTurnOwnerSignal").mockReturnValue(generation.signal);
+    const sink = vi.fn();
+    runTurn.mockImplementation(async () => {
+      stop.abort();
+      generation.abort();
+      if (end === "reject") throw new Error("owner lost");
+      return { text: "", toolCalls: [], route: "general", stopReason: "interrupted" };
+    });
+    try {
+      await expect(runStreamedTurn(loop, "input", sink, { ...streamedKeyboardTurn(loop), abortSignal: stop.signal }))
+        .rejects.toThrow("turn-cancelled-before-start");
+      expect(sink).not.toHaveBeenCalled();
+    } finally {
+      owner.mockRestore();
+    }
+  });
+
+  it.each([["session-owner-paused", "session-owner-paused"], ["private details", "send-failed"]])(
+    "exposes only safe queue refusal codes (%s)", (message, reason) => {
+      let refuse!: (result: unknown) => void;
+      const binding = new ConversationInputBinding(() => 1, {
+        getSessionId: () => "session", isCurrent: () => true, isReady: () => true, isHeld: () => false,
+        isBusy: () => false, isTurnRunning: () => false, publish: () => {},
+        send: (_claim, _admission, finish) => { refuse = finish; return true; },
+      });
+      try {
+        binding.current().add("input", "queue");
+        binding.reconcile();
+        refuse(new Error(message));
+        expect(binding.current().snapshot().rows[0]?.delivery).toEqual({ state: "paused", reason });
+      } finally {
+        binding.retire();
+      }
+    },
+  );
+
+  it.each(["lost", "paused", "claim", "resume", "error", "accepted"] as const)("only removes an admitted queue row (%s)", async phase => {
     const { loop, runTurn } = makeLoop();
     const queue = new ConversationInputQueue();
     queue.add("queued input", "queue");
@@ -33,7 +74,8 @@ describe("new message admission during writer recovery", () => {
     const generation = new AbortController();
     const owner = vi.spyOn(owners, "sessionTurnOwnerSignal").mockReturnValue(generation.signal);
     const recover = vi.spyOn(owners, "restoreSessionInputOwner");
-    if (phase === "lost") generation.abort();
+    const paused = vi.spyOn(owners, "sessionTurnOwnerPaused").mockReturnValue(phase === "paused");
+    if (phase === "lost" || phase === "paused") generation.abort();
     runTurn.mockImplementation(async (_text, callbacks) => {
       const turn = callbacks as TurnCallbacks;
       if (phase === "resume") turn.onResumeProgress?.({ stage: "reading" });
@@ -60,14 +102,37 @@ describe("new message admission during writer recovery", () => {
         expect(queue.snapshot().rows).toHaveLength(0);
         expect(events).toEqual(["turn.started", "user.message", "turn.completed"]);
       } else {
-        await expect(pending).rejects.toThrow("session-owner-unavailable");
+        await expect(pending).rejects.toThrow(phase === "paused" ? "session-owner-paused" : "session-owner-unavailable");
         expect(queue.refuse(request, "send-failed")).toBe(true);
         expect(queue.snapshot().rows).toMatchObject([{ text: "queued input", delivery: { state: "paused" } }]);
         expect(events).not.toContain("turn.started");
         expect(events).not.toContain("user.message");
       }
-      expect(runTurn).toHaveBeenCalledTimes(phase === "lost" ? 0 : 1);
+      expect(runTurn).toHaveBeenCalledTimes(phase === "lost" || phase === "paused" ? 0 : 1);
       expect(recover).not.toHaveBeenCalled();
+    } finally {
+      owner.mockRestore();
+      recover.mockRestore();
+      paused.mockRestore();
+    }
+  });
+
+  it("requires a fresh proof for this session before requesting a manual recovery", async () => {
+    const { loop, runTurn } = makeLoop();
+    const owner = vi.spyOn(owners, "sessionTurnOwnerSignal").mockReturnValue(AbortSignal.abort());
+    const recover = vi.spyOn(owners, "restoreSessionInputOwner").mockRejectedValue(new Error("offline"));
+    const input = streamedKeyboardTurn(loop);
+    const sink = vi.fn();
+    const send = (keyboard: typeof input.keyboard) => runStreamedTurn(loop, "input", sink, { ...input, keyboard });
+    try {
+      await expect(send({ ...input.keyboard, intent: undefined })).rejects.toMatchObject({ code: "keyboard-intent-unavailable" });
+      await expect(send({ ...input.keyboard, sessionId: "other" })).rejects.toMatchObject({ code: "keyboard-intent-mismatch" });
+      expect(recover).not.toHaveBeenCalled();
+      await expect(send(input.keyboard)).rejects.toThrow("session-owner-unavailable");
+      await expect(send(input.keyboard)).rejects.toMatchObject({ code: "keyboard-intent-unavailable" });
+      expect(recover).toHaveBeenCalledOnce();
+      expect(runTurn).not.toHaveBeenCalled();
+      expect(sink).not.toHaveBeenCalled();
     } finally {
       owner.mockRestore();
       recover.mockRestore();
