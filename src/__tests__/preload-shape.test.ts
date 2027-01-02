@@ -807,6 +807,7 @@ describe("preload contextBridge world shape lock", () => {
           "retryWorkStage": "function",
           "retryWorkStageOutput": "function",
           "revealDamagedSettings": "function",
+          "revealNoticeFile": "function",
           "runWorkBoardBriefing": "function",
           "runWorkBoardItem": "function",
           "safetyFilter": "function",

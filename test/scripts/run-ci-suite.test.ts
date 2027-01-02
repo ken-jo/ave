@@ -818,8 +818,11 @@ describe("the must-run set", () => {
   const NOT_TREE_SCANNERS: Record<string, string> = {
     "src/marketplace/git/__tests__/repo.test.ts": "runs ls-tree on the temporary bare repository it creates",
     "src/memory/__tests__/project-agents-md.test.ts": "runs ls-files on the temporary project repository it creates",
+    "src/engine/__tests__/conversation-loop-work-after-reading.test.ts": "`git grep` is a shell command a made-up turn asks for, never runs",
     "src/permissions/__tests__/risk-classifier.test.ts": "`git grep` is a shell command it classifies, never runs",
+    "src/permissions/__tests__/shell-sandbox-rules.test.ts": "`git grep` is a shell command it judges, never runs",
     "src/shared/__tests__/shell-recursive-traversal.test.ts": "`git grep` is an argv it classifies as walking, never runs",
+    "src/tools/__tests__/mxc-git-discovery.integration.test.ts": "`git grep` runs inside a container on the temporary repository it creates",
     "src/work-board/workflow/__tests__/stage-workspace-ignored.test.ts": "runs ls-files and ls-tree on the temporary repository and its stage worktree",
     "src/work-board/workflow/__tests__/stage-workspaces-git.test.ts": "runs ls-files on the temporary repository it creates",
     "src/work-board/workflow/__tests__/stage-workspace-checkout.test.ts": "matches ls-tree argv inside a fake Git runner over temporary repositories",

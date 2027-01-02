@@ -87,15 +87,13 @@ describe.each([
       expect(withoutDeny(quotedExpansionInputLimit)).toMatchObject(limitCard);
     });
 
-    const unsupportedRedirection = { shape: "unsupported redirection", command: "echo hi > out.txt", denyPattern: "PowerShell(Get-Date *)" };
-    // Without a saved deny, a lexer refusal takes the analysis limit; only the redirection keeps its read pipelines and
-    // the ordinary decision.
-    describe.each<{ shape: string; command: string; denyPattern?: string; refused?: true }>([
-      { shape: "an escaped brace in a variable name", command: `${escapedVariableStart}}; Write-Output s`, refused: true },
-      { shape: "a quote in a braced expansion", command: `${quotedExpansionStart}}"; Write-Output s`, refused: true },
-      unsupportedRedirection,
-      { shape: "an unsupported quote delimiter", command: "echo ‘hi’", denyPattern: "PowerShell(Get-Date *)", refused: true },
-    ])("unreadable command with $shape", ({ command, denyPattern, refused }) => {
+    const unsupportedQuote = { shape: "an unsupported quote delimiter", command: "echo ‘hi’", denyPattern: "PowerShell(Get-Date *)" };
+    // Without a saved deny, a lexer refusal takes the analysis limit.
+    describe.each<{ shape: string; command: string; denyPattern?: string }>([
+      { shape: "an escaped brace in a variable name", command: `${escapedVariableStart}}; Write-Output s` },
+      { shape: "a quote in a braced expansion", command: `${quotedExpansionStart}}"; Write-Output s` },
+      unsupportedQuote,
+    ])("unreadable command with $shape", ({ command, denyPattern }) => {
       it.each(["strict", "auto", "allow"] as const)("refuses in %s mode with a saved deny", async (executionMode) => {
         const withDeny = await evaluate({ executionMode, denyPattern });
         const result = withDeny(command);
@@ -105,20 +103,26 @@ describe.each([
         expect(result.reviewer).toBeUndefined();
       });
 
-      it("keeps the ordinary shell approval in default mode without a saved deny", async () => {
+      it("asks in default mode without a saved deny", async () => {
         const withoutDeny = await evaluate({ saveDeny: false, executionMode: "strict" });
-        expect(withoutDeny(command)).toMatchObject({ decision: "ask", reasonCode: refused ? "shell-analysis-limit" : "shell-approval" });
+        expect(withoutDeny(command)).toMatchObject({ decision: "ask", reasonCode: "shell-analysis-limit" });
       });
 
-      it("keeps the ordinary allow-mode decision without a saved deny", async () => {
+      it("asks in allow mode without a saved deny", async () => {
         const withoutDeny = await evaluate({ saveDeny: false });
-        expect(withoutDeny(command)).toMatchObject(refused ? { decision: "ask", reasonCode: "shell-analysis-limit" } : { decision: "allow", reasonCode: "allow-mode" });
+        expect(withoutDeny(command)).toMatchObject({ decision: "ask", reasonCode: "shell-analysis-limit" });
       });
     });
 
+    it("decides a line with a redirection like the line without it", async () => {
+      for (const saveDeny of [false, true]) for (const [executionMode, expected] of [["strict", { decision: "ask", reasonCode: "shell-approval" }], ["allow", { decision: "allow", reasonCode: "allow-mode" }]] as const) {
+        expect((await evaluate({ saveDeny, executionMode, denyPattern: "PowerShell(Get-Date *)" }))("echo hi > out.txt"), executionMode).toMatchObject(expected);
+      }
+    });
+
     it.each(["strict", "auto", "allow"] as const)("refuses in %s mode without evidence from an unrelated saved ask", async (executionMode) => {
-      const check = await evaluate({ executionMode, denyPattern: unsupportedRedirection.denyPattern, askPattern: "PowerShell(Get-Location *)" });
-      const result = check(unsupportedRedirection.command);
+      const check = await evaluate({ executionMode, denyPattern: unsupportedQuote.denyPattern, askPattern: "PowerShell(Get-Location *)" });
+      const result = check(unsupportedQuote.command);
       expect(result).toMatchObject(pastLimit);
       expect(result.pipelineRequest?.rules).not.toHaveProperty("ask");
       expect(result.forceModal).toBeUndefined();
@@ -237,11 +241,11 @@ describe("a saved deny rule and the program that cmd starts", () => {
     "cmd /c \"for /f %i in ('echo a ^& git push') do echo %i\""])("reads the switches of %s", (command) =>
     expect(denyLine(command)).toEqual(denied));
 
-  it.each(["%x% push", "%x%git push origin", "echo a & %x% push", "^g%x% a"])("does not pass cmd /c '%s', whose program it cannot name", (text) => expect(deny(text)).toEqual({ analysisRefused: true }));
+  it.each(["%x% push", "%x%git push origin", "echo a & %x% push", "^g%x% a"])("does not pass cmd /c '%s', whose program it cannot name", (text) => expect(deny(text)).toMatchObject({ analysisRefused: true }));
 
   it.each(["$env:x = '& git push'; cmd /c 'echo %x%'", "Set-Item env:x '& git push'; cmd /c 'echo %x%'", "cmd /c 'set x=^& git push& call echo %x%'", "cmd /c 'set x=^& git push& cmd /c echo %x%'", "cmd /c 'set x=^&git& echo %x% push | more'",
     "cmd /v:on /c 'set x=^& git push& cmd /c echo !x!'", "$n = 'x'; Set-Item env:$n '& git push'; cmd /c 'echo %x%'"])(
-    "does not pass %s, which gives the value itself", (command) => expect(denyLine(command)).toEqual({ analysisRefused: true }));
+    "does not pass %s, which gives the value itself", (command) => expect(denyLine(command)).toMatchObject({ analysisRefused: true }));
 
   it.each([
     "git status", "\"git\" status", ";git status", ">x git status", "if exist a git status", "echo git push", "npm run \"git push\"", "git commit -m \"git push\"", "start \"\" npm run dev", "dir/b src",
@@ -267,11 +271,11 @@ describe("a saved deny rule and the program that cmd starts", () => {
       "%X% a", "%ComSpec% /c dir", "for %c in (git) do %c push", "%CD%\\%X% a", "%CD%\\g%X% a", "\"%CD%\\%X%\" a", "%CD%\\!X! a", "!X!\\b.bat", "%CD%/b.bat a", "%CD:\\=x%\\b.bat",
       // The variable of `for` may hold the program, also where its letter begins a longer name.
       "for %d in (a) do %d\\b.bat", "for %d in (a) do %de%\\b.bat", "for /f %c in (a) do %de%\\b.bat", "for %d in (a) do cmd /c \"%de%\\b.bat\"",
-    ])("does not pass cmd /c '%s'", (text) => expect(deny(text)).toEqual({ analysisRefused: true }));
+    ])("does not pass cmd /c '%s'", (text) => expect(deny(text)).toMatchObject({ analysisRefused: true }));
 
     it.each([
       "$env:X = 'git push &'; cmd /c '%X%\\b.bat'", "cmd /c 'set X=git push ^&& call %X%\\b.bat'", "Set-Location 'a&git push&'; cmd /c '%CD%\\b.bat'",
-    ])("does not pass %s, which gives the folder itself", (command) => expect(denyLine(command)).toEqual({ analysisRefused: true }));
+    ])("does not pass %s, which gives the folder itself", (command) => expect(denyLine(command)).toMatchObject({ analysisRefused: true }));
 
     it("leaves a folder alone that the command only enters", () => expect(denyLine("Set-Location src; cmd /c '%CD%\\b.bat & echo a'")).toEqual({ unreadable: true }));
   });
@@ -310,6 +314,14 @@ describe("rules and the commands a text starts", () => {
     for (const action of ["ask", "deny"] as const) expect(await decide("powershell", command, "allow", false, { pattern: "PowerShell(git push *)", action })).toBe(action);
   });
 
+  it.each(["git status 2>&1", "npm test > out.txt"])("keeps a deny rule for another command away from %s", async (command) => {
+    expect(await decide("powershell", command, "allow", false, { pattern: "PowerShell(git push *)", action: "deny" })).toBe("allow");
+  });
+
+  it.each(['& "$dir/git" $verb origin', '& "$dir/"$name push origin'])("does not pass %s, whose program stays open", async (command) => {
+    expect(await decide("powershell", command, "allow", false, { pattern: "PowerShell(git push *)", action: "deny" })).toBe("deny");
+  });
+
   it("does not take the number of a stream for an argument", async () => {
     expect(await decide("powershell", `${push} 2>&1`, "allow", false, { pattern: "PowerShell(git push origin)", action: "ask" })).toBe("ask");
     expect(await decide("powershell", `${push} 2`, "allow", false, { pattern: "PowerShell(git push origin)", action: "ask" })).toBe("allow");
@@ -333,6 +345,62 @@ describe("rules and the commands a text starts", () => {
       const other = await decide("powershell", command, "allow", false, { pattern: "PowerShell(git fetch *)", action });
       // `& $p` and the list handed to Start-Process name no program Ave can read, so any rule may meet them.
       expect(other).toBe(/& \$p$|^Start-Process/u.test(command) ? action : await decide("powershell", command, "allow", false));
+    }
+  });
+
+  const GIT = String.raw`"$env:ProgramFiles\Git\bin\git.exe"`;
+  const met = async (command: string, program: string, action: "ask" | "deny") =>
+    await decide("powershell", command, "allow", false, { pattern: `PowerShell(${program} *)`, action });
+
+  it.each([
+    '& "$PWD/x.ps1"', String.raw`. "$PWD\x.ps1"`, String.raw`. $PSScriptRoot\x.ps1 a`, String.raw`& "$(hostname)\x.ps1"`, `& ${GIT} status`, `$a = & ${GIT} status`,
+    `Start-Process ${GIT} status`, `Start-Process -Wait -FilePath ${GIT} status`, String.raw`& "$d\cmd.exe" /c "git status"`,
+    `& ${GIT.slice(1, -1)} status`, '$a = & "$PWD/x.ps1"', '$a = & "git" status',
+  ])("lets %s run under rules for other programs", async (command) => {
+    const free = await decide("powershell", command, "allow", false);
+    const cut = (action: "ask" | "deny") => ["git push", "rm"].map((program) => ({ pattern: `PowerShell(${program} *)`, action }));
+    expect(evaluatePowerShellSubject({ command, cwd, exactAllowOnly: false }, cut("ask")).decision).toBeNull();
+    const deny = shellDenyOnBoundedPrefix({ command, dialect: "powershell", cwd, ruleScopes: [cut("deny")] });
+    expect([deny.pattern, deny.analysisRefused]).toEqual([undefined, undefined]);
+    for (const program of ["git push", "rm"]) for (const action of ["ask", "deny"] as const) expect(await met(command, program, action), `${program} ${action}`).toBe(free);
+  });
+
+  it.each([
+    [`& ${GIT} push`, "git push"], [String.raw`& $env:ProgramFiles\Git\bin\git.exe push`, "git push"], [`$a = & ${GIT} push`, "git push"],
+    [`Start-Process ${GIT} push`, "git push"], [`Start-Process -Wait -FilePath ${GIT} push`, "git push"],
+    [String.raw`& "$d\cmd.exe" /c "git push"`, "git push"], [String.raw`& "$(git push)\x.exe"`, "git push"], [String.raw`& "$m\Remove-Item" a`, "rm"],
+    ['$a = & "git" push origin', "git push"], ['$a = & "C:/b/git.exe" push origin', "git push"], ["$a = & 'git' push origin", "git push"], ['$a = & "$dir/git.exe" push origin', "git push"],
+    ["& $dir/git push origin", "git push"], ['$a = & "cmd" /c "git push"', "git push"], ['& "$dir/git" $verb origin', "git push"],
+  ])("meets the known name in %s with the rule for %s", async (command, program) => {
+    for (const action of ["ask", "deny"] as const) expect(await met(command, program, action)).toBe(action);
+  });
+
+  it.each([
+    String.raw`& "$PWD\$x"`, "& $x", '$a = & "$x"', String.raw`& "$x\"`, String.raw`& "$x\.."`, String.raw`& "$x\g*t"`, String.raw`& $x.y\git.exe`, String.raw`& "$(a \b)"`,
+    "Start-Process $x", String.raw`Start-Process -ArgumentList "-f" "$x\a"`, String.raw`Start-Process "$d\a.exe" $b`, String.raw`& "$d\pwsh.exe" $y`, String.raw`iex "$PWD\b"`,
+    '& "$dir/$name" push origin', '& "$dir/git$name" push origin', '& "$dir/$(Get-Name a/b)" push', '& "$dir/GIT~1" push origin', '$a = & "$dir/$name" push',
+    // cmd reads the value again, so a folder name can hold a command.
+    String.raw`cmd /c "$PWD\b.bat"`, String.raw`cmd /c "$PSScriptRoot\b.bat"`, String.raw`cmd /d /c "$env:X\git.exe" push`,
+    String.raw`cmd /c "$x\b.bat"`, String.raw`cmd /c "x $PWD\b.bat"`, String.raw`$env:X = 'git push&'; cmd /c "$env:X\b.bat"`,
+    String.raw`for (;; $env:X = 'git push&') { cmd /c "$env:X\b.bat" }`, String.raw`cmd /c "$env:X\b.bat" "$($env:X = 'git push&')"`,
+  ])("keeps every rule on %s, whose program stays open", async (command) => {
+    for (const program of ["git push", "rm"]) for (const action of ["ask", "deny"] as const) expect(await met(command, program, action), `${program} ${action}`).toBe(action);
+  });
+
+  it("stops cmd in a working folder whose name holds a command", () => {
+    const ruleScopes = [[{ pattern: "PowerShell(git push *)", action: "deny" as const }]];
+    const input = { command: String.raw`cmd /c "$PWD\b.bat"`, dialect: "powershell" as const, cwd: join(cwd, "a&git push origin&b"), ruleScopes };
+    expect(shellDenyOnBoundedPrefix(input)).toEqual({ analysisRefused: true, undecided: { pattern: "PowerShell(git push *)", word: String.raw`"$PWD\b.bat"` } });
+  });
+
+  it("takes only the quoted text behind the call for a program", async () => {
+    const other = (word: string) => `"${word}" | Out-File y; $a = & "node" x.js`;
+    for (const action of ["ask", "deny"] as const) {
+      expect(await decide("powershell", other("git"), "allow", false, { pattern: "PowerShell(git)", action })).toBe(await decide("powershell", other("git"), "allow", false));
+      expect(await decide("powershell", other("git"), "allow", false, { pattern: "PowerShell(node *)", action })).toBe(action);
+      expect(await decide("powershell", 'return & "git" push', "allow", false, { pattern: "PowerShell(git push *)", action })).toBe(action);
+      expect(await decide("powershell", 'throw & "git" push', "allow", false, { pattern: "PowerShell(git push *)", action })).toBe(action);
+      expect(await decide("powershell", 'exit & "git" push', "allow", false, { pattern: "PowerShell(git push *)", action })).toBe(action);
     }
   });
 });

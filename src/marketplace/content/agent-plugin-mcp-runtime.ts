@@ -126,11 +126,11 @@ export class AgentPluginMcpRuntime {
     const active = this.active.get(name);
     if (!active || active.generationId !== generationId) return [];
     const subjects = new Map(active.projections.map(({ owner }) => [owner.localId, owner.diagnosticSubject]));
-    return [...active.diagnostics, ...this.degraded(name).map(({ localId, code }): AgentPluginMcpDiagnostic => {
+    return [...active.diagnostics, ...this.degraded(name).map(({ localId, code, blocked }): AgentPluginMcpDiagnostic => {
       const subject = subjects.get(localId);
       if (subject === undefined) throw new Error("MCP connection status has no active diagnostic subject");
       return { packageName: name, subject, stage: "connection",
-        reason: code, severity: "warning" };
+        reason: code, severity: "warning", ...(blocked ? { blocked } : {}) };
     })];
   }
 

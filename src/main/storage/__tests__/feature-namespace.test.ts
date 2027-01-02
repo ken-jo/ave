@@ -448,13 +448,13 @@ describe("feature-namespace", () => {
     try {
       await expect(readStoredJson(path, () => null, raw => raw, policy)).rejects.toThrow();
       await expect(writeJsonAtomic(tempDir, "record.json", {}, policy)).rejects.toThrow();
-      expect(delivered.mock.calls).toEqual([["deviceDamaged"]]);
+      expect(delivered.mock.calls).toEqual([["deviceDamaged", `${path}.damaged.bak`]]);
       expect(readFileSync(path)).toEqual(Buffer.from([0xff]));
       expect(readFileSync(`${path}.damaged.bak`)).toEqual(Buffer.from([0xff]));
       writeFileSync(join(tempDir, "cache.json"), "{");
       await writeJsonAtomic(tempDir, "cache.json", {}, { policy: "cache" });
       expect(existsSync(join(tempDir, "cache.json.damaged.bak"))).toBe(false);
-      expect(delivered.mock.calls).toEqual([["deviceDamaged"]]);
+      expect(delivered.mock.calls).toEqual([["deviceDamaged", `${path}.damaged.bak`]]);
     } finally {
       stop();
     }
@@ -512,10 +512,10 @@ describe("feature-namespace", () => {
         delivered.mockClear();
         chmodSync(path, 0);
         await expect(read()).rejects.toThrow();
-        expect(delivered.mock.calls).toEqual([[blockedNotice]]);
+        expect(delivered.mock.calls).toEqual([[blockedNotice, undefined]]);
         chmodSync(path, 0o600);
         await expect(read()).rejects.toThrow("damaged");
-        expect(delivered.mock.calls).toEqual([[blockedNotice], [`${blockedNotice}Damaged`]]);
+        expect(delivered.mock.calls).toEqual([[blockedNotice, undefined], [`${blockedNotice}Damaged`, `${path}.damaged.bak`]]);
       }
     } finally {
       stop();
@@ -530,7 +530,7 @@ describe("feature-namespace", () => {
     for (const slot of ["", ".2", ".3"]) mkdirSync(`${path}.damaged.bak${slot}`);
     try {
       await expect(readStoredJson(path, () => null, raw => raw, { policy: "block", blockedNotice: "remote" })).rejects.toThrow();
-      expect(delivered.mock.calls).toEqual([["blocked"]]);
+      expect(delivered.mock.calls).toEqual([["blocked", undefined]]);
       expect(readFileSync(path, "utf8")).toBe("{");
     } finally {
       stop();

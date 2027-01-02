@@ -4,6 +4,7 @@ export const NATIVE_TIER_TESTS = [
   "src/permissions/__tests__/os-sandbox-mxc-proxy.test.ts",
   "src/permissions/__tests__/container-route-unswitched.test.ts",
   "src/permissions/__tests__/mxc-extension-admission.windows.test.ts",
+  "src/permissions/__tests__/mxc-existing-names.native.test.ts",
   "src/permissions/__tests__/mxc-extension-native.integration.test.ts",
   "src/permissions/__tests__/contained-path-runtime.native.integration.test.ts",
   "src/mcp/__tests__/mcp-settings-windows-holder.native.test.ts",

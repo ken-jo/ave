@@ -445,8 +445,8 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, onOpenModel
             <ReviewSection title={t("gitMarketplace.mcpDiagnostic.title")}>
               <ul className="list-disc space-y-1 pl-5 text-micro" data-testid="git-marketplace:mcp-diagnostics">
                 {installedDiagnostics.map((item) => (
-                  <li key={`${item.stage}:${item.subject}:${item.reason}`}><code>{item.subject}</code>{" "}
-                    {t(`gitMarketplace.mcpDiagnostic.${item.reason}`)}
+                  <li key={`${item.stage}:${item.subject}:${item.reason}`} className="break-words"><code>{item.subject}</code>{" "}
+                    {t(`gitMarketplace.mcpDiagnostic.${item.reason}`, { ...item.blocked })}
                   </li>
                 ))}
               </ul>

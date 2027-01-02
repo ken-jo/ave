@@ -229,8 +229,11 @@ joined, the blocks are the same text. They go in as one user message through
 `--input-format stream-json`, with Ave's own marker on the last chat block. The
 service allows four markers and refuses a longer lifetime behind a shorter one,
 so the marker takes the lifetime the CLI's last answered request was written
-with. While that is unknown, or when a marked request is refused, the single text
-is sent as before and a log line says so. CLIs before 2.1.300 report a refusal only
+with. Until an answer showed one, after a start or a change of account, it is one
+hour, which the CLI asks for within a plan's usage: a chat from before a restart is
+then still reused, and where the CLI asks for five minutes the first request is
+refused once. When a marked request is refused, or the CLI mixes lifetimes, the
+single text is sent as before and a log line says so. CLIs before 2.1.300 report a refusal only
 as an unspecified service failure, so that is repeated once too. A refusal counts
 against the marker only when the single text is then answered; after two in a row
 Ave stops marking until it restarts or the account changes.

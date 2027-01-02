@@ -57,14 +57,15 @@ describe("disabled hook causes", () => {
     expect(await manager.runPreToolUse({ toolName: "read_file", source: "builtin", category: "read", input: {}, sessionId: "example", trustOrigin: "user-keyboard" })).toMatchObject({ decision: "deny", results: [] });
   });
 
-  it.each(["pre-guard.sh", "hooks.json"])("legacy unmarked timestamped %s retains a guard and explains why", (fileName) => {
+  it.each(["pre-guard.sh", "hooks.json"])("legacy unmarked timestamped %s retains a guard and logs why", (fileName) => {
     const storedName = `${fileName}.2026-10-25T00-00-00-000Z`;
     writeFileSync(join(layout.disabledDir, storedName), content(fileName, "*danger*"));
     const diagnostics = collectHookMatcherDiagnostics(dir, layout.disabledDir);
     expect(diagnostics.guards).toHaveLength(1);
     expect(diagnostics.notices.join(" ")).toContain("treated as system-quarantined");
     expect(listHookTrustState(layout).disabled[0]).toMatchObject({ fileName: storedName, state: "disabled" });
-    expect(listHookTrustState(layout).disabled[0].errors?.join(" ")).toContain("cause is missing or invalid");
+    // How Ave recorded the switch is for the log, not for the list.
+    expect(listHookTrustState(layout).disabled[0].errors?.join(" ") ?? "").not.toContain("cause is missing or invalid");
   });
 
   it.each(["pre-guard.sh", "hooks.json"])("explicit user disables of canonical and colliding %s stay listed without guards", async (fileName) => {
@@ -73,7 +74,7 @@ describe("disabled hook causes", () => {
       await disableHookTrust(fileName, layout);
     }
     expect(listHookTrustState(layout).disabled).toHaveLength(2);
-    expect(collectHookMatcherDiagnostics(dir, layout.disabledDir)).toEqual({ notices: [], guards: [] });
+    expect(collectHookMatcherDiagnostics(dir, layout.disabledDir)).toEqual({ notices: [], guards: [], faults: [] });
   });
 
   it.each([

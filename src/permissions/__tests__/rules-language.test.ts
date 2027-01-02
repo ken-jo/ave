@@ -16,7 +16,7 @@ import {
   RuleSpecifierError,
 } from "../rules/rule-specifier.js";
 import { refusedShellPrefix, suggestShellPrefix } from "../rules/shell-prefix-policy.js";
-import { isDestructiveShellArgv } from "../rules/shell-prefix-values.js";
+import { isDestructiveShellArgv, noReusableRuleReason } from "../rules/shell-prefix-values.js";
 import {
   analyzeShellForRules,
   evaluateShellRules,
@@ -464,10 +464,18 @@ describe("AST shell matcher", () => {
     expect(evaluateShellRules("env A=1 busybox rm x", set).decision).toBe("deny");
   });
 
+  it.each([["--config-env", "a=B"], ["--attr-source", "HEAD"], ["--git-dir", "x/.git"]])("finds the irreversible git command behind %s", (...option) => {
+    expect(noReusableRuleReason(["git", ...option, "push", "--force"])).not.toBeNull();
+    expect(noReusableRuleReason(["git", ...option, "log"])).toBeNull();
+  });
+
   it("security review: deny/ask see through a multi-verb tool's global options", () => {
     const set = rules({ deny: ["Bash(git push *)"], ask: ["Bash(kubectl delete *)"] });
     expect(evaluateShellRules("git -C . push origin", set).decision).toBe("deny");
     expect(evaluateShellRules("git -c core.x=1 --no-pager push", set).decision).toBe("deny");
+    for (const options of ["--git-dir x/.git", "--git-dir=x/.git", "--config-env a=B", "--attr-source HEAD", '-C "$d"']) {
+      expect(evaluateShellRules(`git ${options} push`, set).decision, options).toBe("deny");
+    }
     expect(evaluateShellRules("kubectl -n prod delete pod x", set).decision).toBe("ask");
     expect(evaluateShellRules("git -C . status", set).decision).toBeNull();
   });
