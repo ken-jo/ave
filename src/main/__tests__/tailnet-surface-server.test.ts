@@ -1607,6 +1607,7 @@ function fakeStore(initial: readonly FakePairing[] = []) {
     }),
     ownerSnapshot: () => ({ pairings: pairings.filter(entry => entry.state !== "revoked") }),
     subscribe: () => () => {},
+    saveEndings: vi.fn(async () => {}),
     currentPairing: vi.fn((actorId: TailnetShareActorId) => {
       const found = pairings.find((entry) => (
         entry.actorId === actorId && entry.state !== "revoked"
@@ -1902,6 +1903,27 @@ describe("own-device admission", () => {
       namespace,
     })).rejects.toThrow("tailnet-owner-identity-unavailable");
     expect(await namespace.readJson(ADMISSION_FILE, null)).toBeNull();
+  });
+
+  it.each(["the record", "the revocation"])("admits nobody after it was turned off, also when %s cannot be saved, until it is turned on", async (what) => {
+    const namespace = memoryNamespace({ [ADMISSION_FILE]: { version: 1, admittedActorId: OWN_ACTOR } });
+    const store = fakeStore([{ id: PENDING_ID, actorId: OWN_ACTOR, state: "active" }]);
+    const runtime = fakeRuntime(store);
+    const deviceStatus = await deviceStatusFor({ namespace, runtime, probeLogin: OWNER_LOGIN });
+    const fail = async () => { throw new Error("locked"); };
+    const failing = { ...namespace, ...(what === "the record" ? { writeJson: fail } : {}) };
+    // The store ends the pairing in this run before it reports that the save failed.
+    if (what === "the revocation") store.revokePairing.mockImplementationOnce(async () => { store.pairings[0].state = "revoked"; return await fail(); });
+
+    await expect(setTailnetOwnDeviceAdmission(false, { runtime, namespace: failing })).rejects.toThrow();
+    expect(store.pairings[0]).toMatchObject({ state: "revoked" });
+    await expect(deviceStatus(OWNER_LOGIN, OWN_ACTOR)).resolves.toEqual({ pairing: "pending", ownDevice: true });
+
+    // Trying again still has the record to change.
+    await setTailnetOwnDeviceAdmission(false, { runtime, namespace });
+    expect(await namespace.readJson(ADMISSION_FILE, null)).toEqual({ version: 1, admittedActorId: null });
+    await setTailnetOwnDeviceAdmission(true, { runtime, namespace });
+    await expect(deviceStatus(OWNER_LOGIN, OWN_ACTOR)).resolves.toEqual({ pairing: "active", ownDevice: true });
   });
 
   it("takes the granted access back when the owner turns it off", async () => {

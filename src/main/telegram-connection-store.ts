@@ -539,18 +539,33 @@ export function createTelegramConnectionStore(
     }
   };
 
+  // Access ended in this run that the file does not know of yet. Every later change writes it.
+  let unsaved = false;
+
+  // `ends`: the operation takes access away. That holds from now on even when it cannot be saved; the failure is still thrown.
   const mutate = async <T>(
     operation: (current: StoreDocument, now: number) => {
       readonly document: StoreDocument;
       readonly value: T;
       readonly changed: boolean;
     },
+    ends = false,
   ): Promise<T> => await runExclusive(async () => {
     const now = checkedNow();
     const pruned = prune(requireDocument(), now);
     const outcome = operation(pruned.document, now);
-    if (pruned.changed || outcome.changed) {
-      await persist(outcome.document);
+    if (pruned.changed || outcome.changed || unsaved) {
+      try {
+        await persist(outcome.document);
+      } catch (error) {
+        if (ends && outcome.changed) {
+          document = outcome.document;
+          unsaved = true;
+          emitChange();
+        }
+        throw error;
+      }
+      unsaved = false;
       document = outcome.document;
       emitChange();
     }
@@ -791,7 +806,7 @@ export function createTelegramConnectionStore(
         value: true,
         changed: true,
       };
-    });
+    }, true);
   };
 
   const createApproval = async (
@@ -862,7 +877,7 @@ export function createTelegramConnectionStore(
         value: true,
         changed: true,
       };
-    });
+    }, true);
   };
 
   // The one gate on "is this actor allowed to be asking at all". Both the egress fence and the durable binding read it, so a paused or re-paired

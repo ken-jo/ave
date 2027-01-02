@@ -507,6 +507,8 @@ async function applyOwnDeviceAdmission(input: {
   readonly assertIdentity?: () => void;
 }): Promise<void> {
   const changed = input.previousActorId !== input.nextActorId;
+  // The record moves only after the revocation is on disk, so a failure leaves something to try again.
+  if (changed) await input.store.saveEndings();
   if (changed && input.previousActorId !== null) {
     // `revokePairing` also revokes that pairing's live conversation shares, so the access really goes away rather than the desktop merely declining to hand out the next one.
     const previous = input.store.currentPairing(input.previousActorId);
@@ -559,7 +561,7 @@ async function resolveTailnetDeviceStatus(input: {
   }
   const admitted = await readOwnDeviceAdmission(input.namespace);
   // If the desktop account changed, revoke the old automatic grant before moving admission; disabled admission leaves pairing pending.
-  if (admitted !== null && admitted !== undefined) {
+  if (admitted !== null && admitted !== undefined && !endedOwnDeviceAdmission.has(input.store)) {
     await applyOwnDeviceAdmission({
       store: input.store,
       namespace: input.namespace,
@@ -583,6 +585,9 @@ function pairingDeviceStatus(
   });
 }
 
+// Switched off in this run, whatever the saved record says.
+const endedOwnDeviceAdmission = new WeakSet<TailnetPairingShareStore>();
+
 // Enabling requires a readable current login and approves its pending device; disabling revokes both pairing and all dependent shares.
 export async function setTailnetOwnDeviceAdmission(
   enabled: boolean,
@@ -594,6 +599,7 @@ export async function setTailnetOwnDeviceAdmission(
   const runtime = overrides.runtime === undefined ? activePairedSharingRuntime : overrides.runtime;
   if (runtime === null) throw new Error("tailnet-own-device-admission-unavailable");
   const namespace = overrides.namespace ?? openFeatureNamespace(TAILNET_FEATURE_NAMESPACE, undefined, { role: "authority" });
+  if (!enabled) endedOwnDeviceAdmission.add(runtime.store);
   const previousActorId = await readOwnDeviceAdmission(namespace);
   if (previousActorId === undefined) throw new Error("tailnet-own-device-admission-unavailable");
   let nextActorId: TailnetShareActorId | null = null;
@@ -611,6 +617,7 @@ export async function setTailnetOwnDeviceAdmission(
     nextActorId,
   });
   if (proof) { await runtime.store.withOwnerIdentityGuard(proof.assertCurrent, apply); proof.assertCurrent(); } else await apply();
+  if (enabled) endedOwnDeviceAdmission.delete(runtime.store);
 }
 
 // A missing record confirms the default off state. An unreadable record cannot confirm a revocation.

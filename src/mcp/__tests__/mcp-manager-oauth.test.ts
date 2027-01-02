@@ -253,7 +253,7 @@ describe("remote authorization lifecycle", () => {
     expect(harness.sessions[0].dispose).toHaveBeenCalled();
   });
 
-  it("keeps an authenticated session and runtime intact when remove persistence fails", async () => {
+  it("closes the connection but keeps the sign-in when a removal cannot be saved", async () => {
     const owner = manager();
     await owner.authenticate(config.id);
     const before = await readFile(path, "utf8");
@@ -266,8 +266,8 @@ describe("remote authorization lifecycle", () => {
       await expect(owner.removeConfig(config.id)).rejects.toThrow("Configuration write refused");
       expect(await readFile(path, "utf8")).toBe(before);
       expect(session.dispose).toHaveBeenCalledTimes(disposals);
-      expect(harness.clients[0].disconnect).toHaveBeenCalledTimes(disconnects);
-      expect(owner.listServers()).toMatchObject([{ id: config.id, status: "connected", authStatus: "authenticated" }]);
+      expect(harness.clients[0].disconnect).toHaveBeenCalledTimes(disconnects + 1);
+      expect(owner.listServers()).toMatchObject([{ id: config.id, status: "disconnected", authStatus: "authenticated" }]);
     } finally { spy.mockRestore(); }
   });
 

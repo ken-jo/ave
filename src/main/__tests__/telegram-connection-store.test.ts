@@ -434,6 +434,27 @@ describe("createTelegramConnectionStore", () => {
     expect(readDocument(directory)).toMatchObject({ desiredState: "disconnected", pairing: null });
   });
 
+  it.each(["revokeApproval", "revokePairing"] as const)("%s holds at once when it cannot be saved, and the next change saves it", async (end) => {
+    const directory = tempDirectory();
+    writeDocument(directory, documentWithApprovalEpoch(2));
+    const store = await openStore(directory, { value: 1_000_000 });
+    expect(store.resolveActiveApproval(ACTOR, CONVERSATION)).not.toBeNull();
+    const { approval, pairing } = store.ownerSnapshot();
+    const changed = vi.fn();
+    store.subscribe(changed);
+    const read = vi.spyOn(trust, "readAveHomeInputSync").mockImplementationOnce(() => { throw new Error("locked"); });
+    try {
+      await expect(store[end]((end === "revokeApproval" ? approval?.id : pairing?.id) ?? "")).rejects.toThrow("telegram-connection-store-invalid");
+      expect(changed).toHaveBeenCalledTimes(1);
+      expect(store.resolveActiveApproval(ACTOR, CONVERSATION)).toBeNull();
+      expect(await store.setPaused()).toBe(true);
+    } finally {
+      read.mockRestore();
+    }
+    const reopened = await openStore(directory, { value: 1_000_000 });
+    expect(reopened.ownerSnapshot().approval).toBeNull();
+  });
+
   it.each(otherFiles)("writes nothing over %s", async (_name, replace) => {
     const directory = tempDirectory();
     writeDocument(directory, documentWithApprovalEpoch(2));

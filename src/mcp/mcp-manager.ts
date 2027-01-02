@@ -3195,7 +3195,14 @@ export class McpManager {
         await retireCredentials().catch((error: unknown) => log.warn({ err: error }, "MCP authorization retirement is pending"));
       } else await retireCredentials();
     });
-    return retiring.then(commitRemoval).then(() => isolation).catch((error: unknown) => {
+    return retiring.then(commitRemoval).then(() => isolation).catch(async (error: unknown) => {
+      // Ended by the person: a remote connection closes even when its removal cannot be saved. Its sign-in stays, so it can be connected again.
+      if (!committed && predecessor && !predecessor.isStdio && this.clients.get(serverId) === predecessor) {
+        this.clients.delete(serverId);
+        this.toolRegistry.unregisterByMcp(serverId);
+        this.onServerDisconnected?.(serverId);
+        await predecessor.disconnect().catch((cause: unknown) => log.warn({ err: cause }, "MCP connection did not close cleanly"));
+      }
       if (!committed && this.oauthRetirements.get(serverId) === retirement) {
         if (previousRetirement === 0) this.oauthRetirements.delete(serverId);
         else this.oauthRetirements.set(serverId, previousRetirement);

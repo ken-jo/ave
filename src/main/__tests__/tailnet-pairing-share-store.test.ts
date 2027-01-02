@@ -1,6 +1,6 @@
 import { refuseNamespaceFileCreation } from "../../__tests__/support/feature-namespace.js";
 import { afterEach, describe, expect, it } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FeatureNamespaceHandle } from "../storage/feature-namespace.js";
@@ -217,6 +217,41 @@ describe("TailnetPairingShareStore", () => {
     expect(store.isAuthorityCurrent(second!, OTHER_CONVERSATION, "observe")).toBe(false);
     expect(store.resolveActiveShare(ACTOR, CONVERSATION, "observe")).toBeNull();
     expect(store.ownerSnapshot().shares).toEqual([]);
+  });
+
+  it.each(["share", "pairing"] as const)("ends a %s at once when that cannot be saved, and saves it with the next change", async (what) => {
+    const now = { value: 130_000 };
+    const { store, directory } = await makeStore(now);
+    const pairingId = await activePairing(store);
+    const share = await store.createShare(shareInput(pairingId, "control"));
+    const file = join(directory, "pairing-share.json");
+    const saved = readFileSync(file, "utf8");
+    rmSync(file);
+    mkdirSync(file);
+    let changes = 0;
+    store.subscribe(() => { changes += 1; });
+
+    await expect(what === "share" ? store.revokeShare(share!.pairing.shareId) : store.revokePairing(pairingId))
+      .rejects.toThrow("tailnet-pairing-share-store-invalid");
+    expect(changes).toBe(1);
+    expect(store.isAuthorityCurrent(share!, CONVERSATION, "control")).toBe(false);
+    expect(store.currentPairing(ACTOR) === null).toBe(what === "pairing");
+
+    rmSync(file, { recursive: true });
+    writeFileSync(file, saved);
+    await store.saveEndings();
+    const { store: reopened } = await makeStore(now, directory);
+    expect(reopened.isAuthorityCurrent(share!, CONVERSATION, "control")).toBe(false);
+    expect(reopened.currentPairing(ACTOR) === null).toBe(what === "pairing");
+  });
+
+  it("does not take over a grant that could not be saved", async () => {
+    const { store, directory } = await makeStore({ value: 130_000 });
+    const pairingId = await activePairing(store);
+    rmSync(join(directory, "pairing-share.json"));
+    mkdirSync(join(directory, "pairing-share.json"));
+    await expect(store.createShare(shareInput(pairingId, "control"))).rejects.toThrow();
+    expect(store.resolveActiveShare(ACTOR, CONVERSATION, "observe")).toBeNull();
   });
 
   it("round-trips valid durable state and fails closed for a corrupt file", async () => {
