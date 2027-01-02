@@ -211,6 +211,8 @@ computer; a card of that kind is listed without choices. A page that may only
 send messages is given no cards. On a host without a window the person who sent
 the turn is there while their page may answer: the turn asks at each call, and
 an open card closes as refused when that authority ends.
+The assistant's questions follow the same rule: one pending question, drawn in
+the window and on the page, and passed over once neither could answer it.
 The phone listing needs a readable work board: when the board cannot be read,
 the snapshot fails as before and the desktop card is the required answer place.
 

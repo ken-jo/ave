@@ -124,7 +124,9 @@ export const TAILNET_WORK_REVIEW_STYLE = `
   #approval-cards dd { margin: 0; min-inline-size: 0; }
   #approval-cards summary { cursor: pointer; padding-block: .35rem; }
   .approval-actions { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; margin-block-start: .8rem; }
-  .approval-actions button { min-block-size: 44px; padding: .45rem .7rem; white-space: nowrap; }
+  .approval-actions button { min-block-size: 44px; padding: .45rem .7rem; white-space: nowrap; border: 1px solid var(--line); border-radius: .5rem; background: var(--surface); color: inherit; }
+  .approval-actions button:disabled { opacity: .55; cursor: default; }
+  .approval-actions + p:empty { margin: 0; }
   .approval-actions button[data-choice="allow-session"], .approval-actions button:only-child { grid-column: 1 / -1; }
   .approval-actions button[data-choice="allow-once"]:enabled { background: var(--accent); color: var(--on-accent); border-color: transparent; }
   .question-item { min-inline-size: 0; margin: 0 0 .8rem; border: 0; padding: 0; }
