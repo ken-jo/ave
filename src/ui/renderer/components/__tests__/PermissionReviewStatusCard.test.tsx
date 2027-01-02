@@ -23,9 +23,10 @@ describe("PermissionReviewStatusCard", () => {
     expect(chip.textContent).not.toContain("·");
   });
 
-  it("keeps the reviewer's level when one ran", () => {
+  it("names the risk first and keeps the full verdict reachable", () => {
     render(<TooltipProvider><PermissionReviewStatusCard entry={entry({ verdictLevel: "medium" })} variant="attached" /></TooltipProvider>);
-    expect(screen.getByTestId("permission-review-status-card")).toHaveTextContent(
-      t("permissionReviewStatusCard.approvalRequired", { level: t("permissionReviewStatusCard.riskMedium") }));
+    const chip = screen.getByTestId("permission-review-status-card");
+    expect(chip).toHaveTextContent(new RegExp(`^${t("permissionReviewStatusCard.riskMedium")}.*${t("permissionReviewStatusCard.approvalRequiredPlain")}$`));
+    expect(chip).toHaveAttribute("title", t("permissionReviewStatusCard.approvalRequired", { level: t("permissionReviewStatusCard.riskMedium") }));
   });
 });
