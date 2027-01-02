@@ -1,5 +1,4 @@
-import { statSync } from "node:fs";
-import { basename, isAbsolute, sep } from "node:path";
+import { isAbsolute, sep } from "node:path";
 import { SHELL_BUILTINS } from "../../shared/shell-command-names.js";
 import { expandShellTildePaths } from "../../shared/home-tilde.js";
 import { analyzeShell, staticShellWord, type ShellCommand, type ShellRedirect, type ShellStatement } from "../../shared/shell-analysis.js";
@@ -198,7 +197,7 @@ export function startsDirectly(argv: readonly string[]): string[][] {
 }
 
 /** The command and, behind each runner in it, the command that it starts, every one under its plain name. With `wrappers`, also the command behind a wrapper. */
-export function startedCommands(argv: readonly string[], wrappers = false): string[][] {
+function startedCommands(argv: readonly string[], wrappers = false): string[][] {
   // `-mpipx` is `-m pipx`.
   const words = argv.some(word => /^-m\w/u.test(word)) && argv.some(word => RUNS_MODULE.has(plainName(word))) ? argv.flatMap(word => /^-m\w/u.test(word) ? ["-m", word.slice(2)] : [word]) : argv;
   const starts = new Set([0]), parameters = new Set<number>();
@@ -640,125 +639,7 @@ export function readCommandLineText(program: ShellStatement | WorkPlan): Command
     actsElsewhere: read.actsElsewhere || held.actsElsewhere, handsOnShellText: read.handsOnShellText || held.handsOnShellText };
 }
 
-/** Print names or their own words, never what a file holds. */
-const PRINTS_NAMES = new Set(["ls", "pwd", "cd", "echo", "printf", "true", "false", ":", "find", "basename", "dirname", "stat"]);
-/** Read the files they name or a pipe, and no folder. */
-const READS_FILES = new Set(["cat", "head", "tail", "wc", "nl", "cut", "sort", "uniq", "tr", "sed"]);
 const SEARCHES_TEXT = new Set(["grep", "egrep", "fgrep", "rg"]);
-
-/** Whether a word names a file among `paths`. */
-export function fileAmong(paths: readonly { canonical: string; runtimePath?: string }[]): (word: string) => boolean {
-  return (word) => {
-    const named = paths.map((path) => path.runtimePath ?? path.canonical).filter((path) => basename(path) === basename(word));
-    return word !== "" && named.length > 0 && named.every((path) => { try { return statSync(path).isFile(); } catch { return false; } });
-  };
-}
-
-/**
- * Whether every command surely reads nothing but the files it names: what is not certain is not. A search counts where each place it
- * searches is a file of `paths`, or a pipe; with a folder, or with nothing named, it may read files that nobody saw.
- */
-export function readsOnlyNamedFiles(command: string, paths: readonly { canonical: string; runtimePath?: string }[]): boolean {
-  const isFile = fileAmong(paths);
-  const analysis = analyzeShell(command);
-  return analysis.ok && readCommandLineText(analysis.program).commands.every(([name = "", ...args]) => {
-    if (PRINTS_NAMES.has(name) || READS_FILES.has(name)) return true;
-    if (name === "git") return args.length > 0 && ["status", "ls-files", "rev-parse"].includes(args[0] ?? "");
-    if (!SEARCHES_TEXT.has(name)) return false;
-    // Only letters that take no value: after any other option the pattern and the files cannot be told apart.
-    const options = args.filter((word) => word.startsWith("-")), [, ...places] = args.filter((word) => !word.startsWith("-"));
-    if (!options.every((word) => (name === "rg" ? /^-[FHchilnoqsvwx]+$/u : /^-[EFHchilnoqrRsvwx]+$/u).test(word))) return false;
-    return places.length > 0 ? places.every(isFile) : name !== "rg" && !options.some((word) => /r/iu.test(word));
-  });
-}
-
-/** The options of a search program that take the next word, and the letters of its short ones. */
-const SEARCH_VALUES: Record<"grep" | "rg", { letters: string; words: RegExp }> = {
-  grep: { letters: "ABCDdefm", words: /^--(?:regexp|file|after-context|before-context|context|max-count|include|exclude|exclude-dir|exclude-from|label|directories|devices|binary-files)$/u },
-  rg: { letters: "ABCEMTdefgjmrt", words: /^--(?:regexp|file|after-context|before-context|context|max-count|max-columns|max-depth|max-filesize|glob|iglob|type|type-not|replace|sort|sortr|threads|encoding|engine|color|colors|ignore-file|pre|pre-glob|context-separator|path-separator)$/u },
-};
-const SELECT_STRING_SWITCHES = ["allmatches", "casesensitive", "list", "noemphasis", "notmatch", "quiet", "raw", "simplematch"];
-const SELECT_STRING_VALUES = ["pattern", "path", "pspath", "literalpath", "lp", "include", "exclude", "encoding", "context", "culture", "inputobject"];
-
-/** The places a search of text names, as written. `folder`: it searches a folder that no place names. Undefined where the command is no such search, and "open" where its words do not tell. */
-function searchedPlaces(name: string, args: readonly string[]): { places: readonly string[]; folder: boolean } | "open" | undefined {
-  if (name === "select-string" || name === "sls") return selectStringPlaces(args);
-  if (name === "findstr") {
-    const places: string[] = [];
-    let pattern = false;
-    for (const word of args) {
-      const [, option, value] = /^(?:\/{1,2}|-)([a-z]+)(:?)/iu.exec(word) ?? [];
-      if (option === undefined) { if (pattern) places.push(word); else pattern = true; }
-      else if (value ? !/^[acg]$/iu.test(option) : /s/iu.test(option)) return "open";
-      else if (value) pattern ||= !/^a$/iu.test(option);
-    }
-    return { places, folder: false };
-  }
-  if (!SEARCHES_TEXT.has(name)) return undefined;
-  const { letters, words } = SEARCH_VALUES[name === "rg" ? "rg" : "grep"];
-  const gives = (option: string): void => { pattern ||= /^(?:-[ef]|--regexp|--file)$/u.test(option); };
-  const places: string[] = [];
-  let ended = false, pattern = false, recursive = false;
-  for (let at = 0; at < args.length; at += 1) {
-    const word = args[at] ?? "";
-    if (ended || !word.startsWith("-") || word === "-") { places.push(word); continue; }
-    if (word === "--") { ended = true; continue; }
-    if (word.startsWith("--")) {
-      // These show names or a help text, never what a file holds.
-      if (name === "rg" && /^--(?:files|version|help|type-list)$/u.test(word)) return undefined;
-      const [option = ""] = word.split("=");
-      gives(option);
-      recursive ||= /^--(?:dereference-)?recursive$/u.test(option) || word === "--directories=recurse";
-      if (words.test(word)) at += 1;
-      continue;
-    }
-    for (let index = 1; index < word.length; index += 1) {
-      const letter = word[index] ?? "";
-      recursive ||= name !== "rg" && /r/iu.test(letter);
-      if (!letters.includes(letter)) continue;
-      gives(`-${letter}`);
-      const attached = word.slice(index + 1), value = attached || args[at + 1];
-      if (!attached) at += 1;
-      recursive ||= name !== "rg" && letter === "d" && value === "recurse";
-      break;
-    }
-  }
-  return { places: pattern ? places : places.slice(1), folder: recursive };
-}
-
-function selectStringPlaces(args: readonly string[]): { places: readonly string[]; folder: boolean } | "open" {
-  // A list is one argument: `-Path a, b`.
-  const values: string[][] = [];
-  for (const word of args) {
-    const last = values.at(-1);
-    if (last && !last[0]?.startsWith("-") && (word === "," || last.length > 1 && last.at(-1) === ",")) last.push(word);
-    else values.push([word]);
-  }
-  const places: string[] = [];
-  const files = (words: readonly string[]) => { places.push(...words.filter((word) => word !== ",")); };
-  let pattern = false;
-  for (let at = 0; at < values.length; at += 1) {
-    const given = values[at] ?? [], [, written, attached] = /^-([a-z]+)(?::(.*))?$/isu.exec(given[0] ?? "") ?? [];
-    if (written === undefined) { if (pattern) files(given); else pattern = true; continue; }
-    const option = written.toLowerCase(), named = SELECT_STRING_VALUES.filter((name) => name.startsWith(option));
-    const value = named.includes(option) ? option : named[0];
-    if (SELECT_STRING_SWITCHES.some((name) => name.startsWith(option))) continue;
-    if (value === undefined) return "open";
-    const own = attached ? [attached] : values[at + 1] ?? [""];
-    if (!attached) at += 1;
-    if (["path", "pspath", "literalpath", "lp"].includes(value)) files(own);
-    else if (value === "pattern") pattern = true;
-  }
-  return { places, folder: false };
-}
-
-/** Whether a command may search a file for text that it does not name: a folder, a file pattern, or nothing named at all. `fed` where a search without a place has a pipe to read. */
-export function searchesUnnamedText([program = "", ...args]: readonly string[], fed: boolean, isFile: (word: string) => boolean): boolean {
-  const search = searchedPlaces(program.replace(/^.*[\\/]/su, "").replace(/\.exe$/iu, "").toLowerCase(), args);
-  if (search === undefined || search === "open") return search === "open";
-  if (search.places.length === 0) return search.folder || !fed;
-  return !search.places.every((word) => word === "-" || word === "/dev/null" || STANDARD_INPUT.test(word) || isFile(word));
-}
 
 const GIT_WITH_SERVER_OR_SETTINGS = new Set(["clone", "config", "fetch", "ls-remote", "pull", "push", "remote", "submodule"]);
 

@@ -14,8 +14,7 @@ import { BROWSER_TOOL } from "../shared/browser-tools.js";
 import { inspectShellPermissionPaths } from "./rules/literal-shell-inspection.js";
 import { isCurrentIssuedHostShellExecutionPlan } from "./host-shell-execution-plan-issuance.js";
 import { isPowerShellStartupPinned } from "../shared/powershell-startup-policy.js";
-import { analyzeShell } from "../shared/shell-analysis.js";
-import { isReadOnlyCommand, searchesWithGit } from "./reviewer/host-risk-inspector.js";
+import { isReadOnlyCommand } from "./reviewer/host-risk-inspector.js";
 import { shellQuote } from "../lib/shell-resolver.js";
 import { wrapperCommand } from "./rules/shell-prefix-policy.js";
 import { hasVerifiedHostRead, verifiedShellParsed } from "./verified-shell-command.js";
@@ -63,14 +62,14 @@ import { parseShellFloorCommand } from "./rules/shell-exfiltration.js";
 import { inspectShellCommand } from "./rules/literal-shell-inspection.js";
 import { ShellFloorContext, shellFloorInputExceeded, shellFloorParserBudgetExceeded } from "./rules/shell-floor-policy.js";
 import { prepareShellFloorInput, type ShellFloorInput } from "./rules/shell-literal-data.js";
-import { inspectPowerShellCommand, inspectPowerShellPermissionPaths, isLiteralPowerShellPwdOrEcho, searchesListedFiles, parsePowerShellCommand, POWERSHELL_PROVIDER_VARIABLE_REASON,
-  powerShellProviderVariable, powerShellReadFromText, powerShellRuleShape, POWERSHELL_ALIAS_DEFINITION_REASON, POWERSHELL_DRIVE_MAPPING_REASON, POWERSHELL_DRIVE_REMOVAL_REASON, powerShellDriveMutation, powerShellOnlyReads, powerShellStartedCommands, onePlainTransfer } from "./rules/powershell-exfiltration.js";
+import { inspectPowerShellCommand, inspectPowerShellPermissionPaths, isLiteralPowerShellPwdOrEcho, parsePowerShellCommand, POWERSHELL_PROVIDER_VARIABLE_REASON,
+  powerShellProviderVariable, powerShellReadFromText, powerShellRuleShape, POWERSHELL_ALIAS_DEFINITION_REASON, POWERSHELL_DRIVE_MAPPING_REASON, POWERSHELL_DRIVE_REMOVAL_REASON, powerShellDriveMutation, powerShellOnlyReads, onePlainTransfer } from "./rules/powershell-exfiltration.js";
 import { isActiveBrokerGuestSubstrate, type DisposablePathPolicyRelaxation } from "./execution-router.js";
 import { getActiveWorkloadBrokerProjection, isWorkloadBrokerActive } from "../workload/runtime.js";
 import { analyzeShellForRules } from "./rules/shell-rule-matcher.js";
 import { isPlainProjectPath, isPlainTouch, judgeTouches, liesIn, namesProtected, type TouchFindings } from "./touches.js";
 import { readsSecretOfHistory } from "./rules/git-history-secrets.js";
-import { discardsFiles, fileAmong, hasTransfer, isLocalGit, isPlainTransfer, isProgramFile, namesKeptFile, onlyRunsAndTransfers, planAnswers, planBashWork, planWorkCommand, plansConnection, readCommandLineText, readsOnlyNamedFiles, searchesUnnamedText, startedCommands, workStaysInProject } from "./rules/project-work.js";
+import { discardsFiles, hasTransfer, isLocalGit, isPlainTransfer, isProgramFile, namesKeptFile, onlyRunsAndTransfers, planAnswers, planBashWork, planWorkCommand, plansConnection, readCommandLineText, workStaysInProject } from "./rules/project-work.js";
 import { isDestructiveShellArgv, noReusableRuleReason, MAX_LITERAL_COMMAND_LENGTH } from "./rules/shell-prefix-values.js";
 import { isStagedTurnSource } from "../shared/staged-origins.js";
 import { PERMISSION_REVIEWER_FRAMEWORK_VERSION } from "../shared/permission-reviewer-framework.js";
@@ -2520,18 +2519,17 @@ export class PermissionManager {
     const persons = readInPersonsTurn(content), stage = registeredUnattendedStageOf(sessionId) !== undefined;
     // A run without the answers of its chat reads and changes files only as the task of a schedule or as a template stage (owner decision 2027-01-01).
     const fileWork = onlyReadContent(content) && (turnExtensionPolicyContext.getStore()?.withholdSessionAuthority !== true || content?.speaks === "schedule" || stage);
-    const searches = (request: PermissionDecisionRequest) => !onlyFileReads(content) && this.searchesUnnamedFiles(request, context);
     if (category === "shell") return [
       // Allowed for this conversation.
       [conversationAnswers !== undefined && context.trustOrigin === "file-content", (request) => request.shellConversationGranted === true],
       // Project work.
-      [persons || context.start?.commandLineAllow === true || onlyReadContent(content) && scheduleFilesMembership(context) !== undefined, (request) => request.shell?.projectWork === true && !searches(request) && this.runsAfterOutsideContent(request, context)],
+      [persons || context.start?.commandLineAllow === true || onlyReadContent(content) && scheduleFilesMembership(context) !== undefined, (request) => request.shell?.projectWork === true && this.runsAfterOutsideContent(request, context)],
       // Work after reading.
       [onlyFileReads(content), (request) => this.isWorkAfterReading(request, category, context)],
       // Everyday git work that nobody watches: only the run with Allow on the command line (rule "Nobody there").
       [this.isUnattendedCommandLineRun(context), (request) => context.unattendedGit?.line !== undefined && this.runsAfterOutsideContent(request, context)],
       // Reading the project, or only making folders in it.
-      [fileWork, (request) => !searches(request) && this.isIsolatedProjectRead(request, context)],
+      [fileWork, (request) => this.isIsolatedProjectRead(request, context)],
     ];
     if (category === "write") return [
       // Work after reading, and a folder or file allowed for this conversation.
@@ -2559,33 +2557,6 @@ export class PermissionManager {
     const decision = decidePermission(request);
     return decision.outcome === "allow" && decision.requiresCodeCheckpoint === true && request.fileWrite?.insideProject === true && !request.secretRead
       && this.namesNoSecret(request, context) && !(request.paths ?? []).some((path) => namesProtected(path));
-  }
-
-  /** The searches of a folder that ask after content from outside. Who allowed the commands on the command line allowed the ones that stand alone. */
-  private searchesUnnamedFiles(request: PermissionDecisionRequest, context: PermissionCheckContext): boolean {
-    const subject = context.ruleSubject;
-    if (subject?.kind !== "shell") return false;
-    if (subject.dialect === "powershell" && searchesListedFiles(subject.command)) return true;
-    const allowed = context.start?.commandLineAllow === true;
-    if (subject.dialect === "powershell") {
-      const isFile = fileAmong(request.paths ?? []);
-      const commands = powerShellStartedCommands(parsePowerShellCommand(subject.command)) ?? [];
-      // `cat src/* | rg foo` searches the files of the pattern.
-      const readsPattern = commands.some(({ written = [] }) => written.slice(1).some((word) => /^[^'"]*[*?]/u.test(word)));
-      return commands.some(({ words, written, piped, alone }) => {
-        const argv = words.map((word, at) => word ?? (written?.[at] === "," ? "," : ""));
-        // Behind a runner (`xargs grep`, `timeout 9 rg`) stands a command like any other; `xargs` gives it names in place of the pipe.
-        return startedCommands(argv, true).some((command, at, starts) => {
-          // `rg` and `grep` run where they stand alone.
-          const runs = allowed ? alone === "line" && /^(?:git|grep|rg)(?:\.exe)?$/iu : alone !== undefined && /^(?:grep|rg)$/iu;
-          if (at === 0 && runs && runs.test(words[0] ?? "")) return false;
-          return searchesWithGit(command, true) || searchesUnnamedText(command, piped === true && !readsPattern && !starts.slice(0, at).some(([runner]) => runner === "xargs"), isFile);
-        });
-      });
-    }
-    const text = analyzeShell(subject.command);
-    if (!text.ok) return false;
-    return !allowed && readCommandLineText(text.program).commands.some((argv) => searchesWithGit(argv));
   }
 
   /** The request runs without a card. With a person here it would in Default as well: after content from outside no mode answers more for
@@ -2623,13 +2594,12 @@ export class PermissionManager {
     return this.namesNoSecret(request, context);
   }
 
-  /** An isolated command that is proven to only read, surely reads only what it names, and names nothing but plain files of the project folders:
-   * it goes on like read_file and a build. So does one that only makes folders, with nobody there or in Allow. */
+  /** An isolated command of which every program is proven to only read, which stays in the project folders and names no secret or protected file, goes on
+   * like read_file, a search of a folder too. So does one that only makes folders, with nobody there or in Allow. */
   private isIsolatedProjectRead(request: PermissionDecisionRequest, context: PermissionCheckContext): boolean {
     const makesFolders = request.onlyMakesFolders === true && (nobodyToAsk(context) || this.modeFor(context) === "allow");
     if (request.shell?.sandboxed !== true || !request.shell.readOnlyProven && !makesFolders || request.shell.unresolvedPath || request.exfiltration || request.secretRead
       || !["allow", "sandbox-auto"].includes(decidePermission(request).outcome) || !this.namesNoSecret(request, context)) return false;
-    if (!makesFolders && context.ruleSubject?.kind === "shell" && context.ruleSubject.dialect === "bash" && !readsOnlyNamedFiles(context.ruleSubject.command, request.paths ?? [])) return false;
     return this.staysInWorkFolders(request, context, [], (path) => !namesProtected(path, context.sessionId));
   }
 
@@ -3293,7 +3263,10 @@ export class PermissionManager {
     // Everyday git runs in Allow with nobody there, in a run that a schedule started as well.
     const isolatedGitWork = (isolatedRootCommand || confinedRootCommand && context.content?.speaks === "schedule") && headlessShellExecution && everydayGit.allowed && gitProgram !== undefined
       && (shellPaths?.gitWorkOnly === true || powerShellPaths?.gitWorkOnly === true) && (isLocalGit(gitProgram) || context.unattendedGit?.line !== undefined);
-    const unresolvedPath = !(isolatedGitWork && context.unattendedGit?.line !== undefined) && (shellPaths?.unproven != null && !commandLineWork || powerShellPaths?.unproven === true && !containedProjectWork && !isolatedGitWork);
+    // Ave has no grammar for most programs. Where the whole line only reads inside the project, that leaves nothing open.
+    const powerShellReads = isolatedPowerShell && parsedPowerShell !== undefined && !analysisLimited && !ruleProofLimited && powerShellPaths?.placed === true
+      ? powerShellOnlyReads(parsedPowerShell, (argv) => isReadOnlyCommand(argv.map(shellQuote).join(" "), undefined, "powershell")) : undefined;
+    const unresolvedPath = !(isolatedGitWork && context.unattendedGit?.line !== undefined) && (shellPaths?.unproven != null && !commandLineWork || powerShellPaths?.unproven === true && !(powerShellReads?.writes === false && workPlan !== undefined && staysInProject()) && !containedProjectWork && !isolatedGitWork);
     const shellDestructive = ruleSubject !== undefined && !commandLineWork && !isolatedGitWork && Boolean((floorInput?.destructive ?? isDestructiveShellText(ruleSubject.command)) || (shellShape?.ok && shellShape.commands.some((leaf) => {
       const wrapped = wrapperCommand(leaf.argv);
       const argv = wrapped.ordinaryAsk === undefined && wrapped.code === undefined && wrapped.candidateRange === undefined && !wrapped.runtimeArgv && !wrapped.nestedDialect ? leaf.argv.slice(wrapped.index) : leaf.argv;
@@ -3339,8 +3312,6 @@ export class PermissionManager {
       !headlessTargetBlocked && !readsBeyondProject && isConfinedHostShellExecution(hostPlan, context.disposableSubstrate) && pinnedPowerShellRead &&
       insideApprovedRoot(requestedRuleSubject.cwd, context.approvedRoots ?? []) &&
       insideApprovedRoot(conversationCwd, context.approvedRoots ?? []);
-    const powerShellReads = isolatedPowerShell && parsedPowerShell !== undefined && !analysisLimited && !ruleProofLimited && !powerShellPaths?.unproven
-      ? powerShellOnlyReads(parsedPowerShell, (argv) => isReadOnlyCommand(argv.map(shellQuote).join(" "), undefined, "powershell")) : undefined;
     // `rg foo ../docs > out.txt` is the same reading beside a file of the project.
     const readsIntoProject = powerShellReads?.writes === true && context.invocationCwd !== undefined
       && powerShellPaths?.paths.every((path) => path.effect === "read" || isPlainProjectPath(path, createProjectMembership(context.invocationCwd ?? ""))) === true;

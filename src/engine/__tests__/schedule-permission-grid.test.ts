@@ -52,9 +52,9 @@ const HOST = process.platform === "win32" ? "win32" : "darwin";
 const TABLE: readonly [string, readonly [string, string, string, string, windowOpenedLater?: string], "switch on"?][] = [
   ["read a project file", ["RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR"]],
   ["the same by isolated command", ["RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR"]],
-  ["isolated search of a folder", ["RRR XXX", "RRR XXX", "RRR AAA", "RRR XXX"]],
+  ["isolated search of a folder", ["RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR"]],
   // A template stage does not take the proof that a PowerShell search only reads.
-  ["the same in PowerShell", ["RRR XXX", "RRR XXX", "RRR AAA", "XXX XXX"]],
+  ["the same in PowerShell", ["RRR RRR", "RRR RRR", "RRR RRR", "XXX XXX"]],
   ["isolated list of the subfolders", ["RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR"]],
   ["isolated list in PowerShell", ["RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR"]],
   ["change a project file", ["XXR XXR", "XXR XXR", "RRR AAR", "XXR XXR"]],
