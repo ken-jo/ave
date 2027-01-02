@@ -1,7 +1,11 @@
+import { execFile } from "node:child_process";
+import { once } from "node:events";
 import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
+import { createServer, type AddressInfo } from "node:net";
 import { isWindowsPathAtOrUnder } from "../../shared/windows-paths/containment.js";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { promisify } from "node:util";
 import { describe, expect, it, vi, type TestContext } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { requireMxcCapability } from "../../__tests__/support/mxc-capability.js";
@@ -15,6 +19,7 @@ import { __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootFor
 import * as policyHome from "../../shared/policy-home.js";
 import { resolveTrustedPowerShellExecutable } from "../../shared/powershell-executable.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
+import * as powerShellAst from "../powershell-ast.js";
 import { parsePowerShellAstBeforeCard, PowerShellTool } from "../shell-tools.js";
 
 interface Launch { discovery: Parameters<typeof mxcWindows.rankMxcFilesystem>[2]; rows: string[]; grants: { readwrite: string[]; readonly: string[]; denied: string[] } }
@@ -76,6 +81,21 @@ async function parseOnce(project: string): Promise<void> {
   expect(await parsePowerShellAstBeforeCard("git status", project, getHostShellExecutionPlan(), "parser-policy")).toBeDefined();
 }
 
+// Answers in the parser's own form, so the tool reports the line as a parse error and starts no command.
+function networkCheckScript(port: number): string {
+  return `
+$tcp = 'connected'
+$client = [Net.Sockets.TcpClient]::new()
+try {
+  $pending = $client.BeginConnect([Net.IPAddress]::Loopback, ${port}, $null, $null)
+  if ($pending.AsyncWaitHandle.WaitOne(5000)) { $client.EndConnect($pending) } else { $tcp = 'failed' }
+} catch { $tcp = 'failed' } finally { $client.Close() }
+$name = 'resolved'
+try { [void][Net.Dns]::GetHostAddresses('ave-parser-check.invalid') } catch { $name = 'failed' }
+[ordered]@{ errors = @("tcp=$tcp name=$name"); commands = @(); redirections = @(); unsupported = @() } | ConvertTo-Json -Compress
+`;
+}
+
 describe.runIf(process.platform === "win32")("MXC pre-card parser policy", () => {
   it("gives the parser only its HOME", TIMEOUT, async (testContext) => {
     await inContainer(testContext.skip, () => [], async ({ project, launches }) => {
@@ -105,6 +125,35 @@ describe.runIf(process.platform === "win32")("MXC pre-card parser policy", () =>
       expectMinimalParserPolicy(await run("Write-Output first"));
       expectMinimalParserPolicy(await run("Write-Output later"));
       expect((await run("# using\nWrite-Output loading")).grants.readwrite).toContain(project);
+    });
+  });
+
+  it("gives the parser no connection to another listener on this computer", TIMEOUT, async (testContext) => {
+    await inContainer(testContext.skip, () => [], async ({ project, launches }) => {
+      let connections = 0;
+      const server = createServer((socket) => { connections += 1; socket.on("error", () => {}); socket.destroy(); });
+      try {
+        server.listen(0, "127.0.0.1");
+        await once(server, "listening");
+        const script = networkCheckScript((server.address() as AddressInfo).port);
+        vi.spyOn(powerShellAst, "containedPowerShellAstParser").mockReturnValue(script);
+        const context = { cwd: project, extraAllowedDirectories: [], metadata: {}, hostShellExecutionPlan: getHostShellExecutionPlan() };
+        const contained = await new PowerShellTool().execute({ command: "Write-Output ok", timeoutSeconds: 60 }, context);
+        expect(contained.output).toContain("parse error: tcp=failed name=failed");
+        expect(connections).toBe(0);
+        const started = launches();
+        expect(started.length).toBeGreaterThan(0);
+        for (const launch of started) expectMinimalParserPolicy(launch);
+
+        // The control proves the listener and the line. The name fails here too: `.invalid` exists nowhere, so it says nothing about name look-up.
+        const control = await promisify(execFile)(resolveTrustedPowerShellExecutable()?.executable ?? "", [
+          "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64"),
+        ], { windowsHide: true, timeout: 60_000 });
+        expect(control.stdout).toContain("tcp=connected name=failed");
+        await vi.waitFor(() => expect(connections).toBe(1));
+      } finally {
+        await new Promise<void>(resolveClosed => { server.close(() => resolveClosed()); });
+      }
     });
   });
 
