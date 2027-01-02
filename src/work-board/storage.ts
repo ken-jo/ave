@@ -4,6 +4,7 @@ import { isUtf8 } from "node:buffer";
 import { join, dirname } from "node:path";
 import {
   fileStamp,
+  SeenFile,
   writeJsonAtomic,
   openFeatureNamespace,
   preserveDamagedFile,
@@ -89,12 +90,8 @@ export function createDirStorage(rootDir: string): WorkBoardStorage {
     },
     async readLog(relPath) {
       const path = at(relPath);
-      const version = fileStamp(path);
-      const current = () => fileStamp(path) === version;
-      const present = await this.exists(relPath);
-      if (present !== (version !== undefined)) throw new Error("Work Board history changed before reading");
-      const original = present ? await fs.readFile(path) : Buffer.alloc(0);
-      if (!current()) throw new Error("Work Board history changed during read");
+      const file = SeenFile.read(path);
+      const original = file.input.status === "absent" ? Buffer.alloc(0) : file.input.bytes;
       const text = original.toString();
       return {
         text,
@@ -102,7 +99,7 @@ export function createDirStorage(rootDir: string): WorkBoardStorage {
           const intact = intactRecords(original);
           if (intact !== text) await preserveDamagedFile(path, original, intact ? "boardPartial" : "boardEmpty");
           const separator = intact && !intact.endsWith("\n") ? "\n" : "";
-          if (!await writeFileAtomicAtPathIf(path, intact + separator + line, current)) {
+          if (!await writeFileAtomicAtPathIf(path, intact + separator + line, () => file.unchanged())) {
             throw new Error("Work Board history changed during append");
           }
         },

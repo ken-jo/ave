@@ -12,7 +12,8 @@ import {
   type TelegramConnectionErrorCode,
 } from "../shared/telegram-connection.js";
 import {
-  fileStamp,
+  SeenFile,
+  storedJsonText,
   openFeatureNamespace,
   readStoredJson,
   type FeatureNamespaceHandle,
@@ -463,7 +464,7 @@ export function createTelegramConnectionStore(
   const runExclusive = createSerialQueue();
 
   let document: StoreDocument | undefined;
-  let source: { path: string; stamp: string | undefined } | undefined;
+  let source: { path: string; file: SeenFile } | undefined;
 
   if (!FILE_NAME.test(fileName)) throw invalid();
   if (typeof deriveConversationDigest !== "function") throw invalid();
@@ -515,14 +516,14 @@ export function createTelegramConnectionStore(
     try {
       // Never carry approvals or poll state across an external replacement or deletion.
       const path = join(namespace.dir, fileName);
-      if (source.path !== path || fileStamp(path) !== source.stamp) throw invalid();
+      if (source.path !== path || !source.file.unchanged()) throw invalid();
       await namespace.writeJson(fileName, value, {
         validate: (raw) => {
           if (isRecord(raw) && "version" in raw && raw.version !== STORE_VERSION && raw.version !== 1) throw invalid();
           return validDocument(migrateDocument(raw));
         },
       });
-      source = { path, stamp: fileStamp(path) };
+      source = { path, file: SeenFile.written(path, storedJsonText(value)) };
     } catch {
       throw invalid();
     }
@@ -559,13 +560,12 @@ export function createTelegramConnectionStore(
   const open = async (): Promise<void> => await runExclusive(async () => {
     if (document !== undefined) return;
     const path = join(namespace.dir, fileName);
-    const stamp = fileStamp(path);
+    const file = SeenFile.read(path);
     const raw = await readStoredJson<unknown>(path, reason => {
       if (reason === "untrusted") throw invalid();
       return undefined;
-    }, value => value);
-    if (fileStamp(path) !== stamp) throw invalid();
-    source = { path, stamp };
+    }, value => value, { from: file });
+    source = { path, file };
     const parsed = migrateDocument(raw);
     if (!validDocument(parsed)) {
       document = initialDocument(nextUuid());

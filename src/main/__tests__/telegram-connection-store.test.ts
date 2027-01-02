@@ -10,6 +10,7 @@ import {
   TELEGRAM_BRIDGE_FEATURE,
 } from "../telegram-connection-store.js";
 import { conversationDigestFor, namespaceAt } from "./telegram-connection-namespace.js";
+import { movedStamps, otherFiles } from "../../__tests__/support/moved-file.js";
 import { useTempDirs } from "../../__tests__/test-helpers.js";
 
 // These raw sentinels must never reach disk; the store receives only their digests.
@@ -420,6 +421,27 @@ describe("createTelegramConnectionStore", () => {
       "telegram-connection-store-input-invalid",
     );
     expect(reopened.pollOffset()).toBe(700);
+  });
+
+  it.each(movedStamps)("can still be paused and disconnected after %s", async (_name, move) => {
+    const directory = tempDirectory();
+    writeDocument(directory, documentWithApprovalEpoch(2));
+    const store = await openStore(directory, { value: 1_000_000 });
+    move(join(directory, FILE_NAME));
+    expect(await store.setPaused()).toBe(true);
+    move(join(directory, FILE_NAME));
+    await store.setDisconnected();
+    expect(readDocument(directory)).toMatchObject({ desiredState: "disconnected", pairing: null });
+  });
+
+  it.each(otherFiles)("writes nothing over %s", async (_name, replace) => {
+    const directory = tempDirectory();
+    writeDocument(directory, documentWithApprovalEpoch(2));
+    const store = await openStore(directory, { value: 1_000_000 });
+    replace(join(directory, FILE_NAME));
+    const found = readFileSync(join(directory, FILE_NAME));
+    await expect(store.setDisconnected()).rejects.toThrow("telegram-connection-store-invalid");
+    expect(readFileSync(join(directory, FILE_NAME))).toEqual(found);
   });
 
   it("retries a locked connection on the same store and rechecks before each write", async () => {
