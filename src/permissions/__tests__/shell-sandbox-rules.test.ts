@@ -785,6 +785,19 @@ describe("contained project work", () => {
       if (dialect === "bash") it.each([["X=$Y", "allow"], ["X=~/a", "allow"], ["GIT_EDITOR=$Y", "deny"], ["LC_ALL=$Y", "deny"], ["HOME=~/a", "deny"], ["XDG_CONFIG_HOME=$Y", "deny"]])("looks at the name of %s, whose value is not known, before git commit", (variable, decision) => {
         expect(answersOf(`${variable} git commit -m x`, nobodyOff)[2]).toBe(decision);
       });
+      it.each(["OPENSSL_CONF", "GNUPGHOME"])("does not let an unknown value replace %s, which the shell was started with", name => {
+        const command = dialect === "bash" ? `${name}=$Y git commit -m x` : `$env:${name}=$Y; git commit -m x`;
+        const started = (environmentSnapshot: Record<string, string>) => answersOf(command, { ...nobodyOff, shellExecution: { runsSandboxed: false, environmentSnapshot } })[2];
+        expect(started({ [name]: "set" })).toBe("deny");
+        expect(started({})).toBe(dialect === "bash" ? "allow" : "deny");
+      });
+      it.each(["grep foo '**/.e*'", "grep foo 's*/.e*'", "grep -e foo '**/.e*'", "grep '**/.e*' -e foo", "grep -e -e '**/.e*'", "grep foo -- ':(glob)**/.e*'", "grep foo -- ':(glob)s*/.e*'", "grep foo -- ':(icase).E*'",
+        "grep foo -- ':(attr:x).'", "grep foo -- ':!**/a*'", "grep foo -- ':^s*/a*'", "-C sub grep foo ':/a*'", "--no-pager log -p -- '**/.e*'", "rev-list HEAD -- '**/.e*'", "stash list -p -- 's*/.e*'"])("does not take git %s, whose pattern has no written folder, as a known read", read => {
+        for (const [index, place] of places.entries()) expect(answersOf(`git ${read}`, place).slice(0, index % 2 === 0 ? 2 : 3), String(index)).not.toContain("allow");
+      });
+      it.each(["grep foo -- src", "grep foo '*.ts'", "grep foo 'src/*.ts'", "log -- '*.md'", "grep 'a.*/b' src", "grep -e 'a.*/b' -- src", "grep '.*'", "--no-pager log -- 'src/*.ts'", "rev-list HEAD -- '*.md'"])("answers git %s like git grep foo", read => {
+        for (const place of places) expect(answersOf(`git ${read}`, place)).toEqual(answersOf("git grep foo", place));
+      });
       it.each(["show HEAD:a.txt", "grep foo -- ':!.env'", "grep foo -- ':(exclude).env'", "grep foo -- ':(glob)a.txt'"])("judges git %s by the file it names", read => {
         expect(answersOf(`git ${read}`, {})).toEqual(dialect === "bash" ? ["allow", "allow", "allow"] : ["ask", "ask", "allow"]);
       });

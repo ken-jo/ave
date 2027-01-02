@@ -159,6 +159,38 @@ const GIT_READ_ONLY_FLAGS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ["remote", new Set(["-v", "--verbose", "show", "get-url"])],
 ]);
 
+/** The reads that Ave knows by their own flags or behind an option of git itself. */
+export const PROJECT_GIT_READS: ReadonlySet<string> = new Set(["rev-list", "merge-base", "grep", "worktree", "stash"]);
+
+/** The words behind a git subcommand that name files or revisions: no options, and not the text that `git grep` looks for. */
+export function gitPathWords(verb: string, rest: readonly string[]): string[] {
+  const end = rest.includes("--") ? rest.indexOf("--") : rest.length;
+  if (verb !== "grep") return rest.filter((word, index) => index > end || !word.startsWith("-"));
+  const operands: string[] = [];
+  let textGiven = false;
+  let index = 0;
+  for (; index < rest.length && rest[index] !== "--"; index += 1) {
+    const word = rest[index] ?? "";
+    if (!word.startsWith("-")) operands.push(word);
+    else if (/^-[A-Za-df-z]*e/u.test(word)) {
+      textGiven = true;
+      if (/^-[A-Za-df-z]*e$/u.test(word)) index += 1;
+    }
+  }
+  return [...operands.slice(textGiven ? 0 : 1), ...rest.slice(index + 1)];
+}
+
+/** Whether the folder of a file pattern that git expands itself is written out. Magic in front counts only when it leaves the pattern as it reads. */
+function hasPlacedPattern(word: string): boolean {
+  const [head, names = "", short = ""] = /^:(?:\(([^)]*)\)|([!^/]*))/u.exec(word) ?? [""];
+  const magic = names.split(",");
+  if (!magic.every((name) => ["", "top", "glob", "icase", "literal", "exclude"].includes(name))) return false;
+  const path = word.slice(head.length);
+  // Outside Windows a backslash takes the meaning from the next sign.
+  if (process.platform !== "win32" && path.includes("\\")) return false;
+  return !/[*?[]/u.test(path) || !magic.includes("top") && !magic.includes("icase") && !short.includes("/") && !/[*?[].*[\\/][^\\/]/su.test(path);
+}
+
 // Flags of `git worktree list`; the other worktree commands write.
 const GIT_WORKTREE_LIST_FLAGS: ReadonlySet<string> = new Set(["--porcelain", "-v", "--verbose", "-z"]);
 
@@ -385,10 +417,11 @@ export function isReadOnlyGitLeaf(argv: readonly string[]): boolean {
   if (words.length < argv.length) {
     const options = argv.slice(1, argv.length - words.length + 1);
     return options.every((token, index) => token === "--no-pager" || token === "-C" || options[index - 1] === "-C" && !token.startsWith("-"))
-      && isReadOnlyGitLeaf(words);
+      && isReadOnlyGitLeaf(words) && gitPathWords(words[1] ?? "", words.slice(2)).every(hasPlacedPattern);
   }
   const sub = argv[1];
   if (typeof sub !== "string") return false;
+  if (PROJECT_GIT_READS.has(sub) && !gitPathWords(sub, argv.slice(2)).every(hasPlacedPattern)) return false;
   if (sub === "grep") return argv.slice(2).every((token) => !token.startsWith("-") || token === "--"
     || (token.startsWith("--") ? GIT_GREP_READ_ONLY_FLAGS.has(token.replace(/=.*$/su, "")) : GIT_GREP_READ_ONLY_CLUSTER.test(token)));
   if (sub === "worktree") return argv[2] === "list" && argv.slice(3).every((token) => GIT_WORKTREE_LIST_FLAGS.has(token));

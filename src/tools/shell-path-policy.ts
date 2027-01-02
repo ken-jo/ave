@@ -7,7 +7,7 @@ import { classifySedArgumentSlots } from "../shared/shell-sed-arguments.js";
 import { literalShellBodies, packageCallBodies, type LiteralBodyBudget } from "../shared/shell-literal-bodies.js";
 import { basename as hostBasename, dirname as hostDirname, isAbsolute, join, posix, sep, win32 } from "node:path";
 import { ENVIRONMENT_SELECTORS, gitRevisionOperandIndices, readOnlyGitArguments } from "../permissions/rules/git-readonly-argv.js";
-import { isHarmlessGitVariable, isJudgedGitVariable, isReadOnlyGitLeaf } from "../permissions/reviewer/host-risk-inspector.js";
+import { isHarmlessGitVariable, isJudgedGitVariable, isReadOnlyGitLeaf, PROJECT_GIT_READS } from "../permissions/reviewer/host-risk-inspector.js";
 import { hostScriptInvocationReadPaths, isHostScriptReadPath, isWindowsWorkbookScript, WINDOWS_WORKBOOK_LITERAL_REQUIRED } from "../main/host-script-runtime.js";
 import { t } from "../i18n/index.js";
 import { analyzeShell, displayShellWord, shellWordHasSingleField, staticShellWord, type PreparedShellAnalysis, type ShellWord } from "../shared/shell-analysis.js";
@@ -1828,8 +1828,6 @@ export function isProvenGitRead(argv: readonly (string | undefined)[]): boolean 
     && (readOnlyGitArguments(argv, true) !== null || isReadOnlyGitLeaf(argv) || CURRENT_BRANCH.test(`$(${argv.join(" ")})`));
 }
 
-const PROJECT_GIT_READS = new Set(["rev-list", "merge-base", "grep", "worktree", "stash"]);
-
 /** A proven git read that without isolation and a person runs only in the project: the settings of another repository can name programs. */
 export function isProjectGitRead(argv: readonly (string | undefined)[]): boolean {
   return isProvenGitRead(argv) && (argv[1]?.startsWith("-") === true || PROJECT_GIT_READS.has(argv[1] ?? ""));
@@ -2659,7 +2657,7 @@ function choosesForGit(name: string): boolean {
 /** Whether the command is exactly `git` or `cd`, started as the shell itself would: no wrapper, function or changed variable stands between. */
 function runsAsPlainGit(event: ShellCommandEvent, started: Readonly<Record<string, string | undefined>>): boolean {
   return (event.argv[0] === "git" || event.argv[0] === "cd") && !event.functionCall && event.definedFunctions.length === 0 && event.effective.wrappers.length === 0
-    && keepsGitVariables(event.environment, started, event.unsetVariables, (name, value) => value === undefined && !choosesForGit(name));
+    && keepsGitVariables(event.environment, started, event.unsetVariables, (name, value) => value === undefined && started[name] === undefined && !choosesForGit(name));
 }
 
 function hostBoundPathWord(word: ShellWord, incoming: Readonly<Record<string, string | undefined>>, current: Readonly<Record<string, string | undefined>>): boolean {

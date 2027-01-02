@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 import { type FolderListings, isProjectGitRead, protectedFilesFound, wildcardFilePattern } from "../../tools/shell-path-policy.js";
-import { isReadOnlyGitLeaf } from "../reviewer/host-risk-inspector.js";
+import { gitPathWords, isReadOnlyGitLeaf } from "../reviewer/host-risk-inspector.js";
 import { createPermissionPathEvidence } from "../sensitive-paths.js";
 import { stripGlobalOptions } from "./shell-prefix-policy.js";
 
@@ -27,7 +27,7 @@ export function readsSecretOfHistory(commands: readonly (readonly string[])[], c
     const files = rest.flatMap(filesNamedForGit);
     // git expands a pattern itself, also a quoted one.
     const patterns = isProjectGitRead(["git", ...argv.slice(1)])
-      ? [...files, ...rest.filter((word) => !/^[-:]/u.test(word))].flatMap((word) => wildcardFilePattern(word) ?? []) : [];
+      ? [...files, ...gitPathWords(verb, rest).filter((word) => !word.startsWith(":"))].flatMap((word) => wildcardFilePattern(word) ?? []) : [];
     if (files.length + patterns.length === 0) return false;
     const folders = new Set([cwd]);
     let entered = cwd;
