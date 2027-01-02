@@ -59,7 +59,7 @@ import { inspectShellCommand } from "./rules/literal-shell-inspection.js";
 import { ShellFloorContext, shellFloorInputExceeded, shellFloorParserBudgetExceeded } from "./rules/shell-floor-policy.js";
 import { prepareShellFloorInput, type ShellFloorInput } from "./rules/shell-literal-data.js";
 import { inspectPowerShellCommand, inspectPowerShellPermissionPaths, isLiteralPowerShellPwdOrEcho, mayOpenListedSubfolders, parsePowerShellCommand, POWERSHELL_PROVIDER_VARIABLE_REASON,
-  powerShellProviderVariable, powerShellRuleShape, POWERSHELL_ALIAS_DEFINITION_REASON, POWERSHELL_DRIVE_MAPPING_REASON, POWERSHELL_DRIVE_REMOVAL_REASON, powerShellDriveMutation } from "./rules/powershell-exfiltration.js";
+  powerShellProviderVariable, powerShellRuleShape, POWERSHELL_ALIAS_DEFINITION_REASON, POWERSHELL_DRIVE_MAPPING_REASON, POWERSHELL_DRIVE_REMOVAL_REASON, powerShellDriveMutation, isOnePlainSend } from "./rules/powershell-exfiltration.js";
 import { isActiveBrokerGuestSubstrate, type DisposablePathPolicyRelaxation } from "./execution-router.js";
 import { getActiveWorkloadBrokerProjection, isWorkloadBrokerActive } from "../workload/runtime.js";
 import { analyzeShellForRules } from "./rules/shell-rule-matcher.js";
@@ -120,7 +120,7 @@ import {
   getUserApprovalGeneration,
 } from "./user-approval-store.js";
 import { maskSensitiveData } from "../audit/dlp-filter.js";
-import {
+import { isSensitivePath,
   isAdmissionDeniedPath,
   createPermissionPathEvidence,
   createProjectMembership,
@@ -140,7 +140,7 @@ import type { ExecutionMode } from "../shared/permission-mode.js";
 import type { ApprovalSurface } from "../shared/authorization-required.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { isLexicallyWithinSandbox } from "../sandbox/path-validator.js";
-import { isLocalityFailure, rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
+import { admitLocalRoute, isLocalityFailure, localFs, rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
 import { t } from "../i18n/index.js";
 import { windowsDenyUnenforceableAtBoot, windowsObligationsApply } from "./admitted-obligation.js";
 import { createSerialQueue } from "../lib/with-file-lock.js";
@@ -2830,6 +2830,21 @@ export class PermissionManager {
       : powerShellPaths?.work ?? powerShellPaths?.shown ?? powerShellPaths?.code;
     secretRead ||= shellText !== undefined && analysisCwd !== undefined && readsSecretOfHistory(readCommandLineText(shellText).commands, analysisCwd);
     if ((category === "read" || category === "shell") && secretRead && approvalUnavailable) admissionDenial ??= { code: "no-approver", reason: NO_APPROVER_MESSAGE };
+    // Owner decision 2027-01-02: "모드의 연결 규칙대로". With nobody there an isolated command that sends an ordinary project file gets the answer of any other one; its connection is judged apart.
+    const nobodySends = !unattended && approvalUnavailable && shellExecution.runsSandboxed && !context.shellEscalated;
+    // Looked up only behind the proof: a command that runs elsewhere must not touch this computer's folders.
+    const ordinaryFilesOnly = () => {
+      const folders = [context.invocationCwd ?? projectRulesCwd ?? analysisCwd ?? "", ...sanitizeAllowedDirectories(context.projectDirectories ?? [])].filter(Boolean).map((root) => createProjectMembership(root));
+      // `.ENV` holds the same as `.env`, also where the two are different files.
+      return shellTouches.length > 0 && shellTouches.every((touch) => isPlainTouch(touch) && !namesProtected(touch) && liesIn(touch, folders) && isSensitivePath(touch.lexical.toLowerCase(), "read") === null && !isExistingFolder(touch.canonical));
+    };
+    const sendsProjectFile = nobodySends && !brokerGuestRoute && Boolean(shellSignals?.exfiltration) && exfiltration?.reason === shellSignals?.exfiltration && shellSignals?.sensitive === null && !secretRead && analysisCwd !== undefined
+      && (powerShellPaths?.onePlainSend === true || parsed?.analysis.ok === true && isOnePlainSend(parsed.analysis.program)) && ordinaryFilesOnly();
+    const sendAlone = nobodySends && !sendsProjectFile && !brokerGuestRoute && context.headless !== true && this.modeFor(context) !== "strict" && (context.floor === undefined || context.start?.commandLineAllow === true)
+      && Boolean(shellSignals?.exfiltration || shellPaths?.composedTransfer) && shellSignals?.sensitive === null && !secretRead && ordinaryFilesOnly();
+    // Text that a variable or a substitution makes is not sent with nobody there.
+    if ((approvalUnavailable || unattended) && shellPaths?.composedTransfer) admissionDenial ??= { code: "no-approver", reason: NO_APPROVER_MESSAGE };
+    if (sendsProjectFile) exfiltration = undefined;
     if (shellAnalysisLimited) {
       floor ??= { code: "shell-analysis-limit", reason: context.shellUnresolvedOperand ? SHELL_UNRESOLVED_OPERAND_REASON : SHELL_ANALYSIS_LIMIT_REASON };
     }
@@ -3031,7 +3046,8 @@ export class PermissionManager {
     const shellRestricted = ruleScopes.flat().some(rule => rule.action !== "allow" && /^(?:Bash|PowerShell)\(/u.test(rule.pattern));
     const commandLineTextStaysHere = (): boolean => {
       const program = toolName === "bash" ? parsed?.analysis.ok ? parsed.analysis.program : undefined : shownPlan;
-      if (program === undefined) return false;
+      // Ave has no plan of a cmdlet, nor of a program with a grammar of its own behind a pipe (on Windows `curl.exe` is one). The plain form of a send is read completely.
+      if (program === undefined) return sendsProjectFile;
       const text = readCommandLineText(program);
       // After content from outside and a file read a person gets a card for a deletion; the project's own programs go on (owner decision 2026-12-31).
       return !text.actsElsewhere && !(shellRestricted && text.handsOnShellText) && !(context.floorSetAside && text.commands.some(discardsFiles))
@@ -3039,7 +3055,7 @@ export class PermissionManager {
     };
     const commandLineWork = isolatedRootCommand && headlessShellExecution && this.isUnattendedCommandLineRun(context) &&
       // PowerShell shows no commands inside its blocks, so only a text whose every command Ave reads counts there.
-      (shownPlan === undefined ? toolName === "bash" : staysInProject(shownPlan)) &&
+      (shownPlan === undefined ? toolName === "bash" || sendsProjectFile : staysInProject(shownPlan)) &&
       // On Windows a path such as `/etc/passwd` has no place to compare with the project; it is outside in every form of a command.
       shellPaths?.unmappedFile !== true && commandLineTextStaysHere();
     // Isolated project work: unknown programs, and files moved or copied, inside the project (owner decisions 2026-12-25 and 2026-12-31).
@@ -3130,7 +3146,7 @@ export class PermissionManager {
       paths: [...(context.paths ?? []), ...(shellPaths?.paths ?? []), ...(powerShellPaths?.paths ?? [])].map(({ lexical, canonical, runtimePath, effect }) => ({
         lexical, canonical, effect, ...(runtimePath === undefined ? {} : { runtimePath }),
       })),
-      admissionDenial, floor, exfiltration, rules, secretRead, manualRerun: context.manualRerun,
+      admissionDenial, floor, exfiltration, rules, secretRead, ...(sendAlone ? { sendAlone: true as const } : {}), manualRerun: context.manualRerun,
       ...(shellAnalysisLimited ? { shellAnalysisLimited: true as const } : {}),
       ...(floor?.code === "critical-delete" && floor.target !== undefined ? { pathFacts: { ...pathFacts, deletedRoot: floor.target } }
         : pathFacts.protectedEntry !== undefined || pathFacts.secretPattern !== undefined ? { pathFacts } : {}),
@@ -3144,7 +3160,7 @@ export class PermissionManager {
           ...(scheduleGrant ? { restorable: true as const } : {}),
           ...(standingApprovalGeneration === undefined ? {} : { approvalGeneration: standingApprovalGeneration }),
         } } : {}) } } : {}),
-      ...(category === "shell" ? { shell: { sandboxed: shellExecution.runsSandboxed, readOnlyProven, ...(containedProjectWork ? { projectWork: true as const } : {}), unproven: shellAnalysisLimited || ruleProofLimited && !commandLineWork || unresolvedPath || !hostBoundWriteTargets && !readOnlyProven && !containedProjectWork && !isolatedGitWork && (shellSignals?.outcome === "unproven" || shellSignals?.outcome === "visible-floor" && shellSignals.ordinaryAsk !== undefined || Boolean(shellShape?.ok ? shellShape.ordinaryAsk : shellShape?.reason)), destructive: shellDestructive, escalated: context.shellEscalated, ...(unresolvedPath ? { unresolvedPath: true as const } : {}), ...(headlessTargetBlocked ? { headlessTargetBlocked: true as const } : {}), ...(headlessShellExecution ? { headlessExecution: true as const } : {}), ...(ordinaryHost ? { ordinaryHost: true as const } : {}), ...(gitWorkOnly ? { gitWorkOnly: true as const } : {}), ...(verifiedHostRead ? { verifiedHostRead: true as const } : {}) } } : {}),
+      ...(category === "shell" ? { shell: { sandboxed: shellExecution.runsSandboxed, readOnlyProven, ...(containedProjectWork ? { projectWork: true as const } : {}), unproven: shellAnalysisLimited || ruleProofLimited && !commandLineWork || unresolvedPath || !hostBoundWriteTargets && !readOnlyProven && !containedProjectWork && !isolatedGitWork && (shellSignals?.outcome === "unproven" || shellSignals?.outcome === "visible-floor" && (shellSignals.ordinaryAsk !== undefined || sendsProjectFile) || Boolean(shellShape?.ok ? shellShape.ordinaryAsk : shellShape?.reason)), destructive: shellDestructive, escalated: context.shellEscalated, ...(unresolvedPath ? { unresolvedPath: true as const } : {}), ...(headlessTargetBlocked ? { headlessTargetBlocked: true as const } : {}), ...(headlessShellExecution ? { headlessExecution: true as const } : {}), ...(ordinaryHost ? { ordinaryHost: true as const } : {}), ...(gitWorkOnly ? { gitWorkOnly: true as const } : {}), ...(verifiedHostRead ? { verifiedHostRead: true as const } : {}) } } : {}),
     };
     const captured = this.capturePermission(request, context);
     if (!requestedRuleSubject) return captured;
@@ -3759,6 +3775,13 @@ function scheduleFilesMembership(context: PermissionCheckContext): ((path: strin
 function maxTier(a: GrantTier | undefined, b: GrantTier): GrantTier {
   if (a === undefined) return b;
   return tierRank(a) >= tierRank(b) ? a : b;
+}
+
+function isExistingFolder(path: string): boolean {
+  return withLocalityDecision(() => {
+    try { return localFs.stat(admitLocalRoute(path).verdict).isDirectory(); }
+    catch (error) { rethrowLocalityFailure(error); return false; }
+  });
 }
 
 function normalizeApprovalCacheKey(key: string | undefined): string | null {

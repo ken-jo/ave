@@ -136,7 +136,7 @@ Deny rules come first, everywhere. "Nobody there" lists only the modes in which 
 | Any other extension or MCP tool | asks | reviewer | runs | asks once ‡ | Auto: reviewer; Allow: runs |
 | Start an extension or MCP server without isolation | asks once | asks once | asks once | asks once | refused |
 | The same for an MCP server from the marketplace whose installation said so | runs | runs | runs | runs | runs |
-| Command text that looks like an upload | asks | reviewer | runs | asks once ‡ | refused |
+| Command text that looks like an upload | asks | reviewer | runs | asks once ‡ | isolated, one plain command that sends ordinary project files: Auto: reviewer; Allow: runs; otherwise refused |
 | Whatever an ask rule names | asks | asks | asks | asks once | refused |
 | What the person allowed for this conversation | runs | runs | runs | runs | does not count |
 | Another program changes the app: reversible | runs | runs | runs | runs | runs |
@@ -212,6 +212,7 @@ Template stages that a schedule started have [their own rules](#templates-and-sc
 - **Command-line runs with Allow** (2026-12-31): "명령줄에서 허용으로 실행한 작업은 앞에 사람이 없어도 격리된 명령을 묻지 않고 실행한다. 프로젝트 밖, 보호된 파일, 새 네트워크 접속은 거절한다." Only the one turn the owner starts here counts, not a stored Allow mode, a helper or a schedule. The refusal of new connections is for shell commands; web pages and extension tools run. Such a run reads files outside the project (owner answers 2027-01-01).
 - **Their files** (2026-12-31): "명령줄에서 허용으로 실행한 작업은 웹이나 파일을 읽은 뒤에도 프로젝트 안의 파일을 묻지 않고 읽고 고친다. 보호된 파일은 거절한다. 확장 기능이나 다른 에이전트의 내용을 읽은 뒤에도 같다."
 - Such a run still refuses tools that work on a server (`gh`, `aws`, `kubectl`, `ssh`) unless they only read, database clients, container programs, publishing, commands that a rule names, and commands that no isolation holds, apart from everyday Git. Once outside content counts, it also refuses commands that delete.
+- **Sending project files** (2027-01-02): "모드의 연결 규칙대로". One isolated `curl`, `wget` or web cmdlet that sends ordinary project files it names, alone in its line, behind `cat FILE |` or with `< FILE`: Default refuses, Auto asks the reviewer, Allow runs it. After a page and a file it is refused, except in a command-line run started with Allow. Its connection follows its own row. Any other line that looks like an upload is refused, and the refusal says to send the file in a command of its own. A command that names a secret file is refused.
 
 ### Network, browser and apps
 
@@ -282,7 +283,7 @@ Template stages that a schedule started have [their own rules](#templates-and-sc
 
 - **Unknown never means allowed.** An effect Ave cannot read asks. A judge that does not answer (a broken rule file, a silent helper) refuses, and no person can waive that.
 - **Checks and use**: a program already running as the same user can change a file between Ave's check and its use. Accepted.
-- **Upload check**: it reads the command text and is no wall. The wall is the isolation's own connection list; a host shell has none.
+- **Upload check**: it reads the command text and is no wall. With nobody there it refuses what the rule above does not cover. The wall is the isolation's own connection list; a host shell has none.
 - **Allowed page scripts** can reach any network.
 - **Installed marketplace packages** stay when the company's source policy changes; withdrawn versions are switched off.
 - **Long-running isolated programs** keep the file limits of their start; per-platform gaps are in [architecture.md](architecture.md#ave-home-boundary-and-protected-name-mechanics).
