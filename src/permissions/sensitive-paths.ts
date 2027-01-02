@@ -941,11 +941,11 @@ export function createPermissionPathEvidence(
   });
 }
 
-/** The root of the file system, of any drive or of a share, and the folders that hold mounted drives. A folder below one is ordinary. */
-export function isDriveRoot(path: string): boolean {
+/** The root of the file system, of any drive or of a share, and the folders that hold mounted drives. A folder below one is ordinary. `windows`: whether a drive letter names a drive there. */
+export function isDriveRoot(path: string, windows = process.platform === "win32"): boolean {
   const slashed = path.replaceAll("\\", "/");
   if (/^\/*(?:(?:volumes|mnt)(?:\/[^/]+)?|(?:run\/)?media(?:\/[^/]+){0,2})?\/*$/iu.test(slashed)) return slashed.startsWith("/");
-  return process.platform === "win32" && /^(?:\/\/[?.]\/)?(?:[a-z]:|(?:unc\/|\/\/)[^/?.][^/]*\/[^/]+)\/*$/iu.test(slashed);
+  return windows && /^(?:\/\/[?.]\/)?(?:[a-z]:|(?:unc\/|\/\/)[^/?.][^/]*\/[^/]+)\/*$/iu.test(slashed);
 }
 
 /** Match filesystem roots, the OS home and project roots or their ancestors in either spelling.

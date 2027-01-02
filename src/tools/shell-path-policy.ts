@@ -2607,9 +2607,9 @@ type PowerShellPathInspector = (command: string, cwd: string, environment: Reado
 };
 
 /** Whether deleting `target`, or everything in it (`D:\*`), deletes the root of a drive. A target that cannot be resolved is none. */
-export function reachesDriveRoot(target: string, directory: string | null, guestPosixPaths = false): boolean {
+export function reachesDriveRoot(target: string, directory: string | null, guestPosixPaths = false, otherComputer = false): boolean {
   const folder = target.replace(/(^|[\\/])\*(?:\.\*)?$/u, "$1") || ".";
-  if (isDriveRoot(folder)) return true;
+  if (isDriveRoot(folder) || otherComputer && isDriveRoot(folder, true)) return true;
   if (directory === null && !isAbsolute(folder)) return false;
   if (/^(?:\.[\\/]*)+$/u.test(folder) && isDriveRoot(directory ?? "")) return true;
   try {
@@ -2875,7 +2875,7 @@ function findShellPathPolicyViolationInDecision(
   // `docker exec` works on the files of its container and `ssh` on those of the other computer, and the words behind `sudo` and its kind are read below.
   const judgeStarted = (argv: readonly (string | undefined)[], words: readonly ShellWord[], folder: string): void => {
     const runner = commandName(argv[0] ?? "");
-    if (!evidence || ["docker", "ssh"].includes(runner) || PRIVILEGE_ESCALATION_COMMANDS.has(runner)) return;
+    if (!evidence || runner === "docker" || PRIVILEGE_ESCALATION_COMMANDS.has(runner)) return;
     const raw = (index: number): string => words[index]?.source.raw ?? "";
     const shown = new Set(argv.flatMap((value, index) => value === undefined ? [raw(index)] : []));
     const known = argv.map((value, index) => value ?? raw(index));
@@ -2914,7 +2914,12 @@ function findShellPathPolicyViolationInDecision(
       evidence.push(...nested.paths.filter((path) => path.deleteIntent));
     }
     for (const text of texts) {
-      const nested = inspectPosixShellPermissionPaths(text, folder, facts, undefined, { tokens: { count: 0 }, depth: literalBudget.depth + 1 }, inspectPowerShellBody, undefined, observeDirectory);
+      const nested = inspectPosixShellPermissionPaths(text, folder, runner === "ssh" ? { ...facts, otherComputer: true } : facts, undefined, { tokens: { count: 0 }, depth: literalBudget.depth + 1 }, inspectPowerShellBody, undefined, runner === "ssh" ? undefined : observeDirectory);
+      // Of the other computer one thing counts: a whole root is never deleted, on a server either.
+      if (runner === "ssh") {
+        if (nested.deletesDriveRoot && targetProof) targetProof.deletesDriveRoot = true;
+        continue;
+      }
       if (nested.unproven?.kind === "analysis-limit") throw new ShellExecutionError("Shell analysis total token limit exceeded");
       // What is known of the command counts as if it stood alone, also what a later version learns of it. Named here is only what must not:
       // everyday git is known by its bare name alone, so neither that mark nor the writes that it covers go on;
@@ -3141,7 +3146,7 @@ function findShellPathPolicyViolationInDecision(
       // Git Bash has a `/` of its own that resolves to no host folder, so a `cd` into a root is kept as written.
       if (verb === "cd") enteredRoot = argv[1] !== undefined && isDriveRoot(argv[1]) ? argv[1] : null;
       const written = view.argv.map((argument, index) => argument ?? everythingIn(words[index]) ?? "-");
-      const reaches = (folder: string): boolean => reachesDriveRoot(folder, projectedCwd ?? enteredRoot, facts.guestPosixPaths === true);
+      const reaches = (folder: string): boolean => reachesDriveRoot(folder, projectedCwd ?? enteredRoot, facts.guestPosixPaths === true, facts.otherComputer);
       // `find <root> | xargs rm -r` deletes what it lists. The analysis stops at xargs, so its words are read here.
       const next = event.pipeline?.[event.pipeline.indexOf(event.original) + 1];
       const fed = verb === "find" && next?.kind === "command" ? next.words.map((word) => staticShellWord(word) ?? "-") : [];
