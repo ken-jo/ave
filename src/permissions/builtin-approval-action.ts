@@ -1,10 +1,10 @@
-import type { MessageCatalogKey } from "../../../../i18n/messages/en.js";
-import type { TranslateFn } from "../../../../i18n/translate.js";
-import { displayHostPath, displayUrlSummary, revealHiddenCharacters } from "../../../../shared/display-safe-text.js";
-import { isRecord } from "../../../../shared/is-record.js";
-import { parsePatchEnvelope, patchOperationPaths } from "../../../../shared/patch-envelope.js";
-import type { ApprovalRequest } from "../../types.js";
-import { WORKFLOW_TEMPLATE_PROPOSE_TOOL } from "../../../../shared/workflow-template-types.js";
+import type { MessageCatalogKey } from "../i18n/messages/en.js";
+import type { TranslateFn } from "../i18n/translate.js";
+import { displayHostPath, displayUrlSummary, revealHiddenCharacters } from "../shared/display-safe-text.js";
+import { isRecord } from "../shared/is-record.js";
+import { parsePatchEnvelope, patchOperationPaths } from "../shared/patch-envelope.js";
+import type { ApprovalRequest } from "./approval-gate.js";
+import { WORKFLOW_TEMPLATE_PROPOSE_TOOL } from "../shared/workflow-template-types.js";
 
 interface BuiltinAction {
   readonly title: MessageCatalogKey;

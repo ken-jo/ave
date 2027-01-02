@@ -1,3 +1,5 @@
+import { registeredWorkspaceRoots } from "../permissions/workspace-authorized-roots.js";
+import { bindExtensionFileDenies } from "../permissions/rules/scoped-rule-matcher.js";
 import type { SubscriptionConnectionReader } from "../engine/turn/active-chat-model.js";
 import type { ProviderFetch } from "../engine/llm/marketplace-provider-fetch.js";
 import { postNotice } from "./desktop-loopback.js";
@@ -127,6 +129,7 @@ export async function createPermissionManager(): Promise<PermissionManager> {
   ]);
 
   await permissionManager.loadRulesFromFile();
+  bindExtensionFileDenies(() => permissionManager.savedFileDeniesOfProjects(registeredWorkspaceRoots().map(root => root.path)));
   return permissionManager;
 }
 
@@ -157,7 +160,8 @@ export async function createApprovalGate(
   return new ApprovalGate(
     surface,
     bootPolicy,
-    5 * 60 * 1000,
+    // No fixed wait: each card takes the person's setting when it opens.
+    undefined,
     notificationService,
     surface === null ? {
       onDenied: (requestId, toolName) => {

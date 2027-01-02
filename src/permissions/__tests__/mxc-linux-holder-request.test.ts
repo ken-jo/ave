@@ -1,7 +1,8 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { isolatedFileDenies, savedFileDenies } from "../rules/scoped-rule-matcher.js";
 import { prepareBirthTimeProbe } from "../../lib/file-identity.js";
 
 const floors = vi.hoisted(() => ({ root: "", home: "" }));
@@ -47,7 +48,7 @@ describe.runIf(process.platform !== "win32")("Linux holder request", () => {
 
   async function grantsFor(input: { allowRead?: string[]; allowWrite?: string[] } = {}) {
     const lookups = posixPolicyLookups(home, false);
-    const { model } = await linuxHolderPolicyModel({ allowRead: input.allowRead ?? [], allowWrite: input.allowWrite ?? [], floorPierces: [], lookups, programs, runtimeRoot });
+    const { model } = await linuxHolderPolicyModel({ fileDenies: { rules: [], own: [] }, allowRead: input.allowRead ?? [], allowWrite: input.allowWrite ?? [], floorPierces: [], lookups, programs, runtimeRoot });
     return { lookups, grants: rankPosixContainerRows(model, "bubblewrap", lookups) };
   }
 
@@ -114,6 +115,42 @@ describe.runIf(process.platform !== "win32")("Linux holder request", () => {
     expect(() => linuxContainerPolicyModel({ allowRead: [base], allowWrite: [], denyRead: [], userDenyRead: [], floorPierces: [], derivedRows: [], programs, runtimeRoot }))
       .toThrow("read base");
     await expect(grantsFor({ allowRead: [base] })).rejects.toThrow("read base");
+  });
+
+  it("opens the helper alone where a rule closes a folder above it or a file beside it", () => {
+    const lookups = posixPolicyLookups(home, false), { helper } = programs, folder = join(helper, ".."), beside = join(folder, "beside");
+    const ask = (denied: string[], readonly: string[]) => build({ lookups, grants: { readwrite: [work], readonly, denied, chainFolders: [], ungrantedDenies: [] } }, "offline").filesystem.readonlyPaths;
+    expect(ask([], [])).toContain(folder);
+    for (const closed of [join(folder, ".."), folder]) {
+      const open = ask([closed], [helper]);
+      expect(open).toContain(helper);
+      expect(open).not.toContain(folder);
+      expect(() => ask([closed], [])).toThrow("filter helper is covered");
+    }
+    expect(ask([beside], [])).toContain(helper);
+    expect(ask([beside], [])).not.toContain(folder);
+  });
+
+  it("starts with its helper under a saved rule that closes the folder of the app", async () => {
+    mkdirSync(join(programs.helper, ".."), { recursive: true });
+    writeFileSync(programs.helper, "");
+    const lookups = posixPolicyLookups(home, false), app = realpathSync(join(programs.helper, "../.."));
+    for (const path of [`${app}/**`, `${app}/*`]) {
+      const rules = isolatedFileDenies(savedFileDenies(work, [{ pattern: `Read(${path})`, action: "deny" }]));
+      const { model } = await linuxHolderPolicyModel({ fileDenies: { rules, own: [] }, allowRead: [], allowWrite: [work], floorPierces: [], lookups, programs, runtimeRoot });
+      const { filesystem } = build({ lookups, grants: rankPosixContainerRows(model, "bubblewrap", lookups) }, "offline");
+      expect(filesystem.readonlyPaths, path).toContain(realpathSync(programs.helper));
+      expect(filesystem.readonlyPaths, path).not.toContain(realpathSync(join(programs.helper, "..")));
+      expect(filesystem.deniedPaths, path).toContain(path.endsWith("**") ? app : realpathSync(join(programs.helper, "..")));
+    }
+  });
+
+  it("takes as many rows as the saved rules were granted, and no more", () => {
+    const lookups = posixPolicyLookups(home, false);
+    const denied = Array.from({ length: 600 }, (_, index) => join(work, `${index}.key`));
+    const ask = (more: { savedRuleMounts?: number } = {}) => build({ lookups: { ...lookups, ...more }, grants: { readwrite: [work], readonly: [], denied, chainFolders: [], ungrantedDenies: [] } }, "offline");
+    expect(() => ask()).toThrow("grant limit");
+    expect(ask({ savedRuleMounts: 600 }).filesystem.deniedPaths).toHaveLength(600);
   });
 
   it.each(["[id]", "{a,b}", "what?", "all*"])("takes a folder that is really named %s by its name", async name => {

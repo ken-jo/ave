@@ -35,7 +35,7 @@ import {
 } from "../permissions/mxc-windows.js";
 import { matchesAdmittedPath, MxcPolicyRecord, policyPathFacts } from "../permissions/mxc-policy-record.js";
 import { buildPolicyModel, isPolicyFloorRow, isPolicyGrantRow, policyFloorRow, policyGrantRow, requiredWriteDenyRow, type PolicyFloorRow, type PolicyModel } from "../permissions/policy-model.js";
-import { SANDBOX_BARE_REPOSITORY_ENTRIES } from "../permissions/sandbox-write-policy.js";
+import { SANDBOX_BARE_REPOSITORY_ENTRIES } from "../permissions/sensitive-paths.js";
 import { requireMxcContainerStartRoot } from "../permissions/mxc-runtime-root.js";
 import { assertIssuedContainerHomeInPlace, claimPrivateRead, heldIssuedContainerHome, heldPrivateRead, isIssuedContainerHome, issuedContainerHome,
   type PrivateReadGrant } from "../permissions/sandbox-home-registry.js";

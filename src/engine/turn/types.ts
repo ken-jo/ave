@@ -284,6 +284,8 @@ export interface TurnToolCall {
 export interface TurnResult {
   /** The child received a retryable 503 before any answer or tool work. */
   initialProviderUnavailable?: true;
+  /** The child's model service failed in passing. What it did so far is in its history. */
+  providerFailurePasses?: true;
   text: string;
   toolCalls: TurnToolCall[];
   allToolCallsRefused?: true;
@@ -435,6 +437,8 @@ export interface TurnContextRequest {
   scope: ToolScope;
   rolePrompt: ActiveRolePrompt | undefined;
   sessionId: string;
+  /** Who sent the turn from afar: what it is told of its isolation is what its commands get. */
+  remoteControllerAuthority?: import("../../shared/chat-origin.js").RemoteControllerAuthority;
 }
 
 export interface ToolScope {

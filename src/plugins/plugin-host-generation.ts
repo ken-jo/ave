@@ -7,6 +7,7 @@ import type {
 import type { PreparedPluginHookProjection } from "../hooks/plugin-hook-projection.js";
 import type { PreparedPluginMcpProjection } from "../mcp/plugin-mcp-projection.js";
 import type { PluginGenerationLease } from "./plugin-generation-coordinator.js";
+import type { PackageGenerationLease } from "./package-generation-leases.js";
 import type { HostApiGenerationScope } from "./plugin-host-effect-scope.js";
 import type { PluginConfinementReport, PluginLoadArm } from "./runtime/types.js";
 import type { LocalExtensionStartBinding } from "./plugin-contribution-trust.js";
@@ -88,14 +89,26 @@ export interface HostPluginGenerationState {
   readonly mcpServers: readonly PreparedPluginMcpProjection[];
 }
 
+export type ExtensionGenerationLease = PluginGenerationLease<HostPluginGenerationState>;
+/** A call's hold on the generation that owns its tool, server or hook. */
+export type GenerationLease = ExtensionGenerationLease | PackageGenerationLease;
+
+/** For work only an extension has: a package generation carries no runtime state. */
+export function requireExtensionGeneration(lease: GenerationLease): ExtensionGenerationLease {
+  if (lease.generation) return lease;
+  lease.release();
+  throw new Error("an extension generation is required");
+}
+
 export interface PluginRuntimeGenerationAccess {
   getActive(pluginId: string): ActivePluginGenerationSnapshot | undefined;
   /** True only while the current async operation owns a live exact-generation lease. */
   isExactAdmitted(pluginId: string, generationId: string): boolean;
   acquire(pluginId: string): Promise<PluginGenerationLease<HostPluginGenerationState>>;
-  acquireExact(pluginId: string, generationId: string): Promise<PluginGenerationLease<HostPluginGenerationState>>;
+  /** The one answer to whether a call may use a generation, for extensions and packages alike. */
+  acquireExact(pluginId: string, generationId: string): Promise<GenerationLease>;
   runWithLease<T>(
-    lease: PluginGenerationLease<HostPluginGenerationState>,
+    lease: GenerationLease,
     operation: () => Promise<T>,
   ): Promise<T>;
 }

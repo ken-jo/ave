@@ -1,3 +1,4 @@
+import { requireExtensionGeneration } from "../../plugins/plugin-host-generation.js";
 import { postNotice } from "../desktop-loopback.js";
 import type { ApprovalPort } from "../../permissions/approval-gate.js";
 import { configureWindowsExtensionDesktop } from "../../permissions/windows-extension-launch.js";
@@ -658,7 +659,7 @@ export async function setupPluginToolExecutor(ctx: BootContext): Promise<void> {
         throw new Error("[plugin-operation-policy] active plugin generation is missing");
       }
       const generationLease = expectedGenerationId
-        ? await lifecycle.acquireExact(pluginId, expectedGenerationId)
+        ? requireExtensionGeneration(await lifecycle.acquireExact(pluginId, expectedGenerationId))
         : await lifecycle.acquire(pluginId);
       try {
         return await lifecycle.runWithLease(generationLease, async () => {

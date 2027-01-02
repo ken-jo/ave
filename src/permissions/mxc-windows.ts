@@ -38,8 +38,8 @@ import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import type { MxcEarlyStartAnswer } from "./mxc-start-watch.js";
 import { compileGlobMatcher, globToRegExp } from "../lib/glob-matcher.js";
 import { isPlainWindowsPathComponent } from "../shared/windows-paths/spelling.js";
-import { createSensitivePathMatcher, protectedControlEntryFor } from "./sensitive-paths.js";
-import { GIT_CONTROL_ENTRIES, SANDBOX_BARE_REPOSITORY_ENTRIES, SANDBOX_LOADER_ENTRIES, SANDBOX_NAMED_ENTRIES } from "./sandbox-write-policy.js";
+import { GIT_CONTROL_ENTRIES, SANDBOX_BARE_REPOSITORY_ENTRIES, createSensitivePathMatcher, protectedControlEntryFor } from "./sensitive-paths.js";
+import { SANDBOX_LOADER_ENTRIES, SANDBOX_NAMED_ENTRIES } from "./sandbox-write-policy.js";
 import type {
   MxcRawIpProbeVerdict, MxcRawIpTarget, MxcRawIpUnknownReason, SandboxMxcUnavailableReason,
 } from "../shared/sandbox-capability-info.js";

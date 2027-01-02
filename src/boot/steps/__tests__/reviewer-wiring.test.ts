@@ -644,7 +644,7 @@ describe("wireReviewerAndPermissions marketplace preset endpoint binding", () =>
     const permissionManager = new PermissionManager(join(tmpDir, "boot-permissions.json"));
 
     const bootContext = {
-      approvalGate: { setOwnerAwayAutoSkipMinutes: vi.fn() },
+      approvalGate: {},
       host: createBootHostFixture(),
       toolRegistry: { setDenyRules: vi.fn() },
       permissionManager,
@@ -781,7 +781,7 @@ describe("wireReviewerAndPermissions self-hosted direct endpoint binding", () =>
     );
 
     const bootContext = {
-      approvalGate: { setOwnerAwayAutoSkipMinutes: vi.fn() },
+      approvalGate: {},
       host: createBootHostFixture(),
       toolRegistry: { setDenyRules: vi.fn() },
       permissionManager,

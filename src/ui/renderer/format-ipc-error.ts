@@ -105,6 +105,7 @@ export const COMMON_IPC_ERROR_MESSAGES: Readonly<Record<string, string>> = {
 
   // ── Permission manager / audit state ──
   "approval-already-resolved": "reasonCodes.approval-already-resolved",
+  "remote-controller-revoked": "reasonCodes.remote-controller-revoked",
   "no-permission-manager": "formatIpcError.noPermissionManager",
   "rerun-unavailable": "recentlyDenied.unavailable",
   "rerun-failed": "recentlyDenied.error",
@@ -197,7 +198,7 @@ export const COMMON_IPC_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   "decision-model-consent-required": "formatIpcError.decisionModelConsentRequired",
   "decision-model-limit": "formatIpcError.decisionModelLimit",
   "invalid-id": "formatIpcError.invalidRequestId",
-  "invalid-owner-away-auto-skip": "formatIpcError.invalidInput",
+  "invalid-unanswered-card-close": "formatIpcError.invalidInput",
   "invalid-shortcut-binding": "formatIpcError.invalidInput",
   "invalid-send-request-id": "formatIpcError.invalidInput",
   "invalid-surface": "formatIpcError.invalidInput",

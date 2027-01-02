@@ -38,7 +38,7 @@ const CONTAINED = { mode: "os-sandbox", substrate: "mxc", platform: "darwin", re
 const power = { handlers: new Map<string, (state?: unknown) => void>(), on(event: string, handler: (state?: unknown) => void) { this.handlers.set(event, handler); } };
 
 const keep = (sessionId: string, cwd = "/work/a", route = () => undefined as never) =>
-  keepShellWaiting({ sessionId, cwd, additionalDirectories: [], route });
+  keepShellWaiting({ savedFileDenies: async () => undefined, sessionId, cwd, additionalDirectories: [], route });
 const take = (sessionId: string, change: Partial<Parameters<typeof takeWaitingShell>[1]> = {}) =>
   takeWaitingShell(sessionId, { cwd: "/work/a", plan: CONTAINED as unknown as HostShellExecutionPlan, background: false, verified: false, ...change });
 /** Let the request go out first, then the shell start. */

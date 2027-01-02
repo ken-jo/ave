@@ -1,3 +1,4 @@
+import { closedSecretNotices } from "../permissions/unattended-secret-files.js";
 import { nobodyToAsk, startedOnCommandLine } from "../shared/turn-start.js";
 import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import { isHostExitAbort } from "../shared/host-exit-abort.js";
@@ -128,6 +129,7 @@ import { isPowerShellStartupPinned, POWERSHELL_STARTUP_UNPROVEN_REASON } from ".
 import {
   validateShellWorkingDirectory,
 } from "./shell-path-policy.js";
+import { closedFilesNamedByCommand, heldFolderNotices, mayTellTranslated, ruleClosingFolder, rulesBehindRefusals, unfinishedLookUpNotices, savedRulesNotHeldReason, type SavedFileDenies } from "../permissions/rules/scoped-rule-matcher.js";
 import { absentGitMarkerNote, annotateWithSandboxViolations, getBuiltinShellReadPolicy, getDefaultSensitiveWriteDenyPaths, getUserReadDenies, runWithSandboxWritePreflight, userReadDenyCovering } from "../permissions/os-sandbox.js";
 import { canonicalizePathForMatch, createSensitivePathMatcher, protectedControlEntryFor } from "../permissions/sensitive-paths.js";
 import { createAveHomeBoundarySnapshot } from "../permissions/ave-home-boundary-snapshot.js";
@@ -193,7 +195,7 @@ import { spawnWithImageHold } from "./shell-image-hold.js";
 import { containerShellAllowedDirectories, deriveSandboxWritePaths } from "../permissions/sandbox-write-jail.js";
 import { linkedWorktreeGitReads } from "../permissions/linked-worktree-gitdir.js";
 import { UnattendedShellIsolationError, unattendedShellProfileOf } from "../permissions/unattended-lane-registry.js";
-import { containerLimitBehindQuestions, resolveShellTimeoutMs, TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
+import { commandQuestionWaitMs, containerLimitBehindQuestions, resolveShellTimeoutMs, TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import {
   assertManagedChildProcessAdmissionOpen,
   forceKillManagedChildProcess,
@@ -704,7 +706,7 @@ function watchShellLifetime(
     if (aborted) return;
     timedOut = true;
     stop();
-  }, TOOL_TIMEOUT_POLICY.commandQuestionWaitMs);
+  }, commandQuestionWaitMs());
   signal?.addEventListener("abort", cancel, { once: true });
   if (signal?.aborted) cancel();
   return {
@@ -2657,7 +2659,7 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
         input.command,
         spawnCwd,
         writePaths,
-        input.timeoutSeconds, prepared, ctx.abortSignal, outputCapture,
+        input.timeoutSeconds, prepared, ctx.savedFileDenies, ctx.secretsClosedIn, ctx.abortSignal, outputCapture,
         outputProgress, sessionId, hostSpawnAuthorization, hostShellPlan,
         backgroundable ? { start: startInBackground,
           headless: ctx.headless === true || startedOnCommandLine(currentEffectGateContext()?.permissionContext?.start) } : undefined,
@@ -3496,6 +3498,8 @@ async function runPosixContainerShell(input: {
   readonly enclosingRepository?: EnclosingRepositoryGrant;
   readonly newRepositories?: readonly string[];
   readonly privateRead?: PrivateReadGrant;
+  readonly savedFileDenies: SavedFileDenies | undefined;
+  readonly secretsClosedIn: string | undefined;
   readonly homePath: string;
   readonly env: Readonly<Record<string, string>>;
   readonly timeoutSeconds: number | undefined;
@@ -3572,6 +3576,11 @@ async function runPosixContainerShell(input: {
           ? TOOL_TIMEOUT_POLICY.containedHeadlessBackgroundDefaultMs : requestedTimeoutMs,
           TOOL_TIMEOUT_POLICY.containedHeadlessBackgroundMaxMs)
         : 0;
+      // The macOS container runs a command in a closed folder; the Linux one has no such folder to start in.
+      const closing = process.platform === "linux" ? ruleClosingFolder(input.savedFileDenies, input.cwd) : undefined;
+      if (closing !== undefined) {
+        return withReleaseFailures({ output: t("sandboxPolicy.savedRuleClosesFolder", { rule: closing }), isError: true, metadata: {} }, await lifecycle.dispose(), "code");
+      }
       const launch = await boundary.run(() => prepareMxcPosixShellLaunch({
         ...(waiting === undefined ? {} : { waiting, programReads: input.programReads ?? [] }),
         egressToken: egress.token, commandLine: input.commandLine, cwd: input.cwd,
@@ -3580,12 +3589,17 @@ async function runPosixContainerShell(input: {
         ...(input.newRepositories === undefined ? {} : { newRepositories: input.newRepositories }),
         ...(input.privateRead === undefined ? {} : { privateRead: input.privateRead }),
         allowRead: read.allowRead, floorPierces: read.floorPierces, allowWrite: writePaths, denyRead: read.denyRead,
-        env: input.env, startTimeoutMs: timeoutMs, timeoutMs: containerLimitBehindQuestions(timeoutMs, !nobodyToAsk(context)),
+        env: input.env, startTimeoutMs: timeoutMs, timeoutMs: containerLimitBehindQuestions(timeoutMs, !nobodyToAsk(context)), ownHome: input.homePath,
+        savedFileDenies: input.savedFileDenies,
+        secretsClosedIn: input.secretsClosedIn,
         backgroundable: input.background !== undefined,
         ...(backgroundShellId !== undefined && isValidSessionId(sessionId)
           ? { backgroundHandle: { sessionId, shellId: backgroundShellId } } : {}),
         ...(input.spawnAuthorization === undefined ? {} : { cwdIdentity: input.spawnAuthorization.cwdIdentity }),
       }, lifecycle));
+      if (launch.unheldRules.length > 0) {
+        return withReleaseFailures({ output: savedRulesNotHeldReason(launch.unheldRules), isError: true, metadata: {} }, await lifecycle.dispose(), "code");
+      }
       await refreshShellRemoteAuthority();
       input.signal?.throwIfAborted();
       if (input.background?.start && sessionId !== undefined) {
@@ -3614,7 +3628,7 @@ async function runPosixContainerShell(input: {
       // Counts from the moment the command may run. The container's own limit only stands behind it.
       const startLimit = (): void => {
         if (timeoutMs === 0) return;
-        limit = commandClock.clock.limit(timeoutMs, () => lifecycle.revoke(), TOOL_TIMEOUT_POLICY.commandQuestionWaitMs);
+        limit = commandClock.clock.limit(timeoutMs, () => lifecycle.revoke(), commandQuestionWaitMs());
         lifecycle.onRevoke(limit.stop);
       };
       const run = launch.start(label, async grant => {
@@ -3783,9 +3797,21 @@ async function runPosixContainerShell(input: {
           metadata: { sandboxed: false, sandboxAttempted: true, isolation: "unavailable" },
         };
       } else {
+        const translated = mayTellTranslated(exit.code !== 0, input.env);
+        const told = collector.format();
+        const closed = [
+          ...rulesBehindRefusals(told, input.cwd, input.savedFileDenies, translated).map(rule => t("sandboxPolicy.savedRuleRefused", { rule })),
+          ...launch.heldFolders.flatMap(held => heldFolderNotices(told, input.cwd, held, translated)),
+        ];
         const policyNotices = [...read.policyNotices,
           ...(launch.carvedReadLimitedAt?.map(folder => t("sandboxPolicy.carvedReadLimited", { folder })) ?? []),
           ...withheldWriteNotices(launch.narrowedWriteRoots),
+          ...new Set([
+            ...(input.secretsClosedIn === undefined ? [] : closedSecretNotices(told, input.cwd, input.secretsClosedIn, exit.code !== 0, translated)),
+            ...(closed.length > 0 ? closed : launch.heldFolders.flatMap(held =>
+              closedFilesNamedByCommand(told, input.commandLine, input.cwd, held, { failed: exit.code !== 0, translated }))),
+          ]),
+          ...unfinishedLookUpNotices(launch.heldFolders[0]),
           ...(cleanupNotice === undefined ? [] : [cleanupNotice]),
           ...unansweredNotices,
         ];
@@ -3877,6 +3903,8 @@ export async function spawnWithSandbox(
   writePaths: readonly string[],
   requestedTimeoutSeconds: number | undefined,
   prepared: PreparedShellInvocation,
+  savedFileDenies: SavedFileDenies | undefined,
+  secretsClosedIn: string | undefined,
   signal?: AbortSignal,
   outputCaptureFactory?: BoundOutputCaptureFactory,
   progress?: ToolOutputProgressSink,
@@ -3915,6 +3943,8 @@ export async function spawnWithSandbox(
       ...(enclosingRepository === undefined ? {} : { enclosingRepository }),
       ...(newRepositories === undefined ? {} : { newRepositories }),
       ...(privateRead === undefined ? {} : { privateRead }),
+      savedFileDenies,
+      secretsClosedIn,
       writePaths, readPaths: [...preparedShellExecutableReadPaths(prepared), shell.cmd], homePath, env: environment,
       timeoutSeconds: requestedTimeoutSeconds, toolName: "bash", toolUseId: preparedShellToolUseId(prepared), sessionId,
       signal, outputCaptureFactory, progress, ...(probe === undefined ? {} : { cwdProbe: probe }), spawnAuthorization,
@@ -5013,7 +5043,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
         command,
         spawnCwd,
         writePaths,
-        input.timeoutSeconds, hostShellPlan, ctx.abortSignal, outputCapture,
+        input.timeoutSeconds, hostShellPlan, ctx.savedFileDenies, ctx.secretsClosedIn, ctx.abortSignal, outputCapture,
         outputProgress,
         typeof ctx.metadata.toolUseId === "string" ? ctx.metadata.toolUseId : undefined,
         runtimeReads, verified, sessionId, hostSpawnAuthorization, ctx.cwd, enclosingRepository, ctx.privateRead,
@@ -6400,6 +6430,8 @@ async function spawnPowerShellWithSandbox(
   writePaths: readonly string[],
   timeoutSeconds: number,
   plan: HostShellExecutionPlan,
+  savedFileDenies: SavedFileDenies | undefined,
+  secretsClosedIn: string | undefined,
   signal?: AbortSignal,
   outputCaptureFactory?: BoundOutputCaptureFactory,
   progress?: ToolOutputProgressSink,
@@ -6445,6 +6477,7 @@ async function spawnPowerShellWithSandbox(
     return await runPosixContainerShell({
       command, plan, commandLine: `exec ${sandboxCommand}`, cwd, writePaths,
       ...(privateRead === undefined ? {} : { privateRead }),
+      savedFileDenies, secretsClosedIn,
       ...(project === undefined ? {} : { project }),
       ...(enclosingRepository === undefined ? {} : { enclosingRepository }),
       readPaths: [executable, ...runtimeReadPaths, ...(verified === undefined ? [] : [verified.executable])],

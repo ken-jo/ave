@@ -12,6 +12,7 @@ import {
   ProcessEntryRequiresPinnedArtifactError,
   ProcessEntryUnconfinedError,
 } from "../../../../../plugins/process-entry.js";
+import { setLocale } from "../../../../../i18n/runtime.js";
 import type { PluginInstallResultPayload } from "../../../../../contract/app-contract.js";
 import type { AveApi } from "../../../types.js";
 import { useStatusBarInstall } from "../use-status-bar-install.js";
@@ -84,6 +85,9 @@ describe("install-result payload", () => {
     const unpinned = buildInstallFailureResult("process-kit", new ProcessEntryRequiresPinnedArtifactError(), "addPlugin failed");
     expect(unpinned.error).toBe("process-entry-requires-pinned-artifact");
     expect(toastCopyFor(unpinned)).toContain("이 사본은 거부되었습니다. 릴리스를 고정한 마켓플레이스에서 설치하세요.");
+    setLocale("en");
+    expect(toastCopyFor(unpinned)).toContain("this copy was refused. Install it from a marketplace that pins its release.");
+    setLocale("ko");
     const unconfined = buildInstallFailureResult("process-kit", new ProcessEntryUnconfinedError(), "addPlugin failed");
     expect(unconfined.error).toBe("process-entry-unconfined");
     expect(toastCopyFor(unconfined)).toContain(

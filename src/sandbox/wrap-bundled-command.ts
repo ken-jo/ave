@@ -1,3 +1,4 @@
+import { assertExtensionFoldersOpen, extensionFileDenies } from "../permissions/rules/scoped-rule-matcher.js";
 import type { WindowsExtensionInvocation } from "../permissions/windows-extension-launch.js";
 import { mxcHolderWorkloadCommand } from "../permissions/mxc-holder-host.js";
 import type { WindowsExtensionAttempt } from "../permissions/windows-extension-lifecycle.js";
@@ -12,6 +13,7 @@ import { t } from "../i18n/index.js";
 import { raceWithTimeout } from "../shared/abortable-deadline.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { errorMessage } from "../shared/error-message.js";
+import { HostProgramNotFoundError } from "../shared/host-program-path.js";
 import { isContainerHolderRouteEnabled } from "../shared/container-platform.js";
 import { captureLinuxHolderRows, linuxHolderProcess, startLinuxContainerHolder } from "../permissions/holder-admission-linux.js";
 import { provenLinuxHolderRoute } from "../permissions/linux-holder-route.js";
@@ -158,10 +160,15 @@ function isHolderStartRouted(owner: WorkerEgressOwner, requiresMcpHolder?: true)
 /** The container executable is inside a workspace or a holder-writable root, is not a Windows executable, or cannot be resolved. */
 export class MxcExecutableNotAdmissibleError extends Error {
   readonly code = "executable-not-admissible";
-  constructor(detail: string) {
-    super(t("be_wrapBundledCommand.executableNotAdmissible", { detail, code: "executable-not-admissible" }));
+  constructor(detail: string, options?: ErrorOptions) {
+    super(t("be_wrapBundledCommand.executableNotAdmissible", { detail, code: "executable-not-admissible" }), options);
     this.name = "MxcExecutableNotAdmissibleError";
   }
+}
+
+function executableNotFound(command: string): MxcExecutableNotAdmissibleError {
+  const detail = t("be_wrapBundledCommand.executableNotFound", { command });
+  return new MxcExecutableNotAdmissibleError(detail, { cause: new HostProgramNotFoundError(detail) });
 }
 
 /** Another live extension holder writes the same workspace; two such holders cannot be live at once and are never queued.
@@ -290,7 +297,7 @@ function resolveHolderExecutable(command: string, env: NodeJS.ProcessEnv): strin
   if (winPath.isAbsolute(command)) {
     const entry = admitWindowsLookupPaths([command], "mxc-launch").get(command);
     if (entry?.kind !== "file") {
-      throw new MxcExecutableNotAdmissibleError(t("be_wrapBundledCommand.executableNotFound", { command }));
+      throw executableNotFound(command);
     }
     canonical = entry.target;
   } else if (/[\\/]/u.test(command)) {
@@ -300,14 +307,14 @@ function resolveHolderExecutable(command: string, env: NodeJS.ProcessEnv): strin
     const pathValue = env.PATH ?? env.Path ?? process.env.PATH ?? "";
     const directories = pathValue.split(";");
     if (directories.some(directory => !isFullyQualifiedWindowsPath(directory) || directory.split(/[\\/]/u).includes(".."))) {
-      throw new MxcExecutableNotAdmissibleError(t("be_wrapBundledCommand.executableNotFound", { command }));
+      throw executableNotFound(command);
     }
     const candidates = directories.map(directory => winPath.join(directory, name));
     const entries = admitWindowsLookupPaths(candidates, "mxc-launch");
     const first = candidates.find(path => !canSkipWindowsExecutableCandidate(entries.get(path)));
     canonical = first === undefined ? undefined : entries.get(first)?.target;
   }
-  if (canonical === undefined) throw new MxcExecutableNotAdmissibleError(t("be_wrapBundledCommand.executableNotFound", { command }));
+  if (canonical === undefined) throw executableNotFound(command);
   if (!/\.exe$/iu.test(canonical)) {
     throw new MxcExecutableNotAdmissibleError(t("be_wrapBundledCommand.executableNotExe", { path: canonical }));
   }
@@ -335,7 +342,7 @@ function resolvePosixHolderExecutable(command: string, env: NodeJS.ProcessEnv): 
   } else {
     const directories = (env.PATH ?? process.env.PATH ?? "").split(":");
     if (directories.some(directory => !posixPath.isAbsolute(directory) || directory.split("/").includes(".."))) {
-      throw new MxcExecutableNotAdmissibleError(t("be_wrapBundledCommand.executableNotFound", { command }));
+      throw executableNotFound(command);
     }
     candidates = directories.map(directory => posixPath.join(directory, command));
   }
@@ -345,7 +352,7 @@ function resolvePosixHolderExecutable(command: string, env: NodeJS.ProcessEnv): 
     const entry = statSync(resolved, { throwIfNoEntry: false });
     if (entry?.isFile() && (entry.mode & 0o111) !== 0) return resolved;
   }
-  throw new MxcExecutableNotAdmissibleError(t("be_wrapBundledCommand.executableNotFound", { command }));
+  throw executableNotFound(command);
 }
 
 /** What the kernel runs for a macOS holder command. */
@@ -955,8 +962,10 @@ export async function spawnSeatbeltOfflineHolder(input: OfflineHolderInput): Pro
   const staging = createHolderStaging();
   return startOfflineHolder(input.label, async () => {
     const writeRoots = [staging.root];
+    const closed = await extensionFileDenies();
+    assertExtensionFoldersOpen(closed, [input.command]);
     const boundary = createAveHomeBoundarySnapshot();
-    const floors = await boundary.run(() => captureSeatbeltHolderFloors({ cwd: staging.home, writeRoots }));
+    const floors = await boundary.run(() => captureSeatbeltHolderFloors({ cwd: staging.home, writeRoots }, { rules: closed, own: writeRoots }));
     const launchInput: SeatbeltHolderLaunchInput = {
       command: input.command, args: [...input.args], cwd: staging.home,
       env: seatbeltHolderEnvironment({ baseEnv: input.baseEnv, holderEnv: input.holderEnv, home: staging.home, temp: staging.temp, cwd: staging.home }),
@@ -1005,9 +1014,11 @@ export async function spawnLinuxOfflineHolder(input: OfflineHolderInput & { read
   const staging = createMxcRunStaging();
   return startOfflineHolder(input.label, async () => {
     const writeRoots = [staging.home, staging.temp];
+    const closed = await extensionFileDenies();
+    assertExtensionFoldersOpen(closed, [input.command]);
     const boundary = createAveHomeBoundarySnapshot();
     const rows = await boundary.run(() => captureLinuxHolderRows({
-      readRoots: [...(input.readRoots ?? [])], writeRoots, floorPierces: [], longLived: true, route, runtimeRoot, signal: input.signal,
+      readRoots: [...(input.readRoots ?? [])], writeRoots, floorPierces: [], longLived: true, route, runtimeRoot, signal: input.signal, fileDenies: { rules: closed, own: writeRoots },
     }));
     const identity = withLocalityDecision(() => measurePosixExecutableIdentity(input.command));
     const holder = await startLinuxContainerHolder({

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { wirePackageGenerations } from "../../__tests__/support/package-generations.js";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -367,7 +368,8 @@ describe("remote authorization", () => {
     };
     const manager = new McpManager(new McpGovernance(join(home, "policy.json")), registry, networkFetch, configPath,
       undefined, undefined, secrets, { secrets, redirectCatchers: new AuthRedirectCatchers(), openAuthorizationUrl });
-    const runtime = new AgentPluginMcpRuntime(manager, { trust: new PluginMcpTrustStore(), dataDirForPackage: async () => root });
+    const generations = wirePackageGenerations(manager);
+    const runtime = new AgentPluginMcpRuntime(manager, generations, { trust: new PluginMcpTrustStore(), dataDirForPackage: async () => root });
     if (isReconnect) manager.registerBundledCredentialSource("agent-plugin", {
       installedPackages: async () => new Set([item.name]),
       list: () => [{ ...declaration, packageName: item.name, serverName: "remote" }],
@@ -394,7 +396,7 @@ describe("remote authorization", () => {
         return;
       }
       const owner = predecessorTool.pluginGeneration;
-      const lastLease = outcome === "reconnect" ? undefined : runtime.acquireExact(owner.pluginId, owner.generationId);
+      const lastLease = outcome === "reconnect" ? undefined : await generations.acquireExact(owner.pluginId, owner.generationId);
       const oldCall = manager.callTool(predecessorTool.mcpServerId, "read", { call: "predecessor" });
       void oldCall.catch(() => {});
       try {

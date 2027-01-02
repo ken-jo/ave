@@ -4658,11 +4658,13 @@ bundled server and hook.
     (`script-hook-manager.ts:169-172`, `:542-546`), which counts leases and
     drains per activation (`agent-plugin-hook-runtime.ts:31-39`, `:61-63`).
   - **Owner.** Slice F gives MCP the same shape:
-    - `McpManager.registerGenerationLeaseSource(prefix, acquireExact)` is
-      added, mirroring the hook manager's.
+    - **One answer for every owner.** Package runtimes register with
+      `PluginBundleLifecycle.registerPackageGenerationSource(prefix, source)`.
+      The tool runner, the MCP manager and the hook manager all ask its
+      `acquireExact`, which leases an extension's generation itself and a
+      package's from the source that published that exact activation.
     - **One acquisition helper.** A private `acquireOwnerLease(owner)`
-      routes an owner by the longest registered prefix and falls back to
-      `generationAccess`. It replaces **both** direct
+      replaces **both** direct
       `generationAccess.acquireExact` calls: the one in a registered tool's
       `execute`, which `bindBundledTool` builds (`mcp-manager.ts:1308-1314`)
       for every bundled tool (`:424`, `:471`), and the one in
@@ -5506,8 +5508,7 @@ The E2E flows named below run in `test/e2e/ui/`.
     precondition).
   - `agent-plugin-mcp-runtime.test.ts`, through the real `McpManager`:
     - `withBundledLease` for an `agent-plugin/` owner acquires from the
-      runtime's lease source, not from `PluginBundleLifecycle` (revert: no
-      prefix routing);
+      runtime's lease source (revert: do not register it);
     - a call through a **registered tool**, the `execute` that
       `bindBundledTool` returned, for an `agent-plugin/` owner acquires from
       the same lease source; a tool object bound to an activation that has

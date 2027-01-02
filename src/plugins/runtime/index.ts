@@ -12,6 +12,7 @@ import type { ManifestLoadPlan, PluginStartPreparationOutcome, PluginStartPrepar
 import { logPluginLifecycle, PluginPhase } from "../lifecycle-log.js";
 import { getLocale, t } from "../../i18n/index.js";
 import { getPluginViewTitle } from "../../shared/plugin-view-label.js";
+import { requireExtensionGeneration } from "../plugin-host-generation.js";
 import type { CommittedPluginGeneration, PluginRuntimeGenerationLifecycle, PluginRuntimeGenerationProjection, PluginRuntimeGenerationAccess, PluginRuntimeRetirementPhase, PluginRuntimeRetirementStep, PreparedPluginRuntimeGenerationPublication, PreparedPluginRuntimeRemovalPublication } from "../plugin-host-generation.js";
 import { resolveDependencies } from "../dependency-resolver.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
@@ -3436,7 +3437,7 @@ abstract class PluginRuntimeState {
     const access = this.requireGenerationAccess("plugin operation");
     const pinned = expectedGenerationId ?? this.pinnedGenerations.getStore()?.get(pluginId);
     this.assertPluginDispatchReady(pluginId, pinned);
-    const lease = await (pinned ? access.acquireExact(pluginId, pinned) : access.acquire(pluginId)).catch((error: unknown) => {
+    const lease = await (pinned ? access.acquireExact(pluginId, pinned).then(requireExtensionGeneration) : access.acquire(pluginId)).catch((error: unknown) => {
       this.assertPluginDispatchReady(pluginId, pinned);
       throw error;
     });

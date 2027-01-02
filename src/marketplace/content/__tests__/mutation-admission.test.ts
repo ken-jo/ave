@@ -17,6 +17,7 @@ import { createContentActivation, loadInstalledContent } from "../../../ipc/doma
 import type { IpcDeps } from "../../../ipc/types.js";
 import { writeAuthorityFileAtomicAtPath, writeFileAtomicAtPath } from "../../../main/storage/feature-namespace.js";
 import { McpGovernance } from "../../../mcp/mcp-governance.js";
+import { wirePackageGenerations } from "../../../__tests__/support/package-generations.js";
 import { McpManager } from "../../../mcp/mcp-manager.js";
 import { ToolRegistry } from "../../../tools/registry.js";
 import { InstalledContentService } from "../service.js";
@@ -63,7 +64,10 @@ describe("installed content mutation admission", () => {
       setInstalledPackages: vi.fn(), setInstalledAgentPlugins,
       prepareInstalledAgentPlugins: (items: unknown) => () => setInstalledAgentPlugins(items),
     };
-    const deps = { settingsService, mcpManager, skillStore, getMainWindow: () => null } as unknown as IpcDeps;
+    const deps = {
+      settingsService, mcpManager, skillStore, getMainWindow: () => null,
+      pluginBundleLifecycle: wirePackageGenerations(mcpManager),
+    } as unknown as IpcDeps;
     const snapshots = (version: string, label: string): { loaded: storeModule.LoadedContent[]; broken: [] } => {
       const dir = join(fixture.root, "packages", version);
       const origin = { sourceId: "fixture", sourceOrigin: "custom" as const, commit: "a".repeat(40),
@@ -201,7 +205,10 @@ describe("installed content mutation admission", () => {
       setInstalledPackages: vi.fn(), setInstalledAgentPlugins,
       prepareInstalledAgentPlugins: (items: unknown) => () => setInstalledAgentPlugins(items),
     };
-    const deps = { settingsService, mcpManager, skillStore, getMainWindow: () => null } as unknown as IpcDeps;
+    const deps = {
+      settingsService, mcpManager, skillStore, getMainWindow: () => null,
+      pluginBundleLifecycle: wirePackageGenerations(mcpManager),
+    } as unknown as IpcDeps;
     const snapshots = (version: string, label: string): { loaded: storeModule.LoadedContent[]; broken: [] } => {
       const dir = join(fixture.root, "packages", version);
       const origin = { sourceId: "fixture", sourceOrigin: "custom" as const, commit: "a".repeat(40),
@@ -519,9 +526,11 @@ describe("installed content mutation admission", () => {
 
       for (let restart = 0; restart < 2; restart++) {
         const restarted = bootSettings();
+        const mcpManager = new McpManager(new McpGovernance(), new ToolRegistry(), fetch);
         const { store: reopened } = await loadInstalledContent({
           settingsService: restarted,
-          mcpManager: new McpManager(new McpGovernance(), new ToolRegistry(), fetch),
+          mcpManager,
+          pluginBundleLifecycle: wirePackageGenerations(mcpManager),
           getMainWindow: () => null,
         } as unknown as IpcDeps, "token", packageRoot);
         const selection = restarted.getSavedMarketplaceContentSelection();

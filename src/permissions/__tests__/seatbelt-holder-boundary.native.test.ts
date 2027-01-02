@@ -1,5 +1,6 @@
 // The macOS holder boundary, natively: row 2 and the bundled-holder adapter driving the real chain (launch gate,
 // /usr/bin/sandbox-exec, ready shim) and the real label helper (built by test:prepare). Every case has a control.
+import { bindExtensionFileDenies, savedFileDenies } from "../rules/scoped-rule-matcher.js";
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -182,6 +183,46 @@ describe.runIf(NATIVE)("macOS holder boundary (native)", () => {
     await first.release();
   });
 
+  it.each(["first", "second"] as const)("T12: admits two holders on one writable root, and the %s keeps its protected names in place", async writer => {
+    // Each answers a command line with what the command printed, so both are live while one tries.
+    const shell = 'while read -r command; do eval "$command" >/dev/null 2>&1 && echo done || echo refused; done';
+    const pair = [await holder(shell), await holder(shell)];
+    const [acting, other] = writer === "first" ? pair : pair.toReversed() as typeof pair;
+    const run = async (who: MxcBundledHolder, command: string): Promise<string> => {
+      const answer = line(who.process.stdout);
+      who.process.stdin.write(`${command}\n`);
+      return answer;
+    };
+    const elsewhere = join(root, "elsewhere");
+    mkdirSync(elsewhere);
+    expect(await run(acting, `echo shared > '${data}/note'`)).toBe("done");
+    expect(await run(other, `test -s '${data}/note'`)).toBe("done");
+    for (const name of [".vscode", ".idea", ".husky", ".config/git", ".config", ".ave/hooks", ".ave"]) {
+      expect(await run(acting, `/bin/ln -s '${elsewhere}' '${data}/${name}'`), name).toBe("refused");
+      expect(await run(acting, `/bin/mkdir '${data}/made'; /bin/mv '${data}/made' '${data}/${name}'`), name).toBe("refused");
+      expect(existsSync(join(data, name)), name).toBe(false);
+    }
+    // The folders exist now: neither the name nor the folder above it can be moved away and replaced.
+    mkdirSync(join(data, ".vscode")); mkdirSync(join(data, ".config", "git"), { recursive: true });
+    for (const name of [".vscode", ".config", ".config/git"]) {
+      expect(await run(acting, `/bin/mv '${data}/${name}' '${data}/away'`), name).toBe("refused");
+    }
+    expect(await run(acting, `/bin/mv '${data}/note' '${data}/moved'`)).toBe("done");
+  }, 60_000);
+
+  it("T12: a holder of another root inside the shared one is refused while either of the two lives", async () => {
+    const pair = [await holder("exec /bin/cat"), await holder("exec /bin/cat")];
+    const inner = join(data, "inner");
+    mkdirSync(inner);
+    const nested = () => holder("exec /bin/cat", { allowWrite: [inner] });
+    await expect(nested()).rejects.toThrow(/inside another live holder's writable root/u);
+    await pair[0].release();
+    await expect(nested()).rejects.toThrow(/inside another live holder's writable root/u);
+    await pair[1].release();
+    await nested();
+    await expect(holder("exec /bin/cat")).rejects.toThrow(/inside another live holder's writable root/u);
+  }, 60_000);
+
   it("T12: refuses a start when the plan is not ready, and when the route was never proven", async () => {
     setMacExtensionPlan({ ...READY, selectedBackend: "none", readiness: "unavailable", reason: "sweep-unproven" });
     await expect(holder("true")).rejects.toThrow(/not selected|not ready/u);
@@ -206,6 +247,25 @@ describe.runIf(NATIVE)("macOS holder boundary (native)", () => {
     expect(out).toContain("outside=denied");
     expect(out).toContain("git=denied");
     expect(readFileSync(secret, "utf8")).toBe("x");
+  });
+
+  it("starts with the files the person closed closed, and not at all when a rule closes its whole folder", async () => {
+    const work = join(root, "work");
+    mkdirSync(work);
+    for (const name of ["closed.txt", "open.txt"]) writeFileSync(join(work, name), name);
+    const probe = `cat closed.txt 2>/dev/null || echo refused; echo; cat open.txt; echo; (echo x > "$HOME/own" && cat "$HOME/own"); exec /bin/cat`;
+    const start = async (rules: readonly string[]) => {
+      bindExtensionFileDenies(async () => [savedFileDenies(work, rules.map(pattern => ({ pattern, action: "deny" as const })))].filter(denies => denies !== undefined));
+      const started = await holder(`{ ${probe.replace("; exec /bin/cat", "")}; } | tr '\\n' ' '; echo; exec /bin/cat`, { allowRead: [work], cwd: work });
+      const shown = (await line(started.process.stdout)).replace(/\s+/gu, " ").trim();
+      await started.release();
+      return shown;
+    };
+    try {
+      expect(await start([])).toBe("closed.txt open.txt x");
+      for (const rule of ["Read(closed.txt)", "Read(**/closed.*)"]) expect(await start([rule]), rule).toBe("refused open.txt x");
+      for (const rule of ["Read(**)", `Read(${work})`]) await expect(start([rule]), rule).rejects.toThrow(rule);
+    } finally { bindExtensionFileDenies(async () => []); }
   });
 
   it("N3: release ends a setsid writer, a setpgid escape, a nohup loop and a double fork; a live control holder keeps its own", async () => {

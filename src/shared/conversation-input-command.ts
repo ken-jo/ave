@@ -1,9 +1,10 @@
 import { z } from "zod";
 import type { ConversationInputQueue } from "../engine/conversation-input-queue.js";
 import { CONVERSATION_INPUT_MAX_CHARS, CONVERSATION_INPUT_MAX_ROWS } from "./conversation-input-limits.js";
+import { MAX_TYPED_ADDRESS_LENGTH } from "./typed-own-address.js";
 
 const InputId = z.string().uuid();
-const TypedAddresses = z.array(z.string().max(32)).max(64).optional();
+const TypedAddresses = z.array(z.string().max(MAX_TYPED_ADDRESS_LENGTH)).max(64).optional();
 const InputText = z.string().max(CONVERSATION_INPUT_MAX_CHARS);
 
 export const ConversationInputCommandSchema = z.discriminatedUnion("kind", [

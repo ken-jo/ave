@@ -167,6 +167,7 @@ type ConversationCommand =
 type ConversationCommandResult =
   | TurnResult
   | { readonly ok: true; readonly cancelled: true }
+  | { readonly ok: true; readonly waiting: true }
   | { readonly ok: false; readonly error: string };
 
 // A turn lease already acquired by the command port, with async completion.
@@ -174,6 +175,10 @@ interface ConversationCommandSubmission {
   readonly completion: Promise<ConversationCommandResult>;
   // Returned only for a host-minted remote public turn.
   readonly publicTurnId?: string;
+  /** An answer runs: the message waits with the others of its conversation and starts its own turn later. */
+  readonly waiting?: true;
+  /** An answer runs, and this message cannot wait for its end. */
+  readonly refused?: "attachment-while-running" | "queue-full";
 }
 
 export interface ConversationCommandPort {
@@ -187,6 +192,8 @@ export interface ConversationCommandPort {
     actor: ConversationCommandActor,
     command: ConversationCommand,
   ): ConversationCommandSubmission | null;
+  /** The running turn that exactly this remote actor started. */
+  ownTurn?(actor: ConversationCommandActor): string | undefined;
   // Recheck active paired-share guards after durable pairing/share changes.
   revalidatePublicTurns?(): void;
 
@@ -253,10 +260,47 @@ export function createConversationCommandPort(
           deps.sessionGoalStore,
           deps.conversationLoop.getSessionId(),
           runtime.activity,
-          () => runtime.turns.cancelOwned(ownerKey, command.turnId) === "cancel-requested",
+          () => {
+            if (runtime.turns.cancelOwned(ownerKey, command.turnId) !== "cancel-requested") return false;
+            runtime.waitingMessages?.(deps.conversationLoop.getSessionId())?.pauseForStop();
+            return true;
+          },
         ).then((stopped) => stopped ? { ok: true, cancelled: true } : { ok: false, error: "turn-not-found" });
       }
     }
+  };
+
+  /** The phone behaves like the desk: a message sent while an answer runs waits in the same list, and runs later with the authority it came with. */
+  const wait = (
+    actor: ConversationCommandActor,
+    command: Extract<ConversationCommand, { readonly kind: "message.send" }>,
+  ): ConversationCommandSubmission | null => {
+    const refuse = (refused: "attachment-while-running" | "queue-full") => ({ completion: Promise.resolve({ ok: false as const, error: refused }), refused });
+    if (actor.kind !== "tailnet-controller" || isRemoteConnection(remoteControllerAuthorityFor(actor))) return null;
+    const { input, attachments } = command.payload as { input?: unknown; attachments?: readonly unknown[] };
+    if (typeof input !== "string") return null;
+    const waiting = runtime.waitingMessages?.(deps.conversationLoop.getSessionId());
+    if (!waiting) return null;
+    if (attachments?.length) return refuse("attachment-while-running");
+    const held = waiting.holdFromPage(input, async (text, queued) => {
+      // A page whose access has ended has no turn to register; the send itself refuses it.
+      const publicTurn = tailnetPublicTurnOwnerKey(actor) === undefined ? undefined : publicTurnControlFor(actor, command);
+      const registration = publicTurn && runtime.turns.register(publicTurn);
+      try {
+        return await executeCommand(actor, { ...command, payload: { input: text } }, {
+          ...context,
+          ...queued,
+          // The next message may start as soon as this lease ends, so its turn must be free by then.
+          trackStreamTurn: (factory) => queued.trackStreamTurn(async (signal) => {
+            try { return await factory(signal); } finally { registration?.complete(); }
+          }),
+        });
+      } finally {
+        registration?.complete();
+      }
+    });
+    if (held === "queue-full") return refuse(held);
+    return held ? { completion: Promise.resolve({ ok: true, waiting: true }), waiting: true } : null;
   };
 
   return {
@@ -269,25 +313,27 @@ export function createConversationCommandPort(
       const registration = publicTurn === undefined
         ? undefined
         : runtime.turns.register(publicTurn);
-      if (publicTurn !== undefined && registration === null) return null;
+      if (publicTurn !== undefined && registration === null) return wait(actor, command);
 
       const completion = runtime.activity.tryTrackTurn(
-        (signal) => executeCommand(actor, command, reservedContext(signal)),
+        async (signal) => {
+          try { return await executeCommand(actor, command, reservedContext(signal)); } finally { registration?.complete(); }
+        },
       );
       if (completion === null) {
         registration?.complete();
-        return null;
+        return wait(actor, command);
       }
-      if (registration !== null && registration !== undefined) {
-        void completion.then(
-          () => registration.complete(),
-          () => registration.complete(),
-        );
-      }
+      // Another computer's window has its own button for the messages that wait; the phone page has only the next message.
+      if (actor.kind === "tailnet-controller" && !isRemoteConnection(remoteControllerAuthorityFor(actor))) runtime.waitingMessages?.(deps.conversationLoop.getSessionId())?.releaseAfterAnswer();
       return Object.freeze({
         completion,
         ...(publicTurn === undefined ? {} : { publicTurnId: publicTurn.turnId }),
       });
+    },
+    ownTurn: (actor) => {
+      const ownerKey = tailnetPublicTurnOwnerKey(actor);
+      return ownerKey === undefined ? undefined : runtime.turns.ownedTurn(ownerKey);
     },
     revalidatePublicTurns: () => runtime.turns.invalidateStale(),
   };

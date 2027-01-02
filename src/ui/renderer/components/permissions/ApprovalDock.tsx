@@ -9,7 +9,7 @@ import type { ApprovalChoice, ApprovalRequest } from "../../types.js";
 import type { UserApprovalVerdict } from "../../../../shared/permissions-events.js";
 import { Badge } from "../../../../components/ui/badge.js";
 import { useOnboardingBlocker } from "../../../../components/ui/modal-presence.js";
-import { approvalAction } from "./approval-action.js";
+import { approvalAction } from "../../../../permissions/approval-action.js";
 import { ToolApprovalContent } from "../ToolApprovalContent.js";
 import { FLOATING_LANE_ITEM_WIDTH } from "../FloatingRightLane.js";
 import { MODAL_DIALOG_SELECTOR, TEST_IDS, testIdSelector } from "../../../../shared/test-ids.js";

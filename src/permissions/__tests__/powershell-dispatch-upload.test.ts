@@ -134,7 +134,7 @@ describe("static dispatch and remote-write boundaries", () => {
 
   it("refuses oversized dispatch arguments at the structural cap", () => {
     const result = _inspectPowerShellForTest(
-      `Get-ChildItem | % -MemberName InvokeScript -ArgumentList ${"'a',".repeat(3000)}'b'`,
+      `Get-ChildItem | % -MemberName InvokeScript -ArgumentList ${"'a',".repeat(20_000)}'b'`,
       CWD,
     );
     expect(result).toMatchObject({ outcome: "unproven", limited: true });

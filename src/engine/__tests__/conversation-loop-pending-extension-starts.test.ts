@@ -40,13 +40,13 @@ describe("waiting extension starts at a turn", () => {
     expect(notify).not.toHaveBeenCalled();
   });
 
-  it.each(["queued", "unattended owner", "remote controller"])("leaves them waiting at a %s turn", async (kind) => {
+  it.each(["queued", "unattended owner", "messenger bridge"])("leaves them waiting at a %s turn", async (kind) => {
     const { loop, ask, notify, retry } = waiting();
     const options = kind === "queued" ? { inputOrigin: "queue-auto" as const }
       : kind === "unattended owner" ? { ...userKeyboardTurn(), unattendedAuthority: issueUnattendedTurnAuthority() }
-      : { inputOrigin: "tailnet-surface" as const, remoteControllerAuthority: bindRemoteControllerToSession({ kind: "tailnet-controller", actorId: "tailnet:owner",
-          pairedShare: { pairingId: "pairing", pairingEpoch: 1, shareId: "share", shareEpoch: 1, scope: "scope" },
-          pairedShareGuard: { isCurrent: () => true, refreshCurrent: async () => true } }, loop.getSessionId()) };
+      : { inputOrigin: "platform-bridge" as const, remoteControllerAuthority: bindRemoteControllerToSession({ kind: "platform-bridge", actorId: "bridge:owner",
+          bridgeBinding: { bridgeId: "bridge", bridgeEpoch: 1, routeId: "route", routeEpoch: 1, scope: "scope" },
+          bridgeGuard: { isCurrent: () => true } }, loop.getSessionId()) };
     await loop.runTurn("hello", {}, undefined, options);
     await new Promise((resolve) => setImmediate(resolve));
     expect(ask).not.toHaveBeenCalled();

@@ -1,4 +1,5 @@
 import { realpath } from "node:fs/promises";
+import { wirePackageGenerations } from "../../../__tests__/support/package-generations.js";
 import { useConfigurationOwner as registerConfigurationOwner } from "../../../__tests__/support/configuration-owner.js";
 import { bootWindowsHomeDriftFixture } from "../../../__tests__/support/windows-home-drift.js";
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
@@ -43,7 +44,7 @@ describe("installed hook activation", () => {
     const fixtureRoot = mkdtempSync(join(tmpdir(), "hook-home-drift-"));
     const fixture = bootWindowsHomeDriftFixture(fixtureRoot);
     const manager = new ScriptHookManager();
-    const runtime = new AgentPluginHookRuntime(manager, {
+    const runtime = new AgentPluginHookRuntime(manager, wirePackageGenerations(manager), {
       trust: new PluginHookTrustStore(),
       dataDirForPackage: async () => {
         const prepared = await realpath(dataDir);
@@ -69,7 +70,7 @@ describe("installed hook activation", () => {
       const send = vi.fn(async () => new Response('{"action":"allow","reason":"http ran"}'));
       manager.setHttpHookRuntime({ transport: directHostFetchTransport(send as typeof fetch),
         allowedUrls: ["https://hooks.example.com/check"], allowedEnvVars: [], auditTarget: vi.fn() });
-      const runtime = new AgentPluginHookRuntime(manager, { trust: new PluginHookTrustStore(), dataDirForPackage: async () => dataDir });
+      const runtime = new AgentPluginHookRuntime(manager, wirePackageGenerations(manager), { trust: new PluginHookTrustStore(), dataDirForPackage: async () => dataDir });
       const installed = item("1.0.0", "c".repeat(64), "d".repeat(64));
       installed.content.components.hooks = [{ event: "pre", command: [], handlerType: "http",
         http: { url: "https://hooks.example.com/check", method: "POST" }, timeoutMs: 1500, digest: "d".repeat(64) }];
@@ -87,7 +88,7 @@ describe("installed hook activation", () => {
   it("requires an exact reviewed digest and asks again after a generation change", async () => {
     const manager = new ScriptHookManager();
     const trust = new PluginHookTrustStore();
-    const runtime = new AgentPluginHookRuntime(manager, { trust, dataDirForPackage: async () => dataDir });
+    const runtime = new AgentPluginHookRuntime(manager, wirePackageGenerations(manager), { trust, dataDirForPackage: async () => dataDir });
     const first = item("1.0.0", "a".repeat(64), "b".repeat(64));
     await runtime.sync([first]);
     expect(manager.size()).toBe(0);
@@ -128,7 +129,7 @@ describe("installed hook activation", () => {
 
   it("reviews bare file operands from the virtual config root and refuses changed-file approval carry", async () => {
     const manager = new ScriptHookManager();
-    const runtime = new AgentPluginHookRuntime(manager, { trust: new PluginHookTrustStore(), dataDirForPackage: async () => dataDir });
+    const runtime = new AgentPluginHookRuntime(manager, wirePackageGenerations(manager), { trust: new PluginHookTrustStore(), dataDirForPackage: async () => dataDir });
     const operand = join(generationRoot, "bare-policy.cjs");
     writeFileSync(operand, "module.exports = 'reviewed';");
     const first = item("1.0.0", "7".repeat(64), "8".repeat(64), hookFile(HOOK_SOURCE));
@@ -165,22 +166,20 @@ describe("installed hook activation", () => {
 
   it("carries a hook's approval to an update with unchanged bytes, not to one whose hook changed, and retires the old one after it drains", async () => {
     const manager = new ScriptHookManager();
-    let acquire!: (pluginId: string, activationId: string) => Promise<{ release(): void }>;
-    const register = manager.registerGenerationLeaseSource.bind(manager);
-    manager.registerGenerationLeaseSource = (prefix, source) => { acquire = source; register(prefix, source); };
+    const generations = wirePackageGenerations(manager);
     const trust = new PluginHookTrustStore();
-    const runtime = new AgentPluginHookRuntime(manager, { trust, dataDirForPackage: async () => dataDir });
+    const runtime = new AgentPluginHookRuntime(manager, generations, { trust, dataDirForPackage: async () => dataDir });
     const first = item("1.0.0", "a".repeat(64), "b".repeat(64), hookFile(HOOK_SOURCE));
     await runtime.activate(first, [{ kind: "hook", index: 0, digest: "b".repeat(64) }]);
     expect(manager.size()).toBe(1);
     const firstActivation = manager.hooksOfType("pre")[0]!.owner!.activationId!;
-    const running = await acquire("agent-plugin/review-plugin", firstActivation);
+    const running = await generations.acquireExact("agent-plugin/review-plugin", firstActivation);
     expect(runtime.hasCallsInFlight("review-plugin")).toBe(true);
 
     const { retired } = await runtime.activate(item("1.0.1", "d".repeat(64), "b".repeat(64), hookFile(HOOK_SOURCE)));
     expect(manager.size()).toBe(1);
     expect(manager.hooksOfType("pre")[0]!.owner).toMatchObject({ pluginVersion: "1.0.1", generationId: "d".repeat(64) });
-    await expect(acquire("agent-plugin/review-plugin", firstActivation)).rejects.toThrow(/is retired/u);
+    await expect(generations.acquireExact("agent-plugin/review-plugin", firstActivation)).rejects.toThrow(/is not active/u);
     let settled = false;
     void retired.then(() => { settled = true; });
     await new Promise((resolve) => setImmediate(resolve));

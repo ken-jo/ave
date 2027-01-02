@@ -21,8 +21,9 @@ import { t } from "../../../i18n/runtime.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { formatDateTime } from "../../../shared/format-time.js";
 import { errorMessage } from "../../../shared/error-message.js";
-import { MCP_ACCESS_AVE_HOME, MCP_ACCESS_FOLDER_MISSING, MCP_ISOLATED_EXIT, MCP_ISOLATION_REFUSED, MCP_COMMAND_BATCH_FILE, MCP_COMMAND_RELATIVE_PATH, MCP_CONFIG_RECOVERY_REQUIRED, MCP_CREDENTIAL_MIGRATION_FAILED, MCP_GOVERNANCE_UNAPPROVED_SERVER } from "../../../shared/mcp-error-code.js";
+import { MCP_ACCESS_AVE_HOME, MCP_ACCESS_FOLDER_MISSING, MCP_ISOLATED_EXIT, MCP_ISOLATION_REFUSED, MCP_COMMAND_BATCH_FILE, MCP_COMMAND_RELATIVE_PATH, MCP_CONFIG_RECOVERY_REQUIRED, MCP_CREDENTIAL_MIGRATION_FAILED, MCP_GOVERNANCE_UNAPPROVED_SERVER, MCP_PACKAGE_START_FAILED } from "../../../shared/mcp-error-code.js";
 import { invokeErrorCode, invokeErrorDetail } from "../format-ipc-error.js";
+import { MCP_DIAGNOSTIC_MESSAGES } from "../../../shared/agent-plugin-mcp-diagnostic.js";
 import { isValidOAuthClientId, MAX_OAUTH_CLIENT_ID_LEN } from "../../../mcp/safe-names.js";
 
 function getMcpConfigError(error: unknown): string | undefined {
@@ -34,6 +35,9 @@ function getMcpConfigError(error: unknown): string | undefined {
   if (message.includes(`${MCP_ACCESS_FOLDER_MISSING}:`)) return t("mcpTab.accessFolderMissing");
   if (message.includes(`${MCP_ISOLATED_EXIT}:`)) return t("mcpTab.isolatedExit");
   if (message.includes(`${MCP_ISOLATION_REFUSED}:`)) return t("mcpTab.isolationRefused");
+  const startFailure = (Object.keys(MCP_DIAGNOSTIC_MESSAGES.connection) as Array<keyof typeof MCP_DIAGNOSTIC_MESSAGES.connection>)
+    .find((code) => message === `${MCP_PACKAGE_START_FAILED}:${code}`);
+  if (startFailure) return t(`gitMarketplace.mcpDiagnostic.${startFailure}`);
   if (message.includes("(git-stores)")) return t("mcpTab.tooManyGitStores");
   if (message.includes("mcp-launcher-unavailable:")) return t("mcpTab.launcherUnavailable");
   if (message.includes("mcp-trust-stale:")) return t("mcpTab.trustStale");

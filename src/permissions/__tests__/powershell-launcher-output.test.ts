@@ -1,3 +1,4 @@
+import { MAX_SHELL_ANALYSIS_TOKENS } from "../../shared/shell-analysis-limits.js";
 import "../../__tests__/support/trusted-powershell.js";
 import { describe, expect, it } from "vitest";
 import { _inspectPowerShellForTest, inspectPowerShellCommand } from "../rules/powershell-exfiltration.js";
@@ -140,7 +141,7 @@ describe("launcher payload and outbound-output floors", () => {
   });
 
   it("refuses repeated arguments above the whole-command token cap", () => {
-    const command = `Unknown-Runner ${"'plain' ".repeat(400)}`;
+    const command = `Unknown-Runner ${"'aa' ".repeat(MAX_SHELL_ANALYSIS_TOKENS)}`;
     const result = _inspectPowerShellForTest(command, CWD);
     expect(command.length).toBeLessThan(result.limits.inputChars);
     expect(result).toMatchObject({ exfiltration: null, ordinaryAsk: expect.any(String), limited: true });

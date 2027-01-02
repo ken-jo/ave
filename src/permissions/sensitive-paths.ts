@@ -692,6 +692,13 @@ export const PROTECTED_ROOT_ENTRIES = [
   ".agents",
 ] as const;
 
+/** What decides in a Git folder which programs and settings Git uses, and what makes a folder a repository. */
+export const GIT_CONTROL_ENTRIES = [
+  "hooks", "config", "config.worktree", "commondir", "gitdir",
+  "objects/info/alternates", "objects/info/http-alternates", "remotes", "branches",
+] as const;
+export const SANDBOX_BARE_REPOSITORY_ENTRIES = ["HEAD", "objects", "refs", "config"] as const;
+
 /** The names in the rows of the protected, blocked and secret tables: written ones, and those with a star. */
 const protectedRowNames = (() => {
   const names = [...new Set([...PROTECTED_ROOT_ENTRIES, ...SENSITIVE_PATH_PATTERNS, ".ave"].flatMap((row) => row.toLowerCase().split("/")))].filter((name) => /[^*]/u.test(name));
@@ -755,6 +762,8 @@ export interface PermissionPathEvidence {
   canonical: string;
   runtimePath?: string;
   effect: PathEffect;
+  /** The program file that the line starts; its content is not read. */
+  startsProgram?: true;
   // Matching secret pattern or host namespace identifier, rather than a permission outcome.
   secret: string | null;
   admissionDenial: string | null;
@@ -772,7 +781,7 @@ export interface PermissionPathEvidence {
 }
 
 /** The path itself names a secret, so every read of it asks. A spelling that cannot be resolved names nothing. */
-function namesSecret(path: Pick<PermissionPathEvidence, "secret">): boolean {
+export function namesSecret(path: Pick<PermissionPathEvidence, "secret">): boolean {
   return path.secret !== null && path.secret !== OPAQUE_NATIVE_PATH;
 }
 
@@ -932,11 +941,11 @@ export function createPermissionPathEvidence(
   });
 }
 
-/** The root of the file system, of any drive or of a share, and the folders that hold mounted drives. A folder below one is ordinary. */
-export function isDriveRoot(path: string): boolean {
+/** The root of the file system, of any drive or of a share, and the folders that hold mounted drives. A folder below one is ordinary. `windows`: whether a drive letter names a drive there. */
+export function isDriveRoot(path: string, windows = process.platform === "win32"): boolean {
   const slashed = path.replaceAll("\\", "/");
   if (/^\/*(?:(?:volumes|mnt)(?:\/[^/]+)?|(?:run\/)?media(?:\/[^/]+){0,2})?\/*$/iu.test(slashed)) return slashed.startsWith("/");
-  return process.platform === "win32" && /^(?:\/\/[?.]\/)?(?:[a-z]:|(?:unc\/|\/\/)[^/?.][^/]*\/[^/]+)\/*$/iu.test(slashed);
+  return windows && /^(?:\/\/[?.]\/)?(?:[a-z]:|(?:unc\/|\/\/)[^/?.][^/]*\/[^/]+)\/*$/iu.test(slashed);
 }
 
 /** Match filesystem roots, the OS home and project roots or their ancestors in either spelling.
@@ -1280,7 +1289,7 @@ interface SensitivePatternIndex {
 }
 const sensitivePatternIndexes = new Map<string, SensitivePatternIndex>();
 // `.env.*` names that hold no secrets by convention: templates, and `.env.test`, which is committed test defaults (its secret-bearing sibling `.env.test.local` still asks).
-const ENV_TEMPLATE_NAMES: ReadonlySet<string> = new Set([".env.example", ".env.sample", ".env.template", ".env.dist", ".env.test"]);
+export const ENV_TEMPLATE_NAMES: ReadonlySet<string> = new Set([".env.example", ".env.sample", ".env.template", ".env.dist", ".env.test"]);
 
 function isEnvironmentTemplatePath(path: string, insensitive: boolean): boolean {
   const name = basename(normalizePath(path).replace(/\/+$/u, ""));

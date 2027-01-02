@@ -138,6 +138,7 @@ import {
   type SubAgentSuspension,
 } from "../shared/subagent-events.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
+import type { ApprovalSurface } from "../shared/authorization-required.js";
 import { nobodyToAsk } from "../shared/turn-start.js";
 import { currentEffectGateContext } from "../permissions/effect-enforcement.js";
 import { sessionAuthorityWithheld, turnExtensionPolicyContext, withholdSessionAuthorityForLifetime } from "../shared/turn-extension-policy.js";
@@ -210,6 +211,8 @@ export function fromPersistedToolScope(
 export interface SubAgentSpawnInput {
   title: string;
   instructions: string;
+  /** The caller can continue the child by its id, so a passing failure of the model service pauses it. */
+  continuable?: boolean;
   /** Host-visible run id created by the `agent_spawn` tool. */
   spawnId?: string;
   /** Parent `agent_spawn` tool_use id, persisted as the reload join key. */
@@ -842,6 +845,9 @@ const QUESTION_SUSPENSION_PROMPT_FALLBACK =
 const BUDGET_SUSPENSION_PROMPT =
   "Send any message to continue, or treat the partial result as done.";
 
+const PROVIDER_SUSPENSION_PROMPT =
+  "The model service failed in passing. The sub-agent's history and finished tool calls are saved. Say what is left to do, and it goes on from there.";
+
 function createBudgetSuspension(resumeId: string): SubAgentSuspension {
   return {
     reason: "budget",
@@ -878,7 +884,7 @@ function normalizeResultSuspension(result: SubAgentSpawnResult): void {
       suspension.prompt,
       suspension.reason === "question"
         ? QUESTION_SUSPENSION_PROMPT_FALLBACK
-        : BUDGET_SUSPENSION_PROMPT,
+        : suspension.reason === "provider" ? PROVIDER_SUSPENSION_PROMPT : BUDGET_SUSPENSION_PROMPT,
     ),
   };
 }
@@ -2833,6 +2839,9 @@ export class SubAgentRunner {
     const caller = turnExtensionPolicyContext.getStore();
     // A refused call that the person runs again from the settings belongs to no turn. They have just answered its card.
     const ranAgain = currentEffectGateContext()?.permissionContext?.manualRerun === true;
+    const parentSurface = this.deps.parentDeps.approvalSurface;
+    const surfaceOfCaller = (): ApprovalSurface => args.unattendedStage || caller?.start === undefined && !args.attended && !ranAgain
+      ? "unavailable" : caller?.start === undefined ? parentSurface : caller.approvalSurface ?? parentSurface;
     const childDeps: ConversationLoopDeps = {
       ...this.deps.parentDeps,
       toolRegistry: scopedRegistry,
@@ -2842,9 +2851,11 @@ export class SubAgentRunner {
       memoryManager: this.deps.subAgentMemoryManager,
       approvalGate: wrappedApprovalGate,
       // These are the app's own dependencies. Where nobody can answer the turn that starts or continues the helper, nobody can answer the helper.
-      ...(caller?.start === undefined ? args.attended || ranAgain ? {} : { headless: true, approvalSurface: "unavailable" as const }
-        : nobodyToAsk(caller) ? { headless: caller.headless, approvalSurface: caller.approvalSurface } : {}),
-      ...(args.unattendedStage ? { headless: true, approvalSurface: "unavailable" as const } : {}),
+      ...(caller?.start === undefined ? args.attended || ranAgain ? {} : { headless: true }
+        : nobodyToAsk(caller) ? { headless: caller.headless } : {}),
+      ...(args.unattendedStage ? { headless: true } : {}),
+      // The caller's answer as of each call: who can be asked may come and go while the helper works.
+      get approvalSurface() { return surfaceOfCaller(); },
       unattendedMcpEnabled: envelope ? true : undefined,
       // Sub-agent runs are fire-and-forget; no post-turn hook chain to keep the parent session unaffected.
       postTurnHookChain: undefined,
@@ -3115,6 +3126,8 @@ export class SubAgentRunner {
     signal: AbortSignal;
     callbacks: SubAgentSpawnCallbacks | undefined;
     unregister: () => void;
+    /** Rounds the child may still run, now and later. Undefined: nobody can continue this child. */
+    roundsLeft?: number;
     options: Pick<RunTurnOptions,
       "maxRounds" | "claimRound" | "delegatedTask" | "initialGuidance" | "resumeGuidanceReceipts"
       | "a2aCausalContext" | "approvalReasonPrefix" | "inputOrigin">;
@@ -3216,6 +3229,11 @@ export class SubAgentRunner {
       failureReason = summary;
     }
     const suspensionSessionId = spawn ? child.sessionId : childSessionId;
+    const initialProviderUnavailable = !spawn && stopReason === "stream-error" && output?.initialProviderUnavailable
+      && !output.projectWorkRevoked && toolCallCount === 0 && turnCount === 0;
+    // A failed run, and yet one that goes on: the history holds every finished round, so nothing is sent or run again.
+    const pausedByProvider = !initialProviderUnavailable && stopReason === "stream-error" && output?.providerFailurePasses === true
+      && !output.projectWorkRevoked && args.roundsLeft !== undefined && turnCount < args.roundsLeft;
     return {
       summary,
       toolCallCount,
@@ -3225,8 +3243,9 @@ export class SubAgentRunner {
       ok,
       ...(ok ? {} : { error: failureReason ?? summary }),
       ...(stopReason ? { stopReason } : {}),
-      ...(!spawn && stopReason === "stream-error" && output?.initialProviderUnavailable && !output.projectWorkRevoked
-        && toolCallCount === 0 && turnCount === 0 ? { initialProviderUnavailable: true } : {}),
+      ...(initialProviderUnavailable ? { initialProviderUnavailable: true as const } : {}),
+      ...(pausedByProvider
+        ? { suspension: { reason: "provider" as const, prompt: PROVIDER_SUSPENSION_PROMPT, resumeId: suspensionSessionId } } : {}),
       ...(spawn && output?.endTrustOrigin ? { endTrustOrigin: output.endTrustOrigin } : {}),
       ...(spawn && output?.onlyFileReads ? { onlyFileReads: true as const } : {}),
       ...(spawn && output?.allToolCallsRefused ? { allToolCallsRefused: true as const } : {}),
@@ -3262,6 +3281,7 @@ export class SubAgentRunner {
         ...inherited,
         allowExternalHooks: inherited?.allowExternalHooks ?? true,
         remoteControllerAuthority: undefined,
+        get approvalSurface() { return inherited?.approvalSurface; },
         ...(input.unattendedStage ? { unattendedStage: true as const, headless: true, approvalSurface: "unavailable" as const, withholdSessionAuthority: true, allowExternalHooks: false } : {}),
       }), () => this.runSpawnChild(checkpointChild, input, callbacks, executionPolicy, durableLinkBarrier, stageParent));
     } finally {
@@ -3683,6 +3703,7 @@ export class SubAgentRunner {
       callbacks,
       unregister: unregisterSpawnChild,
       spawn: { input, stageScope, stageChild: !!stageParent },
+      ...(input.continuable && !executionPolicy && !stageParent && !input.unattendedStage ? { roundsLeft: this.cumulativeRoundsCeiling() } : {}),
       options: {
         maxRounds: cappedRounds,
         claimRound,
@@ -4010,6 +4031,7 @@ export class SubAgentRunner {
       ...inherited,
       allowExternalHooks: inherited?.allowExternalHooks ?? true,
       remoteControllerAuthority: undefined,
+      get approvalSurface() { return inherited?.approvalSurface; },
     }), () => this.runResume(
       resumeId,
       continuationInstructions,
@@ -4515,6 +4537,7 @@ export class SubAgentRunner {
       signal: cancellation.signal,
       callbacks,
       unregister: unregisterResumeChild,
+      ...(executionPolicy ? {} : { roundsLeft: remainingRounds }),
       options: {
         maxRounds: cappedRounds,
         claimRound,

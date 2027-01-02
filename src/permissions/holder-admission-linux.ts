@@ -1,6 +1,7 @@
 // The Linux half of row-2 holder admission: the proven route, the holder's rows, its staging folder and the native
 // start, for the orchestration in `confined-child.ts`. A Linux holder runs on the system bwrap with the call the pinned
 // launcher made for its request (`mxc-linux-holder-launch.ts`); nothing here reaches the old wrap.
+import type { StartFileDenies } from "./rules/scoped-rule-matcher.js";
 import { constants as osConstants } from "node:os";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { basename, posix } from "node:path";
@@ -48,16 +49,18 @@ export async function captureLinuxHolderRows(input: {
   readonly route: ProvenLinuxHolderRoute;
   readonly runtimeRoot: string;
   readonly signal?: AbortSignal;
+  readonly fileDenies: StartFileDenies;
 }): Promise<LinuxHolderRows> {
   await prepareBirthTimeProbe();
   const base = posixPolicyLookups(getPolicyHome(), false);
-  const { model, mandatory } = await linuxHolderPolicyModel({
+  const { model, mandatory, savedRuleMounts } = await linuxHolderPolicyModel({
     allowRead: input.readRoots, allowWrite: input.writeRoots, floorPierces: input.floorPierces, lookups: base,
     programs: input.route.programs, runtimeRoot: input.runtimeRoot, ...(input.signal === undefined ? {} : { signal: input.signal }),
+    fileDenies: input.fileDenies,
   });
   const watchedRoots = linuxHolderWatchedRoots(mandatory.allowWrite, input.longLived, input.runtimeRoot);
   return Object.freeze({
-    model, lookups: { ...base, watchedRoots }, gitControlSnapshot: mandatory.gitControlSnapshot,
+    model, lookups: { ...base, watchedRoots, savedRuleMounts }, gitControlSnapshot: mandatory.gitControlSnapshot,
     writeRoots: Object.freeze([...mandatory.allowWrite]),
   });
 }

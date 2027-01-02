@@ -118,7 +118,7 @@ export async function runNativePosixShell(input: {
     lifecycle.defer(home.cleanup);
     const allowWrite = [...(input.writeRoots ?? [input.cwd]), home.path];
     const reads = getBuiltinShellReadPolicy([input.cwd, ...allowWrite, ...(input.readRoots ?? [])], getPolicyHome(), home.path, undefined, "mxc");
-    const launch = await prepareMxcPosixShellLaunch({
+    const launch = await prepareMxcPosixShellLaunch({ savedFileDenies: undefined, secretsClosedIn: undefined,
       cwd: input.cwd, commandLine: input.command, egressToken: invocation.token,
       allowWrite, allowRead: reads.allowRead, denyRead: reads.denyRead, floorPierces: reads.floorPierces,
       ...(input.newRepositories === undefined ? {} : { newRepositories: input.newRepositories }),

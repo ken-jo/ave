@@ -1098,7 +1098,7 @@ Saved=true retains the original dialect-level allow rule; because exactEligible 
 
 ## Safety-screen and reusable-rule limits
 
-The 2,000-character reusable-rule limit never skips mandatory safety screening or restrictive rules. Safety inspection keeps its existing 8,000-character/400-record ceilings. The original grammar’s bounded literal-data allowance does not authorize a body when that body is inspected as code.
+The 2,000-character reusable-rule limit never skips mandatory safety screening or restrictive rules. Safety inspection reads up to 65,536 characters within one amount of work (`src/shared/shell-analysis-limits.ts`). The original grammar’s bounded literal-data allowance does not authorize a body when that body is inspected as code.
 
 ### permission-lane-budgets.test.ts
 
