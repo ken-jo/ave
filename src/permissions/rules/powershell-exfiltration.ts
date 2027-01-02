@@ -40,7 +40,7 @@ import { createKeyMaterialPathMatcher, createPermissionPathEvidence, keepProject
 import { aveHome } from "../../shared/ave-home.js";
 import { isPowerShellFilesystemSyntax, localDriveAlias, modelShellPath, powerShellProviderPathReadings } from "../../shared/shell-native-path.js";
 import { resolveShellFilesystemPath } from "../../shared/shell-filesystem-path.js";
-import { cmdTextPrograms } from "../../shared/windows-native-command-operands.js";
+import { cmdRunWords, cmdTextPrograms } from "../../shared/windows-native-command-operands.js";
 import { archiveProgram, CURRENT_BRANCH, type FolderListings, inspectImplicitGitWriteTargets, inspectPosixShellPermissionPaths, reachesDriveRoot, inspectUnknownNativeWriteArguments, inspectUnknownNativeWriteLocation, isProvenGitRead, protectedFilesFound, wildcardFilePattern } from "../../tools/shell-path-policy.js";
 import { shellQuote } from "../../lib/shell-resolver.js";
 import { homedir } from "node:os";
@@ -1630,15 +1630,15 @@ const STARTS_ITS_ARGUMENT = new Set(["invoke-expression", "start-process", "powe
 const MAX_STARTED_TEXTS = 8;
 
 /** The commands that a command of literal words starts from a fixed text it gets: `iex 'x'`, `pwsh -Command x`, `cmd /c x`, `bash -c x`, `Start-Process x y`. */
-function startedFromWords(name: string, argv: readonly string[], depth: number): (string | null)[][] {
+function startedFromWords(name: string, argv: readonly string[], depth: number, source: string): (string | null)[][] {
   const args = argv.slice(1);
   const after = (option: RegExp): string[] | undefined => {
     const at = args.findIndex((word) => option.test(word));
     return at < 0 ? undefined : args.slice(at + 1);
   };
-  const text = (command: string): (string | null)[][] => depth >= MAX_STARTED_TEXTS ? [[null]] : powerShellStartedCommands(parsePowerShellCommand(command), depth + 1) ?? [[null]];
+  const text = (command: string): (string | null)[][] => depth >= MAX_STARTED_TEXTS ? [[null]] : powerShellStartedCommands(parsePowerShellCommand(command), depth + 1, `${source}\n${command}`) ?? [[null]];
   const command = (words: readonly string[]): (string | null)[][] => words.length === 0 ? [] : [[...words],
-    ...depth >= MAX_STARTED_TEXTS ? [[null]] : startedFromWords(canonicalName(words[0] ?? "").replace(/\.exe$/u, ""), words, depth + 1)];
+    ...depth >= MAX_STARTED_TEXTS ? [[null]] : startedFromWords(canonicalName(words[0] ?? "").replace(/\.exe$/u, ""), words, depth + 1, source)];
   if (name === "invoke-expression") return args.length === 0 ? [] : text((after(/^-c/iu) ?? args).join(" "));
   if (name === "powershell" || name === "pwsh") {
     const encoded = after(/^-e(?:c|nc.*)?$/iu)?.[0];
@@ -1647,10 +1647,7 @@ function startedFromWords(name: string, argv: readonly string[], depth: number):
     return given === undefined || given.length === 0 ? [] : text(given.join(" "));
   }
   if (name === "cmd") {
-    if (args.length === 0) return [];
-    const given = after(/^\/[ck]$/iu);
-    if (given === undefined) return [[null]];
-    const { commands, exact } = cmdTextPrograms(given.join(" "));
+    const { commands, exact } = cmdTextPrograms(cmdRunWords(args) ?? [], source);
     return [...commands.flatMap(command), ...exact ? [] : [[null]]];
   }
   if (name === "start-process") {
@@ -1671,7 +1668,7 @@ function startedFromWords(name: string, argv: readonly string[], depth: number):
  * Every command the text starts, nested ones included, without its call operator. A word Ave cannot read is null; a null first word is a program it
  * cannot name. A bare `$x`, a value or a method call is no command. Undefined when the text itself cannot be read.
  */
-export function powerShellStartedCommands(parsed: ParsedPowerShellCommand, depth = 0): (string | null)[][] | undefined {
+export function powerShellStartedCommands(parsed: ParsedPowerShellCommand, depth = 0, source = parsed.command): (string | null)[][] | undefined {
   if (parsed.analysisLimited || parsed.syntax.pipelines === null) return undefined;
   const started: (string | null)[][] = [];
   // The reader takes the `&` of `$a = & $x` for a background sign and leaves `$x` alone, so there a word it cannot read may be the program.
@@ -1695,7 +1692,7 @@ export function powerShellStartedCommands(parsed: ParsedPowerShellCommand, depth
         const before = index > 0 ? pipeline.stages[index - 1]?.tokens : undefined;
         const piped = before?.length === 1 && before[0]?.kind === "word" && before[0].quoted ? literalWordValue(before[0]) : undefined;
         if (STARTS_ITS_ARGUMENT.has(name) && (unread > 0 && (named < 0 || unread < named) || name === "invoke-expression" && argv.length === 1 && piped === undefined)) started.push([null]);
-        else if (argv.every((word) => word !== null)) started.push(...startedFromWords(name, name === "invoke-expression" && argv.length === 1 ? [...argv, piped ?? ""] : argv, depth));
+        else if (argv.every((word) => word !== null)) started.push(...startedFromWords(name, name === "invoke-expression" && argv.length === 1 ? [...argv, piped ?? ""] : argv, depth, source));
       }
       for (const token of all) {
         if (token.kind === "word") token.nested.forEach(visit);

@@ -5396,15 +5396,15 @@ function checkPowerShellAstPaths(
     }
     return parts === undefined ? inspect(argument, effect, false, inCmdText || !FILESYSTEM_COMMANDS.has(program), grammar === "provider") : null;
   };
-  const inspectCmdText = (text: string | undefined, candidate: string): ShellPathPolicyViolation | null => {
-    const commands = text === undefined ? undefined : cmdTextCommands(text);
-    if (text === undefined || commands === undefined) return { kind: "dynamic-path", reason: "PowerShell path argument is unresolved", candidate };
+  const inspectCmdText = (given: readonly (string | undefined)[], candidate: string): ShellPathPolicyViolation | null => {
+    const known = given.filter((word) => word !== undefined);
+    const commands = known.length < given.length ? undefined : cmdTextCommands(known);
+    if (commands === undefined) return { kind: "dynamic-path", reason: "PowerShell path argument is unresolved", candidate };
+    const text = known.join(" ");
     let others = ` ${text} `;
     for (const words of commands) {
       if (words.some((word) => /^(?:cd|chdir|pushd|popd)$/iu.test(word))) return { kind: "dynamic-path", reason: LOCATION_REFUSAL, candidate };
-      let ran = words;
-      for (let at = cmdTextStart(ran); at !== undefined; at = cmdTextStart(ran)) ran = ran.slice(at);
-      const [program, ...rest] = ran;
+      const [program, ...rest] = words;
       // These run another command behind words of their own, and a name that keeps a slash may end at it.
       if (/^(?:call|for|if)$|\//iu.test(program ?? "")) return { kind: "dynamic-path", reason: "PowerShell path argument is unresolved", candidate };
       // What a PowerShell line may not start, its cmd text may not start either.
@@ -5492,7 +5492,7 @@ function checkPowerShellAstPaths(
     // `cmd /c` takes everything behind it as text. Its paths are judged word by word, and the text of a runtime value is unknown.
     const cmdWords = cmdText === undefined ? [] : nativeWords.slice(cmdText);
     if (cmdText !== undefined) {
-      const violation = inspectCmdText(cmdWords.every((word) => word !== undefined) ? cmdWords.join(" ") : undefined, command.text); if (violation) return violation;
+      const violation = inspectCmdText(cmdWords, command.text); if (violation) return violation;
     }
     let positional = 0;
     for (let index = 1; index < command.arguments.length; index += 1) {

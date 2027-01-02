@@ -3,7 +3,7 @@ import { matchesWindowsNativeBashEvent, windowsNativeInvocationFor } from "../pe
 import { isEnclosingPath } from "../permissions/enclosing-repository-discovery.js";
 import { randomUUID } from "node:crypto";
 import { readShellOptionValue as readOptionValue } from "../shared/shell-option-value.js";
-import { cmdTextPrograms } from "../shared/windows-native-command-operands.js";
+import { cmdRunWords, cmdTextPrograms } from "../shared/windows-native-command-operands.js";
 import { classifySedArgumentSlots } from "../shared/shell-sed-arguments.js";
 import { literalShellBodies, packageCallBodies, type LiteralBodyBudget } from "../shared/shell-literal-bodies.js";
 import { basename as hostBasename, dirname as hostDirname, isAbsolute, join, posix, sep, win32 } from "node:path";
@@ -2580,11 +2580,11 @@ function deletedFolders(verb: string, argv: readonly string[]): string[] {
   // Windows npx hands its text to cmd.
   const call = packageCallBodies(argv).find((entry) => entry.dialect === "powershell");
   if (name !== "cmd" && !call) return [];
-  const body = call?.text ?? args.slice(args.findIndex((arg) => /^\/{1,2}[ck]$/iu.test(arg)) + 1).join(" ");
+  const text = call ? [call.text] : cmdRunWords(args) ?? args;
   let entered = "";
   let named = "";
   // A cmd started inside the text is read in the same pass, however deep.
-  return cmdTextPrograms(body).commands.flatMap(([head = "", ...words]) => {
+  return cmdTextPrograms(text).commands.flatMap(([head = "", ...words]) => {
     const switches = words.filter((word) => /^(?:\/{1,2}[a-z](?::[a-z-]*)?)+$/iu.test(word));
     const operands = words.filter((word) => word !== "" && !switches.includes(word));
     if (/^(?:cd|chdir|pushd)$/iu.test(head)) entered = named = operands[0] ?? "";
