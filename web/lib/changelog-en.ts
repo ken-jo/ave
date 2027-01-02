@@ -81,6 +81,13 @@ const EN: Record<string, EnBlock[]> = {
           ]
         },
         {
+          title: "A build behind a time limit or a variable runs without a question too",
+          points: [
+            "`timeout 60 npm test`, `nice npm test` and `env CI=1 npm test` are judged like `npm test`, also in a schedule that can change files.",
+            "A variable that changes which program starts, such as `PATH`, still asks."
+          ]
+        },
+        {
           title: "Auto review makes edits that can be undone at once",
           points: [
             "A change to a project file that Ave can undo no longer waits for the reviewing model, as in Default."
@@ -121,12 +128,13 @@ const EN: Record<string, EnBlock[]> = {
           ]
         },
         {
-          title: "Ave started without a window and command-line runs can send a project file",
+          title: "With nobody there, a command can read a web address or send project files",
           points: [
-            "This is for a command in the isolated shell that only sends ordinary files of the project. For a message you send to an Ave that was started without a window, the connection rule of the mode applies: Default refuses it, in Auto review the review model decides, and Allow runs it.",
-            "A command-line run started with `--exec-approve=allow` sends only to addresses that are already allowed. Secret files are not sent.",
-            "A command that also does something else is refused, and the model is told to send the file on its own. After both outside content and a file were read, only a run started with `--exec-approve=allow` still sends.",
-            "This does not cover schedules or a chat whose window is closed."
+            "This is for schedules and for Ave started without a window, when one `curl`, `wget` or PowerShell web command in the isolated shell only gets what an address holds or only sends ordinary files of the project.",
+            "The connection rule of the mode applies: Default refuses it, in Auto review the review model decides, and Allow runs it. For a template, the command must also be in the list you confirmed.",
+            "A command-line run does it only when started with `--exec-approve=allow`, and sends files only to addresses that are already allowed.",
+            "Secret files, protected files and files outside the project are not sent. A command that also does something else is refused.",
+            "After both outside content and a file were read, and in Auto review after a file alone, only a run started with `--exec-approve=allow` still does it."
           ]
         },
         {
@@ -136,10 +144,11 @@ const EN: Record<string, EnBlock[]> = {
           ]
         },
         {
-          title: "An address of this computer that you type yourself is opened without a card",
+          title: "An address of this computer or your home network that you type yourself is opened without a card",
           points: [
-            "Type an address such as `http://localhost:3000`, or paste one address alone, and Ave can open it in that conversation.",
-            "An address pasted together with other text does not count."
+            "Type an address such as `http://localhost:3000` or `http://192.168.0.5:3000`, or paste one address alone, and Ave can open it in that conversation, also with a `curl` or `wget` that only gets what it holds.",
+            "An address pasted together with other text does not count.",
+            "An address in a message from your paired phone counts too. A schedule opens an address that you wrote in its task. Open and save a schedule once if you already had it or if an agent proposed it."
           ]
         },
         {
@@ -167,6 +176,36 @@ const EN: Record<string, EnBlock[]> = {
           title: "A goal that goes on by itself is judged like your own message",
           points: [
             "Each step follows the same approval rules as a message you send in that chat. A goal goes on only while a window shows its chat."
+          ]
+        },
+        {
+          title: "A card you have not answered stays open",
+          points: [
+            "Approval and question cards used to close after five minutes. They now wait for your answer.",
+            "In Settings → Permissions you can let them close after 1, 5 or 10 minutes. The setting also holds for the cards of command-line runs. It replaces the time for when you are away: a time you saved there is carried over to the nearest choice, and one over 10 minutes becomes never.",
+            "In a schedule that no window shows, the model chooses by itself instead of asking."
+          ]
+        },
+        {
+          title: "You can close a file or folder for reading",
+          points: [
+            "Save `Read(path)` as a deny rule, and Ave does not read or search that file, in every approval mode, with a person there or not.",
+            "On macOS and Linux, saved `Read` and `Edit` deny rules also hold for isolated commands, scripts and tests, and for isolated extensions and MCP servers. On Windows they hold for Ave’s file tools.",
+            "A command without isolation is refused only when it names the file. What you open or attach yourself, and versions stored in Git, are not covered."
+          ]
+        },
+        {
+          title: "With nobody there, programs in the isolated shell cannot open secret files",
+          points: [
+            "This holds for schedules and command-line runs on macOS and Linux, for files such as `.env`, private keys and stored sign-ins. The result of the command names the file and the reason.",
+            "`.npmrc` stays open, because package managers need it."
+          ]
+        },
+        {
+          title: "Saved rules and the check of deletions also see a command inside another one",
+          points: [
+            "Saved ask and deny rules also apply to a command wrapped in another shell, such as `cmd /c git push`.",
+            "A deletion that picks files by name, such as `find . -name '*.pyc' -delete`, follows the same rules as `rm`, so Allow runs it without a card."
           ]
         },
         {
@@ -283,8 +322,17 @@ const EN: Record<string, EnBlock[]> = {
         {
           title: "A schedule can change the files of its project",
           points: [
-            "With “Can change files in this project” on, a schedule changes, deletes and moves files of that project without a question, also with nobody there, where Ave can undo the change.",
+            "With “Can change files in this project” on, a schedule changes, deletes and moves files of that project without a question, also with nobody there. With its file tools it makes only changes that Ave can undo.",
             "Protected files, secret files and files outside the project stay as they are. Only a person can turn the switch on, in Ave’s own window."
+          ]
+        },
+        {
+          title: "A schedule can run the builds and tests of its project",
+          points: [
+            "With “Can change files in this project” on, a schedule runs builds, tests and scripts in the isolated shell, in every approval mode. This also holds for schedules that had the switch on already.",
+            "Ave cannot undo what a build or a script changes.",
+            "New network connections follow the approval mode, so Default refuses `npm install`.",
+            "On Windows, scheduled builds and tests with nobody there are not available yet."
           ]
         },
         {
@@ -312,6 +360,22 @@ const EN: Record<string, EnBlock[]> = {
           points: [
             "Connect it over Tailscale or ngrok in Settings → Connections and send it work for the folders you allowed.",
             "You can also open Ave on that computer in a window of its own."
+          ]
+        },
+        {
+          title: "Answer approval cards and questions on the phone page",
+          points: [
+            "Open a conversation on a phone paired with this computer, allow or refuse its approval cards and answer its questions there. The first answer counts, in the window or on the phone.",
+            "A text message you send from the phone during an answer waits and runs afterwards. The page shows how many messages wait, and lets you run that conversation’s commands without isolation.",
+            "Changes of the mode or the rules, installing extensions and pairing can only be allowed at the computer; the phone can deny them. A page that may only send messages gets no cards."
+          ]
+        },
+        {
+          title: "Turn isolation off from another computer of your own",
+          points: [
+            "From a paired computer of your own you can run one conversation’s commands without isolation, or change the isolation of shell commands and extensions in Settings → Permissions.",
+            "Isolation that you turned off for a conversation comes back when the pairing ends. A change in the settings stays.",
+            "The approval mode, rules, installing extensions and pairing are changed only at the computer itself."
           ]
         },
         {
@@ -445,6 +509,13 @@ const EN: Record<string, EnBlock[]> = {
           ]
         },
         {
+          title: "A sub-agent stopped by a passing provider error goes on where it stopped",
+          points: [
+            "If the connection breaks or the provider is overloaded, Ave keeps the sub-agent, and it can go on from its saved conversation. Tool calls that had finished do not run again.",
+            "An error that does not pass, such as a wrong key, still ends it."
+          ]
+        },
+        {
           title: "A template’s task reads its own files after outside content",
           points: [
             "The file tool was refused there while a command such as `cat` went on. Both work now."
@@ -520,7 +591,7 @@ const EN: Record<string, EnBlock[]> = {
           title: "The time limit of a command stands still while Ave asks about a new host",
           points: [
             "Before, the command could end before you had answered the card.",
-            "One command waits for answers up to 15 minutes in all. If nobody answers, the connection is refused and the command’s result names the host."
+            "If you let cards close, one command waits for answers up to 15 minutes in all. If nobody answers, the connection is refused and the command’s result names the host."
           ]
         },
         {
