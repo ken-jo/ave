@@ -454,7 +454,7 @@ fn replace(
         require(chunks.is_none())?;
         return super::session_delete::update_marker(home_hex.ok_or(REFUSED)?, message, grant);
     }
-    if message.starts_with("session-delete-v1\n") {
+    if message.starts_with("session-delete-v1\n") || message.starts_with("session-delete-v2\n") {
         require(chunks.is_none())?;
         return super::session_delete::retire_session(home_hex.ok_or(REFUSED)?, message, grant);
     }

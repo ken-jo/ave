@@ -459,10 +459,12 @@ export function bindWindowsSessionDeletion(home: string, sessionId: string) {
   const parent = journalDirectory(sessions);
   const directory = journalDirectory(checkpoints);
   if (!parent) throw new Error("Unverified session deletion");
-  const message = ["session-delete-v1", seal.sid, seal.rootIdentity, parent, sessionId,
+  // Seal the folder before any other artifact cleanup awaits. Absence is a precondition too.
+  const folder = directory ? journalDirectory(join(checkpoints, sessionId), true) : "";
+  const message = ["session-delete-v2", seal.sid, seal.rootIdentity, parent, sessionId,
     regularIdentity(join(sessions, `.${sessionId}.deleted`)), directory,
     directory ? regularIdentity(join(checkpoints, `${sessionId}.transfer`)) : "",
-    regularIdentity(join(sessions, `${sessionId}.meta.json`)), regularIdentity(transcript),
+    regularIdentity(join(sessions, `${sessionId}.meta.json`)), regularIdentity(transcript), folder,
   ].join("\n");
   return () => publish(transcript, "", () => message);
 }
@@ -477,7 +479,7 @@ export function bindWindowsCheckpointRetirement(home: string, sessionId: string,
   const checkpoints = join(sessions, ".checkpoints");
   const folder = join(checkpoints, sessionId);
   const parents = () => {
-    const identities = [sessions, checkpoints, folder].map(journalDirectory);
+    const identities = [sessions, checkpoints, folder].map(path => journalDirectory(path));
     if (identities.some(item => !item)) throw new Error("Unverified checkpoint identity");
     return identities;
   };
@@ -610,11 +612,11 @@ export function bindWindowsSessionAppend(home: string, sessionId: string, target
   };
 }
 
-function journalDirectory(path: string): string {
-  const item = windowsHandleMetadata(path);
+function journalDirectory(path: string, withClock = false): string {
+  const item = windowsHandleMetadata(path, withClock);
   if (!item && !lstatSync(path, { throwIfNoEntry: false })) return "";
-  if (!item || (item.attributes & 0x410) !== 0x10) throw new Error("Unverified journal directory");
-  return windowsObjectKey(item);
+  if (!item || (item.attributes & 0x410) !== 0x10 || (withClock && !item.changeTime)) throw new Error("Unverified journal directory");
+  return withClock ? `${windowsObjectKey(item)}:${item.changeTime}` : windowsObjectKey(item);
 }
 
 /** The result text and its recovery metadata must spend one grant. The core

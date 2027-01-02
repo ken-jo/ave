@@ -1443,7 +1443,10 @@ describe("SessionRepository", () => {
 
     it.runIf(process.platform === "win32").each(["commit", "refuse", "lost receipt"])("delegates deletion once with the transcript last on %s", async phase => {
       const checkpoints = join(dir, "sessions", ".checkpoints");
-      mkdirSync(checkpoints, { recursive: true });
+      const folder = join(checkpoints, id);
+      const snapshot = join(folder, "1.jsonl");
+      mkdirSync(folder, { recursive: true });
+      writeFileSync(snapshot, "original");
       const transfer = join(checkpoints, `${id}.transfer`);
       const metadata = join(dir, "sessions", `${id}.meta.json`);
       const marker = join(dir, "sessions", `.${id}.deleted`);
@@ -1467,12 +1470,13 @@ describe("SessionRepository", () => {
           }
           return "C";
         }
-        expect([fields[0], fields[4], fields.length]).toEqual(["session-delete-v1", id, 10]);
-        for (const index of [5, 7, 8, 9]) expect(fields[index]).toMatch(/^0x[\da-f]{16}:0x[\da-f]{32}:0x[\da-f]{16}$/u);
+        expect([fields[0], fields[4], fields.length]).toEqual(["session-delete-v2", id, 11]);
+        for (const index of [5, 7, 8, 9, 10]) expect(fields[index]).toMatch(/^0x[\da-f]{16}:0x[\da-f]{32}:0x[\da-f]{16}$/u);
+        expect(readFileSync(snapshot, "utf8")).toBe("original");
         expect(readFileSync(marker, "utf8")).toBe("true\n");
         if (phase === "refuse") throw new Error("refused");
         grant();
-        for (const path of [transfer, metadata, target]) renameSync(path, `${path}.removed`);
+        for (const path of [folder, transfer, metadata, target]) renameSync(path, `${path}.removed`);
         if (phase === "lost receipt") throw new Error("lost");
         return "C";
       });
@@ -1482,11 +1486,40 @@ describe("SessionRepository", () => {
       else await expect(deletion).rejects.toMatchObject({ code: "AVE_RENAME_UNCONFIRMED" });
       const requests = replace.mock.calls.map(([message]) => message.split("\n"));
       expect(requests.map(([kind]) => kind)).toEqual(phase === "refuse"
-        ? ["session-marker-v1", "session-delete-v1", "session-marker-v1"]
-        : ["session-marker-v1", "session-delete-v1"]);
+        ? ["session-marker-v1", "session-delete-v2", "session-marker-v1"]
+        : ["session-marker-v1", "session-delete-v2"]);
       if (phase === "refuse") expect(requests[2][6]).toBe(requests[1][5]);
       expect(existsSync(marker)).toBe(phase !== "refuse");
-      for (const path of [transfer, metadata, target]) expect(existsSync(path)).toBe(phase === "refuse");
+      for (const path of [snapshot, transfer, metadata, target]) expect(existsSync(path)).toBe(phase === "refuse");
+    });
+
+    it.runIf(process.platform === "win32")("rejects a checkpoint junction before deleting any artifacts", async () => {
+      const sessions = join(dir, "sessions");
+      const marker = join(sessions, `.${id}.deleted`);
+      const checkpoints = join(sessions, ".checkpoints");
+      const folder = join(checkpoints, id);
+      const unrelated = join(temp, "unrelated");
+      mkdirSync(unrelated);
+      mkdirSync(checkpoints, { recursive: true });
+      writeFileSync(join(unrelated, "1.jsonl"), "history");
+      writeFileSync(target, "original");
+      await fsPromises.symlink(unrelated, folder, "junction");
+      try {
+        const replace = mockSessionWrites().mockImplementation(async (message, grant) => {
+          const fields = message.split("\n");
+          expect(fields[0]).toBe("session-marker-v1");
+          grant();
+          if (fields[5] === "mark") writeFileSync(marker, "true\n", { flag: "wx" });
+          else renameSync(marker, `${marker}.cleared`);
+          return "C";
+        });
+        await expect(repository.deleteSession(id)).rejects.toThrow("Unverified journal directory");
+        expect(replace.mock.calls.map(([message]) => message.split("\n")[5])).toEqual(["mark", "clear"]);
+        expect(readFileSync(target, "utf8")).toBe("original");
+        expect(readFileSync(join(folder, "1.jsonl"), "utf8")).toBe("history");
+      } finally {
+        await fsPromises.unlink(folder);
+      }
     });
 
     it.runIf(process.platform === "win32")("blocks deletion when permission to publish the marker is withdrawn", async () => {
@@ -1923,7 +1956,10 @@ describe("SessionRepository", () => {
     expect(metadataIfReadable(reopened.readSessionMetadataStrict(sessionId))).toMatchObject({ sessionKind: "main", title: "Saved conversation" });
     expect(reopened.listSessions()).toMatchObject([{ id: sessionId, title: "Saved conversation" }]);
 
+    await reopened.saveCheckpointSnapshot(sessionId, 1, [first]);
+    expect(reopened.loadCheckpointSnapshot(sessionId, 1)).toEqual([first]);
     await reopened.deleteSession(sessionId);
+    expect(reopened.loadCheckpointSnapshot(sessionId, 1)).toBeNull();
     expect(repository.loadSession(sessionId)).toBeNull();
     expect(metadataIfReadable(repository.readSessionMetadataStrict(sessionId))).toBeNull();
     expect(repository.listSessions()).toEqual([]);

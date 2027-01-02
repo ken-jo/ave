@@ -1,9 +1,10 @@
-//! Manage the deletion marker and remove the three fixed session leaves.
+//! Manage the deletion marker and remove the fixed session leaves and snapshots.
 //! A surviving transcript is the recovery signal for an interrupted deletion.
 use super::{
     admission,
     descriptor::RawAcl,
     handles::*,
+    identity::Identity,
     replace::{
         SessionDataOwner, home_and_user, open_directory, private_acl, regular, stamp,
         valid_session_id, verify_sessions,
@@ -132,6 +133,41 @@ pub(super) fn update_marker(home: &str, message: &str, grant: impl FnOnce() -> b
     Ok(b'C')
 }
 
+// A session checkpoint folder is flat. Never recurse into an unexpected
+// directory, follow links, or treat an arbitrary file as a snapshot.
+fn pin_checkpoint(creation: &Creation, folder: &Handle, name: &[u16]) -> Result<Handle> {
+    let leaf = String::from_utf16(name).map_err(|_| REFUSED)?;
+    require(
+        leaf == "history-pending.json"
+            || leaf.strip_suffix(".jsonl").is_some_and(|number| {
+                number.parse::<u64>().is_ok_and(|n| {
+                    (1..=9_007_199_254_740_991).contains(&n) && n.to_string() == number
+                })
+            }),
+    )?;
+    creation
+        .relative(
+            &HomeOpen {
+                access: READ_ONLY | DELETE,
+                share: SHARE_READ,
+                disposition: OPEN,
+                directory: false,
+                no_reparse: true,
+            },
+            folder,
+            name,
+            false,
+            REFUSED,
+        )?
+        .ok_or_else(|| REFUSED.into())
+}
+
+fn checkpoint_stamp(file: &Handle, user: &Identity, parent: &RawAcl) -> Result<String> {
+    regular(file)?;
+    private_acl(read_descriptor(file)?.1, user, Some((parent, false)))?;
+    stamp(file)
+}
+
 pub(super) fn retire_session(
     home: &str,
     message: &str,
@@ -140,7 +176,7 @@ pub(super) fn retire_session(
     require(message.len() <= 2048 && message.is_ascii())?;
     let fields = message.split('\n').collect::<Vec<_>>();
     let [
-        "session-delete-v1",
+        version,
         sid,
         root_id,
         sessions_id,
@@ -150,9 +186,16 @@ pub(super) fn retire_session(
         transfer_id,
         metadata_id,
         transcript_id,
+        tail @ ..,
     ] = fields.as_slice()
     else {
         return Err(REFUSED.into());
+    };
+    // The original operation never grants authority over a checkpoint folder.
+    let folder_id = match (*version, tail) {
+        ("session-delete-v1", []) => None,
+        ("session-delete-v2", [value]) => Some(*value),
+        _ => return Err(REFUSED.into()),
     };
     require(valid_session_id(id) && id.len() + ".meta.json".len() <= 255)?;
     require((*id == SUGGESTIONS) == marker_id.is_empty())?;
@@ -178,6 +221,25 @@ pub(super) fn retire_session(
     };
     let checkpoints = open_checkpoints()?;
     require(checkpoints.is_none() == checkpoints_id.is_empty())?;
+    let open_folder = || {
+        let (Some(parent), Some(_)) = (&checkpoints, folder_id) else {
+            return Ok(None);
+        };
+        creation.relative(
+            &HomeOpen {
+                access: READ_ONLY | TRAVERSE | DELETE,
+                share: SHARE_READ,
+                disposition: OPEN,
+                directory: true,
+                no_reparse: true,
+            },
+            parent,
+            &ascii(id),
+            true,
+            REFUSED,
+        )
+    };
+    let folder = open_folder()?;
     let open = |parent: Option<&Handle>, suffix: &str| -> Result<Option<Handle>> {
         let Some(parent) = parent else {
             return Ok(None);
@@ -213,7 +275,7 @@ pub(super) fn retire_session(
     let transcript = open(parent, ".jsonl")?;
     let owner = SessionDataOwner::default();
     let metadata_owner = SessionDataOwner::default();
-    let verify = || -> Result<()> {
+    let verify = || -> Result<Option<RawAcl>> {
         chain.verify()?;
         let acl = verify_sessions(root, root_id, &sessions, sessions_id, &user)?;
         let checkpoint_acl = if let Some(dir) = &checkpoints {
@@ -261,11 +323,38 @@ pub(super) fn retire_session(
         }
         check(&transfer, transfer_id, ".transfer", checkpoint_acl.as_ref())?;
         check(&metadata, metadata_id, ".meta.json", Some(&acl))?;
-        check(&transcript, transcript_id, ".jsonl", Some(&acl))
+        check(&transcript, transcript_id, ".jsonl", Some(&acl))?;
+        if let Some(dir) = &folder {
+            require(stamp(dir)? == folder_id.ok_or(REFUSED)?)?;
+            let acl = checkpoint_acl.as_ref().ok_or(REFUSED)?;
+            return private_acl(admission::read(dir)?.1, &user, Some((acl, true))).map(Some);
+        }
+        require(folder_id.is_none_or(str::is_empty) && open_folder()?.is_none())?;
+        Ok(None)
     };
-    verify()?;
+    let mut snapshots = Vec::new();
+    if let Some(acl) = verify()? {
+        let dir = folder.as_ref().ok_or(REFUSED)?;
+        for name in entries(dir)? {
+            let file = pin_checkpoint(&creation, dir, &name)?;
+            let identity = checkpoint_stamp(&file, &user, &acl)?;
+            snapshots.push((file, identity));
+        }
+    }
     require(grant())?;
-    verify()?;
+    if let Some(acl) = verify()? {
+        let dir = folder.as_ref().ok_or(REFUSED)?;
+        // All observed files remain pinned. An addition must also veto the
+        // operation before any snapshot is retired.
+        require(entries(dir)?.len() == snapshots.len())?;
+        for (file, identity) in &snapshots {
+            require(checkpoint_stamp(file, &user, &acl)? == *identity)?;
+        }
+        for (file, _) in snapshots {
+            require(discard_home_entry(&file))?;
+        }
+        require(discard_home_entry(dir))?;
+    }
     // Stop at the first failure. Never advance the transcript commit point
     // while another observed leaf is still awaiting removal.
     for file in [transfer, metadata, transcript].into_iter().flatten() {
@@ -367,17 +456,71 @@ pub(super) fn exercise(home: &str, dir: &std::path::Path, proof: &str) -> std::i
     assert_eq!(fs::read(&transfer)?, b"evidence");
     assert_eq!(fs::read(&metadata)?, b"replaced");
     assert_eq!(fs::read(&transcript)?, b"original");
+    let folder = checkpoints.join(id);
+    let snapshot = folder.join("1.jsonl");
+    let pending = folder.join("history-pending.json");
+    let current = || {
+        format!(
+            "{}\n{}",
+            request().replacen("session-delete-v1", "session-delete-v2", 1),
+            version(&folder)
+        )
+    };
+    let absent = current();
+    fs::create_dir(&folder)?;
+    fs::write(&snapshot, b"history")?;
+    fs::write(&pending, b"recovery")?;
+    assert_eq!(replace_configuration(home, &absent, invalid), b'X');
+    let old = current();
+    let moved = checkpoints.join("unrelated");
+    crate::faults::move_fixture_entry(&folder, &moved)?;
+    fs::create_dir(&folder)?;
+    assert_eq!(replace_configuration(home, &old, invalid), b'X');
+    crate::faults::remove_fixture_directory(&folder)?;
+    crate::faults::move_fixture_entry(&moved, &folder)?;
+    let link = dir.join("other-history");
+    crate::faults::link_fixture_entry(&snapshot, &link)?;
+    assert_eq!(replace_configuration(home, &current(), invalid), b'X');
+    crate::faults::unlink_fixture_entry(&link)?;
+    let unknown = folder.join("keep");
+    fs::write(&unknown, b"unknown")?;
+    assert_eq!(replace_configuration(home, &current(), invalid), b'X');
+    crate::faults::unlink_fixture_entry(&unknown)?;
+    let nested = folder.join("3.jsonl");
+    fs::create_dir(&nested)?;
+    assert_eq!(replace_configuration(home, &current(), invalid), b'X');
+    crate::faults::remove_fixture_directory(&nested)?;
+    assert_eq!(replace_configuration(home, &current(), || false), b'X');
+    let late = folder.join("2.jsonl");
     assert_eq!(
-        replace_configuration(home, &request(), || {
+        replace_configuration(home, &current(), || {
+            fs::write(&late, b"new").unwrap();
+            true
+        }),
+        b'X'
+    );
+    assert_eq!(fs::read(&snapshot)?, b"history");
+    assert_eq!(fs::read(&pending)?, b"recovery");
+    assert_eq!(fs::read(&late)?, b"new");
+    assert_eq!(fs::read(&transcript)?, b"original");
+    assert_eq!(
+        replace_configuration(home, &current(), || {
+            assert!(fs::write(&snapshot, b"overwritten").is_err());
+            assert!(crate::faults::move_fixture_entry(&folder, &moved).is_err());
             assert!(fs::write(&marker, b"null\n").is_err());
             assert!(crate::faults::move_fixture_entry(&transcript, &dir.join("moved")).is_err());
             true
         }),
         b'C'
     );
-    assert!(!transfer.exists() && !metadata.exists() && !transcript.exists());
+    assert!(!folder.exists() && !transfer.exists() && !metadata.exists() && !transcript.exists());
     assert_eq!(fs::read(&marker)?, b"true\n");
+    assert_eq!(replace_configuration(home, &current(), || true), b'C');
+    // A legacy request must not acquire the new directory capability.
+    fs::create_dir(&folder)?;
+    fs::write(&snapshot, b"later")?;
     assert_eq!(replace_configuration(home, &request(), || true), b'C');
+    assert_eq!(fs::read(&snapshot)?, b"later");
     let prune = update("clear");
     assert_eq!(
         replace_configuration(home, &prune, || {

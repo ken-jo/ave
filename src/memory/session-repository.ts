@@ -3812,10 +3812,10 @@ export class SessionRepository {
       const removeFiles = this.prepareSessionDeletion(sessionId);
       await deleteCodeCheckpoints(sessionId);
       await deleteHeldResults(sessionId);
-      for (const dir of [join(this.sessionsDir, sessionId), join(this.checkpointsDir, sessionId), join(this.aveDir, "diff-cache", sessionId)]) {
-        const remove = () => rm(dir, { recursive: true, force: true });
-        await platformHost.retryTransientLock(remove, 3);
-      }
+      const removeFolder = (dir: string) => platformHost.retryTransientLock(() => rm(dir, { recursive: true, force: true }), 3);
+      await removeFolder(join(this.sessionsDir, sessionId));
+      if (!removeFiles) await removeFolder(join(this.checkpointsDir, sessionId));
+      await removeFolder(join(this.aveDir, "diff-cache", sessionId));
       await this.deleteSessionSearchSource(sessionId, async () => {
         const transcript = join(this.sessionsDir, `${sessionId}.jsonl`);
         if (removeFiles) await removeFiles();
