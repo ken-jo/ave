@@ -1,3 +1,4 @@
+import { GIT_CONTROL_ENTRIES } from "../permissions/sensitive-paths.js";
 import { foldersOfClosedFiles } from "../permissions/closed-file-folders.js";
 import { closedSecretFiles, linuxSecretFileRows } from "../permissions/unattended-secret-files.js";
 import { hostExecutable } from "../main/host-resources.js";
@@ -31,7 +32,7 @@ import { captureShellWorkingDirectoryIdentity, sameShellWorkingDirectoryIdentity
 import { policyFloorRow } from "../permissions/policy-model.js";
 import { detectMxcShellCapability } from "../permissions/sandbox-capability.js";
 import { prepareSandboxBareRepositoryCleanup } from "../permissions/sandbox-bare-repository-cleanup.js";
-import { buildMandatorySandboxWritePolicy, buildSeatbeltSandboxWritePolicy, GIT_CONTROL_ENTRIES, gitEntryIdentity, restrictSandboxGitControlSnapshot } from "../permissions/sandbox-write-policy.js";
+import { buildMandatorySandboxWritePolicy, buildSeatbeltSandboxWritePolicy, gitEntryIdentity, restrictSandboxGitControlSnapshot } from "../permissions/sandbox-write-policy.js";
 import { startMxcLinuxShell } from "../sandbox/linux-container-shell.js";
 import { errorMessage } from "../shared/error-message.js";
 import type { MxcReleasedCommand } from "../permissions/mxc-extension-protocol.js";

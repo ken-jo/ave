@@ -110,6 +110,8 @@ export interface EverydayGitFacts {
   absent: (path: string) => boolean;
 }
 export interface ShellExecutionFacts {
+  /** The command runs on another computer, whose system is not known. */
+  otherComputer?: true;
   dialect: "bash";
   environment: Readonly<Record<string, string | undefined>>;
   readonly windowsNativeInvocation?: WindowsNativeInvocation;
