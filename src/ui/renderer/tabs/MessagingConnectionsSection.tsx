@@ -117,9 +117,7 @@ function MessagingConnectionCatalog({ api, connection, rowId }: {
       )}
       {docsUrl && (
         <Button
-          size="sm"
           variant="ghost"
-          className="h-7 px-2 text-micro"
           onClick={() => void api.openExternalUrl(docsUrl)}
           data-testid={`${rowId}:docs`}
         >

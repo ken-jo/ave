@@ -60,7 +60,7 @@ export function ZoomControls() {
       <Button type="button" variant="outline" size="icon" aria-label={t("appearanceTab.shortcutLabel", { label: t("be_main.menuZoomIn"), shortcut: zoomShortcut("menu.zoomIn") })} disabled={level === MAX_ZOOM_LEVEL} onClick={() => run("in")}>+</Button>
       <Button type="button" variant="ghost" size="sm" aria-label={t("appearanceTab.shortcutLabel", { label: t("be_main.menuResetZoom"), shortcut: zoomShortcut("menu.resetZoom") })} disabled={level === 0} onClick={() => run("reset")}>{t("appearanceTab.zoomReset")}</Button>
     </fieldset>
-    {failed && <p role="alert" className="text-dense text-destructive">{t("appearanceTab.fontSaveFailed")}</p>}
+    {failed && <p role="alert" className="text-dense ave-mark-destructive">{t("appearanceTab.fontSaveFailed")}</p>}
   </div>;
 }
 

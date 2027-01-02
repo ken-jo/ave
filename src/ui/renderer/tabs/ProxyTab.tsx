@@ -117,7 +117,7 @@ export function ProxyTab(access: ProxySettingAccess): ReactElement {
       <SettingsPageHeader title={t("settingsContent.tabProxy")} description={t("proxyTab.description")} />
       <SettingsSection id={SECTION} data-settings-section="proxy-connection">
         {widenedFrom !== null ? (
-          <p className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-dense" data-testid="proxy-widened">
+          <p className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-dense" data-testid="proxy-widened">
             {t("proxyTab.widened")}{widenedFrom === "off" ? ` ${t("proxyTab.widenedOff")}` : ""}
           </p>
         ) : null}
@@ -174,10 +174,10 @@ export function ProxyTab(access: ProxySettingAccess): ReactElement {
                 placeholder=".example.internal, 10.0.0.0/8" onChange={(event) => change({ bypass: event.target.value })} />
             </Field>
             <div className="flex flex-wrap items-center gap-2">
-              <Button type="submit" size="sm" className="h-7 px-3 text-body-sm" disabled={busy} data-testid="proxy-save">{t("proxyTab.save")}</Button>
-              <Button type="button" size="sm" variant="outline" className="h-7 px-3 text-body-sm" disabled={busy || !draft.address.trim()} data-testid="proxy-check" onClick={() => void check()}>{t("proxyTab.check")}</Button>
+              <Button type="submit" disabled={busy} data-testid="proxy-save">{t("proxyTab.save")}</Button>
+              <Button type="button" variant="outline" disabled={busy || !draft.address.trim()} data-testid="proxy-check" onClick={() => void check()}>{t("proxyTab.check")}</Button>
               {view?.hasCredentials ? (
-                <Button type="button" size="sm" variant="outline" className="h-7 px-3 text-body-sm" disabled={busy} data-testid="proxy-clear-password"
+                <Button type="button" variant="outline" disabled={busy} data-testid="proxy-clear-password"
                   onClick={() => void save({ clearCredentials: true }, t("proxyTab.passwordRemoved")).then((saved) => { if (saved) setEdited(({ username: _username, password: _password, ...rest }) => rest); })}>
                   {t("proxyTab.clearPassword")}
                 </Button>
@@ -186,12 +186,12 @@ export function ProxyTab(access: ProxySettingAccess): ReactElement {
           </form>
         ) : null}
         {mode === "manual" && view?.passwordHeldBack && error === null && message === null ? (
-          <p role="alert" className="rounded-md bg-muted/(--opacity-light) px-3 py-2 text-dense text-destructive" data-testid="proxy-held-back">{t("proxyTab.heldBack")}</p>
+          <p role="alert" className="rounded-md bg-muted/(--opacity-light) px-3 py-2 text-dense ave-mark-destructive" data-testid="proxy-held-back">{t("proxyTab.heldBack")}</p>
         ) : null}
-        {error !== null ? <p role="alert" className="rounded-md bg-muted/(--opacity-light) px-3 py-2 text-dense text-destructive" data-testid="proxy-error">{error}</p> : null}
+        {error !== null ? <p role="alert" className="rounded-md bg-muted/(--opacity-light) px-3 py-2 text-dense ave-mark-destructive" data-testid="proxy-error">{error}</p> : null}
         {message !== null ? (
           <p role="status" data-testid="proxy-message" className={cn("rounded-md bg-muted/(--opacity-light) px-3 py-2 text-dense",
-            message.tone === "success" ? "text-success" : message.tone === "warning" ? "text-warning" : "text-destructive")}>{message.text}</p>
+            message.tone === "success" ? "ave-mark-success" : message.tone === "warning" ? "ave-mark-warning" : "ave-mark-destructive")}>{message.text}</p>
         ) : null}
         {mode === "system" && view !== null && view.settings.mode === "system" ? (
           <div className="space-y-0.5 rounded-md bg-muted/(--opacity-light) px-3 py-2 text-dense" data-testid="proxy-route">

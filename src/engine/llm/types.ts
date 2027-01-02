@@ -537,8 +537,10 @@ export interface InvalidToolCallInput {
    * both a value that was never text (a number, a boolean, an array) and text
    * that parsed cleanly into a non-object such as `[1,2,3]`.
    * `unknown-tool` — the request did not offer a tool of this name.
+   * `over-limit` — the answer held more calls than one round may run.
+   * `not-run` — a connected program announced the call but did not hand it over whole.
    */
-  reason: "unparsable-json" | "non-object" | "unknown-tool";
+  reason: "unparsable-json" | "non-object" | "unknown-tool" | "over-limit" | "not-run";
   /** Length of the emitted arguments before bounding. */
   rawChars: number;
 }
@@ -574,6 +576,8 @@ export type StreamEvent =
   | {
       type: "message_complete";
       stopReason: "end_turn" | "tool_use" | "max_tokens";
+      /** A connected program did not say that these are all calls of its answer. */
+      callsMayBeMissing?: true;
       usage?: TokenUsage;
       /** Separate non-billable subscription telemetry for this provider round. */
       subscriptionUsage?: SubscriptionUsageTelemetry;

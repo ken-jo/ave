@@ -42,11 +42,13 @@ it("places only the compact five-file summary above the composer and its status 
   expect(summary.querySelector("[data-diff-kind]")).toBeNull();
   expect(screen.queryByTestId("turn-change-review")).toBeNull();
 });
-it("opens command management directly from the footer and announces running commands", async () => {
+it("opens command management directly from the action row and announces running commands", async () => {
   const user = userEvent.setup();
   const { api } = await summaryApp();
   await settledSummary(api);
-  const footer = within(screen.getByTestId("iab-sandbox-row"));
+  // The running count has its own place in the action row, which is always there: its coming moves neither the box nor its cells.
+  const footer = within(screen.getByTestId("iab-shell-tasks-slot"));
+  expect(screen.getByTestId("input-action-bar")).toContainElement(screen.getByTestId("iab-shell-tasks-slot"));
   const commands = footer.getByRole("button", { name: t("shellTasks.title") });
   expect(screen.queryByTestId("composer-shortcuts-button")).toBeNull();
   commands.focus();

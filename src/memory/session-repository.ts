@@ -1,7 +1,9 @@
+import { ensureSessionDirectory } from "./session-directory.js";
+import { preserveRecoveryCopy } from "../lib/recovery-copy.js";
 import { isValidStoredRun } from "../routines/run-shape.js";
 import { mergeScheduleRunRecords, scheduleRunKey, type RoutineRun, type ScheduleRunRecord } from "../shared/routines-types.js";
 import { hash } from "node:crypto";
-import { type BigIntStats, closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, statSync, utimesSync, writeFileSync, unlinkSync, rmSync } from "node:fs";
+import { type BigIntStats, closeSync, constants, fchmodSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync, statSync, utimesSync, writeFileSync, unlinkSync, rmSync } from "node:fs";
 import { open, readFile, rm, stat } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { resolveConversationTitle, transcriptConversationTitle, unwrapStagedText } from "../shared/conversation-title.js";
@@ -16,14 +18,14 @@ import type { BackgroundShellHandle, BackgroundShellRecovery } from "../shared/s
 import { withFileLock, withInProcessFileQueue } from "../lib/with-file-lock.js";
 import { retryOnFileLock, SYNC_UI_BLOCKING_ATTEMPTS } from "../lib/transient-fs-lock-retry.js";
 import { errorMessage } from "../shared/error-message.js";
-import { syncExistingFile, writeUtf8FileAtomic, replaceUtf8FileAtomicIf, isMissingPathError, syncExistingFileSync } from "../lib/atomic-file.js";
+import { syncExistingFile, writeUtf8FileAtomic, replaceUtf8FileAtomicIf, isMissingPathError, syncExistingFileSync, syncDirectorySync } from "../lib/atomic-file.js";
 import { isSessionTaskItem, type SessionTaskItem } from "../shared/session-tasks.js";
 import { isSessionGoal, type SessionGoal } from "../shared/session-goal.js";
 import { type ChatRouteRef, isChatRouteRef } from "../shared/chat-route.js";
 import { normalizeModelPick, type ModelPick } from "../shared/orchestrator.js";
 import { createLogger } from "../lib/logger.js";
 import { aveHome } from "../shared/ave-home.js";
-import { sessionStorePath } from "../shared/session-store-path.js";
+import { sessionStorePath, SUBAGENT_SESSION_NAMESPACE } from "../shared/session-store-path.js";
 import { getLocale, isLocaleMessagesLoaded, t } from "../i18n/index.js";
 import { projectRootEquals, projectRootKey } from "../shared/project-identity.js";
 import { parseWorkBoardOriginSessionId } from "../shared/work-board-types.js";
@@ -64,7 +66,7 @@ import { inspectLargeTranscript, readLargeUsage, regularTranscript } from "./lar
 import { archiveAndPublish, recoverArchiveTransfer, type CheckpointRetirement } from "./session-archive-transfer.js";
 import { parseArchivedHistory, pendingArchiveLink } from "./session-archive-recovery.js";
 import {
-  appendJsonlRecords, appendObservers, type AppendOptions, type AppendedTranscriptState,
+  appendJsonlRecords, type AppendOptions, type AppendedTranscriptState,
   orderToolResultRows,
   parseTurnInflightRecord,
   recoverInterruptedTurn,
@@ -77,7 +79,7 @@ import {
 } from "./session-turn-journal.js";
 
 import { isSuggestionsSession } from "../shared/suggestions-session.js";
-import { openFeatureNamespace } from "../main/storage/feature-namespace.js";
+import { openFeatureNamespace, preparePrivateFileDirectory } from "../main/storage/feature-namespace.js";
 import { platformHost } from "../main/platform-host.js";
 
 const log = createLogger("memory");
@@ -94,6 +96,68 @@ function collectScheduleRun(line: string, records: ScheduleRunRecord[]): void {
   const record = storedSchedule(row);
   if (record) records.push(record);
   else log.warn("Rejected invalid schedule run transcript record");
+}
+
+function* transcriptRows(bytes: Buffer, tail?: { torn: boolean }): Generator<unknown> {
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  for (let start = 0; start < bytes.length;) {
+    const next = bytes.indexOf(0x0a, start);
+    const line = decoder.decode(bytes.subarray(start, next < 0 ? bytes.length : next));
+    start = next < 0 ? bytes.length : next + 1;
+    if (!line.trim()) continue;
+    try {
+      yield JSON.parse(line);
+    } catch (error) {
+      // Only an unterminated final object can be a crashed append. Never
+      // discard a complete row, a schema failure or an interior gap.
+      if (!tail || next >= 0 || !(error instanceof SyntaxError)
+        || !line.trimStart().startsWith("{") || line.trimEnd().endsWith("}")) throw error;
+      tail.torn = true;
+    }
+  }
+}
+
+function needsSalvage(bytes: Buffer): boolean {
+  try {
+    for (const row of transcriptRows(bytes)) {
+      if (!isRecord(row)) return true;
+    }
+    return false;
+  } catch (error) {
+    if (error instanceof SyntaxError || error instanceof TypeError) return true;
+    throw error;
+  }
+}
+
+// Display readers can salvage rows. A child about to resume or replace an
+// unfamiliar transcript must prove the entire file readable before recovery.
+function readChildTranscript(bytes: Buffer, messages?: unknown[]) {
+  const tail = { torn: false };
+  const records: ScheduleRunRecord[] = [];
+  let hasMessage = false;
+  try {
+    for (const row of transcriptRows(bytes, tail)) {
+      if (isScheduleRunRecord(row)) {
+        const record = storedSchedule(row);
+        if (!record) throw new TypeError();
+        records.push(record);
+        continue;
+      }
+      if (!isRecord(row) || typeof row.role !== "string" || !["assistant", "user", "tool_result"].includes(row.role)
+        || (row.role === "tool_result" && (typeof row.toolUseId !== "string" || !row.toolUseId))
+        || (row.role === "assistant" && row.toolCalls != null && (!Array.isArray(row.toolCalls)
+          || row.toolCalls.some(call => !isRecord(call) || typeof call.id !== "string" || !call.id)))
+        || !(typeof row.content === "string" || (row.role === "user" && Array.isArray(row.content)))) {
+        throw new TypeError();
+      }
+      hasMessage = true;
+      messages?.push(row);
+    }
+  } catch {
+    throw new SessionTranscriptCorruptError("Invalid child transcript");
+  }
+  if (!hasMessage) throw new SessionTranscriptCorruptError("Empty child transcript");
+  return { records, torn: tail.torn };
 }
 
 // A replacement already has the previous bytes for the unchanged-file comparison.
@@ -542,7 +606,7 @@ function rowIdCandidate(sessionId: string, seed: string | number, step: number):
 }
 
 // Derive ids for unlabelled disk rows deterministically; live in-memory rows use the separate random minter.
-export function legacyRowId(sessionId: string, index: number, taken: Pick<ReadonlySet<string>, "has">): string {
+function legacyRowId(sessionId: string, index: number, taken: Pick<ReadonlySet<string>, "has">): string {
   for (let collision = 0; collision < LEGACY_ROW_ID_MAX_COLLISION_ATTEMPTS; collision += 1) {
     const candidate = dlpSafeCandidate((dlpAttempt) => {
       // Keep the candidate counter flat so existing deterministic ids remain stable.
@@ -919,21 +983,32 @@ export function normalizeSessionMetadata(raw: Record<string, unknown>): SessionM
   };
 }
 
+// Never forward JSON.parse diagnostics (they may include private file contents).
+export class SessionMetadataCorruptError extends SyntaxError {
+  constructor(message: string, readonly malformedJson = false) { super(message); }
+}
+export class SessionTranscriptCorruptError extends SyntaxError {}
+
 function parseSessionMetadataObject(raw: string): Record<string, unknown> {
-  const parsed = JSON.parse(raw) as Record<string, unknown>;
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(raw) as Record<string, unknown>;
+  } catch {
+    throw new SessionMetadataCorruptError("invalid session metadata", true);
+  }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new TypeError("session metadata must be an object");
+    throw new SessionMetadataCorruptError("session metadata must be an object");
   }
   return parsed;
 }
 
 /** Whether stored session metadata belongs to `projectRoot`: the detach and its preview share this. */
-export function sessionMetadataInProject(parsed: Record<string, unknown>, projectRoot: string): boolean {
+function sessionMetadataInProject(parsed: Record<string, unknown>, projectRoot: string): boolean {
   const storedRoot = typeof parsed.projectRoot === "string" ? parsed.projectRoot : undefined;
   return Boolean(storedRoot && projectRootEquals(storedRoot, projectRoot));
 }
 
-export function normalizeCapture(store: ToolOutputArtifactStore, sessionId: string, message: unknown): unknown {
+function normalizeCapture(store: ToolOutputArtifactStore, sessionId: string, message: unknown): unknown {
   if (!isToolResultRecord(message) || !isRecord(message.meta)) return message;
   if (message.meta.outputArtifact === undefined && message.meta.outputArtifactUnavailable !== true) return message;
   const outputArtifact = normalizeToolOutputArtifactInfo(message.meta.outputArtifact);
@@ -1022,14 +1097,17 @@ export class SessionRepository {
   }
 
   protected readonly aveDir: string;
+  private readonly childStore: boolean;
 
   constructor(options?: { aveDir?: string }) {
     this.aveDir = resolve(options?.aveDir ?? aveHome());
+    this.childStore = basename(this.aveDir) === SUBAGENT_SESSION_NAMESPACE
+      && this.aveDir === join(aveHome(), SUBAGENT_SESSION_NAMESPACE);
     this.sessionsDir = sessionStorePath(this.aveDir);
     this.sessionNamespace = openFeatureNamespace("sessions", this.aveDir, { role: "ordinary" });
     this.toolOutputArtifacts = new ToolOutputArtifactStore(this.sessionsDir);
     this.searchIndex = new SessionSearchIndex(this.aveDir);
-    mkdirSync(this.sessionsDir, { recursive: true });
+    ensureSessionDirectory(this.sessionsDir, { recursive: true });
     this.restrictSessionsDirWrites();
     this.sessionDirectoryIdentity = realpathSync(this.sessionsDir);
     this.unpublishedOutputCaptures = unpublishedCapturesByDirectory.get(this.sessionDirectoryIdentity) ?? new Map();
@@ -1137,7 +1215,8 @@ export class SessionRepository {
     if (!matches) return { unanswered: "unavailable" };
     return searchLargeHistory({
       sessions: this.sessionsDir, checkpoints: this.checkpointsDir, query, matches, large, archives: this.archivedSearchSources,
-      metadata: id => this.readSessionMetadataForSearch(id), allowed: meta => matchesSessionScope(meta, options),
+      metadata: id => this.readSessionMetadataForSearch(id),
+      allowed: (meta, id) => !this.isIsolatedChild(id) && matchesSessionScope(meta, options),
       latestArchive: id => this.archivedHistoryCheckpoint(id),
       text: row => stripStagedEnvelopeTags(extractSearchableContent([row])), assertLive, signal,
     });
@@ -1159,7 +1238,8 @@ export class SessionRepository {
 
   private presentSearchHits(rows: SessionSearchIndexHit[]): SessionSearchEntry[] {
     // Display unwrapped titles and snippets while keeping the raw source tags searchable.
-    return rows.map((hit) => ({
+    const visible = this.childStore ? rows.filter(hit => !this.isIsolatedChild(hit.sessionId)) : rows;
+    return visible.map((hit) => ({
       ...hit,
       ...(hit.title ? { title: unwrapStagedText(hit.title, t) } : {}),
       matchedMessage: stripStagedEnvelopeTags(hit.matchedMessage),
@@ -1304,9 +1384,30 @@ export class SessionRepository {
   }
 
   // Rewrite through temp, fsync, and rename so crashes retain a complete prior transcript.
-  protected bindTranscriptReplacement(_sessionId: string, targetPath: string, _archiveNumber?: number): TranscriptReplacement {
+  protected bindTranscriptReplacement(sessionId: string, targetPath: string, _archiveNumber?: number): TranscriptReplacement {
+    if (sessionId.startsWith("sub-")) {
+      const version = fileVersion(targetPath);
+      const verifyUnchanged = () => {
+        this.assertSessionWritable(sessionId);
+        if (version !== fileVersion(targetPath)) throw new Error("Child transcript changed during save");
+      };
+      return {
+        verifyUnchanged,
+        replace: async lines => {
+          await replaceUtf8FileAtomicIf(targetPath, lines, () => { verifyUnchanged(); return true; });
+        },
+      };
+    }
     // Replacement holds the transcript lock, so retain its one-second contention budget.
     return { replace: lines => writeUtf8FileAtomic(targetPath, lines, undefined, SYNC_UI_BLOCKING_ATTEMPTS) };
+  }
+
+  // The existing per-session artifact directory follows conversation deletion.
+  private async keepDamagedOriginal(id: string, bytes: Buffer): Promise<void> {
+    const path = join(this.sessionsDir, id, "original.damaged-jsonl");
+    const saved = await preserveRecoveryCopy(path, bytes, target =>
+      preparePrivateFileDirectory(target, () => this.assertSessionWritable(id)));
+    if (saved) log.warn({ sessionId: id }, "Saved a recovery copy of a damaged transcript");
   }
 
   protected async writeSessionTranscriptLocked(sessionId: string, targetPath: string, messages: unknown[], schedules?: ScheduleRunRecord[], archiveNumber?: number): Promise<void> {
@@ -1315,6 +1416,7 @@ export class SessionRepository {
       throw new Error("Large session resume required before saving");
     }
     const publication = this.bindTranscriptReplacement(sessionId, targetPath, archiveNumber);
+    const source = !schedules && fileVersion(targetPath);
     const prepared = await this.prepareSessionMessagesForDisk(sessionId, messages);
     let bytes: Buffer | undefined;
     try {
@@ -1322,7 +1424,9 @@ export class SessionRepository {
     } catch (error) {
       if (!isMissingPathError(error)) throw error;
     }
-    const records = schedules ?? (bytes ? schedulesInBuffer(bytes) : []);
+    const child = bytes && sessionId.startsWith("sub-") && !this.ownedTranscript(targetPath)
+      ? readChildTranscript(bytes) : undefined;
+    const records = schedules ?? child?.records ?? (bytes ? schedulesInBuffer(bytes) : []);
     const lines = `${mergeScheduleRunRecords(prepared.messages, records, (record) => record).map((m) => JSON.stringify(m)).join("\n")}\n`;
     let synced = false;
     if (bytes?.equals(Buffer.from(lines, "utf8"))) {
@@ -1334,7 +1438,13 @@ export class SessionRepository {
         // Only a failed sync may use the atomic writer, never a lost owner or changed source.
       }
     }
-    if (!synced) await publication.replace(lines);
+    if (!synced) {
+      if (bytes && (child?.torn || (!sessionId.startsWith("sub-") && !this.ownedTranscript(targetPath) && needsSalvage(bytes)))) {
+        await this.keepDamagedOriginal(sessionId, bytes);
+      }
+      if (!schedules && source !== fileVersion(targetPath)) throw new Error("Transcript changed during save");
+      await publication.replace(lines);
+    }
     else if (bytes && publication.verifyUnchanged) await verifySyncedTranscript(targetPath, bytes, publication.verifyUnchanged);
     const version = fileVersion(targetPath);
     if (version) this.rememberReferences(targetPath, version, {
@@ -1371,10 +1481,8 @@ export class SessionRepository {
       });
       // Read history after acquiring the lock so a waiting writer cannot undo a newer saved snapshot.
       const messages = typeof readMessages === "function" ? readMessages() : readMessages;
-      const observe = process.env.AVE_TRANSCRIPT_INDEX === "1" ? appendObservers().get(targetPath) : undefined;
-      const started = observe ? performance.now() : 0;
       const ids = rowIdsOf(messages);
-      const known = transcriptWriteStates.get(targetPath);
+      const known = sessionId.startsWith("sub-") ? this.ownedTranscript(targetPath) : transcriptWriteStates.get(targetPath);
       const rows = ids && known ? sessionProgressRows(known.ids, ids, messages) : null;
       if (onDisk && onDisk.size >= LARGE_SESSION_BYTES && !this.ownedTranscript(targetPath)) {
         throw new Error("Large session resume required before appending");
@@ -1388,22 +1496,12 @@ export class SessionRepository {
         && rows !== null
       ) {
         if (rows.length === 0) return "unchanged";
-        if (observe) {
-          this.validationMs ??= new Map();
-          this.validationMs.set(targetPath, performance.now() - started);
-        }
-        try {
-          return await this.appendSessionProgressLocked(sessionId, targetPath, ids, rows, messages);
-        } finally {
-          if (observe) this.validationMs?.delete(targetPath);
-        }
+        return this.appendSessionProgressLocked(sessionId, targetPath, ids, rows, messages);
       }
       await this.rewriteSessionProgressLocked(sessionId, targetPath, messages);
       return "rewritten";
     }, { createTarget: false });
   }
-
-  declare private validationMs?: Map<string, number>;
 
   protected appendTranscriptRows(
     _sessionId: string, path: string, records: unknown[], _expectedVersion: string | undefined, options: AppendOptions,
@@ -1421,10 +1519,9 @@ export class SessionRepository {
     const prepared = await this.prepareSessionMessagesForDisk(sessionId, rows);
     const cached = this.artifactReferences.get(targetPath);
     const extend = cached && cached.version === fileVersion(targetPath);
-    const observe = this.validationMs?.has(targetPath) ? appendObservers().get(targetPath) : undefined;
     const expected = transcriptWriteStates.get(targetPath)?.version;
     const after = await this.appendTranscriptRows(sessionId, targetPath, prepared.messages, expected,
-      { existingOnly: false, observe, idValidationMs: this.validationMs?.get(targetPath) });
+      { existingOnly: false });
     if (!after) {
       // No command was sent. Never split a large progress group into separate
       // grants, or read a large original into memory for a replacement.
@@ -1561,6 +1658,7 @@ export class SessionRepository {
   // One index row requires a single text value. Never scan a paged source in a
   // synchronous rebuild or let an old full-text row stand in for it.
   protected sessionSearchInput(sessionId: string, metadata: SessionMetadata | null, messages?: unknown[]) {
+    if (this.isIsolatedChild(sessionId)) return null;
     if (metadata?.checkpoints?.some(entry => entry.archivedHistory)) this.archivedSearchSources.add(sessionId);
     if (this.isLargeSession(sessionId)) {
       this.archivedSearchSources.add(sessionId);
@@ -1841,7 +1939,7 @@ export class SessionRepository {
       throw new Error(`saveCheckpointSnapshot: invalid sessionId "${sessionId}"`);
     }
     const sessionSnapshotDir = join(this.checkpointsDir, sessionId);
-    mkdirSync(sessionSnapshotDir, { recursive: true });
+    ensureSessionDirectory(sessionSnapshotDir, { recursive: true });
     const targetPath = join(sessionSnapshotDir, `${compactNum}.jsonl`);
     await withFileLock(targetPath, async () => {
       if (isLargeSessionFile(targetPath)) throw new Error("Cannot replace a large session checkpoint");
@@ -1934,41 +2032,6 @@ export class SessionRepository {
     }, { createTarget: false });
   }
 
-  /** The calling repository owns admission, metadata validation and process-local journal liveness. */
-  transcriptSource(sessionId: string) {
-    if (process.env.AVE_TRANSCRIPT_INDEX !== "1") throw new Error("Transcript index disabled");
-    if (!isValidSessionId(sessionId)) throw new TypeError("Invalid session id");
-    if (this.deletingSessions.has(sessionId) || this.isSessionDeletionPending?.(sessionId)
-      || realpathSync(this.sessionsDir) !== this.sessionDirectoryIdentity) throw new Error("Session unavailable");
-    const path = join(this.sessionsDir, `${sessionId}.jsonl`);
-    const metaPath = join(this.sessionsDir, `${sessionId}.meta.json`);
-    const journalPath = turnInflightPath(this.sessionsDir, sessionId);
-    for (const folder of [this.sessionsDir, join(this.sessionsDir, sessionId), this.checkpointsDir,
-      join(this.checkpointsDir, sessionId)]) {
-      const s = lstatSync(folder, { throwIfNoEntry: false });
-      if (s && !s.isDirectory()) throw new Error("Invalid transcript directory");
-    }
-    const meta = lstatSync(metaPath, { throwIfNoEntry: false });
-    const sidecar = lstatSync(journalPath, { throwIfNoEntry: false });
-    for (const s of [meta, sidecar]) {
-      if (s && (!s.isFile() || s.nlink !== 1 || s.size > 32 * 1024 * 1024)) throw new Error("Invalid transcript dependency");
-    }
-    const metadata = this.readSessionMetadataForSearch(sessionId);
-    if (meta && !metadata) throw new TypeError("Invalid session metadata");
-    const compactNum = metadata?.checkpoints?.reduce<number | undefined>((latest, { compactNum }) =>
-      compactNum !== undefined && (latest === undefined || compactNum > latest) ? compactNum : latest, undefined);
-    const live = this.isTurnJournalLive(sessionId);
-    const journal = !live && sidecar ? parseTurnInflightRecord(readFileSync(journalPath, "utf8")) : null;
-    if (!live && sidecar && !journal) throw new TypeError("Invalid session journal");
-    return {
-      root: this.aveDir, identity: this.sessionDirectoryIdentity, sessionId, path, metaPath, journalPath,
-      checkpoint: compactNum === undefined ? undefined : join(this.checkpointsDir, sessionId, compactNum + ".jsonl"),
-      compactNum, live, journal,
-      family: metadata?.sessionKind ?? "main", origin: metadata?.originSessionId ?? "",
-      variant: this.constructor.name, locale: getLocale(), recoveryText: t("be_conversationLoop.hostExitToolResultUnknown"),
-    };
-  }
-
   isLargeSession(sessionId: string): boolean {
     return isValidSessionId(sessionId) && isLargeSessionFile(join(this.sessionsDir, `${sessionId}.jsonl`));
   }
@@ -2005,6 +2068,7 @@ export class SessionRepository {
   }
 
   loadHistoryPage(sessionId: string, before?: string) {
+    if (this.isIsolatedChild(sessionId)) throw new Error("Isolated child session");
     if (!isValidSessionId(sessionId)) throw new TypeError("Invalid session id");
     let path = join(this.sessionsDir, `${sessionId}.jsonl`);
     let archive: ArchivedHistory | undefined;
@@ -2052,6 +2116,7 @@ export class SessionRepository {
   // Capture a version, never a renderer page. Selecting a conversation must not
   // summarize it, create a journal or expose a partial history to a provider.
   largeResumeSource(sessionId: string) {
+    if (this.isIsolatedChild(sessionId)) return;
     if (!this.isLargeSession(sessionId)) return;
     const path = join(this.sessionsDir, `${sessionId}.jsonl`);
     if (transcriptWriteStates.get(path)?.writer === this.writer) transcriptWriteStates.delete(path);
@@ -2144,12 +2209,28 @@ export class SessionRepository {
   }
 
   loadSession(sessionId: string): unknown[] | null {
+    if (this.isIsolatedChild(sessionId)) return null;
     return this.loadSessionWithSource(sessionId)?.messages ?? null;
+  }
+
+  async loadChildForResume(sessionId: string): Promise<unknown[] | null> {
+    if (!isValidSessionId(sessionId) || this.isIsolatedChild(sessionId)) return null;
+    if (this.isLargeSession(sessionId)) throw new RangeError("Large session requires paged history or verified resume");
+    let bytes: Buffer;
+    try {
+      bytes = await readFile(join(this.sessionsDir, `${sessionId}.jsonl`));
+    } catch (error) {
+      if (isMissingPathError(error)) return null;
+      throw error;
+    }
+    const messages: unknown[] = [];
+    if (readChildTranscript(bytes, messages).torn) await this.keepDamagedOriginal(sessionId, bytes);
+    return this.recoverSessionRows(sessionId, messages).messages;
   }
 
   loadSessionForUsage(sessionId: string, previousVersion?: string):
     "unchanged" | { messages: unknown[]; version?: string } | null | ReturnType<typeof readLargeUsage> {
-    if (!isValidSessionId(sessionId)) return null;
+    if (!isValidSessionId(sessionId) || this.isIsolatedChild(sessionId)) return null;
     // Bind the version to the bytes we read even if the path changes targets and back.
     let fd: number;
     try {
@@ -2194,6 +2275,10 @@ export class SessionRepository {
         log.warn({ sessionId }, "skipping malformed session line");
       }
     }
+    return this.recoverSessionRows(sessionId, messages, readMetadata);
+  }
+
+  private recoverSessionRows(sessionId: string, messages: unknown[], readMetadata?: MetadataReader) {
     const journal = this.recoverOrphanedTurn(sessionId, messages);
     const checkpoint = this.recoverLatestCheckpointUserIfMissing(sessionId, journal ?? messages, readMetadata);
     return {
@@ -2582,23 +2667,58 @@ export class SessionRepository {
       .sort((a, b) => a.targetPath.localeCompare(b.targetPath));
   }
 
-  /** The removal preview: how many conversations `detachSessionsFromProject` would detach now, by the same predicate, writing nothing.
-   * Unreadable metadata fails here as it would fail the detach. */
+  // Only the dedicated helper store can isolate an unreadable local child.
+  // Never infer a parent, an A2A identity or a project from a broken sidecar.
+  private isolationPath(id: string): string | undefined {
+    if (this.childStore && isValidSessionId(id) && id.startsWith("sub-")) {
+      return join(this.sessionsDir, `${id}.detached-unreadable`);
+    }
+  }
+
+  protected isIsolatedChild(id: string): boolean {
+    const path = this.isolationPath(id);
+    return path !== undefined && !!lstatSync(path, { throwIfNoEntry: false });
+  }
+
+  private readForDetach(sessionId: string, targetPath: string, preview: boolean) {
+    const marker = this.isolationPath(sessionId);
+    const prior = marker && lstatSync(marker, { throwIfNoEntry: false });
+    if (prior) {
+      if (!prior.isFile() || prior.nlink !== 1 || prior.size !== 0 || (process.getuid && prior.uid !== process.getuid())) {
+        throw new Error("Invalid helper isolation marker");
+      }
+      if (!preview) syncDirectorySync(this.sessionsDir);
+    }
+    const before = marker ? lstatSync(targetPath, { bigint: true, throwIfNoEntry: false }) : undefined;
+    try {
+      return this.readMetadataForUpdate(targetPath);
+    } catch (error) {
+      if (!marker || !(error instanceof SessionMetadataCorruptError) || !error.malformedJson
+        || !before?.isFile() || before.nlink !== 1n || versionOf(before) !== fileVersion(targetPath)
+        || realpathSync(this.sessionsDir) !== this.sessionDirectoryIdentity) throw error;
+      // Flush a denial before committing any detach. Even a later restoration
+      // of the old metadata must not revive the child's former authority.
+      if (!preview && !prior) {
+        writeFileSync(marker, "", { flag: "wx", mode: 0o600, flush: true });
+        syncDirectorySync(this.sessionsDir);
+        if (versionOf(before) !== fileVersion(targetPath)) throw new Error("Child metadata changed during detach");
+      }
+      log.warn({ sessionId, preview }, "Unreadable helper metadata: %s.meta.json", sessionId);
+      return null;
+    }
+  }
+
   countSessionsInProject(projectRoot: string): number {
     if (!projectRootKey(projectRoot)) return 0;
     let count = 0;
     for (const { sessionId, targetPath } of this.sessionMetadataTargets()) {
-      const raw = readUtf8FileIfPresent(targetPath);
-      if (raw === null) continue;
-      let parsed: Record<string, unknown>;
       try {
-        parsed = parseSessionMetadataObject(raw);
+        const parsed = this.readForDetach(sessionId, targetPath, true);
+        if (parsed && (this.isIsolatedChild(sessionId) || sessionMetadataInProject(parsed, projectRoot))) count += 1;
       } catch (error) {
-        const errorName = error instanceof Error ? error.name : "UnknownError";
-        log.warn("countSessionsInProject: invalid metadata for %s (%s)", sessionId, errorName);
+        log.warn({ sessionId }, "Could not read workspace metadata");
         throw Object.assign(new Error("workspace session metadata unreadable"), { code: "SESSION_METADATA_INVALID", cause: error });
       }
-      if (sessionMetadataInProject(parsed, projectRoot)) count += 1;
     }
     return count;
   }
@@ -2613,15 +2733,33 @@ export class SessionRepository {
     if (!key) return 0;
     this.bumpProjectRootGeneration(key);
     this.detachedProjectRoots.add(key);
+    return this.detachBindings(this.sessionMetadataTargets(), projectRoot);
+  }
 
+  // A restored file is not an authorization to restore its previous project.
+  // Reuse the normal locked detach and index repair on restart.
+  async recoverIsolatedChildren(): Promise<void> {
+    if (!this.childStore) return;
+    const targets = readdirIfPresent(this.sessionsDir)
+      .filter(name => name.endsWith(".detached-unreadable"))
+      .map(name => name.slice(0, -".detached-unreadable".length))
+      .filter(id => this.isolationPath(id))
+      .map(sessionId => ({ sessionId, targetPath: join(this.sessionsDir, `${sessionId}.meta.json`) }))
+      .sort((a, b) => a.targetPath.localeCompare(b.targetPath));
+    if (targets.length) await this.detachBindings(targets);
+  }
+
+  private async detachBindings(
+    metadataTargets: Array<{ sessionId: string; targetPath: string }>, projectRoot?: string,
+  ): Promise<number> {
     type DetachPlan = {
       sessionId: string;
       targetPath: string;
       version: string;
       normalized: SessionMetadata;
       next: Record<string, unknown>;
+      marker?: string;
     };
-    const metadataTargets = this.sessionMetadataTargets();
     const owner = this.bindMetadataOwner();
     if (owner) await owner.ready(metadataTargets);
 
@@ -2644,8 +2782,14 @@ export class SessionRepository {
       // Preflight every candidate while all locks are held before rewriting any metadata.
       for (const { sessionId, targetPath } of metadataTargets) {
         try {
-          const parsed = this.readMetadataForUpdate(targetPath);
-          if (parsed === null || !sessionMetadataInProject(parsed, projectRoot)) continue;
+          const marker = this.isIsolatedChild(sessionId) ? this.isolationPath(sessionId) : undefined;
+          if (!marker && projectRoot === undefined) continue;
+          const original = marker && fileVersion(targetPath);
+          const parsed = this.readForDetach(sessionId, targetPath, false);
+          if (parsed === null || (!marker && (!projectRoot || !sessionMetadataInProject(parsed, projectRoot)))) continue;
+          if (marker && (parsed.sessionKind !== "subagent" || !original || original !== fileVersion(targetPath))) {
+            throw new Error("Invalid restored child metadata");
+          }
           const normalized = normalizeSessionMetadata(parsed);
           const terminalTombstone = this.detachedWireTerminalTombstones.get(sessionId);
           const next = terminalTombstone
@@ -2653,7 +2797,7 @@ export class SessionRepository {
             : detachProjectBinding(parsed);
           const version = fileVersion(targetPath);
           if (!version) throw new Error("Session metadata disappeared during preflight");
-          plans.push({ sessionId, targetPath, version, normalized, next });
+          plans.push({ sessionId, targetPath, version, normalized, next, marker });
         } catch (error) {
           // Return stable retryable errors; parser diagnostics may echo private source text.
           const errorName = error instanceof Error ? error.name : "UnknownError";
@@ -2665,13 +2809,19 @@ export class SessionRepository {
         }
       }
 
+      if (projectRoot === undefined && plans.length === 0) return;
       await this.withSearchSourceChange(async () => {
         // Keep root intent active through partial I/O failure so retry can repair metadata and the complete index.
-        for (const { sessionId, targetPath, version, normalized, next } of plans) {
+        for (const { sessionId, targetPath, version, normalized, next, marker } of plans) {
           await this.replaceSessionFile(targetPath, JSON.stringify(next, null, 2), { version, metadataId: sessionId });
+          if (marker) {
+            unlinkIfPresent(marker);
+            syncDirectorySync(this.sessionsDir);
+          }
+          const key = projectRootKey(normalized.projectRoot ?? projectRoot ?? "");
           const sessionTombstones = this.detachedProjectRootsBySession.get(sessionId)
             ?? new Set<string>();
-          sessionTombstones.add(key);
+          if (key) sessionTombstones.add(key);
           this.detachedProjectRootsBySession.set(sessionId, sessionTombstones);
           if (!this.detachedWireTerminalTombstones.has(sessionId)) {
             this.rememberDetachedWireTerminal(sessionId, {
@@ -2684,7 +2834,7 @@ export class SessionRepository {
       });
     });
 
-    this.repairAllSessionSearchRowsForProjectDetach();
+    if (projectRoot !== undefined || detachedCount > 0) this.repairAllSessionSearchRowsForProjectDetach();
     return detachedCount;
   }
 
@@ -2726,6 +2876,7 @@ export class SessionRepository {
   }
 
   loadSessionMetadata(sessionId: string): SessionMetadata | null {
+    if (this.isIsolatedChild(sessionId)) return null;
     if (!isValidSessionId(sessionId)) {
       throw new Error(`loadSessionMetadata: invalid sessionId "${sessionId}"`);
     }
@@ -2733,12 +2884,9 @@ export class SessionRepository {
     try {
       const raw = readUtf8FileIfPresent(path);
       if (raw === null) return null;
-      const parsed = JSON.parse(raw) as Record<string, unknown>;
-      if (!parsed || typeof parsed !== "object") return null;
-      return normalizeSessionMetadata(parsed);
-    } catch (err) {
-      // Warn on metadata parse or I/O failures while retaining the null return contract.
-      log.warn(`loadSessionMetadata failed for ${sessionId}: %s`, (err as Error).message);
+      return normalizeSessionMetadata(parseSessionMetadataObject(raw));
+    } catch {
+      log.warn({ sessionId }, "Could not read session metadata");
       return null;
     }
   }
@@ -3001,6 +3149,7 @@ export class SessionRepository {
           return this.readScopedPage(options, readMetadata, toRow, true);
         }
       }
+      if (this.isIsolatedChild(session.id)) continue;
       const metadata = readMetadata(session.id);
       if (!matchesSessionScope(metadata, options)) continue;
       page.push(toRow({ ...session, metadata }));
@@ -3015,7 +3164,7 @@ export class SessionRepository {
   }
 
   private readSessionListEntry(sessionId: string, readMetadata: MetadataReader): SessionListEntry | null {
-    if (!isValidSessionId(sessionId)) return null;
+    if (!isValidSessionId(sessionId) || this.isIsolatedChild(sessionId)) return null;
     const stat = statPathIfPresent(join(this.sessionsDir, `${sessionId}.jsonl`));
     if (!stat) return null;
     return this.toSessionListEntry({ id: sessionId, modifiedAt: stat.mtime, size: stat.size, metadata: readMetadata(sessionId) }, readMetadata);
@@ -3159,6 +3308,7 @@ export class SessionRepository {
   }
 
   protected assertSessionWritable(sessionId: string): void {
+    if (this.isIsolatedChild(sessionId)) throw new Error("Isolated child session");
     if (this.unavailableArchives.has(sessionId)) throw new Error("Unverified session archive");
     if (this.wasSessionDeleted(sessionId) || (!isSuggestionsSession(sessionId)
       && this.isSessionDeletionPending?.(sessionId) && !this.hasSessionTranscript(sessionId))) {
@@ -3303,6 +3453,8 @@ export class SessionRepository {
           // Recovery uses the transcript as the commit point for artifact removal.
           unlinkIfPresent(transcript);
         }
+        const marker = this.isolationPath(sessionId);
+        if (marker) unlinkIfPresent(marker);
         this.sessionSummaries.delete(sessionId);
         transcriptWriteStates.delete(transcript);
         this.detachedProjectRootsBySession.delete(sessionId);
@@ -3388,7 +3540,7 @@ export class SessionRepository {
         return;
       }
       const directory = this.toolResultArtifactsDir(sessionId);
-      mkdirSync(directory, { recursive: true, mode: 0o700 });
+      ensureSessionDirectory(directory, { recursive: true, mode: 0o700 });
       writeFileSync(join(directory, `${key}.txt`), content, { encoding: "utf-8", mode: 0o600 });
       writeFileSync(join(directory, `${key}.json`), metadata, { encoding: "utf-8", mode: 0o600 });
     };

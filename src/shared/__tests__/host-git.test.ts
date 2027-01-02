@@ -360,7 +360,7 @@ describe("host git starts only where the hold is asked", () => {
       [WINDOWS_BACKGROUND, checksBackground("windows")
         && /const target = \{ executable: resolveWindowsJobLauncher\(\), args: \[\.\.\.hold\?\.launcherArgs \?\? \[\], executable, \.\.\.args\] \};\s*return withWindowsJobImage\(target, true, command => spawn\(command\.executable, command\.args,/u.test(windows)],
       ["Linux contained Bash", containedCheck
-        && /^\{\s*routeChanged = authorizeShellStart\(input\.plan\) === "route-changed";\s*if \(routeChanged\)\s*return false;\s*assertLaunchAvailable\(\);\s*return true;\s*\}$/u.test(linuxCallback)
+        && /^\{\s*routeChanged = authorizeShellStart\(input\.plan\) === "route-changed";\s*if \(routeChanged\)\s*return false;\s*assertLaunchAvailable\(\);\s*startLimit\(\);\s*return true;\s*\}$/u.test(linuxCallback)
         && bridgeReturn !== undefined && printer.printNode(ts.EmitHint.Unspecified, bridgeReturn, bridgeSource) === "return authorizeEnvironmentRelease();"
         && bridgeFailsClosed
         && /if \(authorizeEnvironment === undefined \|\| \(child\.pid !== undefined && authorizeEnvironment\(child\.pid\)\)\) \{\s*writeLinuxShellEnvironment\(child, bytes\);/u.test(linux)],

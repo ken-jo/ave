@@ -274,7 +274,7 @@ export function RemoteA2AActionButton({ targets }: { targets: Target[] | null })
           </div>
           <div className="flex items-center justify-between gap-3">
             <p className="min-w-0 flex-1 truncate text-dense text-muted-foreground" data-testid="remote-a2a-status" data-state={status?.state ?? "idle"}>{statusCopy(status, t)}</p>
-            <Button type="button" size="sm" className="h-7 shrink-0 gap-1.5" disabled={!canSend} onClick={() => void send()} data-testid="remote-a2a-send">
+            <Button type="button" size="sm" className="shrink-0 gap-1.5" disabled={!canSend} onClick={() => void send()} data-testid="remote-a2a-send">
               <Send className="h-3.5 w-3.5" aria-hidden="true" />
               {sending ? t("remoteA2aActionButton.waiting") : t("remoteA2aActionButton.send")}
             </Button>
@@ -311,18 +311,18 @@ export function RemoteA2AActionButton({ targets }: { targets: Target[] | null })
           {taskHandle && (status?.taskAvailable || status?.recoveryEligible) ? (
             <div className="flex items-center gap-1.5 border-t border-border pt-2" data-testid="remote-a2a-task-actions">
               {status?.taskAvailable ? <>
-                <Button type="button" variant="ghost" size="sm" className="h-7 gap-1 px-2 text-dense" disabled={sending} onClick={() => void runTaskAction("get")} data-testid="remote-a2a-get">
+                <Button type="button" variant="ghost" size="sm" className="gap-1" disabled={sending} onClick={() => void runTaskAction("get")} data-testid="remote-a2a-get">
                   <RefreshCw className="h-3 w-3" aria-hidden="true" /> {t("remoteA2aActionButton.refresh")}
                 </Button>
-                <Button type="button" variant="ghost" size="sm" className="h-7 gap-1 px-2 text-dense" disabled={!canSend || status.taskState !== "TASK_STATE_INPUT_REQUIRED"} onClick={() => void runTaskAction("resume")} data-testid="remote-a2a-resume">
+                <Button type="button" variant="ghost" size="sm" className="gap-1" disabled={!canSend || status.taskState !== "TASK_STATE_INPUT_REQUIRED"} onClick={() => void runTaskAction("resume")} data-testid="remote-a2a-resume">
                   <Send className="h-3 w-3" aria-hidden="true" /> {t("remoteA2aActionButton.resume")}
                 </Button>
-                <Button type="button" variant="ghost" size="sm" className="h-7 gap-1 px-2 text-dense" disabled={sending || terminal} onClick={() => void runTaskAction("cancel")} data-testid="remote-a2a-cancel">
+                <Button type="button" variant="ghost" size="sm" className="gap-1" disabled={sending || terminal} onClick={() => void runTaskAction("cancel")} data-testid="remote-a2a-cancel">
                   <Square className="h-3 w-3" aria-hidden="true" /> {t("remoteA2aActionButton.cancel")}
                 </Button>
               </> : null}
               {status?.recoveryEligible ? (
-                <Button type="button" variant="ghost" size="sm" className="h-7 gap-1 px-2 text-dense" disabled={sending} onClick={() => void runTaskAction("replay")} data-testid="remote-a2a-replay">
+                <Button type="button" variant="ghost" size="sm" className="gap-1" disabled={sending} onClick={() => void runTaskAction("replay")} data-testid="remote-a2a-replay">
                   <RotateCcw className="h-3 w-3" aria-hidden="true" /> {t("remoteA2aActionButton.replay")}
                 </Button>
               ) : null}

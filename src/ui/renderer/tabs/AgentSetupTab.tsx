@@ -46,7 +46,7 @@ export function AgentSetupTab({ api, background, settingsLoaded, onSaved, onOpen
         ? <OrchestratorSection api={api} settings={settings} orchestrator={orchestrator} onOpenProviders={onOpenProviders} />
         : (
           <SettingsSection data-settings-section="agent-orchestrator" title={t("agentSetup.orchestrator")} description={t("agentSetup.modeDetail")}>
-            {failed ? <p role="alert" className="text-body-sm text-destructive">{t("settingsEditor.defaultsFailed")}</p> : null}
+            {failed ? <p role="alert" className="text-body-sm ave-mark-destructive">{t("settingsEditor.defaultsFailed")}</p> : null}
           </SettingsSection>
         )}
       <SafetyFilterSection api={api} settings={settings} onOpenProviders={onOpenProviders} />
@@ -55,7 +55,7 @@ export function AgentSetupTab({ api, background, settingsLoaded, onSaved, onOpen
           <div className={SETUP_ROWS_CLASS}>
             <div className="px-4 py-3">
               <SetupRow label={t("agentSetup.review")} detail={t("agentSetup.reviewDetail")} inline>
-                <Button type="button" size="sm" variant="outline" onClick={() => requestSettingsSection({ tab: "permissions" })}>{t("agentSetup.reviewOpen")}</Button>
+                <Button type="button" variant="outline" onClick={() => requestSettingsSection({ tab: "permissions" })}>{t("agentSetup.reviewOpen")}</Button>
               </SetupRow>
             </div>
             <BackgroundModelSections api={api} onSaved={onSaved} onOpenProviders={onOpenProviders} />
@@ -130,7 +130,7 @@ function OrchestratorSection({ api, settings, orchestrator, onOpenProviders }: {
       <p role="status" className="mt-2 text-micro text-muted-foreground">
         {isOn ? t("agentSetup.isOn") : turningOn ? t(orchestrator.judge ? "agentSetup.needsEasy" : "agentSetup.needsJudge") : ""}
       </p>
-      {refusal === null ? null : <p role="alert" className="text-body-sm text-destructive">{refusal}</p>}
+      {refusal === null ? null : <p role="alert" className="text-body-sm ave-mark-destructive">{refusal}</p>}
     </SettingsSection>
   );
 }

@@ -58,7 +58,7 @@ export function ConversationSearchStatus({ loading, delayed, gap, found, onRetry
       {delayed && <Loader size={12} />}
       <p role="status" className={gap || loading ? undefined : "sr-only"}>{text}</p>
       {hasResults && outOfView && (
-        <Button type="button" size="compact" variant="secondary" onClick={showSection}>
+        <Button type="button" size="sm" variant="outline" onClick={showSection}>
           <ArrowDown aria-hidden="true" className="h-3 w-3" />
           {t(limited ? "conversationSearch.goToAtLeast" : "conversationSearch.goTo", { count })}
         </Button>

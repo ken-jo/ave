@@ -422,6 +422,7 @@ describe("CLI conversation boundary", () => {
 
   const GOOD = { type: "tool_use", id: "good", name: HOST_TOOL, input: { path: "a" } };
   const BAD = { type: "tool_use", id: "bad", name: "made_up", input: {} };
+  const notRun = { type: "tool_call", id: expect.any(String), name: "read_project_file", input: {}, invalidInput: { raw: "", rawChars: 0, reason: "not-run" } };
   const refusal = { type: "tool_call", id: expect.any(String), name: "made_up", input: {}, invalidInput: { raw: "{}", rawChars: 2, reason: "unknown-tool" } };
   it.each([["good first", [GOOD, BAD]], ["bad first", [BAD, GOOD]]])("hands over both calls of a mixed answer once, %s", async (_case, parts) => {
     const h = await conversation([TOOL]); const done = collect(h.runtime.streamTurn("x")); const child = await arrivalBeforeCompletion(h.started, done);
@@ -432,17 +433,78 @@ describe("CLI conversation boundary", () => {
     await new Promise((resolve) => setImmediate(resolve));
     expect(child.kill).not.toHaveBeenCalled();
     void h.bridge.invoke("read_project_file", { path: "a" }).catch(() => undefined);
-    expect(await done).toEqual([refusal, { type: "tool_call", id: expect.any(String), name: "read_project_file", input: { path: "a" } },
-      { type: "message_complete", stopReason: "tool_use" }]);
+    const good = { type: "tool_call", id: expect.any(String), name: "read_project_file", input: { path: "a" } };
+    expect(await done).toEqual([...parts.map((part) => part === BAD ? refusal : good), { type: "message_complete", stopReason: "tool_use" }]);
     expect(child.kill).toHaveBeenCalledTimes(1);
     await expect(h.bridge.invoke("read_project_file", { path: "a" })).rejects.toThrow();
+  });
+
+  const use = (id: string) => ({ type: "tool_use", id, name: HOST_TOOL, input: { path: id } });
+  const start = (id: string) => partial({ type: "message_start", message: { id } });
+  const answerOf = (messageId: string, ...parts: unknown[]) => ({ ...assistant(), message: { role: "assistant", id: messageId, content: parts } });
+  const callIn = (id: string) => ({ type: "tool_call", id: expect.any(String), name: "read_project_file", input: { path: id } });
+
+  it.each([2, 3])("hands over %i calls once, in the order of the answer", async (count) => {
+    const ids = ["a", "b", "c"].slice(0, count);
+    const h = await conversation([TOOL]); const done = collect(h.runtime.streamTurn("x")); const child = await arrivalBeforeCompletion(h.started, done);
+    child.send(init([HOST_TOOL])); child.send(start("m"));
+    // The bridge may see a call before the record, and in another order.
+    for (const id of [...ids].reverse()) void h.bridge.invoke("read_project_file", { path: id }, id).catch(() => undefined);
+    for (const id of ids) child.send(answerOf("m", use(id)));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(child.kill).not.toHaveBeenCalled();
+    child.send(partial({ type: "message_delta", delta: { stop_reason: "tool_use" } }));
+    expect(await done).toEqual([...ids.map(callIn), { type: "message_complete", stopReason: "tool_use" }]);
+    expect(child.kill).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits for the end of the answer while the next call is still being written", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const h = await conversation([TOOL]); const done = collect(h.runtime.streamTurn("x")); const child = await arrivalBeforeCompletion(h.started, done);
+    child.send(init([HOST_TOOL])); child.send(start("m")); child.send(answerOf("m", use("a")));
+    void h.bridge.invoke("read_project_file", { path: "a" }, "a").catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(child.kill).not.toHaveBeenCalled();
+    child.send(answerOf("m", use("b")));
+    void h.bridge.invoke("read_project_file", { path: "b" }, "b").catch(() => undefined);
+    child.send(partial({ type: "message_delta", delta: { stop_reason: "tool_use" } }));
+    expect(await done).toEqual([callIn("a"), callIn("b"), { type: "message_complete", stopReason: "tool_use" }]);
+  });
+
+  it("runs only the calls of the last try of an answer", async () => {
+    const h = await conversation([TOOL]); const done = collect(h.runtime.streamTurn("x")); const child = await arrivalBeforeCompletion(h.started, done);
+    child.send(init([HOST_TOOL])); child.send(start("old")); child.send(answerOf("old", use("a")));
+    void h.bridge.invoke("read_project_file", { path: "a" }, "a").catch(() => undefined);
+    child.send(start("new")); child.send(answerOf("old", use("late"))); child.send(answerOf("new", use("b")));
+    void h.bridge.invoke("read_project_file", { path: "b" }, "b").catch(() => undefined);
+    child.send(partial({ type: "message_delta", delta: { stop_reason: "tool_use" } }));
+    expect(await done).toEqual([callIn("b"), { type: "message_complete", stopReason: "tool_use" }]);
+  });
+
+  it("runs no call of an answer that was cut off", async () => {
+    const h = await conversation([TOOL]); const done = collect(h.runtime.streamTurn("x")); const child = await arrivalBeforeCompletion(h.started, done);
+    child.send(init([HOST_TOOL])); child.send(start("m")); child.send(answerOf("m", use("a")));
+    void h.bridge.invoke("read_project_file", { path: "a" }, "a").catch(() => undefined);
+    child.send(partial({ type: "message_delta", delta: { stop_reason: "max_tokens" } }));
+    expect(await done).toEqual([notRun, { type: "message_complete", stopReason: "tool_use" }]);
+  });
+
+  it("runs no call when the person stops between the end of the answer and the hand-over", async () => {
+    const controller = new AbortController();
+    const h = await conversation([TOOL]); const failed = rejection(collect(h.runtime.streamTurn("x", controller.signal))); const child = await h.started;
+    child.send(init([HOST_TOOL])); child.send(start("m")); child.send(answerOf("m", use("a"), use("b")));
+    for (const id of ["a", "b"]) void h.bridge.invoke("read_project_file", { path: id }, id).catch(() => undefined);
+    await Promise.resolve();
+    child.send(partial({ type: "message_delta", delta: { stop_reason: "tool_use" } }));
+    controller.abort();
+    expect(await failed).toMatchObject({ name: "AbortError" });
   });
 
   it("does not wait past the answer for a good call that never reaches Ave", async () => {
     const h = await conversation([TOOL]); const done = collect(h.runtime.streamTurn("x")); const child = await arrivalBeforeCompletion(h.started, done);
     child.send(init([HOST_TOOL])); child.send(assistant([GOOD, BAD]));
-    child.send(partial({ type: "message_start", message: {} }));
-    expect(await done).toEqual([refusal, { type: "message_complete", stopReason: "tool_use" }]);
+    child.send(partial({ type: "message_delta", delta: { stop_reason: "tool_use" } }));
+    expect(await done).toEqual([notRun, refusal, { type: "message_complete", stopReason: "tool_use" }]);
     expect(child.kill).toHaveBeenCalledTimes(1);
   });
 
@@ -458,6 +520,7 @@ describe("CLI conversation boundary", () => {
     expect(child.kill).not.toHaveBeenCalled();
     const answered = vi.fn();
     void h.bridge.invoke("read_project_file", { path: "a" }).then(answered, answered);
+    child.send(partial({ type: "message_delta", delta: { stop_reason: "tool_use" } }));
     const events = await done;
     expect(events).toEqual([{ type: "tool_call", id: expect.any(String), name: "read_project_file", input: { path: "a" } },
       { type: "message_complete", stopReason: "tool_use" }]);
@@ -476,6 +539,7 @@ describe("CLI conversation boundary", () => {
     child.send(partial({ type: "message_start", message: { ...message, content: [] } }));
     child.send({ ...assistant(), message }); child.send({ ...assistant(), message });
     void h.bridge.invoke("read_project_file", { path: "a" }).catch(() => undefined);
+    child.send(partial({ type: "message_delta", delta: { stop_reason: "tool_use" } }));
     expect((await done).at(-1)).toEqual({
       type: "message_complete", stopReason: "tool_use", subscriptionContext: { model: "claude-opus-5-5", inputTokens: 735, cacheReadTokens: 700, cacheWriteTokens: 30 },
     });
@@ -683,6 +747,21 @@ describe("CLI conversation boundary", () => {
     expect(await failure).toBeInstanceOf(Error); expect(child.kill).toHaveBeenCalledTimes(1); expect(readdirSync(h.runtimeTempDir)).toEqual([]);
   });
 
+  it("runs no waiting call when the end of the answer never comes, and names it", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const h = await conversation([TOOL]); const events: unknown[] = [];
+    const failure = rejection((async () => { for await (const event of h.runtime.streamTurn("x")) events.push(event); })());
+    const child = await h.started;
+    child.send(init([HOST_TOOL])); child.send(start("m")); child.send(answerOf("m", use("a")));
+    void h.bridge.invoke("read_project_file", { path: "a" }, "a").catch(() => undefined);
+    await new Promise((resolve) => setImmediate(resolve));
+    await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.subAgentCeilingFloorMs - 1_000);
+    expect(child.kill).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await failure).toBeInstanceOf(Error);
+    expect(events).toEqual([notRun]);
+  });
+
   it("does not replay a native session when supplied the next full history envelope", async ({ signal }) => {
     vi.useFakeTimers();
     let gate = { entered: deferred<void>(), released: deferred<void>() };
@@ -738,9 +817,16 @@ function shownText(events: readonly StreamEvent[]): string {
 }
 
 describe("an answer while it is written", () => {
+  interface Recorded {
+    readonly type: string;
+    readonly error?: unknown;
+    readonly event?: { readonly type: string; readonly message?: object; readonly delta?: { readonly stop_reason?: string | null } };
+    readonly abandoned_blocks?: object;
+    readonly message?: { readonly stop_reason?: string | null; readonly content: readonly object[] };
+  }
   // Records the CLI wrote for a local fake service, from the first request on; the session id is replaced.
   const recorded = JSON.parse(readFileSync(new URL("./fixtures/claude-code-partial-stream-2.1.351.json", import.meta.url), "utf8")) as
-    Record<"answer" | "continued" | "declinedOnce" | "retried" | "repeatedWhole" | "resumed" | "toolCut" | "gaveUp", { type: string }[]>;
+    Record<"answer" | "continued" | "declinedOnce" | "retried" | "repeatedWhole" | "resumed" | "toolCut" | "gaveUp", readonly Recorded[]>;
 
   async function turn(tools: readonly ToolSchema[] = []) {
     const h = await conversation(tools);
@@ -776,6 +862,60 @@ describe("an answer while it is written", () => {
     expect(shownText(await h.done)).toBe(text);
     // Only an answer that lost a part on the way takes text back.
     expect(h.events.some((event) => event.type === "text_replaced")).toBe(["retried", "repeatedWhole", "resumed"].includes(name));
+  });
+
+  // The recorded shapes with a finished call in every try: "old" in a broken one, "new" and "new too" in the answer that counts.
+  it.each([
+    ["continued", "aaa bbb ccc ddd"], ["retried", "again whole answer"], ["repeatedWhole", "non-stream answer"],
+    ["resumed", "done block again whole answer"], ["toolCut", "say again whole answer"],
+  ] as const)("runs each call of the valid answer once and none of a broken try (%s)", async (name, text) => {
+    const h = await turn([TOOL]);
+    const replies: string[] = [];
+    let tries = 0;
+    const calls = async (...ids: string[]) => {
+      const content = ids.map((id) => ({ type: "tool_use", id, name: HOST_TOOL, input: { path: id } }));
+      await h.send({ ...assistant(), message: { role: "assistant", id: `m${tries}`, stop_reason: null, content } });
+      arrive(ids);
+    };
+    const arrive = (ids: readonly string[]) => {
+      for (const id of ids) h.bridge.invoke("read_project_file", { path: id }, id).catch(() => { replies.push(id); });
+    };
+    for (const record of recorded[name]) {
+      const event = record.event;
+      if (record.type === "result") continue;
+      if (event?.type === "message_start") tries += 1;
+      if (event?.type === "message_start") await h.send({ ...record, event: { ...event, message: { ...event.message, id: `m${tries}` } } });
+      else if (record.abandoned_blocks) {
+        await calls("old");
+        await h.send(record);
+        // The CLI may wait for this answer before it asks again.
+        expect(replies).toEqual(["old"]);
+      } else if (event?.type === "message_delta" && event.delta?.stop_reason === "end_turn") {
+        await calls("new", "new too");
+        await h.send({ ...record, event: { ...event, delta: { ...event.delta, stop_reason: "tool_use" } } });
+      } else if (record.message?.stop_reason) {
+        const ids = ["new", "new too"];
+        // The bridge may see the calls before the record.
+        arrive(ids);
+        await h.send({ ...record, message: { ...record.message, id: "whole", stop_reason: "tool_use", content: [...record.message.content,
+          ...ids.map((id) => ({ type: "tool_use", id, name: HOST_TOOL, input: { path: id } }))] } });
+      } else if (record.type === "assistant") await h.send({ ...record, message: { ...record.message, id: `m${tries}` } });
+      else await h.send(record);
+    }
+    const events = await h.done;
+    expect(replies.includes("old")).toBe(name !== "continued");
+    expect(shownText(events)).toBe(text);
+    expect(events.filter(({ type }) => type === "tool_call")).toMatchObject([{ input: { path: "new" } }, { input: { path: "new too" } }]);
+    expect(events.at(-1)).toMatchObject({ type: "message_complete", stopReason: "tool_use" });
+  });
+
+  it("knows the recorded difference between a streamed record and a whole answer", () => {
+    const reasons = (name: keyof typeof recorded) => recorded[name]
+      .filter(({ type, error }) => type === "assistant" && !error).map(({ message }) => message?.stop_reason);
+    for (const name of ["answer", "continued", "declinedOnce", "retried", "resumed", "toolCut"] as const) {
+      expect(new Set(reasons(name))).toEqual(new Set([null]));
+    }
+    expect(reasons("repeatedWhole")).toEqual(["end_turn"]);
   });
 
   it("reports the failure after a part was shown and every repetition failed", async () => {
@@ -865,6 +1005,7 @@ describe("an answer while it is written", () => {
     await h.send(assistant([{ type: "tool_use", id: "announced", name: HOST_TOOL, input: { path: "a" } }]));
     const answered = vi.fn();
     void h.bridge.invoke("read_project_file", { path: "a" }).then(answered, answered);
+    await h.send(partial({ type: "message_delta", delta: { stop_reason: "tool_use" } }));
     expect(await h.done).toEqual([{ type: "text_delta", text: "I look" },
       { type: "tool_call", id: expect.any(String), name: "read_project_file", input: { path: "a" } }, { type: "message_complete", stopReason: "tool_use" }]);
     expect(h.child.kill).toHaveBeenCalledTimes(1);

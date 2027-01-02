@@ -114,7 +114,7 @@ export function McpResourceTemplateDialog({
 
           {unrunnable ? (
             <p
-              className="text-micro text-destructive"
+              className="text-micro ave-mark-destructive"
               data-testid="mcp-resource-template-unrunnable"
               role="alert"
             >

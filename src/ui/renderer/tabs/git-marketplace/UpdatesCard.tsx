@@ -178,7 +178,6 @@ function SwitchSelect({ view, label, disabled, onChange, testId }: {
     : view.effective ? t("gitMarketplace.updates.switch.defaultOn") : t("gitMarketplace.updates.switch.defaultOff");
   return (
     <NativeSelect
-      size="sm"
       aria-label={label}
       value={view.lockedByPolicy ? (view.effective ? "on" : "off") : (view.override ?? "default")}
       disabled={disabled || view.lockedByPolicy}
@@ -248,7 +247,7 @@ export function PackageAutoUpdate({ api, packageKey, displayName, onSwitch }: {
           {status.autoUpdate.lockedByPolicy === "on" ? t("gitMarketplace.updates.policyOn") : t("gitMarketplace.updates.policyOff")}
         </p>
       )}
-      {failure && <p className="whitespace-pre-wrap text-destructive" role="alert">{failure}</p>}
+      {failure && <p className="whitespace-pre-wrap ave-mark-destructive" role="alert">{failure}</p>}
     </div>
   );
 }
@@ -405,7 +404,7 @@ export function UpdatesCard({ api, onReview, onShowSources, onSwitch, onOpenPlug
     if (!SOURCE_FAILURE_STATES.has(source.status.state)) return null;
     const detail = sourceStatusDetail(t, source);
     return (
-      <span className="block text-warning" data-testid="git-marketplace:updates:unmet:refresh-failed">
+      <span className="block ave-mark-warning" data-testid="git-marketplace:updates:unmet:refresh-failed">
         {t("gitMarketplace.updates.unmet.refreshFailed", { source: unmet.sourceLabel, status: sourceStatusLabel(t, source.status) })}
         {detail !== null && ` ${detail}`}
       </span>
@@ -430,12 +429,12 @@ export function UpdatesCard({ api, onReview, onShowSources, onSwitch, onOpenPlug
             <span className="text-muted-foreground">{kindLabel(t, unmet.key.kind)} · {unmet.sourceLabel}</span>
           </span>
           {refreshable && (
-            <Button size="sm" variant="outline" className="h-6 px-2 text-dense" disabled={refreshing !== null} onClick={() => void refreshSource(unmet.key.sourceId)} data-testid="git-marketplace:updates:unmet:refresh">
+            <Button size="sm" variant="outline" disabled={refreshing !== null} onClick={() => void refreshSource(unmet.key.sourceId)} data-testid="git-marketplace:updates:unmet:refresh">
               {refreshing === unmet.key.sourceId ? t("gitMarketplace.updates.unmet.refreshing") : t("gitMarketplace.updates.unmet.refresh")}
             </Button>
           )}
           {unmet.reason === "source-hidden" && (
-            <Button size="sm" variant="outline" className="h-6 px-2 text-dense" onClick={onShowSources} data-testid="git-marketplace:updates:unmet:show-sources">
+            <Button size="sm" variant="outline" onClick={onShowSources} data-testid="git-marketplace:updates:unmet:show-sources">
               {t("gitMarketplace.updates.showSources")}
             </Button>
           )}
@@ -443,7 +442,6 @@ export function UpdatesCard({ api, onReview, onShowSources, onSwitch, onOpenPlug
             <Button
               size="sm"
               variant="outline"
-              className="h-6 px-2 text-dense"
               disabled={confirming !== null && !confirming.invalidated && !confirming.changedWhileSending}
               onClick={() => (other.removal === "sheet"
                 ? onOpenPackage(otherKey)
@@ -475,11 +473,11 @@ export function UpdatesCard({ api, onReview, onShowSources, onSwitch, onOpenPlug
             )}
             {confirming.failure && <MarketplaceProblem failure={confirming.failure} subject={OTHER_SUBJECT} testId="git-marketplace:updates:unmet:remove-error" />}
             <div className="flex gap-2">
-              <Button size="sm" variant="outline" className="h-6 px-2 text-dense" disabled={confirming.busy} onClick={() => step({ type: "close", generation: confirming.generation })}>
+              <Button size="sm" variant="outline" disabled={confirming.busy} onClick={() => step({ type: "close", generation: confirming.generation })}>
                 {confirming.invalidated ? t("common.close") : t("common.cancel")}
               </Button>
               {!confirming.invalidated && (
-                <Button size="sm" variant="destructive" className="h-6 px-2 text-dense" disabled={confirming.busy} onClick={() => void removeInstalled(confirming.generation)} data-testid="git-marketplace:updates:unmet:confirm-uninstall">
+                <Button size="sm" variant="destructive" disabled={confirming.busy} onClick={() => void removeInstalled(confirming.generation)} data-testid="git-marketplace:updates:unmet:confirm-uninstall">
                   {t("gitMarketplace.uninstall.button")}
                 </Button>
               )}
@@ -488,7 +486,7 @@ export function UpdatesCard({ api, onReview, onShowSources, onSwitch, onOpenPlug
         )}
         {earlier?.rowId === id && (
           <div className="space-y-1" data-testid="git-marketplace:updates:unmet:earlier-remove">
-            <span className="block text-warning">{t("gitMarketplace.updates.unmet.earlierRemoveFailed", { name: unmet.key.name, source: earlier.label })}</span>
+            <span className="block ave-mark-warning">{t("gitMarketplace.updates.unmet.earlierRemoveFailed", { name: unmet.key.name, source: earlier.label })}</span>
             <MarketplaceProblem failure={earlier.failure} subject={OTHER_SUBJECT} testId="git-marketplace:updates:unmet:earlier-remove-error" />
           </div>
         )}
@@ -533,18 +531,18 @@ export function UpdatesCard({ api, onReview, onShowSources, onSwitch, onOpenPlug
           </span>
           <span className="text-muted-foreground" data-testid="git-marketplace:updates:state">{updateStateLabel(t, update.state)}</span>
           {review && (
-            <Button size="sm" variant="outline" className="h-6 px-2 text-dense" onClick={review} data-testid="git-marketplace:updates:review">
+            <Button size="sm" variant="outline" onClick={review} data-testid="git-marketplace:updates:review">
               {t("gitMarketplace.updates.review")}
             </Button>
           )}
           {update.state === "failed" && (
             <>
               {update.failure && (
-                <Button size="sm" variant="ghost" className="h-6 px-2 text-dense" onClick={() => setDetails((current) => toggled(current, id))} data-testid="git-marketplace:updates:details">
+                <Button size="sm" variant="ghost" onClick={() => setDetails((current) => toggled(current, id))} data-testid="git-marketplace:updates:details">
                   {t("gitMarketplace.updates.details")}
                 </Button>
               )}
-              <Button size="sm" variant="outline" className="h-6 px-2 text-dense" onClick={() => onReview(update.key)} data-testid="git-marketplace:updates:retry">
+              <Button size="sm" variant="outline" onClick={() => onReview(update.key)} data-testid="git-marketplace:updates:retry">
                 {t("gitMarketplace.updates.retry")}
               </Button>
             </>
@@ -597,11 +595,11 @@ export function UpdatesCard({ api, onReview, onShowSources, onSwitch, onOpenPlug
         <span className="text-body-sm font-medium">{t("gitMarketplace.updates.title")}</span>
         <div className="flex flex-wrap items-center gap-2">
           {status?.waitingSince && (
-            <Button size="sm" variant="outline" disabled={applying} onClick={() => void applyNow()} data-testid="git-marketplace:updates:apply-now">
+            <Button variant="outline" disabled={applying} onClick={() => void applyNow()} data-testid="git-marketplace:updates:apply-now">
               {t("gitMarketplace.updates.applyNow")}
             </Button>
           )}
-          <Button size="sm" variant="outline" disabled={running || status === null} onClick={() => void checkNow()} data-testid="git-marketplace:updates:check">
+          <Button variant="outline" disabled={running || status === null} onClick={() => void checkNow()} data-testid="git-marketplace:updates:check">
             {running ? t("gitMarketplace.updates.checking") : t("gitMarketplace.updates.checkNow")}
           </Button>
         </div>
@@ -639,40 +637,40 @@ export function UpdatesCard({ api, onReview, onShowSources, onSwitch, onOpenPlug
             {!running && ` · ${t("gitMarketplace.updates.next", { time: relativeTime(status.discovery.nextAt, locale) })}`}
           </p>
           {status.escalated && (
-            <div className="flex flex-wrap items-center gap-2 rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-micro" data-testid="git-marketplace:updates:escalated">
+            <div className="flex flex-wrap items-center gap-2 rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-micro" data-testid="git-marketplace:updates:escalated">
               <span className="min-w-0 flex-1">{t("gitMarketplace.updates.escalated", { count: waiting })}</span>
-              <Button size="sm" variant="outline" className="h-6 px-2 text-dense" disabled={applying} onClick={() => void applyNow()}>
+              <Button variant="outline" disabled={applying} onClick={() => void applyNow()}>
                 {t("gitMarketplace.updates.applyNow")}
               </Button>
             </div>
           )}
           {status.historyReset && (
-            <p className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-micro" data-testid="git-marketplace:updates:history-reset">
+            <p className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-micro" data-testid="git-marketplace:updates:history-reset">
               {t("gitMarketplace.updates.historyReset")}
             </p>
           )}
           {!running && discovery?.result === "offline" && (
-            <p className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-micro" data-testid="git-marketplace:updates:offline">
+            <p className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-micro" data-testid="git-marketplace:updates:offline">
               {lastChecked === null ? t("gitMarketplace.updates.offlineNever") : t("gitMarketplace.updates.offline", { time: lastChecked })}
             </p>
           )}
           {!running && discovery?.result === "partial" && (
-            <div className="flex flex-wrap items-center gap-2 rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-micro" data-testid="git-marketplace:updates:partial">
+            <div className="flex flex-wrap items-center gap-2 rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-micro" data-testid="git-marketplace:updates:partial">
               <span className="min-w-0 flex-1">{t("gitMarketplace.updates.partial")}</span>
-              <Button size="sm" variant="outline" className="h-6 px-2 text-dense" onClick={onShowSources}>
+              <Button variant="outline" onClick={onShowSources}>
                 {t("gitMarketplace.updates.showSources")}
               </Button>
             </div>
           )}
           {!running && discovery?.result === "error" && (
-            <p className="rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-soft) px-3 py-2 text-micro text-destructive" data-testid="git-marketplace:updates:failed">
+            <p className="rounded-md border border-destructive-fill bg-destructive-wash px-3 py-2 text-micro text-foreground [&>svg]:text-destructive-fill" data-testid="git-marketplace:updates:failed">
               {t("gitMarketplace.updates.error")}
             </p>
           )}
           {status.unmetRequired.length > 0 && (
             <div className="space-y-1" data-testid="git-marketplace:updates:unmet">
               <p className="text-micro font-medium">{t("gitMarketplace.updates.unmet.title")}</p>
-              <ul className="divide-y rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft)">
+              <ul className="divide-y rounded-md border border-warning-fill bg-warning-wash">
                 {status.unmetRequired.map(unmetRow)}
               </ul>
             </div>
@@ -701,7 +699,7 @@ export function UpdatesCard({ api, onReview, onShowSources, onSwitch, onOpenPlug
                           </span>
                         </span>
                         {update.commitRange && (
-                          <Button size="sm" variant="ghost" className="h-6 px-2 text-dense" onClick={() => setWhatChanged((current) => toggled(current, id))} data-testid="git-marketplace:updates:what-changed">
+                          <Button size="sm" variant="ghost" onClick={() => setWhatChanged((current) => toggled(current, id))} data-testid="git-marketplace:updates:what-changed">
                             {t("gitMarketplace.updates.whatChanged")}
                           </Button>
                         )}
@@ -737,13 +735,13 @@ export function UpdatesCard({ api, onReview, onShowSources, onSwitch, onOpenPlug
                       />
                     </div>
                     {confirmSource === source.id && (
-                      <div className="space-y-2 rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2" data-testid="git-marketplace:updates:unencrypted">
+                      <div className="space-y-2 rounded-md border border-warning-fill bg-warning-wash px-3 py-2" data-testid="git-marketplace:updates:unencrypted">
                         <p>{t("gitMarketplace.warning.unencryptedUpdates", { source: source.name })}</p>
                         <div className="flex gap-2">
-                          <Button size="sm" variant="outline" className="h-6 px-2 text-dense" onClick={() => setConfirmSource(null)}>
+                          <Button size="sm" variant="outline" onClick={() => setConfirmSource(null)}>
                             {t("common.cancel")}
                           </Button>
-                          <Button size="sm" className="h-6 px-2 text-dense" disabled={saving} onClick={() => void acceptUnencrypted(source.id)} data-testid="git-marketplace:updates:unencrypted:continue">
+                          <Button size="sm" disabled={saving} onClick={() => void acceptUnencrypted(source.id)} data-testid="git-marketplace:updates:unencrypted:continue">
                             {t("gitMarketplace.updates.turnOnAnyway")}
                           </Button>
                         </div>

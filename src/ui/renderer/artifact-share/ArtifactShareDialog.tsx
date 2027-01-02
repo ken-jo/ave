@@ -91,7 +91,7 @@ function ShareSetup() {
     <>
       <DialogHeader>
         <DialogTitle>{t(`artifactShare.${draft.mode}Action`)}</DialogTitle>
-        <DialogDescription className={draft.mode === "public" ? "text-warning" : undefined} data-testid="artifact-share-audience">{t(`artifactShare.${draft.mode}Audience`)}</DialogDescription>
+        <DialogDescription className={draft.mode === "public" ? "ave-mark-warning" : undefined} data-testid="artifact-share-audience">{t(`artifactShare.${draft.mode}Audience`)}</DialogDescription>
       </DialogHeader>
       <div className="grid gap-3 text-body-sm">
         <p className="truncate font-medium">{draft.title}</p>
@@ -105,7 +105,7 @@ function ShareSetup() {
         </div>
         {installed ? null : <NgrokInstallGuide checking={busy} onCheckAgain={() => void start()} onRun={stepAsideForInstall} />}
         {needsSignIn ? <NgrokSignInHelp testId="artifact-share-sign-in" /> : null}
-        {message ? <p role="alert" className="text-destructive" data-testid="artifact-share-failure">{message}</p> : null}
+        {message ? <p role="alert" className="ave-mark-destructive" data-testid="artifact-share-failure">{message}</p> : null}
       </div>
       <DialogFooter>
         <Button type="button" variant="outline" onClick={closeShareDialog}>{t("artifactShare.cancel")}</Button>
@@ -146,7 +146,7 @@ function CurrentShare() {
       <>
         <DialogHeader>
           <DialogTitle>{t("artifactShare.stopFailedTitle")}</DialogTitle>
-          <DialogDescription className="text-warning" data-testid="artifact-share-stop-failed">{t("artifactShare.stopFailed")}</DialogDescription>
+          <DialogDescription className="ave-mark-warning" data-testid="artifact-share-stop-failed">{t("artifactShare.stopFailed")}</DialogDescription>
         </DialogHeader>
         <DialogFooter>
           <Button type="button" variant="danger" onClick={() => void artifactShareApi()?.stop()} data-testid="artifact-share-dialog-stop">{t("artifactShare.stopAgain")}</Button>

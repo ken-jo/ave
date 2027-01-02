@@ -7,6 +7,7 @@ import { useTranslation } from "../../../i18n/react.js";
 import type { TranscriptView } from "../state/transcript-view.js";
 import { KeptDetails } from "./KeptDetails.js";
 import type { EgressDecisionBasis } from "../../../permissions/egress-observation.js";
+import { TOOL_TIMEOUT_POLICY } from "../../../shared/tool-timeout-policy.js";
 import { isEgressGrantScope, type EgressGrantScope } from "../../../shared/egress-grant-scopes.js";
 import {
   OBSERVATION_LIMITS,
@@ -217,6 +218,36 @@ function useRunningClock(runningId: string | undefined): number {
 
 export type TerminalObservationState = ReturnType<typeof useTerminalObservation>;
 
+/**
+ * The place of a shell call's commands before its first observation arrives: the same box as one running command, so the
+ * section's coming moves nothing. It says nothing to a screen reader; the tool row above already says the call is running.
+ */
+export function TerminalObservationPending({ command }: { command: string }) {
+  const { t } = useTranslation();
+  return (
+    <section className="my-2 min-w-0 shrink-0 rounded border px-3 py-2" data-testid="terminal-observation-pending" aria-hidden="true">
+      <div className="flex min-w-0 items-center gap-2 rounded-md bg-agent/(--opacity-subtle) px-2.5 py-1.5 text-dense text-agent">
+        <span className="ave-working-pulse h-1.5 w-1.5 shrink-0 rounded-full bg-current" />
+        <span className="shrink-0 font-medium">{t("terminalObservation.running")}</span>
+        <span>·</span>
+        <span className="min-w-0 truncate font-mono">{command}</span>
+      </div>
+      <ol className="mt-1">
+        <li className="min-w-0">
+          <span className="invisible mt-1 inline-block rounded px-1.5 py-0.5 text-dense font-medium">{t("terminalObservation.isolatedLabel")}</span>
+          <div className="py-1">
+            <div className="flex flex-wrap items-center gap-2 text-dense">
+              <span className="text-muted-foreground">›</span>
+              <span className="min-w-0 flex-1 truncate font-mono">{command}</span>
+              <span className="invisible flex w-full min-w-0 gap-2 pl-3 text-tiny">.</span>
+            </div>
+          </div>
+        </li>
+      </ol>
+    </section>
+  );
+}
+
 /** Read-only command presentation; callers select commands by their authenticated tool identity. */
 /** The one place for the words of a command's state, so the line on top and the command's own row say the same. */
 function commandStatusKey(command: TerminalObservedCommand): string {
@@ -241,8 +272,8 @@ export function TerminalObservationCommands({ observation, commands = observatio
       aria-label={t("terminalObservation.title")}>
       <div role={error ? "alert" : "status"} data-testid="terminal-observation-live-strip"
         className={cn("flex min-w-0 items-center gap-2 rounded-md bg-agent/(--opacity-subtle) px-2.5 py-1.5 text-dense text-agent",
-          unfinished && "bg-warning/(--opacity-subtle) text-warning",
-          (error || failed) && "bg-destructive/(--opacity-subtle) text-destructive")}>
+          unfinished && "bg-warning-wash text-foreground [&>svg]:text-warning-fill",
+          (error || failed) && "bg-destructive-wash text-foreground [&>svg]:text-destructive-fill")}>
         {error ? null : failed || unfinished
           // The sign takes the width of the dot, so the words keep their place.
           ? (failed ? <CircleX aria-hidden="true" className="-mx-0.75 h-3 w-3 shrink-0" /> : <Ban aria-hidden="true" className="-mx-0.75 h-3 w-3 shrink-0" />)
@@ -322,7 +353,9 @@ export function TerminalObservationCommands({ observation, commands = observatio
                       <span data-testid="terminal-observation-decision-basis">{t("terminalObservation.decisionBasis", { basis: t(labels.basis) })}</span>
                       <span data-testid="terminal-observation-decision-scope">{t("terminalObservation.decisionScope", { scope: t(labels.scope) })}</span>
                     </div>
-                    {decision.reason ? <p>{decision.reason}</p> : null}
+                    {decision.unansweredHost ? <p>{t("terminalObservation.unanswered", { host: decision.unansweredHost })}</p>
+                      : decision.unaskedHost ? <p>{t("terminalObservation.waitUsedUp", { host: decision.unaskedHost, minutes: TOOL_TIMEOUT_POLICY.commandQuestionWaitMs / 60_000 })}</p>
+                      : decision.reason ? <p>{decision.reason}</p> : null}
                   </li>;
                 })}
               </ul> : null}
@@ -355,6 +388,6 @@ function ObservedShellStop({ sessionId, shellId }: { sessionId: string; shellId:
   return <>
     <button type="button" disabled={busy} className="ml-2 rounded px-1.5 py-0.5 text-dense text-primary hover:bg-muted"
       onClick={() => void handleStop()}>{t("shellTasks.stop")}</button>
-    {failed && <span role="alert" className="text-micro text-destructive">{t("shellTasks.unavailable")}</span>}
+    {failed && <span role="alert" className="text-micro ave-mark-destructive">{t("shellTasks.unavailable")}</span>}
   </>;
 }

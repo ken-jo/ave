@@ -1,7 +1,8 @@
 import { workBoardDecisionProps } from "../../../../shared/work-board-decision-intent.js";
 import { WORK_BOARD } from "../../../../shared/ipc-channels.js";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Badge } from "../../../../components/ui/badge.js";
+import { NativeSelect } from "../../../../components/ui/native-select.js";
 import { Button } from "../../../../components/ui/button.js";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "../../../../components/ui/dialog.js";
 import { useTranslation } from "../../../../i18n/react.js";
@@ -43,6 +44,7 @@ export function WorkflowRunDialog({ api, item, run, requestedVersion, approvals,
   const [selected, setSelected] = useState<string>();
   const [retried, setRetried] = useState<string>();
   const [inspectedRun, setInspectedRun] = useState<string>();
+  const runSelectId = useId();
   const [detail, setDetail] = useState<{ item: WorkItemResolved; inspectedRun?: string; requestedAt: string }>();
   const [readError, setReadError] = useState(false);
   const refreshRun = useRef<() => void>(() => {});
@@ -242,31 +244,31 @@ export function WorkflowRunDialog({ api, item, run, requestedVersion, approvals,
             <div className="grid min-w-0 gap-3 sm:grid-cols-2">{parkedApprovals}</div>
           </section>
         )}
-        {run?.phase === "error" && <p role="alert" className="text-body-sm text-destructive">{run.reason ?? t("workflowTemplates.runFailed")}</p>}
+        {run?.phase === "error" && <p role="alert" className="text-body-sm ave-mark-destructive">{run.reason ?? t("workflowTemplates.runFailed")}</p>}
         {run?.busy && !item.runId && <p role="status" className="text-body-sm">{t("workBoard.loadingLabel")}</p>}
         {!!item.workflowRunPins?.some(entry => entry.runId !== item.runId) && (
-          <label className="flex flex-wrap items-center gap-2 text-body-sm">
+          <label htmlFor={runSelectId} className="flex flex-wrap items-center gap-2 text-body-sm">
             {t("workBoard.runHistoryHeading")}
-            <select className="rounded-md border border-input bg-background p-1" value={inspectedRun ?? ""}
+            <NativeSelect id={runSelectId} value={inspectedRun ?? ""}
               onChange={event => { setInspectedRun(event.target.value || undefined); setSelected(undefined); }}>
               <option value="">{t("workflowTemplates.currentRun")}</option>
               {item.workflowRunPins.filter(entry => entry.runId !== item.runId).map(entry => <option key={entry.runId} value={entry.runId}>
                 {t("workflowTemplates.version", { version: entry.pin.version })} · {new Date(entry.startedAt).toLocaleString(locale)}
               </option>)}
-            </select>
+            </NativeSelect>
           </label>
         )}
-        {readError && <p role="alert" className="text-body-sm text-destructive">{t("workflowTemplates.runReadFailed")}</p>}
+        {readError && <p role="alert" className="text-body-sm ave-mark-destructive">{t("workflowTemplates.runReadFailed")}</p>}
         {!showingHistory && (readItem.templateRunState === "awaiting_retry" || readItem.templateRunState === "attempts_exhausted") && !run?.stopping && (
-          <p role="status" className="rounded-lg border border-warning p-3 text-body-sm">
+          <p role="status" className="rounded-lg border border-warning-fill p-3 text-body-sm">
             {t(readItem.templateRunState === "awaiting_retry" ? "workflowTemplates.retryNeeded" : "workflowTemplates.attemptsExhausted")}
           </p>
         )}
         {!showingHistory && (pending.length > 0 || (parked && !showParkedApprovals)) && (
-          <section className="space-y-1 rounded-lg border border-warning bg-background p-3 text-body-sm" onFocusCapture={event => {
+          <section className="space-y-1 rounded-lg border border-warning-fill bg-background p-3 text-body-sm" onFocusCapture={event => {
             focusedDecision.current = event.target.closest<HTMLElement>("[data-workflow-decision-key]")?.dataset.workflowDecisionKey;
           }}>
-            <h2 className="font-semibold text-warning">{t("workflowTemplates.parked")}</h2>
+            <h2 className="font-semibold ave-mark-warning">{t("workflowTemplates.parked")}</h2>
             {pending.map(review => <WorkflowDecisionCard key={workflowDecisionKey(review)} review={review} itemId={item.id} api={api}
               stageName={review.kind === "stage-gate" ? stageName(review.binding.stageId) : undefined}
               onChanged={() => refreshRun.current()} />)}
@@ -342,7 +344,7 @@ export function WorkflowRunDialog({ api, item, run, requestedVersion, approvals,
             {canComplete && <Button type="button" onClick={() => void handleComplete()} disabled={busy}>{t("workBoard.completeButton")}</Button>}
           </section>
         )}
-        {error && <p role="alert" className="text-body-sm text-destructive">{t(error)}</p>}
+        {error && <p role="alert" className="text-body-sm ave-mark-destructive">{t(error)}</p>}
       </DialogContent>
     </Dialog>
   );

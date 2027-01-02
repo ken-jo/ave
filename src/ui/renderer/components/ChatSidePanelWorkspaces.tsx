@@ -12,6 +12,7 @@ import {
   RefreshCw,
   X,
 } from "lucide-react";
+import { NativeSelect } from "../../../components/ui/native-select.js";
 import { Button } from "../../../components/ui/button.js";
 import { Segmented } from "../../../components/ui/segmented.js";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../../components/ui/tooltip.js";
@@ -543,7 +544,7 @@ function ProjectRootsBrowser({
   const renderEntries = (path: string, depth: number, entries: WorkspaceTreeNode[]): ReactElement => {
     const childPad = 8 + depth * 12;
     if (depth > 0 && loadingPaths.has(path) && entries.length === 0) return <div role="presentation" className="flex h-7 items-center text-dense text-muted-foreground" style={{ paddingLeft: childPad }} data-testid="chat-side-panel-fs-child-loading">{t("chatPreviewRail.filePreviewLoading")}</div>;
-    if (depth > 0 && errorByPath[path]) return <button type="button" className="flex h-7 w-full items-center text-left text-dense text-destructive" style={{ paddingLeft: childPad }} data-testid="chat-side-panel-fs-child-error" onClick={() => retryDir(path)}>{t("chatPreviewRail.dirLoadError")} · {t("common.retry")}</button>;
+    if (depth > 0 && errorByPath[path]) return <button type="button" className="flex h-7 w-full items-center text-left text-dense ave-mark-destructive" style={{ paddingLeft: childPad }} data-testid="chat-side-panel-fs-child-error" onClick={() => retryDir(path)}>{t("chatPreviewRail.dirLoadError")} · {t("common.retry")}</button>;
     if (entries.length === 0 && attemptedPaths.has(path) && !loadingPaths.has(path) && !errorByPath[path]) return <div role="presentation" className="flex h-7 items-center text-dense italic text-muted-foreground" style={{ paddingLeft: childPad }} data-testid="chat-side-panel-fs-empty">{t("chatPreviewRail.dirEmpty")}</div>;
     return <>
       {entries.map((entry, index) => {
@@ -609,10 +610,11 @@ function ProjectRootsBrowser({
     >
       <div className="flex items-center gap-1">
         {roots.length > 1 ? (
-          <select
+          <NativeSelect
             aria-label={t("chatPreviewRail.rootSelectLabel")}
             data-testid="chat-side-panel-root-select"
-            className="h-7 min-w-0 flex-1 rounded-md border bg-background px-1 text-micro"
+            size="sm"
+            className="min-w-0 flex-1"
             value={activeRoot ?? ""}
             onChange={(event) => setActiveRoot(event.target.value)}
           >
@@ -622,7 +624,7 @@ function ProjectRootsBrowser({
                 {root.isDefault ? ` · ${t("chatPreviewRail.rootDefaultBadge")}` : ""}
               </option>
             ))}
-          </select>
+          </NativeSelect>
         ) : (
           <span className="min-w-0 flex-1 truncate text-dense font-medium text-muted-foreground">
             {activeRoot ? fileBasename(activeRoot) : t("chatPreviewRail.projectRoots")}
@@ -632,7 +634,7 @@ function ProjectRootsBrowser({
           <TooltipTrigger asChild>
             <Button
               type="button"
-              size="icon-xs"
+              size="icon-sm"
               variant="ghost"
               data-testid="chat-side-panel-add-root"
               aria-label={t("chatPreviewRail.addProjectRoot")}
@@ -647,7 +649,7 @@ function ProjectRootsBrowser({
           <TooltipTrigger asChild>
             <Button
               type="button"
-              size="icon-xs"
+              size="icon-sm"
               variant="ghost"
               data-testid="chat-side-panel-files-reload"
               aria-label={t("folderView.refresh")}
@@ -662,7 +664,7 @@ function ProjectRootsBrowser({
           <TooltipTrigger asChild>
             <Button
               type="button"
-              size="icon-xs"
+              size="icon-sm"
               variant="ghost"
               data-testid="chat-side-panel-collapse-all"
               aria-label={t("chatPreviewRail.collapseAll")}
@@ -679,13 +681,13 @@ function ProjectRootsBrowser({
         <div
           role="alert"
           data-testid="chat-side-panel-op-error"
-          className="flex items-start gap-1 rounded-md border border-destructive bg-destructive/(--opacity-muted) px-2 py-1 text-dense text-destructive"
+          className="flex items-start gap-1 rounded-md border border-destructive-fill bg-destructive-wash px-2 py-1 text-dense text-foreground [&>svg]:text-destructive-fill"
         >
           <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{opError}</span>
           {opErrorOffersEditorSetting ? (
             <button
               type="button"
-              className="shrink-0 rounded px-1 underline hover:bg-destructive/(--opacity-muted)"
+              className="shrink-0 rounded px-1 underline hover:bg-accent"
               data-testid="file-action-open-settings"
               onClick={() => requestSettingsSection(EDITOR_COMMAND_SETTINGS_PATH)}
             >
@@ -694,7 +696,7 @@ function ProjectRootsBrowser({
           ) : null}
           <button
             type="button"
-            className="shrink-0 rounded p-0.5 hover:bg-destructive/(--opacity-muted)"
+            className="shrink-0 rounded p-0.5 hover:bg-accent"
             aria-label={t("common.close")}
             data-testid="chat-side-panel-op-error-dismiss"
             onClick={() => setOpError(null)}
@@ -708,11 +710,11 @@ function ProjectRootsBrowser({
           data-testid="chat-side-panel-root-warning"
           // Only a folder with warnings is drawn as a danger; confirming a plain drop is an ordinary choice.
           className={pendingWarning.warnings.length > 0
-            ? "space-y-2 rounded-md border border-destructive bg-destructive/(--opacity-muted) p-2 text-dense"
+            ? "space-y-2 rounded-md border border-destructive-fill bg-destructive-wash p-2 text-dense"
             : "space-y-2 rounded-md border bg-muted/(--opacity-muted) p-2 text-dense"}
         >
           {/* A drop with no adjacency warning is still confirmed, since no dialog vouched for the path; it names that reason instead. */}
-          <div className={pendingWarning.warnings.length > 0 ? "font-medium text-destructive" : "font-medium"}>
+          <div className={pendingWarning.warnings.length > 0 ? "font-medium ave-mark-destructive" : "font-medium"}>
             {t(pendingWarning.warnings.length > 0 ? "chatPreviewRail.rootWarningTitle" : "chatPreviewRail.rootDropConfirmTitle")}
           </div>
           <div data-testid="chat-side-panel-root-warning-folder" className="[overflow-wrap:anywhere]" title={pendingWarning.path}>
@@ -752,7 +754,7 @@ function ProjectRootsBrowser({
       {rowMenu ? <FileRowMenu menu={rowMenu} onClose={() => setRowMenu(null)} focusTarget={() => itemRefs.current.get(rowMenu.path)} /> : null}
       <div role="tree" aria-label={t("chatPreviewRail.projectRoots")} onKeyDown={onTreeKeyDown}>
         {activeRoot ? <>
-          {loadingPaths.has(activeRoot) && !childrenByPath[activeRoot] ? <div className="px-2 py-1 text-dense text-muted-foreground">{t("chatPreviewRail.filePreviewLoading")}</div> : errorByPath[activeRoot] ? <button type="button" className="flex w-full items-center gap-1 px-2 py-1 text-left text-dense text-destructive hover:underline" data-testid="chat-side-panel-fs-error" onClick={() => retryDir(activeRoot)}>{t("chatPreviewRail.dirLoadError")} · {t("common.retry")}</button> : null}
+          {loadingPaths.has(activeRoot) && !childrenByPath[activeRoot] ? <div className="px-2 py-1 text-dense text-muted-foreground">{t("chatPreviewRail.filePreviewLoading")}</div> : errorByPath[activeRoot] ? <button type="button" className="flex w-full items-center gap-1 px-2 py-1 text-left text-dense ave-mark-destructive hover:underline" data-testid="chat-side-panel-fs-error" onClick={() => retryDir(activeRoot)}>{t("chatPreviewRail.dirLoadError")} · {t("common.retry")}</button> : null}
           {renderEntries(activeRoot, 0, tree.nodes)}
         </> : <EmptyState className="px-2 py-3" data-testid="chat-side-panel-roots-empty" title={t("chatPreviewRail.projectRootsEmpty")}
           action={{ label: t("chatPreviewRail.addProjectRoot"), icon: <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />, onClick: () => void addFolder() }} />}

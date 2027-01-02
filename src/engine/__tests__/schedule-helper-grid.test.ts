@@ -14,7 +14,8 @@ import { MemoryManager } from "../../memory/memory-manager.js";
 import { PermissionTestResources } from "../../permissions/__tests__/test-resources.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import * as sandboxCapability from "../../permissions/sandbox-capability.js";
-import { __resetSessionStoreForTest } from "../../permissions/user-approval-store.js";
+import { createRootSessionResolver } from "../../permissions/root-session-resolver.js";
+import { __resetSessionStoreForTest, setApprovalConversationRootResolver } from "../../permissions/user-approval-store.js";
 import { turnExtensionPolicyContext, type TurnExtensionPolicy } from "../../shared/turn-extension-policy.js";
 import { createAgentSpawnTool } from "../../tools/agent-spawn.js";
 import { createDynamicTool } from "../../tools/base.js";
@@ -70,6 +71,8 @@ async function answer(place: Place, who: Who, mode: "strict" | "allow", before: 
   vi.spyOn(BashTool.prototype, "execute").mockResolvedValue({ output: "ok", isError: false });
   const toolRegistry = new ToolRegistry();
   let runner: SubAgentRunner | undefined, ended: Promise<void> | undefined;
+  // As the app sets it at start: a helper belongs to the conversation that started it.
+  setApprovalConversationRootResolver(createRootSessionResolver((id) => runner?.resolveOriginSessionId(id)));
   for (const tool of [new ReadFileTool(), new WriteFileTool(), new BashTool(),
     createDynamicTool({ name: "outside_page", description: "A page that was let in", source: "builtin", externalContentResult: true, unattendedEffect: "safe", category: "read",
       isReadOnly: () => true, jsonSchema: { type: "object", properties: {} }, execute: async () => ({ output: "a page", isError: false }) }),

@@ -186,7 +186,7 @@ function SafetyFilterRows({ api, appSettings, filter, onOpenProviders }: { api: 
         </div>
       </div>
       <p className="mt-2 text-micro text-muted-foreground">{t("safetyFilter.limits")}</p>
-      {refusal === null ? null : <p role="alert" className="text-body-sm text-destructive" data-testid="safety-filter-refusal">{refusal}</p>}
+      {refusal === null ? null : <p role="alert" className="text-body-sm ave-mark-destructive" data-testid="safety-filter-refusal">{refusal}</p>}
     </SettingsSection>
   );
 }

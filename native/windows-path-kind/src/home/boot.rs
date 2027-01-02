@@ -19,6 +19,7 @@ const WRITE_DIRECTORY_DACL: u32 = 0x00160080;
 
 enum Operation<'a> {
     Create(Option<&'a str>),
+    CreateSessionChild(&'a str),
     Recover,
     Acknowledge(&'a str),
     Upgrade(bool),
@@ -39,7 +40,7 @@ fn parse(request: &str) -> Option<(&str, Vec<u16>, Operation<'_>)> {
     }
     let operation = match (verb, rest) {
         ("create-private-directory", "}") => Operation::Create(None),
-        ("create-private-directory", fields) => {
+        ("create-private-directory" | "create-session-child", fields) => {
             let key = fields
                 .strip_prefix(r#","parent":""#)?
                 .strip_suffix(r#""}"#)?;
@@ -53,7 +54,11 @@ fn parse(request: &str) -> Option<(&str, Vec<u16>, Operation<'_>)> {
             {
                 return None;
             }
-            Operation::Create(Some(key))
+            if verb == "create-session-child" {
+                Operation::CreateSessionChild(key)
+            } else {
+                Operation::Create(Some(key))
+            }
         }
         ("recover-configuration-marker", "}") => Operation::Recover,
         ("acknowledge-home-repair", fields) => {
@@ -142,6 +147,7 @@ fn transact(path: &[u16], operation: Operation<'_>) -> Result<&'static str> {
     }
     let expected = match operation {
         Operation::Create(expected) => expected,
+        Operation::CreateSessionChild(key) => Some(key),
         _ => None,
     };
     let (access, share, flags) = if expected.is_some() {
@@ -169,22 +175,29 @@ fn transact(path: &[u16], operation: Operation<'_>) -> Result<&'static str> {
     let options = HomeOpen {
         access,
         share,
-        disposition: if matches!(operation, Operation::Create(_)) {
-            OPEN_IF
-        } else {
-            OPEN
+        disposition: match operation {
+            Operation::CreateSessionChild(_) => CREATE,
+            Operation::Create(_) => OPEN_IF,
+            _ => OPEN,
         },
         directory: true,
         no_reparse: true,
     };
-    let home = creation.relative(
+    let opened = creation.relative(
         &options,
         &parent,
         leaf,
         true,
         "Directory permission handle could not be opened",
-    )?;
-    let Some(home) = home else {
+    );
+    // FILE_CREATE identifies a concurrent creator without opening or
+    // changing that directory. Never confuse a failed ACL read-back with it.
+    if matches!(operation, Operation::CreateSessionChild(_))
+        && matches!(&opened, Err(error) if error.status == Some(0xc0000035u32 as i32))
+    {
+        return Ok("already-exists");
+    }
+    let Some(home) = opened? else {
         return match operation {
             Operation::Create(Some(_)) => Ok("target-absent"),
             Operation::Recover => Ok("uncommitted"),
@@ -192,7 +205,7 @@ fn transact(path: &[u16], operation: Operation<'_>) -> Result<&'static str> {
         };
     };
     match operation {
-        Operation::Create(_) => {
+        Operation::Create(_) | Operation::CreateSessionChild(_) => {
             if !protected(&home, &user, true)? {
                 return Err(Error::classified(
                     Category::ReadBack,

@@ -72,7 +72,7 @@ import {
 } from "../../shared/keyboard-intent.js";
 import { ASK_USER_QUESTION_PENDING_CHANNEL, ASK_USER_QUESTION_RESPOND_CHANNEL, CHANNELS } from "../../contract/app-contract.js";
 import type { IpcDeps } from "../types.js";
-import { registerTranscriptHandlers, type PaneAdmission } from "./transcript.js";
+import { registerTranscriptHandlers } from "./transcript.js";
 import { sendToWebContents } from "../safe-send.js";
 import { type SurfaceRef, updateApprovalSurface } from "../../permissions/approval-surface-registry.js";
 import {
@@ -541,7 +541,7 @@ export interface ChatRegistration {
 /** A turn is answered when it settles, so only its own end or Stop bounds it. */
 const TURN_DEADLINE_MS = Number.MAX_SAFE_INTEGER;
 
-export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmission): ChatRegistration {
+export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
   const {
     conversationLoop,
     settingsService,
@@ -959,7 +959,6 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       record.seal = (reason) => {
         chatFrames.flush();
         activity.sealForRetirement();
-        pages.invalidate(record.document, record.tileId);
         for (const dispose of detach.splice(0)) dispose();
         const cancellation = new Error(reason);
         activity.abortActiveTurn(cancellation);
@@ -1365,7 +1364,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
   deps.approvalGate?.onConversationInputHoldChanged?.(() => {
     for (const group of chatGroupRuntimes(lifecycle?.active())) tellWaiting(group);
   });
-  const pages = registerTranscriptHandlers((event, id, channel) => {
+  registerTranscriptHandlers((event, id, channel) => {
     const address = captureGroupAddress(event, id, channel);
     const { document, label, sender } = address;
     const lookup = () => {
@@ -1378,33 +1377,10 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     const current = () => address.isCurrent() && validateHostRendererSender(event) && isNativeGroupFrame(event)
       && mainWindowForContents(sender) === window && lookup() === group && contentsOf(group) === sender;
     return {
-      document, group: id, current,
-      notify(change) {
-        if (current()) event.senderFrame?.send(CHANNELS.transcript.changed, change);
-      },
-      admit({ sessionId, surface }) {
-        if (!current()) return;
-        if (surface.kind === "pane") return paneAdmission?.(window.id, surface.tabId, sessionId);
-        const { loop, surfaceRuntime } = group;
-        if (surface.kind === "child") {
-          if (surface.scope === "active" && (loop.isSessionTransitioning() || loop.getSessionId() !== surface.originSessionId)) return;
-          const repository = deps.getSubAgentRunner?.()?.childTranscriptRepository(surface.originSessionId, sessionId);
-          if (repository) return { repository, active: false };
-          return;
-        }
-        const repository = memoryManager.sessions;
-        if (surface.kind === "saved") return { repository, active: false };
-        if (loop.isSessionTransitioning() || loop.getSessionId() !== sessionId) return;
-        if (surface.kind === "checkpoint") {
-          const checkpoint = loop.enterViewMode(surface.compactNum);
-          if (!checkpoint || !Number.isSafeInteger(checkpoint.messageIndexAtCreation) || checkpoint.messageIndexAtCreation < 0) return;
-          return { repository, active: false, limit: checkpoint.messageIndexAtCreation };
-        }
-        return { repository, active: loop.hasActiveTurn(), timeline: surfaceRuntime.timeline };
-      },
+      document,
+      admit: sessionId => current() && !group.loop.isSessionTransitioning() && group.loop.getSessionId() === sessionId,
     };
   });
-  settingsService?.onChanged?.("privacy", () => pages.invalidate());
   const conversationSurfaceRuntime = mainGroup.surfaceRuntime;
   const buildSink = mainGroup.buildSink;
 
@@ -1444,8 +1420,6 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     const owner = ownerOf(e.sender);
     const rendererId = chatGroupId.trim();
     const id = scopedGroupKey(owner, rendererId);
-    const pageDocument = rendererDocuments.get(e.sender);
-    if (pageDocument) pages.invalidate(pageDocument.signal, rendererId);
     const document = watchRendererLifetime(e.sender);
     const group = groupInTile({ document, id: rendererId, label: id });
     if (group === mainGroup) {
@@ -1476,7 +1450,6 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
 
   /** A tile learns that the conversation in it changed: it shows the one that arrived, or names who has the one that left. */
   const tellTile = (place: TilePlace, change: Omit<ChatGroupMoved, "chatGroupId">): void => {
-    if (place.document) pages.invalidate(place.document, place.tileId);
     sendToWebContents(groupTargetContents(place.sender ?? null), CHANNELS.chat.groupMoved, { chatGroupId: place.tileId, ...change } satisfies ChatGroupMoved, log);
   };
   /**

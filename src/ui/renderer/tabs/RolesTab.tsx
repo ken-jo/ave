@@ -394,19 +394,19 @@ export function RolesTab({ api }: { api: AveApi }) {
           />
           <div className="flex flex-wrap justify-end gap-2">
             {agentsConflict ? (
-              <Button size="sm" variant="outline" disabled={saving === "agents"} onClick={reloadAgents}>
+              <Button variant="outline" disabled={saving === "agents"} onClick={reloadAgents}>
                 {t("rolesTab.reloadAgentsButton")}
               </Button>
             ) : null}
             {previousAgentsDraft !== null ? (
-              <Button size="sm" variant="outline" disabled={saving === "agents"} onClick={() => {
+              <Button variant="outline" disabled={saving === "agents"} onClick={() => {
                 setAgentsDraft(previousAgentsDraft);
                 setPreviousAgentsDraft(null);
               }}>
                 {t("rolesTab.restoreAgentsDraftButton")}
               </Button>
             ) : null}
-            <Button size="sm" onClick={saveAgents} disabled={agentsBase === null || saving === "agents" || agentsConflict}>
+            <Button onClick={saveAgents} disabled={agentsBase === null || saving === "agents" || agentsConflict}>
               {saving === "agents" ? t("rolesTab.savingLabel") : t("rolesTab.saveAgentsButton")}
             </Button>
           </div>
@@ -460,7 +460,6 @@ export function RolesTab({ api }: { api: AveApi }) {
               />
               <div className="flex flex-wrap justify-end gap-2">
                 <Button
-                  size="sm"
                   variant="outline"
                   onClick={refreshMemoryIndex}
                   disabled={memoryBusy}
@@ -469,7 +468,6 @@ export function RolesTab({ api }: { api: AveApi }) {
                 </Button>
                 <Button
                   data-testid="roles-tab:refresh-long-term-memory"
-                  size="sm"
                   variant="outline"
                   onClick={refreshLongTermMemory}
                   disabled={memoryBusy}
@@ -479,7 +477,6 @@ export function RolesTab({ api }: { api: AveApi }) {
                     : t("rolesTab.consolidateLongTermMemoryButton")}
                 </Button>
                 <Button
-                  size="sm"
                   variant="outline"
                   onClick={saveMemoryIndex}
                   disabled={memoryBusy}
@@ -487,7 +484,6 @@ export function RolesTab({ api }: { api: AveApi }) {
                   {t("rolesTab.saveMemoryButton")}
                 </Button>
                 <Button
-                  size="sm"
                   onClick={saveQuickMemory}
                   disabled={!quickMemory.trim() || memoryBusy}
                 >
@@ -510,7 +506,6 @@ export function RolesTab({ api }: { api: AveApi }) {
           />
           <div className="flex justify-end gap-2">
             <Button
-              size="sm"
               variant="outline"
               onClick={refreshUserPrefs}
               disabled={preferencesBusy}
@@ -520,7 +515,6 @@ export function RolesTab({ api }: { api: AveApi }) {
                 : t("rolesTab.refreshWithLlmButton")}
             </Button>
             <Button
-              size="sm"
               onClick={saveUserPrefs}
               disabled={preferencesBusy}
             >
@@ -557,19 +551,17 @@ export function RolesTab({ api }: { api: AveApi }) {
                   </div>
                   <div className="flex shrink-0 gap-1">
                     <Button
-                      size="sm"
-                      variant="ghost"
-                      className="h-7 text-dense"
-                      onClick={() => startEdit(preset)}
-                      disabled={!rolesLoaded || Boolean(preset.isDefault) || Boolean(preset.origin)}
-                    >
+ size="sm"
+ variant="ghost"
+ onClick={() => startEdit(preset)}
+ disabled={!rolesLoaded || Boolean(preset.isDefault) || Boolean(preset.origin)}
+>
                       {t("rolesTab.editButton")}
                     </Button>
                     {!preset.isDefault && !preset.origin ? (
                       <Button
                         size="sm"
-                        variant="ghost"
-                        className="h-7 text-dense text-destructive"
+                        variant="danger"
                         onClick={() => void removePreset(preset.id)}
                         disabled={!rolesLoaded}
                       >
@@ -611,12 +603,11 @@ export function RolesTab({ api }: { api: AveApi }) {
               />
               <div className="flex justify-end gap-2">
                 {editingId ? (
-                  <Button size="sm" variant="ghost" onClick={cancelEdit}>
+                  <Button variant="ghost" onClick={cancelEdit}>
                     {t("rolesTab.cancelButton")}
                   </Button>
                 ) : null}
                 <Button
-                  size="sm"
                   onClick={() => void saveDraft()}
                   disabled={
                     !rolesLoaded || !draft.name.trim() || saving === "roles"
@@ -642,7 +633,7 @@ export function RolesTab({ api }: { api: AveApi }) {
         <div className="text-micro text-muted-foreground">{status}</div>
       ) : null}
       {error ? (
-        <div className="whitespace-pre-line text-micro text-destructive">
+        <div className="whitespace-pre-line text-micro ave-mark-destructive">
           {error}
         </div>
       ) : null}

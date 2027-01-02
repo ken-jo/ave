@@ -164,6 +164,8 @@ async function checkWindowsSharing(recovery = false) {
   const guards: InstanceType<typeof DatabaseSync>[] = [];
   const systemRoot = process.env.SystemRoot;
   assert(systemRoot && isAbsolute(systemRoot), "Expected an absolute Windows installation path");
+  // Both checks can run first in a fresh CI home, before Vitest creates this root.
+  await mkdir(root, { recursive: true });
   const scratch = await mkdtemp(join(root, "ave-logon-"));
   const image = join(scratch, "ave-core.exe");
   const clients: CoreProcess[] = [];
@@ -206,19 +208,29 @@ async function checkWindowsSharing(recovery = false) {
   }
   try {
     await copyFile(resolve(executable), image);
+    const { checkSessionRecovery, configureTrialResources } = await import("./lib/windows-session-recovery.js");
     if (recovery) {
-      const { checkSessionRecovery } = await import("./lib/windows-session-recovery.js");
       return await checkSessionRecovery(image, pids, drained);
     }
     const sid = await powershell("[Security.Principal.WindowsIdentity]::GetCurrent().User.Value");
     assert.match(sid, /^S-1-[0-9-]+$/u);
+    // A runner can create directories owned by Administrators. Changing a
+    // DACL alone does not set their owner. Use the same creation and
+    // read-back as the application, for these fresh fixture names only.
+    await configureTrialResources(image);
+    const { createWindowsPrivateDirectory } = await import("../src/shared/ave-home.js");
+    const { readWindowsDacls, admitWindowsReparse } = await import("../src/shared/windows-path-facts.js");
     async function profile(name: string) {
       const home = join(scratch, name);
-      await mkdir(home);
-      await promisify(execFile)(join(system, "icacls.exe"), [
-        home, "/inheritance:r", "/grant:r", `*${sid}:(OI)(CI)F`, "*S-1-5-18:(OI)(CI)F",
-      ], { windowsHide: true });
-      await mkdir(join(home, "sessions"));
+      const folders = [home, join(home, "sessions")];
+      for (const dir of folders) assert.equal(createWindowsPrivateDirectory(dir), "verified");
+      const facts = readWindowsDacls(folders);
+      assert.equal(facts.length, folders.length);
+      for (const row of facts) {
+        assert(row.directory && admitWindowsReparse(row, "evidence") === true, "Invalid fixture directory or link");
+        assert(row.currentUserSid === sid && row.dacl?.owner === sid, "Fixture owner mismatch");
+        assert(row.dacl.protected, "Unprotected fixture DACL");
+      }
       return client(home);
     }
     function identity(dir: string) {
@@ -248,6 +260,8 @@ async function checkWindowsSharing(recovery = false) {
       reader.exec("BEGIN; SELECT count(*) FROM sqlite_schema");
       await core.windowsProfile(1, "confirm");
     }));
+    const { checkWindowsPolicies } = await import("./lib/windows-policy-check.js");
+    const policies = await checkWindowsPolicies(first.core, first.home);
     const elected = await pids();
     const relays = [first.children[0].pid, survivor.children[0].pid];
     assert.equal(elected.length, 3);
@@ -293,7 +307,7 @@ async function checkWindowsSharing(recovery = false) {
     assert.deepEqual((await pids()).sort(), [service, survivor.children[0].pid].sort());
     await survivor.core.shutdown();
     await drained();
-    return { profiles: 2, services: 1, refusedKey: true, refusedWriters: 2, refusedWrite: true, refusedGrants: 2, restoredEpoch: 2, survivors: 1, residual: 0 };
+    return { profiles: 2, services: 1, policies, refusedKey: true, refusedWriters: 2, refusedWrite: true, refusedGrants: 2, restoredEpoch: 2, survivors: 1, residual: 0 };
   } finally {
     await Promise.allSettled(clients.map(core => core.shutdown()));
     for (const reader of guards) reader.close();

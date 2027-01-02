@@ -1,3 +1,4 @@
+import { Button } from "../../../../components/ui/button.js";
 import { useEffect, useState, type FocusEvent, type MouseEvent } from "react";
 import { MoreHorizontal, X } from "lucide-react";
 import { useTranslation } from "../../../../i18n/react.js";
@@ -160,32 +161,36 @@ export function SurfaceRow({
           {status.text}
         </span>
       ) : null}
-      <button
+      <Button
         type="button"
+        variant="ghost"
+        size="icon-sm"
         tabIndex={-1}
         onClick={openMenuAt}
-        className="hidden shrink-0 rounded p-1 hover:bg-muted-foreground/(--opacity-subtle) focus-visible:outline-none group-hover:flex group-focus-within:flex"
+        className="hidden hover:bg-muted-foreground/(--opacity-subtle) group-hover:flex group-focus-within:flex"
         aria-label={t("sidebar.surfaceMenu")}
         title={t("sidebar.surfaceMenu")}
         data-testid={`sidebar-surface-menu-${surface.tabId}`}
       >
-        <MoreHorizontal className="h-3.5 w-3.5" />
-      </button>
+        <MoreHorizontal />
+      </Button>
       {onClose ? (
-        <button
+        <Button
           type="button"
+          variant="ghost"
+          size="icon-sm"
           tabIndex={-1}
           onClick={(event) => {
             event.stopPropagation();
             onClose();
           }}
-          className="mr-1 hidden shrink-0 rounded p-1 hover:bg-muted-foreground/(--opacity-subtle) focus-visible:outline-none group-hover:flex group-focus-within:flex"
+          className="mr-1 hidden hover:bg-muted-foreground/(--opacity-subtle) group-hover:flex group-focus-within:flex"
           aria-label={t(surface.kind === "terminal" ? "sidebar.closeTerminalEnding" : "sidebar.closePage")}
           title={t(surface.kind === "terminal" ? "sidebar.closeTerminalEnding" : "sidebar.closePage")}
           data-testid={`sidebar-surface-close-${surface.tabId}`}
         >
-          <X className="h-3.5 w-3.5" />
-        </button>
+          <X />
+        </Button>
       ) : null}
     </div>
   );
