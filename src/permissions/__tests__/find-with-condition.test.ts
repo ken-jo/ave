@@ -93,6 +93,10 @@ describe.skipIf(process.platform === "win32")("through the executor, in each mod
   ])("%s asks in every mode and is refused alone", async (command, reason) => {
     expect(await cells(command)).toEqual([reason, "refused", reason, "refused", reason, "refused"]);
   });
+
+  it("answers what ssh runs on the other computer by the connection", async () => {
+    expect(await cells("ssh h 'rm -rf .git'")).toEqual(await cells("ssh h ls"));
+  });
 });
 
 describe("what a find deletes", () => {
@@ -133,5 +137,16 @@ describe("what a find deletes", () => {
 
   it("answers a start folder outside the project like the bare rm there", () => {
     expect(asks("find .. -name '*.pyc' -exec rm {} +")).toBe(asks("rm ../a.pyc"));
+  });
+
+  it.each(["rm -rf .git", "rm -rf /", "git clone u", "git push --force", "find . -delete", "echo a > .mcp.json"])("takes no fact about this computer from ssh h '%s'", (command) => {
+    for (const line of [`ssh h '${command}'`, `flock f ssh h '${command}'`, `bash -c "ssh h '${command}'"`]) {
+      const facts = inspectShellPermissionPaths(line, project);
+      expect(asks(line), line).toBeUndefined();
+      expect(facts.createsRepository, line).toBeUndefined();
+      expect(facts.deletesDriveRoot, line).toBeUndefined();
+    }
+    expect(asks(`ssh h '${command}' > .mcp.json`)).toBe("protected-path");
+    expect(asks(`ssh h '${command}'; rm -rf .git`)).toBe("protected-path");
   });
 });

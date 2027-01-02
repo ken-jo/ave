@@ -2872,10 +2872,10 @@ function findShellPathPolicyViolationInDecision(
     };
   };
   // A command behind a runner that this walk does not open deletes and changes protected files like one that stands alone.
-  // `docker exec` works on the files of its container, and the words behind `sudo` and its kind are read below.
+  // `docker exec` works on the files of its container and `ssh` on those of the other computer, and the words behind `sudo` and its kind are read below.
   const judgeStarted = (argv: readonly (string | undefined)[], words: readonly ShellWord[], folder: string): void => {
     const runner = commandName(argv[0] ?? "");
-    if (!evidence || runner === "docker" || PRIVILEGE_ESCALATION_COMMANDS.has(runner)) return;
+    if (!evidence || ["docker", "ssh"].includes(runner) || PRIVILEGE_ESCALATION_COMMANDS.has(runner)) return;
     const raw = (index: number): string => words[index]?.source.raw ?? "";
     const shown = new Set(argv.flatMap((value, index) => value === undefined ? [raw(index)] : []));
     const known = argv.map((value, index) => value ?? raw(index));
