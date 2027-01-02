@@ -321,7 +321,7 @@ function ToolRowTail({ tool, open, review, sandbox }: {
       {open ? null : <LiveOutputLine tools={[tool]} />}
       {/* State, time and the fold mark keep the row's right end from the first moment: a late label on the left cannot move them. */}
       {/* As tall as the verdict chip, so the row has its height before the chip comes. */}
-      <span className="ml-auto flex min-h-[calc(1lh+var(--spacing)+2px)] shrink-0 items-center gap-2 text-tiny">
+      <span className="ml-auto flex min-h-[calc(1lh+--spacing(1)+2px)] shrink-0 items-center gap-2 text-tiny">
         {isRunning ? (
           <Loader size={12} />
         ) : (
