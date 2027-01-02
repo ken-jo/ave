@@ -255,10 +255,10 @@ struct IoStatus(usize, usize);
 
 // FileNamesInformation chains LONG-aligned records. Only the reported bytes
 // belong to this query, even when a previous batch filled more of the buffer.
-fn append_entries(
+fn visit_batch(
     mut buffer: &[u32],
     mut remaining: usize,
-    names: &mut Vec<Vec<u16>>,
+    visit: &mut impl FnMut(&[u16]) -> Result<()>,
 ) -> Result<()> {
     const HEADER: usize = 12;
     const INVALID: &str = "Repair directory entry is invalid";
@@ -284,7 +284,7 @@ fn append_entries(
         let name =
             unsafe { std::slice::from_raw_parts(buffer.as_ptr().add(3).cast::<u16>(), length / 2) };
         if !matches!(name, [46] | [46, 46]) {
-            names.push(name.to_vec());
+            visit(name)?;
         }
         if next == 0 {
             return Ok(());
@@ -295,8 +295,19 @@ fn append_entries(
 }
 
 pub(super) fn entries(handle: &Handle) -> Result<Vec<Vec<u16>>> {
-    let mut buffer = vec![0u32; 65536 / 4];
     let mut names = Vec::new();
+    visit_entries(handle, |name| {
+        names.push(name.to_vec());
+        Ok(())
+    })?;
+    Ok(names)
+}
+
+pub(super) fn visit_entries(
+    handle: &Handle,
+    mut visit: impl FnMut(&[u16]) -> Result<()>,
+) -> Result<()> {
+    let mut buffer = vec![0u32; 65536 / 4];
     let mut restart = 1;
     loop {
         let mut io = IoStatus(0, 0);
@@ -322,9 +333,9 @@ pub(super) fn entries(handle: &Handle) -> Result<Vec<Vec<u16>>> {
             return Err(Error::nt("Repair directory enumeration failed")(status));
         }
         restart = 0;
-        append_entries(&buffer, io.1, &mut names)?;
+        visit_batch(&buffer, io.1, &mut visit)?;
     }
-    Ok(names)
+    Ok(())
 }
 
 pub(super) fn ordinal(left: &[u16], right: &[u16]) -> Ordering {
@@ -375,7 +386,11 @@ mod tests {
             120, // stale bytes
         ];
         let mut names = Vec::new();
-        append_entries(&records, 66, &mut names).unwrap();
+        visit_batch(&records, 66, &mut |name| {
+            names.push(name.to_vec());
+            Ok(())
+        })
+        .unwrap();
         assert_eq!(names, [vec![97, 98, 0xd800], vec![122]]);
     }
 
@@ -383,16 +398,16 @@ mod tests {
     fn rejects_malformed_or_truncated_directory_batches() {
         let mut records = [16, 0, 2, 120, 0, 0, 2, 121];
         for bytes in [0, 10, 12, 14, 16, 26, 28, 29, 31, 34, usize::MAX] {
-            assert!(append_entries(&records, bytes, &mut vec![]).is_err());
+            assert!(visit_batch(&records, bytes, &mut |_| Ok(())).is_err());
         }
         for next in [0, 4, 12, 14, 18, 28, 32, 36, u32::MAX - 3] {
             records[0] = next;
-            assert!(append_entries(&records, 30, &mut vec![]).is_err());
+            assert!(visit_batch(&records, 30, &mut |_| Ok(())).is_err());
         }
         records[0] = 16;
         for length in [0, 1, 6, u32::MAX - 1] {
             records[2] = length;
-            assert!(append_entries(&records, 30, &mut vec![]).is_err());
+            assert!(visit_batch(&records, 30, &mut |_| Ok(())).is_err());
         }
     }
 

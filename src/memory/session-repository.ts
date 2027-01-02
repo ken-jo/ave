@@ -3,9 +3,9 @@ import { preserveRecoveryCopy } from "../lib/recovery-copy.js";
 import { isValidStoredRun } from "../routines/run-shape.js";
 import { mergeScheduleRunRecords, scheduleRunKey, type RoutineRun, type ScheduleRunRecord } from "../shared/routines-types.js";
 import { hash } from "node:crypto";
-import { type BigIntStats, closeSync, constants, fchmodSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync, statSync, utimesSync, writeFileSync, unlinkSync, rmSync } from "node:fs";
-import { open, readFile, rm, stat } from "node:fs/promises";
-import { basename, join, resolve } from "node:path";
+import { type BigIntStats, type Stats, stat as statFile, watch, closeSync, constants, fchmodSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync, statSync, utimesSync, writeFileSync, unlinkSync, rmSync } from "node:fs";
+import { open, readFile, readdir, rm, stat } from "node:fs/promises";
+import { basename, join, resolve, sep } from "node:path";
 import { resolveConversationTitle, transcriptConversationTitle, unwrapStagedText } from "../shared/conversation-title.js";
 import { stripStagedEnvelopeTags } from "../shared/staged-origins.js";
 import { readBoundedTextWindow } from "../shared/bounded-tool-output.js";
@@ -1080,6 +1080,12 @@ interface SessionFile {
   modifiedAt: Date;
   size: number;
 }
+
+function compareSessionFiles(a: SessionFile, b: SessionFile): number {
+  return b.modifiedAt.getTime() - a.modifiedAt.getTime() || b.id.localeCompare(a.id);
+}
+
+type SessionOrder = { directory: string; files: SessionFile[]; partial?: boolean; current?: () => void };
 
 // Windows can coalesce two updates into a single change-time tick. A
 // metadata-only check cannot prove that an unchanged save still owns the
@@ -3360,6 +3366,96 @@ export class SessionRepository {
     });
   }
 
+  private ranking?: Promise<SessionOrder | undefined>;
+
+  // Share only an in-flight ranking, never a page, project decision or transcript.
+  // The caller resolves project authority after the await, before consuming it.
+  prepareSessionListPage(limit: number): Promise<((options: ListSessionsOptions) => SessionListEntry[]) | undefined> {
+    this.ranking ??= this.rankSessionFiles(limit).finally(() => { this.ranking = undefined; });
+    return this.ranking.then(order => order && ((options: ListSessionsOptions) => {
+      order.current?.();
+      if (this.listDirectoryVersion() !== order.directory) return this.listSessionsPage(options);
+      const page = this.readSessionPage(options, id => this.loadSessionMetadata(id), order.files, order.partial);
+      // A cursor, project or kind filter can exhaust the native prefix.
+      if (order.partial && page.length < (options.limit ?? Infinity)) return this.listSessionsPage(options);
+      return page;
+    }));
+  }
+
+  private listDirectoryVersion(): string {
+    if (realpathSync(this.sessionsDir) !== this.sessionDirectoryIdentity) throw new Error("Session directory changed");
+    return versionOf(statSync(this.sessionsDir, { bigint: true }));
+  }
+
+  protected sessionCatalog(_names: string[]): { read: () => Promise<SessionFile[] | undefined>; current: () => void } | undefined {
+    return undefined;
+  }
+
+  private async rankSessionFiles(limit: number, retry = true): Promise<SessionOrder | undefined> {
+    const directory = this.listDirectoryVersion();
+    const names = (await readdir(this.sessionsDir)).filter(name => name.endsWith(".jsonl"));
+    if (names.length <= 2 * limit) return;
+    // A rewrite need not change the parent timestamp. An observed change
+    // invalidates this hint, even when the edited row was outside the page.
+    let changed = false;
+    const invalidate = () => { changed = true; };
+    let watcher: ReturnType<typeof watch>;
+    try {
+      watcher = watch(this.sessionsDir, { persistent: false }, (_event, name) => {
+        if (!name || name.endsWith(".jsonl")) invalidate();
+      });
+    } catch { return; }
+    watcher.on("error", invalidate);
+    try {
+      const catalog = this.sessionCatalog(names);
+      const ranked = await catalog?.read();
+      // Only valid transcript names participate in a local fallback. A sync
+      // copy can cause a native decline even when the profile is unchanged.
+      const candidates = catalog && !ranked ? names.filter(name => isValidSessionId(name.slice(0, -6))) : names;
+      const files = ranked ?? await this.statSessionFiles(candidates, () => changed, invalidate);
+      catalog?.current();
+      if (!changed && this.listDirectoryVersion() === directory) {
+        // Resolve ties with the same locale for both native and local pages.
+        return { directory, files: files.sort(compareSessionFiles), partial: files.length < candidates.length, current: catalog?.current };
+      }
+    } finally {
+      watcher.close();
+    }
+    // At most one more async pass for an overlapping save. Under sustained
+    // churn leave the decision to the existing checked synchronous reader.
+    if (retry) return this.rankSessionFiles(limit, false);
+  }
+
+  private async statSessionFiles(names: string[], changed: () => boolean, invalidate: () => void) {
+    const files: SessionFile[] = [];
+    // Each lane reuses one callback and owns one outstanding stat. The
+    // directory supplies the leaf names, not caller-controlled paths.
+    const prefix = this.sessionsDir + sep;
+    let next = 0;
+    const lane = () => new Promise<void>((done, reject) => {
+      let name: string;
+      const request = () => {
+        if (changed() || next >= names.length) return done();
+        name = names[next++];
+        try { statFile(prefix + name, received); }
+        catch (error) { invalidate(); reject(error); }
+      };
+      const received = (error: NodeJS.ErrnoException | null, file: Stats) => {
+        if (error) {
+          invalidate();
+          if (isMissingPathError(error)) done();
+          else reject(error);
+          return;
+        }
+        files.push({ id: name.slice(0, -6), size: file.size, modifiedAt: file.mtime });
+        request();
+      };
+      request();
+    });
+    await Promise.all(Array.from({ length: Math.min(32, names.length) }, lane));
+    return files;
+  }
+
   listSessionsPage(options: ListSessionsOptions = {}): SessionListEntry[] {
     return this.readSessionPage(options, (id) => this.metadataForLists(id));
   }
@@ -3369,12 +3465,12 @@ export class SessionRepository {
     return this.readScopedPage(options, (id) => this.metadataForLists(id), ({ id }) => id);
   }
 
-  private readSessionPage(options: ListSessionsOptions, readMetadata: MetadataReader): SessionListEntry[] {
-    return this.readScopedPage(options, readMetadata, (session) => this.toSessionListEntry(session, readMetadata));
+  private readSessionPage(options: ListSessionsOptions, readMetadata: MetadataReader, order?: SessionFile[], partial = false): SessionListEntry[] {
+    return this.readScopedPage(options, readMetadata, (session) => this.toSessionListEntry(session, readMetadata), false, order, partial);
   }
 
   private readScopedPage<T>(options: ListSessionsOptions, readMetadata: MetadataReader,
-    toRow: (session: SessionFile & { metadata: SessionMetadata | null }) => T, verifyAll = false): T[] {
+    toRow: (session: SessionFile & { metadata: SessionMetadata | null }) => T, verifyAll = false, order?: SessionFile[], partial = false): T[] {
     const limit = Number.isFinite(options.limit)
       ? Math.max(0, Math.floor(options.limit ?? 0))
       : Number.POSITIVE_INFINITY;
@@ -3383,35 +3479,32 @@ export class SessionRepository {
     const beforeId = options.beforeId;
     const afterTime = options.after?.getTime();
     // Reconcile external deletions against the full directory, before filtering by cursor or scope.
-    const missing = new Set(this.sessionSummaries.keys());
-    const files = readdirIfPresent(this.sessionsDir).filter((f) => f.endsWith(".jsonl"));
+    const missing = new Set(partial ? [] : this.sessionSummaries.keys());
+    const files = order ? [] : readdirIfPresent(this.sessionsDir).filter((f) => f.endsWith(".jsonl"));
     // Rank large directories without opening every transcript. Path stats never authorize
     // a summary or sidecar read. Confirm each candidate by descriptor before using it.
-    const deferOpen = !verifyAll && files.length > 2 * limit;
-    const candidates = files
+    const deferOpen = !!order || (!verifyAll && files.length > 2 * limit);
+    const ranked = order ?? files
       .flatMap((f) => {
         const path = join(this.sessionsDir, f);
         const stat = deferOpen ? statSync(path, { throwIfNoEntry: false }) : statPathIfPresent(path);
         if (!stat) return [];
         const id = f.replace(".jsonl", "");
-        missing.delete(id);
         return {
           id,
           modifiedAt: stat.mtime,
           size: stat.size,
         };
-      })
-      .filter((session) => {
-        const t = session.modifiedAt.getTime();
-        if (afterTime !== undefined && !Number.isNaN(afterTime) && t < afterTime) return false;
-        if (beforeTime === undefined || Number.isNaN(beforeTime)) return true;
-        if (t < beforeTime) return true;
-        return t === beforeTime && beforeId !== undefined && session.id < beforeId;
-      })
-      .sort((a, b) => {
-        const timeDelta = b.modifiedAt.getTime() - a.modifiedAt.getTime();
-        return timeDelta !== 0 ? timeDelta : b.id.localeCompare(a.id);
       });
+    const candidates = ranked.filter((session) => {
+      missing.delete(session.id);
+      const t = session.modifiedAt.getTime();
+      if (afterTime !== undefined && !Number.isNaN(afterTime) && t < afterTime) return false;
+      if (beforeTime === undefined || Number.isNaN(beforeTime)) return true;
+      if (t < beforeTime) return true;
+      return t === beforeTime && beforeId !== undefined && session.id < beforeId;
+    });
+    if (!order) candidates.sort(compareSessionFiles);
     for (const id of missing) this.sessionSummaries.delete(id);
     const page: T[] = [];
     for (const session of candidates) {

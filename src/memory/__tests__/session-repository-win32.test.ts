@@ -249,6 +249,80 @@ describe("SessionRepository", () => {
       vi.unstubAllEnvs();
     });
 
+    it.runIf(process.platform === "win32")("checks the complete catalog and binds the shared ranking to its owner", async () => {
+      const ids = ["a", "b", "c"].map(c => `${c.repeat(8)}-1111-2222-3333-444444444444`);
+      const rows = ids.map(leaf => {
+        const path = join(dir, "sessions", `${leaf}.jsonl`);
+        writeFileSync(path, `${JSON.stringify(first)}\n`);
+        utimesSync(path, 1_700_000_000, 1_700_000_000);
+        const stat = statSync(path);
+        return [leaf, stat.size, stat.mtime.getTime()];
+      });
+      const read = vi.spyOn(core, "searchSessions").mockResolvedValue(JSON.stringify([ids.length, rows]));
+      const [one, two] = await Promise.all([repository.prepareSessionListPage(1), repository.prepareSessionListPage(1)]);
+      expect(read).toHaveBeenCalledExactlyOnceWith('{"catalog":"sessions-v1"}');
+      expect(one?.({ limit: 1 }).map(row => row.id)).toEqual([ids[2]]);
+      expect(two?.({ before: new Date(1_700_000_000_000), beforeId: ids[2], limit: 1 }).map(row => row.id)).toEqual([ids[1]]);
+      for (const invalid of [rows.slice(1), [rows[0], rows[0], rows[2]], [...rows.slice(1), [ids[0], -1, 0]]]) {
+        read.mockResolvedValueOnce(JSON.stringify([ids.length, invalid]));
+        const fallback = await repository.prepareSessionListPage(1);
+        expect(fallback?.({ limit: 1 }).map(row => row.id)).toEqual([ids[2]]);
+      }
+      read.mockRejectedValueOnce(new Error("channel unavailable"));
+      const offline = await repository.prepareSessionListPage(1);
+      expect(offline?.({ limit: 1 }).map(row => row.id)).toEqual([ids[2]]);
+      read.mockResolvedValueOnce("null");
+      const legacy = await repository.prepareSessionListPage(1);
+      expect(legacy?.({ limit: 1 }).map(row => row.id)).toEqual([ids[2]]);
+      setAveHomeConfigurationOwner(undefined);
+      expect(() => one?.({ limit: 1 })).toThrow();
+      expect(() => legacy?.({ limit: 1 })).toThrow();
+    });
+
+    it.runIf(process.platform === "win32")("keeps valid chats when a sync copy causes a declined catalog", async () => {
+      const ids = ["a", "b", "c"].map(c => `${c.repeat(8)}-1111-2222-3333-444444444444`);
+      const folder = join(dir, "sessions");
+      for (const leaf of ids) writeFileSync(join(folder, `${leaf}.jsonl`), `${JSON.stringify(first)}\n`);
+      writeFileSync(join(folder, `${ids[2]} (1).jsonl`), "not a transcript");
+      vi.spyOn(core, "searchSessions").mockResolvedValue("false");
+      const page = await repository.prepareSessionListPage(1);
+      expect(page?.({ limit: 3 }).map(row => row.id).sort()).toEqual(ids);
+    });
+
+    it.runIf(process.platform === "win32")("retries a list after a new chat arrives during native ranking", async () => {
+      const folder = join(dir, "sessions");
+      const ids = ["a", "b", "c", "d"].map(c => `${c.repeat(8)}-1111-2222-3333-444444444444`);
+      const add = (leaf: string) => writeFileSync(join(folder, `${leaf}.jsonl`), `${JSON.stringify(first)}\n`);
+      ids.slice(0, 3).forEach(add);
+      const read = vi.spyOn(core, "searchSessions").mockResolvedValue("false").mockImplementationOnce(async () => {
+        add(ids[3]);
+        return "[4,[]]";
+      });
+      const page = await repository.prepareSessionListPage(1);
+      expect(page?.({ limit: 4 }).map(row => row.id).sort()).toEqual(ids);
+      expect(read).toHaveBeenCalledTimes(2);
+      read.mockImplementationOnce(async () => {
+        setAveHomeConfigurationOwner(undefined);
+        throw new Error("channel unavailable");
+      });
+      await expect(repository.prepareSessionListPage(1)).rejects.toThrow();
+    });
+
+    it.runIf(process.platform === "win32")("uses the complete listing for a cursor outside the ranked prefix", async () => {
+      const rows = Array.from({ length: 130 }, (_, i) => {
+        const leaf = `b0000000-1111-2222-3333-${String(1000 + i).padStart(12, "0")}`;
+        const path = join(dir, "sessions", `${leaf}.jsonl`);
+        writeFileSync(path, `${JSON.stringify(first)}\n`);
+        utimesSync(path, 1_700_000_000, 1_700_000_000 - i);
+        const stat = statSync(path);
+        return [leaf, stat.size, stat.mtime.getTime()] as const;
+      });
+      vi.spyOn(core, "searchSessions").mockResolvedValue(JSON.stringify([rows.length, rows.slice(0, 128)]));
+      const read = await repository.prepareSessionListPage(2);
+      expect(read?.({ limit: 2 }).map(row => row.id)).toEqual(rows.slice(0, 2).map(row => row[0]));
+      expect(read?.({ before: new Date(rows[127][2]), limit: 2 }).map(row => row.id)).toEqual(rows.slice(128).map(row => row[0]));
+    });
+
     it.runIf(process.platform === "win32").each(["inline", "stream"])("binds %s metadata and project detach to the exact sidecar bytes", async mode => {
       const folder = join(dir, "sessions");
       const path = join(folder, `${id}.meta.json`);

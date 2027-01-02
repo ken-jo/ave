@@ -3,7 +3,7 @@ import { SearchReconciliationInterrupted } from "./session-search-reconcile.js";
 import { WindowsSearchAdmission, type SearchIndexWork } from "./session-search-admission-win32.js";
 import { lstatSync, readFileSync, statSync } from "node:fs";
 import { bindWindowsActiveSession, bindWindowsCheckpointRetirement, bindWindowsDeletionMarker, bindWindowsJournal, bindWindowsMetadataOwner, bindWindowsMetadataWrite, bindWindowsSessionAppend, bindWindowsSessionDeletion, bindWindowsSessionTouch, bindWindowsSessionSearch, bindWindowsSearchRepair, bindWindowsSessionWrite, bindWindowsToolResult, hasWindowsSessionOwner, windowsJournalIdentity, withRestoredSessionOwner } from "../shared/ave-home-configuration-access.js";
-import { publishWindowsIndex, readWindowsSearchIndex, type SearchOwner } from "./session-search-core-win32.js";
+import { publishWindowsIndex, readWindowsSearchIndex, readWindowsSessionCatalog, type SearchOwner } from "./session-search-core-win32.js";
 import { join } from "node:path";
 import { isValidSessionId } from "../shared/session-id.js";
 import type { ScheduleRunRecord } from "../shared/routines-types.js";
@@ -42,6 +42,14 @@ function waitForPublication(): Promise<void> | undefined {
 
 export class WindowsSessionRepository extends SessionRepository {
   protected override readonly reuseIndex = false;
+
+  protected override sessionCatalog(names: string[]) {
+    if (names.length > 20_000 || !hasWindowsSessionOwner(this.aveDir)) return;
+    const owner = bindWindowsSessionSearch(this.aveDir);
+    if (!owner) throw new Error("Session catalog owner unavailable");
+    return { read: () => readWindowsSessionCatalog(owner, names), current: owner.current };
+  }
+
   private readonly getSearchIndexPolicy: () => SessionSearchIndexPolicy;
   private readonly currentInteractiveSearchPolicy: SessionSearchIndexPolicySource["currentInteractiveSearchPolicy"];
   private readonly admission?: WindowsSearchAdmission;
