@@ -144,6 +144,7 @@ function startDesktopStartup({ recovery = false, pendingImport = IPC_BRIDGE, spl
     createTailnetObserverConfigService: vi.fn(), localMemoryEmbeddings: vi.fn(),
     applySettingsPatchFromMain: vi.fn(), broadcastSettingsFromMain: vi.fn(),
     maybeStartRemoteA2AReceiverServer: vi.fn(),
+    createTailnetSharing: vi.fn(() => ({ runtime: () => null, owner: () => null, failed: () => false, start: vi.fn(async () => true), end: vi.fn(), subscribe: vi.fn() })),
     createOwnComputers: vi.fn(async () => undefined), ngrokComputerHost: {}, createRemoteEnvironments: vi.fn(), createRemoteEnvironmentViews: vi.fn(),
     stopTelegramBridgeServer: vi.fn(), stopRemoteA2AReceiverServer: vi.fn(),
   };

@@ -416,7 +416,7 @@ function sharedApprovalToolIdentifier(
   tool: ConversationToolReference,
 ): string | undefined {
   if (typeof tool.name !== "string") return undefined;
-  const identifier = tool.source === undefined ? tool.name : `${tool.source}:${tool.name}`;
+  const identifier = tool.source === undefined || tool.source === "builtin" ? tool.name : `${tool.source}:${tool.name}`;
   return isSharedApprovalToolIdentifier(identifier) ? identifier : undefined;
 }
 

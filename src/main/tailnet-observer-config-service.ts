@@ -1,6 +1,8 @@
 // Revalidate renderer proposals with the boot resolver and persist in the tailnet namespace; settings cannot grant this authority.
+import { createSerialQueue } from "../lib/serial-queue.js";
 import { EndedNotSavedError } from "../shared/ended-not-saved.js";
 import { resolveTailnetObserverApply } from "./tailnet-observer-apply.js";
+import type { TailnetSharing } from "./tailnet-sharing-host.js";
 import { assertTailnetListenerPortAllowed } from "../permissions/tailnet-listener-policy.js";
 import {
   chooseObserverPort,
@@ -24,6 +26,7 @@ import {
   type TailscaleEnvironment,
 } from "./tailnet-surface-server.js";
 import {
+  isTailnetWatchOnly,
   DEFAULT_TAILNET_OBSERVER_PORT,
   type TailnetGuidedSetupResult,
   type TailnetObserverApplyStatus,
@@ -46,7 +49,7 @@ export interface TailnetObserverConfigService {
 
 export interface TailnetObserverConfigServiceOptions {
   // Boot already knows whether paired-sharing setup failed; it cannot be re-derived.
-  readonly pairedSharingBootstrapFailed: () => boolean;
+  readonly sharing: Pick<TailnetSharing, "start" | "end" | "failed">;
   // @internal deterministic injection for tests.
   readonly readConfigFile?: () => Promise<TailnetObserverConfigFile | null>;
   // @internal deterministic injection for tests.
@@ -110,16 +113,16 @@ function effectiveView(
   });
 }
 
-// Persist only chosen values and derive webOrigin from the desktop’s reported DNS identity, never a retyped renderer value.
+// Persist only chosen values. webOrigin is the desktop’s reported DNS identity or what was saved of it before, never a retyped renderer value.
 function proposalToFile(
   config: TailnetObserverConfigView,
-  derivedWebOrigin: string | null,
+  webOrigin: string | null,
 ): TailnetObserverConfigFile {
-  if (config.webEnabled && derivedWebOrigin === null) {
+  if (config.enabled && config.webEnabled && webOrigin === null) {
     throw new Error("tailnet-web-origin-underivable");
   }
-  const web = config.webEnabled && derivedWebOrigin !== null
-    ? { webEnabled: true, webOrigin: derivedWebOrigin }
+  const web = config.webEnabled && webOrigin !== null
+    ? { webEnabled: true, webOrigin }
     : {};
   return {
     ...(config.enabled ? { enabled: true } : {}),
@@ -159,13 +162,13 @@ function guidedErrorCode(err: unknown): string {
   return /^[a-z0-9-]+$/.test(code) ? code : "tailnet-observer-write-failed";
 }
 
-// Guided setup enables paired sharing and web access with identity authorization; remote control remains off until separately chosen.
-function recommendedConfig(port: number): TailnetObserverConfigView {
+// A phone that finishes guided setup can send messages and answer cards. A computer set up while that was off keeps it off until the owner turns it on.
+function recommendedConfig(port: number, file: TailnetObserverConfigFile | null): TailnetObserverConfigView {
   return Object.freeze({
     enabled: true,
     authorization: { kind: "tailnet-identity" as const },
     port,
-    controllerEnabled: false,
+    controllerEnabled: !isTailnetWatchOnly(savedView(file, port)),
     pairedSharingEnabled: true,
     webEnabled: true,
     webOrigin: "",
@@ -190,30 +193,64 @@ export function createTailnetObserverConfigService(
   const writeOwnDeviceAdmission = options.writeOwnDeviceAdmission
     ?? ((enabled: boolean) => setTailnetOwnDeviceAdmission(enabled));
 
+  const inTurn = createSerialQueue();
+  let presses = 0;
+  /** Counted when the person presses, before anything that waits. */
+  const press = () => {
+    const mine = ++presses;
+    return () => mine !== presses;
+  };
+
+  function statusOf(file: TailnetObserverConfigFile | null, port: number | null, startupFailed = false): TailnetObserverApplyStatus {
+    const { listeningPort, portBlock, lastStartError } = runtimeState();
+    return resolveTailnetObserverApply(file?.enabled === true, tailnetObserverEnableOverride(env), port, {
+      boundPort: listeningPort, startupFailed, portBlock, lastStartError,
+    }).status;
+  }
+
+  /** What is in force once the presses that overtook this one are through. */
+  const statusNow = () => inTurn(async () => {
+    const file = await readConfigFile();
+    const { config } = await loadTailnetObserverConfig({ env, readConfigFile: async () => file });
+    return statusOf(file, config?.port ?? null);
+  });
+
+  /** Null: a later press overtook this one, so it saved nothing and ended what it had started. Switching off is always carried out. */
   async function saveAndRestart(
     file: TailnetObserverConfigFile,
     mode: "apply" | "guided",
-  ): Promise<TailnetObserverApplyStatus> {
+    isOvertaken: () => boolean,
+  ): Promise<TailnetObserverApplyStatus | null> {
     const enableOverride = tailnetObserverEnableOverride(env);
     const { config } = await loadTailnetObserverConfig({ env, readConfigFile: async () => file });
     const reduceOnly = mode === "apply" && config !== null && file.enabled !== true && enableOverride === true;
     if (config && !reduceOnly) await assertTailnetListenerPortAllowed(config.port);
+    const paired = config?.pairedSharingEnabled === true;
+    const starts = paired && !reduceOnly;
+    if (starts && isOvertaken()) return null;
+    // Before saving, so that a start that fails leaves the switch as it was.
+    const startedNow = starts && await options.sharing.start();
+    if (starts && isOvertaken()) {
+      if (startedNow) await options.sharing.end();
+      return null;
+    }
     try {
       await writeConfigFile(file);
     } catch (error) {
+      if (startedNow) await options.sharing.end();
       // Switching it off holds for this run even when it cannot be saved; the failure is still the answer.
       if (config !== null) throw error;
       await closeListener();
+      await options.sharing.end();
       throw new EndedNotSavedError(error);
     }
     let startupFailed = false;
     if (reduceOnly) await reduceTailnetObserverCapabilities(config);
     else startupFailed = await restartListener(mode === "apply" ? "apply" : undefined) === "startup-failed";
+    // After the listener let go of it.
+    if (!paired) await options.sharing.end();
 
-    const { listeningPort, portBlock, lastStartError } = runtimeState();
-    return resolveTailnetObserverApply(file.enabled === true, enableOverride, config?.port ?? null, {
-      boundPort: listeningPort, startupFailed, portBlock, lastStartError,
-    }).status;
+    return statusOf(file, config?.port ?? null, startupFailed);
   }
 
   const service: TailnetObserverConfigService = Object.freeze({
@@ -250,7 +287,7 @@ export function createTailnetObserverConfigService(
         listeningPort: state.listeningPort,
         lastStartError: state.lastStartError,
         portBlock: state.portBlock,
-        pairedSharingBootstrapFailed: options.pairedSharingBootstrapFailed(),
+        pairedSharingBootstrapFailed: options.sharing.failed(),
         ownDeviceAdmission,
         environment: environmentView(environment),
         derivedWebOrigin,
@@ -263,8 +300,18 @@ export function createTailnetObserverConfigService(
     },
 
     async apply(config: TailnetObserverConfigView) {
-      const environment = await probeEnvironment();
-      return saveAndRestart(proposalToFile(config, tailnetWebOriginFor(environment.dnsName)), "apply");
+      const isOvertaken = press();
+      // Switching off asks Tailscale nothing: it has to work in every state of it.
+      if (!config.enabled) {
+        const off = await inTurn(async () => {
+          const webOrigin = config.webEnabled ? (await readConfigFile().catch(() => null))?.webOrigin : undefined;
+          return saveAndRestart(proposalToFile(config, webOrigin ?? null), "apply", isOvertaken);
+        });
+        return off ?? statusNow();
+      }
+      const webOrigin = config.webEnabled ? tailnetWebOriginFor((await probeEnvironment()).dnsName) : null;
+      const file = proposalToFile(config, webOrigin);
+      return await inTurn(() => saveAndRestart(file, "apply", isOvertaken)) ?? statusNow();
     },
 
     // No restart: the listener reads this policy per request, so a running remote session is not dropped to change who may skip an approval click.
@@ -290,6 +337,7 @@ export function createTailnetObserverConfigService(
     },
 
     async guidedSetup(): Promise<TailnetGuidedSetupResult> {
+      const isOvertaken = press();
       const enableOverride = tailnetObserverEnableOverride(env);
       if (enableOverride === false) return guidedFailure("tailnet-serve-not-listening");
       const environment = await probeEnvironment();
@@ -315,10 +363,9 @@ export function createTailnetObserverConfigService(
           listeningPort: runtimeState().listeningPort,
         });
         if (port === null) return guidedFailure("tailnet-guided-setup-port-unavailable");
-        await saveAndRestart(
-          proposalToFile(recommendedConfig(port), tailnetWebOriginFor(environment.dnsName)),
-          "guided",
-        );
+        const proposal = proposalToFile(recommendedConfig(port, file), tailnetWebOriginFor(environment.dnsName));
+        await inTurn(() => saveAndRestart(proposal, "guided", isOvertaken));
+        if (isOvertaken()) await inTurn.flush();
       } catch (err) {
         return guidedFailure(guidedErrorCode(err));
       }
@@ -334,6 +381,8 @@ export function createTailnetObserverConfigService(
         if (!outcome.ok) return guidedFailure(outcome.error, outcome.output);
         serve = "configured";
       }
+      // Switched off while Tailscale was asked.
+      if (runtimeState().listeningPort !== port) return guidedFailure("tailnet-serve-not-listening");
 
       const snapshot = await service.snapshot();
       return Object.freeze({

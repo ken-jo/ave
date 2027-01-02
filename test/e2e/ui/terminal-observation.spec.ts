@@ -93,7 +93,7 @@ test(`agent shell output streams locally while user terminal commands stay outsi
     }, directory);
     await expect.poll(() => ctx!.page.evaluate(() =>
       (window as unknown as { userTerminalOutput: string }).userTerminalOutput)).toContain("user-only-terminal-marker");
-    await expect(ctx.page.getByTestId("terminal-observation-live-strip")).toHaveCount(0);
+    await expect(ctx.page.getByTestId("terminal-observation-content")).toHaveCount(0);
     expect(await ctx.page.evaluate(() => (window as unknown as { terminalObservationEvents: AgentObservationEvent[] }).terminalObservationEvents
       .filter((event) => event.source === "terminal" && event.kind === "snapshot").some((event) => event.after.commands.length > 0))).toBe(false);
     await ctx.page.evaluate(async () => {
@@ -110,7 +110,7 @@ test(`agent shell output streams locally while user terminal commands stay outsi
     await expect(approval.getByTestId(TEST_IDS.approveButton)).toBeVisible({ timeout: 20_000 });
     await approval.getByTestId(TEST_IDS.approveButton).click();
     const transcript = ctx.page.getByTestId("chat-transcript-log");
-    await expect(transcript.getByTestId("terminal-observation-status")).toHaveText(locale === "en" ? "Agent running" : "에이전트 실행 중", { timeout: 30_000 });
+    await expect(transcript.getByTestId("terminal-observation-content").getByTestId("terminal-observation-status")).toHaveText(locale === "en" ? "Running" : "실행 중", { timeout: 30_000 });
     const executionEvidence = await ctx.page.evaluate(async () => {
       const state = window as unknown as { terminalObservationEvents: AgentObservationEvent[] };
       const observed = state.terminalObservationEvents.filter((event) => event.source === "terminal" && event.kind === "snapshot")
@@ -147,7 +147,7 @@ test(`agent shell output streams locally while user terminal commands stay outsi
     const row = ctx.page.getByTestId("terminal-observation-command-row").first();
     await row.locator("summary").click();
     await expect(row.getByTestId("terminal-observation-output")).toContainText("agent first line", { timeout: 5_000 });
-    await expect(ctx.page.getByTestId("terminal-observation-status")).toHaveText(locale === "en" ? "Agent running" : "에이전트 실행 중");
+    await expect(ctx.page.getByTestId("terminal-observation-status")).toHaveText(locale === "en" ? "Running" : "실행 중");
     const runningScreenshot = test.info().outputPath(`agent-terminal-running-${locale}.png`);
     await ctx.page.screenshot({ path: runningScreenshot });
     await test.info().attach("agent-terminal-running", { path: runningScreenshot, contentType: "image/png" });
