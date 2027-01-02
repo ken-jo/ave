@@ -104,7 +104,7 @@ describe("the one list of saved file denies", () => {
     const manager = new PermissionManager(store), other = join(root, "other");
     mkdirSync(other);
     await manager.addRulePersist({ pattern: "Read(key.txt)", action: "deny" }, { kind: "user" });
-    await manager.addRulePersist({ pattern: `Read(${root}/vault/**)`, action: "deny" }, { kind: "user" });
+    await manager.addRulePersist({ pattern: `Read(${root.replaceAll("\\", "/")}/vault/**)`, action: "deny" }, { kind: "user" });
     await manager.addRulePersist({ pattern: "Read(**/own.txt)", action: "deny" }, { kind: "project", projectCwd: other });
     const closed = async (known: string[]) => {
       const started = new PermissionManager(store);
@@ -157,7 +157,7 @@ describe("a command without isolation", () => {
   };
 
   it.each(["strict", "auto", "allow"] as const)("is refused when it names a closed file, in the mode %s", async mode => {
-    for (const command of ["cat key.txt", "cat ./key.txt | wc -l", "mv key.txt other.txt", "cp key.txt other.txt", `cat ${project}/key.txt`, "echo x > key.txt"]) {
+    for (const command of ["cat key.txt", "cat ./key.txt | wc -l", "mv key.txt other.txt", "cp key.txt other.txt", `cat ${project.replaceAll("\\", "/")}/key.txt`, `cat "${join(project, "key.txt")}"`, "echo x > key.txt"]) {
       const decision = await decide(command, "Read(key.txt)", false, mode);
       expect(decision, command).toMatchObject({ decision: "deny", reason: expect.stringContaining("Read(key.txt)") });
     }
