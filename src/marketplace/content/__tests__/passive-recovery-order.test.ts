@@ -3,7 +3,6 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerSupplementalMutationAdmissionFixture } from "../../../__tests__/support/mutation-admission-fixture.js";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import * as featureNamespace from "../../../main/storage/feature-namespace.js";
 import { digestOf } from "../installed-files.js";
 import { ContentLedger, contentLedgerOrigins } from "../ledger.js";
@@ -11,7 +10,6 @@ import { parseContent } from "../kinds.js";
 import { ContentStore, type StagedContent } from "../store.js";
 
 describe("legacy passive recovery ordering", () => {
-  withSourceHostResources();
   const fixture = registerSupplementalMutationAdmissionFixture();
   afterEach(() => vi.unstubAllEnvs());
 

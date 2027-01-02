@@ -8,7 +8,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { arrivalBeforeCompletion } from "../../__tests__/support/arrival-before-completion.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { collectPermissionEvents } from "../../__tests__/support/permission-events.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { SubAgentRunner } from "../../engine/subagent-runner.js";
 import type { LLMProvider, StreamEvent } from "../../engine/llm/types.js";
@@ -48,8 +47,6 @@ vi.mock("node:fs", async (importOriginal) => {
   };
   return { ...fs, openSync, closeSync, fsyncSync };
 });
-
-withSourceHostResources();
 
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {

@@ -1,4 +1,3 @@
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { cleanupAfterClosing } from "../../../__tests__/support/fixture-cleanup.js";
 import { execFileSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
@@ -75,8 +74,6 @@ function fixtureContents(path: string): string {
   if (!stat.isFile()) throw new Error("fixture contains a non-file entry");
   return JSON.stringify([stat.mode, readFileSync(path).toString("base64")]);
 }
-
-withSourceHostResources();
 
 describe("SourceSyncer", () => {
   let serverRoot: string;

@@ -2,7 +2,6 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { ensureFileAccess } from "../../tools/file-access-policy.js";
 import { canReadVerifiedShellPaths } from "../../tools/shell-path-policy.js";
 import { configureHostResources } from "../../main/host-resources.js";
@@ -15,7 +14,6 @@ import { inspectVerifiedReadInputs, type VerifiedReadPath } from "../rules/verif
 
 // The suite setup answers every drive as local; these cases need the classifier with injected drive facts.
 vi.unmock("../../shared/windows-drive-locality.js");
-withSourceHostResources();
 
 const METADATA = [{ path: ".git", access: "metadata", depth: Infinity }] as const;
 let root: string;

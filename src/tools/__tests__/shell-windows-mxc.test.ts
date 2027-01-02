@@ -29,7 +29,6 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join, win32 } from "node:path";
 import { getLocale, setLocale, t } from "../../i18n/index.js";
 import { runWithEffectGateContext } from "../../permissions/effect-enforcement.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { withTemporaryPolicyHome } from "../../__tests__/support/temporary-policy-home.js";
 import { captureTerminalCommands } from "../../__tests__/support/terminal-observation.js";
 import { getHostShellExecutionPlanAuditProjection, type HostShellExecutionPlan } from "../../permissions/host-shell-execution-plan.js";
@@ -296,8 +295,6 @@ const endMxcRoute = (): void => __resetWindowsSandboxSubstrateForTest();
 function executePowerShell(toolContext: ToolExecutionContext, command = "Write-Output hi") {
   return new PowerShellTool().execute({ command, timeoutSeconds: 7 }, toolContext);
 }
-
-withSourceHostResources();
 
 withTemporaryPolicyHome();
 

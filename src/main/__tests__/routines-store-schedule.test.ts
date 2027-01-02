@@ -1,4 +1,3 @@
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { MemoryManager } from "../../memory/memory-manager.js";
 import { TEST_OWNER } from "./routines-fixture.js";
 // Schedule panel store contract: project scope, creator, user edits, pause and resume.
@@ -9,8 +8,6 @@ import { join } from "node:path";
 import { RoutinesStore } from "../routines-store.js";
 import { RoutinesScheduler, type LlmSessionHandler } from "../routines-scheduler.js";
 import { futureIso, pastIso } from "./routines-fixture.js";
-
-withSourceHostResources();
 
 const HOUR = 60 * 60 * 1000;
 

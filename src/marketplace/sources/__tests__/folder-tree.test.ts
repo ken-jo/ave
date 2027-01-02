@@ -2,9 +2,6 @@ import { describe, expect, it } from "vitest";
 import { FakeVolume, marketplaceRefusal as failure, TEST_FOLDER_LIMITS } from "../../__tests__/fixtures/folder-fs.js";
 import { resolveFolderRoot } from "../../net/source-input.js";
 import { FolderTree } from "../folder-tree.js";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
-
-withSourceHostResources();
 
 const AT = "2026-10-02T00:00:00.000Z";
 

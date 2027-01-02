@@ -3,12 +3,9 @@ import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, readFileSync, readdirSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { expect, it, onTestFinished } from "vitest";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { createStageWorkspaceProvider } from "../stage-workspaces.js";
 import { stageOf, writeUnder } from "./stage-fixtures.js";
 import { gitFixture, stageRoot } from "./stage-git-fixture.js";
-
-withSourceHostResources();
 
 it.each([
   { boundary: "before the index rename", stop: "before-rename", absent: false, unexpected: false },

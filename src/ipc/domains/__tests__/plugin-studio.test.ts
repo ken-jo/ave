@@ -23,7 +23,6 @@ import { PluginStudioStore } from "../../../studio/store.js";
 import { studioExportFiles } from "../../../studio/package.js";
 import { previewStudioConnector } from "../../../studio/connector.js";
 import { setProcessPlatform } from "../../../__tests__/support/process-platform.js";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import * as windowsCapture from "../../../main/windows-folder-capture.js";
 import { setAveHomePrivacyAtBoot, _resetAveHomePrivacyForTest } from "../../../shared/ave-home.js";
 import { setPluginWorkerConfinementRequestedAtBoot, __resetSandboxRequestedAtBootForTest } from "../../../permissions/sandbox-capability.js";
@@ -50,8 +49,6 @@ let root: string;
 let content: ContentStore;
 let reload: ReturnType<typeof vi.fn>;
 let activate: ContentActivation["activate"];
-
-withSourceHostResources();
 
 beforeEach(async () => {
   handlers.clear();

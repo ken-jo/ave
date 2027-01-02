@@ -13,7 +13,6 @@ import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 
 import { mintOneShotHostShellPermit } from "../../__tests__/support/host-shell-approval.js";
 import { getHostShellExecutionPlan } from "../../permissions/sandbox-capability.js";
@@ -51,8 +50,6 @@ import { ShellOutputTail } from "../shell-output-tail.js";
 import { MADE_UP_PID, withoutRealSignals } from "../../__tests__/support/made-up-child.js";
 
 withoutRealSignals();
-
-withSourceHostResources();
 
 describe("bash tool", () => {
   const ctx = (cwd: string = process.cwd()): ToolExecutionContext => ({

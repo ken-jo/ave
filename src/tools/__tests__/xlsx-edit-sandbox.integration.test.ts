@@ -15,7 +15,6 @@ import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { initializeOsSandbox, resetOsSandbox } from "../../permissions/os-sandbox.js";
 import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
 import { runAdmittedAgentWork } from "../../__tests__/support/agent-observation-admission.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { requireMxcCapability } from "../../__tests__/support/mxc-capability.js";
 import { quotePowerShell } from "../../__tests__/support/powershell-literal.js";
 import { mxcShellCapability, planWindowsSandbox, windowsProxyOnlyCapability } from "../../boot/steps/windows-sandbox-plan.js";
@@ -45,7 +44,6 @@ import type { DocumentEditJournalRecord } from "../../shared/document-edit-journ
 vi.unmock("../../shared/windows-boot-path-facts.js");
 
 // Unsupported host tiers carry a per-test skip reason; integrity, probe and execution failures remain failures.
-withSourceHostResources();
 
 describe("native governed XLSX command", () => {
   it("passes the real shell policy and confines the shipped runtime command", async (testContext) => {

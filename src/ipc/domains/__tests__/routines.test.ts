@@ -1,15 +1,12 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { deferred } from "../../../__tests__/support/deferred.js";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { futureIso, TEST_OWNER } from "../../../main/__tests__/routines-fixture.js";
 import { withRoutinesStore } from "../../../main/__tests__/support/routines-store.js";
 import { RoutinesScheduler } from "../../../main/routines-scheduler.js";
 import { RoutinesStore } from "../../../main/routines-store.js";
 import { scheduleRunKey } from "../../../shared/routines-types.js";
 import type { IpcDeps } from "../../types.js";
-
-withSourceHostResources();
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { ROUTINES } from "../../../shared/ipc-channels.js";

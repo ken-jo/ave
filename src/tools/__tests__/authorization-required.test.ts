@@ -1,7 +1,6 @@
 import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { setReviewerForTest, wireJudgeForTest } from "../../__tests__/support/reviewer-judge.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -87,8 +86,6 @@ afterEach(async () => {
   vi.restoreAllMocks();
   for (const path of temporaryDirectories.splice(0)) await cleanupTmpDir(path);
 });
-
-withSourceHostResources();
 
 describe("ToolExecutor without anyone to approve", () => {
   it("returns an ordinary ask to the model when the host has no approval surface", async () => {

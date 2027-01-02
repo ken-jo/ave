@@ -14,10 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { PermissionManager } from "../permissions/permission-manager.js";
-import { withSourceHostResources } from "./support/source-host-resources.js";
 import { cleanupTmpDir } from "./support/tmp-dir-teardown.js";
-
-withSourceHostResources();
 
 type Folder = "a repository" | "a repository that holds the repository app" | "no repository";
 type Row = readonly [command: string, folder: Folder];

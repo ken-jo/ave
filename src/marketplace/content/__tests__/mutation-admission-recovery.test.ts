@@ -18,7 +18,6 @@ import { SettingsService, settingsFilePath } from "../../../data/settings-store.
 import * as settingsNormalization from "../../../data/settings-normalization.js";
 import { LlmProviderSettingsError } from "../../../shared/custom-provider.js";
 import { unavailableSecretEncryption } from "../../../__tests__/support/host-runtime.js";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import * as homeAuthority from "../../../shared/ave-home-authority.js";
 import * as windowsPathFacts from "../../../shared/windows-path-facts.js";
@@ -43,8 +42,6 @@ describe("installed content mutation admission", () => {
   registerSupplementalRecoveryTests(fixture);
 
   describe("retained retired content", () => {
-    withSourceHostResources();
-
     it.each(["theme", "language"] as const)("publishes a valid global notice through preload for unrecorded %s content", async (kind) => {
       if (process.platform === "win32") await bootFixture();
       else vi.stubEnv("AVE_HOME", fixture.root);

@@ -6,7 +6,6 @@ import { SessionSearchIndex } from '../../../memory/session-search-index.js';
 import { WindowsSessionRepository as SessionRepository } from '../../../memory/session-repository-win32.js';
 import { deferred } from '../../../__tests__/support/deferred.js';
 import { setProcessPlatform } from '../../../__tests__/support/process-platform.js';
-import { withSourceHostResources } from '../../../__tests__/support/source-host-resources.js';
 import { createTmpDirTracker } from '../../../__tests__/support/tmp-dir-teardown.js';
 import { refreshWindowsBackgroundAdmission, sessionSearchIndexPolicySource } from '../../../permissions/windows-background-features.js';
 import { invalidateWindowsBackendEvidence, observeWindowsBackend, onWindowsContainerEvidenceChanged, reportWindowsBackendLoss } from '../../../permissions/windows-confinement-evidence.js';
@@ -64,8 +63,6 @@ const policy = async (preference: boolean | undefined) => (await refreshWindowsB
 const switches = async () => (await refreshWindowsBackgroundAdmission()).areSwitchesAvailable();
 const runtime = async (preference?: boolean) => assertLocalEmbeddingRuntime(preference, await refreshLocalInferenceAdmission());
 const CONTAINER_ROUTE = { mxc: { state: 'available' }, shells: 'mxc' } as const;
-
-withSourceHostResources();
 
 beforeEach(() => {
   setProcessPlatform('win32');

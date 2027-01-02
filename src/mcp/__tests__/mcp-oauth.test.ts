@@ -15,7 +15,6 @@ import { writeAuthorityFileAtomicAtPath } from "../../main/storage/feature-names
 import { bindAveHomeAuthority } from "../../shared/ave-home-authority.js";
 import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-home-drift.js";
 import { useConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import * as networkGuard from "../../core/network-guard.js";
@@ -273,7 +272,6 @@ function createSession(state: Fixture, options: { store?: Map<string, string>; c
 }
 
 describe("remote authorization", () => {
-  withSourceHostResources();
   useConfigurationOwner();
 
   it.runIf(process.platform === "win32").each(["held response", "refresh on reply", "reconnect", "unleased reconnect"] as const)("handles bundled OAuth predecessors across %s", async (outcome) => {

@@ -4,7 +4,6 @@ import { setReviewerForTest } from "../../__tests__/support/reviewer-judge.js";
 import { PermissionTestResources } from "./test-resources.js";
 import { makeRecentlyDeniedStore } from "../../__tests__/support/recently-denied.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 
 import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -14,8 +13,6 @@ import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { withCurrentShellRuleVersion } from "../../shared/shell-rule-version.js";
 import { UnavailableRiskClassifier, RuleBasedRiskClassifier, _internal, type ToolInvocationContext } from "../reviewer/risk-classifier.js";
 import { NO_APPROVER_MESSAGE } from "../decision-pipeline.js";
-
-withSourceHostResources();
 
 const resources = new PermissionTestResources();
 const plan = buildHostShellExecutionPlan({ platform: "darwin", requestedSandbox: true,

@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { dirname, isAbsolute, join } from "node:path";
 import { protectedReadDenyMatcher } from "../os-sandbox.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import {
   SENSITIVE_PATH_PATTERNS,
   SENSITIVE_PATH_ENTRIES,
@@ -440,8 +439,6 @@ describe("isSensitivePath — Permission policy P2.5 OS sensitive paths", () => 
   afterEach(() => { for (const restore of restoreInspectionRoots.splice(0)) restore(); });
 
   describe("key inspection through an open descriptor", () => {
-    withSourceHostResources();
-
     it("requires the granted name to still identify the caller's file", () => {
       const dir = keyFixtures();
       const certificate = join(dir, "certs", "chain.pem");

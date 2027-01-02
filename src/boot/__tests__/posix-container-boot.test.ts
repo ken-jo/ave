@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useVerifiedAveHomePrivacy as installVerifiedAveHomePrivacy } from "../../__tests__/support/ave-home-privacy.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { createSandboxBootHarness } from "../../__tests__/support/sandbox-boot-context.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { isOsSandboxActive, resetOsSandbox } from "../../permissions/os-sandbox.js";
 import { setProvenLinuxHolderRoute } from "../../permissions/linux-holder-route.js";
 import {
@@ -49,7 +48,6 @@ vi.mock("../../permissions/mxc-linux-placeholders.js", async original => ({
 }));
 
 installVerifiedAveHomePrivacy();
-withSourceHostResources();
 const host = process.platform;
 
 beforeEach(() => {

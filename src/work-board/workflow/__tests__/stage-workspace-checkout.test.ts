@@ -1,7 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { GIT_LFS_SCAN_WARNING } from "../../../shared/workflow-template-types.js";
 import { createHostGit } from "../host-git.js";
 import { createStageWorkspaceProvider } from "../stage-workspaces.js";
@@ -10,7 +9,6 @@ import { stageOf, writeUnder } from "./stage-fixtures.js";
 import { gitFixture, type GitFixture } from "./stage-git-fixture.js";
 import { stageRunHarness } from "./stage-run-harness.js";
 
-withSourceHostResources();
 afterEach(() => vi.unstubAllEnvs());
 
 async function withGitRun(

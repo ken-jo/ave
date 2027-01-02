@@ -4,7 +4,6 @@ import { join } from "node:path";
 import * as Ajv2020Module from "ajv/dist/2020.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { t } from "../../i18n/index.js";
 import { defaultWorkspaceProject } from "../../main/project-root-authorization.js";
@@ -14,8 +13,6 @@ import { ensureAveHomePrivate } from "../../shared/ave-home.js";
 import { setAveHomeConfigurationOwner } from "../../shared/ave-home-configuration-access.js";
 import { projectRootEquals } from "../../shared/project-identity.js";
 import { createWorkflowTemplateProposeTool } from "../workflow-template-propose.js";
-
-withSourceHostResources();
 
 let root: string;
 let store: WorkflowTemplateStore;

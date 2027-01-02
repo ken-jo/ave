@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import {
   canonicalizePathForMatch,
   createAdmissionDeniedPathMatcher,
@@ -11,8 +10,6 @@ import {
   isSensitivePath,
 } from "../sensitive-paths.js";
 import { localFs, withLocalityDecision, withSharedLookups } from "../../shared/local-path-io.js";
-
-withSourceHostResources();
 
 let root: string;
 

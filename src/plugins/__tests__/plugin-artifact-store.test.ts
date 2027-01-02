@@ -4,7 +4,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { existsSync, statSync } from "node:fs";
 import { chmod, mkdir, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { resolve, sep } from "node:path";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import * as homeTrust from "../../shared/ave-home-trust.js";
 
@@ -78,8 +77,6 @@ import {
   readPluginDataFixture,
   seedPluginDataFixture,
 } from "./test-helpers.js";
-
-withSourceHostResources();
 
 describe("Local capture stages", () => {
   const manifest = Buffer.from(JSON.stringify(agentPluginsDocument({

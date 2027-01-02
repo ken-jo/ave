@@ -10,14 +10,11 @@ import { tmpdir } from "node:os";
 import { WORK_APPROVALS } from "../../../shared/ipc-channels.js";
 import { HOST_FRAME_URL, untrustedEvent } from "../../../__tests__/test-helpers.js";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { WorkBoardStore, itemDigestOf, planHashOf } from "../../../main/work-board-store.js";
 import { RoutinesStore } from "../../../main/routines-store.js";
 import { TEST_OWNER } from "../../../main/__tests__/routines-fixture.js";
 import type { WorkApprovalListResult, WorkApprovalView } from "../../../shared/work-approvals-types.js";
 import { wireWorkApprovalsChanged } from "../../../boot/steps/work-approvals-wiring.js";
-
-withSourceHostResources();
 
 
 const handlers = new Map<string, (...args: unknown[]) => unknown>();
