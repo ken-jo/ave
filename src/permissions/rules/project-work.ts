@@ -192,8 +192,10 @@ function commandFrom(words: readonly string[], start: number): string[] {
   return [plainName(words[start] ?? ""), ...words.slice(start + 1, end < 0 ? undefined : end)];
 }
 
-/** The commands that this one starts itself, without those that they start in turn. */
+/** The commands that this one starts itself, without those that they start in turn. What PowerShell or cmd gets is no Bash command. */
 export function startsDirectly(argv: readonly string[]): string[][] {
+  const runner = plainName(argv[0] ?? "");
+  if (runner !== "busybox" && OTHER_SHELLS.has(runner)) return [];
   return [...new Set([...startsOf(argv, 0), ...wrappedStarts(argv, 0, new Set())])].slice(0, MAX_STARTS).map((start) => commandFrom(argv, start));
 }
 

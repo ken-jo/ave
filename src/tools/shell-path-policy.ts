@@ -2730,7 +2730,11 @@ function findShellPathPolicyViolationInDecision(
     // Each has the budget that it would have alone, so a long line behind a runner is read as far as without it.
     for (let started of startsDirectly(argv.map((value, index) => value ?? raw(index)))) {
       // The same runner again says nothing new, and a chain of them must not go one reading deeper for each.
-      for (let next = startsDirectly(started); next.length === 1 && commandName(started[0] ?? "") === runner; next = startsDirectly(started)) started = next[0]!;
+      while (commandName(started[0] ?? "") === runner) {
+        const [next, ...others] = startsDirectly(started);
+        if (next === undefined || others.length > 0) break;
+        started = next;
+      }
       const text = started.map((word) => shown.has(word) ? word : shellQuote(word)).join(" ");
       const nested = inspectPosixShellPermissionPaths(text, folder, facts, undefined, { tokens: { count: 0 }, depth: literalBudget.depth + 1 }, inspectPowerShellBody, undefined, observeDirectory);
       if (nested.unproven?.kind === "analysis-limit") throw new ShellExecutionError("Shell analysis total token limit exceeded");
