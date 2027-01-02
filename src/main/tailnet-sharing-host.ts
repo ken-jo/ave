@@ -52,7 +52,8 @@ export function createTailnetSharing({ createRuntime, getCurrentConversationId, 
           await kept.authorizer.probeOwnerIdentity();
           await kept.store.open();
         }
-        const runtime = kept ??= await createRuntime();
+        const runtime = kept ?? await createRuntime();
+        kept = runtime;
         const owner = createTailnetSharingOwnerService({ runtime, getCurrentConversationId });
         const stops = [watchPairingEnds(runtime.store, pairingsEnded), owner.subscribe(changed)];
         running = { runtime, owner, stop: () => { for (const stop of stops) stop(); } };

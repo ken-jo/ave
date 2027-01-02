@@ -477,7 +477,7 @@ describe("the switches on the real settings of the listener", () => {
   /** As the setup guide leaves it. Only the listener itself and Tailscale are made up. */
   async function guided({ startServer = async ({ port }: { port: number }) => ({ port, close: async () => undefined }), state = "ready" as TailscaleEnvironmentView["state"], enabled = true } = {}) {
     let file: TailnetObserverConfigFile = {
-      enabled, authorization: { kind: "tailnet-identity" }, port: 47_800, controllerEnabled: true, pairedSharingEnabled: true, webEnabled: true, webOrigin: "https://" + DNS_NAME,
+      enabled, authorization: { kind: "tailnet-identity" }, port: 47_800, controllerEnabled: true, pairedSharingEnabled: true, webEnabled: true, webOrigin: `https://${DNS_NAME}`,
     };
     const readConfigFile = async () => file;
     const probeEnvironment = async () => ({

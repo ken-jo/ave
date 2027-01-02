@@ -8,7 +8,7 @@ import { SLOW_DISK_TIMEOUTS, writesEnded } from "../../__tests__/support/feature
 import { reserveTailnetFixturePort } from "../../__tests__/support/tailnet-fixture-port.js";
 import type { SecretEncryption } from "../../data/secret-document-store.js";
 import { createPlatformConversationTimeline } from "../../engine/conversation-platform-protocol.js";
-import type { ConversationCommandPort } from "../../engine/conversation-command-port.js";
+import type { ConversationCommandPort } from ".././conversation-command-port.js";
 import type { ConversationSurfaceRuntime } from "../../engine/conversation-surface-runtime.js";
 import { createSharedConversationProjectionStore } from "../../engine/shared-conversation-projection.js";
 import { sha256Hex } from "../../lib/hex-digest-equal.js";

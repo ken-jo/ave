@@ -709,7 +709,7 @@ describe("the phone connection follows the person's press", () => {
     });
 
     it("stays off when on was still being saved", async () => {
-      let release = () => undefined as void;
+      let release: () => void = () => undefined;
       const held = new Promise<void>((resolve) => { release = resolve; });
       let file: TailnetObserverConfigFile | null = null;
       const writing = vi.fn();
