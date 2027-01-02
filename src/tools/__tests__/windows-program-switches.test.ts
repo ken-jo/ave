@@ -6,7 +6,9 @@ import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "v
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { inspectPowerShellPermissionPaths, parsePowerShellCommand, powerShellStartedCommands } from "../../permissions/rules/powershell-exfiltration.js";
+import * as powerShellInstallation from "../../shared/powershell-executable.js";
 import * as powerShellStartup from "../../shared/powershell-startup-policy.js";
+import { win32SystemBinary } from "../../shared/windows-system-path.js";
 import { findPowerShellAstPathViolation, findPowerShellCommandPathViolation, type PowerShellAstSummary } from "../shell-tools.js";
 
 describe.runIf(process.platform === "win32")("switches of Windows programs in PowerShell", () => {
@@ -55,7 +57,10 @@ describe.runIf(process.platform === "win32")("switches of Windows programs in Po
 
   it("reads a redirection of cmd as PowerShell hands it over", async () => {
     const pinned = vi.spyOn(powerShellStartup, "isPowerShellStartupPinned").mockReturnValue(true);
-    onTestFinished(() => pinned.mockRestore());
+    // An elevated runner trusts no installation of its own accord.
+    const installation = vi.spyOn(powerShellInstallation, "resolveTrustedPowerShellExecutable")
+      .mockReturnValue({ executable: win32SystemBinary("WindowsPowerShell/v1.0/powershell.exe"), kind: "windows-powershell" });
+    onTestFinished(() => { installation.mockRestore(); pinned.mockRestore(); });
     const read = (command: string) => findPowerShellCommandPathViolation(command, root, root, [], true);
     expect(await read('cmd /c "echo hi > .\\x"')).toBeNull();
     expect(await read('cmd /c "echo hi > ..\\neighbour\\x"')).toMatchObject({ kind: "sandbox-boundary", reason: expect.stringContaining("outside the sandbox boundary") });
