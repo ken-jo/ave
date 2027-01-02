@@ -261,7 +261,9 @@ export function refusedPaths(output: string, cwd: string, translated: boolean): 
   const pathsOf = (told: (line: string) => boolean) => {
     const words = new Set(all.filter(told).slice(0, MAX_REFUSAL_LINES).flatMap(line => [
       ...[...line.matchAll(/'([^']+)'|"([^"]+)"|`([^`]+)`/gu)].map(match => match[1] ?? match[2] ?? match[3] ?? ""),
-      ...line.split(/:\s+|\s+/u), ...line.split(/:\s+/u),
+      ...line.split(/:\s+|\s+/u),
+      // A part such as `cannot open 'a b.txt'` is no path; the quotes gave it above.
+      ...line.split(/:\s+/u).filter(part => !/\s(['"`]).+\1[,.;]?$/u.test(part)),
     ].map(word => word.replace(/^['"`(]+|['"`),:;]+$/gu, "")).filter(word => word !== "" && !/[\0]/u.test(word))));
     return [...words].map(word => resolveToolPathForPermission(word, cwd));
   };
