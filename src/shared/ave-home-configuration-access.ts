@@ -306,7 +306,8 @@ export async function restoreWindowsInputOwner(): Promise<AbortSignal> {
   if (!scope || epoch === undefined || !ownership.owner?.hasProfileReader?.()) {
     throw new Error("Session owner unavailable");
   }
-  const host = ownership.turnScope ??= new AbortController();
+  ownership.turnScope ??= new AbortController();
+  const host = ownership.turnScope;
   if (!await scope.core.profileRestored() || host.signal.aborted || scope.core.profileEpoch === epoch ||
       scope.core.profileEpoch === undefined || !ownership.owner?.hasProfileReader?.()) {
     throw new Error("Session owner unavailable");

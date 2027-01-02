@@ -1777,6 +1777,12 @@ describe("SessionRepository", () => {
       expect(readFileSync(marker, "utf8")).toBe("true\n");
     });
 
+    function checkpointDeletion() {
+      const remove = bindWindowsSessionDeletion(dir, id);
+      if (!remove) throw new Error("Missing session deletion authority");
+      return remove;
+    }
+
     it.runIf(process.platform === "win32")("reclaims expired checkpoint leases without creating missing snapshots before deletion", async () => {
       const folder = join(dir, "sessions", ".checkpoints", id);
       const snapshot = join(folder, "1.jsonl");
@@ -1786,7 +1792,7 @@ describe("SessionRepository", () => {
       const staged = [join(folder, ".session.0123456789ab4def8123456789abcdef.tmp"),
         join(folder, ".archive.123456789abc4defa123456789abcdef.tmp")];
       for (const file of staged) writeFileSync(file, "partial");
-      for (const lock of [snapshot + ".lock", missing + ".lock"]) {
+      for (const lock of [`${snapshot}.lock`, `${missing}.lock`]) {
         mkdirSync(lock);
         utimesSync(lock, 946684800, 946684800);
       }
@@ -1794,17 +1800,18 @@ describe("SessionRepository", () => {
         check?.();
         const fields = message.split("\n");
         expect(fields[0]).toBe("session-delete-v2");
-        const info = windowsHandleMetadata(folder, true)!;
+        const info = windowsHandleMetadata(folder, true);
+        if (!info) throw new Error("Missing checkpoint directory evidence");
         expect(fields[10]).toBe([info.volumeSerial, info.fileId, info.changeTime].join(":"));
-        expect(existsSync(snapshot + ".lock")).toBe(false);
-        expect(existsSync(missing + ".lock")).toBe(false);
+        expect(existsSync(`${snapshot}.lock`)).toBe(false);
+        expect(existsSync(`${missing}.lock`)).toBe(false);
         expect(existsSync(missing)).toBe(false);
         expect(readFileSync(snapshot, "utf8")).toBe("history");
         for (const file of staged) expect(readFileSync(file, "utf8")).toBe("partial");
         grant();
         return "C";
       });
-      await bindWindowsSessionDeletion(dir, id)!();
+      await checkpointDeletion()();
       expect(write).toHaveBeenCalledOnce();
     });
 
@@ -1816,7 +1823,7 @@ describe("SessionRepository", () => {
       utimesSync(lease, 946684800, 946684800);
       writeFileSync(unrelated, "mine");
       const write = mockSessionWrites().mockRejectedValue(new Error("Unrecognized checkpoint file"));
-      await expect(bindWindowsSessionDeletion(dir, id)!()).rejects.toThrow();
+      await expect(checkpointDeletion()()).rejects.toThrow();
       expect(write).toHaveBeenCalledOnce();
       expect(existsSync(lease)).toBe(false);
       expect(readFileSync(unrelated, "utf8")).toBe("mine");
@@ -1841,7 +1848,7 @@ describe("SessionRepository", () => {
         }
         const write = mockSessionWrites();
         try {
-          const remove = bindWindowsSessionDeletion(dir, id)!();
+          const remove = checkpointDeletion()();
           if (mode === "renewed") utimesSync(lease, new Date(), new Date());
           if (mode === "new snapshot") writeFileSync(join(folder, "3.jsonl"), "late");
           if (mode === "replaced snapshot") {
