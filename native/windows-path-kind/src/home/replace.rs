@@ -366,7 +366,7 @@ enum Source<'a> {
     Staged { leaf: &'a str, id: &'a str },
     Owned(&'a [u8]),
     Stream(u64),
-    ActiveCopy(&'a str),
+    RecoveryCopy(&'a str),
 }
 
 // A touch never opens an existing transcript for data writes. The owner
@@ -469,7 +469,11 @@ fn replace(
     }
     let repair = message.starts_with("search-repair-v1\n");
     let copy_active = message.starts_with("active-copy-v1\n");
-    let fixed = repair || copy_active || message.starts_with("active-v1\n");
+    let copy_metadata = message.starts_with("metadata-copy-v1\n");
+    let copy_record = copy_metadata || message.starts_with("session-copy-v1\n");
+    let recovery = copy_record || copy_active;
+    let fixed = repair || recovery || message.starts_with("active-v1\n");
+    let mut source_name = String::new();
     let streamed_journal = message.starts_with("journal-stream-v1\n");
     let streamed_metadata = message.starts_with("metadata-stream-v1\n");
     let streamed_transcript = message.starts_with("session-stream-v1\n");
@@ -479,7 +483,7 @@ fn replace(
     let metadata = streamed_metadata || message.starts_with("metadata-v1\n");
     let transcript = streamed_transcript || message.starts_with("session-v1\n");
     let session = transcript || metadata || journal || fixed;
-    let mut journal_proof = None;
+    let mut folder_proof = None;
     let session_name;
     let (
         home,
@@ -496,7 +500,9 @@ fn replace(
         // Only the private core has a launch-bound home. Neither body
         // variant accepts a path or a caller-selected stage.
         let home = home_hex.ok_or(REFUSED)?;
-        let count = if journal {
+        let count = if copy_record {
+            11
+        } else if journal {
             10
         } else if fixed && !copy_active {
             8
@@ -510,22 +516,41 @@ fn replace(
         let (sid, root) = (next()?, next()?);
         let (directory, name) = if repair {
             (next()?, ".search-repair.json")
-        } else if copy_active {
+        } else if recovery {
             let directory = next()?;
-            let leaf = match next()? {
-                "1" => ".active-session.json.damaged.bak",
-                "2" => ".active-session.json.damaged.bak.2",
-                "3" => ".active-session.json.damaged.bak.3",
+            let base = if copy_record {
+                let id = next()?;
+                require(valid_session_id(id))?;
+                let folder = next()?;
+                require(!folder.is_empty())?;
+                folder_proof = Some((id, folder));
+                let (extension, backup) = if copy_metadata {
+                    (".meta.json", "record.damaged.bak")
+                } else {
+                    (".jsonl", "original.damaged-jsonl")
+                };
+                require(id.len() + extension.len() <= 255)?;
+                source_name = format!("{id}{extension}");
+                backup
+            } else {
+                source_name = ".active-session.json".to_owned();
+                ".active-session.json.damaged.bak"
+            };
+            let suffix = match next()? {
+                "1" => "",
+                "2" => ".2",
+                "3" => ".3",
                 _ => return Err(REFUSED.into()),
             };
-            (directory, leaf)
+            session_name = format!("{base}{suffix}");
+            (directory, session_name.as_str())
         } else if fixed {
             (next()?, ".active-session.json")
         } else if session {
             let (sessions, id) = (next()?, next()?);
             require(valid_session_id(id))?;
             if journal {
-                journal_proof = Some((id, next()?));
+                folder_proof = Some((id, next()?));
                 (sessions, journal::NAME)
             } else {
                 let suffix = if metadata { ".meta.json" } else { ".jsonl" };
@@ -536,11 +561,11 @@ fn replace(
         } else {
             ("", "permissions.json")
         };
-        let original = if copy_active { Some(next()?) } else { None };
+        let original = if recovery { Some(next()?) } else { None };
         let (target, length, hash) = (next()?, next()?, next()?);
         let source = if let Some(expected) = original {
             require(!expected.is_empty() && message.len() <= 2048 && hash.len() == 44)?;
-            Source::ActiveCopy(expected)
+            Source::RecoveryCopy(expected)
         } else if stream {
             require(message.len() <= 2048 && hash.len() == 44 && fields.next().is_none())?;
             let bytes = length.parse::<u64>().map_err(|_| REFUSED)?;
@@ -625,7 +650,7 @@ fn replace(
         )?;
         &protected
     };
-    let journal_folder = if let Some((id, expected)) = journal_proof {
+    let session_folder = if let Some((id, expected)) = folder_proof {
         require(!target_stamp.contains('@') && (!expected.is_empty() || target_stamp.is_empty()))?;
         chain.verify()?;
         verify_sessions(root, root_stamp, boundary, directory_stamp, &user)?;
@@ -633,7 +658,7 @@ fn replace(
     } else {
         None
     };
-    let directory = journal_folder
+    let directory = session_folder
         .as_ref()
         .map_or(boundary, |folder| &folder.handle);
     let (target_stamp, archive) = match target_stamp.split_once('@') {
@@ -644,7 +669,7 @@ fn replace(
         Some(_) => return Err(REFUSED.into()),
         None => (target_stamp, None),
     };
-    let open_file = |leaf: &str, access, share| {
+    let open_file = |parent: &Handle, leaf: &str, access, share| {
         creation.relative(
             &HomeOpen {
                 access,
@@ -653,7 +678,7 @@ fn replace(
                 directory: false,
                 no_reparse: true,
             },
-            directory,
+            parent,
             &ascii(leaf),
             false,
             REFUSED,
@@ -662,16 +687,18 @@ fn replace(
     let marker = if marker_stamp.is_empty() {
         None
     } else {
-        let handle = open_file(".ave-config-migrated", READ_ONLY, SHARE_READ)?.ok_or(REFUSED)?;
+        let handle =
+            open_file(directory, ".ave-config-migrated", READ_ONLY, SHARE_READ)?.ok_or(REFUSED)?;
         regular(&handle)?;
         require(marker_matches(&handle)? && stamp(&handle)? == marker_stamp)?;
         Some(handle)
     };
-    // A recovery copy can only come from this profile's fixed active record.
+    // The source always belongs directly to sessions. Its backup may live
+    // in the corresponding child folder, with a different parent ACL.
     // Exclude writers and replacement until publication, including during grant.
     let original = match source {
-        Source::ActiveCopy(expected) => {
-            let file = open_file(".active-session.json", READ_ONLY, SHARE_READ)?.ok_or(REFUSED)?;
+        Source::RecoveryCopy(expected) => {
+            let file = open_file(boundary, &source_name, READ_ONLY, SHARE_READ)?.ok_or(REFUSED)?;
             require(
                 size(file.raw())
                     .map_err(Error::system(REFUSED))?
@@ -687,7 +714,16 @@ fn replace(
         chain.verify()?;
         let session_acl = if session {
             let acl = verify_sessions(root, root_stamp, boundary, directory_stamp, &user)?;
-            Some(match &journal_folder {
+            if let Some((file, expected)) = &original {
+                require(stamp(file)? == *expected)?;
+                if copy_record {
+                    data_owner.verify(file, &user, &acl)?;
+                } else {
+                    regular(file)?;
+                    private_acl(read_descriptor(file)?.1, &user, Some((&acl, false)))?;
+                }
+            }
+            Some(match &session_folder {
                 Some(folder) => folder.verify(&acl, &user)?,
                 None => acl,
             })
@@ -706,14 +742,8 @@ fn replace(
             }
             None
         };
-        if let Some((file, expected)) = &original {
-            regular(file)?;
-            require(stamp(file)? == *expected)?;
-            let acl = session_acl.as_ref().ok_or(REFUSED)?;
-            private_acl(read_descriptor(file)?.1, &user, Some((acl, false)))?;
-        }
         let access = READ_ATTRIBUTES | SYNCHRONIZE | if session { READ_CONTROL } else { 0 };
-        match open_file(name, access, SHARE_ALL)? {
+        match open_file(directory, name, access, SHARE_ALL)? {
             None => require(target_stamp.is_empty()),
             Some(handle) => {
                 if let Some(pair) = &archive {
@@ -741,14 +771,15 @@ fn replace(
     };
     let stage = match source {
         Source::Staged { leaf, id } => {
-            let stage = open_file(leaf, READ_ONLY | DELETE, SHARE_READ)?.ok_or(REFUSED)?;
+            let stage =
+                open_file(directory, leaf, READ_ONLY | DELETE, SHARE_READ)?.ok_or(REFUSED)?;
             let facts = regular(&stage)?;
             let created = basic(stage.raw()).map_err(Error::system(REFUSED))?.creation;
             let birth = (i128::from(created) - 116444736000000000) * 100;
             require(format!("{}:{}:{birth}", facts.volume, facts.index()) == id)?;
             stage
         }
-        Source::Owned(_) | Source::Stream(_) | Source::ActiveCopy(_) => {
+        Source::Owned(_) | Source::Stream(_) | Source::RecoveryCopy(_) => {
             verify()?;
             let prefix = if journal {
                 journal::NAME
@@ -789,7 +820,7 @@ fn replace(
                 Source::Stream(length) => {
                     write_stream(&stage, length, chunks.ok_or(REFUSED)?, journal || metadata)?
                 }
-                Source::ActiveCopy(_) => {
+                Source::RecoveryCopy(_) => {
                     let (file, _) = original.as_ref().ok_or(REFUSED)?;
                     std::io::copy(&mut *borrowed_file(file), &mut *borrowed_file(&stage))
                         .map_err(|_| REFUSED)?;

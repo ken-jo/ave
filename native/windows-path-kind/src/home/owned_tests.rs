@@ -420,6 +420,7 @@ fn session_replacement(
             .collect()
     };
     active_recovery(&directory, home, sid, root_id, &directory_id)?;
+    record_recovery(&directory, home, sid, root_id, &directory_id)?;
     assert!(stages().is_empty());
     let marker = directory.join(".search-repair.json");
     let request = |prior: &str, digest: &str, body: &str| {
@@ -852,6 +853,63 @@ fn active_recovery(
             .exists()
     );
     assert_eq!(fs::read(&source)?, b"second");
+    Ok(())
+}
+
+fn record_recovery(
+    sessions: &std::path::Path,
+    home: &str,
+    sid: &str,
+    root: &str,
+    parent: &str,
+) -> std::io::Result<()> {
+    let id = "79982883-f93b-4673-86ab-8058ef36262a";
+    let directory = sessions.join(id);
+    fs::create_dir(&directory)?;
+    let open = |path: &std::path::Path| {
+        open_absolute(
+            &path.as_os_str().encode_wide().collect::<Vec<_>>(),
+            super::handles::READ_ONLY,
+            SHARE_ALL,
+            OPEN_REPARSE | 0x02000000,
+        )
+        .unwrap()
+    };
+    let folder = admission::identity_key(admission::identity(&open(&directory)).unwrap());
+    for (kind, suffix, backup) in [
+        ("session", ".jsonl", "original.damaged-jsonl"),
+        ("metadata", ".meta.json", "record.damaged.bak"),
+    ] {
+        let source = sessions.join(format!("{id}{suffix}"));
+        let damaged = vec![0xff; 128 * 1024 + 1];
+        fs::write(&source, &damaged)?;
+        let stamp = super::replace::stamp(&open(&source)).unwrap();
+        let hash = super::configuration::digest(&mut fs::File::open(&source)?).unwrap();
+        let message = format!(
+            "{kind}-copy-v1\n{sid}\n{root}\n{parent}\n{id}\n{folder}\n2\n{stamp}\n\n{}\n{hash}",
+            damaged.len()
+        );
+        for invalid in [
+            message.replace(id, ".."),
+            message.replace(&folder, parent),
+            message.replace(&folder, ""),
+            message.replace(parent, &folder),
+            message.replace(&stamp, "stale"),
+            message.replace(&hash, &"b".repeat(44)),
+        ] {
+            assert_eq!(
+                replace_configuration(home, &invalid, || panic!("invalid copy")),
+                b'X'
+            );
+        }
+        let target = directory.join(format!("{backup}.2"));
+        assert_eq!(replace_configuration(home, &message, || false), b'X');
+        assert!(!target.exists());
+        assert_eq!(replace_configuration(home, &message, || true), b'C');
+        assert_eq!(fs::read(&target)?, damaged);
+        assert_eq!(fs::read(&source)?, damaged);
+        assert_eq!(replace_configuration(home, &message, || true), b'X');
+    }
     Ok(())
 }
 

@@ -1468,11 +1468,15 @@ export class SessionRepository {
     return { replace: lines => writeUtf8FileAtomic(targetPath, lines, undefined, SYNC_UI_BLOCKING_ATTEMPTS) };
   }
 
+  protected bindSessionRecovery(_id: string, _kind: "session" | "metadata"): RecoveryCopyWriter | undefined {
+    return undefined;
+  }
+
   // The existing per-session artifact directory follows conversation deletion.
   private async keepDamagedOriginal(id: string, bytes: Buffer): Promise<void> {
     const path = join(this.sessionsDir, id, "original.damaged-jsonl");
     const saved = await preserveRecoveryCopy(path, bytes, target =>
-      preparePrivateFileDirectory(target, () => this.assertSessionWritable(id)));
+      preparePrivateFileDirectory(target, () => this.assertSessionWritable(id)), undefined, this.bindSessionRecovery(id, "session"));
     if (saved) reportTranscriptRecovery(saved);
   }
 
@@ -1506,6 +1510,7 @@ export class SessionRepository {
     }
     if (!synced) {
       if (bytes && (child?.torn || (!sessionId.startsWith("sub-") && !this.ownedTranscript(targetPath) && needsSalvage(bytes)))) {
+        publication.verifyUnchanged?.();
         await this.keepDamagedOriginal(sessionId, bytes);
       }
       if (!schedules && source !== fileVersion(targetPath)) throw new Error("Transcript changed during save");
@@ -2798,8 +2803,9 @@ export class SessionRepository {
         async (targetPath) => {
           // The chat's own folder goes with the chat when it is deleted.
           const first = join(this.sessionsDir, sessionId, "record.damaged.bak");
+          const publish = this.bindSessionRecovery(sessionId, "metadata");
           copy = await preserveRecoveryCopy(first, await readFile(targetPath), target =>
-            preparePrivateFileDirectory(target, () => this.assertSessionWritable(sessionId))) ?? first;
+            preparePrivateFileDirectory(target, () => this.assertSessionWritable(sessionId)), undefined, publish) ?? first;
         });
     } catch (error) {
       log.warn({ sessionId, error }, "Damaged session record was not replaced");

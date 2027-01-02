@@ -405,6 +405,52 @@ export function bindWindowsSearchRepair(home: string, prior = "") {
   };
 }
 
+function recoveryProof(first: string, destination: string, before: string | null, original: Uint8Array) {
+  const slot = [first, first + ".2", first + ".3"].indexOf(destination) + 1;
+  if (!slot || !before) throw new Error("Invalid session recovery destination");
+  const prior = regularIdentity(destination);
+  const digest = createHash("sha256").update(original).digest("base64");
+  return [String(slot), before, prior ?? "", String(original.byteLength), digest];
+}
+
+export function bindWindowsSessionRecovery(
+  home: string, id: string, kind: "session" | "metadata", writable: () => void,
+): RecoveryCopyWriter | undefined {
+  const owner = bindSessionOwner(home, id, writable);
+  if (!owner) return;
+  const { current, seal, publish } = owner;
+  const sessions = join(home, "sessions");
+  const directory = join(sessions, id);
+  const first = join(directory, kind === "session" ? "original.damaged-jsonl" : "record.damaged.bak");
+  const source = join(sessions, id + (kind === "session" ? ".jsonl" : ".meta.json"));
+  const parent = journalDirectory(sessions);
+  const before = regularIdentity(source);
+  if (!parent || !before) throw new Error("Unverified recovery source");
+  return {
+    holdDirectory() {
+      current();
+      const folder = journalDirectory(directory);
+      const held = folder && acquireWindowsPinnedDirectory(directory, folder);
+      if (!held) throw new Error("Unverified recovery folder");
+      return {
+        verify() {
+          current();
+          if (!held.matches()) throw new Error("Recovery folder changed");
+        },
+        close: held.close,
+      };
+    },
+    async write(destination, original) {
+      current();
+      const folder = journalDirectory(directory);
+      if (!folder) throw new Error("Unverified recovery folder");
+      const proof = recoveryProof(first, destination, before, original);
+      const copy = [kind + "-copy-v1", seal.sid, seal.rootIdentity, parent, id, folder, ...proof].join("\n");
+      await publish(destination, original, () => copy);
+    },
+  };
+}
+
 export function bindWindowsActiveSession(home: string, target: string) {
   const authority = bindSessionAuthority(home);
   if (!authority) return;
@@ -416,16 +462,13 @@ export function bindWindowsActiveSession(home: string, target: string) {
     if (!bytes || bytes > 1024 * 1024) throw new Error("Invalid active session document");
     // Keep the same source stamp from the first inspection through both grants.
     // Only a slot number and the expected digest cross the channel, never the damaged bytes.
-    await preserve(async (destination, original) => {
-      current();
-      const first = target + ".damaged.bak";
-      const slot = [first, first + ".2", first + ".3"].indexOf(destination) + 1;
-      if (!slot || !before) throw new Error("Invalid active session recovery destination");
-      const prior = regularIdentity(destination);
-      const digest = createHash("sha256").update(original).digest("base64");
-      const copy = ["active-copy-v1", seal.sid, seal.rootIdentity, parent, String(slot), before, prior ?? "",
-        String(original.byteLength), digest].join("\n");
-      await publish(destination, original, () => copy);
+    await preserve({
+      async write(destination, original) {
+        current();
+        const proof = recoveryProof(target + ".damaged.bak", destination, before, original);
+        const copy = ["active-copy-v1", seal.sid, seal.rootIdentity, parent, ...proof].join("\n");
+        await publish(destination, original, () => copy);
+      },
     });
     current();
     const hash = createHash("sha256").update(body).digest("base64");
