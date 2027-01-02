@@ -49,7 +49,7 @@ function source(root, file) {
       const path = posix.join(posix.dirname(file), specifier);
       const stem = path.replace(/\.(?:[cm]?js|jsx|tsx?|mts)$/u, "");
       const target = [path, ...SUPPORT_EXTENSIONS.map(ext => stem + ext)].find(candidate => statSync(join(root, candidate), { throwIfNoEntry: false })?.isFile());
-      if (target && (target.includes("/__tests__/") || target.startsWith("test/"))) imports.push(target);
+      if (target) imports.push(target);
     }
     entry = { text, imports };
     sources.set(key, entry);
@@ -66,7 +66,7 @@ function supportTexts(root, file, suites) {
     if (texts.has(next)) continue;
     const { text, imports } = source(root, next);
     texts.set(next, text);
-    pending.push(...imports.filter(path => !suites.has(path)));
+    pending.push(...imports.filter(path => !suites.has(path) && (path.includes("/__tests__/") || path.startsWith("test/"))));
   }
   return [...texts.values()];
 }
@@ -121,6 +121,7 @@ const WINDOWS_SENSITIVE_DIRECTORIES = ["native/", "src/permissions/", "src/plugi
 const WINDOWS_SENSITIVE_NAME = /windows|win32|mxc|sandbox|powershell|nsis|path-kind|\.(?:ps1|cmd|bat)$/iu;
 
 const startsWithAny = (path, prefixes) => prefixes.some(prefix => path === prefix || path.startsWith(prefix));
+const isWindowsSensitive = path => startsWithAny(path, WINDOWS_SENSITIVE_DIRECTORIES) || WINDOWS_SENSITIVE_NAME.test(path);
 
 /** The Windows-required suites: Windows-named suites and suites gated to Windows directly or through test support. */
 export function windowsRequiredSuites(root, suites) {
@@ -149,8 +150,8 @@ function isTestOnlyPlan(plan) {
  * - A traced plan runs its affected suites, which include the must-run list. The
  *   Windows-required suites join them when the change touches Windows-sensitive code.
  * - A full plan does not say which suites the change reaches, only that they are many
- *   or unknown. Linux runs them all; Windows runs the Windows-required suites and the
- *   changed ones.
+ *   or unknown. Linux runs them all. Windows keeps required and changed suites
+ *   plus direct importers of Windows-sensitive changes, even without a Windows guard.
  */
 export function windowsDefaultSelection(root, defaultSuites, eventName, plan) {
   if (eventName !== "pull_request" || !plan) return defaultSuites;
@@ -159,9 +160,22 @@ export function windowsDefaultSelection(root, defaultSuites, eventName, plan) {
   if (!plan.testOnlyFiles) {
     const changed = plan.changedPaths;
     if (changed === undefined || changed.some(path => startsWithAny(path, EVERY_SUITE_INPUTS))) return defaultSuites;
-    if (plan.mode === "full") for (const path of changed) impact.add(path);
-    else if (plan.tracedEvent !== eventName) return defaultSuites;
-    else if (!changed.some(path => startsWithAny(path, WINDOWS_SENSITIVE_DIRECTORIES) || WINDOWS_SENSITIVE_NAME.test(path))) {
+    // Hook discovery reaches the Windows profile reader through the conversation loop.
+    // Neither integration suite is named for Windows or has a platform guard.
+    if (changed.some(path => path.startsWith("src/hooks/") || path === "src/boot/steps/hook-system-wiring.ts")) {
+      impact.add("src/engine/__tests__/conversation-loop-resume.test.ts");
+      impact.add("src/engine/turn/__tests__/hook-list.test.ts");
+    }
+    if (plan.mode === "full") {
+      for (const path of changed) impact.add(path);
+      const sensitive = new Set(changed.filter(isWindowsSensitive));
+      if (sensitive.size) {
+        for (const suite of defaultSuites) {
+          if (source(root, suite).imports.some(path => sensitive.has(path))) impact.add(suite);
+        }
+      }
+    } else if (plan.tracedEvent !== eventName) return defaultSuites;
+    else if (!changed.some(isWindowsSensitive)) {
       return [...includeUnicodeHeadChunks(defaultSuites.filter(file => impact.has(file)), defaultSuites)];
     }
   }
