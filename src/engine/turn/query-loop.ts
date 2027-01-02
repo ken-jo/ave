@@ -2693,7 +2693,7 @@ export async function finalizeAfterRoundCap(
   const messages: GenericMessage[] = [
     // This request drops the tools and asks for no thinking, so blocks bound to the tool list cannot go back.
     ...params.messages.map((row) => row.role === "assistant" && row.thinkingBlocks ? { ...row, thinkingBlocks: undefined } : row),
-    { role: "user", content: t("be_conversationLoop.roundCapFinalizePrompt") },
+    { role: "user", content: t("be_conversationLoop.roundCapFinalizePrompt"), meta: { hostText: true } },
   ];
 
   const outputTokenLimit = params.route === undefined

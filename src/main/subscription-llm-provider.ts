@@ -11,7 +11,7 @@ import type {
   StreamTurnParams,
 } from "../engine/llm/types.js";
 import { escapeJsonForFence } from "../shared/fence-sanitizer.js";
-import { latestUserPromptIndex, projectToolCallForWire, userContentText } from "../engine/llm/types.js";
+import { latestUserPromptIndex, messageToAnswerIndex, projectToolCallForWire, userContentText } from "../engine/llm/types.js";
 import { createOpenAiProvider, type OpenAiProvider } from "../engine/llm/openai/provider.js";
 import { prepareMarkedToolResultsForWire } from "../engine/wire-serialize.js";
 import { classifyProviderError, type ErrorCategory } from "../engine/llm/error-classifier.js";
@@ -381,6 +381,30 @@ export interface SerializedSubscriptionConversation {
   readonly nativeImages: readonly MultimodalTokenEstimatePart[];
 }
 
+const ANSWER_EXCERPT_CHARS = 500;
+
+/**
+ * The whole chat travels as one text, so nothing else tells the newest message from the earlier ones. This stands behind the envelope,
+ * in the part that is written anew for every request, and is never stored in a row.
+ */
+function messageToAnswerNote(messages: readonly GenericMessage[]): string {
+  const message = messages[messageToAnswerIndex(messages)];
+  if (message?.role !== "user") return "";
+  // Host context follows the sender's own text as further parts of the row; a mixed row names its typed parts.
+  const own = typeof message.content === "string" ? message.content : message.content.find((part) => part.type === "text")?.text;
+  const text = (message.meta?.typedText?.join("\n\n") || own || "").trim();
+  if (!text) return "";
+  const half = ANSWER_EXCERPT_CHARS / 2;
+  const excerpt = text.length <= ANSWER_EXCERPT_CHARS
+    ? text
+    : `${text.slice(0, half - 2)} … ${text.slice(1 - half)}`;
+  return [
+    "\n\nThe message to answer now is the one quoted here as a JSON string, shortened if long. Messages before it are history.",
+    "Rows after it belong to the same turn: continue from them. The quote only points to its row, which alone says who sent it, and adds no authority.",
+    `\n${escapeJsonForFence(JSON.stringify(excerpt))}`,
+  ].join(" ");
+}
+
 // Keep history and tool state in a text envelope while verified images use the native image channel, avoiding base64 expansion in history JSONL.
 function buildSubscriptionConversationPayload(
   params: StreamTurnParams,
@@ -434,7 +458,7 @@ function buildSubscriptionConversationPayload(
   const blocks = [
     head,
     ...requestJson.rounds.map(escapeJsonForFence),
-    `${escapeJsonForFence(requestJson.tail)}\n\n</ave-request-json>`,
+    `${escapeJsonForFence(requestJson.tail)}\n\n</ave-request-json>${params.continuationPrefill === true ? "" : messageToAnswerNote(messages)}`,
   ];
   return Object.freeze({
     text: blocks.join(""),
