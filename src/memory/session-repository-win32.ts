@@ -160,12 +160,13 @@ export class WindowsSessionRepository extends SessionRepository {
       try {
         current = await this.currentInteractiveSearchPolicy();
         if (signal.aborted || this.searchClosed || !canResume()) return { unanswered: "busy" };
-        if (current && current() !== "enabled-with-recovery") return { unanswered: "unavailable" };
+        if (current && current() !== "enabled-with-recovery") current = undefined;
         if (requested !== this.searchSourceRevision) return resume(true);
         if (current && (this.hasSearchRepairIntent() ||
           (this.localIndexIdentity && this.indexIdentity() !== this.localIndexIdentity))) current = undefined;
       } catch {
-        return { unanswered: "unavailable" };
+        if (signal.aborted || this.searchClosed || !canResume()) return { unanswered: "busy" };
+        current = undefined;
       }
     }
     const answer = (admit: () => SessionSearchIndexPolicy, readPolicy: () => SessionSearchIndexPolicy): SearchAnswer | Promise<SearchAnswer> => {

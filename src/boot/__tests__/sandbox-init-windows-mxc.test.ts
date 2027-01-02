@@ -486,9 +486,12 @@ it("reuses a successful start only for interactive reads of a current index", as
     expect(await search()).toEqual({ unanswered: "unavailable" });
     expect(await search()).toHaveLength(1);
     expect(h.startProbe).toHaveBeenCalledTimes(3);
-    h.verifyLauncher.mockRejectedValueOnce(new Error("launcher no longer trusted"));
+    // Reject the same untrusted launcher on reuse and during fresh admission.
+    const previous = verifyReply;
+    const refused = new Error("launcher no longer trusted");
+    h.verifyLauncher.mockRejectedValueOnce(refused).mockRejectedValueOnce(refused);
     expect(await search()).toEqual({ unanswered: "unavailable" });
-    expect(verifyReply).toThrow("Session search authorization changed");
+    expect(previous).toThrow("Session search authorization changed");
     expect(await search()).toHaveLength(1);
     expect(h.startProbe).toHaveBeenCalledTimes(4);
 
@@ -524,8 +527,8 @@ it("does not transfer an interactive proof across a replacement, a revoked check
     const pending = search();
     invalidateWindowsBackendEvidence();
     checking.resolve("C:/example/resources/wxc-exec.exe");
-    expect(await pending).toEqual({ unanswered: "unavailable" });
-    expect(h.startProbe).not.toHaveBeenCalled();
+    expect(await pending).toHaveLength(1);
+    expect(h.startProbe).toHaveBeenCalledOnce();
     expect(await search()).toHaveLength(1);
     h.requireLauncher.mockReturnValue("new launcher identity");
     expect(await search()).toHaveLength(1);
@@ -1622,7 +1625,7 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     },
   );
 
-  it.each(["cancelled", "timed out"])("joins the live boot check after a %s search without admitting a later edit", async outcome => {
+  it.each(["cancelled", "timed out"])("joins the live boot check after a %s search and reuses only the settled receipt", async outcome => {
     const dir = mkdtempSync(join(tmpdir(), "ave-boot-edit-"));
     const sessions = new WindowsSessionRepository({ aveDir: dir, ...sessionSearchIndexPolicySource(() => false) });
     const launch = deferred<typeof MXC_OK>();
@@ -1659,6 +1662,10 @@ describe("initSandboxGate — Windows MXC substrate", () => {
       expect(h.startProbe).toHaveBeenCalledOnce();
       const later = await read(request);
       expect(typeof later === "function" ? later() : later).toEqual([]);
+      expect(h.startProbe).toHaveBeenCalledOnce();
+      invalidateWindowsBackendEvidence();
+      const rechecked = await read(request);
+      expect(typeof rechecked === "function" ? rechecked() : rechecked).toEqual([]);
       expect(h.startProbe).toHaveBeenCalledTimes(2);
     } finally {
       launch.resolve(MXC_OK);
