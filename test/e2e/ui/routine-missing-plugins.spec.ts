@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildE2eBaseSettings, buildIsolatedElectronEnv, MAIN_ENTRY, launchElectron } from "./seeded-electron.js";
+import { e2eSettingsFile } from "./settings-file.js";
 
 test("missing-plugin routines retain their status and can be removed", async ({}, testInfo) => {
   const root = mkdtempSync(join(tmpdir(), "routine-missing-e2e-"));
@@ -12,7 +13,7 @@ test("missing-plugin routines retain their status and can be removed", async ({}
   const aveHome = join(root, "profile");
   mkdirSync(userData, { recursive: true });
   mkdirSync(join(aveHome, "routine"), { recursive: true });
-  writeFileSync(join(userData, "ave-settings.json"), JSON.stringify(buildE2eBaseSettings(true, "en")));
+  writeFileSync(e2eSettingsFile(aveHome), JSON.stringify(buildE2eBaseSettings(true, "en")));
   const now = new Date(Date.now() - 60_000).toISOString();
   const routinePath = join(aveHome, "routine", "routines.json");
   writeFileSync(routinePath, JSON.stringify({ version: 2, routines: [

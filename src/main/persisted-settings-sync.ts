@@ -4,10 +4,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { settingsFilePath } from "../data/settings-file-path.js";
 
 // Boot defaults on unreadable settings; the later asynchronous settings service reports parse errors with user-facing machinery.
-export function readPersistedSystemSectionSync(
-  userDataPath: string,
-): Record<string, unknown> | undefined {
-  const settingsPath = settingsFilePath(userDataPath);
+export function readPersistedSystemSectionSync(): Record<string, unknown> | undefined {
+  const settingsPath = settingsFilePath();
   if (!existsSync(settingsPath)) return undefined;
   try {
     const parsed = JSON.parse(readFileSync(settingsPath, "utf-8")) as Record<string, unknown>;
@@ -21,10 +19,7 @@ export function readPersistedSystemSectionSync(
 }
 
 // A `system.<key>` boolean, or `undefined` when it is absent or not a boolean.
-export function readPersistedSystemBooleanSync(
-  userDataPath: string,
-  key: string,
-): boolean | undefined {
-  const value = readPersistedSystemSectionSync(userDataPath)?.[key];
+export function readPersistedSystemBooleanSync(key: string): boolean | undefined {
+  const value = readPersistedSystemSectionSync()?.[key];
   return typeof value === "boolean" ? value : undefined;
 }

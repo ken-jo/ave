@@ -81,7 +81,7 @@ function readCurrentAppearance() {
   const live = getServices();
   if (live) return live.settingsService.getAll().appearance;
   let stored: unknown;
-  const path = settingsFilePath(app.getPath("userData"));
+  const path = settingsFilePath();
   if (existsSync(path)) {
     try {
       const settings: unknown = JSON.parse(readFileSync(path, "utf8"));

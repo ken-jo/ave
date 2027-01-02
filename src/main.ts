@@ -210,7 +210,7 @@ async function main() {
       // The settings file is read synchronously here because injection has to
       // happen before the first outbound request, which is well before
       // `bootstrap()` constructs SettingsService.
-      () => ensureCorporateCaInjected(readPersistedCorpCaConfigSync(app.getPath("userData"))),
+      () => ensureCorporateCaInjected(readPersistedCorpCaConfigSync()),
       () => updateSplashStatus("be_main.splashLoadingSettings"),
     );
   };
@@ -769,7 +769,7 @@ if (!gotSingleInstanceLock) {
             const systemLocale = app.getLocale();
             await showConfigurationBootError(error, systemLocale);
             const { showProviderSettingsStartupError } = await import("./main/provider-settings-startup-error.js");
-            await showProviderSettingsStartupError(error, app.getPath("userData"), systemLocale);
+            await showProviderSettingsStartupError(error, systemLocale);
           }
         } catch (displayError) {
           log.error({ err: bootstrapErrorForLog(displayError) }, "startup error display failed");

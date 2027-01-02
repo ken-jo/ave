@@ -1,6 +1,11 @@
 import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { collectPermissionEvents } from "../../../__tests__/support/permission-events.js";
 
+// The file sits outside the Ave home, so that a case that pretends to be another OS has no folder of the home to verify.
+vi.mock("../../../data/settings-file-path.js", async (original) => ({
+  ...await original<typeof import("../../../data/settings-file-path.js")>(),
+  settingsFilePath: () => `${process.env.AVE_HOME}-settings/ave-settings.json`,
+}));
 vi.mock("../../../shared/windows-path-facts.js", async original => (await import("../../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
 vi.mock("../../../shared/windows-configuration-handles.js", async original => (await import("../../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationHandles(await original()));
 vi.mock("node:fs", async original => (await import("../../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationFs(await original()));

@@ -26,6 +26,7 @@ import { deriveAgentPluginComponents } from "../../content/agent-plugin-componen
 import { resolveFolderRoot } from "../../net/source-input.js";
 import { FolderTree } from "../folder-tree.js";
 import * as authority from "../../../main/storage/feature-namespace.js";
+import { seedableSettingsFile } from "../../../__tests__/support/settings-file.js";
 
 vi.mock("../../../shared/windows-path-facts.js", async (original) =>
   (await import("../../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
@@ -1220,7 +1221,7 @@ describe.each([1, 2] as const)("v%i replacement journal", (version) => {
 it.each(([1, 2] as const).flatMap((version) =>
   (["revocation feed", "revocation recheck", "revocation removal"] as const).map((action) => ({ version, action })),
 ))("keeps a v$version settings-owned journal withheld through $action", async ({ version, action }) => {
-  const { SettingsService, settingsFilePath } = await import("../../../data/settings-store.js");
+  const { SettingsService } = await import("../../../data/settings-store.js");
   const { createContentActivation } = await import("../../../ipc/domains/marketplace-content.js");
   const { unavailableSecretEncryption } = await import("../../../__tests__/support/host-runtime.js");
   const packages = join(root, "packages");
@@ -1249,7 +1250,8 @@ it.each(([1, 2] as const).flatMap((version) =>
   const journal = JSON.stringify({ version, packages: [candidate], pendingInstall: { installId, previous } });
   await writeFile(ledgerPath, journal);
   await mkdir(profile);
-  const path = settingsFilePath(profile);
+  vi.stubEnv("AVE_HOME", root);
+  const path = seedableSettingsFile();
   const original = JSON.stringify({
     appliedMigrations: ["system-app-mode-removed", "built-in-default-models-cleared", "fallback-chain-mid-conversation-marked"],
     marketplace: { installedMessagingConnections: [connection] },
@@ -1257,7 +1259,6 @@ it.each(([1, 2] as const).flatMap((version) =>
   await writeFile(path, original);
   const key = `${kind}:${name}`;
 
-  vi.stubEnv("AVE_HOME", root);
   const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
   try {
     const makeSettings = () => new SettingsService(options);

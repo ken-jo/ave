@@ -128,7 +128,7 @@ describe("readStartupLaunchState", () => {
     getServices.mockReturnValueOnce(null);
     try {
       expect(readStartupLaunchState().wasOpenedAsHidden).toBe(true);
-      expect(readPersistedSystemBooleanSync).toHaveBeenCalledExactlyOnceWith("/test/user-data", "launchMinimized");
+      expect(readPersistedSystemBooleanSync).toHaveBeenCalledExactlyOnceWith("launchMinimized");
     } finally { vi.unstubAllGlobals(); }
   });
 

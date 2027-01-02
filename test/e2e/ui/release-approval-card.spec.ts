@@ -13,6 +13,7 @@ import {
   launchElectron,
 } from "./seeded-electron.js";
 import { TEST_IDS } from "../../../src/shared/test-ids.js";
+import { e2eSettingsFile } from "./settings-file.js";
 
 const SEEDED_SESSION_ID = "abcdabcd-1111-4222-8333-444444444444";
 
@@ -49,7 +50,7 @@ test.describe("release check — docked approval card", () => {
     const userDataDir = mkdtempSync(resolve(tmpdir(), "ave-rel-approval-ud-"));
     const tempHome = mkdtempSync(resolve(tmpdir(), "ave-rel-approval-home-"));
     writeFileSync(
-      resolve(userDataDir, "ave-settings.json"),
+      e2eSettingsFile(resolve(tempHome, ".ave")),
       JSON.stringify(buildE2eBaseSettings(true, "ko"), null, 2),
       "utf-8",
     );

@@ -6,7 +6,6 @@ import { LlmProviderSettingsError } from "../shared/custom-provider.js";
 
 export async function showProviderSettingsStartupError(
   error: unknown,
-  userDataPath: string,
   systemLocale: string,
 ): Promise<boolean> {
   if (!(error instanceof LlmProviderSettingsError)) return false;
@@ -14,7 +13,7 @@ export async function showProviderSettingsStartupError(
   await tryLoadLocaleMessages(locale);
   await showNativeError(
     translate(locale, "providerSettingsError.title"),
-    translate(locale, "providerSettingsError.detail", { path: settingsFilePath(userDataPath), field: error.field }),
+    translate(locale, "providerSettingsError.detail", { path: settingsFilePath(), field: error.field }),
   );
   return true;
 }

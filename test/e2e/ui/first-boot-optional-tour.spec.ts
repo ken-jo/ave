@@ -8,6 +8,7 @@ import type { Page } from "@playwright/test";
 import type { OnboardingDecision, TourState } from "../../../src/shared/tour-contract.js";
 import { DEFAULT_LLM_VENDOR } from "../../../src/shared/llm-vendor-defaults.js";
 import { FIRST_BOOT_SCENARIO_ID } from "../../../src/shared/first-boot-tour.js";
+import { e2eSettingsFile } from "./settings-file.js";
 
 function getTourStatePath(aveHome: string): string {
   return path.join(aveHome, "onboarding", "tour-state.v2.json");
@@ -199,7 +200,7 @@ test.describe("upgraded workspace", () => {
       await expect(win.getByTestId("welcome-dialog")).toHaveCount(0);
       expect(fs.readFileSync(tourStatePath, "utf-8")).toBe(imported);
       expect(fs.statSync(tourStatePath).mtimeMs).toBe(importedAt);
-      const settings = JSON.parse(fs.readFileSync(path.join(userDataDir, "ave-settings.json"), "utf-8")) as {
+      const settings = JSON.parse(fs.readFileSync(e2eSettingsFile(aveHome), "utf-8")) as {
         features?: { onboardingCompleted?: boolean };
       };
       expect(settings.features?.onboardingCompleted).toBe(true);

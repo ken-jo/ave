@@ -21,6 +21,7 @@ import {
 } from './plugin-seed.js';
 import { PROVIDER_PING_SYSTEM_PROMPT } from '../../src/engine/turn/provider.js';
 import { PERMISSION_REVIEWER_SYSTEM_PROMPT } from '../../src/shared/permission-reviewer-framework.js';
+import { e2eSettingsFile } from "../e2e/ui/settings-file.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, '../..');
@@ -382,7 +383,7 @@ export const test = base.extend<ScreenshotFixtures & ScreenshotOptions>({
 
     // Use the default responsive shell without a saved layout preference.
     fs.writeFileSync(
-      path.join(userDataDir, 'ave-settings.json'),
+      e2eSettingsFile(aveHomeForTest),
       `${JSON.stringify(
         {
           ...(scriptedProvider

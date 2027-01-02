@@ -58,6 +58,7 @@ import { revocationRegistry, type RevocationRule } from "../../plugins/revocatio
 import * as aveHomeAuthority from "../../shared/ave-home-authority.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { createContentActivation, loadInstalledContent, registerMarketplaceContentHandlers } from "../domains/marketplace-content.js";
+import { seedableSettingsFile } from "../../__tests__/support/settings-file.js";
 
 const TOKEN = "t0123456789abcdef0123456789abcdef";
 /** No installed package here has an MCP server: the runtime only registers its credential source. */
@@ -476,7 +477,6 @@ vi.mock("../../shared/windows-path-facts.js", async (original) =>
 const journalRefusalCases = [1, 2].flatMap((version) => (["reinstall", "uninstall"] as const).map((action) => ({ version, action })));
 it.each(journalRefusalCases)("refuses v$version journal $action before selection and preserves retained snapshots and IPC rows", async ({ version, action }) => {
   const root = mkdtempSync(join(tmpdir(), "ave-review-"));
-  const { settingsFilePath } = await import("../../data/settings-store.js");
   const packages = join(root, "packages");
   const profile = join(root, "profile");
   const options = { userDataPath: profile, encryption: unavailableSecretEncryption };
@@ -503,7 +503,8 @@ it.each(journalRefusalCases)("refuses v$version journal $action before selection
   const journal = JSON.stringify({ version, packages: [candidate], pendingInstall: { installId, previous } });
   await writeFile(ledgerPath, journal);
   await mkdir(profile);
-  const path = settingsFilePath(profile);
+  vi.stubEnv("AVE_HOME", root);
+  const path = seedableSettingsFile();
   const original = JSON.stringify({
     appliedMigrations: ["system-app-mode-removed", "built-in-default-models-cleared", "fallback-chain-mid-conversation-marked"],
     marketplace: { installedMessagingConnections: [connection] },
@@ -520,7 +521,6 @@ it.each(journalRefusalCases)("refuses v$version journal $action before selection
   };
   const key = `${kind}:${name}`;
 
-  vi.stubEnv("AVE_HOME", root);
   const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
   try {
     const makeSettings = () => new SettingsService(options);

@@ -1872,7 +1872,7 @@ function getDefaultSensitiveDenyPaths(
   const electronUserData = electronUserDataDirs(userDataDir, homes);
   const raw = [
     // The sensitive-path table, projected to literal absolute paths Projected from the single authority, SENSITIVE_PATH_ENTRIES in src/permissions/sensitive-paths.ts, which the in-process host-tool guard projects into globs. Do NOT hand-add a `join(home, …)` entry here — add a row to that table and BOTH surfaces deny it.
-    ...SENSITIVE_PATH_ENTRIES.filter((entry) => sensitiveEntryOnSandboxFloor(entry)).flatMap((entry) => {
+    ...SENSITIVE_PATH_ENTRIES.filter((entry) => !entry.closedByFolder && sensitiveEntryOnSandboxFloor(entry)).flatMap((entry) => {
       let paths: string[];
       switch (entry.anchor) {
         case "ave-home":

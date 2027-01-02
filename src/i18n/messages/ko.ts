@@ -3158,7 +3158,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "formatIpcError.tourStartFailed": "이 창에서 안내를 열지 못했습니다. 다시 시도하세요.",
   "formatIpcError.writeFailed": "설정을 저장하지 못했습니다.",
   "formatIpcError.settingsUnreadable": "설정 파일을 읽을 수 없어 프로젝트를 표시하거나 추가할 수 없습니다. 파일은 그대로 두었습니다 — ~/.ave/config/settings.json 을 복구하거나 되돌려 주세요.",
-  "formatIpcError.settingsNotRead": "메시지를 보내지 않았습니다. Ave가 설정 파일 ~/.ave/config/settings.json 을 읽을 수 없습니다. 다른 프로그램이 파일을 사용 중인지 확인해 주세요. Ave가 30초마다 다시 읽습니다.",
+  "formatIpcError.settingsNotRead": "메시지를 보내지 않았습니다. Ave가 설정 파일 ~/.ave/config/ave-settings.json 을 읽을 수 없습니다. 다른 프로그램이 파일을 사용 중인지 확인해 주세요. Ave가 30초마다 다시 읽습니다.",
   "formatIpcError.aveHomePermissionsUnverified": "Ave 홈 폴더의 접근 권한을 확인하지 못했습니다. Ave를 다시 시작해 권한을 복구하세요. 문제가 계속되면 설정 → 권한을 확인한 뒤 프로젝트를 다시 추가하세요.",
   "formatIpcError.settingsPendingRemovalsMalformed": "설정 파일의 프로젝트 삭제 대기 항목 중 일부를 읽을 수 없습니다. 해당 항목은 그대로 보존하고 건너뛰었으며, ~/.ave/config/settings.json 을 복구해야 그 삭제가 마무리됩니다.",
   "formatIpcError.rateLimited": "요청이 너무 잦습니다. 잠시 후 다시 시도해 주세요.",

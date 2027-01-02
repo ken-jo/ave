@@ -26,7 +26,20 @@ vi.mock("electron", () => ({
   safeStorage: mockedElectron.safeStorage,
 }));
 
-import { SettingsService, type SystemSettings } from "../settings-store.js";
+// Each profile folder of these cases is its own Ave home; settings-file-location.test.ts holds the real place.
+const profile = vi.hoisted(() => ({ folder: "" }));
+vi.mock("../settings-file-path.js", async (original) => ({
+  ...await original<typeof import("../settings-file-path.js")>(),
+  settingsFilePath: () => join(profile.folder, "ave-settings.json"),
+}));
+
+import { SettingsService as StoredSettingsService, type SystemSettings } from "../settings-store.js";
+class SettingsService extends StoredSettingsService {
+  constructor(options: ConstructorParameters<typeof StoredSettingsService>[0]) {
+    profile.folder = options.userDataPath;
+    super(options);
+  }
+}
 import { resolveMainActiveChatModel } from "../../engine/turn/active-chat-model.js";
 import { buildProvider, generateText } from "../../engine/turn/provider.js";
 import type { ConversationLoopDeps } from "../../engine/turn/types.js";
@@ -1857,6 +1870,7 @@ describe("SettingsService role presets", () => {
         const { SettingsService: FreshSettingsService } = await import(
           "../settings-store.js"
         );
+        profile.folder = dir;
         const service = new FreshSettingsService({ userDataPath: dir, encryption: mockedElectron.safeStorage });
         expect(service.get("features")?.osToolSandbox ?? false).toBe(expected);
         for (const storedFeatures of [{}, { osToolSandbox: false }, { osToolSandbox: true }]) {
