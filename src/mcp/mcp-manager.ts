@@ -3114,7 +3114,8 @@ export class McpManager {
 
   /** Remove from the effective list, including legacy-backup entries, and write a new primary if needed. */
   /** Resolves to the removed server's isolation choice; Off only while its definition is the `recorded` one. */
-  async removeConfig(serverId: string, recorded?: McpServerConfig): Promise<boolean | undefined> {
+  /** `ended`: the person ends this server, so it stays closed even when that cannot be saved. Without it a removal is a step of an update. */
+  async removeConfig(serverId: string, recorded?: McpServerConfig, { ended = false } = {}): Promise<boolean | undefined> {
     this.assertConfigRecoverable();
     const previousRetirement = this.oauthRetirements.get(serverId) ?? 0;
     const retirement = previousRetirement + 1;
@@ -3197,15 +3198,16 @@ export class McpManager {
       } else await retireCredentials();
     });
     return retiring.then(commitRemoval).then(() => isolation).catch(async (error: unknown) => {
-      // Ended by the person: a remote connection closes even when its removal cannot be saved. Its sign-in stays, so it can be connected again.
-      if (!committed && predecessor && !predecessor.isStdio && this.clients.get(serverId) === predecessor) {
+      // A remote connection closes even when its removal cannot be saved. Its sign-in stays, so it can be connected again.
+      if (ended && !committed && predecessor && !predecessor.isStdio && this.clients.get(serverId) === predecessor) {
         this.clients.delete(serverId);
         this.toolRegistry.unregisterByMcp(serverId);
         this.onServerDisconnected?.(serverId);
         await predecessor.disconnect().catch((cause: unknown) => log.warn({ err: cause }, "MCP connection did not close cleanly"));
         error = new EndedNotSavedError(error, errorMessage(error));
       }
-      if (!committed && this.oauthRetirements.get(serverId) === retirement) {
+      // Left as it is for an ended server, it also turns away a connection that is still being made.
+      if (!ended && !committed && this.oauthRetirements.get(serverId) === retirement) {
         if (previousRetirement === 0) this.oauthRetirements.delete(serverId);
         else this.oauthRetirements.set(serverId, previousRetirement);
       }

@@ -86,6 +86,13 @@ describe("failure sentences (design §18.8)", () => {
     expect(ko).not.toContain(MESSAGE);
   });
 
+  it("says that an uninstalled server's connection is closed when that was not saved", () => {
+    const { en, ko } = render({ code: "unavailable", message: "ended-not-saved: EACCES: permission denied" });
+    expect(en).toContain("Disconnected, but the removal could not be saved");
+    expect(ko).toContain("연결은 끊었지만 저장하지 못해");
+    expect(en).not.toContain("EACCES");
+  });
+
   it("keeps an unavailable marketplace's message and a policy's unreadable reason out of the sentence", () => {
     const { en, ko } = render({ code: "unavailable", message: "fetch https://alice:verifier-secret@example.com/x failed; password=hunter2" });
     for (const text of [en, ko]) {

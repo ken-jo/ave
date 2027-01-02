@@ -669,7 +669,7 @@ export function createTelegramConnectionStore(
       value: true,
       changed: true,
     };
-  });
+  }, true);
 
   const setDisconnected = async (): Promise<void> => await mutate((current) => ({
     document: {
@@ -683,7 +683,7 @@ export function createTelegramConnectionStore(
     },
     value: undefined,
     changed: true,
-  }));
+  }), true);
 
   const recordPollOffset = async (offset: number): Promise<void> => {
     if (!isNonNegativeSafeInteger(offset)) throw inputInvalid();

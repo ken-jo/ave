@@ -461,7 +461,7 @@ describe("createTelegramConnectionStore", () => {
     const store = await openStore(directory, { value: 1_000_000 });
     replace(join(directory, FILE_NAME));
     const found = readFileSync(join(directory, FILE_NAME));
-    await expect(store.setDisconnected()).rejects.toThrow("telegram-connection-store-invalid");
+    await expect(store.setDisconnected()).rejects.toThrow("ended-not-saved");
     expect(readFileSync(join(directory, FILE_NAME))).toEqual(found);
   });
 
@@ -490,7 +490,7 @@ describe("createTelegramConnectionStore", () => {
       read.mockReturnValueOnce(refused);
       await expect(store.setPaused()).rejects.toThrow();
       expect(readFileSync(path)).toEqual(original);
-      expect(store.desiredState()).toBe("connected");
+      expect(store.desiredState()).toBe("paused");
       expect(await store.setPaused()).toBe(true);
       expect(readDocument(directory)).toMatchObject({ desiredState: "paused", ownerUserId: RAW_TELEGRAM_USER_ID });
     } finally {
@@ -589,7 +589,9 @@ describe("createTelegramConnectionStore", () => {
     await connectedAndApproved(store);
 
     failWrites = true;
-    await expect(store.setDisconnected()).rejects.toThrow("telegram-connection-store-invalid");
+    const pollOffset = store.pollOffset();
+    await expect(store.recordPollOffset(31_337)).rejects.toThrow("telegram-connection-store-invalid");
+    expect(store.pollOffset()).toBe(pollOffset);
     expect(store.desiredState()).toBe("connected");
     expect(store.resolveActiveApproval(ACTOR, CONVERSATION)).not.toBeNull();
   });

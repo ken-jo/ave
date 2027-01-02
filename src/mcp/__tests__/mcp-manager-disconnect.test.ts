@@ -124,7 +124,7 @@ describe("teardown paths EMIT onServerDisconnected (exactly once each)", () => {
     const mgr = await makeManager(sink);
     await mgr.connectServer(httpServer("rm-srv"));
     vi.spyOn(mgr as unknown as { commitServerMutation(): Promise<void> }, "commitServerMutation").mockRejectedValueOnce(new Error("refused"));
-    await expect(mgr.removeConfig("rm-srv")).rejects.toThrow("refused");
+    await expect(mgr.removeConfig("rm-srv", undefined, { ended: true })).rejects.toThrow("refused");
     expect(sink.mock.calls).toEqual([["rm-srv"]]);
     expect(mockDisconnect).toHaveBeenCalledTimes(1);
     expect(mockUnregisterByMcp).toHaveBeenCalledWith("rm-srv");

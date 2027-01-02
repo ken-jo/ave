@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as trust from "../../shared/ave-home-trust.js";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -894,6 +895,25 @@ describe("reconnecting after sleep, a network change, or an outage", () => {
     h.bot.rejectWith("unreachable");
     return { h, retries, resumeEvents, online };
   }
+
+  it.each(["pause", "disconnect"] as const)("stays ended when the machine wakes during a %s that cannot be saved", async (end) => {
+    const { h, resumeEvents } = await connectedThenOffline();
+    await h.service.resumeStoredConnection();
+    h.bot.state.getMe = { ok: true, value: { username: BOT_USERNAME } };
+    h.bridge.start.mockClear();
+    const read = vi.spyOn(trust, "readAveHomeInputSync").mockImplementationOnce(() => { throw new Error("locked"); });
+    try {
+      const ending = h.service[end]();
+      resumeEvents.fire();
+      expect(await ending).toEqual({ ok: false, error: "ended-not-saved" });
+      // A later action waits for the resume that the wake put in the queue.
+      await h.service.createPairingCode();
+    } finally {
+      read.mockRestore();
+    }
+    expect(h.bridge.start).not.toHaveBeenCalled();
+    expect((await snapshotOf(h.service)).state).toBe(end === "pause" ? "paused-by-owner" : "disconnected");
+  });
 
   it("keeps retrying a boot resume Telegram did not answer, and says so with the reason", async () => {
     const { h, retries, online } = await connectedThenOffline();
