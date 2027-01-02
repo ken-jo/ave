@@ -561,6 +561,33 @@ describe("TailnetSetupCard", () => {
       });
     });
 
+    it("keeps a failed revocation visible through an unreadable refresh and lets the owner retry", async () => {
+      const { api, setOwnDeviceAdmission } = makeApi({
+        snapshots: [configuredSnapshot({ ownDeviceAdmission: true }), configuredSnapshot({ ownDeviceAdmission: null }), configuredSnapshot()],
+      });
+      setOwnDeviceAdmission.mockResolvedValueOnce({ ok: false, error: "tailnet-own-device-admission-unavailable" });
+      render(<TailnetSetupCard api={api} onCreateInvitation={() => undefined} />);
+
+      fireEvent.click(await screen.findByTestId("tailnet-own-device-admission-release"));
+      await waitFor(() => expect(screen.queryByTestId("tailnet-own-device-admission-state")).toBeNull());
+      expect(screen.getByTestId("tailnet-own-device-admission-error")).toHaveTextContent("Could not turn off automatic approval");
+      expect(screen.queryByTestId("tailnet-own-device-admission-allow")).toBeNull();
+
+      fireEvent.click(screen.getByTestId("tailnet-own-device-admission-release"));
+      expect(await screen.findByTestId("tailnet-own-device-admission-allow")).toBeEnabled();
+      expect(setOwnDeviceAdmission.mock.calls).toEqual([[false], [false]]);
+      expect(screen.queryByTestId("tailnet-own-device-admission-error")).toBeNull();
+    });
+
+    it("offers only withdrawal when the initial automatic approval status is unreadable", async () => {
+      const { api } = makeApi({ snapshot: configuredSnapshot({ ownDeviceAdmission: null }) });
+      render(<TailnetSetupCard api={api} onCreateInvitation={() => undefined} />);
+      expect(await screen.findByTestId("tailnet-own-device-admission-error")).toHaveTextContent("Automatic approval status is unavailable");
+      expect(screen.getByTestId("tailnet-own-device-admission-release")).toBeEnabled();
+      expect(screen.queryByTestId("tailnet-own-device-admission-state")).toBeNull();
+      expect(screen.queryByTestId("tailnet-own-device-admission-allow")).toBeNull();
+    });
+
     it("says why the host refused without hiding the connection facts", async () => {
       const { api } = makeApi({
         snapshot: configuredSnapshot(),

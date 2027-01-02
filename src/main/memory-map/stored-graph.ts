@@ -10,7 +10,7 @@ export const emptyStoredGraph = () => ({ cache: {}, snapshot: null });
 
 export async function readStoredGraph(namespace: FeatureNamespaceHandle) {
   const absent = emptyStoredGraph();
-  const raw = await namespace.readJson<unknown>('snapshot.json', absent);
+  const raw = await namespace.readJson<unknown>('snapshot.json', absent, { policy: 'cache' });
   if (raw === absent) {
     try { await lstat(join(namespace.dir, 'snapshot.json')); }
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return absent; throw error; }

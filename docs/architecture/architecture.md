@@ -5796,7 +5796,8 @@ On Windows, home privacy checks still recognize legacy sandbox deny entries.
   `requireExplicitApproval`, `managed` and
   `permissions.blockReadsOutsideWorkingDirectories` when they are `true`.
   Allow and ask rules, saved approvals, the stored mode and every other
-  field are ignored, and bytes that do not parse apply nothing. Writes to
+  field are ignored, and bytes that do not parse apply nothing here (a file
+  pending review denies instead; see permission-policy-design.md). Writes to
   those stores are refused with `AveHomeConfigurationRefusedWriteError`
   ("fix the folder permissions first"), so nothing rewrites a user's file
   from its absent view. The boot continues to the refusal notice. Every

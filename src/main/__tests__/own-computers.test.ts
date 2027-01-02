@@ -98,11 +98,15 @@ function tailnet() {
         stopOwnComputerJob: (id) => { runs.find(({ job }) => job.id === id)?.end({ ok: false, error: "stopped" }); },
         listRunStatuses: () => [],
       };
-      const openJobs = (canRun = true) => openOwnComputerJobs({ runner: () => canRun ? runner : undefined, ways: [work], changed: () => undefined, namespace });
       const openWork = () => openWorkPermissions({
         connectedName: ({ computerId }) => receiver.pairedName(computerId), folderPaths: () => PROJECTS, namespace, now,
       });
       const work = await openWork();
+      const openJobs = async (canRun = true, permissions = work) => {
+        const opened = await openOwnComputerJobs({ runner: () => canRun ? runner : undefined, ways: [permissions], changed: () => undefined, namespace });
+        cleanups.push(() => opened.close());
+        return opened;
+      };
       const jobs = await openJobs();
       records.subscribe(work.refresh);
       const way = createTailscaleWay({ access: sender.access, address: () => originOf(name), permitted: work.peer });
@@ -480,7 +484,16 @@ describe("jobs from a paired computer", () => {
       return answer.job;
     };
     const run = async (index = 0) => vi.waitFor(() => { const found = pair.office.runs[index]; assert(found); return found; });
-    return { ...pair, computer, folder, send, read, run };
+    const reopenAfterLinks = async (canRun = true) => {
+      await run(1);
+      // The host lock excludes a second writer. onLinked can still have
+      // a save queued even when both links are already visible on disk.
+      await pair.office.jobs.close();
+      // The old instance is still subscribed to its permission source.
+      const work = await pair.office.openWork();
+      return { reopened: await pair.office.openJobs(canRun, work), work };
+    };
+    return { ...pair, computer, folder, send, read, run, reopenAfterLinks };
   }
 
   it("runs in the released folder and reports its step, what was refused, and the result", async () => {
@@ -506,8 +519,8 @@ describe("jobs from a paired computer", () => {
     await vi.waitFor(() => expect(office.jobs.list(computer.id)[0]?.state).toBe("TASK_STATE_COMPLETED"));
     const peer = office.work.peer(computer.id);
     assert(peer);
-    // The result is on disk a moment after it is known.
-    await vi.waitFor(async () => expect(await (await office.openJobs()).start(peer, folder, messageId, "Once")).toMatchObject({ id: first.id, result: "done" }));
+    await office.jobs.close();
+    expect(await (await office.openJobs()).start(peer, folder, messageId, "Once")).toMatchObject({ id: first.id, result: "done" });
     const other = folderIds(office, "shop-api")[0] ?? "";
     await expect(laptop.sent.send(computer.id, other, messageId, "Once")).resolves.toEqual({ ok: false, error: "folder-gone" });
     expect(office.runs).toHaveLength(1);
@@ -602,11 +615,10 @@ describe("jobs from a paired computer", () => {
     for (const { end } of office.runs) end({ ok: false, error: "quit" });
     await vi.waitFor(() => expect(office.jobs.list(computer.id).map(({ state }) => state)).toEqual(["TASK_STATE_SUBMITTED", "TASK_STATE_FAILED", "TASK_STATE_FAILED"]));
     expect(office.runs).toHaveLength(2);
-    const later = await vi.waitFor(async () => {
-      const opened = await office.openJobs();
-      expect(opened.list(computer.id).filter(({ state }) => state === "TASK_STATE_FAILED")).toHaveLength(2);
-      return opened;
-    });
+    // The runners ended after dispatch stopped. Drain their final state too.
+    await office.jobs.close();
+    const later = await office.openJobs();
+    expect(later.list(computer.id).filter(({ state }) => state === "TASK_STATE_FAILED")).toHaveLength(2);
     later.refresh();
     expect((await run(2)).job.text).toBe("waits");
   });
@@ -635,12 +647,11 @@ describe("jobs from a paired computer", () => {
   });
 
   it("keeps jobs over a restart, starts the waiting ones and never repeats one that ran", async () => {
-    const { office, computer, send, run } = await withFolder();
+    const { office, computer, send, run, reopenAfterLinks } = await withFolder();
     const ran = await send("a");
     await send("b");
     const waiting = await send("c");
-    await run(1);
-    const reopened = await office.openJobs();
+    const { reopened } = await reopenAfterLinks();
     expect(reopened.list(computer.id).find(({ id }) => id === ran.id)).toMatchObject({ state: "TASK_STATE_FAILED" });
     reopened.refresh();
     expect((await run(2)).job).toMatchObject({ id: waiting.id, text: "c" });
@@ -648,12 +659,11 @@ describe("jobs from a paired computer", () => {
   });
 
   it("says why a job that waited over a restart ended: the person took the permission back afterwards", async () => {
-    const { office, computer, send, run } = await withFolder();
+    const { computer, send, reopenAfterLinks } = await withFolder();
     for (const text of ["a", "b", "waits"]) await send(text);
-    await run(1);
-    const reopened = await office.openJobs(false);
+    const { reopened, work } = await reopenAfterLinks(false);
     reopened.refresh();
-    await office.work.end(computer.id);
+    await work.end(computer.id);
     expect(reopened.list(computer.id)[0]).toMatchObject({ title: "waits", state: "TASK_STATE_CANCELED", note: t("ownComputerJob.cut") });
   });
 

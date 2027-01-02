@@ -687,6 +687,33 @@ describe("SessionRepository", () => {
       expect(commands[7].rows).toMatchObject([{ sessionId: busy, content: expect.stringContaining("during") }]);
     });
 
+    it.runIf(process.platform === "win32")("does not supersede an index publication with an interactive probe", async () => {
+      writeFileSync(join(dir, "sessions", ".search-repair.json"), "true");
+      const refresh = vi.fn(async () => () => "enabled" as const);
+      const store = new WindowsSessionRepository({ aveDir: dir, refreshSearchIndexPolicy: refresh });
+      repository = store;
+      const read = vi.spyOn(core, "searchSessions").mockResolvedValue('{"hits":[],"gaps":[]}');
+      let result: ReturnType<typeof store.searchSessionsWithCurrentPolicy> | undefined;
+      const events: string[] = [];
+      vi.spyOn(core, "updateSessionIndex").mockImplementation(async request => {
+        const { op } = JSON.parse(request);
+        events.push(op);
+        if (op === "clear") rmSync(join(dir, "sessions", ".search-repair.json"));
+        if (op === "seal") {
+          result = store.searchSessionsWithCurrentPolicy("needle");
+          await Promise.resolve();
+          expect(refresh).toHaveBeenCalledOnce();
+        }
+        return op === "check" ? "present" : "ok";
+      });
+      await store.verifyOrRebuildSearchIndex();
+      expect(await result).toEqual([]);
+      expect(events.filter(op => op === "begin")).toHaveLength(1);
+      expect(events).toContain("commit");
+      expect(read).toHaveBeenCalledOnce();
+      expect(refresh).toHaveBeenCalledTimes(2);
+    });
+
     it.runIf(process.platform === "win32")("asks the core for one search at a time when searches overlap", async () => {
       const answers: ((reply: string) => void)[] = [];
       const read = vi.spyOn(core, "searchSessions").mockImplementation(() => new Promise(resolve => { answers.push(resolve); }));

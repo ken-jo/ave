@@ -2,6 +2,7 @@ import type { Tool } from "../base.js";
 import { isCanonicalFileTool } from "../file-tools.js";
 import { isCanonicalWebFetchTool } from "../web-fetch.js";
 import { isCanonicalBrowserFetchTool, isCanonicalBrowserNavigationTool } from "../browser-tools.js";
+import { parsePatchEnvelope } from "../../shared/patch-envelope.js";
 import { selectDeclaredPathValues } from "../../shared/dotted-field-value.js";
 import { resolveToolPathForPermission } from "../../shared/tool-path-resolution.js";
 import { caseFoldForMatch } from "../../permissions/sensitive-paths.js";
@@ -17,6 +18,14 @@ export function canonicalFilePathEffect(tool: Tool, input: Record<string, unknow
   const target = identity(path);
   if (typeof input.destinationPath === "string" && identity(input.destinationPath) === target) return "write";
   return identity(source) === target ? "read" : "write";
+}
+
+/** The paths a file tool moves, each with its new name, as the call spells them. */
+export function canonicalFileMoves(tool: Tool, input: Record<string, unknown>): ReadonlyMap<string, string> {
+  if (!isCanonicalFileTool(tool)) return new Map();
+  if (tool.name === "move_file" && typeof input.sourcePath === "string" && typeof input.destinationPath === "string") return new Map([[input.sourcePath, input.destinationPath]]);
+  const patch = tool.name === "apply_patch" && typeof input.patch === "string" ? parsePatchEnvelope(input.patch) : undefined;
+  return new Map(patch?.ok ? patch.operations.flatMap((operation) => operation.kind === "update" && operation.moveTo !== null ? [[operation.path, operation.moveTo] as const] : []) : []);
 }
 
 /** Only host-created identities may supply a privileged rule subject. */

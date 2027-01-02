@@ -1,4 +1,5 @@
 // Accepted and never are terminal; later defers only until the next launch. Select in main so multiple windows cannot independently propose the same unanswered item.
+import { isDeepStrictEqual } from "node:util";
 import { routeInput } from "../core/route-input.js";
 import { stripLeadingSlash } from "../shared/slash-sanitizer.js";
 import { openFeatureNamespace } from "./storage/feature-namespace.js";
@@ -65,10 +66,12 @@ function normaliseState(raw: unknown): OnboardingProposalState {
   return { answers };
 }
 
+const answerOptions = { validate: (raw: unknown) => isDeepStrictEqual(raw, normaliseState(raw)) };
+
 // Read the stored answers. Like the neighbouring tour state, a missing or corrupt file resolves to the empty state rather than throwing: this is a
 // user-preference store, and losing it re-asks questions instead of blocking the host.
 export async function readOnboardingProposalState(): Promise<OnboardingProposalState> {
-  const parsed = await ns.readJson<unknown>(PROPOSALS_FILE, EMPTY_STATE);
+  const parsed = await ns.readJson<unknown>(PROPOSALS_FILE, EMPTY_STATE, answerOptions);
   return normaliseState(parsed);
 }
 
@@ -85,7 +88,7 @@ export async function recordOnboardingProposalAnswer(
       [key]: { disposition, answeredAt: new Date().toISOString() },
     },
   };
-  await ns.writeJson(PROPOSALS_FILE, next);
+  await ns.writeJson(PROPOSALS_FILE, next, answerOptions);
   return next;
 }
 

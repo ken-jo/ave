@@ -1,6 +1,6 @@
 /** Persist keyed alert ids and enums only, never dedupe keys. */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHmac } from "node:crypto";
@@ -40,10 +40,21 @@ describe("install secret and alert id", () => {
     expect(second.equals(first)).toBe(true);
   });
 
-  it("replaces a damaged secret file with a fresh secret", async () => {
-    await writeFile(join(dir, "install-secret.json"), JSON.stringify({ version: 1, secret: "short" }));
+  it.each([JSON.stringify({ version: 1, secret: "short" }), '{"version":1,"secret":"incomplete'])("replaces a damaged secret without archiving it", async (original) => {
+    const path = join(dir, "install-secret.json");
+    await writeFile(path, original);
     const secret = await loadInstallSecret(dir);
     expect(secret.length).toBe(32);
+    expect((await readdir(dir)).filter(name => name.startsWith("install-secret.json.damaged"))).toEqual([]);
+    expect(await loadInstallSecret(dir)).toEqual(secret);
+  });
+
+  it("never rotates a future-version secret", async () => {
+    const path = join(dir, "install-secret.json");
+    const original = JSON.stringify({ version: 2, secret: "future" });
+    await writeFile(path, original);
+    await expect(loadInstallSecret(dir)).rejects.toThrow("Unsupported alert secret version");
+    expect(await readFile(path, "utf8")).toBe(original);
   });
 
   it("keys the id by the secret, so the same key under another install is a different id", async () => {
@@ -78,6 +89,22 @@ function open(alertId: string, overrides: Partial<OpenAlert> = {}): OpenAlert {
 }
 
 describe("AlertStore", () => {
+  it("keeps valid alerts and copies a malformed store only when its first repair is written", async () => {
+    const path = join(dir, "open.json");
+    const original = JSON.stringify({ version: 1, open: [open("a"), null], closed: {} });
+    await writeFile(path, original);
+    const store = createStore();
+    await store.load(0);
+    expect(store.getOpen("a")).toEqual(open("a"));
+    await expect(readFile(`${path}.damaged.bak`)).rejects.toMatchObject({ code: "ENOENT" });
+    store.add(open("b"));
+    await store.flush();
+    expect(await readFile(`${path}.damaged.bak`, "utf8")).toBe(original);
+    const reloaded = createStore();
+    await reloaded.load(0);
+    expect(reloaded.listOpen()).toEqual([open("a"), open("b")]);
+  });
+
   it("persists open and closed identities across a reload, and drops what expired meanwhile", async () => {
     const store = createStore();
     await store.load(0);
