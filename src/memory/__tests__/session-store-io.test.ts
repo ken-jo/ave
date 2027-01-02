@@ -297,7 +297,7 @@ it("pages complete turns on the ordinary open path without reading the full tran
   expect(saved.historyPage).toEqual({ before, start: end - bytes, end, bytes });
   expect(live.historyPage).toEqual(saved.historyPage);
   listPersistedSpawnsForOrigin.mockClear();
-  const metadata = vi.spyOn(sessions, "loadSessionMetadata");
+  const metadata = vi.spyOn(sessions, "readSessionMetadataStrict");
   const listing = vi.spyOn(sessions, "getSessionListEntry");
   const older = handleChatSessionHistory(deps, ID, before);
   expect(older.restoredSubAgents).toBeUndefined();

@@ -38,6 +38,7 @@ vi.mock("../../data/settings-store.js", () => ({ SettingsService: class {
   get(key: string) { return key === "appearance" ? { language: "en" } : {}; }
   async migrateSecrets() {}
   async deleteRetiredLlmVendorApiKeys() {}
+  assertRead() {}
 } }));
 vi.mock("../../memory/memory-manager.js", () => ({ MemoryManager: class {
   sessions = { verifyOrRebuildSearchIndex: async () => {}, closeSearchIndex() {} };

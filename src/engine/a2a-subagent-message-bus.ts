@@ -1,3 +1,4 @@
+import { unreadSettingsPath } from "../data/settings-read-state.js";
 import { logPermissionEvent, permissionLogId, permissionLogReasonCode } from "../lib/permission-log.js";
 import { randomUUID } from "node:crypto";
 import type { SettingsService } from "../data/settings-store.js";
@@ -456,7 +457,7 @@ export class A2ASubAgentMessageBus {
 
   private wakeFlagEnabled(): boolean {
     // Settings materialize features; the default guards only its optional type.
-    return this.deps.settingsService.get("features")?.subAgentAutonomousWake ?? false;
+    return unreadSettingsPath() === undefined && (this.deps.settingsService.get("features")?.subAgentAutonomousWake ?? false);
   }
 
   /** Report every wake refusal so durable messages cannot stall without an audit reason. */

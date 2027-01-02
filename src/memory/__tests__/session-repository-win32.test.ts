@@ -24,6 +24,7 @@ import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { assertBoundAtomicWrite, syncExistingFile, type syncExistingFileSync, writeUtf8FileAtomic, writeUtf8FileAtomicSync } from "../../lib/atomic-file.js";
 import { windowsHandleMetadata } from "../../shared/verified-file-identity.js";
 import { turnInflightPath, writeTurnInflightRecord } from "../session-turn-journal.js";
+import { metadataIfReadable } from "../session-metadata-read.js";
 
 withSourceHostResources();
 
@@ -246,6 +247,80 @@ describe("SessionRepository", () => {
       setAveHomeConfigurationOwner(undefined);
       _resetAveHomePrivacyForTest();
       vi.unstubAllEnvs();
+    });
+
+    it.runIf(process.platform === "win32")("checks the complete catalog and binds the shared ranking to its owner", async () => {
+      const ids = ["a", "b", "c"].map(c => `${c.repeat(8)}-1111-2222-3333-444444444444`);
+      const rows = ids.map(leaf => {
+        const path = join(dir, "sessions", `${leaf}.jsonl`);
+        writeFileSync(path, `${JSON.stringify(first)}\n`);
+        utimesSync(path, 1_700_000_000, 1_700_000_000);
+        const stat = statSync(path);
+        return [leaf, stat.size, stat.mtime.getTime()];
+      });
+      const read = vi.spyOn(core, "searchSessions").mockResolvedValue(JSON.stringify([ids.length, rows]));
+      const [one, two] = await Promise.all([repository.prepareSessionListPage(1), repository.prepareSessionListPage(1)]);
+      expect(read).toHaveBeenCalledExactlyOnceWith('{"catalog":"sessions-v1"}');
+      expect(one?.({ limit: 1 }).map(row => row.id)).toEqual([ids[2]]);
+      expect(two?.({ before: new Date(1_700_000_000_000), beforeId: ids[2], limit: 1 }).map(row => row.id)).toEqual([ids[1]]);
+      for (const invalid of [rows.slice(1), [rows[0], rows[0], rows[2]], [...rows.slice(1), [ids[0], -1, 0]]]) {
+        read.mockResolvedValueOnce(JSON.stringify([ids.length, invalid]));
+        const fallback = await repository.prepareSessionListPage(1);
+        expect(fallback?.({ limit: 1 }).map(row => row.id)).toEqual([ids[2]]);
+      }
+      read.mockRejectedValueOnce(new Error("channel unavailable"));
+      const offline = await repository.prepareSessionListPage(1);
+      expect(offline?.({ limit: 1 }).map(row => row.id)).toEqual([ids[2]]);
+      read.mockResolvedValueOnce("null");
+      const legacy = await repository.prepareSessionListPage(1);
+      expect(legacy?.({ limit: 1 }).map(row => row.id)).toEqual([ids[2]]);
+      setAveHomeConfigurationOwner(undefined);
+      expect(() => one?.({ limit: 1 })).toThrow();
+      expect(() => legacy?.({ limit: 1 })).toThrow();
+    });
+
+    it.runIf(process.platform === "win32")("keeps valid chats when a sync copy causes a declined catalog", async () => {
+      const ids = ["a", "b", "c"].map(c => `${c.repeat(8)}-1111-2222-3333-444444444444`);
+      const folder = join(dir, "sessions");
+      for (const leaf of ids) writeFileSync(join(folder, `${leaf}.jsonl`), `${JSON.stringify(first)}\n`);
+      writeFileSync(join(folder, `${ids[2]} (1).jsonl`), "not a transcript");
+      vi.spyOn(core, "searchSessions").mockResolvedValue("false");
+      const page = await repository.prepareSessionListPage(1);
+      expect(page?.({ limit: 3 }).map(row => row.id).sort()).toEqual(ids);
+    });
+
+    it.runIf(process.platform === "win32")("retries a list after a new chat arrives during native ranking", async () => {
+      const folder = join(dir, "sessions");
+      const ids = ["a", "b", "c", "d"].map(c => `${c.repeat(8)}-1111-2222-3333-444444444444`);
+      const add = (leaf: string) => writeFileSync(join(folder, `${leaf}.jsonl`), `${JSON.stringify(first)}\n`);
+      ids.slice(0, 3).forEach(add);
+      const read = vi.spyOn(core, "searchSessions").mockResolvedValue("false").mockImplementationOnce(async () => {
+        add(ids[3]);
+        return "[4,[]]";
+      });
+      const page = await repository.prepareSessionListPage(1);
+      expect(page?.({ limit: 4 }).map(row => row.id).sort()).toEqual(ids);
+      expect(read).toHaveBeenCalledTimes(2);
+      read.mockImplementationOnce(async () => {
+        setAveHomeConfigurationOwner(undefined);
+        throw new Error("channel unavailable");
+      });
+      await expect(repository.prepareSessionListPage(1)).rejects.toThrow();
+    });
+
+    it.runIf(process.platform === "win32")("uses the complete listing for a cursor outside the ranked prefix", async () => {
+      const rows = Array.from({ length: 130 }, (_, i) => {
+        const leaf = `b0000000-1111-2222-3333-${String(1000 + i).padStart(12, "0")}`;
+        const path = join(dir, "sessions", `${leaf}.jsonl`);
+        writeFileSync(path, `${JSON.stringify(first)}\n`);
+        utimesSync(path, 1_700_000_000, 1_700_000_000 - i);
+        const stat = statSync(path);
+        return [leaf, stat.size, stat.mtime.getTime()] as const;
+      });
+      vi.spyOn(core, "searchSessions").mockResolvedValue(JSON.stringify([rows.length, rows.slice(0, 128)]));
+      const read = await repository.prepareSessionListPage(2);
+      expect(read?.({ limit: 2 }).map(row => row.id)).toEqual(rows.slice(0, 2).map(row => row[0]));
+      expect(read?.({ before: new Date(rows[127][2]), limit: 2 }).map(row => row.id)).toEqual(rows.slice(128).map(row => row[0]));
     });
 
     it.runIf(process.platform === "win32").each(["inline", "stream"])("binds %s metadata and project detach to the exact sidecar bytes", async mode => {
@@ -780,6 +855,57 @@ describe("SessionRepository", () => {
       expect(commands.map(({ op }) => op)).toEqual(["begin", "rows", "seal", "commit", "check", "matches", "begin", "rows", "seal", "commit", "clear"]);
       expect(commands.filter(({ op }) => op === "begin").map(({ rebuild }) => rebuild)).toEqual([true, false]);
       expect(commands[7].rows).toMatchObject([{ sessionId: busy, content: expect.stringContaining("during") }]);
+    });
+
+    it.runIf(process.platform === "win32").each(["rebuild", "incremental"])("isolates one unknown scope and restores only that row through the owner (%s)", async mode => {
+      const good = "aaaaaaaa-1111-2222-3333-444444444444";
+      const bad = "bbbbbbbb-1111-2222-3333-444444444444";
+      const marker = join(dir, "sessions", ".search-repair.json");
+      const path = join(dir, "sessions", `${bad}.meta.json`);
+      const transcript = join(dir, "sessions", `${bad}.jsonl`);
+      writeFileSync(join(dir, "sessions", `${good}.jsonl`), JSON.stringify(first));
+      writeFileSync(transcript, JSON.stringify(second));
+      writeFileSync(path, "{");
+      if (mode === "rebuild") writeFileSync(marker, "true");
+      mockSessionWrites().mockImplementation(async (message, grant) => {
+        grant();
+        writeFileSync(transcript, message.split("\n").slice(8).join("\n"));
+        return "C";
+      });
+      const store = new WindowsSessionRepository({ aveDir: dir, refreshSearchIndexPolicy: async () => () => "enabled" });
+      repository = store;
+      const commands: { op: string; rows?: unknown[]; rebuild?: boolean }[] = [];
+      vi.spyOn(core, "updateSessionIndex").mockImplementation(async request => {
+        const command = JSON.parse(request);
+        commands.push(command);
+        if (command.op === "clear") rmSync(marker);
+        return command.op === "check" ? "present" : command.op === "matches" ? "changed" : "ok";
+      });
+      vi.spyOn(core, "searchSessions").mockResolvedValue(JSON.stringify({
+        hits: [{ sessionId: good, timestamp: "", sessionKind: "main", title: "", matchedMessage: "healthy" }],
+        gaps: [],
+      }));
+      if (mode === "rebuild") await store.verifyOrRebuildSearchIndex();
+      else await store.saveSession(bad, [second]);
+      await store.searchIndexIdle();
+      expect(commands.find(command => command.op === "rows")?.rows).toMatchObject(
+        mode === "rebuild" ? [{ sessionId: good }] : [{ remove: bad }],
+      );
+      expect(commands.map(command => command.op)).toContain("commit");
+      expect(existsSync(marker)).toBe(true);
+      expect(readFileSync(path, "utf8")).toBe("{");
+      commands.length = 0;
+      expect(await store.searchSessionsWithCurrentPolicy("healthy")).toMatchObject([{ sessionId: good }]);
+      expect(commands).toEqual([]);
+      writeFileSync(path, JSON.stringify({ projectRoot: "C:/Work/Restored" }));
+      await store.searchSessionsWithCurrentPolicy("healthy");
+      expect(commands.find(command => command.op === "begin")?.rebuild).toBe(false);
+      expect(commands.find(command => command.op === "rows")?.rows).toMatchObject([
+        { sessionId: bad, projectRoot: "C:/Work/Restored", content: expect.stringContaining("reply") },
+      ]);
+      expect(commands.map(command => command.op).slice(-2)).toEqual(["commit", "clear"]);
+      expect(existsSync(marker)).toBe(false);
+      expect(existsSync(join(dir, "search", "index.db"))).toBe(false);
     });
 
     it.runIf(process.platform === "win32").each(["same", "other"])("does not supersede an index publication with a probe from the %s repository", async source => {
@@ -1794,12 +1920,12 @@ describe("SessionRepository", () => {
       .toBe(`${JSON.stringify(first)}\n${JSON.stringify(second)}\n`);
     const reopened = new WindowsSessionRepository({ aveDir: dir });
     expect(reopened.loadSession(sessionId)).toEqual([first, second]);
-    expect(reopened.loadSessionMetadata(sessionId)).toMatchObject({ sessionKind: "main", title: "Saved conversation" });
+    expect(metadataIfReadable(reopened.readSessionMetadataStrict(sessionId))).toMatchObject({ sessionKind: "main", title: "Saved conversation" });
     expect(reopened.listSessions()).toMatchObject([{ id: sessionId, title: "Saved conversation" }]);
 
     await reopened.deleteSession(sessionId);
     expect(repository.loadSession(sessionId)).toBeNull();
-    expect(repository.loadSessionMetadata(sessionId)).toBeNull();
+    expect(metadataIfReadable(repository.readSessionMetadataStrict(sessionId))).toBeNull();
     expect(repository.listSessions()).toEqual([]);
     reopened.closeSearchIndex();
   });

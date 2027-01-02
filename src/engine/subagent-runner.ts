@@ -6,7 +6,7 @@ import { logPermissionEvent, permissionLogId, permissionLogReasonCode } from "..
 import { BROWSER_CODE_METHODS } from "../shared/browser-tools.js";
 import { rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
 import { isStageReportFailureTool, STAGE_REPORT_FAILURE_TOOL, STAGE_REQUEST_OUTPUT_TOOL } from "../shared/workflow-template-types.js";
-import { normalizeSessionMetadata, SessionMetadataCorruptError, SessionTranscriptCorruptError, type ListSessionsOptions, type RestoredSubAgentSession, type SessionListEntry } from "../memory/session-repository.js";
+import { normalizeSessionMetadata, SessionMetadataCorruptError, SessionTranscriptCorruptError, type ListSessionsOptions, type RestoredSubAgentSession, type SessionListEntry, type SessionMetadata } from "../memory/session-repository.js";
 import {
   SUBAGENT_MAX_ROUNDS_DEFAULT,
   SUBAGENT_MAX_ROUNDS_MIN,
@@ -146,6 +146,7 @@ import { admittedUnattendedStage, endUnattendedStage, inheritUnattendedStage, re
 import { holdJobShellToFolder } from "../permissions/own-computer-job-shell.js";
 import { createToolEffectResolver, unattendedEnvelopeTool } from "../permissions/tool-effect-evidence.js";
 import type { StageEnvelope } from "../shared/workflow-template-types.js";
+import { cannotBeRead, knownMetadata, metadataIfReadable, type SessionMetadataRead } from "../memory/session-metadata-read.js";
 const log = createLogger("ave");
 
 function maskSubAgentText(text: string): string {
@@ -647,9 +648,7 @@ interface InFlightResumeAttempt {
   run?: TrackedSubAgentRun;
 }
 
-type SubAgentSessionMetadata = NonNullable<
-  ReturnType<MemoryManager["sessions"]["loadSessionMetadata"]>
->;
+type SubAgentSessionMetadata = SessionMetadata;
 type A2AWireBoundMetadata = SubAgentSessionMetadata & Required<
   Pick<
     SubAgentSessionMetadata,
@@ -1474,12 +1473,10 @@ export class SubAgentRunner {
     messageId: string,
   ): Promise<ResolvedSubAgentAddress | null> {
     if (!isValidSessionId(childSessionId)) return null;
-    const meta = this.deps.subAgentMemoryManager.sessions.loadSessionMetadata(childSessionId);
-    if (!meta) {
+    const read = this.deps.subAgentMemoryManager.sessions.readSessionMetadataStrict(childSessionId);
+    if ("failure" in read) {
       // A present-but-invalid/unreadable file is never treated as missing.
-      if (this.deps.subAgentMemoryManager.sessions.hasSessionMetadataFile(childSessionId)) {
-        return null;
-      }
+      if (read.failure !== "missing") return null;
       const run = this.trackedRuns.get(childSessionId);
       const fallback = run?.ephemeralParentDelivery;
       if (
@@ -1503,6 +1500,7 @@ export class SubAgentRunner {
         ephemeralMessageId: fallback.messageId,
       };
     }
+    const meta = read.metadata;
     if (
       meta.sessionKind !== "subagent"
       || !meta.originSessionId
@@ -1598,7 +1596,7 @@ export class SubAgentRunner {
     if (!isValidSessionId(childSessionId)) return undefined;
     const liveOrigin = this.liveOriginSessionId(childSessionId);
     if (liveOrigin !== undefined) return liveOrigin;
-    const metadata = this.deps.subAgentMemoryManager.sessions.loadSessionMetadata(childSessionId);
+    const metadata = metadataIfReadable(this.deps.subAgentMemoryManager.sessions.readSessionMetadataStrict(childSessionId));
     return metadata?.sessionKind === "subagent" ? metadata.originSessionId : undefined;
   }
 
@@ -1618,7 +1616,7 @@ export class SubAgentRunner {
       limit: MAX_TRACKED_RUNS,
     });
     for (const session of persisted) {
-      const meta = this.deps.subAgentMemoryManager.sessions.loadSessionMetadata(session.id);
+      const meta = metadataIfReadable(this.deps.subAgentMemoryManager.sessions.readSessionMetadataStrict(session.id));
       if (meta?.sessionKind === "subagent" && meta.originSessionId
         && !isA2ATerminalTaskState(meta.subAgentTaskState ?? A2ATaskState.SUBMITTED)) {
         yield meta.originSessionId;
@@ -1656,7 +1654,7 @@ export class SubAgentRunner {
     if (!isValidSessionId(childSessionId)) return null;
     const active = this.activeChildren.get(childSessionId);
     if (!active?.originSessionId || !active.loop.hasActiveTurn()) return null;
-    const meta = this.deps.subAgentMemoryManager.sessions.loadSessionMetadata(childSessionId);
+    const meta = metadataIfReadable(this.deps.subAgentMemoryManager.sessions.readSessionMetadataStrict(childSessionId));
     if (
       meta?.sessionKind !== "subagent"
       || meta.originSessionId !== active.originSessionId
@@ -1765,7 +1763,7 @@ export class SubAgentRunner {
       title: string;
       taskState: A2AProjectedTaskState;
     } | null => {
-      const meta = this.deps.subAgentMemoryManager.sessions.loadSessionMetadata(childSessionId);
+      const meta = metadataIfReadable(this.deps.subAgentMemoryManager.sessions.readSessionMetadataStrict(childSessionId));
       if (
         meta?.sessionKind !== "subagent"
         || !meta.originSessionId
@@ -1817,7 +1815,8 @@ export class SubAgentRunner {
   private modelSourceOf({ delegatedTask, profileModel, originSessionId }: SubAgentSpawnInput):
     { picked: ChatRouteRef | undefined } | { delegatedTask: DelegatedTask } | undefined {
     if (!delegatedTask || profileModel) return undefined;
-    const parent = originSessionId === undefined ? undefined : this.deps.parentDeps.memoryManager.sessions.loadSessionMetadata(originSessionId);
+    const parent = originSessionId === undefined ? undefined
+      : knownMetadata(this.deps.parentDeps.memoryManager.sessions.readSessionMetadataStrict(originSessionId));
     if (parent?.modelPick?.pinned) return { picked: parent.chatRoute };
     return parent?.subAgentsOnHard ? undefined : { delegatedTask };
   }
@@ -1856,14 +1855,14 @@ export class SubAgentRunner {
     }
     if (originSessionId === childSessionId) return refuse("self-send");
     // Hop guard, checked BEFORE ownership: a sub-agent session directing anything would be a second hop on the parent axis, whatever it happens to own.
-    if (
-      this.deps.subAgentMemoryManager.sessions.loadSessionMetadata(originSessionId)?.sessionKind
-        === "subagent"
-    ) {
-      return refuse("nested-parent");
-    }
-    const meta = this.deps.subAgentMemoryManager.sessions.loadSessionMetadata(childSessionId);
-    if (!this.isPersistedSpawnOfOrigin(originSessionId, childSessionId)) {
+    const { sessions } = this.deps.subAgentMemoryManager;
+    const sender = sessions.readSessionMetadataStrict(originSessionId);
+    if (cannotBeRead(sender)) return refuse("record-unreadable");
+    if ("metadata" in sender && sender.metadata.sessionKind === "subagent") return refuse("nested-parent");
+    const child = sessions.readSessionMetadataStrict(childSessionId);
+    if (cannotBeRead(child)) return refuse("record-unreadable");
+    const meta = metadataIfReadable(child);
+    if (meta?.sessionKind !== "subagent" || meta.originSessionId !== originSessionId) {
       // One verdict, two reasons; the same split sibling A2A already reports: "no such child" and "someone else's child" are different facts to an operator, and telling the parent
       // which one it hit is what keeps it from retrying an address that will never become its own. No disclosure here that `agent_list` does not already make: every session is this user's.
       return refuse(meta?.sessionKind === "subagent" ? "cross-origin" : "unknown-recipient");
@@ -1936,9 +1935,12 @@ export class SubAgentRunner {
 
     // The child stopped accepting guidance between the liveness check and the enqueue. The stored directive is only kept when the child landed
     // somewhere a resume can still deliver it from; otherwise it is removed, because an entry no path will read is worse than an error the parent can act on.
-    const settledState = this.deps.subAgentMemoryManager.sessions
-      .loadSessionMetadata(childSessionId)?.subAgentTaskState ?? A2ATaskState.SUBMITTED;
-    if (queued !== "queue-full" && isResumableSubAgentTaskState(settledState)) {
+    // A state that cannot be read now may be such a one, so the directive stays too.
+    const settled = sessions.readSessionMetadataStrict(childSessionId);
+    const resumable = "metadata" in settled
+      ? isResumableSubAgentTaskState(settled.metadata.subAgentTaskState ?? A2ATaskState.SUBMITTED)
+      : cannotBeRead(settled);
+    if (queued !== "queue-full" && resumable) {
       audit("info", "mailbox:" + queued);
       return { ok: true, disposition: "mailbox", childSessionId, messageId };
     }
@@ -2287,11 +2289,13 @@ export class SubAgentRunner {
   }
 
   /** Read a persisted child's title without loading or hydrating its transcript. */
-  getPersistedSessionMetadata(sessionId: string): { title?: string } | null {
-    if (!isValidSessionId(sessionId)) return null;
-    const metadata = this.deps.subAgentMemoryManager.sessions.loadSessionMetadata(sessionId);
-    if (metadata?.sessionKind !== "subagent") return null;
-    return metadata.subAgentTitle ? { title: metadata.subAgentTitle } : {};
+  readPersistedSessionTitle(sessionId: string): SessionMetadataRead<{ title?: string }> {
+    if (!isValidSessionId(sessionId)) return { failure: "missing" };
+    const read = this.deps.subAgentMemoryManager.sessions.readSessionMetadataStrict(sessionId);
+    if ("failure" in read) return read;
+    const { sessionKind, subAgentTitle } = read.metadata;
+    if (sessionKind !== "subagent") return { failure: "missing" };
+    return { metadata: subAgentTitle ? { title: subAgentTitle } : {} };
   }
 
   /** The sub-agent sessions work-board items spawned, newest first; the rows the sidebar's conversation list shows beside the main sessions. Same reason as above for routing through the runner: the
@@ -2412,7 +2416,7 @@ export class SubAgentRunner {
    * the linking tool_result out of. Both ids must be well-formed and the child must actually be a sub-agent session: a main session id must never satisfy this, or it would become a way to read another conversation. */
   isPersistedSpawnOfOrigin(originSessionId: string, childSessionId: string): boolean {
     if (!isValidSessionId(originSessionId) || !isValidSessionId(childSessionId)) return false;
-    const meta = this.deps.subAgentMemoryManager.sessions.loadSessionMetadata(childSessionId);
+    const meta = metadataIfReadable(this.deps.subAgentMemoryManager.sessions.readSessionMetadataStrict(childSessionId));
     return meta?.sessionKind === "subagent" && meta.originSessionId === originSessionId;
   }
 
@@ -2424,7 +2428,7 @@ export class SubAgentRunner {
       : undefined;
     if (!childSessionId) return { ok: false, error: "invalid-child-session-id" };
 
-    const makeResult = (id: string, meta: ReturnType<MemoryManager["sessions"]["loadSessionMetadata"]>) => {
+    const makeResult = (id: string, meta: SubAgentSessionMetadata) => {
       const loaded = this.deps.subAgentMemoryManager.sessions.loadSession(id);
       if (!Array.isArray(loaded)) return null;
       const hydrated = this.deps.subAgentMemoryManager.sessions.rehydrateToolResultArtifacts(id, loaded);
@@ -2445,7 +2449,7 @@ export class SubAgentRunner {
     };
 
     for (const id of [childSessionId]) {
-      const meta = this.deps.subAgentMemoryManager.sessions.loadSessionMetadata(id);
+      const meta = metadataIfReadable(this.deps.subAgentMemoryManager.sessions.readSessionMetadataStrict(id));
       if (meta?.sessionKind !== "subagent") continue;
       if (request.originSessionId) {
         if (meta.originSessionId !== request.originSessionId) continue;
@@ -2707,7 +2711,7 @@ export class SubAgentRunner {
   /** Whether a resume of this child would be refused before running a turn. Read by `agent_list` so the `resumable` flag it advertises means what it
    * says: a child whose resume budget is spent is INPUT_REQUIRED forever, and offering it as resumable spends a parent round on a guaranteed refusal. */
   isResumeExhausted(childSessionId: string): boolean {
-    const meta = this.deps.subAgentMemoryManager.sessions.loadSessionMetadata(childSessionId);
+    const meta = metadataIfReadable(this.deps.subAgentMemoryManager.sessions.readSessionMetadataStrict(childSessionId));
     if (!meta) return false;
     return this.spentResumeAxis(meta) !== null;
   }
@@ -3747,7 +3751,7 @@ export class SubAgentRunner {
     handlerId: string,
   ): A2AWireBoundMetadata | null {
     if (!isValidA2AWireId(childSessionId) || !isValidA2AWireHandlerId(handlerId)) return null;
-    const meta = this.deps.subAgentMemoryManager.sessions.loadSessionMetadata(childSessionId);
+    const meta = metadataIfReadable(this.deps.subAgentMemoryManager.sessions.readSessionMetadataStrict(childSessionId));
     const isDetachedTerminalTask = meta?.projectRoot === undefined
       && meta?.subAgentTaskState !== undefined
       && isA2ATerminalTaskState(meta.subAgentTaskState);

@@ -536,7 +536,7 @@ describe("sidebar row pages", () => {
         writeFileSync(join(dir, "sessions", `${id}.jsonl`), `${JSON.stringify({ role: "user", content: `History ${index}` })}\n`);
       }
       const summaries = vi.spyOn(memoryManager.sessions as unknown as { readSessionSummary: (id: string) => { title: string; preview: string } }, "readSessionSummary");
-      const metadata = vi.spyOn(memoryManager.sessions, "loadSessionMetadata");
+      const metadata = vi.spyOn(memoryManager.sessions, "readSessionMetadataStrict");
       const deps = { memoryManager, conversationLoop: { getSessionId: () => "aaaaaaaa-1111-4111-8111-111111111111" } } as unknown as IpcDeps;
       const queries = [
         {},

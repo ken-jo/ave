@@ -215,7 +215,7 @@ export type WorkBoardRefusalCode =
 export type WorkBoardEntryDeleteResult =
   | { status: "deleted"; itemId?: number }
   | { status: "not_found" }
-  | { status: "invalid"; reason: "work-board-row-changed" | "template-runs-too-large" | "work-board-run-owner-unknown" | WorkBoardRefusalCode };
+  | { status: "invalid"; reason: "work-board-row-changed" | "template-runs-too-large" | "work-board-run-owner-unknown" | "work-board-run-owner-unread" | WorkBoardRefusalCode };
 
 export type WorkItemListResult =
   // unreadableRows: one entry per row of the board file that does not validate, with its id when it has one; they are kept in the file

@@ -53,6 +53,7 @@ import {
   runStreamedTurn,
   type ConversationStreamEventSink,
 } from "./chat-stream.js";
+import { metadataIfReadable } from "../../memory/session-metadata-read.js";
 
 const log = createLogger("chat");
 
@@ -604,6 +605,9 @@ export async function handleChatSessions(
   const kind = isSessionListKindFilter(opts?.kind) ? opts.kind : "main";
   const families = requestedSessionFamilies(opts?.families);
   const routineId = typeof opts?.routineId === "string" ? opts.routineId : undefined;
+  const store = memoryManager.sessions;
+  const list = await store.prepareSessionListPage?.(limit) ?? store.listSessionsPage.bind(store);
+  if (memoryManager.sessions !== store) throw new Error("Session store changed while listing");
   const requestedProjectRoot = normalizeProjectString(opts?.projectRoot, MAX_PROJECT_ROOT_CHARS);
   const resolvedProject = requestedProjectRoot ? resolveAuthorizedWorkspaceProject(requestedProjectRoot) : undefined;
   const projectRoot = resolvedProject
@@ -612,8 +616,7 @@ export async function handleChatSessions(
       : "__ave_unauthorized_project_root__"
     : undefined;
   const includeUnscoped = resolvedProject?.authorized === true && resolvedProject.project?.isDefault === true;
-  const sessions = withLocalityDecision(() => memoryManager.sessions
-    .listSessionsPage({ kind: families ? "all" : kind, ...(routineId ? { routineId } : {}), ...(projectRoot ? { projectRoot } : {}), ...(includeUnscoped ? { includeUnscoped: true } : {}), limit, ...(before ? { before } : {}), ...(beforeId ? { beforeId } : {}), ...(after ? { after } : {}) })
+  const sessions = withLocalityDecision(() => list({ kind: families ? "all" : kind, ...(routineId ? { routineId } : {}), ...(projectRoot ? { projectRoot } : {}), ...(includeUnscoped ? { includeUnscoped: true } : {}), limit, ...(before ? { before } : {}), ...(beforeId ? { beforeId } : {}), ...(after ? { after } : {}) })
     .flatMap((s): SessionListRow[] => {
       // Strip legacy default-project tags at the read boundary so they cannot become named sidebar projects.
       const isLegacyDefaultTagged = Boolean(s.projectRoot) && isDefaultWorkspaceRoot(s.projectRoot!);
@@ -1153,7 +1156,7 @@ export function handleChatSessionHistory(deps: IpcDeps, sessionId: string, befor
   let projectRoot: string | undefined;
   let projectName: string | undefined;
   try {
-    const meta = memoryManager.sessions.loadSessionMetadata(sessionId);
+    const meta = metadataIfReadable(memoryManager.sessions.readSessionMetadataStrict(sessionId));
     if (meta) {
       sessionKind = meta.sessionKind ?? "main";
       sessionTitle = meta.title;

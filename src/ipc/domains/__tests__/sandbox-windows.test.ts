@@ -186,6 +186,28 @@ describe("sandboxCapability platform reconciliation", () => {
     }
   });
 
+  it.each([
+    ["available", { available: true, kind: "full" }],
+    ["checking", { available: false, kind: "none" }],
+  ] as const)("reports Windows extension isolation from the selected container route (%s)", async (state, workerRuntime) => {
+    setProcessPlatform("win32");
+    const capability = await import("../../../permissions/sandbox-capability.js");
+    const { planWindowsSandbox } = await import("../../../boot/steps/windows-sandbox-plan.js");
+    capability.setPluginWorkerConfinementRequestedAtBoot(true);
+    const { substrate } = planWindowsSandbox({ shellRequested: false, workerRequested: true,
+      mxc: { state: "available" }, extensionMxc: { state }, windowsBuild: null });
+    capability.setWindowsSandboxSubstrate(substrate, undefined, undefined, state === "checking" ? true : undefined);
+    try {
+      await setup({ pluginWorkerConfinement: true });
+      expect(await invoke(PERMISSIONS.sandboxCapability, hostFrameEvent())).toMatchObject({ workerRuntime });
+      // The value reviewer decisions read still asks for evidence per process.
+      expect(capability.detectPluginWorkerSandboxCapability().kind).toBe("none");
+    } finally {
+      capability.__resetWindowsSandboxSubstrateForTest();
+      capability.__resetSandboxRequestedAtBootForTest();
+    }
+  });
+
   it("reports shell isolation from its proven route separately from platform potential", async () => {
     setProcessPlatform("linux");
     const {

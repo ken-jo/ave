@@ -27,6 +27,8 @@ const { setupWorkflowStores } = await import("../workflow-stores.js");
 const { ToolRegistry } = await import("../../../tools/registry.js");
 import type { BootContext } from "../../context.js";
 import type { ToolExecutionContext } from "../../../tools/types.js";
+import { metadataIfReadable } from "../../../memory/session-metadata-read.js";
+import { storedMetadata } from "../../../__tests__/support/stored-metadata.js";
 
 function toolCtx(sessionId: string): ToolExecutionContext {
   return {
@@ -102,10 +104,10 @@ describe("setupWorkflowStores — tool and idle-scheduler wiring", () => {
       expect(() => goals.set(id, "unsafe")).toThrow(/locked/);
       expect(changed).not.toHaveBeenCalled();
       unavailable.mockRestore();
-      expect(sessions.loadSessionMetadata(id)).toMatchObject({ tasks: [previous], goal: { ...spent, text: "saved goal" } });
+      expect(metadataIfReadable(sessions.readSessionMetadataStrict(id))).toMatchObject({ tasks: [previous], goal: { ...spent, text: "saved goal" } });
       await tasks.add(id, ["next"]);
       await goals.set(id, "updated");
-      expect(sessions.loadSessionMetadata(id)).toMatchObject({
+      expect(metadataIfReadable(sessions.readSessionMetadataStrict(id))).toMatchObject({
         tasks: [previous, { content: "next", status: "pending" }],
         goal: { ...spent, text: "updated" },
       });
@@ -131,7 +133,7 @@ describe("setupWorkflowStores — tool and idle-scheduler wiring", () => {
       sessions: {
         hasSessionTranscript: () => false,
         hasSessionMetadataFile: () => false,
-        loadSessionMetadata: () => null,
+        readSessionMetadataStrict: () => storedMetadata(null),
         loadSession: vi.fn(() => null),
       },
     };
@@ -158,7 +160,7 @@ describe("setupWorkflowStores — tool and idle-scheduler wiring", () => {
       sessions: {
         hasSessionTranscript: () => false,
         hasSessionMetadataFile: () => false,
-        loadSessionMetadata: () => null,
+        readSessionMetadataStrict: () => storedMetadata(null),
         loadSession: vi.fn(() => null),
       },
     };

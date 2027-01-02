@@ -17,6 +17,7 @@ import { ToolRegistry } from "../../../tools/registry.js";
 import { backgroundShellManager } from "../../../tools/shell-tools.js";
 import { userKeyboardTurn } from "../../../__tests__/support/user-keyboard-turn.js";
 import { toolCallRound } from "../../__tests__/conversation-loop-test-helpers.js";
+import { storedMetadata } from "../../../__tests__/support/stored-metadata.js";
 
 class RecordingProvider implements LLMProvider {
   readonly vendor = "openai" as const;
@@ -71,7 +72,7 @@ function makeHarness(
         listSessions: () => [],
         loadSession: (sessionId: string) =>
           sessionId === "d373c881-0d44-4fc3-8456-f52a702c8481" ? [] : null,
-        loadSessionMetadata: () => null,
+        readSessionMetadataStrict: () => storedMetadata(null),
       },
     },
     ...(closeRationaleSession ? { closeRationaleSession } : {}),

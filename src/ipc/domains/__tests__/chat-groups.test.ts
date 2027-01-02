@@ -1,3 +1,4 @@
+import { holdUntilSettingsRead, settingsWereRead } from "../../../data/settings-read-state.js";
 import type { TurnCallbacks } from "../../../engine/turn/types.js";
 import { turnExtensionPolicyContext } from "../../../shared/turn-extension-policy.js";
 import { testSurface } from "../../../__tests__/support/approval-surface.js";
@@ -23,6 +24,8 @@ import { approvalSurfaceRegistry } from "../../../permissions/approval-surface-r
 import { installNativeChatWindow, nativeChatFrameEvent } from "../../../__tests__/support/native-chat-window.js";
 import { isOwnersConnection, isRemoteControllerBoundToSession, type RemoteControllerAuthority } from "../../../shared/chat-origin.js";
 import type { ConversationInputReply } from "../../../shared/conversation-input-command.js";
+import { SessionMetadataUnreadableError } from "../../../memory/session-metadata-read.js";
+import { storedMetadata } from "../../../__tests__/support/stored-metadata.js";
 
 // What preload sends once it consumed the click's gesture token: main runs a replay as the user's turn only with it.
 const KEYBOARD_GESTURE = { inputOrigin: "user-keyboard", userActivation: true } as const;
@@ -55,6 +58,7 @@ vi.mock("electron", () => ({
 
 // Releasing a group must end its stream to the desktop.
 const unsubscribes: ReturnType<typeof vi.fn>[] = [];
+const replaceDamagedMetadata = vi.fn(async () => "/copy.bak");
 vi.mock("../../../boot/desktop-turn-stream.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../boot/desktop-turn-stream.js")>();
   return {
@@ -224,7 +228,8 @@ async function registerWithGroups(
       markMainActiveResume: vi.fn(async () => undefined),
       saveSessionMetadata: vi.fn(async () => undefined),
       updateSessionMetadata: vi.fn(async () => undefined),
-      loadSessionMetadata: vi.fn((_id: string) => null),
+      readSessionMetadataStrict: vi.fn((_id: string) => storedMetadata(null)),
+      replaceDamagedMetadata,
       saveSession: vi.fn(async () => undefined),
       pruneCheckpointsDiscardedByRewind: vi.fn(async () => undefined),
       listSessions: vi.fn(() => []),
@@ -281,6 +286,18 @@ describe("ave:chat:* with chat groups", () => {
     turnReviewOverride.run = undefined;
     vi.clearAllMocks();
     await installNativeChatWindow();
+  });
+
+  it("refuses a send while the settings cannot be read, so the message stays in the composer", async () => {
+    const { invoke, main } = await registerWithGroups();
+    const runTurn = vi.fn();
+    Object.assign(main, { runTurn });
+    holdUntilSettingsRead("/ave/config/settings.json");
+    try {
+      await expect(invoke(CHANNELS.chat.send, { input: "Hello", ...KEYBOARD_GESTURE }, MAIN_CHAT_GROUP_ID))
+        .resolves.toEqual({ ok: false, error: "settings-not-read" });
+    } finally { settingsWereRead(); }
+    expect(runTurn).not.toHaveBeenCalled();
   });
 
   it.each([false, true])("refuses a send for the previous session without starting or interrupting a turn (%s)", async (interrupt) => {
@@ -522,7 +539,7 @@ describe("ave:chat:* with chat groups", () => {
     Object.assign(main, { deps: { skillMemory: { queueArchive } } });
     Object.assign(memoryManager.sessions, {
       hasSessionMetadataFile: (sessionId: string) => sessionId === id,
-      loadSessionMetadata: (sessionId: string) => sessionId === id ? { archivedAt, projectRoot } : null,
+      readSessionMetadataStrict: (sessionId: string) => storedMetadata(sessionId === id ? { archivedAt, projectRoot } : null),
       updateSessionRowFields: async (_id: string, fields: { archivedAt: string | null }) => { archivedAt = fields.archivedAt; },
     });
     const archive = (archived: boolean) => invoke(CHANNELS.chat.sessionUpdate, { sessionId: id, archived });
@@ -1077,7 +1094,13 @@ describe("ave:chat:* with chat groups", () => {
     expect(refusedBack).toMatchObject({ ok: false, error: "session-open-in-other-group", holderChatGroupId: "group-2" });
     expect(main.resetAndResume).not.toHaveBeenCalled();
 
+    second.resetAndResume.mockRejectedValueOnce(new SessionMetadataUnreadableError());
+    expect(await invoke(CHANNELS.chat.sessionResume, sessionUuid("session-archived"), "group-2"))
+      .toMatchObject({ ok: false, error: "session-unreadable" });
+    expect(replaceDamagedMetadata).not.toHaveBeenCalled();
+    second.resetAndResume.mockRejectedValueOnce(new SessionMetadataUnreadableError(true));
     const loaded = await invoke(CHANNELS.chat.sessionResume, sessionUuid("session-archived"), "group-2");
+    expect(loaded).toMatchObject({ savedDetailsCopy: "/copy.bak" });
     expect(loaded).toMatchObject({ ok: true });
     expect(second.resetAndResume).toHaveBeenCalledWith(sessionUuid("session-archived"));
   });

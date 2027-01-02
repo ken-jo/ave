@@ -45,6 +45,7 @@ import { PermissionManager } from "../../permissions/permission-manager.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 
 import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
+import { metadataIfReadable } from "../../memory/session-metadata-read.js";
 
 class ScriptedProvider implements LLMProvider {
   readonly vendor = "openai" as const;
@@ -469,7 +470,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
     }
 
     expect(spawned.incomplete).toBe(true);
-    expect(subStore.sessions.loadSessionMetadata(spawned.childSessionId)).toMatchObject({
+    expect(metadataIfReadable(subStore.sessions.readSessionMetadataStrict(spawned.childSessionId))).toMatchObject({
       sessionKind: "subagent",
       projectRoot: explicitRoot,
       projectName: "agent-connector",
@@ -543,7 +544,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
         instructions: "work in the default workspace",
         toolScope: exactToolScope(["noop"]),
       });
-      const metadata = subStore.sessions.loadSessionMetadata(spawned.childSessionId);
+      const metadata = metadataIfReadable(subStore.sessions.readSessionMetadataStrict(spawned.childSessionId));
       expect(metadata?.sessionKind).toBe("subagent");
       expect(metadata?.projectRoot).toBeUndefined();
       expect(metadata?.projectName).toBeUndefined();
@@ -694,7 +695,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       const retry = await runner.resume(id, "continue", "waiting", undefined, origin, "retry");
       expect(retry).toMatchObject({ ok: true, childSessionId: id, stopReason: "end_turn" });
       expect(provider.turnsServed).toBe(1);
-      expect(subStore.sessions.loadSessionMetadata(id)?.budgetResumeCount).toBe(1);
+      expect(metadataIfReadable(subStore.sessions.readSessionMetadataStrict(id))?.budgetResumeCount).toBe(1);
     } finally {
       restoreProvider();
     }
@@ -729,7 +730,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
         spawnId: "spawn-1",
       });
       expect(result.ok).toBe(true);
-      const meta = subStore.sessions.loadSessionMetadata(result.childSessionId);
+      const meta = metadataIfReadable(subStore.sessions.readSessionMetadataStrict(result.childSessionId));
       expect(meta).toMatchObject({
         sessionKind: "subagent",
         originSessionId: "092d865f-192a-48ae-8603-8a838c39d4dc",
@@ -886,7 +887,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
         originSessionId,
       });
       restore();
-      const meta = subStore.sessions.loadSessionMetadata(spawn.childSessionId)!;
+      const meta = metadataIfReadable(subStore.sessions.readSessionMetadataStrict(spawn.childSessionId))!;
       await subStore.sessions.saveSessionMetadata(spawn.childSessionId, {
         ...meta,
         subAgentTaskState: taskState,
@@ -938,7 +939,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
         ).not.toHaveProperty("childSessionId");
         expect(deliverToParent).not.toHaveBeenCalled();
         expect(
-          subStore.sessions.loadSessionMetadata(spawn.childSessionId),
+          metadataIfReadable(subStore.sessions.readSessionMetadataStrict(spawn.childSessionId)),
         ).toMatchObject({
           subAgentTaskState: taskState,
           subAgentSuspensionReason: undefined,
@@ -1036,7 +1037,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
     });
     restore();
     const resumeId = spawn.childSessionId;
-    expect(subStore.sessions.loadSessionMetadata(resumeId)?.sourceTools).toEqual([
+    expect(metadataIfReadable(subStore.sessions.readSessionMetadataStrict(resumeId))?.sourceTools).toEqual([
       "read_only",
       "read_tool_result_chunk",
       "agent_send",
@@ -1117,7 +1118,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
     });
     restore();
     const resumeId = spawn.childSessionId;
-    expect(subStore.sessions.loadSessionMetadata(resumeId)?.sourceTools).toEqual([
+    expect(metadataIfReadable(subStore.sessions.readSessionMetadataStrict(resumeId))?.sourceTools).toEqual([
       "noop",
       "read_tool_result_chunk",
     ]);
@@ -1161,7 +1162,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
     restore();
     const resumeId = spawn.childSessionId;
     // Exercise metadata that predates separate resume counters.
-    const legacyMeta = { ...subStore.sessions.loadSessionMetadata(resumeId)! };
+    const legacyMeta = { ...metadataIfReadable(subStore.sessions.readSessionMetadataStrict(resumeId))! };
     delete legacyMeta.budgetResumeCount;
     delete legacyMeta.questionAnswerCount;
     await subStore.sessions.saveSessionMetadata(resumeId, {
@@ -1221,7 +1222,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
         ok: false,
         error: expect.stringContaining("question delivery was not staged"),
       });
-      expect(subStore.sessions.loadSessionMetadata(result.childSessionId)).toMatchObject(
+      expect(metadataIfReadable(subStore.sessions.readSessionMetadataStrict(result.childSessionId))).toMatchObject(
         {
           subAgentTaskState: "TASK_STATE_FAILED",
           subAgentSuspensionReason: undefined,
@@ -1346,7 +1347,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
     );
 
     await subStore.sessions.saveSessionMetadata(recipientChildSessionId, {
-      ...subStore.sessions.loadSessionMetadata(recipientChildSessionId)!,
+      ...metadataIfReadable(subStore.sessions.readSessionMetadataStrict(recipientChildSessionId))!,
       originSessionId: "bebd469f-b3d4-42a8-8340-f0a27e66162b",
     });
     await expect(
@@ -1490,7 +1491,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
         const id = options?.sessionIdOverride;
         if (!id) throw new Error("missing child session");
         if (!waiting) await subStore.sessions.saveSession(id, [{ role: "user", content: "work" }]);
-        expect(subStore.sessions.loadSessionMetadata(id)).toMatchObject({
+        expect(metadataIfReadable(subStore.sessions.readSessionMetadataStrict(id))).toMatchObject({
           projectRoot: root, subAgentTaskState: waiting ? "TASK_STATE_WORKING" : "TASK_STATE_SUBMITTED",
         });
         expect(await runner.detachSessionsFromProject(root)).toBe(1);
@@ -1505,7 +1506,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
     expect(result).toMatchObject(stopReason === "interrupted"
       ? { ok: false, stopReason }
       : { ok: true, stopReason, summary: "answer" });
-    expect(subStore.sessions.loadSessionMetadata(result.childSessionId)).toMatchObject({
+    expect(metadataIfReadable(subStore.sessions.readSessionMetadataStrict(result.childSessionId))).toMatchObject({
       originSessionId, projectRoot: undefined, projectName: undefined,
       subAgentTaskState: stopReason === "interrupted" ? "TASK_STATE_CANCELED" : "TASK_STATE_COMPLETED",
     });
@@ -1531,7 +1532,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       title: "child", instructions: "work", projectRoot: root, toolScope: exactToolScope(["noop"]),
     }).finally(restore);
     expect(result.ok).toBe(false);
-    expect(subStore.sessions.loadSessionMetadata(result.childSessionId)).toMatchObject({
+    expect(metadataIfReadable(subStore.sessions.readSessionMetadataStrict(result.childSessionId))).toMatchObject({
       projectRoot: replacement, subAgentTaskState: "TASK_STATE_SUBMITTED",
     });
   });
@@ -1653,7 +1654,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       expect(directoriesAtRuns[0]).toContain(fallbackRoot);
       expect(directoriesAtRuns[0]).not.toContain(removedRoot);
       expect(
-        subStore.sessions.loadSessionMetadata(spawned.childSessionId),
+        metadataIfReadable(subStore.sessions.readSessionMetadataStrict(spawned.childSessionId)),
       ).toMatchObject({
         projectRoot: undefined,
         subAgentTaskState: "TASK_STATE_INPUT_REQUIRED",
@@ -1670,7 +1671,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       expect(directoriesAtRuns[1]).toContain(fallbackRoot);
       expect(directoriesAtRuns[1]).not.toContain(removedRoot);
       expect(
-        subStore.sessions.loadSessionMetadata(spawned.childSessionId),
+        metadataIfReadable(subStore.sessions.readSessionMetadataStrict(spawned.childSessionId)),
       ).toMatchObject({
         projectRoot: undefined,
         subAgentTaskState: "TASK_STATE_COMPLETED",
@@ -1709,7 +1710,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       maxRounds: 1, originSessionId: origin, spawnId: "original",
     }).finally(restore);
     const waiting = runner.getRunStatus(id, origin);
-    const metadata = subStore.sessions.loadSessionMetadata(id);
+    const metadata = metadataIfReadable(subStore.sessions.readSessionMetadataStrict(id));
     const transcript = subStore.sessions.loadSession(id);
     expect(waiting?.taskState).toBe("TASK_STATE_INPUT_REQUIRED");
     await new ParentDirectiveMailbox(namespace).append({
@@ -1728,7 +1729,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       expect(provider.turnsServed).toBe(0);
       expect(runner.liveOriginSessionId(id)).toBeUndefined();
       expect(runner.getRunStatus(id, origin)).toEqual(waiting);
-      expect(subStore.sessions.loadSessionMetadata(id)).toEqual(metadata);
+      expect(metadataIfReadable(subStore.sessions.readSessionMetadataStrict(id))).toEqual(metadata);
       expect(subStore.sessions.loadSession(id)).toEqual(transcript);
       expect(acknowledgeRecipientMailbox).not.toHaveBeenCalled();
       expect(acknowledge).not.toHaveBeenCalled();
@@ -1741,7 +1742,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       const delivered = JSON.stringify(subStore.sessions.loadSession(id));
       expect(delivered.match(/pending parent guidance/g)).toHaveLength(1);
       expect(delivered.match(/idle sibling guidance/g)).toHaveLength(1);
-      expect(subStore.sessions.loadSessionMetadata(id)?.budgetResumeCount).toBe(1);
+      expect(metadataIfReadable(subStore.sessions.readSessionMetadataStrict(id))?.budgetResumeCount).toBe(1);
     } finally {
       reset();
     }
@@ -1756,7 +1757,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
     const peekRecipientMailbox = vi.fn(
       async (recipientChildSessionId: string) => {
         expect(
-          subStore.sessions.loadSessionMetadata(recipientChildSessionId)
+          metadataIfReadable(subStore.sessions.readSessionMetadataStrict(recipientChildSessionId))
             ?.subAgentTaskState,
         ).toBe("TASK_STATE_INPUT_REQUIRED");
         return mailboxEntry ? [mailboxEntry] : [];
@@ -1768,7 +1769,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
         entries: readonly A2AAgentMailboxEntry[],
       ) => {
         expect(
-          subStore.sessions.loadSessionMetadata(recipientChildSessionId)
+          metadataIfReadable(subStore.sessions.readSessionMetadataStrict(recipientChildSessionId))
             ?.subAgentTaskState,
         ).toBe("TASK_STATE_COMPLETED");
         return entries.length;
@@ -1794,7 +1795,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
     });
     restore();
     mailboxEntry = makeAgentMailboxEntry(spawned.childSessionId);
-    const waitingMeta = subStore.sessions.loadSessionMetadata(spawned.childSessionId)!;
+    const waitingMeta = metadataIfReadable(subStore.sessions.readSessionMetadataStrict(spawned.childSessionId))!;
     await subStore.sessions.saveSessionMetadata(spawned.childSessionId, {
       ...waitingMeta,
       subAgentTaskState: "TASK_STATE_INPUT_REQUIRED",
@@ -1932,14 +1933,14 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       maxRounds: 1,
     });
     restore();
-    const meta = subStore.sessions.loadSessionMetadata(spawn.childSessionId)!;
+    const meta = metadataIfReadable(subStore.sessions.readSessionMetadataStrict(spawn.childSessionId))!;
     await subStore.sessions.saveSessionMetadata(spawn.childSessionId, {
       ...meta,
       subAgentTaskState: "TASK_STATE_INPUT_REQUIRED",
       subAgentSuspensionReason: "question",
       subAgentSuspensionPrompt: "Which option?",
     });
-    const waiting = subStore.sessions.loadSessionMetadata(spawn.childSessionId)!;
+    const waiting = metadataIfReadable(subStore.sessions.readSessionMetadataStrict(spawn.childSessionId))!;
 
     const guard = new ScriptedProvider(endTurnScript("MUST-NOT-RUN"));
     restore = patchProvider(guard);
@@ -1956,7 +1957,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
           error: expect.stringContaining("question answer must be non-empty"),
         });
         expect(
-          subStore.sessions.loadSessionMetadata(spawn.childSessionId),
+          metadataIfReadable(subStore.sessions.readSessionMetadataStrict(spawn.childSessionId)),
         ).toMatchObject({
           subAgentTaskState: "TASK_STATE_INPUT_REQUIRED",
           subAgentSuspensionReason: "question",
@@ -2046,7 +2047,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       originSessionId,
     });
     restore();
-    const meta = subStore.sessions.loadSessionMetadata(spawn.childSessionId)!;
+    const meta = metadataIfReadable(subStore.sessions.readSessionMetadataStrict(spawn.childSessionId))!;
     await subStore.sessions.saveSessionMetadata(spawn.childSessionId, {
       ...meta,
       subAgentTaskState: "TASK_STATE_INPUT_REQUIRED",
@@ -2120,7 +2121,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
     });
     restore();
 
-    const meta = subStore.sessions.loadSessionMetadata(spawn.childSessionId)!;
+    const meta = metadataIfReadable(subStore.sessions.readSessionMetadataStrict(spawn.childSessionId))!;
     await subStore.sessions.saveSessionMetadata(spawn.childSessionId, {
       ...meta,
       budgetResumeCount: 3,
@@ -2149,7 +2150,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       restore();
     }
 
-    const updated = subStore.sessions.loadSessionMetadata(spawn.childSessionId)!;
+    const updated = metadataIfReadable(subStore.sessions.readSessionMetadataStrict(spawn.childSessionId))!;
     expect(updated.budgetResumeCount).toBe(3);
     expect(updated.resumeCount).toBe(3);
     expect(updated.questionAnswerCount).toBe(5);
@@ -2179,7 +2180,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
         originSessionId,
       });
       restore();
-      const before = subStore.sessions.loadSessionMetadata(spawn.childSessionId)!;
+      const before = metadataIfReadable(subStore.sessions.readSessionMetadataStrict(spawn.childSessionId))!;
 
       restore = patchProvider(cleanSpawnProvider());
       const runTurnSpy = vi
@@ -2212,7 +2213,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
           error: `sub-agent resume stopped with ${stopReason}`,
         });
         expect(
-          subStore.sessions.loadSessionMetadata(spawn.childSessionId),
+          metadataIfReadable(subStore.sessions.readSessionMetadataStrict(spawn.childSessionId)),
         ).toMatchObject({
           budgetResumeCount: before.budgetResumeCount,
           questionAnswerCount: before.questionAnswerCount,
@@ -2238,7 +2239,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
     });
     restore();
     const resumeId = spawn.childSessionId;
-    const meta = subStore.sessions.loadSessionMetadata(resumeId)!;
+    const meta = metadataIfReadable(subStore.sessions.readSessionMetadataStrict(resumeId))!;
     await subStore.sessions.saveSessionMetadata(resumeId, {
       ...meta,
       cumulativeRounds: 240,
@@ -2269,7 +2270,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
     restore();
 
     const resumeId = spawn.childSessionId;
-    const meta = subStore.sessions.loadSessionMetadata(resumeId)!;
+    const meta = metadataIfReadable(subStore.sessions.readSessionMetadataStrict(resumeId))!;
     await subStore.sessions.saveSessionMetadata(resumeId, {
       ...meta,
       budgetResumeCount: 0,
@@ -2312,7 +2313,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       expect(waiting.suspension).toMatchObject({ reason: "budget", resumeId });
       expect(observedMaxRounds).toBe(1);
 
-      const atCeiling = subStore.sessions.loadSessionMetadata(resumeId)!;
+      const atCeiling = metadataIfReadable(subStore.sessions.readSessionMetadataStrict(resumeId))!;
       expect(atCeiling.cumulativeRounds).toBe(240);
       expect(atCeiling.budgetResumeCount).toBe(1);
       expect(atCeiling.resumeCount).toBe(1);
@@ -2327,7 +2328,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       expect(refused.resumeRefusal).toBe("exhausted");
       expect(refused.turnCount).toBe(0);
       expect(runTurnSpy).toHaveBeenCalledTimes(1);
-      expect(subStore.sessions.loadSessionMetadata(resumeId)?.cumulativeRounds).toBe(
+      expect(metadataIfReadable(subStore.sessions.readSessionMetadataStrict(resumeId))?.cumulativeRounds).toBe(
         240,
       );
     } finally {
@@ -2508,7 +2509,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
     restore();
 
     const resumeId = spawn.childSessionId;
-    const meta = subStore.sessions.loadSessionMetadata(resumeId)!;
+    const meta = metadataIfReadable(subStore.sessions.readSessionMetadataStrict(resumeId))!;
     // The cumulative ceiling scales with the configured budget rather than a fixed default.
     await subStore.sessions.saveSessionMetadata(resumeId, {
       ...meta,
@@ -2534,7 +2535,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       expect(resumed.ok).toBe(true);
       expect(runTurnSpy).toHaveBeenCalledTimes(1);
 
-      const afterRun = subStore.sessions.loadSessionMetadata(resumeId)!;
+      const afterRun = metadataIfReadable(subStore.sessions.readSessionMetadataStrict(resumeId))!;
       await subStore.sessions.saveSessionMetadata(resumeId, {
         ...afterRun,
         cumulativeRounds: 2000,
@@ -2587,7 +2588,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
     expect(spawn.ok).toBe(false);
     expect(spawn.turnCount).toBe(1);
     expect(spawn.error).toContain("partial spawn failure");
-    expect(subStore.sessions.loadSessionMetadata(spawn.childSessionId)).toMatchObject({
+    expect(metadataIfReadable(subStore.sessions.readSessionMetadataStrict(spawn.childSessionId))).toMatchObject({
       budgetResumeCount: 0,
       questionAnswerCount: 0,
       resumeCount: 0,
@@ -2608,7 +2609,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
     restore();
 
     const resumeId = spawn.childSessionId;
-    const meta = subStore.sessions.loadSessionMetadata(resumeId)!;
+    const meta = metadataIfReadable(subStore.sessions.readSessionMetadataStrict(resumeId))!;
     await subStore.sessions.saveSessionMetadata(resumeId, {
       ...meta,
       budgetResumeCount: 1,
@@ -2655,7 +2656,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
     expect(resumed.ok).toBe(false);
     expect(resumed.turnCount).toBe(1);
     expect(resumed.error).toContain("partial resume failure");
-    expect(subStore.sessions.loadSessionMetadata(resumeId)).toMatchObject({
+    expect(metadataIfReadable(subStore.sessions.readSessionMetadataStrict(resumeId))).toMatchObject({
       budgetResumeCount: 1,
       questionAnswerCount: 7,
       resumeCount: 1,
@@ -2674,7 +2675,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
     });
     restore();
     const resumeId = spawn.childSessionId;
-    expect(subStore.sessions.loadSessionMetadata(resumeId)).toMatchObject({
+    expect(metadataIfReadable(subStore.sessions.readSessionMetadataStrict(resumeId))).toMatchObject({
       subAgentTaskState: "TASK_STATE_INPUT_REQUIRED",
       subAgentSuspensionReason: "budget",
     });
@@ -2731,7 +2732,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       saveSpy.mockRestore();
       restore();
     }
-    expect(subStore.sessions.loadSessionMetadata(resumeId)).toMatchObject({
+    expect(metadataIfReadable(subStore.sessions.readSessionMetadataStrict(resumeId))).toMatchObject({
       resumeCount: 1,
       budgetResumeCount: 1,
       subAgentTaskState: "TASK_STATE_COMPLETED",
@@ -2754,7 +2755,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       expect(retry.resumeRefusal).toBe("invalid");
       expect(terminalGuard.turnsServed).toBe(0);
       expect(onLinked).not.toHaveBeenCalled();
-      expect(subStore.sessions.loadSessionMetadata(resumeId)).toMatchObject({
+      expect(metadataIfReadable(subStore.sessions.readSessionMetadataStrict(resumeId))).toMatchObject({
         subAgentTaskState: "TASK_STATE_COMPLETED",
         subAgentSuspensionReason: undefined,
       });
@@ -2992,7 +2993,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
         taskState: "TASK_STATE_FAILED",
         error: "final metadata write failed",
       });
-      expect(subStore.sessions.loadSessionMetadata(spawn.childSessionId)).toMatchObject({
+      expect(metadataIfReadable(subStore.sessions.readSessionMetadataStrict(spawn.childSessionId))).toMatchObject({
         subAgentTaskState: "TASK_STATE_FAILED",
         subAgentSuspensionReason: undefined,
       });
@@ -3081,7 +3082,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
           taskState: "TASK_STATE_WORKING",
         },
       });
-      expect(subStore.sessions.loadSessionMetadata(spawn.childSessionId)).toMatchObject({
+      expect(metadataIfReadable(subStore.sessions.readSessionMetadataStrict(spawn.childSessionId))).toMatchObject({
         subAgentTaskState: "TASK_STATE_WORKING",
         subAgentSuspensionReason: undefined,
       });
@@ -3099,7 +3100,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
         status: "done",
         taskState: "TASK_STATE_COMPLETED",
       });
-      expect(subStore.sessions.loadSessionMetadata(spawn.childSessionId)).toMatchObject({
+      expect(metadataIfReadable(subStore.sessions.readSessionMetadataStrict(spawn.childSessionId))).toMatchObject({
         subAgentTaskState: "TASK_STATE_COMPLETED",
         subAgentSuspensionReason: undefined,
       });
@@ -3178,7 +3179,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       maxRounds: 5,
     });
     restore();
-    const afterSpawn = subStore.sessions.loadSessionMetadata(spawn.childSessionId)!;
+    const afterSpawn = metadataIfReadable(subStore.sessions.readSessionMetadataStrict(spawn.childSessionId))!;
     expect(afterSpawn.cumulativeRounds).toBe(spawn.turnCount);
     expect(afterSpawn.resumeCount).toBe(0);
     expect(afterSpawn.budgetResumeCount).toBe(0);
@@ -3200,7 +3201,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
     }
     expect(resumed.ok).toBe(true);
 
-    const afterResume = subStore.sessions.loadSessionMetadata(resumeId)!;
+    const afterResume = metadataIfReadable(subStore.sessions.readSessionMetadataStrict(resumeId))!;
     expect(afterResume.resumeCount).toBe(1);
     expect(afterResume.budgetResumeCount).toBe(1);
     expect(afterResume.questionAnswerCount).toBe(7);
@@ -3539,7 +3540,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       title: "waiting", instructions: "original work", toolScope: exactToolScope(["noop"]),
       maxRounds: 1, originSessionId: origin, spawnId: "original",
     }).finally(spawn);
-    const before = subStore.sessions.loadSessionMetadata(id);
+    const before = metadataIfReadable(subStore.sessions.readSessionMetadataStrict(id));
     if (!before) throw new Error("Missing waiting child metadata");
     const waiting = runner.getRunStatus(id, origin);
     expect(waiting?.taskState).toBe("TASK_STATE_INPUT_REQUIRED");
@@ -3564,7 +3565,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
     expect(runner.getRunStatus(id, origin)).toEqual(waiting);
     const store = mode === "restart" ? makeSubStore() : subStore;
     const next = mode === "restart" ? makeRunner(toolRegistry, store) : runner;
-    expect(store.sessions.loadSessionMetadata(id)).toMatchObject({
+    expect(metadataIfReadable(store.sessions.readSessionMetadataStrict(id))).toMatchObject({
       subAgentTaskState: "TASK_STATE_INPUT_REQUIRED", subAgentSuspensionReason: "budget",
       budgetResumeCount: before.budgetResumeCount, cumulativeRounds: before.cumulativeRounds,
     });
@@ -3578,7 +3579,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       const sent = failed.observedMessages[0] as unknown[];
       expect((provider.observedMessages[0] as unknown[]).slice(0, sent.length)).toEqual(sent);
     }
-    expect(store.sessions.loadSessionMetadata(id)).toMatchObject({
+    expect(metadataIfReadable(store.sessions.readSessionMetadataStrict(id))).toMatchObject({
       subAgentTaskState: "TASK_STATE_COMPLETED", budgetResumeCount: 1,
     });
   });
@@ -3619,7 +3620,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       if (mode === "after execution") expect(result.toolCallCount).toBe(1);
       // It has begun: it goes on from its history then. Without a sure sign that the failure passes, it has ended.
       const goesOn = !["unverified", "non-retryable", "storage failure"].includes(mode);
-      const saved = subStore.sessions.loadSessionMetadata(id);
+      const saved = metadataIfReadable(subStore.sessions.readSessionMetadataStrict(id));
       expect(saved?.subAgentTaskState).toBe(goesOn ? "TASK_STATE_INPUT_REQUIRED" : "TASK_STATE_FAILED");
       expect(saved?.subAgentSuspensionReason).toBe(goesOn ? "provider" : undefined);
       const later = cleanSpawnProvider();
@@ -3662,7 +3663,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       expect(told).toMatchObject({ taskState: "TASK_STATE_INPUT_REQUIRED", resumeGuidance: t("be_agentSpawn.providerPausedGuidance") });
       expect(told).not.toHaveProperty("freshSpawnFailed");
       expect(noop).toHaveBeenCalledTimes(1);
-      expect(subStore.sessions.loadSessionMetadata(told.resumeId)).toMatchObject({ subAgentSuspensionReason: "provider" });
+      expect(metadataIfReadable(subStore.sessions.readSessionMetadataStrict(told.resumeId))).toMatchObject({ subAgentSuspensionReason: "provider" });
 
       const store = mode === "restart" ? makeSubStore() : subStore;
       const next = mode === "restart" ? start(store) : runner;
@@ -3701,7 +3702,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       ).finally(restore);
       expect(result.isError).toBe(!background);
       const payload = JSON.parse(result.output);
-      const saved = subStore.sessions.loadSessionMetadata(id);
+      const saved = metadataIfReadable(subStore.sessions.readSessionMetadataStrict(id));
       expect(saved?.subAgentTaskState).toBe(retry ? "TASK_STATE_INPUT_REQUIRED" : "TASK_STATE_FAILED");
       expect(saved).not.toHaveProperty("resumeTerminal");
       expect(payload).not.toHaveProperty("resumeTerminal");
@@ -3757,7 +3758,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
     const subStore = makeSubStore();
     const cleanupTerminalRecipientMailbox = vi.fn(
       async (childSessionId: string) => {
-        expect(subStore.sessions.loadSessionMetadata(childSessionId)).toMatchObject({
+        expect(metadataIfReadable(subStore.sessions.readSessionMetadataStrict(childSessionId))).toMatchObject({
           subAgentTaskState: "TASK_STATE_COMPLETED",
         });
         return { ok: true as const, removed: 1, retained: 0 };
@@ -3819,7 +3820,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
         message: { metadata?: unknown; messageId: string; parts: unknown[] };
       }) => {
         expect(
-          subStore.sessions.loadSessionMetadata(input.childSessionId),
+          metadataIfReadable(subStore.sessions.readSessionMetadataStrict(input.childSessionId)),
         ).toMatchObject({
           subAgentTaskState: "TASK_STATE_INPUT_REQUIRED",
           subAgentSuspensionReason: "question",
@@ -3968,7 +3969,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
         stopReason: "input-required",
         suspension: { reason: "question", prompt: "Which option?" },
       });
-      expect(subStore.sessions.loadSessionMetadata(result.childSessionId)).toMatchObject(
+      expect(metadataIfReadable(subStore.sessions.readSessionMetadataStrict(result.childSessionId))).toMatchObject(
         {
           subAgentTaskState: "TASK_STATE_INPUT_REQUIRED",
           subAgentSuspensionReason: "question",
