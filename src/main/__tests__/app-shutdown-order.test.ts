@@ -644,7 +644,7 @@ describe("runAppShutdownCleanup ordering (critic M1)", () => {
     const selected = vi.spyOn(windows, "windowsQueryCore").mockReturnValue(core);
     const admitted = deferred<void>();
     const settling = deferred<void>();
-    const snapshot = vi.spyOn(index, "sealingWindowsUpdate").mockImplementation(() => {
+    const snapshot = vi.spyOn(index, "activeWindowsPublication").mockImplementation(() => {
       settling.resolve();
       return admitted.promise;
     });

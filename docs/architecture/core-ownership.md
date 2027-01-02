@@ -98,7 +98,7 @@ and publishes the index. Each batch has an unpredictable token and
 ordered parts. A matching single row can skip database replacement.
 When a Windows store closes, it stops scheduling index work and retains
 the rows still owed by later saves. If a foreground incremental update
-has already sent its seal, normal shutdown gives that transaction up to
+has started staging rows, normal shutdown gives that transaction up to
 one second to finish its commit and conditional marker cleanup before
 retiring the sandbox and profile owner. The existing shutdown deadline
 can cut this short. No search, inventory, rebuild or queued transaction

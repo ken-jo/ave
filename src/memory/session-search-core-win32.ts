@@ -12,13 +12,13 @@ type Projection = IndexedSessionInput | { remove: string };
 // A batch may contain several commands. Serialize at the transaction boundary,
 // including reads, so a queued command never observes an unpublished generation.
 let pending: Promise<void> | undefined;
-let sealing: Promise<void> | undefined;
-let finishSeal: (() => void) | undefined;
+let publication: Promise<void> | undefined;
+let finishPublication: (() => void) | undefined;
 
 function finishTransaction(): void {
-  finishSeal?.();
-  finishSeal = undefined;
-  sealing = undefined;
+  finishPublication?.();
+  finishPublication = undefined;
+  publication = undefined;
 }
 
 export function runWindowsIndex<T>(work: () => Promise<T>): Promise<T> {
@@ -30,25 +30,28 @@ export function runWindowsIndex<T>(work: () => Promise<T>): Promise<T> {
 }
 
 /** Do not wait for a read, an inventory pass, a rebuild or the rest of the queue. */
-export function sealingWindowsUpdate(): Promise<void> | undefined {
-  return sealing;
+export function activeWindowsPublication(): Promise<void> | undefined {
+  return publication;
 }
 
 export async function windowsIndexIdle(): Promise<void> {
   while (pending) await pending;
 }
 
-export async function publishWindowsIndex(owner: SearchOwner, current: (phase?: "seal") => void, rebuild: boolean,
+export async function publishWindowsIndex(owner: SearchOwner, current: (phase?: "begin" | "seal") => void, rebuild: boolean,
   changes: Iterable<Projection>, generation?: string): Promise<void> {
   const token = randomBytes(16).toString("hex");
+  let started = false;
   const send = async (op: string, body?: object) => {
     const message = JSON.stringify({ op, token, ...body });
     if (Buffer.byteLength(message) > 3 * 1024 * 1024) invalid();
-    if (op === "seal") {
-      current("seal");
-      // Serialized through marker retirement. Never wait for a queued update.
-      if (!rebuild && generation === undefined) sealing = new Promise<void>(resolve => { finishSeal = resolve; });
-    } else current();
+    current(op === "begin" || op === "seal" ? op : undefined);
+    // The owner starts copying the index at begin. Include that work and
+    // marker retirement in the same bounded wait, never the queued successor.
+    if (op === "begin") {
+      started = true;
+      if (!rebuild && generation === undefined) publication = new Promise<void>(resolve => { finishPublication = resolve; });
+    }
     if (await owner.update(message) !== "ok") invalid();
     current();
   };
@@ -88,7 +91,7 @@ export async function publishWindowsIndex(owner: SearchOwner, current: (phase?: 
     await send("commit");
   } catch (error) {
     // A revoked caller can release its own stage, never publish it.
-    await owner.update(JSON.stringify({ op: "abort", token })).catch(() => {});
+    if (started) await owner.update(JSON.stringify({ op: "abort", token })).catch(() => {});
     throw error;
   }
 }

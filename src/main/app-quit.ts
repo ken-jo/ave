@@ -1,4 +1,4 @@
-import { sealingWindowsUpdate } from "../memory/session-search-core-win32.js";
+import { activeWindowsPublication } from "../memory/session-search-core-win32.js";
 import { runWithAbortableDeadline } from "../shared/abortable-deadline.js";
 import { windowsQueryCore } from "./windows-paths/query-core.js";
 import { getServiceShutdown, requireServiceShutdown } from "./service-shutdown.js";
@@ -240,11 +240,11 @@ function stopQueriesOnAbort(signal: AbortSignal): void {
   else signal.addEventListener("abort", stop, { once: true });
 }
 
-// Let a transaction that already holds a receipt publish before sandbox
+// Let a transaction already staging an incremental update finish before sandbox
 // retirement revokes it. A stalled owner must not consume the quit deadline.
 // Expiry leaves the durable repair marker and the ordinary shutdown backstop.
 async function settleSessionIndex(signal: AbortSignal): Promise<void> {
-  const pending = sealingWindowsUpdate();
+  const pending = activeWindowsPublication();
   if (!pending || !windowsQueryCore()?.ownsProfile || signal.aborted) return;
   const result = await runWithAbortableDeadline(() => pending, { deadlineMs: 1_000, callerAbortSignal: signal });
   if (!result.ok && result.reason === "deadline") log.warn("shutdown: session index still pending at owner retirement");

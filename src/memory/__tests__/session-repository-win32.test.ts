@@ -1,4 +1,4 @@
-import { publishWindowsIndex, runWindowsIndex, sealingWindowsUpdate, type SearchOwner } from "../session-search-core-win32.js";
+import { publishWindowsIndex, runWindowsIndex, activeWindowsPublication, type SearchOwner } from "../session-search-core-win32.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import * as home from "../../shared/ave-home.js";
 import { readWindowsDacls } from "../../shared/windows-path-facts.js";
@@ -58,19 +58,19 @@ it.each(["row", "rebuild", "inventory", "revoked"])("only joins an incremental c
     repairStamp: () => null,
     update: async raw => {
       const { op } = JSON.parse(raw);
-      if (sealingWindowsUpdate()) events.push(op);
+      if (activeWindowsPublication()) events.push(op);
       return kind === "revoked" && op === "seal" ? "refused" : "ok";
     },
   };
   const work = runWindowsIndex(async () => {
     await publishWindowsIndex(owner, owner.current, kind === "rebuild", [{ remove: "a" }], kind === "inventory" ? "v" : undefined);
-    if (sealingWindowsUpdate()) events.push("retire");
+    if (activeWindowsPublication()) events.push("retire");
   });
-  const next = runWindowsIndex(async () => { expect(sealingWindowsUpdate()).toBeUndefined(); });
+  const next = runWindowsIndex(async () => { expect(activeWindowsPublication()).toBeUndefined(); });
   if (kind === "revoked") await expect(work).rejects.toThrow();
   else await work;
   await next;
-  expect(events).toEqual(kind === "row" ? ["seal", "commit", "retire"] : kind === "revoked" ? ["seal", "abort"] : []);
+  expect(events).toEqual(kind === "row" ? ["begin", "rows", "seal", "commit", "retire"] : kind === "revoked" ? ["begin", "rows", "seal", "abort"] : []);
 });
 
 describe("SessionRepository", () => {
@@ -610,7 +610,7 @@ describe("SessionRepository", () => {
       expect(repository.loadToolResultArtifact(id, toolUseId)).toBeNull();
     });
 
-    it.runIf(process.platform === "win32")("does not start a seal after closing during staging", async () => {
+    it.runIf(process.platform === "win32")("does not seal a full rebuild after closing during staging", async () => {
       const marker = join(dir, "sessions", ".search-repair.json");
       writeFileSync(marker, "true");
       const commands: string[] = [];
@@ -742,7 +742,7 @@ describe("SessionRepository", () => {
       expect(readFileSync(source, "utf8")).toBe(raw);
     });
 
-    it.runIf(process.platform === "win32")("finishes a rebuild although a save lands during it, then adds only that conversation", async () => {
+    it.runIf(process.platform === "win32").each(["open", "matches", "begin"])("publishes the save made during a rebuild with shutdown at %s", async closeAt => {
       const [quiet, busy] = ["aaaaaaaa", "bbbbbbbb"].map(head => `${head}-1111-2222-3333-444444444444`);
       const row = (content: string) => ({ role: "user", content, meta: { messageId: content } });
       const file = (id: string) => join(dir, "sessions", `${id}.jsonl`);
@@ -762,6 +762,7 @@ describe("SessionRepository", () => {
       vi.spyOn(core, "updateSessionIndex").mockImplementation(async request => {
         const command = JSON.parse(request);
         commands.push(command);
+        if (saved && command.op === closeAt) store.closeSearchIndex();
         if (command.op === "seal" && !saved) {
           saved = true;
           await repository.saveSession(busy, [row("during")]);
@@ -770,6 +771,11 @@ describe("SessionRepository", () => {
       });
       await repository.verifyOrRebuildSearchIndex();
       await store.searchIndexIdle();
+      if (closeAt === "matches") {
+        expect(commands.map(({ op }) => op)).toEqual(["begin", "rows", "seal", "commit", "check", "matches"]);
+        expect(existsSync(marker)).toBe(true);
+        return;
+      }
       expect(commands.map(({ op }) => op)).toEqual(["begin", "rows", "seal", "commit", "check", "matches", "begin", "rows", "seal", "commit", "clear"]);
       expect(commands.filter(({ op }) => op === "begin").map(({ rebuild }) => rebuild)).toEqual([true, false]);
       expect(commands[7].rows).toMatchObject([{ sessionId: busy, content: expect.stringContaining("during") }]);
