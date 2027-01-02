@@ -448,7 +448,7 @@ come down one stream. Both pass a hidden window of the opened computer
   MCP server asks for during a turn shows there too. A request that belongs to no
   conversation, such as a change of the permission mode, asks at the opened computer.
   The tile that waits for such a card says so (`waitsAtThisComputer` in `src/permissions/approval-gate.ts`);
-  changes of rules, extensions, pairing and isolation are not among the calls.
+  changes of rules, extensions and pairing are not among the calls.
 - **Terminals.** The window owns the shells opened in it: the opened computer's own
   windows neither show nor reach them, and its own are not shown there. What the person
   types goes over the numbered calls, so it arrives in order and once; while the line is
