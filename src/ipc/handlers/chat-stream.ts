@@ -152,8 +152,12 @@ export async function runStreamedTurn(
   // command, an interrupted turn, or an unattended or remote authorization.
   const freshInput = options.inputOrigin === "user-keyboard" && options.keyboard && !options.replay &&
     !options.resumesInterruptedTurn && !options.hostSubmitted && !options.unattendedAuthority && !options.remoteControllerAuthority;
-  let owner = freshInput ? windowsTurnOwnerSignal() : undefined;
+  // A queued row is consumed at turn.started. Let the queue retain a refused
+  // claim for manual retry rather than carrying it into another generation.
+  const queued = options.hostSubmitted && options.queueDelivery !== undefined && !options.remoteControllerAuthority;
+  let owner = freshInput || queued ? windowsTurnOwnerSignal() : undefined;
   if (owner?.aborted) {
+    if (queued) throw new Error("session-owner-unavailable");
     const epoch = conversationLoop.sessionEpoch;
     try {
       owner = await raceWithAbort(restoreWindowsInputOwner(), options.abortSignal);
@@ -367,6 +371,7 @@ export async function runStreamedTurn(
         });
       },
       onError: (error, systemNotice, classifierCategory, operation) => {
+        if (queued && owner && !admitted) return;
         beginStream();
         if (operation === "compaction") {
           send({ kind: "compaction.failed" });
@@ -390,6 +395,7 @@ export async function runStreamedTurn(
       },
       onPermissionModeChanged: (mode) => send({ kind: "permission.mode.changed", mode }),
       onResumeProgress: (ownerDetail) => {
+        if (queued && owner && !admitted) return;
         beginStream();
         send({ kind: "resume.progress", ownerDetail });
       },
