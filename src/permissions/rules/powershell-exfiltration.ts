@@ -1716,8 +1716,6 @@ const LAST_PART = String.raw`([\p{L}\p{N}_+. -]*[\p{L}\p{N}_+-])`;
 // One expandable string, or a bare word whose variable ends at a separator: in `$x.y\\git.exe` the program is `$x.y`.
 const KNOWN_NAME = [new RegExp(String.raw`^"[^"\u201c-\u201e]*[\\/]${LAST_PART}"$`, "u"),
   new RegExp(String.raw`^\$(?:\w+(?::\w+)?|\{[^{}\x60]+\})(?=[\\/])[^\s'"\u2018-\u201e(){}\x60,;|&<>@#]*[\\/]${LAST_PART}$`, "u")];
-// What PowerShell puts into a cmd text, cmd reads again, so there only a place the session names stands in front.
-const CMD_PLACE = /^"?\$(?:PWD|PSScriptRoot|env:\w+)(?:\\[\w.-]+)+"?$/iu;
 
 /** A program word whose folder is open and whose last part is known: PowerShell keeps the value one word, so whatever the folder holds, the name stays. */
 function nameBehindFolder(token: PsToken | undefined): string | undefined {
@@ -1726,15 +1724,12 @@ function nameBehindFolder(token: PsToken | undefined): string | undefined {
   return name === undefined ? undefined : `.\\${name}`;
 }
 
-/** Where `Start-Process` and `cmd /c` name the program they start, when nothing in front can change what that word is. */
-function startedProgramAt(name: string, argv: readonly (string | null)[], words: readonly PsToken[], alone: boolean): number {
-  if (name === "start-process") {
-    const option = argv.findIndex((word) => word !== null && /^-f[a-z]*$/iu.test(word));
-    if (option < 0) return 1;
-    return argv.slice(1, option).every((word) => word !== null && /^-(?:no|wait|pass)[a-z]*$/iu.test(word)) ? option + 1 : -1;
-  }
-  const run = name === "cmd" && alone ? argv.findIndex((word) => word !== null && /^\/[ck]$/iu.test(word)) : -1;
-  return run > 0 && argv.slice(1, run).every((word) => word?.startsWith("/")) && CMD_PLACE.test(words[run + 1]?.raw ?? "") ? run + 1 : -1;
+/** Where `Start-Process` names the program it starts, when nothing in front can change what that word is. */
+function startedProgramAt(name: string, argv: readonly (string | null)[]): number {
+  if (name !== "start-process") return -1;
+  const option = argv.findIndex((word) => word !== null && /^-f[a-z]*$/iu.test(word));
+  if (option < 0) return 1;
+  return argv.slice(1, option).every((word) => word !== null && /^-(?:no|wait|pass)[a-z]*$/iu.test(word)) ? option + 1 : -1;
 }
 
 /**
@@ -1745,10 +1740,9 @@ export function powerShellStartedCommands(parsed: ParsedPowerShellCommand, depth
   const pipelines = allPipelines(parsed);
   if (pipelines === undefined) return undefined;
   const started: (string | null)[][] = [];
-  // The reader takes the `&` of `$a = & $x` for a background sign and leaves `$x` alone, so there a quoted word or one it cannot read may be the program.
+  // The reader takes the `&` of `$a = & $x` for a background sign and leaves `$x` alone, so there a word it cannot read may be the program, and a quoted one right behind it is.
   const split = parsed.facts.get("unproven-background") === true;
-  const alone = depth === 0 && pipelines.length === 1 && pipelines[0]?.stages.length === 1;
-  for (const pipeline of pipelines) for (const index of pipeline.stages.keys()) {
+  for (const [at, pipeline] of pipelines.entries()) for (const index of pipeline.stages.keys()) {
     // An assignment in front (`$a = & $x`) is not part of the command.
     const command = stageCommand(pipeline, index);
     if (command === null) started.push([null]);
@@ -1760,7 +1754,7 @@ export function powerShellStartedCommands(parsed: ParsedPowerShellCommand, depth
     const called = tokens[0]?.raw === "&" || tokens[0]?.raw === ".";
     const words = called ? tokens.slice(1) : tokens;
     const argv = words.map((token) => literalWordValue(token) ?? null);
-    const starts = called || split && index === 0;
+    const starts = called || split && index === 0 && (argv[0] === null || /(?:=|^return)$/iu.test(pipelines[at - 1]?.stages.at(-1)?.tokens.at(-1)?.raw ?? ""));
     if (starts && argv[0] === null) argv[0] = nameBehindFolder(words[0]) ?? null;
     // `& { … }` names no program of its own: its commands are read below.
     const block = words[0]?.kind === "group" && words[0].open === "{" && !words[0].unread;
@@ -1768,7 +1762,7 @@ export function powerShellStartedCommands(parsed: ParsedPowerShellCommand, depth
     if (argv.length > 0 && !block && (starts || typeof argv[0] === "string" && words[0]?.kind === "word" && !words[0].quoted)) {
       started.push(argv);
       const name = canonicalName(argv[0] ?? "").replace(/\.exe$/u, "");
-      const program = startedProgramAt(name, argv, words, alone);
+      const program = startedProgramAt(name, argv);
       if (argv[program] === null) argv[program] = nameBehindFolder(words[program]) ?? null;
       // `pwsh -File x.ps1 $a` names its program; `iex $x` and `$x | iex` do not.
       const named = argv.findIndex((word, index) => index > 1 && word !== null && /^-f(?:ile(?:path)?)?$/iu.test(argv[index - 1] ?? ""));
