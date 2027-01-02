@@ -364,8 +364,11 @@ Before enabling the service by default:
   Resume only with the same host reader and a fresh capability. Shutdown must
   cancel recovery. Verify the remote surface independently of loopback.
 - [ ] **Compatibility.** Compare decisions, command ordering, recovered rows
-  and provider request bytes for existing and new profiles. Preserve the
-  three recent summaries and single consolidation. Exercise interrupted
+  and provider request bytes for existing and new profiles. On the same
+  machine, run `node scripts/perf/bench-provider-requests.mjs <reference-tree> <candidate-tree>`
+  for 51 offline request comparisons. Run
+  `src/engine/turn/__tests__/resume-compaction.test.ts` in both trees to
+  verify three recent summaries and a single consolidation. Exercise interrupted
   writes with fresh, expired and replaced checkpoint leases.
 - [ ] **Responsiveness.** Compare the same scripted turns, tools and repeated
   inputs on each build. Record main loop p99 and maximum (targets 16 and
