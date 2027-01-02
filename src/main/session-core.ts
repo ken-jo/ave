@@ -20,7 +20,8 @@ export class SessionCore {
   ) {}
 
   protected connect(): Promise<CoreProcess> {
-    return this.#ready ??= this.#start();
+    this.#ready ??= this.#start();
+    return this.#ready;
   }
 
   // The host already holds the exclusive profile transaction on Unix.
