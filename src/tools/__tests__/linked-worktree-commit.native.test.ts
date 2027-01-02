@@ -1,5 +1,6 @@
 // Owner decision 2027-01-01: an isolated command may commit in a linked worktree whose main repository lies outside the project, when both name each other.
 // Real git in the real container.
+import { savedFileDenies } from "../../permissions/rules/scoped-rule-matcher.js";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -17,7 +18,12 @@ describe.runIf(posix)("an isolated command in a linked worktree", () => {
   let root = "", main = "", store = "", project = "", other = "", available = false;
   const git = (cwd: string, ...args: string[]): string => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
     env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } }).trim();
-  const run = (command: string) => new BashTool().execute({ command, timeoutSeconds: 60 }, { cwd: project, extraAllowedDirectories: [], metadata: {} });
+  /** Saved `Edit` denies, by path or pattern. */
+  let closed: readonly string[] = [];
+  const run = (command: string) => {
+    const denies = savedFileDenies(project, closed.map(path => ({ pattern: `Edit(${path})`, action: "deny" as const })));
+    return new BashTool().execute({ command, timeoutSeconds: 60 }, { cwd: project, extraAllowedDirectories: [], metadata: {}, ...(denies === undefined ? {} : { savedFileDenies: denies }) });
+  };
   const succeed = async (command: string): Promise<string> => {
     const result = await run(command);
     expect(result, result.output).toMatchObject({ isError: false, metadata: { sandboxed: true } });
@@ -156,27 +162,20 @@ describe.runIf(posix)("an isolated command in a linked worktree", () => {
   it("holds what the person closed for writing in the main repository", async () => {
     const commit = () => run("git commit -q --allow-empty -m second");
     try {
-      const denyWrite = async (denied: string) => {
-        await resetOsSandbox();
-        await initializeRequiredPosixShell({ allowedDomains: [], denyWrite: [denied] });
-      };
       for (const denied of [main, join(store, "refs", "heads")]) {
-        await denyWrite(denied);
+        closed = [denied];
         expect(await commit(), denied).toMatchObject({ isError: true });
       }
-      // One closed branch stays as it is, also by a pattern that begins above the folder, and the others go on. Linux holds paths only.
+      // One closed branch stays as it is, also by a pattern that begins above the folder, and the others go on.
       const trunk = join(store, "refs", "heads", "trunk"), before = readFileSync(trunk, "utf8");
-      for (const denied of [trunk, ...(process.platform === "darwin" ? [join(main, "**", "trunk"), "**/trunk"] : [])]) {
-        await denyWrite(denied);
+      for (const denied of [trunk, join(main, "**", "trunk")]) {
+        closed = [denied];
         expect(await inScript(`printf x > '${trunk}'`), denied).toMatchObject({ isError: true });
         expect(await inScript("git branch -f trunk HEAD"), denied).toMatchObject({ isError: true });
         expect(readFileSync(trunk, "utf8"), denied).toBe(before);
         expect(await commit(), denied).toMatchObject({ isError: false });
       }
-    } finally {
-      await resetOsSandbox();
-      await initializeRequiredPosixShell({ allowedDomains: [] });
-    }
+    } finally { closed = []; }
     expect(await commit()).toMatchObject({ isError: false });
   });
 });

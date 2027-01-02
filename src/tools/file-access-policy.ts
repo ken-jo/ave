@@ -1,3 +1,4 @@
+import { closedForReading, closedForReadingReason } from "../permissions/rules/scoped-rule-matcher.js";
 import { pathEffectIsConfined, type PathEffect } from "../permissions/allowed-directories.js";
 import {
   createAveRuntimeAreaMatcher,
@@ -90,6 +91,12 @@ export function createStageWorkspacesSkip(root: string): (path: string) => boole
   return (path) => withSharedLookups(() => skip(path));
 }
 
+/** Refuses the source of a copy, which is checked as a write, when a saved rule closes it for reading. */
+export function ensureOpenForReading(path: string, context: ToolExecutionContext): ToolExecutionResult | null {
+  const closed = withLocalityDecision(() => closedForReading(context.savedFileDenies)?.(path));
+  return closed === undefined ? null : markHostRefusal({ output: closedForReadingReason(closed), isError: true });
+}
+
 /** Execute-time sensitive and directory gates shared by native file operations. */
 export function ensureFileAccess(
   path: string,
@@ -101,6 +108,8 @@ export function ensureFileAccess(
     if (sensitive) {
       return markHostRefusal({ output: `Sensitive path: ${path} matches ${sensitive}`, isError: true });
     }
+    const closed = effect === "read" ? closedForReading(context.savedFileDenies)?.(path) : undefined;
+    if (closed !== undefined) return markHostRefusal({ output: closedForReadingReason(closed), isError: true });
     if (effect === "read" && isConfiguredSessionReadPath(canonicalizePathForMatch(path))) return null;
     if (!pathEffectIsConfined(effect, context.blockReadsOutsideWorkingDirectories === true)) {
       return null;

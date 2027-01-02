@@ -1,3 +1,5 @@
+import { foldersOfClosedFiles } from "../permissions/closed-file-folders.js";
+import { closedSecretFiles, linuxSecretFileRows } from "../permissions/unattended-secret-files.js";
 import { hostExecutable } from "../main/host-resources.js";
 import { createHash } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
@@ -7,7 +9,7 @@ import { t } from "../i18n/index.js";
 import { isAppShutdownStarted } from "../main/app-state.js";
 import {
   aveHomeReadBoundaryCovering, getDefaultSensitiveWriteDenyEntries, getProtectedReadDenyFloor,
-  getUserReadDenies, getUserWriteDenies, protectedReadDenyMatcher, runWithSandboxWritePreflight, userReadDenyCovering,
+  getUserReadDenies, protectedReadDenyMatcher, runWithSandboxWritePreflight,
 } from "../permissions/os-sandbox.js";
 import { discoverEnclosingRepository, enclosingRepositoryEnvironment, enclosingRepositoryFitsWrites, seatbeltSupportsEnclosingMetadata, type EnclosingRepositoryGrant } from "../permissions/enclosing-repository-discovery.js";
 import { currentAveHomeBoundarySnapshot } from "../permissions/ave-home-boundary-snapshot.js";
@@ -16,6 +18,9 @@ import { seatbeltLocalPortsEnabled } from "../permissions/seatbelt-local-ports.j
 import { linkedWorktreeGitWrites, type LinkedWorktreeGitWrites } from "../permissions/linked-worktree-gitdir.js";
 import { UnheldWriteRootError } from "../permissions/macos-sandbox-wrap.js";
 import { buildSeatbeltShellRequest } from "../permissions/mxc-macos.js";
+import { seatbeltHoldsFileDeny } from "../permissions/seatbelt-profile.js";
+import { denyCovers, isolatedFileDenies, type SavedFileDenies } from "../permissions/rules/scoped-rule-matcher.js";
+import { MAX_RULE_MOUNTS, closedPlacesRemain, heldLinuxFileDenies } from "../permissions/linux-saved-file-denies.js";
 import { buildBubblewrapShellRequest, linuxContainerPolicyModel, projectLinuxSavedSessionDenies } from "../permissions/mxc-linux.js";
 import { ContainerPlaceholderChangedError, holdMxcLinuxPlaceholders, takeMxcLinuxPlaceholderRecoveryNotice } from "../permissions/mxc-linux-placeholders.js";
 import { atOrUnder, gitExclusions, posixPathFoldsCase, posixPolicyLookups, rankPosixContainerRows, type PosixPolicyLookups } from "../permissions/mxc-posix.js";
@@ -65,6 +70,13 @@ interface PreparePosixShellInput extends Pick<PrepareMxcShellLaunchInput, "priva
   readonly floorPierces: readonly string[];
   /** An identity already bound to this cwd, such as the approved directory of a permit; the staged one must equal it. */
   readonly cwdIdentity?: ShellWorkingDirectoryIdentity;
+  /** The saved rules that close files for reading or changing, asked for this start. */
+  /** What the person closed. Every start must say it, `undefined` for no rule. */
+  readonly savedFileDenies: SavedFileDenies | undefined;
+  /** The HOME Ave made for this run, its temp folder inside: no rule of the person is about it. */
+  readonly ownHome?: string;
+  /** The project of a command that runs with nobody there: no program reads a secret file. */
+  readonly secretsClosedIn: string | undefined;
   readonly backgroundable?: boolean;
   readonly backgroundHandle?: BackgroundShellHandle;
 }
@@ -215,23 +227,22 @@ export async function prepareMxcPosixShellLaunch(asked: PreparePosixShellInput, 
     allowRead: ["/", ...input.allowRead.filter(path => admittedPath(path) && !leftOut.includes(path))], denyRead: [...input.denyRead, runtimeArea], userDenyRead: getUserReadDenies(),
     lookups: posixPolicyLookups(hostHome, false),
   });
-  // A commit in a linked worktree writes in its main repository. A shell held to its folder gets nothing around it, and a user's deny that covers one of the folders keeps all closed. A deny inside them holds by itself.
+  const fileDenies = isolatedFileDenies(input.savedFileDenies);
+  const own = input.ownHome === undefined ? [] : [input.ownHome];
+  // A commit in a linked worktree writes in its main repository. A shell held to its folder gets nothing around it, and a saved rule that closes one of the folders keeps all closed. A rule inside them holds by itself.
   const linkedWrites = ((): LinkedWorktreeGitWrites | undefined => {
     if (unattendedShellProfileOf(currentAveHomeBoundarySnapshot()?.sessionId) !== undefined) return undefined;
-    const denied = userReadDenyCovering([...getUserWriteDenies(), ...getUserReadDenies()]);
-    return linkedWorktreeGitWrites(input.allowWrite, path => admittedPath(path) && denied(path) === undefined);
+    return linkedWorktreeGitWrites(input.allowWrite, path => admittedPath(path) && !fileDenies.some(deny => denyCovers(deny, path)));
   })();
   const linkedControls = [...new Set((linkedWrites?.repositories ?? []).flatMap(({ gitdir, common }) => [
     ...[...GIT_CONTROL_ENTRIES, "modules", "ave.id"].map(name => join(gitdir, name)),
     ...GIT_CONTROL_ENTRIES.filter(name => name.startsWith("objects/")).map(name => join(common, name)),
   ]))];
   const linkedRows = (paths: readonly string[]) => paths.map(path => policyFloorRow(path, "ro", "protected-name", true));
-  // Only what is still absent, lies in a write root and is under no write deny of the user's.
+  // Only what is still absent and lies in a write root.
   const absentRepositories = (allowWrite: readonly string[], lookups: PosixPolicyLookups): string[] => {
-    const userWriteDenied = userReadDenyCovering(getUserWriteDenies());
     return (input.newRepositories ?? []).filter(path => {
-      if (basename(path) !== ".git" || userWriteDenied(path) !== undefined
-        || !allowWrite.some(root => atOrUnder(path, lookups.canonical(root), lookups.foldsCase))) return false;
+      if (basename(path) !== ".git" || !allowWrite.some(root => atOrUnder(path, lookups.canonical(root), lookups.foldsCase))) return false;
       try { lstatSync(path); return false; }
       catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT"; }
     });
@@ -246,25 +257,34 @@ export async function prepareMxcPosixShellLaunch(asked: PreparePosixShellInput, 
         literalRows: policy.denyWrite.map(entry => policyFloorRow(typeof entry === "string" ? entry : entry.path, "ro", "protected-name", true)),
       };
     });
-    const { allowRead, denyRead, userDenyRead, lookups } = containerReadRows();
+    const { allowRead, denyRead, userDenyRead, lookups: spelled } = containerReadRows();
+    const saved = await heldLinuxFileDenies({
+      denies: fileDenies, own: [...own, linuxPrograms.launcher, linuxPrograms.helper], lookups: spelled, signal: lifecycle.signal,
+      allowRead: input.allowRead.filter(admittedPath), allowWrite: [...mandatory.allowWrite, ...linkedWrites?.paths ?? []], floorPierces: input.floorPierces,
+    });
+    const secretWrites = saved.allowWrite.filter(path => !own.includes(path)).map(path => spelled.canonical(path));
+    const secretFiles = input.secretsClosedIn === undefined ? undefined
+      : await closedSecretFiles(spelled.canonical(input.secretsClosedIn), secretWrites, lifecycle.signal);
+    const secrets = secretFiles && linuxSecretFileRows(secretFiles, secretWrites, MAX_RULE_MOUNTS - saved.mounts);
+    const lookups = { ...spelled, savedRuleMounts: saved.mounts + (secrets?.mounts ?? 0) };
     const reads = await projectLinuxSavedSessionDenies({
-      denyRead, userDenyRead, lookups, grants: [...allowRead, ...mandatory.allowWrite, ...input.floorPierces], signal: lifecycle.signal,
+      denyRead, userDenyRead, lookups, grants: [...allowRead, ...saved.allowWrite, ...saved.floorPierces], signal: lifecycle.signal,
     });
     const model = linuxContainerPolicyModel({
-      allowRead: input.allowRead.filter(admittedPath), allowWrite: [...mandatory.allowWrite, ...linkedWrites?.paths ?? []],
-      denyRead: reads.denyRead, userDenyRead: reads.userDenyRead, floorPierces: input.floorPierces,
-      derivedRows: [...reads.rows, ...mandatory.literalRows, ...linkedRows(linkedControls.filter(path => gitEntryIdentity(path) !== undefined))], closedGitContainers: mandatory.closedGitContainers,
+      allowRead: saved.allowRead, allowWrite: saved.allowWrite,
+      denyRead: reads.denyRead, userDenyRead: reads.userDenyRead, floorPierces: saved.floorPierces,
+      derivedRows: [...saved.rows, ...secrets?.rows ?? [], ...reads.rows, ...mandatory.literalRows, ...linkedRows(linkedControls.filter(path => gitEntryIdentity(path) !== undefined))], closedGitContainers: mandatory.closedGitContainers,
       programs: linuxPrograms, runtimeRoot,
     });
-    const newRepositories = absentRepositories(mandatory.allowWrite, lookups);
+    const newRepositories = absentRepositories(saved.allowWrite, lookups);
     const listener = await egress.openProxy();
     assertAdmission();
     const env = containerShellEnvironment(input.env);
     const held = await holdMxcLinuxPlaceholders(lookups, (current) => rankPosixContainerRows(model, "bubblewrap", current));
     lifecycle.defer(() => held.release());
     return {
-      lookups, listener, held, newRepositories, grants: held.grants, narrowedWriteRoots: mandatory.narrowedWriteRoots,
-      writeRoots: [...mandatory.allowWrite, ...linkedWrites?.paths ?? []], enclosing: undefined, linked: linkedWrites,
+      lookups, listener, held, assertClosedPlaces: closedPlacesRemain([...saved.rows, ...secrets?.rows ?? []]), heldFolders: [saved.held, secretFiles?.held], newRepositories, grants: held.grants, narrowedWriteRoots: mandatory.narrowedWriteRoots,
+      writeRoots: saved.allowWrite, enclosing: undefined, linked: linkedWrites, unheldRules: saved.unheld,
       // The sweep removes the closed names that were absent before the command.
       gitControlSnapshot: mandatory.gitControlSnapshot && { ...mandatory.gitControlSnapshot,
         roots: new Map([...mandatory.gitControlSnapshot.roots, ...(linkedWrites?.paths ?? []).map(path => [path, gitEntryIdentity(path)] as const)]),
@@ -281,6 +301,11 @@ export async function prepareMxcPosixShellLaunch(asked: PreparePosixShellInput, 
     if (unattended) onRefused?.("Unattended shell");
     const candidate = unattended ? undefined
       : input.enclosingRepository ?? await discoverEnclosingRepository(input.project, input.cwd, lifecycle.signal, onRefused);
+    const asStored = posixPolicyLookups(hostHome, false);
+    const locked = await foldersOfClosedFiles(fileDenies, [...input.allowWrite.filter(path => !own.includes(path)), ...linkedWrites?.paths ?? []]
+      .map(path => asStored.canonical(path)), lifecycle.signal);
+    const secrets = input.secretsClosedIn === undefined ? undefined
+      : await closedSecretFiles(asStored.canonical(input.secretsClosedIn), input.allowWrite.filter(path => !own.includes(path)).map(path => asStored.canonical(path)), lifecycle.signal);
     // The write policy and the profile are one synchronous decision, so that they name the same few hundred paths from
     // one reading of each.
     return runWithSandboxWritePreflight(lifecycle.signal, () => withSharedLookups(() => {
@@ -295,14 +320,16 @@ export async function prepareMxcPosixShellLaunch(asked: PreparePosixShellInput, 
         allowWrite: [...allowWrite, ...linked?.paths ?? [], ...enclosing?.rows.writableRoots ?? []],
         denyRead, userDenyRead, protectedFloor, denyWrite: [], floorPierces: input.floorPierces,
       }, [...mandatory.literalRows, ...mandatory.patternRows, ...linkedRows(linked === undefined ? [] : linkedControls),
-        ...[...sensitive, ...getUserWriteDenies()].map(entry =>
-        policyFloorRow(typeof entry === "string" ? entry : entry.path, "ro", "protected-name", typeof entry !== "string"))], true);
+        ...sensitive.map(entry => policyFloorRow(typeof entry === "string" ? entry : entry.path, "ro", "protected-name", typeof entry !== "string"))], true);
       const lookups = { ...spelled, foldsCase: [hostHome, input.cwd, ...mandatory.allowWrite].every(path => posixPathFoldsCase(spelled.canonical(path))) };
       const newRepositories = absentRepositories(allowWrite, lookups);
+      const heldRules = fileDenies.filter(seatbeltHoldsFileDeny);
       const seatbeltRequest = (overlay?: EnclosingRepositoryGrant) => buildSeatbeltShellRequest({
         ...input, env: withForegroundGitCleanUp(overlay === undefined ? env : enclosingRepositoryEnvironment(env, overlay)),
         model: seatbeltModel(overlay), lookups, proxyUrl: listener.url, allowLocalPorts: seatbeltLocalPortsEnabled(),
         routingPins: [...mandatory.routingPins, ...linked?.paths ?? []], closedGitContainers: mandatory.closedGitContainers, enclosingRepository: overlay, newRepositories,
+        ...(heldRules.length === 0 ? {} : { fileDenies: { rules: heldRules, own, locked } }),
+        ...(secrets === undefined ? {} : { closedSecrets: { files: secrets, own } }),
       });
       // A write root the profile cannot hold loses its write grant, and the command result names it. Its deny rows stay.
       const seatbeltBaseline = (): ReturnType<typeof seatbeltRequest> => {
@@ -338,8 +365,9 @@ export async function prepareMxcPosixShellLaunch(asked: PreparePosixShellInput, 
       }
       const { request, grants } = projected ?? seatbeltBaseline();
       return {
-        lookups, listener, held: undefined, newRepositories, grants, narrowedWriteRoots, writeRoots: mandatory.allowWrite,
+        lookups, listener, held: undefined, assertClosedPlaces: undefined, heldFolders: [locked, secrets?.held], newRepositories, grants, narrowedWriteRoots, writeRoots: mandatory.allowWrite,
         gitControlSnapshot: undefined, enclosing, linked, request, environment: undefined,
+        unheldRules: fileDenies.filter(deny => !heldRules.includes(deny)).map(deny => deny.rule),
       };
     }));
   };
@@ -383,7 +411,7 @@ export async function prepareMxcPosixShellLaunch(asked: PreparePosixShellInput, 
       composition = await composeMac();
     }
   }
-  const { lookups, listener, held, newRepositories, grants, narrowedWriteRoots, enclosing, linked, request, environment, ...composed } = composition;
+  const { lookups, listener, held, newRepositories, grants, narrowedWriteRoots, enclosing, linked, request, environment, assertClosedPlaces, heldFolders, ...composed } = composition;
   if (privateFolder !== undefined && !readsOnly(grants, lookups.canonical(privateFolder), lookups.foldsCase)) {
     throw new Error("Private folder cannot be granted to this command");
   }
@@ -418,8 +446,10 @@ export async function prepareMxcPosixShellLaunch(asked: PreparePosixShellInput, 
     return {
       fromWaiting: true,
       carvedReadLimitedAt: grants.carvedReadLimitedAt,
+      heldFolders,
       proxyPort: listener.port,
       narrowedWriteRoots,
+      unheldRules: [...new Set(composed.unheldRules)],
       holdsHostGit: enclosing !== undefined,
       retryStop: used.retryStop,
       checkBackend: assertAdmission,
@@ -508,8 +538,11 @@ export async function prepareMxcPosixShellLaunch(asked: PreparePosixShellInput, 
       },
     },
     carvedReadLimitedAt: grants.carvedReadLimitedAt,
+    heldFolders,
     proxyPort: listener.port,
     narrowedWriteRoots,
+    /** Saved rules this start could not hold. */
+    unheldRules: [...new Set(composed.unheldRules)],
     holdsHostGit: enclosing !== undefined || (cleanupGit !== undefined && writeRoots.length > 0),
     retryStop: () => marked && !verifiedExit ? retryMxcBackgroundShellStop(staging, isAppShutdownStarted()) : Promise.resolve(verifiedExit),
     checkBackend() {
@@ -532,6 +565,7 @@ export async function prepareMxcPosixShellLaunch(asked: PreparePosixShellInput, 
         assertShellRuntimeRoot(runtimeRoot);
         programs.validate();
         held.validate();
+        assertClosedPlaces?.();
         const releaseGit = cleanupGit === undefined ? undefined : holdSandboxGitWrites(writeRoots);
         let environmentReleaseFailure: { error: unknown } | undefined;
         const authorizeEnvironment = (pid: number): boolean => {
