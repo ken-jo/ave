@@ -1180,6 +1180,16 @@ describe("work after reading a file", () => {
           for (const command of ["rg foo notes.md", "cat notes.md"]) expect(await cards(mode, MIXED, command, nobody), command).toBe("runs");
         }
       }, 240_000);
+      it.runIf(shell === "bash" || process.platform === "win32")("offers the same answers for a folder search as for git grep, and asks for neither without outside content", async () => {
+        await mkdir(join(project, "src"), { recursive: true });
+        await writeFile(join(project, "src", "a.ts"), "x");
+        const searches = ["git grep foo", "rg foo src", shell === "bash" ? "rg foo src | head -3" : "rg foo src | Select-Object -First 3"];
+        for (const mode of ["strict", "auto", "allow"] as const) for (const command of searches) {
+          expect(await cards(mode, [], command), command).toBe("runs");
+          expect(await cards(mode, MIXED, command), command).toBe("card");
+          expect(requestAndWait.mock.calls[0]?.[0], command).toMatchObject({ reasonCode: "other-principal", allowedChoices: ["allow-once", "deny-once"] });
+        }
+      }, 120_000);
       it("asks for the same read in a turn that another agent started", async () => {
         expect(await cards("allow", MIXED, LIST, { options: { inputOrigin: "agent-message" } })).toBe("card");
       });
