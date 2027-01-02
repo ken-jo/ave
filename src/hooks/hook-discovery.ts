@@ -137,6 +137,9 @@ export const ACCEPTED_TEXT_DIR = ".accepted-text";
 const LIST_NAME = ".lockfile.json";
 const isAvesOwn = (name: string): boolean => name === ".disabled" || name === ACCEPTED_TEXT_DIR || name.startsWith(LIST_NAME);
 
+/** What a file manager leaves in a folder that somebody opens: no script, and nobody put it there. */
+const FOLDER_VIEW_FILES: ReadonlySet<string> = new Set([".DS_Store", "desktop.ini", "Thumbs.db"]);
+
 /** Looks for a file of the hooks folder that no hook the person reviewed names. A reviewed script may load such a file without anybody having read it. */
 export function unreviewedHookFile(hooksDir: string, reviewedFiles: readonly string[]): () => string | undefined {
   return () => withLocalityDecision(() => {
@@ -144,7 +147,7 @@ export function unreviewedHookFile(hooksDir: string, reviewedFiles: readonly str
     const reviewed = new Set(reviewedFiles.map(physical));
     const first = (folder: string, prefix: string): string | undefined => {
       for (const entry of readdirSync(folder, { withFileTypes: true })) {
-        if (prefix === "" && isAvesOwn(entry.name)) continue;
+        if (prefix === "" && isAvesOwn(entry.name) || entry.isFile() && FOLDER_VIEW_FILES.has(entry.name)) continue;
         const path = pathResolve(folder, entry.name);
         const inside = entry.isDirectory() ? first(path, `${prefix}${entry.name}/`) : reviewed.has(physical(path)) ? undefined : prefix + entry.name;
         if (inside !== undefined) return inside;

@@ -297,8 +297,9 @@ describe("hook command permission admission", () => {
         const call = () => manager.runPreToolUse({ toolName: "read_file", source: "builtin", category: "read", input: {}, sessionId: "own", trustOrigin: "user-keyboard" }, { cwd: p.root });
         await call();
         expect(starts).toEqual(["allow"]);
-        // A file beside it that no reviewed hook names takes the free start away, in a folder too.
+        // A file beside it that no reviewed hook names takes the free start away, in a folder too. What a file manager leaves does not.
         mkdirSync(join(layout.hooksDir, "lib"));
+        for (const left of [".DS_Store", "desktop.ini", "Thumbs.db"]) writeFileSync(join(layout.hooksDir, "lib", left), "");
         await call();
         writeFileSync(join(layout.hooksDir, "lib", "helper.sh"), "");
         await call();
