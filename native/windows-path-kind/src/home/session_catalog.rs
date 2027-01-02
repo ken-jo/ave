@@ -44,17 +44,47 @@ pub fn session_catalog(path: &[u16]) -> Option<Vec<(String, u64, i64)>> {
         if rows.len() >= MAX_ROWS || !replace::valid_session_id(&id) {
             return Err("Invalid or oversized session catalog".into());
         }
-        // A directory record may lag an open writer even after a completed write.
-        let info = child_attributes(&sessions, leaf).ok_or("Session attributes unavailable")?;
-        let size = u64::try_from(info.end_of_file).map_err(|_| "Negative session size")?;
-        if info.attributes & (REPARSE | DIRECTORY | DEVICE) != 0 || size >= 1 << 53 {
-            return Err("Invalid session attributes".into());
-        }
-        rows.push((id, size, unix_ms(info.write).ok_or("Invalid session time")?));
+        rows.push((id, 0, 0));
         Ok(())
     })
     .ok()?;
+    if rows.len() < 1024 {
+        refresh(&sessions, &mut rows)?;
+    } else {
+        // Each job borrows the same pinned handle. No work outlives this request.
+        std::thread::scope(|scope| {
+            let mut jobs = Vec::new();
+            let width = rows.len().div_ceil(4);
+            for chunk in rows.chunks_mut(width) {
+                jobs.push(
+                    std::thread::Builder::new()
+                        .spawn_scoped(scope, || refresh(&sessions, chunk))
+                        .ok()?,
+                );
+            }
+            for job in jobs {
+                job.join().ok()??;
+            }
+            Some(())
+        })?;
+    }
     (verify()? == stamp).then_some(rows)
+}
+
+fn refresh(directory: &Handle, rows: &mut [(String, u64, i64)]) -> Option<()> {
+    // A directory record may lag an open writer even after a completed write.
+    let mut leaf = Vec::with_capacity(64);
+    for (id, size, modified) in rows {
+        leaf.clear();
+        leaf.extend(id.encode_utf16().chain(".jsonl".encode_utf16()));
+        let info = child_attributes(directory, &leaf)?;
+        *size = u64::try_from(info.end_of_file).ok()?;
+        if info.attributes & (REPARSE | DIRECTORY | DEVICE) != 0 || *size >= 1 << 53 {
+            return None;
+        }
+        *modified = unix_ms(info.write)?;
+    }
+    Some(())
 }
 
 // Match Node Stats.mtime.getTime(): combine seconds and fractional

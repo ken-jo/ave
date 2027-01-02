@@ -79,8 +79,10 @@ transcripts through the same read channel, independently of the search
 index. The request has a fixed tag and accepts no path. The owner scans
 the pinned directory in batches and queries each leaf relative to that
 handle because an open writer can leave directory entries out of date.
-The host checks the complete set of names, breaks timestamp ties, and
+The owner returns the newest 128 rows and any ties at the cutoff. The
+host checks the count and returned names, breaks timestamp ties, and
 rechecks ownership, project scope and the displayed files by descriptor.
+If a filter exhausts that prefix, the host reads a complete page.
 Only simultaneous requests share work. Older cores can decline this
 optional ranking. A lost owner or invalid response fails the request.
 

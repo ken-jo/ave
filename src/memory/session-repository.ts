@@ -1074,7 +1074,7 @@ function compareSessionFiles(a: SessionFile, b: SessionFile): number {
   return b.modifiedAt.getTime() - a.modifiedAt.getTime() || b.id.localeCompare(a.id);
 }
 
-type SessionOrder = { directory: string; files: SessionFile[]; current?: () => void };
+type SessionOrder = { directory: string; files: SessionFile[]; partial?: boolean; current?: () => void };
 
 // Windows can coalesce two updates into a single change-time tick. A
 // metadata-only check cannot prove that an unchanged save still owns the
@@ -3325,7 +3325,10 @@ export class SessionRepository {
     return this.ranking.then(order => order && ((options: ListSessionsOptions) => {
       order.current?.();
       if (this.listDirectoryVersion() !== order.directory) return this.listSessionsPage(options);
-      return this.readSessionPage(options, id => this.loadSessionMetadata(id), order.files);
+      const page = this.readSessionPage(options, id => this.loadSessionMetadata(id), order.files, order.partial);
+      // A cursor, project or kind filter can exhaust the native prefix.
+      if (order.partial && page.length < (options.limit ?? Infinity)) return this.listSessionsPage(options);
+      return page;
     }));
   }
 
@@ -3359,7 +3362,7 @@ export class SessionRepository {
       catalog?.current();
       if (!changed && this.listDirectoryVersion() === directory) {
         // Resolve ties with the same locale for both native and local pages.
-        return { directory, files: files.sort(compareSessionFiles), current: catalog?.current };
+        return { directory, files: files.sort(compareSessionFiles), partial: files.length < names.length, current: catalog?.current };
       }
     } finally {
       watcher.close();
@@ -3408,12 +3411,12 @@ export class SessionRepository {
     return this.readScopedPage(options, (id) => this.loadSessionMetadata(id), ({ id }) => id);
   }
 
-  private readSessionPage(options: ListSessionsOptions, readMetadata: MetadataReader, order?: SessionFile[]): SessionListEntry[] {
-    return this.readScopedPage(options, readMetadata, (session) => this.toSessionListEntry(session, readMetadata), false, order);
+  private readSessionPage(options: ListSessionsOptions, readMetadata: MetadataReader, order?: SessionFile[], partial = false): SessionListEntry[] {
+    return this.readScopedPage(options, readMetadata, (session) => this.toSessionListEntry(session, readMetadata), false, order, partial);
   }
 
   private readScopedPage<T>(options: ListSessionsOptions, readMetadata: MetadataReader,
-    toRow: (session: SessionFile & { metadata: SessionMetadata | null }) => T, verifyAll = false, order?: SessionFile[]): T[] {
+    toRow: (session: SessionFile & { metadata: SessionMetadata | null }) => T, verifyAll = false, order?: SessionFile[], partial = false): T[] {
     const limit = Number.isFinite(options.limit)
       ? Math.max(0, Math.floor(options.limit ?? 0))
       : Number.POSITIVE_INFINITY;
@@ -3422,7 +3425,7 @@ export class SessionRepository {
     const beforeId = options.beforeId;
     const afterTime = options.after?.getTime();
     // Reconcile external deletions against the full directory, before filtering by cursor or scope.
-    const missing = new Set(this.sessionSummaries.keys());
+    const missing = new Set(partial ? [] : this.sessionSummaries.keys());
     const files = order ? [] : readdirIfPresent(this.sessionsDir).filter((f) => f.endsWith(".jsonl"));
     // Rank large directories without opening every transcript. Path stats never authorize
     // a summary or sidecar read. Confirm each candidate by descriptor before using it.

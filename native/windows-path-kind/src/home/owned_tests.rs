@@ -320,7 +320,7 @@ fn session_catalog_checks(path: &std::path::Path) -> std::io::Result<()> {
     };
     let stat = |id: &str| row(id, fs::metadata(dir.join(format!("{id}.jsonl")))?);
     let mut expected = Vec::new();
-    for i in 0..450 {
+    for i in 0..1050 {
         let id = format!("12345678-4321-1234-1234-{i:012x}");
         let file = dir.join(format!("{id}.jsonl"));
         fs::write(&file, i.to_string())?;

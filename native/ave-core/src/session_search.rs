@@ -384,8 +384,14 @@ fn admitted(home: &Path, request: &str) -> Option<String> {
             // Reserve null for older cores that do not recognize this request.
             return Some("false".to_owned());
         };
+        // Keep ties together so the host's locale still determines their order.
+        let total = rows.len();
         rows.sort_unstable_by(|a, b| b.2.cmp(&a.2));
-        let answer = serde_json::to_string(&rows).ok()?;
+        if total > 128 {
+            let cutoff = rows[127].2;
+            rows.truncate(rows.partition_point(|row| row.2 >= cutoff));
+        }
+        let answer = serde_json::to_string(&(total, rows)).ok()?;
         return (answer.len() <= MAX_ANSWER).then_some(answer);
     }
     let pin = SearchIndexPin::acquire(&units)?;
