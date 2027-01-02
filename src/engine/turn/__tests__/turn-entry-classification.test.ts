@@ -286,7 +286,7 @@ const CLASSIFIED: Record<string, Classified> = {
   },
   "main/session-goal-revival.ts": {
     sites: { runTurn: 2 },
-    classification: "session goal revival: delegates to the chat domain's agent-message turn",
+    classification: "session goal revival: delegates to the chat domain, as a message of that chat",
   },
   "main/windows-paths/query-core.ts": {
     sites: { computedCall: 1 },

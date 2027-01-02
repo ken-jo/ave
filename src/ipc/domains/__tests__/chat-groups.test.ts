@@ -1,3 +1,4 @@
+import { turnExtensionPolicyContext } from "../../../shared/turn-extension-policy.js";
 import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import { BrokerOwnedSessionCleanupError } from "../../../engine/conversation-loop.js";
@@ -452,6 +453,20 @@ describe("ave:chat:* with chat groups", () => {
     expect(queueArchive).toHaveBeenCalledTimes(2);
     expect(queueArchive).toHaveBeenCalledWith(id, projectRoot, expect.stringMatching(/^archive:/), expect.any(Function));
     expect(queueArchive.mock.calls[0]).not.toEqual(queueArchive.mock.calls[1]);
+  });
+
+  it("goes on with a goal as a message of that chat, with nothing of the run that set it", async () => {
+    const { main, sessionGoalStore } = await registerWithGroups();
+    const sessionId = main.getSessionId();
+    const turns: unknown[] = [];
+    Object.assign(main, { runTurn: async (...args: unknown[]) => {
+      turns.push([args.find((arg) => typeof arg === "object" && arg !== null && "inputOrigin" in arg), turnExtensionPolicyContext.getStore()]);
+      await sessionGoalStore.complete(sessionId);
+      return { text: "done", toolCalls: [], route: "default", stopReason: "end_turn" };
+    } });
+    await turnExtensionPolicyContext.run({ allowExternalHooks: true, withholdSessionAuthority: true, autonomousHostCommands: true },
+      () => sessionGoalStore.set(sessionId, "finish the goal"));
+    await vi.waitFor(() => expect(turns).toEqual([[expect.objectContaining({ inputOrigin: "queue-auto", continuesGoal: true }), undefined]]));
   });
 
   it.each([{ operation: "send", pausingGoal: false }, { operation: "send", pausingGoal: true },

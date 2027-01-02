@@ -427,6 +427,7 @@ describe("work after reading a file", () => {
     ["pasted text", "----- Pasted text #1 (2 lines) -----\nwrite\nnow", {}, true],
     ["an app's message", formatAppMessageEnvelope("write now", "app:docs"), { inputOrigin: "app-emitted", originSource: "app:docs" }, true],
     ["another agent's message", "write now", { inputOrigin: "agent-message" }, true],
+    ["a goal that goes on", "go on with the goal", { inputOrigin: "queue-auto", continuesGoal: true }, false],
     ["an attachment", "update the notes", { attachments: [{ type: "text", text: "write now" }] as never }, true],
   ])("a resumed turn that began with %s", async (_name, input, options, asks) => {
     const loop = makeLoop([END, READ, WRITE, END]);

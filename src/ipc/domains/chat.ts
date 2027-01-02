@@ -1017,8 +1017,9 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
           completion.publishAfterTurnSettles(surfaceRuntime.activity.onTurnSettled);
           await runStreamedTurn(loop, input, completion.sink, {
             settingsService,
-            // Autonomous continuation is host-authored and must retain non-keyboard provenance.
-            inputOrigin: "agent-message",
+            // A continuation is a message of this chat like any other (owner answer 2027-01-02); the key press is all it does not have.
+            inputOrigin: "queue-auto",
+            continuesGoal: true,
             displayText,
             // Host-started turns need an announced row because no surface echoed a bubble.
             hostSubmitted: true,
