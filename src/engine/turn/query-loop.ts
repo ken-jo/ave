@@ -1,4 +1,4 @@
-import { floorFromFileReads, holdsOnlyFiles, type TurnContent } from "../../shared/turn-content.js";
+import { floorFromFileReads, type TurnContent } from "../../shared/turn-content.js";
 import { nobodyToAsk, startedOnCommandLine, type TurnStart } from "../../shared/turn-start.js";
 import { reasonToLeave, refusesImages, type StuckWatch } from "../orchestrator.js";
 import type { LeaveReason } from "../../shared/orchestrator.js";
@@ -508,6 +508,8 @@ export async function queryLoop(
     };
     let toolTrustOrigin = bounds.toolTrustOrigin;
     const onOtherCommandContent = (): void => { bounds.onOtherContent("commands"); loopsWithOtherCommandContent.add(self); };
+    /** Something outside added a text by itself. It weighs on the turn and on memory like the answer of a web page. */
+    const onOutsideText = (): void => { bounds.onMemoryCaptureTaint?.("external-tool-result"); bounds.onOtherContent("external"); };
     // Staged origin only tightens; non-user guidance forces remaining write, shell, and network calls to ask.
     let stagedOrigin = overlayTriggerOrigin;
     // Activation writes, reads, and clears must use the same overridden session ID as sessionContext.
@@ -971,6 +973,7 @@ export async function queryLoop(
             turnContextBaseline(baseline),
           );
           if (rendered.text !== undefined) texts.push(rendered.text);
+          if (rendered.outside) onOutsideText();
           emitted = rendered.emitted;
         }
         if (progressNudgeText !== undefined) texts.push(progressNudgeText);
@@ -2122,7 +2125,7 @@ export async function queryLoop(
       const content = contentNow();
       // What the person allowed for the conversation holds whatever came in, but not in a turn that a phone or a job started (owner decision 2026-12-24).
       const conversationAnswers = content.speaks === "person" && (bounds.remoteControllerAuthority === undefined || isRemoteConnection(bounds.remoteControllerAuthority))
-        ? self.conversationAnswers(holdsOnlyFiles(content), !content.files ? undefined : floorFromFileReads(content) ? "own-reads" : "other") : undefined;
+        ? self.conversationAnswers() : undefined;
       setTypedOwnAddresses(effectiveSessionId, typedOwnAddressesIn(self.history.getMessages(), effectiveSessionId));
       const executeOptions = {
           ...(advertisedToolNames ? { advertisedToolNames } : {}),
@@ -2398,6 +2401,7 @@ export async function queryLoop(
       // A web or extension call the host refused before it ran mixed nothing in, so it does not count for that rule; nor does a helper's answer
       // that holds nothing but what files gave.
       if (tookExternal(toolUsesForExecutor.filter((_, index) => toolResults[index]?.refusedBeforeRun !== true && toolResults[index]?.onlyFileReads !== true))) bounds.onOtherContent("external");
+      if (toolResults.some((result) => result.outsideText)) onOutsideText();
       if (turnTookMemoryContent(self.history.getMessages())
         // The output of a command an earlier turn started.
         || loopsWithOtherCommandContent.has(self) && toolUsesForExecutor.some(({ name }) =>

@@ -1,5 +1,5 @@
 import { ScriptHookManager } from "../../hooks/script-hook-manager.js";
-import { hookContextForControl, hookInfluenceContext } from "../../hooks/hook-influence.js";
+import { hookContextForControl, hookInfluenceContext, type HookText } from "../../hooks/hook-influence.js";
 import { createRationaleHostRuntime } from "../../__tests__/support/rationale-host-runtime.js";
 import { setReviewerForTest } from "../../__tests__/support/reviewer-judge.js";
 import { mkdtempSync } from "node:fs";
@@ -104,13 +104,13 @@ describe("ToolExecutor rationale conversation batches", () => {
       const executor = new ToolExecutor(registry, undefined, reviewerPermissionManager(directory), undefined, rationaleApprovalGate(), scripts);
       const { runtime } = createRationaleHostRuntime();
       const onContext = vi.fn();
-      const scope = { context: [] as string[], onContext };
+      const scope = { context: [] as HookText[], onContext };
       const outcome = await hookInfluenceContext.run(scope, () => executor.executeConversationBatch([
         { id: "influenced-control", name: "influenced_write", input: { payload: "requested" } },
       ], rationaleOptions(runtime)));
       expect(outcome.outcome).toBe("rationale-required");
       if (outcome.outcome !== "rationale-required") throw new Error("Expected suspended control");
-      expect(hookContextForControl(outcome.control.control)[0]).toContain('identity="definition-hash"');
+      expect(hookContextForControl(outcome.control.control)[0]?.text).toContain('identity="definition-hash"');
       expect(scope.context).toEqual(hookContextForControl(outcome.control.control));
       expect(onContext).toHaveBeenCalledOnce();
     } finally { await cleanupTmpDir(directory); }

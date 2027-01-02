@@ -857,7 +857,7 @@ export class ConversationLoop {
       rolePrompt: view.rolePrompt ?? null,
     }, memoryQuery, originSource, memoryUse) ?? [];
     if (this.permissionManager?.conversationShellRoute(this.sessionId) !== "host") return items;
-    return [...items, { key: "hostShell", text: t("shellExecution.conversationHostContext") }];
+    return [...items, { key: "hostShell", origin: "host", text: t("shellExecution.conversationHostContext") }];
   }
 
   /** The turn-context block this turn would write, measured against the copies still in history. */
@@ -1038,13 +1038,11 @@ export class ConversationLoop {
   }
 
   /** The answers given in the conversation open now, with those of the conversation this helper works for. */
-  conversationAnswers(onlyFileReads: boolean, fileContent?: ConversationAnswers["fileContent"]): ConversationAnswers {
+  conversationAnswers(): ConversationAnswers {
     const { sessionId } = this;
     const { helpedConversation } = this.deps;
     const whileOpen = <T>(read: () => readonly T[]): readonly T[] => this.sessionId === sessionId ? read() : [];
     return {
-      onlyFileReads,
-      ...(fileContent && { fileContent }),
       sessionIds: () => whileOpen(() => [sessionId, ...(helpedConversation?.sessionIds() ?? [])]),
       folders: () => whileOpen(() => [...this.getSessionFolderGrants(), ...(helpedConversation?.folders() ?? [])]),
       directories: () => whileOpen(() => [...this.sessionAdditionalDirectories, ...(helpedConversation?.directories() ?? [])]),

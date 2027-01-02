@@ -8,6 +8,14 @@ import { checkReplayRootBinding } from "../reviewer/replay-root-binding.js";
 import { MemoryManager } from "../../memory/memory-manager.js";
 import type { RecentlyDeniedEntry } from "../../shared/recently-denied.js";
 import { createRecentlyDeniedReplayResolver, makeRecentlyDeniedInvocationRef, normalizeRecentlyDeniedInvocationRef } from "../reviewer/recently-denied-replay.js";
+import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
+import { makeBasicConversationLoopDeps } from "../../engine/__tests__/support/conversation-loop-fixtures.js";
+import { makeSubagentLoopDeps } from "../../engine/__tests__/support/subagent-loop-fixtures.js";
+import { ConversationLoop, type TurnResult } from "../../engine/conversation-loop.js";
+import { SubAgentRunner } from "../../engine/subagent-runner.js";
+import { nobodyToAsk } from "../../shared/turn-start.js";
+import { createAgentSpawnTool } from "../../tools/agent-spawn.js";
+import { PermissionManager } from "../permission-manager.js";
 import { PermissionTestResources } from "./test-resources.js";
 
 const SESSION_ID = "c8f40ac1-4139-45c2-b470-809c5c1e1272";
@@ -45,6 +53,31 @@ async function subject() {
 }
 
 describe("persisted denial invocation references", () => {
+  it("has somebody there in a helper that the person starts by running the refused call again", async () => {
+    const { root, project, memory, entry } = await subject();
+    const registry = new ToolRegistry(), permissionManager = new PermissionManager(join(root, "permissions.json"));
+    const requestAndWait = answeringRequestAndWait<{ id: string }>(() => ({ choice: "allow-once" as const }));
+    const approvalGate = { requestAndWait, hasToolApprovalRecipient: () => true } as never;
+    const runner = new SubAgentRunner({ parentDeps: makeSubagentLoopDeps(registry, { permissionManager, approvalGate }), toolRegistry: registry, subAgentMemoryManager: new MemoryManager({ aveDir: join(root, "helpers") }) });
+    const tool = createAgentSpawnTool({ getRunner: () => runner, emit: () => undefined });
+    registry.register(tool);
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({ toolRegistry: registry, permissionManager, approvalGate }));
+    vi.spyOn(ConversationLoop.prototype, "hasProvider").mockReturnValue(true);
+    vi.spyOn(ConversationLoop.prototype, "refreshProvider").mockResolvedValue(undefined);
+    const there: boolean[] = [];
+    vi.spyOn(ConversationLoop.prototype, "runTurn").mockImplementation(async function (this: ConversationLoop) {
+      there.push(!nobodyToAsk(this.deps));
+      return { text: "done", toolCalls: [], route: "default", stopReason: "end_turn" } satisfies TurnResult;
+    });
+    const input = { title: "Helper", instructions: "Do it" };
+    await memory.sessions.saveSession(SESSION_ID, [{ role: "assistant", content: "", toolCalls: [{ id: CALL_ID, name: tool.name, input, source: tool.source, category: tool.category }] }]);
+    const resolver = createRecentlyDeniedReplayResolver({ memoryManager: memory, toolRegistry: registry, executeAll: (...args) => loop.toolExecutor.executeAll(...args) });
+    const invocationRef = makeRecentlyDeniedInvocationRef(input, { cwd: project, toolUseId: CALL_ID, replayOrigin: REPLAY_ORIGIN });
+    expect(await resolver({ ...entry, toolName: tool.name, category: tool.category, invocationRef })).toEqual({ ok: true });
+    expect(requestAndWait).toHaveBeenCalledOnce();
+    expect(there).toEqual([true]);
+  });
+
   it("reconstructs only the original call on explicit click after store restart without raw arguments in history", async () => {
     const current = await subject();
     const file = join(current.root, "recently-denied.json");

@@ -3688,7 +3688,7 @@ describe("browser tools", () => {
     const h = harness({ mode: "allow" });
     await h.agentTab("https://app.example/");
     h.hooks.registerPostHook("run-context", ({ toolName }) => {
-      if (toolName === BROWSER_TOOL.execute) hookInfluenceContext.getStore()?.context.push("outer hook context");
+      if (toolName === BROWSER_TOOL.execute) hookInfluenceContext.getStore()?.context.push({ text: "outer hook context", origin: "person" });
     });
     // Supply a read at the first replay boundary. Browser actions themselves never read files.
     const replay = RunTrustCell.prototype.replay;
