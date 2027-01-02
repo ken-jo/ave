@@ -71,8 +71,10 @@ function assignShards(ids: readonly number[], files: readonly string[], weight: 
     shard.weightMs += weightMs;
     shard.elapsedMs = elapsedMs;
   }
-  return shards.map(({ id, batches, weightMs, elapsedMs }) => ({
-    id, batches: batches.map(batch => batch.files).filter(batch => batch.length > 0), files: batches.flatMap(batch => batch.files), weightMs, elapsedMs,
+  // The aggregate gate verifies consecutive IDs. Order the work before assigning them.
+  shards.sort((a, b) => b.elapsedMs - a.elapsedMs || a.id - b.id);
+  return shards.map(({ batches, weightMs, elapsedMs }, index) => ({
+    id: ids[index], batches: batches.map(batch => batch.files).filter(batch => batch.length > 0), files: batches.flatMap(batch => batch.files), weightMs, elapsedMs,
   }));
 }
 
@@ -97,11 +99,6 @@ export function planWindowsTests(collected: readonly string[], duration: Windows
   };
   assertWindowsPlan(plan, collected, tiers, suites, narrowed);
   return plan;
-}
-
-/** Submit the longest estimates first without renumbering the validated plan. */
-export function windowsMatrixOrder(shards: WindowsTestPlan["shards"]): number[] {
-  return [...shards].sort((a, b) => b.elapsedMs - a.elapsedMs || a.id - b.id).map(shard => shard.id);
 }
 
 export function windowsPlanSummary(plan: WindowsTestPlan): string {
@@ -134,7 +131,7 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   const summary = windowsPlanSummary(plan);
   console.log(summary);
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
-  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `shards=${JSON.stringify(windowsMatrixOrder(plan.shards))}\n`);
+  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `shards=${JSON.stringify(plan.shards.map(({ id }) => id))}\n`);
   mkdirSync(dirname(resolve(output)), { recursive: true });
   writeFileSync(output, `${JSON.stringify(plan, null, 2)}\n`);
 }

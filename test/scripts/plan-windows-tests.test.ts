@@ -9,7 +9,7 @@ import { platformChecksRequired, type CiSuitePlan } from "../../scripts/run-ci-s
 import { githubExpression } from "../../src/__tests__/test-helpers.js";
 import { requiredValue } from "../../src/__tests__/support/required-value.js";
 import { modifiedEntry } from "../../src/__tests__/support/git-diff-entry.js";
-import { planWindowsTests, WINDOWS_TEST_TIMES, windowsMatrixOrder, windowsTestDurations } from "../../scripts/plan-windows-tests.js";
+import { planWindowsTests, WINDOWS_TEST_TIMES, windowsTestDurations } from "../../scripts/plan-windows-tests.js";
 import { collectedVitestFiles } from "../../scripts/lib/vitest-collection.mjs";
 import { NATIVE_TIER_TESTS } from "../../scripts/lib/vitest-tiers.mjs";
 import { assertWindowsPlan, WINDOWS_BATCH_FILE_BUDGET, WINDOWS_TEST_SHARDS, WINDOWS_TIER_TEST_SHARDS, windowsPlanTiers, windowsShardFiles, windowsTestCommands } from "../../scripts/run-windows-test-list.mjs";
@@ -269,12 +269,13 @@ const slowest = 3_000 + Math.max(...changed.map(file => duration(file)));
     expect(first.weightMs).toBe(10_001_000 + (first.files.length - 1) * 2000);
   });
 
-  it("offers long shards to the matrix first without changing assignments or IDs", () => {
-    const { shards } = committedPlan();
-    const sample = shards.slice(0, 3).map((shard, index) => ({ ...shard, elapsedMs: index === 0 ? 50 : 100 }));
-    expect(windowsMatrixOrder(sample)).toEqual([2, 3, 1]);
-    expect(sample.map(shard => shard.id)).toEqual([1, 2, 3]);
-    expect(windowsMatrixOrder(shards).sort((a, b) => a - b)).toEqual(WINDOWS_TEST_SHARDS);
+  it("assigns consecutive matrix IDs after balancing, with the longest estimated shards first", () => {
+    const files = defaultSuites.slice(0, WINDOWS_TEST_SHARDS.length * 2 + 1);
+    const { shards } = planWindowsTests(files, file => files.indexOf(file) === 0 ? 11000 : 10000);
+    expect(shards.map(shard => shard.id)).toEqual(WINDOWS_TEST_SHARDS);
+    expect(shards.map(shard => shard.elapsedMs)).toEqual(shards.map(shard => shard.elapsedMs).sort((a, b) => b - a));
+    expect(shards[0].files).toHaveLength(3);
+    expect(shards.flatMap(shard => shard.files).sort()).toEqual([...files].sort());
   });
 
   it("weighs concurrent regular workers separately", () => {
@@ -369,6 +370,7 @@ describe("Windows plan check against the checkout", () => {
       if (first) first.files = [];
     }, "non-empty shards"],
     ["a dropped shard", (plan: ReturnType<typeof clone>) => { plan.shards.pop(); }, "non-empty shards"],
+    ["duplicate shard IDs", (plan: ReturnType<typeof clone>) => { plan.shards.copyWithin(1, 0, 1); }, "non-empty shards"],
     ["reordered shard IDs", (plan: ReturnType<typeof clone>) => { plan.shards.reverse(); }, "non-empty shards"],
   ])("rejects %s", (_name, mutate, message) => {
     const plan = clone();
