@@ -286,7 +286,7 @@ import * as invocationProxy from "../../permissions/egress-invocation-listener.j
 import * as policyPipe from "../../permissions/mxc-policy-pipe.js";
 import * as releaseGate from "../../permissions/mxc-start-authorization.js";
 import * as sandboxCapability from "../../permissions/sandbox-capability.js";
-import { forgetIssuedContainerHome, recordIssuedContainerHome } from "../../permissions/sandbox-home-registry.js";
+import { forgetIssuedContainerHome, issuePrivateRead, liveSandboxProcessHomes, recordIssuedContainerHome } from "../../permissions/sandbox-home-registry.js";
 import { decisionMemo } from "../../shared/local-path-io.js";
 import * as windowsDriveLocality from "../../shared/windows-drive-locality.js";
 import * as windowsPathFacts from "../../shared/windows-path-facts.js";
@@ -1518,6 +1518,71 @@ describe("prepareMxcShellLaunch", () => {
         const open = h.openRelay.getMockImplementation();
         h.openRelay.mockImplementationOnce(async (...args: unknown[]) => { change(); return open?.(...args); });
       };
+
+      describe("with one private folder of Ave to read", () => {
+        let home = "";
+        let folder = "";
+        beforeEach(() => {
+          home = winPath.join(runtimeRoot(), "homes", "ave-sandbox-home-private");
+          folder = winPath.join(home, "bundle-1");
+          mkdirSync(folder, { recursive: true });
+          mkdirSync(winPath.join(home, "other"));
+          recordIssuedContainerHome(home, runtimeRoot());
+          h.liveHomes.add(home);
+          for (const live of [home, own]) liveSandboxProcessHomes.add(live);
+        });
+        afterEach(() => {
+          h.liveHomes.delete(home);
+          for (const live of [home, own]) liveSandboxProcessHomes.delete(live);
+          forgetIssuedContainerHome(home);
+        });
+        const reading = async (input: Partial<PrepareMxcShellLaunchInput> = {}) => {
+          const lifecycle = createContainedShellLifecycle();
+          try {
+            const prepared = await prepareMxcShellLaunch({ ...INPUT, sandboxHome: own, privateRead: issuePrivateRead(home, folder),
+              filesystem: { ...INPUT.filesystem, allowWrite: [WS, own] }, ...input }, lifecycle);
+            prepared.activate();
+            return decodeRequest(prepared.argv).filesystem;
+          } finally {
+            expect(await lifecycle.dispose()).toEqual([]);
+          }
+        };
+
+        it("grants that folder to read, and nothing else of its HOME", async () => {
+          const filesystem = await reading();
+          expect(filesystem.readwritePaths).toEqual([WS, own]);
+          expect(filesystem.readonlyPaths).toContain(folder);
+          expect((filesystem.readonlyPaths ?? []).filter((path: string) => path.startsWith(home))).toEqual([folder]);
+        });
+
+        it("refuses a second command", async () => {
+          const privateRead = issuePrivateRead(home, folder);
+          await reading({ privateRead });
+          await expect(reading({ privateRead })).rejects.toThrow("not issued for this command");
+        });
+
+        it("refuses a folder in the command's own HOME, which it may write", async () => {
+          await expect(reading({ privateRead: issuePrivateRead(own, winPath.join(own, "AppData")) })).rejects.toThrow("Private folder cannot be granted");
+        });
+
+        it("refuses a folder the person's own rule keeps closed", async () => {
+          h.userDenies.mockReturnValue([home]);
+          try { await expect(reading()).rejects.toThrow("Private folder cannot be granted"); } finally { h.userDenies.mockReturnValue([]); }
+        });
+
+        it("refuses a parser launch", async () => {
+          await expect(reading({ rowScope: [WS, own] })).rejects.toThrow("Private folder cannot be granted");
+        });
+
+        it.each([
+          ["its HOME is no longer live", () => { h.liveHomes.delete(home); }],
+          ["its HOME is released", () => { forgetIssuedContainerHome(home); }],
+          ["another folder takes its place", () => { renameSync(folder, `${folder}.old`); mkdirSync(folder); }],
+        ])("refuses the launch when %s while it prepares", async (_case, change) => {
+          duringPreparation(change);
+          await expect(reading()).rejects.toThrow(/Private folder|no longer the one issued/u);
+        });
+      });
 
       it("passes it and refuses another HOME there", async () => {
         const sibling = winPath.join(runtimeRoot(), "homes", "ave-sandbox-home-sibling");

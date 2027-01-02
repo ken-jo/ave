@@ -874,21 +874,16 @@ async function recordSideChatRow(
   const recordOrigin = isValidSessionId(originSessionId);
   if (!recordOrigin && paneTabId === undefined) return;
   try {
-    const current = sideChatMemoryManager.sessions.loadSessionMetadata(sideChatSessionId);
-    const next = { ...(current ?? {}) };
-    let changed = false;
-    if (recordOrigin && current?.originSessionId === undefined) {
-      next.originSessionId = originSessionId;
-      changed = true;
-    }
-    if (paneTabId === null && next.paneTabId !== undefined) {
-      delete next.paneTabId;
-      changed = true;
-    } else if (typeof paneTabId === "string" && next.paneTabId !== paneTabId) {
-      next.paneTabId = paneTabId;
-      changed = true;
-    }
-    if (changed) await sideChatMemoryManager.sessions.saveSessionMetadata(sideChatSessionId, next);
+    await sideChatMemoryManager.sessions.updateSessionMetadata(sideChatSessionId, (current) => {
+      const addOrigin = recordOrigin && current?.originSessionId === undefined;
+      const changePane = paneTabId !== undefined && paneTabId !== (current?.paneTabId ?? null);
+      if (!addOrigin && !changePane) return undefined;
+      const next = { ...current };
+      if (addOrigin) next.originSessionId = originSessionId;
+      if (paneTabId === null) delete next.paneTabId;
+      else if (paneTabId !== undefined) next.paneTabId = paneTabId;
+      return next;
+    });
   } catch (err) {
     // Row metadata failure must not fail an otherwise working turn; restored panes may start fresh.
     log.warn("side-chat row not recorded: %s", err);

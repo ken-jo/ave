@@ -1,4 +1,4 @@
-import { floorFromFileReads, holdsOnlyFiles, type TurnContent } from "../../shared/turn-content.js";
+import { floorFromFileReads, type TurnContent } from "../../shared/turn-content.js";
 import { nobodyToAsk, startedOnCommandLine, type TurnStart } from "../../shared/turn-start.js";
 import { reasonToLeave, refusesImages, type StuckWatch } from "../orchestrator.js";
 import type { LeaveReason } from "../../shared/orchestrator.js";
@@ -135,6 +135,8 @@ export const MAX_STOP_HOOK_CONTINUATIONS = 8;
 const MAX_TOOL_SCHEMA_DROPS_PER_TURN = 5;
 // A few recoverable tool failures do not justify an early progress notification.
 const PROGRESS_NUDGE_TOOL_ERROR_THRESHOLD = 3;
+/** Rounds in a row in which no call could run: an unknown name or arguments that are no object. */
+const UNUSABLE_CALL_ROUND_LIMIT = 5;
 // Retry ineffective compaction only after substantial new growth can produce a different boundary.
 // Images from earlier turns become a placeholder at the turn boundary; inside a turn they stay, so a long screenshot
 // turn compacts before it reaches the smallest documented per-request image limit (Claude: 100 images on models with
@@ -506,6 +508,8 @@ export async function queryLoop(
     };
     let toolTrustOrigin = bounds.toolTrustOrigin;
     const onOtherCommandContent = (): void => { bounds.onOtherContent("commands"); loopsWithOtherCommandContent.add(self); };
+    /** Something outside added a text by itself. It weighs on the turn and on memory like the answer of a web page. */
+    const onOutsideText = (): void => { bounds.onMemoryCaptureTaint?.("external-tool-result"); bounds.onOtherContent("external"); };
     // Staged origin only tightens; non-user guidance forces remaining write, shell, and network calls to ask.
     let stagedOrigin = overlayTriggerOrigin;
     // Activation writes, reads, and clears must use the same overridden session ID as sessionContext.
@@ -556,6 +560,7 @@ export async function queryLoop(
     // Count progress outside history because compaction must not make a long turn appear short.
     const turnStartedAtMs = Date.now();
     let toolErrorsRun = 0;
+    let unusableCallRounds = 0;
     let toolErrorsAtLastProgressNudge = 0;
     // Continuations and schema retries hold roundIndex; record the last notification to avoid duplicate sends.
     let roundIndexAtLastProgressNudge = -1;
@@ -968,6 +973,7 @@ export async function queryLoop(
             turnContextBaseline(baseline),
           );
           if (rendered.text !== undefined) texts.push(rendered.text);
+          if (rendered.outside) onOutsideText();
           emitted = rendered.emitted;
         }
         if (progressNudgeText !== undefined) texts.push(progressNudgeText);
@@ -1007,7 +1013,7 @@ export async function queryLoop(
       });
       // Flush completed rows before assembling the next provider request.
       const roundJournal = self.activeTurnJournal;
-      if (roundJournal) await roundJournal.settled();
+      if (roundJournal) await roundJournal.settledUnlessOnlyRead();
       while (browserHandbacks.deliveryPending) await browserHandbacks.deliveryPending;
       let requestForRound = assembleRoundRequest();
       self.lastRoundInputProjection = projectRound(requestForRound.messages);
@@ -1672,7 +1678,8 @@ export async function queryLoop(
       continuationCarryText = "";
       continuationCarryThought = "";
       // Flush calls before tool execution so recovery can show interrupted work with unknown results. A round that only reads files
-      // has no such work: its calls are written with their results, which the next request waits for.
+      // has no such work: its calls are written with their results, beside the next request. This wait holds a change back until
+      // the rows of every read before it are on disk as well.
       if (roundJournal && persistedToolCalls.length > 0 && !onlyReadsFiles(persistedToolCalls)) await roundJournal.settled();
 
       if (thoughtContent.length > 0) {
@@ -1811,7 +1818,9 @@ export async function queryLoop(
         const cutOff = stopReason === "max_tokens" && tc === pendingToolCalls.at(-1);
         const content = cutOff
           ? t("be_conversationLoop.toolCallCutOff")
-          : t("be_conversationLoop.toolCallInvalidArguments", { excerpt: tc.invalidInput.raw });
+          : tc.invalidInput.reason === "unknown-tool"
+            ? t("be_conversationLoop.toolCallUnknownTool", { name: tc.name })
+            : t("be_conversationLoop.toolCallInvalidArguments", { excerpt: tc.invalidInput.raw });
         noteFirstBrowserResult(tc.name, self.history.appendToolResult({
           role: "tool_result",
           toolUseId: tc.id,
@@ -2044,8 +2053,22 @@ export async function queryLoop(
         allToolCalls.push({ name: TOOL_SEARCH_TOOL, input: { query: name }, result: `definition:${name}` });
       }
 
+      const unusable = pendingToolCallsCapped.every((tc) => tc.invalidInput !== undefined
+        || (callRefusals.has(tc.id) ? tc.name === CALL_TOOL_NAME
+          : !toolSchemas.some((tool) => tool.name === tc.name) && !self.deps.toolRegistry.findByName(tc.name)));
+      unusableCallRounds = unusable ? unusableCallRounds + 1 : 0;
+      const keepsMissing = unusableCallRounds >= UNUSABLE_CALL_ROUND_LIMIT;
+      // Nothing was answered, so a headless run and a sub-agent must read this as a failed turn.
+      const endUnusable = () => {
+        const text = t("be_conversationLoop.endedAfterUnusableCalls", { count: UNUSABLE_CALL_ROUND_LIMIT });
+        decide({ kind: "early_exit", branch: "unusable-calls", data: { assistantRoundsRun, toolCalls: allToolCalls.length } });
+        callbacks?.onError?.(text, "stream-error");
+        self.history.append({ role: "assistant", content: text, meta: { systemNotice: "stream-error" } });
+        return withServingIdentity({ text, toolCalls: allToolCalls, usage: turnUsage, stopReason: "stream-error" as const });
+      };
       // A successful lookup or activation alone can still reach the cap finalizer. The assistant budget stays fixed.
       if (toolUsesForExecutor.length === 0) {
+        if (keepsMissing && self.guidanceQueue.length === 0) return endUnusable();
         const deliveredSomething =
           pluginOutcome.activatedPluginIds.length > 0 || lookedUpThisRound;
         if (deliveredSomething) round--;
@@ -2102,14 +2125,14 @@ export async function queryLoop(
       const content = contentNow();
       // What the person allowed for the conversation holds whatever came in, but not in a turn that a phone or a job started (owner decision 2026-12-24).
       const conversationAnswers = content.speaks === "person" && (bounds.remoteControllerAuthority === undefined || isRemoteConnection(bounds.remoteControllerAuthority))
-        ? self.conversationAnswers(holdsOnlyFiles(content), !content.files ? undefined : floorFromFileReads(content) ? "own-reads" : "other") : undefined;
+        ? self.conversationAnswers() : undefined;
       setTypedOwnAddresses(effectiveSessionId, typedOwnAddressesIn(self.history.getMessages(), effectiveSessionId));
       const executeOptions = {
           ...(advertisedToolNames ? { advertisedToolNames } : {}),
           onToolResult: async (result) => {
             pendingToolResult = pendingToolResult.then(() => appendToolResult(result));
             await pendingToolResult;
-            await self.activeTurnJournal?.settled();
+            await self.activeTurnJournal?.settledUnlessOnlyRead();
           },
           callbacks: {
             onToolStart: (name, input, meta) => {
@@ -2378,6 +2401,7 @@ export async function queryLoop(
       // A web or extension call the host refused before it ran mixed nothing in, so it does not count for that rule; nor does a helper's answer
       // that holds nothing but what files gave.
       if (tookExternal(toolUsesForExecutor.filter((_, index) => toolResults[index]?.refusedBeforeRun !== true && toolResults[index]?.onlyFileReads !== true))) bounds.onOtherContent("external");
+      if (toolResults.some((result) => result.outsideText)) onOutsideText();
       if (turnTookMemoryContent(self.history.getMessages())
         // The output of a command an earlier turn started.
         || loopsWithOtherCommandContent.has(self) && toolUsesForExecutor.some(({ name }) =>
@@ -2449,6 +2473,7 @@ export async function queryLoop(
           ...(refusedToolCalls === attemptedToolCalls && { allToolCallsRefused: true }),
         });
       }
+      if (keepsMissing && self.guidanceQueue.length === 0) return endUnusable();
       const inputRequiredControls = toolResults.flatMap((toolResult) => {
         const toolUse = toolUsesForExecutor.find((candidate) =>
           candidate.id === toolResult.tool_use_id);

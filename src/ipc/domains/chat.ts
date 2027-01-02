@@ -2162,11 +2162,11 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       }
       // Prune boundaries discarded by this rewind, not those absent after earlier compactions.
       const discarded = history.slice(historyIndex);
-      conversationLoop.getHistory().truncate(historyIndex);
-      const remaining = conversationLoop.getHistory().getMessages() as GenericMessage[];
-      // Drop discarded checkpoint sidecars before saving or load-time recovery may resurrect removed messages.
+      // Persist first. An unreadable sidecar or a failed save must leave the
+      // live history and its quote evidence intact for a retry.
       await memoryManager.sessions.pruneCheckpointsDiscardedByRewind(sessionId, discarded);
-      await memoryManager.sessions.saveSession(sessionId, remaining);
+      await memoryManager.sessions.saveSession(sessionId, history.slice(0, historyIndex));
+      conversationLoop.getHistory().truncate(historyIndex);
       return {
         ok: true,
         text: restorable.text,

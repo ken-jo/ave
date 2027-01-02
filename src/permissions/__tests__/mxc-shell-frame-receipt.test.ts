@@ -27,6 +27,7 @@ function launchShell(options: {
   readonly authorize?: (grant: () => boolean) => Promise<boolean>;
   readonly cwdIdentity?: { realpath: string; dev: string; ino: string };
   readonly signal?: AbortSignal;
+  readonly timeoutMs?: number;
 } = {}) {
   const owner = new PassThrough();
   const written: Buffer[] = [];
@@ -45,7 +46,8 @@ function launchShell(options: {
   const revoke = vi.fn();
   const { completion } = startMxcShellSupervisor(
     { type: "shell-start", requestPath: process.cwd(), requestSha256: "a".repeat(64), cwdIdentity: options.cwdIdentity ?? { realpath: process.cwd(), dev: "1", ino: "2" } },
-    5_000, options.signal, revoke, "test:shell-receipt", { entry: "unit-entry", nodeModules: "unit-modules", isPackaged: false }, options.authorize,
+    options.timeoutMs ?? 5_000, options.signal, revoke, "test:shell-receipt", { entry: "unit-entry", nodeModules: "unit-modules", isPackaged: false }, options.authorize,
+    undefined, 5_000,
   );
   const args = mockSpawn.mock.calls[0]?.[1];
   const generation = Array.isArray(args) ? args[2] : undefined;
@@ -78,6 +80,23 @@ afterEach(async () => {
   vi.mocked(spawn).mockReset();
 });
 
+const settleFrames = async () => { for (let turn = 0; turn < 5; turn += 1) await setImmediate(); };
+
+it.each(["confirms its stop", "never answers"])("ends a start that hangs at the start limit, however long the run may wait, when the supervisor %s", async (ending) => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const { header, key, revoke, hostFrames, finish } = launchShell({ timeoutMs: 905_000 });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(revoke).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(revoke).toHaveBeenCalled();
+    expect(hostFrames()).toEqual(["shell-start", "stop"]);
+    const outcome = await finish(ending === "never answers" ? undefined
+      : encodeMxcFrame({ ...header, type: "stopped", spawnPendingAtCancellation: false }, key, "supervisor"));
+    expect(outcome).toMatchObject({ startFailed: true, cancelled: false, timedOut: false, grantSent: false });
+  } finally { vi.useRealTimers(); }
+});
+
 // These cases stage the host's own cwd as a POSIX identity (realpath plus stat dev and inode), which the macOS route's
 // grant-time recheck compares. A Windows host captures identity as volume serial and file id, so there the staged
 // identity never matches and every grant is withheld for that reason alone, hiding the cases' own checks. The route
@@ -92,6 +111,22 @@ describe.runIf(process.platform !== "win32")("macOS shell grant before user code
     const exit = encodeMxcFrame({ ...header, sequence: 2, type: "exit", exitCode: 197, timedOut: false }, key, "supervisor");
     expect(await finish(exit)).toEqual({ code: 197, timedOut: false, cancelled: false, rejected: false, cleanupUnverified: false, grantSent: true });
     expect(authorize).toHaveBeenCalledOnce();
+  });
+
+  it("counts the run's own limit from the grant", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { header, key, control, revoke, hostFrames, finish } = launchShell({ timeoutMs: 905_000, authorize: (grant) => Promise.resolve(grant()), cwdIdentity: ownCwdIdentity() });
+      await vi.advanceTimersByTimeAsync(4_000);
+      control.push(encodeMxcFrame({ ...header, type: "shell-cwd-verified" }, key, "supervisor"));
+      await settleFrames();
+      expect(hostFrames()).toEqual(["shell-start", "spawn-authorized"]);
+      await vi.advanceTimersByTimeAsync(904_999);
+      expect(revoke).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(20_001);
+      expect(revoke).toHaveBeenCalled();
+      await finish(encodeMxcFrame({ ...header, sequence: 1, type: "stopped", spawnPendingAtCancellation: false }, key, "supervisor"));
+    } finally { vi.useRealTimers(); }
   });
 
   it.each([

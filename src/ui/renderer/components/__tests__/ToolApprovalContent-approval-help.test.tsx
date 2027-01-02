@@ -741,6 +741,17 @@ describe("ToolApprovalContent approval help", () => {
     expect(helpToggle()).toHaveAttribute("aria-expanded", "false");
   });
 
+  it("is open in the first paint when the claim is expected to be granted, and stays so when it is refused", async () => {
+    const ackShown = vi.fn();
+    const claim = vi.fn(async () => "budget-reserved" as const);
+    renderCard(exactRequest(), { guide: { claim, ackShown, release: () => {}, expectsGrant: () => true, revision: 0 }, firstHelpEligible: true });
+    expect(helpToggle()).toHaveAttribute("aria-expanded", "true");
+    await act(async () => {});
+    expect(claim).toHaveBeenCalledTimes(1);
+    expect(helpToggle()).toHaveAttribute("aria-expanded", "true");
+    expect(ackShown).not.toHaveBeenCalled();
+  });
+
   it("stays closed once the person closes the help it opened, even when the guide state changes", async () => {
     const request = exactRequest();
     const onDecide = vi.fn();

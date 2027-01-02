@@ -1,3 +1,4 @@
+import { deferred } from "../../__tests__/support/deferred.js";
 import { afterEach, describe, it, expect, vi, beforeEach } from "vitest";
 import { makeHistoryExceedingEstimateThreshold } from "./conversation-loop-test-helpers.js";
 import { ConversationLoop } from "../conversation-loop.js";
@@ -825,6 +826,28 @@ describe("round-loop token preflight — a turn that grows its own context", () 
   afterEach(() => {
     delete process.env.AVE_DEV_PREFLIGHT_OVERRIDE;
     vi.mocked(compactWithBoundary).mockReset();
+  });
+
+  it("shortens the history only after the turn's journal is on disk, and does not wait for it when nothing is shortened", async () => {
+    const { loop } = await makeToolLoopSetup(100, 0);
+    await loop.runTurn("one answer first", undefined, undefined, { ...userKeyboardTurn() });
+    vi.mocked(compactWithBoundary).mockClear();
+    const written = deferred<void>();
+    const settled = vi.fn(() => written.promise);
+    loop.activeTurnJournal = { settled } as unknown as NonNullable<typeof loop.activeTurnJournal>;
+    const projection = loop.createRequestProjectionContext(loop.resolveToolScope(""), null, undefined, []);
+    loop.lastContextInputTokens = 0;
+    expect(await loop.runPreflightGuard(projection)).toBe(false);
+    expect(settled).not.toHaveBeenCalled();
+
+    loop.lastContextInputTokens = 16_000;
+    const shortened = loop.runPreflightGuard(projection);
+    await vi.waitFor(() => expect(settled).toHaveBeenCalledOnce());
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(compactWithBoundary).not.toHaveBeenCalled();
+    written.resolve();
+    await shortened;
+    expect(compactWithBoundary).toHaveBeenCalledOnce();
   });
 
   it("compacts mid-turn once the accumulated tool results cross the threshold", async () => {

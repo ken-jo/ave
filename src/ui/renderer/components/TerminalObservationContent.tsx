@@ -1,11 +1,13 @@
 import { commandRouteBackendDetail, commandRouteLabel } from "../../../shared/shell-execution-environment.js";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { requestTerminalAt } from "../utils/app-shell-requests.js";
+import { Ban, CircleX } from "lucide-react";
 import { cn } from "../../../lib/utils.js";
 import { useTranslation } from "../../../i18n/react.js";
 import type { TranscriptView } from "../state/transcript-view.js";
 import { KeptDetails } from "./KeptDetails.js";
 import type { EgressDecisionBasis } from "../../../permissions/egress-observation.js";
+import { TOOL_TIMEOUT_POLICY } from "../../../shared/tool-timeout-policy.js";
 import { isEgressGrantScope, type EgressGrantScope } from "../../../shared/egress-grant-scopes.js";
 import {
   OBSERVATION_LIMITS,
@@ -217,6 +219,13 @@ function useRunningClock(runningId: string | undefined): number {
 export type TerminalObservationState = ReturnType<typeof useTerminalObservation>;
 
 /** Read-only command presentation; callers select commands by their authenticated tool identity. */
+/** The one place for the words of a command's state, so the line on top and the command's own row say the same. */
+function commandStatusKey(command: TerminalObservedCommand): string {
+  return command.cleanupUnverified ? "terminalObservation.stopUnconfirmed"
+    : command.status === "running" && command.backgroundShellId ? "terminalObservation.backgroundRunning"
+      : `terminalObservation.status.${command.status}`;
+}
+
 export function TerminalObservationCommands({ observation, commands = observation.commands, view }: {
   observation: TerminalObservationState; commands?: TerminalObservedCommand[]; view?: TranscriptView;
 }) {
@@ -226,17 +235,24 @@ export function TerminalObservationCommands({ observation, commands = observatio
   const now = useRunningClock(running?.id);
   const latest = running ?? commands.at(-1);
   if (!sessionId || (!latest && !error)) return null;
+  const failed = latest?.status === "failed";
+  const unfinished = latest?.status === "cancelled" || latest?.status === "interrupted" || latest?.status === "not-run";
   return (
     <section className="my-2 min-w-0 shrink-0 rounded border px-3 py-2" data-testid="terminal-observation-content"
       aria-label={t("terminalObservation.title")}>
       <div role={error ? "alert" : "status"} data-testid="terminal-observation-live-strip"
         className={cn("flex min-w-0 items-center gap-2 rounded-md bg-agent/(--opacity-subtle) px-2.5 py-1.5 text-dense text-agent",
-          error && "bg-destructive/(--opacity-subtle) text-destructive")}>
-        {!error ? <span aria-hidden="true" className={cn("h-1.5 w-1.5 shrink-0 rounded-full bg-current", running && "ave-working-pulse")} /> : null}
+          unfinished && "bg-warning/(--opacity-subtle) text-warning",
+          (error || failed) && "bg-destructive/(--opacity-subtle) text-destructive")}>
+        {error ? null : failed || unfinished
+          // The sign takes the width of the dot, so the words keep their place.
+          ? (failed ? <CircleX aria-hidden="true" className="-mx-0.75 h-3 w-3 shrink-0" /> : <Ban aria-hidden="true" className="-mx-0.75 h-3 w-3 shrink-0" />)
+          : <span aria-hidden="true" className={cn("h-1.5 w-1.5 shrink-0 rounded-full bg-current", running && "ave-working-pulse")} />}
         <span className="shrink-0 font-medium" data-testid="terminal-observation-status">
           {error ? t(error === "resync-required" ? "terminalObservation.resyncRequired" : "terminalObservation.error")
-            : t(running ? "terminalObservation.running"
-              : latest?.status === "not-run" ? "terminalObservation.notRun" : "terminalObservation.completed")}
+            : running ? t("terminalObservation.running")
+              : latest?.status === "not-run" ? t("terminalObservation.notRun")
+                : latest && (failed || unfinished) ? t(commandStatusKey(latest)) : t("terminalObservation.completed")}
         </span>
         {!error && latest ? <>
           <span aria-hidden="true">·</span>
@@ -269,9 +285,7 @@ export function TerminalObservationCommands({ observation, commands = observatio
               {command.outputAvailability === "withheld-user-input"
                 ? <span className="shrink-0 text-muted-foreground" data-testid="terminal-observation-withheld-marker">{t("terminalObservation.outputWithheldShort")}</span> : null}
               {command.status === "not-run" ? null
-                : <span className="shrink-0 text-muted-foreground">{t(command.cleanupUnverified ? "terminalObservation.stopUnconfirmed"
-                  : command.status === "running" && command.backgroundShellId ? "terminalObservation.backgroundRunning"
-                    : `terminalObservation.status.${command.status}`)}</span>}
+                : <span className="shrink-0 text-muted-foreground">{t(commandStatusKey(command))}</span>}
               <span className="shrink-0 font-mono text-muted-foreground">{elapsedSeconds(command, now)}s</span>
               <span className="flex w-full min-w-0 gap-2 pl-3 text-tiny text-muted-foreground">
                 <span className="min-w-0 flex-1 truncate font-mono" title={command.cwd} data-testid="terminal-observation-cwd">{command.cwd}</span>
@@ -309,7 +323,9 @@ export function TerminalObservationCommands({ observation, commands = observatio
                       <span data-testid="terminal-observation-decision-basis">{t("terminalObservation.decisionBasis", { basis: t(labels.basis) })}</span>
                       <span data-testid="terminal-observation-decision-scope">{t("terminalObservation.decisionScope", { scope: t(labels.scope) })}</span>
                     </div>
-                    {decision.reason ? <p>{decision.reason}</p> : null}
+                    {decision.unansweredHost ? <p>{t("terminalObservation.unanswered", { host: decision.unansweredHost })}</p>
+                      : decision.unaskedHost ? <p>{t("terminalObservation.waitUsedUp", { host: decision.unaskedHost, minutes: TOOL_TIMEOUT_POLICY.commandQuestionWaitMs / 60_000 })}</p>
+                      : decision.reason ? <p>{decision.reason}</p> : null}
                   </li>;
                 })}
               </ul> : null}

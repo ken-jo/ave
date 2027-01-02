@@ -810,9 +810,9 @@ export async function applyBoundaryToSession(
           messageCountAtTrigger: prevMessageCount,
           compactNum: self.compactNum,
         };
-        const existingMeta = self.deps.memoryManager.sessions.loadSessionMetadata(sessionId) ?? {};
-        const updatedMeta = self.deps.memoryManager.sessions.appendCheckpoint(existingMeta, checkpointEntry);
-        await self.deps.memoryManager.sessions.saveSessionMetadata(sessionId, updatedMeta);
+        const { sessions } = self.deps.memoryManager;
+        await sessions.updateSessionMetadata(sessionId, (current) =>
+          sessions.appendCheckpoint(current ?? {}, checkpointEntry));
       } catch (storageErr) {
         log.warn(`applyBoundaryToSession: content-truncated checkpoint persist failed — ${(storageErr as Error).message}`);
       }
@@ -874,12 +874,11 @@ export async function applyBoundaryToSession(
         messageCountAtTrigger: prevMessageCount,
         compactNum: self.compactNum,
       };
-      const existingMeta = self.deps.memoryManager.sessions.loadSessionMetadata(sessionId) ?? {};
-      const updatedMeta = self.deps.memoryManager.sessions.appendCheckpoint(existingMeta, checkpointEntry);
-      await self.deps.memoryManager.sessions.saveSessionMetadata(sessionId, {
-        ...updatedMeta,
+      const { sessions } = self.deps.memoryManager;
+      await sessions.updateSessionMetadata(sessionId, (current) => ({
+        ...sessions.appendCheckpoint(current ?? {}, checkpointEntry),
         summaryPreamble: preamble,
-      });
+      }));
     } catch (storageErr) {
       log.warn(`applyBoundaryToSession: checkpoint persist failed — ${(storageErr as Error).message}`);
     }
@@ -1085,6 +1084,8 @@ export async function runPreflightGuard(
       tracePreflightGuard(self, "skipped", "little-added", { threshold: preflight, armedAbove: hold.armedAbove, estimated, contextTokensIn });
       return false;
     }
+    // Rows of a read may still be on their way to the disk; none of them may meet a history that was rewritten meanwhile.
+    await self.activeTurnJournal?.settled();
     const triggerSource: Exclude<CompactTriggerSource, "manual"> = forceRecover
       ? "force-recover"
       : forceRateLimit

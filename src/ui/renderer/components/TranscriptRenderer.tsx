@@ -41,7 +41,7 @@ import { ToolGroupCard, toolSandboxModes } from "./ToolGroupCard.js";
 import type { ViewModeState } from "./ViewModeBanner.js";
 import { WorkGroup } from "./WorkGroup.js";
 import { PermissionReviewStatusCard } from "./PermissionReviewStatusCard.js";
-import { TranscriptStreamingContext, TurnActionBar } from "./TurnActionBar.js";
+import { TranscriptStreamingContext, TurnActionBar, TurnActionBarPlace } from "./TurnActionBar.js";
 import { useNativeContextMenu } from "../hooks/use-native-context-menu.js";
 import {
   DEFAULT_PROCESSING_DISPLAY_LEVEL,
@@ -315,7 +315,7 @@ function useTranscriptState({
   const records = onOpenRoutine ? scheduleRunRecords : undefined;
   const range = useTranscriptWindow(windowing, turns, currentSessionId,
     [locale, processingDisplayLevel, workGroupsForceOpen, search?.searchHighlight].join("|"), view, records,
-    part => transcriptCopy(transcriptMessages(part ? turns.slice(...part) : turns, processingDisplayLevel, view), !!part, !!onPreviewTarget));
+    part => transcriptCopy(transcriptMessages(part ? turns.slice(...part) : turns, processingDisplayLevel), !!part, !!onPreviewTarget));
   const windowed = !!range;
   const detached = useRef<HTMLDivElement>(null);
   const editBusy = edit?.editBusy ?? false;
@@ -1087,17 +1087,33 @@ function renderTurn({
         // work/final signal. Filtered modes withhold that ambiguous text and
         // reveal it as soon as the round is stamped `final`; guessing here
         // would leak intermediate narration in the modes meant to hide it.
-        if (reveal === idx || shouldShowAssistantEntry(entry, "live", processingDisplayLevel)) {
+        const starting = entry.streaming === true && entry.systemNotice === undefined && !entry.text.trim();
+        const shown = !starting && (reveal === idx || shouldShowAssistantEntry(entry, "live", processingDisplayLevel));
+        // Without steps there is no work group to say that the turn runs. Under a visible answer that line keeps the
+        // place of the action bar.
+        const status = turn.active && ![...entryClassMap.values()].includes("intermediate") ? (
+          <WorkGroup
+            key={`wg-${currentSessionId}:${start}:active-start`}
+            control={control(start, "active-start")}
+            stepCount={0}
+            streaming
+            revision={`${currentSessionId}:${start}:active-start`}
+          >
+            {null}
+          </WorkGroup>
+        ) : null;
+        if (shown) {
           rendered.push(
-            <div key={JSON.stringify([turn.messageKey, "answer", idx - start])} data-chat-entry-index={idx} data-transcript-row={control(idx, "answer", entry).key} className={`min-w-0 w-full max-w-full overflow-x-hidden rounded-lg${ringCls ? ` ${ringCls}` : ""}`}>
+            <div key={JSON.stringify([turn.messageKey, "answer", idx - start])} data-chat-entry-index={idx} data-transcript-row={control(idx, "answer", entry).key} className={`min-w-0 w-full max-w-full overflow-x-clip rounded-lg${ringCls ? ` ${ringCls}` : ""}`}>
               <AssistantCard
                 entry={entry}
                 isStarred={!!stars?.has(idx)}
                 enterId={`entry:${idx}`}
               />
+              {turn.active ? <TurnActionBarPlace>{status}</TurnActionBarPlace> : null}
             </div>
           );
-        }
+        } else if (status) rendered.push(status);
       }
       i++;
       continue;
@@ -1112,7 +1128,7 @@ function renderTurn({
       const canRetry = !hasSteering || (i === lastAssistantIdx && turnStartIdx === lastTurnStartIdx
         && !(latestPromptIsSteering && entry.interrupted) && !entry.terminalError && !entry.systemNotice && !!entry.text.trim());
       rendered.push(
-          <div key={JSON.stringify([turn.messageKey, "answer", idx - start])} data-chat-entry-index={idx} data-transcript-row={control(idx, "answer", entry).key} className={`${ringCls} min-w-0 w-full max-w-full overflow-x-hidden rounded-lg`}>
+          <div key={JSON.stringify([turn.messageKey, "answer", idx - start])} data-chat-entry-index={idx} data-transcript-row={control(idx, "answer", entry).key} className={`${ringCls} min-w-0 w-full max-w-full overflow-x-clip rounded-lg`}>
           <AssistantCard
             entry={entry}
             isStarred={!!stars?.has(idx)}
