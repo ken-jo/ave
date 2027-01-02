@@ -218,6 +218,10 @@ describe("what a paired page may allow of a shell command", () => {
     `bash -c 'git checkout other -- "$X"'`,
     'cd "$X" && git restore settings.json',
     "cd ~/.ave && git restore settings.json",
+    'git log HEAD > "$X"',
+    'git -C "$X" commit -m a',
+    'git commit -m "$(cp a ~/.ave/settings.json)"',
+    'git config core.editor "$X"',
   ])("leaves %s to the computer", (command) => {
     expect(onPage("bash", command)).toBe("open-target");
   });
@@ -247,9 +251,9 @@ describe("what a paired page may allow of a shell command", () => {
     "git archive -o .mcp.json HEAD",
     "git archive -o.mcp.json HEAD",
     "git archive --output=.mcp.json HEAD",
-    "git add .mcp.json",
+    "git diff --output=.mcp.json HEAD",
   ];
-  it.each([...namesSettings, "git mv a .{mcp,x}.json", `bash -c 'git mv a ".mcp".json'`])("leaves %s to the computer, as it names a settings place", (command) => {
+  it.each([...namesSettings, "O=--output=.mcp.json; git log $O", "export O=--output=.mcp.json; git log $O HEAD", "git mv a .{mcp,x}.json", `bash -c 'git mv a ".mcp".json'`])("leaves %s to the computer, as it names a settings place", (command) => {
     expect(onPage("bash", command)).toBe("settings");
   });
   it.each(namesSettings)("leaves the PowerShell command %s to the computer, as it names a settings place", (command) => {
@@ -266,6 +270,10 @@ describe("what a paired page may allow of a shell command", () => {
   it.each([
     "rm *.txt", "rm build/*.js", "rm ./build/*.js", "rm .npmrc", "git clone https://x.y/z", "git config user.name 'A {b}?'",
     "git stash drop stash@{0}", "git config user.email a@b.c && git log --pretty=format:%h", "git worktree add x HEAD~1", `npm run note "don't use git"`, ...harmlessGit,
+    // Everyday work and reads write no file that they name.
+    `git commit -m "$(cat <<'EOF'\nKeep the text\n\nIt costs $5.\nEOF\n)"`, 'git commit -am "$MSG"', "git add *.ts", "git add .mcp.json",
+    'git push origin "$(git branch --show-current)"', 'git push -u origin "$(git branch --show-current)"',
+    "git log $BASE..HEAD", "BASE=$(git merge-base main HEAD); git log $BASE..HEAD", "git diff .mcp.json", 'git add a.ts && git commit -m "$MSG"',
   ])("lets the page answer %s", (command) => {
     expect(onPage("bash", command)).toBeUndefined();
   });
