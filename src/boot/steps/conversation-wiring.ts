@@ -1,3 +1,4 @@
+import { unreadSettingsPath, whenSettingsRead } from "../../data/settings-read-state.js";
 import { surfaceForContents } from "../../main/approval-surfaces.js";
 import { MODEL_CALL_FUNCTION_IDS, type ModelCallFunctionId } from "../../engine/telemetry/model-call-ids.js";
 import { createChatGroupLifecycle } from "../chat-group-lifecycle.js";
@@ -263,7 +264,7 @@ export async function wireConversation(
     }),
   });
   const skillMemory = new SkillMemoryService(new SkillMemoryStore(), {
-    enabled: () => settingsService.get("features")?.automaticSkillMemory === true,
+    enabled: () => unreadSettingsPath() === undefined && settingsService.get("features")?.automaticSkillMemory === true,
     canReviewAttended: () => Boolean(ctx.host.desktop),
     authorizedProject: isAuthorizedWorkspaceProjectRoot,
     loadSkill: (name) => ctx.skillStore.load(name),
@@ -453,8 +454,12 @@ export async function wireConversation(
     settingsService.getSaved("features")?.automaticSkillMemory === true,
     settingsService.getSavedSkillMemoryGeneration(),
   );
-  settingsService.onChanged("features", () => { void syncSkillMemorySetting(); });
-  const initialSkillMemorySetting = syncSkillMemorySetting();
+  let initialSkillMemorySetting: ReturnType<typeof syncSkillMemorySetting> | undefined;
+  whenSettingsRead(() => {
+    settingsService.onChanged("features", () => { void syncSkillMemorySetting(); });
+    initialSkillMemorySetting = syncSkillMemorySetting();
+    return initialSkillMemorySetting;
+  });
   if (!ctx.host.desktop && settingsService.getSaved("features")?.automaticSkillMemory === true) {
     await initialSkillMemorySetting;
   }
@@ -494,7 +499,7 @@ export async function wireConversation(
       || [conversationLoop, ...heldGroupLoops(), sideChatConversationLoop, ...(ctx.paneChatLoops?.all() ?? []), ...routineEngine.liveLoops()]
         .some((loop) => loop.hasActiveTurn()),
   });
-  memoryMaintenanceCoordinator.start();
+  whenSettingsRead(() => memoryMaintenanceCoordinator.start());
 
   // Use a dedicated feature namespace so sub-agent transcripts stay out of the main session list.
   const subAgentMessagingNamespace = openFeatureNamespace("subagent-messaging", undefined, { role: "ordinary" });

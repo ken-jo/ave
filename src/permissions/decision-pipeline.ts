@@ -47,7 +47,7 @@ export interface PermissionDecisionRequest {
   routineTurn?: true;
   automationPause?: { kind: "consecutive" | "total"; reason: string };
   // The canonical key is for policy matching. Envelope membership requires the native resolved runtimePath.
-  paths?: readonly { lexical: string; canonical: string; runtimePath?: string; effect: "read" | "write" }[];
+  paths?: readonly { lexical: string; canonical: string; runtimePath?: string; effect: "read" | "write"; newName?: string }[];
   admissionDenial?: { code: string; reason: string };
   /** A critical-delete floor names the root it deletes in target; its reason may be a sentence. */
   floor?: { code: PermissionFloorCode; reason: string; target?: string; /** Set on an other-principal floor that only the turn's own file reads raised. */ fromFileReads?: true; };

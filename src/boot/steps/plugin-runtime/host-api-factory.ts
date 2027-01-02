@@ -90,9 +90,10 @@ import {
   type ResolveApiKeyPurpose,
   type ResolveApiKeyVendor,
 } from "../../../main/host-api/resolve-api-key.js";
-import { spawnWorker, withWorkerCommand, WorkerNotLaunchableError } from "../../../permissions/worker-spawn.js";
-import { pluginStartLabel, runExtensionStart, turnExtensionStartSession, workerStartKey } from "../../../permissions/extension-start-consent.js";
+import { isUnconfinedPluginCall, spawnWorker, withWorkerCommand, WorkerNotLaunchableError } from "../../../permissions/worker-spawn.js";
+import { extensionStartIdentity, pluginStartLabel, refuseWorkerOfUnconfinedPlugin, runExtensionStart, turnExtensionStartSession, workerStartKey } from "../../../permissions/extension-start-consent.js";
 import { probeExtensionStart } from "../../../permissions/os-sandbox.js";
+import { isMxcExtensionBackendSelected } from "../../../sandbox/wrap-bundled-command.js";
 import { declaredHostDirectoryFloorPierces } from "../../../plugins/sandbox-authority.js";
 import { routeExternalUrl } from "./external-url.js";
 import {
@@ -938,9 +939,20 @@ export function createHostApiFactory(
           ...turnExtensionStartSession(call.sessionId),
           ...(call.abortSignal ? { abortSignal: call.abortSignal } : {}),
         };
+        // What the plugin's own process was made with, not what the plan says now.
+        const pluginUnconfined = isUnconfinedPluginCall();
+        const recheck = () => pluginUnconfined && isMxcExtensionBackendSelected()
+          ? "plugin-unconfined" : probeExtensionStart("worker");
+        const pending = {
+          key: workerStartKey(pluginId, workerSpec.workerId), kind: "worker", recheck,
+          label: `${pluginStartLabel(pluginId, manifest.name)} / ${workerSpec.workerId}`,
+        } as const;
+        if (recheck() === "plugin-unconfined") {
+          refuseWorkerOfUnconfinedPlugin({ ...pending, identity: extensionStartIdentity(workerSpec), cause: "readiness-deadline" });
+          throw new WorkerNotLaunchableError("the plugin was started without a container before the container was ready; turn the plugin off and on to run both isolated");
+        }
         const worker = await runExtensionStart(
-          { key: workerStartKey(pluginId, workerSpec.workerId), kind: "worker", label: `${pluginStartLabel(pluginId, manifest.name)} / ${workerSpec.workerId}`,
-            recheck: () => probeExtensionStart("worker") },
+          pending,
           session,
           (extensionStart) => {
             const start = () => spawnWorker({

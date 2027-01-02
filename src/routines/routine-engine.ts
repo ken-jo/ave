@@ -19,6 +19,7 @@ import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import { routineSummaryOf } from "../shared/routine-summary.js";
 import { routineFailureWithHostDenial, routineToolsBlocked, routineTurnFailure } from "./routine-turn-outcome.js";
 import { redactOutgoingContent } from "../audit/outgoing-dlp.js";
+import { SessionMetadataUnreadableError } from "../memory/session-metadata-read.js";
 const log = createLogger("routine-engine");
 
 export interface Routine {
@@ -343,7 +344,14 @@ export class RoutineEngine {
     const loop = this.deps.createConversationLoop(normalizedInput);
     this.activeLoops.add(loop);
     try {
-      if (input.targetSessionId !== undefined && !(await loop.loadSession(input.targetSessionId))) {
+      let loaded = true;
+      try {
+        if (input.targetSessionId !== undefined) loaded = await loop.loadSession(input.targetSessionId);
+      } catch (error) {
+        if (!(error instanceof SessionMetadataUnreadableError)) throw error;
+        return { routineId: input.id, trigger: input.trigger, summary: "", generatedAt, failureReason: error.message };
+      }
+      if (!loaded) {
         return { routineId: input.id, trigger: input.trigger, summary: "", generatedAt, skipped: "chat-busy" };
       }
       const sessionId = input.targetSessionId ?? await loop.startRoutineConversation(
@@ -356,12 +364,14 @@ export class RoutineEngine {
       let summary = "";
       let failureReason: string | undefined;
       const skippedHostCalls = new Map<string, string>();
+      const refusalNotices = new Set<string>();
       let needsApproval = false;
       try {
         // This turn has no stream, so it does not pass runStreamedTurn's outgoing DLP.
         const redact = (text: string) => redactOutgoingContent(loop.deps.settingsService, text, undefined).input;
         const runRoutineTurn = () => loop.runTurn(redact(input.prePrompt), {
           onToolEnd: (name, result, isError, meta) => {
+            if (isError && meta.refusalNotice !== undefined) refusalNotices.add(meta.refusalNotice);
             if (!isError || !meta.hostDenial || skippedHostCalls.has(meta.toolUseId)) return;
             if (meta.hostDenial === "no-approver") needsApproval = true;
             const notice = meta.hostDenial === HEADLESS_HOST_RULE_REQUIRED_CODE
@@ -387,7 +397,7 @@ export class RoutineEngine {
       }
 
       failureReason = routineFailureWithHostDenial(failureReason, needsApproval);
-      const notices = [...skippedHostCalls.values()];
+      const notices = [...refusalNotices, ...skippedHostCalls.values()];
       return {
         routineId: input.id,
         trigger: input.trigger,

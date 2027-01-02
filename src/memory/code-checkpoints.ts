@@ -4,7 +4,7 @@ import { constants } from "node:fs";
 import { lstat, open, readdir, realpath, unlink } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { z } from "zod";
-import { openFeatureNamespace, writeNewNamespaceFile } from "../main/storage/feature-namespace.js";
+import { openFeatureNamespace, writeFileAtomicAtPath, writeNewNamespaceFile } from "../main/storage/feature-namespace.js";
 import { sameFileIdentity } from "../lib/file-identity.js";
 import { renameFile, renameFileOnce, retryOnFileLock } from "../lib/transient-fs-lock-retry.js";
 import { CODE_CHECKPOINT_POLICY } from "../shared/code-rewind.js";
@@ -458,7 +458,11 @@ async function save(turns: Turn[], retained?: Turn): Promise<void> {
   }
   await verifyNamespace();
   const staged = [...stagedFiles].filter(([, dir]) => dir === namespace.dir).map(([path]) => path);
-  await namespace.writeJson(FILE_NAME, { version: 2, turns, ...(staged.length > 0 ? { staged } : {}) });
+  // loadLedger owns validation, quarantine and migration of this bounded
+  // store. A legacy ledger may exceed the generic home input limit. Do not
+  // synchronously parse it a second time while committing the new index.
+  const body = JSON.stringify({ version: 2, turns, ...(staged.length > 0 ? { staged } : {}) }, null, 2);
+  await writeFileAtomicAtPath(join(namespace.dir, FILE_NAME), `${body}\n`);
   for (const [key, pending] of pendingUnavailable) if (pending.dir === namespace.dir) pendingUnavailable.delete(key);
   for (const [key, step] of finishedSteps) if (step.dir === namespace.dir) finishedSteps.delete(key);
   await sweepImages(turns).catch((error: unknown) => log.warn("checkpoint image cleanup failed: %s", (error as Error).message));

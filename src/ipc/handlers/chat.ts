@@ -53,6 +53,7 @@ import {
   runStreamedTurn,
   type ConversationStreamEventSink,
 } from "./chat-stream.js";
+import { metadataIfReadable } from "../../memory/session-metadata-read.js";
 
 const log = createLogger("chat");
 
@@ -421,6 +422,8 @@ export interface ChatSendContext {
   /** Host-owned remote-controller authority; external payloads cannot supply it. */
   remoteControllerAuthority?: RemoteControllerAuthority;
   queueAdmission?: ConversationInputAdmission;
+  /** The host goes on with the goal of the chat; the transcript shows this text. */
+  continuesGoal?: { displayText: string };
   /** The owner typed this text in a window of their own computer that shows this one. */
   typedAfar?: boolean;
   /** Host-owned cancellation from admission and, when present, the public-turn owner. */
@@ -500,7 +503,7 @@ export async function handleChatSend(
         return { ok: false, error: "remote-controller-revoked" };
       }
       if (ctx.queueAdmission && !ctx.queueAdmission.canEnter()) return { ok: false, error: "queue-blocked" };
-      const displayText = ctx.queueAdmission?.displayText ?? expanded.displayText;
+      const displayText = ctx.queueAdmission?.displayText ?? ctx.continuesGoal?.displayText ?? expanded.displayText;
       // No await may separate the last authority check from the model effect.
       if (!isRemoteControllerAuthorityCurrent(ctx.remoteControllerAuthority)) {
         return { ok: false, error: "remote-controller-revoked" };
@@ -518,6 +521,7 @@ export async function handleChatSend(
         {
           settingsService: deps.settingsService,
           ...(ctx.queueAdmission ? { hostSubmitted: true as const, queueDelivery: ctx.queueAdmission.delivery } : {}),
+          ...(ctx.continuesGoal ? { hostSubmitted: true as const, continuesGoal: true as const } : {}),
           typedAddresses: ctx.queueAdmission?.typedAddresses ?? parsed.payload.typedAddresses ?? [],
           ...(typedText ? { typedText: typedText.map(text => redactOutgoingDisplayText(deps.settingsService, text)) } : {}),
           attachments: validated,
@@ -525,7 +529,7 @@ export async function handleChatSend(
           ...(inputOrigin === "user-keyboard" ? {
             keyboard: { intent: ctx.keyboardIntent, sessionId: expectedSessionId },
           } : {}),
-          ...(inputOrigin === "user-keyboard" || inputOrigin === "queue-auto"
+          ...((inputOrigin === "user-keyboard" || inputOrigin === "queue-auto") && !ctx.continuesGoal
             ? { suggestionInput: displayText ?? input, afterCompletion: completion.afterPublish } : {}),
           ...(displayText === undefined ? {} : { displayText }),
           ...((inputOrigin === "user-keyboard" && userActivation === true || ctx.remoteControllerAuthority !== undefined)
@@ -601,6 +605,9 @@ export async function handleChatSessions(
   const kind = isSessionListKindFilter(opts?.kind) ? opts.kind : "main";
   const families = requestedSessionFamilies(opts?.families);
   const routineId = typeof opts?.routineId === "string" ? opts.routineId : undefined;
+  const store = memoryManager.sessions;
+  const list = await store.prepareSessionListPage?.(limit) ?? store.listSessionsPage.bind(store);
+  if (memoryManager.sessions !== store) throw new Error("Session store changed while listing");
   const requestedProjectRoot = normalizeProjectString(opts?.projectRoot, MAX_PROJECT_ROOT_CHARS);
   const resolvedProject = requestedProjectRoot ? resolveAuthorizedWorkspaceProject(requestedProjectRoot) : undefined;
   const projectRoot = resolvedProject
@@ -609,8 +616,7 @@ export async function handleChatSessions(
       : "__ave_unauthorized_project_root__"
     : undefined;
   const includeUnscoped = resolvedProject?.authorized === true && resolvedProject.project?.isDefault === true;
-  const sessions = withLocalityDecision(() => memoryManager.sessions
-    .listSessionsPage({ kind: families ? "all" : kind, ...(routineId ? { routineId } : {}), ...(projectRoot ? { projectRoot } : {}), ...(includeUnscoped ? { includeUnscoped: true } : {}), limit, ...(before ? { before } : {}), ...(beforeId ? { beforeId } : {}), ...(after ? { after } : {}) })
+  const sessions = withLocalityDecision(() => list({ kind: families ? "all" : kind, ...(routineId ? { routineId } : {}), ...(projectRoot ? { projectRoot } : {}), ...(includeUnscoped ? { includeUnscoped: true } : {}), limit, ...(before ? { before } : {}), ...(beforeId ? { beforeId } : {}), ...(after ? { after } : {}) })
     .flatMap((s): SessionListRow[] => {
       // Strip legacy default-project tags at the read boundary so they cannot become named sidebar projects.
       const isLegacyDefaultTagged = Boolean(s.projectRoot) && isDefaultWorkspaceRoot(s.projectRoot!);
@@ -1150,7 +1156,7 @@ export function handleChatSessionHistory(deps: IpcDeps, sessionId: string, befor
   let projectRoot: string | undefined;
   let projectName: string | undefined;
   try {
-    const meta = memoryManager.sessions.loadSessionMetadata(sessionId);
+    const meta = metadataIfReadable(memoryManager.sessions.readSessionMetadataStrict(sessionId));
     if (meta) {
       sessionKind = meta.sessionKind ?? "main";
       sessionTitle = meta.title;

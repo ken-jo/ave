@@ -3,6 +3,7 @@ import { hostExecutable } from "./host-resources.js";
 // Executable paths are execution grants accepted only from the native picker, never from renderer input.
 import { constants as fsConstants, promises as fs } from "node:fs";
 import { isAbsolute, join, resolve, win32 } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { mainDir } from "./main-paths.js";
 import type { AcpSubscriptionProviderId } from "../shared/acp-subscription.js";
 import {
@@ -542,6 +543,8 @@ function sanitizeConfig(value: unknown): PersistedAcpSubscriptionRuntimeConfig {
   return { version: CONFIG_VERSION, executables };
 }
 
+const configOptions = { validate: (raw: unknown) => isDeepStrictEqual(raw, sanitizeConfig(raw)) };
+
 export class AcpSubscriptionRuntimeConfigStore {
   private readonly enqueueWrite = createSerialQueue();
 
@@ -550,7 +553,7 @@ export class AcpSubscriptionRuntimeConfigStore {
   ) {}
 
   async getExecutable(provider: AcpSubscriptionProviderId): Promise<string | null> {
-    const config = sanitizeConfig(await this.namespace.readJson(CONFIG_FILE, EMPTY_CONFIG));
+    const config = sanitizeConfig(await this.namespace.readJson(CONFIG_FILE, EMPTY_CONFIG, configOptions));
     return config.executables[provider] ?? null;
   }
 
@@ -575,8 +578,8 @@ export class AcpSubscriptionRuntimeConfigStore {
     change: (config: PersistedAcpSubscriptionRuntimeConfig) => PersistedAcpSubscriptionRuntimeConfig,
   ): Promise<void> {
     await this.enqueueWrite(async () => {
-      const current = sanitizeConfig(await this.namespace.readJson(CONFIG_FILE, EMPTY_CONFIG));
-      await this.namespace.writeJson(CONFIG_FILE, sanitizeConfig(change(current)));
+      const current = sanitizeConfig(await this.namespace.readJson(CONFIG_FILE, EMPTY_CONFIG, configOptions));
+      await this.namespace.writeJson(CONFIG_FILE, sanitizeConfig(change(current)), configOptions);
     });
   }
 }

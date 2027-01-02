@@ -13,7 +13,8 @@ function record() {
 }
 
 it.each([
-  ["a schedule waking an open chat, or a goal revival", { inputOrigin: "agent-message", hostSubmitted: true }],
+  ["a schedule waking an open chat", { inputOrigin: "agent-message", hostSubmitted: true }],
+  ["a goal revival", { inputOrigin: "queue-auto", continuesGoal: true, hostSubmitted: true }],
   ["a sub-agent report", { inputOrigin: "agent-message", hostInjectionId: "report" }],
   ["a command-line turn", { inputOrigin: "user-keyboard" }],
 ] as const)("redacts %s before the model or any surface sees it", async (_name, options) => {

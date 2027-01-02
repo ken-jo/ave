@@ -3,6 +3,7 @@ import { describe, it, expect, vi } from "vitest";
 import { ConversationLoop } from "../conversation-loop.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { makeBasicConversationLoopDeps } from "./support/conversation-loop-fixtures.js";
+import { storedMetadata } from "../../__tests__/support/stored-metadata.js";
 
 const FAKE_DISK_MESSAGES = [
   { role: "user" as const, content: [{ type: "text" as const, text: "q1" }] },
@@ -26,9 +27,9 @@ function makeLoop(
     sessions: {
       saveSession: vi.fn(async (id: string, msgs: unknown[]) => { savedSessions.set(id, msgs); }),
       saveSessionMetadata: vi.fn(async (id: string, meta: unknown) => { savedMetadata.set(id, meta); }),
-      loadSessionMetadata: vi.fn((_id: string) => {
-        if (!metaCheckpoints) return null;
-        return { checkpoints: metaCheckpoints };
+      readSessionMetadataStrict: vi.fn((_id: string) => {
+        if (!metaCheckpoints) return storedMetadata(null);
+        return storedMetadata({ checkpoints: metaCheckpoints });
       }),
       loadToolResultArtifact: vi.fn(() => null),
       rehydrateToolResultArtifacts: vi.fn((_sessionId: string, messages: unknown[]) => messages,

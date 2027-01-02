@@ -5,12 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MemoryManager } from "../../memory/memory-manager.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { storedMetadata } from "../../__tests__/support/stored-metadata.js";
 
 // Transcript ownership requires a subagent session with this exact host-recorded origin.
 function runnerWith(metadataById: Record<string, unknown>) {
   const subAgentMemoryManager = {
     sessions: {
-      loadSessionMetadata: vi.fn((id: string) => metadataById[id] ?? null),
+      readSessionMetadataStrict: vi.fn((id: string) => storedMetadata(metadataById[id])),
     },
   };
   return new SubAgentRunner({ subAgentMemoryManager } as never);
@@ -73,12 +74,12 @@ describe("SubAgentRunner.isPersistedSpawnOfOrigin", () => {
 
   it("rejects malformed ids without touching storage", () => {
     const metadata = { [CHILD]: { sessionKind: "subagent", originSessionId: PARENT } };
-    const subAgentMemoryManager = { sessions: { loadSessionMetadata: vi.fn(() => metadata[CHILD]) } };
+    const subAgentMemoryManager = { sessions: { readSessionMetadataStrict: vi.fn(() => storedMetadata(metadata[CHILD])) } };
     const runner = new SubAgentRunner({ subAgentMemoryManager } as never);
 
     expect(runner.isPersistedSpawnOfOrigin("../escape", CHILD)).toBe(false);
     expect(runner.isPersistedSpawnOfOrigin(PARENT, "../escape")).toBe(false);
     expect(runner.isPersistedSpawnOfOrigin("", "")).toBe(false);
-    expect(subAgentMemoryManager.sessions.loadSessionMetadata).not.toHaveBeenCalled();
+    expect(subAgentMemoryManager.sessions.readSessionMetadataStrict).not.toHaveBeenCalled();
   });
 });

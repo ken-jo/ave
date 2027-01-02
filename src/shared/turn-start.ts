@@ -7,7 +7,7 @@ import type { TurnContent } from "./turn-content.js";
  */
 export interface TurnStart {
   /** The turn of a helper takes this over from its caller. "helper-report": the host woke the conversation with the report of its own
-   * helper, which took in nothing but files. "message" is none of the others: also a stage, a continued goal,
+   * helper, which took in nothing but files. "message" is none of the others: also a stage,
    * a job from another computer and a routine that the person started by hand. Give these their own names before a rule tells them apart. */
   readonly startedBy: "command-line" | "schedule" | "helper-report" | "message";
   /** "window": only a window that shows the chat at that moment can take a card. "nobody": the host has no place to ask. */

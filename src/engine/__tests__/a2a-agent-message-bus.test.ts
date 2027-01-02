@@ -136,6 +136,19 @@ function createHarness(options: {
 }
 
 describe("A2A agent message bus", () => {
+  it("retries a locked mailbox without rewriting an unsupported version or clearing its tree budgets", async () => {
+    const namespace = createInMemoryNamespace();
+    vi.spyOn(namespace.handle, "readJson")
+      .mockRejectedValueOnce(new Error("mailbox-read-failed"))
+      .mockResolvedValueOnce({ version: 99, entries: [], trees: [] });
+    const write = vi.spyOn(namespace.handle, "writeJson");
+    const mailbox = new A2AAgentMessageMailbox(namespace.handle);
+    await expect(mailbox.peekWithDiagnostics(RECIPIENT)).rejects.toThrow("mailbox-read-failed");
+    await expect(mailbox.peekWithDiagnostics(RECIPIENT)).rejects.toThrow("agent-mailbox-unsupported-version");
+    expect(write).not.toHaveBeenCalled();
+    await expect(mailbox.peekWithDiagnostics(RECIPIENT)).resolves.toMatchObject({ entries: [] });
+  });
+
   it("stores before active delivery, masks DLP data, propagates a host causal hop, and acknowledges only on injection", async () => {
     const harness = createHarness();
     const secret = "ghp_" + "a".repeat(24);

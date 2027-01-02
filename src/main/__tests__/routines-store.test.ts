@@ -3,7 +3,7 @@ import { TEST_OWNER } from "./routines-fixture.js";
 import { withRoutinesStore } from "./support/routines-store.js";
 import { describe, it, expect, vi } from "vitest";
 import { deferred, withTz } from "../../__tests__/test-helpers.js";
-import { mkdirSync, symlinkSync, unlinkSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, unlinkSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { homedir, platform } from "node:os";
 import { RoutinesStore, MAX_PERSISTED_ROUTINES, MAX_LLM_SESSION_ROUTINES, MAX_CRON_EXPR_LENGTH, MAX_ROUTINE_SOURCE_LENGTH, MAX_ROUTINE_FAILURE_REASON_LENGTH } from "../routines-store.js";
@@ -990,20 +990,46 @@ describe("RoutinesStore workspace scope revocation", () => {
 });
 
 describe("RoutinesStore v2 — corrupt routines.json recovery", () => {
-  it("backs up corrupt JSON as .corrupt-<ts>-<random>.bak and starts empty", withRoutinesStore(async ({ store, dir }) => {
-    writeFileSync(join(dir, "routines.json"), "{ this is not json", "utf-8");
+  const deletion = { chatId: "092d865f-192a-48ae-8603-8a838c39d4dc", choice: "keep", scheduleIds: [] };
+  for (const [label, damaged] of [
+    ["syntax", "{ this is not json"],
+    ["envelope", "null"],
+    ["version", JSON.stringify({ version: 3, routines: [] })],
+    ["routines", JSON.stringify({ version: 2, routines: {} })],
+    ["delivery queue", JSON.stringify({ version: 2, routines: [], pendingChatDeliveries: [null] })],
+    ["deletion queue", JSON.stringify({ version: 2, routines: [], pendingChatDeletions: null })],
+    ["duplicate deletion", JSON.stringify({ version: 2, routines: [], pendingChatDeletions: [deletion, deletion] })],
+    ["invalid deletion", JSON.stringify({ version: 2, routines: [], pendingChatDeletions: [
+      { ...deletion, choice: "delete", deleteScheduleIds: ["unrelated"] },
+    ] })],
+  ] as const) {
+    it(`blocks writes and deletion recovery on damaged ${label} without stopping startup`, withRoutinesStore(async ({ store, dir }) => {
+      const file = join(dir, "routines.json");
+      const add = () => store.add({ ...TEST_OWNER,
+        trigger: "schedule",
+        execution: "notification-only",
+        schedule: { at: futureIso() },
+        notificationTitle: "original",
+      });
+      const added = await add();
+      const intact = readFileSync(file);
+      writeFileSync(file, damaged);
 
-    const added = await store.add({ ...TEST_OWNER,
-      trigger: "schedule",
-      execution: "notification-only",
-      schedule: { at: futureIso() },
-      notificationTitle: "recovered",
-    });
-    expect(store.listActive().map((r) => r.id)).toEqual([added.id]);
+      await expect(add()).rejects.toThrow();
+      expect(store.listActive()).toEqual([]);
+      await expect(store.load()).rejects.toThrow();
+      await expect(store.recoverScheduleChatProvisioning()).resolves.toBeUndefined();
+      const recover = vi.fn();
+      await expect(store.recoverChatDeletions(recover, () => true)).rejects.toThrow();
+      expect(recover).not.toHaveBeenCalled();
+      expect(readFileSync(file, "utf8")).toBe(damaged);
+      expect(readFileSync(`${file}.damaged.bak`, "utf8")).toBe(damaged);
 
-    const backups = readdirSync(dir).filter((f) => /^routines\.json\.corrupt-\d+-[0-9a-f]{8}\.bak$/.test(f));
-    expect(backups).toHaveLength(1);
-  }));
+      writeFileSync(file, intact);
+      await store.load();
+      expect(store.listActive().map((r) => r.id)).toEqual([added.id]);
+    }));
+  }
 });
 
 describe("persisted missing-plugin status validation", () => {

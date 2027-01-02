@@ -25,7 +25,7 @@ owns state transitions. The following table defines the legacy start guard:
 | `off` | `none` | Existing opt-out behavior and privacy checks. |
 | `checking` | `none` | A per-holder candidate, or boot's bounded container start check (see below). Refuse until it settles. |
 | `ready` | `mxc` | Refuse legacy transport; only the explicit native entry may proceed. |
-| `unavailable` | `none` | Preserve settled initial degraded-host behavior and privacy/approval checks; no confinement relaxation. An expired readiness deadline settles here with reason `readiness-deadline` and takes the same per-start ask as any other no-backend start (owner decision 2026-11-25). |
+| `unavailable` | `none` | Preserve settled initial degraded-host behavior and privacy/approval checks; no confinement relaxation. An expired readiness deadline settles here with reason `readiness-deadline` and takes the same per-start ask as any other no-backend start (owner decision 2026-11-25). If the boot's own check passes after that deadline, this one record becomes `ready` (see below). |
 | `rejected` | `none` | Refuse; an admitted-ancestor or cancelled selection cannot become an unconfined start. |
 
 The native entry always requires `ready` plus `mxc`. A checking record
@@ -37,6 +37,18 @@ checking plan, and the check ends within `mxcExtensionReadinessMs` at the
 probe's result or `readiness-deadline`, so no extension start sees it. Outside
 that bounded transition `checking` is the per-holder resolver's transient
 candidate.
+
+One settled record can still change: when the same boot check answers
+`available` after its deadline, and the run, the relay and the launcher are
+still the ones it checked, `unavailable` with reason `readiness-deadline`
+becomes `ready`. The change only leads into the container, never out of it.
+Starts from then on use the native entry. A start that was waiting for an
+answer runs there without a card, and an approval given for a start without
+isolation is not used again. Running extensions keep the start they had. A
+worker of a plugin that runs without a container has no container to join: it is
+refused, and a notice tells the person to turn the plugin off and on. A plugin
+start that began before the change and has not made its process yet begins
+again once, from its preparation.
 
 Republishing the substrate for an unrelated change, such as the shell probe
 settling, keeps the identical extension plan object. Admission receipts and live

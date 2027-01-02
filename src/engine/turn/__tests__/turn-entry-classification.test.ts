@@ -225,8 +225,8 @@ const CLASSIFIED: Record<string, Classified> = {
     classification: "settings and permission commands: the record is spent on one command with its arguments, never bound, so it cannot start a turn",
   },
   "ipc/domains/chat.ts": {
-    sites: { runStreamedTurn: 5, userKeyboardLiteral: 4, runTurn: 1, queueUserGuidance: 1, queueGuidance: 1, sendWithKeyboardProof: 4, receiveUserKeyboardIntent: 4 },
-    classification: "chat.guide: user guidance only with a consumed gesture, otherwise other-principal guidance. Edit-resend, continue (incl. resume-interrupted) and retry-effort: refused without a consumed gesture, else a user turn carrying the minted intent (a staged envelope replays under its staged origin). Branch-from-checkpoint: holds the checked click as a single-use grant for that branch's auto-continue. The natural-language schedule request is the user's turn: preload consumes the submit gesture and the desktop chat command path mints the intent. Session-goal revival and the parent mailbox turn use agent-message. Waking a linked or first-run reserved chat in an open tile is a host-submitted agent-message turn with session authority withheld. Queue sends preserve their app or automatic origin. The first compatible group of a verified interrupt can use its consumed keyboard gesture for a plain send",
+    sites: { runStreamedTurn: 4, userKeyboardLiteral: 4, runTurn: 1, queueUserGuidance: 1, queueGuidance: 1, sendWithKeyboardProof: 4, receiveUserKeyboardIntent: 4 },
+    classification: "chat.guide: user guidance only with a consumed gesture, otherwise other-principal guidance. Edit-resend, continue (incl. resume-interrupted) and retry-effort: refused without a consumed gesture, else a user turn carrying the minted intent (a staged envelope replays under its staged origin). Branch-from-checkpoint: holds the checked click as a single-use grant for that branch's auto-continue. The natural-language schedule request is the user's turn: preload consumes the submit gesture and the desktop chat command path mints the intent. The parent mailbox turn uses agent-message. Session-goal revival goes through the same send as the queue. Waking a linked or first-run reserved chat in an open tile is a host-submitted agent-message turn with session authority withheld. Queue sends preserve their app or automatic origin. The first compatible group of a verified interrupt can use its consumed keyboard gesture for a plain send",
   },
   "ipc/domains/permissions.ts": {
     sites: { userKeyboardLiteral: 2 },
@@ -286,7 +286,7 @@ const CLASSIFIED: Record<string, Classified> = {
   },
   "main/session-goal-revival.ts": {
     sites: { runTurn: 2 },
-    classification: "session goal revival: delegates to the chat domain's agent-message turn",
+    classification: "session goal revival: delegates to the chat domain, as a message of that chat",
   },
   "main/windows-paths/query-core.ts": {
     sites: { computedCall: 1 },

@@ -70,18 +70,26 @@ describe("SuggestionLedger", () => {
 
   it("ignores damaged entries when it loads, and keeps the rest", async () => {
     await mkdir(dir, { recursive: true });
-    await writeFile(join(dir, "suggestions.json"), JSON.stringify({
+    const path = join(dir, "suggestions.json");
+    const original = JSON.stringify({
       version: 1,
       accepted: {
         fixturemail: { "overlay:fresh": NOW - DAY, "overlay:stale": NOW - 31 * DAY, "overlay:bad": "yesterday" },
         fixtureep: "not an object",
       },
-    }));
+    });
+    await writeFile(path, original);
     const l = ledger();
     await l.load();
     expect(l.isLimited("fixturemail", "overlay:fresh", NOW)).toBe(true);
     expect(l.isLimited("fixturemail", "overlay:stale", NOW)).toBe(false);
     expect(l.isLimited("fixturemail", "overlay:bad", NOW)).toBe(false);
+    l.record("fixturemail", "overlay:new", NOW);
+    await l.flush();
+    expect(await readFile(`${path}.damaged.bak`, "utf8")).toBe(original);
+    expect(JSON.parse(await readFile(path, "utf8")).accepted).toEqual({
+      fixturemail: { "overlay:fresh": NOW - DAY, "overlay:new": NOW },
+    });
   });
 
   it("prunes expired entries from the file on the next write", async () => {

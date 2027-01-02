@@ -1,3 +1,4 @@
+import { whenSettingsRead } from "../data/settings-read-state.js";
 import { abortRunningTurnsForExit } from "../engine/turn/turn-journal.js";
 import { HostExitAbortError } from "../shared/host-exit-abort.js";
 import { sealToolInvocations, closeToolInvocations } from "../tools/invocation-ledger.js";
@@ -100,7 +101,7 @@ export function assembleAppServices(
     pluginWindows: ctx.host.desktop?.pluginWindows,
     forgetPluginAuthPartitionsService,
     listPluginAuthPartitionsService,
-    startRoutinesScheduler: () => ctx.routinesScheduler.start(),
+    startRoutinesScheduler: () => whenSettingsRead(() => ctx.routinesScheduler.start()),
     startWorkBoardDueSoon: ctx.startWorkBoardDueSoon,
     startAlerts: () => ctx.alertsService.start(),
     finalizeBackgroundShellsForExit,

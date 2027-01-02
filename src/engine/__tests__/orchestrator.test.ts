@@ -37,6 +37,7 @@ import { MODEL_CALL_FUNCTION_IDS } from "../telemetry/model-call-ids.js";
 import { recordModelCallUsage } from "../telemetry/model-call-usage.js";
 import type { ConversationLoopDeps, RunTurnOptions, TurnCallbacks } from "../turn/types.js";
 import { makeConversationLoopDeps } from "./conversation-loop-test-helpers.js";
+import { metadataIfReadable } from "../../memory/session-metadata-read.js";
 
 vi.mock("../llm/provider-factory.js", async (original) => ({
   ...await original<typeof import("../llm/provider-factory.js")>(),
@@ -965,7 +966,7 @@ describe("a sub-agent gets its model by its task", () => {
     expect(asked.map(({ state }) => JSON.parse(state) as unknown)).toEqual([{ message: TASK }]);
     expect(models).toEqual([EASY]);
     expect(frames.at(-1)).toMatchObject({ name: EASY, pick: { first: { reason: "easy", probability: 0.93 } } });
-    expect(sessions.loadSessionMetadata(childSessionId)).toMatchObject({ chatRoute: { model: EASY }, modelPick: { first: { reason: "easy" } } });
+    expect(metadataIfReadable(sessions.readSessionMetadataStrict(childSessionId))).toMatchObject({ chatRoute: { model: EASY }, modelPick: { first: { reason: "easy" } } });
     expect(runner.listPersistedSpawnsForOrigin(ORIGIN)).toMatchObject([{ childSessionId, model: { name: EASY } }]);
     expect(recordModelCallUsage).toHaveBeenCalledWith(expect.objectContaining({ functionId: MODEL_CALL_FUNCTION_IDS.orchestrator }));
 
@@ -976,6 +977,32 @@ describe("a sub-agent gets its model by its task", () => {
     await spawn();
     expect(models.at(-1)).toBe(HARD);
     expect(llm).toEqual(saved);
+  });
+
+  it.each([
+    [429, "TASK_STATE_FAILED"],
+    [503, "TASK_STATE_INPUT_REQUIRED"],
+  ] as const)("keeps the easy model's %i in the turn when the hard model returns 503", async (status, expected) => {
+    const { models, runner, spawn, sessions, callTool, script } = await delegating();
+    callTool("a");
+    const { childSessionId } = await spawn({ maxRounds: 1 });
+    expect(models).toEqual([EASY]);
+    const failure = (statusCode: number): StreamEvent => {
+      const error = statusCode === 429 ? "Too many requests" : "Service unavailable";
+      return { type: "error", error, providerError: { origin: "provider", statusCode, isRetryable: true, messagePreview: error } };
+    };
+    for (const code of [status, 503]) {
+      for (let i = 0; i < 5; i++) script.push([failure(code)]);
+    }
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"], shouldAdvanceTime: true, advanceTimeDelta: 100 });
+    try {
+      const result = await runner.resume(childSessionId, "Continue.", "Search", undefined, ORIGIN, "two");
+      expect(result).toMatchObject({ ok: false, stopReason: "stream-error", toolCallCount: 0 });
+      expect(models.slice(1)).toEqual([EASY, EASY, EASY, EASY, EASY, HARD, HARD, HARD, HARD, HARD]);
+      expect(metadataIfReadable(sessions.readSessionMetadataStrict(childSessionId))?.subAgentTaskState).toBe(expected);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("offers the same tools on either model", async () => {
@@ -992,7 +1019,7 @@ describe("a sub-agent gets its model by its task", () => {
     for (const id of ["a", "b", "c"]) callTool(id);
     const { childSessionId } = await spawn({ maxRounds: 3 });
     expect(models).toEqual([EASY, EASY, EASY]);
-    await vi.waitFor(() => { expect(sessions.loadSessionMetadata(childSessionId)?.modelPick?.raised?.reason).toBe("tools-failed"); }, WAIT);
+    await vi.waitFor(() => { expect(metadataIfReadable(sessions.readSessionMetadataStrict(childSessionId))?.modelPick?.raised?.reason).toBe("tools-failed"); }, WAIT);
     // The row names the model that did the work so far.
     expect(runner.listPersistedSpawnsForOrigin(ORIGIN)).toMatchObject([{ model: { name: EASY } }]);
     await runner.resume(childSessionId, "Go on.", "Search", undefined, ORIGIN, "two");
@@ -1087,7 +1114,7 @@ describe("a sub-agent gets its model by its task", () => {
     sections.decisionModels = [service(entry)];
     const { childSessionId } = await spawn(outside);
     expect(asked).toEqual([]);
-    expect(sessions.loadSessionMetadata(childSessionId)?.modelPick?.first).toMatchObject({ reason: "outside-text", model: HARD });
+    expect(metadataIfReadable(sessions.readSessionMetadataStrict(childSessionId))?.modelPick?.first).toMatchObject({ reason: "outside-text", model: HARD });
     sections.decisionModels = [service(entry, { resultsConsentedAt: "2026-12-01T00:00:00.000Z" })];
     await spawn(outside);
     sections.decisionModels = [entry];
@@ -1119,7 +1146,7 @@ describe("a sub-agent gets its model by its task", () => {
     script.push(delegate());
     await send(parent, "Good, hand it out.");
     expect(messages()).toEqual(["Clean up.", TASK]);
-    const child = sessions.loadSessionMetadata(runner.listPersistedSpawnsForOrigin(parent.getSessionId())[0]?.childSessionId ?? "");
+    const child = metadataIfReadable(sessions.readSessionMetadataStrict(runner.listPersistedSpawnsForOrigin(parent.getSessionId())[0]?.childSessionId ?? ""));
     expect(child?.modelPick?.first?.reason).toBe("outside-text");
   });
 

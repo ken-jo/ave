@@ -2,17 +2,23 @@ import { canCreateSymlinks } from "../../../__tests__/support/symlink-capability
 /** Check namespace permissions, atomic writes, read defaults, child directories, and traversal rejection.
  * POSIX mode assertions do not apply on Windows. */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { mkdtempSync, statSync, writeFileSync, readdirSync, existsSync, symlinkSync, readFileSync, lstatSync, mkdirSync, promises as fs, renameSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { mkdtempSync, statSync, writeFileSync, readdirSync, existsSync, symlinkSync, readFileSync, lstatSync, mkdirSync, promises as fs, renameSync, chmodSync, utimesSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
+import { movedStamps, otherFiles } from "../../../__tests__/support/moved-file.js";
 import {
   openFeatureNamespace,
-  readJsonFile,
+  removeDamageCopy,
+  prepareJsonWrite,
+  storageNoticeFile,
+  observeStorageNotices,
+  readStoredJson,
   replaceNamespaceFile,
   writeJsonAtomic,
   writeAuthorityFileAtomicAtPath,
   writeFileAtomicAtPath,
 } from "../feature-namespace.js";
+import { assertBoundAtomicWrite } from "../../../lib/atomic-file.js";
 import * as windowsRename from "../../../lib/windows-write-through-rename.js";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { ensureAveHomePrivate } from "../../../shared/ave-home.js";
@@ -50,6 +56,32 @@ describe("feature-namespace", () => {
       process.env.AVE_HOME = prevAveHome;
     }
     await cleanupTmpDir(tempDir);
+  });
+
+  it("reopens and rebuilds a memory graph larger than the protected home input limit", async () => {
+    const { buildGraph, LOCAL_NAMESPACE } = await import("../../memory-map/graph.js");
+    const { readStoredGraph, readStoredVectorCache } = await import("../../memory-map/stored-graph.js");
+    const namespace = () => openFeatureNamespace("memory-map", undefined, { role: "ordinary" });
+    const input = {
+      records: [{ memoryId: "id", contentRevision: "revision", title: "title", text: "text", sourceKind: "user" as const }],
+      authorizationScopeId: "scope", excluded: 0, cache: {}, namespace: LOCAL_NAMESPACE, jobId: "job",
+    };
+    const vector = Array<number>(384).fill(1 / Math.sqrt(384));
+    const embedder = { embed: vi.fn(async () => vector), dispose: async () => {} };
+    const initial = await buildGraph(input, embedder, () => {});
+    // Stale vectors from a larger catalog should be pruned on rebuild, without re-embedding the current record.
+    const cache = Object.fromEntries(Array.from({ length: 2_300 }, (_, i) => [i.toString(16).padStart(64, "0"), vector]));
+    const ns = namespace();
+    await fs.mkdir(ns.dir, { recursive: true });
+    const path = join(ns.dir, "snapshot.json");
+    await fs.writeFile(path, JSON.stringify({ snapshot: initial.snapshot, cache: { ...cache, ...initial.cache } }));
+    expect(statSync(path).size).toBeGreaterThan(16 * 1024 * 1024);
+    await expect(ns.readJson("snapshot.json", null, { uncoveredMaxBytes: 512 })).rejects.toThrow("exceeds the size limit");
+    const saved = await readStoredGraph(namespace());
+    const rebuilt = await buildGraph({ ...input, cache: readStoredVectorCache(saved) }, embedder, () => {});
+    expect(embedder.embed).toHaveBeenCalledTimes(1);
+    await ns.writeJson("snapshot.json", { snapshot: rebuilt.snapshot, cache: rebuilt.cache }, { policy: "cache" });
+    expect((await readStoredGraph(namespace())).cache).toEqual(initial.cache);
   });
 
   it("resolves dir to ~/.ave/<feature>/", () => {
@@ -365,16 +397,161 @@ describe("feature-namespace", () => {
     }
   });
 
-  it("readJsonFile returns the fallback for a missing path", async () => {
-    const value = await readJsonFile(join(tempDir, "missing.json"), { raw: "fallback" });
+  it("readStoredJson returns the fallback for a missing path", async () => {
+    const value = await readStoredJson(join(tempDir, "missing.json"), () => ({ raw: "fallback" }), value => value);
     expect(value).toEqual({ raw: "fallback" });
+  });
+
+  it.runIf(process.platform === "win32")("binds every recovery slot and refuses cleanup after home drift", async () => {
+    const boundary = bootWindowsHomeDriftFixture(tempDir);
+    try {
+      const path = join(tempDir, "record.json");
+      const first = `${path}.damaged.bak`;
+      const pending = `${first}.pending`;
+      const destinations: string[] = [];
+      const rename = fs.rename;
+      vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
+        if (String(to).startsWith(first)) {
+          assertBoundAtomicWrite(String(to));
+          destinations.push(String(to));
+        }
+        return rename(from, to);
+      });
+      const unlink = fs.unlink;
+      vi.spyOn(fs, "unlink").mockImplementation(async file => {
+        if (file === pending) assertBoundAtomicWrite(pending);
+        return unlink(file);
+      });
+      writeFileSync(pending, "incomplete");
+      for (const content of ["{1", "{2", "{3", "{4"]) {
+        writeFileSync(path, content);
+        await prepareJsonWrite(path);
+      }
+      expect(destinations).toEqual([first, `${first}.2`, `${first}.3`, `${first}.3`]);
+      expect(readFileSync(first, "utf8")).toBe("{1");
+      expect(readFileSync(`${first}.3`, "utf8")).toBe("{4");
+      boundary.restamp();
+      await expect(removeDamageCopy(path)).rejects.toMatchObject({ reason: "permissions" });
+      await expect(prepareJsonWrite(path)).rejects.toMatchObject({ reason: "permissions" });
+      expect(readFileSync(first, "utf8")).toBe("{1");
+    } finally {
+      boundary.close();
+    }
+  });
+
+  it("separates blocked data from disposable caches and emits only one category per boot", async () => {
+    const delivered = vi.fn();
+    const stop = observeStorageNotices(delivered);
+    const path = join(tempDir, "record.json");
+    const policy = { policy: "block", blockedNotice: "device" } as const;
+    writeFileSync(path, Buffer.from([0xff]));
+    try {
+      await expect(readStoredJson(path, () => null, raw => raw, policy)).rejects.toThrow();
+      await expect(writeJsonAtomic(tempDir, "record.json", {}, policy)).rejects.toThrow();
+      expect(delivered.mock.calls).toEqual([["deviceDamaged"]]);
+      expect(readFileSync(path)).toEqual(Buffer.from([0xff]));
+      expect(readFileSync(`${path}.damaged.bak`)).toEqual(Buffer.from([0xff]));
+      writeFileSync(join(tempDir, "cache.json"), "{");
+      await writeJsonAtomic(tempDir, "cache.json", {}, { policy: "cache" });
+      expect(existsSync(join(tempDir, "cache.json.damaged.bak"))).toBe(false);
+      expect(delivered.mock.calls).toEqual([["deviceDamaged"]]);
+    } finally {
+      stop();
+    }
+  });
+
+  it("keeps a competing change made while a JSON stage is being synced", async () => {
+    const path = join(tempDir, "record.json");
+    writeFileSync(path, '{"v":1}');
+    const original = fs.open;
+    let changed = false;
+    vi.spyOn(fs, "open").mockImplementation(async (target, ...args) => {
+      const file = await original(target, ...args);
+      if (String(target).startsWith(`${path}.`) && args[0] === "wx") {
+        const sync = file.sync.bind(file);
+        file.sync = async () => {
+          await sync();
+          writeFileSync(path, '{"v":"newer"}');
+          changed = true;
+        };
+      }
+      return file;
+    });
+    await expect(writeJsonAtomic(tempDir, "record.json", { v: 2 })).rejects.toThrow("changed before commit");
+    expect(changed).toBe(true);
+    expect(readFileSync(path, "utf8")).toBe('{"v":"newer"}');
+    expect(readdirSync(tempDir).filter(name => name.endsWith(".tmp"))).toHaveLength(0);
+  });
+
+  it.each(movedStamps)("still writes over a file it has read after %s, and again after the next one", async (_name, move) => {
+    const path = join(tempDir, "record.json");
+    writeFileSync(path, '{"kept":"가"}\n');
+    const current = await prepareJsonWrite(path);
+    move(path);
+    expect(current()).toBe(true);
+    utimesSync(path, new Date(5_000), new Date(5_000));
+    expect(current()).toBe(true);
+  });
+
+  it.each(otherFiles)("does not write over %s", async (_name, replace) => {
+    const path = join(tempDir, "record.json");
+    writeFileSync(path, '{"kept":"가"}\n');
+    const current = await prepareJsonWrite(path);
+    replace(path);
+    expect(current()).toBe(false);
+  });
+
+  it.runIf(POSIX)("tells a file it cannot read now from a damaged one", async () => {
+    const delivered = vi.fn();
+    const stop = observeStorageNotices(delivered);
+    const path = join(tempDir, "record.json");
+    writeFileSync(path, "{}\n");
+    try {
+      for (const blockedNotice of ["device", "replay", "remote", "skills", "routines"] as const) {
+        const read = () => readStoredJson(path, () => null, raw => raw, { policy: "block", blockedNotice, validate: () => false });
+        delivered.mockClear();
+        chmodSync(path, 0);
+        await expect(read()).rejects.toThrow();
+        expect(delivered.mock.calls).toEqual([[blockedNotice]]);
+        chmodSync(path, 0o600);
+        await expect(read()).rejects.toThrow("damaged");
+        expect(delivered.mock.calls).toEqual([[blockedNotice], [`${blockedNotice}Damaged`]]);
+      }
+    } finally {
+      stop();
+    }
+  });
+
+  it("does not claim a copy that could not be made", async () => {
+    const delivered = vi.fn();
+    const stop = observeStorageNotices(delivered);
+    const path = join(tempDir, "record.json");
+    writeFileSync(path, "{");
+    for (const slot of ["", ".2", ".3"]) mkdirSync(`${path}.damaged.bak${slot}`);
+    try {
+      await expect(readStoredJson(path, () => null, raw => raw, { policy: "block", blockedNotice: "remote" })).rejects.toThrow();
+      expect(delivered.mock.calls).toEqual([["blocked"]]);
+      expect(readFileSync(path, "utf8")).toBe("{");
+    } finally {
+      stop();
+    }
+  });
+
+  it("names the damaged file by its fixed place only", () => {
+    const at = (...parts: string[]) => [basename(process.env.AVE_HOME ?? ""), ...parts].join(POSIX ? "/" : "\\");
+    expect(storageNoticeFile("routinesDamaged")).toBe(at("routine", "routines.json"));
+    expect(storageNoticeFile("skillsDamaged")).toBe(at("skills", "approvals.json"));
+    expect(storageNoticeFile("replayDamaged")).toBe(at("a2a-remote", "exact-send-replay.json"));
+    expect(storageNoticeFile("remoteDamaged")).toBe(at("a2a-remote", "client-state.json"));
+    expect(storageNoticeFile("deviceDamaged")).toBe(at("tailnet", "own-device-admission.json"));
+    expect(storageNoticeFile("device")).toBe("");
   });
 
   it("writeJsonAtomic overwrites an existing file in place", async () => {
     const dir = join(tempDir, "widgets");
     await writeJsonAtomic(dir, "config.json", { v: 1 });
     await writeJsonAtomic(dir, "config.json", { v: 2 });
-    const value = await readJsonFile(join(dir, "config.json"), { v: 0 });
+    const value = await readStoredJson(join(dir, "config.json"), () => ({ v: 0 }), value => value);
     expect(value).toEqual({ v: 2 });
   });
 

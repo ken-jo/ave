@@ -249,7 +249,7 @@ const preparedHolderStop = "if (contained) await stopPreparedHolder(contained, r
 
 function hookStopsAfterAuthorityRefresh(source: string): boolean {
   return appearsInOrder(source, "await refreshCommandAllowed?.();", "if (abortSignal?.aborted)", preparedHolderStop,
-    "settlePreparedResources();", 'return deny("Hook execution cancelled");',
+    "settlePreparedResources();", 'return deny("Hook execution cancelled", "cancelled");',
     "if (admittedPlan && !isHookShellPlanCurrent(admittedPlan))", preparedHolderStop,
     "settlePreparedResources();", "if (refreshError !== undefined) throw refreshError;", "assertHookStillAdmitted();",
     "} catch (error) {", preparedHolderStop, "settlePreparedResources();", "return deny(");
@@ -287,7 +287,7 @@ function containedHookAwaitsRelease(source: string): boolean {
     "if (input.abortSignal?.aborted) onAbort()", "writeError = error as Error;\n    stop();",
     "input.timeoutMs + containerHolderStopMs()", "settleTimer = setTimeout(",
     "await Promise.race([owned.completion, unsettled, cancellation])", 'if (result === "cancelled")',
-    "await observeHookRelease(releaseOnce()).catch(() => {});", 'return deny("Hook execution cancelled");',
+    "await observeHookRelease(releaseOnce()).catch(() => {});", 'return deny("Hook execution cancelled", "cancelled");',
     'if (result === "unsettled")', 'stop();',
     'return deny(t("be_scriptHookRunner.containedSettleDeadline"', "await Promise.race([stdoutEnded,",
     'if (await observeHookRelease(releaseOnce()) === "pending")',

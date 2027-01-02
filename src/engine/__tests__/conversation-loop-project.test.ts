@@ -11,6 +11,8 @@ import type { LLMProvider } from "../llm/types.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 import { SubAgentRunner } from "../subagent-runner.js";
 import { deferred } from "../../__tests__/support/deferred.js";
+import { SessionMetadataUnreadableError } from "../../memory/session-metadata-read.js";
+import { storedMetadata } from "../../__tests__/support/stored-metadata.js";
 
 function nativeProjectRoot(name: string): string {
   return resolve(tmpdir(), "conversation-projects", name);
@@ -112,9 +114,9 @@ describe("ConversationLoop project identity", () => {
     const memoryManager = makeConversationLoopMemoryManager([
       { role: "user", content: "hello" },
     ], "67b72cc9-5409-43e4-8eab-c69e635362b9");
-    vi.mocked(memoryManager.sessions.loadSessionMetadata).mockReturnValue({
-      sessionKind: "main",
-    } as ReturnType<typeof memoryManager.sessions.loadSessionMetadata>);
+    vi.mocked(memoryManager.sessions.readSessionMetadataStrict).mockReturnValue(storedMetadata({
+      sessionKind: "main" as const,
+    }));
     const loop = new ConversationLoop(makeConversationLoopDeps({
       memoryManager,
       getDefaultProject: () => ({
@@ -130,6 +132,16 @@ describe("ConversationLoop project identity", () => {
     expect(loop.getTurnAdditionalDirectories()).toContain(defaultRoot);
   });
 
+  it.each(["damaged", "locked", "unreadable"] as const)("does not open a chat whose record is %s, and stays on the one it holds", async (failure) => {
+    const target = "67b72cc9-5409-43e4-8eab-c69e635362b9";
+    const memoryManager = makeConversationLoopMemoryManager([{ role: "user", content: "hello" }], target);
+    vi.mocked(memoryManager.sessions.readSessionMetadataStrict).mockReturnValue({ failure });
+    const loop = new ConversationLoop(makeConversationLoopDeps({ memoryManager }));
+    const held = loop.getSessionId();
+    await expect(loop.loadSession(target)).rejects.toBeInstanceOf(SessionMetadataUnreadableError);
+    expect(loop.getSessionId()).toBe(held);
+  });
+
   it("re-authorizes stored project roots on session resume before granting tool directories", async () => {
     const defaultRoot = "C:\\Users\\example\\.ave\\workspace";
     const deniedRoot = "C:\\private\\denied";
@@ -141,11 +153,11 @@ describe("ConversationLoop project identity", () => {
     const memoryManager = makeConversationLoopMemoryManager([
       { role: "user", content: "hello" },
     ], "d50f8c3f-2fe2-4183-8ed0-1e1e442767b1");
-    vi.mocked(memoryManager.sessions.loadSessionMetadata).mockReturnValue({
-      sessionKind: "main",
+    vi.mocked(memoryManager.sessions.readSessionMetadataStrict).mockReturnValue(storedMetadata({
+      sessionKind: "main" as const,
       projectRoot: deniedRoot,
       projectName: "denied",
-    } as ReturnType<typeof memoryManager.sessions.loadSessionMetadata>);
+    }));
     const loop = new ConversationLoop(makeConversationLoopDeps({
       memoryManager,
       systemPromptBuilder,

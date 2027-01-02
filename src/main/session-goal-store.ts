@@ -1,10 +1,39 @@
 // Persist every goal mutation and its revival counter in the session sidecar so restart cannot grant fresh budget.
+import type { ConversationActivityCoordinator } from "../engine/conversation-activity-coordinator.js";
 import { SessionSidecar, type SessionSidecarPersistence } from "./session-sidecar.js";
 import {
   MAX_SESSION_GOAL_CHARS,
   SESSION_GOAL_CEILING,
   type SessionGoal,
+  type SessionGoalPauseReason,
 } from "../shared/session-goal.js";
+
+type GoalActivity = Pick<ConversationActivityCoordinator, "beginSessionTransitionAdmission">;
+
+// Stop of a person, at the desk or on the remote page. It also pauses the goal, which waits until the person resumes it. The admission is held
+// meanwhile, so that the goal cannot go on between the end of the turn and the pause. `stop` answers whether it stopped anything.
+export async function stopTurnAndGoal(
+  goals: SessionGoalStore | undefined,
+  sessionId: string,
+  activity: GoalActivity,
+  stop: () => boolean,
+  settled?: () => Promise<void>,
+): Promise<boolean> {
+  // Stop must still interrupt and settle the turn if the goal cannot be read
+  // or paused. Keep admission closed until both operations have settled.
+  const admission = goals ? activity.beginSessionTransitionAdmission() : null;
+  try {
+    const stopped = stop();
+    try {
+      if (stopped && goals) await goals.pauseAfterStop(sessionId, activity);
+    } finally {
+      await settled?.();
+    }
+    return stopped;
+  } finally {
+    admission?.release();
+  }
+}
 
 export type SessionGoalListener = (sessionId: string, goal: SessionGoal | null) => void;
 
@@ -41,6 +70,9 @@ function normalizeText(raw: string): string {
 
 export class SessionGoalStore {
   private readonly sidecar: SessionSidecar<SessionGoal | null>;
+  // Only an accepted local or remote Stop can leave this intent. Its lifetime
+  // is bounded by the owning conversation surface, not the persisted goal.
+  private readonly pendingStops = new WeakMap<GoalActivity, string>();
 
   constructor(
     private readonly persistence: SessionGoalPersistence,
@@ -51,6 +83,20 @@ export class SessionGoalStore {
 
   get(sessionId: string): SessionGoal | null {
     return copyGoal(this.sidecar.current(sessionId));
+  }
+
+  async pauseAfterStop(sessionId: string, activity: GoalActivity): Promise<void> {
+    this.pendingStops.delete(activity);
+    try {
+      if (this.get(sessionId)?.status === "running") await this.pause(sessionId);
+    } catch (error) {
+      this.pendingStops.set(activity, sessionId);
+      throw error;
+    }
+  }
+
+  hasPendingStop(sessionId: string, activity: GoalActivity): boolean {
+    return this.pendingStops.get(activity) === sessionId;
   }
 
   // Replacing goal text preserves spent revival budget; upsert starts running and an explicit pause may follow.
@@ -67,7 +113,7 @@ export class SessionGoalStore {
           createdAt: timestamp,
           updatedAt: timestamp,
         }
-      : { ...held, text: normalized, status: "running", updatedAt: timestamp };
+      : { ...withoutPause(held), text: normalized, status: "running", updatedAt: timestamp };
     return this.commit(sessionId, next);
   }
 
@@ -79,24 +125,25 @@ export class SessionGoalStore {
       ? held.round + SESSION_GOAL_CEILING
       : held.ceiling;
     return this.commit(sessionId, {
-      ...held,
+      ...withoutPause(held),
       status: "running",
       ceiling,
       updatedAt: this.now(),
     });
   }
 
-  pause(sessionId: string): Promise<SessionGoal> {
+  pause(sessionId: string, pausedBecause?: SessionGoalPauseReason): Promise<SessionGoal> {
     return this.commit(sessionId, {
-      ...this.require(sessionId),
+      ...withoutPause(this.require(sessionId)),
       status: "paused",
+      ...(pausedBecause === undefined ? {} : { pausedBecause }),
       updatedAt: this.now(),
     });
   }
 
   complete(sessionId: string): Promise<SessionGoal> {
     return this.commit(sessionId, {
-      ...this.require(sessionId),
+      ...withoutPause(this.require(sessionId)),
       status: "complete",
       updatedAt: this.now(),
     });
@@ -124,8 +171,13 @@ export class SessionGoalStore {
     this.sidecar.forget(sessionId);
   }
 
-  onChange(listener: SessionGoalListener): () => void {
-    return this.sidecar.onChange(listener);
+  onChange(listener: SessionGoalListener, activity?: GoalActivity): () => void {
+    return this.sidecar.onChange((id, goal) => {
+      // A newer committed goal choice supersedes a failed Stop before the
+      // surface evaluates whether to revive it.
+      if (activity && this.hasPendingStop(id, activity)) this.pendingStops.delete(activity);
+      listener(id, goal);
+    });
   }
 
   private require(sessionId: string): SessionGoal {
@@ -139,6 +191,10 @@ export class SessionGoalStore {
     this.sidecar.publish(sessionId, next);
     return { ...next };
   }
+}
+
+function withoutPause({ pausedBecause: _ended, ...goal }: SessionGoal): SessionGoal {
+  return goal;
 }
 
 function copyGoal(goal: SessionGoal | null): SessionGoal | null {

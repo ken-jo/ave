@@ -11,6 +11,8 @@ export interface PowerShellParserResponse {
   read(): string;
   /** The HOME its container gets, when the caller made it to start the parser in it. */
   readonly home?: SandboxProcessHome;
+  /** Whether its container works in its own HOME, whatever folder the command was admitted for. */
+  readonly inHome?: boolean;
   /** Told the parser's own HOME before its container starts. */
   homeReady?(home: string): void;
 }

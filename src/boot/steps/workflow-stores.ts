@@ -45,6 +45,7 @@ import { browserCodeIsolationGuidance } from "../conversation.js";
 import { defaultWorkspaceProject } from "../../main/project-root-authorization.js";
 import { removeRoutineWithRuns } from "../../main/routines-store.js";
 import { createRoutineChatResolver, createRoutineProjectRootResolver, findSessionLiveLoop } from "./session-live-loop.js";
+import { knownMetadata, metadataIfReadable } from "../../memory/session-metadata-read.js";
 
 const log = createLogger("ave");
 
@@ -72,7 +73,7 @@ export async function setupWorkflowStores(
   approvalGate.setConversationTitleResolver((requestingSessionId) => {
     const sessionId = ctx.resolveRootSessionId(requestingSessionId);
     const store = sessionOwner(sessionId);
-    const metadata = store.sessions.loadSessionMetadata(sessionId);
+    const metadata = metadataIfReadable(store.sessions.readSessionMetadataStrict(sessionId));
     const liveLoop = findSessionLiveLoop(ctx, sessionId);
     return resolveConversationTitle({
       sessionId,
@@ -81,13 +82,21 @@ export async function setupWorkflowStores(
       messages: liveLoop?.getHistory().getMessages() ?? store.sessions.loadSession(sessionId),
     }, t);
   });
+  // Only confirmed absence may initialize the sidecar cache. A failed read
+  // must abort a read-modify-write and leave the next access free to retry.
+  const loadSidecar = (sessionId: string) => {
+    const read = sessionOwner(sessionId).sessions.readSessionMetadataStrict(sessionId);
+    if ("metadata" in read) return read.metadata;
+    if (read.failure === "missing") return null;
+    throw new Error(`Cannot read session metadata: ${read.failure}`);
+  };
   const sessionTasksStore = new SessionTasksStore({
-    load: (sessionId) => sessionOwner(sessionId).sessions.loadSessionMetadata(sessionId)?.tasks ?? [],
+    load: (sessionId) => loadSidecar(sessionId)?.tasks ?? [],
     save: (sessionId, items) => sessionOwner(sessionId).sessions.saveSessionTasks(sessionId, items),
   });
   // Keep goals and tasks in the same owner-resolved session sidecar.
   const sessionGoalStore = new SessionGoalStore({
-    load: (sessionId) => sessionOwner(sessionId).sessions.loadSessionMetadata(sessionId)?.goal ?? null,
+    load: (sessionId) => loadSidecar(sessionId)?.goal ?? null,
     save: (sessionId, goal) => sessionOwner(sessionId).sessions.saveSessionGoal(sessionId, goal),
   });
   const skillStore = new SkillStore({
@@ -119,7 +128,7 @@ export async function setupWorkflowStores(
     get findLoopBySessionId() { return ctx.findLoopBySessionId; },
     get sideChatConversationLoop() { return ctx.sideChatConversationLoop; },
     get paneChatLoops() { return ctx.paneChatLoops; },
-    loadSessionMetadata: (sessionId) => sessionOwner(sessionId).sessions.loadSessionMetadata(sessionId),
+    loadKnownMetadata: (sessionId) => knownMetadata(sessionOwner(sessionId).sessions.readSessionMetadataStrict(sessionId)),
     defaultProjectRoot: () => defaultWorkspaceProject().projectRoot,
   });
   const mainChatStore = sessionMetadataStores[0];
@@ -129,7 +138,7 @@ export async function setupWorkflowStores(
     get sideChatConversationLoop() { return ctx.sideChatConversationLoop; },
     get paneChatLoops() { return ctx.paneChatLoops; },
     loadMainChatMetadata: (sessionId) => mainChatStore.sessions.hasSessionTranscript(sessionId)
-      ? mainChatStore.sessions.loadSessionMetadata(sessionId) ?? {}
+      ? knownMetadata(mainChatStore.sessions.readSessionMetadataStrict(sessionId)) ?? {}
       : undefined,
   });
   const workflowDeps: WorkflowToolDeps = {

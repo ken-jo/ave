@@ -2,6 +2,7 @@
 import { createDynamicTool, toolSessionId, type Tool } from "./base.js";
 import {
   exactToolScope,
+  isTerminalResumeFailure,
   PARENT_ALL_TOOL_SCOPE,
   type SubAgentActivityUpdate,
   type SubAgentRunner,
@@ -438,7 +439,11 @@ export function createAgentSpawnTool(deps: AgentSpawnToolDeps): Tool {
           };
 
           const backgroundRun = run();
-          const completion = backgroundRun.then(terminalize, terminalizeRejection);
+          let resumeEnded = false;
+          const completion = backgroundRun.then(result => {
+            resumeEnded = isTerminalResumeFailure(result);
+            return terminalize(result);
+          }, terminalizeRejection);
           deps._onBackgroundCompletionForTest?.(completion);
           // Publish resumed handles only after child-lease ownership and WORKING state, never from a prior WAITING snapshot.
           if (resumeId) {
@@ -457,7 +462,7 @@ export function createAgentSpawnTool(deps: AgentSpawnToolDeps): Tool {
               status: subAgentRunStatusFromTaskState(handleTaskState),
               taskState: handleTaskState,
               background: true,
-              ...(resumeId ? { resumeId } : {}),
+              ...(resumeId && !resumeEnded ? { resumeId } : {}),
               ...(linkedChildSessionId ? { childSessionId: linkedChildSessionId } : {}),
               agentName: profile?.name,
               next: followUpTools(spawnId, linkedChildSessionId),
@@ -480,6 +485,7 @@ export function createAgentSpawnTool(deps: AgentSpawnToolDeps): Tool {
               return { resumeRefusal, resumeGuidance: t(refusalGuidance[resumeRefusal]) };
             }
             if (resumeId !== undefined) {
+              if (isTerminalResumeFailure(result)) return { resumeGuidance: t(refusalGuidance.invalid) };
               return { resumeId, ...resumeRanGuidance(result.error ?? result.summary) };
             }
             // Failed fresh runs never suspended and must not advertise a resumeId; report the child and whether the cause can change.

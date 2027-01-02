@@ -12,8 +12,8 @@ export interface TurnContent {
   readonly speaks: "person" | "schedule" | "run" | "remote" | "others";
   /** The other-principal floor stands for content: Ave's file tools read something, or the turn began with an attachment or pasted text. */
   readonly files: boolean;
-  /** The turn began with an attachment, pasted text or guidance. */
-  readonly handedIn: boolean;
+  /** What the turn began with. "person": an attachment or pasted text in the person's message. "guidance": a text that the host added, such as a report. */
+  readonly handedIn: false | "person" | "guidance";
   /** A page or an extension answered. */
   readonly external: boolean;
   /** Saved memory came in, or the output of a command that contacted a host or ran without isolation. */
@@ -43,8 +43,9 @@ export const contentOfCall = (content: TurnContent | undefined, call: {
 export const takenInBefore = (caller: TurnContent): TurnContent["before"] =>
   caller.external || caller.handedIn || caller.speaks === "others" || caller.before === "external" ? "external" : caller.commands || caller.before === "commands" ? "commands" : "nothing";
 
-/** Rule "Project work": the person's own turn read files, whatever else came in. */
-export const readInPersonsTurn = (content: TurnContent | undefined): boolean => content?.files === true && isPersonsOwn(content);
+/** Rule "Project work": the person's own turn read files, whatever else came in, also by their own message. */
+export const readInPersonsTurn = (content: TurnContent | undefined): boolean =>
+  content?.files === true && content.handedIn !== "guidance" && isPersonsOwn({ ...content, handedIn: false });
 
 const isPersonsOwn = (content: TurnContent): boolean => content.speaks === "person" && !content.handedIn && content.before === "nothing";
 

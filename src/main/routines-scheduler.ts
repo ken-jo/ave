@@ -135,6 +135,7 @@ onNotification(handler: NotificationHandler): () => void {
   // Visible for tests — invoke a single polling pass to verify firing behaviour without waiting for the 30s interval.
   async checkAndFire(): Promise<void> {
     const now = new Date();
+    await this.store.reloadIfNeeded();
     const active = this.store.listActive();
     for (const routine of active) {
       try {
@@ -196,6 +197,7 @@ onNotification(handler: NotificationHandler): () => void {
 
   // Manual triggers share scheduled execution, persistence, deduplication, and fired-event delivery.
   async dispatchNow(routineId: string, expectedChatId?: string): Promise<boolean | "plugins-missing" | "paused" | "orphaned"> {
+    await this.store.reloadIfNeeded();
     const routine = this.store.list().find((r) => r.id === routineId && (!r.dismissedAt || r.targetSessionId));
     if (!routine || (expectedChatId !== undefined && expectedChatId !== routine.targetSessionId)) return false;
     if (routine.chatDeletionStatus) return false;

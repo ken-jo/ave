@@ -57,7 +57,7 @@ export function judgeTouches(touches: readonly PermissionPathEvidence[], { escap
       found.floor ??= { code: "protected-path", reason: touch.protectedControl };
       found.protectedEntry ??= touch.protectedControl;
     }
-    if (touch.effect === "read" && touch.secret !== null) {
+    if ((touch.effect === "read" || touch.renamed) && touch.secret !== null) {
       found.readsSecret = true;
       found.secretPattern ??= touch.secret;
     }

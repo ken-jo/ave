@@ -545,6 +545,8 @@ export interface UpdateStatusView {
   applyCheckAt: string | null;
   running: boolean;
   historyReset: boolean;
+  /** The stored history cannot be read now: no automatic update runs until it can. */
+  historyUnreadable: boolean;
   /** Null when the apply queue is not waiting for an idle conversation. */
   waitingSince: string | null;
   escalated: boolean;
@@ -810,7 +812,8 @@ export function parseUpdateStatus(value: unknown): UpdateStatusView | null {
   const timeOrNull = (item: unknown) => item === null || isTime(item);
   if (!timeOrNull(discovery.lastAttemptAt) || !timeOrNull(discovery.lastSuccessAt) || !isTime(discovery.nextAt)) return null;
   if (discovery.result !== null && !DISCOVERY_RESULTS.has(discovery.result as string)) return null;
-  if (!timeOrNull(value.applyCheckAt) || typeof value.running !== "boolean" || typeof value.historyReset !== "boolean") return null;
+  if (!timeOrNull(value.applyCheckAt) || typeof value.running !== "boolean" || typeof value.historyReset !== "boolean"
+    || typeof value.historyUnreadable !== "boolean") return null;
   if (!timeOrNull(value.waitingSince) || typeof value.escalated !== "boolean" || !isAutoUpdateStatus(value.autoUpdate)) return null;
   if (!value.packages.every(isUpdatePackage)) return null;
   if (!Array.isArray(value.unmetRequired) || !value.unmetRequired.every(isUnmetRequirement)) return null;

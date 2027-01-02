@@ -334,6 +334,12 @@ function taskKey(handlerId: string, taskId: string): string {
   return handlerId + "\u0000" + taskId;
 }
 
+function isTaskStore(raw: unknown): raw is { records: unknown[] } {
+  if (!isRecord(raw)) return false;
+  if (raw.version !== undefined && raw.version !== STORE_VERSION) throw new Error("a2a-task-store-unsupported-version");
+  return raw.version === STORE_VERSION && Array.isArray(raw.records);
+}
+
 function messageKey(handlerId: string, messageId: string): string {
   return handlerId + "\u0000" + messageId;
 }
@@ -451,6 +457,11 @@ export interface A2ATaskListFilter {
 }
 
 export class A2ATaskStore {
+  private readonly storage = {
+    policy: "preserve",
+    validate: (raw: unknown) => isTaskStore(raw)
+      && raw.records.every(record => normalizeRecord(record, this.options.maxHistoryMessages) !== null),
+  } as const;
   private readonly fileName: string;
   private readonly now: () => string;
   private records: A2ATaskRecord[] = [];
@@ -489,12 +500,8 @@ export class A2ATaskStore {
     const raw = await this.options.namespace.readJson<unknown>(this.fileName, {
       version: STORE_VERSION,
       records: [],
-    });
-    const values = isRecord(raw)
-      && raw.version === STORE_VERSION
-      && Array.isArray(raw.records)
-      ? raw.records
-      : [];
+    }, this.storage);
+    const values = isTaskStore(raw) ? raw.records : [];
     const normalized = values
       .map((value) => normalizeRecord(value, this.options.maxHistoryMessages))
       .filter((value): value is A2ATaskRecord => value !== null);
@@ -555,7 +562,7 @@ export class A2ATaskStore {
     await this.options.namespace.writeJson(this.fileName, {
       version: STORE_VERSION,
       records: this.records,
-    });
+    }, this.storage);
   }
 
   private findIndex(handlerId: string, taskId: string): number {

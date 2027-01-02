@@ -4,7 +4,7 @@ export interface HookTrustReviewRequest {
   sourceId: string;
   fileName: string;
   expectedSha256: string;
-  action: "accept" | "disable" | "trust-project";
+  action: "accept" | "disable" | "trust-project" | "set-aside";
 }
 
 export type HookTrustListResult =

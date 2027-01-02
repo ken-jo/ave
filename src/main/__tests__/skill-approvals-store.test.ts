@@ -19,9 +19,8 @@ import {
   readFileSync,
   existsSync,
   symlinkSync,
-  readdirSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { SkillApprovalsStore, hashSkillMaterial } from "../skill-approvals-store.js";
 import { useTempPaths } from "../../__tests__/test-helpers.js";
 import { observeFileHandleSyncs } from "../../__tests__/support/fsync-observer.js";
@@ -35,7 +34,10 @@ describe("SkillApprovalsStore — home content trust", () => {
     trust.pending.add(file);
     try {
       const store = new SkillApprovalsStore(file);
-      expect(await store.isApproved("report-writing", "body-v1")).toBe(false);
+      const original = readFileSync(file);
+      await expect(store.isApproved("report-writing", "body-v1")).rejects.toThrow();
+      await expect(store.approve("unrelated", "new")).rejects.toThrow();
+      expect(readFileSync(file)).toEqual(original);
       trust.pending.delete(file);
       expect(await store.isApproved("report-writing", "body-v1")).toBe(true);
     } finally {
@@ -88,6 +90,8 @@ describe("SkillApprovalsStore — R2-CR-3 hash-binding", () => {
     const store = new SkillApprovalsStore(file);
     // v1 records have no sha256 → must force re-prompt regardless of body.
     expect(await store.isApproved("report-writing", "anything")).toBe(false);
+    await store.approve("report-writing", "new body");
+    expect(await store.isApproved("report-writing", "new body")).toBe(true);
   });
 
   it("treats v2 records missing sha256 as un-approved (defense in depth)", async () => {
@@ -105,6 +109,8 @@ describe("SkillApprovalsStore — R2-CR-3 hash-binding", () => {
     );
     const store = new SkillApprovalsStore(file);
     expect(await store.isApproved("report-writing", "anything")).toBe(false);
+    await store.approve("report-writing", "new body");
+    expect(await store.isApproved("report-writing", "new body")).toBe(true);
   });
 
   it("persists v2 schema with sha256 and approvedAt on approve()", async () => {
@@ -169,16 +175,27 @@ describe("SkillApprovalsStore — corrupt file recovery", () => {
     expect(await reloaded.isApproved("previous", "body")).toBe(true);
     expect(await reloaded.isApproved("new-skill", "body")).toBe(false);
   });
-  it("backs up corrupt JSON as .corrupt-<ts>-<random>.bak and starts empty", async () => {
+  it.each([
+    "{ this is not json",
+    "null",
+    JSON.stringify({ version: 3, approvedSkills: [] }),
+    JSON.stringify({ version: 1, approvedSkills: [null] }),
+    JSON.stringify({ version: 2, approvedSkills: {} }),
+    JSON.stringify({ version: 2, approvedSkills: [{ name: "skill", approvedAt: "date", sha256: "broken" }] }),
+  ])("blocks approval reads and writes until repair (%s)", async (damaged) => {
     const file = tmpFile();
-    writeFileSync(file, "{ this is not json", "utf-8");
     const store = new SkillApprovalsStore(file);
+    await store.approve("previous", "body");
+    const intact = readFileSync(file);
+    writeFileSync(file, damaged);
 
-    expect(await store.isApproved("report-writing", "body-v1")).toBe(false);
-    await store.approve("report-writing", "body-v1");
-    expect(await store.isApproved("report-writing", "body-v1")).toBe(true);
+    await expect(store.isApproved("previous", "body")).rejects.toThrow();
+    await expect(store.approve("new-skill", "body")).rejects.toThrow();
+    expect(readFileSync(file, "utf8")).toBe(damaged);
+    expect(readFileSync(`${file}.damaged.bak`, "utf8")).toBe(damaged);
 
-    const backups = readdirSync(dirname(file)).filter((f) => /\.corrupt-\d+-[0-9a-f]{8}\.bak$/.test(f));
-    expect(backups).toHaveLength(1);
+    writeFileSync(file, intact);
+    expect(await store.isApproved("previous", "body")).toBe(true);
+    expect(await store.isApproved("new-skill", "body")).toBe(false);
   });
 });

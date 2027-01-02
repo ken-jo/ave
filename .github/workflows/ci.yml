@@ -5,9 +5,14 @@ name: CI
 # to main, tags, nightly and manual dispatch run the full suite; nightly and
 # manual dispatch enforce coverage.
 # scripts/run-ci-suite.mjs owns selection and records the decision in summaries.
+#
+# A draft pull request gets the short run: plan, compile, static checks and the
+# affected Linux tests. Its final job stays red, so nothing merges on that run.
+# Marking it ready starts the full selection for the same head.
 on:
   pull_request:
     branches: [main, "integration/**"]
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
     tags: ["v*"]
@@ -45,24 +50,25 @@ jobs:
     runs-on: ubuntu-24.04-arm
     outputs:
       docs_only: ${{ steps.docs-impact.outputs.docs_only }}
-      platform_checks: ${{ steps.plan.outputs.platform_checks || (steps.docs-impact.outputs.docs_only == 'true' && 'false' || 'unknown') }}
+      # Only a draft pull request makes `draft` true; every other event has none.
+      platform_checks: ${{ github.event.pull_request.draft && 'false' || steps.plan.outputs.platform_checks || (steps.docs-impact.outputs.docs_only == 'true' && 'false' || 'unknown') }}
       windows_arm64_path_kind: >-
-        ${{ (github.event_name == 'pull_request' && steps.jobs.outputs.windows_arm64_path_kind == 'true') ||
+        ${{ (github.event_name == 'pull_request' && !github.event.pull_request.draft && steps.jobs.outputs.windows_arm64_path_kind == 'true') ||
         (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
         github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
-      windows_payload_packaging: ${{ steps.jobs.outputs.windows_payload_packaging || 'false' }}
+      windows_payload_packaging: ${{ !github.event.pull_request.draft && steps.jobs.outputs.windows_payload_packaging || 'false' }}
       # Missing or unexpected planner output requires the smoke on a code PR.
       windows_nsis_smoke: >-
         ${{ github.event_name != 'pull_request' ||
-        (steps.docs-impact.outputs.docs_only != 'true' && steps.jobs.outputs.windows_nsis_smoke != 'false') }}
-      windows_script_tests: ${{ steps.jobs.outputs.windows_script_tests || 'false' }}
-      windows_dev_boot: ${{ steps.jobs.outputs.windows_dev_boot || 'false' }}
-      background_ui: ${{ steps.jobs.outputs.background_ui || 'false' }}
+        (!github.event.pull_request.draft && steps.docs-impact.outputs.docs_only != 'true' && steps.jobs.outputs.windows_nsis_smoke != 'false') }}
+      windows_script_tests: ${{ !github.event.pull_request.draft && steps.jobs.outputs.windows_script_tests || 'false' }}
+      windows_dev_boot: ${{ !github.event.pull_request.draft && steps.jobs.outputs.windows_dev_boot || 'false' }}
+      background_ui: ${{ !github.event.pull_request.draft && steps.jobs.outputs.background_ui || 'false' }}
       # Path-filtered on pull requests (scripts/plan-ci-jobs.mjs), always nightly and on dispatch, never on pushes.
-      windows_native_capture_ui: ${{ steps.jobs.outputs.windows_native_capture_ui || 'false' }}
-      linux_confinement_x64: ${{ steps.jobs.outputs.linux_confinement_x64 || 'false' }}
+      windows_native_capture_ui: ${{ !github.event.pull_request.draft && steps.jobs.outputs.windows_native_capture_ui || 'false' }}
+      linux_confinement_x64: ${{ !github.event.pull_request.draft && steps.jobs.outputs.linux_confinement_x64 || 'false' }}
       packaged_smoke_linux: >-
-        ${{ (github.event_name == 'pull_request' && steps.docs-impact.outputs.docs_only != 'true' &&
+        ${{ (github.event_name == 'pull_request' && !github.event.pull_request.draft && steps.docs-impact.outputs.docs_only != 'true' &&
         steps.jobs.outputs.packaged_smoke_linux != 'false') ||
         (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'schedule' }}
       shards: ${{ steps.plan.outputs.shards }}
@@ -78,7 +84,7 @@ jobs:
       vitest_tier_job: ${{ steps.tiers.outputs.vitest_tier_job || 'false' }}
       # A selected Windows tier runs even when the platform matrix is skipped.
       windows_tiers: ${{ steps.tiers.outputs.windows_tiers }}
-      windows_tier_tests: ${{ steps.docs-impact.outputs.docs_only != 'true' && steps.tiers.outputs.windows_tiers != '' }}
+      windows_tier_tests: ${{ !github.event.pull_request.draft && steps.docs-impact.outputs.docs_only != 'true' && steps.tiers.outputs.windows_tiers != '' }}
     env: &ci-build-env
       # Parallel runners may share a home; each workspace owns its Bun cache.
       ELECTRON_CACHE: ${{ github.workspace }}/.cache/electron
@@ -963,6 +969,11 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: node --test test/scripts/report-ci-budget.test.mjs && node scripts/report-ci-budget.mjs
+      - name: Refuse to pass a draft
+        if: always() && github.event.pull_request.draft
+        run: |
+          echo "::error::This is a draft, so only the short run was done. Mark the pull request ready to start the full run."
+          exit 1
 
   windows-native-preparation:
     name: Prepare Windows native tests

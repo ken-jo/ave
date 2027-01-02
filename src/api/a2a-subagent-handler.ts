@@ -867,10 +867,7 @@ export class A2ASubAgentHandler implements A2ARequestHandler {
   private makeStatusMessage(
     record: A2ATaskRecord,
     state: A2AProjectedTaskState,
-    input: {
-      summary?: string;
-      suspension?: A2AWireRunSnapshot["suspension"];
-    } = {},
+    input: Pick<A2AWireRunSnapshot, "summary" | "suspension" | "continuationNotStarted"> = {},
   ): A2AMessage | undefined {
     if (state === A2ATaskState.WORKING || state === A2ATaskState.SUBMITTED) {
       return undefined;
@@ -885,7 +882,9 @@ export class A2ASubAgentHandler implements A2ARequestHandler {
           ? "Task canceled."
           : state === A2ATaskState.REJECTED
             ? "Task rejected."
-            : "Task failed.";
+            : state === A2ATaskState.FAILED && input.continuationNotStarted
+              ? "Task failed. This continuation did not start. Earlier work may have run."
+              : "Task failed.";
     const rawText = state === A2ATaskState.COMPLETED
       ? input.summary?.trim() || fallback
       : state === A2ATaskState.INPUT_REQUIRED
@@ -929,10 +928,7 @@ export class A2ASubAgentHandler implements A2ARequestHandler {
   private async transitionRecord(
     record: A2ATaskRecord,
     state: A2AProjectedTaskState,
-    input: {
-      summary?: string;
-      suspension?: A2AWireRunSnapshot["suspension"];
-    } = {},
+    input: Pick<A2AWireRunSnapshot, "summary" | "suspension" | "continuationNotStarted"> = {},
   ) {
     const message = this.makeStatusMessage(record, state, input);
     const transitioned = await this.options.store.transition({
@@ -970,10 +966,7 @@ export class A2ASubAgentHandler implements A2ARequestHandler {
     ) {
       return record;
     }
-    const transitioned = await this.transitionRecord(record, snapshot.taskState, {
-      summary: snapshot.summary,
-      suspension: snapshot.suspension,
-    });
+    const transitioned = await this.transitionRecord(record, snapshot.taskState, snapshot);
     return transitioned.ok ? transitioned.record : record;
   }
 
@@ -995,10 +988,7 @@ export class A2ASubAgentHandler implements A2ARequestHandler {
       throw new Error("A2A runner returned an invalid task binding");
     }
     const state = projectSubAgentResultState(result);
-    const transitioned = await this.transitionRecord(record, state, {
-      summary: result.summary,
-      suspension: result.suspension,
-    });
+    const transitioned = await this.transitionRecord(record, state, result);
     if (!transitioned.ok) {
       this.audit(
         transitioned.reason === "history-capacity-exceeded"

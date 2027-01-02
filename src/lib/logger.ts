@@ -1,6 +1,7 @@
 /** Attach file logging at boot through a mutable stream target. */
 import pino from "pino";
 import prettyStream from "pino-pretty";
+import { attachCoreTransportLog } from "./core-lifecycle.js";
 import { createAsyncLogDestination } from "./async-log-destination.js";
 import { createLogFileSink, type LogFileSink, type LogFileSinkOptions } from "./log-file-sink.js";
 import { isPackagedElectronProcess } from "../boot/dev-flags.js";
@@ -106,6 +107,11 @@ export function initFileLogSink(options: LogFileSinkOptions = {}): LogFileSink |
     }
     fileSink = createLogFileSink(options, scheduleLossReport);
     fileSinkUnavailable = false;
+    const missed = attachCoreTransportLog(line => fileStream.write(line));
+    if (missed) {
+      unavailableFileDrops += missed;
+      scheduleLossReport();
+    }
     return fileSink;
   } catch {
     fileSink = null;
@@ -115,6 +121,7 @@ export function initFileLogSink(options: LogFileSinkOptions = {}): LogFileSink |
 }
 
 export function closeFileLogSink(): void {
+  attachCoreTransportLog();
   const sink = fileSink;
   fileSink = null;
   fileSinkUnavailable = false;

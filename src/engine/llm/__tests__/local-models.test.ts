@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -96,6 +96,19 @@ const settled = (models: LocalModels) => vi.waitFor(async () => {
 const pulls = () => calls.filter(({ path }) => path === "/api/pull");
 
 describe("the models that can be downloaded", () => {
+  it("backs up unreadable rows before pruning removed downloads", async () => {
+    const dir = join(folder, "local-models");
+    mkdirSync(dir);
+    const path = join(dir, "downloads.json");
+    const kept = { name: NAME, job: "decision", bytes: 123, safeguardsRemoved: false };
+    const original = JSON.stringify({ models: [kept, { ...kept, name: "gone" }, { job: "bad" }] });
+    writeFileSync(path, original);
+    installed.push(NAME);
+    expect(statusOf(await make().status()).owned).toEqual([kept]);
+    expect(readFileSync(`${path}.damaged.bak`, "utf8")).toBe(original);
+    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ models: [kept] });
+  });
+
   it("lists what the local server can use, with the size of all its files, and says who needs approval", async () => {
     const result = await make().offers("decision");
     expect(result).toMatchObject({ ok: true, models: [

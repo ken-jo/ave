@@ -1,3 +1,4 @@
+import { unreadSettingsPath } from "../../data/settings-read-state.js";
 import type { ConversationModelReadResult, ConversationModelRequest, ConversationModelSetResult } from "../../shared/conversation-model.js";
 import { parseTypedAddresses } from "../../shared/typed-own-address.js";
 import { conversationModelView, isSubAgentChoice, routeOfChoice } from "../handlers/conversation-model.js";
@@ -109,7 +110,7 @@ import {
   type ConversationStreamEventSink,
 } from "../handlers/chat-stream.js";
 import {
-  handleChatSend,
+  handleChatSend, type ChatSendContext, type ChatSendResult,
   handleChatSessions,
   handleChatGetHistory,
   handleChatSessionHistory,
@@ -131,6 +132,7 @@ import {
 import { createDlpSafeUuid } from "../../shared/dlp-safe-id.js";
 import { createConversationSurfaceRuntime } from "../../engine/conversation-surface-runtime.js";
 import { createSessionGoalRevival } from "../../main/session-goal-revival.js";
+import { stopTurnAndGoal } from "../../main/session-goal-store.js";
 import { ensureSuggestionsSession } from "../../main/suggestions-session.js";
 import { isSuggestionsSession } from "../../shared/suggestions-session.js";
 import type { ConversationSurfaceRuntime } from "../../engine/conversation-surface-runtime.js";
@@ -146,6 +148,7 @@ import { readModelCatalogRefreshPolicy } from "../../core/model-catalog/refresh-
 import { getAdminPolicyPath } from "../../permissions/policy-store.js";
 import { parseFileMentionReferences } from "../../shared/file-mention-reference.js";
 import { expandFileMentionContext } from "../handlers/file-mention-context.js";
+import { SessionMetadataUnreadableError, knownMetadata, metadataIfReadable, openForPerson, unreadableCode } from "../../memory/session-metadata-read.js";
 
 const SESSION_OPEN_IN_OTHER_GROUP = "session-open-in-other-group";
 const log = createLogger("chat");
@@ -581,7 +584,8 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
     if (pending.targetSessionId !== sessionId || loop.getSessionId() !== sessionId) return undefined;
     if (loop.getSessionEpoch() !== pending.sourceEpoch + 1) return undefined;
     // The target must still be the fork of the session this branch came from.
-    if (memoryManager.sessions.loadSessionMetadata(sessionId)?.parentSessionId !== pending.sourceSessionId) return undefined;
+    const branch = metadataIfReadable(memoryManager.sessions.readSessionMetadataStrict(sessionId));
+    if (branch?.parentSessionId !== pending.sourceSessionId) return undefined;
     if (Date.now() - pending.issuedAt > BRANCH_CONTINUATION_TTL_MS) return undefined;
     return pending.intent;
   };
@@ -847,6 +851,39 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
   });
   /** The paired computer whose tile this is: nothing in it runs as the person at this one. */
   const environmentOf = ({ place }: ChatGroupContext) => place?.sender && remoteEnvironmentOf(place.sender);
+  /** The user of a paired computer whose tile this is, or undefined for the person here; `null` once that user may send nothing any more. */
+  const remoteSpeakerIn = (group: ChatGroupContext) => {
+    const environment = environmentOf(group);
+    const remote = environment && remoteControllerAuthorityFor(environment.remoteUser);
+    if (!isRemoteControllerAuthorityCurrent(remote)) return null;
+    return environment && remote && { abortSignal: environment.ended, remoteControllerAuthority: bindRemoteControllerToSession(remote, group.loop.getSessionId()) };
+  };
+  /** The one way in which a text goes into a chat without a press of Send: what waited in its queue, and its goal. */
+  const sendInChat = (
+    group: ChatGroupContext,
+    payload: { input: string; inputOrigin?: "app-emitted"; sendRequestId?: string },
+    ctx: Pick<ChatSendContext, "keyboardIntent" | "queueAdmission" | "continuesGoal" | "trackStreamTurn">,
+  ): Promise<ChatSendResult> | undefined => {
+    const { loop, surfaceRuntime: { activity, timeline } } = group;
+    const speaker = remoteSpeakerIn(group);
+    if (speaker === null) return undefined;
+    return handleChatSend(group.deps, {
+      inputOrigin: speaker ? "tailnet-surface" : ctx.keyboardIntent ? "user-keyboard" : "queue-auto",
+      ...payload,
+      ...(ctx.keyboardIntent ? { userActivation: true } : {}),
+      expectedSessionId: loop.getSessionId(),
+    }, {
+      ...ctx,
+      ...speaker,
+      createStreamEventSink: (streamId, sendRequestId) => createPlatformConversationEventSink(timeline, {
+        conversationId: loop.getSessionId(),
+        turnId: createPlatformTurnId(streamId),
+        ...(sendRequestId === undefined ? {} : { sendRequestId }),
+      }),
+      allocateStreamId: activity.allocateStreamId,
+      onTurnSettled: activity.onTurnSettled,
+    });
+  };
   const registerGroupApprovalOwner = (group: ChatGroupContext): void => {
     if (!isGroupActive(group)) return;
     const contents = groupTargetContents(group.place?.sender ?? null);
@@ -1003,32 +1040,27 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
     if (deps.sessionGoalStore) {
       const revival = createSessionGoalRevival({
         goals: deps.sessionGoalStore,
+        activity: surfaceRuntime.activity,
         currentSessionId: () => loop.getSessionId(),
         // Released groups cannot revive goals for conversations no longer on screen.
         isAttached: () => {
-          return isGroupActive(context) && contentsOf(context) !== undefined;
+          return isGroupActive(context) && contentsOf(context) !== undefined && remoteSpeakerIn(context) !== null;
         },
         isBusy: () => surfaceRuntime.activity.isBusy(),
         hasActiveTurn: () => loop.hasActiveTurn(),
         tryTakeTurn: (body) => surfaceRuntime.activity.tryTrackTurn(body),
-        runTurn: async ({ input, displayText }) => {
-          const completion = deferTurnCompletion(buildGroupSink(turns.allocateStreamId()));
-          completion.publishAfterTurnSettles(surfaceRuntime.activity.onTurnSettled);
-          await runStreamedTurn(loop, input, completion.sink, {
-            settingsService,
-            // Autonomous continuation is host-authored and must retain non-keyboard provenance.
-            inputOrigin: "agent-message",
-            displayText,
-            // Host-started turns need an announced row because no surface echoed a bubble.
-            hostSubmitted: true,
-          });
+        runTurn: async ({ input, displayText }, signal) => {
+          // A continuation is a message of this chat like any other (owner answer 2027-01-02). The revival holds the lease of the turn already.
+          const result = await sendInChat(context, { input }, { continuesGoal: { displayText }, trackStreamTurn: (factory) => factory(signal) });
+          if (result && "ok" in result) throw new Error(result.error);
         },
       });
+      detach.push(surfaceRuntime.timeline.subscribe(({ event }) => revival.observe(event)).unsubscribe);
       detach.push(surfaceRuntime.activity.onIdle(revival.reviveIfDue));
       // Idle goal resume must explicitly start a turn; there is no prior turn to trigger revival.
       detach.push(deps.sessionGoalStore.onChange((sessionId) => {
         if (sessionId === loop.getSessionId()) revival.reviveIfDue();
-      }));
+      }, surfaceRuntime.activity));
     }
     if (record) lifecycle?.activate(record, context);
     registerGroupApprovalOwner(context);
@@ -1232,7 +1264,7 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
 
   /** Belongs to the conversation, not to its tile: what waits in it moves along. */
   const bindGroupInput = (group: ChatGroupContext): ConversationInputBinding => {
-    const { loop, surfaceRuntime: { activity, timeline } } = group;
+    const { loop, surfaceRuntime: { activity } } = group;
     const readiness = observeQueueReadiness(loop, group.deps, () => binding.reconcile());
     const binding = new ConversationInputBinding(() => loop.getSessionEpoch(), {
       getSessionId: () => loop.getSessionId(),
@@ -1248,27 +1280,14 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
       isTurnRunning: () => activity.activeTurn() !== null || loop.hasActiveTurn(),
       send: (claim, admission, finish, keyboardIntent) => {
         if (activity.isBusy() || loop.hasActiveTurn()) return false;
-        const environment = environmentOf(group);
-        const remote = environment && remoteControllerAuthorityFor(environment.remoteUser);
-        if (!isRemoteControllerAuthorityCurrent(remote)) return false;
         const source = queueAppSource(claim.rows);
         const text = formatQueueInject(claim.rows);
-        const result = handleChatSend(group.deps, {
+        const result = sendInChat(group, {
           input: source === undefined ? text : formatAppMessageEnvelope(text, source),
-          inputOrigin: source !== undefined ? "app-emitted" : remote ? "tailnet-surface" : keyboardIntent ? "user-keyboard" : "queue-auto",
-          ...(keyboardIntent ? { userActivation: true } : {}),
-          expectedSessionId: loop.getSessionId(),
+          ...(source === undefined ? {} : { inputOrigin: "app-emitted" as const }),
           sendRequestId: claim.requestId,
         }, {
-          keyboardIntent,
-          ...(environment && remote && { abortSignal: environment.ended, remoteControllerAuthority: bindRemoteControllerToSession(remote, loop.getSessionId()) }),
-          createStreamEventSink: (streamId, sendRequestId) => createPlatformConversationEventSink(timeline, {
-            conversationId: loop.getSessionId(),
-            turnId: createPlatformTurnId(streamId),
-            ...(sendRequestId === undefined ? {} : { sendRequestId }),
-          }),
-          allocateStreamId: activity.allocateStreamId,
-          onTurnSettled: activity.onTurnSettled,
+          ...(keyboardIntent ? { keyboardIntent } : {}),
           queueAdmission: source === undefined || admission.displayText === undefined ? admission : {
             ...admission, displayText: formatAppMessageEnvelope(admission.displayText, source),
           },
@@ -1283,6 +1302,7 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
             }
           }),
         });
+        if (!result) return false;
         // Parse refusals can return before acquiring the activity lease.
         void result.then(finish, finish);
         return true;
@@ -1633,6 +1653,7 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
     if (!admitHostRendererSender(e, CHANNELS.chat.send)) return UNAUTHORIZED_FRAME;
     const admitted = parseChatSendPayload(payload);
     if (!admitted.ok) return admitted;
+    if (unreadSettingsPath() !== undefined) return { ok: false, error: "settings-not-read" };
     const interrupt = isInterruptSend(payload);
     const typed = hasUserKeyboardIntent(admitted.payload);
     const remoteUser = remoteEnvironmentOf(e.sender)?.remoteUser;
@@ -1712,18 +1733,12 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
   const cancelTurn = desktopCalls.request("main", "turn/cancel", async ({ loop }) => {
     const group = groupAt(loop);
     group.inputQueue?.pauseForStop();
-    // Pause the goal on Stop so it cannot immediately revive; retain the goal for explicit resume.
-    const goalSessionId = group.loop.getSessionId();
-    const pausingGoal = deps.sessionGoalStore?.get(goalSessionId)?.status === "running";
-    const admission = pausingGoal ? group.surfaceRuntime.activity.beginSessionTransitionAdmission() : null;
-    // Latch Stop before asynchronous goal persistence; hold admission so goal revival cannot race the pause.
-    group.loop.cancelSuggestedReplies?.();
-    group.surfaceRuntime.activity.abortActiveTurn();
-    try {
-      if (pausingGoal) await deps.sessionGoalStore!.pause(goalSessionId);
-      await interruptActiveTurn(group);
-      return null;
-    } finally { admission?.release(); }
+    await stopTurnAndGoal(deps.sessionGoalStore, group.loop.getSessionId(), group.surfaceRuntime.activity, () => {
+      group.loop.cancelSuggestedReplies?.();
+      group.surfaceRuntime.activity.abortActiveTurn();
+      return true;
+    }, () => interruptActiveTurn(group));
+    return null;
   });
 
   const listShells = groupCommand("chat.listShellTasks", ({ loop }, { expected, output }: { expected: unknown; output: string | null }) => {
@@ -1757,7 +1772,8 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
     const titles = new Map<string, string | undefined>();
     return listAllShellTasks(output).map((task) => {
       if (!titles.has(task.sessionId)) {
-        const title = memoryManager.sessions.loadSessionMetadata(task.sessionId)?.title;
+        const metadata = metadataIfReadable(memoryManager.sessions.readSessionMetadataStrict(task.sessionId));
+        const title = metadata?.title;
         titles.set(task.sessionId, title === undefined ? undefined : redactTerminalText(title, 256));
       }
       return { ...task, conversationTitle: titles.get(task.sessionId) };
@@ -1896,7 +1912,11 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
       }) };
     }
     const mutation = group.turns.trackSessionMutation(async () => {
-      const result = await conversationLoop.resetAndResume(sessionId);
+      const result = await openForPerson(memoryManager.sessions, sessionId, () => conversationLoop.resetAndResume(sessionId))
+        .then(({ opened, ...copy }) => ({ ...opened, ...copy }), (error: unknown) => {
+          if (!(error instanceof SessionMetadataUnreadableError)) throw error;
+          return { ok: false, compacted: false, compactedAt: null, removedMessageCount: 0, error: error.code };
+        });
       if (result.ok) registerGroupApprovalOwner(group);
       if (result.ok && conversationLoop.getSessionKind() === "main" && isPrimaryGroup(group)) {
         await memoryManager.sessions.markMainActiveResume(sessionId).catch((err: unknown) => {
@@ -2215,14 +2235,18 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
           `chat:fork repaired ${removedMessages} messages + ${removedToolCalls} tool calls from the forked slice`,
         );
       }
+      const sourceSessionId = conversationLoop.getSessionId();
+      // Read before anything is saved: a branch without it would lose its project, summary and model for good.
+      const read = memoryManager.sessions.readSessionMetadataStrict(sourceSessionId);
+      const unreadable = unreadableCode(read);
+      if (unreadable) return { ok: false, sessionId: null, error: unreadable };
+      const currentMeta = knownMetadata(read);
       if (current.length > 0) {
-        await memoryManager.sessions.saveSession(conversationLoop.getSessionId(), current);
+        await memoryManager.sessions.saveSession(sourceSessionId, current);
       }
       const newId = createDlpSafeUuid();
-      const sourceSessionId = conversationLoop.getSessionId();
       const forkSlice = memoryManager.sessions.rehydrateToolResultArtifacts(sourceSessionId, slice) as GenericMessage[];
       await memoryManager.sessions.saveSession(newId, forkSlice);
-      const currentMeta = memoryManager.sessions.loadSessionMetadata(sourceSessionId);
       await memoryManager.sessions.saveSessionMetadata(newId, {
         sessionKind: currentMeta?.sessionKind ?? conversationLoop.getSessionKind(),
         ...(conversationLoop.sessionToolHelp ? { toolHelp: conversationLoop.sessionToolHelp } : {}),
@@ -2418,7 +2442,7 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
     const { fields } = edit;
     const sessionId = raw.sessionId;
     const skillMemory = deps.conversationLoop.deps?.skillMemory;
-    const metadata = fields.archivedAt && skillMemory ? memoryManager.sessions.loadSessionMetadata(sessionId) : undefined;
+    const metadata = fields.archivedAt && skillMemory ? metadataIfReadable(memoryManager.sessions.readSessionMetadataStrict(sessionId)) : undefined;
     const holder = metadata ? groupHolding(sessionId) : undefined;
     const projectRoot = metadata?.projectRoot ?? holder?.loop.getSessionProjectRoot();
     const archiveAuthority = projectRoot && !metadata?.archivedAt
@@ -2429,8 +2453,8 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
         payload: { sessionId, archived: true },
       });
     await updateRow({ sessionId, fields });
-    if (archiveAuthority && projectRoot && fields.archivedAt
-      && memoryManager.sessions.loadSessionMetadata(sessionId)?.archivedAt === fields.archivedAt) {
+    const saved = archiveAuthority ? metadataIfReadable(memoryManager.sessions.readSessionMetadataStrict(sessionId)) : null;
+    if (archiveAuthority && projectRoot && fields.archivedAt && saved?.archivedAt === fields.archivedAt) {
       const { sender, senderFrame } = e;
       await skillMemory?.queueArchive(sessionId, projectRoot, `archive:${createDlpSafeUuid()}`,
         () => !sender.isDestroyed() && senderFrame === sender.mainFrame);
@@ -2592,8 +2616,15 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
   });
 
   type CheckpointArgs = { sessionId: string; compactNum: number };
-  const viewCheckpoint = groupCommand("chat.enterCheckpointView", ({ loop }, { sessionId, compactNum }: CheckpointArgs) =>
-    sessionId === loop.getSessionId() ? loop.enterViewMode(compactNum) ?? { error: "checkpoint-not-found" } : { error: "session-mismatch" });
+  const viewCheckpoint = groupCommand("chat.enterCheckpointView", ({ loop }, { sessionId, compactNum }: CheckpointArgs) => {
+    if (sessionId !== loop.getSessionId()) return { error: "session-mismatch" };
+    try {
+      return loop.enterViewMode(compactNum) ?? { error: "checkpoint-not-found" };
+    } catch (error) {
+      if (error instanceof SessionMetadataUnreadableError) return { error: error.code };
+      throw error;
+    }
+  });
   ipcMain.handle(CHANNELS.chat.enterCheckpointView, (e, payload: unknown, chatGroupId?: unknown) => {
     if (!admitHostRendererSender(e, CHANNELS.chat.enterCheckpointView)) return UNAUTHORIZED_FRAME;
     const group = groupOf(e, chatGroupId, CHANNELS.chat.enterCheckpointView);
@@ -2656,7 +2687,7 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
         const result = runner.getPersistedTranscript({ childSessionId: sessionId });
         return result.ok ? result.messages.map((message) => ({ content: message.content, meta: { messageId: message.messageId } })) : null;
       },
-      loadSessionMetadata: (sessionId: string) => runner.getPersistedSessionMetadata(sessionId),
+      readSessionMetadataStrict: (sessionId: string) => runner.readPersistedSessionTitle(sessionId),
     } : undefined;
     return {
       main: memoryManager.sessions,

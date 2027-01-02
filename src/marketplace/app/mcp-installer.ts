@@ -468,7 +468,7 @@ export interface McpInstallerDeps {
     /** Saves the config, then connects; a failed connection keeps the config and says why. */
     addConfig(config: McpServerConfig, transaction?: { replaceExisting?: boolean; afterSave?: () => Promise<void>; packageRevision?: McpPackageRevision; keepIsolation?: "on" | "both"; approve?: (saved: McpServerConfig) => { hostStartShown: boolean }; requested?: boolean }): Promise<{ connected: boolean; warning?: string }>;
     /** Resolves to the removed server's isolation choice; Off only while its definition is the `recorded` one. */
-    removeConfig(id: string, recorded?: McpServerConfig): Promise<boolean | undefined>;
+    removeConfig(id: string, recorded?: McpServerConfig, options?: { ended?: boolean }): Promise<boolean | undefined>;
     /** The governance decision `addConfig` applies, asked before anything is written. */
     validateConfig(config: McpServerConfig, pressed?: boolean): ValidationResult;
     /** How the definition would start and whether a press approves it, with the isolation choice that is kept. */
@@ -770,7 +770,7 @@ export class McpInstaller implements McpInstallerPort {
       const records = await readRecords(this.deps.recordsPath, this.configPath);
       const current = records.find((record) => record.name === name);
       if (!current) throw new MarketplaceError("PACKAGE_ID_CONFLICT", `MCP server ${name} was not installed from the marketplace`);
-      const isolation = await this.deps.manager.removeConfig(name, this.configFor(current));
+      const isolation = await this.deps.manager.removeConfig(name, this.configFor(current), { ended: true });
       if (usesWindowsMcpSelection(this.configPath)) {
         const dataDir = this.dataDir(name);
         if (options.removeData) {

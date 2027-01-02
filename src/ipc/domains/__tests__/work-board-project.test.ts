@@ -668,7 +668,7 @@ describe("unreadable run record discard", () => {
       [scheduled("att-denied"), { status: "not_found" }],
       [scheduled("att-missing"), ownerUnknown],
       [scheduled("att-odd"), ownerUnknown],
-      [scheduled("att-broken"), ownerUnknown],
+      [scheduled("att-broken"), { status: "invalid", reason: "work-board-run-owner-unread" }],
       [scheduled(7), ownerUnknown],
     ] as const) {
       expect(await discardOne(entry, attachments), JSON.stringify(entry)).toEqual({ result, kept: result.status !== "deleted" });

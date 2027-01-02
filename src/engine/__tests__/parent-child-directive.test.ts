@@ -31,6 +31,9 @@ import { makeConversationPermissionDeps } from "./support/conversation-loop-fixt
 import { ConversationHistory } from "../conversation-history.js";
 import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import { t } from "../../i18n/index.js";
+import { metadataIfReadable } from "../../memory/session-metadata-read.js";
+import { storedMetadata } from "../../__tests__/support/stored-metadata.js";
+import { SessionMetadataUnreadableError } from "../../memory/session-metadata-read.js";
 
 const ROOT_SESSION = "11111111-1111-4111-8111-111111111111";
 const OTHER_ROOT = "22222222-2222-4222-8222-222222222222";
@@ -53,14 +56,27 @@ function volatileNamespace(): FeatureNamespaceHandle {
 
 const permissionEvents = trackPermissionEvents();
 
+it("retries locked and future-version directives without rewriting pending deliveries", async () => {
+  const namespace = volatileNamespace();
+  vi.spyOn(namespace, "readJson")
+    .mockRejectedValueOnce(new Error("locked"))
+    .mockResolvedValueOnce({ version: 99, entries: [] });
+  const write = vi.spyOn(namespace, "writeJson");
+  const mailbox = new ParentDirectiveMailbox(namespace);
+  await expect(mailbox.peek(OWNED_CHILD, ROOT_SESSION)).rejects.toThrow("locked");
+  await expect(mailbox.peek(OWNED_CHILD, ROOT_SESSION)).rejects.toThrow("parent-directives-unsupported-version");
+  expect(write).not.toHaveBeenCalled();
+  await expect(mailbox.peek(OWNED_CHILD, ROOT_SESSION)).resolves.toEqual([]);
+});
+
 type MetadataById = Record<string, Record<string, unknown>>;
 
-function stubbedRunner(metadataById: MetadataById) {
+function stubbedRunner(metadataById: MetadataById, unread?: string) {
   const mailbox = new ParentDirectiveMailbox(volatileNamespace());
   const runner = new SubAgentRunner({
     subAgentMemoryManager: {
       sessions: {
-        loadSessionMetadata: (id: string) => metadataById[id] ?? null,
+        readSessionMetadataStrict: (id: string) => id === unread ? { failure: "locked" } : storedMetadata(metadataById[id]),
       },
     },
     parentDirectiveMailbox: mailbox,
@@ -91,6 +107,20 @@ describe("SubAgentRunner.queueParentMessageToChild — authorization", () => {
     );
     expect(refused).toEqual({ ok: false, reason: "unknown-recipient" });
     expect(permissionEvents()).toContainEqual(expect.objectContaining({ event: "work_board_steer_response", disposition: "dropped:unknown-recipient" }));
+  });
+
+  it.each([[OWNED_CHILD], [ROOT_SESSION]])("refuses for now, not as unknown, while the record of %s cannot be read", async (unread) => {
+    const { runner, mailbox } = stubbedRunner({ [OWNED_CHILD]: suspendedChild() }, unread);
+    expect(await runner.queueParentMessageToChild(ROOT_SESSION, OWNED_CHILD, "change direction")).toEqual({ ok: false, reason: "record-unreadable" });
+    expect(await mailbox.peek(OWNED_CHILD, ROOT_SESSION)).toEqual([]);
+  });
+
+  it("starts no child on another model than its chat's while the chat's record cannot be read", () => {
+    const runner = new SubAgentRunner({ parentDeps: {
+      settingsService: { get: () => ({}) },
+      memoryManager: { sessions: { readSessionMetadataStrict: () => ({ failure: "locked" }) } },
+    } } as never) as unknown as { modelSourceOf(input: { originSessionId: string; delegatedTask: string }): unknown };
+    expect(() => runner.modelSourceOf({ originSessionId: ROOT_SESSION, delegatedTask: "explore" })).toThrow(SessionMetadataUnreadableError);
   });
 
   it("refuses another parent's child as cross-origin", async () => {
@@ -282,8 +312,8 @@ describe("SubAgentRunner.queueParentMessageToChild — routing and bounds", () =
     const runner = new SubAgentRunner({
       subAgentMemoryManager: {
         sessions: {
-          loadSessionMetadata: (id: string) =>
-            id === OWNED_CHILD ? suspendedChild() : null,
+          readSessionMetadataStrict: (id: string) =>
+            storedMetadata(id === OWNED_CHILD ? suspendedChild() : null),
         },
       },
     } as never);
@@ -540,7 +570,7 @@ describe("parent directive delivery into a live sub-agent run", () => {
     });
     restore();
 
-    const spawnedMeta = store.sessions.loadSessionMetadata(spawned.childSessionId)!;
+    const spawnedMeta = metadataIfReadable(store.sessions.readSessionMetadataStrict(spawned.childSessionId))!;
     await store.sessions.saveSessionMetadata(spawned.childSessionId, {
       ...spawnedMeta,
       subAgentTaskState: "TASK_STATE_INPUT_REQUIRED",

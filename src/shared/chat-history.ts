@@ -139,7 +139,7 @@ export function serializeHistoryMessage(
     ...(meta?.steering === true ? { steering: true as const } : {}),
     ...(meta?.reasoningNudge === true ? { reasoningNudge: true as const } : {}),
     ...(meta?.resumesInterruptedTurn === true ? { resumesInterruptedTurn: true as const } : {}),
-    ...(meta?.hostInputKind !== undefined ? { hostInput: meta.hostInputKind } : {}),
+    ...(meta?.continuesGoal ? { hostInput: "agent-message" as const } : meta?.hostInputKind !== undefined ? { hostInput: meta.hostInputKind } : {}),
     ...(meta?.failedTurn === true ? { failedTurn: true as const } : {}),
     ...(meta?.interrupted === true && meta.interruptedBy === "host-exit"
       ? { interruptedBy: "host-exit" as const }

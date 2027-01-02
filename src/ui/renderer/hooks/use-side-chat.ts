@@ -803,6 +803,9 @@ export function useSideChat(api: AveApi, options?: UseSideChatOptions): UseSideC
         || !viewMountedRef.current) return;
       if (res.ok) {
         const applied = intent.applyResult!();
+        if ("savedDetailsCopy" in res && res.savedDetailsCopy) {
+          reportFailure(generation, t("app.sessionDetailsCopied", { path: res.savedDetailsCopy }), undefined, "operation-error");
+        }
         if (intent.refusalMessage && applied.historyReplaced) reportFailure(generation, intent.refusalMessage, intent.refusalPaneTabId, intent.refusalNotice);
         sessionChangeIntentRef.current = null;
       } else {

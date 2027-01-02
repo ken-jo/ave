@@ -66,6 +66,7 @@ vi.mock("../../lib/with-file-lock.js", async (importOriginal) => ({
 
 import { MemoryManager } from "../memory-manager.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { metadataIfReadable } from "../session-metadata-read.js";
 
 withSourceHostResources();
 
@@ -166,7 +167,7 @@ describe("MemoryManager workspace project detach ABA ordering", () => {
       "stale-save-lock-callback-complete",
       "stale-save-complete",
     ]);
-    expect(memory.sessions.loadSessionMetadata(SESSION_ID)).toMatchObject({
+    expect(metadataIfReadable(memory.sessions.readSessionMetadataStrict(SESSION_ID))).toMatchObject({
       projectRoot: undefined,
       projectName: undefined,
       a2aWireHandlerId: "wire-aba-handler",
@@ -178,7 +179,7 @@ describe("MemoryManager workspace project detach ABA ordering", () => {
       ...wireMetadata,
       subAgentTaskState: "TASK_STATE_COMPLETED",
     });
-    expect(memory.sessions.loadSessionMetadata(SESSION_ID)).toMatchObject({
+    expect(metadataIfReadable(memory.sessions.readSessionMetadataStrict(SESSION_ID))).toMatchObject({
       projectRoot: undefined,
       projectName: undefined,
       subAgentTaskState: "TASK_STATE_CANCELED",

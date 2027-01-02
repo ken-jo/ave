@@ -16,6 +16,10 @@ import { isRecord } from "../shared/is-record.js";
 
 const MAILBOX_FILE = "parent-mailbox.json";
 const MAILBOX_VERSION = 1;
+const mailboxStorage = {
+  policy: "preserve",
+  validate: (raw: unknown) => !normalizeMailbox(raw).requiresCleanup,
+} as const;
 const MAX_TRACKED_PARENT_MAILBOXES = 100;
 
 export interface ParentMailboxEntry {
@@ -181,6 +185,9 @@ function semanticMessageKey(entry: ParentMailboxEntry): string {
 }
 
 function normalizeMailbox(raw: unknown): NormalizedParentMailbox {
+  if (isRecord(raw) && raw.version !== undefined && raw.version !== MAILBOX_VERSION) {
+    throw new Error("parent-mailbox-unsupported-version");
+  }
   if (!isRecord(raw) || raw.version !== MAILBOX_VERSION || !Array.isArray(raw.entries)) {
     return {
       state: { version: MAILBOX_VERSION, entries: [] },
@@ -270,14 +277,14 @@ export class SubAgentMessageMailbox {
 
     this.loadDiagnosticsReported = false;
     const loadPromise = this.namespace
-      .readJson<unknown>(MAILBOX_FILE, { version: MAILBOX_VERSION, entries: [] })
+      .readJson<unknown>(MAILBOX_FILE, { version: MAILBOX_VERSION, entries: [] }, mailboxStorage)
       .then(async (raw) => {
         const normalized = normalizeMailbox(raw);
         if (!normalized.requiresCleanup) {
           return { ...normalized, cleanupFailed: false };
         }
         try {
-          await this.namespace.writeJson(MAILBOX_FILE, normalized.state);
+          await this.namespace.writeJson(MAILBOX_FILE, normalized.state, mailboxStorage);
           return {
             ...normalized,
             requiresCleanup: false,
@@ -316,7 +323,7 @@ export class SubAgentMessageMailbox {
       const draft = { ...loaded.state };
       const { value, changed } = await operation(draft);
       if (changed) {
-        await this.namespace.writeJson(MAILBOX_FILE, draft);
+        await this.namespace.writeJson(MAILBOX_FILE, draft, mailboxStorage);
         this.statePromise = Promise.resolve({
           ...loaded,
           state: draft,

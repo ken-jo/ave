@@ -16,6 +16,19 @@ function sessionIdField(value: string): string {
   return isValidSessionId(value) ? value : redact(value, 128);
 }
 
+function isStoredDenial(row: unknown): row is StoredDenial {
+  if (!row || typeof row !== "object") return false;
+  const item = row as Record<string, unknown>;
+  return typeof item.id === "string" && /^[a-f0-9-]{36}$/.test(item.id)
+    && typeof item.ts === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(item.ts)
+    && Number.isFinite(Date.parse(item.ts)) && typeof item.toolName === "string"
+    && typeof item.source === "string" && ["builtin", "plugin", "mcp"].includes(item.source)
+    && typeof item.category === "string" && ["read", "write", "shell", "network", "meta"].includes(item.category)
+    && typeof item.inputSummary === "string" && typeof item.reason === "string";
+}
+
+const historyStorage = { validate: (raw: unknown) => Array.isArray(raw) && raw.every(isStoredDenial) };
+
 /** Summaries survive restart; bounded one-use executor closures do not. */
 export class RecentlyDeniedStore {
   private entries: StoredDenial[] | undefined;
@@ -37,21 +50,14 @@ export class RecentlyDeniedStore {
 
   private load(): Promise<void> {
     if (this.entries) return Promise.resolve();
-    return this.loading ??= this.hydrate();
+    return this.loading ??= this.hydrate().finally(() => { this.loading = undefined; });
   }
 
   private async hydrate(): Promise<void> {
+    // Keep usable rows for display. Validate the whole on-disk file immediately
+    // before replacement so malformed rows are preserved in the recovery copy.
     const raw = await this.namespace.readJson<unknown>(HISTORY_FILE, []);
-    this.entries = Array.isArray(raw) ? raw.filter((row): row is StoredDenial => {
-      if (!row || typeof row !== "object") return false;
-      const item = row as Record<string, unknown>;
-      return typeof item.id === "string" && /^[a-f0-9-]{36}$/.test(item.id)
-        && typeof item.ts === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(item.ts)
-        && Number.isFinite(Date.parse(item.ts)) && typeof item.toolName === "string"
-        && ["builtin", "plugin", "mcp"].includes(String(item.source))
-        && ["read", "write", "shell", "network", "meta"].includes(String(item.category))
-        && typeof item.inputSummary === "string" && typeof item.reason === "string";
-    }).slice(-HISTORY_LIMIT).map((row) => ({
+    this.entries = Array.isArray(raw) ? raw.filter(isStoredDenial).slice(-HISTORY_LIMIT).map((row) => ({
       id: row.id, ts: row.ts, toolName: redact(row.toolName, 128), source: row.source,
       category: row.category, inputSummary: redact(row.inputSummary), reason: redact(row.reason),
       ...(typeof row.sessionId === "string" ? { sessionId: sessionIdField(row.sessionId) } : {}),
@@ -82,7 +88,7 @@ export class RecentlyDeniedStore {
         ...(normalizeRecentlyDeniedInvocationRef(params.invocationRef) ? { invocationRef: normalizeRecentlyDeniedInvocationRef(params.invocationRef) } : {}),
       };
       const next = [...this.entries!, entry].slice(-HISTORY_LIMIT);
-      await this.namespace.writeJson(HISTORY_FILE, next);
+      await this.namespace.writeJson(HISTORY_FILE, next, historyStorage);
       this.entries = next;
       if (params.rerun) this.reruns.set(id, params.rerun);
       const retained = new Set(next.map((item) => item.id));

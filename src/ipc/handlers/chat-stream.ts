@@ -122,6 +122,7 @@ export async function runStreamedTurn(
     unattendedAuthority?: UnattendedTurnAuthority;
     routineScope?: RunTurnOptions["routineScope"];
     watchedSchedule?: true;
+    continuesGoal?: true;
     displayText?: string;
     resumesInterruptedTurn?: true;
     replay?: NonNullable<RunTurnOptions["replay"]> & { replacesMessageId: string };
@@ -208,7 +209,7 @@ export async function runStreamedTurn(
     send({
       kind: "user.message",
       ...(replay ? { replayState: "accepted" as const } : {}),
-      origin: inputOrigin,
+      origin: options.continuesGoal ? "agent-message" : inputOrigin,
       ownerDetail: {
         ...(replay ? { replacesMessageId: replay.replacesMessageId } : {}),
         text: display?.input ?? input,
@@ -325,6 +326,7 @@ export async function runStreamedTurn(
           ownerDetail: {
             result: toolResult,
             ...(meta.hostDenialReason === undefined ? {} : { hostDenialReason: meta.hostDenialReason }),
+            ...(meta.refusalNotice === undefined ? {} : { refusalNotice: meta.refusalNotice }),
             ...(meta.executionPlan === undefined
               ? {}
               : { executionPlan: meta.executionPlan }),
@@ -439,6 +441,7 @@ export async function runStreamedTurn(
       ...(options.rolePrompt ? { rolePrompt: options.rolePrompt } : {}),
       ...(options.routineScope ? { routineScope: options.routineScope } : {}),
       ...(options.watchedSchedule ? { watchedSchedule: true as const } : {}),
+      ...(options.continuesGoal ? { continuesGoal: true as const } : {}),
       ...(options.turnScopedPluginIds ? { turnScopedPluginIds: options.turnScopedPluginIds } : {}),
       ...(options.initialGuidance ? { initialGuidance: options.initialGuidance } : {}),
       ...(options.initialGuidanceDisplayText !== undefined ? { initialGuidanceDisplayText: options.initialGuidanceDisplayText } : {}),

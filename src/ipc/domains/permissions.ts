@@ -54,6 +54,7 @@ import { approveAveHomeTrustItems, AveHomeTrustReviewError, getAveHomeTrustRevie
 import { approveHomeTrustAndRefreshAgents } from "../../main/seed-ave-home-docs.js";
 import { AveHomeConfigurationNotOwnerError } from "../../shared/ave-home-configuration-access.js";
 import { isDamagedAveHomeInput } from "../../plugins/registry.js";
+import { isDamagedRulesFile } from "../../permissions/rules/rule-files.js";
 import { envForcedValueForSettingsPath, resolveEnvBackedBoolean } from "../../shared/env-backed-settings.js";
 import {
   HOME_FOLDER_REFUSED,
@@ -198,6 +199,14 @@ function runtimeInfoFromCapability(
     kind,
     reason: capability.reason,
   };
+}
+
+/** Extension isolation as the app shows it. On Windows the boot's substrate is the answer: the scope-level capability stays
+ * `none` there because reviewer decisions need evidence per process. Display only. */
+function reportedExtensionIsolation(): SandboxRuntimeCapabilityInfo {
+  return getWindowsSandboxSubstrate()?.extensions === "mxc"
+    ? { available: true, kind: "full", reason: "Extensions run in individual containers" }
+    : runtimeInfoFromCapability(detectPluginWorkerSandboxCapability());
 }
 
 const REVIEW_SUGGESTION_WINDOW_MS = 5 * 60 * 1000;
@@ -360,7 +369,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
       ? "Shell commands and extensions use individual containers when their routes are proven"
       : "OS sandbox is unavailable on this platform";
     // Per scope: the sandbox runtime is one runtime, but each scope is confined only when it was requested at boot, so a worker-only boot must not show shells as sandboxed (and the reverse).
-    const workerRuntime = runtimeInfoFromCapability(detectPluginWorkerSandboxCapability());
+    const workerRuntime = reportedExtensionIsolation();
     const boot = getSandboxBootOutcome();
     // The route a default host shell takes right now; the same plan the bash and powershell tools run under,
     // so "on" means shells are contained, not merely that the sandbox runtime is running (Windows Plan B runs shells plain).
@@ -634,11 +643,10 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
   }, admitAppWindow);
 
   handleRead(PERMISSIONS.homeTrustReview, async () => {
-    const review = getAveHomeTrustReview(isDamagedAveHomeInput);
+    const review = getAveHomeTrustReview((key, bytes) => isDamagedAveHomeInput(key, bytes) || isDamagedRulesFile(key, bytes));
     if (review === undefined) return null;
     // Report the available isolation independently of what a later extension start is allowed to do.
-    const extensionsConfined = getWindowsSandboxSubstrate()?.extensions === "mxc" || detectPluginWorkerSandboxCapability().kind !== "none";
-    return { ...review, extensionsConfined } satisfies AveHomeTrustReviewView;
+    return { ...review, extensionsConfined: reportedExtensionIsolation().available } satisfies AveHomeTrustReviewView;
   });
 
   handleChange(PERMISSIONS.homeTrustApprove, async (body) => {
@@ -1029,7 +1037,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     if (typeof body.sourceId !== "string" || body.sourceId.length === 0 || body.sourceId.length > 512
       || typeof body.fileName !== "string" || body.fileName.length === 0 || body.fileName.length > 255
       || typeof body.expectedSha256 !== "string" || !/^[a-f0-9]{64}$/.test(body.expectedSha256)
-      || (body.action !== "accept" && body.action !== "disable" && body.action !== "trust-project")) {
+      || (body.action !== "accept" && body.action !== "disable" && body.action !== "trust-project" && body.action !== "set-aside")) {
       return { ok: false, error: "invalid-hook-review" };
     }
     if (!deps.scriptHookManager) return { ok: false, error: "hook-review-unavailable" };

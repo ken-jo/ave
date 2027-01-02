@@ -13,7 +13,8 @@ import { makeBasicConversationLoopDeps } from "../../engine/__tests__/support/co
 import { makeSubagentLoopDeps } from "../../engine/__tests__/support/subagent-loop-fixtures.js";
 import { ConversationLoop, type TurnResult } from "../../engine/conversation-loop.js";
 import { SubAgentRunner } from "../../engine/subagent-runner.js";
-import { nobodyToAsk } from "../../shared/turn-start.js";
+import { turnStartOf } from "../../engine/turn/trust-origin.js";
+import { nobodyToAsk, type TurnStart } from "../../shared/turn-start.js";
 import { createAgentSpawnTool } from "../../tools/agent-spawn.js";
 import { PermissionManager } from "../permission-manager.js";
 import { PermissionTestResources } from "./test-resources.js";
@@ -53,7 +54,7 @@ async function subject() {
 }
 
 describe("persisted denial invocation references", () => {
-  it("has somebody there in a helper that the person starts by running the refused call again", async () => {
+  it("starts a helper from a refused call that the person runs again, with them there and with what that call held", async () => {
     const { root, project, memory, entry } = await subject();
     const registry = new ToolRegistry(), permissionManager = new PermissionManager(join(root, "permissions.json"));
     const requestAndWait = answeringRequestAndWait<{ id: string }>(() => ({ choice: "allow-once" as const }));
@@ -64,9 +65,10 @@ describe("persisted denial invocation references", () => {
     const loop = new ConversationLoop(makeBasicConversationLoopDeps({ toolRegistry: registry, permissionManager, approvalGate }));
     vi.spyOn(ConversationLoop.prototype, "hasProvider").mockReturnValue(true);
     vi.spyOn(ConversationLoop.prototype, "refreshProvider").mockResolvedValue(undefined);
-    const there: boolean[] = [];
-    vi.spyOn(ConversationLoop.prototype, "runTurn").mockImplementation(async function (this: ConversationLoop) {
+    const there: boolean[] = [], begun: TurnStart[] = [];
+    vi.spyOn(ConversationLoop.prototype, "runTurn").mockImplementation(async function (this: ConversationLoop, _input, _callbacks, _signal, options) {
       there.push(!nobodyToAsk(this.deps));
+      begun.push(turnStartOf({ sessionId: this.sessionId, subagent: this.sessionKind === "subagent", host: this.deps, options }));
       return { text: "done", toolCalls: [], route: "default", stopReason: "end_turn" } satisfies TurnResult;
     });
     const input = { title: "Helper", instructions: "Do it" };
@@ -76,6 +78,8 @@ describe("persisted denial invocation references", () => {
     expect(await resolver({ ...entry, toolName: tool.name, category: tool.category, invocationRef })).toEqual({ ok: true });
     expect(requestAndWait).toHaveBeenCalledOnce();
     expect(there).toEqual([true]);
+    // The refused call came from a message of another agent, and the helper begins with that.
+    expect(begun).toEqual([{ startedBy: "message", answers: "person", caller: { content: expect.objectContaining({ speaks: "others", before: "external" }) } }]);
   });
 
   it("reconstructs only the original call on explicit click after store restart without raw arguments in history", async () => {

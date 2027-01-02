@@ -1,4 +1,5 @@
 import { contentRemovalViolations } from "./lib/content-removal-gate.mjs";
+import { storedReadViolations } from "./lib/stored-read-gate.mjs";
 import assert from "node:assert/strict";
 import { globSync, readFileSync } from "node:fs";
 import { dirname, posix, resolve } from "node:path";
@@ -60,7 +61,13 @@ const readOnlyFs = new Set(["accessSync", "closeSync", "constants", "existsSync"
 const adapterImports = new Map([
   ["atomic-file.js", new Set(["isCommittedAtomicWriteError", "isMissingPathError", "PRIVATE_DIR_MODE", "PRIVATE_FILE_MODE"])],
   ["jsonl-record-file.js", new Set(["parseJsonlLines", "parseJsonlRecords", "serializeJsonlRecords"])],
-  ["feature-namespace.js", new Set(["openFeatureNamespace", "prepareAuthorityFileDirectory", "quarantineAuthorityJson", "readJsonFileOrEmpty", "writeAuthorityFileAtomicAtPath", "writeAuthorityFileAtomicAtPathIf", "writeNewNamespaceFile"])],
+  ["feature-namespace.js", new Set([
+    "fileStamp", "observeStorageNotices", "reportRoutineReadFailure", "storageNoticeBody",
+    // None of these writes: a read snapshot, the text of a record, an error, and the fixed place a notice names.
+    "SeenFile", "storedJsonText", "DamagedStoreError", "storageNoticeFile",
+    // Damage handling binds the lock, each rotation slot and cleanup to the source authority.
+    "prepareJsonWrite", "readStoredJson", "removeDamageCopy",
+    "openFeatureNamespace", "prepareAuthorityFileDirectory", "quarantineAuthorityJson", "readJsonFileOrEmpty", "writeAuthorityFileAtomicAtPath", "writeAuthorityFileAtomicAtPathIf", "writeNewNamespaceFile"])],
   ["with-file-lock.js", new Set(["createSerialQueue", "FileLockReleaseError", "withInProcessFileQueue"])],
   ["ave-home-trust.js", new Set(["approveAveHomeTrustItems", "assertAveHomeInputWritable", "aveHomeMemoryNoteProvenance", "aveHomeTreeDigest", "AVE_HOME_INPUT_MAX_BYTES", "AveHomeInputSizeLimitError", "AveHomeTrustReviewError", "batchAveHomeInputWrites", "completeAveHomeMemoryNoteReadmission", "evaluateAveHomeTrustAtBootAsync", "finishAveHomeInheritanceScan", "forgetAveHomeInputSync", "getAveHomeTrustReview", "isAveHomeMemoryNoteReadmissionDue", "isAveHomeTrustPendingAtBoot", "isWindowsAveHomeAuthorityPath", "readAveHomeEntrySync", "readAveHomeInput", "readAveHomeInputSync", "readAveHomeTreeDigestSync", "removeAveHomeTrustItem", "repairAveHomeTrustItemAccess", "setAveHomeTrustReviewChangeListener", "writeAveHomeInputFileSync"])],
   ["transient-fs-lock-retry.js", new Set(["retryOnTransientFsLock", "scheduleTransientFsLockRetry", "isTransientFsLockError"])],
@@ -316,6 +323,10 @@ for (const file of paths) {
   const source = sources.get(resolve(file));
   for (const violation of contentRemovalViolations(file, source)) {
     console.error(`${file}: use the content absence proof in place of ${violation}`);
+    process.exitCode = 1;
+  }
+  for (const violation of storedReadViolations(file, source)) {
+    console.error(`${file}: use knownMetadata, or keep the result and decide what "cannot be read" does, in place of ${violation}`);
     process.exitCode = 1;
   }
   if (authorityAdapters.has(file)) continue;

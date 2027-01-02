@@ -1,3 +1,4 @@
+import { unreadSettingsPath } from "../../data/settings-read-state.js";
 import { floorFromFileReads, holdsOnlyFiles, takenInBefore, type TurnContent } from "../../shared/turn-content.js";
 import { beganUnseen, nobodyToAsk, wokenForPerson } from "../../shared/turn-start.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
@@ -68,6 +69,7 @@ import type { MemoryCaptureTaintReason } from "../../memory/memory-capture-servi
 import { hookInfluenceContext } from "../../hooks/hook-influence.js";
 import { runWithWindowsExtensionDesktopOwner } from "../../permissions/windows-extension-launch.js";
 import { settlePendingExtensionStarts } from "../../permissions/extension-start-consent.js";
+import { metadataIfReadable } from "../../memory/session-metadata-read.js";
 
 const log = createLogger("ave");
 
@@ -349,10 +351,19 @@ async function runTurnInSpan(
     };
 
     try {
+    const settingsPath = unreadSettingsPath();
+    if (settingsPath !== undefined) {
+      const err = t("be_conversationLoop.settingsNotRead", { path: settingsPath });
+      callbacks?.onError?.(err);
+      throw new Error(err);
+    }
     let routeResult = routeInput(turnInput);
     // The row this turn will add, which a move away from an easy model that lost its provider names before the row exists.
     const userMessageId = options.userMessageId ?? createDlpSafeUuid();
     try {
+      // Cancelled commands must never switch a session or change a setting,
+      // even when the provider is already ready and there is no await.
+      if (routeResult.route === "command") turnSignal.throwIfAborted();
       if (self.providerPending) {
         await raceWithAbort(self.whenProviderReady(), turnSignal);
         turnSignal.throwIfAborted();
@@ -400,7 +411,7 @@ async function runTurnInSpan(
         // Skills run as model turns with visible loading; builtins and user command files win name collisions.
         routeResult = { route: "llm", input: turnInput };
       } else {
-        if (options.replay && turnSignal.aborted) return { text: "", toolCalls: [], route: "general", stopReason: "interrupted" };
+        if (turnSignal.aborted) return { text: "", toolCalls: [], route: "general", stopReason: "interrupted" };
         // Session commands must release the turn controller before entering a session transition.
         if (routeResult.command !== "compact") self.currentAbortController = null;
         const replay = options.replay && { ...options.replay, signal: turnSignal };
@@ -612,8 +623,9 @@ async function runTurnInSpan(
           return parsed && parsed.kind === stagedKind ? parsed : null;
         })()
       : null;
-    if (inputOrigin === "agent-message") {
-      agentMessageInputId = options?.hostInjectionId ?? randomUUID();
+    if (inputOrigin === "agent-message" || options.continuesGoal) {
+      // The id handed in belongs to the report that comes with a goal's turn, not to the goal's own row.
+      agentMessageInputId = (options.continuesGoal ? undefined : options.hostInjectionId) ?? randomUUID();
     }
     // Show typed resource markers rather than server attachment bodies in the user transcript bubble.
     const carriesResourceAttachment = countResourceAttachmentFences(attachmentParts) > 0;
@@ -630,7 +642,7 @@ async function runTurnInSpan(
     const userMeta: MessageMeta = {
       // Preserve a caller-announced row ID; append mints one only if absent.
       messageId: userMessageId,
-      ...(agentMessageInputId ? { hostInjectionId: agentMessageInputId, hostInputKind: "agent-message" as const } : {}),
+      ...(agentMessageInputId ? { hostInjectionId: agentMessageInputId, ...(options.continuesGoal ? { continuesGoal: true as const } : { hostInputKind: "agent-message" as const }) } : {}),
       ...(personaPromptMeta ? { activePersonaPrompt: personaPromptMeta } : {}),
       ...(options.resumesInterruptedTurn ? { resumesInterruptedTurn: true as const } : {}),
       ...(typedByUser ? { typedByUser: true as const } : typedText.length ? { typedText } : {}),
@@ -673,7 +685,9 @@ async function runTurnInSpan(
     if (self.sessionToolHelp && !self.deps.disableSessionPersistence && self.history.length === 0
       && self.sessionKind === "main" && effectiveSessionId === self.sessionId) {
       const { sessions } = self.deps.memoryManager;
-      if (!sessions.loadSessionMetadata(effectiveSessionId)?.toolHelp) {
+      // The update below looks again under the lock, and refuses a record it cannot read.
+      const stored = metadataIfReadable(sessions.readSessionMetadataStrict(effectiveSessionId));
+      if (!stored?.toolHelp) {
         const toolHelp = self.sessionToolHelp;
         const project = self.sessionProjectIsDefault ? undefined : self.getSessionProjectContext();
         await sessions.updateSessionMetadata(effectiveSessionId, (current) => {
@@ -720,9 +734,9 @@ async function runTurnInSpan(
     userTurnAppended = true;
     const influence = hookInfluenceContext.getStore();
     if (influence) {
-      influence.onContext = ({ text }) => {
-        memoryCaptureTaint.add("staged-guidance");
-        const row = self.history.append({ role: "user", content: text, meta: { hostInjectionId: randomUUID(), withinTurn: true, hostInputKind: "guidance" } });
+      influence.onContext = ({ text, ownHook }) => {
+        memoryCaptureTaint.add(ownHook ? "own-hook" : "staged-guidance");
+        const row = self.history.append({ role: "user", content: text, meta: { hostInjectionId: randomUUID(), withinTurn: true, hostInputKind: "guidance", ...(ownHook ? { ownHook } : {}) } });
         callbacks?.onGuidanceInjected?.(text, { messageId: row.meta.messageId });
       };
       for (const added of influence.context) influence.onContext(added);
@@ -926,6 +940,12 @@ async function runTurnInSpan(
         && (committedHostInput || self.history.getMessages().some((message) => message.meta?.messageId === turnUserMessage.meta.messageId))
         ? turnUserMessage
         : undefined;
+    // Only a sent guidance row survives retirement. Persist its receipts with
+    // the row so a failed save cannot consume mail the next attempt still needs.
+    if (result.initialProviderUnavailable && options.resumeGuidanceReceipts && reportRow?.meta?.failedTurn
+      && reportRow.meta.hostInputKind === "guidance") {
+      self.history.updateRowMeta(reportRow, { resumeGuidanceReceipts: options.resumeGuidanceReceipts });
+    }
     if (!committedHostInput) {
       initialGuidanceId = null;
       agentMessageInputId = null;
@@ -1275,10 +1295,10 @@ async function runTurnInSpan(
     }
     await notifyUnsaved(self, effectiveSessionId);
     await finalizeTurnState();
-    // Notify settlement last, after persistence and guidance dispositions, before observers can start work.
-    self.emitTurnSettled(effectiveSessionId);
     } finally {
-      runningTurn.settle();
+      // A cleanup failure must not strand listeners waiting for this turn.
+      try { self.emitTurnSettled(effectiveSessionId); }
+      finally { runningTurn.settle(); }
     }
   }
 }

@@ -63,8 +63,9 @@ function fixture(windowsQuery = false, profile = false, policyReply = "reviewer-
     });
     return Object.assign(child, { pid: MADE_UP_PID, stdin, stdout, stdio: [stdin, stdout, null, owner], kill }) as unknown as ChildProcess;
   };
-  const core = new CoreProcess(process.execPath, 5000, launch, profile ? "43003a005c006100" : undefined, false, onReplaced);
-  return { core, children, launch };
+  const observe = vi.fn();
+  const core = new CoreProcess(process.execPath, 5000, launch, profile ? "43003a005c006100" : undefined, false, onReplaced, observe);
+  return { core, children, launch, observe };
 }
 
 describe("private core lifetime", () => {
@@ -272,7 +273,7 @@ describe("private core lifetime", () => {
   });
 
   it("waits for close and replaces every pipe and key without replaying a pending call", async () => {
-    const { core, children } = fixture();
+    const { core, children, observe } = fixture();
     await core.start();
     const first = children[0];
     const key = first.owner.read().toString("hex");
@@ -295,6 +296,7 @@ describe("private core lifetime", () => {
     await core.shutdown();
     expect(core.state).toBe("stopped");
     await expect(core.start()).rejects.toThrow();
+    expect(observe.mock.calls).toEqual([["ready", 1], ["lost", 1], ["reconnected", 2], ["shutdown", 2]]);
   });
 
   it("never replays a read or transfers a capability to a replacement", async () => {
@@ -343,7 +345,7 @@ describe("private core lifetime", () => {
   });
 
   it("replaces a timed out read channel once without a second watchdog or replay", async () => {
-    const { core, children } = fixture(true);
+    const { core, children, observe } = fixture(true);
     await core.start();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
@@ -358,6 +360,7 @@ describe("private core lifetime", () => {
     } finally {
       vi.useRealTimers();
     }
+    expect(observe.mock.calls).toEqual([["ready", 1], ["timeout", 1], ["reconnected", 2], ["shutdown", 2]]);
   });
 
   it("allows three replacements per rolling five minutes and stops on a fourth loss", async () => {
@@ -381,7 +384,7 @@ describe("private core lifetime", () => {
   });
 
   it("never starts another child when shutdown races the exit", async () => {
-    const { core, children } = fixture();
+    const { core, children, observe } = fixture();
     await core.start();
     children[0].exit(1);
     const stop = core.shutdown();
@@ -389,6 +392,7 @@ describe("private core lifetime", () => {
     await stop;
     expect(children).toHaveLength(1);
     expect(core.state).toBe("stopped");
+    expect(observe.mock.calls).toEqual([["ready", 1], ["lost", 1]]);
   });
 
   it("does not retry a protocol error as a crash", async () => {
@@ -402,23 +406,53 @@ describe("private core lifetime", () => {
     await core.shutdown();
   });
 
+  it("counts a failed replacement separately without including the launch error", async () => {
+    const { children, launch } = fixture();
+    const observe = vi.fn();
+    const core = new CoreProcess(process.execPath, 5000, () => {
+      if (children.length) throw new Error("private path");
+      return launch();
+    }, undefined, false, undefined, observe);
+    await core.start();
+    children[0].exit(1);
+    await setImmediate();
+    expect(core.state).toBe("failed");
+    await core.shutdown();
+    expect(observe.mock.calls).toEqual([["ready", 1], ["lost", 1], ["restart-failed", 2]]);
+  });
+
+  it("records a failed shutdown once even if diagnostics throw", async () => {
+    const { core, children, observe } = fixture();
+    observe.mockImplementation(() => { throw new Error("log unavailable"); });
+    await core.start();
+    const stop = core.shutdown();
+    children[0].exit(1);
+    await expect(stop).rejects.toMatchObject({ code: "peer-lost" });
+    expect(core.state).toBe("stopped");
+    expect(observe.mock.calls).toEqual([["ready", 1], ["shutdown-failed", 1]]);
+    expect(children).toHaveLength(1);
+  });
+
   it("fails a missing executable exactly once and never permits a call", async () => {
-    const core = new CoreProcess(`${process.execPath}.missing-ave-core`, 5000, spawn);
+    const observe = vi.fn();
+    const core = new CoreProcess(`${process.execPath}.missing-ave-core`, 5000, spawn, undefined, false, undefined, observe);
     await expect(core.start()).rejects.toMatchObject({ code: "peer-lost" });
     expect(core.state).toBe("failed");
     expect(core.epoch).toBe(1);
     await expect(core.ping()).rejects.toMatchObject({ code: "channel-closed" });
     await core.shutdown();
+    expect(observe.mock.calls).toEqual([["start-failed", 1]]);
   });
 
   it("bounds startup cancellation and never launches a replacement after it", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      const { core, children } = fixture();
+      const { core, children, observe } = fixture();
       const starting = expect(core.start()).rejects.toThrow();
       const stop = core.shutdown();
       await vi.advanceTimersByTimeAsync(5000);
       await Promise.all([starting, stop]);
+      expect(observe.mock.calls).toEqual([["start-cancelled", 1]]);
       expect(core.state).toBe("stopped");
       expect(children).toHaveLength(1);
       expect(children[0].kill).toHaveBeenCalledWith("SIGKILL");

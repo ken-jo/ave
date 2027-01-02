@@ -1,6 +1,6 @@
 /** Re-import per scenario because logger format constants are evaluated at module load. */
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -342,6 +342,32 @@ describe("initFileLogSink — fail-closed lifecycle (#1499)", () => {
     }
     expect(threw).toBe(false);
     expect(sink).toBeNull();
+  });
+
+  it.each(["ready", "start-failed"] as const)("writes epoch one %s to the first real log exactly once", async event => {
+    const dir = mkdtempSync(join(tmpdir(), "ave-epoch-"));
+    const { initFileLogSink, closeFileLogSink } = await importLogger();
+    const { recordCoreTransport } = await import("../core-lifecycle.js");
+    try {
+      recordCoreTransport(event, 1, true);
+      const sink = initFileLogSink({ dir });
+      if (!sink) throw new Error("Missing initial file log");
+      if (event === "ready") recordCoreTransport("lost", 1, true);
+      await sink.flush();
+      const rows = readFileSync(sink.currentFile, "utf8").trim().split("\n").map(line => JSON.parse(line));
+      expect(rows).toHaveLength(event === "ready" ? 2 : 1);
+      expect(rows[0]).toEqual({
+        level: 30, time: expect.any(Number), module: "core-lifecycle", event, epoch: 1, shared: true, msg: "Core transport",
+      });
+      if (event === "ready") expect(rows[1].event).toBe("lost");
+      closeFileLogSink();
+      const next = initFileLogSink({ dir });
+      await next?.flush();
+      expect(readFileSync(sink.currentFile, "utf8").trim().split("\n")).toHaveLength(rows.length);
+    } finally {
+      closeFileLogSink();
+      await cleanupTmpDir(dir);
+    }
   });
 
   it("returns a live sink for a valid directory (happy path)", async () => {

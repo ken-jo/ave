@@ -38,6 +38,7 @@ import { pluginArtifactGenerationId } from "../plugin-artifact-identity.js";
 import { HostApiGenerationScope } from "../plugin-host-effect-scope.js";
 import { canonicalJSON } from "../secret-access/canonical-json.js";
 import { manifestAuthority } from "../../marketplace/resolve/manifest-rules.js";
+import { ManagedPythonUnverifiedError } from "../../permissions/mxc-extension-errors.js";
 import { assertApprovedDirectoryReadWorker, waitForPluginWorkersStopped } from "../../permissions/worker-spawn.js";
 import { liveMxcPluginChildHolder } from "../../permissions/mxc-holder-lifetime.js";
 import { getExtensionBackendPlan } from "../../permissions/sandbox-capability.js";
@@ -601,6 +602,21 @@ interface PreparationTrackerDeps {
   onDisable?: (pluginId: string) => void;
 }
 
+/**
+ * One start reads the container selection more than once, and a late check can select it in between. Such a start is refused
+ * or lacks what its container needs, so it begins again once, from its preparation.
+ */
+async function startOnOneRoute<T>(start: () => Promise<T>, mayStartAgain: () => boolean): Promise<T> {
+  if (process.platform !== "win32" || isMxcExtensionBackendSelected()) return start();
+  try {
+    const result = await start();
+    if (result !== "failed" || !isMxcExtensionBackendSelected() || !mayStartAgain()) return result;
+  } catch (error) {
+    if (!isMxcExtensionBackendSelected() || !mayStartAgain()) throw error;
+  }
+  return start();
+}
+
 class PreparationTracker {
   private readonly preparingPluginIds = new Set<string>();
   private readonly preparationStatuses = new Map<string, PluginPreparationStatus>();
@@ -627,15 +643,16 @@ class PreparationTracker {
     const pluginRoot = dirname(plan.manifestPath);
     const generation = ++this.nextPreparationGeneration;
     this.preparationGenerations.set(manifest.id, generation);
+    const prepare = () => this.deps.preparePluginStart?.({
+      pluginId: manifest.id,
+      manifest,
+      manifestPath: plan.manifestPath,
+      pluginRoot,
+      reportProgress: (status) => this.setStatus(manifest.id, status, generation),
+    });
     let result: PluginStartPreparationReturn;
     try {
-      result = this.deps.preparePluginStart({
-        pluginId: manifest.id,
-        manifest,
-        manifestPath: plan.manifestPath,
-        pluginRoot,
-        reportProgress: (status) => this.setStatus(manifest.id, status, generation),
-      });
+      result = prepare();
     } catch (err) {
       this.markPreparationFailed(manifest, err);
       return true;
@@ -664,17 +681,22 @@ class PreparationTracker {
       resolveReady = resolve;
       rejectReady = reject;
     });
-    const task = Promise.resolve(result)
-      .then(async (preparationResult) => {
-        if (this.preparationGenerations.get(manifest.id) !== generation) return;
+    let first: PluginStartPreparationReturn = result;
+    const task = startOnOneRoute(async () => {
+        const preparation = first ?? prepare();
+        first = undefined;
+        const preparationResult = await preparation;
+        if (this.preparationGenerations.get(manifest.id) !== generation) return undefined;
         this.applyPreparationResult(manifest.id, preparationResult);
-        const startResult = await this.deps.instantiateAndStartSinglePlugin(plan, manifest, approvedPluginAccess, {
+        return this.deps.instantiateAndStartSinglePlugin(plan, manifest, approvedPluginAccess, {
           skipPreparation: true,
           ...(preparationResult?.managedPython !== undefined ? { managedPython: preparationResult.managedPython } : {}),
           shouldCommit: () =>
             this.preparationGenerations.get(manifest.id) === generation
             && (startOpts.shouldCommit?.() ?? true),
         });
+      }, () => this.preparationGenerations.get(manifest.id) === generation)
+      .then((startResult) => {
         if (this.preparationGenerations.get(manifest.id) !== generation) {
           return;
         }
@@ -5197,7 +5219,18 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
     if (result === "failed") log.error(`${pluginId} did not start again after a refused update`);
   }
 
-  private async activateArtifact<T>(
+  private activateArtifact<T>(...[input, local, restoring]: Parameters<typeof this.activateArtifactOnce<T>>): Promise<CommittedPluginGeneration<T>> {
+    // A local build holds one capture, which a failed start gives back; its own retry begins again.
+    if (local) return this.activateArtifactOnce(input, local, restoring);
+    let committing = false;
+    const durableCommit: typeof input.durableCommit = (...args) => {
+      committing = true;
+      return input.durableCommit(...args);
+    };
+    return startOnOneRoute(() => this.activateArtifactOnce({ ...input, durableCommit }, undefined, restoring), () => !committing);
+  }
+
+  private async activateArtifactOnce<T>(
     input: Omit<PreparedArtifactRuntimeActivationInput<T>, "installId" | "registryEntry"> &
       Partial<Pick<PreparedArtifactRuntimeActivationInput<T>, "installId" | "registryEntry">>,
     local?: LocalArtifactRuntimeActivationInput,
@@ -5728,8 +5761,12 @@ abstract class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
           .some(grant => grant.pluginId === manifest.id)
         ? await this.resolvePluginDirectoryReadPrincipal(manifest, directoryReadWorker, verified?.artifactSha256 ?? null)
         : { pluginId: manifest.id };
+    const managedPythonMissing = process.platform === "win32" && !localCapture && managedPython === undefined
+      && this.preparePluginStart !== undefined && declaresHostManagedPythonRuntime(manifest);
+    if (managedPythonMissing && isMxcExtensionBackendSelected()) throw new ManagedPythonUnverifiedError();
     const outOfProcess = {
       manifest,
+      ...(managedPythonMissing ? { managedPythonMissing } : {}),
       ...(localCapture ? { localCapture, principal } : {}),
       ...(managedPython !== undefined ? { managedPython } : {}),
       auditLog: this.auditLog,
@@ -6795,8 +6832,9 @@ abstract class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
       );
       cancellation.generation = generation;
       if (cancellation.cancelled) return "failed";
-      const run = () => this.trackCandidateConstruction(canonicalPluginId, (construction) =>
-        this.restartPluginInternal(canonicalPluginId, generation, cancellation, construction, opts));
+      const run = () => startOnOneRoute(() => this.trackCandidateConstruction(canonicalPluginId, (construction) =>
+        this.restartPluginInternal(canonicalPluginId, generation, cancellation, construction, opts)),
+      () => !cancellation.cancelled && this.plugins.has(canonicalPluginId));
       return confined && installLockHeld
         ? this.runWithConfigLockWaitsSuspended(canonicalPluginId, run)
         : run();

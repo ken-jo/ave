@@ -82,7 +82,7 @@ describe("runStreamedTurn on a deleted conversation", () => {
     Object.assign(loop, { holdsDeletedSession: () => true });
     const sink = vi.fn();
 
-    await expect(runStreamedTurn(loop, "Continue toward the goal", sink, { settingsService, inputOrigin: "agent-message", hostSubmitted: true }))
+    await expect(runStreamedTurn(loop, "Continue toward the goal", sink, { settingsService, inputOrigin: "queue-auto", continuesGoal: true, hostSubmitted: true }))
       .rejects.toThrow("session-changed");
     expect(sink).not.toHaveBeenCalled();
     expect(runTurn).not.toHaveBeenCalled();

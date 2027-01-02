@@ -164,13 +164,15 @@ Template stages that a schedule started have [their own rules](#templates-and-sc
 
 ### After reading
 
+- **Text that a hook adds** (2027-01-02): a hook command of the person's own settings speaks as the person, also when it adds to their message. A project's hook or an organization's that adds to the message does not: that text counts like another agent's message. What an extension or a web address answers is outside content.
 - **What counts as reading a file**: `read_file` and `grep_files`. So does a command that reads a secret file (`cat .env`, owner answer 2027-01-01); what any other command prints does not count.
 - **Files** (2026-12-24): "사용자가 보낸 대화나 본인 컴퓨터가 맡긴 일에서는 파일을 읽었다는 이유만으로 다시 묻지 않는다. 작업 폴더 안의 되돌릴 수 있는 파일 수정과 격리된 명령은 읽기 전과 같은 규칙을 따른다. 웹, 외부 도구, 다른 에이전트에서 온 내용이 섞인 차례와 보호 파일, 폴더 밖, 네트워크, 격리되지 않은 셸은 지금처럼 묻는다."
-- **Isolated project work** is out of that last sentence (2026-12-31, "묻지 않기"), and so is, in Allow or with nobody there for a schedule whose files switch is on, a restorable edit in the project (owner answers 2027-01-01). Deleting, moving and copying with the file tools counts as an edit; what cannot be restored still asks. A command that only makes a new folder inside the project goes on in Allow, and with nobody there where the mode runs it.
+- **Isolated project work** is out of that last sentence (2026-12-31, "묻지 않기"), also after pasted text or an attachment in the person's own message, and so is, in Allow or with nobody there for a schedule whose files switch is on, a restorable edit in the project (owner answers 2027-01-01). Deleting, moving and copying with the file tools counts as an edit; what cannot be restored still asks. A command that only makes a new folder inside the project goes on in Allow, and with nobody there where the mode runs it.
 - **Allow** (2026-12-24): "허용 모드에서는 파일을 읽었다는 이유만으로 묻거나 거부하지 않는다. 사람이 없는 실행과 격리되지 않은 명령도 읽기 전과 같은 규칙을 따른다. 웹, 외부 도구, 다른 에이전트에서 온 내용이 섞인 차례와 보호 파일은 지금처럼 다룬다."
 - **Allow, project work** (2026-12-31): "허용 모드에서도 웹이나 확장, 다른 에이전트의 내용을 읽은 뒤 격리된 프로젝트 작업은 기본 모드와 같게 묻지 않는다."
 - **Outside the folder** (2026-12-24): "파일을 읽은 뒤 작업 폴더 밖의 파일을 고칠 때 묻는 카드에서도 '이번 대화 동안 허용'을 고를 수 있다." Not for a deletion, a protected or a secret file.
 - **Messages of another agent**: in a turn that one started or joined, project work asks once too.
+- **Goals** (owner answer 2027-01-02): a turn that goes on with a goal is judged as a message of the conversation it belongs to.
 
 ### Commands in isolation
 
@@ -181,7 +183,7 @@ Template stages that a schedule started have [their own rules](#templates-and-sc
 - **Moving and copying** (2026-12-25): "격리된 셸에서 프로젝트 안의 파일을 `mv`나 `cp`로 옮기거나 복사할 때는 묻지 않는다. 같은 이름의 파일을 덮어쓸 때도 같다. `*` 같은 패턴을 쓰거나 프로젝트 밖으로 나갈 때는 지금처럼 묻는다."
 - **Node, Bun, Python** (2026-12-31): "Windows의 격리된 셸은 이 컴퓨터에 설치된 Node, Bun, Python 폴더를 읽고 실행할 수 있다. 그 폴더에는 쓸 수 없고, 로그인 정보가 들어 있을 수 있는 설정 파일은 읽을 수 없다."
 - "Any other kind" in the table: statements for a database, container programs, tools that work on a server, publishing, destructive forms (`rm -rf`, `git clean`, `terraform destroy`), an assignment that changes which program starts, and every option Ave cannot read. Joined commands, and text for a shell that Ave can read (`bash -c`), are judged part by part, like the commands themselves.
-- **Deny rules** also judge the fixed text that a command hands to another shell; ask and allow rules judge the command as written (2026-12-25). If Ave cannot tell whether a deny rule matches, it refuses. A deny rule on a command judges command lines, not code: what a script file or an interpreter's code (`python3 -c`, or a here-document for Python; not one for a shell) starts is not read, and the words given to a script file are free. What holds code back is the isolation. The rows on secret files are alike: they cover a command that names the file, also by a shell pattern (`cat .env*`) or in text handed to a shell. A search through folders (`grep -r`, `rg -g '.env' x`) or a script may still read one it passes.
+- **Deny rules** and ask rules also judge the text that a command hands to another shell; allow rules judge the command as written (2027-01-02). If Ave cannot tell whether a deny rule matches, it refuses; whether an ask rule matches, it asks. A deny rule on a command judges command lines, not code: what a script file or an interpreter's code (`python3 -c`, or a here-document for Python; not one for a shell) starts is not read, and the words given to a script file are free. What holds code back is the isolation. The rows on secret files are alike: they cover a command that names the file, also by a shell pattern (`cat .env*`) or in text handed to a shell. A search through folders (`grep -r`, `rg -g '.env' x`) or a script may still read one it passes.
 
 ### Git
 
