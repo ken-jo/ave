@@ -173,6 +173,8 @@ type ConversationCommandResult =
 
 // A turn lease already acquired by the command port, with async completion.
 interface ConversationCommandSubmission {
+  /** A profile-bound immediate turn must be admitted before the sender acknowledges it. */
+  readonly admitted?: Promise<boolean>;
   readonly completion: Promise<ConversationCommandResult>;
   // Returned only for a host-minted remote public turn.
   readonly publicTurnId?: string;
@@ -223,6 +225,17 @@ export function createConversationCommandPort(
     trackStreamTurn: (factory) => factory(signal),
   });
 
+  // A page may still be paired after the desktop switches chats, even if it
+  // switches back to the same id. Neither its queued turn nor a pending Stop
+  // may attach to that replacement.
+  const captureSession = (id = deps.conversationLoop.getSessionId()) => {
+    const loop = deps.conversationLoop;
+    const epoch = loop.getSessionEpoch?.();
+    return () => loop.getSessionId() === id && loop.getSessionEpoch?.() === epoch;
+  };
+  const registerTurn = (turn: ConversationPublicTurnControl, sameSession = captureSession()) =>
+    runtime.turns.register({ ...turn, isCurrent: () => sameSession() && turn.isCurrent() }, () => bindRemoteTurn(turn));
+
   const executeCommand = (
     actor: ConversationCommandActor,
     command: ConversationCommand,
@@ -258,8 +271,9 @@ export function createConversationCommandPort(
           return Promise.resolve({ ok: false, error: "turn-not-found" });
         }
         const sessionId = deps.conversationLoop.getSessionId();
+        const sameSession = captureSession(sessionId);
         const pause = (result: string) => {
-          if (result !== "cancel-requested") return false;
+          if (result !== "cancel-requested" || !sameSession()) return false;
           runtime.waitingMessages?.(sessionId)?.pauseForStop();
           return true;
         };
@@ -288,20 +302,30 @@ export function createConversationCommandPort(
     const waiting = runtime.waitingMessages?.(deps.conversationLoop.getSessionId());
     if (!waiting) return null;
     if (attachments?.length) return refuse("attachment-while-running");
+    const sameSession = captureSession();
     const held = waiting.holdFromPage(input, async (text, queued) => {
+      if (!sameSession()) return { ok: false, error: "session-mismatch" };
       // A page whose access has ended has no turn to register; the send itself refuses it.
       const publicTurn = tailnetPublicTurnOwnerKey(actor) === undefined ? undefined : publicTurnControlFor(actor, command);
-      const registration = publicTurn && runtime.turns.register(publicTurn, () => bindRemoteTurn(publicTurn));
+      const registration = publicTurn && registerTurn(publicTurn, sameSession);
       try {
-        if (registration === null || (registration?.admitted && !await registration.admitted)) {
+        if (registration === null) {
           return { ok: false, error: "remote-controller-revoked" };
         }
         return await executeCommand(actor, { ...command, payload: { input: text } }, {
           ...context,
           ...queued,
-          // The next message may start as soon as this lease ends, so its turn must be free by then.
+          // Reserve this conversation synchronously, before waiting for the
+          // profile, and release its ticket before the queue starts another turn.
           trackStreamTurn: (factory) => queued.trackStreamTurn(async (signal) => {
-            try { return await factory(signal); } finally { await registration?.complete(); }
+            try {
+              if (registration?.admitted && (!await registration.admitted || !sameSession())) {
+                return { ok: false, error: "remote-controller-revoked" };
+              }
+              return await factory(signal);
+            } finally {
+              await registration?.complete();
+            }
           }),
         });
       } finally {
@@ -321,16 +345,21 @@ export function createConversationCommandPort(
       assertKnownActor(actor);
       if (command.kind !== "message.send") return null;
       const publicTurn = publicTurnControlFor(actor, command);
-      const registration = publicTurn === undefined
-        ? undefined
-        : runtime.turns.register(publicTurn, () => bindRemoteTurn(publicTurn));
+      const registration = publicTurn && registerTurn(publicTurn);
       if (publicTurn !== undefined && registration === null) return wait(actor, command);
 
+      const admitted = registration?.admitted;
+      const releaseWaiting = () => {
+        if (actor.kind === "tailnet-controller" && !isRemoteConnection(remoteControllerAuthorityFor(actor))) {
+          runtime.waitingMessages?.(deps.conversationLoop.getSessionId())?.releaseAfterAnswer();
+        }
+      };
       const completion = runtime.activity.tryTrackTurn(
         async (signal) => {
           try {
-            if (registration?.admitted && !await registration.admitted) {
-              return { ok: false as const, error: "remote-controller-revoked" };
+            if (admitted) {
+              if (!await admitted) return { ok: false as const, error: "remote-controller-revoked" };
+              releaseWaiting();
             }
             return await executeCommand(actor, command, reservedContext(signal));
           } finally {
@@ -343,9 +372,10 @@ export function createConversationCommandPort(
         return wait(actor, command);
       }
       // Another computer's window has its own button for the messages that wait; the phone page has only the next message.
-      if (actor.kind === "tailnet-controller" && !isRemoteConnection(remoteControllerAuthorityFor(actor))) runtime.waitingMessages?.(deps.conversationLoop.getSessionId())?.releaseAfterAnswer();
+      if (!admitted) releaseWaiting();
       return Object.freeze({
         completion,
+        ...(admitted && { admitted }),
         ...(publicTurn === undefined ? {} : { publicTurnId: publicTurn.turnId }),
       });
     },
