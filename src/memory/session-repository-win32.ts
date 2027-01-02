@@ -1,5 +1,5 @@
 import { WindowsSearchAdmission, type SearchIndexWork } from "./session-search-admission-win32.js";
-import { lstatSync, readFileSync } from "node:fs";
+import { lstatSync, readFileSync, statSync } from "node:fs";
 import { bindWindowsActiveSession, bindWindowsCheckpointRetirement, bindWindowsDeletionMarker, bindWindowsJournal, bindWindowsMetadataOwner, bindWindowsMetadataWrite, bindWindowsSessionAppend, bindWindowsSessionDeletion, bindWindowsSessionTouch, bindWindowsSessionSearch, bindWindowsSearchRepair, bindWindowsSessionWrite, bindWindowsToolResult, hasWindowsSessionOwner, windowsJournalIdentity, withRestoredSessionOwner } from "../shared/ave-home-configuration-access.js";
 import { publishWindowsIndex, readWindowsSearchIndex, runWindowsIndex, windowsIndexIdle, type SearchOwner } from "./session-search-core-win32.js";
 import { join } from "node:path";
@@ -12,7 +12,7 @@ import type { SessionSearchUnanswered } from "../shared/session-search.js";
 import { parseStrictJsonText } from "../shared/strict-json.js";
 import { encodeAppendRows, type AppendOptions, type AppendedTranscriptState, turnInflightPath, writeTurnInflightRecord, type TurnInflightRecord, type TurnInflightPartial } from "./session-turn-journal.js";
 import {
-  SessionRepository, liveTurnJournals, statPathIfPresent, versionOf,
+  SessionRepository, liveTurnJournals, versionOf,
   normalizeSessionKind, normalizeSessionMetadata, MAX_PROJECT_ROOT_CHARS,
   SessionMetadataCorruptError, type SessionSearchEntry, type ListSessionsOptions, type SessionMetadata, type TranscriptReplacement,
 } from "./session-repository.js";
@@ -63,6 +63,7 @@ export class WindowsSessionRepository extends SessionRepository {
   private livePartialWrites = 0;
   private searchIndexState: "current" | "publishing" | "stale" | "discarded" = "current";
   private searchIndexChecked = false;
+  private localIndexIdentity?: string;
   /** Conversations whose last save failed, and whether the person was told. */
   private readonly unsaved = new Map<string, boolean>();
   /** The exact journal each loaded history was folded from. */
@@ -570,6 +571,11 @@ export class WindowsSessionRepository extends SessionRepository {
     if (!this.canUseSearchIndex("write", admit) || pending.size === 0) return;
     try {
       if (!this.searchIndex.open()) throw new Error("could not open session search index for writing");
+      // Windows holds the file until close. A different database cannot inherit
+      // the checked rows, even if it contains a row for the same conversation.
+      const identity = this.indexIdentity();
+      if (!identity || (this.localIndexIdentity && this.localIndexIdentity !== identity)) throw new Error("Session index changed before update");
+      this.localIndexIdentity = identity;
       for (const sessionId of pending.keys()) {
         if (!this.writeSessionSearchRow(sessionId, sessionId === savedId ? messages : undefined)) {
           throw new Error("could not commit session search row");
@@ -625,9 +631,15 @@ export class WindowsSessionRepository extends SessionRepository {
     this.searchIndexState = "stale";
     this.lastProjection = undefined;
     this.searchIndex.discard();
+    this.localIndexIdentity = undefined;
     this.clearSearchRepairIntent();
     this.pendingSearchWrites.clear();
     this.searchIndexState = "discarded";
+  }
+
+  private indexIdentity(): string | undefined {
+    const file = statSync(this.searchIndex.getDbPath(), { bigint: true, throwIfNoEntry: false });
+    if (file?.isFile()) return `${file.dev}:${file.ino}:${file.birthtimeNs}`;
   }
 
   private canUseSearchIndex(operation: "read" | "write", admit: () => SessionSearchIndexPolicy): boolean {
@@ -643,14 +655,16 @@ export class WindowsSessionRepository extends SessionRepository {
         this.pauseSearchIndex();
         return false;
       }
-      if (this.searchIndexState !== "current" || (this.pendingSearchWrites.size === 0 && this.liveSearchRecovery.size === 0 && this.hasSearchRepairIntent())) {
+      const identity = this.indexIdentity();
+      if (this.searchIndexState !== "current" || (this.localIndexIdentity && identity !== this.localIndexIdentity)
+        || (this.pendingSearchWrites.size === 0 && this.liveSearchRecovery.size === 0 && this.hasSearchRepairIntent())) {
         this.rebuildSessionSearchRows();
-      }
-      if (policy === "enabled-with-recovery" && !this.searchIndexChecked) {
-        if (statPathIfPresent(this.searchIndex.getDbPath()) === null || !this.hasUsableIndex("recovery")) {
-          this.rebuildSessionSearchRows();
+      } else {
+        this.localIndexIdentity = identity;
+        if (policy === "enabled-with-recovery" && !this.searchIndexChecked) {
+          if (!identity || !this.hasUsableIndex("recovery")) this.rebuildSessionSearchRows();
+          this.searchIndexChecked = true;
         }
-        this.searchIndexChecked = true;
       }
       return true;
     } catch (error) {
@@ -675,6 +689,8 @@ export class WindowsSessionRepository extends SessionRepository {
       }
 
       this.writeRebuiltSearchRows();
+      this.localIndexIdentity = this.indexIdentity();
+      if (!this.localIndexIdentity) throw new Error("Missing rebuilt session index");
       this.clearSearchRepairIntent();
       this.pendingSearchWrites.clear();
       this.searchIndexState = "current";
