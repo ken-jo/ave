@@ -1,3 +1,4 @@
+import { makeTreeWritableSync } from "../../../__tests__/support/tmp-dir-teardown.js";
 import "../../../__tests__/support/mutation-admission-mocks.js";
 import { promises as fs, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -46,6 +47,7 @@ describe("boot ledger maintenance", () => {
         const retired = (await fixture.store.install(fixture.staged())).entry;
         ledger.retainedEntries = [retired];
         // A previous interrupted release may already have removed the payload.
+        makeTreeWritableSync(fixture.store.packageDir(retired));
         await fs.rm(fixture.store.packageDir(retired), { recursive: true });
       }
       await authority.writeAuthorityFileAtomicAtPath(ledgerPath, JSON.stringify({ ...ledger, legacySettings: {} }));

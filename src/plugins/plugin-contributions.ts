@@ -413,7 +413,7 @@ async function sealRetainedGeneration(directory: string, sealFiles = true): Prom
       throw new Error(`retained plugin generation contains unsupported member: ${entry.name}`);
     }
   }
-  await bindAveHomeFiles(directory).chmod(directory, 0o500);
+  if (sealFiles || ((await lstat(directory)).mode & 0o777) !== 0o500) await bindAveHomeFiles(directory).chmod(directory, 0o500);
 }
 
 async function makeRetainedGenerationRemovable(directory: string): Promise<void> {

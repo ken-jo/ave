@@ -1,3 +1,4 @@
+import { makeTreeWritableSync } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { existsSync, promises as fs, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -433,6 +434,7 @@ describe("content inventory loss", () => {
         await writeAuthorityFileAtomicAtPath(path, JSON.stringify({ ...ledger, version: 1, packages: [] }));
         await writeSettings({});
         await oldSnapshot();
+        makeTreeWritableSync(packages());
         if (!payload) await fs.rm(join(packages(), "skill"), { recursive: true });
         const next = await reopenRecovery(options(), packages());
         expect(next.view.marketplaceRecoveryPackages).toEqual(["provider:other-router", ...(payload ? ["skill:fixture-skill"] : [])]);
