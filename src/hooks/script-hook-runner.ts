@@ -952,11 +952,11 @@ async function runContainedHook(input: {
   await Promise.race([stdoutEnded, new Promise<void>((resolveLate) => setTimeout(resolveLate, 1_000).unref())]);
   try {
     if (await observeHookRelease(releaseOnce()) === "pending") {
-      return deny(t("be_scriptHookRunner.containedSettleDeadline", { ms: containerHolderStopMs(), code: "hook-settle-deadline" }), "host-error",
+      return deny(t("be_scriptHookRunner.containedSettleDeadline", { ms: containerHolderStopMs(), code: "hook-settle-deadline" }), timedOut ? "timeout" : "host-error",
         { rawStdout: stdout.text(), timedOut });
     }
   } catch (error) {
-    return deny(t("be_scriptHookRunner.containedTerminationUnverified", { detail: (error as Error).message, code: "hook-termination-unverified" }), "host-error",
+    return deny(t("be_scriptHookRunner.containedTerminationUnverified", { detail: (error as Error).message, code: "hook-termination-unverified" }), timedOut ? "timeout" : "host-error",
       { rawStdout: stdout.text(), timedOut });
   }
   if (writeError) return deny(`failed to serialise hook payload: ${writeError.message}`, "spawn-error");
