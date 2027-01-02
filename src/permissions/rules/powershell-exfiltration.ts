@@ -1675,11 +1675,19 @@ export function powerShellStartedCommands(parsed: ParsedPowerShellCommand, depth
       // An assignment in front (`$a = & $x`) is not part of the command.
       const command = stageCommand(pipeline, index);
       if (command === null) started.push([null]);
-      const tokens = command?.tokens ?? [];
+      const given = command?.tokens ?? [];
+      // `[CmdletBinding()] param(…) git push`: the command follows the declaration on the same line.
+      const param = given.findIndex((token, at) => token.kind === "word" && !token.quoted && given[at + 1]?.raw.startsWith("(") === true &&
+        (at === 0 ? /^param$/iu : /(?:^|\])param$/iu).test(token.raw) && (at === 0 || given[0]?.raw.startsWith("[") === true));
+      const tokens = param < 0 ? given : given.slice(param + 2);
       const called = tokens[0]?.raw === "&" || tokens[0]?.raw === ".";
       const words = called ? tokens.slice(1) : tokens;
       const argv = words.map((token) => literalWordValue(token) ?? null);
-      if (argv.length > 0 && (called || split && index === 0 && argv[0] === null || typeof argv[0] === "string" && words[0]?.kind === "word" && !words[0].quoted)) {
+      // `& { … }` names no program, its commands are read below. `& { … }.ToString()` may name one, and a member call inside (`$x.Invoke()`) may start one.
+      const block = words[0]?.kind === "group" && words[0].open === "{" && !/^(?:\.|::|\[)/u.test(words[1]?.raw ?? "") &&
+        !/(?:\.|::)\s*[^;|\n]*[\w"'`)\]]\(/u.test(words[0].raw);
+      if (param >= 0 && !called && argv.length > 0 && !(typeof argv[0] === "string" && words[0]?.kind === "word" && !words[0].quoted)) started.push([null]);
+      if (argv.length > 0 && !block && (called || split && index === 0 && argv[0] === null || typeof argv[0] === "string" && words[0]?.kind === "word" && !words[0].quoted)) {
         started.push(argv);
         const name = canonicalName(argv[0] ?? "").replace(/\.exe$/u, "");
         // `pwsh -File x.ps1 $a` names its program; `iex $x` and `$x | iex` do not.
