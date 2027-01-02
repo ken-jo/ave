@@ -221,7 +221,7 @@ describe("permission manager pipeline integration", () => {
     for (let index = 0; index < 3; index += 1) manager.getJudgeBreaker().record(sessionId, "ask", `block-${index}`);
   }
 
-  it.each(["allow", "owner-lost", "invalid", "format", "mode", "pause", "cancel", "replaced"] as const)(
+  it.each(["allow", "owner-lost", "invalid", "format", "mode", "pause", "cancel", "replaced", "reconnected"] as const)(
     "consumes one issued review, never replaying the selected owner (%s)", async (scenario) => {
       manager.setMode("auto");
       const sessionId = "private-session";
@@ -229,6 +229,7 @@ describe("permission manager pipeline integration", () => {
       const review: ReviewerDispatchResult = { verdict: { level: "medium", reason: "private-reason" }, outcome: "fresh",
         cacheReason: "miss-not-found", judge: { judged: false, skip: "judge-off" } };
       const owner = new queryService.WindowsQueryCore("unused", "");
+      const epoch = vi.spyOn(owner, "profileEpoch", "get").mockReturnValue(1);
       const alive = vi.spyOn(owner, "ownsProfile", "get").mockReturnValue(true);
       const selected = vi.spyOn(queryService, "windowsQueryCore").mockReturnValue(owner);
       onTestFinished(() => { selected.mockRestore(); });
@@ -245,6 +246,7 @@ describe("permission manager pipeline integration", () => {
       if (scenario === "pause") pauseSession(sessionId);
       if (scenario === "cancel") controller.abort();
       if (scenario === "replaced") selected.mockReturnValue(undefined);
+      if (scenario === "reconnected") epoch.mockReturnValue(2);
       const result = await inFlight;
       expect(decide).toHaveBeenCalledTimes(1);
       const call = decide.mock.calls[0];
@@ -271,6 +273,7 @@ describe("permission manager pipeline integration", () => {
   it("binds synchronous rechecks and grant projections to the exact issued action", async () => {
     manager.setMode("auto");
     const owner = new queryService.WindowsQueryCore("unused", "");
+    const epoch = vi.spyOn(owner, "profileEpoch", "get").mockReturnValue(1);
     const alive = vi.spyOn(owner, "ownsProfile", "get").mockReturnValue(true);
     const selected = vi.spyOn(queryService, "windowsQueryCore").mockReturnValue(owner);
     onTestFinished(() => { selected.mockRestore(); });
@@ -288,10 +291,19 @@ describe("permission manager pipeline integration", () => {
     expect(recheck(original, { floor: { code: "protected-path", reason: "changed" } }).decision).toBe("deny");
     expect(manager.ordinaryEffectDecision(original)?.reasonCode).toBe("network-approval");
     expect(manager.resolveRememberedPermission(original, "approved").reasonCode).toBe("remembered-approval");
+    // The same host adapter stays selected while the Rust writer restarts.
+    epoch.mockReturnValue(2);
+    expect(recheck().decision).toBe("deny");
+    expect(recheck(original, { manualRerun: true }).decision).toBe("deny");
+    expect(manager.resolveRememberedPermission(original, "approved").decision).toBe("deny");
+    expect(manager.ordinaryEffectDecision(original)).toBeUndefined();
     alive.mockReturnValue(false);
     expect(recheck().decision).toBe("deny");
     expect(manager.resolveRememberedPermission(original, "approved").decision).toBe("deny");
     expect(manager.ordinaryEffectDecision(original)).toBeUndefined();
+    alive.mockReturnValue(true);
+    // The terminal check consumes the issuance, so it runs last.
+    expect(manager.recheckPermission(original).decision).toBe("deny");
     expect(decide).toHaveBeenCalledTimes(1);
   });
 
