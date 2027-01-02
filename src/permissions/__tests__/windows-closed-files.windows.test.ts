@@ -5,13 +5,14 @@ import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../../i18n/index.js";
 import { configureHostResources } from "../../main/host-resources.js";
+import { type LocalPathVerdict, localFs, withLocalityDecision } from "../../shared/local-path-io.js";
 import { withPowerShellErrorLines } from "../../shared/powershell-error-text.js";
 import { closedPathsBelow, closedPathsListed } from "../closed-file-folders.js";
 import { newLookUpRound } from "../kept-pattern-look-up.js";
 import { rankMxcFilesystem } from "../mxc-windows.js";
 import { buildPolicyModel, policyGrantRow, requiredWriteDenyRow } from "../policy-model.js";
 import { placesBeyondWindowsLimit, closedFileNotices, closeWindowsFiles } from "../windows-closed-files.js";
-import { closedFilesNamedByCommand, heldFolderNotices, isolatedFileDenies, savedFileDenies } from "../rules/scoped-rule-matcher.js";
+import { closedByName, closedFilesNamedByCommand, heldFolderNotices, isolatedFileDenies, ruleClosingFolder, savedFileDenies } from "../rules/scoped-rule-matcher.js";
 
 describe.runIf(process.platform === "win32")("closed files of an isolated command on Windows", () => {
   let project: string;
@@ -94,11 +95,42 @@ describe.runIf(process.platform === "win32")("closed files of an isolated comman
     await expect(close(["Read(**/key.txt)"], { signal: AbortSignal.abort(new Error("stopped")) })).rejects.toThrow("stopped");
   });
 
-  it("does not close a link that only a pattern finds, and closes the target of one that a rule names", async () => {
-    write("real/open.txt");
+  it("closes what a link leads to, whether a rule names the link or a pattern finds it, and counts it for the limit", async () => {
+    write("real/open.txt", "config/dev.local", "a/private/x.txt", "other/y.txt");
     symlinkSync(join(project, "real"), join(project, "x.link"), "junction");
-    expect(rowsOf(await close(["Read(*.link)"]))).toEqual([]);
+    expect(rowsOf(await close(["Read(*.link)"]))).toEqual(["denied user-deny real"]);
     expect(rowsOf(await close(["Read(x.link/**)"]))).toContain("denied user-deny real");
+    mkdirSync(join(project, "b"));
+    symlinkSync(join(project, "config"), join(project, "b/private"), "junction");
+    expect(rowsOf(await close(["Read(**/private/**)"]))).toEqual(["denied user-deny a\\private", "denied user-deny config"]);
+    expect(rowsOf(await close(["Edit(**/private/**)"]))).toEqual(["ro protected-name a\\private", "ro protected-name config"]);
+    // What lies in no folder of the command needs no row; a whole folder of the command is left open and told.
+    const over = { allowWrite: [join(project, "b")] };
+    expect([(await close(["Read(**/private/**)"], over)).rows, (await close(["Read(**/private/**)"], over)).foundBeyondLimit]).toEqual([[], undefined]);
+    const whole = await close(["Read(b/pri*)"], { allowWrite: [project, join(project, "config")] });
+    expect([whole.rows, whole.foundBeyondLimit]).toEqual([[], 1]);
+    write(...Array.from({ length: 400 }, (_, at) => `many/${at}.link`));
+    const past = await close(["Read(**/*.link)"]);
+    expect([past.rows.length, past.foundBeyondLimit]).toEqual([400, 401]);
+  }, 60_000);
+
+  it.each([
+    ["a network drive", "readlink", () => "\\\\made-up\\share"],
+    ["a folder without access", "lstat", () => { throw Object.assign(new Error("made up"), { code: "EACCES" }); }],
+  ] as const)("stops no command for a named place on %s that lies in none of its folders, and names the rule for one in them", async (_, lookUp, answer) => {
+    write("in/open.txt", "out/open.txt", "real/open.txt");
+    for (const folder of ["in", "out"]) symlinkSync(join(project, "real"), join(project, folder, "far"), "junction");
+    const real = localFs[lookUp].bind(localFs) as (verdict: LocalPathVerdict) => never;
+    vi.spyOn(localFs, lookUp).mockImplementation(verdict => verdict.path.toLowerCase().endsWith("\\far") ? answer() as never : real(verdict));
+    const over = { allowWrite: [join(project, "in")] };
+    for (const rule of ["out/far/key.txt", "out/far/**"]) {
+      expect((await close([`Read(${rule})`, `Edit(${rule})`, "Read(in/open.txt)"], over)).rows, rule).toHaveLength(1);
+    }
+    for (const rule of ["Read(in/far/key.txt)", "Edit(in/far/**)"]) await expect(close([rule], over), rule).rejects.toThrow(rule);
+    await expect(close(["Edit(in/far/**)"], { allowRead: [join(project, "in")], allowWrite: [] })).resolves.toMatchObject({ rows: [] });
+    const judged = savedFileDenies(project, [{ pattern: "Read(out/far/key.txt)", action: "deny" }]);
+    expect(ruleClosingFolder(judged, project)).toBeUndefined();
+    expect(withLocalityDecision(() => closedByName(judged)?.(`${project.replaceAll("\\", "/")}/out/far/key.txt`))).toBe("Read(out/far/key.txt)");
   });
 
   /** What the container is given for the command, or why it is given nothing. */

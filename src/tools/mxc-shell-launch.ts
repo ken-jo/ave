@@ -418,20 +418,28 @@ export function observeMxcShellFilesystem(input: MxcShellFilesystemInput, assert
   return { observation, seal, assertGitPathsCurrent, closedFiles: input.closedFiles };
 }
 
-/** As `observeMxcShellFilesystem`, but a failure names the saved rules whose files cannot be closed, if it is theirs. */
+/**
+ * As `observeMxcShellFilesystem`, but a failure names the saved rules whose files cannot be closed, if it is theirs.
+ * One that lies in none of the command's folders needs no row and is left out.
+ */
 function observeWithClosedFiles(...[input, ...rest]: Parameters<typeof observeMxcShellFilesystem>): ReturnType<typeof observeMxcShellFilesystem> {
+  const { closedFiles } = input;
   return withWindowsRuntimePathFacts(() => {
     try { return observeMxcShellFilesystem(input, ...rest); }
     catch (error) {
-      const unheld = (input.closedFiles?.rows ?? []).flatMap((row, index) => {
-        const rule = input.closedFiles?.closed[index]?.rule;
-        if (rule === undefined) return [];
+      if (closedFiles === undefined) throw error;
+      const unheld = new Set(closedFiles.rows.flatMap((row, index) => {
+        if (closedFiles.closed[index]?.rule === undefined) return [];
         try {
           requireEnforceable(admitMxcFilesystem(buildPolicyModel({ floors: [row], userGrants: [], extensionManifests: [], launchGrants: [] })));
           return [];
-        } catch { return [rule]; }
-      });
-      throw unheld.length === 0 ? error : WindowsClosedFilesRefusal.ofRules(unheld, error);
+        } catch { return [index]; }
+      }));
+      if (unheld.size === 0) throw error;
+      const stopping = closedFiles.closed.flatMap(({ rule, outside }, index) => rule !== undefined && outside !== true && unheld.has(index) ? [rule] : []);
+      if (stopping.length > 0) throw WindowsClosedFilesRefusal.ofRules(stopping, error);
+      const taken = (_: unknown, index: number): boolean => !unheld.has(index);
+      return observeMxcShellFilesystem({ ...input, closedFiles: { ...closedFiles, rows: closedFiles.rows.filter(taken), closed: closedFiles.closed.filter(taken) } }, ...rest);
     }
   });
 }

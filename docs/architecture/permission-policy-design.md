@@ -3307,6 +3307,7 @@ paths with it, and the composers of the isolation turn the same list into rows, 
   starts, in all folders it may read. A rule that names a path always holds, or the command is refused with the rule's name.
   The container holds places and no links: what a rule, a pattern or a secret file names through a link is closed at the link's target, and the link itself
   can still be replaced. Of a place that is not there yet the first missing folder is closed, so it cannot be made; a drive that is not connected holds nothing to close.
+  A named place that cannot be looked at, as on a network drive, stops the command with the rule's name when it lies in one of the command's folders, and needs nothing elsewhere.
   Every container may read the folders of the system and its programs (`Windows`, `Program Files`). A file there is closed when a rule names it; a folder or a pattern there is not.
   At most 400 files and folders are closed for one command, since each makes its start slower. Secret files past that refuse the command, as above.
   What patterns find past it, or after ten seconds, stays open to the command's programs; Settings says so when the rule is saved.

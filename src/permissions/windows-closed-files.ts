@@ -13,7 +13,11 @@ import { resolvePathForPolicy } from "./sensitive-paths.js";
 import { closedSecretFiles, closedSecretNotices } from "./unattended-secret-files.js";
 
 /** A closed file by the name that a rule or the look-up gave it, and the place behind that name, where the container closes it. */
-export interface ClosedPlace extends HeldBy { readonly at?: string }
+export interface ClosedPlace extends HeldBy {
+  readonly at?: string;
+  /** In none of the folders the command may open, so its row is left out when the container cannot take it. */
+  readonly outside?: true;
+}
 
 export interface WindowsClosedFiles {
   readonly allowRead: readonly string[];
@@ -43,20 +47,21 @@ const native = (path: string): string => win32.normalize(/^[a-z]:$/iu.test(path)
 /**
  * Where the container closes what a path names. It holds places and no links, so a link stands for its target, also one that is not there yet.
  * Of a name that is missing it is the first missing folder: that cannot be made then, nor anything in it. Below a file there is no place.
- * Spelled with `/`, as all paths here.
+ * Spelled with `/`, as all paths here. `UNJUDGED` for a place that cannot be looked at, as on a network drive.
  */
-function closingPlace(path: string): string | undefined {
+function closingPlace(path: string): string | typeof UNJUDGED | undefined {
   const opened = native(windowsOpensAs(path));
-  const at = withLocalityDecision(() => {
-    try {
+  try {
+    const at = withLocalityDecision(() => {
       const { physical = opened, existingAncestor } = admitLocalRoute(opened, { projectMissing: true });
       const [missing = ""] = existingAncestor === undefined ? [] : win32.relative(existingAncestor, physical).split("\\");
       if (existingAncestor === undefined || missing === "" || missing === "..") return physical;
       return localFs.lstat(admitLocalPath(existingAncestor))?.isDirectory() === false ? undefined : win32.join(existingAncestor, missing);
-    } catch { return opened; } // The container's own admission refuses it, with the rule's name.
-  });
-  return at === undefined ? undefined : withSlashes(at);
+    });
+    return at === undefined ? undefined : withSlashes(at);
+  } catch { return UNJUDGED; }
 }
+const UNJUDGED = Symbol("unjudged place");
 
 const isLink = (path: string): boolean => withLocalityDecision(() => {
   try { return lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() === true; } catch { return false; }
@@ -68,9 +73,13 @@ const onAbsentDrive = (path: string): boolean => withLocalityDecision(() => {
 });
 
 /** Every container may read the folders of the system's programs, whatever it is granted. */
-function isSystemFile(path: string): boolean {
+function inSystemFolder(path: string): boolean {
   const roots = [process.env.SystemRoot, process.env.ProgramFiles, process.env["ProgramFiles(x86)"], process.env.ProgramW6432];
-  return roots.some(root => root !== undefined && root !== "" && atOrUnder(path, withSlashes(root))) && withLocalityDecision(() => {
+  return roots.some(root => root !== undefined && root !== "" && atOrUnder(path, withSlashes(root)));
+}
+
+function isSystemFile(path: string): boolean {
+  return inSystemFolder(path) && withLocalityDecision(() => {
     try { return lstatSync(path, { throwIfNoEntry: false })?.isFile() === true; } catch { return false; }
   });
 }
@@ -126,11 +135,13 @@ export async function closeWindowsFiles(input: {
       if (!at.includes("/")) return false;
     }
   };
+  const openRoots = (access: IsolatedFileDeny["access"]) => access === "edit" ? writable : granted;
   const close = (access: IsolatedFileDeny["access"], by: HeldBy, at: string): void => {
     held[access].add(closedPathKey(at));
-    closed.push({ ...by, at });
     // A folder above the run's own is closed so that the run's own stays open in it.
     const aboveOwn = own.some(root => atOrUnder(root, at));
+    const outside = !aboveOwn && !inSystemFolder(at) && !granted.some(root => atOrUnder(at, root) || atOrUnder(root, at));
+    closed.push({ ...by, at, ...(outside ? { outside: true as const } : {}) });
     rows.push(access === "edit" && !aboveOwn ? policyFloorRow(native(at), "ro", "protected-name", true)
       : { ...policyFloorRow(native(at), "denied", aboveOwn ? "read-boundary" : "user-deny", true), ...(!aboveOwn && by.rule !== undefined && isSystemFile(at) ? { openToEveryContainer: true as const } : {}) });
   };
@@ -138,14 +149,34 @@ export async function closeWindowsFiles(input: {
   const matters = (access: IsolatedFileDeny["access"], path: string) => !isOwn(path)
     && (access === "read" || writable.some(root => closedPathKey(path) !== closedPathKey(root) && atOrUnder(path, root)));
 
+  const writableAsWritten = [...input.allowWrite, ...input.around?.writes ?? []].map(withSlashes);
+  const grantedAsWritten = [...writableAsWritten, ...[...input.allowRead, ...input.floorPierces, ...input.around?.reads ?? []].map(withSlashes)];
+  /** What a link leads to. A place that cannot be looked at may still be known to lie in a folder that is open, by a second name of its drive. */
+  const linkTarget = (access: IsolatedFileDeny["access"], path: string): string | undefined => {
+    const at = closingPlace(path);
+    if (at !== UNJUDGED) return at;
+    try {
+      const reached = resolved(native(path));
+      return openRoots(access).some(root => atOrUnder(reached, root)) ? reached : undefined;
+    } catch { return undefined; }
+  };
+
   const named = denies.filter(deny => !deny.pattern);
   const unheld = named.filter(deny => !win32.isAbsolute(native(deny.path)) || win32.parse(native(deny.path)).root === "\\").map(deny => deny.rule);
   if (unheld.length > 0) throw WindowsClosedFilesRefusal.ofRules(unheld);
+  const unjudged: string[] = [];
   for (const { access, rule, path } of named) {
     if (onAbsentDrive(native(path))) continue;
-    const at = closingPlace(path);
+    let at = closingPlace(path);
+    if (at === UNJUDGED) {
+      at = linkTarget(access, path);
+      const written = withSlashes(native(path));
+      // Where the command can open nothing, there is nothing to close. Elsewhere the rule would not hold.
+      if (at === undefined && !isOwn(written) && (inSystemFolder(written) || [...openRoots(access), ...access === "edit" ? writableAsWritten : grantedAsWritten].some(root => atOrUnder(written, root)))) unjudged.push(rule);
+    }
     if (at !== undefined && matters(access, at) && !isHeld(access, at)) close(access, { rule, path }, at);
   }
+  if (unjudged.length > 0) throw WindowsClosedFilesRefusal.ofRules(unjudged);
 
   if (input.secretsClosedIn !== undefined) {
     const { files } = await closedSecretFiles(resolved(input.secretsClosedIn), writable, signal).catch((error: unknown) => {
@@ -153,7 +184,7 @@ export async function closeWindowsFiles(input: {
       throw new WindowsClosedFilesRefusal(error instanceof Error ? error.message : t("sandboxPolicy.tooManySecretFiles"), { cause: error });
     });
     for (const path of files) {
-      const at = isLink(path) ? closingPlace(path) : path;
+      const at = isLink(path) ? linkTarget("read", path) : path;
       if (at !== undefined && !isHeld("read", at)) close("read", { path }, at);
     }
     if (files.length > 0 && closed.length > MAX_WINDOWS_CLOSED_FILES) throw new WindowsClosedFilesRefusal(t("sandboxPolicy.tooManySecretFiles"));
@@ -192,12 +223,13 @@ export async function closeWindowsFiles(input: {
         // A folder that cannot be listed is given as all that is in it.
         const path = name.endsWith("/*") ? name.slice(0, -2) : name;
         if (!matters(access, path) || isHeld(access, path) || places.has(`${access} ${closedPathKey(path)}`)) continue;
+        // Only the target of a link can be closed, and only one in a folder that is open needs it.
+        const link = isLink(path), at = link ? linkTarget(access, path) : path;
+        if (at === undefined || !matters(access, at) || isHeld(access, at) || !openRoots(access).some(root => atOrUnder(at, root))) continue;
         places.add(`${access} ${closedPathKey(path)}`);
-        if (closed.length >= MAX_WINDOWS_CLOSED_FILES) continue;
-        const link = isLink(path), at = link ? closingPlace(path) : path;
-        // Only the target of a link can be closed. One that the rule does not name itself stays as open as it is by its own name.
-        if (at === undefined || link && !start.denies.some(deny => deny.rule === rule && denyCovers(deny, at))) places.delete(`${access} ${closedPathKey(path)}`);
-        else close(access, { rule, path }, at);
+        // A link to a whole granted folder is left open and counted as not held: a pattern keeps no command from starting.
+        if (closed.length >= MAX_WINDOWS_CLOSED_FILES || link && granted.some(root => atOrUnder(root, at))) continue;
+        close(access, { rule, path }, at);
       }
     })(), signal);
   }

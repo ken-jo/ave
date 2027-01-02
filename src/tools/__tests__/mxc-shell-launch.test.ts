@@ -542,6 +542,12 @@ describe("prepareMxcShellLaunch", () => {
     const parser = await launched({ savedFileDenies: rules("Read(key.txt)"), rowScope: [WS] });
     expect([parser.filesystem.deniedPaths ?? [], parser.closed]).toEqual([[], []]);
     await expect(launched({ savedFileDenies: rules("Read(//server/share/key.txt)") })).rejects.toThrow("Read(//server/share/key.txt)");
+    // A place that the container cannot take stops a command only when it lies in one of the command's folders.
+    const inside = winPath.join(WS, "aux.txt"), outside = winPath.join(winPath.dirname(WS), "elsewhere", "aux.txt");
+    for (const path of [inside, outside]) onDrive(path, "file");
+    const beside = await launched({ savedFileDenies: rules(`Read(${outside.replaceAll("\\", "/")})`, "Read(key.txt)") });
+    expect(beside.closed.map(({ rule }) => rule)).toEqual(["Read(key.txt)"]);
+    await expect(launched({ savedFileDenies: rules("Read(aux.txt)") })).rejects.toThrow("Read(aux.txt)");
   });
 
   it.runIf(process.platform === "win32")("refuses a project whose parent would split the Git ceiling", async () => {

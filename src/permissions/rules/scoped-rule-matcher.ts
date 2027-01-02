@@ -1,4 +1,4 @@
-import { admitLocalRoute, localFs, withLocalityDecision } from "../../shared/local-path-io.js";
+import { admitLocalRoute, localFs, rethrowLocalityFailure, withLocalityDecision } from "../../shared/local-path-io.js";
 import { dirname, isAbsolute, sep } from "node:path";
 import { compileGlobMatcher, globMatch, containsGlobMetacharacter } from "../../lib/glob-matcher.js";
 import { resolveShellFilesystemPath } from "../../shared/shell-filesystem-path.js";
@@ -99,8 +99,9 @@ function canonicalFilePattern(spec: FileRuleSpecifier, root: string, action: Per
   let resolvedAnchor: string;
   try { resolvedAnchor = resolveShellFilesystemPath(anchor, root); }
   catch (error) {
-    // A link without a target, or a drive that is not connected, leads nowhere now: what the rule says is all there is to close.
-    if (action === "allow" || (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    // A link without a target, a network drive or a folder without access cannot be judged now: what the rule says is all there is to close.
+    if (action === "allow") throw error;
+    rethrowLocalityFailure(error);
     return pattern;
   }
   if (process.platform !== "win32" && resolvedAnchor.includes("\\")) throw new Error("Ambiguous rule path");
