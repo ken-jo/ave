@@ -8,12 +8,14 @@ import {
   type SessionGoalPauseReason,
 } from "../shared/session-goal.js";
 
+type GoalActivity = Pick<ConversationActivityCoordinator, "beginSessionTransitionAdmission">;
+
 // Stop of a person, at the desk or on the remote page. It also pauses the goal, which waits until the person resumes it. The admission is held
 // meanwhile, so that the goal cannot go on between the end of the turn and the pause. `stop` answers whether it stopped anything.
 export async function stopTurnAndGoal(
   goals: SessionGoalStore | undefined,
   sessionId: string,
-  activity: Pick<ConversationActivityCoordinator, "beginSessionTransitionAdmission">,
+  activity: GoalActivity,
   stop: () => boolean,
   settled?: () => Promise<void>,
 ): Promise<boolean> {
@@ -23,7 +25,7 @@ export async function stopTurnAndGoal(
   try {
     const stopped = stop();
     try {
-      if (stopped && goals?.get(sessionId)?.status === "running") await goals.pause(sessionId);
+      if (stopped && goals) await goals.pauseAfterStop(sessionId, activity);
     } finally {
       await settled?.();
     }
@@ -68,6 +70,9 @@ function normalizeText(raw: string): string {
 
 export class SessionGoalStore {
   private readonly sidecar: SessionSidecar<SessionGoal | null>;
+  // Only an accepted local or remote Stop can leave this intent. Its lifetime
+  // is bounded by the owning conversation surface, not the persisted goal.
+  private readonly pendingStops = new WeakMap<GoalActivity, string>();
 
   constructor(
     private readonly persistence: SessionGoalPersistence,
@@ -78,6 +83,20 @@ export class SessionGoalStore {
 
   get(sessionId: string): SessionGoal | null {
     return copyGoal(this.sidecar.current(sessionId));
+  }
+
+  async pauseAfterStop(sessionId: string, activity: GoalActivity): Promise<void> {
+    this.pendingStops.delete(activity);
+    try {
+      if (this.get(sessionId)?.status === "running") await this.pause(sessionId);
+    } catch (error) {
+      this.pendingStops.set(activity, sessionId);
+      throw error;
+    }
+  }
+
+  hasPendingStop(sessionId: string, activity: GoalActivity): boolean {
+    return this.pendingStops.get(activity) === sessionId;
   }
 
   // Replacing goal text preserves spent revival budget; upsert starts running and an explicit pause may follow.
@@ -152,8 +171,13 @@ export class SessionGoalStore {
     this.sidecar.forget(sessionId);
   }
 
-  onChange(listener: SessionGoalListener): () => void {
-    return this.sidecar.onChange(listener);
+  onChange(listener: SessionGoalListener, activity?: GoalActivity): () => void {
+    return this.sidecar.onChange((id, goal) => {
+      // A newer committed goal choice supersedes a failed Stop before the
+      // surface evaluates whether to revive it.
+      if (activity && this.hasPendingStop(id, activity)) this.pendingStops.delete(activity);
+      listener(id, goal);
+    });
   }
 
   private require(sessionId: string): SessionGoal {

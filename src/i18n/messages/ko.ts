@@ -6349,6 +6349,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "schedulePanel.itemRemoved": "스케줄이 삭제되어 상세 창을 닫았습니다.",
 
   // sessionGoalPanel
+  "sessionGoalPanel.readFailed": "목표를 읽지 못했습니다",
   "sessionGoalPanel.panelTitle": "세션 목표: {goal} ({state})",
   "sessionGoalPanel.stateRunning": "진행 중",
   "sessionGoalPanel.statePaused": "일시 중지",
@@ -6369,6 +6370,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "sessionTasksPanel.statusPending": "대기",
   "sessionTasksPanel.statusInProgress": "진행",
   "sessionTasksPanel.statusCompleted": "완료",
+  "sessionTasksPanel.readFailed": "할 일을 읽지 못했습니다",
   "sessionTasksPanel.panelTitle": "Tasks",
   "sessionTasksPanel.dismissTitle": "완료된 Tasks 닫기",
 

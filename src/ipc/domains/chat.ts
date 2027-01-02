@@ -1037,6 +1037,7 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
     if (deps.sessionGoalStore) {
       const revival = createSessionGoalRevival({
         goals: deps.sessionGoalStore,
+        activity: surfaceRuntime.activity,
         currentSessionId: () => loop.getSessionId(),
         // Released groups cannot revive goals for conversations no longer on screen.
         isAttached: () => {
@@ -1056,7 +1057,7 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
       // Idle goal resume must explicitly start a turn; there is no prior turn to trigger revival.
       detach.push(deps.sessionGoalStore.onChange((sessionId) => {
         if (sessionId === loop.getSessionId()) revival.reviveIfDue();
-      }));
+      }, surfaceRuntime.activity));
     }
     if (record) lifecycle?.activate(record, context);
     registerGroupApprovalOwner(context);

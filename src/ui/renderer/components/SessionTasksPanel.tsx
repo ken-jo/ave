@@ -1,6 +1,7 @@
 /** Task numbers are 1-based and match the numbers shown to the model. */
 import { chatSurface } from "./chat-surface.js";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useState } from "react";
+import { SessionPanelRetry, useSessionPanelRead } from "./SessionPanelRead.js";
 import { ListChecks, X } from "lucide-react";
 import { Badge } from "../../../components/ui/badge.js";
 import { Button } from "../../../components/ui/button.js";
@@ -12,7 +13,6 @@ import {
   type SessionTaskStatus,
 } from "../../../shared/session-tasks.js";
 import type { AveApi } from "../types.js";
-import { isRecord } from "../../../shared/is-record.js";
 
 const STATUS_BADGE: Record<SessionTaskStatus, { labelKey: string; cls: string; dot: string }> = {
   pending: {
@@ -48,85 +48,13 @@ export function SessionTasksPanel({
   sessionId?: string;
 }) {
   const { t } = useTranslation();
-  const [items, setItems] = useState<SessionTaskItem[]>([]);
-  // The list lives in a popover that starts closed: a freshly-set plan must
-  // not take space from the conversation. The chip still names the active
-  // step, so the user sees what is happening at a glance and opens the list
-  // only when they want the whole plan.
   const [open, setOpen] = useState(false);
-  const itemsRef = useRef<SessionTaskItem[]>([]);
-  const latestSessionIdRef = useRef<string | undefined>(sessionId);
-  const hasLivePushRef = useRef(false);
-  latestSessionIdRef.current = sessionId;
-
-  // The store remains the item-list SOT. A late initial fetch must not overwrite items that a live push already applied, so
-  // we guard initial-fetch updates behind the `hasLivePushRef` flag.
-  const applyItems = useCallback((next: SessionTaskItem[], source: "initial-fetch" | "push") => {
-    if (source === "initial-fetch" && hasLivePushRef.current) {
-      return;
-    }
-    itemsRef.current = next;
-    setItems(next);
-  }, []);
-
-  const refresh = useCallback(async () => {
-    const requestedSessionId = sessionId;
-    // Before a tile holds a conversation there is nothing to list, and the channel names its session or nothing at all — main
-    // has no "current session" to resolve an unnamed read against.
-    if (!requestedSessionId?.trim()) return;
-    const list = await api.listSessionTasks(requestedSessionId);
-    if (requestedSessionId !== latestSessionIdRef.current) {
-      return;
-    }
-    if (!isSessionTaskItemArray(list)) {
-      return;
-    }
-    applyItems(list, "initial-fetch");
-  }, [api, applyItems, sessionId]);
-
-  useEffect(() => {
-    void refresh();
-    const unsub = api.onSessionTasksChanged((payload: unknown) => {
-      if (!isRecord(payload)) {
-        return;
-      }
-      const emittedSid = payload.sessionId;
-      const next = payload.items;
-      // Drop malformed or foreign pushes. Main/preload require `sessionId`; accepting omitted IDs would let stale session events
-      // overwrite the active view and reintroduce a hidden legacy path.
-      if (typeof emittedSid !== "string" || emittedSid.length === 0) {
-        return;
-      }
-      const activeSessionId = latestSessionIdRef.current;
-      if (typeof activeSessionId !== "string" || activeSessionId.length === 0) {
-        return;
-      }
-      if (emittedSid !== activeSessionId) {
-        return;
-      }
-      if (!isSessionTaskItemArray(next)) {
-        return;
-      }
-      hasLivePushRef.current = true;
-      applyItems(next, "push");
-    });
-    return unsub;
-  }, [api, refresh, sessionId]);
-
-  // When the chat session id flips (new chat, load session, fork) we want
-  // the panel to drop stale state immediately — otherwise the user sees
-  // the prior session's items until the next push lands. Resetting via
-  // refresh covers both "swap to a session that has tasks" (fetch repopulates,
-  // including a list read back from the session's metadata sidecar) and "swap
-  // to a session that has none" (fetch returns []).
-  useEffect(() => {
-    hasLivePushRef.current = false;
-    itemsRef.current = [];
-    setItems([]);
-  }, [sessionId]);
-
-  // Read before the empty-list bail: hook order must not depend on whether there is a plan to draw.
-
+  const state = useSessionPanelRead(sessionId, api.listSessionTasks, api.onSessionTasksChanged, "items", isSessionTaskItemArray);
+  if (!state) return null;
+  if ("retry" in state) {
+    return <SessionPanelRetry label={t("sessionTasksPanel.readFailed")} onRetry={state.retry} busy={state.busy} />;
+  }
+  const items = state.value;
   if (items.length === 0) return null;
 
   const visible = items;

@@ -2,6 +2,7 @@
 import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import { canReviveSessionGoal, type SessionGoal, type SessionGoalPauseReason } from "../shared/session-goal.js";
 import type { SessionGoalStore } from "./session-goal-store.js";
+import type { ConversationActivityCoordinator } from "../engine/conversation-activity-coordinator.js";
 import type { PlatformConversationEvent } from "../engine/conversation-platform-protocol.js";
 import type { TurnFailureCategory } from "../shared/turn-failure-categories.js";
 import { createLogger } from "../lib/logger.js";
@@ -10,6 +11,7 @@ const log = createLogger("ave");
 
 export interface SessionGoalRevivalDeps {
   goals: SessionGoalStore;
+  activity: ConversationActivityCoordinator;
   // The session this group's conversation loop is holding right now.
   currentSessionId: () => string;
   // False once this group can no longer own a turn — it was released, or the window that renders it is gone. A goal must not resurrect a conversation nobody is looking at.
@@ -54,7 +56,7 @@ export function createSessionGoalRevival(deps: SessionGoalRevivalDeps): SessionG
   let continuing = false;
   let pausing = false;
   let idle = { sessionId: "", rounds: 0 };
-  let turn: { continued: boolean; usedTool: boolean; failed?: TurnFailureCategory; interruptedSession?: string } | undefined;
+  let turn: { continued: boolean; usedTool: boolean; failed?: TurnFailureCategory } | undefined;
 
   // Reads each ended turn once. An error that the retries of the turn did not solve would meet the next round too, whoever sent the message.
   const reasonToPause = (sessionId: string): SessionGoalPauseReason | undefined => {
@@ -110,24 +112,28 @@ export function createSessionGoalRevival(deps: SessionGoalRevivalDeps): SessionG
       if (event.kind === "turn.started" && !continuing) turn = { continued: false, usedTool: false };
       else if (event.kind === "tool.started" && turn) turn.usedTool = true;
       else if (event.kind === "turn.error" && turn) turn.failed = event.failure?.category ?? "internal";
-      else if (event.kind === "turn.completed" && event.interrupted && turn) turn.interruptedSession = deps.currentSessionId();
     },
     reviveIfDue: () => {
       if (pausing || deps.isBusy() || deps.hasActiveTurn()) return;
       const sessionId = deps.currentSessionId();
+      if (deps.isAttached() && deps.goals.hasPendingStop(sessionId, deps.activity)) {
+        turn = undefined;
+        idle = { sessionId, rounds: 0 };
+        pausing = true;
+        void deps.goals.pauseAfterStop(sessionId, deps.activity).catch(() => {
+          log.warn("Session goal still unavailable after Stop");
+        }).finally(() => { pausing = false; });
+        return;
+      }
       const goal = eligible(sessionId);
       // A transient failure must not consume a pending pause from the ended turn.
       if (goal === undefined) return;
-      const interrupted = turn?.interruptedSession === sessionId ? turn : undefined;
       const reason = reasonToPause(sessionId);
       if (goal === null) return;
-      // Stop may have interrupted the turn while the goal was locked. Finish
-      // its pause on recovery instead of immediately scheduling another turn.
-      if (interrupted || reason !== undefined) {
+      if (reason !== undefined) {
         idle = { sessionId, rounds: 0 };
         pausing = true;
-        void deps.goals.pause(sessionId, interrupted ? undefined : reason).catch((error: unknown) => {
-          if (interrupted && !turn) turn = interrupted;
+        void deps.goals.pause(sessionId, reason).catch((error: unknown) => {
           log.warn("session-goal pause failed: %s", (error as Error).message);
         }).finally(() => { pausing = false; });
         return;

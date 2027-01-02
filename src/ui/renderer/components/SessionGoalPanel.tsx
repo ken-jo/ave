@@ -1,6 +1,6 @@
 /** Goal controls follow its state: stop, resume, continue after budget exhaustion, or dismiss after completion. */
 import { chatSurface } from "./chat-surface.js";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { SessionPanelRetry, useSessionPanelRead } from "./SessionPanelRead.js";
 import { Target, Pause, Play, X } from "lucide-react";
 import { useTranslation } from "../../../i18n/react.js";
 import {
@@ -9,7 +9,10 @@ import {
   type SessionGoal,
 } from "../../../shared/session-goal.js";
 import type { AveApi } from "../types.js";
-import { isRecord } from "../../../shared/is-record.js";
+
+function isGoalOrEmpty(value: unknown): value is SessionGoal | null {
+  return value === null || isSessionGoal(value);
+}
 
 /** What the chip's single button does, given the goal's state. */
 type GoalAction = "pause" | "resume" | "dismiss";
@@ -36,50 +39,12 @@ export function SessionGoalPanel({
   sessionId?: string;
 }) {
   const { t } = useTranslation();
-  const [goal, setGoal] = useState<SessionGoal | null>(null);
-  const latestSessionIdRef = useRef<string | undefined>(sessionId);
-  const hasLivePushRef = useRef(false);
-  latestSessionIdRef.current = sessionId;
-
-  // The store is the SOT. A late initial fetch must not overwrite a goal a live push already applied — the same guard the
-  // tasks chip carries.
-  const applyGoal = useCallback(
-    (next: SessionGoal | null, source: "initial-fetch" | "push") => {
-      if (source === "initial-fetch" && hasLivePushRef.current) return;
-      setGoal(next);
-    },
-    [],
-  );
-
-  const refresh = useCallback(async () => {
-    const requestedSessionId = sessionId;
-    if (!requestedSessionId?.trim()) return;
-    const current = await api.getSessionGoal(requestedSessionId);
-    if (requestedSessionId !== latestSessionIdRef.current) return;
-    applyGoal(isSessionGoal(current) ? current : null, "initial-fetch");
-  }, [api, applyGoal, sessionId]);
-
-  useEffect(() => {
-    void refresh();
-    return api.onSessionGoalChanged((payload: unknown) => {
-      if (!isRecord(payload)) return;
-      const emittedSid = payload.sessionId;
-      const activeSessionId = latestSessionIdRef.current;
-      if (typeof emittedSid !== "string" || emittedSid.length === 0) return;
-      if (typeof activeSessionId !== "string" || emittedSid !== activeSessionId) return;
-      const next = payload.goal;
-      if (next !== null && !isSessionGoal(next)) return;
-      hasLivePushRef.current = true;
-      applyGoal(next === null ? null : next, "push");
-    });
-  }, [api, applyGoal, refresh, sessionId]);
-
-  // A tile that swaps conversations drops the previous goal at once, rather than showing it until the next push lands.
-  useEffect(() => {
-    hasLivePushRef.current = false;
-    setGoal(null);
-  }, [sessionId]);
-
+  const state = useSessionPanelRead(sessionId, api.getSessionGoal, api.onSessionGoalChanged, "goal", isGoalOrEmpty);
+  if (!state) return null;
+  if ("retry" in state) {
+    return <SessionPanelRetry label={t("sessionGoalPanel.readFailed")} onRetry={state.retry} busy={state.busy} />;
+  }
+  const goal = state.value;
   if (goal === null) return null;
 
   const action = actionFor(goal);

@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PlatformConversationEvent } from "../../engine/conversation-platform-protocol.js";
+import { createConversationActivityCoordinator } from "../../engine/conversation-activity-coordinator.js";
+import { interruptRunningTurnsForExit, isHostExitAbort, registerRunningTurn } from "../../engine/turn/turn-journal.js";
 import { createSessionGoalRevival } from "../session-goal-revival.js";
+import { stopTurnAndGoal } from "../session-goal-store.js";
 import { SESSION_GOAL_CEILING } from "../../shared/session-goal.js";
 import { makeSessionGoalStore } from "../../__tests__/test-helpers.js";
 
@@ -10,8 +13,10 @@ function harness(overrides: {
   currentSessionId?: () => string;
   isAttached?: () => boolean;
   hasActiveTurn?: () => boolean;
+  refuseNewTurns?: boolean;
 } = {}) {
   const { store: goals, disk } = makeSessionGoalStore();
+  const activity = createConversationActivityCoordinator();
   const turns: Array<{ input: string; displayText: string }> = [];
   let leaseHeld = false;
   const runTurn = vi.fn(async (turn: { input: string; displayText: string }) => {
@@ -20,12 +25,13 @@ function harness(overrides: {
   });
   const revival = createSessionGoalRevival({
     goals,
+    activity,
     currentSessionId: overrides.currentSessionId ?? (() => SESSION),
     isAttached: overrides.isAttached ?? (() => true),
     isBusy: () => leaseHeld,
     hasActiveTurn: overrides.hasActiveTurn ?? (() => false),
     tryTakeTurn: (body) => {
-      if (leaseHeld) return null;
+      if (leaseHeld || overrides.refuseNewTurns) return null;
       leaseHeld = true;
       return body(new AbortController().signal).finally(() => {
         leaseHeld = false;
@@ -43,7 +49,7 @@ function harness(overrides: {
     await Promise.resolve();
   };
   // The goal-change trigger and the settled-turn trigger are the same evaluation; naming both makes the tests say which one they mean.
-  return { goals, turns, runTurn, settle, revive: settle, disk, observe: revival.observe };
+  return { goals, activity, turns, runTurn, settle, revive: settle, disk, observe: revival.observe };
 }
 
 beforeEach(() => {
@@ -176,12 +182,42 @@ describe("session goal revival", () => {
       : { status: "running", round: 1 });
   });
 
-  it("finishes an interrupted turn's pause when the goal becomes readable", async () => {
+  it("keeps a running goal on disk when host exit interrupts a turn", async () => {
+    const h = harness({ refuseNewTurns: true });
+    await h.goals.set(SESSION, "ship it");
+    play(h, ["turn.started"]);
+    let hostExit = false;
+    const turn = registerRunningTurn(reason => {
+      hostExit = isHostExitAbort(reason);
+      h.observe({ kind: "turn.completed", interrupted: true });
+      turn.settle();
+    });
+    await expect(interruptRunningTurnsForExit(1_000)).resolves.toEqual({ turns: 1, settled: true });
+    expect(hostExit).toBe(true);
+    await h.settle();
+    expect(h.disk.get(SESSION)).toMatchObject({ status: "running", round: 0 });
+    expect(h.runTurn).not.toHaveBeenCalled();
+  });
+
+  it("does not treat a rejected remote stop or an unrelated interruption as a user pause", async () => {
     const h = harness();
     await h.goals.set(SESSION, "ship it");
     play(h, ["turn.started"]);
+    await expect(stopTurnAndGoal(h.goals, SESSION, h.activity, () => false)).resolves.toBe(false);
     h.observe({ kind: "turn.completed", interrupted: true });
+    await h.settle();
+    expect(h.disk.get(SESSION)).toMatchObject({ status: "running", round: 1 });
+    expect(h.turns).toHaveLength(1);
+  });
+
+  it("retries only the requesting surface's accepted Stop after a read and write failure", async () => {
+    const h = harness();
+    await h.goals.set(SESSION, "ship it");
+    play(h, ["turn.started"]);
     vi.spyOn(h.goals, "get").mockImplementationOnce(() => { throw new Error("metadata locked"); });
+    await expect(stopTurnAndGoal(h.goals, SESSION, h.activity, () => true)).rejects.toThrow("metadata locked");
+    expect(h.goals.hasPendingStop(SESSION, createConversationActivityCoordinator())).toBe(false);
+    expect(h.goals.hasPendingStop("other", h.activity)).toBe(false);
     vi.spyOn(h.goals, "pause").mockRejectedValueOnce(new Error("write still locked"));
     await h.settle();
     await h.settle();
@@ -191,6 +227,18 @@ describe("session goal revival", () => {
     await h.goals.resume(SESSION);
     await h.revive();
     expect(h.turns).toHaveLength(1);
+  });
+
+  it("lets a new committed goal supersede a failed Stop before idle", async () => {
+    const h = harness();
+    await h.goals.set(SESSION, "first goal");
+    vi.spyOn(h.goals, "pause").mockRejectedValueOnce(new Error("write locked"));
+    await expect(stopTurnAndGoal(h.goals, SESSION, h.activity, () => true)).rejects.toThrow("write locked");
+    const unsubscribe = h.goals.onChange(() => {}, h.activity);
+    await h.goals.set(SESSION, "replacement goal");
+    unsubscribe();
+    await h.settle();
+    expect(h.turns[0]?.input).toContain("replacement goal");
   });
 
   it.each([
