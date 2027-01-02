@@ -61,6 +61,7 @@ const LAUNCH_FILES = [
   "main/terminal/shell-process.ts",
   "main/windows-folder-capture.ts", // The same verified absolute classifier path as other folder queries.
   "main/windows-job-launcher.ts",
+  "main/posix-core-launch.ts", // Development only. Execute the verified image through the inherited file descriptor.
   "main/windows-paths/path-kind-launcher.ts",
   "main/windows-paths/query-core.ts", // Absolute build-selected image and parents locked through digest verification and spawn.
   "marketplace/git/global-config.ts",
