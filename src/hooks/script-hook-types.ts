@@ -27,6 +27,9 @@ export type LifecycleHookEvent =
 // A UserPromptSubmit denial refuses the turn.
 export const USER_PROMPT_SUBMIT_EVENT = "UserPromptSubmit" as const;
 
+/** The events whose denial stops what they judge. A hook for one of them that cannot run refuses; other hooks are skipped. */
+export const BLOCKING_HOOK_EVENTS = ["pre", "perm", USER_PROMPT_SUBMIT_EVENT] as const;
+
 // Keep blocking-event detection centralized so it cannot enter the observe-only path.
 export function isBlockingLifecycleEvent(
   event: LifecycleHookEvent,

@@ -52,6 +52,8 @@ export interface HookDispatchResult {
   reason: string;
   results: ScriptHookInvocationResult[];
   updatedInput?: Record<string, unknown>;
+  /** No hook judged the call: one that would have cannot run until the person does something. */
+  unjudged?: true;
 }
 
 export interface PreparedPluginHookGenerationPublication {
@@ -398,6 +400,8 @@ export class ScriptHookManager {
         // No trusted hooks allows the prompt.
         return { decision: "allow", reason: "no matching UserPromptSubmit hooks", results: [] };
       }
+      const unconfirmed = entries.find((entry) => entry.unconfirmed)?.unconfirmed;
+      if (unconfirmed) return { decision: "deny", reason: unconfirmed, results: [], unjudged: true };
       const stdinPayload: LifecycleHookStdin = {
         hookType: USER_PROMPT_SUBMIT_EVENT,
         event: USER_PROMPT_SUBMIT_EVENT,
@@ -434,7 +438,7 @@ export class ScriptHookManager {
     // Absent matchers run for every tool.
     const registry = await this.registryFor(options);
     const invalid = [...this.matcherGuards.filter((entry) => this.sourceAllowed(entry)), ...registry].find((entry) => entry.event === type && entry.matcherError);
-    if (invalid) return { decision: "deny", reason: invalid.matcherError!, results: [] };
+    if (invalid) return { decision: "deny", reason: invalid.matcherError!, results: [], unjudged: true };
     let entries: HookRegistryEntry[];
     try {
       entries = filterRegistryByEventAndTool(registry, type, payload.toolName);
@@ -446,7 +450,7 @@ export class ScriptHookManager {
       return { decision: "allow", reason: "no matching hooks of this type", results: [] };
     }
     const unconfirmed = entries.find((entry) => entry.unconfirmed)?.unconfirmed;
-    if (unconfirmed) return { decision: "deny", reason: unconfirmed, results: [] };
+    if (unconfirmed) return { decision: "deny", reason: unconfirmed, results: [], unjudged: true };
     const stdinPayload: ScriptHookStdin = {
       hookType: type,
       event: type,

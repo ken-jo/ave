@@ -2,7 +2,7 @@
 import { compileHookMatcher, HookMatcherError, type DiscoveredHook } from "./hook-discovery.js";
 import { hookEventSupportsMatcher } from "./hook-contract.js";
 import type { HookConfigEntry } from "./hook-config.js";
-import type { HookEvent } from "./script-hook-types.js";
+import { BLOCKING_HOOK_EVENTS, type HookEvent } from "./script-hook-types.js";
 import type { HttpHookDefinition } from "./http-hook-runner.js";
 import type { HookSourceKind } from "./hook-source-policy.js";
 
@@ -114,13 +114,13 @@ function fromConfigEntry(entry: HookConfigEntry): ConfigHookRegistryEntry {
   };
 }
 
-// Invalid matchers and unconfirmed hooks become inert denial guards for pre/perm and are refused for other events; registry construction performs no I/O or input mutation.
+// Invalid matchers and unconfirmed hooks become inert denial guards for the blocking events and are skipped for other events; registry construction performs no I/O or input mutation.
 export function buildHookRegistry(
   shHooks: readonly DiscoveredHook[],
   configEntries: readonly HookConfigEntry[],
 ): HookRegistryEntry[] {
   const registry: HookRegistryEntry[] = [];
-  const admitted = (entry: HookRegistryEntry) => !(entry.matcherError || entry.unconfirmed) || entry.event === "pre" || entry.event === "perm";
+  const admitted = (entry: HookRegistryEntry) => !(entry.matcherError || entry.unconfirmed) || (BLOCKING_HOOK_EVENTS as readonly HookEvent[]).includes(entry.event);
   for (const hook of shHooks) {
     const entry = fromDiscoveredHook(hook);
     if (admitted(entry)) registry.push(entry);

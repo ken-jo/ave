@@ -1,14 +1,14 @@
 // Config bytes and referenced script hashes form one trust unit; edits re-quarantine it. Commands enter the registry only after explicit trust (docs/architecture/hook-runtime-expansion-design.md).
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, sep, resolve as pathResolve } from "node:path";
-import { isMissingPathError } from "../lib/atomic-file.js";
+import { readEntryState } from "../lib/entry-state.js";
 import { createLogger } from "../lib/logger.js";
 import {
   parseHookConfig,
   type HookConfigEntry,
 } from "./hook-config.js";
-import { defaultHooksDir, discoverHooks, type DiscoveredHook } from "./hook-discovery.js";
+import { defaultHooksDir, diffAgainstLockfile, discoverHooks, readHooksFolder, type DiscoveredHook, type HookDiff, type HookList, type UnusableHooks } from "./hook-discovery.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
 import { expandLeadingTilde } from "../shared/home-tilde.js";
@@ -30,23 +30,49 @@ export function discoverHookTrustFiles(dir: string, includeDisabledCopies = fals
   config: LoadedHookConfig;
   configs: LoadedHookConfig[];
   hooks: DiscoveredHook[];
-  // Names that are there but cannot be read now.
-  unreadable: ReadonlySet<string>;
+  unusable: UnusableHooks;
 } {
-  const unreadable = new Set<string>();
-  const scripts = discoverHooks(dir, includeDisabledCopies, unreadable);
+  const unusable: UnusableHooks = { folder: false, names: new Set() };
+  const scripts = discoverHooks(dir, includeDisabledCopies, unusable);
   const config = loadHookConfig(defaultHooksConfigPath(dir), configBaseDir);
-  const configs = includeDisabledCopies && existsSync(dir)
-    ? readdirSync(dir, { withFileTypes: true })
-      .filter((entry) => entry.isFile() && disabledHookOriginalName(entry.name) === HOOKS_CONFIG_FILENAME)
-      .map((entry) => loadHookConfig(join(dir, entry.name), configBaseDir))
-    : [config];
+  const folder = readHooksFolder(dir);
+  const configs = !includeDisabledCopies ? [config] : folder.state !== "good" ? []
+    : folder.value.filter((name) => disabledHookOriginalName(name) === HOOKS_CONFIG_FILENAME).map((name) => loadHookConfig(join(dir, name), configBaseDir));
   const synthetic = configs.flatMap((loaded) => {
     const hook = syntheticConfigHook(loaded);
     return hook ? [{ ...hook, fileName: basename(loaded.path) }] : [];
   });
-  if (config.unreadable) unreadable.add(HOOKS_CONFIG_FILENAME);
-  return { scripts, config, configs, hooks: [...scripts, ...synthetic], unreadable };
+  // In a folder that cannot be used the folder says it, and whether it holds a hooks.json is not known.
+  for (const loaded of configs) if (loaded.unusable && !unusable.folder) unusable.names.add(basename(loaded.path));
+  return { scripts, config, configs, hooks: [...scripts, ...synthetic], unusable };
+}
+
+interface HookPlace { hooksDir: string; disabledDir: string; sourceId?: string }
+
+/** The active hooks of one source against the list. */
+export function lookAtActiveHooks({ hooksDir, sourceId }: HookPlace, { lockfile, lost }: HookList): {
+  found: ReturnType<typeof discoverHookTrustFiles>;
+  diff: HookDiff[];
+  // The hooks folder cannot be used, and hooks were or may have been accepted in it.
+  folderHeld: boolean;
+} {
+  const found = discoverHookTrustFiles(hooksDir);
+  const diff = diffAgainstLockfile(found.hooks, lockfile, sourceId, { listLost: lost !== undefined, dir: hooksDir, unusable: found.unusable });
+  return { found, diff, folderHeld: found.unusable.folder && (lost !== undefined || diff.some((entry) => entry.unusable)) };
+}
+
+/** The same with the disabled copies. */
+export function lookAtHooks(place: HookPlace, list: HookList): ReturnType<typeof lookAtActiveHooks> & {
+  stored: ReturnType<typeof discoverHookTrustFiles>;
+  // Entries whose file is neither active nor stored. Only these may leave the list without the person.
+  gone: ReadonlySet<string>;
+} {
+  const active = lookAtActiveHooks(place, list);
+  const stored = discoverHookTrustFiles(place.disabledDir, true, place.hooksDir);
+  const storedNames = new Set([...stored.hooks.map((hook) => hook.fileName), ...stored.unusable.names].map(disabledHookOriginalName));
+  const gone = new Set(stored.unusable.folder ? []
+    : active.diff.filter((entry) => entry.state === "removed" && !storedNames.has(entry.hook.fileName)).map((entry) => entry.hook.fileName));
+  return { ...active, stored, gone };
 }
 
 export interface LoadedHookConfig {
@@ -60,8 +86,8 @@ export interface LoadedHookConfig {
   errors: string[];
   // Hash config bytes and every referenced script; null when config is absent.
   trustHash: string | null;
-  // The file is there but cannot be read now.
-  unreadable?: true;
+  // The file is there but cannot be read, or is not a JSON document.
+  unusable?: true;
 }
 
 // Reads config and referenced scripts for hashing; never executes them. Missing config yields no entries.
@@ -69,18 +95,13 @@ export function loadHookConfig(
   configPath: string = defaultHooksConfigPath(),
   scriptBaseDir = dirname(configPath),
 ): LoadedHookConfig {
-  if (!existsSync(configPath)) {
-    return { path: configPath, exists: false, entries: [], warnings: [], errors: [], trustHash: null };
-  }
-
-  let raw: Buffer;
-  try {
-    raw = readFileSync(configPath);
-  } catch (err) {
-    log.warn("hook-config-trust: read failed %s: %s", configPath, (err as Error).message);
+  const read = readEntryState(configPath, (path) => readFileSync(path));
+  if (read.state !== "good") {
+    if (read.state === "unusable") log.warn("hook-config-trust: read failed %s: %s", configPath, (read.error as Error).message);
     return { path: configPath, exists: false, entries: [], warnings: [], errors: [], trustHash: null,
-      ...(isMissingPathError(err) ? {} : { unreadable: true as const }) };
+      ...(read.state === "unusable" ? { unusable: true as const } : {}) };
   }
+  const raw = read.value;
 
   let parsedJson: unknown;
   try {
@@ -95,6 +116,7 @@ export function loadHookConfig(
       warnings: [],
       errors: ["hooks.json: not valid JSON"],
       trustHash: hashBytesOnly(raw),
+      unusable: true,
     };
   }
 

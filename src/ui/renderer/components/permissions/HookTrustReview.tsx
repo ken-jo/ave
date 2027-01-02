@@ -28,6 +28,10 @@ const STATE_KEYS = {
   unconfirmed: "permissionsTab.hookStateUnconfirmed",
 } as const;
 
+/** What cannot be used says so itself; nothing of it can be trusted. */
+const unusableKey = (row: HookTrustRow) => row.aside === "list" ? "permissionsTab.hookListUnreadable"
+  : row.aside === "folder" ? "permissionsTab.hookFolderUnreadable" : "permissionsTab.hookFileUnreadable";
+
 export function HookTrustReview({ rows, refresh, review = (request) => window.ave.permission.hookTrustReview(request) }: HookTrustReviewProps) {
   const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
@@ -50,6 +54,9 @@ export function HookTrustReview({ rows, refresh, review = (request) => window.av
       setBusy(false);
     }
   };
+
+  // A list that cannot be read cannot take an acceptance; it is set aside first.
+  const listUnreadable = rows.some((row) => row.aside === "list");
 
   return (
     <section data-testid="hook-trust-review" className="space-y-3 rounded-lg border p-3 text-body-sm">
@@ -75,25 +82,29 @@ export function HookTrustReview({ rows, refresh, review = (request) => window.av
               {source === "project" && row.sourceId && (
                 <p data-testid="hook-trust-project-identity" className="font-mono text-micro text-muted-foreground">{row.sourceId}</p>
               )}
-              <p data-testid="hook-trust-state">{t(STATE_KEYS[row.state])}
+              <p data-testid="hook-trust-state">{t(row.aside || row.unusable ? unusableKey(row) : STATE_KEYS[row.state])}
                 {row.hashState && row.hashState !== row.state ? ` · ${t(STATE_KEYS[row.hashState])}` : ""}</p>
-              <p data-testid="hook-trust-hash" className="font-mono text-micro">SHA-256: {row.sha256}</p>
+              {!row.aside && !row.unusable && <p data-testid="hook-trust-hash" className="font-mono text-micro">SHA-256: {row.sha256}</p>}
               {row.previousSha256 && <p className="font-mono text-micro text-muted-foreground">
                 {t("permissionsTab.hookReviewPreviousHash", { hash: row.previousSha256 })}</p>}
               {row.entries?.map((entry) => <p key={entry.id ?? `${entry.event}:${entry.matcher ?? ""}:${entry.command}`} className="font-mono text-micro">
                 {entry.event}{entry.matcher ? ` (${entry.matcher})` : ""}: {entry.command}
               </p>)}
-              {row.hookSource === "project" && row.projectTrusted === false && (
+              {!row.aside && row.hookSource === "project" && row.projectTrusted === false && (
                 <div className="space-y-2">
                   <p className="text-muted-foreground">{t("permissionsTab.hookProjectUntrusted")}</p>
                   <Button size="sm" variant="outline" disabled={busy} data-testid="hook-trust-project"
                     onClick={() => void handleReview(row, "trust-project")}>{t("permissionsTab.hookTrustProject")}</Button>
                 </div>
               )}
-              {managed ? <p className="text-muted-foreground">{t("permissionsTab.hookReviewManaged")}</p> : (
+              {managed ? <p className="text-muted-foreground">{t("permissionsTab.hookReviewManaged")}</p> : row.aside ? (
+                <Button size="sm" variant="outline" disabled={busy} data-testid="hook-trust-set-aside" onClick={() => void handleReview(row, "set-aside")}>
+                  {t("permissionsTab.hookReviewSetAside")}
+                </Button>
+              ) : (
                 <div className="flex flex-wrap gap-2">
-                  {row.state !== "trusted" && row.state !== "removed" && (
-                    <Button size="sm" disabled={busy || row.projectTrusted === false} data-testid="hook-trust-accept" onClick={() => void handleReview(row, "accept")}>
+                  {row.state !== "trusted" && row.state !== "removed" && !row.unusable && (
+                    <Button size="sm" disabled={busy || listUnreadable || row.projectTrusted === false} data-testid="hook-trust-accept" onClick={() => void handleReview(row, "accept")}>
                       {t("permissionsTab.hookReviewTrust")}
                     </Button>
                   )}

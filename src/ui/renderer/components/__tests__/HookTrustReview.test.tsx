@@ -65,6 +65,23 @@ describe("hook trust review", () => {
     expect(refresh).toHaveBeenCalledOnce();
   });
 
+  it("offers only what ends the refusals of something that cannot be used", async () => {
+    const review = vi.fn(async () => ({ ok: true as const }));
+    render(<HookTrustReview rows={[
+      row("unconfirmed", { fileName: ".lockfile.json", aside: "list" }),
+      row("unconfirmed", { fileName: "pre-closed.sh", unusable: true }),
+      row("unconfirmed", { fileName: "pre-guard.sh" }),
+    ]} refresh={vi.fn(async () => undefined)} review={review} />);
+    expect(screen.getAllByTestId("hook-trust-state").map((item) => item.textContent))
+      .toEqual([t("permissionsTab.hookListUnreadable"), t("permissionsTab.hookFileUnreadable"), t("permissionsTab.hookStateUnconfirmed")]);
+    // The list cannot take an acceptance now.
+    expect(screen.getAllByTestId("hook-trust-accept").map((item) => item.hasAttribute("disabled"))).toEqual([true]);
+    expect(screen.getAllByTestId("hook-trust-hash")).toHaveLength(1);
+    expect(screen.getAllByTestId("hook-trust-disable")).toHaveLength(2);
+    fireEvent.click(screen.getByTestId("hook-trust-set-aside"));
+    await waitFor(() => expect(review).toHaveBeenCalledWith({ sourceId: "user", fileName: ".lockfile.json", expectedSha256: "a".repeat(64), action: "set-aside" }));
+  });
+
   it("requires project trust before offering definition acceptance", async () => {
     const review = vi.fn(async () => ({ ok: true as const }));
     render(<HookTrustReview rows={[row("new", { sourceId: "project:/workspace/sample", hookSource: "project", projectTrusted: false })]}

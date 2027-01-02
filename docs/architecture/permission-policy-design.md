@@ -46,15 +46,18 @@ that omits `managed` or sets it to `false`.
 
 The same holds for the user's and a project's rules file, also while it waits in
 the home content review: bytes that do not parse, or an emptied file whose hash
-was recorded, hide deny rules, so admission denies with `policy-unreadable`. A
+was recorded, hide deny rules, so admission denies with `policy-unreadable`. So
+do a link, a folder or a closed folder above it where a hash was recorded; with
+no hash recorded they read as absent, because Ave stores no rules through them. A
 project's file stops calls in that project only. A file that cannot be read for
 the moment is read again first, and each further call reads it again, so the next
-good read ends the denial. The reason names the file and the review. Removing the
-damaged file there sets it aside beside the original as
-`.<name>.damaged-<hash>.bak` and ends the denial without another save. Saved
-approvals only grant, so an unparseable approvals file pending review reads as
-absent. In a home refused at boot, and through a link, Ave stores no rules: there
-only parseable deny rules apply.
+good read ends the denial; the rules read before stay in memory. The reason names
+the file and the review. Removing a rules file there sets it aside beside its old
+place as `.<name>.damaged-<hash or time>.bak` and ends the denial without another
+save. An unreadable rules file never keeps the app from starting, and a mode
+change that a crash interrupted waits for a later start. Saved approvals only
+grant, so an unparseable approvals file pending review reads as absent. In a home
+refused at boot only parseable deny rules apply.
 On Windows, the shared reader also verifies administrative ownership and DACLs
 on the file and its parent using pinned, non-following handles. The
 [architecture contract](architecture.md#tool-governance) describes that trust

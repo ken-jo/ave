@@ -1030,7 +1030,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     if (typeof body.sourceId !== "string" || body.sourceId.length === 0 || body.sourceId.length > 512
       || typeof body.fileName !== "string" || body.fileName.length === 0 || body.fileName.length > 255
       || typeof body.expectedSha256 !== "string" || !/^[a-f0-9]{64}$/.test(body.expectedSha256)
-      || (body.action !== "accept" && body.action !== "disable" && body.action !== "trust-project")) {
+      || (body.action !== "accept" && body.action !== "disable" && body.action !== "trust-project" && body.action !== "set-aside")) {
       return { ok: false, error: "invalid-hook-review" };
     }
     if (!deps.scriptHookManager) return { ok: false, error: "hook-review-unavailable" };

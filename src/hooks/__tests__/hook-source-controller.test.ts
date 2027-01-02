@@ -1,10 +1,11 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { configureHostResources } from "../../main/host-resources.js";
-import { t } from "../../i18n/index.js";
+import { getLocale, loadLocaleMessages, setLocale, t } from "../../i18n/index.js";
+import { capTitle, notificationBodyPreview } from "../../shared/notification-preview.js";
 import { wireHookSystem } from "../../boot/steps/hook-system-wiring.js";
 import { listRuntimeHookTrustState, reviewRuntimeHookTrust } from "../hook-source-controller.js";
 import { loadHookConfig } from "../hook-config-trust.js";
@@ -301,7 +302,7 @@ describe("a list of accepted hooks that gives no list", () => {
     expect(existsSync(join(layout.hooksDir, "pre-guard.sh"))).toBe(true);
     expect(existsSync(join(layout.disabledDir, "pre-guard.sh"))).toBe(false);
     expect(copies(layout)).toHaveLength(bytes === "" ? 0 : 1);
-    expect(events).toEqual([{ kind: "list-damaged" }]);
+    expect(events).toEqual([{ kind: "unconfirmed" }]);
   });
 
   it("is confirmed hook by hook, and only the other hooks go on refusing", async () => {
@@ -360,11 +361,32 @@ describe("a list of accepted hooks that gives no list", () => {
     const deliver = vi.fn(() => ({ accepted: true }));
     const start = () => wireHookSystem({ ...layout, policy: openPolicy(), notificationService: { deliver } as never });
     await start();
-    await vi.waitFor(() => expect(deliver).toHaveBeenCalledWith(expect.objectContaining({ title: t("be_hooks.listDamagedTitle"), body: t("be_hooks.listDamagedBody") })));
+    await vi.waitFor(() => expect(deliver).toHaveBeenCalledWith(expect.objectContaining({ title: t("be_hooks.unconfirmedTitle"), body: t("be_hooks.unconfirmedBody") })));
     rmSync(layout.lockfilePath);
     await start();
     await vi.waitFor(() => expect(deliver).toHaveBeenCalledWith(expect.objectContaining({ title: t("be_hooks.switchedOffTitle", { name: "pre-guard.sh" }) })));
     expect(deliver).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["en", "ko"] as const)("shows its notices whole, also with a long hook name (%s)", async (locale) => {
+    const previous = getLocale();
+    await loadLocaleMessages(locale);
+    setLocale(locale);
+    try {
+      const layout = hookDirLayout(root);
+      const name = `pre-${"network-".repeat(25)}guard.sh`;
+      writeExecutableHook(layout.hooksDir, name);
+      const shown: { title: string; body: string }[] = [];
+      const deliver = vi.fn((cue: { title: string; body: string }) => { shown.push(cue); return { accepted: true }; });
+      await wireHookSystem({ ...layout, policy: openPolicy(), notificationService: { deliver } as never });
+      await vi.waitFor(() => expect(shown).toHaveLength(1));
+      expect(shown[0]?.title).toMatch(/pre-network-network-netw….*guard\.sh$/);
+      for (const key of ["be_hooks.unconfirmed", "be_permissionRules.notice"]) shown.push({ title: t(`${key}Title`), body: t(`${key}Body`) });
+      for (const { title, body } of shown) {
+        expect(capTitle(title)).toBe(title);
+        expect(notificationBodyPreview(body)).toBe(body);
+      }
+    } finally { setLocale(previous); }
   });
 
   it("says nothing about a damaged list while there is no hook to confirm", async () => {
@@ -404,6 +426,207 @@ describe("a list of accepted hooks that gives no list", () => {
     expect(events).toEqual([{ kind: "switched-off", fileName: "pre-guard.sh" }]);
   });
 
+  const prompt = (manager: Awaited<ReturnType<typeof wire>>["manager"]) => manager.runUserPromptSubmit("lost-list", "user-keyboard", { inputText: "hello" });
+  const allowAll = JSON.stringify({ hooks: Object.fromEntries(["PreToolUse", "UserPromptSubmit"].map((event) => [event, [{ hooks: [{ type: "command", command: ["/bin/echo", "{}"] }] }]])) });
+  const posix = process.platform !== "win32";
+  const withoutAccess = posix && process.getuid?.() !== 0;
+  // What can stand where a file or a folder was. Each gives its undo.
+  const instead: [string, boolean, (path: string) => void][] = [
+    ["a folder in its place", true, (path) => { rmSync(path, { recursive: true }); mkdirSync(path); }],
+    ["a link without a target", posix, (path) => { rmSync(path, { recursive: true }); symlinkSync(join(root, "nowhere"), path); }],
+    ["no access", withoutAccess, (path) => chmodSync(path, 0)],
+  ];
+  const usable = instead.filter(([, runs]) => runs).map(([what, , put]) => [what, put] as const);
+  const row = (manager: Awaited<ReturnType<typeof wire>>["manager"], fileName: string) => {
+    const found = listRuntimeHookTrustState(manager).active.find((item) => item.fileName === fileName);
+    if (!found) throw new Error(`Hook row missing: ${fileName}`);
+    return found;
+  };
+  const act = async (manager: Awaited<ReturnType<typeof wire>>["manager"], fileName: string, action: "disable" | "set-aside") =>
+    reviewRuntimeHookTrust(manager, { sourceId: "user", fileName, expectedSha256: row(manager, fileName).sha256, action });
+
+  it.each(usable.flatMap(([what, put]) => ["pre-guard.sh", "hooks.json"].map((name) => [name, what, put] as const)))("%s, %s: refuses, keeps the entry, and disabling by name ends it", async (name, _what, put) => {
+    const layout = hookDirLayout(root);
+    const path = join(layout.hooksDir, name);
+    if (name === "hooks.json") { mkdirSync(layout.hooksDir, { recursive: true }); writeFileSync(path, allowAll); } else writeExecutableHook(layout.hooksDir, name);
+    const { manager } = await wire(layout);
+    expect((await accept(manager, name)).ok).toBe(true);
+    expect((await manager.runPreToolUse(call(), { cwd: root })).decision).toBe("allow");
+    const good = readFileSync(layout.lockfilePath, "utf8");
+    put(path);
+    const { manager: restarted } = await wire(layout);
+    expect(await restarted.runPreToolUse(call(), { cwd: root })).toMatchObject({ decision: "deny", reason: expect.stringContaining(name) });
+    expect((await prompt(restarted)).decision).toBe(name === "hooks.json" ? "deny" : "allow");
+    expect(readFileSync(layout.lockfilePath, "utf8")).toBe(good);
+    expect(row(restarted, name)).toMatchObject({ state: "unconfirmed", unusable: true });
+    expect((await act(restarted, name, "disable")).ok).toBe(true);
+    expect((await restarted.runPreToolUse(call(), { cwd: root })).decision).toBe("allow");
+    expect((await prompt(restarted)).decision).toBe("allow");
+    expect(readdirSync(layout.disabledDir)).toContain(name);
+  });
+
+  it("hooks.json that is no JSON any more: refuses calls and prompts, and is not moved by itself", async () => {
+    const layout = hookDirLayout(root);
+    const path = join(layout.hooksDir, "hooks.json");
+    mkdirSync(layout.hooksDir, { recursive: true });
+    writeFileSync(path, allowAll);
+    const { manager } = await wire(layout);
+    expect((await accept(manager, "hooks.json")).ok).toBe(true);
+    expect((await prompt(manager)).decision).toBe("allow");
+    writeFileSync(path, allowAll.slice(0, 30));
+    expect((await manager.runPreToolUse(call(), { cwd: root })).decision).toBe("deny");
+    expect((await prompt(manager)).decision).toBe("deny");
+    const { manager: restarted } = await wire(layout);
+    expect((await prompt(restarted)).decision).toBe("deny");
+    expect(existsSync(path)).toBe(true);
+    writeFileSync(path, allowAll);
+    expect((await prompt(restarted)).decision).toBe("allow");
+  });
+
+  it.each([...usable, ["a file in its place", (path: string) => { rmSync(path, { recursive: true }); writeFileSync(path, ""); }] as const].filter(([what]) => what !== "a folder in its place"))(
+    "the hooks folder, %s: refuses, keeps the list, and setting it aside ends it", async (_what, put) => {
+      const layout = { ...hookDirLayout(root), lockfilePath: join(root, "list", "accepted.json"), disabledDir: join(root, "off") };
+      mkdirSync(join(root, "list"));
+      writeExecutableHook(layout.hooksDir, "pre-guard.sh");
+      const { manager } = await wire(layout);
+      expect((await accept(manager, "pre-guard.sh")).ok).toBe(true);
+      const good = readFileSync(layout.lockfilePath, "utf8");
+      put(layout.hooksDir);
+      const { manager: restarted } = await wire(layout);
+      expect(await restarted.runPreToolUse(call(), { cwd: root })).toMatchObject({ decision: "deny", reason: expect.stringContaining("pre-guard.sh") });
+      expect(readFileSync(layout.lockfilePath, "utf8")).toBe(good);
+      const name = basename(layout.hooksDir);
+      expect(row(restarted, name).aside).toBe("folder");
+      expect((await act(restarted, name, "set-aside")).ok).toBe(true);
+      expect((await restarted.runPreToolUse(call(), { cwd: root })).decision).toBe("allow");
+      const moved = readdirSync(dirname(layout.hooksDir)).find((item) => item.startsWith(`${name}.unreadable-`));
+      expect(moved).toBeDefined();
+      if (!lstatSync(join(dirname(layout.hooksDir), moved ?? "")).isSymbolicLink()) chmodSync(join(dirname(layout.hooksDir), moved ?? ""), 0o700);
+    });
+
+  it.skipIf(!withoutAccess)("the hooks folder with the list in it, no access: refuses until the folder is set aside", async () => {
+    const { layout } = await enrolled("pre-guard.sh");
+    vi.resetModules();
+    const fresh = await import("../../boot/steps/hook-system-wiring.js");
+    const controller = await import("../hook-source-controller.js");
+    (await import("../../main/host-resources.js")).configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+    chmodSync(layout.hooksDir, 0);
+    const { manager } = await fresh.wireHookSystem({ ...layout, policy: openPolicy() });
+    expect(await manager.runPreToolUse(call(), { cwd: root })).toMatchObject({ decision: "deny", reason: expect.stringContaining("hooks folder") });
+    expect((await prompt(manager)).decision).toBe("deny");
+    const rows = controller.listRuntimeHookTrustState(manager).active;
+    expect(rows.map((item) => item.aside)).toEqual(["folder"]);
+    expect((await controller.reviewRuntimeHookTrust(manager, { sourceId: "user", fileName: rows[0].fileName, expectedSha256: rows[0].sha256, action: "set-aside" })).ok).toBe(true);
+    expect((await manager.runPreToolUse(call(), { cwd: root })).decision).toBe("allow");
+    for (const name of readdirSync(dirname(layout.hooksDir))) if (name.includes(".unreadable-")) chmodSync(join(dirname(layout.hooksDir), name), 0o700);
+  });
+
+  it.each(usable)("the list, %s: refuses, and setting it aside lets the person confirm each hook", async (_what, put) => {
+    const { layout } = await enrolled("pre-guard.sh");
+    vi.resetModules();
+    const fresh = await import("../../boot/steps/hook-system-wiring.js");
+    const controller = await import("../hook-source-controller.js");
+    (await import("../../main/host-resources.js")).configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+    put(layout.lockfilePath);
+    const { manager } = await fresh.wireHookSystem({ ...layout, policy: openPolicy(), authorizeCommand: async () => ({ decision: "allow", reason: "approved" }) });
+    expect((await manager.runPreToolUse(call(), { cwd: root })).reason).toContain("pre-guard.sh");
+    const rows = () => controller.listRuntimeHookTrustState(manager).active;
+    const list = rows().find((item) => item.aside === "list");
+    if (!list) throw new Error("List row missing");
+    expect((await controller.reviewRuntimeHookTrust(manager, { sourceId: "user", fileName: list.fileName, expectedSha256: list.sha256, action: "set-aside" })).ok).toBe(true);
+    expect(rows().map((item) => [item.fileName, item.state])).toEqual([["pre-guard.sh", "unconfirmed"]]);
+    expect((await manager.runPreToolUse(call(), { cwd: root })).results).toEqual([]);
+    const [hook] = rows();
+    expect((await controller.reviewRuntimeHookTrust(manager, { sourceId: "user", fileName: hook.fileName, expectedSha256: hook.sha256, action: "accept" })).ok).toBe(true);
+    expect(await manager.runPreToolUse(call(), { cwd: root })).toMatchObject({ decision: "deny", reason: expect.stringContaining("refused by the hook") });
+  });
+
+  it.each(usable)("nothing was accepted before, %s: stays silent", async (_what, put) => {
+    const layout = hookDirLayout(root);
+    writeExecutableHook(layout.hooksDir, "pre-guard.sh");
+    put(join(layout.hooksDir, "pre-guard.sh"));
+    const events: HookTrustEvent[] = [];
+    setHookTrustListener((event) => events.push(event));
+    const { manager } = await wire(layout);
+    expect((await manager.runPreToolUse(call(), { cwd: root })).decision).toBe("allow");
+    expect(events).toEqual([]);
+  });
+
+  it.skipIf(!posix)("a link to a hook goes on working", async () => {
+    const layout = hookDirLayout(root);
+    writeExecutableHook(join(root, "elsewhere"), "pre-guard.sh", REFUSING);
+    mkdirSync(layout.hooksDir, { recursive: true });
+    symlinkSync(join(root, "elsewhere", "pre-guard.sh"), join(layout.hooksDir, "pre-guard.sh"));
+    const { manager } = await wire(layout);
+    expect((await accept(manager, "pre-guard.sh")).ok).toBe(true);
+    expect(await manager.runPreToolUse(call(), { cwd: root })).toMatchObject({ decision: "deny", reason: expect.stringContaining("refused by the hook") });
+  });
+
+  it("refuses a prompt while a prompt hook waits for the person", async () => {
+    const layout = hookDirLayout(root);
+    mkdirSync(layout.hooksDir, { recursive: true });
+    writeFileSync(join(layout.hooksDir, "hooks.json"), JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: ["/bin/echo", "{}"] }] }] } }));
+    const { manager } = await wire(layout);
+    expect((await accept(manager, "hooks.json")).ok).toBe(true);
+    writeFileSync(layout.lockfilePath, "{");
+    expect(await prompt(manager)).toMatchObject({ decision: "deny", reason: expect.stringContaining("hooks.json"), results: [] });
+    // No hook here judges tool calls.
+    expect((await manager.runPreToolUse(call(), { cwd: root })).decision).toBe("allow");
+    expect((await accept(manager, "hooks.json")).ok).toBe(true);
+    expect((await prompt(manager)).decision).toBe("allow");
+  });
+
+  it.skipIf(!withoutAccess)("starts while the list cannot be written, and leaves it for a later start", async () => {
+    const layout = { ...hookDirLayout(root), lockfilePath: join(root, "list", "accepted.json") };
+    mkdirSync(join(root, "list"));
+    for (const name of ["pre-guard.sh", "pre-gone.sh"]) writeExecutableHook(layout.hooksDir, name);
+    const { manager } = await wire(layout);
+    for (const name of ["pre-guard.sh", "pre-gone.sh"]) expect((await accept(manager, name)).ok).toBe(true);
+    const good = readFileSync(layout.lockfilePath, "utf8");
+    rmSync(join(layout.hooksDir, "pre-gone.sh"));
+    chmodSync(join(root, "list"), 0o500);
+    try {
+      const { manager: restarted } = await wire(layout);
+      expect((await restarted.runPreToolUse(call(), { cwd: root })).decision).toBe("allow");
+    } finally { chmodSync(join(root, "list"), 0o700); }
+    expect(readFileSync(layout.lockfilePath, "utf8")).toBe(good);
+    await wire(layout);
+    expect(readLockfile(layout.lockfilePath)?.hooks.map((entry) => entry.fileName)).toEqual(["pre-guard.sh"]);
+  });
+
+  it("names a skipped hook that refuses nothing", async () => {
+    const { layout, manager } = await enrolled("post-log.sh");
+    const events: HookTrustEvent[] = [];
+    setHookTrustListener((event) => events.push(event));
+    writeFileSync(layout.lockfilePath, "{");
+    expect((await manager.runPreToolUse(call(), { cwd: root })).decision).toBe("allow");
+    expect(events).toEqual([{ kind: "switched-off", fileName: "post-log.sh" }]);
+    expect(row(manager, "post-log.sh").state).toBe("unconfirmed");
+  });
+
+  it("keeps three answers that are given at once", async () => {
+    const layout = hookDirLayout(root);
+    const names = ["pre-a.sh", "pre-b.sh", "pre-c.sh"];
+    for (const name of names) writeExecutableHook(layout.hooksDir, name);
+    const { manager } = await wire(layout);
+    expect((await Promise.all(names.map((name) => accept(manager, name)))).map((result) => result.ok)).toEqual([true, true, true]);
+    expect(readLockfile(layout.lockfilePath)?.hooks.map((entry) => entry.fileName).sort()).toEqual(names);
+  });
+
+  it("refuses nothing for a project that is not trusted once the person confirmed their own hooks, and says that its hooks are off", async () => {
+    const { layout, manager } = await enrolled("post-user.sh");
+    const project = join(root, "project");
+    writeExecutableHook(join(project, ".ave", "hooks"), "pre-project.sh");
+    writeFileSync(layout.lockfilePath, "{");
+    expect((await manager.runPreToolUse(call(), { cwd: project })).decision).toBe("deny");
+    expect((await accept(manager, "post-user.sh")).ok).toBe(true);
+    const events: HookTrustEvent[] = [];
+    setHookTrustListener((event) => events.push(event));
+    for (let turn = 0; turn < 2; turn += 1) expect((await manager.runPreToolUse(call(), { cwd: project })).decision).toBe("allow");
+    expect(events).toEqual([{ kind: "switched-off", fileName: "pre-project.sh" }]);
+    expect(listRuntimeHookTrustState(manager, project).active.find((item) => item.hookSource === "project")).toMatchObject({ state: "new", projectTrusted: false });
+  });
+
   describe.skipIf(process.platform === "win32" || process.getuid?.() === 0)("without access", () => {
     it("goes on with the last list of this run, and replaces nothing", async () => {
       const { layout, manager, good } = await enrolled("pre-guard.sh");
@@ -411,7 +634,7 @@ describe("a list of accepted hooks that gives no list", () => {
       try {
         expect(await manager.runPreToolUse(call(), { cwd: root })).toMatchObject({ decision: "deny", reason: expect.stringContaining("refused by the hook") });
         const [row] = listRuntimeHookTrustState(manager).active;
-        expect((await reviewRuntimeHookTrust(manager, { sourceId: "user", fileName: row.fileName, expectedSha256: row.sha256, action: "disable" })).ok).toBe(false);
+        expect((await accept(manager, row.fileName)).ok).toBe(false);
         expect(existsSync(join(layout.hooksDir, "pre-guard.sh"))).toBe(true);
       } finally { chmodSync(layout.lockfilePath, 0o600); }
       expect(readFileSync(layout.lockfilePath, "utf8")).toBe(good);

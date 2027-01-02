@@ -17,7 +17,8 @@ export function createHookTrustValidator(options: {
       if (options.projectRoot && !isHostWorkspaceConsumable(options.projectRoot)) return false;
       const discovered = discoverHookTrustFiles(options.hooksDir);
       const current = discovered.hooks.find((hook) => hook.fileName === options.fileName);
-      if (!current) return false;
+      // What cannot be used stays where it is for the person to settle.
+      if (!current || discovered.unusable.names.has(options.fileName)) return false;
       if (current.sha256 !== options.expectedSha256
         || options.fileName === HOOKS_CONFIG_FILENAME && discovered.config.errors.length > 0) {
         // Deny immediately, including while the quarantine cause is pending.

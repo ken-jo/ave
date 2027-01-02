@@ -37,7 +37,7 @@ import { isRunStageSession, requireRunGrantKey, runGrantKeyOfSession, runSession
 import { JudgeContractError, JudgeFailure, isSameOrStricter, type JudgeLane, type JudgeRequest } from "./judge/judge-contract.js";
 import { resolveJudge, type JudgeEngineDeps, type JudgeGate, type JudgeOutcome } from "./judge/judge-engine.js";
 import { DEFAULT_JUDGE_SETTINGS, type JudgeBreakerSettings } from "./judge/judge-settings.js";
-import { dirname, normalize, resolve } from "node:path";
+import { basename, dirname, normalize, resolve } from "node:path";
 import { AGENTS_DOC_NAME, aveHome } from "../shared/ave-home.js";
 import { exactCanonicalStringify } from "../shared/exact-json.js";
 import { spendStandingAnswer, type StandingAnswer } from "./pending-answer-policy.js";
@@ -1754,6 +1754,13 @@ export class PermissionManager {
       errors.push({ filePath: resolve(dirname(this.permissionsFilePath), "permissions", "project-rules"), errorCode: "rules-file-unavailable" });
     }
     return { rules, errors };
+  }
+
+  /** For a person: whose rules cannot be read, and the place that ends the refusals. */
+  unreadableRulesNotice(projectCwd?: string): string | undefined {
+    if (this.rulesLoadError) return t("be_permissionRules.userUnreadable");
+    const state = projectCwd === undefined ? undefined : this.projectRuleScopes.stateFor(projectCwd);
+    return state?.ok === false ? t("be_permissionRules.projectUnreadable", { project: basename(state.projectRoot) }) : undefined;
   }
 
   // the user-global Store A load error, if permissions.json is corrupt.
